@@ -103,7 +103,7 @@ func LoadDir(pluginsDir, scope string) ([]*Plugin, []ValidationFinding) {
 		fullPath := filepath.Join(pluginsDir, name)
 		isLinkOrReparse := entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0
 		if scope == ScopeWorkspace && isLinkOrReparse {
-			resolved, rErr := filepath.EvalSymlinks(fullPath)
+			resolved, rErr := EvalPath(fullPath)
 			if rErr != nil {
 				dirFinds = append(dirFinds, ValidationFinding{
 					Severity: SeverityError,
@@ -495,8 +495,8 @@ func ComputePluginDigest(pluginRoot string) (string, error) {
 			return fmt.Errorf("%w: plugin exceeds %d entries", ErrArchiveTooLarge, MaxArchiveFiles)
 		}
 		relSlash := filepath.ToSlash(rel)
-		if d.Type()&os.ModeSymlink != 0 {
-			resolved, rErr := filepath.EvalSymlinks(curr)
+		if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			resolved, rErr := EvalPath(curr)
 			if rErr != nil {
 				return fmt.Errorf("%s: broken symlink: %w", relSlash, rErr)
 			}
@@ -845,7 +845,7 @@ func canonicalRootDir(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
+	resolved, err := EvalPath(abs)
 	if err != nil {
 		return "", err
 	}
@@ -871,7 +871,7 @@ func resolveConfinedPath(canonRoot, relSlash string) (string, error) {
 	if _, err := os.Lstat(candidate); err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(candidate)
+	resolved, err := EvalPath(candidate)
 	if err != nil {
 		return "", err
 	}

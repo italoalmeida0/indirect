@@ -60,9 +60,9 @@ func ValidateDir(dir string, strict bool) (*Plugin, []ValidationFinding) {
 			addErr("too_many_files", ".", fmt.Sprintf("plugin directory exceeds %d entries", maxValidateWalkEntries))
 			return fs.SkipAll
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			rel, _ := filepath.Rel(canonRoot, curr)
-			resolved, rErr := filepath.EvalSymlinks(curr)
+			resolved, rErr := EvalPath(curr)
 			if rErr != nil {
 				addErr("broken_symlink", filepath.ToSlash(rel), fmt.Sprintf("broken symlink: %v", rErr))
 				return nil

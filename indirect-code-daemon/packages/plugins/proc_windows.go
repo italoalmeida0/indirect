@@ -19,6 +19,88 @@ func configureHiddenCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 }
 
+func normalizeWindowsLinkTarget(target string) string {
+	// Windows Readlink on NTFS junctions/reparse points may return `\??\C:\...`
+	// or `\\?\C:\...` (or `\??\UNC\server\share`).
+	for _, prefix := range []string{`\??\`, `\\?\`} {
+		if strings.HasPrefix(target, prefix) {
+			rest := target[len(prefix):]
+			if strings.HasPrefix(strings.ToUpper(rest), `UNC\`) {
+				return `\\` + rest[4:]
+			}
+			if len(rest) >= 2 && rest[1] == ':' {
+				return rest
+			}
+		}
+	}
+	return target
+}
+
+// EvalPath resolves symlinks AND Windows NTFS directory junctions (which Go's
+// os.Lstat marks os.ModeIrregular and filepath.EvalSymlinks does not traverse).
+func EvalPath(p string) (string, error) {
+	abs, err := filepath.Abs(filepath.Clean(p))
+	if err != nil {
+		return "", err
+	}
+	const maxHops = 64
+	cur := abs
+	for hops := 0; hops < maxHops; hops++ {
+		vol := filepath.VolumeName(cur)
+		rest := strings.TrimPrefix(cur, vol)
+		rest = strings.TrimLeft(rest, `/\`)
+		base := vol + string(filepath.Separator)
+		if rest == "" {
+			resolved, eErr := filepath.EvalSymlinks(cur)
+			if eErr != nil {
+				return "", eErr
+			}
+			return filepath.Clean(resolved), nil
+		}
+		parts := strings.Split(rest, string(filepath.Separator))
+		prefix := base
+		restarted := false
+		for i, part := range parts {
+			if part == "" || part == "." {
+				continue
+			}
+			next := filepath.Join(prefix, part)
+			fi, lErr := os.Lstat(next)
+			if lErr != nil {
+				return "", lErr
+			}
+			if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				target, rErr := os.Readlink(next)
+				if rErr != nil {
+					prefix = next
+					continue
+				}
+				target = normalizeWindowsLinkTarget(target)
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(prefix, target)
+				}
+				rem := parts[i+1:]
+				if len(rem) > 0 {
+					cur = filepath.Clean(filepath.Join(append([]string{target}, rem...)...))
+				} else {
+					cur = filepath.Clean(target)
+				}
+				restarted = true
+				break
+			}
+			prefix = next
+		}
+		if !restarted {
+			resolved, eErr := filepath.EvalSymlinks(prefix)
+			if eErr != nil {
+				return "", eErr
+			}
+			return filepath.Clean(resolved), nil
+		}
+	}
+	return "", fmt.Errorf("too many symlink or junction hops resolving %q", p)
+}
+
 // createPluginLink creates a directory symlink on Windows and falls back to an
 // NTFS Directory Junction (via hidden cmd.exe mklink /J with validated paths)
 // when os.Symlink fails due to missing SeCreateSymbolicLinkPrivilege (non-admin

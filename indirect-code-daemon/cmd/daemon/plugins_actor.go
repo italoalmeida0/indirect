@@ -1659,10 +1659,10 @@ func ensureConfinedWorkspaceSubpath(canonWS string, expectDir bool, relParts ...
 			}
 			return "", err
 		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("refusing to follow symlink at %s", strings.Join(relParts[:i+1], "/"))
+		if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return "", fmt.Errorf("refusing to follow symlink or junction at %s", strings.Join(relParts[:i+1], "/"))
 		}
-		resolved, err := filepath.EvalSymlinks(next)
+		resolved, err := plugins.EvalPath(next)
 		if err != nil {
 			return "", err
 		}
@@ -1699,7 +1699,7 @@ func resolveConfinedPluginPath(pluginRoot string, expectDir bool, relParts ...st
 	if _, err := os.Lstat(candidate); err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(candidate)
+	resolved, err := plugins.EvalPath(candidate)
 	if err != nil {
 		return "", err
 	}
@@ -1730,7 +1730,7 @@ func resolveConfinedPluginFilePath(pluginRoot, targetPath string) (string, error
 	if _, err := os.Lstat(targetPath); err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(targetPath)
+	resolved, err := plugins.EvalPath(targetPath)
 	if err != nil {
 		return "", err
 	}
@@ -1802,10 +1802,10 @@ func canonicalTrustPath(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+	if resolved, err := plugins.EvalPath(abs); err == nil {
 		return filepath.Clean(resolved), nil
 	}
-	// Walk upward until an existing ancestor can be EvalSymlinks'd.
+	// Walk upward until an existing ancestor can be EvalPath'd.
 	var suffix []string
 	cur := abs
 	for {
@@ -1815,7 +1815,7 @@ func canonicalTrustPath(raw string) (string, error) {
 		}
 		suffix = append([]string{filepath.Base(cur)}, suffix...)
 		cur = parent
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+		if resolved, err := plugins.EvalPath(cur); err == nil {
 			parts := append([]string{filepath.Clean(resolved)}, suffix...)
 			return filepath.Clean(filepath.Join(parts...)), nil
 		}
@@ -1903,7 +1903,7 @@ func resolveConfinedWorkspaceFile(canonWS, relSlash string) (string, bool) {
 	if _, err := os.Lstat(indirectPath); err != nil {
 		return "", false
 	}
-	resolvedIndirect, err := filepath.EvalSymlinks(indirectPath)
+	resolvedIndirect, err := plugins.EvalPath(indirectPath)
 	if err != nil || !pathWithinOrEqual(canonWS, resolvedIndirect) {
 		return "", false
 	}
@@ -1911,7 +1911,7 @@ func resolveConfinedWorkspaceFile(canonWS, relSlash string) (string, bool) {
 	if _, err := os.Lstat(full); err != nil {
 		return "", false
 	}
-	resolved, err := filepath.EvalSymlinks(full)
+	resolved, err := plugins.EvalPath(full)
 	if err != nil || !pathWithinOrEqual(canonWS, resolved) {
 		return "", false
 	}

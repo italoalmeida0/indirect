@@ -315,6 +315,16 @@ func (a *mcpServerActor) run(wg *sync.WaitGroup) {
 			continue
 		default:
 		}
+		// Drain coalesced spec updates before regular inbox messages so a
+		// refresh/wake following Reconcile always sees the latest spec.
+		select {
+		case <-a.specNotify:
+			if sp, ok := a.takePendingSpec(); ok {
+				a.onUpdateSpec(sp)
+			}
+			continue
+		default:
+		}
 
 		var retryC <-chan time.Time
 		if a.retryTimer != nil {
@@ -482,9 +492,9 @@ func (a *mcpServerActor) onUpdateSpec(next mcpDesiredServer) {
 		return
 	}
 
-	// Connection config changed or newly enabled: restart connection (or wait
-	// for wake if LazyConnect).
-	if prevSig != nextSig || !wasEnabled {
+	// Connection config/secrets changed, newly enabled, or recovering from error:
+	// restart connection once cleanly (respecting LazyConnect when not woken).
+	if prevSig != nextSig || !wasEnabled || (a.status == "error" && a.clientPtr.Load() == nil && !a.connecting) {
 		a.stopRetryTimer()
 		a.retryCount = 0
 		a.disconnectCurrent()

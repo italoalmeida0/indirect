@@ -569,12 +569,12 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 	}
 
 	// Preserve existing declared variable metadata (title/description/link/secret)
-	// unless explicitly supplied in rawCfg, dropping variables that were explicitly
-	// unset AND are no longer referenced anywhere in srvCfg.
+	// unless explicitly supplied in rawCfg, keeping only variables that are still
+	// referenced in srvCfg so deleting an unconfigured ${VAR} row clears setup_needed.
 	if _, hasVars := rawCfg["variables"]; !hasVars && hasExisting && len(existingCfg.Variables) > 0 {
 		refs := collectServerVarRefs(&srvCfg)
 		for _, v := range existingCfg.Variables {
-			if unsetSet[v.Name] && !refs[v.Name] {
+			if !refs[v.Name] {
 				continue
 			}
 			srvCfg.Variables = append(srvCfg.Variables, v)
@@ -632,11 +632,10 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 			OnlyKey:       ".indirect/mcp_config.json",
 		}, replyTimeout)
 	}
+	// pluginsRefreshMsg reconciles the updated spec (with secret-aware
+	// computeConnectSig) so running servers reconnect once cleanly while
+	// lazy workspace servers are not spuriously woken.
 	_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: canonWS, Notify: true}, replyTimeout)
-	// Force running server to reconnect immediately with updated secrets/config.
-	if s.mcpSup != nil {
-		s.mcpSup.RefreshServerAsync(serverID)
-	}
 	emitRes(serverID, true, "")
 }
 
@@ -1043,8 +1042,10 @@ func (s *wsServer) onMCPSetVariables(raw map[string]any) {
 		emitRes(false, "failed to save MCP server variables: "+err.Error())
 		return
 	}
+	// pluginsRefreshMsg reconciles the updated secrets via secret-aware
+	// computeConnectSig, reconnecting active servers once cleanly while
+	// respecting LazyConnect for unwoken workspace servers.
 	_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: srv.Spec.WorkspacePath, Notify: true}, replyTimeout)
-	s.mcpSup.RefreshServerAsync(serverID)
 	emitRes(true, "")
 }
 

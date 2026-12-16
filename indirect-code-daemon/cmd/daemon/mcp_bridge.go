@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -385,27 +386,6 @@ func (h *sessionMCPHost) redactMCPErr(err error) error {
 	return fmt.Errorf("%s", msg)
 }
 
-func redactJSONValue(v any, redact func(string) string) any {
-	switch x := v.(type) {
-	case string:
-		return redact(x)
-	case []any:
-		out := make([]any, len(x))
-		for i, item := range x {
-			out[i] = redactJSONValue(item, redact)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = redactJSONValue(val, redact)
-		}
-		return out
-	default:
-		return v
-	}
-}
-
 func (h *sessionMCPHost) redactCallToolResult(res mcp.CallToolResult) mcp.CallToolResult {
 	if h == nil || h.sup == nil {
 		return res
@@ -440,11 +420,15 @@ func (h *sessionMCPHost) redactCallToolResult(res mcp.CallToolResult) mcp.CallTo
 		res.Content = blocks
 	}
 	if len(res.StructuredContent) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(res.StructuredContent))
+		dec.UseNumber()
 		var parsed any
-		if json.Unmarshal(res.StructuredContent, &parsed) == nil {
-			scrubbed := redactJSONValue(parsed, h.sup.redact)
-			if encoded, err := json.Marshal(scrubbed); err == nil {
-				res.StructuredContent = encoded
+		if err := dec.Decode(&parsed); err == nil {
+			scrubbed, changed := redactJSONValueChanged(parsed, h.sup.redact)
+			if changed {
+				if encoded, err := json.Marshal(scrubbed); err == nil {
+					res.StructuredContent = encoded
+				}
 			}
 		} else {
 			res.StructuredContent = json.RawMessage(h.sup.redact(string(res.StructuredContent)))

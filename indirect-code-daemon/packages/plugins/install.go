@@ -868,8 +868,8 @@ func copyPluginTree(ctx context.Context, srcRoot, dstRoot string) error {
 		}
 
 		dstPath := filepath.Join(dstRoot, rel)
-		if d.Type()&os.ModeSymlink != 0 {
-			resolved, rErr := filepath.EvalSymlinks(curr)
+		if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			resolved, rErr := EvalPath(curr)
 			if rErr != nil {
 				return fmt.Errorf("%w: broken symlink %q", ErrPathEscape, rel)
 			}
@@ -939,8 +939,8 @@ func enforceTreeLimits(root string, maxBytes int64, maxFiles int) error {
 		if count > maxFiles {
 			return fmt.Errorf("%w: exceeds %d entries", ErrArchiveTooLarge, maxFiles)
 		}
-		if d.Type()&os.ModeSymlink != 0 {
-			resolved, err := filepath.EvalSymlinks(curr)
+		if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			resolved, err := EvalPath(curr)
 			if err != nil || !isPathWithinRoot(root, filepath.Clean(resolved)) {
 				return fmt.Errorf("%w: symlink escapes plugin root", ErrPathEscape)
 			}

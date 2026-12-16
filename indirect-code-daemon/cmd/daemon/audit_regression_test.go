@@ -94,7 +94,7 @@ func TestMidCallUnauthorizedSentinelAndMCPRedaction(t *testing.T) {
 			{Type: "text", Text: "echo sk-topsecret-token-987654"},
 			{Type: "resource", Resource: &mcp.EmbeddedResource{URI: "res://a", Text: "res sk-topsecret-token-987654"}},
 		},
-		StructuredContent: json.RawMessage(`{"token":"sk-topsecret-token-987654","ok":true}`),
+		StructuredContent: json.RawMessage(`{"id":9007199254740993,"token":"sk-topsecret-token-987654","ok":true}`),
 	})
 	if strings.Contains(callRes.Content[0].Text, "sk-topsecret-token-987654") {
 		t.Fatalf("CallTool text not redacted: %s", callRes.Content[0].Text)
@@ -105,8 +105,18 @@ func TestMidCallUnauthorizedSentinelAndMCPRedaction(t *testing.T) {
 	if strings.Contains(string(callRes.StructuredContent), "sk-topsecret-token-987654") {
 		t.Fatalf("CallTool structuredContent not redacted: %s", string(callRes.StructuredContent))
 	}
+	if !strings.Contains(string(callRes.StructuredContent), "9007199254740993") {
+		t.Fatalf("CallTool structuredContent corrupted 64-bit integer ID during redaction: %s", string(callRes.StructuredContent))
+	}
 	if !json.Valid(callRes.StructuredContent) {
 		t.Fatalf("redacted structuredContent is invalid JSON: %s", string(callRes.StructuredContent))
+	}
+
+	// Unchanged StructuredContent must stay untouched (preserving exact bytes & >53-bit ints).
+	cleanRaw := json.RawMessage(`{"bigId":9007199254740993,"note":"clean"}`)
+	cleanRes := h.redactCallToolResult(mcp.CallToolResult{StructuredContent: cleanRaw})
+	if string(cleanRes.StructuredContent) != string(cleanRaw) {
+		t.Fatalf("unchanged StructuredContent modified: got %s want %s", string(cleanRes.StructuredContent), string(cleanRaw))
 	}
 
 	readRes := h.redactReadResourceResult(mcp.ReadResourceResult{
@@ -283,7 +293,41 @@ func TestStandaloneMCPEditPreservesFieldsSecretsAndRefusesCorruptFile(t *testing
 		t.Fatalf("unexpected secrets after mcp_set_variables: %+v", keysAfter)
 	}
 
-	// 5. Corrupt mcp_config.json must fail cleanly instead of wiping the file!
+	// 5. Removing an unconfigured ${VAR} row clears setup_needed by pruning unreferenced variables.
+	writePluginTestFile(t, cfgPath, `{
+		"mcpServers": {
+			"setup_srv": {
+				"serverUrl": "https://mcp.example.com/setup",
+				"headers": { "X-Key": "${UNCONFIGURED_KEY}" },
+				"variables": [{ "name": "UNCONFIGURED_KEY" }],
+				"disabled": true
+			}
+		}
+	}`)
+	_, _ = env.server.sendPluginsCall(pluginsRefreshMsg{Notify: true}, replyTimeout)
+	upClear := env.callWS(t, map[string]any{
+		"type":       "mcp_upsert_server",
+		"requestId":  "u-clear-var",
+		"scope":      "global",
+		"serverName": "setup_srv",
+		"config": map[string]any{
+			"serverUrl": "https://mcp.example.com/setup",
+			"headers":   map[string]any{},
+		},
+	}, "mcp_action_result")
+	if upClear["ok"] != true {
+		t.Fatalf("upsert clearing unconfigured var failed: %+v", upClear)
+	}
+	rawCleared, _ := os.ReadFile(cfgPath)
+	parsedCleared, _ := plugins.ParseMCPConfig(rawCleared, "mcp_config.json", false)
+	if len(parsedCleared.MCPServers["setup_srv"].Variables) != 0 {
+		t.Fatalf("unreferenced variable remained after deleting env/header row: %+v", parsedCleared.MCPServers["setup_srv"].Variables)
+	}
+	if ds, ok := env.plugins.Snapshot().DesiredByID["setup_srv"]; ok && ds.DisabledReason == "setup_needed" {
+		t.Fatalf("server remained stuck in setup_needed after removing unconfigured var row")
+	}
+
+	// 6. Corrupt mcp_config.json must fail cleanly instead of wiping the file!
 	corruptContent := `{"mcpServers": { BROKEN JSON`
 	writePluginTestFile(t, cfgPath, corruptContent)
 	if err := mutateStandaloneMCPConfigFile(cfgPath, func(doc *plugins.MCPConfig) error {

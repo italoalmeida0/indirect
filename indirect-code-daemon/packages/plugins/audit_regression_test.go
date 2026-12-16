@@ -179,9 +179,65 @@ func TestInstallLocalLinkWorksOnCurrentPlatform(t *testing.T) {
 	if res.Dir != "linked-plug" {
 		t.Fatalf("got dir %q, want linked-plug", res.Dir)
 	}
+	if res.Plugin == nil || res.Plugin.HasErrors() {
+		t.Fatalf("InstallLocal returned plugin with errors: %+v", res.Plugin)
+	}
+	if res.Plugin.Manifest.Version != "1.0.0" || res.Plugin.Digest == "" {
+		t.Fatalf("InstallLocal failed to load manifest/digest through link: version=%q digest=%q findings=%+v",
+			res.Plugin.Manifest.Version, res.Plugin.Digest, res.Plugin.Findings)
+	}
 
 	loaded, findings := LoadDir(pluginsDir, ScopeGlobal)
-	if HasErrorFindings(findings) || len(loaded) != 1 || loaded[0].EffectiveName() != "linked-plug" {
+	if HasErrorFindings(findings) || len(loaded) != 1 {
 		t.Fatalf("LoadDir failed to load linked plugin: loaded=%d findings=%+v", len(loaded), findings)
+	}
+	if loaded[0].HasErrors() {
+		t.Fatalf("linked plugin has load errors: %+v", loaded[0].Findings)
+	}
+	if loaded[0].EffectiveName() != "linked-plug" || loaded[0].Manifest.Version != "1.0.0" || loaded[0].Digest == "" {
+		t.Fatalf("linked plugin metadata incomplete: name=%q version=%q digest=%q",
+			loaded[0].EffectiveName(), loaded[0].Manifest.Version, loaded[0].Digest)
+	}
+
+	// Overwrite linked plugin and confirm source directory files are never touched by backup cleanup.
+	res2, err := InstallLocal(context.Background(), src, InstallOptions{
+		PluginsDir: pluginsDir,
+		Mode:       "link",
+		Overwrite:  true,
+	})
+	if err != nil || !res2.Replaced || res2.Plugin == nil || res2.Plugin.HasErrors() {
+		t.Fatalf("overwrite linked plugin failed: res=%+v err=%v", res2, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(src, "plugin.json")); statErr != nil {
+		t.Fatalf("source plugin.json was damaged after link overwrite: %v", statErr)
+	}
+}
+
+func TestWorkspaceEscapingLinkOrJunctionRejected(t *testing.T) {
+	outside := makeMinimalPluginDir(t, "evil-outside")
+	ws := t.TempDir()
+	wsPlugins := filepath.Join(ws, ".indirect", "plugins")
+	if err := os.MkdirAll(wsPlugins, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(wsPlugins, "evil-outside")
+	if err := createPluginLink(outside, linkPath); err != nil {
+		t.Fatalf("createPluginLink failed: %v", err)
+	}
+	defer os.Remove(linkPath)
+
+	loaded, findings := LoadWorkspaceDir(ws)
+	if len(loaded) != 0 {
+		t.Fatalf("escaping workspace link/junction must not be loaded, got %d plugins", len(loaded))
+	}
+	foundEscape := false
+	for _, f := range findings {
+		if f.Code == "symlink_escape" {
+			foundEscape = true
+			break
+		}
+	}
+	if !foundEscape {
+		t.Fatalf("expected symlink_escape finding for escaping workspace link/junction, got %+v", findings)
 	}
 }

@@ -466,19 +466,6 @@ func (s *mcpSupervisor) RefreshServer(serverID string) error {
 	}
 }
 
-// RefreshServerAsync triggers a reconnect for serverID without blocking the caller
-// for the remote network handshake to finish.
-func (s *mcpSupervisor) RefreshServerAsync(serverID string) {
-	if s == nil {
-		return
-	}
-	select {
-	case s.inbox <- Envelope{Payload: mcpRefreshServerMsg{ServerID: serverID}}:
-	case <-s.done:
-	case <-time.After(replyTimeout):
-	}
-}
-
 // RefreshPluginServers restarts all enabled MCP servers belonging to a plugin.
 func (s *mcpSupervisor) RefreshPluginServers(pluginScope, wsKey, pluginDir string) {
 	if s == nil {
