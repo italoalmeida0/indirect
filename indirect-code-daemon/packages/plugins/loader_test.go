@@ -186,13 +186,26 @@ func TestLoadLogoSecurityAndValidation(t *testing.T) {
 		t.Fatalf("valid svg failed: mime=%q err=%v", mime, err)
 	}
 
-	// Dangerous SVGs (DOCTYPE, ENTITY, script, event handler, oversized)
+	// Dangerous SVGs (DOCTYPE, ENTITY, ProcInst, active elements, obfuscated URIs, external refs, oversized)
 	badSVGs := map[string][]byte{
-		"doctype.svg": []byte(`<!DOCTYPE svg [<!ENTITY x "a">]><svg/>`),
-		"script.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`),
-		"onload.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`),
-		"nonroot.svg": []byte(`<html><body>hi</body></html>`),
-		"big.svg":     []byte(`<svg>` + strings.Repeat("a", MaxLogoSVGBytes) + `</svg>`),
+		"doctype.svg":    []byte(`<!DOCTYPE svg [<!ENTITY x "a">]><svg/>`),
+		"procinst.svg":   []byte(`<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>`),
+		"script.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`),
+		"onload.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`),
+		"animate.svg":    []byte(`<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="href" values="a;javascript:alert(1)"/></svg>`),
+		"set.svg":        []byte(`<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="onbegin" to="alert(1)"/></svg>`),
+		"iframe.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><iframe src="https://evil.example"/></svg>`),
+		"embed.svg":      []byte(`<svg xmlns="http://www.w3.org/2000/svg"><embed src="https://evil.example/x"/></svg>`),
+		"object.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><object data="https://evil.example/x"/></svg>`),
+		"styletag.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(https://evil.example/a.css);</style></svg>`),
+		"obfjs.svg":      []byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="java&#x09;script:alert(1)"/></svg>`),
+		"semidata.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="foo;data:text/html,hi"/></svg>`),
+		"exthref.svg":    []byte(`<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/track.png"/></svg>`),
+		"xlinkext.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="//evil.example/a.svg#x"/></svg>`),
+		"styleurl.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://evil.example/a)"/></svg>`),
+		"extcssurl.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.example/a)"/></svg>`),
+		"nonroot.svg":    []byte(`<html><body>hi</body></html>`),
+		"big.svg":        []byte(`<svg>` + strings.Repeat("a", MaxLogoSVGBytes) + `</svg>`),
 	}
 	for name, body := range badSVGs {
 		if err := os.WriteFile(filepath.Join(assets, name), body, 0o644); err != nil {
@@ -203,9 +216,82 @@ func TestLoadLogoSecurityAndValidation(t *testing.T) {
 		}
 	}
 
+	// Valid SVG with <?xml?> declaration and internal fragment fill="url(#grad)" is allowed.
+	gradSVG := []byte(`<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="grad"/></defs><rect fill="url(#grad)"/></svg>`)
+	if err := os.WriteFile(filepath.Join(assets, "grad.svg"), gradSVG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if mime, _, err := LoadLogo(root, "assets/grad.svg"); err != nil || mime != "image/svg+xml" {
+		t.Fatalf("expected valid gradient SVG to pass, got mime=%q err=%v", mime, err)
+	}
+
 	// Traversal rejected
 	if _, _, err := LoadLogo(root, "../outside.png"); err == nil {
 		t.Fatal("expected traversal path to be rejected")
+	}
+}
+
+func TestLoadWorkspaceDirAndSymlinkEscape(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	createSamplePlugin(t, outside, "outside-leak")
+	createSamplePlugin(t, filepath.Join(ws, ".indirect", "plugins", "good"), "good-ws")
+
+	// Valid workspace plugin loads cleanly
+	loaded, dirFinds := LoadWorkspaceDir(ws)
+	if len(dirFinds) != 0 || len(loaded) != 1 || loaded[0].Scope != ScopeWorkspace || loaded[0].EffectiveName() != "good-ws" {
+		t.Fatalf("LoadWorkspaceDir valid: loaded=%+v finds=%+v", loaded, dirFinds)
+	}
+
+	// Escaping symlink inside .indirect/plugins/ must be rejected before calling LoadPlugin
+	escapeLink := filepath.Join(ws, ".indirect", "plugins", "leak")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Skipf("symlinks unavailable in this environment: %v", err)
+	}
+	loaded2, dirFinds2 := LoadWorkspaceDir(ws)
+	if len(loaded2) != 1 {
+		t.Fatalf("escaping symlink must not be loaded as plugin, got %d plugins", len(loaded2))
+	}
+	sawEscape := false
+	for _, f := range dirFinds2 {
+		if f.Severity == SeverityError && f.Code == "symlink_escape" && f.File == "leak" {
+			sawEscape = true
+		}
+	}
+	if !sawEscape {
+		t.Fatalf("expected symlink_escape Error finding for workspace plugin symlink, got %+v", dirFinds2)
+	}
+}
+
+func TestValidateDirCapsRuleFileSize(t *testing.T) {
+	root := t.TempDir()
+	createSamplePlugin(t, root, "rule-cap")
+
+	// 30 KB (> 24 KB warn, < 1 MiB hard cap) -> warning only, no error
+	if err := os.WriteFile(filepath.Join(root, "rules", "AGENTS.md"), bytes.Repeat([]byte("a"), 30_000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, findings := ValidateDir(root, true)
+	if HasErrorFindings(findings) {
+		t.Fatalf("30 KB rule file should warn, not error: %+v", findings)
+	}
+	sawWarn := false
+	for _, f := range findings {
+		if f.Severity == SeverityWarning && f.Code == "rule_file_truncated" {
+			sawWarn = true
+		}
+	}
+	if !sawWarn {
+		t.Fatalf("expected rule_file_truncated warning, got %+v", findings)
+	}
+
+	// > 1 MiB -> Error finding (bounded read prevents OOM)
+	if err := os.WriteFile(filepath.Join(root, "rules", "AGENTS.md"), bytes.Repeat([]byte("b"), maxValidateRuleFileBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, findings2 := ValidateDir(root, true)
+	if !HasErrorFindings(findings2) {
+		t.Fatalf("expected oversized (>1 MiB) rule file to produce an Error finding, got %+v", findings2)
 	}
 }
 

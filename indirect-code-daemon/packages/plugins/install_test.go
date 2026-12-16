@@ -74,13 +74,14 @@ func TestInstallLocalCopyDryRunAndOverwrite(t *testing.T) {
 		t.Fatalf("expected ErrPluginExists, got %v", err)
 	}
 
-	// Overwrite swaps atomically.
+	// Overwrite swaps atomically and honors optional Scope.
 	res2, err := InstallLocal(context.Background(), src, InstallOptions{
 		PluginsDir: dest,
+		Scope:      ScopeWorkspace,
 		Overwrite:  true,
 	})
-	if err != nil || !res2.Replaced {
-		t.Fatalf("expected Overwrite to succeed with Replaced=true, got res=%+v err=%v", res2, err)
+	if err != nil || !res2.Replaced || res2.Plugin == nil || res2.Plugin.Scope != ScopeWorkspace {
+		t.Fatalf("expected Overwrite to succeed with Replaced=true and Scope=workspace, got res=%+v err=%v", res2, err)
 	}
 }
 
@@ -205,6 +206,28 @@ func TestValidateGitURLAndRef(t *testing.T) {
 		"--upload-pack=evil",
 		"-c core.hooksPath=/tmp",
 		"https://github.com/org/plugin\n--evil",
+		// Embedded credentials
+		"https://user:pass@github.com/org/plugin.git",
+		"https://ghp_secret@github.com/org/plugin.git",
+		// Loopback / unspecified / non-canonical IP literals
+		"https://localhost/org/plugin.git",
+		"https://foo.localhost/org/plugin.git",
+		"https://127.0.0.1/org/plugin.git",
+		"https://[::1]/org/plugin.git",
+		"https://0.0.0.0/org/plugin.git",
+		"https://2130706433/org/plugin.git",
+		"https://0x7f000001/org/plugin.git",
+		"https://0177.0.0.1/org/plugin.git",
+		// Cloud metadata / link-local / IPv6 transition
+		"https://169.254.169.254/latest/meta-data",
+		"https://169.254.170.2/v2/credentials",
+		"https://100.100.100.200/latest/meta-data",
+		"https://[fd00:ec2::254]/latest/meta-data",
+		"https://[fe80::1]/org/plugin.git",
+		"https://[64:ff9b::169.254.169.254]/latest",
+		"https://metadata.google.internal/computeMetadata",
+		"https://metadata/org/plugin.git",
+		"https://instance-data/org/plugin.git",
 	}
 	for _, u := range invalidURLs {
 		if _, err := ValidateGitURL(u); err == nil {

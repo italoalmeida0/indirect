@@ -1055,7 +1055,7 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				}
 			}
 		}
-		ev, explicitAllow := EvaluateExecArgv(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules)
+		ev, explicitAllow := EvaluateExecArgvWithExtraRO(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots)
 		if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
 			toolAllowed := false
 			if req.Command != "exec_script" {

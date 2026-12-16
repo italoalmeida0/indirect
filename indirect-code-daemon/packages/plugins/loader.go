@@ -49,12 +49,30 @@ var defaultLogoCandidates = []string{
 
 // LoadDir performs a 1-level scan of pluginsDir/<dir>/, loading every candidate
 // Indirect Code plugin directory in sorted order. Hidden directories (including
-// .staging-* and .backup-*) are skipped. Duplicate logical plugin names within
-// the same directory scope mark the later directory (lexicographically) with an
-// Error finding so collisions are deterministic.
+// .staging-* and .backup-*) are skipped. When scope is ScopeWorkspace, symlinks
+// that are broken or resolve outside pluginsDir are rejected before calling
+// LoadPlugin so untrusted repositories cannot walk external directories.
+// Duplicate logical plugin names within the same directory scope mark the later
+// directory (lexicographically) with an Error finding so collisions are deterministic.
 func LoadDir(pluginsDir, scope string) ([]*Plugin, []ValidationFinding) {
 	if strings.TrimSpace(pluginsDir) == "" {
 		return nil, nil
+	}
+	var canonPluginsDir string
+	if scope == ScopeWorkspace {
+		var err error
+		canonPluginsDir, err = canonicalRootDir(pluginsDir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil
+			}
+			return nil, []ValidationFinding{{
+				Severity: SeverityError,
+				Code:     "read_plugins_dir",
+				File:     pluginsDir,
+				Message:  fmt.Sprintf("failed to resolve workspace plugins directory: %v", err),
+			}}
+		}
 	}
 	entries, err := os.ReadDir(pluginsDir)
 	if err != nil {
@@ -83,8 +101,30 @@ func LoadDir(pluginsDir, scope string) ([]*Plugin, []ValidationFinding) {
 			continue
 		}
 		fullPath := filepath.Join(pluginsDir, name)
+		isSymlink := entry.Type()&os.ModeSymlink != 0
+		if scope == ScopeWorkspace && isSymlink {
+			resolved, rErr := filepath.EvalSymlinks(fullPath)
+			if rErr != nil {
+				dirFinds = append(dirFinds, ValidationFinding{
+					Severity: SeverityError,
+					Code:     "broken_symlink",
+					File:     name,
+					Message:  fmt.Sprintf("workspace plugin symlink %q is broken: %v", name, rErr),
+				})
+				continue
+			}
+			if !isPathWithinRoot(canonPluginsDir, filepath.Clean(resolved)) {
+				dirFinds = append(dirFinds, ValidationFinding{
+					Severity: SeverityError,
+					Code:     "symlink_escape",
+					File:     name,
+					Message:  fmt.Sprintf("workspace plugin symlink %q resolves outside %s", name, pluginsDir),
+				})
+				continue
+			}
+		}
 		isDir := entry.IsDir()
-		if !isDir && entry.Type()&os.ModeSymlink != 0 {
+		if !isDir && isSymlink {
 			if st, statErr := os.Stat(fullPath); statErr == nil && st.IsDir() {
 				isDir = true
 			}
@@ -120,6 +160,54 @@ func LoadDir(pluginsDir, scope string) ([]*Plugin, []ValidationFinding) {
 	}
 
 	return out, dirFinds
+}
+
+// LoadWorkspaceDir discovers workspace plugins under <workspaceRoot>/.indirect/plugins/
+// while verifying that both .indirect and .indirect/plugins resolve strictly inside
+// canonical workspaceRoot (rejecting escaping symlinks before scanning).
+func LoadWorkspaceDir(workspaceRoot string) ([]*Plugin, []ValidationFinding) {
+	if strings.TrimSpace(workspaceRoot) == "" {
+		return nil, nil
+	}
+	canonWS, err := canonicalRootDir(workspaceRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, []ValidationFinding{{
+			Severity: SeverityError,
+			Code:     "invalid_workspace",
+			File:     workspaceRoot,
+			Message:  fmt.Sprintf("failed to resolve workspace root: %v", err),
+		}}
+	}
+	if _, err := os.Lstat(filepath.Join(canonWS, ".indirect")); os.IsNotExist(err) {
+		return nil, nil
+	}
+	if _, err := resolveConfinedPath(canonWS, ".indirect"); err != nil {
+		return nil, []ValidationFinding{{
+			Severity: SeverityError,
+			Code:     "symlink_escape",
+			File:     ".indirect",
+			Message:  fmt.Sprintf(".indirect escapes workspace root: %v", err),
+		}}
+	}
+	pluginsPath, err := resolveConfinedPath(canonWS, ".indirect/plugins")
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, []ValidationFinding{{
+			Severity: SeverityError,
+			Code:     "symlink_escape",
+			File:     ".indirect/plugins",
+			Message:  fmt.Sprintf(".indirect/plugins escapes workspace root: %v", err),
+		}}
+	}
+	if !isDirStat(pluginsPath) {
+		return nil, nil
+	}
+	return LoadDir(pluginsPath, ScopeWorkspace)
 }
 
 // LoadPlugin loads and parses a single Indirect Code plugin directory using the
@@ -661,6 +749,10 @@ func validateSVGBytes(data []byte) error {
 		switch t := tok.(type) {
 		case xml.Directive:
 			return fmt.Errorf("SVG XML directives (DOCTYPE/ENTITY) are forbidden")
+		case xml.ProcInst:
+			if !strings.EqualFold(strings.TrimSpace(t.Target), "xml") {
+				return fmt.Errorf("SVG processing instruction <?%s?> is forbidden", t.Target)
+			}
 		case xml.StartElement:
 			tag := strings.ToLower(t.Name.Local)
 			if !sawRoot {
@@ -669,17 +761,32 @@ func validateSVGBytes(data []byte) error {
 				}
 				sawRoot = true
 			}
-			if tag == "script" || tag == "foreignobject" {
+			switch tag {
+			case "script", "foreignobject", "iframe", "embed", "object",
+				"animate", "set", "animatemotion", "animatetransform",
+				"handler", "listener", "style":
 				return fmt.Errorf("SVG element <%s> is forbidden", t.Name.Local)
 			}
 			for _, attr := range t.Attr {
 				aname := strings.ToLower(attr.Name.Local)
-				aval := strings.ToLower(strings.TrimSpace(attr.Value))
 				if strings.HasPrefix(aname, "on") {
 					return fmt.Errorf("SVG event handler attribute %q is forbidden", attr.Name.Local)
 				}
-				if strings.HasPrefix(aval, "javascript:") || strings.HasPrefix(aval, "vbscript:") {
-					return fmt.Errorf("SVG attribute %q contains forbidden script URI", attr.Name.Local)
+				compact := strings.ToLower(stripASCIIWhitespaceAndControls(attr.Value))
+				if hasForbiddenSVGURI(compact) {
+					return fmt.Errorf("SVG attribute %q contains forbidden script/data URI", attr.Name.Local)
+				}
+				if aname == "href" || aname == "src" || strings.HasSuffix(aname, ":href") {
+					if strings.HasPrefix(compact, "http://") || strings.HasPrefix(compact, "https://") || strings.HasPrefix(compact, "//") {
+						return fmt.Errorf("SVG attribute %q must not reference external URLs", attr.Name.Local)
+					}
+				}
+				if aname == "style" {
+					if strings.Contains(compact, "url(") || strings.Contains(compact, "@import") || strings.Contains(compact, "expression(") {
+						return fmt.Errorf("SVG style attribute contains forbidden url()/@import/expression()")
+					}
+				} else if hasExternalOrUnsafeCSSURL(compact) {
+					return fmt.Errorf("SVG attribute %q contains non-fragment url() reference", attr.Name.Local)
 				}
 			}
 		}
@@ -688,6 +795,49 @@ func validateSVGBytes(data []byte) error {
 		return fmt.Errorf("SVG contains no root <svg> element")
 	}
 	return nil
+}
+
+func stripASCIIWhitespaceAndControls(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func hasForbiddenSVGURI(compactLower string) bool {
+	if strings.Contains(compactLower, "javascript:") || strings.Contains(compactLower, "vbscript:") {
+		return true
+	}
+	for _, seg := range strings.Split(compactLower, ";") {
+		if strings.HasPrefix(seg, "javascript:") || strings.HasPrefix(seg, "vbscript:") || strings.HasPrefix(seg, "data:") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasExternalOrUnsafeCSSURL permits internal fragment refs like fill="url(#grad)"
+// while rejecting url(http://...), url(https://...), url(//...), url(data:...), etc.
+func hasExternalOrUnsafeCSSURL(compactLower string) bool {
+	rem := compactLower
+	for {
+		idx := strings.Index(rem, "url(")
+		if idx < 0 {
+			return false
+		}
+		after := rem[idx+4:]
+		after = strings.TrimLeft(after, `"'`)
+		if !strings.HasPrefix(after, "#") {
+			return true
+		}
+		rem = after
+	}
 }
 
 func canonicalRootDir(root string) (string, error) {

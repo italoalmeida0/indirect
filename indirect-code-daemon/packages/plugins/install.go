@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -45,6 +46,7 @@ var (
 // InstallOptions controls plugin staging, validation, and atomic commit.
 type InstallOptions struct {
 	PluginsDir string        // destination plugins directory (required)
+	Scope      string        // optional plugin scope ("global" default, or "workspace")
 	Dir        string        // optional explicit install directory ID
 	Mode       string        // for InstallLocal: "copy" (default) or "link"
 	Ref        string        // for InstallGit: optional branch/tag/commit
@@ -163,7 +165,7 @@ func InstallLocal(ctx context.Context, srcPath string, opts InstallOptions) (*In
 		}
 		res.TargetPath = targetPath
 		res.Replaced = replaced
-		res.Plugin = LoadPlugin(targetPath, ScopeGlobal, opts.Strict)
+		res.Plugin = LoadPlugin(targetPath, effectiveInstallScope(opts.Scope), opts.Strict)
 		return res, nil
 	}
 
@@ -375,7 +377,8 @@ var (
 )
 
 // ValidateGitURL enforces that a plugin Git source URL is strictly https://,
-// does not start with '-', has a valid host, and contains no control chars.
+// does not start with '-', contains no embedded credentials (u.User), has a
+// valid non-loopback/non-link-local/non-metadata host, and has no control chars.
 func ValidateGitURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -394,10 +397,133 @@ func ValidateGitURL(raw string) (string, error) {
 	if !strings.EqualFold(u.Scheme, "https") {
 		return "", fmt.Errorf("%w: only https:// repositories are allowed (got %q)", ErrInvalidGitSource, u.Scheme)
 	}
-	if u.Host == "" || u.Hostname() == "" {
+	if u.User != nil {
+		return "", fmt.Errorf("%w: embedded credentials in git URL are not allowed", ErrInvalidGitSource)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if u.Host == "" || host == "" {
 		return "", fmt.Errorf("%w: repository URL missing host", ErrInvalidGitSource)
 	}
+	if err := validateGitRemoteHost(host); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidGitSource, err)
+	}
 	return s, nil
+}
+
+func validateGitRemoteHost(rawHost string) error {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	if h == "" {
+		return fmt.Errorf("empty host")
+	}
+	// Reject loopback and cloud instance metadata hostnames.
+	switch h {
+	case "localhost", "metadata", "metadata.google.internal", "instance-data":
+		return fmt.Errorf("host %q is blocked", rawHost)
+	}
+	if strings.HasSuffix(h, ".localhost") {
+		return fmt.Errorf("loopback host %q is blocked", rawHost)
+	}
+	// Reject non-canonical integer/hex/octal IPv4 literals (e.g. 2130706433, 0x7f000001, 0177.0.0.1).
+	if isNonCanonicalGitIPHost(h) {
+		return fmt.Errorf("non-canonical IP literal %q is blocked", rawHost)
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		if isBlockedGitAddr(addr) {
+			return fmt.Errorf("loopback, link-local, or metadata address %q is blocked", rawHost)
+		}
+	}
+	return nil
+}
+
+func isBlockedGitAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+		return true
+	}
+	if addr.Is4() {
+		b := addr.As4()
+		// 127.0.0.0/8, 0.0.0.0/8, 169.254.0.0/16 (incl. 169.254.169.254), 100.100.100.200 (Alibaba IMDS)
+		if b[0] == 127 || b[0] == 0 || (b[0] == 169 && b[1] == 254) {
+			return true
+		}
+		if b[0] == 100 && b[1] == 100 && b[2] == 100 && b[3] == 200 {
+			return true
+		}
+		return false
+	}
+	b := addr.As16()
+	// AWS IPv6 IMDS fd00:ec2::254
+	if addr == netip.MustParseAddr("fd00:ec2::254") {
+		return true
+	}
+	// IPv6 transition prefixes embedding IPv4: NAT64 (64:ff9b::/96), deprecated ::/96, 6to4 (2002::/16)
+	if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b &&
+		b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+		b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 {
+		v4 := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+		return isBlockedGitAddr(v4)
+	}
+	if b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
+		b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+		b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 {
+		v4 := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+		return isBlockedGitAddr(v4)
+	}
+	if b[0] == 0x20 && b[1] == 0x02 {
+		v4 := netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})
+		return isBlockedGitAddr(v4)
+	}
+	return false
+}
+
+func isNonCanonicalGitIPHost(h string) bool {
+	if h == "" || strings.Contains(h, ":") {
+		return false
+	}
+	// Single numeric/hex token (e.g. 2130706433, 0x7f000001)
+	if strings.HasPrefix(h, "0x") {
+		for _, r := range h[2:] {
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+				return false
+			}
+		}
+		return len(h) > 2
+	}
+	parts := strings.Split(h, ".")
+	allNumeric := true
+	hasWeirdPart := false
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		if strings.HasPrefix(p, "0x") && len(p) > 2 {
+			for _, r := range p[2:] {
+				if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+					allNumeric = false
+					break
+				}
+			}
+			hasWeirdPart = true
+			continue
+		}
+		for _, r := range p {
+			if r < '0' || r > '9' {
+				allNumeric = false
+				break
+			}
+		}
+		if !allNumeric {
+			break
+		}
+		if len(p) > 1 && p[0] == '0' {
+			hasWeirdPart = true
+		}
+	}
+	if !allNumeric {
+		return false
+	}
+	// Purely numeric host with != 4 dotted parts (e.g. 127.1, 2130706433) or hex/leading-zero octets.
+	return len(parts) != 4 || hasWeirdPart
 }
 
 // ValidateGitRef rejects leading dashes, control characters, and traversal in git refs.
@@ -872,8 +998,17 @@ func validateAndCommitStaged(payloadDir, fallbackDir string, opts InstallOptions
 	}
 	res.TargetPath = targetPath
 	res.Replaced = replaced
-	res.Plugin = LoadPlugin(targetPath, ScopeGlobal, opts.Strict)
+	res.Plugin = LoadPlugin(targetPath, effectiveInstallScope(opts.Scope), opts.Strict)
 	return res, nil
+}
+
+func effectiveInstallScope(scope string) string {
+	switch strings.TrimSpace(scope) {
+	case ScopeWorkspace, ScopeBuiltin, ScopeGlobal:
+		return strings.TrimSpace(scope)
+	default:
+		return ScopeGlobal
+	}
 }
 
 func resolveInstallDir(explicit string, p *Plugin, fallback string) (string, error) {

@@ -21,6 +21,23 @@ func EvaluateShellCommand(
 	projectReadOnly bool,
 	rules []PermissionRule,
 ) PolicyEvaluation {
+	return EvaluateShellCommandWithExtraRO(cmd, cwd, workspace, brainDir, accessMode, projectReadOnly, rules, nil)
+}
+
+// EvaluateShellCommandWithExtraRO is EvaluateShellCommand with optional
+// strictly read-only extra roots (e.g. <daemonRoot>/mcp/ for lazy MCP schemas):
+// reads confined inside extraReadOnlyRoots are allowed (unless explicitly
+// denied/asked), while writes and escaping symlinks are hard-denied in ALL modes.
+func EvaluateShellCommandWithExtraRO(
+	cmd string,
+	cwd string,
+	workspace string,
+	brainDir string,
+	accessMode string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	extraReadOnlyRoots []string,
+) PolicyEvaluation {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
 		if accessMode == "ask" {
@@ -62,12 +79,13 @@ func EvaluateShellCommand(
 	}
 
 	st := &shellWalkState{
-		cwd:             nonEmpty(cwd, workspace),
-		workspace:       workspace,
-		brainDir:        brainDir,
-		accessMode:      accessMode,
-		projectReadOnly: projectReadOnly,
-		rules:           rules,
+		cwd:                nonEmpty(cwd, workspace),
+		workspace:          workspace,
+		brainDir:           brainDir,
+		accessMode:         accessMode,
+		projectReadOnly:    projectReadOnly,
+		rules:              rules,
+		extraReadOnlyRoots: extraReadOnlyRoots,
 	}
 	st.walkStmts(prog.Stmts)
 
@@ -173,6 +191,7 @@ type shellWalkState struct {
 	accessMode         string
 	projectReadOnly    bool
 	rules              []PermissionRule
+	extraReadOnlyRoots []string
 	deny               *PolicyEvaluation
 	asks               []PolicyEvaluation
 	callGrants         []PermissionRule
@@ -480,7 +499,7 @@ func (s *shellWalkState) checkRedirect(r *syntax.Redirect) {
 		capKind = "fs_read"
 	}
 	resolved := resolvePath(s.cwd, expandHomePrefix(lit))
-	ev := evaluateFSCheck(capKind, "", resolved, lit, s.accessMode, s.workspace, s.brainDir, s.projectReadOnly, s.rules)
+	ev := EvaluateFSCheckWithReadOnly(capKind, "", resolved, lit, s.accessMode, s.workspace, s.brainDir, s.projectReadOnly, s.rules, s.extraReadOnlyRoots)
 	if ev.Verdict != VerdictAllow {
 		s.recordEval(ev, false)
 	}
@@ -567,7 +586,7 @@ func (s *shellWalkState) evalCall(argv []string, dynamic []bool) {
 			// bare `cd` goes to $HOME (outside workspace!)
 			home := userHomeOrEmpty()
 			if home != "" {
-				ev := evaluateFSCheck("fs_read", "", home, "~", s.accessMode, s.workspace, s.brainDir, s.projectReadOnly, s.rules)
+				ev := EvaluateFSCheckWithReadOnly("fs_read", "", home, "~", s.accessMode, s.workspace, s.brainDir, s.projectReadOnly, s.rules, s.extraReadOnlyRoots)
 				s.recordEval(ev, false)
 			}
 			return
@@ -578,7 +597,7 @@ func (s *shellWalkState) evalCall(argv []string, dynamic []bool) {
 		}
 		if idx < len(dynamic) && !dynamic[idx] && argv[idx] != "-" {
 			targetDir := resolvePath(s.cwd, expandHomePrefix(argv[idx]))
-			ev := evaluateFSCheck("fs_read", "", targetDir, argv[idx], s.accessMode, s.workspace, s.brainDir, s.projectReadOnly, s.rules)
+			ev := EvaluateFSCheckWithReadOnly("fs_read", "", targetDir, argv[idx], s.accessMode, s.workspace, s.brainDir, s.projectReadOnly, s.rules, s.extraReadOnlyRoots)
 			if ev.Verdict != VerdictAllow {
 				s.recordEval(ev, false)
 				return
@@ -593,7 +612,7 @@ func (s *shellWalkState) evalCall(argv []string, dynamic []bool) {
 
 	s.callCount++
 	s.callArgvs = append(s.callArgvs, argv)
-	ev, explicitAllow := EvaluateExecArgv(argv, dynamic, s.cwd, s.workspace, s.brainDir, s.accessMode, s.projectReadOnly, s.rules)
+	ev, explicitAllow := EvaluateExecArgvWithExtraRO(argv, dynamic, s.cwd, s.workspace, s.brainDir, s.accessMode, s.projectReadOnly, s.rules, s.extraReadOnlyRoots)
 	s.recordEval(ev, explicitAllow)
 }
 
@@ -611,7 +630,23 @@ func EvaluateExecArgv(
 	projectReadOnly bool,
 	rules []PermissionRule,
 ) (PolicyEvaluation, bool) {
-	ev, explicit := evaluateExecArgvCore(argv, dynamic, cwd, workspace, brainDir, accessMode, projectReadOnly, rules)
+	return EvaluateExecArgvWithExtraRO(argv, dynamic, cwd, workspace, brainDir, accessMode, projectReadOnly, rules, nil)
+}
+
+// EvaluateExecArgvWithExtraRO is EvaluateExecArgv with optional strictly
+// read-only extra roots (e.g. <daemonRoot>/mcp/).
+func EvaluateExecArgvWithExtraRO(
+	argv []string,
+	dynamic []bool,
+	cwd string,
+	workspace string,
+	brainDir string,
+	accessMode string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	extraReadOnlyRoots []string,
+) (PolicyEvaluation, bool) {
+	ev, explicit := evaluateExecArgvCore(argv, dynamic, cwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots)
 	return ev, explicit
 }
 
@@ -624,6 +659,7 @@ func evaluateExecArgvCore(
 	accessMode string,
 	projectReadOnly bool,
 	rules []PermissionRule,
+	extraReadOnlyRoots []string,
 ) (PolicyEvaluation, bool) {
 	if len(argv) == 0 {
 		return PolicyEvaluation{Verdict: VerdictAllow}, false
@@ -665,7 +701,7 @@ func evaluateExecArgvCore(
 		// Inspect static words inside `env -S` for ProjectReadOnly or explicit deny rules first.
 		splitWords := strings.Fields(envWrap.splitValue)
 		if len(splitWords) > 0 {
-			subEv, _ := evaluateExecArgvCore(splitWords, nil, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules)
+			subEv, _ := evaluateExecArgvCore(splitWords, nil, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots)
 			if subEv.Verdict == VerdictDeny {
 				return subEv, false
 			}
@@ -679,7 +715,7 @@ func evaluateExecArgvCore(
 	}
 	if envWrap.chdir != "" && accessMode != "full" {
 		resolvedDir := resolvePath(effectiveCwd, expandHomePrefix(envWrap.chdir))
-		ev := evaluateFSCheck("fs_read", "", resolvedDir, envWrap.chdir, "auto", workspace, brainDir, projectReadOnly, rules)
+		ev := EvaluateFSCheckWithReadOnly("fs_read", "", resolvedDir, envWrap.chdir, "auto", workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 		if ev.Verdict != VerdictAllow {
 			return ev, false
 		}
@@ -712,7 +748,7 @@ func evaluateExecArgvCore(
 	// one-shot approval before spawning a subshell binary outside full mode!
 	if isShellInterpreterBinary(bin) {
 		if script, ok := extractShellDashC(bin, innerArgv[1:], innerDynOffset(innerDyn, 1)); ok {
-			sub := EvaluateShellCommand(script, effectiveCwd, workspace, brainDir, "auto", projectReadOnly, rules)
+			sub := EvaluateShellCommandWithExtraRO(script, effectiveCwd, workspace, brainDir, "auto", projectReadOnly, rules, extraReadOnlyRoots)
 			if sub.Verdict == VerdictDeny {
 				return sub, false
 			}
@@ -783,11 +819,12 @@ func evaluateExecArgvCore(
 	}
 
 	// 4. Full mode allows everything not explicitly denied above — except cloud
-	// metadata SSRF (via curl/wget or direct network tools) and ProjectReadOnly
-	// output writes, which stay hard-blocked in every mode.
+	// metadata SSRF (via curl/wget or direct network tools), ProjectReadOnly
+	// output writes, and extraReadOnlyRoots write/symlink-escape violations,
+	// which stay hard-blocked in every mode.
 	if accessMode == "full" {
 		if bin == "curl" || bin == "wget" {
-			ev, _ := evalCurlWgetCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, true)
+			ev, _ := evalCurlWgetCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, true, extraReadOnlyRoots)
 			if ev.Verdict == VerdictDeny {
 				return ev, false
 			}
@@ -800,6 +837,22 @@ func evaluateExecArgvCore(
 					Reason:     fmt.Sprintf("Cloud metadata endpoint %q is blocked", metaHost),
 				},
 			}, false
+		}
+		if len(extraReadOnlyRoots) > 0 {
+			switch bin {
+			case "rm", "rmdir", "del", "shred":
+				if ev := evalRmCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots); ev.Verdict == VerdictDeny {
+					return ev, false
+				}
+			case "git":
+				if ev, _ := evalGitCommand(innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, true, extraReadOnlyRoots); ev.Verdict == VerdictDeny {
+					return ev, false
+				}
+			default:
+				if pathDeny := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, "full", projectReadOnly, rules, commandWritesPaths(bin, innerArgv[1:]), extraReadOnlyRoots); pathDeny != nil && pathDeny.Verdict == VerdictDeny {
+					return *pathDeny, false
+				}
+			}
 		}
 		return PolicyEvaluation{Verdict: VerdictAllow}, true
 	}
@@ -823,7 +876,7 @@ func evaluateExecArgvCore(
 	// masquerade as a trusted system binary (`git`, `go`, `ls`, etc.)!
 	if isLocalNonSystemBin {
 		if explicitExecAllowed {
-			if pathAsk := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, true); pathAsk != nil {
+			if pathAsk := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, true, extraReadOnlyRoots); pathAsk != nil {
 				return stripIfWrapped(*pathAsk, false)
 			}
 			return PolicyEvaluation{
@@ -875,15 +928,15 @@ func evaluateExecArgvCore(
 	// 7. Inspect specific high-signal commands (rm, git, curl/wget, kill).
 	switch bin {
 	case "rm", "rmdir", "del", "shred":
-		ev := evalRmCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules)
+		ev := evalRmCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots)
 		return stripIfWrapped(ev, ev.Verdict == VerdictAllow && explicitExecAllowed)
 
 	case "git":
-		ev, exp := evalGitCommand(innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, explicitExecAllowed)
+		ev, exp := evalGitCommand(innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, explicitExecAllowed, extraReadOnlyRoots)
 		return stripIfWrapped(ev, exp)
 
 	case "curl", "wget":
-		ev, exp := evalCurlWgetCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, explicitExecAllowed)
+		ev, exp := evalCurlWgetCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, explicitExecAllowed, extraReadOnlyRoots)
 		return stripIfWrapped(ev, exp)
 
 	case "kill", "pkill", "killall", "taskkill":
@@ -896,7 +949,7 @@ func evaluateExecArgvCore(
 	// 8. If an explicit exec allow rule matched, still verify literal path arguments don't escape
 	// workspace without a path rule!
 	if explicitExecAllowed {
-		if pathAsk := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, commandWritesPaths(bin, innerArgv[1:])); pathAsk != nil {
+		if pathAsk := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, commandWritesPaths(bin, innerArgv[1:]), extraReadOnlyRoots); pathAsk != nil {
 			return stripIfWrapped(*pathAsk, false)
 		}
 		return PolicyEvaluation{
@@ -937,7 +990,7 @@ func evaluateExecArgvCore(
 	}
 
 	// 10. Even for safe commands (`cat`, `cp`, `sed`, `rg`, `go test`, etc.), check literal path arguments!
-	if pathAsk := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, commandWritesPaths(bin, innerArgv[1:])); pathAsk != nil {
+	if pathAsk := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, commandWritesPaths(bin, innerArgv[1:]), extraReadOnlyRoots); pathAsk != nil {
 		return stripIfWrapped(*pathAsk, false)
 	}
 
@@ -1203,6 +1256,7 @@ func evalRmCommand(
 	cwd, workspace, brainDir, accessMode string,
 	projectReadOnly bool,
 	rules []PermissionRule,
+	extraReadOnlyRoots []string,
 ) PolicyEvaluation {
 	rawCmd := normalizeExecString(strings.Join(argv, " "))
 	recursive := false
@@ -1238,7 +1292,7 @@ func evalRmCommand(
 			return askNonPersistable("fs_write", rawCmd, "Deleting dynamically expanded paths requires approval", "high", accessMode, rawCmd)
 		}
 		resolved := resolvePath(cwd, expandHomePrefix(t))
-		ev := evaluateFSCheck("fs_write", "", resolved, t, "auto", workspace, brainDir, projectReadOnly, rules)
+		ev := EvaluateFSCheckWithReadOnly("fs_write", "", resolved, t, "auto", workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 		if ev.Verdict == VerdictDeny {
 			return ev
 		}
@@ -1274,6 +1328,7 @@ func evalGitCommand(
 	projectReadOnly bool,
 	rules []PermissionRule,
 	explicitExecAllowed bool,
+	extraReadOnlyRoots []string,
 ) (PolicyEvaluation, bool) {
 	rawCmd := normalizeExecString(strings.Join(argv, " "))
 	gitCwd := cwd
@@ -1299,7 +1354,7 @@ func evalGitCommand(
 				return askNonPersistable("exec", rawCmd, "git -C with dynamic directory requires approval", "medium", accessMode, rawCmd), false
 			}
 			gitCwd = resolvePath(cwd, expandHomePrefix(dirVal))
-			ev := evaluateFSCheck("fs_read", "", gitCwd, dirVal, "auto", workspace, brainDir, projectReadOnly, rules)
+			ev := EvaluateFSCheckWithReadOnly("fs_read", "", gitCwd, dirVal, "auto", workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 			if ev.Verdict != VerdictAllow {
 				return ev, false
 			}
@@ -1523,6 +1578,7 @@ func evalCurlWgetCommand(
 	projectReadOnly bool,
 	rules []PermissionRule,
 	explicitExecAllowed bool,
+	extraReadOnlyRoots []string,
 ) (PolicyEvaluation, bool) {
 	rawCmd := normalizeExecString(strings.Join(argv, " "))
 	var urls []string
@@ -1774,7 +1830,7 @@ func evalCurlWgetCommand(
 			continue
 		}
 		resolved := resolvePath(cwd, expandHomePrefix(out))
-		ev := evaluateFSCheck("fs_write", "", resolved, out, fsEvalMode, workspace, brainDir, projectReadOnly, rules)
+		ev := EvaluateFSCheckWithReadOnly("fs_write", "", resolved, out, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 		if ev.Verdict != VerdictAllow {
 			return ev, false
 		}
@@ -1784,7 +1840,7 @@ func evalCurlWgetCommand(
 			continue
 		}
 		resolved := resolvePath(cwd, expandHomePrefix(inF))
-		ev := evaluateFSCheck("fs_read", "", resolved, inF, fsEvalMode, workspace, brainDir, projectReadOnly, rules)
+		ev := EvaluateFSCheckWithReadOnly("fs_read", "", resolved, inF, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 		if ev.Verdict != VerdictAllow {
 			return ev, false
 		}
@@ -2552,6 +2608,7 @@ func checkArgvPaths(
 	projectReadOnly bool,
 	rules []PermissionRule,
 	writes bool,
+	extraReadOnlyRoots []string,
 ) *PolicyEvaluation {
 	// Commands whose non-flag arguments are patterns/expressions rather than solely paths:
 	// skip non-path positional arg0 (e.g. `grep PATTERN FILE`, `sed SCRIPT FILE`, `jq FILTER FILE`).
@@ -2568,7 +2625,12 @@ func checkArgvPaths(
 		return nil
 	case "go", "bun", "npm", "pnpm", "yarn", "cargo":
 		// Only inspect explicit path-looking arguments (starting with `/`, `~`, `..`, `./`, `.\`, or `-o <path>` / `-C <path>`).
-		return checkExplicitPathArgsOnly(argv, dyn, cwd, workspace, brainDir, accessMode, projectReadOnly, rules)
+		return checkExplicitPathArgsOnly(argv, dyn, cwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots)
+	}
+
+	fsEvalMode := "auto"
+	if accessMode == "full" {
+		fsEvalMode = "full"
 	}
 
 	nonFlagSeen := 0
@@ -2604,7 +2666,7 @@ func checkArgvPaths(
 			}
 		}
 		resolved := resolvePath(cwd, expandHomePrefix(a))
-		ev := evaluateFSCheck(capKind, "", resolved, a, "auto", workspace, brainDir, projectReadOnly, rules)
+		ev := EvaluateFSCheckWithReadOnly(capKind, "", resolved, a, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 		if ev.Verdict != VerdictAllow {
 			ev.Meta.AccessMode = accessMode
 			return &ev
@@ -2619,7 +2681,12 @@ func checkExplicitPathArgsOnly(
 	cwd, workspace, brainDir, accessMode string,
 	projectReadOnly bool,
 	rules []PermissionRule,
+	extraReadOnlyRoots []string,
 ) *PolicyEvaluation {
+	fsEvalMode := "auto"
+	if accessMode == "full" {
+		fsEvalMode = "full"
+	}
 	for i := 1; i < len(argv); i++ {
 		a := argv[i]
 		isDyn := i < len(dyn) && dyn[i]
@@ -2634,7 +2701,7 @@ func checkExplicitPathArgsOnly(
 			target := argv[i+1]
 			if !isNullTarget(target) {
 				resolved := resolvePath(cwd, expandHomePrefix(target))
-				ev := evaluateFSCheck(capKind, "", resolved, target, "auto", workspace, brainDir, projectReadOnly, rules)
+				ev := EvaluateFSCheckWithReadOnly(capKind, "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 				if ev.Verdict != VerdictAllow {
 					ev.Meta.AccessMode = accessMode
 					return &ev
@@ -2650,7 +2717,7 @@ func checkExplicitPathArgsOnly(
 				cleanTok = "."
 			}
 			resolved := resolvePath(cwd, expandHomePrefix(cleanTok))
-			ev := evaluateFSCheck("fs_read", "", resolved, a, "auto", workspace, brainDir, projectReadOnly, rules)
+			ev := EvaluateFSCheckWithReadOnly("fs_read", "", resolved, a, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 			if ev.Verdict != VerdictAllow {
 				ev.Meta.AccessMode = accessMode
 				return &ev

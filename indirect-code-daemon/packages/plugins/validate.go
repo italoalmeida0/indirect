@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	maxValidateWalkEntries = 5000
-	maxSkillFileBytes      = 512 * 1024
-	warnRuleFileBytes      = 24_000
+	maxValidateWalkEntries   = 5000
+	maxSkillFileBytes        = 512 * 1024
+	warnRuleFileBytes        = 24_000
+	maxValidateRuleFileBytes = 1024 * 1024 // 1 MiB hard read cap to prevent OOM
 )
 
 // ValidateDir runs full structural and security validation on a plugin
@@ -90,11 +91,11 @@ func ValidateDir(dir string, strict bool) (*Plugin, []ValidationFinding) {
 		}
 	}
 
-	// Verify rule file UTF-8 and warn if it exceeds the 24 KB per-file cap.
+	// Verify rule file UTF-8 with a bounded read cap, and warn if it exceeds the 24 KB prompt cap.
 	for _, rulePath := range p.RuleFiles {
 		rel, _ := filepath.Rel(canonRoot, rulePath)
 		relSlash := filepath.ToSlash(rel)
-		data, rErr := os.ReadFile(rulePath)
+		data, rErr := readConfinedFile(canonRoot, relSlash, maxValidateRuleFileBytes)
 		if rErr != nil {
 			addErr("invalid_rule_file", relSlash, rErr.Error())
 			continue

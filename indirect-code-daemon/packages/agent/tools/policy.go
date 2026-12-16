@@ -1409,7 +1409,7 @@ func EvaluateToolCallWithExtraRO(
 
 	case "bash":
 		cmd := strArg("command", "cmd")
-		return EvaluateShellCommand(cmd, workspace, workspace, brainDir, accessMode, projectReadOnly, rules)
+		return EvaluateShellCommandWithExtraRO(cmd, workspace, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots)
 
 	case "exec_script":
 		wd := strArg("work_dir")

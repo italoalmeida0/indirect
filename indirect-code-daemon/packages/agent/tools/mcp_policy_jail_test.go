@@ -166,6 +166,70 @@ func TestAllowReadOnlyExtraRejectsEscapingSymlink(t *testing.T) {
 	if ev.Verdict != VerdictDeny {
 		t.Fatalf("EvaluateToolCallWithExtraRO escaping symlink = %v, want VerdictDeny", ev.Verdict)
 	}
+	for _, mode := range []string{"auto", "full"} {
+		evBash := EvaluateToolCallWithExtraRO("bash", json.RawMessage(`{"command":`+jsonQuote("cat "+filepath.ToSlash(escapeLink))+`}`), mode, ws, "", false, nil, []string{mcpDir})
+		if evBash.Verdict != VerdictDeny {
+			t.Fatalf("mode=%s bash cat escaping symlink = %v, want VerdictDeny", mode, evBash.Verdict)
+		}
+	}
+}
+
+func TestBashEvaluateToolCallWithExtraReadOnlyRoots(t *testing.T) {
+	ws := t.TempDir()
+	mcpDir := t.TempDir()
+	schemaFile := filepath.Join(mcpDir, "github", "list_issues.json")
+	if err := os.MkdirAll(filepath.Dir(schemaFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(schemaFile, []byte(`{"name":"list_issues"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	schemaSlash := filepath.ToSlash(schemaFile)
+
+	// 1. In auto mode, reading a file inside extraReadOnlyRoots via bash returns VerdictAllow (not VerdictAsk).
+	evReadAuto := EvaluateToolCallWithExtraRO(
+		"bash",
+		json.RawMessage(`{"command":`+jsonQuote("cat "+schemaSlash)+`}`),
+		"auto", ws, "", false, nil, []string{mcpDir},
+	)
+	if evReadAuto.Verdict != VerdictAllow {
+		t.Fatalf("auto mode bash read inside extraReadOnlyRoots = %v (%s), want VerdictAllow", evReadAuto.Verdict, evReadAuto.Meta.Reason)
+	}
+
+	// Explicit fs_read deny rule still blocks bash reads inside extraReadOnlyRoots.
+	denyRead := []PermissionRule{{Effect: "deny", Kind: "fs_read", Pattern: filepath.ToSlash(mcpDir) + "/**"}}
+	evReadDeny := EvaluateToolCallWithExtraRO(
+		"bash",
+		json.RawMessage(`{"command":`+jsonQuote("cat "+schemaSlash)+`}`),
+		"auto", ws, "", false, denyRead, []string{mcpDir},
+	)
+	if evReadDeny.Verdict != VerdictDeny {
+		t.Fatalf("bash read with explicit fs_read deny = %v, want VerdictDeny", evReadDeny.Verdict)
+	}
+
+	// 2. Writes under extraReadOnlyRoots via bash MUST return VerdictDeny in BOTH auto AND full modes!
+	writeCmds := []string{
+		"echo pwn > " + schemaSlash,
+		"rm " + schemaSlash,
+		"cp hello.txt " + schemaSlash,
+		"touch " + schemaSlash,
+		`sh -c "echo pwn > ` + schemaSlash + `"`,
+		"curl -o " + schemaSlash + " https://example.com",
+		"go build -o " + schemaSlash + " ./...",
+	}
+	allowWrite := []PermissionRule{{Effect: "allow", Kind: "fs_write", Pattern: filepath.ToSlash(mcpDir) + "/**"}}
+	for _, mode := range []string{"ask", "auto", "full"} {
+		for _, cmd := range writeCmds {
+			ev := EvaluateToolCallWithExtraRO(
+				"bash",
+				json.RawMessage(`{"command":`+jsonQuote(cmd)+`}`),
+				mode, ws, "", false, allowWrite, []string{mcpDir},
+			)
+			if ev.Verdict != VerdictDeny {
+				t.Fatalf("mode=%s bash write %q inside extraReadOnlyRoots = %v (%s), want VerdictDeny", mode, cmd, ev.Verdict, ev.Meta.Reason)
+			}
+		}
+	}
 }
 
 func TestProposePathRuleBlocksSensitiveDaemonFiles(t *testing.T) {
