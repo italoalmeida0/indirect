@@ -6,7 +6,7 @@ import { Collapse, ConfirmButton, Drawer } from "../../../ds/components/overlay"
 import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useUI } from "../../ctx";
-import type { McpServerStatus, McpToolSpec } from "../../types";
+import type { McpServerStatus, McpToolSpec, PluginScope } from "../../types";
 import { timeAgo } from "../../utils/format";
 import { RadialSpokeSpinner } from "../LiveIndicators";
 import { TarnavMarkdown } from "../TarnavMarkdown";
@@ -94,6 +94,33 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
   const detail = () => (serverId() ? p.mcpDetails()[serverId()] ?? null : null);
   const loading = () => Boolean(serverId() && p.mcpDetailLoading()[serverId()]);
   const detailErr = () => (serverId() ? p.mcpDetailErrors()[serverId()] ?? "" : "");
+
+  const parentPlugin = createMemo(() => {
+    const dir = detail()?.pluginDir ?? summary()?.pluginDir;
+    if (!dir) return null;
+    const wp = detail()?.workspacePath ?? summary()?.workspacePath;
+    if (wp) {
+      return (
+        p.plugins().find(
+          (pl) => pl.dir === dir && pl.scope === "workspace" && pl.workspacePath === wp,
+        ) ?? null
+      );
+    }
+    const back = backToPlugin();
+    if (back && back.dir === dir && back.scope !== "workspace") {
+      const exact = p.plugins().find(
+        (pl) => pl.dir === dir && pl.scope === back.scope && !pl.workspacePath,
+      );
+      if (exact) return exact;
+    }
+    return (
+      p.plugins().find(
+        (pl) => pl.dir === dir && pl.scope !== "workspace" && !pl.workspacePath,
+      ) ??
+      p.plugins().find((pl) => pl.dir === dir && !pl.workspacePath) ??
+      null
+    );
+  });
 
   createEffect(() => {
     const id = serverId();
@@ -431,21 +458,30 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
         </Show>
 
         {/* Variables setup if plugin-backed server needs variables */}
-        <Show when={variables().length > 0 && detail()?.pluginDir}>
+        <Show when={variables().length > 0 && (detail()?.pluginDir || summary()?.pluginDir)}>
           <PluginVariablesForm
             variables={variables()}
             hostOnline={props.hostOnline}
             autoDisabledForSetup={status() === "setup_needed"}
             highlight={status() === "setup_needed"}
-            onSave={(updates, enableAfter) =>
-              p.savePluginVariables({
-                dir: detail()!.pluginDir!,
-                scope: "global",
+            onSave={(updates, enableAfter) => {
+              const dir = detail()?.pluginDir ?? summary()?.pluginDir;
+              if (!dir) return Promise.resolve(false);
+              const wp = detail()?.workspacePath ?? summary()?.workspacePath;
+              const parent = parentPlugin();
+              const targetScope: PluginScope =
+                parent?.scope ?? (wp ? "workspace" : "global");
+              const targetWorkspacePath =
+                targetScope === "workspace" ? parent?.workspacePath ?? wp : undefined;
+              return p.savePluginVariables({
+                dir,
+                scope: targetScope,
+                ...(targetWorkspacePath ? { workspacePath: targetWorkspacePath } : {}),
                 serverName: name(),
                 variables: updates,
                 enableAfter,
-              })
-            }
+              });
+            }}
           />
         </Show>
 

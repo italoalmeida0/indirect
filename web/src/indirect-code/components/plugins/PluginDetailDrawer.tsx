@@ -57,14 +57,29 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const summary = createMemo(() => {
     const d = dir();
     if (!d) return null;
+    const explicitScope = route().pluginScope;
     const sc = scope();
     const wp = workspacePath();
+    if (explicitScope) {
+      if (sc === "workspace") {
+        return (
+          p.plugins().find(
+            (item) =>
+              item.dir === d &&
+              item.scope === "workspace" &&
+              (!wp || item.workspacePath === wp),
+          ) ?? null
+        );
+      }
+      return (
+        p.plugins().find(
+          (item) => item.dir === d && item.scope === sc && !item.workspacePath,
+        ) ?? null
+      );
+    }
     return (
       p.plugins().find(
-        (item) =>
-          item.dir === d &&
-          item.scope === sc &&
-          (!wp || item.workspacePath === wp),
+        (item) => item.dir === d && item.scope !== "workspace" && !item.workspacePath,
       ) ??
       p.plugins().find((item) => item.dir === d) ??
       null

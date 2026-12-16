@@ -7,7 +7,28 @@ import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useUI } from "../../ctx";
 import { RadialSpokeSpinner } from "../LiveIndicators";
-import type { McpServerStatus, McpServerSummary } from "../../types";
+import type { McpServerStatus, McpServerSummary, PluginScope, PluginSummary } from "../../types";
+
+function findParentPlugin(
+  plugins: PluginSummary[],
+  srv: Pick<McpServerSummary, "pluginDir" | "workspacePath">,
+): PluginSummary | undefined {
+  if (!srv.pluginDir) return undefined;
+  if (srv.workspacePath) {
+    return plugins.find(
+      (pl) =>
+        pl.dir === srv.pluginDir &&
+        pl.scope === "workspace" &&
+        pl.workspacePath === srv.workspacePath,
+    );
+  }
+  return (
+    plugins.find(
+      (pl) => pl.dir === srv.pluginDir && pl.scope !== "workspace" && !pl.workspacePath,
+    ) ??
+    plugins.find((pl) => pl.dir === srv.pluginDir && !pl.workspacePath)
+  );
+}
 
 type McpStatusFilter = "all" | "connected" | "needs_action" | "disabled";
 
@@ -54,10 +75,7 @@ function McpServerRow(props: {
   const toggling = () => p.isMcpToggling(props.server.id);
   const refreshing = () => Boolean(p.refreshingServers()[props.server.id]);
   const isStandalone = () => props.server.scope !== "plugin";
-  const parentPlugin = () =>
-    props.server.pluginDir
-      ? p.plugins().find((pl) => pl.dir === props.server.pluginDir)
-      : undefined;
+  const parentPlugin = () => findParentPlugin(p.plugins(), props.server);
   const parentDisabled = () => Boolean(parentPlugin() && !parentPlugin()!.enabled);
   const isOAuthBusy = () => p.oauthPending()?.serverId === props.server.id;
 
@@ -328,13 +346,17 @@ export function McpServersTab(props: {
 
   const openParentPlugin = (srv: McpServerSummary) => {
     if (!srv.pluginDir) return;
-    const match = p.plugins().find((pl) => pl.dir === srv.pluginDir);
+    const match = findParentPlugin(p.plugins(), srv);
+    const fallbackScope: PluginScope = srv.workspacePath ? "workspace" : "global";
+    const resolvedScope: PluginScope = match?.scope ?? fallbackScope;
+    const resolvedWorkspacePath =
+      resolvedScope === "workspace" ? match?.workspacePath ?? srv.workspacePath : undefined;
     ui.setPluginsRoute((prev) => ({
       ...prev,
       tab: "plugins",
       pluginDir: srv.pluginDir,
-      pluginScope: match?.scope ?? "global",
-      pluginWorkspacePath: match?.workspacePath,
+      pluginScope: resolvedScope,
+      pluginWorkspacePath: resolvedWorkspacePath,
       mcpServerId: undefined,
       backToPlugin: undefined,
       scrollToVariables: srv.status === "setup_needed",
