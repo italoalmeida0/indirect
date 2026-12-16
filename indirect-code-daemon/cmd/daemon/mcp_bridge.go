@@ -280,11 +280,15 @@ func (h *sessionMCPHost) ListResources(ctx context.Context, serverName string) (
 		return nil, serverName, err
 	}
 	act := h.sup.lookupActor(srv.Spec.ID)
-	if act == nil || act.Client() == nil {
+	if act == nil {
+		return nil, srv.Spec.Name, fmt.Errorf("MCP server %q is disconnected", srv.Spec.Name)
+	}
+	client := act.Client()
+	if client == nil {
 		return nil, srv.Spec.Name, fmt.Errorf("MCP server %q is disconnected", srv.Spec.Name)
 	}
 	act.Touch()
-	list, err := act.Client().ListResources(ctx)
+	list, err := client.ListResources(ctx)
 	if err != nil {
 		if errors.Is(err, mcp.ErrUnauthorized) {
 			var uerr *mcp.UnauthorizedError
@@ -305,11 +309,15 @@ func (h *sessionMCPHost) ReadResource(ctx context.Context, serverName, uri strin
 		return mcp.ReadResourceResult{}, serverName, err
 	}
 	act := h.sup.lookupActor(srv.Spec.ID)
-	if act == nil || act.Client() == nil {
+	if act == nil {
+		return mcp.ReadResourceResult{}, srv.Spec.Name, fmt.Errorf("MCP server %q is disconnected", srv.Spec.Name)
+	}
+	client := act.Client()
+	if client == nil {
 		return mcp.ReadResourceResult{}, srv.Spec.Name, fmt.Errorf("MCP server %q is disconnected", srv.Spec.Name)
 	}
 	act.Touch()
-	res, err := act.Client().ReadResource(ctx, uri)
+	res, err := client.ReadResource(ctx, uri)
 	if err != nil {
 		if errors.Is(err, mcp.ErrUnauthorized) {
 			var uerr *mcp.UnauthorizedError

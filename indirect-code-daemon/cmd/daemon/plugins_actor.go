@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"indirect/indirect-code-daemon/packages/plugins"
 	"indirect/indirect-code-daemon/packages/skills"
@@ -153,6 +155,7 @@ type pluginsSetServerOverrideMsg struct {
 
 type pluginsRefreshWorkspaceDigestMsg struct {
 	WorkspacePath string
+	OnlyKey       string
 	Reply         chan any
 }
 
@@ -370,7 +373,7 @@ func (p *pluginsActor) handle(env Envelope) {
 			m.Reply <- err
 		}
 	case pluginsRefreshWorkspaceDigestMsg:
-		err := p.onRefreshWorkspaceDigest(m.WorkspacePath)
+		err := p.onRefreshWorkspaceDigest(m.WorkspacePath, m.OnlyKey)
 		if m.Reply != nil {
 			m.Reply <- err
 		}
@@ -766,14 +769,7 @@ func (p *pluginsActor) rescan(extraWS string, allowNotify bool) {
 				}
 			}
 			if len(pl.SkillFiles) > 0 {
-				loadedSkills, skillErrs := skills.LoadPluginSkills(
-					pl.Dir,
-					pl.EffectiveName(),
-					pl.EffectiveDisplayName(),
-					scope,
-					filepath.Join(pl.RootDir, "skills"),
-					builtinSources,
-				)
+				loadedSkills, skillErrs := loadConfinedPluginSkills(pl, scope, builtinSources)
 				if scope == plugins.ScopeWorkspace {
 					if snap.WorkspacePluginSkills[wsKey] == nil {
 						snap.WorkspacePluginSkills[wsKey] = map[string]skills.Skill{}
@@ -1263,10 +1259,17 @@ func (p *pluginsActor) onSetServerOverride(m pluginsSetServerOverrideMsg) error 
 	return nil
 }
 
-// onRefreshWorkspaceDigest updates ApprovedDigests for a workspace ONLY if it
-// is currently in the "trusted" state (used after explicit daemon-initiated
-// UI edits to .indirect/mcp_config.json or workspace plugin installs).
-func (p *pluginsActor) onRefreshWorkspaceDigest(rawWS string) error {
+// onRefreshWorkspaceDigest updates ONLY the specified single key in
+// ApprovedDigests for a workspace that is currently trusted, and ONLY if every
+// other approved/live key under .indirect/ still matches identically. If an
+// unrelated file (for example .indirect/hooks.json) changed concurrently during
+// an async operation such as a slow git install, ApprovedDigests is left
+// untouched so the workspace enters reapproval_required.
+func (p *pluginsActor) onRefreshWorkspaceDigest(rawWS, onlyKey string) error {
+	onlyKey = strings.TrimSpace(onlyKey)
+	if onlyKey == "" {
+		return fmt.Errorf("onlyKey is required for workspace digest refresh")
+	}
 	canon, err := canonicalTrustPath(rawWS)
 	if err != nil || canon == "" {
 		return nil
@@ -1280,11 +1283,36 @@ func (p *pluginsActor) onRefreshWorkspaceDigest(rawWS string) error {
 		if !ok {
 			return nil
 		}
-		d, err := plugins.ComputeWorkspaceDigests(canon)
+		live, err := plugins.ComputeWorkspaceDigests(canon)
 		if err != nil {
 			return err
 		}
-		ent.ApprovedDigests = d
+		for k, approvedHash := range ent.ApprovedDigests {
+			if k == onlyKey {
+				continue
+			}
+			if liveHash, exists := live[k]; !exists || liveHash != approvedHash {
+				return nil
+			}
+		}
+		for k := range live {
+			if k == onlyKey {
+				continue
+			}
+			if _, exists := ent.ApprovedDigests[k]; !exists {
+				return nil
+			}
+		}
+		next := make(map[string]string, len(ent.ApprovedDigests)+1)
+		for k, v := range ent.ApprovedDigests {
+			next[k] = v
+		}
+		if v, exists := live[onlyKey]; exists {
+			next[onlyKey] = v
+		} else {
+			delete(next, onlyKey)
+		}
+		ent.ApprovedDigests = next
 		cfg.TrustedWorkspaces[key] = ent
 		return nil
 	})
@@ -1342,10 +1370,18 @@ func evaluateWorkspaceTrust(rawPath string, cfg *DaemonConfig, daemonRoot, slotD
 	if mainRoot, ok := resolveVerifiedGitMainWorktree(canon); ok {
 		if broad, _ := isBroadTrustRoot(mainRoot, daemonRoot, slotDir); !broad {
 			if mainEnt, ok := cfg.TrustedWorkspaces[workspaceKey(mainRoot)]; ok {
+				mainLive, mErr := plugins.ComputeWorkspaceDigests(mainRoot)
+				if mErr != nil || !plugins.DigestsEqual(mainLive, mainEnt.ApprovedDigests) {
+					out.State = "reapproval_required"
+					out.Reason = "Main repository .indirect/ files changed since last approval"
+					out.InheritedFrom = mainRoot
+					return out
+				}
 				live, dErr := plugins.ComputeWorkspaceDigests(canon)
 				if dErr != nil {
 					out.State = "reapproval_required"
 					out.Reason = fmt.Sprintf("Unable to verify worktree .indirect/ digests: %v", dErr)
+					out.InheritedFrom = mainRoot
 					return out
 				}
 				if len(live) == 0 || plugins.DigestsEqual(live, mainEnt.ApprovedDigests) {
@@ -1456,6 +1492,15 @@ func resolveVerifiedGitMainWorktree(canonWS string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	// Require commonGitDir to be an actual ".git" directory so non-.git subtrees
+	// inside a trusted repo (e.g. trusted/vendor/worktrees/w1) cannot spoof
+	// linked-worktree trust inheritance.
+	if filepath.Base(commonGitDir) != ".git" {
+		return "", false
+	}
+	if cstDir, err := os.Stat(commonGitDir); err != nil || !cstDir.IsDir() {
+		return "", false
+	}
 	// Verify gitDir sits inside <commonGitDir>/worktrees/<name>.
 	worktreesDir := filepath.Join(commonGitDir, "worktrees")
 	if !pathSamePlatform(filepath.Dir(gitDir), worktreesDir) {
@@ -1511,15 +1556,191 @@ func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	buf := make([]byte, maxBytes+1)
-	n, err := f.Read(buf)
-	if err != nil && n == 0 {
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
 		return nil, err
 	}
-	if int64(n) > maxBytes {
+	if int64(len(data)) > maxBytes {
 		return nil, fmt.Errorf("file exceeds %d bytes", maxBytes)
 	}
-	return buf[:n], nil
+	return data, nil
+}
+
+// readBoundedPreview reads up to maxBytes of UTF-8 text from path, returning a
+// cleanly truncated preview (instead of empty output) when the file is larger.
+func readBoundedPreview(path string, maxBytes int64) (string, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return "", false, err
+	}
+	if int64(len(data)) <= maxBytes {
+		return string(data), false, nil
+	}
+	trimmed := data[:maxBytes]
+	// Trim any partial trailing multi-byte UTF-8 sequence (at most 3 bytes).
+	for i := 0; i < 4 && len(trimmed) > 0 && !utf8.Valid(trimmed); i++ {
+		trimmed = trimmed[:len(trimmed)-1]
+	}
+	return string(trimmed) + "\n… [truncated]", true, nil
+}
+
+// ensureConfinedWorkspaceSubpath verifies that every existing component along
+// <canonWS>/<relParts...> is NOT a symlink, resolves strictly within canonWS,
+// and matches the expected directory/regular-file type before any workspace
+// mutation under .indirect/.
+func ensureConfinedWorkspaceSubpath(canonWS string, expectDir bool, relParts ...string) (string, error) {
+	if strings.TrimSpace(canonWS) == "" || len(relParts) == 0 {
+		return "", fmt.Errorf("invalid workspace path")
+	}
+	cur := filepath.Clean(canonWS)
+	for i, part := range relParts {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, `/\`) {
+			return "", fmt.Errorf("invalid workspace subpath component %q", part)
+		}
+		next := filepath.Join(cur, part)
+		isLast := i == len(relParts)-1
+		fi, err := os.Lstat(next)
+		if err != nil {
+			if os.IsNotExist(err) {
+				rem := append([]string{cur}, relParts[i:]...)
+				return filepath.Join(rem...), nil
+			}
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing to follow symlink at %s", strings.Join(relParts[:i+1], "/"))
+		}
+		resolved, err := filepath.EvalSymlinks(next)
+		if err != nil {
+			return "", err
+		}
+		resolved = filepath.Clean(resolved)
+		if !pathWithinOrEqual(canonWS, resolved) {
+			return "", fmt.Errorf("path %s escapes workspace root", strings.Join(relParts[:i+1], "/"))
+		}
+		if !isLast {
+			if !fi.IsDir() {
+				return "", fmt.Errorf("workspace path %s is not a directory", strings.Join(relParts[:i+1], "/"))
+			}
+		} else {
+			if expectDir && !fi.IsDir() {
+				return "", fmt.Errorf("workspace path %s is not a directory", strings.Join(relParts[:i+1], "/"))
+			}
+			if !expectDir && !fi.Mode().IsRegular() {
+				return "", fmt.Errorf("workspace path %s is not a regular file", strings.Join(relParts[:i+1], "/"))
+			}
+		}
+		cur = resolved
+	}
+	return cur, nil
+}
+
+// resolveConfinedPluginPath verifies that <pluginRoot>/<relParts...> exists,
+// resolves strictly inside canonical pluginRoot, and matches expectDir.
+func resolveConfinedPluginPath(pluginRoot string, expectDir bool, relParts ...string) (string, error) {
+	canonRoot, err := canonicalTrustPath(pluginRoot)
+	if err != nil || canonRoot == "" {
+		return "", fmt.Errorf("invalid plugin root")
+	}
+	parts := append([]string{canonRoot}, relParts...)
+	candidate := filepath.Join(parts...)
+	if _, err := os.Lstat(candidate); err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", err
+	}
+	resolved = filepath.Clean(resolved)
+	if !pathWithinOrEqual(canonRoot, resolved) {
+		return "", fmt.Errorf("path escapes plugin root")
+	}
+	st, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if expectDir && !st.IsDir() {
+		return "", fmt.Errorf("expected directory")
+	}
+	if !expectDir && !st.Mode().IsRegular() {
+		return "", fmt.Errorf("expected regular file")
+	}
+	return resolved, nil
+}
+
+// resolveConfinedPluginFilePath verifies that targetPath resolves to a regular
+// file strictly inside canonical pluginRoot.
+func resolveConfinedPluginFilePath(pluginRoot, targetPath string) (string, error) {
+	canonRoot, err := canonicalTrustPath(pluginRoot)
+	if err != nil || canonRoot == "" {
+		return "", fmt.Errorf("invalid plugin root")
+	}
+	if _, err := os.Lstat(targetPath); err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(targetPath)
+	if err != nil {
+		return "", err
+	}
+	resolved = filepath.Clean(resolved)
+	if !pathWithinOrEqual(canonRoot, resolved) {
+		return "", fmt.Errorf("path escapes plugin root")
+	}
+	st, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", fmt.Errorf("expected regular file")
+	}
+	return resolved, nil
+}
+
+const maxConfinedPluginSkillBytes = 512 * 1024
+
+// loadConfinedPluginSkills loads only the validated SkillFiles of pl inside a
+// confined skills/ directory under pl.RootDir, ensuring escaping directory or
+// file symlinks are never opened.
+func loadConfinedPluginSkills(pl *plugins.Plugin, scope string, builtins []skills.Source) (map[string]skills.Skill, []error) {
+	if pl == nil || len(pl.SkillFiles) == 0 {
+		return map[string]skills.Skill{}, nil
+	}
+	skillsDir, err := resolveConfinedPluginPath(pl.RootDir, true, "skills")
+	if err != nil {
+		return map[string]skills.Skill{}, nil
+	}
+	roots := make([]skills.Source, 0, len(pl.SkillFiles))
+	var errs []error
+	for _, sf := range pl.SkillFiles {
+		resolved, rErr := resolveConfinedPluginFilePath(pl.RootDir, sf)
+		if rErr != nil || !pathWithinOrEqual(skillsDir, resolved) {
+			errs = append(errs, fmt.Errorf("skill %s: path escapes plugin skills directory", filepath.Base(sf)))
+			continue
+		}
+		data, bErr := readBoundedFile(resolved, maxConfinedPluginSkillBytes)
+		if bErr != nil {
+			errs = append(errs, fmt.Errorf("skill %s: %w", filepath.Base(sf), bErr))
+			continue
+		}
+		roots = append(roots, skills.Source{Path: resolved, Data: data})
+	}
+	if len(roots) == 0 {
+		return map[string]skills.Skill{}, errs
+	}
+	loaded, loadErrs := skills.LoadPluginSkillSources(
+		pl.Dir,
+		pl.EffectiveName(),
+		pl.EffectiveDisplayName(),
+		scope,
+		roots,
+		builtins,
+	)
+	return loaded, append(errs, loadErrs...)
 }
 
 // canonicalTrustPath resolves ~, makes path absolute, and resolves symlinks on

@@ -665,7 +665,7 @@ func (a *mcpServerActor) connectOnce(ctx context.Context, gen uint64, spec mcpDe
 			Headers:            expanded.Headers,
 			AllowLoopback:      allowLoopback,
 			AllowPrivateLAN:    expanded.AllowPrivateLAN,
-			AllowInsecureHTTP:  allowLoopback,
+			AllowInsecureHTTP:  false,
 			InsecureTLS:        insecureTLS,
 			HTTPProxy:          httpProxy,
 			ActiveControlPorts: a.sup.activeControlPorts,
@@ -1014,7 +1014,7 @@ func (a *mcpServerActor) buildSnapshot() *mcpServerSnapshot {
 		Status:            a.status,
 		AuthStatus:        a.authStatus,
 		OAuthExpiresAt:    a.oauthExpiresAt,
-		CommandSummary:    buildCommandSummary(a.spec.Config),
+		CommandSummary:    buildCommandSummary(a.spec.Config, a.sup.redact),
 		URLHost:           extractURLHost(a.spec.Config.EffectiveURL()),
 		Instructions:      a.instructions,
 		HasInstructions:   strings.TrimSpace(a.instructions) != "",
@@ -1047,6 +1047,10 @@ func (a *mcpServerActor) publishState(closeWaiters ...[]chan struct{}) {
 	}
 	select {
 	case a.sup.inbox <- Envelope{Payload: mcpServerStateUpdateMsg{Snap: snap, CloseWaiters: waiters}}:
+	case <-a.sup.stopping:
+		for _, ch := range waiters {
+			close(ch)
+		}
 	case <-a.sup.done:
 		for _, ch := range waiters {
 			close(ch)
@@ -1088,7 +1092,7 @@ func isMCPToolEnabled(toolName string, cfg plugins.MCPServerConfig) bool {
 	return true
 }
 
-func buildCommandSummary(cfg plugins.MCPServerConfig) string {
+func buildCommandSummary(cfg plugins.MCPServerConfig, redact func(string) string) string {
 	if cfg.Transport() != "stdio" {
 		return ""
 	}
@@ -1099,7 +1103,8 @@ func buildCommandSummary(cfg plugins.MCPServerConfig) string {
 	if len(cfg.Args) == 0 {
 		return cmd
 	}
-	// Show at most the first non-secret arg token (skip anything containing ${...}).
+	// Show at most the first non-secret arg tokens (redacting BEFORE truncating
+	// so partial secret prefixes can never leak into pull("mcps") snapshots).
 	var shown []string
 	shown = append(shown, cmd)
 	for _, arg := range cfg.Args {
@@ -1109,6 +1114,9 @@ func buildCommandSummary(cfg plugins.MCPServerConfig) string {
 		if strings.Contains(arg, "${") {
 			shown = append(shown, "…")
 			continue
+		}
+		if redact != nil {
+			arg = redact(arg)
 		}
 		if len(arg) > 32 {
 			arg = arg[:29] + "…"

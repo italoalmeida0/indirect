@@ -5,15 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/mcp"
+	"indirect/indirect-code-daemon/packages/plugins"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/skills"
 )
@@ -98,6 +102,17 @@ func TestMCPHelperProcess(t *testing.T) {
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{
+						"name":        "echo_env",
+						"description": "Echo an environment variable for test verification",
+						"inputSchema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"key": map[string]any{"type": "string"},
+							},
+							"required": []string{"key"},
+						},
+					},
+					{
 						"name":        "secret_app_only",
 						"description": "Hidden app-only tool",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
@@ -149,6 +164,11 @@ func TestMCPHelperProcess(t *testing.T) {
 				}
 				result = map[string]any{
 					"content": []map[string]any{{"type": "text", "text": sb.String()}},
+				}
+			case "echo_env":
+				k, _ := p.Arguments["key"].(string)
+				result = map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "env=" + os.Getenv(k)}},
 				}
 			default:
 				result = map[string]any{
@@ -256,7 +276,7 @@ func TestMCPEndToEndWithStdioServerAndSessionActor(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(srvSnap.MaterializedDir, "secret_app_only.json")); !os.IsNotExist(err) {
 		t.Fatalf("app-only tool must NOT be materialized to disk")
 	}
-	if srvSnap.EagerToolCount != 1 || srvSnap.LazyToolCount != 2 || !srvSnap.HasUI {
+	if srvSnap.EagerToolCount != 1 || srvSnap.LazyToolCount != 3 || !srvSnap.HasUI {
 		t.Fatalf("unexpected tool counts: eager=%d lazy=%d hasUI=%v", srvSnap.EagerToolCount, srvSnap.LazyToolCount, srvSnap.HasUI)
 	}
 
@@ -734,6 +754,388 @@ func TestRulesSeparationAndPluginSlashCommand(t *testing.T) {
 	// disableSlashCommand: true must NOT match as a slash command.
 	if _, h := env.server.tryPluginSkillSlashCommand(res, rec.ID, "/ops:hidden test"); h {
 		t.Fatalf("skill with disableSlashCommand=true must not trigger slash activation")
+	}
+}
+
+// TestSecurityWave2_HTTPDowngradeBlockedAndLoopbackAllowed verifies:
+//   - mcpServerActor sets AllowInsecureHTTP: false unconditionally so HTTPS -> plaintext HTTP
+//     redirects to non-loopback hosts are rejected even when AllowLoopback is true
+//   - Direct http://127.0.0.1 loopback MCP servers still connect cleanly when AllowLoopback is true
+func TestSecurityWave2_HTTPDowngradeBlockedAndLoopbackAllowed(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	// Allow self-signed TLS cert from httptest.NewTLSServer.
+	env.cfg.writeLock().Lock()
+	cpCfg := *env.cfg.load()
+	cpCfg.Settings.Insecure = true
+	env.cfg.store(&cpCfg)
+	env.cfg.writeLock().Unlock()
+
+	// 1. HTTPS server that redirects to plaintext http://example.com/downgraded.
+	redirSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://example.com/downgraded", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	ev := env.callWS(t, map[string]any{
+		"type":       "mcp_upsert_server",
+		"requestId":  "r-http-redir",
+		"scope":      "global",
+		"serverName": "redir_srv",
+		"config": map[string]any{
+			"serverUrl":     redirSrv.URL,
+			"allowLoopback": true,
+		},
+	}, "mcp_action_result")
+	if ok, _ := ev["ok"].(bool); !ok {
+		t.Fatalf("mcp_upsert_server redir_srv failed: %#v", ev)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	var redirErr string
+	for time.Now().Before(deadline) {
+		if srv := env.mcpSup.Snapshot().ByID["redir_srv"]; srv != nil && srv.Status == "error" && srv.LastError != "" {
+			redirErr = srv.LastError
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if redirErr == "" {
+		t.Fatalf("expected https->http redirect server to enter error state, snap=%+v", env.mcpSup.Snapshot().ByID["redir_srv"])
+	}
+	lowerErr := strings.ToLower(redirErr)
+	if !strings.Contains(lowerErr, "https") && !strings.Contains(lowerErr, "insecure") && !strings.Contains(lowerErr, "downgrade") {
+		t.Fatalf("expected HTTPS downgrade rejection error, got: %q", redirErr)
+	}
+
+	// 2. Direct http://127.0.0.1 loopback MCP server STILL connects cleanly.
+	loopbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Method  string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		var res any
+		switch req.Method {
+		case "initialize":
+			res = map[string]any{
+				"protocolVersion": mcp.ProtocolVersion,
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "local-http", "version": "1.0.0"},
+			}
+		case "tools/list":
+			res = map[string]any{"tools": []any{}}
+		default:
+			res = map[string]any{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+	}))
+	defer loopbackSrv.Close()
+
+	ev2 := env.callWS(t, map[string]any{
+		"type":       "mcp_upsert_server",
+		"requestId":  "r-http-local",
+		"scope":      "global",
+		"serverName": "local_http_srv",
+		"config": map[string]any{
+			"serverUrl":     loopbackSrv.URL,
+			"allowLoopback": true,
+		},
+	}, "mcp_action_result")
+	if ok, _ := ev2["ok"].(bool); !ok {
+		t.Fatalf("mcp_upsert_server local_http_srv failed: %#v", ev2)
+	}
+
+	deadline2 := time.Now().Add(10 * time.Second)
+	connected := false
+	for time.Now().Before(deadline2) {
+		if srv := env.mcpSup.Snapshot().ByID["local_http_srv"]; srv != nil && srv.Status == "connected" {
+			connected = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !connected {
+		t.Fatalf("expected direct http://127.0.0.1 loopback MCP server to connect, snap=%+v", env.mcpSup.Snapshot().ByID["local_http_srv"])
+	}
+}
+
+// TestSecurityWave2_UntrustedWorkspaceOAuthBlocked verifies that both
+// mcp_oauth_start and mcp_oauth_complete fail closed on untrusted workspace
+// MCP servers with zero outbound HTTP requests.
+func TestSecurityWave2_UntrustedWorkspaceOAuthBlocked(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	env.cfg.writeLock().Lock()
+	cpCfg := *env.cfg.load()
+	cpCfg.GatewayURL = "https://gw.indirect.example"
+	env.cfg.store(&cpCfg)
+	env.cfg.writeLock().Unlock()
+
+	var hits atomic.Int32
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer oauthSrv.Close()
+
+	ws := filepath.Join(t.TempDir(), "untrusted-oauth-ws")
+	cfgJSON, _ := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			"ws_oauth": map[string]any{
+				"serverUrl":     oauthSrv.URL,
+				"allowLoopback": true,
+			},
+		},
+	})
+	writePluginTestFile(t, filepath.Join(ws, ".indirect", "mcp_config.json"), string(cfgJSON))
+	env.plugins.RefreshWorkspace(ws)
+
+	// Locate the registered workspace server ID in mcpSup snapshot.
+	var srvID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, srv := range env.mcpSup.Snapshot().Servers {
+			if srv.Spec.Name == "ws_oauth" {
+				srvID = srv.Spec.ID
+				break
+			}
+		}
+		if srvID != "" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if srvID == "" {
+		t.Fatalf("expected untrusted ws_oauth server to appear in mcpSup snapshot")
+	}
+
+	// mcp_oauth_start MUST fail closed before contacting oauthSrv.
+	startEv := env.callWS(t, map[string]any{
+		"type":      "mcp_oauth_start",
+		"requestId": "r-oa-start",
+		"serverId":  srvID,
+	}, "mcp_oauth_authorize")
+	if stringField(startEv, "authorizeUrl") != "" || !strings.Contains(stringField(startEv, "error"), "trusted") {
+		t.Fatalf("expected untrusted workspace mcp_oauth_start to fail closed, got %#v", startEv)
+	}
+
+	// mcp_oauth_complete MUST also fail closed.
+	compEv := env.callWS(t, map[string]any{
+		"type":      "mcp_oauth_complete",
+		"requestId": "r-oa-comp",
+		"serverId":  srvID,
+		"state":     "dummy-state",
+		"code":      "dummy-code",
+	}, "mcp_action_result")
+	if ok, _ := compEv["ok"].(bool); ok || !strings.Contains(stringField(compEv, "error"), "trusted") {
+		t.Fatalf("expected untrusted workspace mcp_oauth_complete to fail closed, got %#v", compEv)
+	}
+
+	if hits.Load() != 0 {
+		t.Fatalf("untrusted workspace OAuth triggered %d outbound HTTP requests (expected 0)", hits.Load())
+	}
+}
+
+// TestSecurityWave2_StandaloneSecretsAutoVariablesAndRedaction verifies:
+//   - mcp_upsert_server matching McpServerEditorForm (env/headers/oauth using ${VAR}
+//     + secrets map, WITHOUT config.variables) auto-populates Variables and expands
+//     ${VAR} cleanly inside the spawned stdio child process
+//   - Re-editing without re-sending secrets preserves the declared Variables and expansion
+//   - get_mcp_server_detail redacts secrets from args, url, instructions, lastError, and stderrTail
+func TestSecurityWave2_StandaloneSecretsAutoVariablesAndRedaction(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secretVal := "sk-standalone-ui-secret-9988776655"
+
+	// Submit exact McpServerEditorForm payload: NO config.variables!
+	ev := env.callWS(t, map[string]any{
+		"type":       "mcp_upsert_server",
+		"requestId":  "r-ui-upsert",
+		"scope":      "global",
+		"serverName": "ui_secret_srv",
+		"config": map[string]any{
+			"command": exe,
+			"args":    []string{"-test.run=TestMCPHelperProcess", "--", "--marker=" + secretVal},
+			"env": map[string]any{
+				"GO_WANT_MCP_HELPER_PROCESS": "1",
+				"TEST_MCP_SECRET":            "${TEST_MCP_SECRET}",
+			},
+		},
+		"secrets": map[string]any{
+			"TEST_MCP_SECRET": secretVal,
+		},
+	}, "mcp_action_result")
+	if ok, _ := ev["ok"].(bool); !ok {
+		t.Fatalf("mcp_upsert_server failed: %#v", ev)
+	}
+
+	// Verify persisted mcp_config.json auto-declared TEST_MCP_SECRET in variables.
+	rawCfg, err := os.ReadFile(filepath.Join(env.rootDir, "mcp_config.json"))
+	if err != nil {
+		t.Fatalf("read mcp_config.json: %v", err)
+	}
+	parsed, _ := plugins.ParseMCPConfig(rawCfg, "mcp_config.json", false)
+	if parsed == nil || len(parsed.MCPServers["ui_secret_srv"].Variables) != 1 || parsed.MCPServers["ui_secret_srv"].Variables[0].Name != "TEST_MCP_SECRET" {
+		t.Fatalf("expected auto-declared TEST_MCP_SECRET variable in mcp_config.json, got: %s", string(rawCfg))
+	}
+
+	// Wait for stdio child to connect.
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv := env.mcpSup.Snapshot().ByID["ui_secret_srv"]; srv != nil && srv.Status == "connected" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if srv := env.mcpSup.Snapshot().ByID["ui_secret_srv"]; srv == nil || srv.Status != "connected" {
+		t.Fatalf("ui_secret_srv did not connect: %+v", srv)
+	}
+
+	// Call echo_env to prove ${TEST_MCP_SECRET} was ACTUALLY expanded (not literal "${TEST_MCP_SECRET}")!
+	host := newSessionMCPHost(env.mcpSup, env.plugins, t.TempDir())
+	callTool := tools.NewCallMCPTool(host, t.TempDir(), nil)
+	res, err := callTool.Execute(context.Background(), json.RawMessage(`{"server_name":"ui_secret_srv","tool_name":"echo_env","arguments":{"key":"TEST_MCP_SECRET"}}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("echo_env failed: err=%v res=%+v", err, res)
+	}
+	if txt := textOfToolResult(res); txt != "env="+secretVal {
+		t.Fatalf("expected expanded secret in child env, got %q (literal placeholder bug!)", txt)
+	}
+
+	// Verify get_mcp_server_detail and pull("mcps") scrub secretVal even when embedded in args/stderrTail!
+	detEv := env.callWS(t, map[string]any{
+		"type":      "get_mcp_server_detail",
+		"requestId": "r-ui-det",
+		"serverId":  "ui_secret_srv",
+	}, "mcp_server_detail")
+	rawDet, _ := json.Marshal(detEv)
+	if strings.Contains(string(rawDet), secretVal) || strings.Contains(string(rawDet), "sk-standalone-ui-sec") {
+		t.Fatalf("get_mcp_server_detail leaked secret in args/stderr/detail: %s", string(rawDet))
+	}
+	mcpsPull := env.pull(t, "mcps")
+	rawPull, _ := json.Marshal(mcpsPull)
+	if strings.Contains(string(rawPull), secretVal) || strings.Contains(string(rawPull), "sk-standalone-ui-sec") {
+		t.Fatalf("pull(mcps) leaked secret (or truncated prefix) in commandSummary: %s", string(rawPull))
+	}
+
+	// Re-upsert without re-sending secrets (simulating edit leaving password field blank).
+	ev2 := env.callWS(t, map[string]any{
+		"type":       "mcp_upsert_server",
+		"requestId":  "r-ui-upsert-2",
+		"scope":      "global",
+		"serverName": "ui_secret_srv",
+		"config": map[string]any{
+			"command": exe,
+			"args":    []string{"-test.run=TestMCPHelperProcess"},
+			"env": map[string]any{
+				"GO_WANT_MCP_HELPER_PROCESS": "1",
+				"TEST_MCP_SECRET":            "${TEST_MCP_SECRET}",
+			},
+		},
+	}, "mcp_action_result")
+	if ok, _ := ev2["ok"].(bool); !ok {
+		t.Fatalf("second mcp_upsert_server failed: %#v", ev2)
+	}
+	rawCfg2, _ := os.ReadFile(filepath.Join(env.rootDir, "mcp_config.json"))
+	parsed2, _ := plugins.ParseMCPConfig(rawCfg2, "mcp_config.json", false)
+	if parsed2 == nil || len(parsed2.MCPServers["ui_secret_srv"].Variables) != 1 {
+		t.Fatalf("expected TEST_MCP_SECRET variable preserved across edit without secrets map, got: %s", string(rawCfg2))
+	}
+}
+
+// TestSecurityWave2_SubdirWorkspaceWakeNoDupeHeaderAndRaceSafeShutdown verifies:
+//   - No duplicate "### Repository context (untrusted workspace files)" header in system prompt
+//   - EnsureWorkspaceConnected wakes lazy workspace MCP servers from a nested subdirectory
+//   - Rapid concurrent Reconcile/remove + shutdown completes cleanly without data races or deadlock
+func TestSecurityWave2_SubdirWorkspaceWakeNoDupeHeaderAndRaceSafeShutdown(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws := filepath.Join(t.TempDir(), "nested-proj")
+	subDir := filepath.Join(ws, "packages", "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePluginTestFile(t, filepath.Join(ws, "AGENTS.md"), "Workspace guidelines body.")
+	cfgJSON, _ := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			"sub_srv": map[string]any{
+				"command": exe,
+				"args":    []string{"-test.run=TestMCPHelperProcess"},
+				"env":     map[string]string{"GO_WANT_MCP_HELPER_PROCESS": "1"},
+			},
+		},
+	})
+	writePluginTestFile(t, filepath.Join(ws, ".indirect", "mcp_config.json"), string(cfgJSON))
+
+	// 1. Verify single untrusted repository context header (no duplication).
+	sysPrompt := systemPromptWithCustomizations(*env.cfg.load(), ws, SessionOptions{Mode: "agentic", Access: "auto"}, "", env.rootDir, env.plugins, "")
+	if count := strings.Count(sysPrompt, "### Repository context (untrusted workspace files)"); count != 1 {
+		t.Fatalf("expected exactly 1 untrusted repository context header, got %d:\n%s", count, sysPrompt)
+	}
+
+	// 2. Trust ws, then wake lazy workspace MCP server from a subdirectory!
+	ev := env.callWS(t, map[string]any{
+		"type":      "set_workspace_trust",
+		"requestId": "r-sub-trust",
+		"path":      ws,
+		"trusted":   true,
+	}, "workspace_trust_updated")
+	if ok, _ := ev["ok"].(bool); !ok || ev["trustState"] != "trusted" {
+		t.Fatalf("trust workspace failed: %#v", ev)
+	}
+	env.plugins.RefreshWorkspace(ws)
+	env.mcpSup.EnsureWorkspaceConnected(subDir, 10*time.Second)
+	active := ActiveServersForSession(env.mcpSup, env.plugins, subDir)
+	if len(active) != 1 || active[0].Spec.Name != "sub_srv" {
+		t.Fatalf("expected lazy workspace MCP server to wake from subdirectory %s, got %+v", subDir, active)
+	}
+
+	// 3. Rapid reconcile/update/remove stress to catch cross-actor races under -race
+	//    and verify shutdown does not stall on stopping actors.
+	for i := 0; i < 8; i++ {
+		id := fmt.Sprintf("churn_%d", i%3)
+		env.mcpSup.Reconcile([]mcpDesiredServer{{
+			ID:        id,
+			Name:      id,
+			ServerKey: id,
+			CacheName: id,
+			Scope:     "global",
+			Enabled:   i%2 == 0,
+			Config: plugins.MCPServerConfig{
+				Command: exe,
+				Args:    []string{"-test.run=TestMCPHelperProcess", "--", fmt.Sprintf("--iter=%d", i)},
+				Env:     map[string]string{"GO_WANT_MCP_HELPER_PROCESS": "1"},
+			},
+		}})
+		time.Sleep(15 * time.Millisecond)
+		if i%2 == 1 {
+			env.mcpSup.Reconcile(nil)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ import (
 )
 
 const mcpOAuthFlowTTL = 10 * time.Minute
+
+var standaloneVarRefRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // deriveOAuthURLs derives the OAuth callback RedirectURI and optional public
 // HTTPS CIMD ClientMetadataURL strictly from the daemon's paired GatewayURL.
@@ -94,6 +97,12 @@ func (s *wsServer) onMCPOAuthStart(raw map[string]any) {
 		return
 	}
 	serverID = srv.Spec.ID
+	if srv.Spec.WorkspacePath != "" {
+		if s.plugins == nil || !s.plugins.EvaluateTrust(srv.Spec.WorkspacePath).Trusted {
+			fail("workspace must be trusted before authenticating workspace MCP servers")
+			return
+		}
+	}
 	if srv.Spec.Config.Transport() != "streamable-http" {
 		fail("OAuth is only supported for Streamable HTTP MCP servers")
 		return
@@ -173,8 +182,17 @@ func (s *wsServer) onMCPOAuthComplete(raw map[string]any) {
 		emitRes(false, "MCP OAuth manager unavailable")
 		return
 	}
-	if srv, ok := s.lookupMCPServerSnapshot(serverID); ok {
-		serverID = srv.Spec.ID
+	srv, ok := s.lookupMCPServerSnapshot(serverID)
+	if !ok {
+		emitRes(false, fmt.Sprintf("MCP server %q not found", serverID))
+		return
+	}
+	serverID = srv.Spec.ID
+	if srv.Spec.WorkspacePath != "" {
+		if s.plugins == nil || !s.plugins.EvaluateTrust(srv.Spec.WorkspacePath).Trusted {
+			emitRes(false, "workspace must be trusted before authenticating workspace MCP servers")
+			return
+		}
 	}
 	if cbErr != "" {
 		msg := cbErr
@@ -221,8 +239,17 @@ func (s *wsServer) onMCPOAuthSignOut(raw map[string]any) {
 		emitRes(false, "MCP OAuth manager unavailable")
 		return
 	}
-	if srv, ok := s.lookupMCPServerSnapshot(serverID); ok {
-		serverID = srv.Spec.ID
+	srv, ok := s.lookupMCPServerSnapshot(serverID)
+	if !ok {
+		emitRes(false, fmt.Sprintf("MCP server %q not found", serverID))
+		return
+	}
+	serverID = srv.Spec.ID
+	if srv.Spec.WorkspacePath != "" {
+		if s.plugins == nil || !s.plugins.EvaluateTrust(srv.Spec.WorkspacePath).Trusted {
+			emitRes(false, "workspace must be trusted before authenticating workspace MCP servers")
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -335,17 +362,25 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 		if s.plugins != nil {
 			wasTrusted = s.plugins.EvaluateTrust(canonWS).State == "trusted"
 		}
-		configFilePath = filepath.Join(canonWS, ".indirect", "mcp_config.json")
+		configFilePath, err = ensureConfinedWorkspaceSubpath(canonWS, false, ".indirect", "mcp_config.json")
+		if err != nil {
+			emitRes("", false, "invalid workspace mcp_config.json path: "+err.Error())
+			return
+		}
 	default:
 		emitRes("", false, fmt.Sprintf("unsupported MCP server scope %q", scope))
 		return
 	}
 
 	serverID := makeStandaloneMCPServerID(scope, wsKey, serverName)
+	secScope := standaloneSecretScope(scope, wsKey, serverName)
 
 	// Persist secrets (if any) in SecretStore FIRST so the server has them on
-	// first reconcile.
-	if rawSecrets, ok := raw["secrets"].(map[string]any); ok && len(rawSecrets) > 0 && s.mcpSup != nil {
+	// first reconcile. Track which secret keys are referenced so standalone UI
+	// submissions (which emit ${VAR} without config.variables) declare them in
+	// srvCfg.Variables for ExpandServerConfig.
+	rawSecretKeys := map[string]bool{}
+	if rawSecrets, ok := raw["secrets"].(map[string]any); ok && len(rawSecrets) > 0 {
 		setVals := map[string]string{}
 		var unsetKeys []string
 		for k, v := range rawSecrets {
@@ -353,6 +388,7 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 			if name == "" {
 				continue
 			}
+			rawSecretKeys[name] = true
 			if v == nil {
 				unsetKeys = append(unsetKeys, name)
 				continue
@@ -364,12 +400,19 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 			}
 			setVals[name] = sv
 		}
-		secScope := standaloneSecretScope(scope, wsKey, serverName)
-		if err := s.mcpSup.SetSecrets(secScope, setVals, unsetKeys); err != nil {
-			emitRes(serverID, false, "failed to save server secrets: "+err.Error())
-			return
+		if s.mcpSup != nil {
+			if err := s.mcpSup.SetSecrets(secScope, setVals, unsetKeys); err != nil {
+				emitRes(serverID, false, "failed to save server secrets: "+err.Error())
+				return
+			}
 		}
 	}
+
+	var configuredAfter map[string]bool
+	if s.mcpSup != nil {
+		configuredAfter = s.mcpSup.ConfiguredKeys(secScope)
+	}
+	ensureStandaloneSecretVariables(&srvCfg, configuredAfter, rawSecretKeys)
 
 	if err := mutateStandaloneMCPConfigFile(configFilePath, func(doc *plugins.MCPConfig) error {
 		if doc.MCPServers == nil {
@@ -392,7 +435,10 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 	}, replyTimeout)
 
 	if scope == "workspace" && wasTrusted {
-		_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{WorkspacePath: canonWS}, replyTimeout)
+		_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{
+			WorkspacePath: canonWS,
+			OnlyKey:       ".indirect/mcp_config.json",
+		}, replyTimeout)
 	}
 	_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: canonWS, Notify: true}, replyTimeout)
 	emitRes(serverID, true, "")
@@ -447,7 +493,11 @@ func (s *wsServer) onMCPRemoveServer(raw map[string]any) {
 		if s.plugins != nil {
 			wasTrusted = s.plugins.EvaluateTrust(canonWS).State == "trusted"
 		}
-		configFilePath = filepath.Join(canonWS, ".indirect", "mcp_config.json")
+		configFilePath, err = ensureConfinedWorkspaceSubpath(canonWS, false, ".indirect", "mcp_config.json")
+		if err != nil {
+			emitRes("", false, "invalid workspace mcp_config.json path: "+err.Error())
+			return
+		}
 	default:
 		emitRes("", false, "only standalone global or workspace MCP servers can be removed")
 		return
@@ -476,7 +526,10 @@ func (s *wsServer) onMCPRemoveServer(raw map[string]any) {
 	}, replyTimeout)
 
 	if scope == "workspace" && wasTrusted {
-		_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{WorkspacePath: canonWS}, replyTimeout)
+		_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{
+			WorkspacePath: canonWS,
+			OnlyKey:       ".indirect/mcp_config.json",
+		}, replyTimeout)
 	}
 	_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: canonWS, Notify: true}, replyTimeout)
 	emitRes(serverID, true, "")
@@ -516,10 +569,19 @@ func (s *wsServer) onMCPSetEnabled(raw map[string]any) {
 		if srv.Spec.Scope == "global" {
 			filePath = filepath.Join(s.rootDir(), "mcp_config.json")
 		} else {
-			if s.plugins != nil {
-				wasTrusted = s.plugins.EvaluateTrust(srv.Spec.WorkspacePath).State == "trusted"
+			canonWS, err := canonicalTrustPath(srv.Spec.WorkspacePath)
+			if err != nil || canonWS == "" {
+				emitRes(false, "invalid workspacePath")
+				return
 			}
-			filePath = filepath.Join(srv.Spec.WorkspacePath, ".indirect", "mcp_config.json")
+			if s.plugins != nil {
+				wasTrusted = s.plugins.EvaluateTrust(canonWS).State == "trusted"
+			}
+			filePath, err = ensureConfinedWorkspaceSubpath(canonWS, false, ".indirect", "mcp_config.json")
+			if err != nil {
+				emitRes(false, "invalid workspace mcp_config.json path: "+err.Error())
+				return
+			}
 		}
 		if err := mutateStandaloneMCPConfigFile(filePath, func(doc *plugins.MCPConfig) error {
 			cur, exists := doc.MCPServers[srv.Spec.ServerKey]
@@ -534,7 +596,10 @@ func (s *wsServer) onMCPSetEnabled(raw map[string]any) {
 			return
 		}
 		if srv.Spec.Scope == "workspace" && wasTrusted {
-			_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{WorkspacePath: srv.Spec.WorkspacePath}, replyTimeout)
+			_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{
+				WorkspacePath: srv.Spec.WorkspacePath,
+				OnlyKey:       ".indirect/mcp_config.json",
+			}, replyTimeout)
 		}
 		_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: srv.Spec.WorkspacePath, Notify: true}, replyTimeout)
 		emitRes(true, "")
@@ -620,10 +685,19 @@ func (s *wsServer) onMCPUpdateToolPolicy(raw map[string]any) {
 		if srv.Spec.Scope == "global" {
 			filePath = filepath.Join(s.rootDir(), "mcp_config.json")
 		} else {
-			if s.plugins != nil {
-				wasTrusted = s.plugins.EvaluateTrust(srv.Spec.WorkspacePath).State == "trusted"
+			canonWS, err := canonicalTrustPath(srv.Spec.WorkspacePath)
+			if err != nil || canonWS == "" {
+				emitRes(false, "invalid workspacePath")
+				return
 			}
-			filePath = filepath.Join(srv.Spec.WorkspacePath, ".indirect", "mcp_config.json")
+			if s.plugins != nil {
+				wasTrusted = s.plugins.EvaluateTrust(canonWS).State == "trusted"
+			}
+			filePath, err = ensureConfinedWorkspaceSubpath(canonWS, false, ".indirect", "mcp_config.json")
+			if err != nil {
+				emitRes(false, "invalid workspace mcp_config.json path: "+err.Error())
+				return
+			}
 		}
 		if err := mutateStandaloneMCPConfigFile(filePath, func(doc *plugins.MCPConfig) error {
 			cur, exists := doc.MCPServers[srv.Spec.ServerKey]
@@ -646,7 +720,10 @@ func (s *wsServer) onMCPUpdateToolPolicy(raw map[string]any) {
 			return
 		}
 		if srv.Spec.Scope == "workspace" && wasTrusted {
-			_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{WorkspacePath: srv.Spec.WorkspacePath}, replyTimeout)
+			_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{
+				WorkspacePath: srv.Spec.WorkspacePath,
+				OnlyKey:       ".indirect/mcp_config.json",
+			}, replyTimeout)
 		}
 		_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: srv.Spec.WorkspacePath, Notify: true}, replyTimeout)
 		emitRes(true, "")
@@ -827,7 +904,11 @@ func (s *wsServer) onGetMCPServerDetail(raw map[string]any) {
 		detail["command"] = cfg.Command
 	}
 	if len(cfg.Args) > 0 {
-		detail["args"] = cfg.Args
+		redactedArgs := make([]string, len(cfg.Args))
+		for i, a := range cfg.Args {
+			redactedArgs[i] = redactSecretText(a)
+		}
+		detail["args"] = redactedArgs
 	}
 	if cfg.Cwd != "" {
 		detail["cwd"] = cfg.Cwd
@@ -836,7 +917,7 @@ func (s *wsServer) onGetMCPServerDetail(raw map[string]any) {
 		detail["env"] = sanitizeConfigKV(cfg.Env, secretVarNames, configured)
 	}
 	if u := cfg.EffectiveURL(); u != "" {
-		detail["url"] = u
+		detail["url"] = redactSecretText(u)
 	}
 	if len(cfg.Headers) > 0 {
 		detail["headers"] = sanitizeConfigKV(cfg.Headers, secretVarNames, configured)
@@ -853,10 +934,10 @@ func (s *wsServer) onGetMCPServerDetail(raw map[string]any) {
 		detail["timeoutSeconds"] = cfg.TimeoutSeconds
 	}
 	if srv.Instructions != "" {
-		detail["instructions"] = srv.Instructions
+		detail["instructions"] = redactSecretText(srv.Instructions)
 	}
 	if srv.LastError != "" {
-		detail["lastError"] = srv.LastError
+		detail["lastError"] = redactSecretText(srv.LastError)
 	}
 	if srv.LastConnectedAt > 0 {
 		detail["lastConnectedAt"] = srv.LastConnectedAt
@@ -945,7 +1026,79 @@ func valueConfigured(val string, configured map[string]bool) bool {
 	}
 }
 
+// ensureStandaloneSecretVariables auto-declares any ${VAR} referenced in srvCfg
+// that corresponds to a configured or submitted secret so plugins.ExpandServerConfig
+// expands standalone UI secrets (e.g. env/headers/oauth.clientSecret) without
+// requiring callers to duplicate every secret into config.variables.
+func ensureStandaloneSecretVariables(srv *plugins.MCPServerConfig, configured, submitted map[string]bool) {
+	if srv == nil {
+		return
+	}
+	declared := make(map[string]bool, len(srv.Variables))
+	for _, v := range srv.Variables {
+		declared[v.Name] = true
+	}
+	referenced := map[string]bool{}
+	scan := func(s string) {
+		if !strings.Contains(s, "${") {
+			return
+		}
+		for _, m := range standaloneVarRefRe.FindAllStringSubmatch(s, -1) {
+			name := m[1]
+			if name == "PLUGIN_ROOT" || name == "PLUGIN_DATA" {
+				continue
+			}
+			referenced[name] = true
+		}
+	}
+	scan(srv.Command)
+	for _, a := range srv.Args {
+		scan(a)
+	}
+	scan(srv.Cwd)
+	for _, v := range srv.Env {
+		scan(v)
+	}
+	scan(srv.ServerURL)
+	scan(srv.URL)
+	for _, v := range srv.Headers {
+		scan(v)
+	}
+	if srv.OAuth != nil {
+		scan(srv.OAuth.ClientID)
+		scan(srv.OAuth.ClientSecret)
+	}
+
+	var toAdd []string
+	for name := range referenced {
+		if declared[name] {
+			continue
+		}
+		if configured[name] || submitted[name] {
+			toAdd = append(toAdd, name)
+		}
+	}
+	sort.Strings(toAdd)
+	for _, name := range toAdd {
+		isSecret := true
+		srv.Variables = append(srv.Variables, plugins.MCPVariable{
+			Name:   name,
+			Secret: &isSecret,
+		})
+	}
+}
+
 func mutateStandaloneMCPConfigFile(path string, fn func(doc *plugins.MCPConfig) error) error {
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to mutate symlink %s", filepath.Base(path))
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", filepath.Base(path))
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	doc := &plugins.MCPConfig{MCPServers: map[string]plugins.MCPServerConfig{}}
 	if raw, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
 		if parsed, _ := plugins.ParseMCPConfig(raw, filepath.Base(path), false); parsed != nil && parsed.MCPServers != nil {

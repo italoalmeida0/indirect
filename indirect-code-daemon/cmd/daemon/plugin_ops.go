@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"indirect/indirect-code-daemon/packages/plugins"
-	"indirect/indirect-code-daemon/packages/skills"
 )
 
 const (
@@ -176,7 +175,11 @@ func (s *wsServer) onPluginInstall(raw map[string]any) {
 			return
 		}
 		wasTrusted = s.plugins.EvaluateTrust(canonWS).State == "trusted"
-		pluginsDir = filepath.Join(canonWS, ".indirect", "plugins")
+		pluginsDir, err = ensureConfinedWorkspaceSubpath(canonWS, true, ".indirect", "plugins")
+		if err != nil {
+			emitErr("invalid workspace plugins path: "+err.Error(), nil)
+			return
+		}
 	} else {
 		pluginsDir = filepath.Join(s.rootDir(), "plugins")
 	}
@@ -281,9 +284,13 @@ func (s *wsServer) onPluginInstall(raw map[string]any) {
 	_ = os.MkdirAll(filepath.Join(s.rootDir(), "plugin_data", dataDirName), 0o700)
 
 	// If installing into an already-trusted workspace via user action, update
-	// the pinned workspace digests so the install doesn't trigger false reapproval.
+	// ONLY the newly installed plugin's pinned digest so concurrent tampering
+	// with unrelated .indirect/ files still forces re-approval.
 	if scope == plugins.ScopeWorkspace && wasTrusted {
-		_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{WorkspacePath: canonWS}, replyTimeout)
+		_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{
+			WorkspacePath: canonWS,
+			OnlyKey:       ".indirect/plugins/" + res.Dir,
+		}, replyTimeout)
 	}
 
 	now := time.Now().UnixMilli()
@@ -713,17 +720,10 @@ func (s *wsServer) onGetPluginDetail(raw map[string]any) {
 	}
 
 	// Skills detail (parsed safely in QuickJS even if plugin is currently disabled,
-	// so the user can review skills before enabling).
+	// so the user can review skills before enabling; strictly confined to pl.RootDir).
 	skillDetails := []map[string]any{}
 	if len(pl.SkillFiles) > 0 {
-		loaded, _ := skills.LoadPluginSkills(
-			pl.Dir,
-			pl.EffectiveName(),
-			pl.EffectiveDisplayName(),
-			pl.Scope,
-			filepath.Join(pl.RootDir, "skills"),
-			builtinSkillSources(),
-		)
+		loaded, _ := loadConfinedPluginSkills(pl, pl.Scope, builtinSkillSources())
 		names := make([]string, 0, len(loaded))
 		for k := range loaded {
 			names = append(names, k)
@@ -753,17 +753,21 @@ func (s *wsServer) onGetPluginDetail(raw map[string]any) {
 	// Rules detail.
 	ruleDetails := []map[string]any{}
 	for _, rulePath := range pl.RuleFiles {
-		relFile := filepath.Base(rulePath)
-		if r, err := filepath.Rel(pl.RootDir, rulePath); err == nil {
+		resolvedRule, rErr := resolveConfinedPluginFilePath(pl.RootDir, rulePath)
+		if rErr != nil {
+			continue
+		}
+		relFile := filepath.Base(resolvedRule)
+		if r, err := filepath.Rel(pl.RootDir, resolvedRule); err == nil {
 			relFile = filepath.ToSlash(r)
 		}
 		var content string
 		var size int64
-		if st, err := os.Stat(rulePath); err == nil {
+		if st, err := os.Stat(resolvedRule); err == nil {
 			size = st.Size()
 		}
-		if data, err := readBoundedFile(rulePath, pluginRulePreviewMaxBytes); err == nil {
-			content = string(data)
+		if preview, _, err := readBoundedPreview(resolvedRule, pluginRulePreviewMaxBytes); err == nil {
+			content = preview
 		}
 		ruleDetails = append(ruleDetails, map[string]any{
 			"file":    relFile,
@@ -773,8 +777,8 @@ func (s *wsServer) onGetPluginDetail(raw map[string]any) {
 		})
 	}
 
-	// Hooks detail (Phase 1 inspection).
-	hookDetails := loadPluginHookDetails(pl.RootDir)
+	// Hooks detail (Phase 1 inspection; strictly confined inside pl.RootDir).
+	hookDetails := loadPluginHookDetails(pl)
 
 	keywords := pl.Manifest.Keywords
 	if keywords == nil {
@@ -844,9 +848,15 @@ func (s *wsServer) onGetPluginDetail(raw map[string]any) {
 	})
 }
 
-func loadPluginHookDetails(pluginRoot string) []map[string]any {
+func loadPluginHookDetails(pl *plugins.Plugin) []map[string]any {
 	out := []map[string]any{}
-	hooksPath := filepath.Join(pluginRoot, "hooks.json")
+	if pl == nil || pl.Hooks == nil {
+		return out
+	}
+	hooksPath, err := resolveConfinedPluginPath(pl.RootDir, false, "hooks.json")
+	if err != nil {
+		return out
+	}
 	raw, err := readBoundedFile(hooksPath, plugins.MaxHooksBytes)
 	if err != nil {
 		return out

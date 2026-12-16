@@ -41,6 +41,7 @@ type mcpServerStateUpdateMsg struct {
 
 type mcpEnsureWorkspaceMsg struct {
 	WorkspaceKey string
+	CanonCWD     string
 	Reply        chan []<-chan struct{}
 }
 
@@ -80,9 +81,11 @@ type mcpSupervisor struct {
 	configDir string
 	cfg       *configCell
 
-	inbox   chan Envelope
-	control chan any
-	done    chan struct{}
+	inbox    chan Envelope
+	control  chan any
+	stopping chan struct{}
+	stopOnce sync.Once
+	done     chan struct{}
 
 	secrets    *plugins.SecretStore
 	oauthStore *mcp.OAuthTokenStore
@@ -144,6 +147,7 @@ func newMCPSupervisor(rootDir, dataDir, configDir string, cfg *configCell, activ
 		cfg:                cfg,
 		inbox:              make(chan Envelope, inboxCap),
 		control:            make(chan any, controlCap),
+		stopping:           make(chan struct{}),
 		done:               make(chan struct{}),
 		secrets:            secStore,
 		oauthStore:         tokStore,
@@ -291,7 +295,7 @@ func (s *mcpSupervisor) EnsureWorkspaceConnected(workspacePath string, waitTimeo
 	wsKey := workspaceKey(canon)
 	reply := make(chan []<-chan struct{}, 1)
 	select {
-	case s.inbox <- Envelope{Payload: mcpEnsureWorkspaceMsg{WorkspaceKey: wsKey, Reply: reply}}:
+	case s.inbox <- Envelope{Payload: mcpEnsureWorkspaceMsg{WorkspaceKey: wsKey, CanonCWD: canon, Reply: reply}}:
 	case <-s.done:
 		return
 	case <-time.After(replyTimeout):
@@ -496,6 +500,7 @@ func (s *mcpSupervisor) handle(env Envelope) {
 }
 
 func (s *mcpSupervisor) onReconcile(desired []mcpDesiredServer) {
+	prevDesired := s.desired
 	want := make(map[string]mcpDesiredServer, len(desired))
 	for _, d := range desired {
 		want[d.ID] = d
@@ -507,7 +512,12 @@ func (s *mcpSupervisor) onReconcile(desired []mcpDesiredServer) {
 		if _, ok := want[id]; ok {
 			continue
 		}
-		cacheName := act.spec.CacheName
+		cacheName := ""
+		if st := s.states[id]; st != nil {
+			cacheName = st.Spec.CacheName
+		} else if prev, ok := prevDesired[id]; ok {
+			cacheName = prev.CacheName
+		}
 		delete(s.actors, id)
 		delete(s.states, id)
 		select {
@@ -563,7 +573,12 @@ func (s *mcpSupervisor) onEnsureWorkspace(m mcpEnsureWorkspaceMsg) {
 	var waiters []<-chan struct{}
 	for id, act := range s.actors {
 		d, ok := s.desired[id]
-		if !ok || !d.Enabled || d.WorkspaceKey != m.WorkspaceKey {
+		if !ok || !d.Enabled {
+			continue
+		}
+		match := d.WorkspaceKey == m.WorkspaceKey ||
+			(d.WorkspacePath != "" && m.CanonCWD != "" && pathWithinOrEqual(d.WorkspacePath, m.CanonCWD))
+		if !match {
 			continue
 		}
 		if st := s.states[id]; st != nil && st.Status == "connected" && st.Spec.Enabled {
@@ -681,6 +696,7 @@ func (s *mcpSupervisor) publishSnapshot(allowNotify bool) {
 }
 
 func (s *mcpSupervisor) shutdownAllActors() {
+	s.stopOnce.Do(func() { close(s.stopping) })
 	for _, act := range s.actors {
 		select {
 		case act.control <- mcpActorStopMsg{}:
