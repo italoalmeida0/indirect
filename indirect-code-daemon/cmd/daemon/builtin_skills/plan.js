@@ -4,6 +4,9 @@ export default {
   ...agenticBase,
   name: "plan",
   description: "Produce an actionable implementation plan (inspect-only, no changes).",
+  base: true,
+  order: 20,
+  icon: "lucide:list-checks",
   usable: "deny",
   mode: "agentic",
   permissions: {

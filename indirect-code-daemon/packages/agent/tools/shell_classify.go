@@ -94,11 +94,21 @@ func EvaluateShellCommandWithExtraRO(
 	}
 	if len(st.asks) > 0 {
 		primary := st.asks[0]
+		for _, ask := range st.asks {
+			if ask.sensitiveDaemon {
+				primary = ask
+				break
+			}
+		}
 		// Collect CallGrants from all findings so clicking "Allow once" pre-tool
 		// permits every statically inspected sub-operation of this single bash call.
 		var combinedGrants []PermissionRule
+		hasSensitive := false
 		for _, ask := range st.asks {
 			combinedGrants = append(combinedGrants, ask.Meta.CallGrants...)
+			if ask.sensitiveDaemon {
+				hasSensitive = true
+			}
 		}
 		// If multiple distinct operations require approval or any is non-persistable,
 		// do not offer a misleading single persistent rule.
@@ -106,12 +116,13 @@ func EvaluateShellCommandWithExtraRO(
 			primary.Meta.ProposedRule = nil
 			primary.Meta.CanAllowSession = false
 			primary.Meta.CanAllowAlways = false
-			for _, a := range st.asks[1:] {
+			for _, a := range st.asks {
 				if riskRank(a.Meta.Risk) > riskRank(primary.Meta.Risk) {
 					primary.Meta.Risk = a.Meta.Risk
 				}
 			}
 		}
+		primary.sensitiveDaemon = hasSensitive
 		primary.Meta.AccessMode = accessMode
 		primary.Meta.CallGrants = combinedGrants
 		return primary
@@ -748,7 +759,11 @@ func evaluateExecArgvCore(
 	// one-shot approval before spawning a subshell binary outside full mode!
 	if isShellInterpreterBinary(bin) {
 		if script, ok := extractShellDashC(bin, innerArgv[1:], innerDynOffset(innerDyn, 1)); ok {
-			sub := EvaluateShellCommandWithExtraRO(script, effectiveCwd, workspace, brainDir, "auto", projectReadOnly, rules, extraReadOnlyRoots)
+			subMode := "auto"
+			if accessMode == "full" {
+				subMode = "full"
+			}
+			sub := EvaluateShellCommandWithExtraRO(script, effectiveCwd, workspace, brainDir, subMode, projectReadOnly, rules, extraReadOnlyRoots)
 			if sub.Verdict == VerdictDeny {
 				return sub, false
 			}
@@ -761,6 +776,12 @@ func evaluateExecArgvCore(
 				}
 			}
 			if accessMode == "full" {
+				if sub.Verdict == VerdictAsk && sub.sensitiveDaemon {
+					sub.Meta.ProposedRule = nil
+					sub.Meta.CanAllowSession = false
+					sub.Meta.CanAllowAlways = false
+					return sub, false
+				}
 				return PolicyEvaluation{Verdict: VerdictAllow}, true
 			}
 			if sub.Verdict == VerdictAsk {
@@ -820,12 +841,13 @@ func evaluateExecArgvCore(
 
 	// 4. Full mode allows everything not explicitly denied above — except cloud
 	// metadata SSRF (via curl/wget or direct network tools), ProjectReadOnly
-	// output writes, and extraReadOnlyRoots write/symlink-escape violations,
-	// which stay hard-blocked in every mode.
+	// output writes, extraReadOnlyRoots write/symlink-escape violations, and
+	// protected daemon path writes (VerdictDeny) / reads (VerdictAsk), which
+	// remain enforced in every mode.
 	if accessMode == "full" {
 		if bin == "curl" || bin == "wget" {
 			ev, _ := evalCurlWgetCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, true, extraReadOnlyRoots)
-			if ev.Verdict == VerdictDeny {
+			if ev.Verdict == VerdictDeny || (ev.Verdict == VerdictAsk && ev.sensitiveDaemon) {
 				return ev, false
 			}
 		} else if metaHost := argvCloudMetadataTarget(bin, innerArgv); metaHost != "" {
@@ -838,21 +860,33 @@ func evaluateExecArgvCore(
 				},
 			}, false
 		}
-		if len(extraReadOnlyRoots) > 0 {
-			switch bin {
-			case "rm", "rmdir", "del", "shred":
-				if ev := evalRmCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots); ev.Verdict == VerdictDeny {
-					return ev, false
-				}
-			case "git":
-				if ev, _ := evalGitCommand(innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, true, extraReadOnlyRoots); ev.Verdict == VerdictDeny {
-					return ev, false
-				}
-			default:
-				if pathDeny := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, "full", projectReadOnly, rules, commandWritesPaths(bin, innerArgv[1:]), extraReadOnlyRoots); pathDeny != nil && pathDeny.Verdict == VerdictDeny {
-					return *pathDeny, false
+		switch bin {
+		case "rm", "rmdir", "del", "shred":
+			if ev := evalRmCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots); ev.Verdict == VerdictDeny || (ev.Verdict == VerdictAsk && ev.sensitiveDaemon) {
+				return ev, false
+			}
+		case "git":
+			if ev, _ := evalGitCommand(innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, true, extraReadOnlyRoots); ev.Verdict == VerdictDeny || (ev.Verdict == VerdictAsk && ev.sensitiveDaemon) {
+				return ev, false
+			}
+		default:
+			if pathEv := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, "full", projectReadOnly, rules, commandWritesPaths(bin, innerArgv[1:]), extraReadOnlyRoots); pathEv != nil {
+				if pathEv.Verdict == VerdictDeny || (pathEv.Verdict == VerdictAsk && pathEv.sensitiveDaemon) {
+					return *pathEv, false
 				}
 			}
+		}
+		if mention, ok := argvMentionsSensitiveDaemonPath(innerArgv[1:], brainDir, extraReadOnlyRoots); ok {
+			ev := askNonPersistable(
+				"fs_read",
+				mention,
+				fmt.Sprintf("Command %q references protected daemon path and requires explicit one-time confirmation", bin),
+				"high",
+				accessMode,
+				rawCmdStr,
+			)
+			ev.sensitiveDaemon = true
+			return ev, false
 		}
 		return PolicyEvaluation{Verdict: VerdictAllow}, true
 	}
@@ -2588,9 +2622,19 @@ func hasAnyFlag(args []string, flags ...string) bool {
 
 func commandWritesPaths(bin string, args []string) bool {
 	switch bin {
-	case "mkdir", "touch", "cp", "mv", "ln", "chmod", "tee", "gofmt":
+	case "mkdir", "touch", "cp", "mv", "ln", "chmod", "chown", "tee", "gofmt",
+		"install", "dd", "rsync", "truncate", "zip", "patch":
 		return true
-	case "sed":
+	case "tar":
+		return tarCommandWrites(args)
+	case "unzip":
+		for _, a := range args {
+			if a == "-l" || a == "-Z" || a == "-t" || a == "-p" {
+				return false
+			}
+		}
+		return true
+	case "sed", "perl", "ruby":
 		for _, a := range args {
 			if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
 				return true
@@ -2598,6 +2642,116 @@ func commandWritesPaths(bin string, args []string) bool {
 		}
 	}
 	return false
+}
+
+func tarCommandWrites(args []string) bool {
+	isListOnly := false
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		switch {
+		case a == "--create" || a == "--extract" || a == "--get" || a == "--append" || a == "--update" || a == "--delete":
+			return true
+		case a == "--list" || a == "--diff" || a == "--compare":
+			isListOnly = true
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--"):
+			if strings.ContainsAny(a[1:], "cxru") {
+				return true
+			}
+			if strings.ContainsAny(a[1:], "td") {
+				isListOnly = true
+			}
+		case i == 0 && !strings.HasPrefix(a, "-") && len(a) > 0:
+			// Old-style BSD tar flags as first arg without leading dash (e.g. `tar cf ...` / `tar tf ...`).
+			if strings.ContainsAny(a, "cxru") {
+				return true
+			}
+			if strings.ContainsAny(a, "td") {
+				isListOnly = true
+			}
+		}
+	}
+	return !isListOnly
+}
+
+// argvMentionsSensitiveDaemonPath inspects inline command flags/script bodies
+// (such as `python3 -c "..."` or `node -e "..."`) for literal references to
+// protected daemon roots or internal daemon credential/config paths.
+func argvMentionsSensitiveDaemonPath(args []string, brainDir string, extraReadOnlyRoots []string) (string, bool) {
+	if len(args) == 0 {
+		return "", false
+	}
+	var allowedSubMarkers []string
+	addMarker := func(dst *[]string, p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		sl := strings.ToLower(strings.TrimRight(filepath.ToSlash(filepath.Clean(p)), "/"))
+		if sl != "" {
+			*dst = append(*dst, sl)
+		}
+		if c, err := canonicalOrParent(p); err == nil && c != "" {
+			cs := strings.ToLower(strings.TrimRight(filepath.ToSlash(filepath.Clean(c)), "/"))
+			if cs != "" && cs != sl {
+				*dst = append(*dst, cs)
+			}
+		}
+	}
+	addMarker(&allowedSubMarkers, brainDir)
+	for _, r := range extraReadOnlyRoots {
+		addMarker(&allowedSubMarkers, r)
+	}
+
+	var rootMarkers []string
+	for _, r := range ProtectedDaemonRoots() {
+		addMarker(&rootMarkers, r)
+	}
+	staticMarkers := []string{"/.indirect-code/", "mcp_secrets.json", "mcp_oauth_tokens.json", "/mcp_pids/"}
+
+	for _, raw := range args {
+		if raw == "" {
+			continue
+		}
+		norm := strings.ToLower(filepath.ToSlash(raw))
+		if strings.Contains(norm, "~/.indirect-code") || strings.Contains(norm, "$home/.indirect-code") || strings.Contains(norm, "${home}/.indirect-code") {
+			return raw, true
+		}
+		matchedMarker := ""
+		for _, m := range staticMarkers {
+			if strings.Contains(norm, m) {
+				matchedMarker = m
+				break
+			}
+		}
+		if matchedMarker == "" {
+			for _, rm := range rootMarkers {
+				if len(rm) < 4 {
+					continue
+				}
+				if strings.Contains(norm, rm) {
+					matchedMarker = rm
+					break
+				}
+			}
+		}
+		if matchedMarker == "" {
+			continue
+		}
+		// Ignore references strictly pointing inside allowed brain/mcp subpaths.
+		exempt := false
+		for _, okSub := range allowedSubMarkers {
+			if okSub != "" && strings.Contains(norm, okSub) {
+				exempt = true
+				break
+			}
+		}
+		if !exempt {
+			return raw, true
+		}
+	}
+	return "", false
 }
 
 func checkArgvPaths(
@@ -2642,6 +2796,65 @@ func checkArgvPaths(
 			pastDash = true
 			continue
 		}
+		// Special handling for `dd of=<path>` / `if=<path>`.
+		if bin == "dd" && !isDyn {
+			if strings.HasPrefix(a, "of=") {
+				target := a[len("of="):]
+				if target != "" && !isNullTarget(target) {
+					resolved := resolvePath(cwd, expandHomePrefix(target))
+					ev := EvaluateFSCheckWithReadOnly("fs_write", "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
+					if ev.Verdict != VerdictAllow {
+						ev.Meta.AccessMode = accessMode
+						return &ev
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "if=") {
+				target := a[len("if="):]
+				if target != "" && !isNullTarget(target) {
+					resolved := resolvePath(cwd, expandHomePrefix(target))
+					ev := EvaluateFSCheckWithReadOnly("fs_read", "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
+					if ev.Verdict != VerdictAllow {
+						ev.Meta.AccessMode = accessMode
+						return &ev
+					}
+				}
+				continue
+			}
+		}
+		// Special handling for `tar -C <dir>` / `--directory=<dir>`.
+		if bin == "tar" && !pastDash {
+			tarCap := "fs_read"
+			if writes {
+				tarCap = "fs_write"
+			}
+			if (a == "-C" || a == "--directory") && i+1 < len(args) {
+				target := args[i+1]
+				if target != "" && !isNullTarget(target) {
+					resolved := resolvePath(cwd, expandHomePrefix(target))
+					ev := EvaluateFSCheckWithReadOnly(tarCap, "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
+					if ev.Verdict != VerdictAllow {
+						ev.Meta.AccessMode = accessMode
+						return &ev
+					}
+				}
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "--directory=") {
+				target := a[len("--directory="):]
+				if target != "" && !isNullTarget(target) {
+					resolved := resolvePath(cwd, expandHomePrefix(target))
+					ev := EvaluateFSCheckWithReadOnly(tarCap, "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
+					if ev.Verdict != VerdictAllow {
+						ev.Meta.AccessMode = accessMode
+						return &ev
+					}
+				}
+				continue
+			}
+		}
 		if !pastDash && strings.HasPrefix(a, "-") && len(a) > 1 {
 			// Skip flag value for flags taking non-path arguments (`-e PATTERN`, `-n 10`, `-d :`, etc.)
 			if flagTakesNonPathValue(bin, a) {
@@ -2656,10 +2869,11 @@ func checkArgvPaths(
 		if isDyn || a == "" || a == "-" || isNullTarget(a) {
 			continue
 		}
-		// For `cp src dst` or `mv src dst`, earlier args are read, last arg is write!
+		// For `cp`/`ln`/`install`/`rsync src dst`, earlier args are read, last arg is write.
+		// For `mv src dst`, BOTH source (deleted/moved) and destination are mutations!
 		capKind := "fs_read"
 		if writes {
-			if (bin == "cp" || bin == "mv" || bin == "ln") && i < len(args)-1 {
+			if (bin == "cp" || bin == "ln" || bin == "install" || bin == "rsync") && i < len(args)-1 {
 				capKind = "fs_read"
 			} else {
 				capKind = "fs_write"

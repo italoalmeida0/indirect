@@ -49,6 +49,73 @@ func builtinSkillSources() []skills.Source {
 	return out
 }
 
+// builtinSkillSourceByName returns the embedded JS source matching a parsed
+// builtin skill name (exact or case-insensitive).
+func builtinSkillSourceByName(name string) (skills.Source, bool) {
+	list, _ := builtinSkills()
+	sk, ok := list[name]
+	if !ok {
+		for k, v := range list {
+			if strings.EqualFold(k, name) {
+				sk = v
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return skills.Source{}, false
+	}
+	for _, src := range builtinSources {
+		if src.Path == sk.Path {
+			return src, true
+		}
+	}
+	return skills.Source{}, false
+}
+
+// builtinSkillSourceByStem returns the embedded JS source matching a builtin
+// module stem (case-insensitive).
+func builtinSkillSourceByStem(stem string) (skills.Source, bool) {
+	builtinSkills()
+	clean := strings.TrimSpace(stem)
+	if clean == "" {
+		return skills.Source{}, false
+	}
+	for _, src := range builtinSources {
+		if strings.EqualFold(skills.ModuleStem(src.Path), clean) {
+			return src, true
+		}
+	}
+	return skills.Source{}, false
+}
+
+// isReservedBuiltinName reports whether name collides with any embedded builtin
+// skill name (case-insensitively).
+func isReservedBuiltinName(name string) bool {
+	list, _ := builtinSkills()
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return false
+	}
+	if _, ok := list[clean]; ok {
+		return true
+	}
+	for k := range list {
+		if strings.EqualFold(k, clean) {
+			return true
+		}
+	}
+	return false
+}
+
+// isReservedBuiltinStem reports whether stem collides with any embedded builtin
+// module file stem (case-insensitively).
+func isReservedBuiltinStem(stem string) bool {
+	_, ok := builtinSkillSourceByStem(stem)
+	return ok
+}
+
 func parseBuiltinSkills() (map[string]skills.Skill, []error) {
 	entries, err := fs.ReadDir(builtinSkillsFS, "builtin_skills")
 	if err != nil {

@@ -13,6 +13,29 @@ import (
 	"indirect/indirect-code-daemon/packages/skills"
 )
 
+// SkillFileErrorEntry reports one broken standalone .js file under
+// <slot>/skills/ so the Skills manager can surface and open/delete it.
+type SkillFileErrorEntry struct {
+	Stem      string `json:"stem"`
+	File      string `json:"file"`
+	Source    string `json:"source"`
+	Editable  bool   `json:"editable"`
+	Deletable bool   `json:"deletable"`
+	Error     string `json:"error"`
+}
+
+// SkillTemplateEntry lists a base-only mixin module (usable: "never") that
+// custom skills may import via `import base from "skill:<stem>"`.
+type SkillTemplateEntry struct {
+	Stem        string `json:"stem"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Mode        string `json:"mode,omitempty"`
+	Source      string `json:"source"`
+	Editable    bool   `json:"editable"`
+	Deletable   bool   `json:"deletable"`
+}
+
 // skillStore is the daemon's per-installation skill registry: *.js skill
 // definitions in <data-dir>/skills. Each daemon (each machine) owns its own
 // skill files — custom skills are individual per installation. The store is
@@ -21,13 +44,16 @@ import (
 // edited or new skill file reaches the next turn and the frontend picker
 // without a daemon restart.
 type skillStore struct {
-	mu           sync.RWMutex
-	dir          string
-	baseList     map[string]skills.Skill // builtins + standalone user skills
-	pluginSkills map[string]skills.Skill // enabled builtin/global plugin skills
-	list         map[string]skills.Skill // merged view (baseList + pluginSkills)
-	errs         []error
-	pluginErrs   []string
+	mu                   sync.RWMutex
+	dir                  string
+	baseList             map[string]skills.Skill // builtins + standalone user skills (all loaded)
+	pluginSkills         map[string]skills.Skill // enabled builtin/global plugin skills (all loaded)
+	disabledPluginSkills map[string]skills.Skill // disabled builtin/global plugin skills (UI listing/detail only)
+	disabled             map[string]bool         // persisted DaemonConfig.DisabledSkills (builtins always ignored)
+	list                 map[string]skills.Skill // runtime-enabled merged view (builtins + enabled standalone + enabled plugin skills)
+	errs                 []error
+	fileErrs             []SkillFileErrorEntry
+	pluginErrs           []string
 	// sig is the directory signature the current list was loaded from
 	// (see dirSignature); watch() reloads when it changes.
 	sig string
@@ -86,23 +112,57 @@ func (s *skillStore) reload() []error {
 	for k, v := range builtins {
 		merged[k] = v
 	}
+	var fileErrs []SkillFileErrorEntry
 	if dir != "" {
 		list, loadErrs := skills.LoadWithModules(dir, builtinSkillSources())
 		errs = append(errs, loadErrs...)
+		seenFileErr := map[string]bool{}
+		recordFileErr := func(rawErr error) {
+			if rawErr == nil {
+				return
+			}
+			msg := sanitizeSkillErrorPath(rawErr.Error(), dir)
+			stem, file, ok := parseSkillFileError(msg)
+			if !ok {
+				return
+			}
+			key := strings.ToLower(stem)
+			if seenFileErr[key] {
+				return
+			}
+			seenFileErr[key] = true
+			fileErrs = append(fileErrs, SkillFileErrorEntry{
+				Stem:      stem,
+				File:      file,
+				Source:    "global",
+				Editable:  true,
+				Deletable: true,
+				Error:     msg,
+			})
+		}
+		for _, e := range loadErrs {
+			recordFileErr(e)
+		}
 		for k, v := range list {
 			if _, isBuiltin := builtins[k]; isBuiltin {
 				// Builtin wins: same-name user skill is ignored.
-				errs = append(errs, fmt.Errorf("skill %s: name %q is reserved by a builtin skill; the user skill is ignored", filepath.Base(v.Path), k))
+				shadowErr := fmt.Errorf("skill %s: name %q is reserved by a builtin skill; the user skill is ignored", filepath.Base(v.Path), k)
+				errs = append(errs, shadowErr)
+				recordFileErr(shadowErr)
 				continue
 			}
 			merged[k] = v
 		}
+		sort.Slice(fileErrs, func(i, j int) bool {
+			return fileErrs[i].Stem < fileErrs[j].Stem
+		})
 	}
 	s.mu.Lock()
 	s.baseList = merged
-	s.list = mergeSkillMaps(merged, s.pluginSkills)
 	s.errs = errs
+	s.fileErrs = fileErrs
 	s.sig = sig
+	s.rebuildEnabledLocked()
 	s.mu.Unlock()
 	for _, e := range errs {
 		trace("skills.load.error", map[string]any{"err": e.Error()})
@@ -110,15 +170,116 @@ func (s *skillStore) reload() []error {
 	return errs
 }
 
-// setPluginSkills replaces the enabled builtin/global plugin skills merged
-// into the global skill registry (called by pluginsActor on rescan).
-func (s *skillStore) setPluginSkills(ps map[string]skills.Skill, errs []string) {
+func sanitizeSkillErrorPath(msg, dir string) string {
+	if dir != "" {
+		msg = strings.ReplaceAll(msg, dir+string(filepath.Separator), "skills/")
+		msg = strings.ReplaceAll(msg, filepath.ToSlash(dir)+"/", "skills/")
+	}
+	return msg
+}
+
+func parseSkillFileError(msg string) (stem, file string, ok bool) {
+	if !strings.HasPrefix(msg, "skill ") {
+		return "", "", false
+	}
+	rest := msg[len("skill "):]
+	colon := strings.Index(rest, ": ")
+	if colon <= 0 {
+		return "", "", false
+	}
+	name := strings.TrimSpace(rest[:colon])
+	if !strings.HasSuffix(strings.ToLower(name), ".js") {
+		return "", "", false
+	}
+	base := filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	stem = skills.ModuleStem(base)
+	if stem == "" {
+		return "", "", false
+	}
+	return stem, "skills/" + base, true
+}
+
+// rebuildEnabledLocked reconstructs the runtime-active s.list from loaded
+// baseList + enabled pluginSkills, filtering out DisabledSkills while ensuring
+// builtins remain unconditionally enabled and disabledPluginSkills never enter
+// the runtime store. Caller must hold s.mu.Lock().
+func (s *skillStore) rebuildEnabledLocked() {
+	builtins, _ := builtinSkills()
+	out := make(map[string]skills.Skill, len(s.baseList)+len(s.pluginSkills))
+	for k, v := range s.baseList {
+		if _, isBuiltin := builtins[k]; !isBuiltin && s.disabled[k] {
+			continue
+		}
+		out[k] = v
+	}
+	for k, v := range s.pluginSkills {
+		if _, exists := out[k]; exists {
+			continue
+		}
+		if _, existsInBase := s.baseList[k]; existsInBase {
+			continue
+		}
+		if s.disabled[k] {
+			continue
+		}
+		out[k] = v
+	}
+	s.list = out
+}
+
+// setDisabledSkills updates the per-skill disable mask from DaemonConfig.
+// Builtin skill names are structurally ignored so builtins are always enabled.
+func (s *skillStore) setDisabledSkills(disabled map[string]bool) {
 	if s == nil {
 		return
 	}
-	cp := make(map[string]skills.Skill, len(ps))
-	for k, v := range ps {
-		cp[k] = v
+	clean := make(map[string]bool, len(disabled))
+	for k, v := range disabled {
+		if !v || isReservedBuiltinName(k) {
+			continue
+		}
+		clean[k] = true
+	}
+	s.mu.Lock()
+	if s.baseList == nil && len(s.list) > 0 {
+		s.baseList = make(map[string]skills.Skill, len(s.list))
+		for k, v := range s.list {
+			if v.PluginDir == "" {
+				s.baseList[k] = v
+			}
+		}
+	}
+	s.disabled = clean
+	s.rebuildEnabledLocked()
+	s.mu.Unlock()
+}
+
+// isSkillDisabled reports whether a non-builtin skill is individually disabled
+// in DaemonConfig.DisabledSkills. Builtins always return false.
+func (s *skillStore) isSkillDisabled(name string) bool {
+	if s == nil || name == "" || isReservedBuiltinName(name) {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.disabled[name]
+}
+
+// setPluginSkills replaces the enabled and disabled builtin/global plugin
+// skills merged into the global skill registry (called by pluginsActor on
+// rescan). Disabled plugin skills are kept strictly out of s.list (runtime)
+// and exposed only via skillsListing / get_skill_detail.
+func (s *skillStore) setPluginSkills(enabled, disabled map[string]skills.Skill, errs []string) {
+	if s == nil {
+		return
+	}
+	enCp := make(map[string]skills.Skill, len(enabled))
+	for k, v := range enabled {
+		enCp[k] = v
+	}
+	disCp := make(map[string]skills.Skill, len(disabled))
+	for k, v := range disabled {
+		disCp[k] = v
 	}
 	errCp := append([]string(nil), errs...)
 	s.mu.Lock()
@@ -131,24 +292,83 @@ func (s *skillStore) setPluginSkills(ps map[string]skills.Skill, errs []string) 
 			}
 		}
 	}
-	s.pluginSkills = cp
+	s.pluginSkills = enCp
+	s.disabledPluginSkills = disCp
 	s.pluginErrs = errCp
-	s.list = mergeSkillMaps(s.baseList, cp)
+	s.rebuildEnabledLocked()
 	s.mu.Unlock()
 }
 
-func mergeSkillMaps(base, plugin map[string]skills.Skill) map[string]skills.Skill {
-	out := make(map[string]skills.Skill, len(base)+len(plugin))
-	for k, v := range base {
-		out[k] = v
+// allLoadedSnapshots returns copies of all loaded skill buckets (including
+// individually disabled standalone skills and disabled global/builtin plugin
+// skills) for UI management endpoints.
+func (s *skillStore) allLoadedSnapshots() (
+	baseMap map[string]skills.Skill,
+	enabledPluginMap map[string]skills.Skill,
+	disabledPluginMap map[string]skills.Skill,
+	disabledMask map[string]bool,
+) {
+	if s == nil {
+		return map[string]skills.Skill{}, map[string]skills.Skill{}, map[string]skills.Skill{}, map[string]bool{}
 	}
-	for k, v := range plugin {
-		if _, exists := out[k]; exists {
-			continue // builtins and standalone skills never get shadowed by plugin skills
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	srcBase := s.baseList
+	if srcBase == nil && len(s.list) > 0 {
+		srcBase = s.list
+	}
+	baseMap = make(map[string]skills.Skill, len(srcBase))
+	for k, v := range srcBase {
+		baseMap[k] = v
+	}
+	enabledPluginMap = make(map[string]skills.Skill, len(s.pluginSkills))
+	for k, v := range s.pluginSkills {
+		enabledPluginMap[k] = v
+	}
+	disabledPluginMap = make(map[string]skills.Skill, len(s.disabledPluginSkills))
+	for k, v := range s.disabledPluginSkills {
+		disabledPluginMap[k] = v
+	}
+	disabledMask = make(map[string]bool, len(s.disabled))
+	for k, v := range s.disabled {
+		if v {
+			disabledMask[k] = true
 		}
-		out[k] = v
 	}
-	return out
+	return baseMap, enabledPluginMap, disabledPluginMap, disabledMask
+}
+
+// getLoaded looks up a skill by name across all loaded buckets (including
+// disabled standalone and disabled global/builtin plugin skills).
+func (s *skillStore) getLoaded(name string) (sk skills.Skill, ok bool) {
+	if s == nil || name == "" {
+		return skills.Skill{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if v, found := s.baseList[name]; found {
+		return v, true
+	}
+	if v, found := s.pluginSkills[name]; found {
+		return v, true
+	}
+	if v, found := s.disabledPluginSkills[name]; found {
+		return v, true
+	}
+	if v, found := s.list[name]; found {
+		return v, true
+	}
+	return skills.Skill{}, false
+}
+
+// skillsDirPath returns the configured standalone skills directory path.
+func (s *skillStore) skillsDirPath() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dir
 }
 
 // allWithWorkspace returns the global skill store overlaid with enabled
@@ -173,6 +393,9 @@ func (s *skillStore) allWithWorkspace(pa *pluginsActor, cwd string) map[string]s
 	}
 	for _, k := range checkKeys {
 		for name, sk := range snap.WorkspacePluginSkills[k] {
+			if s.isSkillDisabled(name) {
+				continue
+			}
 			if _, exists := out[name]; !exists {
 				out[name] = sk
 			}
@@ -292,12 +515,37 @@ func (s *skillStore) normalizeSessionSkills(in map[string]skills.SessionSkill) m
 	for name, st := range in {
 		sk, ok := store[name]
 		if !ok {
-			continue // deleted skill never breaks a session
+			continue // deleted or disabled skill never breaks a session
 		}
 		if usable, err := skills.UsableValue(sk, ""); err == nil && usable == "never" {
 			continue // base-only: invisible to the AI AND to the user
 		}
 		out[name] = skills.SessionSkill{Priority: st.Priority, Active: st.Active, Usable: st.Usable}
+	}
+	// Enforce at most ONE active base: true skill (lowest priority / name wins).
+	var activeBases []string
+	for name, st := range out {
+		if st.Active && store[name].Base {
+			activeBases = append(activeBases, name)
+		}
+	}
+	if len(activeBases) > 1 {
+		sort.Slice(activeBases, func(i, j int) bool {
+			pi, pj := out[activeBases[i]].Priority, out[activeBases[j]].Priority
+			if pi != pj {
+				return pi < pj
+			}
+			return activeBases[i] < activeBases[j]
+		})
+		for _, extra := range activeBases[1:] {
+			st := out[extra]
+			if st.Usable == "" {
+				delete(out, extra)
+			} else {
+				st.Active = false
+				out[extra] = st
+			}
+		}
 	}
 	// Never persist unsatisfied gated subskills as Active: if the parent later
 	// activates, a dormant Active:true entry would silently turn effective
@@ -357,6 +605,9 @@ func (s *skillStore) listVisibleSkillsWithStore(store map[string]skills.Skill, m
 	var out []skills.Skill
 	for _, name := range names {
 		sk := store[name]
+		if sk.Base {
+			continue // base skills are user-selected only, never AI-activatable
+		}
 		if sk.DisableModelInvocation {
 			continue
 		}
@@ -423,7 +674,7 @@ func (s *skillStore) newlyUnlockedSkillsWithStore(store map[string]skills.Skill,
 			continue
 		}
 		sk := store[name]
-		if sk.DisableModelInvocation || !sk.IsGated() || !skillModeMatches(sk, mode) {
+		if sk.Base || sk.DisableModelInvocation || !sk.IsGated() || !skillModeMatches(sk, mode) {
 			continue
 		}
 		usable, err := skills.UsableValue(sk, active[name].Usable)
@@ -450,35 +701,65 @@ func formatUnlockedSkillsHint(unlocked []skills.Skill) string {
 }
 
 // skillsListing renders the whole skill store for the config pull (the
-// frontend's skill manager and session-creation picker). Shape matches the
-// web SkillConfig mirror: name -> {name, description, enabled, usable,
-// mode, approvalMode, requires?, requiresAny?, provides?}. Load errors travel
-// separately (skillLoadErrors).
+// frontend's skill manager and session-creation picker), including disabled
+// standalone skills and skills belonging to disabled global/builtin plugins.
 func skillsListing() map[string]any {
-	list := skillRegistry().all()
+	baseMap, enabledPlugins, disabledPlugins, disabledMask := skillRegistry().allLoadedSnapshots()
 	builtins, _ := builtinSkills()
-	out := make(map[string]any, len(list))
-	for name, sk := range list {
-		// The official list carries the file ORIGINAL: no usable key (or a
-		// legacy direct value) resolves through UsableValue, whose missing
-		// key fallback is deny.
+	out := make(map[string]any, len(baseMap)+len(enabledPlugins)+len(disabledPlugins))
+
+	addEntry := func(name string, sk skills.Skill, source string, parentEnabled *bool) {
 		usable, err := skills.UsableValue(sk, "")
 		if err != nil {
 			trace("skills.load.error", map[string]any{"err": err.Error()})
-			continue
+			return
 		}
 		if usable == "never" {
-			continue // base-only: the user must never see it
+			return // base-only: listed in skillTemplates, never in skills
 		}
+		editable := source == "global"
+		deletable := source == "global"
+		canDisable := source == "global" || source == "plugin"
+		var effEnabled bool
+		switch source {
+		case "builtin":
+			effEnabled = true
+			canDisable = false
+		case "plugin":
+			pEn := parentEnabled != nil && *parentEnabled
+			skDis := disabledMask[name]
+			effEnabled = pEn && !skDis
+		default:
+			effEnabled = !disabledMask[name]
+		}
+
 		entry := map[string]any{
-			"name":        sk.Name,
-			"description": sk.Description,
-			"enabled":     true,
-			"usable":      usable,
-			"mode":        sk.Mode,
-			// The frontend derives mode + selector visibility from the
-			// primary skill, so the official list must carry approvalMode.
+			"name":         sk.Name,
+			"description":  sk.Description,
+			"enabled":      effEnabled,
+			"usable":       usable,
+			"mode":         sk.Mode,
 			"approvalMode": sk.ApprovalMode,
+			"base":         sk.Base,
+			"source":       source,
+			"editable":     editable,
+			"deletable":    deletable,
+			"canDisable":   canDisable,
+		}
+		if sk.Icon != "" {
+			entry["icon"] = sk.Icon
+		}
+		if stem := skills.ModuleStem(sk.Path); stem != "" {
+			entry["stem"] = stem
+		}
+		if sk.DisplayName != "" {
+			entry["displayName"] = sk.DisplayName
+		}
+		if sk.Order != 0 {
+			entry["order"] = sk.Order
+		}
+		if sk.SilentNotify {
+			entry["silentNotify"] = true
 		}
 		if len(sk.Requires) > 0 {
 			entry["requires"] = sk.Requires
@@ -489,17 +770,12 @@ func skillsListing() map[string]any {
 		if len(sk.Provides) > 0 {
 			entry["provides"] = sk.Provides
 		}
-		if sk.PluginDir != "" {
+		if source == "plugin" {
 			entry["pluginDir"] = sk.PluginDir
 			entry["pluginName"] = sk.PluginName
 			entry["pluginDisplayName"] = sk.PluginDisplayName
-			entry["source"] = "plugin"
-		} else if _, isBuiltin := builtins[name]; isBuiltin {
-			entry["source"] = "builtin"
-		} else if sk.Scope != "" {
-			entry["source"] = sk.Scope
-		} else {
-			entry["source"] = "global"
+			entry["parentEnabled"] = parentEnabled != nil && *parentEnabled
+			entry["skillDisabled"] = disabledMask[name]
 		}
 		if sk.DisableSlashCommand {
 			entry["disableSlashCommand"] = true
@@ -509,6 +785,110 @@ func skillsListing() map[string]any {
 		}
 		out[name] = entry
 	}
+
+	for name, sk := range baseMap {
+		source := "global"
+		if sk.PluginDir != "" {
+			pEn := true
+			addEntry(name, sk, "plugin", &pEn)
+			continue
+		}
+		if _, isBuiltin := builtins[name]; isBuiltin {
+			source = "builtin"
+		} else if sk.Scope != "" {
+			source = sk.Scope
+		}
+		addEntry(name, sk, source, nil)
+	}
+	for name, sk := range enabledPlugins {
+		if _, exists := out[name]; exists {
+			continue
+		}
+		pEn := true
+		addEntry(name, sk, "plugin", &pEn)
+	}
+	for name, sk := range disabledPlugins {
+		if _, exists := out[name]; exists {
+			continue
+		}
+		pEn := false
+		addEntry(name, sk, "plugin", &pEn)
+	}
+	return out
+}
+
+// skillFileErrorsListing returns structured per-file load errors for broken
+// standalone .js files under <slot>/skills/. Always non-nil so JSON marshals [].
+func skillFileErrorsListing() []SkillFileErrorEntry {
+	store := skillRegistry()
+	if store == nil {
+		return []SkillFileErrorEntry{}
+	}
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if len(store.fileErrs) == 0 {
+		return []SkillFileErrorEntry{}
+	}
+	out := make([]SkillFileErrorEntry, len(store.fileErrs))
+	copy(out, store.fileErrs)
+	return out
+}
+
+// skillTemplatesListing returns base-only mixin modules (`usable: "never"`)
+// available for `import base from "skill:<stem>"` from standalone user skills
+// (builtins + global standalone skills only; plugin modules cannot be imported
+// by standalone skills and are intentionally excluded). Always non-nil so JSON
+// marshals [].
+func skillTemplatesListing() []SkillTemplateEntry {
+	baseMap, _, _, _ := skillRegistry().allLoadedSnapshots()
+	builtins, _ := builtinSkills()
+	out := []SkillTemplateEntry{}
+
+	addTemplate := func(name string, sk skills.Skill, source string) {
+		usable, err := skills.UsableValue(sk, "")
+		if err != nil || usable != "never" {
+			return
+		}
+		stem := skills.ModuleStem(sk.Path)
+		if stem == "" {
+			stem = sk.Name
+		}
+		out = append(out, SkillTemplateEntry{
+			Stem:        stem,
+			Name:        sk.Name,
+			Description: sk.Description,
+			Mode:        sk.Mode,
+			Source:      source,
+			Editable:    source == "global",
+			Deletable:   source == "global",
+		})
+	}
+	for name, sk := range baseMap {
+		if sk.PluginDir != "" {
+			continue
+		}
+		source := "global"
+		if _, isBuiltin := builtins[name]; isBuiltin {
+			source = "builtin"
+		}
+		addTemplate(name, sk, source)
+	}
+	sourceRank := func(src string) int {
+		if src == "builtin" {
+			return 0
+		}
+		return 1
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ri, rj := sourceRank(out[i].Source), sourceRank(out[j].Source)
+		if ri != rj {
+			return ri < rj
+		}
+		if out[i].Stem != out[j].Stem {
+			return out[i].Stem < out[j].Stem
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out
 }
 
@@ -525,12 +905,7 @@ func skillLoadErrors() []string {
 	errs := store.loadErrors()
 	out := make([]string, 0, len(errs)+len(pluginErrs))
 	for _, e := range errs {
-		msg := e.Error()
-		if dir != "" {
-			msg = strings.ReplaceAll(msg, dir+string(filepath.Separator), "skills/")
-			msg = strings.ReplaceAll(msg, filepath.ToSlash(dir)+"/", "skills/")
-		}
-		out = append(out, msg)
+		out = append(out, sanitizeSkillErrorPath(e.Error(), dir))
 	}
 	out = append(out, pluginErrs...)
 	return out

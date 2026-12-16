@@ -1,5 +1,6 @@
 export default {
   name: "genui_forms",
+  icon: "lucide:clipboard-list",
   description:
     "Craft guide for interactive forms, multi-step wizards, configurators, rubrics, and structured intake builders that attach or live-update data directly into the user's chat composer via window.__gu.attach.",
   usable: "yolo",

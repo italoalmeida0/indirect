@@ -37,6 +37,9 @@ func (w *turnBridge) LoadSkill(name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("unknown skill (ask the user to check the skill name)")
 	}
+	if sk.Base {
+		return "", fmt.Errorf("base skills cannot be activated by the model")
+	}
 	if sk.DisableModelInvocation {
 		return "", fmt.Errorf("skill cannot be invoked autonomously by the model")
 	}

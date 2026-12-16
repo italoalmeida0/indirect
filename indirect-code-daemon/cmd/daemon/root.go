@@ -110,6 +110,9 @@ func (r *root) bootActors() {
 	r.plugins.configuredKeys = r.mcpSup.ConfiguredKeys
 	r.plugins.mcpSnapshot = r.mcpSup.Snapshot
 	r.plugins.reconcileMCP = r.mcpSup.Reconcile
+	if cfg := r.cfg.load(); cfg != nil && len(cfg.DisabledSkills) > 0 {
+		skillRegistry().setDisabledSkills(cfg.DisabledSkills)
+	}
 	r.plugins.onPluginSkills = skillRegistry().setPluginSkills
 	r.mcpSup.notify = notifyTo
 	r.mcpSup.onStatusForPlugins = r.plugins.NotifyMCPStatusChanged

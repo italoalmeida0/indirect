@@ -979,8 +979,10 @@ func TestQueueReorderClearIdleOptionsAndCrashRecoveryNormalization(t *testing.T)
 
 	idleAct.inbox <- Envelope{Payload: queueSendNowMsg{QueueID: "q-opts"}}
 	snap := <-gotSnap
-	if snap.model != "claude-opus-4-6" || snap.options.Mode != "agentic" || snap.options.Effort != "high" || snap.options.Access != "auto" {
-		t.Fatalf("idle queue_send_now dropped item Model/Options or let YOLO overwrite explicit Access: model=%q options=%+v", snap.model, snap.options)
+	// Session Mode is locked immutable after creation ("talk" must not flip to "agentic"),
+	// while Model, Effort, and explicit Access are preserved over legacy YOLO.
+	if snap.model != "claude-opus-4-6" || snap.options.Mode != "talk" || snap.options.Effort != "high" || snap.options.Access != "auto" {
+		t.Fatalf("idle queue_send_now dropped item Model/Options, mutated locked Mode, or let YOLO overwrite explicit Access: model=%q options=%+v", snap.model, snap.options)
 	}
 	// After first turn finishes, queued q-yolo (with nil Options and YOLO=true) drains and promotes Access to "full".
 	snapYolo := <-gotSnap

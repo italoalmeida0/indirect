@@ -50,11 +50,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"indirect/indirect-code-daemon/packages/qjs"
 )
@@ -105,6 +109,24 @@ type Skill struct {
 	// ApprovalMode is "ask" or "yolo"; empty inherits (default "ask" for
 	// the first skill in the priority queue).
 	ApprovalMode string `json:"approvalMode,omitempty"`
+	// Base marks this skill as a mutually exclusive session base skill (at most
+	// one active per session). Base skills must declare mode ("agentic"|"talk"),
+	// usable: "deny", and cannot carry gating requirements.
+	Base bool `json:"base,omitempty"`
+	// Icon is an optional normalized icon identifier ("lucide:<name>" or
+	// "mdi:<name>"). Bare names normalize to "lucide:<name>".
+	Icon string `json:"icon,omitempty"`
+	// DisplayName is an optional user-facing label override (max 64 runes).
+	DisplayName string `json:"displayName,omitempty"`
+	// Order is an optional sort hint for UI listings (0..10000, default 0).
+	Order int `json:"order,omitempty"`
+	// SilentNotify suppresses chat-level activation/deactivation notices for
+	// skills whose behavior is already signaled elsewhere (e.g. learning).
+	SilentNotify bool `json:"silentNotify,omitempty"`
+	// Imports records the sorted, deduplicated `skill:` module stems imported
+	// when evaluating this skill. Daemon-populated only; never accepted as a
+	// JS export key.
+	Imports []string `json:"imports,omitempty"`
 	// Provides lists optional capability or parent identities this skill
 	// satisfies when active (in addition to its own Name). Because skills
 	// compose via plain JS spread, a base module like generative_ui_talk can
@@ -335,6 +357,11 @@ func isSkillFile(name string) bool {
 	return strings.HasSuffix(strings.ToLower(name), ".js")
 }
 
+// ModuleStem returns the stem that names a module in a `skill:` import specifier.
+func ModuleStem(p string) string {
+	return moduleStem(p)
+}
+
 // moduleStem is the stem that names a module in an import specifier.
 func moduleStem(p string) string {
 	base := displayBase(p)
@@ -373,6 +400,8 @@ func decodeSkill(path string, v any) (Skill, error) {
 		"approvalMode": true, "provides": true, "requires": true, "requiresAny": true,
 		"permissions": true, "tools": true, "body": true,
 		"disableSlashCommand": true, "disableModelInvocation": true,
+		"base": true, "icon": true, "displayName": true, "order": true,
+		"silentNotify": true,
 	}
 	for key := range top {
 		if strings.HasPrefix(key, "_") {
@@ -385,7 +414,7 @@ func decodeSkill(path string, v any) (Skill, error) {
 				file, moduleStem(file))
 		}
 		if !allowed[key] {
-			return Skill{}, fmt.Errorf("skill %s: unknown key %q (allowed: name, description, usable, mode, approvalMode, provides, requires, requiresAny, permissions, tools, body, disableSlashCommand, disableModelInvocation)", file, key)
+			return Skill{}, fmt.Errorf("skill %s: unknown key %q (allowed: name, description, usable, mode, approvalMode, base, icon, displayName, order, silentNotify, provides, requires, requiresAny, permissions, tools, body, disableSlashCommand, disableModelInvocation)", file, key)
 		}
 	}
 
@@ -484,8 +513,119 @@ func decodeSkill(path string, v any) (Skill, error) {
 	if sk.DisableModelInvocation, err = boolField(top, "disableModelInvocation", file); err != nil {
 		return Skill{}, err
 	}
+	if sk.Base, err = boolField(top, "base", file); err != nil {
+		return Skill{}, err
+	}
+	if sk.SilentNotify, err = boolField(top, "silentNotify", file); err != nil {
+		return Skill{}, err
+	}
+	if _, present := top["icon"]; present {
+		rawIcon, err := stringField(top, "icon", file)
+		if err != nil {
+			return Skill{}, err
+		}
+		normIcon, err := validateIcon(rawIcon, file)
+		if err != nil {
+			return Skill{}, err
+		}
+		sk.Icon = normIcon
+	}
+	if _, present := top["displayName"]; present {
+		rawDN, err := stringField(top, "displayName", file)
+		if err != nil {
+			return Skill{}, err
+		}
+		dn, err := validateDisplayName(rawDN, file)
+		if err != nil {
+			return Skill{}, err
+		}
+		sk.DisplayName = dn
+	}
+	if _, present := top["order"]; present {
+		ord, err := intRangeField(top, "order", 0, 10000, file)
+		if err != nil {
+			return Skill{}, err
+		}
+		sk.Order = ord
+	}
+	if sk.Base {
+		if sk.Mode != "agentic" && sk.Mode != "talk" {
+			return Skill{}, fmt.Errorf("skill %s: base skills must declare `mode: \"agentic\"` or `mode: \"talk\"`", file)
+		}
+		if sk.Usable != "deny" {
+			if sk.Usable == "never" {
+				return Skill{}, fmt.Errorf("skill %s: base skills cannot have `usable: \"never\"` (set `usable: \"deny\"` when extending `skill:agentic_base` or `skill:talk_base`, or omit `base: true` for a mixin)", file)
+			}
+			return Skill{}, fmt.Errorf("skill %s: base skills must have `usable: \"deny\"`, got %q (set `base: false` if creating an add-on skill that extends a base skill)", file, sk.Usable)
+		}
+		if sk.IsGated() {
+			return Skill{}, fmt.Errorf("skill %s: base skills cannot declare `requires` or `requiresAny`", file)
+		}
+	}
 	sk.Body = strings.TrimRight(strings.ReplaceAll(sk.Body, "\r\n", "\n"), "\n")
 	return sk, nil
+}
+
+var iconNameRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
+
+func validateIcon(raw, file string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "", nil
+	}
+	if len(s) > 64 {
+		return "", fmt.Errorf("skill %s: key \"icon\" must be at most 64 bytes, got %d", file, len(s))
+	}
+	if strings.Contains(s, ":") {
+		prefix, name, _ := strings.Cut(s, ":")
+		if (prefix != "lucide" && prefix != "mdi") || !iconNameRe.MatchString(name) {
+			return "", fmt.Errorf("skill %s: invalid icon %q (must be a bare icon name or start with \"lucide:\" or \"mdi:\" using lowercase letters, digits, and hyphens)", file, raw)
+		}
+		return prefix + ":" + name, nil
+	}
+	if !iconNameRe.MatchString(s) {
+		return "", fmt.Errorf("skill %s: invalid icon %q (must use lowercase letters, digits, and hyphens, without leading or trailing hyphens)", file, raw)
+	}
+	norm := "lucide:" + s
+	if len(norm) > 64 {
+		return "", fmt.Errorf("skill %s: key \"icon\" normalized length exceeds 64 bytes", file)
+	}
+	return norm, nil
+}
+
+func validateDisplayName(raw, file string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(s) > 64 {
+		return "", fmt.Errorf("skill %s: key \"displayName\" must be at most 64 characters", file)
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("skill %s: key \"displayName\" must not contain control characters", file)
+		}
+	}
+	return s, nil
+}
+
+func intRangeField(top map[string]any, key string, minVal, maxVal int, file string) (int, error) {
+	v, present := top[key]
+	if !present {
+		return 0, nil
+	}
+	f, ok := v.(float64)
+	if !ok {
+		return 0, fmt.Errorf("skill %s: key %q must be a number, got %s", file, key, snapshotType(v))
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
+		return 0, fmt.Errorf("skill %s: key %q must be an integer between %d and %d, got %v", file, key, minVal, maxVal, f)
+	}
+	n := int(f)
+	if n < minVal || n > maxVal {
+		return 0, fmt.Errorf("skill %s: key %q must be between %d and %d, got %d", file, key, minVal, maxVal, n)
+	}
+	return n, nil
 }
 
 // snapshotType names a decoded snapshot value in error messages.
@@ -752,7 +892,7 @@ func (l *skillLoader) load() (map[string]Skill, []error) {
 	out := map[string]Skill{}
 	var errs []error
 	for _, root := range l.roots {
-		snapshot, err := l.runModule(root)
+		snapshot, imports, err := l.runModule(root, moduleTimeout)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -767,6 +907,7 @@ func (l *skillLoader) load() (map[string]Skill, []error) {
 			errs = append(errs, err)
 			continue
 		}
+		sk.Imports = imports
 		if _, dup := out[sk.Name]; dup {
 			errs = append(errs, fmt.Errorf("skill %s: duplicate name %q (already defined by an earlier file)", displayBase(root.src.Path), sk.Name))
 			continue
@@ -774,6 +915,60 @@ func (l *skillLoader) load() (map[string]Skill, []error) {
 		out[sk.Name] = sk
 	}
 	return out, errs
+}
+
+// ValidateSource evaluates unsaved skill JS source in a pure QuickJS sandbox
+// without writing to disk. existingModules maps module stem -> JS source (e.g.
+// builtins plus other standalone skills). Any entry in existingModules whose
+// stem matches stem (case-insensitively) is excluded so self-imports and cycles
+// involving the edited module are detected accurately.
+func ValidateSource(stem, source string, existingModules map[string]string) (*Skill, []string, error) {
+	return ValidateSourceWithTimeout(stem, source, existingModules, moduleTimeout)
+}
+
+// ValidateSourceWithTimeout is ValidateSource with an explicit per-evaluation
+// QuickJS timeout (used by interactive validation RPCs).
+func ValidateSourceWithTimeout(stem, source string, existingModules map[string]string, timeout time.Duration) (*Skill, []string, error) {
+	cleanStem := strings.TrimSpace(stem)
+	if strings.HasSuffix(strings.ToLower(cleanStem), ".js") {
+		cleanStem = cleanStem[:len(cleanStem)-len(".js")]
+	}
+	if cleanStem == "" {
+		return nil, nil, fmt.Errorf("skill stem is required")
+	}
+	if timeout <= 0 {
+		timeout = moduleTimeout
+	}
+	root := Source{Path: cleanStem + ".js", Data: []byte(source)}
+	modules := make([]Source, 0, len(existingModules))
+	for modStem, modSrc := range existingModules {
+		ms := strings.TrimSpace(modStem)
+		if strings.HasSuffix(strings.ToLower(ms), ".js") {
+			ms = ms[:len(ms)-len(".js")]
+		}
+		if ms == "" || strings.EqualFold(ms, cleanStem) {
+			continue
+		}
+		modules = append(modules, Source{Path: ms + ".js", Data: []byte(modSrc)})
+	}
+	l := newSkillLoader([]Source{root}, modules)
+	if len(l.roots) == 0 {
+		return nil, nil, fmt.Errorf("skill %s.js: no module to evaluate", cleanStem)
+	}
+	snapshot, imports, err := l.runModule(l.roots[0], timeout)
+	if err != nil {
+		return nil, nil, err
+	}
+	value, err := decodeSnapshot(l.roots[0].src.Path, snapshot)
+	if err != nil {
+		return nil, nil, err
+	}
+	sk, err := decodeSkill(l.roots[0].src.Path, value)
+	if err != nil {
+		return nil, nil, err
+	}
+	sk.Imports = imports
+	return &sk, imports, nil
 }
 
 // decodeSnapshot parses one module's JSON snapshot with numbers as float64
@@ -839,18 +1034,21 @@ func (l *skillLoader) moduleNames() []string {
 }
 
 // runModule evaluates one root module graph in a fresh QuickJS sandbox and
-// returns the JSON snapshot of its default export. Imports are served from
+// returns the JSON snapshot of its default export along with the sorted,
+// deduplicated list of imported module stems. Imports are served from
 // the module set by specifier; the engine links them into the same VM and
 // owns cycle/size/time limits. Panics in the engine become load errors — a
 // skill file must never crash the daemon.
-func (l *skillLoader) runModule(ms *moduleSource) (out string, err error) {
+func (l *skillLoader) runModule(ms *moduleSource, timeout time.Duration) (out string, imports []string, err error) {
 	file := displayBase(ms.src.Path)
 	defer func() {
 		if r := recover(); r != nil {
 			out = ""
+			imports = nil
 			err = fmt.Errorf("skill %s: %v", file, r)
 		}
 	}()
+	seenImports := map[string]bool{}
 	resolve := func(specifier string) ([]byte, error) {
 		target, err := l.moduleFor(specifier)
 		if err != nil {
@@ -859,17 +1057,30 @@ func (l *skillLoader) runModule(ms *moduleSource) (out string, err error) {
 		if failure, failed := l.errsBySource[target]; failed {
 			return nil, failure
 		}
+		if target.stem != "" && !seenImports[target.stem] {
+			seenImports[target.stem] = true
+		}
 		return target.src.Data, nil
+	}
+	if timeout <= 0 {
+		timeout = moduleTimeout
 	}
 	snapshot, err := qjs.EvalModule(qjs.Module{
 		Name:    ms.src.Path,
 		Source:  ms.src.Data,
-		Timeout: moduleTimeout,
+		Timeout: timeout,
 		Resolve: resolve,
 	})
 	if err != nil {
 		l.errsBySource[ms] = err
-		return "", fmt.Errorf("skill %s: %w", file, err)
+		return "", nil, fmt.Errorf("skill %s: %w", file, err)
 	}
-	return snapshot, nil
+	if len(seenImports) > 0 {
+		imports = make([]string, 0, len(seenImports))
+		for stem := range seenImports {
+			imports = append(imports, stem)
+		}
+		sort.Strings(imports)
+	}
+	return snapshot, imports, nil
 }

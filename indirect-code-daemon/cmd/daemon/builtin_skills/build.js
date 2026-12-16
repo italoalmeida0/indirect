@@ -4,6 +4,9 @@ export default {
   ...agenticBase,
   name: "build",
   description: "Implement requested changes and validate the result.",
+  base: true,
+  order: 10,
+  icon: "lucide:hammer",
   usable: "deny",
   mode: "agentic",
   permissions: {

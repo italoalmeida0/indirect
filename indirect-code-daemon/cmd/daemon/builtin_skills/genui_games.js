@@ -1,5 +1,6 @@
 export default {
   name: "genui_games",
+  icon: "lucide:gamepad-2",
   description:
     "Craft guide for 2D & 3D playable games (arcade, action, 3D track/vehicle racing, first-person 3D arenas, persistent-world RPG/sims with save, physics, puzzle, strategy): crisp rendering, tactile feel, desktop + mobile touch controls, and save persistence.",
   usable: "yolo",

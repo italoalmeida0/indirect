@@ -160,7 +160,8 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 
 	locked := s.Locked()
 	projRO := s.ProjectReadOnly()
-	if !interactive && !locked && !projRO && len(extraRO) == 0 && s.Permissions == nil {
+	protectedDaemonRoots := ProtectedDaemonRoots()
+	if !interactive && !locked && !projRO && len(extraRO) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
 		return nil
 	}
 	if !interactive {
@@ -171,18 +172,19 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 		}
 	}
 	return &RuntimeJailSpec{
-		Workspace:          s.Root,
-		BrainDir:           brainDir,
-		ExtraRoots:         append([]string(nil), s.extraRoots...),
-		ReadOnlyRoots:      s.ReadOnlyRoots(),
-		ExtraReadOnlyRoots: extraRO,
-		FSReadScopes:       s.FSReadScopes(),
-		FSWriteScopes:      s.FSWriteScopes(),
-		NetAllow:           s.NetAllowScopes(),
-		ProjectReadOnly:    projRO,
-		AccessMode:         mode,
-		Rules:              rules,
-		CallGrants:         callGrants,
+		Workspace:            s.Root,
+		BrainDir:             brainDir,
+		ExtraRoots:           append([]string(nil), s.extraRoots...),
+		ReadOnlyRoots:        s.ReadOnlyRoots(),
+		ExtraReadOnlyRoots:   extraRO,
+		ProtectedDaemonRoots: protectedDaemonRoots,
+		FSReadScopes:         s.FSReadScopes(),
+		FSWriteScopes:        s.FSWriteScopes(),
+		NetAllow:             s.NetAllowScopes(),
+		ProjectReadOnly:      projRO,
+		AccessMode:           mode,
+		Rules:                rules,
+		CallGrants:           callGrants,
 	}
 }
 
@@ -223,6 +225,20 @@ func (s *Sandbox) isUnderExtraRoot(target string) bool {
 		}
 	}
 	return false
+}
+
+// isUnderExtraRootRaw reports whether an unresolved lexical path sits under
+// one of extraRoots (used to prevent symlinks at sensitive daemon paths
+// pointing into brainDir from bypassing sensitive daemon path checks).
+func (s *Sandbox) isUnderExtraRootRaw(rawPath string) bool {
+	if s == nil || len(s.extraRoots) == 0 || strings.TrimSpace(rawPath) == "" {
+		return false
+	}
+	absRaw, err := filepath.Abs(rawPath)
+	if err != nil {
+		absRaw = filepath.Clean(rawPath)
+	}
+	return isLexicallyUnderRoots(absRaw, s.extraRoots...)
 }
 
 // AllowExtra permits one more subtree outside Root. Fail-closed on
@@ -356,14 +372,47 @@ func (s *Sandbox) JailRoots() []string {
 	return roots
 }
 
+// hasActiveCallReadGrant reports whether s carries an ephemeral one-shot
+// fs_read CallGrant for path/target (set strictly for the current tool call
+// after explicit user confirmation; ignores durable session/global rules).
+func (s *Sandbox) hasActiveCallReadGrant(path, target string) bool {
+	if s == nil {
+		return false
+	}
+	s.policyMu.RLock()
+	grants := append([]PermissionRule(nil), s.activeCallGrants...)
+	s.policyMu.RUnlock()
+	if len(grants) == 0 {
+		return false
+	}
+	if target != "" {
+		if eff, _ := MatchRules(grants, "fs_read", target, s.Root); eff == "allow" {
+			return true
+		}
+	}
+	if path != "" && path != target {
+		if eff, _ := MatchRules(grants, "fs_read", path, s.Root); eff == "allow" {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckPath verifies that path resolves inside the sandbox root (or matches an
 // active permission grant when interactive policy is enabled).
 // Returns an error describing the violation if not. No-op when unlocked unless
-// an explicit deny rule matches.
+// an explicit deny rule matches or path targets a protected daemon path.
 // Callers should pass an already-absolute path (use resolvePath() first).
 func (s *Sandbox) CheckPath(path string) error {
 	if s == nil {
 		return nil
+	}
+	sensTarget, sensErr := canonicalOrParent(path)
+	inExtra := sensErr == nil && ((s.isUnderExtraRoot(sensTarget) && s.isUnderExtraRootRaw(path)) || (s.isUnderReadOnlyExtra(sensTarget) && s.isUnderReadOnlyExtraRaw(path)))
+	if !inExtra && (IsSensitiveDaemonPath(path) || (sensErr == nil && IsSensitiveDaemonPath(sensTarget))) {
+		if !s.hasActiveCallReadGrant(path, sensTarget) {
+			return fmt.Errorf("permission denied: protected daemon path %q requires explicit one-time approval", path)
+		}
 	}
 	if s.isInteractive() {
 		target, err := canonicalOrParent(path)

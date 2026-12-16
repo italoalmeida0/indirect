@@ -1,5 +1,6 @@
 export default {
   name: "genui_visualizers",
+  icon: "lucide:orbit",
   description:
     "Craft guide for general 2D & 3D interactive simulations, generative/orbital/particle/ecological/fractal sandboxes, and visual explorable models (for dedicated STEM/clinical labs see genui_science; for architecture/CAD/floorplans see genui_spatial; for audio/design/sketch studios see genui_creative).",
   usable: "yolo",

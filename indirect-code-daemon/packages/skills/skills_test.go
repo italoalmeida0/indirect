@@ -760,3 +760,208 @@ func TestResolveConditionalSubskillGating(t *testing.T) {
 		t.Fatalf("unsatisfied gated skills must not populate Satisfied: %+v", effOrphan.Satisfied)
 	}
 }
+
+func TestParseBaseIconDisplayNameOrderAndSilentNotify(t *testing.T) {
+	// Valid base skill with bare icon normalization, displayName, order, silentNotify.
+	sk, err := Parse("architect.js", []byte(`
+		export default {
+			name: "architect",
+			description: "Architecture base",
+			mode: "agentic",
+			base: true,
+			usable: "deny",
+			icon: "  Compass-2  ",
+			displayName: "  System Architect  ",
+			order: 15,
+			silentNotify: true,
+			body: "Design carefully."
+		};
+	`))
+	if err != nil {
+		t.Fatalf("valid base skill failed: %v", err)
+	}
+	if !sk.Base || sk.Icon != "lucide:compass-2" || sk.DisplayName != "System Architect" || sk.Order != 15 || !sk.SilentNotify {
+		t.Fatalf("unexpected decoded fields: %+v", sk)
+	}
+
+	// MDI qualified icon and empty icon clearing an inherited icon.
+	skMDI, err := Parse("mdi.js", []byte(`
+		export default {
+			name: "mdi_skill",
+			description: "Uses mdi icon",
+			icon: "MDI:Robot-Outline",
+			body: "ok"
+		};
+	`))
+	if err != nil || skMDI.Icon != "mdi:robot-outline" {
+		t.Fatalf("mdi icon failed: sk=%+v err=%v", skMDI, err)
+	}
+	skClear, err := Parse("clear.js", []byte(`
+		const base = { icon: "lucide:hammer" };
+		export default {
+			...base,
+			name: "clear_icon",
+			description: "Clears icon",
+			icon: "   ",
+			body: "ok"
+		};
+	`))
+	if err != nil || skClear.Icon != "" {
+		t.Fatalf("clearing icon failed: sk=%+v err=%v", skClear, err)
+	}
+
+	// Invalid icons, displayName, order, imports key, and base constraints.
+	bad := map[string]struct {
+		src     string
+		wantSub string
+	}{
+		"icon javascript":     {`export default { name: "x", description: "d", icon: "javascript:alert(1)" };`, "invalid icon"},
+		"icon data url":       {`export default { name: "x", description: "d", icon: "data:image/svg+xml,foo" };`, "invalid icon"},
+		"icon url":            {`export default { name: "x", description: "d", icon: "https://example.com/a.svg" };`, "invalid icon"},
+		"icon slash":          {`export default { name: "x", description: "d", icon: "lucide:a/b" };`, "invalid icon"},
+		"icon angle":          {`export default { name: "x", description: "d", icon: "lucide:<svg>" };`, "invalid icon"},
+		"icon space":          {`export default { name: "x", description: "d", icon: "lucide:foo bar" };`, "invalid icon"},
+		"icon leading dash":   {`export default { name: "x", description: "d", icon: "-hammer" };`, "invalid icon"},
+		"icon trailing dash":  {`export default { name: "x", description: "d", icon: "hammer-" };`, "invalid icon"},
+		"icon unknown prefix": {`export default { name: "x", description: "d", icon: "fa:hammer" };`, "invalid icon"},
+		"icon too long":       {`export default { name: "x", description: "d", icon: "` + strings.Repeat("a", 49) + `" };`, "invalid icon"},
+		"icon >64 bytes":      {`export default { name: "x", description: "d", icon: "` + strings.Repeat("a", 65) + `" };`, "at most 64 bytes"},
+		"displayName >64":     {`export default { name: "x", description: "d", displayName: "` + strings.Repeat("a", 65) + `" };`, "at most 64"},
+		"displayName ctrl":    {`export default { name: "x", description: "d", displayName: "hi\x07there" };`, "control"},
+		"displayName del":     {`export default { name: "x", description: "d", displayName: "hi\x7fthere" };`, "control"},
+		"order negative":      {`export default { name: "x", description: "d", order: -1 };`, "between 0 and 10000"},
+		"order too high":      {`export default { name: "x", description: "d", order: 10001 };`, "between 0 and 10000"},
+		"order float":         {`export default { name: "x", description: "d", order: 1.5 };`, "integer"},
+		"order string":        {`export default { name: "x", description: "d", order: "10" };`, "must be a number"},
+		"imports key banned":  {`export default { name: "x", description: "d", imports: ["build"] };`, "unknown key"},
+		"base no mode":        {`export default { name: "x", description: "d", base: true };`, "mode"},
+		"base usable ask":     {`export default { name: "x", description: "d", base: true, mode: "agentic", usable: "ask" };`, "base: false"},
+		"base usable yolo":    {`export default { name: "x", description: "d", base: true, mode: "agentic", usable: "yolo" };`, "base: false"},
+		"base usable never":   {`export default { name: "x", description: "d", base: true, mode: "agentic", usable: "never" };`, `usable: "deny"`},
+		"base requires":       {`export default { name: "x", description: "d", base: true, mode: "agentic", requires: ["other"] };`, "requires"},
+		"base requiresAny":    {`export default { name: "x", description: "d", base: true, mode: "talk", requiresAny: ["other"] };`, "requiresAny"},
+	}
+	for label, tc := range bad {
+		_, err := Parse("bad.js", []byte(tc.src))
+		if err == nil {
+			t.Errorf("%s: expected error, got nil", label)
+			continue
+		}
+		if tc.wantSub != "" && !strings.Contains(err.Error(), tc.wantSub) {
+			t.Errorf("%s: error %q does not contain %q", label, err.Error(), tc.wantSub)
+		}
+	}
+}
+
+func TestValidateSourceAndImports(t *testing.T) {
+	existing := map[string]string{
+		"agentic_base": `export default { name: "agentic_base", description: "base", usable: "never", mode: "agentic", permissions: { read: "yolo" }, body: "BASE" };`,
+		"helper":       `export default { name: "helper", description: "helper", usable: "never", body: "HELP" };`,
+		"self_edit":    `export default { name: "self_edit", description: "stale disk version", body: "OLD" };`,
+		"cycle_peer":   `import me from "skill:self_edit"; export default { ...me, name: "cycle_peer", description: "peer" };`,
+	}
+
+	// Dry-run importing two modules captures sorted Imports.
+	sk, imports, err := ValidateSource("custom", `
+		import helper from "skill:helper";
+		import base from "skill:agentic_base";
+		export default {
+			...base,
+			name: "custom",
+			description: "Custom base",
+			base: true,
+			usable: "deny",
+			icon: "hammer",
+			body: base.body + "\n" + helper.body
+		};
+	`, existing)
+	if err != nil {
+		t.Fatalf("ValidateSource failed: %v", err)
+	}
+	if !sk.Base || sk.Icon != "lucide:hammer" || sk.Body != "BASE\nHELP" {
+		t.Fatalf("unexpected validated skill: %+v", sk)
+	}
+	if len(imports) != 2 || imports[0] != "agentic_base" || imports[1] != "helper" {
+		t.Fatalf("imports = %v, want [agentic_base helper]", imports)
+	}
+	if len(sk.Imports) != 2 || sk.Imports[0] != "agentic_base" || sk.Imports[1] != "helper" {
+		t.Fatalf("sk.Imports = %v, want [agentic_base helper]", sk.Imports)
+	}
+
+	// Self-import cycle must be caught even when existingModules holds an old copy of stem.
+	if _, _, err := ValidateSource("self_edit", `
+		import stale from "skill:self_edit";
+		export default { ...stale, name: "self_edit", description: "self" };
+	`, existing); err == nil {
+		t.Fatal("expected self-import cycle error when existingModules includes stem")
+	}
+
+	// Indirect cycle (self_edit -> cycle_peer -> self_edit) must be caught.
+	if _, _, err := ValidateSource("self_edit", `
+		import peer from "skill:cycle_peer";
+		export default { ...peer, name: "self_edit", description: "cycle" };
+	`, existing); err == nil {
+		t.Fatal("expected indirect import cycle error")
+	}
+}
+
+func TestResolveBaseSkillExclusivityAndOrdering(t *testing.T) {
+	store := map[string]Skill{
+		"build": {
+			Name:        "build",
+			Base:        true,
+			Mode:        "agentic",
+			Usable:      "deny",
+			Permissions: map[string]PermSpec{"read": {Policy: PolicyYolo}, "write": {Policy: PolicyYolo}},
+			Body:        "build body",
+		},
+		"plan": {
+			Name:        "plan",
+			Base:        true,
+			Mode:        "agentic",
+			Usable:      "yolo", // even if hand-constructed with yolo, Base must never appear in Listed
+			Permissions: map[string]PermSpec{"read": {Policy: PolicyYolo}, "write": {Policy: PolicyDeny}},
+			Body:        "plan body",
+		},
+		"readonly_addon": {
+			Name:        "readonly_addon",
+			Mode:        "agentic",
+			Usable:      "ask",
+			Permissions: map[string]PermSpec{"write": {Policy: PolicyDeny}},
+			Body:        "addon body",
+		},
+	}
+
+	// Two active base skills: lowest priority wins defensively; addon stays on top in Chain even if priority < base.
+	eff, err := Resolve(store, map[string]SessionSkill{
+		"readonly_addon": {Priority: 1, Active: true},
+		"build":          {Priority: 2, Active: true},
+		"plan":           {Priority: 3, Active: true},
+	}, "agentic")
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if eff.BaseSkill != "build" {
+		t.Fatalf("BaseSkill = %q, want build", eff.BaseSkill)
+	}
+	if len(eff.Order) != 2 || eff.Order[0] != "build" || eff.Order[1] != "readonly_addon" {
+		t.Fatalf("Order = %v, want [build readonly_addon]", eff.Order)
+	}
+	if len(eff.Chain) != 2 || eff.Chain[0].Name != "readonly_addon" || eff.Chain[1].Name != "build" {
+		t.Fatalf("Chain = [%s %s], want [readonly_addon build]", eff.Chain[0].Name, eff.Chain[1].Name)
+	}
+	// Add-on overrides base write permission to deny; read falls back to base yolo.
+	if got := eff.ToolDecision("write"); got != PolicyDeny {
+		t.Fatalf("write policy = %q, want deny (addon must override base)", got)
+	}
+	if got := eff.ToolDecision("read"); got != PolicyYolo {
+		t.Fatalf("read policy = %q, want yolo (base fallback)", got)
+	}
+	// Base skills must NEVER appear in Listed (even hand-constructed plan with Usable:"yolo").
+	if eff.Listed["build"] || eff.Listed["plan"] {
+		t.Fatalf("base skills leaked into Listed: %+v", eff.Listed)
+	}
+	if !eff.Listed["readonly_addon"] {
+		t.Fatalf("expected readonly_addon in Listed: %+v", eff.Listed)
+	}
+}

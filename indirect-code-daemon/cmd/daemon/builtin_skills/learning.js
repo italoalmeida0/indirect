@@ -4,6 +4,10 @@ export default {
   ...agenticBase,
   name: "learning",
   description: "Socratic programming tutor: guides the learner to the answer.",
+  base: true,
+  order: 30,
+  icon: "lucide:graduation-cap",
+  silentNotify: true,
   usable: "deny",
   mode: "agentic",
   permissions: {

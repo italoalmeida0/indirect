@@ -1,5 +1,6 @@
 export default {
   name: "genui_science",
+  icon: "lucide:flask-conical",
   description:
     "Craft guide for STEM & clinical interactive labs across physics, chemistry, biology, medicine/pharmacology, and mathematics: genuine governing equations, exact SI/clinical units, live plots, and 3D molecular or field visualizers.",
   usable: "yolo",
