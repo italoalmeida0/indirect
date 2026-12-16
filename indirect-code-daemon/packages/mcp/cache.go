@@ -137,6 +137,15 @@ func MaterializeServer(mcpRoot, serverName, instructions string, tools []Tool) (
 		})
 	}
 
+	indexPath := filepath.Join(serverDir, "index.json")
+	if err := rejectSymlink(indexPath); err != nil {
+		return "", nil, err
+	}
+	instPath := filepath.Join(serverDir, "instructions.md")
+	if err := rejectSymlink(instPath); err != nil {
+		return "", nil, err
+	}
+
 	// Pass 2: atomically commit all validated tool files.
 	for _, pf := range prepared {
 		if werr := atomicWriteFile(pf.path, pf.data, 0o600); werr != nil {
@@ -145,10 +154,6 @@ func MaterializeServer(mcpRoot, serverName, instructions string, tools []Tool) (
 	}
 
 	// Write index.json atomically.
-	indexPath := filepath.Join(serverDir, "index.json")
-	if err := rejectSymlink(indexPath); err != nil {
-		return "", nil, err
-	}
 	indexBytes, err := json.MarshalIndent(indexEntries, "", "  ")
 	if err != nil {
 		return "", nil, fmt.Errorf("mcp cache: marshal index.json: %w", err)
@@ -158,10 +163,6 @@ func MaterializeServer(mcpRoot, serverName, instructions string, tools []Tool) (
 	}
 
 	// Write or remove instructions.md.
-	instPath := filepath.Join(serverDir, "instructions.md")
-	if err := rejectSymlink(instPath); err != nil {
-		return "", nil, err
-	}
 	if strings.TrimSpace(instructions) != "" {
 		clipped := truncateUTF8Bytes(instructions, MaxInstructionsBytes)
 		if err := atomicWriteFile(instPath, []byte(clipped), 0o600); err != nil {

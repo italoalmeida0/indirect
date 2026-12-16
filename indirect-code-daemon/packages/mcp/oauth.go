@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -215,12 +216,14 @@ type refreshFlight struct {
 // OAuthManager orchestrates MCP OAuth 2.0 + PKCE (S256) discovery, client
 // resolution (Manual -> CIMD -> DCR), token exchange, refresh, and sign-out.
 type OAuthManager struct {
-	store      *OAuthTokenStore
-	opts       OAuthManagerOptions
-	httpClient *http.Client
-	policy     ssrfPolicy
-	nowFn      func() time.Time
-	stateTTL   time.Duration
+	store          *OAuthTokenStore
+	opts           OAuthManagerOptions
+	publicPolicy   ssrfPolicy
+	publicClient   *http.Client
+	loopbackPolicy ssrfPolicy
+	loopbackClient *http.Client
+	nowFn          func() time.Time
+	stateTTL       time.Duration
 
 	mu       sync.Mutex
 	pending  map[string]*pendingOAuthFlow // keyed by state, strictly in RAM
@@ -230,24 +233,32 @@ type OAuthManager struct {
 
 // NewOAuthManager constructs an OAuthManager backed by store.
 func NewOAuthManager(store *OAuthTokenStore, opts OAuthManagerOptions) *OAuthManager {
-	policy := ssrfPolicy{
-		AllowLoopback:      opts.AllowLoopbackHTTP,
-		AllowPrivateLAN:    false, // OAuth discovery/token endpoints strictly block private LANs
-		AllowInsecureHTTP:  opts.AllowLoopbackHTTP,
+	newClient := func(policy ssrfPolicy) *http.Client {
+		tr := newPinnedHTTPTransport(policy, oauthHTTPTimeout)
+		return &http.Client{
+			Transport: tr,
+			Timeout:   oauthHTTPTimeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				// Metadata/token fetches never follow redirects blindly (prevents SSRF & secret leakage).
+				return errors.New("mcp oauth: HTTP redirects are not allowed")
+			},
+		}
+	}
+	// AllowInsecureHTTP is unconditionally false: non-loopback OAuth endpoints
+	// MUST always use HTTPS. Loopback http:// is gated per-server so a remote
+	// HTTPS MCP server can never induce loopback SSRF even when opts.AllowLoopbackHTTP is true.
+	publicPolicy := ssrfPolicy{
+		AllowLoopback:      false,
+		AllowPrivateLAN:    false,
+		AllowInsecureHTTP:  false,
 		InsecureTLS:        opts.InsecureTLS,
 		HTTPProxy:          opts.HTTPProxy,
 		ActiveControlPorts: opts.ActiveControlPorts,
 		LookupIP:           opts.LookupIP,
 	}
-	tr := newPinnedHTTPTransport(policy, oauthHTTPTimeout)
-	client := &http.Client{
-		Transport: tr,
-		Timeout:   oauthHTTPTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// Metadata/token fetches never follow redirects blindly (prevents SSRF & secret leakage).
-			return errors.New("mcp oauth: HTTP redirects are not allowed")
-		},
-	}
+	loopbackPolicy := publicPolicy
+	loopbackPolicy.AllowLoopback = opts.AllowLoopbackHTTP
+
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -256,16 +267,36 @@ func NewOAuthManager(store *OAuthTokenStore, opts OAuthManagerOptions) *OAuthMan
 	if ttl <= 0 {
 		ttl = oauthDefaultStateTTL
 	}
-	return &OAuthManager{
-		store:      store,
-		opts:       opts,
-		httpClient: client,
-		policy:     policy,
-		nowFn:      nowFn,
-		stateTTL:   ttl,
-		pending:    make(map[string]*pendingOAuthFlow),
-		inFlight:   make(map[string]*refreshFlight),
+	mgr := &OAuthManager{
+		store:          store,
+		opts:           opts,
+		publicPolicy:   publicPolicy,
+		publicClient:   newClient(publicPolicy),
+		loopbackPolicy: loopbackPolicy,
+		nowFn:          nowFn,
+		stateTTL:       ttl,
+		pending:        make(map[string]*pendingOAuthFlow),
+		inFlight:       make(map[string]*refreshFlight),
 	}
+	if opts.AllowLoopbackHTTP {
+		mgr.loopbackClient = newClient(loopbackPolicy)
+	} else {
+		mgr.loopbackClient = mgr.publicClient
+	}
+	return mgr
+}
+
+// policyAndClientFor derives per-server SSRF policy & HTTP client. Loopback
+// OAuth endpoints are permitted ONLY when opts.AllowLoopbackHTTP is enabled AND
+// the configured MCP server URL itself targets loopback; non-loopback endpoints
+// always require HTTPS regardless.
+func (m *OAuthManager) policyAndClientFor(serverURL string) (ssrfPolicy, *http.Client) {
+	if m.opts.AllowLoopbackHTTP {
+		if u, err := url.Parse(strings.TrimSpace(serverURL)); err == nil && u != nil && isLoopbackHost(u.Hostname()) {
+			return m.loopbackPolicy, m.loopbackClient
+		}
+	}
+	return m.publicPolicy, m.publicClient
 }
 
 type protectedResourceMetadata struct {
@@ -295,7 +326,8 @@ func (m *OAuthManager) StartAuth(ctx context.Context, req OAuthStartRequest) (au
 	if strings.TrimSpace(req.ServerID) == "" {
 		return "", "", fmt.Errorf("mcp oauth: serverId is required")
 	}
-	serverU, err := validateTargetURL(req.ServerURL, m.policy)
+	policy, client := m.policyAndClientFor(req.ServerURL)
+	serverU, err := validateTargetURL(req.ServerURL, policy)
 	if err != nil {
 		return "", "", fmt.Errorf("mcp oauth: invalid serverUrl: %w", err)
 	}
@@ -306,7 +338,7 @@ func (m *OAuthManager) StartAuth(ctx context.Context, req OAuthStartRequest) (au
 		return "", "", err
 	}
 
-	prm, err := m.discoverProtectedResource(ctx, serverU, req.WWWAuthenticate)
+	prm, err := m.discoverProtectedResource(ctx, policy, client, serverU, req.WWWAuthenticate)
 	if err != nil {
 		return "", "", err
 	}
@@ -318,26 +350,26 @@ func (m *OAuthManager) StartAuth(ctx context.Context, req OAuthStartRequest) (au
 	}
 	issuerURL := strings.TrimSpace(prm.AuthorizationServers[0])
 
-	asm, err := m.discoverAuthServer(ctx, issuerURL)
+	asm, err := m.discoverAuthServer(ctx, policy, client, issuerURL)
 	if err != nil {
 		return "", "", err
 	}
 	if !supportsPKCES256(asm.CodeChallengeMethodsSupported) {
 		return "", "", fmt.Errorf("mcp oauth: authorization server %q does not advertise mandatory PKCE S256 support", issuerURL)
 	}
-	if _, err := validateTargetURL(asm.AuthorizationEndpoint, m.policy); err != nil {
+	if _, err := validateTargetURL(asm.AuthorizationEndpoint, policy); err != nil {
 		return "", "", fmt.Errorf("mcp oauth: invalid authorization_endpoint: %w", err)
 	}
-	if _, err := validateTargetURL(asm.TokenEndpoint, m.policy); err != nil {
+	if _, err := validateTargetURL(asm.TokenEndpoint, policy); err != nil {
 		return "", "", fmt.Errorf("mcp oauth: invalid token_endpoint: %w", err)
 	}
 	if asm.RevocationEndpoint != "" {
-		if _, err := validateTargetURL(asm.RevocationEndpoint, m.policy); err != nil {
+		if _, err := validateTargetURL(asm.RevocationEndpoint, policy); err != nil {
 			asm.RevocationEndpoint = ""
 		}
 	}
 
-	clientID, clientSecret, regMethod, authMethod, err := m.resolveClient(ctx, req, issuerURL, asm)
+	clientID, clientSecret, regMethod, authMethod, err := m.resolveClient(ctx, policy, client, req, issuerURL, asm)
 	if err != nil {
 		return "", "", err
 	}
@@ -429,7 +461,8 @@ func (m *OAuthManager) CompleteAuth(ctx context.Context, serverID, state, code s
 	form.Set("code_verifier", flow.codeVerifier)
 	form.Set("resource", flow.resource) // RFC 8707
 
-	tokResp, err := m.exchangeToken(ctx, flow.tokenEndpoint, flow.clientID, flow.clientSecret, flow.tokenEndpointAuthMethod, form)
+	policy, client := m.policyAndClientFor(flow.serverURL)
+	tokResp, err := m.exchangeToken(ctx, policy, client, flow.tokenEndpoint, flow.clientID, flow.clientSecret, flow.tokenEndpointAuthMethod, form)
 	if err != nil {
 		return err
 	}
@@ -543,7 +576,8 @@ func (m *OAuthManager) doRefresh(ctx context.Context, serverID string) (string, 
 		form.Set("resource", rec.Resource) // RFC 8707
 	}
 
-	tokResp, err := m.exchangeToken(ctx, rec.TokenEndpoint, rec.ClientID, rec.ClientSecret, rec.TokenEndpointAuthMethod, form)
+	policy, client := m.policyAndClientFor(rec.ServerURL)
+	tokResp, err := m.exchangeToken(ctx, policy, client, rec.TokenEndpoint, rec.ClientID, rec.ClientSecret, rec.TokenEndpointAuthMethod, form)
 	if err != nil {
 		var oauthErr *oauthEndpointError
 		if errors.As(err, &oauthErr) && (oauthErr.StatusCode == http.StatusBadRequest || oauthErr.StatusCode == http.StatusUnauthorized) {
@@ -598,7 +632,8 @@ func (m *OAuthManager) SignOut(ctx context.Context, serverID string) error {
 }
 
 func (m *OAuthManager) revokeBestEffort(ctx context.Context, rec OAuthTokenRecord) {
-	if _, err := validateTargetURL(rec.RevocationEndpoint, m.policy); err != nil {
+	policy, client := m.policyAndClientFor(rec.ServerURL)
+	if _, err := validateTargetURL(rec.RevocationEndpoint, policy); err != nil {
 		return
 	}
 	form := url.Values{}
@@ -613,7 +648,7 @@ func (m *OAuthManager) revokeBestEffort(ctx context.Context, rec OAuthTokenRecor
 	if err != nil {
 		return
 	}
-	resp, err := m.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return
 	}
@@ -621,7 +656,7 @@ func (m *OAuthManager) revokeBestEffort(ctx context.Context, rec OAuthTokenRecor
 	_ = resp.Body.Close()
 }
 
-func (m *OAuthManager) discoverProtectedResource(ctx context.Context, serverU *url.URL, wwwAuth string) (protectedResourceMetadata, error) {
+func (m *OAuthManager) discoverProtectedResource(ctx context.Context, policy ssrfPolicy, client *http.Client, serverU *url.URL, wwwAuth string) (protectedResourceMetadata, error) {
 	var candidates []string
 	if metaURL, _ := ParseWWWAuthenticate(wwwAuth); metaURL != "" {
 		candidates = append(candidates, metaURL)
@@ -635,12 +670,12 @@ func (m *OAuthManager) discoverProtectedResource(ctx context.Context, serverU *u
 
 	var lastErr error
 	for _, cand := range candidates {
-		if _, err := validateTargetURL(cand, m.policy); err != nil {
+		if _, err := validateTargetURL(cand, policy); err != nil {
 			lastErr = err
 			continue
 		}
 		var prm protectedResourceMetadata
-		if err := m.getBoundedJSON(ctx, cand, &prm); err != nil {
+		if err := m.getBoundedJSON(ctx, client, cand, &prm); err != nil {
 			lastErr = err
 			continue
 		}
@@ -656,8 +691,8 @@ func (m *OAuthManager) discoverProtectedResource(ctx context.Context, serverU *u
 	return protectedResourceMetadata{}, fmt.Errorf("mcp oauth: protected resource metadata unavailable")
 }
 
-func (m *OAuthManager) discoverAuthServer(ctx context.Context, issuer string) (authServerMetadata, error) {
-	issU, err := validateTargetURL(issuer, m.policy)
+func (m *OAuthManager) discoverAuthServer(ctx context.Context, policy ssrfPolicy, client *http.Client, issuer string) (authServerMetadata, error) {
+	issU, err := validateTargetURL(issuer, policy)
 	if err != nil {
 		return authServerMetadata{}, fmt.Errorf("mcp oauth: invalid authorization server issuer %q: %w", issuer, err)
 	}
@@ -681,7 +716,7 @@ func (m *OAuthManager) discoverAuthServer(ctx context.Context, issuer string) (a
 	var lastErr error
 	for _, cand := range candidates {
 		var asm authServerMetadata
-		if err := m.getBoundedJSON(ctx, cand, &asm); err != nil {
+		if err := m.getBoundedJSON(ctx, client, cand, &asm); err != nil {
 			lastErr = err
 			continue
 		}
@@ -689,7 +724,9 @@ func (m *OAuthManager) discoverAuthServer(ctx context.Context, issuer string) (a
 			lastErr = fmt.Errorf("mcp oauth: %s missing authorization_endpoint or token_endpoint", cand)
 			continue
 		}
-		if asm.Issuer != "" && strings.TrimRight(strings.TrimSpace(asm.Issuer), "/") != strings.TrimRight(strings.TrimSpace(issuer), "/") {
+		// RFC 8414 §3.3: issuer MUST be present and match the expected issuer identifier.
+		if strings.TrimSpace(asm.Issuer) == "" ||
+			strings.TrimRight(strings.TrimSpace(asm.Issuer), "/") != strings.TrimRight(strings.TrimSpace(issuer), "/") {
 			return authServerMetadata{}, fmt.Errorf("mcp oauth: authorization server metadata issuer %q does not match expected %q", asm.Issuer, issuer)
 		}
 		return asm, nil
@@ -700,7 +737,7 @@ func (m *OAuthManager) discoverAuthServer(ctx context.Context, issuer string) (a
 	return authServerMetadata{}, fmt.Errorf("mcp oauth: authorization server metadata unavailable")
 }
 
-func (m *OAuthManager) resolveClient(ctx context.Context, req OAuthStartRequest, issuer string, asm authServerMetadata) (clientID, clientSecret, regMethod, authMethod string, err error) {
+func (m *OAuthManager) resolveClient(ctx context.Context, policy ssrfPolicy, client *http.Client, req OAuthStartRequest, issuer string, asm authServerMetadata) (clientID, clientSecret, regMethod, authMethod string, err error) {
 	// 1. Manual credentials.
 	if cid := strings.TrimSpace(req.ManualClientID); cid != "" {
 		csec := strings.TrimSpace(req.ManualClientSecret)
@@ -727,14 +764,14 @@ func (m *OAuthManager) resolveClient(ctx context.Context, req OAuthStartRequest,
 				return existing.ClientID, existing.ClientSecret, "dcr", am, nil
 			}
 		}
-		return m.registerDynamicClient(ctx, asm.RegistrationEndpoint, req.RedirectURI, asm.TokenEndpointAuthMethods)
+		return m.registerDynamicClient(ctx, policy, client, asm.RegistrationEndpoint, req.RedirectURI, asm.TokenEndpointAuthMethods)
 	}
 
 	return "", "", "", "", fmt.Errorf("mcp oauth: server does not support CIMD or Dynamic Client Registration; configure oauth.clientId manually")
 }
 
-func (m *OAuthManager) registerDynamicClient(ctx context.Context, regEndpoint, redirectURI string, supportedMethods []string) (clientID, clientSecret, regMethod, authMethod string, err error) {
-	if _, err := validateTargetURL(regEndpoint, m.policy); err != nil {
+func (m *OAuthManager) registerDynamicClient(ctx context.Context, policy ssrfPolicy, client *http.Client, regEndpoint, redirectURI string, supportedMethods []string) (clientID, clientSecret, regMethod, authMethod string, err error) {
+	if _, err := validateTargetURL(regEndpoint, policy); err != nil {
 		return "", "", "", "", fmt.Errorf("mcp oauth: invalid registration_endpoint: %w", err)
 	}
 	body, err := json.Marshal(map[string]any{
@@ -754,7 +791,7 @@ func (m *OAuthManager) registerDynamicClient(ctx context.Context, regEndpoint, r
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := m.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("mcp oauth: DCR request failed: %w", err)
 	}
@@ -811,15 +848,15 @@ func (e *oauthEndpointError) Error() string {
 	return fmt.Sprintf("oauth endpoint HTTP %d", e.StatusCode)
 }
 
-func (m *OAuthManager) exchangeToken(ctx context.Context, tokenEndpoint, clientID, clientSecret, authMethod string, form url.Values) (oauthTokenResponse, error) {
-	if _, err := validateTargetURL(tokenEndpoint, m.policy); err != nil {
+func (m *OAuthManager) exchangeToken(ctx context.Context, policy ssrfPolicy, client *http.Client, tokenEndpoint, clientID, clientSecret, authMethod string, form url.Values) (oauthTokenResponse, error) {
+	if _, err := validateTargetURL(tokenEndpoint, policy); err != nil {
 		return oauthTokenResponse{}, fmt.Errorf("mcp oauth: invalid token_endpoint: %w", err)
 	}
 	req, err := m.buildClientAuthFormRequest(ctx, tokenEndpoint, clientID, clientSecret, authMethod, form)
 	if err != nil {
 		return oauthTokenResponse{}, err
 	}
-	resp, err := m.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return oauthTokenResponse{}, fmt.Errorf("mcp oauth: token request failed: %w", err)
 	}
@@ -871,13 +908,13 @@ func (m *OAuthManager) buildClientAuthFormRequest(ctx context.Context, endpoint,
 	return req, nil
 }
 
-func (m *OAuthManager) getBoundedJSON(ctx context.Context, target string, out any) error {
+func (m *OAuthManager) getBoundedJSON(ctx context.Context, client *http.Client, target string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := m.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -998,25 +1035,36 @@ func combineScopes(wwwScope string, extra, supported []string) string {
 }
 
 // resourceMatchesServerURL validates RFC 9728 protected resource ownership:
-// same scheme + host + effective port, and resource path equals server path or
-// is a segment-boundary prefix of server path.
+// same scheme + host + effective port, no userinfo/fragment, matching query
+// (if present on resource), and cleaned resource path equal to or a
+// segment-boundary prefix of the cleaned server path.
 func resourceMatchesServerURL(resource string, serverU *url.URL) bool {
 	if strings.TrimSpace(resource) == "" || serverU == nil {
 		return false
 	}
 	resU, err := url.Parse(strings.TrimSpace(resource))
-	if err != nil || resU.Host == "" {
+	if err != nil || resU.Host == "" || resU.User != nil || resU.Fragment != "" {
 		return false
 	}
 	if !sameOrigin(resU, serverU) {
 		return false
 	}
-	resPath := strings.TrimRight(resU.Path, "/")
-	srvPath := strings.TrimRight(serverU.Path, "/")
-	if resPath == "" || resPath == srvPath {
+	if resU.RawQuery != "" && resU.RawQuery != serverU.RawQuery {
+		return false
+	}
+	resPath := cleanURLPath(resU.Path)
+	srvPath := cleanURLPath(serverU.Path)
+	if resPath == "/" || resPath == srvPath {
 		return true
 	}
 	return strings.HasPrefix(srvPath, resPath+"/")
+}
+
+func cleanURLPath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	return path.Clean("/" + p)
 }
 
 func validateRedirectURI(raw string) error {

@@ -329,11 +329,28 @@ func TestHTTPTransportRejectsLegacySSE(t *testing.T) {
 }
 
 func TestHTTPTransportSSRFIMDSControlPortsAndRedirectStripping(t *testing.T) {
-	// 1. Cloud IMDS endpoints and non-canonical IPs must ALWAYS be blocked even when AllowLoopback+AllowPrivateLAN are true.
+	// 1. Cloud IMDS, link-local (ECS/EKS), IPv6 transition (NAT64/6to4/::/96),
+	// non-global/doc IPv6, multicast/reserved, and non-canonical IPs must ALWAYS
+	// be blocked even when AllowLoopback+AllowPrivateLAN are true.
 	blockedURLs := []string{
 		"http://169.254.169.254/latest/meta-data/",
+		"http://169.254.170.2/v2/credentials",
+		"http://169.254.170.23/v1/credentials",
+		"http://[fe80::1]/mcp",
 		"http://[fd00:ec2::254]/latest/meta-data/",
 		"http://100.100.100.200/latest/meta-data/",
+		"http://[64:ff9b::169.254.169.254]/mcp",
+		"http://[64:ff9b::127.0.0.1]/mcp",
+		"http://[64:ff9b::10.0.0.1]/mcp",
+		"http://[2002:a9fe:a9fe::1]/mcp",
+		"http://[2002:7f00:0001::1]/mcp",
+		"http://[::127.0.0.1]/mcp",
+		"http://[::169.254.169.254]/mcp",
+		"http://[2001:db8::1]/mcp",
+		"http://[fec0::1]/mcp",
+		"http://0.1.2.3/mcp",
+		"http://224.0.0.1/mcp",
+		"http://240.0.0.1/mcp",
 		"https://metadata.google.internal/computeMetadata/v1/",
 		"https://metadata/v1",
 		"https://instance-data/v1",
@@ -351,7 +368,40 @@ func TestHTTPTransportSSRFIMDSControlPortsAndRedirectStripping(t *testing.T) {
 			AllowInsecureHTTP: true,
 		})
 		if err := tr.Start(context.Background(), nil); err == nil {
-			t.Errorf("expected SSRF/IMDS/non-canonical URL %q to be blocked", u)
+			t.Errorf("expected SSRF/IMDS/IPv6-transition/link-local URL %q to be blocked", u)
+		}
+	}
+
+	// Verify DNS resolution of unconditionally-blocked IPs (ECS link-local, NAT64 IMDS)
+	// is ALSO rejected even when AllowPrivateLAN=true.
+	for _, badIP := range []string{"169.254.170.2", "64:ff9b::169.254.169.254", "2002:a9fe:a9fe::1", "::127.0.0.1", "2001:db8::1"} {
+		c := NewClient(NewHTTPTransport(HTTPConfig{
+			URL:             "https://evil-dns.example.com/mcp",
+			AllowPrivateLAN: true,
+			LookupIP: func(_ context.Context, _ string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr(badIP)}, nil
+			},
+		}), ClientOptions{TimeoutSeconds: 5})
+		if _, err := c.Initialize(context.Background()); err == nil {
+			t.Errorf("expected DNS resolution to %s to be blocked under AllowPrivateLAN=true", badIP)
+		}
+	}
+
+	// Verify AllowPrivateLAN permits ONLY RFC1918, IPv6 ULA (excl. fd00:ec2::254), and CGNAT (excl. 100.100.100.200).
+	for _, lanURL := range []string{
+		"https://10.0.0.5/mcp",
+		"https://172.16.0.5/mcp",
+		"https://192.168.1.5/mcp",
+		"https://100.64.1.5/mcp",
+		"https://[fd12:3456::1]/mcp",
+	} {
+		trDeny := NewHTTPTransport(HTTPConfig{URL: lanURL, AllowPrivateLAN: false})
+		if err := trDeny.Start(context.Background(), nil); err == nil {
+			t.Errorf("expected private LAN URL %q blocked when AllowPrivateLAN=false", lanURL)
+		}
+		trAllow := NewHTTPTransport(HTTPConfig{URL: lanURL, AllowPrivateLAN: true})
+		if err := trAllow.Start(context.Background(), nil); err != nil {
+			t.Errorf("expected private LAN URL %q allowed when AllowPrivateLAN=true, got %v", lanURL, err)
 		}
 	}
 
@@ -396,12 +446,13 @@ func TestHTTPTransportSSRFIMDSControlPortsAndRedirectStripping(t *testing.T) {
 	nextReq, _ := http.NewRequest(http.MethodPost, "https://b.example.com/mcp", nil)
 	nextReq.Header.Set("Authorization", "Bearer top-secret")
 	nextReq.Header.Set("X-Secret-Header", "custom-secret")
+	nextReq.Header.Set("Mcp-Session-Id", "sess-secret-123")
 	nextReq.Header.Set("Accept", "application/json")
 	if err := check(nextReq, []*http.Request{prevReq}); err != nil {
 		t.Fatalf("cross-origin https redirect should be allowed with stripped headers, got %v", err)
 	}
-	if nextReq.Header.Get("Authorization") != "" || nextReq.Header.Get("X-Secret-Header") != "" {
-		t.Fatalf("cross-origin redirect leaked headers: auth=%q custom=%q", nextReq.Header.Get("Authorization"), nextReq.Header.Get("X-Secret-Header"))
+	if nextReq.Header.Get("Authorization") != "" || nextReq.Header.Get("X-Secret-Header") != "" || nextReq.Header.Get("Mcp-Session-Id") != "" {
+		t.Fatalf("cross-origin redirect leaked headers: auth=%q custom=%q sid=%q", nextReq.Header.Get("Authorization"), nextReq.Header.Get("X-Secret-Header"), nextReq.Header.Get("Mcp-Session-Id"))
 	}
 	if nextReq.Header.Get("Accept") != "application/json" {
 		t.Fatalf("expected non-secret Accept header to survive")
@@ -411,10 +462,11 @@ func TestHTTPTransportSSRFIMDSControlPortsAndRedirectStripping(t *testing.T) {
 	hop2Req, _ := http.NewRequest(http.MethodPost, "https://b.example.com/hop2", nil)
 	hop2Req.Header.Set("Authorization", "Bearer top-secret")
 	hop2Req.Header.Set("X-Secret-Header", "custom-secret")
+	hop2Req.Header.Set("Mcp-Session-Id", "sess-secret-123")
 	if err := check(hop2Req, []*http.Request{prevReq, nextReq}); err != nil {
 		t.Fatalf("second hop on B failed: %v", err)
 	}
-	if hop2Req.Header.Get("Authorization") != "" || hop2Req.Header.Get("X-Secret-Header") != "" {
+	if hop2Req.Header.Get("Authorization") != "" || hop2Req.Header.Get("X-Secret-Header") != "" || hop2Req.Header.Get("Mcp-Session-Id") != "" {
 		t.Fatalf("multi-hop redirect leaked origin-A secrets onto B/hop2")
 	}
 
@@ -422,5 +474,50 @@ func TestHTTPTransportSSRFIMDSControlPortsAndRedirectStripping(t *testing.T) {
 	loopReq, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:8080/mcp", nil)
 	if err := check(loopReq, []*http.Request{prevReq}); err == nil {
 		t.Fatal("expected external -> loopback redirect to be blocked")
+	}
+}
+
+type endlessCharReader struct {
+	b    byte
+	read int
+}
+
+func (r *endlessCharReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.b
+	}
+	r.read += len(p)
+	return len(p), nil
+}
+
+func TestHTTPTransportSSEBoundedLineCap(t *testing.T) {
+	tr := NewHTTPTransport(HTTPConfig{ServerID: "sse-cap"})
+
+	// Adversarial infinite single-line stream without '\n' (both comment and data)
+	// must fail immediately at maxLineBytes without reading unbounded bytes.
+	const limit = 128 * 1024
+	for _, prefix := range []string{":", "data: "} {
+		endless := &endlessCharReader{b: 'A'}
+		r := io.MultiReader(strings.NewReader(prefix), endless)
+		err := tr.consumeSSEWithLimits(context.Background(), r, false, nil, limit, limit)
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("prefix %q: expected SSE line cap error, got %v", prefix, err)
+		}
+		if endless.read > limit*3 {
+			t.Fatalf("prefix %q: reader consumed %d bytes past %d cap", prefix, endless.read, limit)
+		}
+	}
+
+	// Valid single line > 64 KiB within limit still succeeds.
+	big := strings.Repeat("Z", 96*1024)
+	var got string
+	err := tr.consumeSSEWithLimits(context.Background(), strings.NewReader("data: "+big+"\n\n"), false, func(raw []byte) {
+		got = string(raw)
+	}, 256*1024, 256*1024)
+	if err != nil {
+		t.Fatalf("valid 96 KiB SSE line failed: %v", err)
+	}
+	if len(got) != 96*1024 {
+		t.Fatalf("expected 96 KiB message, got %d", len(got))
 	}
 }

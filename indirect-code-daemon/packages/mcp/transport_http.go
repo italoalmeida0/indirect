@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -11,9 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"indirect/indirect-code-daemon/packages/linereader"
 )
+
+const maxSSELineBytes = MaxRPCFrameBytes + 64*1024
 
 // HTTPConfig configures a Streamable HTTP (MCP 2025-03-26) transport.
 type HTTPConfig struct {
@@ -322,7 +323,11 @@ func (t *HTTPTransport) captureSessionID(sid string) {
 }
 
 func (t *HTTPTransport) consumeSSE(ctx context.Context, r io.Reader, isInitialize bool, onMsg MessageHandler) error {
-	sc := linereader.New(r)
+	return t.consumeSSEWithLimits(ctx, r, isInitialize, onMsg, maxSSELineBytes, MaxRPCFrameBytes)
+}
+
+func (t *HTTPTransport) consumeSSEWithLimits(ctx context.Context, r io.Reader, isInitialize bool, onMsg MessageHandler, maxLineBytes, maxEventBytes int) error {
+	br := bufio.NewReaderSize(r, 64*1024)
 	var (
 		evName string
 		evID   string
@@ -354,51 +359,93 @@ func (t *HTTPTransport) consumeSSE(ctx context.Context, r io.Reader, isInitializ
 		return nil
 	}
 
-	for sc.Scan() {
+	for {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		line := strings.TrimSuffix(sc.Text(), "\r")
-		if line == "" {
-			if err := flush(); err != nil {
-				return err
-			}
-			continue
+		line, eof, hasLine, err := readBoundedSSELine(br, maxLineBytes)
+		if err != nil {
+			return err
 		}
-		if strings.HasPrefix(line, ":") {
-			continue
+		if hasLine {
+			if line == "" {
+				if err := flush(); err != nil {
+					return err
+				}
+			} else if !strings.HasPrefix(line, ":") {
+				field, val, ok := strings.Cut(line, ":")
+				if !ok {
+					field = line
+					val = ""
+				}
+				val = strings.TrimPrefix(val, " ")
+				switch field {
+				case "event":
+					evName = val
+				case "id":
+					if !strings.ContainsRune(val, 0) {
+						evID = val
+					}
+				case "data":
+					extra := len(val)
+					if data.Len() > 0 {
+						extra++
+					}
+					if data.Len()+extra > maxEventBytes {
+						return fmt.Errorf("mcp http SSE event exceeds %d bytes", maxEventBytes)
+					}
+					if data.Len() > 0 {
+						data.WriteByte('\n')
+					}
+					data.WriteString(val)
+				}
+			}
 		}
-		field, val, ok := strings.Cut(line, ":")
-		if !ok {
-			field = line
-			val = ""
-		}
-		val = strings.TrimPrefix(val, " ")
-		switch field {
-		case "event":
-			evName = val
-		case "id":
-			if !strings.ContainsRune(val, 0) {
-				evID = val
-			}
-		case "data":
-			extra := len(val)
-			if data.Len() > 0 {
-				extra++
-			}
-			if data.Len()+extra > MaxRPCFrameBytes {
-				return fmt.Errorf("mcp http SSE event exceeds %d bytes", MaxRPCFrameBytes)
-			}
-			if data.Len() > 0 {
-				data.WriteByte('\n')
-			}
-			data.WriteString(val)
+		if eof {
+			return flush()
 		}
 	}
-	if err := flush(); err != nil {
-		return err
+}
+
+// readBoundedSSELine reads one newline-delimited SSE line (supporting lines > 64 KiB
+// up to maxBytes) without allowing an adversarial remote stream with no '\n' to
+// allocate unbounded memory.
+func readBoundedSSELine(br *bufio.Reader, maxBytes int) (line string, eof bool, hasLine bool, err error) {
+	var buf []byte
+	for {
+		frag, rerr := br.ReadSlice('\n')
+		if len(frag) > 0 {
+			if len(buf)+len(frag) > maxBytes {
+				return "", false, false, fmt.Errorf("mcp http SSE line exceeds %d bytes", maxBytes)
+			}
+			if buf == nil && rerr != bufio.ErrBufferFull {
+				trimmed := bytes.TrimSuffix(frag, []byte{'\n'})
+				trimmed = bytes.TrimSuffix(trimmed, []byte{'\r'})
+				if rerr == io.EOF {
+					return string(trimmed), true, true, nil
+				}
+				return string(trimmed), false, true, rerr
+			}
+			buf = append(buf, frag...)
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		if rerr == io.EOF {
+			if len(buf) == 0 {
+				return "", true, false, nil
+			}
+			trimmed := bytes.TrimSuffix(buf, []byte{'\n'})
+			trimmed = bytes.TrimSuffix(trimmed, []byte{'\r'})
+			return string(trimmed), true, true, nil
+		}
+		if rerr != nil {
+			return "", false, false, rerr
+		}
+		trimmed := bytes.TrimSuffix(buf, []byte{'\n'})
+		trimmed = bytes.TrimSuffix(trimmed, []byte{'\r'})
+		return string(trimmed), false, true, nil
 	}
-	return sc.Err()
 }
 
 // StartPassiveSSE opens an optional background GET SSE listener for unsolicited

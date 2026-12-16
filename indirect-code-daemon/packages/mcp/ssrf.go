@@ -212,12 +212,49 @@ func parseNormalizedAddrWithKind(host string) (addr netip.Addr, nonCanonical boo
 	return netip.Addr{}, false, false
 }
 
+// extractEmbeddedIPv4 extracts an embedded IPv4 address from IPv6 transition/
+// translation ranges (deprecated IPv4-compatible ::/96, NAT64 64:ff9b::/96,
+// and 6to4 2002::/16). IPv4-mapped ::ffff:0:0/96 is already normalized by Unmap.
+func extractEmbeddedIPv4(addr netip.Addr) (v4 netip.Addr, kind string, ok bool) {
+	u := addr.WithZone("").Unmap()
+	if !u.Is6() {
+		return netip.Addr{}, "", false
+	}
+	b := u.As16()
+	// Deprecated IPv4-compatible ::/96 (excluding :: and ::1).
+	if b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
+		b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+		b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 {
+		if b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] <= 1 {
+			return netip.Addr{}, "", false
+		}
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), "ipv4-compatible", true
+	}
+	// NAT64 well-known prefix 64:ff9b::/96.
+	if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b &&
+		b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+		b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 {
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), "nat64", true
+	}
+	// 6to4 2002::/16 embeds the IPv4 address in bytes 2..5.
+	if b[0] == 0x20 && b[1] == 0x02 {
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), "6to4", true
+	}
+	return netip.Addr{}, "", false
+}
+
 func isCloudMetadataAddr(addr netip.Addr) bool {
 	u := addr.WithZone("").Unmap()
 	if !u.IsValid() {
 		return false
 	}
-	return u == metadataIPv4AWS || u == metadataIPv6AWS || u == metadataIPv4Alibaba
+	if u == metadataIPv4AWS || u == metadataIPv6AWS || u == metadataIPv4Alibaba {
+		return true
+	}
+	if v4, _, ok := extractEmbeddedIPv4(u); ok {
+		return isCloudMetadataAddr(v4)
+	}
+	return false
 }
 
 func isCloudMetadataHost(host string) bool {
@@ -240,7 +277,43 @@ func isLoopbackHost(host string) bool {
 	return h == "localhost" || h == "localhost."
 }
 
-func isPrivateOrReservedAddr(addr netip.Addr) bool {
+// isPrivateLANAddr returns true ONLY for routable private LAN ranges eligible
+// for AllowPrivateLAN: RFC1918 (10/8, 172.16/12, 192.168/16), IPv6 ULA
+// (fc00::/7), and CGNAT (100.64.0.0/10), always excluding cloud metadata IPs.
+func isPrivateLANAddr(addr netip.Addr) bool {
+	u := addr.WithZone("").Unmap()
+	if !u.IsValid() || isCloudMetadataAddr(u) {
+		return false
+	}
+	if u.Is4() {
+		b := u.As4()
+		switch {
+		case b[0] == 10:
+			return true
+		case b[0] == 172 && b[1] >= 16 && b[1] <= 31:
+			return true
+		case b[0] == 192 && b[1] == 168:
+			return true
+		case b[0] == 100 && b[1] >= 64 && b[1] <= 127: // CGNAT (100.100.100.200 excluded above)
+			return true
+		}
+		return false
+	}
+	if u.Is6() {
+		b := u.As16()
+		// IPv6 Unique Local Address fc00::/7 (fd00:ec2::254 excluded above).
+		return (b[0] & 0xfe) == 0xfc
+	}
+	return false
+}
+
+// isUnconditionallyBlockedAddr returns true for addresses that must NEVER be
+// dialed, even when AllowPrivateLAN or AllowLoopback is true: cloud metadata,
+// link-local (169.254/16 incl. AWS ECS 169.254.170.2 & EKS 169.254.170.23,
+// fe80::/10), multicast, unspecified, 0.0.0.0/8, 240.0.0.0/4, documentation
+// ranges, non-global IPv6 outside ULA, and IPv6 transition addresses carrying
+// non-public embedded IPv4 (NAT64/6to4/deprecated ::/96).
+func isUnconditionallyBlockedAddr(addr netip.Addr) bool {
 	u := addr.WithZone("").Unmap()
 	if !u.IsValid() {
 		return true
@@ -248,23 +321,63 @@ func isPrivateOrReservedAddr(addr netip.Addr) bool {
 	if isCloudMetadataAddr(u) {
 		return true
 	}
-	if u.IsLoopback() || u.IsPrivate() || u.IsLinkLocalUnicast() || u.IsLinkLocalMulticast() || u.IsMulticast() || u.IsUnspecified() {
+	if u.IsUnspecified() || u.IsLinkLocalUnicast() || u.IsLinkLocalMulticast() || u.IsMulticast() {
 		return true
 	}
 	if u.Is4() {
 		b := u.As4()
 		switch {
-		case b[0] == 0:
+		case b[0] == 0: // 0.0.0.0/8
 			return true
-		case b[0] == 100 && b[1] >= 64 && b[1] <= 127: // CGNAT 100.64.0.0/10
+		case b[0] == 169 && b[1] == 254: // link-local / cloud metadata
 			return true
-		case b[0] == 198 && (b[1] == 18 || b[1] == 19): // benchmarking
+		case b[0] == 192 && b[1] == 0 && (b[2] == 0 || b[2] == 2): // IETF / TEST-NET-1
 			return true
-		case b[0] >= 240:
+		case b[0] == 198 && (b[1] == 18 || b[1] == 19): // benchmarking 198.18.0.0/15
+			return true
+		case b[0] == 198 && b[1] == 51 && b[2] == 100: // TEST-NET-2
+			return true
+		case b[0] == 203 && b[1] == 0 && b[2] == 113: // TEST-NET-3
+			return true
+		case b[0] >= 224: // multicast + reserved + broadcast
+			return true
+		}
+		return false
+	}
+	if u.Is6() {
+		if u.IsLoopback() {
+			return false // loopback is governed by AllowLoopback + ActiveControlPorts
+		}
+		if v4, kind, ok := extractEmbeddedIPv4(u); ok {
+			if kind == "ipv4-compatible" {
+				// Deprecated ::/96 is unconditionally blocked.
+				return true
+			}
+			// NAT64 / 6to4 must only embed public unicast IPv4 addresses.
+			return v4.IsLoopback() || isUnconditionallyBlockedAddr(v4) || isPrivateLANAddr(v4)
+		}
+		if isPrivateLANAddr(u) {
+			return false // ULA fc00::/7 (excluding fd00:ec2::254) governed by AllowPrivateLAN
+		}
+		b := u.As16()
+		// Documentation prefix 2001:db8::/32.
+		if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8 {
+			return true
+		}
+		// Only global unicast (2000::/3) is allowed outside ULA/loopback.
+		if (b[0] & 0xe0) != 0x20 {
 			return true
 		}
 	}
 	return false
+}
+
+func isPrivateOrReservedAddr(addr netip.Addr) bool {
+	u := addr.WithZone("").Unmap()
+	if !u.IsValid() {
+		return true
+	}
+	return u.IsLoopback() || isUnconditionallyBlockedAddr(u) || isPrivateLANAddr(u)
 }
 
 func isActiveControlPort(portStr string, activeFn func() map[int]struct{}) bool {
@@ -337,8 +450,11 @@ func validateHostLiteral(host, port string, p ssrfPolicy) error {
 			}
 			return nil
 		}
-		if isPrivateOrReservedAddr(addr) && !p.AllowPrivateLAN {
-			return fmt.Errorf("mcp http: private or reserved IP %q is blocked", addr)
+		if isUnconditionallyBlockedAddr(addr) {
+			return fmt.Errorf("mcp http: link-local or reserved IP %q is blocked", addr)
+		}
+		if isPrivateLANAddr(addr) && !p.AllowPrivateLAN {
+			return fmt.Errorf("mcp http: private LAN IP %q is blocked", addr)
 		}
 		return nil
 	}
@@ -438,9 +554,11 @@ func newPinnedHTTPTransport(p ssrfPolicy, dialTimeout time.Duration) *http.Trans
 				if !p.AllowLoopback || !hostIsLoopback {
 					return nil, fmt.Errorf("mcp http: DNS rebinding or blocked loopback IP %s for host %q", ip, host)
 				}
-			} else if isPrivateOrReservedAddr(ip) {
+			} else if isUnconditionallyBlockedAddr(ip) {
+				return nil, fmt.Errorf("mcp http: link-local or reserved IP %s for host %q is blocked", ip, host)
+			} else if isPrivateLANAddr(ip) {
 				if !p.AllowPrivateLAN {
-					return nil, fmt.Errorf("mcp http: private or reserved IP %s for host %q is blocked", ip, host)
+					return nil, fmt.Errorf("mcp http: private LAN IP %s for host %q is blocked", ip, host)
 				}
 			}
 			dialable = append(dialable, ip)
@@ -488,6 +606,7 @@ func makeCheckRedirect(p ssrfPolicy, stripHeaders map[string]bool) func(req *htt
 				req.Header.Del("Authorization")
 				req.Header.Del("Cookie")
 				req.Header.Del("Proxy-Authorization")
+				req.Header.Del("Mcp-Session-Id")
 				for name := range stripHeaders {
 					req.Header.Del(name)
 				}

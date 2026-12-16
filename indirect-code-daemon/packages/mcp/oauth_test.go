@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,6 +26,9 @@ type mockOAuthIdP struct {
 	mu                          sync.Mutex
 	resourceOverride            string
 	issuerOverride              string
+	omitIssuer                  bool
+	tokenEndpointOverride       string
+	authEndpointOverride        string
 	pkceMethods                 []string
 	cimdSupported              bool
 	dcrEnabled                 bool
@@ -78,16 +82,27 @@ func newMockOAuthIdP(t *testing.T) *mockOAuthIdP {
 		if issuerVal == "" {
 			issuerVal = idp.server.URL
 		}
+		omitIss := idp.omitIssuer
+		tokEP := idp.tokenEndpointOverride
+		if tokEP == "" {
+			tokEP = idp.server.URL + "/token"
+		}
+		authEP := idp.authEndpointOverride
+		if authEP == "" {
+			authEP = idp.server.URL + "/authorize"
+		}
 		idp.mu.Unlock()
 
 		meta := map[string]any{
-			"issuer":                                issuerVal,
-			"authorization_endpoint":              idp.server.URL + "/authorize",
-			"token_endpoint":                      idp.server.URL + "/token",
-			"revocation_endpoint":                 idp.server.URL + "/revoke",
-			"code_challenge_methods_supported":    pkce,
+			"authorization_endpoint":                authEP,
+			"token_endpoint":                        tokEP,
+			"revocation_endpoint":                   idp.server.URL + "/revoke",
+			"code_challenge_methods_supported":      pkce,
 			"token_endpoint_auth_methods_supported": methods,
 			"client_id_metadata_document_supported": cimd,
+		}
+		if !omitIss {
+			meta["issuer"] = issuerVal
 		}
 		if dcr {
 			meta["registration_endpoint"] = idp.server.URL + "/register"
@@ -427,7 +442,7 @@ func TestOAuthClientResolutionManualCIMDAndSecurityRejections(t *testing.T) {
 		t.Fatalf("expected RFC 9728 resource mismatch rejection, got %v", err)
 	}
 
-	// 7. RFC 8414 §3.3 issuer mismatch rejected.
+	// 7. RFC 8414 §3.3 issuer mismatch AND omitted issuer rejected.
 	idp.mu.Lock()
 	idp.resourceOverride = ""
 	idp.issuerOverride = "https://evil-issuer.example.com"
@@ -441,11 +456,77 @@ func TestOAuthClientResolutionManualCIMDAndSecurityRejections(t *testing.T) {
 		t.Fatalf("expected RFC 8414 issuer mismatch rejection, got %v", err)
 	}
 
-	// 8. Unsafe redirectUri schemes (javascript:, remote http://) rejected, and
-	// non-public CIMD URLs (single-label, .local, root-only) rejected.
 	idp.mu.Lock()
 	idp.issuerOverride = ""
+	idp.omitIssuer = true
 	idp.mu.Unlock()
+	if _, _, err := mgr.StartAuth(ctx, OAuthStartRequest{
+		ServerID:       "srv-missing-iss",
+		ServerURL:      idp.server.URL + "/mcp",
+		RedirectURI:    "https://gateway.example.com/api/indirect-code/mcp/oauth/callback",
+		ManualClientID: "manual-id",
+	}); err == nil || !strings.Contains(err.Error(), "issuer") {
+		t.Fatalf("expected RFC 8414 omitted issuer rejection, got %v", err)
+	}
+
+	// 8. Remote plaintext http:// OAuth endpoints MUST be rejected even when AllowLoopbackHTTP=true.
+	idp.mu.Lock()
+	idp.omitIssuer = false
+	idp.tokenEndpointOverride = "http://remote-idp.example.com/token"
+	idp.mu.Unlock()
+	if _, _, err := mgr.StartAuth(ctx, OAuthStartRequest{
+		ServerID:       "srv-remote-http-tok",
+		ServerURL:      idp.server.URL + "/mcp",
+		RedirectURI:    "https://gateway.example.com/api/indirect-code/mcp/oauth/callback",
+		ManualClientID: "manual-id",
+	}); err == nil || !strings.Contains(err.Error(), "https required") {
+		t.Fatalf("expected remote http:// token_endpoint to be rejected even with AllowLoopbackHTTP=true, got %v", err)
+	}
+
+	idp.mu.Lock()
+	idp.tokenEndpointOverride = ""
+	idp.mu.Unlock()
+	if _, _, err := mgr.StartAuth(ctx, OAuthStartRequest{
+		ServerID:       "srv-remote-http-server",
+		ServerURL:      "http://remote-mcp.example.com/mcp",
+		RedirectURI:    "https://gateway.example.com/api/indirect-code/mcp/oauth/callback",
+		ManualClientID: "manual-id",
+	}); err == nil || !strings.Contains(err.Error(), "https required") {
+		t.Fatalf("expected remote http:// serverUrl to be rejected even with AllowLoopbackHTTP=true, got %v", err)
+	}
+
+	// 9. Remote https:// MCP server MUST NOT induce loopback SSRF via WWW-Authenticate
+	// resource_metadata even when OAuthManager has AllowLoopbackHTTP=true.
+	var loopbackHits atomic.Int32
+	loopbackTrap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		loopbackHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer loopbackTrap.Close()
+
+	mgrRemote := NewOAuthManager(store, OAuthManagerOptions{
+		AllowLoopbackHTTP: true,
+		LookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+			return nil, errors.New("blocked test dial to " + host)
+		},
+	})
+	_, _, err = mgrRemote.StartAuth(ctx, OAuthStartRequest{
+		ServerID:        "srv-remote-ssrf",
+		ServerURL:       "https://untrusted.example.com/mcp",
+		RedirectURI:     "https://gateway.example.com/api/indirect-code/mcp/oauth/callback",
+		WWWAuthenticate: `Bearer resource_metadata="` + loopbackTrap.URL + `/.well-known/oauth-protected-resource"`,
+		ManualClientID:  "manual-id",
+	})
+	if err == nil {
+		t.Fatal("expected remote-to-loopback OAuth discovery to fail")
+	}
+	if loopbackHits.Load() != 0 {
+		t.Fatalf("remote MCP server induced %d loopback SSRF hits despite per-server gating", loopbackHits.Load())
+	}
+
+	// 10. Unsafe redirectUri schemes (javascript:, remote http://) rejected,
+	// resourceMatchesServerURL rejects userinfo/fragment/dot-segment bypasses, and
+	// non-public CIMD URLs (single-label, .local, root-only) rejected.
 	for _, badRedir := range []string{"javascript:alert(1)", "http://evil.example.com/cb", "https://gateway.example.com/cb#frag"} {
 		if _, _, err := mgr.StartAuth(ctx, OAuthStartRequest{
 			ServerID:       "srv-bad-redir",
@@ -454,6 +535,17 @@ func TestOAuthClientResolutionManualCIMDAndSecurityRejections(t *testing.T) {
 			ManualClientID: "manual-id",
 		}); err == nil {
 			t.Errorf("expected unsafe redirectUri %q to be rejected", badRedir)
+		}
+	}
+	srvU, _ := url.Parse("https://api.example.com/v1/mcp")
+	for _, badRes := range []string{
+		"https://user:pass@api.example.com/v1/mcp",
+		"https://api.example.com/v1/mcp#frag",
+		"https://api.example.com/v1/mcp/../other",
+		"https://api.example.com/v1/mcp?other=1",
+	} {
+		if resourceMatchesServerURL(badRes, srvU) {
+			t.Errorf("expected resourceMatchesServerURL(%q) == false", badRes)
 		}
 	}
 	for _, badCIMD := range []string{
