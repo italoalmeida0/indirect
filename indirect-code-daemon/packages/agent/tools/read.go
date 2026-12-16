@@ -165,9 +165,9 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 		data = []byte(converted)
 	}
 	// Change tracking: first sighting of this path in the turn snapshots
-	// the full content (not the offset/limit window). Scratch-space reads
-	// are never tracked: they are not user-facing changes.
-	if t.Changes != nil && !IsBrainPath(t.BrainDir, path) {
+	// the full content (not the offset/limit window). Scratch-space and
+	// extra read-only root reads are never tracked: they are not user-facing changes.
+	if t.Changes != nil && !IsBrainPath(t.BrainDir, path) && !t.Sandbox.IsUnderReadOnlyExtra(path) {
 		t.Changes.NoteRead(path, string(data))
 	}
 

@@ -26,6 +26,11 @@ type Sandbox struct {
 	// per-session brain scratch space). Set once via AllowExtra during
 	// setup, before Lock and before any tool runs.
 	extraRoots []string
+	// extraReadOnlyRoots are strictly read-only subtrees outside Root (e.g.
+	// <daemonRoot>/mcp/ for lazy MCP tool schemas). Writes are ALWAYS
+	// hard-denied in every access mode, and symlinks escaping the root are
+	// rejected on read.
+	extraReadOnlyRoots []string
 
 	policyMu         sync.RWMutex
 	interactive      bool
@@ -150,11 +155,12 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 	mode := s.accessMode
 	rules := append([]PermissionRule(nil), s.rules...)
 	callGrants := append([]PermissionRule(nil), s.activeCallGrants...)
+	extraRO := append([]string(nil), s.extraReadOnlyRoots...)
 	s.policyMu.RUnlock()
 
 	locked := s.Locked()
 	projRO := s.ProjectReadOnly()
-	if !interactive && !locked && !projRO && s.Permissions == nil {
+	if !interactive && !locked && !projRO && len(extraRO) == 0 && s.Permissions == nil {
 		return nil
 	}
 	if !interactive {
@@ -165,17 +171,18 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 		}
 	}
 	return &RuntimeJailSpec{
-		Workspace:       s.Root,
-		BrainDir:        brainDir,
-		ExtraRoots:      append([]string(nil), s.extraRoots...),
-		ReadOnlyRoots:   s.ReadOnlyRoots(),
-		FSReadScopes:    s.FSReadScopes(),
-		FSWriteScopes:   s.FSWriteScopes(),
-		NetAllow:        s.NetAllowScopes(),
-		ProjectReadOnly: projRO,
-		AccessMode:      mode,
-		Rules:           rules,
-		CallGrants:      callGrants,
+		Workspace:          s.Root,
+		BrainDir:           brainDir,
+		ExtraRoots:         append([]string(nil), s.extraRoots...),
+		ReadOnlyRoots:      s.ReadOnlyRoots(),
+		ExtraReadOnlyRoots: extraRO,
+		FSReadScopes:       s.FSReadScopes(),
+		FSWriteScopes:      s.FSWriteScopes(),
+		NetAllow:           s.NetAllowScopes(),
+		ProjectReadOnly:    projRO,
+		AccessMode:         mode,
+		Rules:              rules,
+		CallGrants:         callGrants,
 	}
 }
 
@@ -226,6 +233,80 @@ func (s *Sandbox) AllowExtra(path string) {
 		return
 	}
 	s.extraRoots = append(s.extraRoots, path)
+}
+
+// AllowReadOnlyExtra registers a strictly read-only subtree outside Root
+// (such as <daemonRoot>/mcp/). Reads of regular files/dirs confined inside the
+// root are permitted without prompting unless explicitly denied; writes are
+// hard-denied in every access mode (including "full").
+func (s *Sandbox) AllowReadOnlyExtra(path string) {
+	if s == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	s.policyMu.Lock()
+	s.extraReadOnlyRoots = append(s.extraReadOnlyRoots, path)
+	s.policyMu.Unlock()
+}
+
+// ReadOnlyExtraRoots returns a defensive copy of the configured extra
+// strictly-read-only roots.
+func (s *Sandbox) ReadOnlyExtraRoots() []string {
+	if s == nil {
+		return nil
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	if len(s.extraReadOnlyRoots) == 0 {
+		return nil
+	}
+	return append([]string(nil), s.extraReadOnlyRoots...)
+}
+
+// IsUnderReadOnlyExtra reports whether path's canonical location sits under
+// one of the sandbox's extraReadOnlyRoots.
+func (s *Sandbox) IsUnderReadOnlyExtra(path string) bool {
+	if s == nil || strings.TrimSpace(path) == "" {
+		return false
+	}
+	target, err := canonicalOrParent(path)
+	if err != nil {
+		return false
+	}
+	return s.isUnderReadOnlyExtra(target)
+}
+
+// isUnderReadOnlyExtra reports whether an already-canonicalized target sits
+// under one of extraReadOnlyRoots.
+func (s *Sandbox) isUnderReadOnlyExtra(target string) bool {
+	roots := s.ReadOnlyExtraRoots()
+	if len(roots) == 0 || target == "" {
+		return false
+	}
+	for _, extra := range roots {
+		extraAbs, err := canonicalOrParent(extra)
+		if err != nil {
+			continue
+		}
+		if isUnder(extraAbs, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// isUnderReadOnlyExtraRaw reports whether an unresolved lexical path sits
+// under one of extraReadOnlyRoots (used to detect escaping symlinks and to
+// hard-deny writes targeting symlinks inside a read-only root).
+func (s *Sandbox) isUnderReadOnlyExtraRaw(rawPath string) bool {
+	roots := s.ReadOnlyExtraRoots()
+	if len(roots) == 0 || strings.TrimSpace(rawPath) == "" {
+		return false
+	}
+	absRaw, err := filepath.Abs(rawPath)
+	if err != nil {
+		absRaw = filepath.Clean(rawPath)
+	}
+	return isLexicallyUnderRoots(absRaw, roots...)
 }
 
 // isAllowed reports whether a canonicalized target sits under the root

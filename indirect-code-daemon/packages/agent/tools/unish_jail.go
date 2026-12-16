@@ -80,19 +80,20 @@ func buildUnishCLIEnvJail(rawEnv []string) (*unishcli.EnvJailSessionConfig, erro
 // RuntimeJailSpec describes the complete sandbox, policy rules, and control-port
 // isolation configuration for one bash or exec_script execution.
 type RuntimeJailSpec struct {
-	Workspace       string           `json:"workspace"`
-	BrainDir        string           `json:"brainDir,omitempty"`
-	TmpDir          string           `json:"tmpDir,omitempty"`
-	ExtraRoots      []string         `json:"extraRoots,omitempty"`
-	ReadOnlyRoots   []string         `json:"readOnlyRoots,omitempty"`
-	FSReadScopes    []string         `json:"fsReadScopes,omitempty"`
-	FSWriteScopes   []string         `json:"fsWriteScopes,omitempty"`
-	NetAllow        []string         `json:"netAllow,omitempty"`
-	ProjectReadOnly bool             `json:"projectReadOnly,omitempty"`
-	AccessMode      string           `json:"accessMode"` // "ask" | "auto" | "full"
-	Rules           []PermissionRule `json:"rules,omitempty"`
-	CallGrants      []PermissionRule `json:"callGrants,omitempty"`
-	ControlPort     int              `json:"controlPort,omitempty"`
+	Workspace          string           `json:"workspace"`
+	BrainDir           string           `json:"brainDir,omitempty"`
+	TmpDir             string           `json:"tmpDir,omitempty"`
+	ExtraRoots         []string         `json:"extraRoots,omitempty"`
+	ReadOnlyRoots      []string         `json:"readOnlyRoots,omitempty"`
+	ExtraReadOnlyRoots []string         `json:"extraReadOnlyRoots,omitempty"`
+	FSReadScopes       []string         `json:"fsReadScopes,omitempty"`
+	FSWriteScopes      []string         `json:"fsWriteScopes,omitempty"`
+	NetAllow           []string         `json:"netAllow,omitempty"`
+	ProjectReadOnly    bool             `json:"projectReadOnly,omitempty"`
+	AccessMode         string           `json:"accessMode"` // "ask" | "auto" | "full"
+	Rules              []PermissionRule `json:"rules,omitempty"`
+	CallGrants         []PermissionRule `json:"callGrants,omitempty"`
+	ControlPort        int              `json:"controlPort,omitempty"`
 }
 
 // MidExecApprovalReq carries a mid-execution capability prompt from a running
@@ -121,16 +122,17 @@ type MidExecApprover func(ctx context.Context, req MidExecApprovalReq) (MidExecA
 // PolicyRuntime wraps a live *unish.Jail and PolicyCapabilityHook shared by
 // in-process unish sessions and QuickJS exec_script runtimes.
 type PolicyRuntime struct {
-	spec          RuntimeJailSpec
-	jail          *unish.Jail
-	hook          *PolicyCapabilityHook
-	approver      MidExecApprover
-	apprMu        sync.Mutex
-	rulesMu       sync.RWMutex
-	liveRules     []PermissionRule
-	onceGrants    map[string]bool
-	writableRoots []string
-	readableRoots []string
+	spec               RuntimeJailSpec
+	jail               *unish.Jail
+	hook               *PolicyCapabilityHook
+	approver           MidExecApprover
+	apprMu             sync.Mutex
+	rulesMu            sync.RWMutex
+	liveRules          []PermissionRule
+	onceGrants         map[string]bool
+	writableRoots      []string
+	readableRoots      []string
+	extraReadOnlyRoots []string
 }
 
 // PolicyCapabilityHook implements unish.CapabilityHook with full argv-aware
@@ -234,9 +236,15 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 		addRootAndCanon(&roots, spec.TmpDir, false)
 		addRootAndCanon(&writableRoots, spec.TmpDir, false)
 	}
+	var extraRORoots []string
 	for _, ror := range spec.ReadOnlyRoots {
 		addRootAndCanon(&roRoots, ror, false)
 	}
+	for _, eror := range spec.ExtraReadOnlyRoots {
+		addRootAndCanon(&roRoots, eror, false)
+		addRootAndCanon(&extraRORoots, eror, false)
+	}
+	rt.extraReadOnlyRoots = extraRORoots
 
 	jailed := mode != "full"
 	if jailed {
@@ -267,9 +275,30 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 	rt.readableRoots = readable
 
 	var pathRules []unish.PathRule
+	writeOps := []unish.AccessOp{unish.OpWrite, unish.OpDelete, unish.OpLink}
+	// Hard-deny all mutations under ExtraReadOnlyRoots in ALL access modes (including "full").
+	for _, eror := range extraRORoots {
+		erSlash := strings.TrimRight(filepath.ToSlash(eror), "/")
+		if erSlash == "" {
+			continue
+		}
+		pathRules = append(pathRules,
+			unish.PathRule{
+				Pattern:  erSlash,
+				Ops:      writeOps,
+				Decision: unish.DecisionDeny,
+				Reason:   "write not allowed in read-only root",
+			},
+			unish.PathRule{
+				Pattern:  erSlash + "/**",
+				Ops:      writeOps,
+				Decision: unish.DecisionDeny,
+				Reason:   "write not allowed in read-only root",
+			},
+		)
+	}
 	if jailed && spec.Workspace != "" {
 		ws := filepath.ToSlash(spec.Workspace)
-		writeOps := []unish.AccessOp{unish.OpWrite, unish.OpDelete, unish.OpLink}
 		// Omit OpStat from workspace-internal protected path rules so `ls -la` or
 		// `[ -f .env ]` in the workspace root never triggers spurious stat prompts;
 		// content reads (OpRead), directory listings/chdir (OpList, OpChdir), and all
@@ -440,6 +469,7 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 		cfg = unish.JailConfig{
 			Roots:               roots,
 			ReadOnlyRoots:       roRoots,
+			Rules:               pathRules,
 			OutsideAction:       unish.DecisionAllow,
 			ReadOnlyWriteAction: readOnlyWrite,
 			Net: unish.NetPolicy{
@@ -614,6 +644,40 @@ func (rt *PolicyRuntime) isUnderReadOnlyProject(p string) bool {
 	return false
 }
 
+func (rt *PolicyRuntime) isUnderExtraReadOnlyRoot(p string) bool {
+	if len(rt.extraReadOnlyRoots) == 0 || strings.TrimSpace(p) == "" {
+		return false
+	}
+	cleanP := filepath.Clean(p)
+	canon, err := canonicalOrParent(cleanP)
+	if err != nil {
+		canon = cleanP
+	}
+	for _, eror := range rt.extraReadOnlyRoots {
+		if isUnderCleanOSPath(eror, cleanP) || isUnderCleanOSPath(eror, canon) {
+			return true
+		}
+	}
+	return false
+}
+
+func (rt *PolicyRuntime) isExtraReadOnlyEscape(lexAbs, tCanon string) bool {
+	if len(rt.extraReadOnlyRoots) == 0 || lexAbs == "" {
+		return false
+	}
+	lexIn := false
+	canonIn := false
+	for _, eror := range rt.extraReadOnlyRoots {
+		if isUnderCleanOSPath(eror, lexAbs) {
+			lexIn = true
+		}
+		if tCanon != "" && isUnderCleanOSPath(eror, tCanon) {
+			canonIn = true
+		}
+	}
+	return lexIn && !canonIn
+}
+
 func (rt *PolicyRuntime) promptUser(ctx context.Context, req MidExecApprovalReq) (bool, error) {
 	if rt.hasOnceGrant(req.Capability, req.Target) {
 		return true, nil
@@ -778,20 +842,28 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 	case unish.OpRead, unish.OpList, unish.OpStat, unish.OpChdir:
 		rawTarget := nonEmptyStr(req.Path, req.RawPath)
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
+		if rt.isExtraReadOnlyEscape(lexAbs, tCanon) {
+			return unish.DecisionDeny, nil
+		}
 		target := nonEmptyStr(tCanon, rawTarget)
+		readAsk := false
 		if eff, _ := MatchRules(rules, "fs_read", lexAbs, rt.spec.Workspace); eff == "deny" {
 			return unish.DecisionDeny, nil
+		} else if eff == "ask" {
+			readAsk = true
 		}
 		if canonDiffers {
 			if eff, _ := MatchRules(rules, "fs_read", tCanon, rt.spec.Workspace); eff == "deny" {
 				return unish.DecisionDeny, nil
+			} else if eff == "ask" {
+				readAsk = true
 			}
 		}
 		prot, protReason := rt.checkProtectedWorkspaceTarget(lexAbs, tCanon, false)
-		if allowsPathByRule(rules, "fs_read", target, rt.spec.Workspace, prot) || allowsPathByRule(rules, "fs_write", target, rt.spec.Workspace, prot) {
+		if !readAsk && (allowsPathByRule(rules, "fs_read", target, rt.spec.Workspace, prot) || allowsPathByRule(rules, "fs_write", target, rt.spec.Workspace, prot)) {
 			return unish.DecisionAllow, nil
 		}
-		if rt.isSafeWorkspaceEnvTemplate(lexAbs, tCanon) {
+		if !readAsk && rt.isSafeWorkspaceEnvTemplate(lexAbs, tCanon) {
 			return unish.DecisionAllow, nil
 		}
 		prop, ok := ProposePathRule("fs_read", target, rt.spec.Workspace, prot)
@@ -822,6 +894,9 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 		rawTarget := nonEmptyStr(req.Path, req.RawPath)
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
 		target := nonEmptyStr(tCanon, rawTarget)
+		if rt.isUnderExtraReadOnlyRoot(lexAbs) || rt.isUnderExtraReadOnlyRoot(tCanon) {
+			return unish.DecisionDeny, nil
+		}
 		if rt.isUnderReadOnlyProject(lexAbs) || rt.isUnderReadOnlyProject(tCanon) {
 			return unish.DecisionDeny, nil
 		}
@@ -980,7 +1055,7 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				}
 			}
 		}
-		ev, explicitAllow := EvaluateExecArgv(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules)
+		ev, explicitAllow := EvaluateExecArgvWithExtraRO(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots)
 		if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
 			toolAllowed := false
 			if req.Command != "exec_script" {
@@ -1043,12 +1118,22 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 	case unish.OpRead, unish.OpList, unish.OpStat, unish.OpChdir:
 		rawTarget := nonEmptyStr(req.Path, req.RawPath)
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
+		if rt.isExtraReadOnlyEscape(lexAbs, tCanon) {
+			return &unish.AccessDenialError{
+				Op:     req.Op,
+				Target: rawTarget,
+				Reason: "symlink escapes read-only root",
+			}
+		}
+		readAsk := false
 		if eff, r := MatchRules(rules, "fs_read", lexAbs, rt.spec.Workspace); eff == "deny" {
 			return &unish.AccessDenialError{
 				Op:     req.Op,
 				Target: rawTarget,
 				Reason: fmt.Sprintf("path blocked by permission rule %q", r.Pattern),
 			}
+		} else if eff == "ask" {
+			readAsk = true
 		}
 		if canonDiffers {
 			if eff, r := MatchRules(rules, "fs_read", tCanon, rt.spec.Workspace); eff == "deny" {
@@ -1057,10 +1142,25 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 					Target: rawTarget,
 					Reason: fmt.Sprintf("path blocked by permission rule %q", r.Pattern),
 				}
+			} else if eff == "ask" {
+				readAsk = true
+			}
+		}
+		if readAsk && req.Op != unish.OpStat {
+			dec, err := rt.jailApprover(ctx, req)
+			if err != nil {
+				return err
+			}
+			if dec != unish.DecisionAllow {
+				return &unish.AccessDenialError{
+					Op:     req.Op,
+					Target: rawTarget,
+					Reason: fmt.Sprintf("read %q denied by user", rawTarget),
+				}
 			}
 		}
 		prot, protReason := rt.checkProtectedWorkspaceTarget(lexAbs, tCanon, false)
-		if tCanon != "" && (allowsPathByRule(rules, "fs_read", tCanon, rt.spec.Workspace, prot) || allowsPathByRule(rules, "fs_write", tCanon, rt.spec.Workspace, prot)) {
+		if !readAsk && tCanon != "" && (allowsPathByRule(rules, "fs_read", tCanon, rt.spec.Workspace, prot) || allowsPathByRule(rules, "fs_write", tCanon, rt.spec.Workspace, prot)) {
 			return nil
 		}
 		if rt.spec.AccessMode != "full" {
@@ -1115,6 +1215,14 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 		if req.TargetPath != "" {
 			linkLex, linkCanon, linkDiffers = rt.resolveTargetPaths(req.TargetPath, req.WorkDir)
 		}
+		if rt.isUnderExtraReadOnlyRoot(lexAbs) || rt.isUnderExtraReadOnlyRoot(tCanon) ||
+			(req.TargetPath != "" && (rt.isUnderExtraReadOnlyRoot(linkLex) || rt.isUnderExtraReadOnlyRoot(linkCanon))) {
+			return &unish.AccessDenialError{
+				Op:     req.Op,
+				Target: rawTarget,
+				Reason: "write not allowed in read-only root",
+			}
+		}
 		if rt.isUnderReadOnlyProject(lexAbs) || rt.isUnderReadOnlyProject(tCanon) ||
 			(req.TargetPath != "" && (rt.isUnderReadOnlyProject(linkLex) || rt.isUnderReadOnlyProject(linkCanon))) {
 			return &unish.AccessDenialError{
@@ -1129,6 +1237,18 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				Target: rawTarget,
 				Reason: fmt.Sprintf("path blocked by permission rule %q", r.Pattern),
 			}
+		} else if eff == "ask" {
+			dec, err := rt.jailApprover(ctx, req)
+			if err != nil {
+				return err
+			}
+			if dec != unish.DecisionAllow {
+				return &unish.AccessDenialError{
+					Op:     req.Op,
+					Target: rawTarget,
+					Reason: fmt.Sprintf("write %q denied by user", rawTarget),
+				}
+			}
 		}
 		if canonDiffers {
 			if eff, r := MatchRules(rules, "fs_write", tCanon, rt.spec.Workspace); eff == "deny" {
@@ -1136,6 +1256,18 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 					Op:     req.Op,
 					Target: rawTarget,
 					Reason: fmt.Sprintf("path blocked by permission rule %q", r.Pattern),
+				}
+			} else if eff == "ask" {
+				dec, err := rt.jailApprover(ctx, req)
+				if err != nil {
+					return err
+				}
+				if dec != unish.DecisionAllow {
+					return &unish.AccessDenialError{
+						Op:     req.Op,
+						Target: rawTarget,
+						Reason: fmt.Sprintf("write %q denied by user", rawTarget),
+					}
 				}
 			}
 		}
@@ -1576,6 +1708,9 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 		}
 		out.ReadOnlyRoots = append(out.ReadOnlyRoots, rt.spec.ExtraRoots...)
 	}
+	if len(rt.spec.ExtraReadOnlyRoots) > 0 {
+		out.ReadOnlyRoots = append(out.ReadOnlyRoots, rt.spec.ExtraReadOnlyRoots...)
+	}
 	if len(out.FSReadRoots) == 0 && len(rt.spec.FSReadScopes) > 0 {
 		out.FSReadRoots = append([]string(nil), rt.spec.FSReadScopes...)
 	}
@@ -1792,10 +1927,12 @@ func (rt *PolicyRuntime) CheckScriptFileRead(filePath string) error {
 	if rt == nil {
 		return nil
 	}
+	roRoots := append([]string(nil), rt.spec.ReadOnlyRoots...)
+	roRoots = append(roRoots, rt.spec.ExtraReadOnlyRoots...)
 	opts := qjs.ScriptOptions{
 		TmpDir:        rt.spec.TmpDir,
 		FSReadRoots:   rt.spec.FSReadScopes,
-		ReadOnlyRoots: rt.spec.ReadOnlyRoots,
+		ReadOnlyRoots: roRoots,
 	}
 	return CheckScriptFileRead(context.Background(), rt, opts, filePath)
 }

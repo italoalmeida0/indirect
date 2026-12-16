@@ -131,6 +131,27 @@ func (s *Sandbox) CheckNetHost(host string) error {
 }
 
 func (s *Sandbox) CheckReadPath(path string) error {
+	if s != nil {
+		target, tErr := canonicalOrParent(path)
+		if s.isUnderReadOnlyExtraRaw(path) && (tErr != nil || !s.isUnderReadOnlyExtra(target)) {
+			return fmt.Errorf("permission denied: path %q escapes read-only root", path)
+		}
+		if tErr == nil && s.isUnderReadOnlyExtra(target) {
+			// Respect explicit fs_read deny rules even inside read-only extra roots.
+			if s.isInteractive() {
+				if eff, r := MatchRules(s.EffectiveRules(), "fs_read", target, s.Root); eff == "deny" {
+					return fmt.Errorf("permission denied: read %q blocked by rule %q", path, r.Pattern)
+				}
+			}
+			if s.Permissions == nil {
+				return nil
+			}
+			if len(s.Permissions.FS.Read) == 0 {
+				return fmt.Errorf("permission denied: this agent has no filesystem read permission")
+			}
+			return checkScopedPath("read", path, s.Permissions.FS.Read)
+		}
+	}
 	if s != nil && s.isInteractive() {
 		locked := s.Locked()
 		rules := s.EffectiveRules()
@@ -238,6 +259,12 @@ func (s *Sandbox) CheckWalkedReadEntry(path string, d os.DirEntry) error {
 }
 
 func (s *Sandbox) CheckWritePath(path string) error {
+	if s != nil {
+		target, tErr := canonicalOrParent(path)
+		if s.isUnderReadOnlyExtraRaw(path) || (tErr == nil && s.isUnderReadOnlyExtra(target)) {
+			return fmt.Errorf("permission denied: %q is inside a read-only root and cannot be modified", path)
+		}
+	}
 	if s != nil && s.ProjectReadOnly() {
 		if target, err := canonicalOrParent(path); err == nil && !s.isUnderExtraRoot(target) {
 			return fmt.Errorf("permission denied: project workspace is read-only in this session")
