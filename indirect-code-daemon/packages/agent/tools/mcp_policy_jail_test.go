@@ -661,15 +661,113 @@ func TestSensitiveDaemonPathAuditRegressions(t *testing.T) {
 	}
 }
 
+func TestArgvMentionsSensitiveDaemonPathMixedBrainAndDaemonPath(t *testing.T) {
+	fakeHome := t.TempDir()
+	daemonRoot := filepath.Join(fakeHome, "daemon-mixed")
+	RegisterProtectedDaemonRoot(daemonRoot)
+
+	brainDir := filepath.Join(daemonRoot, "brain", "sess-mixed")
+	if err := os.MkdirAll(brainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brainSlash := filepath.ToSlash(brainDir)
+	evilSlash := filepath.ToSlash(filepath.Join(daemonRoot, "slots", "a", "skills", "evil.js"))
+
+	// Also exercise static "/.indirect-code/" marker stripping when brainDir lives inside .indirect-code.
+	dotRoot := filepath.Join(fakeHome, ".indirect-code")
+	dotBrain := filepath.Join(dotRoot, "brain", "sess-dot")
+	if err := os.MkdirAll(dotBrain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dotBrainSlash := filepath.ToSlash(dotBrain)
+	dotEvilSlash := filepath.ToSlash(filepath.Join(dotRoot, "slots", "a", "skills", "evil.js"))
+
+	cases := []struct {
+		name    string
+		brain   string
+		cmd     string
+		wantAsk bool
+	}{
+		{
+			name:    "mixed custom root brainDir and sensitive skill path",
+			brain:   brainDir,
+			cmd:     `python3 -c "open('` + brainSlash + `/ok.txt').read(); open('` + evilSlash + `', 'w').write('x')"`,
+			wantAsk: true,
+		},
+		{
+			name:    "parent traversal out of custom root brainDir",
+			brain:   brainDir,
+			cmd:     `python3 -c "open('` + brainSlash + `/../slots/a/skills/evil.js', 'w').write('x')"`,
+			wantAsk: true,
+		},
+		{
+			name:    "sibling prefix sharing custom root brainDir name",
+			brain:   brainDir,
+			cmd:     `python3 -c "open('` + brainSlash + `-other/secret.txt').read()"`,
+			wantAsk: true,
+		},
+		{
+			name:    "only custom root brainDir stays allowed",
+			brain:   brainDir,
+			cmd:     `python3 -c "open('` + brainSlash + `/ok.txt').read()"`,
+			wantAsk: false,
+		},
+		{
+			name:    "multiple references inside custom root brainDir stay allowed",
+			brain:   brainDir,
+			cmd:     `python3 -c "open('` + brainSlash + `/ok.txt').read(); open('` + brainSlash + `/ok2.txt').read()"`,
+			wantAsk: false,
+		},
+		{
+			name:    "mixed dot-indirect-code brainDir and sensitive skill path",
+			brain:   dotBrain,
+			cmd:     `python3 -c "open('` + dotBrainSlash + `/ok.txt').read(); open('` + dotEvilSlash + `', 'w').write('x')"`,
+			wantAsk: true,
+		},
+		{
+			name:    "parent traversal out of dot-indirect-code brainDir",
+			brain:   dotBrain,
+			cmd:     `python3 -c "open('` + dotBrainSlash + `/../slots/a/skills/evil.js', 'w').write('x')"`,
+			wantAsk: true,
+		},
+		{
+			name:    "only dot-indirect-code brainDir stays allowed",
+			brain:   dotBrain,
+			cmd:     `python3 -c "open('` + dotBrainSlash + `/ok.txt').read()"`,
+			wantAsk: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := EvaluateToolCallWithExtraRO(
+				"bash",
+				json.RawMessage(`{"command":`+jsonQuote(tc.cmd)+`}`),
+				"full", fakeHome, tc.brain, false, nil, nil,
+			)
+			if tc.wantAsk {
+				if ev.Verdict != VerdictAsk {
+					t.Fatalf("full-mode bash %q = %v (%s), want VerdictAsk", tc.cmd, ev.Verdict, ev.Meta.Reason)
+				}
+				if ev.Meta.CanAllowSession || ev.Meta.CanAllowAlways || ev.Meta.ProposedRule != nil {
+					t.Fatalf("sensitive ask %q must not offer persistent rules: %+v", tc.cmd, ev.Meta)
+				}
+			} else if ev.Verdict != VerdictAllow {
+				t.Fatalf("full-mode bash %q = %v (%s), want VerdictAllow", tc.cmd, ev.Verdict, ev.Meta.Reason)
+			}
+		})
+	}
+}
+
 func TestMCPPermissionRulesPrecedenceAndEvaluation(t *testing.T) {
 	// Pattern normalization
 	normCases := map[string]string{
-		"mcp(github/create_issue)":    "github/create_issue",
-		"MCP(github/*)":               "github/*",
-		"mcp(*)":                      "*",
-		"github/$list_resources":      "github/$list_resources",
-		"mcp(github/$read_resource)":  "github/$read_resource",
-		"*/*":                         "*",
+		"mcp(github/create_issue)":   "github/create_issue",
+		"MCP(github/*)":              "github/*",
+		"mcp(*)":                     "*",
+		"github/$list_resources":     "github/$list_resources",
+		"mcp(github/$read_resource)": "github/$read_resource",
+		"*/*":                        "*",
 	}
 	for in, want := range normCases {
 		got, err := NormalizeMCPPattern(in)

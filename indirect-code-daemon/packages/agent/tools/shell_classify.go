@@ -2718,40 +2718,61 @@ func argvMentionsSensitiveDaemonPath(args []string, brainDir string, extraReadOn
 		if strings.Contains(norm, "~/.indirect-code") || strings.Contains(norm, "$home/.indirect-code") || strings.Contains(norm, "${home}/.indirect-code") {
 			return raw, true
 		}
-		matchedMarker := ""
+		scrubbed := norm
+		if !strings.Contains(norm, "..") {
+			for _, okSub := range allowedSubMarkers {
+				if okSub != "" {
+					scrubbed = stripAllowedSubMarker(scrubbed, okSub)
+				}
+			}
+		}
 		for _, m := range staticMarkers {
-			if strings.Contains(norm, m) {
-				matchedMarker = m
-				break
+			if strings.Contains(scrubbed, m) {
+				return raw, true
 			}
 		}
-		if matchedMarker == "" {
-			for _, rm := range rootMarkers {
-				if len(rm) < 4 {
-					continue
-				}
-				if strings.Contains(norm, rm) {
-					matchedMarker = rm
-					break
-				}
+		for _, rm := range rootMarkers {
+			if len(rm) < 4 {
+				continue
 			}
-		}
-		if matchedMarker == "" {
-			continue
-		}
-		// Ignore references strictly pointing inside allowed brain/mcp subpaths.
-		exempt := false
-		for _, okSub := range allowedSubMarkers {
-			if okSub != "" && strings.Contains(norm, okSub) {
-				exempt = true
-				break
+			if strings.Contains(scrubbed, rm) {
+				return raw, true
 			}
-		}
-		if !exempt {
-			return raw, true
 		}
 	}
 	return "", false
+}
+
+// stripAllowedSubMarker removes occurrences of an allowed subpath marker (such as
+// brainDir or an extraReadOnlyRoot) only when followed by a path/token boundary,
+// so sibling paths sharing the same prefix (e.g. brainDir + "-other") stay intact.
+func stripAllowedSubMarker(s, sub string) string {
+	if sub == "" {
+		return s
+	}
+	var b strings.Builder
+	for {
+		idx := strings.Index(s, sub)
+		if idx < 0 {
+			if b.Len() == 0 {
+				return s
+			}
+			b.WriteString(s)
+			return b.String()
+		}
+		end := idx + len(sub)
+		atBoundary := end == len(s)
+		if !atBoundary {
+			next := s[end]
+			atBoundary = next < 0x80 && !((next >= 'a' && next <= 'z') || (next >= '0' && next <= '9') || next == '_' || next == '-' || next == '.')
+		}
+		if atBoundary {
+			b.WriteString(s[:idx])
+		} else {
+			b.WriteString(s[:end])
+		}
+		s = s[end:]
+	}
 }
 
 func checkArgvPaths(

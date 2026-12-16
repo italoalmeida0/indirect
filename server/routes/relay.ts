@@ -682,7 +682,8 @@ export function shouldCompressRelayEvent(parsed: unknown): boolean {
     t === "turn_file_changes" ||
     t === "pull-response" ||
     t === "plugin_detail" ||
-    t === "mcp_server_detail"
+    t === "mcp_server_detail" ||
+    t === "skill_detail"
   );
 }
 

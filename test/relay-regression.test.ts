@@ -6,7 +6,7 @@ import { shouldCompressRelayEvent, relayFrameSessionId } from "../server/routes/
 
 describe("Bug 64 — compression whitelist matches the real frame types", () => {
   test("large payload frames compress and phantom/small signals do not", () => {
-    // Real transcript, snapshot, and plugin/MCP detail frames from the daemon:
+    // Real transcript, snapshot, and plugin/MCP/skill detail frames from the daemon:
     expect(shouldCompressRelayEvent({ type: "turn_file_changes" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "session_data" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "session_content" })).toBe(true);
@@ -14,6 +14,7 @@ describe("Bug 64 — compression whitelist matches the real frame types", () => 
     expect(shouldCompressRelayEvent({ type: "pull-response" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "plugin_detail" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "mcp_server_detail" })).toBe(true);
+    expect(shouldCompressRelayEvent({ type: "skill_detail" })).toBe(true);
     // file_balloon exists nowhere else in the repo (phantom type).
     expect(shouldCompressRelayEvent({ type: "file_balloon" })).toBe(false);
     // Small status and invalidation signals stay uncompressed.
