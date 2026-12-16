@@ -332,16 +332,16 @@ export function SkillsTab(props: {
               {(item) => (
                 <div
                   data-skill-file-error={item.stem}
-                  class="flex items-start justify-between gap-3 rounded-lg border border-border bg-surface px-3 py-2 flex-wrap"
+                  class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 rounded-lg border border-border bg-surface px-3 py-2"
                 >
                   <div class="min-w-0 flex-1 space-y-0.5">
-                    <div class="flex items-center gap-1.5">
-                      <Iconify icon="lucide:file-warning" size={13} class="text-danger shrink-0" />
-                      <span class="font-mono text-xs font-medium text-fg">{item.file}</span>
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <Iconify icon="lucide:circle-alert" size={13} class="text-danger shrink-0" />
+                      <span class="font-mono text-xs font-medium text-fg break-all">{item.file}</span>
                     </div>
-                    <p class="font-mono text-2xs text-danger break-words">{item.error}</p>
+                    <p class="font-mono text-2xs text-danger break-words [overflow-wrap:anywhere]">{item.error}</p>
                   </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
+                  <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                     <Show when={item.editable}>
                       <Button
                         variant="secondary"
@@ -450,32 +450,69 @@ export function SkillsTab(props: {
               <Show
                 when={customSkills().length > 0}
                 fallback={
-                  <div class="rounded-panel border border-dashed border-border bg-surface px-4 py-6">
-                    <EmptyState
-                      icon="lucide:sparkles"
-                      title={
-                        hasActiveFilter()
-                          ? "No custom skills match this filter"
-                          : "No custom skills yet"
-                      }
-                      hint={
-                        hasActiveFilter()
-                          ? "Try switching type filters or create a new custom skill."
-                          : "Create your own base modes or stackable add-on skills in JavaScript."
-                      }
-                      action={
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          disabled={!props.hostOnline()}
-                          onClick={props.onGoCreate}
-                        >
-                          <Iconify icon="lucide:plus" size={14} />
-                          <span>Create skill</span>
-                        </Button>
-                      }
-                    />
-                  </div>
+                  <Show
+                    when={sourceFilter() === "all"}
+                    fallback={
+                      <div class="rounded-panel border border-dashed border-border bg-surface px-4 py-6">
+                        <EmptyState
+                          icon="lucide:sparkles"
+                          title={
+                            hasActiveFilter()
+                              ? "No custom skills match this filter"
+                              : "No custom skills yet"
+                          }
+                          hint={
+                            hasActiveFilter()
+                              ? "Try switching type filters or create a new custom skill."
+                              : "Create your own base modes or stackable add-on skills in JavaScript."
+                          }
+                          action={
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled={!props.hostOnline()}
+                              onClick={props.onGoCreate}
+                            >
+                              <Iconify icon="lucide:plus" size={14} />
+                              <span>Create skill</span>
+                            </Button>
+                          }
+                        />
+                      </div>
+                    }
+                  >
+                    <div
+                      data-skills-custom-empty="compact"
+                      class="rounded-panel border border-dashed border-border bg-surface px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap"
+                    >
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-subtle text-fg-muted">
+                          <Iconify icon="lucide:sparkles" size={14} />
+                        </div>
+                        <div class="min-w-0">
+                          <p class="text-xs font-medium text-fg">
+                            {hasActiveFilter()
+                              ? "No custom skills match this filter"
+                              : "No custom skills yet"}
+                          </p>
+                          <p class="text-2xs text-fg-muted">
+                            {hasActiveFilter()
+                              ? "Try switching type filters or create a new custom skill."
+                              : "Create your own base modes or stackable add-on skills in JavaScript."}
+                          </p>
+                        </div>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={!props.hostOnline()}
+                        onClick={props.onGoCreate}
+                      >
+                        <Iconify icon="lucide:plus" size={12} />
+                        <span>Create skill</span>
+                      </Button>
+                    </div>
+                  </Show>
                 }
               >
                 <div class="rounded-panel border border-border bg-surface overflow-hidden divide-y divide-border-subtle">

@@ -34,23 +34,34 @@ const ROOT = path.join(import.meta.dir, "..");
 const readWeb = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
 describe("skillIcons (offline CSP-safe icon catalog & resolution)", () => {
-  test("every icon in SKILL_ICON_CATALOG exists in @iconify-json/lucide/icons.json and has no duplicates", () => {
+  test("every icon in SKILL_ICON_CATALOG resolves to a non-hidden entry in @iconify-json/lucide/icons.json and has no duplicates", () => {
     const lucideRaw = JSON.parse(
       readFileSync(path.join(ROOT, "node_modules/@iconify-json/lucide/icons.json"), "utf8"),
-    ) as { icons: Record<string, unknown>; aliases?: Record<string, unknown> };
+    ) as {
+      icons: Record<string, { body: string; hidden?: boolean }>;
+      aliases?: Record<string, { parent: string }>;
+    };
+    const resolveIcon = (iconName: string, visited = new Set<string>()): boolean => {
+      if (visited.has(iconName)) return false;
+      visited.add(iconName);
+      const direct = lucideRaw.icons[iconName];
+      if (direct) return !direct.hidden;
+      const alias = lucideRaw.aliases?.[iconName];
+      return alias?.parent ? resolveIcon(alias.parent, visited) : false;
+    };
     const seen = new Set<string>();
-    const missing: string[] = [];
+    const missingOrHidden: string[] = [];
 
     for (const item of SKILL_ICON_CATALOG) {
       expect(item.id.startsWith("lucide:")).toBe(true);
       expect(seen.has(item.id)).toBe(false);
       seen.add(item.id);
       const name = item.id.slice("lucide:".length);
-      if (!(name in lucideRaw.icons) && !(lucideRaw.aliases && name in lucideRaw.aliases)) {
-        missing.push(item.id);
+      if (!resolveIcon(name)) {
+        missingOrHidden.push(item.id);
       }
     }
-    expect(missing).toEqual([]);
+    expect(missingOrHidden).toEqual([]);
     expect(SKILL_ICON_CATALOG.length).toBeGreaterThanOrEqual(80);
 
     // Built-in & all 11 genui_* icons must be included in the curated catalog
@@ -63,7 +74,7 @@ describe("skillIcons (offline CSP-safe icon catalog & resolution)", () => {
       "lucide:layers",
       "lucide:sparkles",
       "lucide:gamepad-2",
-      "lucide:bar-chart-3",
+      "lucide:chart-column",
       "lucide:cpu",
       "lucide:bot",
       "lucide:clipboard-list",
@@ -76,6 +87,32 @@ describe("skillIcons (offline CSP-safe icon catalog & resolution)", () => {
     ]) {
       expect(seen.has(required)).toBe(true);
     }
+
+    // Also verify every lucide:* literal across the Skills Manager & composer UI files resolves non-hidden
+    const uiFiles = [
+      "web/src/indirect-code/components/plugins/SkillsTab.tsx",
+      "web/src/indirect-code/components/plugins/SkillDetailDrawer.tsx",
+      "web/src/indirect-code/components/plugins/SkillEditorForm.tsx",
+      "web/src/indirect-code/components/plugins/SkillIconPicker.tsx",
+      "web/src/indirect-code/components/plugins/PluginDetailDrawer.tsx",
+      "web/src/indirect-code/components/plugins/PluginsView.tsx",
+      "web/src/indirect-code/components/plugins/AddPluginsTab.tsx",
+      "web/src/indirect-code/modals/EditSkillModal.tsx",
+      "web/src/indirect-code/components/SkillIcon.tsx",
+      "web/src/indirect-code/components/composer/ToolbarContext.tsx",
+      "web/src/indirect-code/components/composer/ToolbarModel.tsx",
+    ];
+    const badUiIcons: string[] = [];
+    for (const rel of uiFiles) {
+      const src = readWeb(rel);
+      for (const m of src.matchAll(/lucide:([a-z0-9-]+)/g)) {
+        const iconName = m[1]!;
+        if (!resolveIcon(iconName)) {
+          badUiIcons.push(`${rel}:lucide:${iconName}`);
+        }
+      }
+    }
+    expect(badUiIcons).toEqual([]);
   });
 
   test("normalizeSkillIcon accepts bare names, lucide/mdi prefixed names, and rejects unsafe input", () => {
@@ -680,5 +717,31 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(pluginsView).toContain("<SkillDetailDrawer");
     expect(editModal).not.toContain("data-usal");
     expect(addTab).toContain('value: "skill"');
+  });
+
+  test("SkillsTab uses non-hidden circle-alert icon, stacks file errors vertically on mobile, and uses compact empty banner when sourceFilter is all", () => {
+    expect(skillsTab).not.toContain("lucide:file-warning");
+    expect(skillsTab).toContain("lucide:circle-alert");
+    expect(skillsTab).toContain("flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5");
+    expect(skillsTab).toContain('data-skills-custom-empty="compact"');
+    expect(skillsTab).toContain('when={sourceFilter() === "all"}');
+  });
+
+  test("ConfirmButton guards synchronous focusout during idle->confirm unmount so Chrome clicks open confirm phase", () => {
+    const overlaySrc = readWeb("web/src/ds/components/overlay.tsx");
+    const start = overlaySrc.indexOf("export function ConfirmButton");
+    const confirmSrc = overlaySrc.slice(start);
+    expect(confirmSrc).toContain("let transitioning = false;");
+    expect(confirmSrc).toContain('transitioning = next === "confirm";');
+    expect(confirmSrc).toContain("if (transitioning || phase() !== \"confirm\") return;");
+    expect(confirmSrc).toContain("!root?.contains(document.activeElement)");
+  });
+
+  test("ToolbarContext and ToolbarModel collapse desktop triggers responsively below sm so narrow viewports never collide with Voice/Send", () => {
+    const toolbarCtx = readWeb("web/src/indirect-code/components/composer/ToolbarContext.tsx");
+    const toolbarModel = readWeb("web/src/indirect-code/components/composer/ToolbarModel.tsx");
+    expect(toolbarCtx).toContain("w-7 px-0 sm:w-auto sm:px-2");
+    expect(toolbarCtx).toContain("truncate max-w-[8.5rem] md:max-w-[11rem]");
+    expect(toolbarModel).toContain('<span class="hidden sm:inline-flex shrink-0">');
   });
 });

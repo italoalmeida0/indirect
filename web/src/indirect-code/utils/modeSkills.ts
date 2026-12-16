@@ -116,6 +116,7 @@ export function ensureBaseSkill(
   allBaseNames: ReadonlySet<string>,
   opts?: {
     preserveUnavailable?: boolean;
+    pruneMissing?: boolean;
     catalog?: Record<string, SkillConfig>;
     catalogLoaded?: boolean;
   },
@@ -127,10 +128,14 @@ export function ensureBaseSkill(
     if (opts.catalogLoaded && opts.catalog && !(name in opts.catalog)) return true;
     return false;
   };
+  const isStaleDraftEntry = (n: string): boolean =>
+    Boolean(opts?.pruneMissing && opts?.catalogLoaded && opts?.catalog && !(n in opts.catalog));
 
   const chosenAvailable = selection.find((n) => availableSet.has(n));
   if (chosenAvailable) {
-    const rest = selection.filter((n) => n !== chosenAvailable && !allBaseNames.has(n) && !availableSet.has(n));
+    const rest = selection.filter(
+      (n) => n !== chosenAvailable && !allBaseNames.has(n) && !availableSet.has(n) && !isStaleDraftEntry(n),
+    );
     return [chosenAvailable, ...rest];
   }
 
@@ -140,7 +145,7 @@ export function ensureBaseSkill(
     return [first, ...rest];
   }
 
-  const rest = selection.filter((n) => !allBaseNames.has(n) && !availableSet.has(n));
+  const rest = selection.filter((n) => !allBaseNames.has(n) && !availableSet.has(n) && !isStaleDraftEntry(n));
   const fallback = availableBaseNames[0];
   return fallback ? [fallback, ...rest] : rest;
 }

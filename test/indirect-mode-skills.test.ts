@@ -140,6 +140,28 @@ describe("ensureBaseSkill (mutually exclusive base skill invariant)", () => {
   test("with no base skill in existence, additionals stand alone", () => {
     expect(ensureBaseSkill(["build", "custom"], [], all)).toEqual(["custom"]);
     expect(ensureBaseSkill(["custom"], [], all)).toEqual(["custom"]);
+    // In a draft with a loaded catalog, deleted skills absent from the catalog are pruned
+    // even when they are no longer in allBaseSkillNames(catalog), while existing sessions
+    // (pruneMissing: false) keep live session skills like AI activations untouched.
+    expect(
+      ensureBaseSkill(["deleted_base", "custom"], [], new Set(), {
+        preserveUnavailable: false,
+        pruneMissing: true,
+        catalog: { custom: { name: "custom", description: "c", body: "", enabled: true, mode: "agentic" } },
+        catalogLoaded: true,
+      }),
+    ).toEqual(["custom"]);
+    expect(
+      ensureBaseSkill(["build", "aiSkill", "custom"], ["build"], new Set(["build"]), {
+        preserveUnavailable: false,
+        pruneMissing: false,
+        catalog: {
+          build: { name: "build", description: "b", body: "", enabled: true, base: true, mode: "agentic" },
+          custom: { name: "custom", description: "c", body: "", enabled: true, mode: "agentic" },
+        },
+        catalogLoaded: true,
+      }),
+    ).toEqual(["build", "aiSkill", "custom"]);
   });
 });
 

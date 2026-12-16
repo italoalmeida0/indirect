@@ -93,10 +93,10 @@ export const SKILL_ICON_CATALOG: readonly SkillIconOption[] = [
 
   // Data, Finance & Business
   { id: "lucide:database", label: "Database", category: "data", keywords: ["sql", "postgres", "sqlite", "storage"] },
-  { id: "lucide:bar-chart-3", label: "Dashboard", category: "data", keywords: ["analytics", "metrics", "charts", "kpi"] },
+  { id: "lucide:chart-column", label: "Dashboard", category: "data", keywords: ["analytics", "metrics", "charts", "kpi", "bar"] },
   { id: "lucide:bar-chart-2", label: "Bar Chart", category: "data", keywords: ["stats", "report", "metrics"] },
-  { id: "lucide:line-chart", label: "Trends", category: "data", keywords: ["timeseries", "forecast", "growth"] },
-  { id: "lucide:pie-chart", label: "Breakdown", category: "data", keywords: ["ratio", "share", "budget"] },
+  { id: "lucide:chart-line", label: "Trends", category: "data", keywords: ["timeseries", "forecast", "growth", "line"] },
+  { id: "lucide:chart-pie", label: "Breakdown", category: "data", keywords: ["ratio", "share", "budget", "pie"] },
   { id: "lucide:table", label: "Table", category: "data", keywords: ["spreadsheet", "csv", "grid", "rows"] },
   { id: "lucide:calculator", label: "Math", category: "data", keywords: ["finance", "compute", "numbers"] },
   { id: "lucide:clipboard-list", label: "Forms", category: "data", keywords: ["survey", "checklist", "intake"] },
@@ -120,7 +120,7 @@ export const SKILL_ICON_CATALOG: readonly SkillIconOption[] = [
   { id: "lucide:heart-pulse", label: "Health", category: "security", keywords: ["sre", "uptime", "vital"] },
   { id: "lucide:settings", label: "Config", category: "security", keywords: ["setup", "preferences", "admin"] },
   { id: "lucide:sliders-horizontal", label: "Tuning", category: "security", keywords: ["controls", "adjust", "options"] },
-  { id: "lucide:filter", label: "Filter", category: "security", keywords: ["triage", "query", "sort"] },
+  { id: "lucide:funnel", label: "Filter", category: "security", keywords: ["triage", "query", "sort", "filter"] },
 
   // Design & Creative
   { id: "lucide:palette", label: "Design", category: "design", keywords: ["creative", "art", "color", "theme", "css"] },
@@ -130,7 +130,7 @@ export const SKILL_ICON_CATALOG: readonly SkillIconOption[] = [
   { id: "lucide:gamepad-2", label: "Games", category: "design", keywords: ["interactive", "play", "canvas", "simulation"] },
   { id: "lucide:image", label: "Image", category: "design", keywords: ["photo", "media", "visual", "graphics"] },
   { id: "lucide:video", label: "Video", category: "design", keywords: ["media", "animation", "motion"] },
-  { id: "lucide:music", label: "Audio", category: "design", keywords: ["sound", "voice", "music"] },
+  { id: "lucide:audio-lines", label: "Audio", category: "design", keywords: ["sound", "voice", "music", "audio"] },
   { id: "lucide:feather", label: "Writing", category: "design", keywords: ["prose", "author", "editorial", "blog"] },
 
   // General

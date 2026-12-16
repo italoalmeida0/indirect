@@ -194,6 +194,40 @@ func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOp
 			options.Access = "auto"
 		}
 	}
+	if strings.TrimSpace(options.Mode) == "" {
+		inferredMode := ""
+		for _, choice := range options.Skills {
+			name := strings.TrimSpace(choice.Name)
+			if name == "" {
+				continue
+			}
+			sk, ok := skillRegistry().get(name)
+			if !ok || !sk.Base {
+				continue
+			}
+			if usable, err := skills.UsableValue(sk, ""); err != nil || usable == "never" {
+				continue
+			}
+			if m := strings.TrimSpace(sk.Mode); m != "" {
+				inferredMode = m
+				break
+			}
+		}
+		if inferredMode != "" {
+			options.Mode = inferredMode
+		} else if trimmedCwd := strings.TrimSpace(cwd); trimmedCwd != "" && trimmedCwd != "~" {
+			home, homeErr := os.UserHomeDir()
+			expanded := trimmedCwd
+			if strings.HasPrefix(expanded, "~/") && homeErr == nil && home != "" {
+				expanded = filepath.Join(home, expanded[2:])
+			}
+			absCwd, cwdErr := filepath.Abs(expanded)
+			absHome, absHomeErr := filepath.Abs(home)
+			if cwdErr == nil && (homeErr != nil || absHomeErr != nil || !pathSamePlatform(absCwd, absHome)) {
+				options.Mode = "agentic"
+			}
+		}
+	}
 	norm := normalizedOptions(options)
 
 	cwd = strings.TrimSpace(cwd)

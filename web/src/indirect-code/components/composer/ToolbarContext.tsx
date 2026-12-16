@@ -919,7 +919,7 @@ export function ToolbarContext() {
   </FloatMenu>
 </div>
 
-<div class="shrink-0">
+<div class="min-w-0 shrink">
   <button
     type="button"
     ref={(el) => {
@@ -939,7 +939,7 @@ export function ToolbarContext() {
     class={
       ui.isMobile()
         ? "rc-composer-icon-btn relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
-        : "h-7 shrink-0 flex items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
+        : "relative h-7 max-w-full min-w-0 inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-lg w-7 px-0 sm:w-auto sm:px-2 text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
     }
   >
     <SkillIcon
@@ -949,28 +949,26 @@ export function ToolbarContext() {
       size={ui.isMobile() ? 14 : 13}
       class={unavailablePrimary() ? "text-warning shrink-0" : "text-accent shrink-0"}
     />
-    <Show
-      when={!ui.isMobile()}
-      fallback={
+    <Show when={additionalCount() > 0}>
+      <span
+        aria-hidden="true"
+        class={`${ui.isMobile() ? "" : "sm:hidden "}pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-accent ring-1 ring-surface`}
+      />
+    </Show>
+    <Show when={!ui.isMobile()}>
+      <span class="hidden sm:inline-flex items-center min-w-0">
+        <span class="truncate max-w-[8.5rem] md:max-w-[11rem]">{currentTriggerLabel()}</span>
         <Show when={additionalCount() > 0}>
-          <span
-            aria-hidden="true"
-            class="pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-accent ring-1 ring-surface"
-          />
-        </Show>
-      }
-    >
-      <span class="whitespace-nowrap">
-        {currentTriggerLabel()}
-        <Show when={additionalCount() > 0}>
-          <span class="font-mono text-2xs text-accent">{` +${additionalCount()}`}</span>
+          <span class="font-mono text-2xs text-accent shrink-0 whitespace-pre">{` +${additionalCount()}`}</span>
         </Show>
       </span>
-      <Iconify
-        icon="lucide:chevron-down"
-        size={11}
-        class={`shrink-0 text-fg-muted transition-transform duration-150 ${c.modeMenuOpen() ? "rotate-180" : ""}`}
-      />
+      <span class="hidden sm:inline-flex shrink-0">
+        <Iconify
+          icon="lucide:chevron-down"
+          size={11}
+          class={`shrink-0 text-fg-muted transition-transform duration-150 ${c.modeMenuOpen() ? "rotate-180" : ""}`}
+        />
+      </span>
     </Show>
   </button>
   <FloatMenu
@@ -1033,7 +1031,7 @@ export function ToolbarContext() {
     class={
       ui.isMobile()
         ? "rc-composer-icon-btn relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg cursor-pointer transition-colors hover:bg-surface-muted"
-        : `h-7 shrink-0 flex items-center gap-1.5 rounded-lg px-2 text-xs font-medium cursor-pointer transition-colors hover:bg-surface-muted ${
+        : `relative h-7 w-7 px-0 sm:w-auto sm:px-2 shrink-0 inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors hover:bg-surface-muted ${
             c.accessMode() === "full"
               ? "text-warning"
               : c.accessMode() === "auto"
@@ -1056,12 +1054,14 @@ export function ToolbarContext() {
       }
     />
     <Show when={!ui.isMobile()}>
-      <span>{currentAccessSpec().short}</span>
-      <Iconify
-        icon="lucide:chevron-down"
-        size={11}
-        class={`shrink-0 text-fg-muted transition-transform duration-150 ${c.accessMenuOpen() ? "rotate-180" : ""}`}
-      />
+      <span class="hidden sm:inline-flex items-center gap-1.5">
+        <span>{currentAccessSpec().short}</span>
+        <Iconify
+          icon="lucide:chevron-down"
+          size={11}
+          class={`shrink-0 text-fg-muted transition-transform duration-150 ${c.accessMenuOpen() ? "rotate-180" : ""}`}
+        />
+      </span>
     </Show>
   </button>
   <FloatMenu

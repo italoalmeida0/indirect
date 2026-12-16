@@ -201,6 +201,11 @@ export interface ConfirmButtonProps {
 export function ConfirmButton(props: ConfirmButtonProps) {
   const [phase, setPhase] = createSignal<"idle" | "confirm" | "busy" | "done" | "error">("idle");
   let root: HTMLSpanElement | undefined;
+  let transitioning = false;
+  let resetTimer: number | undefined;
+  onCleanup(() => {
+    if (resetTimer !== undefined) window.clearTimeout(resetTimer);
+  });
   const morph = () => {
     if (!root) return;
     const from = root.getBoundingClientRect().width;
@@ -212,6 +217,7 @@ export function ConfirmButton(props: ConfirmButtonProps) {
   };
   const go = (next: ReturnType<typeof phase>) => {
     morph();
+    transitioning = next === "confirm";
     setPhase(next);
   };
   const confirm = async () => {
@@ -219,10 +225,10 @@ export function ConfirmButton(props: ConfirmButtonProps) {
     try {
       await props.onConfirm();
       go("done");
-      window.setTimeout(() => go("idle"), 1400);
+      resetTimer = window.setTimeout(() => go("idle"), 1400);
     } catch {
       go("error");
-      window.setTimeout(() => go("idle"), 2000);
+      resetTimer = window.setTimeout(() => go("idle"), 2000);
     }
   };
   const size = () => props.size ?? "xs";
@@ -232,7 +238,15 @@ export function ConfirmButton(props: ConfirmButtonProps) {
       data-confirm-phase={phase()}
       class={`inline-flex items-center gap-1.5 overflow-hidden whitespace-nowrap ${props.class ?? ""}`}
       onKeyDown={(event) => { if (event.key === "Escape" && phase() === "confirm") { event.stopPropagation(); go("idle"); } }}
-      onFocusOut={(event) => { if (phase() === "confirm" && !root?.contains(event.relatedTarget as Node)) go("idle"); }}
+      onFocusOut={(event) => {
+        if (transitioning || phase() !== "confirm") return;
+        const related = event.relatedTarget as Node | null;
+        if (related && root?.contains(related)) return;
+        queueMicrotask(() => {
+          if (transitioning || phase() !== "confirm") return;
+          if (!root?.contains(document.activeElement)) go("idle");
+        });
+      }}
     >
       <Show when={phase() === "idle"}>
         <button type="button" ref={press} disabled={props.disabled} class={`ui-button ui-button-danger ui-button-${size()}`} onClick={() => go("confirm")}>
@@ -244,7 +258,18 @@ export function ConfirmButton(props: ConfirmButtonProps) {
         <button type="button" ref={press} class={`ui-button ui-button-ghost ui-button-${size()}`} onClick={() => go("idle")}>
           <span class="ui-button-label">Cancel</span>
         </button>
-        <button type="button" ref={(el) => { press(el); queueMicrotask(() => el.focus({ preventScroll: true })); }} class={`ui-button ui-button-danger-solid ui-button-${size()}`} onClick={() => void confirm()}>
+        <button
+          type="button"
+          ref={(el) => {
+            press(el);
+            queueMicrotask(() => {
+              if (phase() === "confirm") el.focus({ preventScroll: true });
+              transitioning = false;
+            });
+          }}
+          class={`ui-button ui-button-danger-solid ui-button-${size()}`}
+          onClick={() => void confirm()}
+        >
           <span class="ui-button-label">{props.confirmLabel ?? props.label}</span>
         </button>
       </Show>

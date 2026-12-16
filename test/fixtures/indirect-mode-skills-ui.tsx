@@ -10,6 +10,7 @@ import { ToolbarSend } from "../../web/src/indirect-code/components/composer/Too
 import { ComposerFooter } from "../../web/src/indirect-code/components/composer/ComposerFooter";
 import { ComposerInput } from "../../web/src/indirect-code/components/composer/ComposerInput";
 import { WorkspaceSidebar } from "../../web/src/indirect-code/components/WorkspaceSidebar";
+import { ConfirmButton } from "../../web/src/ds/components/overlay";
 import { RemoteCodeProvider } from "../../web/src/indirect-code/ctx";
 import { allBaseSkillNames, baseMode, effectiveBaseSkills } from "../../web/src/indirect-code/utils/modeSkills";
 import type { SkillConfig } from "../../web/src/indirect-code/types";
@@ -226,6 +227,7 @@ render(() => {
     setUsageOpen: () => {},
     contextBtn: undefined,
   };
+  api.confirmCount = 0;
   return (
     <RemoteCodeProvider
       host={hostValue as any}
@@ -241,6 +243,16 @@ render(() => {
       <div style={{ display: "flex", height: "100vh" }}>
         <WorkspaceSidebar />
         <div style={{ flex: "1", display: "flex", "flex-direction": "column", "justify-content": "flex-end", padding: "24px" }}>
+          <div data-confirm-probe style={{ "margin-bottom": "12px" }}>
+            <ConfirmButton
+              label="Delete probe"
+              question="Delete probe?"
+              confirmLabel="Confirm delete"
+              onConfirm={async () => {
+                api.confirmCount += 1;
+              }}
+            />
+          </div>
           <div style={{ display: "flex", gap: "8px" }}>
             <ToolbarContext />
             <ToolbarSend />

@@ -177,6 +177,7 @@ export function createSessionOptions(opts: {
   function ensuredSelection(sel: string[], preserveUnavailable = Boolean(opts.getSessionId())): string[] {
     return ensureBaseSkill(normalizeSkillSelection(sel), availableBaseList(), allBaseSet(), {
       preserveUnavailable,
+      pruneMissing: !opts.getSessionId(),
       catalog: opts.getSkillCatalog?.(),
       catalogLoaded: opts.isSkillsLoaded?.(),
     });

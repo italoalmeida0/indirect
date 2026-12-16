@@ -81,7 +81,6 @@ try {
 
   // 5+ base skills adapt cleanly into the 2-column grid layout.
   await ev(`a => { a.setOfficial({
-    ...a.options,
     build: { name: "build", description: "Implement", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
     plan: { name: "plan", description: "Plan", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
     learning: { name: "learning", description: "Learn", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
@@ -215,6 +214,33 @@ try {
   await page.waitForFunction(() => (window as any).modeSkillsUI.options.selectedSkills().join(",") === "custom");
   assert.equal(await ev(`a => a.options.sessionOptions().mode`), "agentic", "mode must come from the first selected (additional) skill");
   await page.screenshot({ path: "/tmp/mode-skills-none.png" });
+
+  // --- ConfirmButton real-Chromium regression: click idle -> enters "confirm"
+  // (must survive synchronous focusout when idle button unmounts), Escape/Cancel/
+  // outside-blur cancel cleanly, and clicking confirm fires onConfirm. ---
+  const probe = page.locator("[data-confirm-probe] [data-confirm-phase]");
+  assert.equal(await probe.getAttribute("data-confirm-phase"), "idle");
+  await probe.getByRole("button", { name: "Delete probe" }).click();
+  await page.waitForFunction(() => document.querySelector("[data-confirm-probe] [data-confirm-phase]")?.getAttribute("data-confirm-phase") === "confirm");
+  // Escape returns to idle
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector("[data-confirm-probe] [data-confirm-phase]")?.getAttribute("data-confirm-phase") === "idle");
+  // Cancel button returns to idle
+  await probe.getByRole("button", { name: "Delete probe" }).click();
+  await page.waitForFunction(() => document.querySelector("[data-confirm-probe] [data-confirm-phase]")?.getAttribute("data-confirm-phase") === "confirm");
+  await probe.getByRole("button", { name: "Cancel" }).click();
+  await page.waitForFunction(() => document.querySelector("[data-confirm-probe] [data-confirm-phase]")?.getAttribute("data-confirm-phase") === "idle");
+  // Outside blur returns to idle
+  await probe.getByRole("button", { name: "Delete probe" }).click();
+  await page.waitForFunction(() => document.querySelector("[data-confirm-probe] [data-confirm-phase]")?.getAttribute("data-confirm-phase") === "confirm");
+  await page.locator("#rc-composer").click();
+  await page.waitForFunction(() => document.querySelector("[data-confirm-probe] [data-confirm-phase]")?.getAttribute("data-confirm-phase") === "idle");
+  // Confirm fires onConfirm
+  await probe.getByRole("button", { name: "Delete probe" }).click();
+  await page.waitForFunction(() => document.querySelector("[data-confirm-probe] [data-confirm-phase]")?.getAttribute("data-confirm-phase") === "confirm");
+  await probe.getByRole("button", { name: "Confirm delete" }).click();
+  await page.waitForFunction(() => (window as any).modeSkillsUI.confirmCount === 1);
+  assert.equal(await ev(`a => a.confirmCount`), 1, "ConfirmButton must fire onConfirm when confirmed");
 
   assert.deepEqual(errors, [], `page errors: ${errors.join("; ")}`);
   console.log("PASS mode-skills-ui: cache, reconciliation, mandatory primary, talk draft w/o project picker, Projects|Talk sidebar + persistence, per-session mode lock, usable omission, yolo selector hide, no-mode-skills fallback");

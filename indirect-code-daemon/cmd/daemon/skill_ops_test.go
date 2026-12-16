@@ -1094,3 +1094,88 @@ export default {
 		t.Fatalf("#110: workspace plugin skill must set canDisable=false: %+v", wsSk0)
 	}
 }
+
+func TestCreateSessionModeAndCwdInference(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	homeAbs, err := filepath.Abs(home)
+	if err != nil {
+		t.Fatalf("filepath.Abs(home): %v", err)
+	}
+
+	// 1. Explicit mode: "talk" + workspace cwd -> mode stays "talk", cwd forced to Home.
+	ws1 := t.TempDir()
+	ev1 := env.sendWSAndWait(t, map[string]any{
+		"type":      "create_session",
+		"requestId": "mode-inf-1",
+		"cwd":       ws1,
+		"options":   map[string]any{"mode": "talk"},
+	}, "session_created", "mode-inf-1")
+	s1, _ := ev1["session"].(map[string]any)
+	opts1, _ := s1["options"].(map[string]any)
+	if got := stringField(opts1, "mode"); got != "talk" {
+		t.Fatalf("case 1: mode = %q, want talk", got)
+	}
+	if got := stringField(s1, "cwd"); !pathSamePlatform(got, homeAbs) {
+		t.Fatalf("case 1: cwd = %q, want Home %q", got, homeAbs)
+	}
+
+	// 2. Omitted mode + talk base skill + workspace cwd -> inferred "talk", cwd forced to Home.
+	ws2 := t.TempDir()
+	ev2 := env.sendWSAndWait(t, map[string]any{
+		"type":      "create_session",
+		"requestId": "mode-inf-2",
+		"cwd":       ws2,
+		"options": map[string]any{
+			"skills": []map[string]any{{"name": "talk"}},
+		},
+	}, "session_created", "mode-inf-2")
+	s2, _ := ev2["session"].(map[string]any)
+	opts2, _ := s2["options"].(map[string]any)
+	if got := stringField(opts2, "mode"); got != "talk" {
+		t.Fatalf("case 2: mode = %q, want talk", got)
+	}
+	if got := stringField(s2, "cwd"); !pathSamePlatform(got, homeAbs) {
+		t.Fatalf("case 2: cwd = %q, want Home %q", got, homeAbs)
+	}
+
+	// 3. Omitted mode + empty or "~" cwd -> defaults to "talk" + Home.
+	for i, rawCwd := range []string{"", "~", homeAbs} {
+		reqID := "mode-inf-3-" + string(rune('a'+i))
+		ev3 := env.sendWSAndWait(t, map[string]any{
+			"type":      "create_session",
+			"requestId": reqID,
+			"cwd":       rawCwd,
+		}, "session_created", reqID)
+		s3, _ := ev3["session"].(map[string]any)
+		opts3, _ := s3["options"].(map[string]any)
+		if got := stringField(opts3, "mode"); got != "talk" {
+			t.Fatalf("case 3 (%q): mode = %q, want talk", rawCwd, got)
+		}
+		if got := stringField(s3, "cwd"); !pathSamePlatform(got, homeAbs) {
+			t.Fatalf("case 3 (%q): cwd = %q, want Home %q", rawCwd, got, homeAbs)
+		}
+	}
+
+	// 4. Omitted mode + explicit non-Home cwd -> inferred "agentic", preserves cwd.
+	ws4 := t.TempDir()
+	ws4Abs, _ := filepath.Abs(ws4)
+	ev4 := env.sendWSAndWait(t, map[string]any{
+		"type":      "create_session",
+		"requestId": "mode-inf-4",
+		"cwd":       ws4,
+	}, "session_created", "mode-inf-4")
+	s4, _ := ev4["session"].(map[string]any)
+	opts4, _ := s4["options"].(map[string]any)
+	if got := stringField(opts4, "mode"); got != "agentic" {
+		t.Fatalf("case 4: mode = %q, want agentic", got)
+	}
+	if got := stringField(s4, "cwd"); !pathSamePlatform(got, ws4Abs) {
+		t.Fatalf("case 4: cwd = %q, want %q", got, ws4Abs)
+	}
+}

@@ -104,7 +104,7 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	}
 	wantSubskillIcons := map[string]string{
 		"genui_games":       "lucide:gamepad-2",
-		"genui_dashboards":  "lucide:bar-chart-3",
+		"genui_dashboards":  "lucide:chart-column",
 		"genui_engineering": "lucide:cpu",
 		"genui_ai_apps":     "lucide:bot",
 		"genui_forms":       "lucide:clipboard-list",
