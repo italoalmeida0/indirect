@@ -29,12 +29,19 @@ export function pluginStatusMeta(status: PluginStatus): { tone: BadgeTone; label
   }
 }
 
-export function mcpStatusMeta(status: McpServerStatus): { tone: BadgeTone; label: string } {
+export const MCP_IDLE_TOOLTIP =
+  "Connects automatically when a session opens in this workspace";
+
+export function mcpStatusMeta(
+  status: McpServerStatus,
+): { tone: BadgeTone; label: string; tip?: string } {
   switch (status) {
     case "connected":
       return { tone: "success", label: "Connected" };
     case "initializing":
       return { tone: "info", label: "Connecting" };
+    case "idle":
+      return { tone: "neutral", label: "On demand", tip: MCP_IDLE_TOOLTIP };
     case "auth_needed":
       return { tone: "warning", label: "Auth needed" };
     case "setup_needed":

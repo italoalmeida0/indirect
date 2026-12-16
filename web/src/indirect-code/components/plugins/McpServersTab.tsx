@@ -98,9 +98,11 @@ function McpServerRow(props: {
               </Badge>
             }
           >
-            <Badge dot size="sm" tone={badge().tone}>
-              {badge().label}
-            </Badge>
+            <span class="inline-flex" data-rc-tip={badge().tip}>
+              <Badge dot size="sm" tone={badge().tone}>
+                {badge().label}
+              </Badge>
+            </span>
           </Show>
           <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg-muted shrink-0">
             <Show
@@ -407,7 +409,7 @@ export function McpServersTab(props: {
           <input
             type="text"
             aria-label="Filter MCP servers"
-            placeholder="Filter MCP servers by name, command, host, or plugin…"
+            placeholder="Filter MCP servers..."
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => {

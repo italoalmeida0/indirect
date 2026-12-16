@@ -106,6 +106,12 @@ export interface McpServerEditorFormProps {
   initial?: McpServerDetail | null;
   detailVersion?: number;
   hostOnline: () => boolean;
+  /** Optional HTML id applied to `<form>` so external sticky modal footer buttons can submit it. */
+  formId?: string;
+  /** Hide the inline submit/cancel action bar when hosted inside a Dialog with its own sticky footer. */
+  hideActions?: boolean;
+  /** Emits current submit/disabled state to an external modal footer. */
+  onActionStateChange?: (state: { submitting: boolean; saveDisabled: boolean }) => void;
   onSaved?: (serverName: string, serverId?: string) => void;
   onCancel?: () => void;
 }
@@ -300,6 +306,18 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
       return "Use 1–64 characters: letters, numbers, dots, underscores, or hyphens, starting with a letter or number.";
     }
     return "";
+  });
+
+  const saveDisabled = () =>
+    !props.hostOnline() ||
+    Boolean(nameError()) ||
+    (editorMode() === "json" && Boolean(jsonError()));
+
+  createEffect(() => {
+    props.onActionStateChange?.({
+      submitting: submitting(),
+      saveDisabled: saveDisabled(),
+    });
   });
 
   function buildPayloadFromVisual(): {
@@ -1040,7 +1058,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
   );
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} class="space-y-4">
+    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="space-y-4">
       <div class="flex items-center justify-between gap-3 flex-wrap">
         <SegmentedControl
           size="sm"
@@ -1544,22 +1562,24 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
         <Alert tone="danger">{formError()}</Alert>
       </Show>
 
-      <div class="flex items-center justify-end gap-2 pt-1">
-        <Show when={props.onCancel}>
-          <Button variant="secondary" size="sm" disabled={submitting()} onClick={props.onCancel}>
-            Cancel
+      <Show when={!props.hideActions}>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <Show when={props.onCancel}>
+            <Button variant="secondary" size="sm" disabled={submitting()} onClick={props.onCancel}>
+              Cancel
+            </Button>
+          </Show>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            loading={submitting()}
+            disabled={saveDisabled()}
+          >
+            {props.mode === "edit" ? "Save server" : "Add MCP server"}
           </Button>
-        </Show>
-        <Button
-          type="submit"
-          variant="primary"
-          size="sm"
-          loading={submitting()}
-          disabled={!props.hostOnline() || Boolean(nameError()) || (editorMode() === "json" && Boolean(jsonError()))}
-        >
-          {props.mode === "edit" ? "Save server" : "Add MCP server"}
-        </Button>
-      </div>
+        </div>
+      </Show>
     </form>
   );
 }

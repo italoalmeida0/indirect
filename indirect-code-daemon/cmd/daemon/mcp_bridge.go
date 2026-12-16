@@ -259,6 +259,8 @@ func ValidateLiveMCPCall(sup *mcpSupervisor, pa *pluginsActor, sessionCWD, serve
 					return nil, nil, fmt.Errorf("MCP server %q requires workspace re-approval because .indirect/ files changed", cand.Spec.Name)
 				case "setup_needed":
 					return nil, nil, fmt.Errorf("MCP server %q requires configuration of missing variables", cand.Spec.Name)
+				case "idle":
+					return nil, nil, fmt.Errorf("MCP server %q is idle (connects on demand for its workspace)", cand.Spec.Name)
 				case "disabled":
 					return nil, nil, fmt.Errorf("MCP server %q is disabled", cand.Spec.Name)
 				default:

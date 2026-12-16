@@ -315,9 +315,11 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                   </Badge>
                 }
               >
-                <Badge dot size="sm" tone={badge().tone}>
-                  {badge().label}
-                </Badge>
+                <span class="inline-flex" data-rc-tip={badge().tip}>
+                  <Badge dot size="sm" tone={badge().tone}>
+                    {badge().label}
+                  </Badge>
+                </span>
               </Show>
             </div>
             <div class="mt-1 flex items-center gap-2 flex-wrap text-2xs text-fg-muted">
@@ -593,7 +595,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               </button>
               <Collapse open={instructionsOpen()}>
                 <div class="border-t border-border-subtle px-3.5 py-3 text-xs">
-                  <TarnavMarkdown embedded mode="basic" class="text-xs leading-relaxed">
+                  <TarnavMarkdown embedded mode="compact" class="text-xs leading-relaxed">
                     {instr()}
                   </TarnavMarkdown>
                 </div>

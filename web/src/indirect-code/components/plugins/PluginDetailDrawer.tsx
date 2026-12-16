@@ -16,6 +16,12 @@ import { findProjectForWorkspace, mcpStatusMeta, pluginStatusMeta } from "./plug
 
 type InspectorTab = "overview" | "mcps" | "skills" | "rules" | "hooks";
 
+function formatSkillUsableLabel(usable?: string, disableModelInvocation?: boolean): string {
+  if (disableModelInvocation || usable === "deny") return "hidden";
+  if (usable === "yolo") return "always";
+  return usable || "";
+}
+
 export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const p = usePluginsCtx();
   const ui = useUI();
@@ -643,7 +649,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                 {(md) => (
                   <div class="rounded-panel border border-border bg-surface p-3.5 text-xs">
                     <h5 class="mb-2 text-xs font-medium text-fg">README</h5>
-                    <TarnavMarkdown embedded mode="basic" class="text-xs leading-relaxed">
+                    <TarnavMarkdown embedded mode="compact" class="text-xs leading-relaxed">
                       {md()}
                     </TarnavMarkdown>
                   </div>
@@ -683,9 +689,11 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                               </Badge>
                             }
                           >
-                            <Badge dot size="sm" tone={mcpStatusMeta(srv.status).tone}>
-                              {mcpStatusMeta(srv.status).label}
-                            </Badge>
+                            <span class="inline-flex" data-rc-tip={mcpStatusMeta(srv.status).tip}>
+                              <Badge dot size="sm" tone={mcpStatusMeta(srv.status).tone}>
+                                {mcpStatusMeta(srv.status).label}
+                              </Badge>
+                            </span>
                           </Show>
                           <span class="text-2xs text-fg-muted tabular-nums">
                             {srv.toolCount} tools ({srv.eagerToolCount} eager · {srv.lazyToolCount} lazy)
@@ -739,6 +747,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                   {(sk) => {
                     const key = `skill:${sk.name}`;
                     const isOpen = () => Boolean(expandedItems()[key]);
+                    const usableLabel = () => formatSkillUsableLabel(sk.usable, sk.disableModelInvocation);
                     return (
                       <div>
                         <button
@@ -753,9 +762,9 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                               <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-muted">
                                 .js
                               </span>
-                              <Show when={sk.usable}>
+                              <Show when={usableLabel()}>
                                 <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary">
-                                  {sk.usable}
+                                  {usableLabel()}
                                 </span>
                               </Show>
                             </div>
@@ -840,7 +849,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         <Show when={r.content}>
                           <Collapse open={isOpen()}>
                             <div class="border-t border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-xs">
-                              <TarnavMarkdown embedded mode="basic">{r.content!}</TarnavMarkdown>
+                              <TarnavMarkdown embedded mode="compact">{r.content!}</TarnavMarkdown>
                             </div>
                           </Collapse>
                         </Show>

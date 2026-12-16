@@ -64,7 +64,7 @@ type mcpToolBinding struct {
 // MCPSnapshot. NEVER includes raw secrets or expanded secret headers/env.
 type mcpServerSnapshot struct {
 	Spec              mcpDesiredServer
-	Status            string // "connected"|"initializing"|"auth_needed"|"setup_needed"|"trust_required"|"reapproval_required"|"error"|"disabled"
+	Status            string // "connected"|"initializing"|"idle"|"auth_needed"|"setup_needed"|"trust_required"|"reapproval_required"|"error"|"disabled"
 	AuthStatus        string // "none"|"authed"|"auth_needed"
 	OAuthExpiresAt    int64
 	CommandSummary    string
@@ -345,6 +345,11 @@ func (a *mcpServerActor) run(wg *sync.WaitGroup) {
 				a.onUpdateSpec(sp)
 			}
 		case msg := <-a.inbox:
+			// Apply any coalesced spec update before inbox commands so a wake
+			// or refresh arriving alongside Reconcile never observes a stale spec.
+			if sp, ok := a.takePendingSpec(); ok {
+				a.onUpdateSpec(sp)
+			}
 			a.handle(msg)
 		case <-retryC:
 			a.retryTimer = nil
@@ -492,16 +497,18 @@ func (a *mcpServerActor) onUpdateSpec(next mcpDesiredServer) {
 		return
 	}
 
-	// Connection config/secrets changed, newly enabled, or recovering from error:
+	// Connection config/secrets changed or newly enabled:
 	// restart connection once cleanly (respecting LazyConnect when not woken).
-	if prevSig != nextSig || !wasEnabled || (a.status == "error" && a.clientPtr.Load() == nil && !a.connecting) {
+	// Identical-spec reconciles while already in error backoff must NOT reset
+	// retryCount or disturb the exponential backoff timer.
+	if prevSig != nextSig || !wasEnabled {
 		a.stopRetryTimer()
 		a.retryCount = 0
 		a.disconnectCurrent()
 		if !next.LazyConnect || a.woken {
 			a.startConnect()
 		} else {
-			a.status = "disabled"
+			a.status = "idle"
 			a.publishState()
 		}
 		return
@@ -606,7 +613,7 @@ func (a *mcpServerActor) checkIdlePassivation() {
 		a.stopToolsDebounce()
 		a.disconnectCurrent()
 		a.woken = false
-		a.status = "disabled"
+		a.status = "idle"
 		a.publishState()
 		trace("mcp.passivate", map[string]any{"server": a.spec.ID})
 	}
@@ -1143,7 +1150,7 @@ func initialServerStatus(spec mcpDesiredServer) string {
 		return "disabled"
 	}
 	if spec.LazyConnect {
-		return "disabled"
+		return "idle"
 	}
 	return "initializing"
 }

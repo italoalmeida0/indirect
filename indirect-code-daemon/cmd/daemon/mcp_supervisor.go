@@ -121,11 +121,12 @@ type mcpSupervisor struct {
 	activeControlPorts  func() map[int]struct{}
 
 	// Actor-owned state (only accessed on mcpSupervisor's goroutine).
-	actors      map[string]*mcpServerActor
-	desired     map[string]mcpDesiredServer
-	states      map[string]*mcpServerSnapshot
-	lastWireSig string
-	actorWG     sync.WaitGroup
+	actors           map[string]*mcpServerActor
+	desired          map[string]mcpDesiredServer
+	states           map[string]*mcpServerSnapshot
+	lastPluginRollup map[string]string // serverID -> last settled "status|authStatus" forwarded to pluginsActor
+	lastWireSig      string
+	actorWG          sync.WaitGroup
 
 	snap atomic.Pointer[MCPSnapshot]
 }
@@ -183,6 +184,7 @@ func newMCPSupervisor(rootDir, dataDir, configDir string, cfg *configCell, activ
 		actors:             map[string]*mcpServerActor{},
 		desired:            map[string]mcpDesiredServer{},
 		states:             map[string]*mcpServerSnapshot{},
+		lastPluginRollup:   map[string]string{},
 	}
 	s.refreshRedactor()
 	setGlobalSecretRedactor(s.redactor)
@@ -563,6 +565,11 @@ func (s *mcpSupervisor) run(wg *sync.WaitGroup) {
 		case <-s.stateNotify:
 			s.drainPendingStates()
 		case env := <-s.inbox:
+			// Apply any pending reconcile before inbox commands so EnsureWorkspace /
+			// RefreshServer arriving alongside Reconcile always see fresh specs.
+			if servers, ok := s.takePendingReconcile(); ok {
+				s.onReconcile(servers)
+			}
 			s.handle(env)
 		}
 	}
@@ -650,6 +657,7 @@ func (s *mcpSupervisor) onReconcile(desired []mcpDesiredServer) {
 		}
 		delete(s.actors, id)
 		delete(s.states, id)
+		delete(s.lastPluginRollup, id)
 		select {
 		case act.control <- mcpActorStopMsg{}:
 		case <-act.done:
@@ -675,7 +683,11 @@ func (s *mcpSupervisor) onReconcile(desired []mcpDesiredServer) {
 		}
 		act := newMCPServerActor(s, d)
 		s.actors[d.ID] = act
-		s.states[d.ID] = act.buildSnapshot()
+		initSnap := act.buildSnapshot()
+		s.states[d.ID] = initSnap
+		if initSnap.Spec.Scope == "plugin" && isSettledMCPPluginStatus(initSnap.Status) {
+			s.lastPluginRollup[d.ID] = initSnap.Status + "|" + initSnap.AuthStatus
+		}
 		s.actorWG.Add(1)
 		go act.run(&s.actorWG)
 	}
@@ -696,11 +708,27 @@ func (s *mcpSupervisor) onServerStateUpdate(snap *mcpServerSnapshot, closeWaiter
 		return // ignore late update from removed actor
 	}
 	prev := s.states[snap.Spec.ID]
-	authChanged := prev == nil || prev.AuthStatus != snap.AuthStatus || prev.Status != snap.Status
 	s.states[snap.Spec.ID] = snap
 	s.publishSnapshot(true)
-	if authChanged && snap.Spec.Scope == "plugin" && s.onStatusForPlugins != nil {
-		s.onStatusForPlugins()
+	if snap.Spec.Scope == "plugin" && s.onStatusForPlugins != nil {
+		// Notify pluginsActor only when auth state changes or a settled
+		// plugin-rollup status transitions — never on transient
+		// initializing <-> error retry churn when the settled status is unchanged.
+		authChanged := prev != nil && prev.AuthStatus != snap.AuthStatus
+		rollupChanged := false
+		if isSettledMCPPluginStatus(snap.Status) {
+			if s.lastPluginRollup == nil {
+				s.lastPluginRollup = map[string]string{}
+			}
+			key := snap.Status + "|" + snap.AuthStatus
+			if s.lastPluginRollup[snap.Spec.ID] != key {
+				s.lastPluginRollup[snap.Spec.ID] = key
+				rollupChanged = true
+			}
+		}
+		if authChanged || rollupChanged {
+			s.onStatusForPlugins()
+		}
 	}
 }
 
@@ -750,6 +778,7 @@ func (s *mcpSupervisor) onStopPluginServers(m mcpStopPluginServersMsg) {
 		cacheName := st.Spec.CacheName
 		delete(s.actors, id)
 		delete(s.states, id)
+		delete(s.lastPluginRollup, id)
 		select {
 		case act.control <- mcpActorStopMsg{}:
 		case <-act.done:
@@ -885,6 +914,16 @@ func (s *mcpSupervisor) shutdownAllActors() {
 	case <-done:
 	case <-time.After(mcpShutdownDeadline):
 		fmt.Println("[WARN] shutdown: mcpSupervisor actor stop timed out")
+	}
+}
+
+func isSettledMCPPluginStatus(status string) bool {
+	switch status {
+	case "setup_needed", "auth_needed", "error", "connected", "disabled", "idle",
+		"trust_required", "reapproval_required":
+		return true
+	default:
+		return false
 	}
 }
 

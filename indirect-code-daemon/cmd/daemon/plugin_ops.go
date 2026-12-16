@@ -693,7 +693,11 @@ func (s *wsServer) onGetPluginDetail(raw map[string]any) {
 		if status == "" {
 			status = "disabled"
 			if ds.Enabled {
-				status = "initializing"
+				if ds.LazyConnect {
+					status = "idle"
+				} else {
+					status = "initializing"
+				}
 			}
 		}
 		authStatus := "none"
@@ -1037,6 +1041,11 @@ func (s *wsServer) onSetWorkspaceTrust(raw map[string]any) {
 	}
 
 	st, _ := res.(WorkspaceTrustStatus)
+	if trusted && st.Trusted && st.CanonicalPath != "" && s.mcpSup != nil {
+		// Immediately wake enabled workspace MCP servers when the user trusts
+		// the folder so they transition live to connected in the UI.
+		s.mcpSup.EnsureWorkspaceConnected(st.CanonicalPath, 0)
+	}
 	payload := map[string]any{
 		"type":       "workspace_trust_updated",
 		"requestId":  reqID,

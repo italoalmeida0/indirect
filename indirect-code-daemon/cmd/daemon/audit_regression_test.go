@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -531,5 +532,227 @@ func TestIsPublicHTTPSGatewayRootPathAndSignatures(t *testing.T) {
 	}, nil)
 	if sk0 == sk1 {
 		t.Fatalf("skill signature missed DisableSlashCommand change")
+	}
+}
+
+// TestFastFailPluginMCPRespectsBackoffAndEmitsChangePing verifies:
+//  1. A fast-failing plugin MCP server enters error backoff and does NOT spin
+//     infinitely when pluginsActor reconciles with an identical spec.
+//  2. Transient initializing <-> error churn does not repeatedly invoke
+//     onStatusForPlugins once settled in error.
+//  3. change("mcps") is emitted cleanly (never starved by debounce resets), and
+//     wsServer.notifyChange respects its 1s max-delay ceiling under continuous traffic.
+func TestFastFailPluginMCPRespectsBackoffAndEmitsChangePing(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	var pluginStatusCalls atomic.Int64
+	origOnStatus := env.mcpSup.onStatusForPlugins
+	env.mcpSup.onStatusForPlugins = func() {
+		pluginStatusCalls.Add(1)
+		if origOnStatus != nil {
+			origOnStatus()
+		}
+	}
+
+	// Create a global plugin with a guaranteed fast-fail stdio MCP command.
+	plugDir := filepath.Join(env.rootDir, "plugins", "fast-fail-plug")
+	writePluginTestFile(t, filepath.Join(plugDir, "plugin.json"), `{"name":"fast-fail-plug","version":"1.0.0","description":"fast fail"}`)
+	missingBin := filepath.Join(t.TempDir(), "nonexistent-fast-fail-mcp-binary")
+	mcpCfg, _ := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			"broken": map[string]any{
+				"command": missingBin,
+			},
+		},
+	})
+	writePluginTestFile(t, filepath.Join(plugDir, "mcp_config.json"), string(mcpCfg))
+
+	_, _ = env.server.sendPluginsCall(pluginsRefreshMsg{Notify: true}, replyTimeout)
+
+	srvID := "plugin:fast-fail-plug:broken"
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := env.mcpSup.Snapshot().ByID[srvID]; st != nil && st.Status == "error" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	st := env.mcpSup.Snapshot().ByID[srvID]
+	if st == nil || st.Status != "error" {
+		t.Fatalf("expected %s to settle in error, got %+v", srvID, st)
+	}
+
+	// Trigger multiple identical-spec reconciles while server is in backoff (<2s).
+	// None of these may reset retryCount or kick off another connect spin.
+	callsAfterError := pluginStatusCalls.Load()
+	for i := 0; i < 4; i++ {
+		_, _ = env.server.sendPluginsCall(pluginsRefreshMsg{Notify: true}, replyTimeout)
+		time.Sleep(60 * time.Millisecond)
+	}
+
+	// Verify change("mcps") was actually emitted (not starved by debounce resets).
+	foundChange := false
+	changeDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(changeDeadline) {
+		env.evMu.Lock()
+		for _, ev := range env.events {
+			if stringField(ev, "type") == "change" && stringField(ev, "collection") == "mcps" {
+				foundChange = true
+				break
+			}
+		}
+		env.evMu.Unlock()
+		if foundChange {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !foundChange {
+		t.Fatalf("expected change('mcps') event to be emitted, got none (debounce starved)")
+	}
+
+	// Verify onStatusForPlugins did NOT churn on identical-spec reconciles.
+	if delta := pluginStatusCalls.Load() - callsAfterError; delta > 1 {
+		t.Fatalf("onStatusForPlugins churned %d times during identical-spec error backoff", delta)
+	}
+	if cur := env.mcpSup.Snapshot().ByID[srvID]; cur == nil || cur.Status != "error" {
+		t.Fatalf("server left error backoff unexpectedly during identical-spec reconcile: %+v", cur)
+	}
+
+	// Verify notifyChange max-delay ceiling: continuous calls every 80ms for 1.3s
+	// must flush at least one change("plugins") ping instead of starving forever.
+	countChange := func(col string) int {
+		env.evMu.Lock()
+		defer env.evMu.Unlock()
+		n := 0
+		for _, ev := range env.events {
+			if stringField(ev, "type") == "change" && stringField(ev, "collection") == col {
+				n++
+			}
+		}
+		return n
+	}
+	beforePlugins := countChange("plugins")
+	endBurst := time.Now().Add(1250 * time.Millisecond)
+	for time.Now().Before(endBurst) {
+		env.server.notifyChange("plugins")
+		time.Sleep(80 * time.Millisecond)
+	}
+	if afterPlugins := countChange("plugins"); afterPlugins <= beforePlugins {
+		t.Fatalf("notifyChange starved under continuous rapid calls (before=%d after=%d)", beforePlugins, afterPlugins)
+	}
+}
+
+// TestWorkspaceMCPIdleStatusAndImmediateConnectOnTrust verifies:
+//  1. A cold-loaded enabled lazy workspace MCP server reports status "idle"
+//     (never "disabled" alongside enabled=true).
+//  2. Explicitly trusting an untrusted workspace via set_workspace_trust
+//     immediately wakes and connects its enabled workspace MCP servers live.
+func TestWorkspaceMCPIdleStatusAndImmediateConnectOnTrust(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkCfg := func(name string) string {
+		b, _ := json.Marshal(map[string]any{
+			"mcpServers": map[string]any{
+				name: map[string]any{
+					"command": exe,
+					"args":    []string{"-test.run=TestMCPHelperProcess"},
+					"env":     map[string]string{"GO_WANT_MCP_HELPER_PROCESS": "1"},
+				},
+			},
+		})
+		return string(b)
+	}
+
+	// Part A: pre-trusted workspace on cold scan -> Enabled=true, LazyConnect=true, Status="idle".
+	wsCold := filepath.Join(t.TempDir(), "cold-trusted-ws")
+	writePluginTestFile(t, filepath.Join(wsCold, ".indirect", "mcp_config.json"), mkCfg("cold_helper"))
+	canonCold, err := canonicalTrustPath(wsCold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldDigests, err := plugins.ComputeWorkspaceDigests(canonCold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.plugins.mutateConfig(func(cfg *DaemonConfig) error {
+		if cfg.TrustedWorkspaces == nil {
+			cfg.TrustedWorkspaces = map[string]WorkspaceTrustEntry{}
+		}
+		cfg.TrustedWorkspaces[workspaceKey(canonCold)] = WorkspaceTrustEntry{
+			CanonicalPath:   canonCold,
+			TrustedAt:       time.Now().UnixMilli(),
+			ApprovedDigests: coldDigests,
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.plugins.RefreshWorkspace(wsCold)
+
+	coldID := makeStandaloneMCPServerID("workspace", workspaceKey(canonCold), "cold_helper")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := env.mcpSup.Snapshot().ByID[coldID]; st != nil && st.Spec.Enabled {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	coldSnap := env.mcpSup.Snapshot().ByID[coldID]
+	if coldSnap == nil || !coldSnap.Spec.Enabled || !coldSnap.Spec.LazyConnect {
+		t.Fatalf("expected enabled lazy workspace server %s, got %+v", coldID, coldSnap)
+	}
+	if coldSnap.Status != "idle" {
+		t.Fatalf("expected unwoken enabled workspace server status 'idle', got %q", coldSnap.Status)
+	}
+
+	// Part B: untrusted workspace -> set_workspace_trust(trusted=true) wakes and connects immediately!
+	wsLive := filepath.Join(t.TempDir(), "live-trust-ws")
+	writePluginTestFile(t, filepath.Join(wsLive, ".indirect", "mcp_config.json"), mkCfg("repo_helper"))
+	canonLive, err := canonicalTrustPath(wsLive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveID := makeStandaloneMCPServerID("workspace", workspaceKey(canonLive), "repo_helper")
+
+	env.plugins.RefreshWorkspace(wsLive)
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := env.mcpSup.Snapshot().ByID[liveID]; st != nil && st.Status == "trust_required" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st := env.mcpSup.Snapshot().ByID[liveID]; st == nil || st.Status != "trust_required" {
+		t.Fatalf("expected untrusted workspace server in trust_required, got %+v", st)
+	}
+
+	ev := env.callWS(t, map[string]any{
+		"type":      "set_workspace_trust",
+		"requestId": "trust-live-1",
+		"path":      wsLive,
+		"trusted":   true,
+	}, "workspace_trust_updated")
+	if ok, _ := ev["ok"].(bool); !ok || ev["trustState"] != "trusted" {
+		t.Fatalf("set_workspace_trust failed: %#v", ev)
+	}
+
+	// Without calling EnsureWorkspaceConnected manually, repo_helper must connect live!
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := env.mcpSup.Snapshot().ByID[liveID]; st != nil && st.Status == "connected" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	liveSnap := env.mcpSup.Snapshot().ByID[liveID]
+	if liveSnap == nil || liveSnap.Status != "connected" {
+		t.Fatalf("expected repo_helper to connect immediately on set_workspace_trust, got %+v", liveSnap)
 	}
 }

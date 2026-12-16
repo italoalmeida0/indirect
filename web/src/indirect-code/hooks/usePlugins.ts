@@ -7,6 +7,7 @@ import {
   untrack,
 } from "solid-js";
 import type { DaemonCommand, DaemonMessage } from "../daemon-protocol";
+import { findParentPlugin } from "../components/plugins/pluginHelpers";
 import type {
   McpConfigKeyValue,
   McpOAuthDetail,
@@ -1704,8 +1705,9 @@ export function createPlugins(opts: {
   });
 
   const warningCount = createMemo(() => {
+    const pluginsList = opts.plugins();
     let n = 0;
-    for (const p of opts.plugins()) {
+    for (const p of pluginsList) {
       if (
         p.status === "setup_needed" ||
         p.status === "auth_needed" ||
@@ -1724,6 +1726,14 @@ export function createPlugins(opts: {
         m.status === "trust_required" ||
         m.status === "reapproval_required"
       ) {
+        // Avoid double-counting a plugin-owned MCP server when its parent plugin
+        // is already counted for the exact same attention state.
+        if (m.scope === "plugin" && m.pluginDir) {
+          const parent = findParentPlugin(pluginsList, m);
+          if (parent && parent.status === m.status) {
+            continue;
+          }
+        }
         n++;
       }
     }

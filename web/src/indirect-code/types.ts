@@ -239,6 +239,7 @@ export type PluginStatus =
 export type McpServerStatus =
   | "connected"
   | "initializing"
+  | "idle"
   | "auth_needed"
   | "setup_needed"
   | "trust_required"

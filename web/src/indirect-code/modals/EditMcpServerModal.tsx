@@ -7,6 +7,8 @@ import { useHost, usePluginsCtx } from "../ctx";
 import type { McpServerDetail, McpServerSummary } from "../types";
 import { McpServerEditorForm } from "../components/plugins/McpServerEditorForm";
 
+const EDIT_MCP_FORM_ID = "edit-mcp-server-form";
+
 export function EditMcpServerModal() {
   const p = usePluginsCtx();
   const h = useHost();
@@ -15,6 +17,10 @@ export function EditMcpServerModal() {
   const [fetchError, setFetchError] = createSignal("");
   const [loadedDetail, setLoadedDetail] = createSignal<McpServerDetail | null>(null);
   const [loadSeq, setLoadSeq] = createSignal(0);
+  const [formActionState, setFormActionState] = createSignal({
+    submitting: false,
+    saveDisabled: false,
+  });
   let activeSeq = 0;
 
   const editing = () => p.editingMcpServer();
@@ -26,6 +32,7 @@ export function EditMcpServerModal() {
       setFetchState("loading");
       setFetchError("");
       setLoadedDetail(null);
+      setFormActionState({ submitting: false, saveDisabled: false });
     });
     const result = await p.fetchMcpServerDetail(srv.id, true);
     if (seq !== activeSeq) return;
@@ -58,6 +65,7 @@ export function EditMcpServerModal() {
         setFetchState("idle");
         setFetchError("");
         setLoadedDetail(null);
+        setFormActionState({ submitting: false, saveDisabled: false });
       });
       return;
     }
@@ -76,6 +84,30 @@ export function EditMcpServerModal() {
       title={editing() ? `Edit MCP server: ${editing()!.name}` : "Edit MCP server"}
       description="Update command, endpoint, headers, or tool defaults for this standalone server."
       width="max-w-2xl"
+      footer={
+        fetchState() === "ready" && loadedDetail() ? (
+          <div class="flex items-center justify-end gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={formActionState().submitting}
+              onClick={p.closeEditMcpModal}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form={EDIT_MCP_FORM_ID}
+              variant="primary"
+              size="sm"
+              loading={formActionState().submitting}
+              disabled={formActionState().saveDisabled}
+            >
+              Save server
+            </Button>
+          </div>
+        ) : undefined
+      }
     >
       <Show
         when={fetchState() !== "loading"}
@@ -121,6 +153,9 @@ export function EditMcpServerModal() {
               initial={freshDetail()}
               detailVersion={loadSeq()}
               hostOnline={hostOnline}
+              formId={EDIT_MCP_FORM_ID}
+              hideActions
+              onActionStateChange={setFormActionState}
               onSaved={() => p.closeEditMcpModal()}
               onCancel={p.closeEditMcpModal}
             />

@@ -26,6 +26,11 @@ import (
 //
 // Wiring (from root): sessions, bg, projects, admin, cfg, ws.
 
+const (
+	changeDebounceDelay    = 300 * time.Millisecond
+	changeDebounceMaxDelay = 1 * time.Second
+)
+
 type wsServer struct {
 	dataDir string
 	cfg     *configCell
@@ -56,8 +61,10 @@ type wsServer struct {
 	// nil in tests that never boot the update flow.
 	updates *DaemonServer
 
-	debounceMu sync.Mutex
-	debounce   map[string]*time.Timer
+	debounceMu    sync.Mutex
+	debounce      map[string]*time.Timer
+	debounceSince map[string]time.Time
+	debounceGen   map[string]uint64
 
 	searchEngine *searchindex.Engine
 	searchOnce   sync.Once
@@ -88,7 +95,9 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 	s := &wsServer{
 		dataDir: dataDir, configDir: dataDir, cfg: cfg, sessions: sessions, bg: bg,
 		projects: projects, admin: admin, ws: ws,
-		debounce:     map[string]*time.Timer{},
+		debounce:      map[string]*time.Timer{},
+		debounceSince: map[string]time.Time{},
+		debounceGen:   map[string]uint64{},
 		lanes:        map[string]*dispatchLane{},
 		hostLane:     &dispatchLane{},
 		searchEngine: getSearchEngine(dataDir),
@@ -292,22 +301,58 @@ func (s *wsServer) error(sessionID, requestID, msg string) {
 }
 
 // notifyChange broadcasts the debounced {type:"change", collection} ping
-// (300ms per collection, v1 semantics).
+// (300ms per collection, v1 semantics), bounded by a 1s max-delay ceiling so
+// continuous rapid updates can never starve change invalidation pings.
 func (s *wsServer) notifyChange(collection string) {
+	now := time.Now()
 	s.debounceMu.Lock()
-	defer s.debounceMu.Unlock()
-	if t, ok := s.debounce[collection]; ok {
+	if s.debounce == nil {
+		s.debounce = map[string]*time.Timer{}
+	}
+	if s.debounceSince == nil {
+		s.debounceSince = map[string]time.Time{}
+	}
+	if s.debounceGen == nil {
+		s.debounceGen = map[string]uint64{}
+	}
+	if t, ok := s.debounce[collection]; ok && t != nil {
 		t.Stop()
 	}
+	firstAt, hasFirst := s.debounceSince[collection]
+	if !hasFirst {
+		firstAt = now
+		s.debounceSince[collection] = firstAt
+	}
+	gen := s.debounceGen[collection] + 1
+	s.debounceGen[collection] = gen
+
+	delay := changeDebounceDelay
+	if remaining := changeDebounceMaxDelay - now.Sub(firstAt); remaining < delay {
+		if remaining <= 0 {
+			delete(s.debounce, collection)
+			delete(s.debounceSince, collection)
+			s.debounceMu.Unlock()
+			s.emit(map[string]any{"type": "change", "hostId": s.host(), "collection": collection})
+			return
+		}
+		delay = remaining
+	}
+
 	c := collection
-	s.debounce[c] = time.AfterFunc(300*time.Millisecond, func() {
+	s.debounce[c] = time.AfterFunc(delay, func() {
+		s.debounceMu.Lock()
+		if s.debounceGen[c] != gen {
+			s.debounceMu.Unlock()
+			return
+		}
+		delete(s.debounce, c)
+		delete(s.debounceSince, c)
+		s.debounceMu.Unlock()
 		// v1 parity: the ping carries hostId so multi-host clients can
 		// attribute the invalidation (the frozen protocol declares it).
 		s.emit(map[string]any{"type": "change", "hostId": s.host(), "collection": c})
-		s.debounceMu.Lock()
-		delete(s.debounce, c)
-		s.debounceMu.Unlock()
 	})
+	s.debounceMu.Unlock()
 }
 
 // dispatch routes one inbound WS message. No global lock: parse the

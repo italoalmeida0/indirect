@@ -274,9 +274,7 @@ export function PluginsView() {
               aria-label="Back to chat"
             >
               <span>Back to chat</span>
-              <Show when={!ui.isMobile()}>
-                <Kbd>Esc</Kbd>
-              </Show>
+              <Kbd class="hidden sm:inline-flex">Esc</Kbd>
             </button>
           </div>
         </div>

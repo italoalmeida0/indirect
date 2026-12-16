@@ -147,6 +147,7 @@ export interface RcMcpServer {
   status:
     | "connected"
     | "initializing"
+    | "idle"
     | "auth_needed"
     | "setup_needed"
     | "trust_required"
@@ -512,6 +513,7 @@ export function createDataLayer(opts: {
     const status: RcMcpServer["status"] =
       rawStatus === "connected" ||
       rawStatus === "initializing" ||
+      rawStatus === "idle" ||
       rawStatus === "auth_needed" ||
       rawStatus === "setup_needed" ||
       rawStatus === "trust_required" ||
