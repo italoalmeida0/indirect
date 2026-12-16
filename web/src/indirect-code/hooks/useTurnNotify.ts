@@ -140,7 +140,10 @@ export interface NotifySession {
 }
 
 /** Optional skill lookup so turn-end silencing reads daemon `silentNotify` metadata. */
-export type NotifySkillLookup = (name: string) => { silentNotify?: boolean } | undefined;
+export type NotifySkillLookup = (
+  name: string,
+  hostId?: string,
+) => { silentNotify?: boolean } | undefined;
 
 /** The primary skill is the lowest-priority active entry (first in the
  * selection). */
@@ -170,7 +173,7 @@ export function notifiesOnTurnEnd(
   if (mode === "talk") return false;
   const primary = primarySkillName(session);
   if (!primary) return true;
-  return !lookupSkill?.(primary)?.silentNotify;
+  return !lookupSkill?.(primary, session.hostId)?.silentNotify;
 }
 
 function turnToastLabel(disposition: TurnDisposition): string {
@@ -305,7 +308,8 @@ export function createTurnNotify(opts: {
    * notifiesOnTurnEnd for how the primary skill and the base mode combine. */
   function shouldNotify(hostId: string, sessionId: string): boolean {
     const session = findSession(hostId, sessionId);
-    return notifiesOnTurnEnd(session, opts.lookupSkill);
+    const resolved = session && !session.hostId ? { ...session, hostId } : session;
+    return notifiesOnTurnEnd(resolved, opts.lookupSkill);
   }
 
   /** Whether the user is actively viewing this exact host+session right now. */

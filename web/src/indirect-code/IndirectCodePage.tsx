@@ -809,7 +809,13 @@ export default function IndirectCodePage() {
     hosts: () => hosts.hosts(),
     sessions: () => mirror.sessions(),
     sessionsForHost: (hid) => mirror.sessionsForHost(hid),
-    lookupSkill: (name) => settings.savedSkills()[name],
+    lookupSkill: (name, hostId) => {
+      const targetHost = hostId || hosts.activeHostId();
+      if (targetHost && targetHost !== hosts.activeHostId()) {
+        return mirror.configForHost(targetHost)?.skills?.[name];
+      }
+      return settings.savedSkills()[name];
+    },
     toast: notice.toast,
     activeHostId: () => hosts.activeHostId(),
     activeSessionId: () => (isSessionViewBlocked() ? "" : activeSessionId()),

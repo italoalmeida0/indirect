@@ -33,6 +33,7 @@ interface PluginSkillGroup {
   workspacePath?: string;
   parentEnabled: boolean;
   skills: SkillConfig[];
+  allToggleableSkills: SkillConfig[];
 }
 
 function formatPolicyBadge(sk: SkillConfig): string {
@@ -107,7 +108,19 @@ export function SkillsTab(props: {
 
   const pluginGroups = createMemo<PluginSkillGroup[]>(() => {
     const byKey = new Map<string, PluginSkillGroup>();
+    const allByKey = new Map<string, SkillConfig[]>();
     const allPlugins = p.plugins();
+    for (const sk of allSkillsList()) {
+      if (!sk || originalUsable(sk.usable) === "never") continue;
+      const src = sk.source ?? (sk.pluginDir ? "plugin" : "global");
+      if (src !== "plugin") continue;
+      if (sk.canDisable === false) continue;
+      const dir = sk.pluginDir || sk.pluginName || "plugin";
+      const key = `${sk.scope ?? ""}:${sk.workspacePath ?? ""}:${dir}`;
+      const bucket = allByKey.get(key) ?? [];
+      bucket.push(sk);
+      allByKey.set(key, bucket);
+    }
     for (const sk of filtered()) {
       const src = sk.source ?? (sk.pluginDir ? "plugin" : "global");
       if (src !== "plugin") continue;
@@ -129,6 +142,7 @@ export function SkillsTab(props: {
           workspacePath: plugin?.workspacePath ?? sk.workspacePath,
           parentEnabled,
           skills: [],
+          allToggleableSkills: allByKey.get(key) ?? [],
         };
         byKey.set(key, group);
       }
@@ -640,9 +654,10 @@ export function SkillsTab(props: {
                         : "";
                     const batchBusy = () => p.isPluginSkillsBusy(group.pluginDir);
                     const allEnabled = () =>
-                      group.skills.length > 0 && group.skills.every((sk) => p.isSkillSavedEnabled(sk));
+                      group.allToggleableSkills.length > 0 &&
+                      group.allToggleableSkills.every((sk) => p.isSkillSavedEnabled(sk));
                     const noneEnabled = () =>
-                      group.skills.every((sk) => !p.isSkillSavedEnabled(sk));
+                      group.allToggleableSkills.every((sk) => !p.isSkillSavedEnabled(sk));
                     const pluginStatus = () => group.plugin?.status ?? (group.parentEnabled ? "enabled" : "disabled");
 
                     return (
@@ -686,7 +701,7 @@ export function SkillsTab(props: {
                           </div>
 
                           <div class="flex items-center gap-1.5 shrink-0">
-                            <Show when={group.parentEnabled && group.skills.length >= 2}>
+                            <Show when={group.parentEnabled && group.scope !== "workspace" && group.allToggleableSkills.length >= 2}>
                               <Button
                                 variant="ghost"
                                 size="xs"
@@ -854,22 +869,24 @@ export function SkillsTab(props: {
                                     >
                                       <Iconify icon="lucide:copy" size={13} />
                                     </button>
-                                    <span
-                                      class="inline-flex items-center pl-1"
-                                      data-rc-tip={!group.parentEnabled ? "Enable parent plugin to change" : undefined}
-                                    >
-                                      <Switch
-                                        checked={savedOn()}
-                                        disabled={
-                                          !props.hostOnline() ||
-                                          !group.parentEnabled ||
-                                          batchBusy() ||
-                                          p.isSkillToggling(sk.name)
-                                        }
-                                        ariaLabel={`Toggle plugin skill ${label()}`}
-                                        onChange={(next) => void p.setSkillEnabled(sk.name, next)}
-                                      />
-                                    </span>
+                                    <Show when={group.scope !== "workspace" && sk.canDisable !== false}>
+                                      <span
+                                        class="inline-flex items-center pl-1"
+                                        data-rc-tip={!group.parentEnabled ? "Enable parent plugin to change" : undefined}
+                                      >
+                                        <Switch
+                                          checked={savedOn()}
+                                          disabled={
+                                            !props.hostOnline() ||
+                                            !group.parentEnabled ||
+                                            batchBusy() ||
+                                            p.isSkillToggling(sk.name)
+                                          }
+                                          ariaLabel={`Toggle plugin skill ${label()}`}
+                                          onChange={(next) => void p.setSkillEnabled(sk.name, next)}
+                                        />
+                                      </span>
+                                    </Show>
                                     <button
                                       type="button"
                                       ref={press}

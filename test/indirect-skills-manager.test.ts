@@ -28,6 +28,7 @@ const {
 } = await import("../web/src/indirect-code/utils/skillCodegen");
 
 const { createPlugins } = await import("../web/src/indirect-code/hooks/usePlugins");
+const { notifiesOnTurnEnd } = await import("../web/src/indirect-code/hooks/useTurnNotify");
 
 const ROOT = path.join(import.meta.dir, "..");
 const readWeb = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -140,6 +141,7 @@ describe("skillCodegen (stem validation, JS spread guard & round-trip parsing)",
     expect(js).toContain('import base from "skill:build";');
     expect(js).toContain("...base,");
     expect(js).toContain("base: false,");
+    expect(js).toContain("order: undefined,");
     expect(js).toContain('icon: "lucide:shield-check",');
     expect(js).toContain('write: "deny",');
     expect(js).toContain('edit: "deny",');
@@ -152,6 +154,63 @@ describe("skillCodegen (stem validation, JS spread guard & round-trip parsing)",
     expect(parsed?.readOnlyPreset).toBe(true);
     expect(parsed?.icon).toBe("lucide:shield-check");
     expect(parsed?.body).toBe("Focus on security bugs.");
+  });
+
+  test("Add-on with Mode=Any extending a template emits mode: undefined (never mode: '') and icon: undefined when clearing base icon", () => {
+    const form = {
+      ...createEmptyGuidedForm(),
+      stem: "any_mode_addon",
+      name: "any_mode_addon",
+      description: "Works in any mode",
+      base: false,
+      mode: "" as const,
+      usable: "ask" as const,
+      icon: "",
+      templateStem: "build",
+      templateIsBase: true,
+      body: "Help everywhere.",
+    };
+    const js = generateSkillSource(form);
+    expect(js).toContain("base: false,");
+    expect(js).toContain("order: undefined,");
+    expect(js).toContain("mode: undefined,");
+    expect(js).toContain("icon: undefined,");
+    expect(js).not.toContain('mode: ""');
+    expect(js).not.toContain('icon: ""');
+
+    const parsed = parseGuidedSkillSource(js, "any_mode_addon", new Set(["build"]));
+    expect(parsed).not.toBeNull();
+    expect(parsed?.base).toBe(false);
+    expect(parsed?.mode).toBe("");
+    expect(parsed?.icon).toBe("");
+    expect(parsed?.body).toBe("Help everywhere.");
+  });
+
+  test("parseGuidedSkillSource ignores JS keywords and metadata-like snippets inside prompt body & description", () => {
+    const bodyWithProseAndExamples = [
+      "If the user asks for a class or function, switch to careful review.",
+      "Loop for every changed file while checking const/let/var => arrows.",
+      'Example snippet:\nbase: true,\nmode: "talk",\nrequires: ["foo"],\npermissions: { bash: "deny" }',
+    ].join("\n");
+
+    const form = {
+      ...createEmptyGuidedForm(),
+      stem: "prose_rich_addon",
+      name: "prose_rich_addon",
+      description: 'Guide for if/for/class reviews (base: true, mode: "talk")',
+      base: false,
+      mode: "agentic" as const,
+      usable: "ask" as const,
+      icon: "lucide:eye",
+      body: bodyWithProseAndExamples,
+    };
+    const js = generateSkillSource(form);
+    const parsed = parseGuidedSkillSource(js, "prose_rich_addon");
+    expect(parsed).not.toBeNull();
+    expect(parsed?.base).toBe(false);
+    expect(parsed?.mode).toBe("agentic");
+    expect(parsed?.description).toBe(form.description);
+    expect(parsed?.body).toBe(bodyWithProseAndExamples);
   });
 
   test("creating a base skill emits base: true, usable: deny, concrete mode, and round-trips cleanly", () => {
@@ -209,6 +268,19 @@ export default {
   body: \`Hello\`,
 };`;
     expect(parseGuidedSkillSource(customPerms, "custom_perms")).toBeNull();
+
+    const customOrder = `export default {
+  name: "ordered_base",
+  description: "Ordered",
+  base: true,
+  mode: "agentic",
+  order: 15,
+  body: \`Hello\`,
+};`;
+    expect(parseGuidedSkillSource(customOrder, "ordered_base")).toBeNull();
+
+    const interpolated = "export default {\n  name: \"dyn\",\n  body: `Hello ${1 + 1}`,\n};";
+    expect(parseGuidedSkillSource(interpolated, "dyn")).toBeNull();
   });
 });
 
@@ -375,6 +447,172 @@ describe("usePlugins skill RPCs (validate, upsert, delete, toggle, bulk plugin t
       disposeRoot();
     }
   });
+
+  test("setSkillEnabled re-fetches cached SkillDetail in place without blanking, upsert rename clears old aliases, and broken files never index name:<stem>", async () => {
+    const sent: DaemonCommand[] = [];
+    let disposeRoot = () => {};
+    const plugins = createRoot((dispose) => {
+      disposeRoot = dispose;
+      return createPlugins({
+        send: (cmd) => sent.push(cmd),
+        isOpen: () => true,
+        isHostOnline: () => true,
+        getHostId: () => "h1",
+        plugins: () => [],
+        mcps: () => [],
+        skills: () => ({
+          reviewer: { name: "reviewer", stem: "reviewer", base: true, source: "global", enabled: true, canDisable: true, description: "Review", body: "" },
+          "acme:lint": { name: "acme:lint", stem: "lint", source: "plugin", pluginDir: "/plugins/acme", enabled: true, parentEnabled: true, skillDisabled: false, canDisable: true, description: "Lint", body: "" },
+        }),
+        toast: () => {},
+      });
+    });
+
+    try {
+      // Cache reviewer detail (indexed at both name:reviewer and stem:reviewer)
+      const p1 = plugins.fetchSkillDetail({ name: "reviewer" });
+      const cmd1 = sent.at(-1) as Extract<DaemonCommand, { type: "get_skill_detail" }>;
+      plugins.handleMessage({
+        type: "skill_detail",
+        requestId: cmd1.requestId,
+        hostId: "h1",
+        detail: {
+          name: "reviewer",
+          stem: "reviewer",
+          file: "skills/reviewer.js",
+          description: "Review",
+          base: true,
+          usable: "deny",
+          gated: false,
+          source: "global",
+          enabled: true,
+          editable: true,
+          deletable: true,
+          canDisable: true,
+          sourceCode: "export default { name: 'reviewer', base: true };",
+        },
+      });
+      await p1;
+      expect(plugins.skillDetails()["name:reviewer"]?.enabled).toBe(true);
+      expect(plugins.skillDetails()["stem:reviewer"]?.enabled).toBe(true);
+
+      // Toggle reviewer -> succeeds -> cached detail stays populated while forced refresh fires in place!
+      const toggleP = plugins.setSkillEnabled("reviewer", false);
+      const toggleCmd = sent.at(-1) as Extract<DaemonCommand, { type: "skill_set_enabled" }>;
+      plugins.handleMessage({
+        type: "skill_action_result",
+        requestId: toggleCmd.requestId,
+        hostId: "h1",
+        action: "set_enabled",
+        name: "reviewer",
+        enabled: false,
+        ok: true,
+      });
+      expect(await toggleP).toBe(true);
+      // Drawer is NOT blanked out while refresh is in flight
+      expect(plugins.skillDetails()["name:reviewer"]).toBeDefined();
+      const refreshCmd = sent.at(-1) as Extract<DaemonCommand, { type: "get_skill_detail" }>;
+      expect(refreshCmd.type).toBe("get_skill_detail");
+      expect(refreshCmd.name).toBe("reviewer");
+      plugins.handleMessage({
+        type: "skill_detail",
+        requestId: refreshCmd.requestId,
+        hostId: "h1",
+        detail: {
+          name: "reviewer",
+          stem: "reviewer",
+          file: "skills/reviewer.js",
+          description: "Review",
+          base: true,
+          usable: "deny",
+          gated: false,
+          source: "global",
+          enabled: false,
+          editable: true,
+          deletable: true,
+          canDisable: true,
+          sourceCode: "export default { name: 'reviewer', base: true };",
+        },
+      });
+      await Promise.resolve();
+      expect(plugins.skillDetails()["name:reviewer"]?.enabled).toBe(false);
+
+      // Rename via upsertSkill clears BOTH old name:reviewer and stem:reviewer
+      const renameP = plugins.upsertSkill({
+        stem: "reviewer_v2",
+        previousStem: "reviewer",
+        source: "export default { name: 'reviewer_v2', base: true };",
+      });
+      const renameCmd = sent.at(-1) as Extract<DaemonCommand, { type: "skill_upsert" }>;
+      plugins.handleMessage({
+        type: "skill_action_result",
+        requestId: renameCmd.requestId,
+        hostId: "h1",
+        action: "upsert",
+        name: "reviewer_v2",
+        stem: "reviewer_v2",
+        ok: true,
+      });
+      expect((await renameP).ok).toBe(true);
+      expect(plugins.skillDetails()["name:reviewer"]).toBeUndefined();
+      expect(plugins.skillDetails()["stem:reviewer"]).toBeUndefined();
+
+      // Broken skill file with empty name must NOT coerce name=stem or populate name:<stem>
+      const brokenP = plugins.fetchSkillDetail({ stem: "broken" });
+      const brokenCmd = sent.at(-1) as Extract<DaemonCommand, { type: "get_skill_detail" }>;
+      plugins.handleMessage({
+        type: "skill_detail",
+        requestId: brokenCmd.requestId,
+        hostId: "h1",
+        detail: {
+          name: "",
+          stem: "broken",
+          file: "skills/broken.js",
+          description: "",
+          base: false,
+          usable: "deny",
+          gated: false,
+          source: "global",
+          enabled: false,
+          editable: true,
+          deletable: true,
+          canDisable: false,
+          sourceCode: "export default {{{",
+          loadError: "SyntaxError: unexpected token",
+        },
+      });
+      const broken = await brokenP;
+      expect(broken?.name).toBe("");
+      expect(broken?.loadError).toContain("SyntaxError");
+      expect(plugins.skillDetails()["stem:broken"]).toBeDefined();
+      expect(plugins.skillDetails()["name:broken"]).toBeUndefined();
+    } finally {
+      disposeRoot();
+    }
+  });
+});
+
+describe("multi-host turn notifications (notifiesOnTurnEnd threads hostId)", () => {
+  test("passes session.hostId into lookupSkill so each host resolves its own silentNotify flag", () => {
+    const byHost: Record<string, Record<string, { silentNotify?: boolean }>> = {
+      hostA: { coach: { silentNotify: true } },
+      hostB: { coach: { silentNotify: false } },
+    };
+    const lookup = (name: string, hostId?: string) => (hostId ? byHost[hostId]?.[name] : undefined);
+
+    expect(
+      notifiesOnTurnEnd(
+        { id: "s1", title: "A", hostId: "hostA", options: { mode: "agentic" }, skills: { coach: { priority: 1, active: true } } },
+        lookup,
+      ),
+    ).toBe(false);
+    expect(
+      notifiesOnTurnEnd(
+        { id: "s2", title: "B", hostId: "hostB", options: { mode: "agentic" }, skills: { coach: { priority: 1, active: true } } },
+        lookup,
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("Skills Manager UI architectural invariants", () => {
@@ -384,6 +622,8 @@ describe("Skills Manager UI architectural invariants", () => {
   const pluginsView = readWeb("web/src/indirect-code/components/plugins/PluginsView.tsx");
   const editModal = readWeb("web/src/indirect-code/modals/EditSkillModal.tsx");
   const addTab = readWeb("web/src/indirect-code/components/plugins/AddPluginsTab.tsx");
+  const editorForm = readWeb("web/src/indirect-code/components/plugins/SkillEditorForm.tsx");
+  const sessionsStore = readWeb("web/src/indirect-code/store/sessions.ts");
 
   test("SkillsTab organizes Custom, From plugins (grouped per plugin), and immutable Built-in sections", () => {
     expect(skillsTab).toContain("Custom skills");
@@ -393,6 +633,9 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(skillsTab).toContain("Enable all");
     expect(skillsTab).toContain("Disable all");
     expect(skillsTab).toContain("Fix code");
+    // Bulk toggles evaluate over allToggleableSkills (unfiltered) and exclude workspace plugins
+    expect(skillsTab).toContain("group.allToggleableSkills");
+    expect(skillsTab).toContain('group.scope !== "workspace"');
     // Built-in section has zero switches and zero Edit/Delete buttons — only Duplicate
     const builtinSection = skillsTab.slice(skillsTab.indexOf("Core · Always enabled"));
     expect(builtinSection).not.toContain("<Switch");
@@ -400,19 +643,34 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(builtinSection).toContain("Duplicate");
   });
 
-  test("SkillDetailDrawer hides Switch for built-ins (canDisable gate) and Edit/Delete for non-editable skills", () => {
+  test("SkillDetailDrawer hides Switch for built-ins (canDisable gate), defaults safely while loading, and matches parent-disabled CTAs", () => {
     expect(skillDetail).toContain("canDisable()");
     expect(skillDetail).toContain("editable()");
     expect(skillDetail).toContain("deletable()");
     expect(skillDetail).toContain("Built-in · Always enabled");
+    expect(skillDetail).toContain('pl.status === "setup_needed"');
+    expect(skillDetail).toContain('pl.status === "trust_required"');
+    expect(skillDetail).not.toContain('detail()?.source ?? summary()?.source ?? "global"');
     expect(skillDetail).not.toContain("data-usal");
   });
 
-  test("PluginDetailDrawer syncs individual skill Switches, bulk toggle, and SkillDetailDrawer drill-down", () => {
+  test("PluginDetailDrawer syncs individual skill Switches, bulk toggle over toggleable skills, and gates workspace plugins read-only", () => {
     expect(pluginDetail).toContain("<SkillIcon");
     expect(pluginDetail).toContain("setSkillEnabled");
     expect(pluginDetail).toContain("setPluginSkillsEnabledAll");
     expect(pluginDetail).toContain("drillIntoSkill");
+    expect(pluginDetail).toContain("!isWorkspace() && enabled() && toggleableSkills().length >= 2");
+    expect(pluginDetail).toContain("!isWorkspace() && sk.canDisable !== false");
+    expect(pluginDetail).toContain("<Show when={!isWorkspace()}>");
+  });
+
+  test("SkillEditorForm isolates hydration from background config pulls, protects Code mode on stem edits, and filters plugin templates", () => {
+    expect(editorForm).toContain("on(\n      () => [props.mode, props.initial, props.initialStem, props.detailVersion] as const");
+    expect(editorForm).toContain("untrack(() => suggestDuplicateStem");
+    expect(editorForm).toContain('if (editorMode() === "guided" && !codeDirtyFromGuided())');
+    expect(editorForm).toContain('props.mode === "duplicate" && activeStem()');
+    expect(editorForm).toContain('=== "plugin"');
+    expect(sessionsStore).toContain('if (rawSource === "plugin") continue;');
   });
 
   test("PluginsView wires Skills tab, contextual + Create skill button, and SkillDetailDrawer; EditSkillModal avoids data-usal", () => {

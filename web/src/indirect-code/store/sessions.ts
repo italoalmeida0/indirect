@@ -616,12 +616,14 @@ export function createDataLayer(opts: {
       const stem = typeof r.stem === "string" ? r.stem.trim() : "";
       const name = typeof r.name === "string" ? r.name.trim() : stem;
       if (!stem && !name) continue;
+      const rawSource = typeof r.source === "string" ? r.source.trim().toLowerCase() : "";
+      if (rawSource === "plugin") continue;
       out.push({
         stem: stem || name,
         name: name || stem,
         description: typeof r.description === "string" ? r.description : "",
         ...(typeof r.mode === "string" && r.mode ? { mode: r.mode } : {}),
-        source: r.source === "builtin" ? "builtin" : "global",
+        source: rawSource === "builtin" ? "builtin" : "global",
         editable: Boolean(r.editable),
         deletable: Boolean(r.deletable),
       });

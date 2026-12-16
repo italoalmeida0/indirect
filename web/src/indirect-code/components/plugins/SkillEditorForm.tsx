@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, Show, untrack } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Alert, Badge, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -116,6 +116,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
     const opts: Array<{ stem: string; label: string; isBase: boolean; mode?: string; group: string }> = [];
     const seen = new Set<string>();
     for (const tpl of p.skillTemplates()) {
+      if ((tpl.source as string) === "plugin") continue;
       if (!tpl.stem || seen.has(tpl.stem)) continue;
       seen.add(tpl.stem);
       opts.push({
@@ -154,94 +155,117 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
     return slugifySkillStem(`${cleaned}_copy`);
   };
 
-  // Hydrate initial state whenever mode / initial payload / detailVersion changes.
-  createEffect(() => {
-    const mode = props.mode;
-    const init = props.initial;
-    const initStem = props.initialStem || "";
-    void props.detailVersion;
+  // Hydrate initial state strictly when mode / initial payload / stem / version
+  // changes (never on background p.skills() mirror ticks that would wipe unsaved edits).
+  createEffect(
+    on(
+      () => [props.mode, props.initial, props.initialStem, props.detailVersion] as const,
+      ([mode, init, rawInitStem]) => {
+        const initStem = rawInitStem || "";
 
-    setValidation(null);
-    setSaveErrors([]);
-    setComplexCodeNotice("");
-    setCodeDirtyFromGuided(false);
+        setValidation(null);
+        setSaveErrors([]);
+        setComplexCodeNotice("");
+        setCodeDirtyFromGuided(false);
 
-    if (mode === "create") {
-      const empty = createEmptyGuidedForm();
-      setForm(empty);
-      setCode(generateSkillSource(empty));
-      setEditorMode("guided");
-      setStemManuallyEdited(false);
-      return;
-    }
+        if (mode === "create") {
+          const empty = createEmptyGuidedForm();
+          setForm(empty);
+          setCode(generateSkillSource(empty));
+          setEditorMode("guided");
+          setStemManuallyEdited(false);
+          return;
+        }
 
-    if (mode === "fix") {
-      const stem = init?.stem || initStem;
-      const src = init?.sourceCode || "";
-      const empty = { ...createEmptyGuidedForm(), stem, name: stem };
-      setForm(empty);
-      setCode(src);
-      setEditorMode("code");
-      setStemManuallyEdited(true);
-      setComplexCodeNotice(
-        init?.loadError
-          ? `Load error: ${init.loadError}`
-          : "Fix the JavaScript module below and validate before saving.",
-      );
-      return;
-    }
+        if (mode === "fix") {
+          const stem = init?.stem || initStem;
+          const src = init?.sourceCode || "";
+          const empty = { ...createEmptyGuidedForm(), stem, name: stem };
+          setForm(empty);
+          setCode(src);
+          setCodeDirtyFromGuided(true);
+          setEditorMode("code");
+          setStemManuallyEdited(true);
+          setComplexCodeNotice(
+            init?.loadError
+              ? `Load error: ${init.loadError}`
+              : "Fix the JavaScript module below and validate before saving.",
+          );
+          return;
+        }
 
-    if (mode === "duplicate" && init) {
-      const nextStem = suggestDuplicateStem(init.stem || init.name);
-      const rawSrc = init.sourceCode
-        ? replaceExportedName(init.sourceCode, nextStem)
-        : "";
-      const parsed = rawSrc ? parseGuidedSkillSource(rawSrc, nextStem, knownBaseStems()) : null;
-      if (parsed) {
-        const nextForm: GuidedSkillForm = {
-          ...parsed,
-          stem: nextStem,
-          name: nextStem,
-          displayName: parsed.displayName ? `${parsed.displayName} (Copy)` : "",
-        };
-        setForm(nextForm);
-        setCode(generateSkillSource(nextForm));
-        setEditorMode("guided");
-      } else {
-        setForm({ ...createEmptyGuidedForm(), stem: nextStem, name: nextStem, base: init.base, icon: init.icon || "" });
-        setCode(rawSrc || generateSkillSource({ ...createEmptyGuidedForm(), stem: nextStem, name: nextStem }));
-        setEditorMode("code");
-        setComplexCodeNotice("Duplicated in Code mode to preserve custom JavaScript logic.");
-      }
-      setStemManuallyEdited(true);
-      return;
-    }
+        if (mode === "duplicate" && init) {
+          const nextStem = untrack(() => suggestDuplicateStem(init.stem || init.name));
+          const rawSrc = init.sourceCode
+            ? replaceExportedName(init.sourceCode, nextStem)
+            : "";
+          const parsed = rawSrc
+            ? parseGuidedSkillSource(rawSrc, nextStem, untrack(knownBaseStems))
+            : null;
+          if (parsed) {
+            const nextForm: GuidedSkillForm = {
+              ...parsed,
+              stem: nextStem,
+              name: nextStem,
+              displayName: parsed.displayName ? `${parsed.displayName} (Copy)` : "",
+            };
+            setForm(nextForm);
+            setCode(generateSkillSource(nextForm));
+            setEditorMode("guided");
+          } else {
+            setForm({
+              ...createEmptyGuidedForm(),
+              stem: nextStem,
+              name: nextStem,
+              base: init.base,
+              icon: init.icon || "",
+            });
+            setCode(
+              rawSrc ||
+                generateSkillSource({ ...createEmptyGuidedForm(), stem: nextStem, name: nextStem }),
+            );
+            setCodeDirtyFromGuided(true);
+            setEditorMode("code");
+            setComplexCodeNotice("Duplicated in Code mode to preserve custom JavaScript logic.");
+          }
+          setStemManuallyEdited(true);
+          return;
+        }
 
-    if (mode === "edit" && init) {
-      const parsed = parseGuidedSkillSource(init.sourceCode, init.stem, knownBaseStems());
-      if (parsed) {
-        setForm(parsed);
-        setCode(init.sourceCode);
-        setEditorMode("guided");
-      } else {
-        setForm({
-          ...createEmptyGuidedForm(),
-          stem: init.stem,
-          name: init.name,
-          displayName: init.displayName || "",
-          description: init.description || "",
-          base: init.base,
-          mode: init.mode === "agentic" ? "agentic" : init.mode === "talk" ? "talk" : "",
-          icon: init.icon || "",
-          body: init.body || "",
-        });
-        setCode(init.sourceCode);
-        setEditorMode("code");
-        setComplexCodeNotice("Opened in Code mode to preserve custom JavaScript logic and permissions.");
-      }
-      setStemManuallyEdited(true);
-    }
-  });
+        if (mode === "edit" && init) {
+          const parsed = parseGuidedSkillSource(
+            init.sourceCode,
+            init.stem,
+            untrack(knownBaseStems),
+          );
+          if (parsed) {
+            setForm(parsed);
+            setCode(init.sourceCode);
+            setEditorMode("guided");
+          } else {
+            setForm({
+              ...createEmptyGuidedForm(),
+              stem: init.stem,
+              name: init.name,
+              displayName: init.displayName || "",
+              description: init.description || "",
+              base: init.base,
+              mode: init.mode === "agentic" ? "agentic" : init.mode === "talk" ? "talk" : "",
+              icon: init.icon || "",
+              body: init.body || "",
+            });
+            setCode(init.sourceCode);
+            setCodeDirtyFromGuided(true);
+            setEditorMode("code");
+            setComplexCodeNotice(
+              "Opened in Code mode to preserve custom JavaScript logic and permissions.",
+            );
+          }
+          setStemManuallyEdited(true);
+        }
+      },
+    ),
+  );
 
   const activeStem = () => form().stem.trim();
   const effectiveSource = () =>
@@ -268,7 +292,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const updateForm = (patch: Partial<GuidedSkillForm>) => {
     setForm((prev) => {
       const next = { ...prev, ...patch };
-      if (!codeDirtyFromGuided()) {
+      if (editorMode() === "guided" && !codeDirtyFromGuided()) {
         setCode(generateSkillSource(next));
       }
       return next;
@@ -728,7 +752,12 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                   variant="ghost"
                   size="xs"
                   onClick={() => {
-                    setCode(props.initial!.sourceCode);
+                    const baseSrc = props.initial!.sourceCode;
+                    const resetSrc =
+                      props.mode === "duplicate" && activeStem()
+                        ? replaceExportedName(baseSrc, activeStem())
+                        : baseSrc;
+                    setCode(resetSrc);
                     setCodeDirtyFromGuided(true);
                     setValidation(null);
                   }}

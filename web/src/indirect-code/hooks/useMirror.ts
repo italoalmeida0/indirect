@@ -277,12 +277,17 @@ export function createMirror(opts: {
     return dataLayer.storeFor(hostId).sessions.find({ hostId }).fetch();
   }
 
+  function configForHost(hostId: string) {
+    if (!hostId) return null;
+    return dataLayer.storeFor(hostId).config.find({ hostId }).fetch()[0] ?? null;
+  }
+
   onCleanup(() => {
     dataLayer.disconnect();
     void dataLayer.disposeAll();
   });
 
-  return { dataLayer, store, sessions, sessionsForHost, projects, configDoc, plugins, mcps };
+  return { dataLayer, store, sessions, sessionsForHost, configForHost, projects, configDoc, plugins, mcps };
 }
 
 export type Mirror = ReturnType<typeof createMirror>;

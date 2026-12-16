@@ -758,43 +758,49 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               }
             >
               <div class="space-y-2.5">
-                <Show when={enabled() && skills().length >= 2}>
-                  {(() => {
-                    const pluginDir = () => summary()?.dir ?? dir();
-                    const busy = () => p.isPluginSkillsBusy(pluginDir());
-                    const liveSkills = () => p.skills();
-                    const allOn = () =>
-                      skills().every((sk) => {
-                        const live = liveSkills()[sk.name];
-                        return live ? p.isSkillSavedEnabled(live) : !sk.skillDisabled;
-                      });
-                    const noneOn = () =>
-                      skills().every((sk) => {
-                        const live = liveSkills()[sk.name];
-                        return live ? !p.isSkillSavedEnabled(live) : Boolean(sk.skillDisabled);
-                      });
-                    return (
-                      <div class="flex items-center justify-end gap-1.5">
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          disabled={!props.hostOnline() || busy() || allOn()}
-                          onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), true)}
-                        >
-                          Enable all
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          disabled={!props.hostOnline() || busy() || noneOn()}
-                          onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), false)}
-                        >
-                          Disable all
-                        </Button>
-                      </div>
-                    );
-                  })()}
-                </Show>
+                {(() => {
+                  const toggleableSkills = () =>
+                    isWorkspace() ? [] : skills().filter((sk) => sk.canDisable !== false);
+                  return (
+                    <Show when={!isWorkspace() && enabled() && toggleableSkills().length >= 2}>
+                      {(() => {
+                        const pluginDir = () => summary()?.dir ?? dir();
+                        const busy = () => p.isPluginSkillsBusy(pluginDir());
+                        const liveSkills = () => p.skills();
+                        const allOn = () =>
+                          toggleableSkills().every((sk) => {
+                            const live = liveSkills()[sk.name];
+                            return live ? p.isSkillSavedEnabled(live) : !sk.skillDisabled;
+                          });
+                        const noneOn = () =>
+                          toggleableSkills().every((sk) => {
+                            const live = liveSkills()[sk.name];
+                            return live ? !p.isSkillSavedEnabled(live) : Boolean(sk.skillDisabled);
+                          });
+                        return (
+                          <div class="flex items-center justify-end gap-1.5">
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!props.hostOnline() || busy() || allOn()}
+                              onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), true)}
+                            >
+                              Enable all
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!props.hostOnline() || busy() || noneOn()}
+                              onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), false)}
+                            >
+                              Disable all
+                            </Button>
+                          </div>
+                        );
+                      })()}
+                    </Show>
+                  );
+                })()}
 
                 <div class="rounded-panel border border-border bg-surface divide-y divide-border-subtle overflow-hidden">
                   <For each={skills()}>
@@ -844,6 +850,11 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                                       {usableLabel()}
                                     </span>
                                   </Show>
+                                  <Show when={isWorkspace()}>
+                                    <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px text-2xs text-fg-muted">
+                                      Workspace
+                                    </span>
+                                  </Show>
                                 </div>
                                 <Show when={sk.description}>
                                   <p class="text-2xs text-fg-muted leading-snug">{sk.description}</p>
@@ -851,7 +862,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                               </div>
                             </button>
                             <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
-                              <Show when={sk.canDisable !== false}>
+                              <Show when={!isWorkspace() && sk.canDisable !== false}>
                                 <span
                                   class="inline-flex items-center"
                                   data-rc-tip={!enabled() ? "Enable parent plugin to change" : undefined}
@@ -869,16 +880,18 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                                   />
                                 </span>
                               </Show>
-                              <button
-                                type="button"
-                                ref={press}
-                                onClick={() => drillIntoSkill(sk.name)}
-                                class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
-                                aria-label={`Inspect skill ${skillLabel()}`}
-                                data-rc-tip="Inspect skill details"
-                              >
-                                <Iconify icon="lucide:chevron-right" size={14} />
-                              </button>
+                              <Show when={!isWorkspace()}>
+                                <button
+                                  type="button"
+                                  ref={press}
+                                  onClick={() => drillIntoSkill(sk.name)}
+                                  class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+                                  aria-label={`Inspect skill ${skillLabel()}`}
+                                  data-rc-tip="Inspect skill details"
+                                >
+                                  <Iconify icon="lucide:chevron-right" size={14} />
+                                </button>
+                              </Show>
                             </div>
                           </div>
                           <Show when={sk.body}>

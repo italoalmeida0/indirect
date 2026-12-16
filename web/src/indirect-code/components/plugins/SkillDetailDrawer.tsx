@@ -5,12 +5,12 @@ import { Button } from "../../../ds/components/button";
 import { ConfirmButton, Drawer } from "../../../ds/components/overlay";
 import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
-import { usePluginsCtx, useUI } from "../../ctx";
+import { usePluginsCtx, useSession, useUI } from "../../ctx";
 import type { PluginScope, SkillDetail } from "../../types";
 import { formatSkillLabel, originalUsable } from "../../utils/modeSkills";
 import { CodeBlock } from "../CodeBlock";
 import { SkillIcon } from "../SkillIcon";
-import { findParentPlugin } from "./pluginHelpers";
+import { findParentPlugin, findProjectForWorkspace } from "./pluginHelpers";
 
 type SkillDrawerTab = "overview" | "permissions" | "source";
 
@@ -38,9 +38,11 @@ function formatPermEntry(val: unknown): { policy: string; args: Array<[string, s
 
 export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
   const p = usePluginsCtx();
+  const s = useSession();
   const ui = useUI();
 
   const [innerTab, setInnerTab] = createSignal<SkillDrawerTab>("overview");
+  const [trustBusy, setTrustBusy] = createSignal(false);
   const route = () => ui.pluginsRoute();
   const skillName = () => route().skillName || "";
   const skillStem = () => route().skillStem || "";
@@ -104,7 +106,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
 
   const resolvedName = () => detail()?.name || summary()?.name || skillName() || skillStem();
   const resolvedStem = () => detail()?.stem || summary()?.stem || skillStem() || resolvedName();
-  const resolvedSource = () => detail()?.source ?? summary()?.source ?? "global";
+  const resolvedSource = () => detail()?.source ?? summary()?.source;
   const isBuiltin = () => resolvedSource() === "builtin";
   const isPlugin = () => resolvedSource() === "plugin";
   const isBase = () => Boolean(detail()?.base ?? summary()?.base);
@@ -122,10 +124,19 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
   const canDisable = () => {
     if (isBuiltin()) return false;
     const explicit = detail()?.canDisable ?? summary()?.canDisable;
-    return explicit !== undefined ? explicit : true;
+    if (explicit !== undefined) return explicit;
+    return resolvedSource() === "global" || resolvedSource() === "plugin";
   };
-  const editable = () => Boolean(detail()?.editable ?? summary()?.editable ?? resolvedSource() === "global");
-  const deletable = () => Boolean(detail()?.deletable ?? summary()?.deletable ?? resolvedSource() === "global");
+  const editable = () => {
+    const explicit = detail()?.editable ?? summary()?.editable;
+    if (explicit !== undefined) return explicit;
+    return resolvedSource() === "global";
+  };
+  const deletable = () => {
+    const explicit = detail()?.deletable ?? summary()?.deletable;
+    if (explicit !== undefined) return explicit;
+    return resolvedSource() === "global";
+  };
 
   const parentPlugin = createMemo(() => {
     const pluginDir = detail()?.pluginDir ?? summary()?.pluginDir;
@@ -156,7 +167,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
     return savedEnabled();
   };
 
-  const openParentPlugin = () => {
+  const openParentPlugin = (scrollToVariables = false) => {
     const pl = parentPlugin();
     const dir = pl?.dir ?? detail()?.pluginDir ?? summary()?.pluginDir;
     if (!dir) return;
@@ -167,7 +178,28 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
       pluginDir: dir,
       pluginScope: scope,
       pluginWorkspacePath: pl?.workspacePath ?? detail()?.workspacePath ?? summary()?.workspacePath,
+      scrollToVariables,
     }));
+  };
+
+  const handleTrustParentWorkspace = async () => {
+    const pl = parentPlugin();
+    const wsPath = pl?.workspacePath ?? detail()?.workspacePath ?? summary()?.workspacePath;
+    const projs = s.projects?.() ?? [];
+    const proj = findProjectForWorkspace(projs, wsPath, pl?.projectId);
+    const targetPath = proj?.path || wsPath;
+    if (!targetPath && !proj?.id) return;
+    if (trustBusy()) return;
+    setTrustBusy(true);
+    try {
+      await p.setWorkspaceTrust({
+        ...(proj?.id ? { projectId: proj.id } : {}),
+        ...(targetPath ? { path: targetPath } : {}),
+        trusted: true,
+      });
+    } finally {
+      setTrustBusy(false);
+    }
   };
 
   const permissionRows = createMemo(() => {
@@ -243,7 +275,9 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                   ? "Built-in · Always enabled"
                   : isPlugin()
                     ? `Plugin: ${parentPlugin()?.displayName || detail()?.pluginDisplayName || summary()?.pluginDisplayName || detail()?.pluginName || summary()?.pluginName || detail()?.pluginDir || ""}`
-                    : "Custom skill"}
+                    : resolvedSource()
+                      ? "Custom skill"
+                      : "Loading…"}
               </span>
               <Show when={resolvedMode()}>
                 <span>· {resolvedMode() === "talk" ? "Talk" : "Agentic"}</span>
@@ -305,7 +339,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
               <Button
                 variant="secondary"
                 size="xs"
-                onClick={openParentPlugin}
+                onClick={() => openParentPlugin(false)}
               >
                 <Iconify icon="lucide:puzzle" size={13} />
                 <span>Open parent plugin</span>
@@ -375,21 +409,47 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
           <Alert
             tone="warning"
             title="Parent plugin is disabled"
-            action={
-              parentPlugin() ? (
+            action={(() => {
+              const pl = parentPlugin();
+              if (!pl) return undefined;
+              if (pl.status === "setup_needed") {
+                return (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={!props.hostOnline()}
+                    onClick={() => openParentPlugin(true)}
+                  >
+                    Configure
+                  </Button>
+                );
+              }
+              if (pl.status === "trust_required" || pl.status === "reapproval_required") {
+                return (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    loading={trustBusy()}
+                    disabled={!props.hostOnline()}
+                    onClick={() => void handleTrustParentWorkspace()}
+                  >
+                    {pl.status === "reapproval_required" ? "Re-approve" : "Trust folder"}
+                  </Button>
+                );
+              }
+              return (
                 <Button
                   variant="secondary"
                   size="xs"
-                  disabled={!props.hostOnline()}
+                  disabled={!props.hostOnline() || p.isPluginToggling(pl)}
                   onClick={() => {
-                    const pl = parentPlugin()!;
                     void p.setPluginEnabled(pl.dir, pl.scope, true, pl.workspacePath);
                   }}
                 >
                   Enable plugin
                 </Button>
-              ) : undefined
-            }
+              );
+            })()}
           >
             <span class="text-xs">
               This skill stays inactive while its parent plugin is disabled. Your individual toggle preference is preserved.

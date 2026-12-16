@@ -596,8 +596,12 @@ function normalizeSkillDetail(raw: any): SkillDetail | null {
   const provides = normalizeStringList(raw.provides);
   const requires = normalizeStringList(raw.requires);
   const requiresAny = normalizeStringList(raw.requiresAny ?? raw.requires_any);
+  const loadError =
+    typeof (raw.loadError ?? raw.load_error) === "string" && (raw.loadError ?? raw.load_error)
+      ? String(raw.loadError ?? raw.load_error)
+      : "";
   return {
-    name: name || stem,
+    name: name || (loadError ? "" : stem),
     stem: stem || name,
     file: String(raw.file || (stem ? `skills/${stem}.js` : "")),
     ...(typeof (raw.displayName ?? raw.display_name) === "string" && (raw.displayName ?? raw.display_name)
@@ -656,9 +660,7 @@ function normalizeSkillDetail(raw: any): SkillDetail | null {
       : {}),
     ...(typeof raw.body === "string" ? { body: raw.body } : {}),
     sourceCode: String(raw.sourceCode ?? raw.source_code ?? ""),
-    ...(typeof (raw.loadError ?? raw.load_error) === "string" && (raw.loadError ?? raw.load_error)
-      ? { loadError: String(raw.loadError ?? raw.load_error) }
-      : {}),
+    ...(loadError ? { loadError } : {}),
   };
 }
 
@@ -1047,6 +1049,7 @@ export function createPlugins(opts: {
         return false;
       }
       void fetchPluginDetail(dir, scope, workspacePath, true);
+      refreshCachedPluginSkillDetails(dir);
       return true;
     } catch (err) {
       clearPendingPluginToggle(key);
@@ -1116,6 +1119,7 @@ export function createPlugins(opts: {
         delete next[key];
         return next;
       });
+      invalidateSkillDetailCache({ pluginDir: dir });
       opts.toast("Plugin uninstalled", "ok");
       return true;
     } catch (err) {
@@ -1750,7 +1754,7 @@ export function createPlugins(opts: {
       if (detail) {
         setSkillDetails((prev) => {
           const next = { ...prev, [key]: detail };
-          if (detail.name) next[`name:${detail.name}`] = detail;
+          if (detail.name && !detail.loadError) next[`name:${detail.name}`] = detail;
           if (detail.stem) next[`stem:${detail.stem}`] = detail;
           return next;
         });
@@ -1765,21 +1769,45 @@ export function createPlugins(opts: {
     }
   }
 
-  function invalidateSkillDetailCache(params: { name?: string; stem?: string }) {
+  function invalidateSkillDetailCache(params: { name?: string; stem?: string; pluginDir?: string }) {
     setSkillDetails((prev) => {
       const next = { ...prev };
       let changed = false;
-      for (const k of [
-        params.name ? `name:${params.name}` : "",
-        params.stem ? `stem:${params.stem}` : "",
-      ]) {
-        if (k && k in next) {
+      for (const [k, d] of Object.entries(prev)) {
+        const hitName = Boolean(params.name && (k === `name:${params.name}` || d.name === params.name));
+        const hitStem = Boolean(params.stem && (k === `stem:${params.stem}` || d.stem === params.stem));
+        const hitPlugin = Boolean(params.pluginDir && d.pluginDir === params.pluginDir);
+        if (hitName || hitStem || hitPlugin) {
           delete next[k];
           changed = true;
         }
       }
       return changed ? next : prev;
     });
+  }
+
+  function hasCachedSkillDetail(params: { name?: string; stem?: string }): boolean {
+    const cached = untrack(skillDetails);
+    if (params.name && cached[`name:${params.name}`]) return true;
+    if (params.stem && cached[`stem:${params.stem}`]) return true;
+    for (const d of Object.values(cached)) {
+      if (params.name && d.name === params.name) return true;
+      if (params.stem && d.stem === params.stem) return true;
+    }
+    return false;
+  }
+
+  function refreshCachedPluginSkillDetails(pluginDir: string) {
+    const cached = untrack(skillDetails);
+    const seen = new Set<string>();
+    for (const d of Object.values(cached)) {
+      if (d.pluginDir !== pluginDir) continue;
+      const req = d.name ? { name: d.name } : d.stem ? { stem: d.stem } : null;
+      const key = req ? skillDetailKey(req) : "";
+      if (!req || !key || seen.has(key)) continue;
+      seen.add(key);
+      void fetchSkillDetail(req, true);
+    }
   }
 
   async function validateSkill(params: {
@@ -1837,9 +1865,17 @@ export function createPlugins(opts: {
         opts.toast(msg, "err");
         return res;
       }
-      invalidateSkillDetailCache({ name: res.name, stem: params.stem });
+      const hadCached = hasCachedSkillDetail({ name: res.name, stem: params.stem });
       if (params.previousStem && params.previousStem !== params.stem) {
         invalidateSkillDetailCache({ stem: params.previousStem });
+      }
+      if (hadCached) {
+        void fetchSkillDetail(
+          { ...(res.name ? { name: res.name } : {}), stem: params.stem },
+          true,
+        );
+      } else {
+        invalidateSkillDetailCache({ name: res.name, stem: params.stem });
       }
       opts.toast(
         params.createOnly ? `Created skill ${res.name || params.stem}` : `Saved skill ${res.name || params.stem}`,
@@ -1903,7 +1939,11 @@ export function createPlugins(opts: {
         opts.toast(res.error || "Could not update skill state", "err");
         return false;
       }
-      invalidateSkillDetailCache({ name });
+      if (hasCachedSkillDetail({ name })) {
+        void fetchSkillDetail({ name }, true);
+      } else {
+        invalidateSkillDetailCache({ name });
+      }
       void opts.refreshConfig?.();
       // Keep any open parent plugin detail in sync with the skill toggle.
       const sk = skillsGetter()[name];
@@ -1953,6 +1993,7 @@ export function createPlugins(opts: {
           void fetchPluginDetail(detail.dir, detail.scope, detail.workspacePath, true);
         }
       }
+      refreshCachedPluginSkillDetails(pluginDir);
       return true;
     } catch (err) {
       opts.toast(err instanceof Error ? err.message : "Could not update plugin skills", "err");
