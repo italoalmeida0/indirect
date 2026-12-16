@@ -1,0 +1,108 @@
+/* The sidebar and split panes can leave much less room than the viewport. */
+.rc-inventory, .rc-inspector { container-type: inline-size; }
+.rc-inventory:has(.rc-inventory-footer) { scroll-padding-bottom: calc(4.5rem + var(--sab, 0px)); }
+.rc-inventory-short { display: none; }
+.rc-inventory-metrics { overflow-x: clip; }
+.rc-inventory-metrics > span { position: relative; }
+.rc-inventory-metrics > span::before {
+  content: "·";
+  position: absolute;
+  inset-inline-start: calc(-1 * var(--space-2));
+  transform: translateX(-50%);
+}
+/* Keep notifications off the inspector's close, toggle and edit controls. */
+body:has(.rc-inspector) .ui-toast-region {
+  top: auto;
+  bottom: max(var(--space-4), var(--sab, 0px));
+}
+:is(.rc-inventory, .rc-inspector) .ui-tabs-line {
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: var(--space-5);
+}
+:is(.rc-inventory, .rc-inspector) .ui-tabs-line-indicator { bottom: 0; }
+:is(.rc-inventory, .rc-inspector) .ui-tab {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  outline-offset: -2px;
+}
+.rc-inventory-status { color: var(--text-muted); }
+.rc-inventory-status[data-tone="danger"] { color: var(--danger); }
+.rc-inventory-status[data-tone="warning"] { color: var(--warning); }
+.rc-inventory-status[data-tone="success"] { color: var(--success); }
+.rc-inventory-status[data-tone="info"] { color: var(--info); }
+.rc-inventory-actions { max-width: 100%; }
+:is(.rc-inventory, .rc-inspector) [data-confirm-phase="confirm"] {
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rc-inventory-row:has([data-confirm-phase="confirm"]) { flex-wrap: wrap; }
+.rc-inventory-row:has([data-confirm-phase="confirm"]) .rc-inventory-actions {
+  flex-basis: 100%;
+  justify-content: flex-end;
+}
+:is(.rc-inventory, .rc-inspector) .ui-button-danger:not(:hover) {
+  color: var(--text-secondary);
+  border-color: transparent;
+  background: transparent;
+}
+.rc-inspector-heading {
+  flex: none;
+  max-height: 48dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--space-5) var(--space-6) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.rc-inspector-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-4) var(--space-6) max(var(--space-6), var(--sab, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.rc-inspector-facts > div {
+  padding: var(--space-2) 0;
+  gap: var(--space-3);
+}
+.rc-inspector-facts > div > :first-child { flex: none; }
+.rc-inspector-facts > div > :last-child { min-width: 0; text-align: right; }
+.rc-inventory-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--background);
+  border-top: 1px solid var(--border-subtle);
+  padding: var(--space-3) 0 max(var(--space-3), var(--sab, 0px));
+}
+@container (max-width: 40rem) {
+  .rc-inventory-long, .rc-inventory-nav .ui-tab > svg, .rc-inventory-nav .ui-tab > .mr-1\.5 { display: none; }
+  .rc-inventory-short { display: inline; }
+  .rc-inventory-nav .ui-tabs-line { justify-content: space-between; gap: var(--space-2); }
+  .rc-inventory-nav .ui-tab, .rc-inspector .ui-tab { font-size: var(--text-xs); }
+  .rc-inventory-search > div:first-child { flex-basis: 100%; }
+  .rc-inspector-heading, .rc-inspector-body { padding-inline: var(--space-4); }
+}
+@container (max-width: 33rem) {
+  .rc-inventory-row { flex-wrap: wrap; row-gap: var(--space-1); }
+  .rc-inventory-row > :first-child { flex-basis: 100%; }
+  .rc-inventory-actions { margin-inline-start: auto; justify-content: flex-end; }
+  .rc-inspector .ui-tabs-line { gap: var(--space-3); }
+  .rc-inventory-search .ui-segmented:nth-of-type(2) { order: 1; }
+}
+@media (pointer: coarse) {
+  :is(.rc-inventory, .rc-inspector, .rc-inventory-form, .rc-mode-picker) :is(.ui-icon-button, .ui-switch, .ui-button, .ui-tab),
+  .rc-inventory-form :is(input:not([type="checkbox"]), select, [aria-label="Browse skill icons"]), .rc-mode-picker button {
+    min-height: 44px;
+  }
+  :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-segment { min-height: 36px; }
+  :is(.rc-inventory, .rc-inspector, .rc-inventory-form, .rc-mode-picker) :is(.ui-icon-button, .ui-switch) {
+    min-width: 44px;
+    justify-content: center;
+  }
+}

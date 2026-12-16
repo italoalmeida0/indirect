@@ -10,6 +10,7 @@ import {
   formatSkillLabel,
   isBaseSkill,
   isGatedSkill,
+  mergeSkillEdits,
   originalUsable,
   pruneUnsatisfiedGatedSkills,
   skillMatchesMode,
@@ -26,6 +27,28 @@ const catalogOf = (over: Record<string, Partial<SkillConfig>>): Record<string, S
   for (const [name, o] of Object.entries(over)) out[name] = { ...base(name), ...o };
   return out;
 };
+
+describe("concurrent composer edits", () => {
+  const catalog = catalogOf({
+    build: { base: true }, talk: { base: true }, review: {}, expired: {}, added: {}, remote: {},
+  });
+  const opened = { skills: ["build", "review", "expired"], usables: { review: "ask" } };
+  const live = { skills: ["build", "review", "remote"], usables: { review: "ask", remote: "deny" } };
+
+  test("picking a base keeps late activations and never restores an expired one", () => {
+    const draft = { skills: ["talk", "expired", "added"], usables: {} };
+    expect(mergeSkillEdits(opened, draft, live, catalog, "talk")).toEqual({
+      skills: ["talk", "added", "remote"], usables: { remote: "deny" },
+    });
+  });
+
+  test("Done preserves a concurrent mode switch and applies only edited overrides", () => {
+    const draft = { skills: ["build", "review", "added"], usables: { review: "yolo" } };
+    expect(mergeSkillEdits(opened, draft, { ...live, skills: ["talk", "review", "remote"] }, catalog)).toEqual({
+      skills: ["talk", "review", "added", "remote"], usables: { review: "yolo", remote: "deny" },
+    });
+  });
+});
 
 describe("effectiveBaseSkills (metadata-driven, zero hardcoded names)", () => {
   test("returns empty list before daemon catalog arrives", () => {

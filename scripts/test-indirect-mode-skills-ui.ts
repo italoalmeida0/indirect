@@ -10,35 +10,11 @@
 // clicks, like a user. Run:
 //   PLAYWRIGHT_MODULE=… CHROMIUM_PATH=… bun scripts/test-indirect-mode-skills-ui.ts
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
-import { readdirSync, readFileSync } from "node:fs";
-import solidPlugin from "../plugins/solid-plugin";
-import iconifyPlugin from "../plugins/iconify-solid-plugin";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serveInventoryFixture } from "./indirect-inventory-fixture";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
-const bundle = await Bun.build({
-  entrypoints: [fileURLToPath(new URL("../test/fixtures/indirect-mode-skills-ui.tsx", import.meta.url))],
-  target: "browser",
-  plugins: [iconifyPlugin, solidPlugin],
-});
-if (!bundle.success) throw new Error(bundle.logs.join("\n"));
-// Inline the built app CSS when present so screenshots render like the app.
-let css = "";
-try {
-  const distDir = fileURLToPath(new URL("../dist/", import.meta.url));
-  const cssFile = readdirSync(distDir).find((f) => f.endsWith(".css"));
-  if (cssFile) css = readFileSync(distDir + cssFile, "utf8");
-} catch {}
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  fetch: (req) =>
-    new URL(req.url).pathname === "/bundle.js"
-      ? new Response(bundle.outputs[0])
-      : new Response(
-          `<html><head><style>${css}</style><style>body{background:#0b0e14}</style></head><body><div id="root"></div><script type="module" src="/bundle.js"></script></body></html>`,
-          { headers: { "Content-Type": "text/html" } },
-        ),
-});
+const server = await serveInventoryFixture("mode-skills");
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
@@ -77,7 +53,7 @@ try {
   assert.equal((await radios()).length, 4, "loaded daemon catalog must show all 4 base skills");
   assert.equal(await page.locator("[data-draft-project]").count(), 1, "project picker must show for an agentic draft");
   assert.equal(await page.getByRole("button", { name: "Agent permissions" }).count(), 1, "ask/yolo selector must be visible for a non-yolo primary");
-  await page.screenshot({ path: "/tmp/mode-skills-loaded.png" });
+  await page.screenshot({ path: join(tmpdir(), "mode-skills-loaded.png") });
 
   // 5+ base skills adapt cleanly into the 2-column grid layout.
   await ev(`a => { a.setOfficial({
@@ -85,10 +61,22 @@ try {
     plan: { name: "plan", description: "Plan", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
     learning: { name: "learning", description: "Learn", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
     talk: { name: "talk", description: "Talk", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
-    architect: { name: "architect", displayName: "Architect", description: "Custom system architect", body: "", enabled: true, base: true, icon: "lucide:compass", usable: "deny", mode: "agentic" },
+    architect: { name: "architect", displayName: "Release Shipper", description: "Custom system architect", body: "", enabled: true, base: true, icon: "lucide:compass", usable: "deny", mode: "agentic" },
   }); }`);
   assert.equal(await page.locator("[data-base-skill-grid]").count(), 1, "5+ base skills must switch to the adaptive 2-column radio grid");
   assert.equal((await radios()).length, 5, "all 5 base skills (including custom) must render");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  const grid = page.locator("[data-base-skill-grid]");
+  const release = grid.getByRole("menuitemradio").filter({ hasText: "Release Shipper" });
+  await release.focus();
+  assert(await release.evaluate((el: HTMLElement) => Array.from(el.querySelectorAll("span")).every(
+    (span) => span.classList.contains("sr-only") || span.scrollWidth <= span.clientWidth + 1,
+  )), "draft title and mode must fit without clipping");
+  await page.keyboard.press("ArrowUp");
+  assert(await grid.locator('[role="menuitemradio"]:focus').count(), "arrow navigation stays inside the grid");
+  await page.screenshot({ path: join(tmpdir(), "mode-skills-mobile.png") });
+  await page.setViewportSize({ width: 1200, height: 800 });
   // Restore 4 base skills for the remaining checks.
   await ev(`a => { a.setOfficial({
     build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
@@ -122,7 +110,7 @@ try {
   await page.getByText("Talk about cats").waitFor();
   assert(await page.getByText("Talk about rust").count() === 1, "Talk view must list every talk session");
   assert(await page.getByText("Build the thing").count() === 0, "agentic sessions must not appear in the Talk view");
-  await page.screenshot({ path: "/tmp/mode-skills-sidebar-talk.png" });
+  await page.screenshot({ path: join(tmpdir(), "mode-skills-sidebar-talk.png") });
   // Persistence: reload lands back on Talk.
   await page.reload();
   await page.waitForFunction(() => (window as any).modeSkillsUI?.options);
@@ -177,7 +165,7 @@ try {
   assert(backToOriginal.length >= 1, "restoring the original usable must still reach the daemon");
   assert(!("usable" in backToOriginal[backToOriginal.length - 1].set.shared), `usable equal to original must be omitted: ${JSON.stringify(backToOriginal[backToOriginal.length - 1])}`);
   assert.equal(await ev(`a => { a.options.syncSkills(["shared"]); return a.options.selectedSkills().join(",") }`), "talk,shared", "mandatory primary in a talk session is talk");
-  await page.screenshot({ path: "/tmp/mode-skills-talk-locked.png" });
+  await page.screenshot({ path: join(tmpdir(), "mode-skills-talk-locked.png") });
 
   // --- Agentic session: talk is hidden, mode locked to agentic ---
   await page.getByRole("button", { name: "Projects", exact: true }).click();
@@ -213,7 +201,7 @@ try {
   await closeModeMenu();
   await page.waitForFunction(() => (window as any).modeSkillsUI.options.selectedSkills().join(",") === "custom");
   assert.equal(await ev(`a => a.options.sessionOptions().mode`), "agentic", "mode must come from the first selected (additional) skill");
-  await page.screenshot({ path: "/tmp/mode-skills-none.png" });
+  await page.screenshot({ path: join(tmpdir(), "mode-skills-none.png") });
 
   // --- ConfirmButton real-Chromium regression: click idle -> enters "confirm"
   // (must survive synchronous focusout when idle button unmounts), Escape/Cancel/

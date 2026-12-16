@@ -637,18 +637,16 @@ function normalizeSkillDetail(raw: any): SkillDetail | null {
     ...(typeof (raw.workspacePath ?? raw.workspace_path) === "string" && (raw.workspacePath ?? raw.workspace_path)
       ? { workspacePath: String(raw.workspacePath ?? raw.workspace_path) }
       : {}),
-    enabled: typeof raw.enabled === "boolean" ? raw.enabled : source === "builtin",
+    enabled: source === "builtin" || raw.enabled === true,
     ...(typeof (raw.parentEnabled ?? raw.parent_enabled) === "boolean"
       ? { parentEnabled: Boolean(raw.parentEnabled ?? raw.parent_enabled) }
       : {}),
     ...(typeof (raw.skillDisabled ?? raw.skill_disabled) === "boolean"
       ? { skillDisabled: Boolean(raw.skillDisabled ?? raw.skill_disabled) }
       : {}),
-    editable: typeof raw.editable === "boolean" ? raw.editable : source === "global",
-    deletable: typeof raw.deletable === "boolean" ? raw.deletable : source === "global",
-    canDisable: typeof (raw.canDisable ?? raw.can_disable) === "boolean"
-      ? Boolean(raw.canDisable ?? raw.can_disable)
-      : source !== "builtin",
+    editable: source === "global" && raw.editable !== false,
+    deletable: source === "global" && raw.deletable !== false,
+    canDisable: source !== "builtin" && scope !== "workspace" && (raw.canDisable ?? raw.can_disable) !== false,
     disableSlashCommand: Boolean(raw.disableSlashCommand ?? raw.disable_slash_command),
     disableModelInvocation: Boolean(raw.disableModelInvocation ?? raw.disable_model_invocation),
     ...(imports ? { imports } : {}),
@@ -698,6 +696,14 @@ export function createPlugins(opts: {
 
   const pendingRpcs = new Map<string, PendingRpc>();
   const pendingToggleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  // A drawer, an editor and a post-mutation refresh can all read the same
+  // detail concurrently. Only the newest request owns its cache and spinner.
+  const detailRequests = new Map<string, string>();
+  function trackDetail(key: string, requestId: string) {
+    detailRequests.set(key, requestId);
+    return () => detailRequests.get(key) === requestId;
+  }
 
   // Short-lived in-flight toggle overlays (never mutating SignalDB directly).
   const [pendingPluginToggles, setPendingPluginToggles] = createSignal<Record<string, boolean>>({});
@@ -887,6 +893,7 @@ export function createPlugins(opts: {
   }
 
   function isSkillSavedEnabled(sk: Pick<SkillConfig, "name" | "source" | "enabled" | "skillDisabled">): boolean {
+    if (sk.source === "builtin") return true;
     const pending = pendingSkillToggles();
     if (sk.name in pending) return pending[sk.name]!;
     if (sk.source === "plugin") return !sk.skillDisabled;
@@ -959,6 +966,8 @@ export function createPlugins(opts: {
       return next;
     });
     const { requestId, promise } = startRpc<PluginDetail | null>();
+    const requestKey = `plugin:${key}`;
+    const current = trackDetail(requestKey, requestId);
     opts.send({
       type: "get_plugin_detail",
       requestId,
@@ -968,16 +977,21 @@ export function createPlugins(opts: {
     });
     try {
       const detail = await promise;
+      if (!current()) return null;
       if (detail) {
         setPluginDetails((prev) => ({ ...prev, [key]: detail }));
       }
       return detail;
     } catch (err) {
+      if (!current()) return null;
       const msg = err instanceof Error ? err.message : "Could not load plugin details";
       setPluginDetailErrors((prev) => ({ ...prev, [key]: msg }));
       return null;
     } finally {
-      setPluginDetailLoading((prev) => ({ ...prev, [key]: false }));
+      if (current()) {
+        detailRequests.delete(requestKey);
+        setPluginDetailLoading((prev) => ({ ...prev, [key]: false }));
+      }
     }
   }
 
@@ -993,6 +1007,8 @@ export function createPlugins(opts: {
       return next;
     });
     const { requestId, promise } = startRpc<McpServerDetail | null>();
+    const requestKey = `mcp:${serverId}`;
+    const current = trackDetail(requestKey, requestId);
     opts.send({
       type: "get_mcp_server_detail",
       requestId,
@@ -1000,6 +1016,7 @@ export function createPlugins(opts: {
     });
     try {
       const detail = await promise;
+      if (!current()) return null;
       if (detail) {
         batch(() => {
           setMcpDetails((prev) => ({ ...prev, [serverId]: detail }));
@@ -1008,11 +1025,15 @@ export function createPlugins(opts: {
       }
       return detail;
     } catch (err) {
+      if (!current()) return null;
       const msg = err instanceof Error ? err.message : "Could not load MCP server details";
       setMcpDetailErrors((prev) => ({ ...prev, [serverId]: msg }));
       return null;
     } finally {
-      setMcpDetailLoading((prev) => ({ ...prev, [serverId]: false }));
+      if (current()) {
+        detailRequests.delete(requestKey);
+        setMcpDetailLoading((prev) => ({ ...prev, [serverId]: false }));
+      }
     }
   }
 
@@ -1113,6 +1134,8 @@ export function createPlugins(opts: {
         return false;
       }
       const key = pluginKeyOf(dir, scope, workspacePath);
+      detailRequests.delete(`plugin:${key}`);
+      setPluginDetailLoading((prev) => ({ ...prev, [key]: false }));
       setPluginDetails((prev) => {
         if (!(key in prev)) return prev;
         const next = { ...prev };
@@ -1408,6 +1431,8 @@ export function createPlugins(opts: {
         return false;
       }
       if (params.serverId) {
+        detailRequests.delete(`mcp:${params.serverId}`);
+        setMcpDetailLoading((prev) => ({ ...prev, [params.serverId!]: false }));
         setMcpDetails((prev) => {
           if (!(params.serverId! in prev)) return prev;
           const next = { ...prev };
@@ -1447,7 +1472,8 @@ export function createPlugins(opts: {
         opts.toast(res.error || "Could not update tool settings", "err");
         return false;
       }
-      void fetchMcpServerDetail(params.serverId, true);
+      // Keep tool controls busy until the updated policy is available.
+      await fetchMcpServerDetail(params.serverId, true);
       return true;
     } catch (err) {
       opts.toast(err instanceof Error ? err.message : "Could not update tool settings", "err");
@@ -1743,6 +1769,8 @@ export function createPlugins(opts: {
       return next;
     });
     const { requestId, promise } = startRpc<SkillDetail | null>();
+    const requestKey = `skill:${key}`;
+    const current = trackDetail(requestKey, requestId);
     opts.send({
       type: "get_skill_detail",
       requestId,
@@ -1751,31 +1779,44 @@ export function createPlugins(opts: {
     });
     try {
       const detail = await promise;
+      if (!current()) return null;
       if (detail) {
         setSkillDetails((prev) => {
           const next = { ...prev, [key]: detail };
           if (detail.name && !detail.loadError) next[`name:${detail.name}`] = detail;
-          if (detail.stem) next[`stem:${detail.stem}`] = detail;
+          // A plugin module's local stem can also belong to a standalone file.
+          if (detail.stem && detail.source !== "plugin") next[`stem:${detail.stem}`] = detail;
           return next;
         });
       }
       return detail;
     } catch (err) {
+      if (!current()) return null;
       const msg = err instanceof Error ? err.message : "Could not load skill details";
       setSkillDetailErrors((prev) => ({ ...prev, [key]: msg }));
       return null;
     } finally {
-      setSkillDetailLoading((prev) => ({ ...prev, [key]: false }));
+      if (current()) {
+        detailRequests.delete(requestKey);
+        setSkillDetailLoading((prev) => ({ ...prev, [key]: false }));
+      }
     }
   }
 
   function invalidateSkillDetailCache(params: { name?: string; stem?: string; pluginDir?: string }) {
+    for (const key of Object.keys(untrack(skillDetailLoading))) {
+      const match = key === `name:${params.name ?? ""}` || key === `stem:${params.stem ?? ""}`;
+      const plugin = params.pluginDir && skillsGetter()[key.slice(5)]?.pluginDir === params.pluginDir;
+      if ((match || plugin) && detailRequests.delete(`skill:${key}`)) {
+        setSkillDetailLoading((prev) => ({ ...prev, [key]: false }));
+      }
+    }
     setSkillDetails((prev) => {
       const next = { ...prev };
       let changed = false;
       for (const [k, d] of Object.entries(prev)) {
         const hitName = Boolean(params.name && (k === `name:${params.name}` || d.name === params.name));
-        const hitStem = Boolean(params.stem && (k === `stem:${params.stem}` || d.stem === params.stem));
+        const hitStem = Boolean(d.source !== "plugin" && params.stem && (k === `stem:${params.stem}` || d.stem === params.stem));
         const hitPlugin = Boolean(params.pluginDir && d.pluginDir === params.pluginDir);
         if (hitName || hitStem || hitPlugin) {
           delete next[k];
@@ -1792,7 +1833,7 @@ export function createPlugins(opts: {
     if (params.stem && cached[`stem:${params.stem}`]) return true;
     for (const d of Object.values(cached)) {
       if (params.name && d.name === params.name) return true;
-      if (params.stem && d.stem === params.stem) return true;
+      if (params.stem && d.source !== "plugin" && d.stem === params.stem) return true;
     }
     return false;
   }
@@ -1892,6 +1933,8 @@ export function createPlugins(opts: {
 
   async function deleteSkill(params: { name?: string; stem?: string }): Promise<boolean> {
     if (!requireOnline()) return false;
+    const skill = params.name ? skillsGetter()[params.name] : undefined;
+    if (skill && (skill.source === "builtin" || skill.source === "plugin" || skill.deletable === false)) return false;
     const { requestId, promise } = startRpc<SkillActionOutcome>();
     opts.send({
       type: "skill_delete",
@@ -1917,6 +1960,9 @@ export function createPlugins(opts: {
 
   async function setSkillEnabled(name: string, enabled: boolean): Promise<boolean> {
     if (!requireOnline()) return false;
+    const skill = skillsGetter()[name];
+    if (skill?.source === "builtin" || skill?.canDisable === false || skill?.scope === "workspace") return false;
+    if (isSkillToggling(name) || (skill?.pluginDir && isPluginSkillsBusy(skill.pluginDir))) return false;
     clearToggleTimer(`skill:${name}`);
     setPendingSkillToggles((prev) => ({ ...prev, [name]: enabled }));
     pendingToggleTimers.set(
@@ -1949,9 +1995,7 @@ export function createPlugins(opts: {
       const sk = skillsGetter()[name];
       if (sk?.pluginDir) {
         const match = opts.plugins().find(
-          (pl) =>
-            pl.dir === sk.pluginDir &&
-            (!sk.workspacePath || pl.workspacePath === sk.workspacePath),
+          (pl) => pl.dir === sk.pluginDir && (pl.workspacePath ?? "") === (sk.workspacePath ?? ""),
         );
         if (match) {
           const pk = pluginKeyOf(match.dir, match.scope, match.workspacePath);
@@ -1970,7 +2014,8 @@ export function createPlugins(opts: {
 
   async function setPluginSkillsEnabledAll(pluginDir: string, enabled: boolean): Promise<boolean> {
     if (!requireOnline()) return false;
-    if (pluginSkillsBusy()[pluginDir]) return false;
+    if (isPluginSkillsBusy(pluginDir)) return false;
+    if (Object.values(skillsGetter()).some((sk) => sk.pluginDir === pluginDir && isSkillToggling(sk.name))) return false;
     setPluginSkillsBusy((prev) => ({ ...prev, [pluginDir]: true }));
     const { requestId, promise } = startRpc<SkillActionOutcome>();
     opts.send({
@@ -2186,6 +2231,7 @@ export function createPlugins(opts: {
   }
 
   function onDisconnected() {
+    detailRequests.clear();
     for (const entry of pendingRpcs.values()) {
       clearTimeout(entry.timer);
       entry.reject(new Error("Host disconnected"));
@@ -2216,6 +2262,7 @@ export function createPlugins(opts: {
   }
 
   function reset() {
+    detailRequests.clear();
     for (const entry of pendingRpcs.values()) {
       clearTimeout(entry.timer);
       entry.reject(new Error("Host changed"));
@@ -2252,6 +2299,7 @@ export function createPlugins(opts: {
   }
 
   onCleanup(() => {
+    detailRequests.clear();
     for (const entry of pendingRpcs.values()) clearTimeout(entry.timer);
     pendingRpcs.clear();
     for (const timer of pendingToggleTimers.values()) clearTimeout(timer);

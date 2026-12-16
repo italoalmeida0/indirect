@@ -1,5 +1,6 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
+import { pushLayer } from "../../../ds/primitives/layers";
 import { Collapse } from "../../../ds/components/overlay";
 import { press } from "../../../ds/motion/press";
 import { SkillIcon } from "../SkillIcon";
@@ -23,6 +24,38 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [category, setCategory] = createSignal<"all" | SkillIconCategory>("all");
+
+  let trigger!: HTMLButtonElement;
+  let search: HTMLInputElement | undefined;
+  let panel: HTMLDivElement | undefined;
+  const close = () => {
+    setOpen(false);
+    trigger.focus({ preventScroll: true });
+  };
+  createEffect(() => {
+    if (!open()) return;
+    const frame = requestAnimationFrame(() => {
+      search?.focus({ preventScroll: true });
+      if (trigger.getBoundingClientRect().bottom > window.innerHeight / 2) {
+        trigger.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+    });
+    const release = pushLayer({
+      kind: "popover",
+      contains: (node) => trigger.contains(node) || Boolean(panel?.contains(node)),
+      onOutside: () => setOpen(false),
+      onEscape: () => {
+        if (query()) {
+          setQuery("");
+          search?.focus();
+        } else close();
+      },
+    });
+    onCleanup(() => {
+      cancelAnimationFrame(frame);
+      release();
+    });
+  });
 
   const inspected = createMemo(() => inspectSkillIcon(props.value, Boolean(props.isBase)));
   const selectedOption = createMemo(() => {
@@ -52,14 +85,14 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
       <div class="flex items-center gap-2 flex-wrap">
         <button
           type="button"
-          ref={press}
+          ref={(el) => { trigger = el; press(el); }}
           disabled={props.disabled}
           aria-expanded={open()}
           aria-label="Browse skill icons"
           onClick={() => setOpen((v) => !v)}
           class="inline-flex h-8 items-center gap-2 rounded-control border border-border-strong bg-surface px-2.5 text-xs text-fg hover:bg-surface-subtle transition-colors cursor-pointer disabled:opacity-45 shrink-0"
         >
-          <span class="inline-flex h-5 w-5 items-center justify-center rounded border border-border-subtle bg-surface-subtle text-accent shrink-0">
+          <span class="inline-flex items-center justify-center text-accent shrink-0">
             <SkillIcon icon={props.value} isBase={props.isBase} size={13} />
           </span>
           <span class="truncate max-w-28 font-medium">
@@ -88,7 +121,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
             ref={press}
             disabled={props.disabled}
             onClick={() => props.onChange("")}
-            class="ui-icon-button h-8 w-8 rounded-control border border-border bg-surface text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45 shrink-0"
+            class="ui-icon-button h-8 w-8 text-fg-muted hover:text-fg"
             aria-label="Clear custom icon"
             data-rc-tip="Reset to default icon"
           >
@@ -106,7 +139,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
           <Iconify icon="lucide:circle-alert" size={12} class="shrink-0" />
           <span>
             {inspected().normalized
-              ? `"${inspected().normalized}" is not in the bundled offline icon set — the fallback icon (${defaultHint()}) will be displayed.`
+              ? `“${inspected().normalized}” is unavailable offline. Using ${defaultHint()}.`
               : "Invalid icon name. Use lowercase Lucide format such as lucide:rocket or rocket."}
           </span>
         </p>
@@ -115,21 +148,21 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
       <Collapse open={open()}>
         <div
           data-skill-icon-picker
-          class="rounded-panel border border-border bg-surface-subtle p-2.5 space-y-2"
+          ref={panel}
+          class="rounded-panel bg-surface-subtle p-3 space-y-2"
         >
           <div class="flex items-center gap-2 rounded-control border border-border bg-surface px-2.5 py-1.5 focus-within:border-accent transition-colors">
             <Iconify icon="lucide:search" size={13} class="shrink-0 text-fg-muted" />
             <input
+              ref={search}
               type="text"
               aria-label="Search bundled skill icons"
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
               onKeyDown={(e) => {
-                if (e.key === "Escape") {
+                if (e.key === "Enter" || e.key === "ArrowDown") {
                   e.preventDefault();
-                  e.stopPropagation();
-                  if (query()) setQuery("");
-                  else setOpen(false);
+                  panel?.querySelector<HTMLButtonElement>("[data-icon-option]")?.focus();
                 }
               }}
               placeholder="Search icons (hammer, shield, bug, database…)"
@@ -157,10 +190,9 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
                     ref={press}
                     aria-pressed={active()}
                     onClick={() => setCategory(cat.id)}
-                    class={`rounded-inner border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
-                      active()
-                        ? "border-accent bg-accent-subtle text-accent"
-                        : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
+                    disabled={props.disabled}
+                    class={`rounded-lg px-2 py-1 text-2xs font-medium transition-colors cursor-pointer ${
+                      active() ? "bg-accent-subtle text-accent" : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
                     }`}
                   >
                     {cat.label}
@@ -178,7 +210,20 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
               </p>
             }
           >
-            <div class="grid grid-cols-6 sm:grid-cols-9 gap-1 max-h-44 overflow-y-auto overscroll-contain pr-0.5">
+            <div
+              class="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1 max-h-48 overflow-y-auto overscroll-contain"
+              onKeyDown={(e) => {
+                if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+                const options = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-icon-option]"));
+                const index = options.indexOf(e.target as HTMLButtonElement);
+                if (index < 0) return;
+                const columns = getComputedStyle(e.currentTarget).gridTemplateColumns.split(" ").length;
+                const delta = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : e.key === "ArrowDown" ? columns : -columns;
+                const next = e.key === "Home" ? 0 : e.key === "End" ? options.length - 1 : index + delta;
+                e.preventDefault();
+                options[next]?.focus();
+              }}
+            >
               <For each={filteredIcons()}>
                 {(opt) => {
                   const active = () => inspected().normalized === opt.id;
@@ -186,20 +231,21 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
                     <button
                       type="button"
                       ref={press}
+                      disabled={props.disabled}
+                      data-icon-option
+                      tabIndex={opt === filteredIcons()[0] ? 0 : -1}
                       aria-pressed={active()}
                       aria-label={opt.label}
                       data-rc-tip={`${opt.label} (${opt.id})`}
                       onClick={() => {
                         props.onChange(opt.id);
-                        setOpen(false);
+                        close();
                       }}
-                      class={`flex h-8 w-full items-center justify-center rounded-lg border transition-colors cursor-pointer ${
-                        active()
-                          ? "border-accent bg-accent-subtle text-accent"
-                          : "border-transparent bg-surface text-fg-secondary hover:border-border hover:bg-surface-muted hover:text-fg"
+                      class={`flex h-11 w-full items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                        active() ? "bg-accent-subtle text-accent" : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
                       }`}
                     >
-                      <Iconify icon={opt.id} size={15} />
+                      <Iconify icon={opt.id} size={17} />
                     </button>
                   );
                 }}

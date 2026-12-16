@@ -539,6 +539,7 @@ export interface McpServerDetail {
 
 export interface PluginsRouteState {
   tab: "plugins" | "mcps" | "skills" | "add";
+  pluginTab?: "skills" | "mcps";
   addKind?: "plugin" | "mcp" | "skill";
   pluginDir?: string;
   pluginScope?: PluginScope;

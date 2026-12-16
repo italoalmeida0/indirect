@@ -1,12 +1,14 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
+import { InventorySearch, InventoryStatus } from "./Inventory";
 import { Alert, Badge, Checkbox, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse, ConfirmButton, Drawer } from "../../../ds/components/overlay";
 import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession, useUI } from "../../ctx";
-import type { McpServerStatus, McpToolSpec, PluginScope } from "../../types";
+import { setToolEnabled, setToolsEager } from "../../utils/mcpPolicy";
+import type { McpServerStatus, PluginScope } from "../../types";
 import { timeAgo } from "../../utils/format";
 import { RadialSpokeSpinner } from "../LiveIndicators";
 import { TarnavMarkdown } from "../TarnavMarkdown";
@@ -136,6 +138,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
       tab: prev.tab,
       ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: back.dir,
+      pluginTab: "mcps",
       pluginScope: back.scope,
       pluginWorkspacePath: back.workspacePath,
     }));
@@ -213,69 +216,36 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
   const lazyCount = createMemo(() => tools().filter((t) => t.enabled && !t.appOnly && !t.eager).length);
 
   const commitToolPolicy = async (
-    nextTools: McpToolSpec[],
-    policyOpts?: { enabledTools?: string[]; clearEnabledTools?: boolean },
+    changes: Omit<Parameters<typeof p.updateMcpToolPolicy>[0], "serverId">,
   ) => {
     if (!serverId() || policyBusy()) return;
     setPolicyBusy(true);
     try {
-      const serverDefaultEager = Boolean(detail()?.defaultEager);
-      const disabledTools = nextTools.filter((t) => !t.enabled).map((t) => t.name);
-      const toolsMap: Record<string, { eager?: boolean; background?: "off" | "always" }> = {};
-      for (const t of nextTools) {
-        const needsExplicitEager = t.eager !== serverDefaultEager;
-        if (needsExplicitEager || t.background === "always") {
-          toolsMap[t.name] = {
-            ...(needsExplicitEager ? { eager: t.eager } : {}),
-            ...(t.background === "always" ? { background: "always" } : {}),
-          };
-        }
-      }
-      await p.updateMcpToolPolicy({
-        serverId: serverId(),
-        ...(policyOpts?.enabledTools !== undefined ? { enabledTools: policyOpts.enabledTools } : {}),
-        ...(policyOpts?.clearEnabledTools ? { clearEnabledTools: true } : {}),
-        disabledTools,
-        tools: toolsMap,
-      });
+      await p.updateMcpToolPolicy({ serverId: serverId(), ...changes });
     } finally {
       setPolicyBusy(false);
     }
   };
 
-  const toggleToolEnabled = (toolName: string, nextEnabled: boolean) => {
-    const next = tools().map((t) =>
-      t.name === toolName ? { ...t, enabled: nextEnabled } : t,
-    );
-    const prevAllow = detail()?.enabledTools ?? [];
-    if (prevAllow.length > 0) {
-      const nextAllow = nextEnabled
-        ? Array.from(new Set([...prevAllow, toolName]))
-        : prevAllow.filter((n) => n !== toolName);
-      void commitToolPolicy(next, {
-        enabledTools: nextAllow,
-        ...(nextAllow.length === 0 ? { clearEnabledTools: true } : {}),
-      });
-      return;
-    }
-    void commitToolPolicy(next);
+  const toggleToolEnabled = (name: string, enabled: boolean) => {
+    const current = detail();
+    if (current) void commitToolPolicy(setToolEnabled(current, name, enabled));
   };
 
-  const toggleToolEager = (toolName: string) => {
-    const next = tools().map((t) =>
-      t.name === toolName ? { ...t, eager: !t.eager } : t,
-    );
-    void commitToolPolicy(next);
+  const toggleToolEager = (name: string) => {
+    const current = detail();
+    const tool = tools().find((t) => t.name === name);
+    if (current && tool) void commitToolPolicy(setToolsEager(current, [name], !tool.eager));
   };
 
   const enableAllTools = () => {
-    const next = tools().map((t) => ({ ...t, enabled: true }));
-    void commitToolPolicy(next, { enabledTools: [], clearEnabledTools: true });
+    void commitToolPolicy({ enabledTools: [], clearEnabledTools: true, disabledTools: [] });
   };
 
   const setAllLazy = () => {
-    const next = tools().map((t) => ({ ...t, eager: false }));
-    void commitToolPolicy(next);
+    const current = detail();
+    const names = tools().filter((t) => !t.appOnly && t.eager).map((t) => t.name);
+    if (current && names.length) void commitToolPolicy(setToolsEager(current, names, false));
   };
 
   return (
@@ -284,10 +254,10 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
       onClose={() => (backToPlugin() ? goBackToPlugin() : closeDrawer())}
       side="right"
       label={`MCP server details: ${name()}`}
-      class="!w-full sm:!w-[36rem] lg:!w-[42rem]"
+      class="rc-inspector !w-full sm:!w-[36rem] lg:!w-[42rem]"
     >
       {/* Sticky header */}
-      <div class="shrink-0 border-b border-border bg-surface-raised px-4 py-3.5 space-y-2.5">
+      <div class="rc-inspector-heading space-y-3">
         <Show when={backToPlugin()}>
           {(back) => (
             <button
@@ -303,9 +273,10 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
         </Show>
 
         <div class="flex items-start justify-between gap-3 min-w-0">
+          <Iconify icon="lucide:plug" size={20} class="mt-1.5 mx-1 shrink-0 text-fg-secondary" />
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="font-mono text-sm font-medium text-fg truncate">{name()}</span>
+              <span class="font-mono text-base font-medium text-fg [overflow-wrap:anywhere]">{name()}</span>
               <Show
                 when={status() !== "initializing"}
                 fallback={
@@ -316,13 +287,11 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                 }
               >
                 <span class="inline-flex" data-rc-tip={badge().tip}>
-                  <Badge dot size="sm" tone={badge().tone}>
-                    {badge().label}
-                  </Badge>
+                  <InventoryStatus tone={badge().tone}>{badge().label}</InventoryStatus>
                 </span>
               </Show>
             </div>
-            <div class="mt-1 flex items-center gap-2 flex-wrap text-2xs text-fg-muted">
+            <div class="mt-1 flex items-center gap-x-2 gap-y-0.5 flex-wrap text-xs text-fg-muted [overflow-wrap:anywhere]">
               <span class="inline-flex items-center gap-1">
                 <Show
                   when={transport() === "streamable-http"}
@@ -341,8 +310,8 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                     : "Global server"}
               </span>
               <Show when={detail()?.url || summary()?.urlHost || summary()?.commandSummary}>
-                <span class="font-mono truncate max-w-64">
-                  · {detail()?.url || summary()?.urlHost || summary()?.commandSummary}
+                <span class="basis-full font-mono text-2xs [overflow-wrap:anywhere]">
+                  {detail()?.url || summary()?.urlHost || summary()?.commandSummary}
                 </span>
               </Show>
             </div>
@@ -375,7 +344,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <div class="flex items-center gap-1.5 flex-wrap">
             <Button
-              variant="secondary"
+              variant="ghost"
               size="xs"
               loading={refreshing()}
               disabled={!props.hostOnline() || !enabled() || Boolean(toggleBlockedReason())}
@@ -386,7 +355,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
             </Button>
             <Show when={isStandalone() && summary()}>
               <Button
-                variant="secondary"
+                variant="ghost"
                 size="xs"
                 disabled={!props.hostOnline()}
                 onClick={() => p.openEditMcpModal(summary()!)}
@@ -409,7 +378,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
             </Show>
             <Show when={authStatus() === "authed"}>
               <Button
-                variant="danger"
+                variant="ghost"
                 size="xs"
                 disabled={!props.hostOnline()}
                 onClick={() => void p.signOutMcpOAuth(serverId())}
@@ -441,7 +410,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
       </div>
 
       {/* Scrollable body */}
-      <div class="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
+      <div class="rc-inspector-body space-y-5">
         {/* Active OAuth flow banner */}
         <Show when={oauthState()}>
           {(oa) => (
@@ -537,6 +506,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
         {/* Variables setup for BOTH plugin-backed and standalone MCP servers */}
         <Show when={variables().length > 0}>
           <PluginVariablesForm
+            identity={serverId()}
             variables={variables()}
             hostOnline={props.hostOnline}
             autoDisabledForSetup={status() === "setup_needed"}
@@ -576,7 +546,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
         {/* Server instructions */}
         <Show when={detail()?.instructions}>
           {(instr) => (
-            <div class="rounded-panel border border-border bg-surface overflow-hidden">
+            <div class="rounded-panel bg-surface overflow-hidden">
               <button
                 type="button"
                 onClick={() => setInstructionsOpen((v) => !v)}
@@ -606,7 +576,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
 
         {/* Inspector tabs */}
         <div class="space-y-3">
-          <div class="border-b border-border">
+          <div data-no-drag>
             <Tabs
               id="rc-mcp-detail-tabs"
               variant="line"
@@ -623,40 +593,33 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
 
           <TabPanel id="rc-mcp-detail-tabs" value="tools" active={innerTab()}>
             <div class="space-y-2.5">
-              <div class="flex items-center justify-between gap-2 flex-wrap">
-                <div class="flex items-center gap-2 rounded-control border border-border-strong bg-surface px-2.5 py-1 flex-1 min-w-44 focus-within:border-accent">
-                  <Iconify icon="lucide:search" size={13} class="text-fg-muted shrink-0" />
-                  <input
-                    type="text"
-                    aria-label="Filter discovered tools"
-                    value={toolFilter()}
-                    onInput={(e) => setToolFilter(e.currentTarget.value)}
-                    placeholder="Filter tools…"
-                    class="min-w-0 flex-1 bg-transparent text-xs text-fg placeholder:text-fg-muted focus:outline-none"
-                  />
-                </div>
-                <div class="flex items-center gap-1.5 shrink-0">
-                  <span class="text-2xs text-fg-muted tabular-nums">
-                    {eagerCount()} eager · {lazyCount()} lazy
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    disabled={!props.hostOnline() || policyBusy() || tools().length === 0}
-                    onClick={enableAllTools}
-                  >
-                    Enable all
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    disabled={!props.hostOnline() || policyBusy() || eagerCount() === 0}
-                    onClick={setAllLazy}
-                  >
-                    All lazy
-                  </Button>
-                </div>
-              </div>
+              <InventorySearch
+                label="Filter discovered tools"
+                placeholder="Filter tools…"
+                clearLabel="Clear tool search"
+                value={toolFilter()}
+                onChange={setToolFilter}
+              >
+                <span class="text-2xs text-fg-muted tabular-nums">
+                  {eagerCount()} eager · {lazyCount()} lazy
+                </span>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={!props.hostOnline() || policyBusy() || tools().length === 0}
+                  onClick={enableAllTools}
+                >
+                  Enable all
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={!props.hostOnline() || policyBusy() || eagerCount() === 0}
+                  onClick={setAllLazy}
+                >
+                  All lazy
+                </Button>
+              </InventorySearch>
 
               <Show
                 when={filteredTools().length > 0}
@@ -705,21 +668,13 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                   {tool.name}
                                 </span>
                                 <Show when={tool.background === "always"}>
-                                  <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-muted">
+                                  <span class="font-mono text-2xs text-fg-muted">
                                     bg
                                   </span>
                                 </Show>
                                 <Show when={tool.hasUI}>
-                                  <span class="rounded-inner border border-accent/30 bg-accent-subtle px-1.5 py-px text-2xs text-accent">
+                                  <span class="text-2xs text-accent">
                                     UI
-                                  </span>
-                                </Show>
-                                <Show when={tool.appOnly}>
-                                  <span
-                                    class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px text-2xs text-fg-muted"
-                                    data-rc-tip="Exposed only to MCP app UIs, not to the model"
-                                  >
-                                    App only
                                   </span>
                                 </Show>
                               </div>
@@ -747,10 +702,12 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                       ? "Eager: full schema sent in every turn prompt. Click for Lazy."
                                       : "Lazy: schema read on demand to save context tokens. Click for Eager."
                                 }
-                                class={`rounded-inner border px-2 py-0.5 font-mono text-2xs font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                                aria-description={tool.appOnly ? `${tool.name} is app only` : `Eager loading for ${tool.name}`}
+                                aria-pressed={tool.eager && !tool.appOnly}
+                                class={`rounded-lg px-2 py-1 text-2xs font-medium transition-colors cursor-pointer disabled:opacity-45 ${
                                   tool.eager && !tool.appOnly
-                                    ? "border-accent/35 bg-accent-subtle text-accent"
-                                    : "border-border bg-surface-subtle text-fg-muted hover:text-fg"
+                                    ? "bg-accent-subtle text-accent"
+                                    : "bg-surface-subtle text-fg-muted hover:text-fg"
                                 }`}
                               >
                                 {tool.appOnly ? "App only" : tool.eager ? "Eager" : "Lazy"}
@@ -765,6 +722,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                 }
                                 class="ui-icon-button h-6 w-6 rounded-md text-fg-muted hover:text-fg"
                                 aria-label={`Inspect schema for ${tool.name}`}
+                                aria-expanded={isExpanded()}
                               >
                                 <Iconify
                                   icon="lucide:chevron-right"
@@ -818,7 +776,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                   </Show>
                                 }
                               >
-                                <div class="rounded-lg border border-border bg-surface divide-y divide-border-subtle">
+                              <div class="divide-y divide-border-subtle">
                                   <For each={propRows()}>
                                     {(pr) => (
                                       <div class="px-2.5 py-1.5 text-2xs space-y-0.5">
@@ -866,7 +824,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                       <div class="flex items-center justify-between gap-2">
                         <span class="font-mono text-fg truncate">{res.uri}</span>
                         <Show when={res.mimeType}>
-                          <span class="shrink-0 rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-muted">
+                          <span class="shrink-0 font-mono text-2xs text-fg-muted">
                             {res.mimeType}
                           </span>
                         </Show>
@@ -886,7 +844,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
 
           <TabPanel id="rc-mcp-detail-tabs" value="diagnostics" active={innerTab()}>
             <div class="space-y-3">
-              <div class="rounded-panel border border-border bg-surface divide-y divide-border-subtle text-xs">
+              <div class="rc-inspector-facts divide-y divide-border-subtle text-xs">
                 <div class="flex items-center justify-between gap-2 px-3 py-2">
                   <span class="text-fg-muted">Status</span>
                   <span class="font-mono text-fg">{status()}</span>

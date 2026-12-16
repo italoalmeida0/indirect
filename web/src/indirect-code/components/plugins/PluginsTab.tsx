@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Badge, EmptyState, Switch } from "../../../ds/components/controls";
+import { InventorySearch, InventoryStatus } from "./Inventory";
+import { EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
@@ -67,23 +68,17 @@ function PluginCard(props: {
   return (
     <article
       data-plugin-card={props.plugin.dir}
-      class="group rounded-panel border border-border bg-surface hover:border-border-strong transition-colors flex flex-col overflow-hidden"
+      class="group relative min-w-0 rounded-panel border border-border bg-surface transition-colors hover:bg-surface-subtle focus-within:border-border-strong"
     >
-      <div
+      <button
+        type="button"
         role="button"
-        tabIndex={0}
+        aria-label={`Inspect ${props.plugin.displayName || props.plugin.name}`}
         onClick={() => props.onOpen(false)}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            props.onOpen(false);
-          }
-        }}
-        class="flex flex-1 flex-col gap-2.5 p-3.5 text-left cursor-pointer focus-visible:outline-none"
+        class="flex w-full h-full flex-col gap-3 p-4 text-left cursor-pointer rounded-panel"
       >
-        <div class="flex items-start gap-2.5 min-w-0">
-          <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-subtle overflow-hidden">
+        <div class="flex items-center gap-3 w-full min-w-0 pr-12">
+          <div class="flex size-7 shrink-0 items-center justify-center">
             <Show
               when={logoUrl()}
               fallback={
@@ -101,53 +96,35 @@ function PluginCard(props: {
           </div>
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5 min-w-0">
-              <span class="truncate text-[13px] font-medium text-fg">
+              <span class="text-sm font-medium text-fg [overflow-wrap:anywhere]">
                 {props.plugin.displayName || props.plugin.name}
               </span>
               <Show when={props.plugin.version}>
-                <span class="shrink-0 font-mono text-2xs text-fg-muted">
+                <span class="min-w-0 truncate font-mono text-2xs text-fg-muted">
                   v{props.plugin.version}
                 </span>
               </Show>
             </div>
-            <p class="truncate text-2xs text-fg-muted mt-0.5">
-              {props.plugin.isBuiltin
-                ? "Built-in"
-                : props.plugin.author
-                  ? `by ${props.plugin.author}`
-                  : props.plugin.dir}
-            </p>
-          </div>
-          <div
-            class="shrink-0 pt-0.5"
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-          >
-            <Switch
-              checked={enabled()}
-              disabled={
-                !props.hostOnline() ||
-                toggling() ||
-                props.plugin.status === "error" ||
-                props.plugin.status === "trust_required" ||
-                props.plugin.status === "reapproval_required"
-              }
-              ariaLabel={`Toggle ${props.plugin.displayName || props.plugin.name}`}
-              onChange={handleToggle}
-            />
+            <Show when={props.plugin.isBuiltin || props.plugin.author || props.plugin.dir !== (props.plugin.displayName || props.plugin.name)}>
+              <p class="text-2xs text-fg-muted mt-0.5 [overflow-wrap:anywhere]">
+                {props.plugin.isBuiltin ? "Built-in" : props.plugin.author ? `by ${props.plugin.author}` : props.plugin.dir}
+              </p>
+            </Show>
           </div>
         </div>
 
         <Show when={props.plugin.description}>
-          <p class="text-xs text-fg-secondary line-clamp-2 leading-relaxed">
+          <p class="text-xs text-fg-secondary line-clamp-2 leading-relaxed [overflow-wrap:anywhere]">
             {props.plugin.description}
           </p>
         </Show>
 
-        <div class="mt-auto pt-1 flex items-center justify-between gap-2 flex-wrap">
-          <Badge dot size="sm" tone={badge().tone}>
-            {badge().label}
-          </Badge>
+        <div class="mt-auto flex w-full items-center justify-between gap-2 flex-wrap">
+          <InventoryStatus tone={badge().tone}>
+            {props.plugin.status === "error" && props.plugin.errorCount > 0
+              ? `${props.plugin.errorCount} ${props.plugin.errorCount === 1 ? "error" : "errors"}`
+              : badge().label}
+          </InventoryStatus>
           <div class="flex items-center gap-2 text-2xs text-fg-muted tabular-nums flex-wrap">
             <Show when={props.plugin.counts.mcps > 0}>
               <span class="inline-flex items-center gap-1">
@@ -182,7 +159,7 @@ function PluginCard(props: {
                 </span>
               </span>
             </Show>
-            <Show when={props.plugin.errorCount > 0}>
+            <Show when={props.plugin.status !== "error" && props.plugin.errorCount > 0}>
               <span class="inline-flex items-center gap-1 text-danger">
                 <Iconify icon="lucide:circle-alert" size={11} class="shrink-0" />
                 <span>
@@ -193,6 +170,20 @@ function PluginCard(props: {
             </Show>
           </div>
         </div>
+      </button>
+      <div class="absolute top-3.5 right-3">
+        <Switch
+          checked={enabled()}
+          disabled={
+            !props.hostOnline() ||
+            toggling() ||
+            props.plugin.status === "error" ||
+            props.plugin.status === "trust_required" ||
+            props.plugin.status === "reapproval_required"
+          }
+          ariaLabel={`Toggle ${props.plugin.displayName || props.plugin.name}`}
+          onChange={handleToggle}
+        />
       </div>
     </article>
   );
@@ -223,7 +214,7 @@ export function PluginsTab(props: {
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
     const sc = scopeFilter();
-    const onlyIssues = props.attentionOnly();
+    const onlyIssues = props.attentionOnly() && issuesTotal() > 0;
     return p.plugins().filter((item) => {
       if (sc !== "all" && item.scope !== sc) return false;
       if (onlyIssues && !needsAttention(item)) return false;
@@ -352,9 +343,7 @@ export function PluginsTab(props: {
                   Workspace
                   <span class="text-fg-muted font-normal"> · {group.label}</span>
                 </h3>
-                <Badge
-                  dot
-                  size="sm"
+                <InventoryStatus
                   tone={isTrusted() ? "success" : "warning"}
                 >
                   {isTrusted()
@@ -362,7 +351,7 @@ export function PluginsTab(props: {
                     : needsReapproval()
                       ? "Re-approval needed"
                       : "Restricted"}
-                </Badge>
+                </InventoryStatus>
               </div>
               <Show when={canManageTrust()}>
                 <Button
@@ -380,7 +369,7 @@ export function PluginsTab(props: {
                 </Button>
               </Show>
             </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
               <For each={group.items}>
                 {(item) => (
                   <PluginCard
@@ -399,69 +388,43 @@ export function PluginsTab(props: {
 
   return (
     <div class="space-y-4">
-      {/* Unified search & filter card */}
-      <div class="rounded-panel border border-border-strong bg-surface overflow-hidden focus-within:border-accent transition-colors">
-        <div class="flex items-center gap-2.5 px-3.5 py-2.5">
-          <Iconify icon="lucide:search" size={15} class="shrink-0 text-fg-muted" />
-          <input
-            type="text"
-            aria-label="Search installed plugins"
-            placeholder="Search plugins by name, description, or keyword…"
-            value={query()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query()) {
-                e.preventDefault();
-                e.stopPropagation();
-                setQuery("");
-              }
-            }}
-            class="min-w-0 flex-1 bg-transparent text-[13px] text-fg placeholder:text-fg-muted focus:outline-none"
-          />
-          <Show when={query().length > 0}>
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              class="ui-icon-button ui-icon-button-xs shrink-0 rounded-lg"
-              aria-label="Clear plugin search"
-              data-rc-tip="Clear search"
-            >
-              <Iconify icon="lucide:x" size={13} />
-            </button>
-          </Show>
-        </div>
-        <div class="flex items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle px-3.5 py-2 flex-wrap">
-          <SegmentedControl
-            size="sm"
-            label="Filter plugins by scope"
-            value={scopeFilter()}
-            onChange={setScopeFilter}
-            options={scopeOptions()}
-          />
-          <Show when={issuesTotal() > 0}>
-            <button
-              type="button"
-              ref={press}
-              aria-pressed={props.attentionOnly()}
-              onClick={() => props.setAttentionOnly(!props.attentionOnly())}
-              class={`inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 text-2xs font-medium transition-colors cursor-pointer ${
-                props.attentionOnly()
-                  ? "border-warning/40 bg-warning-subtle text-warning"
-                  : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
-              }`}
-            >
-              <Iconify icon="lucide:triangle-alert" size={12} class="shrink-0" />
-              <span>Needs attention ({issuesTotal()})</span>
-            </button>
-          </Show>
-        </div>
-      </div>
+      <InventorySearch
+        label="Search installed plugins"
+        placeholder="Search by name, description, or keyword…"
+        clearLabel="Clear plugin search"
+        value={query()}
+        onChange={setQuery}
+      >
+        <SegmentedControl
+          size="sm"
+          label="Filter plugins by scope"
+          value={scopeFilter()}
+          onChange={setScopeFilter}
+          options={scopeOptions()}
+        />
+        <Show when={issuesTotal() > 0}>
+          <button
+            type="button"
+            ref={press}
+            aria-pressed={props.attentionOnly()}
+            onClick={() => props.setAttentionOnly(!props.attentionOnly())}
+            class={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition-colors cursor-pointer ${
+              props.attentionOnly()
+                ? "bg-warning-subtle text-warning"
+                : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
+            }`}
+          >
+            <Iconify icon="lucide:triangle-alert" size={12} class="shrink-0" />
+            <span>Needs attention ({issuesTotal()})</span>
+          </button>
+        </Show>
+      </InventorySearch>
 
       {/* Empty state */}
       <Show
         when={filtered().length > 0}
         fallback={
-          <div class="rounded-panel border border-border bg-surface py-10 px-4">
+          <div class="py-10 px-4">
             <EmptyState
               icon={query().trim() || props.attentionOnly() ? "lucide:search-x" : "lucide:puzzle"}
               title={
@@ -499,7 +462,7 @@ export function PluginsTab(props: {
             <Show
               when={showWorkspaceGroups()}
               fallback={
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
                   <For each={filtered()}>
                     {(item) => (
                       <PluginCard
@@ -525,11 +488,11 @@ export function PluginsTab(props: {
               <section class="space-y-2.5">
                 <div class="flex items-center justify-between gap-2 px-0.5">
                   <h3 class="text-xs font-medium text-fg">Global</h3>
-                  <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                  <span class="text-2xs text-fg-muted tabular-nums">
                     {globalPlugins().length}
                   </span>
                 </div>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
                   <For each={globalPlugins()}>
                     {(item) => (
                       <PluginCard
@@ -548,11 +511,11 @@ export function PluginsTab(props: {
               <section class="space-y-2.5">
                 <div class="flex items-center justify-between gap-2 px-0.5">
                   <h3 class="text-xs font-medium text-fg">Built-in</h3>
-                  <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                  <span class="text-2xs text-fg-muted tabular-nums">
                     {builtinPlugins().length}
                   </span>
                 </div>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
                   <For each={builtinPlugins()}>
                     {(item) => (
                       <PluginCard

@@ -196,7 +196,7 @@ export function PluginsView() {
           item.status === "trust_required" ||
           item.status === "reapproval_required" ||
           item.status === "warning" ||
-          item.errorCount > 0,
+          item.errorCount > 0 || item.warningCount > 0,
       ).length,
   );
   const mcpAttentionCount = createMemo(
@@ -227,7 +227,19 @@ export function PluginsView() {
       totalSkills === 0
         ? "No skills"
         : `${enabledSkillCount()} of ${totalSkills} ${totalSkills === 1 ? "skill" : "skills"} enabled`;
-    return `${pluginPart} · ${mcpPart} · ${skillPart}`;
+    return [pluginPart, mcpPart, skillPart];
+  });
+
+  // Review the most urgent issue outside the current inventory. The active
+  // tab already exposes its own status, filters and recovery actions.
+  const review = createMemo(() => {
+    const issues = [
+      { tab: "skills", label: "skill file", count: p.skillErrorCount(), error: p.skillErrorCount() > 0 },
+      { tab: "mcps", label: "MCP server", count: mcpAttentionCount(), error: p.mcps().some((m) => m.status === "error") },
+      { tab: "plugins", label: "plugin", count: pluginAttentionCount(), error: p.plugins().some((pl) => pl.status === "error" || pl.errorCount > 0) },
+    ] as const;
+    const others = issues.filter((item) => item.count && item.tab !== activeTab());
+    return others.find((item) => item.error) ?? others[0];
   });
 
   const handleRefreshAll = () => {
@@ -253,18 +265,33 @@ export function PluginsView() {
   };
 
   return (
-    <div class="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
-      <div class="max-w-5xl w-full mx-auto space-y-4">
-        {/* Compact utility bar */}
-        <div class="flex items-center justify-between gap-3 flex-wrap">
-          <p class="min-w-0 truncate text-xs text-fg-muted tabular-nums">
-            {summaryLine()}
-          </p>
-          <div class="flex items-center gap-2 shrink-0">
+    <div class="rc-inventory flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 lg:px-8">
+      <div class="max-w-5xl w-full mx-auto py-4 sm:py-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div class="rc-inventory-metrics min-w-0 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-fg-muted tabular-nums">
+            <For each={summaryLine()}>{(metric) => <span>{metric}</span>}</For>
+            <Show when={hostOnline() && review()}>
+              {(issue) => (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttentionFilterOnly(issue().tab !== "skills");
+                    setTab(issue().tab);
+                  }}
+                  class={`inline-flex items-center gap-1.5 hover:underline cursor-pointer ${issue().error ? "text-danger" : "text-warning"}`}
+                  data-rc-tip={p.attentionLabel()}
+                >
+                  <Iconify icon={issue().error ? "lucide:circle-alert" : "lucide:triangle-alert"} size={13} />
+                  Review {issue().count} {issue().label}{issue().count === 1 ? "" : "s"}
+                </button>
+              )}
+            </Show>
+          </div>
+          <div class="ml-auto flex items-center gap-1.5 shrink-0">
             <Show when={activeTab() !== "add"}>
               <Button
                 variant="primary"
-                size="xs"
+                size="sm"
                 disabled={!hostOnline()}
                 onClick={handlePrimaryCta}
               >
@@ -283,7 +310,7 @@ export function PluginsView() {
               ref={press}
               disabled={!hostOnline() || p.refreshingAll()}
               onClick={handleRefreshAll}
-              class="ui-icon-button h-7 w-7 rounded-lg border border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg disabled:opacity-45"
+              class="ui-icon-button rounded-lg text-fg-muted hover:text-fg disabled:opacity-45"
               data-rc-tip={
                 activeTab() === "mcps"
                   ? "Refresh all MCP servers"
@@ -309,7 +336,7 @@ export function PluginsView() {
               type="button"
               ref={press}
               onClick={() => ui.setPluginsView(false)}
-              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer shrink-0"
+              class="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer shrink-0"
               data-rc-tip="Back to chat"
               aria-label="Back to chat"
             >
@@ -335,40 +362,7 @@ export function PluginsView() {
           </Alert>
         </Show>
 
-        {/* Conditional attention alert */}
-        <Show when={hostOnline() && (p.errorCount() > 0 || p.warningCount() > 0)}>
-          <Alert
-            tone={p.errorCount() > 0 ? "danger" : "warning"}
-            title={p.attentionLabel()}
-            action={
-              <Button
-                variant="secondary"
-                size="xs"
-                onClick={() => {
-                  if (p.skillErrorCount() > 0 && pluginAttentionCount() === 0 && mcpAttentionCount() === 0) {
-                    setTab("skills");
-                  } else if (mcpAttentionCount() > 0 && pluginAttentionCount() === 0) {
-                    setTab("mcps");
-                  } else {
-                    setTab("plugins");
-                    setAttentionFilterOnly(true);
-                  }
-                }}
-              >
-                Review
-              </Button>
-            }
-          >
-            <span class="text-xs">
-              {p.errorCount() > 0
-                ? "One or more enabled plugins, MCP servers, or skill files reported an error."
-                : "Some plugins or MCP servers need variable setup, OAuth sign-in, or workspace trust."}
-            </span>
-          </Alert>
-        </Show>
-
-        {/* Top-level tab navigation */}
-        <div class="border-b border-border">
+        <div class="rc-inventory-nav">
           <Tabs
             id="rc-plugins-tabs"
             variant="line"
@@ -384,8 +378,10 @@ export function PluginsView() {
                 icon: "lucide:puzzle",
                 label: (
                   <span class="inline-flex items-center gap-1.5">
-                    <span>Installed plugins</span>
-                    <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                    <span class="sr-only">Installed plugins</span>
+                    <span aria-hidden="true" class="rc-inventory-long">Installed plugins</span>
+                    <span aria-hidden="true" class="rc-inventory-short">Plugins</span>
+                    <span class="text-2xs text-fg-muted tabular-nums">
                       {p.plugins().length}
                     </span>
                     <Show when={pluginAttentionCount() > 0}>
@@ -402,8 +398,9 @@ export function PluginsView() {
                 icon: "lucide:plug",
                 label: (
                   <span class="inline-flex items-center gap-1.5">
-                    <span>MCP servers</span>
-                    <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                    <span class="sr-only">MCP servers</span>
+                    <span aria-hidden="true">MCP<span class="rc-inventory-long"> servers</span></span>
+                    <span class="text-2xs text-fg-muted tabular-nums">
                       {connectedMcpCount()}/{p.mcps().length}
                     </span>
                     <Show when={mcpAttentionCount() > 0}>
@@ -421,7 +418,7 @@ export function PluginsView() {
                 label: (
                   <span class="inline-flex items-center gap-1.5">
                     <span>Skills</span>
-                    <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                    <span class="text-2xs text-fg-muted tabular-nums">
                       {enabledSkillCount()}/{visibleSkills().length}
                     </span>
                     <Show when={p.skillErrorCount() > 0}>
@@ -455,6 +452,7 @@ export function PluginsView() {
 
         <TabPanel id="rc-plugins-tabs" value="mcps" active={activeTab()}>
           <McpServersTab
+            reviewIssues={attentionFilterOnly()}
             hostOnline={hostOnline}
             onGoAddServer={() =>
               ui.setPluginsRoute((prev) => ({ ...prev, tab: "add", addKind: "mcp" }))

@@ -418,6 +418,32 @@ html.mobile .gu-host-toolbar { opacity: 1; }
   border: 1px solid var(--border);
   box-shadow: var(--shadow-floating);
 }
+.ui-menu:has(.rc-mode-picker-footer) {
+  padding-bottom: 0;
+}
+
+/* The composer can be narrower than the window next to a workspace pane. */
+@container (max-width: 30rem) {
+  .rc-composer-toolbar .rc-mode-trigger { flex: none; }
+  .rc-composer-toolbar :is(.rc-mode-trigger > button, [data-access-mode], .rc-composer-add) {
+    width: clamp(1.75rem, 9.5cqi, 2.25rem);
+    padding-inline: 0;
+    justify-content: center;
+  }
+  .rc-composer-toolbar :is(.rc-mode-trigger > button, [data-access-mode], .rc-composer-model) > .hidden {
+    display: none;
+  }
+  .rc-composer-toolbar .rc-mode-trigger > button > .absolute { display: block; }
+  .rc-composer-toolbar .rc-model-effort {
+    padding: 0 0 0 var(--space-1);
+    border: 0;
+    border-radius: 0;
+    border-inline-start: 1px solid var(--border-strong);
+    background: transparent;
+  }
+  .rc-composer-toolbar .rc-model-effort > :first-child { display: inline; }
+  .rc-composer-toolbar .rc-model-effort > :last-child { display: none; }
+}
 
 /* Touch chrome targets live in @layer base so @layer components/utilities win cleanly.
  * Horizontal expansion stays within half the sibling gap so adjacent toolbar

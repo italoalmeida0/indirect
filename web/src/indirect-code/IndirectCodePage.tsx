@@ -709,6 +709,7 @@ export default function IndirectCodePage() {
       tab: prev.tab,
       ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: back.dir,
+      pluginTab: prev.mcpServerId ? "mcps" : "skills",
       pluginScope: back.scope,
       pluginWorkspacePath: back.workspacePath,
     }));

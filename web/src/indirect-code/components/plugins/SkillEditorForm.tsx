@@ -1,6 +1,6 @@
-import { createEffect, createMemo, createSignal, For, on, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show, untrack } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Alert, Badge, Switch } from "../../../ds/components/controls";
+import { Alert, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse } from "../../../ds/components/overlay";
 import { SegmentedControl } from "../../../ds/components/segmented";
@@ -9,6 +9,7 @@ import { usePluginsCtx } from "../../ctx";
 import type { SkillDetail, SkillValidationResult } from "../../types";
 import { SkillIcon } from "../SkillIcon";
 import { SkillIconPicker } from "./SkillIconPicker";
+import { revealFormResult } from "./Inventory";
 import {
   createEmptyGuidedForm,
   generateSkillSource,
@@ -53,6 +54,7 @@ function replaceExportedName(source: string, nextName: string): string {
 }
 
 export function SkillEditorForm(props: SkillEditorFormProps) {
+  const fieldPrefix = createUniqueId();
   const p = usePluginsCtx();
 
   const [editorMode, setEditorMode] = createSignal<"guided" | "code">("guided");
@@ -66,6 +68,8 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const [submitting, setSubmitting] = createSignal(false);
   const [validation, setValidation] = createSignal<SkillValidationResult | null>(null);
   const [saveErrors, setSaveErrors] = createSignal<string[]>([]);
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
 
   const originalStem = () => props.initial?.stem || props.initialStem || "";
 
@@ -89,6 +93,9 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
 
   const existingStems = createMemo(() => {
     const out = new Set<string>(reservedStems());
+    for (const tpl of p.skillTemplates()) {
+      if (tpl.source === "global" && tpl.stem) out.add(tpl.stem);
+    }
     for (const sk of Object.values(p.skills())) {
       if (sk.source === "global") {
         if (sk.stem) out.add(sk.stem);
@@ -104,7 +111,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const knownBaseStems = createMemo(() => {
     const out = new Set<string>();
     for (const sk of Object.values(p.skills())) {
-      if (sk.base) {
+      if (sk.base && sk.source !== "plugin") {
         if (sk.stem) out.add(sk.stem);
         if (sk.name) out.add(sk.name);
       }
@@ -115,6 +122,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const templateOptions = createMemo(() => {
     const opts: Array<{ stem: string; label: string; isBase: boolean; mode?: string; group: string }> = [];
     const seen = new Set<string>();
+    if (props.mode === "edit" || props.mode === "fix") seen.add(originalStem());
     for (const tpl of p.skillTemplates()) {
       if ((tpl.source as string) === "plugin") continue;
       if (!tpl.stem || seen.has(tpl.stem)) continue;
@@ -280,9 +288,9 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   });
 
   const duplicateStemConflict = createMemo(() => {
-    if (props.mode !== "create" && props.mode !== "duplicate") return "";
     const s = activeStem();
     if (!s || stemError()) return "";
+    if ((props.mode === "edit" || props.mode === "fix") && s === originalStem()) return "";
     if (existingStems().has(s)) {
       return `A skill with stem "${s}" already exists. Choose a different stem.`;
     }
@@ -321,6 +329,18 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
       setComplexCodeNotice(
         "This JavaScript file uses custom expressions or permissions that cannot round-trip to Guided fields. Continue editing in Code mode, or regenerate from Guided below.",
       );
+    }
+  };
+
+  const changeMode = (mode: GuidedSkillForm["mode"]) => {
+    const current = form();
+    // Only follow the stock base template. Preserve explicit custom imports.
+    const from = current.mode === "talk" ? "talk_base" : "agentic_base";
+    const to = mode === "talk" ? "talk_base" : "agentic_base";
+    if (current.base && current.templateStem === from && p.skillTemplates().some((t) => t.stem === to)) {
+      updateForm({ mode, templateStem: to });
+    } else {
+      updateForm({ mode });
     }
   };
 
@@ -374,14 +394,16 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
     setValidating(true);
     setSaveErrors([]);
     try {
+      const stem = activeStem();
+      const source = effectiveSource();
       const res = await p.validateSkill({
-        stem: activeStem(),
-        source: effectiveSource(),
+        stem,
+        source,
         ...(props.mode === "edit" || props.mode === "fix"
           ? { previousStem: originalStem() }
           : {}),
       });
-      setValidation(res);
+      if (!disposed && stem === activeStem() && source === effectiveSource()) setValidation(res);
     } finally {
       setValidating(false);
     }
@@ -403,6 +425,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           ? { previousStem: originalStem() }
           : {}),
       });
+      if (disposed) return;
       if (!res.ok) {
         const errs = res.errors && res.errors.length > 0
           ? res.errors
@@ -429,7 +452,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const lineCount = createMemo(() => effectiveSource().split("\n").length);
 
   return (
-    <form id={props.formId} onSubmit={(e) => void runSave(e)} class="space-y-4">
+    <form id={props.formId} onSubmit={(e) => void runSave(e)} class="rc-inventory-form space-y-5">
       {/* Top authoring-mode toggle + filename stem */}
       <div class="flex items-center justify-between gap-3 flex-wrap">
         <SegmentedControl
@@ -442,7 +465,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             { value: "code" as const, label: "Code (.js)" },
           ]}
         />
-        <span class="font-mono text-2xs text-fg-muted">
+        <span class="font-mono text-2xs text-fg-muted [overflow-wrap:anywhere]">
           skills/{activeStem() || "<stem>"}.js
         </span>
       </div>
@@ -458,6 +481,8 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 onClick={() => {
                   setCodeDirtyFromGuided(false);
                   setCode(generateSkillSource(form()));
+                  setValidation(null);
+                  setSaveErrors([]);
                   setComplexCodeNotice("");
                   setEditorMode("guided");
                 }}
@@ -472,15 +497,17 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
       </Show>
 
       {/* Stem input (shared across Guided & Code modes) */}
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div class="space-y-1">
-          <label class="block text-xs font-medium text-fg">
+          <label for={`${fieldPrefix}-stem`} class="block text-xs font-medium text-fg">
             File stem <span class="text-danger">*</span>
           </label>
           <div class="flex items-center rounded-control border border-border-strong bg-surface focus-within:border-accent overflow-hidden">
-            <input
+            <input id={`${fieldPrefix}-stem`}
               type="text"
               aria-label="Skill file stem"
+              aria-invalid={Boolean(stemError() || duplicateStemConflict())}
+              aria-describedby={stemError() || duplicateStemConflict() ? `${fieldPrefix}-stem-error` : undefined}
               disabled={!props.hostOnline() || submitting()}
               value={form().stem}
               onInput={(e) => {
@@ -499,14 +526,14 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             </span>
           </div>
           <Show when={stemError() || duplicateStemConflict()}>
-            <p class="text-2xs text-danger">{stemError() || duplicateStemConflict()}</p>
+            <p id={`${fieldPrefix}-stem-error`} role="status" class="text-2xs text-danger">{stemError() || duplicateStemConflict()}</p>
           </Show>
         </div>
 
         <Show when={editorMode() === "guided"}>
           <div class="space-y-1">
-            <label class="block text-xs font-medium text-fg">Display label (optional)</label>
-            <input
+            <label for={`${fieldPrefix}-display`} class="block text-xs font-medium text-fg">Display label (optional)</label>
+            <input id={`${fieldPrefix}-display`}
               type="text"
               aria-label="Skill display label"
               disabled={!props.hostOnline() || submitting()}
@@ -530,10 +557,10 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
 
       {/* Guided authoring fields */}
       <Show when={editorMode() === "guided"}>
-        <div class="space-y-4">
+        <div class="space-y-5">
           <div class="space-y-1">
-            <label class="block text-xs font-medium text-fg">Description</label>
-            <input
+            <label for={`${fieldPrefix}-description`} class="block text-xs font-medium text-fg">Description</label>
+            <input id={`${fieldPrefix}-description`}
               type="text"
               aria-label="Skill description"
               disabled={!props.hostOnline() || submitting()}
@@ -545,7 +572,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           </div>
 
           {/* Skill type & Mode */}
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div class="space-y-1.5">
               <span class="block text-xs font-medium text-fg">Skill type</span>
               <SegmentedControl
@@ -571,7 +598,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 size="sm"
                 label="Skill mode"
                 value={form().base ? (form().mode === "talk" ? "talk" : "agentic") : form().mode}
-                onChange={(v) => updateForm({ mode: v as GuidedSkillForm["mode"] })}
+                onChange={changeMode}
                 options={
                   form().base
                     ? [
@@ -607,10 +634,10 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           </div>
 
           {/* Template / Base import */}
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div class="space-y-1">
-              <label class="block text-xs font-medium text-fg">Extend template / skill</label>
-              <select
+              <label for={`${fieldPrefix}-template`} class="block text-xs font-medium text-fg">Extend template / skill</label>
+              <select id={`${fieldPrefix}-template`}
                 aria-label="Extend base template or skill"
                 disabled={!props.hostOnline() || submitting()}
                 value={form().templateStem}
@@ -667,7 +694,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           </div>
 
           {/* Preset toggles */}
-          <div class="flex items-center gap-4 flex-wrap rounded-lg border border-border-subtle bg-surface-subtle px-3 py-2">
+          <div class="flex items-center gap-x-5 gap-y-2 flex-wrap py-1">
             <Switch
               checked={form().readOnlyPreset}
               disabled={!props.hostOnline() || submitting()}
@@ -694,8 +721,8 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
 
           {/* Prompt body */}
           <div class="space-y-1">
-            <label class="block text-xs font-medium text-fg">Instructions (prompt body)</label>
-            <textarea
+            <label for={`${fieldPrefix}-prompt`} class="block text-xs font-medium text-fg">Instructions (prompt body)</label>
+            <textarea id={`${fieldPrefix}-prompt`}
               aria-label="Skill prompt instructions"
               rows={7}
               disabled={!props.hostOnline() || submitting()}
@@ -707,7 +734,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           </div>
 
           {/* Collapsible generated JS preview */}
-          <div class="rounded-panel border border-border bg-surface overflow-hidden">
+          <div class="border-t border-border-subtle pt-1">
             <button
               type="button"
               onClick={() => setPreviewOpen((v) => !v)}
@@ -743,7 +770,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
       <Show when={editorMode() === "code"}>
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2">
-            <label class="text-xs font-medium text-fg">ES module source (.js)</label>
+            <label for={`${fieldPrefix}-source`} class="text-xs font-medium text-fg">ES module source (.js)</label>
             <div class="flex items-center gap-1.5">
               <span class="font-mono text-2xs text-fg-muted tabular-nums">{lineCount()} lines</span>
               <CopyButton value={effectiveSource} size="xs" label="Copy skill source" />
@@ -760,6 +787,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                     setCode(resetSrc);
                     setCodeDirtyFromGuided(true);
                     setValidation(null);
+                    setSaveErrors([]);
                   }}
                 >
                   Reset
@@ -767,7 +795,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               </Show>
             </div>
           </div>
-          <textarea
+          <textarea id={`${fieldPrefix}-source`}
             aria-label="Skill JavaScript source"
             spellcheck={false}
             rows={15}
@@ -780,24 +808,20 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               setSaveErrors([]);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Tab") {
-                e.preventDefault();
-                const el = e.currentTarget;
-                const start = el.selectionStart;
-                const end = el.selectionEnd;
-                const next = el.value.slice(0, start) + "  " + el.value.slice(end);
-                setCode(next);
-                setCodeDirtyFromGuided(true);
-                requestAnimationFrame(() => {
-                  el.selectionStart = el.selectionEnd = start + 2;
-                });
-              }
+              if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+              e.preventDefault();
+              const el = e.currentTarget;
+              el.setRangeText("  ", el.selectionStart, el.selectionEnd, "end");
+              setCode(el.value);
+              setCodeDirtyFromGuided(true);
+              setValidation(null);
+              setSaveErrors([]);
             }}
             class="w-full rounded-panel border border-border-strong bg-surface p-3 font-mono text-xs leading-relaxed text-fg focus:border-accent focus:outline-none disabled:opacity-50 resize-y min-h-[16rem]"
           />
           <p class="text-2xs text-fg-muted">
-            Pure QuickJS ES module. Import other skills with{" "}
-            <code class="font-mono">import base from &quot;skill:agentic_base&quot;</code>; default export must be plain data.
+            Shift+Tab leaves the editor. Import skills with{" "}
+            <code class="font-mono">import base from &quot;skill:agentic_base&quot;</code>. The QuickJS module must export plain data by default.
           </p>
         </div>
       </Show>
@@ -808,32 +832,34 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           <Show
             when={res().ok && res().skill}
             fallback={
-              <Alert tone="danger" title="QuickJS validation failed">
-                <ul class="mt-1 space-y-1 font-mono text-2xs">
-                  <For each={res().errors.length > 0 ? res().errors : ["Skill module failed validation."]}>
-                    {(err) => <li class="break-words">{err}</li>}
-                  </For>
-                </ul>
-              </Alert>
+              <div ref={revealFormResult}>
+                <Alert tone="danger" title="QuickJS validation failed">
+                  <ul class="mt-1 space-y-1 font-mono text-2xs">
+                    <For each={res().errors.length > 0 ? res().errors : ["Skill module failed validation."]}>
+                      {(err) => <li class="[overflow-wrap:anywhere]">{err}</li>}
+                    </For>
+                  </ul>
+                </Alert>
+              </div>
             }
           >
             {(sk) => (
-              <Alert tone="success" title="Valid skill module">
-                <div class="mt-1.5 space-y-1.5 text-xs">
+              <div ref={revealFormResult} role="status" class="space-y-2 border-t border-border-subtle pt-3 [overflow-wrap:anywhere]">
+                <div class="flex items-center gap-1.5 text-xs font-medium text-success">
+                  <Iconify icon="lucide:check-circle" size={14} />
+                  <span>Valid skill module</span>
+                </div>
+                <div class="space-y-1.5 text-xs">
                   <div class="flex items-center gap-2 flex-wrap">
-                    <span class="inline-flex h-6 w-6 items-center justify-center rounded border border-border-subtle bg-surface text-accent">
+                    <span class="inline-flex items-center text-fg-muted">
                       <SkillIcon icon={sk().icon} isBase={sk().base} size={13} />
                     </span>
                     <span class="font-medium text-fg">
                       {formatSkillLabel(sk().name, sk(), sk().base)}
                     </span>
-                    <Badge size="sm" tone={sk().base ? "accent" : "neutral"}>
-                      {sk().base ? "Base skill" : "Add-on"}
-                    </Badge>
-                    <Show when={sk().mode}>
-                      <Badge size="sm" tone="neutral">{sk().mode === "talk" ? "Talk" : "Agentic"}</Badge>
-                    </Show>
-                    <Badge size="sm" tone="neutral">{sk().usable}</Badge>
+                    <span class="text-fg-secondary">
+                      {[sk().base ? "Base skill" : "Add-on", sk().mode && (sk().mode === "talk" ? "Talk" : "Agentic"), sk().usable].filter(Boolean).join(" · ")}
+                    </span>
                     <Show when={sk().permissions && Object.keys(sk().permissions!).length > 0}>
                       <span class="text-2xs text-fg-muted tabular-nums">
                         {Object.keys(sk().permissions!).length} tool permission{Object.keys(sk().permissions!).length === 1 ? "" : "s"}
@@ -849,7 +875,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                     </ul>
                   </Show>
                 </div>
-              </Alert>
+              </div>
             )}
           </Show>
         )}
@@ -857,16 +883,18 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
 
       {/* Save errors */}
       <Show when={saveErrors().length > 0}>
-        <Alert tone="danger" title="Could not save skill">
-          <ul class="mt-1 space-y-1 font-mono text-2xs">
-            <For each={saveErrors()}>{(err) => <li class="break-words">{err}</li>}</For>
-          </ul>
-        </Alert>
+        <div ref={revealFormResult}>
+          <Alert tone="danger" title="Could not save skill">
+            <ul class="mt-1 space-y-1 font-mono text-2xs">
+              <For each={saveErrors()}>{(err) => <li class="[overflow-wrap:anywhere]">{err}</li>}</For>
+            </ul>
+          </Alert>
+        </div>
       </Show>
 
       {/* Inline footer actions (when rendered directly inside AddPluginsTab) */}
       <Show when={!props.hideActions}>
-        <div class="flex items-center justify-end gap-2 pt-2 border-t border-border-subtle flex-wrap">
+        <div class="rc-inventory-footer flex flex-wrap items-center justify-end gap-2">
           <Show when={props.onCancel}>
             <Button
               variant="ghost"

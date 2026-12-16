@@ -264,3 +264,30 @@ export function pruneUnsatisfiedGatedSkills(
   }
   return selection.filter((n) => kept.has(n));
 }
+
+type Selection = { skills: string[]; usables: Record<string, string> };
+
+/** Apply only edits made in the picker. A turn can activate or expire skills
+ * between opening the picker and either commit path (mode pick or Done). */
+export function mergeSkillEdits(
+  opened: Selection,
+  draft: Selection,
+  live: Selection,
+  catalog: Record<string, SkillConfig>,
+  pickedBase?: string,
+): Selection {
+  const kept = draft.skills.filter((name) => !opened.skills.includes(name) || live.skills.includes(name));
+  const arrived = live.skills.filter((name) => !opened.skills.includes(name) && !kept.includes(name));
+  const ordered = [...kept, ...arrived];
+  const primary = pickedBase ?? live.skills.find((name) => isBaseSkill(catalog[name]));
+  const skills = primary
+    ? [primary, ...ordered.filter((name) => name !== primary && !isBaseSkill(catalog[name]))]
+    : ordered;
+  const usables = { ...live.usables };
+  for (const key of new Set([...Object.keys(draft.usables), ...Object.keys(opened.usables)])) {
+    if (draft.usables[key] === opened.usables[key]) continue;
+    if (draft.usables[key] === undefined) delete usables[key];
+    else usables[key] = draft.usables[key]!;
+  }
+  return { skills: pruneUnsatisfiedGatedSkills(skills, catalog), usables };
+}

@@ -485,6 +485,64 @@ describe("usePlugins skill RPCs (validate, upsert, delete, toggle, bulk plugin t
     }
   });
 
+  test("only the latest request owns details, errors and loading across a host reset", async () => {
+    const sent: DaemonCommand[] = [];
+    let disposeRoot = () => {};
+    const plugins = createRoot((dispose) => {
+      disposeRoot = dispose;
+      return createPlugins({
+        send: (cmd) => sent.push(cmd),
+        isOpen: () => true,
+        isHostOnline: () => true,
+        getHostId: () => "h1",
+        plugins: () => [],
+        mcps: () => [],
+        skills: () => ({
+          build: { name: "build", source: "builtin", enabled: true, description: "", body: "" },
+        }),
+        toast: () => {},
+      });
+    });
+    const read = (name: string) => {
+      const promise = plugins.fetchSkillDetail({ name }, true);
+      const cmd = sent.at(-1) as Extract<DaemonCommand, { type: "get_skill_detail" }>;
+      const reply = (detail?: object) => plugins.handleMessage({
+        type: "skill_detail", hostId: "h1", requestId: cmd.requestId,
+        ...(detail ? { detail } : { error: "Obsolete error" }),
+      });
+      return { promise, reply };
+    };
+    try {
+      expect(await plugins.setSkillEnabled("build", false)).toBe(false);
+      expect(await plugins.deleteSkill({ name: "build" })).toBe(false);
+      expect(sent).toHaveLength(0);
+      const stale = read("build");
+      const older = read("build");
+      const latest = read("build");
+      older.reply();
+      await older.promise;
+      expect(plugins.skillDetailErrors()).toEqual({});
+      expect(plugins.skillDetailLoading()["name:build"]).toBe(true);
+      latest.reply({ source: "builtin", name: "build", enabled: false, editable: true, deletable: true, canDisable: true });
+      expect(await latest.promise).toMatchObject({ enabled: true, editable: false, deletable: false, canDisable: false });
+      stale.reply({ source: "global", name: "build" });
+      await stale.promise;
+      expect(plugins.skillDetails()["name:build"]?.source).toBe("builtin");
+      const scoped = read("acme:lint");
+      scoped.reply({ source: "plugin", name: "acme:lint", stem: "lint" });
+      await scoped.promise;
+      expect(plugins.skillDetails()["stem:lint"]).toBeUndefined();
+      const pending = read("build");
+      plugins.reset();
+      await pending.promise;
+      expect(plugins.skillDetailErrors()).toEqual({});
+      expect(plugins.skillDetailLoading()).toEqual({});
+      expect(plugins.skillDetails()).toEqual({});
+    } finally {
+      disposeRoot();
+    }
+  });
+
   test("setSkillEnabled re-fetches cached SkillDetail in place without blanking, upsert rename clears old aliases, and broken files never index name:<stem>", async () => {
     const sent: DaemonCommand[] = [];
     let disposeRoot = () => {};

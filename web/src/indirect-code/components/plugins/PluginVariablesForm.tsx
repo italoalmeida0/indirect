@@ -1,12 +1,13 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Index, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Badge } from "../../../ds/components/controls";
+import { InventoryStatus } from "./Inventory";
 import { Button } from "../../../ds/components/button";
 import { press } from "../../../ds/motion/press";
 import { safeHttpsUrl } from "../../hooks/usePlugins";
 import type { PluginVariableSpec } from "../../types";
 
 export interface PluginVariablesFormProps {
+  identity: string;
   variables: PluginVariableSpec[];
   hostOnline: () => boolean;
   autoDisabledForSetup?: boolean;
@@ -25,13 +26,17 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
   const [revealed, setRevealed] = createSignal<Record<string, boolean>>({});
   const [saving, setSaving] = createSignal(false);
 
-  // Reset edit state when variable list changes after a save/reload.
-  createEffect(() => {
-    void props.variables.map((v) => `${v.name}:${v.configured}`).join(",");
+  const resetDrafts = () => {
     setDrafts({});
     setReplacing({});
     setCleared({});
     setRevealed({});
+  };
+  // Detail pulls create fresh objects even when the form hasn't changed.
+  const schema = createMemo(() => JSON.stringify([props.identity, props.variables.map((v) => [v.name, v.configured])]));
+  createEffect(() => {
+    schema();
+    resetDrafts();
   });
 
   const hasChanges = createMemo(() => {
@@ -56,7 +61,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
 
   const handleSubmit = async (e: Event) => {
     e.preventDefault();
-    if (saving() || !hasChanges()) return;
+    if (!props.hostOnline() || saving() || !hasChanges()) return;
     const updates: Record<string, string | null> = {};
     const d = drafts();
     const cl = cleared();
@@ -71,7 +76,8 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
     setSaving(true);
     try {
       const enableAfter = Boolean(props.autoDisabledForSetup && allSatisfiedAfterSave());
-      await props.onSave(updates, enableAfter);
+      const target = props.identity;
+      if (await props.onSave(updates, enableAfter) && target === props.identity) resetDrafts();
     } finally {
       setSaving(false);
     }
@@ -80,11 +86,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      class={`rounded-panel border p-3.5 space-y-3 ${
-        props.highlight
-          ? "border-warning/40 bg-warning-subtle/30"
-          : "border-border bg-surface"
-      }`}
+      class={`rc-inventory-form rounded-panel px-4 py-3 space-y-3 ${props.highlight ? "bg-warning-subtle" : "bg-surface"}`}
     >
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
@@ -94,37 +96,35 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
           </p>
         </div>
         <Show when={props.autoDisabledForSetup}>
-          <Badge dot size="sm" tone="warning">
+          <InventoryStatus tone="warning">
             Setup required
-          </Badge>
+          </InventoryStatus>
         </Show>
       </div>
 
-      <div class="space-y-2.5">
-        <For each={props.variables}>
+      <div class="divide-y divide-border-subtle">
+        <Index each={props.variables}>
           {(v) => {
-            const isConfigured = () => v.configured && !cleared()[v.name];
-            const isEditing = () => !isConfigured() || Boolean(replacing()[v.name]);
-            const isRevealed = () => Boolean(revealed()[v.name]);
-            const extLink = () => safeHttpsUrl(v.link);
+            const isConfigured = () => v().configured && !cleared()[v().name];
+            const isEditing = () => !isConfigured() || Boolean(replacing()[v().name]);
+            const isRevealed = () => Boolean(revealed()[v().name]);
+            const extLink = () => safeHttpsUrl(v().link);
 
             return (
-              <div class="rounded-lg border border-border bg-surface p-2.5 space-y-1.5">
+              <div class="py-2.5 space-y-2">
                 <div class="flex items-center justify-between gap-2 flex-wrap">
                   <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
                     <span class="text-xs font-medium text-fg">
-                      {v.title || v.name}
+                      {v().title || v().name}
                     </span>
-                    <code class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-muted">
-                      {`\${${v.name}}`}
+                    <code class="font-mono text-2xs text-fg-muted [overflow-wrap:anywhere]">
+                      {`\${${v().name}}`}
                     </code>
-                    <Badge
-                      dot
-                      size="sm"
+                    <InventoryStatus
                       tone={isConfigured() ? "success" : "warning"}
                     >
                       {isConfigured() ? "Configured" : "Required"}
-                    </Badge>
+                    </InventoryStatus>
                   </div>
                   <Show when={extLink()}>
                     {(href) => (
@@ -141,14 +141,14 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                   </Show>
                 </div>
 
-                <Show when={v.description}>
-                  <p class="text-2xs text-fg-muted leading-snug">{v.description}</p>
+                <Show when={v().description}>
+                  <p class="text-2xs text-fg-muted leading-snug">{v().description}</p>
                 </Show>
 
                 <Show
                   when={isEditing()}
                   fallback={
-                    <div class="flex items-center justify-between gap-2 rounded-control border border-border bg-surface-subtle px-2.5 py-1.5 text-2xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span class="inline-flex items-center gap-1.5 text-fg-secondary">
                         <Iconify icon="lucide:lock" size={12} class="text-success shrink-0" />
                         <span>Configured (hidden)</span>
@@ -159,7 +159,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                           ref={press}
                           disabled={!props.hostOnline() || saving()}
                           onClick={() =>
-                            setReplacing((prev) => ({ ...prev, [v.name]: true }))
+                            setReplacing((prev) => ({ ...prev, [v().name]: true }))
                           }
                           class="text-accent hover:underline font-medium cursor-pointer disabled:opacity-45"
                         >
@@ -169,9 +169,10 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                           type="button"
                           ref={press}
                           disabled={!props.hostOnline() || saving()}
-                          onClick={() =>
-                            setCleared((prev) => ({ ...prev, [v.name]: true }))
-                          }
+                          onClick={() => {
+                            setReplacing((prev) => ({ ...prev, [v().name]: true }));
+                            setCleared((prev) => ({ ...prev, [v().name]: true }));
+                          }}
                           class="text-fg-muted hover:text-danger font-medium cursor-pointer disabled:opacity-45"
                         >
                           Clear
@@ -185,25 +186,25 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                       type={isRevealed() ? "text" : "password"}
                       autocomplete="off"
                       disabled={!props.hostOnline() || saving()}
-                      aria-label={v.title || v.name}
-                      value={drafts()[v.name] ?? ""}
+                      aria-label={v().title || v().name}
+                      value={drafts()[v().name] ?? ""}
                       onInput={(e) => {
                         const val = e.currentTarget.value;
-                        setDrafts((prev) => ({ ...prev, [v.name]: val }));
-                        if (cleared()[v.name] && val.length > 0) {
-                          setCleared((prev) => ({ ...prev, [v.name]: false }));
+                        setDrafts((prev) => ({ ...prev, [v().name]: val }));
+                        if (cleared()[v().name] && val.length > 0) {
+                          setCleared((prev) => ({ ...prev, [v().name]: false }));
                         }
                       }}
-                      placeholder={v.configured ? "Enter replacement value…" : `Enter ${v.title || v.name}…`}
+                      placeholder={v().configured ? "Enter replacement value…" : `Enter ${v().title || v().name}…`}
                       class="h-8 min-w-0 flex-1 rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
                     />
                     <button
                       type="button"
                       ref={press}
                       onClick={() =>
-                        setRevealed((prev) => ({ ...prev, [v.name]: !prev[v.name] }))
+                        setRevealed((prev) => ({ ...prev, [v().name]: !prev[v().name] }))
                       }
-                      class="ui-icon-button h-8 w-8 rounded-control border border-border bg-surface text-fg-muted hover:text-fg"
+                      class="ui-icon-button h-8 w-8 text-fg-muted hover:text-fg"
                       aria-label={isRevealed() ? "Hide secret value" : "Reveal secret value"}
                     >
                       <Show
@@ -213,16 +214,18 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                         <Iconify icon="lucide:eye-off" size={13} />
                       </Show>
                     </button>
-                    <Show when={v.configured && (replacing()[v.name] || cleared()[v.name])}>
+                    <Show when={v().configured && (replacing()[v().name] || cleared()[v().name])}>
                       <button
                         type="button"
                         ref={press}
+                        disabled={saving()}
                         onClick={() => {
-                          setReplacing((prev) => ({ ...prev, [v.name]: false }));
-                          setCleared((prev) => ({ ...prev, [v.name]: false }));
+                          setRevealed((prev) => ({ ...prev, [v().name]: false }));
+                          setReplacing((prev) => ({ ...prev, [v().name]: false }));
+                          setCleared((prev) => ({ ...prev, [v().name]: false }));
                           setDrafts((prev) => {
                             const next = { ...prev };
-                            delete next[v.name];
+                            delete next[v().name];
                             return next;
                           });
                         }}
@@ -236,7 +239,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
               </div>
             );
           }}
-        </For>
+        </Index>
       </div>
 
       <div class="flex items-center justify-end gap-2 pt-0.5">

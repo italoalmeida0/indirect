@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Alert, Badge, EmptyState, Switch } from "../../../ds/components/controls";
+import { InventorySearch, InventoryStatus } from "./Inventory";
+import { Alert, EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { ConfirmButton } from "../../../ds/components/overlay";
 import { SegmentedControl } from "../../../ds/components/segmented";
@@ -69,42 +70,35 @@ function McpServerRow(props: {
   return (
     <div
       data-mcp-row={props.server.id}
-      class="px-3.5 py-3 bg-surface hover:bg-surface-subtle/60 transition-colors flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3"
+      class="rc-inventory-row flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3.5 hover:bg-surface-subtle transition-colors"
     >
       {/* Main clickable metadata area */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={props.onInspect}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            props.onInspect();
-          }
-        }}
-        class="min-w-0 flex-1 space-y-1 text-left cursor-pointer focus-visible:outline-none"
-      >
-        <div class="flex items-center gap-2 flex-wrap min-w-0">
-          <span class="font-mono text-xs font-medium text-fg truncate">
+      <div class="relative min-w-0 flex-[1_1_19rem] space-y-1.5">
+        <div class="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0">
+          <button
+            type="button"
+            role="button"
+            onClick={props.onInspect}
+            class="font-mono text-xs font-medium text-fg [overflow-wrap:anywhere] text-left cursor-pointer after:absolute after:inset-0"
+          >
             {props.server.name}
-          </span>
+          </button>
           <Show
             when={props.server.status !== "initializing"}
             fallback={
-              <Badge size="sm" tone="info">
+              <span class="inline-flex items-center text-2xs text-info">
                 <RadialSpokeSpinner size={10} class="text-info mr-1" />
                 <span>Connecting</span>
-              </Badge>
+              </span>
             }
           >
             <span class="inline-flex" data-rc-tip={badge().tip}>
-              <Badge dot size="sm" tone={badge().tone}>
+              <InventoryStatus tone={badge().tone}>
                 {badge().label}
-              </Badge>
+              </InventoryStatus>
             </span>
           </Show>
-          <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg-muted shrink-0">
+          <span class="inline-flex items-center gap-1 text-2xs text-fg-muted">
             <Show
               when={props.server.transport === "streamable-http"}
               fallback={<Iconify icon="lucide:terminal" size={10} class="shrink-0" />}
@@ -114,7 +108,7 @@ function McpServerRow(props: {
             <span>{props.server.transport === "streamable-http" ? "HTTP" : "stdio"}</span>
           </span>
           <Show when={props.server.scope === "workspace"}>
-            <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg-muted shrink-0">
+            <span class="min-w-0 text-2xs text-fg-muted [overflow-wrap:anywhere]">
               {wsLabel() ? `Workspace · ${wsLabel()}` : "Workspace"}
             </span>
           </Show>
@@ -125,7 +119,7 @@ function McpServerRow(props: {
                 e.stopPropagation();
                 props.onOpenParentPlugin?.();
               }}
-              class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle hover:bg-surface-muted px-1.5 py-0.5 text-2xs text-fg-secondary hover:text-fg transition-colors cursor-pointer shrink-0"
+              class="relative inline-flex items-center gap-1 text-2xs text-fg-secondary hover:text-accent transition-colors cursor-pointer"
               data-rc-tip="Open parent plugin"
             >
               <Iconify icon="lucide:puzzle" size={10} class="shrink-0 text-fg-muted" />
@@ -138,7 +132,7 @@ function McpServerRow(props: {
 
         <div class="flex items-center gap-2 flex-wrap text-2xs text-fg-muted min-w-0">
           <Show when={props.server.urlHost || props.server.commandSummary}>
-            <span class="font-mono truncate max-w-full sm:max-w-md">
+            <span class="font-mono truncate max-w-full sm:max-w-md" data-rc-tip={props.server.urlHost || props.server.commandSummary}>
               {props.server.urlHost || props.server.commandSummary}
             </span>
           </Show>
@@ -161,14 +155,14 @@ function McpServerRow(props: {
         </div>
 
         <Show when={props.server.status === "error" && props.server.lastError}>
-          <p class="text-2xs text-danger truncate font-mono">
+          <p class="text-xs text-danger [overflow-wrap:anywhere] font-mono">
             {props.server.lastError}
           </p>
         </Show>
       </div>
 
       {/* Inline quick actions */}
-      <div class="flex items-center gap-1.5 shrink-0 flex-wrap sm:flex-nowrap">
+      <div class="rc-inventory-actions ml-auto flex min-w-0 items-center justify-end gap-1 flex-wrap">
         <Show when={props.server.status === "auth_needed"}>
           <Button
             variant="primary"
@@ -290,6 +284,7 @@ function McpServerRow(props: {
 }
 
 export function McpServersTab(props: {
+  reviewIssues: boolean;
   hostOnline: () => boolean;
   onGoAddServer: () => void;
 }) {
@@ -298,7 +293,7 @@ export function McpServersTab(props: {
   const ui = useUI();
 
   const [query, setQuery] = createSignal("");
-  const [statusFilter, setStatusFilter] = createSignal<McpStatusFilter>("all");
+  const [statusFilter, setStatusFilter] = createSignal<McpStatusFilter>(props.reviewIssues ? "needs_action" : "all");
   const [trustBusyByKey, setTrustBusyByKey] = createSignal<Record<string, boolean>>({});
 
   // Reachable Workspace Trust banner per untrusted/reapproval workspace whenever
@@ -391,7 +386,7 @@ export function McpServersTab(props: {
     const resolvedWorkspacePath =
       resolvedScope === "workspace" ? match?.workspacePath ?? srv.workspacePath : undefined;
     ui.setPluginsRoute((prev) => ({
-      tab: "plugins",
+      tab: prev.tab,
       ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: srv.pluginDir,
       pluginScope: resolvedScope,
@@ -402,62 +397,26 @@ export function McpServersTab(props: {
 
   return (
     <div class="space-y-4">
-      {/* Search & filter card */}
-      <div class="rounded-panel border border-border-strong bg-surface overflow-hidden focus-within:border-accent transition-colors">
-        <div class="flex items-center gap-2.5 px-3.5 py-2.5">
-          <Iconify icon="lucide:search" size={15} class="shrink-0 text-fg-muted" />
-          <input
-            type="text"
-            aria-label="Filter MCP servers"
-            placeholder="Filter MCP servers..."
-            value={query()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query()) {
-                e.preventDefault();
-                e.stopPropagation();
-                setQuery("");
-              }
-            }}
-            class="min-w-0 flex-1 bg-transparent text-[13px] text-fg placeholder:text-fg-muted focus:outline-none"
-          />
-          <Show when={query().length > 0}>
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              class="ui-icon-button ui-icon-button-xs shrink-0 rounded-lg"
-              aria-label="Clear MCP filter"
-              data-rc-tip="Clear search"
-            >
-              <Iconify icon="lucide:x" size={13} />
-            </button>
-          </Show>
-        </div>
-        <div class="flex items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle px-3.5 py-2 flex-wrap">
-          <SegmentedControl
-            size="sm"
-            label="Filter MCP servers by status"
-            value={statusFilter()}
-            onChange={setStatusFilter}
-            options={[
-              { value: "all" as const, label: "All" },
-              { value: "connected" as const, label: "Connected" },
-              { value: "needs_action" as const, label: "Needs action" },
-              { value: "disabled" as const, label: "Disabled" },
-            ]}
-          />
-          <Button
-            variant="ghost"
-            size="xs"
-            loading={p.refreshingAll()}
-            disabled={!props.hostOnline() || p.mcps().length === 0}
-            onClick={() => void p.refreshMcpServer()}
-          >
-            <Iconify icon="lucide:refresh-cw" size={13} />
-            <span>Refresh all</span>
-          </Button>
-        </div>
-      </div>
+      <InventorySearch
+        label="Filter MCP servers"
+        placeholder="Filter MCP servers…"
+        clearLabel="Clear MCP filter"
+        value={query()}
+        onChange={setQuery}
+      >
+        <SegmentedControl
+          size="sm"
+          label="Filter MCP servers by status"
+          value={statusFilter()}
+          onChange={setStatusFilter}
+          options={[
+            { value: "all" as const, label: "All" },
+            { value: "connected" as const, label: "Connected" },
+            { value: "needs_action" as const, label: "Needs action" },
+            { value: "disabled" as const, label: "Disabled" },
+          ]}
+        />
+      </InventorySearch>
 
       {/* Per-workspace Trust banners for restricted / re-approval MCP configs */}
       <Show when={untrustedWorkspaces().length > 0}>
@@ -488,7 +447,7 @@ export function McpServersTab(props: {
                     {ws.serverCount} workspace MCP {ws.serverCount === 1 ? "server stays" : "servers stay"} disabled until you trust this folder.
                   </p>
                   <Show when={ws.workspacePath}>
-                    <p class="font-mono text-2xs text-fg-muted truncate">{ws.workspacePath}</p>
+                      <p class="font-mono text-2xs text-fg-secondary [overflow-wrap:anywhere]">{ws.workspacePath}</p>
                   </Show>
                 </div>
               </Alert>
@@ -500,7 +459,7 @@ export function McpServersTab(props: {
       <Show
         when={filtered().length > 0}
         fallback={
-          <div class="rounded-panel border border-border bg-surface py-10 px-4">
+          <div class="py-10 px-4">
             <EmptyState
               icon={query().trim() || statusFilter() !== "all" ? "lucide:search-x" : "lucide:plug"}
               title={
@@ -538,7 +497,7 @@ export function McpServersTab(props: {
             <section class="space-y-2">
               <div class="flex items-center justify-between gap-2 px-0.5">
                 <h3 class="text-xs font-medium text-fg">Configured (Standalone)</h3>
-                <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                <span class="text-2xs text-fg-muted tabular-nums">
                   {standaloneServers().length}
                 </span>
               </div>
@@ -561,7 +520,7 @@ export function McpServersTab(props: {
             <section class="space-y-2">
               <div class="flex items-center justify-between gap-2 px-0.5">
                 <h3 class="text-xs font-medium text-fg">From plugins</h3>
-                <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                <span class="text-2xs text-fg-muted tabular-nums">
                   {pluginServers().length}
                 </span>
               </div>

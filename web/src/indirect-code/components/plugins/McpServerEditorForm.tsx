@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Index, onCleanup, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Alert, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -7,6 +7,7 @@ import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession } from "../../ctx";
 import type { McpServerDetail } from "../../types";
+import { revealFormResult } from "./Inventory";
 
 interface KeyValRow {
   id: string;
@@ -117,6 +118,7 @@ export interface McpServerEditorFormProps {
 }
 
 export function McpServerEditorForm(props: McpServerEditorFormProps) {
+  const fieldPrefix = createUniqueId();
   const p = usePluginsCtx();
   const s = useSession();
 
@@ -167,6 +169,10 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
 
   const [submitting, setSubmitting] = createSignal(false);
   const [formError, setFormError] = createSignal("");
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
+  // Keep fields that have no visual controls through a JSON → Visual → JSON trip.
+  let extraConfig: Record<string, unknown> = {};
 
   // Track genuinely configured daemon secret vars, unsaved Visual secrets
   // across Visual <-> JSON switches, and deleted/cleared secret vars.
@@ -176,7 +182,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
   let stagedSecrets: Record<string, string> = {};
   let removedSecretVars = new Set<string>();
 
-  // Polish #2: auto-reset add-mode scope when active project has no workspace.
+  // Reset add-mode scope when the active project has no workspace.
   createEffect(() => {
     if (props.mode === "add" && !hasWorkspace() && scope() === "workspace") {
       setScope("global");
@@ -189,6 +195,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
     void props.detailVersion;
     if (!init) return;
 
+    extraConfig = {};
     initialConfiguredVars = new Set<string>();
     initialFieldSecretVars = new Set<string>();
     initialRowMeta = new Map<string, SavedRowMeta>();
@@ -234,6 +241,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
     setTransport(init.transport);
     setCommand(init.command || "");
     setArgs(init.args ? [...init.args] : []);
+    setArgInput("");
     setCwd(init.cwd || "");
     setEnvRows(hydrateRows(init.env, "env:"));
     setServerUrl(init.url || "");
@@ -310,6 +318,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
 
   const saveDisabled = () =>
     !props.hostOnline() ||
+    submitting() ||
+    !serverName().trim() ||
     Boolean(nameError()) ||
     (editorMode() === "json" && Boolean(jsonError()));
 
@@ -327,7 +337,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
   } {
     const secrets: Record<string, string | null> = {};
     const unsetSet = new Set<string>(removedSecretVars);
-    const cfg: Record<string, unknown> = {};
+    const cfg: Record<string, unknown> = { ...extraConfig };
     const init = props.initial;
 
     const processRows = (rows: KeyValRow[], kind: "env" | "header"): Record<string, string> => {
@@ -336,7 +346,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
         const k = row.key.trim();
         if (!k) continue;
         if (row.isSecret) {
-          if (row.configured && !row.replacing) {
+          if (row.configured && (!row.replacing || !row.value)) {
             if (row.literalSecret) {
               out[k] = SECRET_SENTINEL;
             } else if (row.template) {
@@ -354,12 +364,6 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               secrets[vName] = row.value;
               stagedSecrets[vName] = row.value;
               unsetSet.delete(vName);
-            } else if (row.replacing && row.configured) {
-              // User clicked Replace/Clear and submitted empty -> unset previously configured secret.
-              if (row.varName && initialConfiguredVars.has(row.varName)) {
-                secrets[row.varName] = null;
-                unsetSet.add(row.varName);
-              }
             } else if (row.template) {
               // Unconfigured ${VAR} template (e.g. from Raw JSON) preserved as template.
               out[k] = row.template;
@@ -378,8 +382,10 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
 
     if (transport() === "stdio") {
       cfg.command = command().trim();
-      const cleanedArgs = args().map((a) => a.trim()).filter((a) => a.length > 0);
-      if (cleanedArgs.length > 0) cfg.args = cleanedArgs;
+      // Existing argv entries are literal, including empty and space-padded values.
+      const pendingArg = argInput().trim();
+      const argv = pendingArg ? [...args(), pendingArg] : args();
+      if (argv.length > 0) cfg.args = argv;
       if (cwd().trim()) cfg.cwd = cwd().trim();
       const envObj = processRows(envRows(), "env");
       if (Object.keys(envObj).length > 0) cfg.env = envObj;
@@ -414,7 +420,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
         secrets[vName] = newSecret;
         stagedSecrets[vName] = newSecret;
         unsetSet.delete(vName);
-      } else if (oauthSecretConfigured() && !oauthSecretReplacing() && !oauthSecretCleared()) {
+      } else if (oauthSecretConfigured() && !oauthSecretCleared()) {
         if (oauthSecretLiteral()) {
           oauthObj.clientSecret = SECRET_SENTINEL;
         } else if (oauthSecretTemplate()) {
@@ -425,8 +431,10 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
           oauthObj.clientSecret = SECRET_SENTINEL;
         }
         if (oauthSecretVarName()) unsetSet.delete(oauthSecretVarName()!);
+      } else if (oauthSecretTemplate() && !oauthSecretCleared()) {
+        oauthObj.clientSecret = oauthSecretTemplate();
       } else if (
-        (oauthSecretCleared() || oauthSecretReplacing()) &&
+        oauthSecretCleared() &&
         oauthSecretVarName() &&
         initialConfiguredVars.has(oauthSecretVarName()!)
       ) {
@@ -484,6 +492,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
 
     // Any initially configured env/header/oauth secret var no longer referenced is unset.
     const referenced = collectReferencedVarsFromConfig(cfg);
+    for (const vName of referenced) unsetSet.delete(vName);
     for (const vName of initialFieldSecretVars) {
       if (!referenced.has(vName) && !(vName in secrets)) {
         secrets[vName] = null;
@@ -590,6 +599,13 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
   function applyRawJsonToVisual(text: string): boolean {
     const obj = validateRawJsonText(text);
     if (!obj) return false;
+    extraConfig = {};
+    for (const key of ["tools", "disabled", "variables"]) {
+      if (key in obj) extraConfig[key] = obj[key];
+    }
+    if (props.initial?.disabled && !("disabled" in obj)) extraConfig.disabled = false;
+    if (props.initial?.toolPolicies && !("tools" in obj)) extraConfig.tools = {};
+    setOauthSecretRevealed(false);
     if (typeof obj.serverUrl === "string" || typeof obj.url === "string") {
       setTransport("streamable-http");
       setServerUrl(String(obj.serverUrl ?? obj.url ?? ""));
@@ -646,9 +662,10 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
       }
     } else {
       setTransport("stdio");
-      if (typeof obj.command === "string") setCommand(obj.command);
+      setCommand(typeof obj.command === "string" ? obj.command : "");
       if (Array.isArray(obj.args)) setArgs(obj.args.map(String));
       else setArgs([]);
+      setArgInput("");
       setCwd(typeof obj.cwd === "string" ? obj.cwd : "");
       if (obj.env && typeof obj.env === "object" && !Array.isArray(obj.env)) {
         setEnvRows(parseJsonKeyValRows(obj.env as Record<string, unknown>, "env:"));
@@ -690,6 +707,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
 
   const handleSubmit = async (e: Event) => {
     e.preventDefault();
+    if (submitting() || !props.hostOnline()) return;
     setFormError("");
     const name = serverName().trim();
     if (!name || !SERVER_NAME_RE.test(name)) {
@@ -828,6 +846,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
         secrets,
         unsetSecrets,
       });
+      if (disposed) return;
       if (res.ok) {
         props.onSaved?.(name, res.serverId);
       } else if (res.error) {
@@ -875,11 +894,11 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
       </div>
       <Show when={opts.rows().length > 0}>
         <div class="space-y-1.5">
-          <For each={opts.rows()}>
+          <Index each={opts.rows()}>
             {(row) => {
               const update = (patch: Partial<KeyValRow>) =>
                 opts.setRows((prev) =>
-                  prev.map((item) => (item.id === row.id ? { ...item, ...patch } : item)),
+                  prev.map((item) => (item.id === row().id ? { ...item, ...patch } : item)),
                 );
               const clearRowStaged = (r: KeyValRow) => {
                 if (r.varName) delete stagedSecrets[r.varName];
@@ -887,28 +906,30 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                   delete stagedSecrets[defaultSecretVarName(opts.kind, r.key)];
                 }
               };
+              const removeSecret = () => {
+                const name = row().varName;
+                if (name && initialConfiguredVars.has(name)) removedSecretVars.add(name);
+                clearRowStaged(row());
+              };
               const remove = () => {
-                if (row.varName && initialConfiguredVars.has(row.varName)) {
-                  removedSecretVars.add(row.varName);
-                }
-                clearRowStaged(row);
-                opts.setRows((prev) => prev.filter((item) => item.id !== row.id));
+                removeSecret();
+                opts.setRows((prev) => prev.filter((item) => item.id !== row().id));
               };
               const hasCustomTemplate = () =>
-                Boolean(row.template && row.varName && row.template !== `\${${row.varName}}`);
+                Boolean(row().template && row().varName && row().template !== `\${${row().varName}}`);
               return (
                 <div class="rounded-lg border border-border bg-surface-subtle p-2 space-y-1">
                   <div class="flex flex-col sm:flex-row sm:items-center gap-1.5">
                     <input
                       type="text"
                       aria-label={`${opts.label} key`}
-                      value={row.key}
+                      value={row().key}
                       onInput={(e) => update({ key: e.currentTarget.value })}
                       placeholder={opts.keyPlaceholder}
                       class="h-7 sm:w-40 rounded-control border border-border-strong bg-surface px-2 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                     />
                     <Show
-                      when={!(row.isSecret && row.configured && !row.replacing)}
+                      when={!(row().isSecret && row().configured && !row().replacing)}
                       fallback={
                         <div class="flex h-7 flex-1 items-center justify-between gap-2 rounded-control border border-border bg-surface px-2.5 text-2xs">
                           <span class="inline-flex items-center gap-1.5 text-fg-muted min-w-0 truncate">
@@ -926,10 +947,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                             <button
                               type="button"
                               onClick={() => {
-                                if (row.varName && initialConfiguredVars.has(row.varName)) {
-                                  removedSecretVars.add(row.varName);
-                                }
-                                clearRowStaged(row);
+                                removeSecret();
                                 update({
                                   configured: false,
                                   replacing: false,
@@ -949,47 +967,47 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     >
                       <div class="flex flex-1 items-center gap-1 min-w-0">
                         <input
-                          type={row.isSecret && !row.revealed ? "password" : "text"}
+                          type={row().isSecret && !row().revealed ? "password" : "text"}
                           aria-label={`${opts.label} value`}
                           autocomplete="off"
-                          value={row.value}
+                          value={row().value}
                           onInput={(e) => {
                             const nextVal = e.currentTarget.value;
-                            if (row.isSecret && nextVal.length === 0) {
-                              clearRowStaged(row);
+                            if (row().isSecret && nextVal.length === 0) {
+                              clearRowStaged(row());
                             }
                             update({ value: nextVal });
                           }}
                           placeholder={
-                            row.isSecret
-                              ? row.varName
-                                ? `Value for \${${row.varName}}`
+                            row().isSecret
+                              ? row().varName
+                                ? `Value for \${${row().varName}}`
                                 : "Secret value"
                               : opts.valuePlaceholder
                           }
                           class="h-7 min-w-0 flex-1 rounded-control border border-border-strong bg-surface px-2 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                         />
-                        <Show when={row.isSecret}>
+                        <Show when={row().isSecret}>
                           <button
                             type="button"
-                            onClick={() => update({ revealed: !row.revealed })}
+                            onClick={() => update({ revealed: !row().revealed })}
                             class="ui-icon-button h-7 w-7 rounded-control text-fg-muted hover:text-fg"
-                            aria-label={row.revealed ? "Hide value" : "Reveal value"}
+                            aria-label={row().revealed ? "Hide value" : "Reveal value"}
                           >
                             <Show
-                              when={row.revealed}
+                              when={row().revealed}
                               fallback={<Iconify icon="lucide:eye" size={13} />}
                             >
                               <Iconify icon="lucide:eye-off" size={13} />
                             </Show>
                           </button>
                         </Show>
-                        <Show when={row.isSecret && row.configured && row.replacing}>
+                        <Show when={row().isSecret && row().configured && row().replacing}>
                           <button
                             type="button"
                             onClick={() => {
-                              clearRowStaged(row);
-                              update({ replacing: false, value: "" });
+                              clearRowStaged(row());
+                              update({ replacing: false, revealed: false, value: "" });
                             }}
                             class="px-1.5 text-2xs font-medium text-fg-muted hover:text-fg cursor-pointer shrink-0"
                           >
@@ -1001,17 +1019,13 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     <div class="flex items-center justify-end gap-1.5 shrink-0">
                       <button
                         type="button"
-                        aria-pressed={row.isSecret}
+                        aria-pressed={row().isSecret}
                         onClick={() => {
-                          const nextSecret = !row.isSecret;
-                          if (!nextSecret) {
-                            if (row.varName && initialConfiguredVars.has(row.varName)) {
-                              removedSecretVars.add(row.varName);
-                            }
-                            clearRowStaged(row);
-                          }
+                          const nextSecret = !row().isSecret;
+                          if (!nextSecret) removeSecret();
                           update({
                             isSecret: nextSecret,
+                            revealed: false,
                             ...(nextSecret
                               ? {}
                               : {
@@ -1024,11 +1038,11 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                           });
                         }}
                         class={`inline-flex h-7 items-center gap-1 rounded-control border px-2 text-2xs font-medium transition-colors cursor-pointer ${
-                          row.isSecret
+                          row().isSecret
                             ? "border-accent/40 bg-accent-subtle text-accent"
                             : "border-border bg-surface text-fg-muted hover:text-fg"
                         }`}
-                        data-rc-tip="Store value in encrypted host secret store (never shown again)"
+                        data-rc-tip="Store this value in the host secret vault"
                       >
                         <Iconify icon="lucide:lock" size={11} />
                         <span>Secret</span>
@@ -1043,22 +1057,22 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                       </button>
                     </div>
                   </div>
-                  <Show when={row.isSecret && hasCustomTemplate()}>
+                  <Show when={row().isSecret && hasCustomTemplate()}>
                     <p class="px-0.5 font-mono text-2xs text-fg-muted truncate">
-                      Template preserved: {row.template}
+                      Template preserved: {row().template}
                     </p>
                   </Show>
                 </div>
               );
             }}
-          </For>
+          </Index>
         </div>
       </Show>
     </div>
   );
 
   return (
-    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="space-y-4">
+    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="rc-inventory-form space-y-5">
       <div class="flex items-center justify-between gap-3 flex-wrap">
         <SegmentedControl
           size="sm"
@@ -1083,7 +1097,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
           />
         </Show>
         <Show when={props.mode === "edit" && scope() === "workspace" && props.initial?.workspacePath}>
-          <span class="rounded-inner border border-border bg-surface-subtle px-2 py-0.5 font-mono text-2xs text-fg-muted truncate max-w-64">
+          <span class="min-w-0 font-mono text-2xs text-fg-muted [overflow-wrap:anywhere]">
             Workspace: {props.initial!.workspacePath}
           </span>
         </Show>
@@ -1091,8 +1105,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
 
       {/* Server name */}
       <div class="space-y-1">
-        <label class="block text-xs font-medium text-fg">Server name</label>
-        <input
+        <label for={`${fieldPrefix}-name`} class="block text-xs font-medium text-fg">Server name</label>
+        <input id={`${fieldPrefix}-name`}
           type="text"
           required
           disabled={props.mode === "edit"}
@@ -1163,8 +1177,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 onClick={() => setTransport("stdio")}
                 class={`flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
                   transport() === "stdio"
-                    ? "border-accent bg-accent-subtle/40 text-fg"
-                    : "border-border bg-surface hover:border-border-strong hover:bg-surface-subtle text-fg-secondary"
+                    ? "border-transparent bg-accent-subtle text-fg"
+                    : "border-transparent bg-surface-subtle hover:bg-surface-muted text-fg-secondary"
                 }`}
               >
                 <Iconify
@@ -1186,8 +1200,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 onClick={() => setTransport("streamable-http")}
                 class={`flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
                   transport() === "streamable-http"
-                    ? "border-accent bg-accent-subtle/40 text-fg"
-                    : "border-border bg-surface hover:border-border-strong hover:bg-surface-subtle text-fg-secondary"
+                    ? "border-transparent bg-accent-subtle text-fg"
+                    : "border-transparent bg-surface-subtle hover:bg-surface-muted text-fg-secondary"
                 }`}
               >
                 <Iconify
@@ -1210,8 +1224,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
             fallback={
               <div class="space-y-3.5">
                 <div class="space-y-1">
-                  <label class="block text-xs font-medium text-fg">Server URL</label>
-                  <input
+                  <label for={`${fieldPrefix}-url`} class="block text-xs font-medium text-fg">Server URL</label>
+                  <input id={`${fieldPrefix}-url`}
                     type="url"
                     required
                     value={serverUrl()}
@@ -1237,7 +1251,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 })}
 
                 {/* Optional manual OAuth credentials */}
-                <div class="rounded-lg border border-border bg-surface-subtle overflow-hidden">
+                <div class="border-t border-border-subtle pt-1">
                   <button
                     type="button"
                     onClick={() => setOauthOpen((v) => !v)}
@@ -1260,8 +1274,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         Leave empty to use automatic OAuth discovery (CIMD or Dynamic Client Registration).
                       </p>
                       <div class="space-y-1">
-                        <label class="block text-2xs font-medium text-fg">Client ID</label>
-                        <input
+                        <label for={`${fieldPrefix}-client`} class="block text-2xs font-medium text-fg">Client ID</label>
+                        <input id={`${fieldPrefix}-client`}
                           type="text"
                           value={oauthClientId()}
                           onInput={(e) => {
@@ -1269,21 +1283,21 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                             setOauthClientIdTouched(true);
                           }}
                           placeholder="oauth-client-id"
-                          class="h-7 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
+                          class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                         />
                       </div>
                       <div class="space-y-1">
-                        <label class="block text-2xs font-medium text-fg">OAuth scopes (optional)</label>
-                        <input
+                        <label for={`${fieldPrefix}-scopes`} class="block text-2xs font-medium text-fg">OAuth scopes (optional)</label>
+                        <input id={`${fieldPrefix}-scopes`}
                           type="text"
                           value={oauthScopesText()}
                           onInput={(e) => setOauthScopesText(e.currentTarget.value)}
                           placeholder="read, write"
-                          class="h-7 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
+                          class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                         />
                       </div>
                       <div class="space-y-1">
-                        <label class="block text-2xs font-medium text-fg">Client secret (optional)</label>
+                        <label for={`${fieldPrefix}-secret`} class="block text-2xs font-medium text-fg">Client secret (optional)</label>
                         <Show
                           when={!(oauthSecretConfigured() && !oauthSecretReplacing() && !oauthSecretCleared())}
                           fallback={
@@ -1329,7 +1343,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                           }
                         >
                           <div class="flex items-center gap-1">
-                            <input
+                            <input id={`${fieldPrefix}-secret`}
                               type={oauthSecretRevealed() ? "text" : "password"}
                               autocomplete="off"
                               value={oauthClientSecret()}
@@ -1368,6 +1382,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                                   delete stagedSecrets[vName];
                                   delete stagedSecrets.OAUTH_CLIENT_SECRET;
                                   setOauthSecretReplacing(false);
+                                  setOauthSecretRevealed(false);
                                   setOauthClientSecret("");
                                 }}
                                 class="px-1.5 text-2xs font-medium text-fg-muted hover:text-fg cursor-pointer shrink-0"
@@ -1386,8 +1401,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
           >
             <div class="space-y-3.5">
               <div class="space-y-1">
-                <label class="block text-xs font-medium text-fg">Command</label>
-                <input
+                <label for={`${fieldPrefix}-command`} class="block text-xs font-medium text-fg">Command</label>
+                <input id={`${fieldPrefix}-command`}
                   type="text"
                   required
                   value={command()}
@@ -1398,14 +1413,14 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               </div>
 
               <div class="space-y-1.5">
-                <label class="block text-xs font-medium text-fg">Arguments</label>
+                <label for={`${fieldPrefix}-args`} class="block text-xs font-medium text-fg">Arguments</label>
                 <div class="flex items-center gap-1.5">
-                  <input
+                  <input id={`${fieldPrefix}-args`}
                     type="text"
                     value={argInput()}
                     onInput={(e) => setArgInput(e.currentTarget.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      if (e.key === "Enter" && !e.isComposing) {
                         e.preventDefault();
                         addArg();
                       }
@@ -1422,7 +1437,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     <For each={args()}>
                       {(arg, idx) => (
                         <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle pl-2 pr-1 py-0.5 font-mono text-2xs text-fg">
-                          <span class="max-w-60 truncate">{arg}</span>
+                          <span class="max-w-60 truncate whitespace-pre" data-rc-tip={JSON.stringify(arg)}>{arg || '""'}</span>
                           <button
                             type="button"
                             onClick={() => setArgs((prev) => prev.filter((_, i) => i !== idx()))}
@@ -1439,8 +1454,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               </div>
 
               <div class="space-y-1">
-                <label class="block text-xs font-medium text-fg">Working directory (optional)</label>
-                <input
+                <label for={`${fieldPrefix}-cwd`} class="block text-xs font-medium text-fg">Working directory (optional)</label>
+                <input id={`${fieldPrefix}-cwd`}
                   type="text"
                   value={cwd()}
                   onInput={(e) => setCwd(e.currentTarget.value)}
@@ -1462,7 +1477,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
           </Show>
 
           {/* Advanced tool loading, timeout & network policy */}
-          <div class="rounded-lg border border-border bg-surface-subtle overflow-hidden">
+          <div class="border-t border-border-subtle pt-1">
             <button
               type="button"
               onClick={() => setAdvancedOpen((v) => !v)}
@@ -1483,16 +1498,16 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               <div class="border-t border-border-subtle p-3 space-y-3 bg-surface">
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div class="space-y-1">
-                    <label class="block text-2xs font-medium text-fg">Timeout (seconds)</label>
-                    <input
+                    <label for={`${fieldPrefix}-timeout`} class="block text-2xs font-medium text-fg">Timeout (seconds)</label>
+                    <input id={`${fieldPrefix}-timeout`}
                       type="number"
                       value={timeoutSeconds()}
                       onInput={(e) => setTimeoutSeconds(e.currentTarget.value)}
                       placeholder="300 (default; -1 disables)"
-                      class="h-7 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
+                      class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                     />
                   </div>
-                  <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5">
+                  <div class="flex items-center justify-between gap-2 py-1.5">
                     <div>
                       <span class="block text-2xs font-medium text-fg">Eager tool loading</span>
                       <span class="block text-2xs text-fg-muted">Lazy by default to save tokens</span>
@@ -1506,29 +1521,29 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div class="space-y-1">
-                    <label class="block text-2xs font-medium text-fg">Enabled tools allowlist (optional)</label>
-                    <input
+                    <label for={`${fieldPrefix}-allow`} class="block text-2xs font-medium text-fg">Enabled tools allowlist (optional)</label>
+                    <input id={`${fieldPrefix}-allow`}
                       type="text"
                       value={enabledToolsText()}
                       onInput={(e) => setEnabledToolsText(e.currentTarget.value)}
                       placeholder="tool_a, tool_b"
-                      class="h-7 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
+                      class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                     />
                   </div>
                   <div class="space-y-1">
-                    <label class="block text-2xs font-medium text-fg">Disabled tools denylist (optional)</label>
-                    <input
+                    <label for={`${fieldPrefix}-deny`} class="block text-2xs font-medium text-fg">Disabled tools denylist (optional)</label>
+                    <input id={`${fieldPrefix}-deny`}
                       type="text"
                       value={disabledToolsText()}
                       onInput={(e) => setDisabledToolsText(e.currentTarget.value)}
                       placeholder="delete_all"
-                      class="h-7 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
+                      class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                     />
                   </div>
                 </div>
                 <Show when={transport() === "streamable-http"}>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5">
+                    <div class="flex items-center justify-between gap-2 py-1.5">
                       <div>
                         <span class="block text-2xs font-medium text-fg">Allow loopback</span>
                         <span class="block text-2xs text-fg-muted">Permit localhost / 127.0.0.1</span>
@@ -1539,7 +1554,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         onChange={setAllowLoopback}
                       />
                     </div>
-                    <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5">
+                    <div class="flex items-center justify-between gap-2 py-1.5">
                       <div>
                         <span class="block text-2xs font-medium text-fg">Allow private LAN</span>
                         <span class="block text-2xs text-fg-muted">Permit RFC1918 / LAN hosts</span>
@@ -1559,11 +1574,13 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
       </Show>
 
       <Show when={formError()}>
-        <Alert tone="danger">{formError()}</Alert>
+        <div ref={revealFormResult}>
+          <Alert tone="danger">{formError()}</Alert>
+        </div>
       </Show>
 
       <Show when={!props.hideActions}>
-        <div class="flex items-center justify-end gap-2 pt-1">
+        <div class="rc-inventory-footer flex items-center justify-end gap-2">
           <Show when={props.onCancel}>
             <Button variant="secondary" size="sm" disabled={submitting()} onClick={props.onCancel}>
               Cancel

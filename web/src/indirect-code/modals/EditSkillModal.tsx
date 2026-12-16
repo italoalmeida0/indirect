@@ -95,24 +95,24 @@ export function EditSkillModal() {
   const dialogDescription = () => {
     const t = target();
     if (!t) return "";
-    if (t.mode === "create") return "Author a custom JavaScript skill module stored in your host skills folder.";
-    if (t.mode === "duplicate") return "Creates an independent custom skill copy you can freely edit, toggle, or delete.";
-    if (t.mode === "fix") return "Fix the JavaScript syntax or schema error, validate in QuickJS, and save.";
-    return "Update this custom skill and validate it in QuickJS before saving.";
+    if (t.mode === "create") return "Save a JavaScript module in the skills folder on this host.";
+    if (t.mode === "duplicate") return "The copy is an independent custom skill. You can edit, disable, or delete it.";
+    if (t.mode === "fix") return "Correct the module and check it in QuickJS before saving.";
+    return "Changes apply the next time this skill is used.";
   };
 
   return (
     <Dialog
       open={target() !== null}
-      onClose={p.closeEditSkillModal}
+      onClose={() => { if (!actionState().submitting) p.closeEditSkillModal(); }}
       title={dialogTitle()}
       description={dialogDescription()}
       width="max-w-3xl"
       footer={
         fetchState() === "ready" ? (
-          <div class="flex items-center justify-end gap-2">
+          <div class="flex flex-wrap items-center justify-end gap-2">
             <Button
-              variant="secondary"
+              variant="ghost"
               size="sm"
               disabled={actionState().submitting}
               onClick={p.closeEditSkillModal}
@@ -137,7 +137,6 @@ export function EditSkillModal() {
               loading={actionState().submitting}
               disabled={actionState().saveDisabled}
             >
-              <Iconify icon="lucide:save" size={13} />
               <span>
                 {target()?.mode === "create" || target()?.mode === "duplicate"
                   ? "Create skill"
@@ -198,8 +197,7 @@ export function EditSkillModal() {
               onActionStateChange={setActionState}
               onSaved={(savedName, savedStem) => {
                 p.closeEditSkillModal();
-                ui.setPluginsRoute((prev) => ({
-                  ...prev,
+                ui.setPluginsRoute(() => ({
                   tab: "skills",
                   skillName: savedName,
                   skillStem: savedStem,

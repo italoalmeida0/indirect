@@ -80,15 +80,15 @@ export function EditMcpServerModal() {
   return (
     <Dialog
       open={editing() !== null}
-      onClose={p.closeEditMcpModal}
+      onClose={() => { if (!formActionState().submitting) p.closeEditMcpModal(); }}
       title={editing() ? `Edit MCP server: ${editing()!.name}` : "Edit MCP server"}
       description="Update command, endpoint, headers, or tool defaults for this standalone server."
       width="max-w-2xl"
       footer={
         fetchState() === "ready" && loadedDetail() ? (
-          <div class="flex items-center justify-end gap-2">
+          <div class="flex flex-wrap items-center justify-end gap-2">
             <Button
-              variant="secondary"
+              variant="ghost"
               size="sm"
               disabled={formActionState().submitting}
               onClick={p.closeEditMcpModal}

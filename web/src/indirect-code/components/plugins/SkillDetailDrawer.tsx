@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
+import { InventoryStatus } from "./Inventory";
 import { Alert, Badge, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { ConfirmButton, Drawer } from "../../../ds/components/overlay";
@@ -51,10 +52,11 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
 
   const summary = createMemo(() => {
     const name = skillName();
-    if (name && p.skills()[name]) return p.skills()[name]!;
+    if (name) return p.skills()[name] ?? null;
     const stem = skillStem();
     if (stem) {
-      return Object.values(p.skills()).find((sk) => sk.stem === stem || sk.name === stem) ?? null;
+      return Object.values(p.skills()).find((sk) =>
+        sk.source !== "plugin" && (sk.stem === stem || sk.name === stem)) ?? null;
     }
     return null;
   });
@@ -99,6 +101,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
       tab: prev.tab,
       ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: back.dir,
+      pluginTab: "skills",
       pluginScope: back.scope,
       pluginWorkspacePath: back.workspacePath,
     }));
@@ -122,17 +125,19 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
       true,
     );
   const canDisable = () => {
-    if (isBuiltin()) return false;
+    if (isBuiltin() || detail()?.scope === "workspace" || summary()?.scope === "workspace") return false;
     const explicit = detail()?.canDisable ?? summary()?.canDisable;
     if (explicit !== undefined) return explicit;
     return resolvedSource() === "global" || resolvedSource() === "plugin";
   };
   const editable = () => {
+    if (isBuiltin() || isPlugin()) return false;
     const explicit = detail()?.editable ?? summary()?.editable;
     if (explicit !== undefined) return explicit;
     return resolvedSource() === "global";
   };
   const deletable = () => {
+    if (isBuiltin() || isPlugin()) return false;
     const explicit = detail()?.deletable ?? summary()?.deletable;
     if (explicit !== undefined) return explicit;
     return resolvedSource() === "global";
@@ -173,7 +178,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
     if (!dir) return;
     const scope: PluginScope = pl?.scope ?? detail()?.scope ?? summary()?.scope ?? (detail()?.workspacePath ? "workspace" : "global");
     ui.setPluginsRoute((prev) => ({
-      tab: "plugins",
+      tab: prev.tab,
       ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: dir,
       pluginScope: scope,
@@ -213,13 +218,13 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
   return (
     <Drawer
       open={open()}
-      onClose={closeDrawer}
+      onClose={() => (backToPlugin() ? goBackToPlugin() : closeDrawer())}
       side="right"
       label={`Skill details: ${resolvedDisplay()}`}
-      class="!w-full sm:!w-[36rem] lg:!w-[42rem]"
+      class="rc-inspector !w-full sm:!w-[36rem] lg:!w-[42rem]"
     >
       {/* Sticky header */}
-      <div class="shrink-0 border-b border-border bg-surface-raised px-4 py-3.5 space-y-2.5">
+      <div class="rc-inspector-heading space-y-3">
         <Show when={backToPlugin()}>
           {(back) => (
             <button
@@ -235,7 +240,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
         </Show>
 
         <div class="flex items-start gap-3 min-w-0">
-          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-subtle">
+          <div class="flex size-7 mt-1 shrink-0 items-center justify-center">
             <SkillIcon
               icon={resolvedIcon()}
               isBase={isBase()}
@@ -246,17 +251,15 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
 
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5 flex-wrap">
-              <h3 class="text-sm font-medium text-fg truncate">{resolvedDisplay()}</h3>
+              <h3 class="text-base font-medium text-fg [overflow-wrap:anywhere]">{resolvedDisplay()}</h3>
               <Show when={isBase()}>
-                <Badge size="sm" tone="accent">Base</Badge>
+                <span class="text-2xs text-accent">Base</span>
               </Show>
               <Show
                 when={!detail()?.loadError}
-                fallback={<Badge dot size="sm" tone="danger">Error</Badge>}
+                fallback={<InventoryStatus tone="danger">Error</InventoryStatus>}
               >
-                <Badge
-                  dot
-                  size="sm"
+                <InventoryStatus
                   tone={effectiveEnabled() ? "success" : isPlugin() && !parentEnabled() ? "warning" : "neutral"}
                 >
                   {effectiveEnabled()
@@ -264,10 +267,10 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                     : isPlugin() && !parentEnabled()
                       ? "Parent disabled"
                       : "Disabled"}
-                </Badge>
+                </InventoryStatus>
               </Show>
             </div>
-            <div class="mt-0.5 flex items-center gap-2 flex-wrap text-2xs text-fg-muted">
+            <div class="mt-0.5 flex items-center gap-x-2 gap-y-0.5 flex-wrap text-xs text-fg-muted [overflow-wrap:anywhere]">
               <span class="font-mono">{resolvedName()}</span>
               <span>·</span>
               <span>
@@ -296,6 +299,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                   disabled={
                     !props.hostOnline() ||
                     p.isSkillToggling(resolvedName()) ||
+                    (isPlugin() && p.isPluginSkillsBusy(detail()?.pluginDir ?? summary()?.pluginDir ?? "")) ||
                     (isPlugin() && !parentEnabled())
                   }
                   ariaLabel={`Toggle skill ${resolvedDisplay()}`}
@@ -319,7 +323,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
           <div class="flex items-center gap-1.5 flex-wrap">
             <Show when={editable()}>
               <Button
-                variant="primary"
+                  variant="ghost"
                 size="xs"
                 disabled={!props.hostOnline()}
                 onClick={() =>
@@ -337,7 +341,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
 
             <Show when={isPlugin()}>
               <Button
-                variant="secondary"
+                  variant="ghost"
                 size="xs"
                 onClick={() => openParentPlugin(false)}
               >
@@ -348,7 +352,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
 
             <Show when={!detail()?.loadError}>
               <Button
-                variant="secondary"
+                  variant="ghost"
                 size="xs"
                 disabled={!props.hostOnline()}
                 onClick={() =>
@@ -392,7 +396,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
       </div>
 
       {/* Scrollable body */}
-      <div class="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
+      <div class="rc-inspector-body space-y-5">
         <Show when={detailErr()}>
           <Alert tone="danger">{detailErr()}</Alert>
         </Show>
@@ -465,7 +469,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
         </Show>
 
         <div class="space-y-3">
-          <div class="border-b border-border">
+          <div data-no-drag>
             <Tabs
               id="rc-skill-detail-tabs"
               variant="line"
@@ -491,7 +495,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                 </p>
               </Show>
 
-              <div class="rounded-panel border border-border bg-surface divide-y divide-border-subtle text-xs">
+              <div class="rc-inspector-facts divide-y divide-border-subtle text-xs">
                 <div class="flex items-center justify-between gap-2 px-3 py-2">
                   <span class="text-fg-muted">Identifier</span>
                   <span class="font-mono text-fg">{resolvedName()}</span>
@@ -545,7 +549,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                     <div class="flex items-center gap-1 flex-wrap justify-end">
                       <For each={detail()?.imports ?? []}>
                         {(imp) => (
-                          <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary">
+                          <span class="font-mono text-2xs text-fg-secondary">
                             skill:{imp}
                           </span>
                         )}
@@ -581,7 +585,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
 
               <Show when={detail()?.body}>
                 {(body) => (
-                  <div class="rounded-panel border border-border bg-surface overflow-hidden">
+                  <div class="rounded-panel bg-surface overflow-hidden">
                     <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-3 py-2">
                       <span class="text-xs font-medium text-fg">Prompt instructions</span>
                       <CopyButton value={body} size="xs" label="Copy instructions" />
@@ -627,7 +631,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                         <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
                           <For each={row.args}>
                             {([argName, argPolicy]) => (
-                              <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-muted">
+                              <span class="font-mono text-2xs text-fg-muted">
                                 {argName}: {argPolicy}
                               </span>
                             )}
@@ -651,7 +655,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
               }
             >
               {(src) => (
-                <div class="rounded-panel border border-border bg-surface overflow-hidden">
+                <div class="rounded-panel bg-surface overflow-hidden">
                   <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-3 py-2">
                     <span class="font-mono text-2xs text-fg-muted truncate">
                       {detail()?.file || `${resolvedStem()}.js`}

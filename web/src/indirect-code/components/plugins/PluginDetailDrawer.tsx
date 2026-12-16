@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
+import { InventoryStatus } from "./Inventory";
 import { Alert, Badge, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse, Drawer } from "../../../ds/components/overlay";
@@ -97,7 +98,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
     if (!d) return;
     void scope();
     void workspacePath();
-    setInnerTab("overview");
+    setInnerTab(route().pluginTab ?? "overview");
     setExpandedItems({});
   });
 
@@ -317,12 +318,12 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
       onClose={closeDrawer}
       side="right"
       label={`Plugin details: ${displayName()}`}
-      class="!w-full sm:!w-[36rem] lg:!w-[42rem]"
+      class="rc-inspector !w-full sm:!w-[36rem] lg:!w-[42rem]"
     >
       {/* Sticky header */}
-      <div class="shrink-0 border-b border-border bg-surface-raised px-4 py-3.5 space-y-2.5">
+      <div class="rc-inspector-heading space-y-3">
         <div class="flex items-start gap-3 min-w-0">
-          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-subtle overflow-hidden">
+          <div class="flex size-7 mt-1 shrink-0 items-center justify-center overflow-hidden">
             <Show
               when={logoUrl()}
               fallback={<Iconify icon="lucide:puzzle" size={18} class="text-fg-muted" />}
@@ -332,15 +333,13 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
           </div>
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2 flex-wrap">
-              <h3 class="text-sm font-medium text-fg truncate">{displayName()}</h3>
+              <h3 class="text-base font-medium text-fg [overflow-wrap:anywhere]">{displayName()}</h3>
               <Show when={version()}>
                 <span class="font-mono text-2xs text-fg-muted">v{version()}</span>
               </Show>
-              <Badge dot size="sm" tone={badge().tone}>
-                {badge().label}
-              </Badge>
+              <InventoryStatus tone={badge().tone}>{badge().label}</InventoryStatus>
             </div>
-            <div class="mt-0.5 flex items-center gap-2 flex-wrap text-2xs text-fg-muted">
+            <div class="mt-0.5 flex items-center gap-x-2 gap-y-0.5 flex-wrap text-xs text-fg-muted [overflow-wrap:anywhere]">
               <span>
                 {isBuiltin()
                   ? "Built-in"
@@ -406,7 +405,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <div class="flex items-center gap-1.5">
             <Button
-              variant="secondary"
+              variant="ghost"
               size="xs"
               loading={validating()}
               disabled={!props.hostOnline()}
@@ -442,7 +441,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
       </div>
 
       {/* Scrollable body */}
-      <div class="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
+      <div class="rc-inspector-body space-y-5">
         <Show when={detailErr()}>
           <Alert tone="danger">{detailErr()}</Alert>
         </Show>
@@ -528,6 +527,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
         <Show when={variables().length > 0}>
           <div ref={(el) => { varsEl = el; }}>
             <PluginVariablesForm
+              identity={detailKey()}
               variables={variables()}
               hostOnline={props.hostOnline}
               autoDisabledForSetup={
@@ -555,7 +555,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
         <Show when={suggestedPrompts().length > 0}>
           <div class="space-y-1.5">
             <h4 class="text-xs font-medium text-fg">Suggested prompts</h4>
-            <div class="flex flex-wrap gap-1.5">
+            <div class="flex flex-wrap gap-2">
               <For each={suggestedPrompts()}>
                 {(prompt) => (
                   <button
@@ -576,7 +576,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
 
         {/* Component inspector tabs */}
         <div class="space-y-3">
-          <div class="border-b border-border">
+          <div data-no-drag>
             <Tabs
               id="rc-plugin-detail-tabs"
               variant="line"
@@ -613,7 +613,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                 </p>
               </Show>
 
-              <div class="rounded-panel border border-border bg-surface divide-y divide-border-subtle text-xs">
+              <div class="rc-inspector-facts divide-y divide-border-subtle text-xs">
                 <div class="flex items-center justify-between gap-2 px-3 py-2">
                   <span class="text-fg-muted">Identifier</span>
                   <span class="font-mono text-fg">{detail()?.name || summary()?.name || dir()}</span>
@@ -629,7 +629,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                     <div class="flex items-center justify-between gap-2 px-3 py-2 min-w-0">
                       <span class="text-fg-muted shrink-0">Install path</span>
                       <div class="flex items-center gap-1 min-w-0">
-                        <span class="truncate font-mono text-2xs text-fg-secondary">{path()}</span>
+                        <span class="font-mono text-2xs text-fg-secondary">{path()}</span>
                         <CopyButton value={path()} size="xs" label="Copy install path" />
                       </div>
                     </div>
@@ -640,7 +640,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                     <div class="flex items-center justify-between gap-2 px-3 py-2 min-w-0">
                       <span class="text-fg-muted shrink-0">Plugin data</span>
                       <div class="flex items-center gap-1 min-w-0">
-                        <span class="truncate font-mono text-2xs text-fg-secondary">{path()}</span>
+                        <span class="font-mono text-2xs text-fg-secondary">{path()}</span>
                         <CopyButton value={path()} size="xs" label="Copy plugin data path" />
                       </div>
                     </div>
@@ -652,7 +652,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                 <div class="flex flex-wrap gap-1.5">
                   <For each={detail()?.keywords ?? summary()?.keywords ?? []}>
                     {(kw) => (
-                      <span class="rounded-inner border border-border bg-surface-subtle px-2 py-0.5 text-2xs text-fg-secondary">
+                      <span class="text-xs text-fg-secondary">
                         {kw}
                       </span>
                     )}
@@ -662,7 +662,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
 
               <Show when={detail()?.readme}>
                 {(md) => (
-                  <div class="rounded-panel border border-border bg-surface p-3.5 text-xs">
+                  <div class="border-t border-border-subtle pt-4 text-xs">
                     <h5 class="mb-2 text-xs font-medium text-fg">README</h5>
                     <TarnavMarkdown embedded mode="compact" class="text-xs leading-relaxed">
                       {md()}
@@ -705,9 +705,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                             }
                           >
                             <span class="inline-flex" data-rc-tip={mcpStatusMeta(srv.status).tip}>
-                              <Badge dot size="sm" tone={mcpStatusMeta(srv.status).tone}>
-                                {mcpStatusMeta(srv.status).label}
-                              </Badge>
+                              <InventoryStatus tone={mcpStatusMeta(srv.status).tone}>{mcpStatusMeta(srv.status).label}</InventoryStatus>
                             </span>
                           </Show>
                           <span class="text-2xs text-fg-muted tabular-nums">
@@ -765,7 +763,8 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                     <Show when={!isWorkspace() && enabled() && toggleableSkills().length >= 2}>
                       {(() => {
                         const pluginDir = () => summary()?.dir ?? dir();
-                        const busy = () => p.isPluginSkillsBusy(pluginDir());
+                        const busy = () => p.isPluginSkillsBusy(pluginDir()) ||
+                          toggleableSkills().some((sk) => p.isSkillToggling(sk.name));
                         const liveSkills = () => p.skills();
                         const allOn = () =>
                           toggleableSkills().every((sk) => {
@@ -830,7 +829,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                               aria-expanded={isOpen()}
                               class="flex min-w-0 flex-1 items-start gap-2.5 text-left cursor-pointer"
                             >
-                              <div class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-subtle">
+                              <div class="mt-0.5 flex size-4 shrink-0 items-center justify-center">
                                 <SkillIcon
                                   icon={sk.icon ?? liveSkill()?.icon}
                                   isBase={Boolean(sk.base ?? liveSkill()?.base)}
@@ -843,15 +842,15 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                                   <span class="text-xs font-medium text-fg">{skillLabel()}</span>
                                   <span class="font-mono text-2xs text-fg-muted">{sk.name}</span>
                                   <Show when={sk.base ?? liveSkill()?.base}>
-                                    <Badge size="sm" tone="accent">Base</Badge>
+                                    <span class="text-2xs text-accent">Base</span>
                                   </Show>
                                   <Show when={usableLabel()}>
-                                    <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary">
+                                    <span class="font-mono text-2xs text-fg-secondary">
                                       {usableLabel()}
                                     </span>
                                   </Show>
                                   <Show when={isWorkspace()}>
-                                    <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px text-2xs text-fg-muted">
+                                    <span class="text-2xs text-fg-muted">
                                       Workspace
                                     </span>
                                   </Show>
@@ -936,7 +935,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                           <div class="min-w-0 flex-1 space-y-0.5">
                             <div class="flex items-center gap-1.5 flex-wrap">
                               <span class="font-mono text-xs font-medium text-fg">{r.file}</span>
-                              <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary">
+                              <span class="font-mono text-2xs text-fg-secondary">
                                 {r.trigger || "always_on"}
                               </span>
                               <Show when={kb()}>
@@ -998,7 +997,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         <div class="flex items-center gap-2 flex-wrap">
                           <span class="font-mono font-medium text-fg">{hk.event}</span>
                           <Show when={hk.matcher}>
-                            <code class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary">
+                            <code class="font-mono text-2xs text-fg-secondary">
                               /{hk.matcher}/
                             </code>
                           </Show>

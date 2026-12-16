@@ -62,7 +62,7 @@ export function ToolbarModel() {
     <span class="min-w-0 truncate text-fg @[500px]:max-w-[200px]">{c.activeModelName()}</span>
     <Show when={formatEffort(c.effort())}>
       <span
-        class={`inline-flex items-center rounded border px-1 py-0.5 font-mono text-2xs font-medium shrink-0 leading-none transition-colors ${
+        class={`rc-model-effort inline-flex items-center rounded border px-1 py-0.5 font-mono text-2xs font-medium shrink-0 leading-none transition-colors ${
           isMaxEffort()
             ? "border-accent/35 bg-accent-subtle text-accent"
             : "border-border bg-surface-subtle text-fg-muted"
