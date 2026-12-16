@@ -3,6 +3,7 @@ package skills
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // SessionSkill is one skill's session state, persisted in the session
@@ -231,6 +232,9 @@ func Resolve(store map[string]Skill, active map[string]SessionSkill, mode string
 	// gated behind an inactive parent never show.
 	eff.Delivered = map[string]bool{}
 	for name, sk := range store {
+		if sk.DisableModelInvocation {
+			continue // hidden from autonomous use_skill
+		}
 		usable, err := UsableValue(sk, active[name].Usable)
 		if err != nil || usable == "deny" || usable == "never" {
 			continue // AI-hidden
@@ -269,19 +273,32 @@ func Resolve(store map[string]Skill, active map[string]SessionSkill, mode string
 	return eff, nil
 }
 
+// IsMCPTool reports whether tool is a built-in MCP bridge tool or an eager
+// MCP tool (prefixed with "mcp_").
+func IsMCPTool(tool string) bool {
+	switch tool {
+	case "call_mcp_tool", "list_resources", "read_resource", "mcp_tool_schema":
+		return true
+	}
+	return strings.HasPrefix(tool, "mcp_")
+}
+
 // ToolDecision resolves one tool's policy: the first scope in the chain
-// with an explicit (non-inherit) entry decides. Tools no scope lists are
-// denied — the base is deny for everything not granted explicitly.
+// with an explicit (non-inherit) entry decides. For MCP tools, each scope
+// checks the exact tool name first and falls back to the "mcp" category key.
+// Tools no scope lists are denied — the base is deny for everything not
+// granted explicitly.
 func (eff Effective) ToolDecision(tool string) Policy {
+	isMCP := IsMCPTool(tool)
 	for _, sk := range eff.Chain {
-		spec, ok := sk.Permissions[tool]
-		if !ok {
-			continue
+		if spec, ok := sk.Permissions[tool]; ok && spec.Policy != PolicyInherit && spec.Policy != "" {
+			return spec.Policy
 		}
-		if spec.Policy == PolicyInherit || spec.Policy == "" {
-			continue // bare `tool:` entry = inherit: keep walking
+		if isMCP {
+			if spec, ok := sk.Permissions["mcp"]; ok && spec.Policy != PolicyInherit && spec.Policy != "" {
+				return spec.Policy
+			}
 		}
-		return spec.Policy
 	}
 	return PolicyDeny
 }

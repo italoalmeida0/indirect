@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,9 +22,9 @@ import (
 // approval wire payloads (`proposedRule`).
 type PermissionRule struct {
 	ID        string `json:"id"`
-	Effect    string `json:"effect"`              // "allow" | "deny"
-	Kind      string `json:"kind"`                // "exec" | "fs_read" | "fs_write" | "net" | "tool"
-	Pattern   string `json:"pattern"`             // normalized cmd prefix ("git push"), canonical path/glob ("/abs/dir/**", ".env.local"), host ("api.github.com", "*.npmjs.org"), or tool name
+	Effect    string `json:"effect"`              // "allow" | "ask" | "deny"
+	Kind      string `json:"kind"`                // "exec" | "fs_read" | "fs_write" | "net" | "tool" | "mcp"
+	Pattern   string `json:"pattern"`             // normalized cmd prefix ("git push"), canonical path/glob ("/abs/dir/**", ".env.local"), host ("api.github.com", "*.npmjs.org"), tool name, or MCP pattern ("server/tool", "server/*", "*")
 	Label     string `json:"label,omitempty"`
 	CreatedAt int64  `json:"createdAt,omitempty"`
 }
@@ -31,12 +32,13 @@ type PermissionRule struct {
 // ToolApprovalMeta carries structured capability, risk, and scoped rule
 // metadata on tool_approval_request and session_data.pendingApproval.
 type ToolApprovalMeta struct {
-	Capability      string          `json:"capability,omitempty"` // "exec" | "fs_read" | "fs_write" | "net" | "tool"
+	Capability      string          `json:"capability,omitempty"` // "exec" | "fs_read" | "fs_write" | "net" | "tool" | "mcp"
 	Target          string          `json:"target,omitempty"`
 	Reason          string          `json:"reason,omitempty"`
 	Risk            string          `json:"risk,omitempty"`       // "low" | "medium" | "high"
-	AccessMode      string          `json:"accessMode,omitempty"` // "ask" | "auto"
+	AccessMode      string          `json:"accessMode,omitempty"` // "ask" | "auto" | "full"
 	ProposedRule    *PermissionRule `json:"proposedRule,omitempty"`
+	AlternateRule   *PermissionRule `json:"alternateRule,omitempty"`
 	CanAllowSession bool            `json:"canAllowSession"`
 	CanAllowAlways  bool            `json:"canAllowAlways"`
 	// CallGrants holds ephemeral one-shot rules applied ONLY to this single tool
@@ -74,13 +76,13 @@ func NewRuleID() string {
 func ValidateAndNormalizeRule(r PermissionRule) (PermissionRule, error) {
 	r.Effect = strings.ToLower(strings.TrimSpace(r.Effect))
 	switch r.Effect {
-	case "allow", "deny":
+	case "allow", "ask", "deny":
 	default:
-		return PermissionRule{}, fmt.Errorf("invalid permission rule effect %q (must be allow or deny)", r.Effect)
+		return PermissionRule{}, fmt.Errorf("invalid permission rule effect %q (must be allow, ask, or deny)", r.Effect)
 	}
 	r.Kind = strings.ToLower(strings.TrimSpace(r.Kind))
 	switch r.Kind {
-	case "exec", "fs_read", "fs_write", "net", "tool":
+	case "exec", "fs_read", "fs_write", "net", "tool", "mcp":
 	default:
 		return PermissionRule{}, fmt.Errorf("invalid permission rule kind %q", r.Kind)
 	}
@@ -97,6 +99,12 @@ func ValidateAndNormalizeRule(r PermissionRule) (PermissionRule, error) {
 		pat = strings.ToLower(pat)
 	case "tool":
 		pat = strings.ToLower(pat)
+	case "mcp":
+		normMCP, err := NormalizeMCPPattern(pat)
+		if err != nil {
+			return PermissionRule{}, err
+		}
+		pat = normMCP
 	}
 	if pat == "" {
 		return PermissionRule{}, fmt.Errorf("permission rule pattern cannot be empty")
@@ -108,6 +116,38 @@ func ValidateAndNormalizeRule(r PermissionRule) (PermissionRule, error) {
 	}
 	r.Label = strings.TrimSpace(r.Label)
 	return r, nil
+}
+
+// NormalizeMCPPattern normalizes MCP permission patterns:
+//   - "mcp(server/tool)" -> "server/tool"
+//   - "mcp(server/*)"    -> "server/*"
+//   - "mcp(*)"           -> "*"
+//   - "server/$list_resources", "server/$read_resource" -> preserved as-is
+func NormalizeMCPPattern(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 5 && strings.EqualFold(s[:4], "mcp(") && strings.HasSuffix(s, ")") {
+		s = strings.TrimSpace(s[4 : len(s)-1])
+	}
+	if s == "" {
+		return "", fmt.Errorf("mcp permission pattern cannot be empty")
+	}
+	if strings.ContainsAny(s, " \t\r\n\x00") {
+		return "", fmt.Errorf("mcp permission pattern %q cannot contain whitespace or control characters", raw)
+	}
+	if s == "*" {
+		return "*", nil
+	}
+	server, tool, ok := strings.Cut(s, "/")
+	if !ok || server == "" || tool == "" {
+		return "", fmt.Errorf("invalid mcp permission pattern %q (expected server/tool, server/*, or *)", raw)
+	}
+	if server == "*" {
+		if tool == "*" {
+			return "*", nil
+		}
+		return "", fmt.Errorf("invalid mcp permission pattern %q (wildcard server must be * or */*)", raw)
+	}
+	return server + "/" + tool, nil
 }
 
 // NormalizePermissionRules returns a validated, deduplicated slice of rules,
@@ -209,9 +249,10 @@ func normalizeRulePathPattern(p string) string {
 	return path.Clean(slashed)
 }
 
-// MatchRules evaluates explicit rules with strict Deny > Allow precedence.
-// Returns ("deny", rule), ("allow", rule), or ("", zero).
+// MatchRules evaluates explicit rules with strict Deny > Ask > Allow precedence.
+// Returns ("deny", rule), ("ask", rule), ("allow", rule), or ("", zero).
 func MatchRules(rules []PermissionRule, kind, target, workspace string) (string, PermissionRule) {
+	var matchedAsk *PermissionRule
 	var matchedAllow *PermissionRule
 	for i := range rules {
 		r := rules[i]
@@ -221,13 +262,23 @@ func MatchRules(rules []PermissionRule, kind, target, workspace string) (string,
 		if !matchSingleRule(r, target, workspace) {
 			continue
 		}
-		if strings.EqualFold(r.Effect, "deny") {
+		switch strings.ToLower(strings.TrimSpace(r.Effect)) {
+		case "deny":
 			return "deny", r
+		case "ask":
+			if matchedAsk == nil {
+				cp := r
+				matchedAsk = &cp
+			}
+		case "allow":
+			if matchedAllow == nil {
+				cp := r
+				matchedAllow = &cp
+			}
 		}
-		if strings.EqualFold(r.Effect, "allow") && matchedAllow == nil {
-			cp := r
-			matchedAllow = &cp
-		}
+	}
+	if matchedAsk != nil {
+		return "ask", *matchedAsk
 	}
 	if matchedAllow != nil {
 		return "allow", *matchedAllow
@@ -244,6 +295,8 @@ func matchSingleRule(r PermissionRule, target, workspace string) bool {
 	switch strings.ToLower(r.Kind) {
 	case "tool":
 		return pat == "*" || strings.EqualFold(pat, target)
+	case "mcp":
+		return matchMCPPattern(pat, target)
 	case "exec":
 		normPat := normalizeExecString(pat)
 		normTarget := normalizeExecString(target)
@@ -268,6 +321,29 @@ func matchSingleRule(r PermissionRule, target, workspace string) bool {
 	default:
 		return false
 	}
+}
+
+func matchMCPPattern(pat, target string) bool {
+	normPat, err := NormalizeMCPPattern(pat)
+	if err != nil {
+		return false
+	}
+	normTarget, err := NormalizeMCPPattern(target)
+	if err != nil {
+		return false
+	}
+	if normPat == "*" {
+		return true
+	}
+	if normPat == normTarget {
+		return true
+	}
+	if strings.HasSuffix(normPat, "/*") {
+		prefix := strings.TrimSuffix(normPat, "/*")
+		tSrv, tTool, ok := strings.Cut(normTarget, "/")
+		return ok && tSrv == prefix && tTool != ""
+	}
+	return false
 }
 
 func matchNetPattern(pat, target string) bool {
@@ -330,7 +406,7 @@ func urlEffectivePort(u *url.URL) string {
 }
 
 // matchNetRulesHostPort evaluates "net" rules against both host:port (when port
-// is non-empty) and bare host, preserving strict Deny > Allow precedence across
+// is non-empty) and bare host, preserving strict Deny > Ask > Allow precedence across
 // both forms so port-scoped rules (e.g. "127.0.0.1:8080") and host-only rules
 // (e.g. "example.com") both work consistently.
 func matchNetRulesHostPort(rules []PermissionRule, host, port, workspace string) (string, PermissionRule) {
@@ -343,16 +419,27 @@ func matchNetRulesHostPort(rules []PermissionRule, host, port, workspace string)
 	if h != "" {
 		candidates = append(candidates, h)
 	}
+	var matchedAsk *PermissionRule
 	var matchedAllow *PermissionRule
 	for _, target := range candidates {
 		eff, r := MatchRules(rules, "net", target, workspace)
-		if eff == "deny" {
+		switch eff {
+		case "deny":
 			return "deny", r
+		case "ask":
+			if matchedAsk == nil {
+				cp := r
+				matchedAsk = &cp
+			}
+		case "allow":
+			if matchedAllow == nil {
+				cp := r
+				matchedAllow = &cp
+			}
 		}
-		if eff == "allow" && matchedAllow == nil {
-			cp := r
-			matchedAllow = &cp
-		}
+	}
+	if matchedAsk != nil {
+		return "ask", *matchedAsk
 	}
 	if matchedAllow != nil {
 		return "allow", *matchedAllow
@@ -513,8 +600,12 @@ func checkProtectedSlashPath(slashPath string, forWrite bool) (bool, string) {
 	}
 
 	switch base {
-	case ".npmrc", ".netrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa":
+	case ".npmrc", ".netrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+		"mcp_secrets.json", "mcp_oauth_tokens.json":
 		return true, fmt.Sprintf("Accessing credential/key file %q requires approval", path.Base(slashPath))
+	}
+	if strings.Contains(lowerSlash, "/mcp_pids/") || strings.HasSuffix(lowerSlash, "/mcp_pids") {
+		return true, "Accessing daemon MCP process state (mcp_pids) requires approval"
 	}
 	for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
 		if strings.HasSuffix(base, ext) {
@@ -557,6 +648,9 @@ func isBroadWorkspaceCoverPattern(rulePattern, workspace string) bool {
 }
 
 func allowsPathByRule(rules []PermissionRule, capKind, targetPath, workspace string, isProtectedInWs bool) bool {
+	if eff, _ := MatchRules(rules, capKind, targetPath, workspace); eff != "allow" {
+		return false
+	}
 	for _, r := range rules {
 		if strings.ToLower(strings.TrimSpace(r.Effect)) != "allow" {
 			continue
@@ -575,9 +669,88 @@ func allowsPathByRule(rules []PermissionRule, capKind, targetPath, workspace str
 	return false
 }
 
+var (
+	protectedDaemonRootsMu sync.RWMutex
+	protectedDaemonRoots   []string
+)
+
+// RegisterProtectedDaemonRoot registers the daemon's data root (<daemonRoot>)
+// so ProposePathRule never offers persistent allow rules over internal daemon
+// config, secret stores, OAuth tokens, PID files, or runner state.
+func RegisterProtectedDaemonRoot(root string) {
+	clean := strings.TrimSpace(root)
+	if clean == "" {
+		return
+	}
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	canon, err := canonicalOrParent(clean)
+	if err != nil {
+		canon = filepath.Clean(clean)
+	}
+	protectedDaemonRootsMu.Lock()
+	defer protectedDaemonRootsMu.Unlock()
+	for _, cur := range protectedDaemonRoots {
+		if samePathPlatform(cur, canon) {
+			return
+		}
+	}
+	protectedDaemonRoots = append(protectedDaemonRoots, canon)
+	if !samePathPlatform(clean, canon) {
+		protectedDaemonRoots = append(protectedDaemonRoots, filepath.Clean(clean))
+	}
+}
+
+// IsSensitiveDaemonPath reports whether targetPath touches daemon-internal
+// state or credentials (<daemonRoot>, mcp_secrets.json, mcp_oauth_tokens.json,
+// mcp_pids, runners, or slot config files) over which persistent rules must
+// never be proposed.
+func IsSensitiveDaemonPath(targetPath string) bool {
+	if strings.TrimSpace(targetPath) == "" {
+		return false
+	}
+	checkOne := func(p string) bool {
+		slash := filepath.ToSlash(filepath.Clean(p))
+		lower := strings.ToLower(slash)
+		base := path.Base(lower)
+		switch base {
+		case "mcp_secrets.json", "mcp_oauth_tokens.json":
+			return true
+		case "config.json", "projects.json":
+			if strings.Contains(lower, "/slots/") || strings.Contains(lower, "/.indirect-code/") {
+				return true
+			}
+		}
+		for _, marker := range []string{"/.indirect-code/", "/mcp_pids/", "/runners/"} {
+			if strings.Contains(lower, marker) || strings.HasSuffix(lower, strings.TrimSuffix(marker, "/")) {
+				return true
+			}
+		}
+		protectedDaemonRootsMu.RLock()
+		roots := append([]string(nil), protectedDaemonRoots...)
+		protectedDaemonRootsMu.RUnlock()
+		for _, r := range roots {
+			if isUnder(r, p) {
+				return true
+			}
+		}
+		return false
+	}
+	if checkOne(targetPath) {
+		return true
+	}
+	if canon, err := canonicalOrParent(targetPath); err == nil && canon != "" {
+		if checkOne(canon) {
+			return true
+		}
+	}
+	return false
+}
+
 // ProposePathRule builds a safe PermissionRule for a filesystem read or write
 // approval prompt, avoiding overly broad home/root/temp globs and never offering
-// persistent rules for sensitive SSH/cloud/PGP keystores.
+// persistent rules for sensitive SSH/cloud/PGP keystores or daemon internal files.
 func ProposePathRule(kind, targetPath, workspace string, isProtected bool) (*PermissionRule, bool) {
 	if targetPath == "" {
 		return nil, false
@@ -585,6 +758,9 @@ func ProposePathRule(kind, targetPath, workspace string, isProtected bool) (*Per
 	canon, err := canonicalOrParent(targetPath)
 	if err != nil {
 		canon = filepath.Clean(targetPath)
+	}
+	if IsSensitiveDaemonPath(targetPath) || IsSensitiveDaemonPath(canon) {
+		return nil, false
 	}
 	slash := filepath.ToSlash(canon)
 	lower := strings.ToLower(slash)
@@ -620,6 +796,9 @@ func ProposePathRule(kind, targetPath, workspace string, isProtected bool) (*Per
 	dir := canon
 	if info, serr := os.Stat(canon); serr != nil || !info.IsDir() {
 		dir = filepath.Dir(canon)
+	}
+	if IsSensitiveDaemonPath(dir) {
+		return nil, false
 	}
 	if isBroadSystemDir(dir) {
 		verb := "Read"
@@ -714,6 +893,29 @@ func isAllowedInRoots(target string, roots ...string) bool {
 			continue
 		}
 		if isUnder(rCanon, tCanon) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLexicallyUnderRoots(target string, roots ...string) bool {
+	if strings.TrimSpace(target) == "" || len(roots) == 0 {
+		return false
+	}
+	tAbs, err := filepath.Abs(target)
+	if err != nil {
+		tAbs = filepath.Clean(target)
+	}
+	for _, r := range roots {
+		if strings.TrimSpace(r) == "" {
+			continue
+		}
+		rAbs, rErr := filepath.Abs(r)
+		if rErr == nil && isUnder(rAbs, tAbs) {
+			return true
+		}
+		if rCanon, cErr := canonicalOrParent(r); cErr == nil && isUnder(rCanon, tAbs) {
 			return true
 		}
 	}
@@ -955,11 +1157,129 @@ func isEnvAssignToken(s string) bool {
 	return true
 }
 
+// EvaluateMCPToolCall evaluates an MCP tool or resource invocation against
+// Kind:"mcp" permission rules (strict Deny > Ask > Allow) and accessMode.
+//
+// Tool-level allow rules such as Kind:"tool" Pattern:"call_mcp_tool" NEVER
+// bypass Kind:"mcp" evaluation.
+// Baseline:
+//   - "ask"  -> VerdictAsk
+//   - "auto" -> VerdictAsk
+//   - "full" -> VerdictAllow (unless an explicit Deny or Ask rule matches)
+func EvaluateMCPToolCall(server, tool, accessMode string, rules []PermissionRule) PolicyEvaluation {
+	srv := strings.TrimSpace(server)
+	tl := strings.TrimSpace(tool)
+	mode := strings.ToLower(strings.TrimSpace(accessMode))
+	if mode == "" {
+		mode = "auto"
+	}
+	if srv == "" || tl == "" {
+		return PolicyEvaluation{
+			Verdict: VerdictDeny,
+			Meta: ToolApprovalMeta{
+				Capability: "mcp",
+				Target:     strings.Trim(srv+"/"+tl, "/"),
+				Reason:     "MCP server name and tool name are required",
+				Risk:       "high",
+				AccessMode: mode,
+			},
+		}
+	}
+
+	target := srv + "/" + tl
+	proposed := &PermissionRule{
+		ID:      NewRuleID(),
+		Effect:  "allow",
+		Kind:    "mcp",
+		Pattern: target,
+		Label:   fmt.Sprintf("Allow MCP %s/%s", srv, tl),
+	}
+	alternate := &PermissionRule{
+		ID:      NewRuleID(),
+		Effect:  "allow",
+		Kind:    "mcp",
+		Pattern: srv + "/*",
+		Label:   fmt.Sprintf("Allow all tools on MCP server %s", srv),
+	}
+	callGrant := PermissionRule{Effect: "allow", Kind: "mcp", Pattern: target}
+
+	eff, matched := MatchRules(rules, "mcp", target, "")
+	switch eff {
+	case "deny":
+		return PolicyEvaluation{
+			Verdict: VerdictDeny,
+			Meta: ToolApprovalMeta{
+				Capability: "mcp",
+				Target:     target,
+				Reason:     fmt.Sprintf("MCP call %q blocked by permission rule %q", target, matched.Pattern),
+				Risk:       "high",
+				AccessMode: mode,
+			},
+		}
+	case "ask":
+		return PolicyEvaluation{
+			Verdict: VerdictAsk,
+			Meta: ToolApprovalMeta{
+				Capability:      "mcp",
+				Target:          target,
+				Reason:          fmt.Sprintf("Permission rule %q requires confirmation before calling MCP %s", matched.Pattern, target),
+				Risk:            "medium",
+				AccessMode:      mode,
+				ProposedRule:    proposed,
+				AlternateRule:   alternate,
+				CanAllowSession: true,
+				CanAllowAlways:  true,
+				CallGrants:      []PermissionRule{callGrant},
+			},
+		}
+	case "allow":
+		return PolicyEvaluation{
+			Verdict: VerdictAllow,
+			Meta: ToolApprovalMeta{
+				Capability: "mcp",
+				Target:     target,
+				CallGrants: []PermissionRule{callGrant},
+			},
+		}
+	}
+
+	if mode == "full" {
+		return PolicyEvaluation{
+			Verdict: VerdictAllow,
+			Meta: ToolApprovalMeta{
+				Capability: "mcp",
+				Target:     target,
+			},
+		}
+	}
+
+	reason := fmt.Sprintf("Calling MCP tool %q on server %q requires approval", tl, srv)
+	if tl == "$list_resources" {
+		reason = fmt.Sprintf("Listing MCP resources on server %q requires approval", srv)
+	} else if tl == "$read_resource" {
+		reason = fmt.Sprintf("Reading MCP resource from server %q requires approval", srv)
+	}
+	return PolicyEvaluation{
+		Verdict: VerdictAsk,
+		Meta: ToolApprovalMeta{
+			Capability:      "mcp",
+			Target:          target,
+			Reason:          reason,
+			Risk:            "medium",
+			AccessMode:      mode,
+			ProposedRule:    proposed,
+			AlternateRule:   alternate,
+			CanAllowSession: true,
+			CanAllowAlways:  true,
+			CallGrants:      []PermissionRule{callGrant},
+		},
+	}
+}
+
 // EvaluateToolCall evaluates a pre-tool call in cmd/daemon against:
-//  1. ProjectReadOnly hard blocks on workspace writes
-//  2. Explicit Deny rules in rules (SessionGrants ∪ PermissionRules)
-//  3. Explicit Allow rules in rules
-//  4. AccessMode baseline ("full", "auto", "ask")
+//  1. ProjectReadOnly / extraReadOnlyRoots hard blocks on writes
+//  2. Explicit Deny / Ask / Allow rules in rules (SessionGrants ∪ PermissionRules)
+//  3. AccessMode baseline ("full", "auto", "ask")
 func EvaluateToolCall(
 	toolName string,
 	rawArgs json.RawMessage,
@@ -969,6 +1289,21 @@ func EvaluateToolCall(
 	projectReadOnly bool,
 	rules []PermissionRule,
 ) PolicyEvaluation {
+	return EvaluateToolCallWithExtraRO(toolName, rawArgs, accessMode, workspace, brainDir, projectReadOnly, rules, nil)
+}
+
+// EvaluateToolCallWithExtraRO is EvaluateToolCall with optional strictly
+// read-only extra roots (e.g. <daemonRoot>/mcp/ for lazy MCP tool schemas).
+func EvaluateToolCallWithExtraRO(
+	toolName string,
+	rawArgs json.RawMessage,
+	accessMode string,
+	workspace string,
+	brainDir string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	extraReadOnlyRoots []string,
+) PolicyEvaluation {
 	canonicalTool := strings.ToLower(strings.TrimSpace(toolName))
 	switch canonicalTool {
 	case "patch":
@@ -977,14 +1312,15 @@ func EvaluateToolCall(
 		canonicalTool = "exec_script"
 	}
 
-	// Check explicit tool-level rule first if any.
-	if eff, r := MatchRules(rules, "tool", canonicalTool, workspace); eff == "deny" {
+	// Check explicit tool-level rule first if any (Deny > Ask > Allow).
+	toolRuleEff, toolRuleMatch := MatchRules(rules, "tool", canonicalTool, workspace)
+	if toolRuleEff == "deny" {
 		return PolicyEvaluation{
 			Verdict: VerdictDeny,
 			Meta: ToolApprovalMeta{
 				Capability: "tool",
 				Target:     canonicalTool,
-				Reason:     fmt.Sprintf("Blocked by permission rule %q", r.Pattern),
+				Reason:     fmt.Sprintf("Blocked by permission rule %q", toolRuleMatch.Pattern),
 			},
 		}
 	}
@@ -1015,23 +1351,56 @@ func EvaluateToolCall(
 	}
 
 	switch canonicalTool {
+	case "call_mcp_tool":
+		// tool:"call_mcp_tool" allow rules MUST NEVER bypass Kind:"mcp" evaluation.
+		ev := EvaluateMCPToolCall(strArg("server_name", "server"), strArg("tool_name", "tool"), accessMode, rules)
+		if toolRuleEff == "ask" && ev.Verdict == VerdictAllow {
+			ev.Verdict = VerdictAsk
+			ev.Meta.Reason = fmt.Sprintf("Permission rule %q requires confirmation before calling MCP %s", toolRuleMatch.Pattern, ev.Meta.Target)
+		}
+		return ev
+
+	case "list_resources":
+		ev := EvaluateMCPToolCall(strArg("server_name", "server"), "$list_resources", accessMode, rules)
+		if toolRuleEff == "ask" && ev.Verdict == VerdictAllow {
+			ev.Verdict = VerdictAsk
+			ev.Meta.Reason = fmt.Sprintf("Permission rule %q requires confirmation before listing MCP resources", toolRuleMatch.Pattern)
+		}
+		return ev
+
+	case "read_resource":
+		ev := EvaluateMCPToolCall(strArg("server_name", "server"), "$read_resource", accessMode, rules)
+		if toolRuleEff == "ask" && ev.Verdict == VerdictAllow {
+			ev.Verdict = VerdictAsk
+			ev.Meta.Reason = fmt.Sprintf("Permission rule %q requires confirmation before reading MCP resource", toolRuleMatch.Pattern)
+		}
+		return ev
+
+	case "mcp_tool_schema":
+		if toolRuleEff == "allow" {
+			return PolicyEvaluation{Verdict: VerdictAllow}
+		}
+		if toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
+			return PolicyEvaluation{Verdict: VerdictAllow}
+		}
+
 	case "read", "glob", "search", "inspect":
 		p := strArg("path", "dir", "directory", "file")
 		resolved := workspace
 		if p != "" {
 			resolved = resolvePath(workspace, p)
 		}
-		return evaluateFSCheck("fs_read", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules)
+		return EvaluateFSCheckWithReadOnly("fs_read", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 
 	case "write", "edit":
 		p := strArg("path", "file", "file_path")
 		if p == "" {
-			if accessMode == "full" || accessMode == "auto" {
+			if toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
 				return PolicyEvaluation{Verdict: VerdictAllow}
 			}
 		} else {
 			resolved := resolvePath(workspace, p)
-			return evaluateFSCheck("fs_write", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules)
+			return EvaluateFSCheckWithReadOnly("fs_write", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 		}
 
 	case "fetch_url":
@@ -1046,15 +1415,15 @@ func EvaluateToolCall(
 		wd := strArg("work_dir")
 		if wd != "" {
 			resolved := resolvePath(workspace, wd)
-			wdEval := evaluateFSCheck("fs_read", "exec_script", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules)
+			wdEval := EvaluateFSCheckWithReadOnly("fs_read", "exec_script", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 			if wdEval.Verdict != VerdictAllow {
 				return wdEval
 			}
 		}
-		if eff, _ := MatchRules(rules, "tool", "exec_script", workspace); eff == "allow" {
+		if toolRuleEff == "allow" {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
-		if accessMode == "full" || accessMode == "auto" {
+		if toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
 			// In auto mode, exec_script launches cleanly because QuickJS + unish.Jail
 			// enforce live mid-execution Approver gates on outside FS, protected paths,
 			// network hosts, and $ / child_process commands.
@@ -1084,20 +1453,21 @@ func EvaluateToolCall(
 	case "widget_set":
 		if srcFile := strArg("src_file"); srcFile != "" {
 			resolved := resolvePath(workspace, srcFile)
-			fsEval := evaluateFSCheck("fs_read", "widget_set", resolved, srcFile, accessMode, workspace, brainDir, projectReadOnly, rules)
+			fsEval := EvaluateFSCheckWithReadOnly("fs_read", "widget_set", resolved, srcFile, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
 			if fsEval.Verdict != VerdictAllow {
 				return fsEval
 			}
 		}
-		if eff, _ := MatchRules(rules, "tool", canonicalTool, workspace); eff == "allow" {
+		if toolRuleEff == "allow" {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
-		if accessMode == "full" || accessMode == "auto" {
+		if toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
 
 	case "search_web":
 		allNetAllowed := true
+		explicitNetAsk := false
 		for _, ddgHost := range []string{"html.duckduckgo.com", "lite.duckduckgo.com"} {
 			eff, r := matchNetRulesHostPort(rules, ddgHost, "443", workspace)
 			if eff == "deny" {
@@ -1110,36 +1480,58 @@ func EvaluateToolCall(
 					},
 				}
 			}
+			if eff == "ask" {
+				explicitNetAsk = true
+			}
 			if eff != "allow" {
 				allNetAllowed = false
 			}
 		}
-		if allNetAllowed {
+		if allNetAllowed && !explicitNetAsk && toolRuleEff != "ask" {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
-		if eff, _ := MatchRules(rules, "tool", canonicalTool, workspace); eff == "allow" {
+		if toolRuleEff == "allow" && !explicitNetAsk {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
-		if accessMode == "full" || accessMode == "auto" {
+		if !explicitNetAsk && toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
 
 	case "explore", "bg_await", "bg_check", "bg_cancel",
 		"question", "todo", "session_history", "widget_list", "widget_lint", "widget_read", "widget_edit":
-		if eff, _ := MatchRules(rules, "tool", canonicalTool, workspace); eff == "allow" {
+		if toolRuleEff == "allow" {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
-		if accessMode == "full" || accessMode == "auto" {
+		if toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
 	}
 
 	// Fallback ("ask" mode on tools not already matched by an explicit allow rule,
-	// or custom/unknown tools).
-	if eff, _ := MatchRules(rules, "tool", canonicalTool, workspace); eff == "allow" {
+	// or custom/unknown tools). Eager mcp_* tools must NEVER be auto-allowed by a
+	// generic Kind:"tool" rule (callers with wireName->(server,tool) mapping should
+	// call EvaluateMCPToolCall directly).
+	if strings.HasPrefix(canonicalTool, "mcp_") && canonicalTool != "mcp_tool_schema" {
+		if toolRuleEff != "ask" && accessMode == "full" {
+			return PolicyEvaluation{Verdict: VerdictAllow}
+		}
+		return PolicyEvaluation{
+			Verdict: VerdictAsk,
+			Meta: ToolApprovalMeta{
+				Capability:      "mcp",
+				Target:          canonicalTool,
+				Reason:          fmt.Sprintf("Calling MCP tool %q requires approval", canonicalTool),
+				Risk:            "medium",
+				AccessMode:      accessMode,
+				CanAllowSession: false,
+				CanAllowAlways:  false,
+			},
+		}
+	}
+	if toolRuleEff == "allow" {
 		return PolicyEvaluation{Verdict: VerdictAllow}
 	}
-	if accessMode == "full" {
+	if toolRuleEff != "ask" && accessMode == "full" {
 		return PolicyEvaluation{Verdict: VerdictAllow}
 	}
 	displayTool := humanToolName(canonicalTool)
@@ -1180,7 +1572,85 @@ func evaluateFSCheck(
 	projectReadOnly bool,
 	rules []PermissionRule,
 ) PolicyEvaluation {
+	return EvaluateFSCheckWithReadOnly(capKind, toolName, resolvedPath, rawPath, accessMode, workspace, brainDir, projectReadOnly, rules, nil)
+}
+
+// EvaluateFSCheckWithReadOnly evaluates a filesystem read/write check while
+// enforcing extraReadOnlyRoots: reads inside extraReadOnlyRoots return
+// VerdictAllow (unless explicitly denied/asked or escaping via symlink), and
+// writes inside extraReadOnlyRoots ALWAYS return VerdictDeny in every access mode.
+func EvaluateFSCheckWithReadOnly(
+	capKind string, // "fs_read" | "fs_write"
+	toolName string,
+	resolvedPath string,
+	rawPath string,
+	accessMode string,
+	workspace string,
+	brainDir string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	extraReadOnlyRoots []string,
+) PolicyEvaluation {
 	forWrite := capKind == "fs_write"
+
+	// 0. Extra strictly read-only roots (e.g. <daemonRoot>/mcp/):
+	//    - Symlink escaping out of extraReadOnlyRoots -> VerdictDeny
+	//    - Any write under extraReadOnlyRoots -> HARD VerdictDeny in ALL modes
+	//    - Read under extraReadOnlyRoots -> VerdictAllow unless explicit fs_read Deny/Ask
+	if len(extraReadOnlyRoots) > 0 {
+		inExtraRORaw := isLexicallyUnderRoots(resolvedPath, extraReadOnlyRoots...)
+		inExtraROCanon := isAllowedInRoots(resolvedPath, extraReadOnlyRoots...)
+		if inExtraRORaw && !inExtraROCanon {
+			return PolicyEvaluation{
+				Verdict: VerdictDeny,
+				Meta: ToolApprovalMeta{
+					Capability: capKind,
+					Target:     resolvedPath,
+					Reason:     fmt.Sprintf("Path %q escapes read-only root via symlink", nonEmpty(rawPath, resolvedPath)),
+				},
+			}
+		}
+		if forWrite && (inExtraROCanon || inExtraRORaw) {
+			return PolicyEvaluation{
+				Verdict: VerdictDeny,
+				Meta: ToolApprovalMeta{
+					Capability: capKind,
+					Target:     resolvedPath,
+					Reason:     fmt.Sprintf("Read-only root: modifying %q is not allowed", nonEmpty(rawPath, resolvedPath)),
+				},
+			}
+		}
+		if !forWrite && inExtraROCanon {
+			if eff, r := MatchRules(rules, "fs_read", resolvedPath, workspace); eff == "deny" {
+				return PolicyEvaluation{
+					Verdict: VerdictDeny,
+					Meta: ToolApprovalMeta{
+						Capability: "fs_read",
+						Target:     resolvedPath,
+						Reason:     fmt.Sprintf("Permission denied by rule %q", r.Pattern),
+					},
+				}
+			} else if eff == "ask" {
+				prop, ok := ProposePathRule("fs_read", resolvedPath, workspace, false)
+				return PolicyEvaluation{
+					Verdict: VerdictAsk,
+					Meta: ToolApprovalMeta{
+						Capability:      "fs_read",
+						Target:          nonEmpty(rawPath, resolvedPath),
+						Reason:          fmt.Sprintf("Permission rule %q requires confirmation before reading %q", r.Pattern, nonEmpty(rawPath, resolvedPath)),
+						Risk:            "medium",
+						AccessMode:      accessMode,
+						ProposedRule:    prop,
+						CanAllowSession: ok,
+						CanAllowAlways:  ok,
+						CallGrants:      []PermissionRule{{Effect: "allow", Kind: "fs_read", Pattern: filepath.ToSlash(resolvedPath)}},
+					},
+				}
+			}
+			return PolicyEvaluation{Verdict: VerdictAllow}
+		}
+	}
+
 	inBrain := brainDir != "" && isAllowedInRoots(resolvedPath, brainDir)
 	inWorkspace := workspace != "" && isAllowedInRoots(resolvedPath, workspace)
 
@@ -1199,7 +1669,9 @@ func evaluateFSCheck(
 	protected, protReason := IsProtectedWorkspacePath(workspace, resolvedPath, forWrite)
 	isProtInWs := inWorkspace && protected
 
-	// 2. Explicit Deny / Allow rules (fs_write grant also satisfies fs_read on the same path).
+	// 2. Explicit Deny / Ask / Allow rules (fs_write grant also satisfies fs_read on the same path).
+	explicitAsk := false
+	explicitAskPattern := ""
 	if eff, r := MatchRules(rules, capKind, resolvedPath, workspace); eff == "deny" {
 		return PolicyEvaluation{
 			Verdict: VerdictDeny,
@@ -1209,6 +1681,9 @@ func evaluateFSCheck(
 				Reason:     fmt.Sprintf("Permission denied by rule %q", r.Pattern),
 			},
 		}
+	} else if eff == "ask" {
+		explicitAsk = true
+		explicitAskPattern = r.Pattern
 	} else if eff == "allow" && allowsPathByRule(rules, capKind, resolvedPath, workspace, isProtInWs) {
 		callRule := PermissionRule{Effect: "allow", Kind: capKind, Pattern: filepath.ToSlash(resolvedPath)}
 		return PolicyEvaluation{
@@ -1216,7 +1691,7 @@ func evaluateFSCheck(
 			Meta:    ToolApprovalMeta{CallGrants: []PermissionRule{callRule}},
 		}
 	}
-	if !forWrite {
+	if !forWrite && !explicitAsk {
 		if eff, _ := MatchRules(rules, "fs_write", resolvedPath, workspace); eff == "allow" && allowsPathByRule(rules, "fs_write", resolvedPath, workspace, isProtInWs) {
 			callRule := PermissionRule{Effect: "allow", Kind: "fs_read", Pattern: filepath.ToSlash(resolvedPath)}
 			return PolicyEvaluation{
@@ -1225,7 +1700,7 @@ func evaluateFSCheck(
 			}
 		}
 	}
-	if toolName != "" {
+	if toolName != "" && !explicitAsk {
 		if eff, _ := MatchRules(rules, "tool", toolName, workspace); eff == "allow" && (inWorkspace || inBrain) {
 			if !protected {
 				return PolicyEvaluation{Verdict: VerdictAllow}
@@ -1233,7 +1708,26 @@ func evaluateFSCheck(
 		}
 	}
 
-	// 3. Full access mode allows everything not explicitly denied above.
+	if explicitAsk {
+		prop, ok := ProposePathRule(capKind, resolvedPath, workspace, isProtInWs)
+		callGrant := PermissionRule{Effect: "allow", Kind: capKind, Pattern: filepath.ToSlash(resolvedPath)}
+		return PolicyEvaluation{
+			Verdict: VerdictAsk,
+			Meta: ToolApprovalMeta{
+				Capability:      capKind,
+				Target:          nonEmpty(rawPath, resolvedPath),
+				Reason:          fmt.Sprintf("Permission rule %q requires confirmation", explicitAskPattern),
+				Risk:            "medium",
+				AccessMode:      accessMode,
+				ProposedRule:    prop,
+				CanAllowSession: ok,
+				CanAllowAlways:  ok,
+				CallGrants:      []PermissionRule{callGrant},
+			},
+		}
+	}
+
+	// 3. Full access mode allows everything not explicitly denied/asked above.
 	if accessMode == "full" {
 		return PolicyEvaluation{Verdict: VerdictAllow}
 	}
@@ -1417,10 +1911,13 @@ func evaluateFetchURLCheck(rawURL, accessMode, workspace string, rules []Permiss
 		}
 	}
 
-	// 4. Explicit Allow rules.
+	// 4. Explicit Ask / Allow rules.
+	explicitNetAsk := false
 	if rawHost != "" {
 		port := urlEffectivePort(u)
-		if eff, _ := matchNetRulesHostPort(rules, rawHost, port, workspace); eff == "allow" {
+		if eff, _ := matchNetRulesHostPort(rules, rawHost, port, workspace); eff == "ask" {
+			explicitNetAsk = true
+		} else if eff == "allow" {
 			grantPat := host
 			if isLoopbackHost(rawHost) && port != "" {
 				grantPat = net.JoinHostPort(host, port)
@@ -1434,10 +1931,10 @@ func evaluateFetchURLCheck(rawURL, accessMode, workspace string, rules []Permiss
 		}
 	}
 
-	if accessMode == "full" {
+	if !explicitNetAsk && accessMode == "full" {
 		return PolicyEvaluation{Verdict: VerdictAllow}
 	}
-	if rawHost != "" && isLoopbackHost(rawHost) && accessMode == "auto" {
+	if !explicitNetAsk && rawHost != "" && isLoopbackHost(rawHost) && accessMode == "auto" {
 		return PolicyEvaluation{Verdict: VerdictAllow}
 	}
 	target := rawURL
@@ -1491,6 +1988,14 @@ func humanToolName(canonical string) string {
 		return "Read widget"
 	case "widget_edit":
 		return "Edit widget"
+	case "call_mcp_tool":
+		return "MCP tool"
+	case "list_resources":
+		return "List MCP resources"
+	case "read_resource":
+		return "Read MCP resource"
+	case "mcp_tool_schema":
+		return "Inspect MCP tool schema"
 	default:
 		return canonical
 	}

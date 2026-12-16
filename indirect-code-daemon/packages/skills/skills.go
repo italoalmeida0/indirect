@@ -126,6 +126,13 @@ type Skill struct {
 	Permissions map[string]PermSpec `json:"permissions,omitempty"`
 	Body        string              `json:"body"`
 	Path        string              `json:"path,omitempty"`
+	// Optional plugin provenance & invocation metadata (set for plugin-bundled skills).
+	PluginDir              string `json:"pluginDir,omitempty"`
+	PluginName             string `json:"pluginName,omitempty"`
+	PluginDisplayName      string `json:"pluginDisplayName,omitempty"`
+	Scope                  string `json:"scope,omitempty"` // "builtin" | "global" | "workspace"
+	DisableSlashCommand    bool   `json:"disableSlashCommand,omitempty"`
+	DisableModelInvocation bool   `json:"disableModelInvocation,omitempty"`
 }
 
 // IsGated reports whether this skill has conditional parent requirements
@@ -183,6 +190,61 @@ func LoadWithModules(dir string, modules []Source) (map[string]Skill, []error) {
 	}
 	list, loadErrs := LoadSet(roots, modules)
 	return list, append(errs, loadErrs...)
+}
+
+// LoadPluginSkills loads top-level *.js skills from a plugin's skillsDir using
+// the pure QuickJS sandbox. `skill:` imports resolve builtins plus sibling .js
+// modules inside the same plugin. Returned skills are namespaced as
+// "<pluginName>:<stem>" and tagged with plugin provenance metadata.
+func LoadPluginSkills(pluginDir, pluginName, pluginDisplayName, scope, skillsDir string, builtins []Source) (map[string]Skill, []error) {
+	roots, errs, ok := readDirSources(skillsDir)
+	if !ok {
+		return map[string]Skill{}, errs
+	}
+	loaded, loadErrs := LoadPluginSkillSources(pluginDir, pluginName, pluginDisplayName, scope, roots, builtins)
+	return loaded, append(errs, loadErrs...)
+}
+
+// LoadPluginSkillSources evaluates in-memory plugin skill sources (used by
+// LoadPluginSkills and embedded builtin plugins).
+func LoadPluginSkillSources(pluginDir, pluginName, pluginDisplayName, scope string, roots, builtins []Source) (map[string]Skill, []error) {
+	if len(roots) == 0 {
+		return map[string]Skill{}, nil
+	}
+	ns := strings.TrimSpace(pluginName)
+	if ns == "" {
+		ns = strings.TrimSpace(pluginDir)
+	}
+	rawSkills, errs := LoadSet(roots, builtins)
+	out := make(map[string]Skill, len(rawSkills))
+	// Process deterministically by raw skill name.
+	keys := make([]string, 0, len(rawSkills))
+	for k := range rawSkills {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		sk := rawSkills[k]
+		stem := moduleStem(sk.Path)
+		if stem == "" {
+			stem = sk.Name
+		}
+		namespaced := stem
+		if ns != "" {
+			namespaced = ns + ":" + stem
+		}
+		sk.Name = namespaced
+		sk.PluginDir = pluginDir
+		sk.PluginName = ns
+		sk.PluginDisplayName = pluginDisplayName
+		sk.Scope = scope
+		if _, dup := out[namespaced]; dup {
+			errs = append(errs, fmt.Errorf("skill %s: duplicate namespaced plugin skill %q", displayBase(sk.Path), namespaced))
+			continue
+		}
+		out[namespaced] = sk
+	}
+	return out, errs
 }
 
 const (
@@ -310,6 +372,7 @@ func decodeSkill(path string, v any) (Skill, error) {
 		"name": true, "description": true, "usable": true, "mode": true,
 		"approvalMode": true, "provides": true, "requires": true, "requiresAny": true,
 		"permissions": true, "tools": true, "body": true,
+		"disableSlashCommand": true, "disableModelInvocation": true,
 	}
 	for key := range top {
 		if strings.HasPrefix(key, "_") {
@@ -322,7 +385,7 @@ func decodeSkill(path string, v any) (Skill, error) {
 				file, moduleStem(file))
 		}
 		if !allowed[key] {
-			return Skill{}, fmt.Errorf("skill %s: unknown key %q (allowed: name, description, usable, mode, approvalMode, provides, requires, requiresAny, permissions, tools, body)", file, key)
+			return Skill{}, fmt.Errorf("skill %s: unknown key %q (allowed: name, description, usable, mode, approvalMode, provides, requires, requiresAny, permissions, tools, body, disableSlashCommand, disableModelInvocation)", file, key)
 		}
 	}
 
@@ -415,6 +478,12 @@ func decodeSkill(path string, v any) (Skill, error) {
 			return Skill{}, err
 		}
 	}
+	if sk.DisableSlashCommand, err = boolField(top, "disableSlashCommand", file); err != nil {
+		return Skill{}, err
+	}
+	if sk.DisableModelInvocation, err = boolField(top, "disableModelInvocation", file); err != nil {
+		return Skill{}, err
+	}
 	sk.Body = strings.TrimRight(strings.ReplaceAll(sk.Body, "\r\n", "\n"), "\n")
 	return sk, nil
 }
@@ -449,6 +518,18 @@ func stringField(top map[string]any, key, file string) (string, error) {
 		return "", fmt.Errorf("skill %s: key %q must be a string, got %s", file, key, snapshotType(v))
 	}
 	return s, nil
+}
+
+func boolField(top map[string]any, key, file string) (bool, error) {
+	v, present := top[key]
+	if !present {
+		return false, nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, fmt.Errorf("skill %s: key %q must be a boolean, got %s", file, key, snapshotType(v))
+	}
+	return b, nil
 }
 
 func stringListField(top map[string]any, key, file string) ([]string, error) {

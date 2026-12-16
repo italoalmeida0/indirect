@@ -21,6 +21,9 @@ const (
 	// lossless output to <BrainDir>/tool-<sanitizedCallID>.log and return a
 	// compact inline preview to the LLM.
 	ArrivalSpillThresholdBytes = 20 * 1024
+	// MCPMaxOutputBytes is the spillover/truncation threshold for MCP tool
+	// responses (10 KiB), writing full output to <BrainDir>/mcp-<callID>.log.
+	MCPMaxOutputBytes = 10 * 1024
 
 	arrivalSpillHeadLines     = 35
 	arrivalSpillTailLines     = 25
@@ -34,20 +37,33 @@ const (
 
 var arrivalSpillFallbackSeq atomic.Uint64
 
-type arrivalSpillResult struct {
+// ArrivalSpillResult describes a spilled tool output written to BrainDir.
+type ArrivalSpillResult struct {
 	Path    string
 	Preview string
 	Lines   int
 	Bytes   int
 }
 
+type arrivalSpillResult = ArrivalSpillResult
+
 // maybeSpillOutput atomically writes fullText to <brainDir>/tool-<callID>.log
 // when brainDir is configured and len(fullText) > ArrivalSpillThresholdBytes.
 // On write error it fails open (returns ok=false) so tool execution still succeeds.
 func maybeSpillOutput(ctx context.Context, brainDir string, fullText string) (arrivalSpillResult, bool) {
+	return MaybeSpillOutputAt(ctx, brainDir, fullText, ArrivalSpillThresholdBytes, "tool-")
+}
+
+// MaybeSpillOutputAt atomically writes fullText to <brainDir>/<prefix><callID>.log
+// when brainDir is configured and len(fullText) > thresholdBytes. On write error
+// it fails open (returns ok=false) so tool execution still succeeds.
+func MaybeSpillOutputAt(ctx context.Context, brainDir, fullText string, thresholdBytes int, prefix string) (ArrivalSpillResult, bool) {
 	cleanBrain := strings.TrimSpace(brainDir)
-	if cleanBrain == "" || len(fullText) <= ArrivalSpillThresholdBytes {
-		return arrivalSpillResult{}, false
+	if thresholdBytes <= 0 {
+		thresholdBytes = ArrivalSpillThresholdBytes
+	}
+	if cleanBrain == "" || len(fullText) <= thresholdBytes {
+		return ArrivalSpillResult{}, false
 	}
 	cleanBrain = filepath.Clean(cleanBrain)
 
@@ -56,17 +72,18 @@ func maybeSpillOutput(ctx context.Context, brainDir string, fullText string) (ar
 		callID = core.ExecutionID(ctx)
 	}
 	safeID := sanitizeSpillCallID(callID)
-	spillPath := filepath.Join(cleanBrain, "tool-"+safeID+".log")
+	safePrefix := sanitizeSpillPrefix(prefix)
+	spillPath := filepath.Join(cleanBrain, safePrefix+safeID+".log")
 	if filepath.Clean(filepath.Dir(spillPath)) != cleanBrain {
-		return arrivalSpillResult{}, false
+		return ArrivalSpillResult{}, false
 	}
 
 	if err := durable.Write(spillPath, []byte(fullText)); err != nil {
-		return arrivalSpillResult{}, false
+		return ArrivalSpillResult{}, false
 	}
 
 	preview, totalLines, totalBytes := buildArrivalSpillPreview(fullText, spillPath)
-	return arrivalSpillResult{
+	return ArrivalSpillResult{
 		Path:    spillPath,
 		Preview: preview,
 		Lines:   totalLines,
@@ -74,10 +91,33 @@ func maybeSpillOutput(ctx context.Context, brainDir string, fullText string) (ar
 	}, true
 }
 
-// applySpillAttrs updates envelope attrs for a spilled tool result, preserving
+func sanitizeSpillPrefix(prefix string) string {
+	trimmed := strings.TrimSpace(prefix)
+	if trimmed == "" {
+		return "tool-"
+	}
+	var b strings.Builder
+	for _, r := range trimmed {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return "tool-"
+	}
+	return out
+}
+
+// applySpillAttrs updates envelope attrs for a spilled tool result.
+func applySpillAttrs(attrs []core.Attr, res arrivalSpillResult) []core.Attr {
+	return ApplySpillAttrs(attrs, res)
+}
+
+// ApplySpillAttrs updates envelope attrs for a spilled tool result, preserving
 // command status/exit/duration attrs while marking truncated=true, spilled=true,
 // and recording spill_file (basename only), spill_lines, and spill_bytes.
-func applySpillAttrs(attrs []core.Attr, res arrivalSpillResult) []core.Attr {
+func ApplySpillAttrs(attrs []core.Attr, res ArrivalSpillResult) []core.Attr {
 	out := make([]core.Attr, 0, len(attrs)+5)
 	hasTruncated := false
 	for _, a := range attrs {
