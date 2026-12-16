@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Alert, Badge } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -95,6 +95,12 @@ export function AddPluginsTab(props: { hostOnline: () => boolean }) {
   const [installing, setInstalling] = createSignal(false);
   const [outcome, setOutcome] = createSignal<PluginInstallOutcome | null>(null);
 
+  createEffect(() => {
+    if (!hasWorkspace() && scope() === "workspace") {
+      setScope("global");
+    }
+  });
+
   const gitUrlInvalid = createMemo(() => {
     if (sourceType() !== "git") return false;
     const raw = sourcePath().trim();
@@ -177,11 +183,11 @@ export function AddPluginsTab(props: { hostOnline: () => boolean }) {
             <McpServerEditorForm
               mode="add"
               hostOnline={props.hostOnline}
-              onSaved={(name) => {
+              onSaved={(name, serverId) => {
                 ui.setPluginsRoute((prev) => ({
-                  ...prev,
                   tab: "mcps",
-                  mcpServerId: name,
+                  ...(prev.addKind ? { addKind: prev.addKind } : {}),
+                  mcpServerId: serverId || name,
                 }));
               }}
             />
@@ -216,11 +222,29 @@ export function AddPluginsTab(props: { hostOnline: () => boolean }) {
                         : "border-border bg-surface hover:border-border-strong hover:bg-surface-subtle text-fg-secondary"
                     }`}
                   >
-                    <Iconify
-                      icon={opt.icon}
-                      size={15}
-                      class={`mt-0.5 shrink-0 ${active() ? "text-accent" : "text-fg-muted"}`}
-                    />
+                    <Switch>
+                      <Match when={opt.id === "local"}>
+                        <Iconify
+                          icon="lucide:folder-open"
+                          size={15}
+                          class={`mt-0.5 shrink-0 ${active() ? "text-accent" : "text-fg-muted"}`}
+                        />
+                      </Match>
+                      <Match when={opt.id === "git"}>
+                        <Iconify
+                          icon="lucide:git-branch"
+                          size={15}
+                          class={`mt-0.5 shrink-0 ${active() ? "text-accent" : "text-fg-muted"}`}
+                        />
+                      </Match>
+                      <Match when={opt.id === "archive"}>
+                        <Iconify
+                          icon="lucide:package"
+                          size={15}
+                          class={`mt-0.5 shrink-0 ${active() ? "text-accent" : "text-fg-muted"}`}
+                        />
+                      </Match>
+                    </Switch>
                     <span class="min-w-0">
                       <span class="block text-xs font-medium text-fg">{opt.title}</span>
                       <span class="block text-2xs text-fg-muted mt-0.5 leading-snug">{opt.desc}</span>

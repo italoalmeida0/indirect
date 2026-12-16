@@ -263,6 +263,7 @@ export interface PluginVariableSpec {
   description?: string;
   link?: string;
   configured: boolean;
+  secret?: boolean;
   serverName?: string;
 }
 
@@ -361,6 +362,24 @@ export interface McpConfigKeyValue {
   value?: string;
   isSecret: boolean;
   configured: boolean;
+  template?: string;
+  varName?: string;
+  literalSecret?: boolean;
+}
+
+export interface McpToolPolicyConfig {
+  eager?: boolean;
+  background?: "off" | "always";
+}
+
+export interface McpOAuthDetail {
+  clientId?: string;
+  clientIdTemplate?: string;
+  scopes?: string[];
+  hasClientSecret: boolean;
+  clientSecretTemplate?: string;
+  clientSecretVarName?: string;
+  clientSecretLiteral?: boolean;
 }
 
 export interface McpServerDetail {
@@ -372,6 +391,13 @@ export interface McpServerDetail {
   pluginName?: string;
   workspacePath?: string;
   enabled: boolean;
+  disabled?: boolean;
+  defaultEager?: boolean;
+  enabledTools?: string[];
+  disabledTools?: string[];
+  toolPolicies?: Record<string, McpToolPolicyConfig>;
+  allowLoopback?: boolean;
+  allowPrivateLAN?: boolean;
   status: McpServerStatus;
   authStatus: McpAuthStatus;
   oauthExpiresAt?: number;
@@ -381,6 +407,7 @@ export interface McpServerDetail {
   env?: McpConfigKeyValue[];
   url?: string;
   headers?: McpConfigKeyValue[];
+  oauth?: McpOAuthDetail;
   oauthClientId?: string;
   hasOauthClientSecret?: boolean;
   timeoutSeconds?: number;

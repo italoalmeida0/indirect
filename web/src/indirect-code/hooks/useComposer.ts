@@ -18,7 +18,7 @@ import {
 } from "../utils/settingsValidation";
 import { createAttachmentDraft } from "./useAttachmentDraft";
 import type { Transcript } from "./useTranscript";
-import type { PluginsRouteState } from "../types";
+import type { PluginsRouteState, SkillConfig } from "../types";
 
 interface AcceptedReply {
   queued: boolean;
@@ -37,6 +37,7 @@ export function createComposer(opts: {
   getProjectId: () => string;
   getModel: () => string;
   getAvailableModels?: () => string[];
+  getSkills?: () => Record<string, SkillConfig>;
   getDefaultMidTurnSend?: () => MidTurnDelivery;
   getOptions: () => {
     effort: string;
@@ -259,7 +260,29 @@ export function createComposer(opts: {
   const [slashIndex, setSlashIndex] = createSignal(0);
   const [slashDismissed, setSlashDismissed] = createSignal("");
 
-  const NO_SLASH_MATCHES: (typeof SLASH_COMMANDS)[number][] = [];
+  type SlashCommandEntry = { cmd: string; desc: string; args: string };
+  const NO_SLASH_MATCHES: SlashCommandEntry[] = [];
+
+  const allSlashCommands = createMemo<SlashCommandEntry[]>(() => {
+    const skills = opts.getSkills?.();
+    if (!skills) return SLASH_COMMANDS;
+    const pluginCmds: SlashCommandEntry[] = [];
+    for (const sk of Object.values(skills)) {
+      if (!sk || typeof sk.name !== "string") continue;
+      if (!sk.name.includes(":")) continue;
+      if (sk.disableSlashCommand || sk.usable === "never") continue;
+      pluginCmds.push({
+        cmd: `/${sk.name}`,
+        desc:
+          sk.description ||
+          (sk.pluginDisplayName ? `${sk.pluginDisplayName} skill` : "Plugin skill"),
+        args: "[prompt]",
+      });
+    }
+    if (pluginCmds.length === 0) return SLASH_COMMANDS;
+    pluginCmds.sort((a, b) => a.cmd.localeCompare(b.cmd));
+    return [...SLASH_COMMANDS, ...pluginCmds];
+  });
 
   // Palette visibility rules: open only while the head token is a partial
   // prefix of some command. An exact match hides it (Enter will run the
@@ -281,8 +304,9 @@ export function createComposer(opts: {
       if (rawInput.charCodeAt(i) <= 32) return NO_SLASH_MATCHES;
     }
     const raw = rawInput.slice(start, end).toLowerCase();
-    if (SLASH_COMMANDS.some((sc) => sc.cmd === raw)) return NO_SLASH_MATCHES;
-    const matches = SLASH_COMMANDS.filter((sc) => sc.cmd.startsWith(raw));
+    const commands = allSlashCommands();
+    if (commands.some((sc) => sc.cmd.toLowerCase() === raw)) return NO_SLASH_MATCHES;
+    const matches = commands.filter((sc) => sc.cmd.toLowerCase().startsWith(raw));
     return matches.length > 0 ? matches : NO_SLASH_MATCHES;
   });
   // Selection resets only when slash matches are active or closing.
@@ -392,6 +416,29 @@ export function createComposer(opts: {
       opts.toast("Wait for files to finish extracting", "err");
       return;
     }
+    const preText = inputPrompt().trim();
+    const preCmd = slashCommand(preText);
+    // Local UI navigation commands work even when the host is offline or
+    // workspace is blocked (matching the sidebar Plugins button).
+    if (preCmd === "/plugins" || preCmd === "/mcp") {
+      if (pendingAttachments().length) {
+        opts.toast(
+          "Send attachments in a message before running a command",
+          "err",
+        );
+        return;
+      }
+      flushDraft();
+      try {
+        const sid = opts.getSessionId();
+        if (sid)
+          localStorage.removeItem(`llmgw-draft:${opts.getHostId()}:${sid}`);
+      } catch {}
+      if (routeSlash(preText)) {
+        setInputPrompt("");
+        return;
+      }
+    }
     if (opts.isWorkspaceBlocked()) {
       opts.checkWorkspace();
       return;
@@ -401,7 +448,7 @@ export function createComposer(opts: {
       return;
     }
     if (opts.isCreatingSession()) return;
-    const text = inputPrompt().trim();
+    const text = preText;
     const sid = opts.getSessionId();
     const hostId = opts.getHostId();
     flushDraft();

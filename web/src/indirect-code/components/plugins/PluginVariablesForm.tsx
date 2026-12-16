@@ -10,6 +10,7 @@ export interface PluginVariablesFormProps {
   variables: PluginVariableSpec[];
   hostOnline: () => boolean;
   autoDisabledForSetup?: boolean;
+  submitEnableLabel?: string;
   highlight?: boolean;
   onSave: (
     updates: Record<string, string | null>,
@@ -205,7 +206,12 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                       class="ui-icon-button h-8 w-8 rounded-control border border-border bg-surface text-fg-muted hover:text-fg"
                       aria-label={isRevealed() ? "Hide secret value" : "Reveal secret value"}
                     >
-                      <Iconify icon={isRevealed() ? "lucide:eye-off" : "lucide:eye"} size={13} />
+                      <Show
+                        when={isRevealed()}
+                        fallback={<Iconify icon="lucide:eye" size={13} />}
+                      >
+                        <Iconify icon="lucide:eye-off" size={13} />
+                      </Show>
                     </button>
                     <Show when={v.configured && (replacing()[v.name] || cleared()[v.name])}>
                       <button
@@ -242,7 +248,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
           disabled={!props.hostOnline() || !hasChanges()}
         >
           {props.autoDisabledForSetup && allSatisfiedAfterSave()
-            ? "Save & enable plugin"
+            ? (props.submitEnableLabel ?? "Save & enable plugin")
             : "Save variables"}
         </Button>
       </div>

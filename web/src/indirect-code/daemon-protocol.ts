@@ -202,6 +202,7 @@ export type DaemonCommand = CommandBase &
       serverName: string;
       config: Record<string, unknown>;
       secrets?: Record<string, string | null>;
+      unsetSecrets?: string[];
     }
   | {
       type: "mcp_remove_server";
@@ -217,10 +218,18 @@ export type DaemonCommand = CommandBase &
       enabled: boolean;
     }
   | {
+      type: "mcp_set_variables";
+      requestId: string;
+      serverId: string;
+      values: Record<string, string | null>;
+      unset?: string[];
+    }
+  | {
       type: "mcp_update_tool_policy";
       requestId: string;
       serverId: string;
       enabledTools?: string[];
+      clearEnabledTools?: boolean;
       disabledTools?: string[];
       tools?: Record<string, { eager?: boolean; background?: "off" | "always" }>;
     }
@@ -365,7 +374,7 @@ export type DaemonEvent = EventBase &
     | { type: "bg_task_registered"; sessionId?: string; jobId?: string; kind?: string; label?: string; command?: string; startedAt?: number }
     | { type: "bg_task_finished"; sessionId?: string; jobId?: string; status?: string; exitCode?: number }
     | { type: "plugin_install_result"; requestId?: string; ok?: boolean; dir?: string; plugin?: WireRecord; findings?: WireRecord[]; error?: string }
-    | { type: "plugin_action_result"; requestId?: string; action?: string; ok?: boolean; dir?: string; findings?: WireRecord[]; error?: string }
+    | { type: "plugin_action_result"; requestId?: string; action?: string; ok?: boolean; dir?: string; enabled?: boolean; warning?: string; findings?: WireRecord[]; error?: string }
     | { type: "plugin_validation_result"; requestId?: string; dir?: string; ok?: boolean; findings?: WireRecord[]; error?: string }
     | { type: "plugin_detail"; requestId?: string; dir?: string; scope?: string; detail?: WireRecord; error?: string }
     | { type: "plugin_logo_data"; requestId?: string; dir?: string; scope?: string; mediaType?: string; data?: string; sha256?: string; error?: string }

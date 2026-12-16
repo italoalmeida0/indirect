@@ -623,8 +623,8 @@ export function ToolbarContext() {
                 }`}
               >
                 {plugins!.errorCount() > 0
-                  ? `${plugins!.errorCount()} error`
-                  : `${plugins!.warningCount()} notice`}
+                  ? `${plugins!.errorCount()} ${plugins!.errorCount() === 1 ? "error" : "errors"}`
+                  : `${plugins!.warningCount()} ${plugins!.warningCount() === 1 ? "notice" : "notices"}`}
               </span>
             </Show>
           </button>

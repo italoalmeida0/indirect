@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Alert, Kbd, Spinner } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -16,6 +16,12 @@ import { McpServerDetailDrawer } from "./McpServerDetailDrawer";
 function PluginFolderPickerModal() {
   const p = usePluginsCtx();
   const [manualPath, setManualPath] = createSignal("");
+
+  // Polish #1: reset typed manual path whenever the folder modal opens or closes.
+  createEffect(() => {
+    void p.showPluginFolderModal();
+    setManualPath("");
+  });
 
   const activePath = () => manualPath().trim() || p.pluginFolderCurrent().trim();
 
@@ -158,8 +164,8 @@ export function PluginsView() {
 
   const setTab = (tab: PluginsRouteState["tab"]) => {
     ui.setPluginsRoute((prev) => ({
-      ...prev,
       tab,
+      ...(tab === "add" && prev.addKind ? { addKind: prev.addKind } : {}),
     }));
   };
 
@@ -218,11 +224,10 @@ export function PluginsView() {
   };
 
   const handlePrimaryCta = () => {
-    ui.setPluginsRoute((prev) => ({
-      ...prev,
+    ui.setPluginsRoute({
       tab: "add",
       addKind: activeTab() === "mcps" ? "mcp" : "plugin",
-    }));
+    });
   };
 
   return (

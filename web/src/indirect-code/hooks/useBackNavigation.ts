@@ -37,6 +37,7 @@ export interface NavProjectionState {
   historyView: boolean;
   pluginsView?: boolean;
   pluginsDetailOpen?: boolean;
+  pluginsMcpDrillOpen?: boolean;
   selectionMode: boolean;
   renamingId: string | null;
   editingMsgIdx: number | null;
@@ -81,6 +82,7 @@ export interface NavLayerActions {
   closePluginsView?: () => void;
   openPluginsView?: () => void;
   closePluginsDetail?: () => void;
+  stepBackPluginMcp?: () => void;
   exitSelectionMode: () => void;
   cancelRename: () => void;
   cancelEditMsg: () => void;
@@ -212,6 +214,12 @@ export function projectNavLayers(
         key: "plugins-detail",
         pop: () => actions.closePluginsDetail!(),
       });
+      if (state.pluginsMcpDrillOpen && actions.stepBackPluginMcp) {
+        stack.push({
+          key: "plugins-mcp-drill",
+          pop: () => actions.stepBackPluginMcp!(),
+        });
+      }
     }
   }
 

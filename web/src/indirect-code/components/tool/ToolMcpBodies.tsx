@@ -2,7 +2,7 @@ import { For, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { CopyButton } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
-import { UICtx } from "../../ctx";
+import { PluginsCtx, UICtx } from "../../ctx";
 import { isMcpToolName, parseMcpCallMeta, parseMcpResourcesList } from "../../utils/mcpTools";
 import { CodeBlock } from "../CodeBlock";
 import type { ToolPartProps } from "./toolUnitModel";
@@ -21,12 +21,86 @@ function looksLikeJson(raw: string): boolean {
   }
 }
 
+function compactJsonString(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  try {
+    return JSON.stringify(JSON.parse(s));
+  } catch {
+    return null;
+  }
+}
+
 export function ToolMcpBodies(props: ToolPartProps) {
   const ui = useContext(UICtx);
+  const plugins = useContext(PluginsCtx);
   const name = () => props.m.name();
   const isMcp = () => isMcpToolName(name());
   const details = () => props.u.result?.toolDetails as Record<string, unknown> | undefined;
   const meta = () => parseMcpCallMeta(name(), props.m.args(), details());
+
+  const resolvedServerId = () => {
+    const explicit = meta().serverId;
+    if (explicit) return explicit;
+    const srvName = meta().serverName;
+    if (!srvName) return "";
+    const list = plugins?.mcps?.() ?? [];
+    const byId = list.find((m) => m.id === srvName);
+    if (byId) return byId.id;
+    const byNameAuth = list.find(
+      (m) => m.name === srvName && (m.status === "auth_needed" || m.authStatus === "auth_needed"),
+    );
+    if (byNameAuth) return byNameAuth.id;
+    const byName = list.find((m) => m.name === srvName);
+    return byName?.id ?? srvName;
+  };
+
+  const outputText = () =>
+    props.m.isDetachedBg()
+      ? props.m.bgDisplayOutput()
+      : props.m.output() || props.m.prog() || "";
+
+  const uiResourceUri = () => {
+    const d = details();
+    const raw = d?.uiResourceUri ?? d?.ui_resource_uri;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : "";
+  };
+
+  const structuredContentJson = () => {
+    const d = details();
+    const raw = d?.structuredContent ?? d?.structured_content;
+    if (raw === undefined || raw === null) return "";
+    let formatted: string;
+    let compact: string | null = null;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (!trimmed) return "";
+      try {
+        const parsed = JSON.parse(trimmed);
+        formatted = JSON.stringify(parsed, null, 2);
+        compact = JSON.stringify(parsed);
+      } catch {
+        formatted = trimmed;
+      }
+    } else {
+      try {
+        formatted = JSON.stringify(raw, null, 2);
+        compact = JSON.stringify(raw);
+      } catch {
+        formatted = String(raw);
+      }
+    }
+    if (!formatted) return "";
+    const out = outputText().trim();
+    if (out) {
+      if (out === formatted.trim()) return "";
+      const outCompact = compactJsonString(out);
+      if (compact !== null && outCompact !== null && outCompact === compact) {
+        return "";
+      }
+    }
+    return formatted;
+  };
 
   const formattedInputArgs = () => {
     const obj = meta().argumentsObj;
@@ -41,11 +115,6 @@ export function ToolMcpBodies(props: ToolPartProps) {
       return String(obj);
     }
   };
-
-  const outputText = () =>
-    props.m.isDetachedBg()
-      ? props.m.bgDisplayOutput()
-      : props.m.output() || props.m.prog() || "";
 
   const resources = () =>
     meta().kind === "list_resources" && !props.u.result?.isError
@@ -102,6 +171,17 @@ export function ToolMcpBodies(props: ToolPartProps) {
                 {meta().uri}
               </span>
             </Show>
+            <Show when={uiResourceUri()}>
+              {(uri) => (
+                <span
+                  class="inline-flex items-center gap-1 rounded-inner border border-accent/30 bg-accent-subtle px-1.5 py-px text-2xs text-accent shrink-0"
+                  data-rc-tip={`MCP UI resource: ${uri()}`}
+                >
+                  <Iconify icon="lucide:app-window" size={10} class="shrink-0" />
+                  <span>MCP UI</span>
+                </span>
+              )}
+            </Show>
           </div>
           <Show when={outputText().trim().length > 0}>
             <CopyButton value={outputText} size="xs" label="Copy MCP output" />
@@ -145,11 +225,11 @@ export function ToolMcpBodies(props: ToolPartProps) {
         </Show>
 
         {/* Auth-needed quick action */}
-        <Show when={isAuthError() && meta().serverName && ui?.openPluginsView}>
+        <Show when={isAuthError() && resolvedServerId() && ui?.openPluginsView}>
           <div class="flex items-center justify-between gap-2 px-3 py-2 bg-warning-subtle text-xs">
             <span class="inline-flex items-center gap-1.5 text-fg min-w-0">
               <Iconify icon="lucide:key-round" size={13} class="text-warning shrink-0" />
-              <span class="truncate">Server {meta().serverName} requires authentication.</span>
+              <span class="truncate">Server {meta().serverName || resolvedServerId()} requires authentication.</span>
             </span>
             <button
               type="button"
@@ -157,12 +237,12 @@ export function ToolMcpBodies(props: ToolPartProps) {
               onClick={() =>
                 ui?.openPluginsView?.({
                   tab: "mcps",
-                  mcpServerId: meta().serverName,
+                  mcpServerId: resolvedServerId(),
                 })
               }
               class="shrink-0 inline-flex items-center gap-1 rounded-control bg-fg text-background px-2.5 py-1 text-2xs font-medium hover:opacity-90 cursor-pointer"
             >
-              <span>Authenticate {meta().serverName}</span>
+              <span>Authenticate {meta().serverName || resolvedServerId()}</span>
             </button>
           </div>
         </Show>
@@ -253,6 +333,32 @@ export function ToolMcpBodies(props: ToolPartProps) {
               />
             </Show>
           </Show>
+        </Show>
+
+        {/* Collapsible structuredContent JSON when distinct from text output */}
+        <Show when={structuredContentJson().length > 0}>
+          <details class="group bg-surface-subtle/60">
+            <summary class="list-none [&::-webkit-details-marker]:hidden px-3 py-1.5 flex items-center justify-between gap-2 text-2xs text-fg-muted hover:text-fg-secondary cursor-pointer select-none">
+              <span class="inline-flex items-center gap-1.5">
+                <Iconify
+                  icon="lucide:chevron-right"
+                  size={11}
+                  class="shrink-0 transition-transform duration-150 group-open:rotate-90"
+                />
+                <span>Structured output</span>
+              </span>
+              <CopyButton value={structuredContentJson} size="xs" label="Copy structured output" />
+            </summary>
+            <div class="border-t border-border-subtle">
+              <CodeBlock
+                embedded
+                text={structuredContentJson()}
+                language="json"
+                wrap={false}
+                scrollKey={`${props.m.key()}:structured`}
+              />
+            </div>
+          </details>
         </Show>
       </div>
     </Show>

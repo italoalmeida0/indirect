@@ -9,9 +9,11 @@ import {
 import type { DaemonCommand, DaemonMessage } from "../daemon-protocol";
 import type {
   McpConfigKeyValue,
+  McpOAuthDetail,
   McpResourceSpec,
   McpServerDetail,
   McpServerSummary,
+  McpToolPolicyConfig,
   McpToolSpec,
   PluginDetail,
   PluginHookDetail,
@@ -141,6 +143,7 @@ function normalizeVariables(raw: unknown, serverName?: string): PluginVariableSp
         : {}),
       ...(rawLink ? { link: rawLink } : {}),
       configured: Boolean(r.configured),
+      ...(typeof r.secret === "boolean" ? { secret: r.secret } : {}),
       ...(typeof (r.serverName ?? r.server_name) === "string" && (r.serverName ?? r.server_name)
         ? { serverName: String(r.serverName ?? r.server_name) }
         : serverName
@@ -161,15 +164,85 @@ function normalizeKeyValues(raw: unknown): McpConfigKeyValue[] {
     if (!key) continue;
     const isSecret = Boolean(r.isSecret ?? r.is_secret ?? r.secret);
     const configured = Boolean(r.configured ?? (!isSecret && typeof r.value === "string" && r.value.length > 0));
+    const template = typeof r.template === "string" && r.template ? r.template : undefined;
+    const varName =
+      typeof (r.varName ?? r.var_name) === "string" && String(r.varName ?? r.var_name).trim()
+        ? String(r.varName ?? r.var_name).trim()
+        : undefined;
+    const literalSecret = Boolean(r.literalSecret ?? r.literal_secret);
     out.push({
       key,
       isSecret,
       configured,
       // Never retain plaintext value on secret entries even if an older payload included one.
       ...(!isSecret && typeof r.value === "string" ? { value: r.value } : {}),
+      ...(template ? { template } : {}),
+      ...(varName ? { varName } : {}),
+      ...(literalSecret ? { literalSecret: true } : {}),
     });
   }
   return out;
+}
+
+function normalizeToolPolicies(raw: unknown): Record<string, McpToolPolicyConfig> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, McpToolPolicyConfig> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k || !v || typeof v !== "object") continue;
+    const rec = v as Record<string, unknown>;
+    const policy: McpToolPolicyConfig = {};
+    if (typeof rec.eager === "boolean") policy.eager = rec.eager;
+    if (rec.background === "always" || rec.background === "off") {
+      policy.background = rec.background;
+    }
+    if (policy.eager !== undefined || policy.background !== undefined) {
+      out[k] = policy;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeOAuthDetail(raw: any): McpOAuthDetail | undefined {
+  const oa = raw?.oauth && typeof raw.oauth === "object" ? (raw.oauth as Record<string, unknown>) : null;
+  const legacyClientId =
+    typeof (raw?.oauthClientId ?? raw?.oauth_client_id) === "string"
+      ? String(raw.oauthClientId ?? raw.oauth_client_id)
+      : undefined;
+  const legacyHasSecret = Boolean(raw?.hasOauthClientSecret ?? raw?.has_oauth_client_secret);
+  if (!oa && !legacyClientId && !legacyHasSecret) return undefined;
+  const clientId =
+    typeof (oa?.clientId ?? oa?.client_id) === "string"
+      ? String(oa?.clientId ?? oa?.client_id)
+      : legacyClientId;
+  const clientIdTemplate =
+    typeof (oa?.clientIdTemplate ?? oa?.client_id_template) === "string" &&
+    String(oa?.clientIdTemplate ?? oa?.client_id_template)
+      ? String(oa?.clientIdTemplate ?? oa?.client_id_template)
+      : undefined;
+  const scopes = Array.isArray(oa?.scopes)
+    ? oa!.scopes.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+    : undefined;
+  const hasClientSecret = Boolean(oa?.hasClientSecret ?? oa?.has_client_secret ?? legacyHasSecret);
+  const clientSecretTemplate =
+    typeof (oa?.clientSecretTemplate ?? oa?.client_secret_template) === "string" &&
+    String(oa?.clientSecretTemplate ?? oa?.client_secret_template)
+      ? String(oa?.clientSecretTemplate ?? oa?.client_secret_template)
+      : undefined;
+  const clientSecretVarName =
+    typeof (oa?.clientSecretVarName ?? oa?.client_secret_var_name) === "string" &&
+    String(oa?.clientSecretVarName ?? oa?.client_secret_var_name)
+      ? String(oa?.clientSecretVarName ?? oa?.client_secret_var_name)
+      : undefined;
+  const clientSecretLiteral = Boolean(oa?.clientSecretLiteral ?? oa?.client_secret_literal);
+  return {
+    ...(clientId ? { clientId } : {}),
+    ...(clientIdTemplate ? { clientIdTemplate } : {}),
+    ...(scopes && scopes.length > 0 ? { scopes } : {}),
+    hasClientSecret,
+    ...(clientSecretTemplate ? { clientSecretTemplate } : {}),
+    ...(clientSecretVarName ? { clientSecretVarName } : {}),
+    ...(clientSecretLiteral ? { clientSecretLiteral: true } : {}),
+  };
 }
 
 function normalizePluginDetail(raw: any): PluginDetail | null {
@@ -338,6 +411,18 @@ function normalizeMcpServerDetail(raw: any): McpServerDetail | null {
   const rawScope = String(raw.scope || "global").toLowerCase();
   const scope: McpServerDetail["scope"] =
     rawScope === "plugin" || rawScope === "workspace" ? rawScope : "global";
+  const oauth = normalizeOAuthDetail(raw);
+  const toolPolicies = normalizeToolPolicies(raw.toolPolicies ?? raw.tool_policies);
+  const enabledTools = Array.isArray(raw.enabledTools ?? raw.enabled_tools)
+    ? (raw.enabledTools ?? raw.enabled_tools)
+        .filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0)
+        .map((x: string) => x.trim())
+    : undefined;
+  const disabledTools = Array.isArray(raw.disabledTools ?? raw.disabled_tools)
+    ? (raw.disabledTools ?? raw.disabled_tools)
+        .filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0)
+        .map((x: string) => x.trim())
+    : undefined;
   return {
     id,
     name: String(raw.name ?? raw.displayKey ?? raw.display_key ?? id),
@@ -357,6 +442,19 @@ function normalizeMcpServerDetail(raw: any): McpServerDetail | null {
       ? { workspacePath: String(raw.workspacePath ?? raw.workspace_path) }
       : {}),
     enabled: typeof raw.enabled === "boolean" ? raw.enabled : !raw.disabled,
+    ...(typeof raw.disabled === "boolean" ? { disabled: raw.disabled } : {}),
+    ...(typeof (raw.defaultEager ?? raw.default_eager) === "boolean"
+      ? { defaultEager: Boolean(raw.defaultEager ?? raw.default_eager) }
+      : {}),
+    ...(enabledTools ? { enabledTools } : {}),
+    ...(disabledTools ? { disabledTools } : {}),
+    ...(toolPolicies ? { toolPolicies } : {}),
+    ...(typeof (raw.allowLoopback ?? raw.allow_loopback) === "boolean"
+      ? { allowLoopback: Boolean(raw.allowLoopback ?? raw.allow_loopback) }
+      : {}),
+    ...(typeof (raw.allowPrivateLAN ?? raw.allow_private_lan) === "boolean"
+      ? { allowPrivateLAN: Boolean(raw.allowPrivateLAN ?? raw.allow_private_lan) }
+      : {}),
     status: (raw.status || "disabled") as McpServerDetail["status"],
     authStatus: (raw.authStatus ?? raw.auth_status ?? "none") as McpServerDetail["authStatus"],
     ...(typeof (raw.oauthExpiresAt ?? raw.oauth_expires_at) === "number"
@@ -370,10 +468,13 @@ function normalizeMcpServerDetail(raw: any): McpServerDetail | null {
       ? { url: String(raw.url ?? raw.serverUrl ?? raw.server_url) }
       : {}),
     ...(Array.isArray(raw.headers) ? { headers: normalizeKeyValues(raw.headers) } : {}),
-    ...(typeof (raw.oauthClientId ?? raw.oauth_client_id) === "string"
-      ? { oauthClientId: String(raw.oauthClientId ?? raw.oauth_client_id) }
-      : {}),
-    hasOauthClientSecret: Boolean(raw.hasOauthClientSecret ?? raw.has_oauth_client_secret),
+    ...(oauth ? { oauth } : {}),
+    ...(oauth?.clientId
+      ? { oauthClientId: oauth.clientId }
+      : typeof (raw.oauthClientId ?? raw.oauth_client_id) === "string"
+        ? { oauthClientId: String(raw.oauthClientId ?? raw.oauth_client_id) }
+        : {}),
+    hasOauthClientSecret: Boolean(oauth?.hasClientSecret ?? raw.hasOauthClientSecret ?? raw.has_oauth_client_secret),
     ...(typeof (raw.timeoutSeconds ?? raw.timeout_seconds) === "number"
       ? { timeoutSeconds: Number(raw.timeoutSeconds ?? raw.timeout_seconds) }
       : {}),
@@ -431,12 +532,14 @@ export function createPlugins(opts: {
   const [pluginDetailErrors, setPluginDetailErrors] = createSignal<Record<string, string>>({});
 
   const [mcpDetails, setMcpDetails] = createSignal<Record<string, McpServerDetail>>({});
+  const [mcpDetailVersions, setMcpDetailVersions] = createSignal<Record<string, number>>({});
   const [mcpDetailLoading, setMcpDetailLoading] = createSignal<Record<string, boolean>>({});
   const [mcpDetailErrors, setMcpDetailErrors] = createSignal<Record<string, string>>({});
 
   // Lazy logo data URLs keyed by `${hostId}:${scope}:${workspacePath}:${dir}:${logoHash}`
   const [logoDataUrls, setLogoDataUrls] = createSignal<Record<string, string>>({});
   const logoInFlight = new Set<string>();
+  const logoFailed = new Set<string>();
   const logoReqMap = new Map<string, string>();
 
   // Edit existing standalone MCP server modal state
@@ -533,10 +636,11 @@ export function createPlugins(opts: {
     const list = opts.mcps();
     const pending = untrack(pendingMcpToggles);
     const keys = Object.keys(pending);
-    if (keys.length === 0) return;
-    for (const m of list) {
-      if (m.id in pending && m.enabled === pending[m.id]) {
-        clearPendingMcpToggle(m.id);
+    if (keys.length > 0) {
+      for (const m of list) {
+        if (m.id in pending && m.enabled === pending[m.id]) {
+          clearPendingMcpToggle(m.id);
+        }
       }
     }
     // Clear active OAuth banner if the server transitioned to connected/authed.
@@ -573,12 +677,17 @@ export function createPlugins(opts: {
     return `${opts.getHostId()}:${p.scope}:${p.workspacePath || ""}:${p.dir}:${p.logoHash || ""}`;
   }
 
-  function getLogoDataUrl(p: Pick<PluginSummary, "dir" | "scope" | "workspacePath" | "hasLogo" | "logoHash">): string | undefined {
-    if (!p.hasLogo) return undefined;
-    const key = logoCacheKey(p);
-    const cached = logoDataUrls()[key];
-    if (cached) return cached;
-    if (!logoInFlight.has(key) && opts.isOpen() && opts.isHostOnline()) {
+  // Prefetch plugin logos reactively (never during JSX render) and record
+  // failures in `logoFailed` so broken logos never loop on unrelated updates.
+  createEffect(() => {
+    const list = opts.plugins();
+    const hostId = opts.getHostId();
+    if (!hostId || !opts.isOpen() || !opts.isHostOnline()) return;
+    const cached = untrack(logoDataUrls);
+    for (const p of list) {
+      if (!p.hasLogo) continue;
+      const key = `${hostId}:${p.scope}:${p.workspacePath || ""}:${p.dir}:${p.logoHash || ""}`;
+      if (cached[key] || logoInFlight.has(key) || logoFailed.has(key)) continue;
       logoInFlight.add(key);
       const requestId = crypto.randomUUID();
       logoReqMap.set(requestId, key);
@@ -590,7 +699,12 @@ export function createPlugins(opts: {
         ...(p.workspacePath ? { workspacePath: p.workspacePath } : {}),
       });
     }
-    return undefined;
+  });
+
+  function getLogoDataUrl(p: Pick<PluginSummary, "dir" | "scope" | "workspacePath" | "hasLogo" | "logoHash">): string | undefined {
+    if (!p.hasLogo) return undefined;
+    const key = logoCacheKey(p);
+    return logoDataUrls()[key];
   }
 
   async function fetchPluginDetail(
@@ -653,7 +767,10 @@ export function createPlugins(opts: {
     try {
       const detail = await promise;
       if (detail) {
-        setMcpDetails((prev) => ({ ...prev, [serverId]: detail }));
+        batch(() => {
+          setMcpDetails((prev) => ({ ...prev, [serverId]: detail }));
+          setMcpDetailVersions((prev) => ({ ...prev, [serverId]: (prev[serverId] ?? 0) + 1 }));
+        });
       }
       return detail;
     } catch (err) {
@@ -780,11 +897,17 @@ export function createPlugins(opts: {
     scope: PluginScope;
     workspacePath?: string;
     serverName?: string;
+    mcpServerId?: string;
     variables: Record<string, string | null>;
     enableAfter?: boolean;
   }): Promise<boolean> {
     if (!requireOnline()) return false;
-    const { requestId, promise } = startRpc<{ ok: boolean; error?: string }>();
+    const { requestId, promise } = startRpc<{
+      ok: boolean;
+      enabled?: boolean;
+      warning?: string;
+      error?: string;
+    }>();
     opts.send({
       type: "plugin_set_variables",
       requestId,
@@ -801,8 +924,73 @@ export function createPlugins(opts: {
         opts.toast(res.error || "Could not save variables", "err");
         return false;
       }
-      opts.toast(params.enableAfter ? "Variables saved and plugin enabled" : "Variables saved", "ok");
+      if (params.enableAfter) {
+        if (res.enabled === false) {
+          opts.toast(
+            res.warning || "Variables saved, but the plugin could not be enabled yet",
+            "err",
+          );
+        } else if (res.warning) {
+          opts.toast(res.warning, "ok");
+        } else {
+          opts.toast("Variables saved and plugin enabled", "ok");
+        }
+      } else {
+        opts.toast(res.warning || "Variables saved", "ok");
+      }
       void fetchPluginDetail(params.dir, params.scope, params.workspacePath, true);
+      const refreshMcpIds = new Set<string>();
+      if (params.mcpServerId) refreshMcpIds.add(params.mcpServerId);
+      const cachedMcps = untrack(mcpDetails);
+      for (const [id, detail] of Object.entries(cachedMcps)) {
+        if (
+          detail.pluginDir === params.dir &&
+          (!params.workspacePath || detail.workspacePath === params.workspacePath)
+        ) {
+          refreshMcpIds.add(id);
+        }
+      }
+      for (const id of refreshMcpIds) {
+        void fetchMcpServerDetail(id, true);
+      }
+      return true;
+    } catch (err) {
+      opts.toast(err instanceof Error ? err.message : "Could not save variables", "err");
+      return false;
+    }
+  }
+
+  async function saveMcpVariables(params: {
+    serverId: string;
+    variables: Record<string, string | null>;
+  }): Promise<boolean> {
+    if (!requireOnline()) return false;
+    const values: Record<string, string | null> = {};
+    const unset: string[] = [];
+    for (const [k, v] of Object.entries(params.variables)) {
+      if (v === null || v === "") {
+        values[k] = null;
+        unset.push(k);
+      } else {
+        values[k] = v;
+      }
+    }
+    const { requestId, promise } = startRpc<{ ok: boolean; serverId?: string; error?: string }>();
+    opts.send({
+      type: "mcp_set_variables",
+      requestId,
+      serverId: params.serverId,
+      values,
+      ...(unset.length > 0 ? { unset } : {}),
+    });
+    try {
+      const res = await promise;
+      if (!res.ok) {
+        opts.toast(res.error || "Could not save variables", "err");
+        return false;
+      }
+      opts.toast("Variables saved", "ok");
+      void fetchMcpServerDetail(res.serverId || params.serverId, true);
       return true;
     } catch (err) {
       opts.toast(err instanceof Error ? err.message : "Could not save variables", "err");
@@ -929,9 +1117,10 @@ export function createPlugins(opts: {
     serverName: string;
     config: Record<string, unknown>;
     secrets?: Record<string, string | null>;
-  }): Promise<{ ok: boolean; error?: string }> {
+    unsetSecrets?: string[];
+  }): Promise<{ ok: boolean; serverId?: string; error?: string }> {
     if (!requireOnline()) return { ok: false, error: "Host is offline" };
-    const { requestId, promise } = startRpc<{ ok: boolean; error?: string }>();
+    const { requestId, promise } = startRpc<{ ok: boolean; serverId?: string; error?: string }>();
     opts.send({
       type: "mcp_upsert_server",
       requestId,
@@ -940,6 +1129,7 @@ export function createPlugins(opts: {
       serverName: params.serverName,
       config: params.config,
       ...(params.secrets && Object.keys(params.secrets).length > 0 ? { secrets: params.secrets } : {}),
+      ...(params.unsetSecrets && params.unsetSecrets.length > 0 ? { unsetSecrets: params.unsetSecrets } : {}),
     });
     try {
       const res = await promise;
@@ -947,8 +1137,18 @@ export function createPlugins(opts: {
         opts.toast(res.error || "Could not save MCP server", "err");
         return { ok: false, error: res.error };
       }
+      const resolvedId = res.serverId || params.serverName;
+      if (resolvedId) {
+        setMcpDetails((prev) => {
+          if (!(resolvedId in prev)) return prev;
+          const next = { ...prev };
+          delete next[resolvedId];
+          return next;
+        });
+        void fetchMcpServerDetail(resolvedId, true);
+      }
       opts.toast(`Saved MCP server ${params.serverName}`, "ok");
-      return { ok: true };
+      return { ok: true, serverId: res.serverId };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not save MCP server";
       opts.toast(msg, "err");
@@ -996,6 +1196,7 @@ export function createPlugins(opts: {
   async function updateMcpToolPolicy(params: {
     serverId: string;
     enabledTools?: string[];
+    clearEnabledTools?: boolean;
     disabledTools?: string[];
     tools?: Record<string, { eager?: boolean; background?: "off" | "always" }>;
   }): Promise<boolean> {
@@ -1005,9 +1206,10 @@ export function createPlugins(opts: {
       type: "mcp_update_tool_policy",
       requestId,
       serverId: params.serverId,
-      ...(params.enabledTools ? { enabledTools: params.enabledTools } : {}),
-      ...(params.disabledTools ? { disabledTools: params.disabledTools } : {}),
-      ...(params.tools ? { tools: params.tools } : {}),
+      ...(params.enabledTools !== undefined ? { enabledTools: params.enabledTools } : {}),
+      ...(params.clearEnabledTools ? { clearEnabledTools: true } : {}),
+      ...(params.disabledTools !== undefined ? { disabledTools: params.disabledTools } : {}),
+      ...(params.tools !== undefined ? { tools: params.tools } : {}),
     });
     try {
       const res = await promise;
@@ -1312,6 +1514,8 @@ export function createPlugins(opts: {
           ok: Boolean(msg.ok),
           dir: msg.dir,
           action: msg.action,
+          enabled: msg.enabled,
+          warning: msg.warning,
           findings: normalizeFindings(msg.findings),
           error: msg.error,
         });
@@ -1339,10 +1543,13 @@ export function createPlugins(opts: {
         const mime = String(msg.mediaType || "").trim().toLowerCase();
         const data = typeof msg.data === "string" ? msg.data.trim() : "";
         if (!msg.error && data && ALLOWED_LOGO_MIMES.has(mime)) {
+          logoFailed.delete(key);
           setLogoDataUrls((prev) => ({
             ...prev,
             [key]: `data:${mime};base64,${data}`,
           }));
+        } else {
+          logoFailed.add(key);
         }
         return true;
       }
@@ -1413,6 +1620,7 @@ export function createPlugins(opts: {
           const key = logoReqMap.get(msg.requestId)!;
           logoReqMap.delete(msg.requestId);
           logoInFlight.delete(key);
+          logoFailed.add(key);
           return true;
         }
         if (msg.requestId && pendingRpcs.has(msg.requestId)) {
@@ -1425,6 +1633,33 @@ export function createPlugins(opts: {
     }
   }
 
+  function onDisconnected() {
+    for (const entry of pendingRpcs.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error("Host disconnected"));
+    }
+    pendingRpcs.clear();
+    for (const timer of pendingToggleTimers.values()) clearTimeout(timer);
+    pendingToggleTimers.clear();
+    logoInFlight.clear();
+    logoReqMap.clear();
+    logoFailed.clear();
+    const hadFolderReq = Boolean(activeFolderReqId);
+    activeFolderReqId = "";
+    batch(() => {
+      setPendingPluginToggles({});
+      setPendingMcpToggles({});
+      setRefreshingAll(false);
+      setRefreshingServers({});
+      setPluginDetailLoading({});
+      setMcpDetailLoading({});
+      setPluginFolderLoading(false);
+      if (hadFolderReq && untrack(showPluginFolderModal)) {
+        setPluginFolderError("Host disconnected. Reconnect to browse folders.");
+      }
+    });
+  }
+
   function reset() {
     for (const entry of pendingRpcs.values()) {
       clearTimeout(entry.timer);
@@ -1434,6 +1669,7 @@ export function createPlugins(opts: {
     for (const timer of pendingToggleTimers.values()) clearTimeout(timer);
     pendingToggleTimers.clear();
     logoInFlight.clear();
+    logoFailed.clear();
     logoReqMap.clear();
     clearOAuthState();
     closePluginFolderBrowser();
@@ -1446,6 +1682,7 @@ export function createPlugins(opts: {
       setPluginDetailLoading({});
       setPluginDetailErrors({});
       setMcpDetails({});
+      setMcpDetailVersions({});
       setMcpDetailLoading({});
       setMcpDetailErrors({});
       setLogoDataUrls({});
@@ -1547,6 +1784,7 @@ export function createPlugins(opts: {
     pluginDetailLoading,
     pluginDetailErrors,
     mcpDetails,
+    mcpDetailVersions,
     mcpDetailLoading,
     mcpDetailErrors,
     getLogoDataUrl,
@@ -1556,6 +1794,7 @@ export function createPlugins(opts: {
     installPlugin,
     uninstallPlugin,
     savePluginVariables,
+    saveMcpVariables,
     validatePlugin,
     refreshPlugins,
     setWorkspaceTrust,
@@ -1588,6 +1827,7 @@ export function createPlugins(opts: {
     attentionTone,
     attentionLabel,
     handleMessage,
+    onDisconnected,
     reset,
   };
 }

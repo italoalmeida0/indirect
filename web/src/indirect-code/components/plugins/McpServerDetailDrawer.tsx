@@ -1,40 +1,20 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Alert, Badge, Checkbox, Spinner, Switch, type BadgeTone } from "../../../ds/components/controls";
+import { Alert, Badge, Checkbox, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse, ConfirmButton, Drawer } from "../../../ds/components/overlay";
 import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
-import { usePluginsCtx, useUI } from "../../ctx";
+import { usePluginsCtx, useSession, useUI } from "../../ctx";
 import type { McpServerStatus, McpToolSpec, PluginScope } from "../../types";
 import { timeAgo } from "../../utils/format";
 import { RadialSpokeSpinner } from "../LiveIndicators";
 import { TarnavMarkdown } from "../TarnavMarkdown";
 import { CodeBlock } from "../CodeBlock";
 import { PluginVariablesForm } from "./PluginVariablesForm";
+import { findProjectForWorkspace, mcpStatusMeta } from "./pluginHelpers";
 
 type ServerTab = "tools" | "resources" | "diagnostics";
-
-function mcpStatusMeta(status: McpServerStatus): { tone: BadgeTone; label: string } {
-  switch (status) {
-    case "connected":
-      return { tone: "success", label: "Connected" };
-    case "initializing":
-      return { tone: "info", label: "Connecting" };
-    case "auth_needed":
-      return { tone: "warning", label: "Auth needed" };
-    case "setup_needed":
-      return { tone: "warning", label: "Setup needed" };
-    case "trust_required":
-      return { tone: "warning", label: "Restricted" };
-    case "reapproval_required":
-      return { tone: "warning", label: "Re-approval needed" };
-    case "error":
-      return { tone: "danger", label: "Error" };
-    default:
-      return { tone: "neutral", label: "Disabled" };
-  }
-}
 
 interface SchemaPropRow {
   name: string;
@@ -72,6 +52,7 @@ function extractSchemaProps(schema?: Record<string, unknown>): SchemaPropRow[] {
 
 export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
   const p = usePluginsCtx();
+  const s = useSession();
   const ui = useUI();
 
   const [innerTab, setInnerTab] = createSignal<ServerTab>("tools");
@@ -80,6 +61,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
   const [expandedTools, setExpandedTools] = createSignal<Record<string, boolean>>({});
   const [rawSchemaTools, setRawSchemaTools] = createSignal<Record<string, boolean>>({});
   const [policyBusy, setPolicyBusy] = createSignal(false);
+  const [trustingWorkspace, setTrustingWorkspace] = createSignal(false);
 
   const route = () => ui.pluginsRoute();
   const serverId = () => route().mcpServerId || "";
@@ -129,6 +111,11 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
     setToolFilter("");
     setExpandedTools({});
     setRawSchemaTools({});
+  });
+
+  createEffect(() => {
+    const id = serverId();
+    if (!id || !props.hostOnline()) return;
     void p.fetchMcpServerDetail(id, true);
   });
 
@@ -146,12 +133,11 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
       return;
     }
     ui.setPluginsRoute((prev) => ({
-      ...prev,
+      tab: prev.tab,
+      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: back.dir,
       pluginScope: back.scope,
       pluginWorkspacePath: back.workspacePath,
-      mcpServerId: undefined,
-      backToPlugin: undefined,
     }));
   };
 
@@ -162,9 +148,43 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
   const transport = () => summary()?.transport ?? detail()?.transport ?? "stdio";
   const scope = () => summary()?.scope ?? detail()?.scope ?? "global";
   const isStandalone = () => scope() !== "plugin";
+  const effectiveWorkspacePath = () => summary()?.workspacePath ?? detail()?.workspacePath;
+  const parentDisabled = () => Boolean(parentPlugin() && !parentPlugin()!.enabled);
+  const toggleBlockedReason = () => {
+    if (parentDisabled()) return "Enable parent plugin first";
+    if (status() === "trust_required") return "Trust workspace first";
+    if (status() === "reapproval_required") return "Re-approve workspace first";
+    if (status() === "setup_needed") return "Configure required variables first";
+    return "";
+  };
   const enabled = () => {
     const sum = summary();
     return sum ? p.isMcpEnabled(sum) : Boolean(detail()?.enabled);
+  };
+  const matchedWorkspaceProject = createMemo(() =>
+    findProjectForWorkspace(
+      s.projects?.() ?? [],
+      effectiveWorkspacePath(),
+      summary()?.projectId,
+    ),
+  );
+  const handleTrustWorkspace = async () => {
+    const wp = effectiveWorkspacePath();
+    const proj = matchedWorkspaceProject();
+    if ((!wp && !proj?.id) || trustingWorkspace()) return;
+    setTrustingWorkspace(true);
+    try {
+      const ok = await p.setWorkspaceTrust({
+        ...(proj?.id ? { projectId: proj.id } : {}),
+        ...(proj?.path || wp ? { path: proj?.path || wp } : {}),
+        trusted: true,
+      });
+      if (ok && serverId()) {
+        void p.fetchMcpServerDetail(serverId(), true);
+      }
+    } finally {
+      setTrustingWorkspace(false);
+    }
   };
   const refreshing = () => Boolean(serverId() && p.refreshingServers()[serverId()]);
   const oauthState = () => {
@@ -189,25 +209,32 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
     );
   });
 
-  const eagerCount = createMemo(() => tools().filter((t) => t.enabled && t.eager).length);
-  const lazyCount = createMemo(() => tools().filter((t) => t.enabled && !t.eager).length);
+  const eagerCount = createMemo(() => tools().filter((t) => t.enabled && !t.appOnly && t.eager).length);
+  const lazyCount = createMemo(() => tools().filter((t) => t.enabled && !t.appOnly && !t.eager).length);
 
-  const commitToolPolicy = async (nextTools: McpToolSpec[]) => {
+  const commitToolPolicy = async (
+    nextTools: McpToolSpec[],
+    policyOpts?: { enabledTools?: string[]; clearEnabledTools?: boolean },
+  ) => {
     if (!serverId() || policyBusy()) return;
     setPolicyBusy(true);
     try {
+      const serverDefaultEager = Boolean(detail()?.defaultEager);
       const disabledTools = nextTools.filter((t) => !t.enabled).map((t) => t.name);
       const toolsMap: Record<string, { eager?: boolean; background?: "off" | "always" }> = {};
       for (const t of nextTools) {
-        if (t.eager || t.background === "always") {
+        const needsExplicitEager = t.eager !== serverDefaultEager;
+        if (needsExplicitEager || t.background === "always") {
           toolsMap[t.name] = {
-            eager: t.eager,
+            ...(needsExplicitEager ? { eager: t.eager } : {}),
             ...(t.background === "always" ? { background: "always" } : {}),
           };
         }
       }
       await p.updateMcpToolPolicy({
         serverId: serverId(),
+        ...(policyOpts?.enabledTools !== undefined ? { enabledTools: policyOpts.enabledTools } : {}),
+        ...(policyOpts?.clearEnabledTools ? { clearEnabledTools: true } : {}),
         disabledTools,
         tools: toolsMap,
       });
@@ -220,6 +247,17 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
     const next = tools().map((t) =>
       t.name === toolName ? { ...t, enabled: nextEnabled } : t,
     );
+    const prevAllow = detail()?.enabledTools ?? [];
+    if (prevAllow.length > 0) {
+      const nextAllow = nextEnabled
+        ? Array.from(new Set([...prevAllow, toolName]))
+        : prevAllow.filter((n) => n !== toolName);
+      void commitToolPolicy(next, {
+        enabledTools: nextAllow,
+        ...(nextAllow.length === 0 ? { clearEnabledTools: true } : {}),
+      });
+      return;
+    }
     void commitToolPolicy(next);
   };
 
@@ -232,7 +270,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
 
   const enableAllTools = () => {
     const next = tools().map((t) => ({ ...t, enabled: true }));
-    void commitToolPolicy(next);
+    void commitToolPolicy(next, { enabledTools: [], clearEnabledTools: true });
   };
 
   const setAllLazy = () => {
@@ -243,7 +281,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
   return (
     <Drawer
       open={open()}
-      onClose={closeDrawer}
+      onClose={() => (backToPlugin() ? goBackToPlugin() : closeDrawer())}
       side="right"
       label={`MCP server details: ${name()}`}
       class="!w-full sm:!w-[36rem] lg:!w-[42rem]"
@@ -284,10 +322,12 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
             </div>
             <div class="mt-1 flex items-center gap-2 flex-wrap text-2xs text-fg-muted">
               <span class="inline-flex items-center gap-1">
-                <Iconify
-                  icon={transport() === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
-                  size={11}
-                />
+                <Show
+                  when={transport() === "streamable-http"}
+                  fallback={<Iconify icon="lucide:terminal" size={11} />}
+                >
+                  <Iconify icon="lucide:globe" size={11} />
+                </Show>
                 <span>{transport() === "streamable-http" ? "Streamable HTTP" : "stdio"}</span>
               </span>
               <span>·</span>
@@ -307,12 +347,17 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
-            <Switch
-              checked={enabled()}
-              disabled={!props.hostOnline() || p.isMcpToggling(serverId())}
-              ariaLabel={`Toggle MCP server ${name()}`}
-              onChange={(next) => void p.setMcpEnabled(serverId(), next)}
-            />
+            <span
+              class="inline-flex items-center"
+              data-rc-tip={toggleBlockedReason() || undefined}
+            >
+              <Switch
+                checked={enabled() && !parentDisabled()}
+                disabled={!props.hostOnline() || p.isMcpToggling(serverId()) || Boolean(toggleBlockedReason())}
+                ariaLabel={`Toggle MCP server ${name()}`}
+                onChange={(next) => void p.setMcpEnabled(serverId(), next)}
+              />
+            </span>
             <button
               type="button"
               onClick={closeDrawer}
@@ -331,7 +376,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               variant="secondary"
               size="xs"
               loading={refreshing()}
-              disabled={!props.hostOnline() || !enabled()}
+              disabled={!props.hostOnline() || !enabled() || Boolean(toggleBlockedReason())}
               onClick={() => void p.refreshMcpServer(serverId())}
             >
               <Iconify icon="lucide:refresh-cw" size={13} />
@@ -457,29 +502,70 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
           </div>
         </Show>
 
-        {/* Variables setup if plugin-backed server needs variables */}
-        <Show when={variables().length > 0 && (detail()?.pluginDir || summary()?.pluginDir)}>
+        {/* Workspace trust warning with inline Trust / Re-approve action */}
+        <Show when={status() === "trust_required" || status() === "reapproval_required"}>
+          <Alert
+            tone="warning"
+            title={
+              status() === "reapproval_required"
+                ? "Workspace files changed since last approval"
+                : "Workspace MCP server restricted"
+            }
+            action={
+              !matchedWorkspaceProject()?.protected &&
+              (effectiveWorkspacePath() || matchedWorkspaceProject()?.id) ? (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  loading={trustingWorkspace()}
+                  disabled={!props.hostOnline()}
+                  onClick={() => void handleTrustWorkspace()}
+                >
+                  {status() === "reapproval_required" ? "Re-approve workspace" : "Trust workspace"}
+                </Button>
+              ) : undefined
+            }
+          >
+            <span class="text-xs">
+              Workspace MCP servers stay disabled until you trust this workspace folder.
+            </span>
+          </Alert>
+        </Show>
+
+        {/* Variables setup for BOTH plugin-backed and standalone MCP servers */}
+        <Show when={variables().length > 0}>
           <PluginVariablesForm
             variables={variables()}
             hostOnline={props.hostOnline}
             autoDisabledForSetup={status() === "setup_needed"}
-            highlight={status() === "setup_needed"}
+            submitEnableLabel={
+              detail()?.pluginDir || summary()?.pluginDir
+                ? "Save & enable plugin"
+                : "Save & connect"
+            }
+            highlight={status() === "setup_needed" || variables().some((v) => !v.configured)}
             onSave={(updates, enableAfter) => {
               const dir = detail()?.pluginDir ?? summary()?.pluginDir;
-              if (!dir) return Promise.resolve(false);
-              const wp = detail()?.workspacePath ?? summary()?.workspacePath;
-              const parent = parentPlugin();
-              const targetScope: PluginScope =
-                parent?.scope ?? (wp ? "workspace" : "global");
-              const targetWorkspacePath =
-                targetScope === "workspace" ? parent?.workspacePath ?? wp : undefined;
-              return p.savePluginVariables({
-                dir,
-                scope: targetScope,
-                ...(targetWorkspacePath ? { workspacePath: targetWorkspacePath } : {}),
-                serverName: name(),
+              if (dir) {
+                const wp = detail()?.workspacePath ?? summary()?.workspacePath;
+                const parent = parentPlugin();
+                const targetScope: PluginScope =
+                  parent?.scope ?? (wp ? "workspace" : "global");
+                const targetWorkspacePath =
+                  targetScope === "workspace" ? parent?.workspacePath ?? wp : undefined;
+                return p.savePluginVariables({
+                  dir,
+                  scope: targetScope,
+                  ...(targetWorkspacePath ? { workspacePath: targetWorkspacePath } : {}),
+                  serverName: name(),
+                  mcpServerId: serverId(),
+                  variables: updates,
+                  enableAfter,
+                });
+              }
+              return p.saveMcpVariables({
+                serverId: serverId(),
                 variables: updates,
-                enableAfter,
               });
             }}
           />
@@ -626,6 +712,14 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                     UI
                                   </span>
                                 </Show>
+                                <Show when={tool.appOnly}>
+                                  <span
+                                    class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px text-2xs text-fg-muted"
+                                    data-rc-tip="Exposed only to MCP app UIs, not to the model"
+                                  >
+                                    App only
+                                  </span>
+                                </Show>
                               </div>
                               <Show when={tool.description}>
                                 <p class="mt-0.5 text-2xs text-fg-muted line-clamp-2 leading-snug">
@@ -637,20 +731,27 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                               <button
                                 type="button"
                                 ref={press}
-                                disabled={!props.hostOnline() || policyBusy() || !tool.enabled}
+                                disabled={
+                                  !props.hostOnline() ||
+                                  policyBusy() ||
+                                  !tool.enabled ||
+                                  Boolean(tool.appOnly)
+                                }
                                 onClick={() => toggleToolEager(tool.name)}
                                 data-rc-tip={
-                                  tool.eager
-                                    ? "Eager: full schema sent in every turn prompt. Click for Lazy."
-                                    : "Lazy: schema read on demand to save context tokens. Click for Eager."
+                                  tool.appOnly
+                                    ? "App-only tools are not exposed to the model"
+                                    : tool.eager
+                                      ? "Eager: full schema sent in every turn prompt. Click for Lazy."
+                                      : "Lazy: schema read on demand to save context tokens. Click for Eager."
                                 }
                                 class={`rounded-inner border px-2 py-0.5 font-mono text-2xs font-medium transition-colors cursor-pointer disabled:opacity-45 ${
-                                  tool.eager
+                                  tool.eager && !tool.appOnly
                                     ? "border-accent/35 bg-accent-subtle text-accent"
                                     : "border-border bg-surface-subtle text-fg-muted hover:text-fg"
                                 }`}
                               >
-                                {tool.eager ? "Eager" : "Lazy"}
+                                {tool.appOnly ? "App only" : tool.eager ? "Eager" : "Lazy"}
                               </button>
                               <button
                                 type="button"

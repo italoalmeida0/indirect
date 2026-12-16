@@ -10,6 +10,7 @@ import {
   useContext,
   type JSX,
 } from "solid-js";
+import { Portal } from "solid-js/web";
 import { useUI, useHost, useSession, TranscriptCtx, PluginsCtx } from "./ctx";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { Icon as Iconify } from "../components/icon";
@@ -271,46 +272,51 @@ export function UpdateFreezeOverlay() {
   };
   return (
     <Show when={updating()}>
-      <div class="rc-update-screen fixed inset-0 z-40 flex flex-col items-center overflow-y-auto bg-background p-4 text-center sm:p-6">
-        <div class="mx-auto my-auto w-full max-w-xl space-y-6 py-8">
-          <div>
-            <IndirectBrand />
-            <h2 class="mt-5 text-lg font-medium text-fg">
-              Updating {hostName()}
-            </h2>
-            <p class="mx-auto mt-2 max-w-sm text-[13px] leading-relaxed text-fg-secondary">
-              Your conversations and files are safe. This workspace will reconnect automatically.
-            </p>
-          </div>
-          <div class="mx-auto max-w-sm space-y-3 rounded-panel border border-border bg-surface p-4 text-left">
-            <div class="flex items-center justify-between gap-3 text-xs">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <span aria-hidden="true" class="ui-spinner w-3.5 h-3.5 text-fg-secondary shrink-0" />
-                <span class="font-medium text-fg truncate">Installing update</span>
+      <Portal>
+        <div
+          data-density="compact"
+          class="rc-update-screen fixed inset-0 z-[45] flex flex-col items-center overflow-y-auto bg-background p-4 text-center sm:p-6"
+        >
+          <div class="mx-auto my-auto w-full max-w-xl space-y-6 py-8">
+            <div>
+              <IndirectBrand />
+              <h2 class="mt-5 text-lg font-medium text-fg">
+                Updating {hostName()}
+              </h2>
+              <p class="mx-auto mt-2 max-w-sm text-[13px] leading-relaxed text-fg-secondary">
+                Your conversations and files are safe. This workspace will reconnect automatically.
+              </p>
+            </div>
+            <div class="mx-auto max-w-sm space-y-3 rounded-panel border border-border bg-surface p-4 text-left">
+              <div class="flex items-center justify-between gap-3 text-xs">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span aria-hidden="true" class="ui-spinner w-3.5 h-3.5 text-fg-secondary shrink-0" />
+                  <span class="font-medium text-fg truncate">Installing update</span>
+                </div>
+                <Show when={versionTransition()}>
+                  <span class="font-mono text-2xs text-fg-muted tabular-nums shrink-0">
+                    {versionTransition()}
+                  </span>
+                </Show>
               </div>
-              <Show when={versionTransition()}>
-                <span class="font-mono text-2xs text-fg-muted tabular-nums shrink-0">
-                  {versionTransition()}
-                </span>
+              <div class="h-1 overflow-hidden rounded-full bg-surface-muted">
+                <div class="h-full w-1/3 animate-[rc-update-slide_1.2s_ease-in-out_infinite_alternate] rounded-full bg-fg" />
+              </div>
+            </div>
+            {/* Shared HostCard (same component as the sidebar):
+                per-instance anchor ref + opener gating, so the menu can
+                never jump to the hidden card. */}
+            <div class="mx-auto w-full max-w-sm space-y-1.5 text-left">
+              <Show when={hosts.hosts().length > 1}>
+                <p class="px-1 text-2xs text-fg-muted">Switch to another host</p>
               </Show>
-            </div>
-            <div class="h-1 overflow-hidden rounded-full bg-surface-muted">
-              <div class="h-full w-1/3 animate-[rc-update-slide_1.2s_ease-in-out_infinite_alternate] rounded-full bg-fg" />
-            </div>
-          </div>
-          {/* Shared HostCard (same component as the sidebar):
-              per-instance anchor ref + opener gating, so the menu can
-              never jump to the hidden card. */}
-          <div class="mx-auto w-full max-w-sm space-y-1.5 text-left">
-            <Show when={hosts.hosts().length > 1}>
-              <p class="px-1 text-2xs text-fg-muted">Switch to another host</p>
-            </Show>
-            <div class="rounded-panel border border-border bg-surface p-1.5">
-              <HostCard id="overlay" />
+              <div class="rounded-panel border border-border bg-surface p-1.5">
+                <HostCard id="overlay" />
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </Portal>
     </Show>
   );
 }
@@ -377,11 +383,11 @@ export default function IndirectCodePage() {
             if (fresh.some((s) => s.id === saved)) {
               clearTimeout(restoreTimeout);
               restoredHostId = hid;
-              selectSession(saved);
+              selectSession(saved, undefined, { preserveView: true });
             } else {
               clearTimeout(restoreTimeout);
               restoredHostId = hid;
-              startNewConversation();
+              startNewConversation(undefined, { preserveView: true });
               try { localStorage.setItem(`llmgw-rc-session:${hid}`, "new"); } catch {}
             }
           }
@@ -405,6 +411,7 @@ export default function IndirectCodePage() {
       setCreatingSession(false);
       projects.setFolderLoading(false);
       projects.setCreatingProject(false);
+      plugins.onDisconnected();
       mirror.dataLayer.disconnect();
       transcript.stopThinkingTimer();
       composer.cancelUploads();
@@ -556,6 +563,7 @@ export default function IndirectCodePage() {
     getProjectId: () => projects.activeProject()?.id || "",
     getModel: () => options.activeModel(),
     getAvailableModels: () => gatewayModels().map((m) => m.id),
+    getSkills: () => settings.savedSkills(),
     getDefaultMidTurnSend: () =>
       normalizeMidTurnSend(mirror.configDoc()?.settings?.mid_turn_send),
     getOptions: () => options.sessionOptions(),
@@ -599,6 +607,7 @@ export default function IndirectCodePage() {
   const historyView = () => mainView() === "history";
   const pluginsView = () => mainView() === "plugins";
   const pluginsDetailOpen = () => Boolean(pluginsRoute().pluginDir || pluginsRoute().mcpServerId);
+  const pluginsMcpDrillOpen = () => Boolean(pluginsRoute().mcpServerId && pluginsRoute().backToPlugin);
   let previousActiveElement: HTMLElement | null = null;
   function setMainView(next: "chat" | "history" | "plugins") {
     const prev = mainView();
@@ -637,19 +646,40 @@ export default function IndirectCodePage() {
   }
   function openPluginsView(route?: Partial<PluginsRouteState>) {
     closeMenus();
-    if (route) {
-      setPluginsRoute((prev) => ({
-        ...prev,
-        ...route,
-        tab: route.tab ?? (route.mcpServerId ? "mcps" : route.addKind ? "add" : prev.tab),
-      }));
-    }
+    setPluginsRoute((prev) => {
+      const nextTab = route?.tab ?? (route?.mcpServerId ? "mcps" : route?.addKind ? "add" : prev.tab);
+      const nextAddKind = route?.addKind ?? (nextTab === "add" ? prev.addKind : undefined);
+      return {
+        tab: nextTab,
+        ...(nextAddKind !== undefined ? { addKind: nextAddKind } : {}),
+        ...(route?.pluginDir !== undefined ? { pluginDir: route.pluginDir } : {}),
+        ...(route?.pluginScope !== undefined ? { pluginScope: route.pluginScope } : {}),
+        ...(route?.pluginWorkspacePath !== undefined ? { pluginWorkspacePath: route.pluginWorkspacePath } : {}),
+        ...(route?.mcpServerId !== undefined ? { mcpServerId: route.mcpServerId } : {}),
+        ...(route?.backToPlugin !== undefined ? { backToPlugin: route.backToPlugin } : {}),
+        ...(route?.scrollToVariables !== undefined ? { scrollToVariables: route.scrollToVariables } : {}),
+      };
+    });
     setMainView("plugins");
   }
   function closePluginsDetail() {
     setPluginsRoute((prev) => ({
       tab: prev.tab,
       ...(prev.addKind ? { addKind: prev.addKind } : {}),
+    }));
+  }
+  function stepBackPluginMcp() {
+    const back = pluginsRoute().backToPlugin;
+    if (!back) {
+      closePluginsDetail();
+      return;
+    }
+    setPluginsRoute((prev) => ({
+      tab: prev.tab,
+      ...(prev.addKind ? { addKind: prev.addKind } : {}),
+      pluginDir: back.dir,
+      pluginScope: back.scope,
+      pluginWorkspacePath: back.workspacePath,
     }));
   }
 
@@ -966,9 +996,9 @@ export default function IndirectCodePage() {
   }
 
   // --- Session orchestration (composes the domains) ---
-  function selectSession(id: string, messageIdx?: number) {
+  function selectSession(id: string, messageIdx?: number, opts?: { preserveView?: boolean }) {
     if (creatingSession()) return;
-    if (mainView() !== "chat") setMainView("chat");
+    if (!opts?.preserveView && mainView() !== "chat") setMainView("chat");
     if (activeSessionId() === id && !draftMode()) {
       closeMenus();
       if (typeof messageIdx === "number") {
@@ -1012,7 +1042,7 @@ export default function IndirectCodePage() {
   }
 
   // Open a centered draft without creating a conversation on the host.
-  function startNewConversation(projectId?: string) {
+  function startNewConversation(projectId?: string, opts?: { preserveView?: boolean }) {
     if (creatingSession()) return;
     const prevSessionId = untrack(activeSessionId);
     if (voice.isActive()) voice.cancel();
@@ -1026,7 +1056,7 @@ export default function IndirectCodePage() {
     }
     setLiveSessionAttention(null);
     setDraftMode(true);
-    setMainView("chat");
+    if (!opts?.preserveView) setMainView("chat");
     setActiveSessionId("");
     try {
       const hid = hosts.activeHostId();
@@ -1045,8 +1075,10 @@ export default function IndirectCodePage() {
     options.resetDraftSkills(remembered);
     composer.clearAttachments();
     if (projectId) projects.setActiveProjectId(projectId);
-    if (overlaySidebar()) setSidebarOpen(false);
-    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#rc-composer")?.focus());
+    if (!opts?.preserveView && overlaySidebar()) setSidebarOpen(false);
+    if (!opts?.preserveView || mainView() === "chat") {
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#rc-composer")?.focus());
+    }
   }
 
   // No session is ever a dead end: typing + Enter auto-starts a
@@ -1684,10 +1716,17 @@ export default function IndirectCodePage() {
             scopeParam === "builtin" || scopeParam === "global" || scopeParam === "workspace"
               ? scopeParam
               : undefined;
+          const pluginWorkspacePath = params.get("workspace") || undefined;
           openPluginsView({
             tab: serverId ? "mcps" : tab,
             ...(serverId ? { mcpServerId: serverId } : {}),
-            ...(pluginDir ? { pluginDir, pluginScope: pluginScope ?? "global" } : {}),
+            ...(pluginDir
+              ? {
+                  pluginDir,
+                  pluginScope: pluginScope ?? (pluginWorkspacePath ? "workspace" : "global"),
+                  ...(pluginWorkspacePath ? { pluginWorkspacePath } : {}),
+                }
+              : {}),
           });
         }
       }
@@ -1790,7 +1829,8 @@ export default function IndirectCodePage() {
         }
         if (pluginsView()) {
           e.preventDefault();
-          if (pluginsDetailOpen()) closePluginsDetail();
+          if (pluginsMcpDrillOpen()) stepBackPluginMcp();
+          else if (pluginsDetailOpen()) closePluginsDetail();
           else setPluginsView(false);
           return;
         }
@@ -1801,8 +1841,11 @@ export default function IndirectCodePage() {
     onCleanup(() => window.removeEventListener("keydown", onKey));
   });
 
+  let prevHostId = "";
   createEffect(() => {
     const hid = hosts.activeHostId();
+    const switchingHosts = Boolean(prevHostId && prevHostId !== hid);
+    prevHostId = hid;
     clearTimeout(restoreTimeout);
     restoredHostId = "";
     knownSessionIds = new Set();
@@ -1825,8 +1868,10 @@ export default function IndirectCodePage() {
         transcript.resetForSession();
         transcript.resetCaches();
         background.reset();
-        plugins.reset();
-        closePluginsDetail();
+        if (switchingHosts) {
+          plugins.reset();
+          closePluginsDetail();
+        }
         sharedBlobUrlCache.clear();
         setLiveSessionAttention(null);
         setActiveSessionId("");
@@ -1870,7 +1915,7 @@ export default function IndirectCodePage() {
       if (cur.has(id)) continue;
       purgeSessionTrace(id);
       if (activeSessionId() === id) {
-        startNewConversation();
+        startNewConversation(undefined, { preserveView: true });
       }
       projects.dropVanishedSession(id);
     }
@@ -1891,7 +1936,7 @@ export default function IndirectCodePage() {
     if (!saved || saved === "new") {
       restoredHostId = hid;
       clearTimeout(restoreTimeout);
-      startNewConversation();
+      startNewConversation(undefined, { preserveView: true });
       return;
     }
 
@@ -1899,7 +1944,7 @@ export default function IndirectCodePage() {
     if (all.some((s) => s.id === saved)) {
       restoredHostId = hid;
       clearTimeout(restoreTimeout);
-      selectSession(saved);
+      selectSession(saved, undefined, { preserveView: true });
       return;
     }
 
@@ -1918,11 +1963,11 @@ export default function IndirectCodePage() {
         if (fresh.some((s) => s.id === saved)) {
           restoredHostId = hid;
           clearTimeout(restoreTimeout);
-          selectSession(saved);
+          selectSession(saved, undefined, { preserveView: true });
         } else if (!isHostOnline() || !relay.wsOpen()) {
           restoredHostId = hid;
           clearTimeout(restoreTimeout);
-          startNewConversation();
+          startNewConversation(undefined, { preserveView: true });
           try { localStorage.setItem(`llmgw-rc-session:${hid}`, "new"); } catch {}
         }
       });
@@ -1933,9 +1978,9 @@ export default function IndirectCodePage() {
       if (cancelled || restoredHostId === hid) return;
       const fresh = mirror.sessions();
       if (fresh.some((s) => s.id === saved)) {
-        selectSession(saved);
+        selectSession(saved, undefined, { preserveView: true });
       } else {
-        startNewConversation();
+        startNewConversation(undefined, { preserveView: true });
         try { localStorage.setItem(`llmgw-rc-session:${hid}`, "new"); } catch {}
       }
       restoredHostId = hid;
@@ -2019,6 +2064,7 @@ export default function IndirectCodePage() {
       historyView: historyView(),
       pluginsView: pluginsView(),
       pluginsDetailOpen: pluginsDetailOpen(),
+      pluginsMcpDrillOpen: pluginsMcpDrillOpen(),
       selectionMode: projects.selectionMode(),
       renamingId: projects.renamingId(),
       editingMsgIdx: transcript.editingMsgIdx(),
@@ -2065,6 +2111,7 @@ export default function IndirectCodePage() {
       closePluginsView: () => setPluginsView(false),
       openPluginsView: () => openPluginsView(),
       closePluginsDetail: () => closePluginsDetail(),
+      stepBackPluginMcp: () => stepBackPluginMcp(),
       exitSelectionMode: () => projects.exitSelectionMode(),
       cancelRename: () => projects.setRenamingId(null),
       cancelEditMsg: () => transcript.cancelEditMsg(),

@@ -1,6 +1,6 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Alert, Badge, Spinner, Switch, type BadgeTone } from "../../../ds/components/controls";
+import { Alert, Badge, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse, Drawer } from "../../../ds/components/overlay";
 import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
@@ -8,32 +8,13 @@ import { press } from "../../../ds/motion/press";
 import { useComposerCtx, useModal, usePluginsCtx, useSession, useUI } from "../../ctx";
 import { pluginKeyOf, safeHttpsUrl } from "../../hooks/usePlugins";
 import type { PluginScope, PluginStatus } from "../../types";
+import { RadialSpokeSpinner } from "../LiveIndicators";
 import { TarnavMarkdown } from "../TarnavMarkdown";
 import { CodeBlock } from "../CodeBlock";
 import { PluginVariablesForm } from "./PluginVariablesForm";
+import { findProjectForWorkspace, mcpStatusMeta, pluginStatusMeta } from "./pluginHelpers";
 
 type InspectorTab = "overview" | "mcps" | "skills" | "rules" | "hooks";
-
-function statusMeta(status: PluginStatus): { tone: BadgeTone; label: string } {
-  switch (status) {
-    case "enabled":
-      return { tone: "success", label: "Enabled" };
-    case "setup_needed":
-      return { tone: "warning", label: "Setup required" };
-    case "auth_needed":
-      return { tone: "warning", label: "Auth needed" };
-    case "trust_required":
-      return { tone: "warning", label: "Restricted" };
-    case "reapproval_required":
-      return { tone: "warning", label: "Re-approval needed" };
-    case "error":
-      return { tone: "danger", label: "Error" };
-    case "warning":
-      return { tone: "warning", label: "Warning" };
-    default:
-      return { tone: "neutral", label: "Disabled" };
-  }
-}
 
 export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const p = usePluginsCtx();
@@ -45,6 +26,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const [innerTab, setInnerTab] = createSignal<InspectorTab>("overview");
   const [validating, setValidating] = createSignal(false);
   const [uninstalling, setUninstalling] = createSignal(false);
+  const [trustingWorkspace, setTrustingWorkspace] = createSignal(false);
   const [expandedItems, setExpandedItems] = createSignal<Record<string, boolean>>({});
   let varsEl: HTMLDivElement | undefined;
 
@@ -99,14 +81,29 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const loading = () => Boolean(p.pluginDetailLoading()[detailKey()]);
   const detailErr = () => p.pluginDetailErrors()[detailKey()] ?? "";
 
+  // Reset tab/expanded previews strictly when the open plugin identity changes
+  // (never on background p.plugins() mirror ticks).
   createEffect(() => {
     if (!open()) return;
-    const d = summary()?.dir ?? dir();
+    const d = dir();
     if (!d) return;
-    const sc = summary()?.scope ?? scope();
-    const wp = summary()?.workspacePath ?? workspacePath();
+    void scope();
+    void workspacePath();
     setInnerTab("overview");
     setExpandedItems({});
+  });
+
+  // Fetch fresh detail when opened or when host transitions online.
+  createEffect(() => {
+    if (!open() || !props.hostOnline()) return;
+    const rawDir = dir();
+    if (!rawDir) return;
+    const rawScope = scope();
+    const rawWp = workspacePath();
+    const sum = untrack(summary);
+    const d = sum?.dir ?? rawDir;
+    const sc = sum?.scope ?? rawScope;
+    const wp = sum?.workspacePath ?? rawWp;
     void p.fetchPluginDetail(d, sc, wp, true);
   });
 
@@ -132,26 +129,76 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   };
 
   const isBuiltin = () => Boolean(summary()?.isBuiltin ?? detail()?.isBuiltin);
+  const effectiveScope = (): PluginScope => summary()?.scope ?? detail()?.scope ?? scope();
+  const isWorkspace = () => effectiveScope() === "workspace";
+  const effectiveWorkspacePath = () => summary()?.workspacePath ?? detail()?.workspacePath ?? workspacePath();
   const displayName = () =>
     detail()?.displayName || summary()?.displayName || summary()?.name || dir();
   const version = () => detail()?.version || summary()?.version || "";
   const status = (): PluginStatus =>
     summary()?.status ?? detail()?.status ?? (enabled() ? "enabled" : "disabled");
-  const badge = () => statusMeta(status());
-  const logoUrl = () => {
+  const badge = () => pluginStatusMeta(status());
+  const logoUrl = createMemo(() => {
     const sum = summary();
     return sum ? p.getLogoDataUrl(sum) : undefined;
-  };
+  });
   const homepage = () => safeHttpsUrl(detail()?.homepage ?? summary()?.homepage);
   const repository = () => safeHttpsUrl(detail()?.repository ?? summary()?.repository);
   const suggestedPrompts = () =>
     (detail()?.suggestedPrompts?.length ? detail()!.suggestedPrompts : summary()?.suggestedPrompts) ?? [];
   const findings = () => detail()?.findings ?? [];
   const variables = () => detail()?.variables ?? [];
-  const mcpServers = () => detail()?.mcpServers ?? [];
+  // Polish #3: overlay live p.mcps() state onto detail().mcpServers.
+  const mcpServers = createMemo(() => {
+    const list = detail()?.mcpServers ?? [];
+    if (list.length === 0) return list;
+    const liveById = new Map(p.mcps().map((m) => [m.id, m]));
+    return list.map((srv) => {
+      const live = liveById.get(srv.serverId);
+      if (!live) return srv;
+      return {
+        ...srv,
+        status: live.status,
+        authStatus: live.authStatus,
+        enabled: live.enabled,
+        toolCount: live.toolCount,
+        eagerToolCount: live.eagerToolCount,
+        lazyToolCount: live.lazyToolCount,
+        lastError: live.lastError ?? srv.lastError,
+      };
+    });
+  });
   const skills = () => detail()?.skills ?? [];
   const rules = () => detail()?.rules ?? [];
   const hooks = () => detail()?.hooks ?? [];
+
+  const matchedWorkspaceProject = createMemo(() =>
+    findProjectForWorkspace(
+      s.projects?.() ?? [],
+      effectiveWorkspacePath(),
+      summary()?.projectId,
+    ),
+  );
+
+  const handleTrustWorkspace = async () => {
+    const wp = effectiveWorkspacePath();
+    const proj = matchedWorkspaceProject();
+    if ((!wp && !proj?.id) || trustingWorkspace()) return;
+    setTrustingWorkspace(true);
+    try {
+      const ok = await p.setWorkspaceTrust({
+        ...(proj?.id ? { projectId: proj.id } : {}),
+        ...(proj?.path || wp ? { path: proj?.path || wp } : {}),
+        trusted: true,
+      });
+      if (ok) {
+        const d = summary()?.dir ?? dir();
+        if (d) void p.fetchPluginDetail(d, effectiveScope(), wp, true);
+      }
+    } finally {
+      setTrustingWorkspace(false);
+    }
+  };
 
   const handleToggleEnabled = (next: boolean) => {
     const sum = summary();
@@ -176,7 +223,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
 
   const handleUninstall = async () => {
     const sum = summary();
-    if (!sum || sum.isBuiltin || sum.scope === "builtin" || uninstalling()) return;
+    if (!sum || sum.isBuiltin || sum.scope === "builtin" || sum.scope === "workspace" || uninstalling()) return;
     const choice = await m.showChoice({
       title: `Uninstall ${displayName()}?`,
       message:
@@ -213,7 +260,10 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const handleUseSuggestedPrompt = (prompt: string) => {
     closeDrawer();
     ui.setPluginsView(false);
-    if (!s.draftMode() && s.activeSessionId()) {
+    const inActiveSession = !s.draftMode() && Boolean(s.activeSessionId());
+    if (!inActiveSession) {
+      if (!s.draftMode()) s.startNewConversation();
+    } else if (c.inputPrompt().trim().length > 0) {
       s.startNewConversation();
     }
     c.setInputPrompt(prompt);
@@ -345,7 +395,17 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               <span>Reload & validate</span>
             </Button>
           </div>
-          <Show when={!isBuiltin()}>
+          <Show
+            when={!isBuiltin() && !isWorkspace()}
+            fallback={
+              <Show when={isWorkspace()}>
+                <span class="inline-flex items-center gap-1.5 text-2xs text-fg-muted">
+                  <Iconify icon="lucide:folder-git-2" size={12} class="shrink-0" />
+                  <span>Managed in .indirect/plugins/</span>
+                </span>
+              </Show>
+            }
+          >
             <Button
               variant="danger"
               size="xs"
@@ -373,7 +433,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
           </div>
         </Show>
 
-        {/* Workspace trust warning */}
+        {/* Workspace trust warning with inline Trust / Re-approve action */}
         <Show when={status() === "trust_required" || status() === "reapproval_required"}>
           <Alert
             tone="warning"
@@ -381,6 +441,19 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               status() === "reapproval_required"
                 ? "Workspace files changed since last approval"
                 : "Workspace plugin restricted"
+            }
+            action={
+              !matchedWorkspaceProject()?.protected && (effectiveWorkspacePath() || matchedWorkspaceProject()?.id) ? (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  loading={trustingWorkspace()}
+                  disabled={!props.hostOnline()}
+                  onClick={() => void handleTrustWorkspace()}
+                >
+                  {status() === "reapproval_required" ? "Re-approve workspace" : "Trust workspace"}
+                </Button>
+              ) : undefined
             }
           >
             <span class="text-xs">
@@ -601,21 +674,19 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                           <span class="font-mono text-xs font-medium text-fg group-hover:text-accent transition-colors">
                             {srv.serverKey || srv.serverId}
                           </span>
-                          <Badge
-                            dot
-                            size="sm"
-                            tone={
-                              srv.status === "connected"
-                                ? "success"
-                                : srv.status === "error"
-                                  ? "danger"
-                                  : srv.status === "disabled"
-                                    ? "neutral"
-                                    : "warning"
+                          <Show
+                            when={srv.status !== "initializing"}
+                            fallback={
+                              <Badge size="sm" tone="info">
+                                <RadialSpokeSpinner size={10} class="text-info mr-1" />
+                                <span>Connecting</span>
+                              </Badge>
                             }
                           >
-                            {srv.status}
-                          </Badge>
+                            <Badge dot size="sm" tone={mcpStatusMeta(srv.status).tone}>
+                              {mcpStatusMeta(srv.status).label}
+                            </Badge>
+                          </Show>
                           <span class="text-2xs text-fg-muted tabular-nums">
                             {srv.toolCount} tools ({srv.eagerToolCount} eager · {srv.lazyToolCount} lazy)
                           </span>

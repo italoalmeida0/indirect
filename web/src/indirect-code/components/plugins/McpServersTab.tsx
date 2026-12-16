@@ -1,56 +1,31 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Badge, EmptyState, Switch, type BadgeTone } from "../../../ds/components/controls";
+import { Alert, Badge, EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { ConfirmButton } from "../../../ds/components/overlay";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
-import { usePluginsCtx, useUI } from "../../ctx";
+import { usePluginsCtx, useSession, useUI } from "../../ctx";
 import { RadialSpokeSpinner } from "../LiveIndicators";
-import type { McpServerStatus, McpServerSummary, PluginScope, PluginSummary } from "../../types";
-
-function findParentPlugin(
-  plugins: PluginSummary[],
-  srv: Pick<McpServerSummary, "pluginDir" | "workspacePath">,
-): PluginSummary | undefined {
-  if (!srv.pluginDir) return undefined;
-  if (srv.workspacePath) {
-    return plugins.find(
-      (pl) =>
-        pl.dir === srv.pluginDir &&
-        pl.scope === "workspace" &&
-        pl.workspacePath === srv.workspacePath,
-    );
-  }
-  return (
-    plugins.find(
-      (pl) => pl.dir === srv.pluginDir && pl.scope !== "workspace" && !pl.workspacePath,
-    ) ??
-    plugins.find((pl) => pl.dir === srv.pluginDir && !pl.workspacePath)
-  );
-}
+import type { McpServerSummary, PluginScope, Project } from "../../types";
+import {
+  findParentPlugin,
+  findProjectForWorkspace,
+  mcpStatusMeta,
+  normalizeWorkspacePath,
+  workspaceDisplayName,
+} from "./pluginHelpers";
 
 type McpStatusFilter = "all" | "connected" | "needs_action" | "disabled";
 
-function mcpBadgeMeta(status: McpServerStatus): { tone: BadgeTone; label: string } {
-  switch (status) {
-    case "connected":
-      return { tone: "success", label: "Connected" };
-    case "initializing":
-      return { tone: "info", label: "Connecting" };
-    case "auth_needed":
-      return { tone: "warning", label: "Auth needed" };
-    case "setup_needed":
-      return { tone: "warning", label: "Setup needed" };
-    case "trust_required":
-      return { tone: "warning", label: "Restricted" };
-    case "reapproval_required":
-      return { tone: "warning", label: "Re-approval needed" };
-    case "error":
-      return { tone: "danger", label: "Error" };
-    default:
-      return { tone: "neutral", label: "Disabled" };
-  }
+interface UntrustedMcpWorkspace {
+  key: string;
+  workspacePath?: string;
+  projectId?: string;
+  project?: Project;
+  label: string;
+  needsReapproval: boolean;
+  serverCount: number;
 }
 
 function isNeedsAction(m: McpServerSummary): boolean {
@@ -70,7 +45,8 @@ function McpServerRow(props: {
   onOpenParentPlugin?: () => void;
 }) {
   const p = usePluginsCtx();
-  const badge = () => mcpBadgeMeta(props.server.status);
+  const s = useSession();
+  const badge = () => mcpStatusMeta(props.server.status);
   const enabled = () => p.isMcpEnabled(props.server);
   const toggling = () => p.isMcpToggling(props.server.id);
   const refreshing = () => Boolean(p.refreshingServers()[props.server.id]);
@@ -78,6 +54,17 @@ function McpServerRow(props: {
   const parentPlugin = () => findParentPlugin(p.plugins(), props.server);
   const parentDisabled = () => Boolean(parentPlugin() && !parentPlugin()!.enabled);
   const isOAuthBusy = () => p.oauthPending()?.serverId === props.server.id;
+  const wsLabel = () =>
+    props.server.scope === "workspace" && props.server.workspacePath
+      ? workspaceDisplayName(s.projects?.() ?? [], props.server.workspacePath, props.server.projectId)
+      : "";
+  const toggleBlockedReason = () => {
+    if (parentDisabled()) return "Enable parent plugin first";
+    if (props.server.status === "trust_required") return "Trust workspace first";
+    if (props.server.status === "reapproval_required") return "Re-approve workspace first";
+    if (props.server.status === "setup_needed") return "Configure required variables first";
+    return "";
+  };
 
   return (
     <div
@@ -116,16 +103,17 @@ function McpServerRow(props: {
             </Badge>
           </Show>
           <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg-muted shrink-0">
-            <Iconify
-              icon={props.server.transport === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
-              size={10}
-              class="shrink-0"
-            />
+            <Show
+              when={props.server.transport === "streamable-http"}
+              fallback={<Iconify icon="lucide:terminal" size={10} class="shrink-0" />}
+            >
+              <Iconify icon="lucide:globe" size={10} class="shrink-0" />
+            </Show>
             <span>{props.server.transport === "streamable-http" ? "HTTP" : "stdio"}</span>
           </span>
           <Show when={props.server.scope === "workspace"}>
             <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg-muted shrink-0">
-              Workspace
+              {wsLabel() ? `Workspace · ${wsLabel()}` : "Workspace"}
             </span>
           </Show>
           <Show when={props.server.scope === "plugin" && (props.server.pluginName || props.server.pluginDir)}>
@@ -230,7 +218,7 @@ function McpServerRow(props: {
         <button
           type="button"
           ref={press}
-          disabled={!props.hostOnline() || !enabled() || refreshing() || parentDisabled()}
+          disabled={!props.hostOnline() || !enabled() || refreshing() || Boolean(toggleBlockedReason())}
           onClick={() => void p.refreshMcpServer(props.server.id)}
           class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
           data-rc-tip="Restart and refresh tools"
@@ -274,11 +262,11 @@ function McpServerRow(props: {
 
         <span
           class="inline-flex items-center pl-1"
-          data-rc-tip={parentDisabled() ? "Enable parent plugin first" : undefined}
+          data-rc-tip={toggleBlockedReason() || undefined}
         >
           <Switch
             checked={enabled() && !parentDisabled()}
-            disabled={!props.hostOnline() || toggling() || parentDisabled()}
+            disabled={!props.hostOnline() || toggling() || Boolean(toggleBlockedReason())}
             ariaLabel={`Toggle MCP server ${props.server.name}`}
             onChange={(next) => void p.setMcpEnabled(props.server.id, next)}
           />
@@ -304,10 +292,61 @@ export function McpServersTab(props: {
   onGoAddServer: () => void;
 }) {
   const p = usePluginsCtx();
+  const s = useSession();
   const ui = useUI();
 
   const [query, setQuery] = createSignal("");
   const [statusFilter, setStatusFilter] = createSignal<McpStatusFilter>("all");
+  const [trustBusyByKey, setTrustBusyByKey] = createSignal<Record<string, boolean>>({});
+
+  // Reachable Workspace Trust banner per untrusted/reapproval workspace whenever
+  // any workspace MCP server needs trust (even when zero workspace plugins exist).
+  const untrustedWorkspaces = createMemo<UntrustedMcpWorkspace[]>(() => {
+    const projs = s.projects?.() ?? [];
+    const byKey = new Map<string, UntrustedMcpWorkspace>();
+    for (const m of p.mcps()) {
+      if (m.status !== "trust_required" && m.status !== "reapproval_required") continue;
+      const wsPath = m.workspacePath;
+      const norm = normalizeWorkspacePath(wsPath);
+      const key = norm || m.projectId || "";
+      if (!key) continue;
+      let entry = byKey.get(key);
+      if (!entry) {
+        const proj = findProjectForWorkspace(projs, wsPath, m.projectId);
+        if (proj?.protected) continue;
+        entry = {
+          key,
+          workspacePath: wsPath || proj?.path,
+          projectId: proj?.id || m.projectId,
+          project: proj,
+          label: workspaceDisplayName(projs, wsPath, m.projectId),
+          needsReapproval: m.status === "reapproval_required",
+          serverCount: 0,
+        };
+        byKey.set(key, entry);
+      } else if (m.status === "reapproval_required") {
+        entry.needsReapproval = true;
+      }
+      entry.serverCount++;
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.label.localeCompare(b.label));
+  });
+
+  const handleTrustWorkspace = async (ws: UntrustedMcpWorkspace) => {
+    const targetPath = ws.project?.path || ws.workspacePath;
+    if (!targetPath && !ws.projectId) return;
+    if (trustBusyByKey()[ws.key]) return;
+    setTrustBusyByKey((prev) => ({ ...prev, [ws.key]: true }));
+    try {
+      await p.setWorkspaceTrust({
+        ...(ws.project?.id || ws.projectId ? { projectId: ws.project?.id || ws.projectId } : {}),
+        ...(targetPath ? { path: targetPath } : {}),
+        trusted: true,
+      });
+    } finally {
+      setTrustBusyByKey((prev) => ({ ...prev, [ws.key]: false }));
+    }
+  };
 
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -336,11 +375,9 @@ export function McpServersTab(props: {
 
   const inspectServer = (srv: McpServerSummary) => {
     ui.setPluginsRoute((prev) => ({
-      ...prev,
       tab: "mcps",
-      pluginDir: undefined,
+      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       mcpServerId: srv.id,
-      backToPlugin: undefined,
     }));
   };
 
@@ -352,13 +389,11 @@ export function McpServersTab(props: {
     const resolvedWorkspacePath =
       resolvedScope === "workspace" ? match?.workspacePath ?? srv.workspacePath : undefined;
     ui.setPluginsRoute((prev) => ({
-      ...prev,
       tab: "plugins",
+      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: srv.pluginDir,
       pluginScope: resolvedScope,
       pluginWorkspacePath: resolvedWorkspacePath,
-      mcpServerId: undefined,
-      backToPlugin: undefined,
       scrollToVariables: srv.status === "setup_needed",
     }));
   };
@@ -421,6 +456,44 @@ export function McpServersTab(props: {
           </Button>
         </div>
       </div>
+
+      {/* Per-workspace Trust banners for restricted / re-approval MCP configs */}
+      <Show when={untrustedWorkspaces().length > 0}>
+        <div class="space-y-2">
+          <For each={untrustedWorkspaces()}>
+            {(ws) => (
+              <Alert
+                tone="warning"
+                title={
+                  ws.needsReapproval
+                    ? `Workspace files changed: ${ws.label}`
+                    : `Workspace MCP servers restricted: ${ws.label}`
+                }
+                action={
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    loading={Boolean(trustBusyByKey()[ws.key])}
+                    disabled={!props.hostOnline()}
+                    onClick={() => void handleTrustWorkspace(ws)}
+                  >
+                    {ws.needsReapproval ? "Re-approve" : "Trust folder"}
+                  </Button>
+                }
+              >
+                <div class="space-y-0.5 text-xs">
+                  <p>
+                    {ws.serverCount} workspace MCP {ws.serverCount === 1 ? "server stays" : "servers stay"} disabled until you trust this folder.
+                  </p>
+                  <Show when={ws.workspacePath}>
+                    <p class="font-mono text-2xs text-fg-muted truncate">{ws.workspacePath}</p>
+                  </Show>
+                </div>
+              </Alert>
+            )}
+          </For>
+        </div>
+      </Show>
 
       <Show
         when={filtered().length > 0}

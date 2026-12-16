@@ -6,7 +6,7 @@ import { collapseHeight, expandHeight } from "../motion/morph";
 import { createPresence } from "../motion/presence";
 import { press } from "../motion/press";
 import { motionTokens, tween } from "../motion/tokens";
-import { isTopLayer, lockScroll, pushLayer, trapFocus, type Layer } from "../primitives/layers";
+import { hasLegacyFloating, isTopLayer, lockScroll, pushLayer, trapFocus, type Layer } from "../primitives/layers";
 
 /* ---------------------------------------------------------------- Drawer */
 
@@ -62,7 +62,17 @@ export function Drawer(props: DrawerProps) {
   createEffect(() => {
     const panel = panelEl();
     if (!props.open || !panel) return;
-    const layer: Layer = { kind: "drawer", contains: (node) => panel.contains(node), onEscape: () => props.onClose() };
+    const layer: Layer = {
+      kind: "drawer",
+      contains: (node) => panel.contains(node),
+      onEscape: () => {
+        // Unmigrated floating menus or inline confirm morphs own Escape first.
+        if (hasLegacyFloating()) return false;
+        if (panel.querySelector('[data-confirm-phase="confirm"]')) return false;
+        if (!props.open) return false;
+        props.onClose();
+      },
+    };
     const removeLayer = pushLayer(layer);
     const unlock = lockScroll();
     const release = trapFocus(panel, () => isTopLayer(layer) && props.open);

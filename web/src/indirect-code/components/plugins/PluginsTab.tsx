@@ -1,33 +1,29 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Badge, EmptyState, Switch, type BadgeTone } from "../../../ds/components/controls";
+import { Badge, EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession, useUI } from "../../ctx";
-import type { PluginScope, PluginStatus, PluginSummary } from "../../types";
+import type { PluginScope, PluginSummary, Project, WorkspaceTrustState } from "../../types";
+import {
+  findProjectForWorkspace,
+  normalizeWorkspacePath,
+  pluginStatusMeta,
+  resolveWorkspaceTrustState,
+  workspaceDisplayName,
+} from "./pluginHelpers";
 
 type ScopeFilter = "all" | PluginScope;
 
-function statusBadgeMeta(status: PluginStatus): { tone: BadgeTone; label: string } {
-  switch (status) {
-    case "enabled":
-      return { tone: "success", label: "Enabled" };
-    case "setup_needed":
-      return { tone: "warning", label: "Setup required" };
-    case "auth_needed":
-      return { tone: "warning", label: "Auth needed" };
-    case "trust_required":
-      return { tone: "warning", label: "Restricted" };
-    case "reapproval_required":
-      return { tone: "warning", label: "Re-approval needed" };
-    case "error":
-      return { tone: "danger", label: "Error" };
-    case "warning":
-      return { tone: "warning", label: "Warning" };
-    default:
-      return { tone: "neutral", label: "Disabled" };
-  }
+interface WorkspacePluginGroup {
+  key: string;
+  workspacePath?: string;
+  projectId?: string;
+  project?: Project;
+  label: string;
+  trustState: WorkspaceTrustState;
+  items: PluginSummary[];
 }
 
 function needsAttention(p: PluginSummary): boolean {
@@ -51,8 +47,8 @@ function PluginCard(props: {
   const pCtx = usePluginsCtx();
   const enabled = () => pCtx.isPluginEnabled(props.plugin);
   const toggling = () => pCtx.isPluginToggling(props.plugin);
-  const logoUrl = () => pCtx.getLogoDataUrl(props.plugin);
-  const badge = () => statusBadgeMeta(props.plugin.status);
+  const logoUrl = createMemo(() => pCtx.getLogoDataUrl(props.plugin));
+  const badge = () => pluginStatusMeta(props.plugin.status);
 
   const handleToggle = (next: boolean) => {
     if (!props.hostOnline()) return;
@@ -214,9 +210,10 @@ export function PluginsTab(props: {
 
   const [query, setQuery] = createSignal("");
   const [scopeFilter, setScopeFilter] = createSignal<ScopeFilter>("all");
-  const [trustBusy, setTrustBusy] = createSignal(false);
+  const [trustBusyByKey, setTrustBusyByKey] = createSignal<Record<string, boolean>>({});
 
   const currentProject = () => s.currentProject?.() ?? s.activeProject?.() ?? null;
+  const allProjects = () => s.projects?.() ?? [];
   const hasWorkspace = () => Boolean(currentProject() && !currentProject()!.protected);
 
   const issuesTotal = createMemo(
@@ -251,29 +248,79 @@ export function PluginsTab(props: {
     filtered().filter((item) => item.scope === "builtin"),
   );
 
-  const showGrouped = () => scopeFilter() === "all" && !query().trim();
+  // Group workspace plugins by their actual workspacePath so every workspace
+  // gets its own accurate trust badge & Trust/Re-approve/Revoke CTA.
+  const workspaceGroups = createMemo<WorkspacePluginGroup[]>(() => {
+    const projs = allProjects();
+    const curPath = normalizeWorkspacePath(currentProject()?.path);
+    const byKey = new Map<string, WorkspacePluginGroup>();
+    for (const item of workspacePlugins()) {
+      const wsPath = item.workspacePath;
+      const norm = normalizeWorkspacePath(wsPath);
+      const key = norm || item.projectId || "__unknown__";
+      let group = byKey.get(key);
+      if (!group) {
+        const proj = findProjectForWorkspace(projs, wsPath, item.projectId);
+        group = {
+          key,
+          workspacePath: wsPath || proj?.path,
+          projectId: proj?.id || item.projectId,
+          project: proj,
+          label: workspaceDisplayName(projs, wsPath, item.projectId),
+          trustState: "untrusted",
+          items: [],
+        };
+        byKey.set(key, group);
+      }
+      group.items.push(item);
+    }
+    const list = Array.from(byKey.values());
+    for (const group of list) {
+      group.trustState = resolveWorkspaceTrustState(
+        group.project,
+        group.items.map((it) => it.status),
+      );
+    }
+    list.sort((a, b) => {
+      const aCur = curPath && normalizeWorkspacePath(a.workspacePath) === curPath ? 0 : 1;
+      const bCur = curPath && normalizeWorkspacePath(b.workspacePath) === curPath ? 0 : 1;
+      if (aCur !== bCur) return aCur - bCur;
+      return a.label.localeCompare(b.label);
+    });
+    return list;
+  });
+
+  // Keep workspace groups + headers visible in BOTH "all" and "workspace" filters.
+  const showWorkspaceGroups = () =>
+    (scopeFilter() === "all" || scopeFilter() === "workspace") && workspaceGroups().length > 0;
+  const showAllSections = () => scopeFilter() === "all";
 
   const openDetail = (item: PluginSummary, scrollToVariables = false) => {
     ui.setPluginsRoute((prev) => ({
-      ...prev,
       tab: "plugins",
+      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: item.dir,
       pluginScope: item.scope,
       pluginWorkspacePath: item.workspacePath,
-      mcpServerId: undefined,
-      backToPlugin: undefined,
       scrollToVariables,
     }));
   };
 
-  const handleToggleTrust = async (trusted: boolean) => {
-    const proj = currentProject();
-    if (!proj || trustBusy()) return;
-    setTrustBusy(true);
+  const handleToggleTrust = async (group: WorkspacePluginGroup, trusted: boolean) => {
+    const targetPath = group.project?.path || group.workspacePath;
+    if (!targetPath && !group.projectId) return;
+    if (trustBusyByKey()[group.key]) return;
+    setTrustBusyByKey((prev) => ({ ...prev, [group.key]: true }));
     try {
-      await p.setWorkspaceTrust({ projectId: proj.id, path: proj.path, trusted });
+      await p.setWorkspaceTrust({
+        ...(group.project?.id || group.projectId
+          ? { projectId: group.project?.id || group.projectId }
+          : {}),
+        ...(targetPath ? { path: targetPath } : {}),
+        trusted,
+      });
     } finally {
-      setTrustBusy(false);
+      setTrustBusyByKey((prev) => ({ ...prev, [group.key]: false }));
     }
   };
 
@@ -288,6 +335,67 @@ export function PluginsTab(props: {
     }
     return base;
   });
+
+  const renderWorkspaceSections = () => (
+    <For each={workspaceGroups()}>
+      {(group) => {
+        const isTrusted = () => group.trustState === "trusted";
+        const needsReapproval = () => group.trustState === "reapproval_required";
+        const canManageTrust = () =>
+          !group.project?.protected && Boolean(group.project?.path || group.workspacePath);
+        const busy = () => Boolean(trustBusyByKey()[group.key]);
+        return (
+          <section class="space-y-2.5" data-workspace-trust-group={group.workspacePath || group.key}>
+            <div class="flex items-center justify-between gap-2 px-0.5 flex-wrap">
+              <div class="flex items-center gap-2 min-w-0 flex-wrap">
+                <h3 class="text-xs font-medium text-fg">
+                  Workspace
+                  <span class="text-fg-muted font-normal"> · {group.label}</span>
+                </h3>
+                <Badge
+                  dot
+                  size="sm"
+                  tone={isTrusted() ? "success" : "warning"}
+                >
+                  {isTrusted()
+                    ? "Trusted"
+                    : needsReapproval()
+                      ? "Re-approval needed"
+                      : "Restricted"}
+                </Badge>
+              </div>
+              <Show when={canManageTrust()}>
+                <Button
+                  variant={isTrusted() ? "ghost" : "secondary"}
+                  size="xs"
+                  loading={busy()}
+                  disabled={!props.hostOnline()}
+                  onClick={() => void handleToggleTrust(group, !isTrusted())}
+                >
+                  {isTrusted()
+                    ? "Revoke trust"
+                    : needsReapproval()
+                      ? "Re-approve"
+                      : "Trust folder"}
+                </Button>
+              </Show>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <For each={group.items}>
+                {(item) => (
+                  <PluginCard
+                    plugin={item}
+                    hostOnline={props.hostOnline}
+                    onOpen={(scroll) => openDetail(item, scroll)}
+                  />
+                )}
+              </For>
+            </div>
+          </section>
+        );
+      }}
+    </For>
+  );
 
   return (
     <div class="space-y-4">
@@ -386,75 +494,13 @@ export function PluginsTab(props: {
         }
       >
         <Show
-          when={showGrouped()}
+          when={showAllSections()}
           fallback={
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <For each={filtered()}>
-                {(item) => (
-                  <PluginCard
-                    plugin={item}
-                    hostOnline={props.hostOnline}
-                    onOpen={(scroll) => openDetail(item, scroll)}
-                  />
-                )}
-              </For>
-            </div>
-          }
-        >
-          <div class="space-y-5">
-            {/* Workspace section */}
-            <Show when={workspacePlugins().length > 0}>
-              <section class="space-y-2.5">
-                <div class="flex items-center justify-between gap-2 px-0.5 flex-wrap">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <h3 class="text-xs font-medium text-fg">
-                      Workspace
-                      <Show when={currentProject()?.name}>
-                        <span class="text-fg-muted font-normal"> · {currentProject()!.name}</span>
-                      </Show>
-                    </h3>
-                    <Show when={currentProject()}>
-                      {(proj) => {
-                        const state = () =>
-                          proj().trustState ?? (proj().trusted ? "trusted" : "untrusted");
-                        return (
-                          <Badge
-                            dot
-                            size="sm"
-                            tone={state() === "trusted" ? "success" : "warning"}
-                          >
-                            {state() === "trusted"
-                              ? "Trusted"
-                              : state() === "reapproval_required"
-                                ? "Re-approval needed"
-                                : "Restricted"}
-                          </Badge>
-                        );
-                      }}
-                    </Show>
-                  </div>
-                  <Show when={currentProject() && !currentProject()!.protected}>
-                    {(() => {
-                      const proj = () => currentProject()!;
-                      const isTrusted = () =>
-                        (proj().trustState ?? (proj().trusted ? "trusted" : "untrusted")) ===
-                        "trusted";
-                      return (
-                        <Button
-                          variant={isTrusted() ? "ghost" : "secondary"}
-                          size="xs"
-                          loading={trustBusy()}
-                          disabled={!props.hostOnline()}
-                          onClick={() => void handleToggleTrust(!isTrusted())}
-                        >
-                          {isTrusted() ? "Revoke trust" : "Trust workspace"}
-                        </Button>
-                      );
-                    })()}
-                  </Show>
-                </div>
+            <Show
+              when={showWorkspaceGroups()}
+              fallback={
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <For each={workspacePlugins()}>
+                  <For each={filtered()}>
                     {(item) => (
                       <PluginCard
                         plugin={item}
@@ -464,8 +510,15 @@ export function PluginsTab(props: {
                     )}
                   </For>
                 </div>
-              </section>
+              }
+            >
+              <div class="space-y-5">{renderWorkspaceSections()}</div>
             </Show>
+          }
+        >
+          <div class="space-y-5">
+            {/* Workspace sections (per workspacePath) */}
+            <Show when={showWorkspaceGroups()}>{renderWorkspaceSections()}</Show>
 
             {/* Global section */}
             <Show when={globalPlugins().length > 0}>

@@ -2,6 +2,7 @@ export type McpCallKind = "call" | "list_resources" | "read_resource" | "tool_sc
 
 export interface McpCallMeta {
   kind: McpCallKind;
+  serverId?: string;
   serverName: string;
   remoteToolName?: string;
   uri?: string;
@@ -64,6 +65,7 @@ export function parseMcpCallMeta(
   const a = args && typeof args === "object" ? args : {};
   const d = details && typeof details === "object" ? details : {};
   const authNeeded = Boolean(d.auth_needed ?? d.authNeeded);
+  const serverId = firstStr(d.server_id, d.serverId) || undefined;
 
   if (toolName === "list_resources") {
     const serverName = firstStr(
@@ -79,7 +81,7 @@ export function parseMcpCallMeta(
         : Array.isArray(d.resources)
           ? d.resources.length
           : undefined;
-    return { kind: "list_resources", serverName, authNeeded, resourceCount };
+    return { kind: "list_resources", serverId, serverName, authNeeded, resourceCount };
   }
 
   if (toolName === "read_resource") {
@@ -91,7 +93,7 @@ export function parseMcpCallMeta(
       a.server,
     );
     const uri = firstStr(d.uri, a.uri, a.Uri);
-    return { kind: "read_resource", serverName, uri: uri || undefined, authNeeded };
+    return { kind: "read_resource", serverId, serverName, uri: uri || undefined, authNeeded };
   }
 
   if (toolName === "mcp_tool_schema") {
@@ -111,6 +113,7 @@ export function parseMcpCallMeta(
     );
     return {
       kind: "tool_schema",
+      serverId,
       serverName,
       remoteToolName: remoteToolName || undefined,
       authNeeded,
@@ -135,6 +138,7 @@ export function parseMcpCallMeta(
     const argumentsObj = a.arguments ?? a.Arguments ?? a.args;
     return {
       kind: "call",
+      serverId,
       serverName,
       remoteToolName: remoteToolName || undefined,
       argumentsObj,
@@ -148,6 +152,7 @@ export function parseMcpCallMeta(
   const remoteToolName = firstStr(d.tool_name, d.toolName) || fallback.tool;
   return {
     kind: "call",
+    serverId,
     serverName,
     remoteToolName: remoteToolName || undefined,
     argumentsObj: Object.keys(a).length > 0 ? a : undefined,
