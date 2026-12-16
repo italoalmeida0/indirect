@@ -92,6 +92,26 @@ func (t *CallMCPTool) Schema() json.RawMessage {
 	}`)
 }
 
+// mcpServerIDResolver is optionally implemented by MCPHost implementations
+// to resolve canonical ServerID from a logical name or ID (for UI deep-links
+// and auth CTAs).
+type mcpServerIDResolver interface {
+	ResolveServerID(serverRef string) string
+}
+
+func resolveHostServerID(host MCPHost, refs ...string) string {
+	r, ok := host.(mcpServerIDResolver)
+	if !ok || r == nil {
+		return ""
+	}
+	for _, ref := range refs {
+		if id := strings.TrimSpace(r.ResolveServerID(ref)); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 func (t *CallMCPTool) Execute(ctx context.Context, rawArgs json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var in struct {
 		ServerName string         `json:"server_name"`
@@ -99,36 +119,46 @@ func (t *CallMCPTool) Execute(ctx context.Context, rawArgs json.RawMessage, prog
 		Arguments  map[string]any `json:"arguments"`
 	}
 	if err := json.Unmarshal(rawArgs, &in); err != nil {
-		return mcpErrorResult("", "", "", fmt.Sprintf("invalid arguments: %v", err), false), nil
+		return mcpErrorResult("", "", "", "", fmt.Sprintf("invalid arguments: %v", err), false), nil
 	}
 	in.ServerName = strings.TrimSpace(in.ServerName)
 	in.ToolName = strings.TrimSpace(in.ToolName)
 	if in.ServerName == "" || in.ToolName == "" {
-		return mcpErrorResult(in.ServerName, in.ToolName, "", "server_name and tool_name are required", false), nil
+		return mcpErrorResult("", in.ServerName, in.ToolName, "", "server_name and tool_name are required", false), nil
 	}
 	if t.Host == nil {
-		return mcpErrorResult(in.ServerName, in.ToolName, "", "MCP runtime is not available", false), nil
+		return mcpErrorResult("", in.ServerName, in.ToolName, "", "MCP runtime is not available", false), nil
 	}
 	bgMode := ""
 	uiURI := ""
+	serverID := ""
+	displayServer := in.ServerName
+	serverRef := in.ServerName
 	if info, err := t.Host.ToolSchema(in.ServerName, in.ToolName); err == nil {
 		if info.AppOnly {
-			return mcpErrorResult(info.ServerName, info.RemoteToolName, "", fmt.Sprintf("MCP tool %s/%s is app-only and cannot be called directly by the model", info.ServerName, info.RemoteToolName), false), nil
+			return mcpErrorResult(info.ServerID, info.ServerName, info.RemoteToolName, "", fmt.Sprintf("MCP tool %s/%s is app-only and cannot be called directly by the model", info.ServerName, info.RemoteToolName), false), nil
 		}
 		if !info.Enabled {
-			return mcpErrorResult(info.ServerName, info.RemoteToolName, "", fmt.Sprintf("MCP tool %s/%s is disabled", info.ServerName, info.RemoteToolName), false), nil
+			return mcpErrorResult(info.ServerID, info.ServerName, info.RemoteToolName, "", fmt.Sprintf("MCP tool %s/%s is disabled", info.ServerName, info.RemoteToolName), false), nil
 		}
 		bgMode = info.BackgroundMode
 		uiURI = info.UIResourceURI
+		serverID = info.ServerID
 		if info.ServerName != "" {
-			in.ServerName = info.ServerName
+			displayServer = info.ServerName
+			serverRef = info.ServerName
 		}
+		if serverID != "" {
+			serverRef = serverID
+		}
+	} else {
+		serverID = resolveHostServerID(t.Host, in.ServerName)
 	}
 	args := in.Arguments
 	if args == nil {
 		args = map[string]any{}
 	}
-	return executeMCPToolCall(ctx, t.Host, t.BrainDir, t.Slow, in.ServerName, in.ToolName, args, bgMode, uiURI, progress), nil
+	return executeMCPToolCall(ctx, t.Host, t.BrainDir, t.Slow, serverRef, serverID, displayServer, in.ToolName, args, bgMode, uiURI, progress), nil
 }
 
 // ---- EagerMCPTool (mcp_<srv>_<tool>) ----
@@ -175,19 +205,23 @@ func (t *EagerMCPTool) EagerBinding() (serverID, serverName, remoteToolName stri
 
 func (t *EagerMCPTool) Execute(ctx context.Context, rawArgs json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	if t.Host == nil {
-		return mcpErrorResult(t.Spec.ServerName, t.Spec.RemoteToolName, "", "MCP runtime is not available", false), nil
+		return mcpErrorResult(t.Spec.ServerID, t.Spec.ServerName, t.Spec.RemoteToolName, "", "MCP runtime is not available", false), nil
 	}
 	args := map[string]any{}
 	if len(strings.TrimSpace(string(rawArgs))) > 0 {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return mcpErrorResult(t.Spec.ServerName, t.Spec.RemoteToolName, "", fmt.Sprintf("invalid arguments: %v", err), false), nil
+			return mcpErrorResult(t.Spec.ServerID, t.Spec.ServerName, t.Spec.RemoteToolName, "", fmt.Sprintf("invalid arguments: %v", err), false), nil
 		}
 	}
 	targetServer := t.Spec.ServerID
 	if targetServer == "" {
 		targetServer = t.Spec.ServerName
 	}
-	return executeMCPToolCall(ctx, t.Host, t.BrainDir, t.Slow, targetServer, t.Spec.RemoteToolName, args, t.Spec.BackgroundMode, t.Spec.UIResourceURI, progress), nil
+	displayServer := t.Spec.ServerName
+	if displayServer == "" {
+		displayServer = targetServer
+	}
+	return executeMCPToolCall(ctx, t.Host, t.BrainDir, t.Slow, targetServer, t.Spec.ServerID, displayServer, t.Spec.RemoteToolName, args, t.Spec.BackgroundMode, t.Spec.UIResourceURI, progress), nil
 }
 
 // ---- list_resources ----
@@ -222,21 +256,22 @@ func (t *ListMCPResourcesTool) Execute(ctx context.Context, rawArgs json.RawMess
 		ServerName string `json:"server_name"`
 	}
 	if err := json.Unmarshal(rawArgs, &in); err != nil {
-		return mcpErrorResult("", "", "", fmt.Sprintf("invalid arguments: %v", err), false), nil
+		return mcpErrorResult("", "", "", "", fmt.Sprintf("invalid arguments: %v", err), false), nil
 	}
 	in.ServerName = strings.TrimSpace(in.ServerName)
 	if in.ServerName == "" {
-		return mcpErrorResult("", "", "", "server_name is required", false), nil
+		return mcpErrorResult("", "", "", "", "server_name is required", false), nil
 	}
 	if t.Host == nil {
-		return mcpErrorResult(in.ServerName, "", "", "MCP runtime is not available", false), nil
+		return mcpErrorResult("", in.ServerName, "", "", "MCP runtime is not available", false), nil
 	}
 	resources, canonServer, err := t.Host.ListResources(ctx, in.ServerName)
 	if canonServer == "" {
 		canonServer = in.ServerName
 	}
+	serverID := resolveHostServerID(t.Host, in.ServerName, canonServer)
 	if err != nil {
-		return mcpErrorResult(canonServer, "", "", err.Error(), errors.Is(err, mcp.ErrUnauthorized)), nil
+		return mcpErrorResult(serverID, canonServer, "", "", err.Error(), errors.Is(err, mcp.ErrUnauthorized)), nil
 	}
 
 	detailsResources := make([]map[string]any, 0, len(resources))
@@ -260,8 +295,12 @@ func (t *ListMCPResourcesTool) Execute(ctx context.Context, rawArgs json.RawMess
 		"resources":      detailsResources,
 		"resource_count": len(detailsResources),
 	}
+	if serverID != "" {
+		details["server_id"] = serverID
+	}
 	if spillPath != "" {
 		details["spill_path"] = spillPath
+		details["spilled"] = true
 	}
 	return core.ToolResult{
 		Content: []provider.Content{provider.TextBlock{Text: text}},
@@ -304,22 +343,23 @@ func (t *ReadMCPResourceTool) Execute(ctx context.Context, rawArgs json.RawMessa
 		URI        string `json:"uri"`
 	}
 	if err := json.Unmarshal(rawArgs, &in); err != nil {
-		return mcpErrorResult("", "", "", fmt.Sprintf("invalid arguments: %v", err), false), nil
+		return mcpErrorResult("", "", "", "", fmt.Sprintf("invalid arguments: %v", err), false), nil
 	}
 	in.ServerName = strings.TrimSpace(in.ServerName)
 	in.URI = strings.TrimSpace(in.URI)
 	if in.ServerName == "" || in.URI == "" {
-		return mcpErrorResult(in.ServerName, "", in.URI, "server_name and uri are required", false), nil
+		return mcpErrorResult("", in.ServerName, "", in.URI, "server_name and uri are required", false), nil
 	}
 	if t.Host == nil {
-		return mcpErrorResult(in.ServerName, "", in.URI, "MCP runtime is not available", false), nil
+		return mcpErrorResult("", in.ServerName, "", in.URI, "MCP runtime is not available", false), nil
 	}
 	res, canonServer, err := t.Host.ReadResource(ctx, in.ServerName, in.URI)
 	if canonServer == "" {
 		canonServer = in.ServerName
 	}
+	serverID := resolveHostServerID(t.Host, in.ServerName, canonServer)
 	if err != nil {
-		return mcpErrorResult(canonServer, "", in.URI, err.Error(), errors.Is(err, mcp.ErrUnauthorized)), nil
+		return mcpErrorResult(serverID, canonServer, "", in.URI, err.Error(), errors.Is(err, mcp.ErrUnauthorized)), nil
 	}
 
 	var parts []string
@@ -360,11 +400,15 @@ func (t *ReadMCPResourceTool) Execute(ctx context.Context, rawArgs json.RawMessa
 		"server_name": canonServer,
 		"uri":         in.URI,
 	}
+	if serverID != "" {
+		details["server_id"] = serverID
+	}
 	if len(uiImages) > 0 {
 		details["images"] = uiImages
 	}
 	if spillPath != "" {
 		details["spill_path"] = spillPath
+		details["spilled"] = true
 	}
 	return core.ToolResult{
 		Content: finalContent,
@@ -406,25 +450,25 @@ func (t *MCPToolSchemaTool) Execute(_ context.Context, rawArgs json.RawMessage, 
 		ToolName   string `json:"tool_name"`
 	}
 	if err := json.Unmarshal(rawArgs, &in); err != nil {
-		return mcpErrorResult("", "", "", fmt.Sprintf("invalid arguments: %v", err), false), nil
+		return mcpErrorResult("", "", "", "", fmt.Sprintf("invalid arguments: %v", err), false), nil
 	}
 	in.ServerName = strings.TrimSpace(in.ServerName)
 	in.ToolName = strings.TrimSpace(in.ToolName)
 	if in.ServerName == "" || in.ToolName == "" {
-		return mcpErrorResult(in.ServerName, in.ToolName, "", "server_name and tool_name are required", false), nil
+		return mcpErrorResult("", in.ServerName, in.ToolName, "", "server_name and tool_name are required", false), nil
 	}
 	if t.Host == nil {
-		return mcpErrorResult(in.ServerName, in.ToolName, "", "MCP runtime is not available", false), nil
+		return mcpErrorResult("", in.ServerName, in.ToolName, "", "MCP runtime is not available", false), nil
 	}
 	info, err := t.Host.ToolSchema(in.ServerName, in.ToolName)
 	if err != nil {
-		return mcpErrorResult(in.ServerName, in.ToolName, "", err.Error(), false), nil
+		return mcpErrorResult(resolveHostServerID(t.Host, in.ServerName), in.ServerName, in.ToolName, "", err.Error(), errors.Is(err, mcp.ErrUnauthorized)), nil
 	}
 	if info.AppOnly {
-		return mcpErrorResult(info.ServerName, info.RemoteToolName, "", fmt.Sprintf("MCP tool %s/%s is app-only and unavailable to the model", info.ServerName, info.RemoteToolName), false), nil
+		return mcpErrorResult(info.ServerID, info.ServerName, info.RemoteToolName, "", fmt.Sprintf("MCP tool %s/%s is app-only and unavailable to the model", info.ServerName, info.RemoteToolName), false), nil
 	}
 	if !info.Enabled {
-		return mcpErrorResult(info.ServerName, info.RemoteToolName, "", fmt.Sprintf("MCP tool %s/%s is disabled", info.ServerName, info.RemoteToolName), false), nil
+		return mcpErrorResult(info.ServerID, info.ServerName, info.RemoteToolName, "", fmt.Sprintf("MCP tool %s/%s is disabled", info.ServerName, info.RemoteToolName), false), nil
 	}
 	schema := info.InputSchema
 	if len(schema) == 0 || !json.Valid(schema) {
@@ -442,12 +486,16 @@ func (t *MCPToolSchemaTool) Execute(_ context.Context, rawArgs json.RawMessage, 
 		Parameters:  schema,
 	}
 	raw, _ := json.MarshalIndent(doc, "", "  ")
+	details := map[string]any{
+		"server_name": info.ServerName,
+		"tool_name":   info.RemoteToolName,
+	}
+	if info.ServerID != "" {
+		details["server_id"] = info.ServerID
+	}
 	return core.ToolResult{
 		Content: []provider.Content{provider.TextBlock{Text: string(raw)}},
-		Details: map[string]any{
-			"server_name": info.ServerName,
-			"tool_name":   info.RemoteToolName,
-		},
+		Details: details,
 	}, nil
 }
 
@@ -459,23 +507,35 @@ func executeMCPToolCall(
 	brainDir string,
 	slow SlowHook,
 	serverRef string,
+	serverID string,
+	displayServer string,
 	toolName string,
 	arguments any,
 	backgroundMode string,
 	uiResourceURI string,
 	progress func(string),
 ) core.ToolResult {
+	if strings.TrimSpace(displayServer) == "" {
+		displayServer = serverRef
+	}
+	if strings.TrimSpace(serverID) == "" {
+		serverID = resolveHostServerID(host, serverRef, displayServer)
+	}
 	// Background "always": detach immediately via SlowHook as BgTask (Kind: "mcp").
 	if strings.EqualFold(strings.TrimSpace(backgroundMode), "always") && slow != nil {
 		bgCtx, cancel := context.WithCancel(context.Background())
 		startedAt := time.Now().UnixMilli()
-		label := fmt.Sprintf("mcp %s/%s", serverRef, toolName)
+		label := fmt.Sprintf("mcp %s/%s", displayServer, toolName)
 		jobID, logPath, stream, deliver := slow("mcp", label, BackgroundProcess{
 			Label:     label,
 			NoDedupe:  true,
 			Stop:      cancel,
 			StartedAt: startedAt,
 		})
+		if strings.TrimSpace(jobID) == "" {
+			cancel()
+			return mcpErrorResult(serverID, displayServer, toolName, "", fmt.Sprintf("failed to start background task for MCP tool %s/%s", displayServer, toolName), false)
+		}
 		go func() {
 			defer cancel()
 			out, err := host.CallTool(bgCtx, serverRef, toolName, arguments, func(msg string) {
@@ -506,9 +566,19 @@ func executeMCPToolCall(
 			}
 		}()
 
-		body := fmt.Sprintf("Started MCP tool %s/%s in background (job_id: %s).", serverRef, toolName, jobID)
+		body := fmt.Sprintf("Started MCP tool %s/%s in background (job_id: %s).", displayServer, toolName, jobID)
 		if logPath != "" {
 			body += fmt.Sprintf(" Output log: %s", logPath)
+		}
+		details := map[string]any{
+			"server_name":       displayServer,
+			"tool_name":         toolName,
+			"job_id":            jobID,
+			"background_job_id": jobID,
+			"background":        true,
+		}
+		if serverID != "" {
+			details["server_id"] = serverID
 		}
 		return core.ToolResult{
 			Content: []provider.Content{provider.TextBlock{Text: body}},
@@ -516,26 +586,27 @@ func executeMCPToolCall(
 				{Key: "status", Value: "running"},
 				{Key: "job_id", Value: jobID},
 			},
-			Details: map[string]any{
-				"server_name": serverRef,
-				"tool_name":   toolName,
-				"job_id":      jobID,
-				"background":  true,
-			},
+			Details: details,
 		}
 	}
 
 	out, err := host.CallTool(ctx, serverRef, toolName, arguments, progress)
+	if out.ServerID != "" {
+		serverID = out.ServerID
+	}
 	serverName := out.ServerName
 	if serverName == "" {
-		serverName = serverRef
+		serverName = displayServer
+	}
+	if serverID == "" {
+		serverID = resolveHostServerID(host, serverRef, serverName)
 	}
 	remoteTool := out.RemoteToolName
 	if remoteTool == "" {
 		remoteTool = toolName
 	}
 	if err != nil {
-		return mcpErrorResult(serverName, remoteTool, "", err.Error(), errors.Is(err, mcp.ErrUnauthorized))
+		return mcpErrorResult(serverID, serverName, remoteTool, "", err.Error(), errors.Is(err, mcp.ErrUnauthorized))
 	}
 
 	fullText, imgBlocks, uiImages := formatMCPCallBlocks(out.Result)
@@ -559,11 +630,15 @@ func executeMCPToolCall(
 		"server_name": serverName,
 		"tool_name":   remoteTool,
 	}
+	if serverID != "" {
+		details["server_id"] = serverID
+	}
 	if len(uiImages) > 0 {
 		details["images"] = uiImages
 	}
 	if spillPath != "" {
 		details["spill_path"] = spillPath
+		details["spilled"] = true
 	}
 	effectiveUI := out.UIResourceURI
 	if effectiveUI == "" {
@@ -697,8 +772,11 @@ func normalizedToImageBlock(norm NormalizedImage) provider.ImageBlock {
 	}
 }
 
-func mcpErrorResult(serverName, toolName, uri, msg string, authNeeded bool) core.ToolResult {
+func mcpErrorResult(serverID, serverName, toolName, uri, msg string, authNeeded bool) core.ToolResult {
 	details := map[string]any{}
+	if serverID != "" {
+		details["server_id"] = serverID
+	}
 	if serverName != "" {
 		details["server_name"] = serverName
 	}

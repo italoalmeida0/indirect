@@ -485,11 +485,21 @@ func newPinnedHTTPTransport(p ssrfPolicy, dialTimeout time.Duration) *http.Trans
 	}
 	// Disable ambient env proxies (HTTP_PROXY/HTTPS_PROXY) by default so they
 	// cannot silently bypass our DNS-pinned SSRF dialer. Only enable a proxy
-	// when explicitly configured in ssrfPolicy.HTTPProxy.
+	// when explicitly configured in ssrfPolicy.HTTPProxy, and always bypass the
+	// proxy for loopback MCP servers.
 	tr.Proxy = nil
+	var proxyHost, proxyPort string
 	if p.HTTPProxy != "" {
 		if pu, err := url.Parse(p.HTTPProxy); err == nil && pu.Scheme != "" && pu.Host != "" {
-			tr.Proxy = http.ProxyURL(pu)
+			proxyHost = normalizeHost(pu.Hostname())
+			proxyPort = effectivePort(pu)
+			proxyFn := http.ProxyURL(pu)
+			tr.Proxy = func(req *http.Request) (*url.URL, error) {
+				if req != nil && req.URL != nil && isLoopbackHost(req.URL.Hostname()) {
+					return nil, nil
+				}
+				return proxyFn(req)
+			}
 		}
 	}
 	if p.InsecureTLS {
@@ -513,11 +523,20 @@ func newPinnedHTTPTransport(p ssrfPolicy, dialTimeout time.Duration) *http.Trans
 		if err != nil {
 			return nil, err
 		}
-		if err := validateHostLiteral(host, port, p); err != nil {
+		isConfiguredProxy := proxyHost != "" && normalizeHost(host) == proxyHost && port == proxyPort
+		dialPolicy := p
+		if isConfiguredProxy {
+			// Explicitly configured Settings.HTTPProxy may reside on loopback
+			// (e.g. http://127.0.0.1:7890) or private LAN while still enforcing
+			// cloud-metadata, unspecified, link-local, and runner control-port blocks.
+			dialPolicy.AllowLoopback = true
+			dialPolicy.AllowPrivateLAN = true
+		}
+		if err := validateHostLiteral(host, port, dialPolicy); err != nil {
 			return nil, err
 		}
 
-		hostIsLoopback := isLoopbackHost(host)
+		hostIsLoopback := isLoopbackHost(host) || isConfiguredProxy
 		var candidates []netip.Addr
 		if parsed, nonCanon, ok := parseNormalizedAddrWithKind(host); ok {
 			if nonCanon {
@@ -546,18 +565,18 @@ func newPinnedHTTPTransport(p ssrfPolicy, dialTimeout time.Duration) *http.Trans
 				return nil, fmt.Errorf("mcp http: unspecified IP %s is blocked", ip)
 			}
 			if ip.IsLoopback() {
-				if isActiveControlPort(port, p.ActiveControlPorts) {
+				if isActiveControlPort(port, dialPolicy.ActiveControlPorts) {
 					return nil, fmt.Errorf("mcp http: runner control port %s is blocked", port)
 				}
 				// Prevent DNS rebinding: a public hostname resolving to loopback is
 				// blocked even when AllowLoopback is true for explicit localhost URLs.
-				if !p.AllowLoopback || !hostIsLoopback {
+				if !dialPolicy.AllowLoopback || !hostIsLoopback {
 					return nil, fmt.Errorf("mcp http: DNS rebinding or blocked loopback IP %s for host %q", ip, host)
 				}
 			} else if isUnconditionallyBlockedAddr(ip) {
 				return nil, fmt.Errorf("mcp http: link-local or reserved IP %s for host %q is blocked", ip, host)
 			} else if isPrivateLANAddr(ip) {
-				if !p.AllowPrivateLAN {
+				if !dialPolicy.AllowPrivateLAN {
 					return nil, fmt.Errorf("mcp http: private LAN IP %s for host %q is blocked", ip, host)
 				}
 			}

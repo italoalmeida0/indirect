@@ -195,25 +195,6 @@ func (s *wsServer) onPluginInstall(raw map[string]any) {
 		}
 	}
 
-	// On overwrite, stop any running MCP servers for this plugin before replacing
-	// so Windows NTFS handles are released cleanly (even when dir is derived from
-	// manifest.name on local installs).
-	if overwrite && !dryRun && s.mcpSup != nil {
-		stopDir := dir
-		if stopDir == "" && sourceType == "local" {
-			if p := plugins.LoadPlugin(resolvePath(source), scope, false); p != nil {
-				stopDir = strings.ToLower(strings.TrimSpace(p.EffectiveName()))
-			}
-		}
-		if stopDir != "" {
-			wsKey := ""
-			if canonWS != "" {
-				wsKey = workspaceKey(canonWS)
-			}
-			s.mcpSup.StopPluginServers(scope, wsKey, stopDir)
-		}
-	}
-
 	opts := plugins.InstallOptions{
 		PluginsDir: pluginsDir,
 		Dir:        dir,
@@ -224,6 +205,20 @@ func (s *wsServer) onPluginInstall(raw map[string]any) {
 		DryRun:     dryRun,
 		Overwrite:  overwrite,
 		Strict:     false,
+	}
+	// On overwrite, stop any running MCP servers for the resolved targetDir
+	// right before atomic commit so Windows NTFS handles are released cleanly
+	// across local, git, and archive upgrades (even when dir == "").
+	if overwrite && !dryRun && s.mcpSup != nil {
+		wsKey := ""
+		if canonWS != "" {
+			wsKey = workspaceKey(canonWS)
+		}
+		opts.BeforeCommit = func(targetDir string) {
+			if targetDir != "" {
+				s.mcpSup.StopPluginServers(scope, wsKey, targetDir)
+			}
+		}
 	}
 
 	var (
@@ -427,9 +422,9 @@ func (s *wsServer) onPluginUninstall(raw map[string]any) {
 
 	targetDir := filepath.Join(s.rootDir(), "plugins", dir)
 	if st, err := os.Lstat(targetDir); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 {
+		if st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			if err := os.Remove(targetDir); err != nil {
-				fail("failed to remove plugin symlink: " + err.Error())
+				fail("failed to remove plugin link: " + err.Error())
 				return
 			}
 		} else if err := plugins.RemoveDirWithRetry(targetDir); err != nil {
@@ -524,10 +519,20 @@ func (s *wsServer) onPluginSetVariables(raw map[string]any) {
 	// Rescan so UnsetVariableCount reflects the updated SecretStore.
 	_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: rp.WorkspacePath, Notify: true}, replyTimeout)
 
+	updated := s.lookupResolvedPlugin(scope, rp.WorkspacePath, dir)
+	enabledAfter := updated != nil && updated.Enabled
+	warningMsg := ""
 	if enableAfter {
-		if updated := s.lookupResolvedPlugin(scope, rp.WorkspacePath, dir); updated != nil &&
-			updated.UnsetVariableCount == 0 && updated.ErrorCount == 0 &&
-			(scope != plugins.ScopeWorkspace || updated.Trust.Trusted) {
+		switch {
+		case updated == nil:
+			warningMsg = "Variables saved, but the plugin could not be reloaded"
+		case updated.ErrorCount > 0:
+			warningMsg = "Variables saved, but the plugin has validation errors and could not be enabled"
+		case scope == plugins.ScopeWorkspace && !updated.Trust.Trusted:
+			warningMsg = "Variables saved, but the workspace must be trusted before enabling this plugin"
+		case updated.UnsetVariableCount > 0:
+			warningMsg = fmt.Sprintf("Variables saved, but %d required variable(s) are still unset", updated.UnsetVariableCount)
+		default:
 			if _, err := s.sendPluginsCall(pluginsSetEnabledMsg{
 				Dir:           dir,
 				Scope:         scope,
@@ -537,20 +542,30 @@ func (s *wsServer) onPluginSetVariables(raw map[string]any) {
 				fail(err.Error())
 				return
 			}
+			if post := s.lookupResolvedPlugin(scope, rp.WorkspacePath, dir); post != nil {
+				enabledAfter = post.Enabled
+			} else {
+				enabledAfter = true
+			}
 		}
 	}
 
 	// Restart running MCP servers for this plugin so new variable values apply.
 	s.mcpSup.RefreshPluginServers(scope, rp.WorkspaceKey, dir)
 
-	s.emit(map[string]any{
+	res := map[string]any{
 		"type":      "plugin_action_result",
 		"requestId": reqID,
 		"hostId":    hostID,
 		"action":    "set_variables",
 		"dir":       dir,
 		"ok":        true,
-	})
+		"enabled":   enabledAfter,
+	}
+	if warningMsg != "" {
+		res["warning"] = warningMsg
+	}
+	s.emit(res)
 }
 
 func (s *wsServer) onPluginValidate(raw map[string]any) {

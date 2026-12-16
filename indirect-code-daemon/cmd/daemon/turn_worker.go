@@ -236,10 +236,12 @@ type turnBridge struct {
 	// records it per background job at registration. The exact-
 	// duplicate bg guard refuses only while no file mutation landed
 	// after the running job started (its result cannot be stale).
-	mutationSeq     int
-	jobMutationMark map[string]int
-	toolNames       map[string]string
-	sessionGrants   []tools.PermissionRule
+	mutationSeq      int
+	jobMutationMark  map[string]int
+	toolNames        map[string]string
+	toolArgs         map[string]json.RawMessage
+	eagerBindingsPtr atomic.Pointer[map[string]mcpToolBinding]
+	sessionGrants    []tools.PermissionRule
 	activeToolMu    sync.Mutex
 	activeCallID    string
 	activeTool      string
@@ -1001,8 +1003,13 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 	if id == "" {
 		id = randomID8()
 	}
+	var mcpBinding *mcpToolBinding
+	if b, ok := w.lookupEagerBinding(call.Name); ok {
+		cp := b
+		mcpBinding = &cp
+	}
 	select {
-	case w.env.inbox <- w.stamp(workerApprovalReqMsg{gen: w.snap.gen, id: id, tool: call.Name, args: call.Arguments, callID: call.ID, reply: ch}):
+	case w.env.inbox <- w.stamp(workerApprovalReqMsg{gen: w.snap.gen, id: id, tool: call.Name, args: call.Arguments, callID: call.ID, mcpBinding: mcpBinding, reply: ch}):
 	case <-w.ctx.Done():
 		return false, "Turn cancelled", nil
 	}
@@ -1647,7 +1654,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 				wait = max(wait, tuneWaitProvider)
 			}
 			if skills.IsMCPTool(tname) {
-				wait = max(wait, w.mcpToolWaitDuration(tname, nil))
+				wait = max(wait, w.mcpToolWaitDuration(tname, w.toolArgs[e.ID]))
 			}
 			w.declareWait("tool", time.Now().Add(wait))
 		}
@@ -1667,11 +1674,18 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		if w.toolNames == nil {
 			w.toolNames = make(map[string]string)
 		}
+		if w.toolArgs == nil {
+			w.toolArgs = make(map[string]json.RawMessage)
+		}
 		w.toolNames[e.ID] = e.Name
+		w.toolArgs[e.ID] = e.Args
 		payload["event"] = map[string]any{"type": "tool_call", "id": e.ID, "name": e.Name, "args": e.Args}
 	case core.EvToolResult:
 		w.clearActiveApprovalTool()
 		w.declareWait("", time.Time{}) // tool finished: declared wait over
+		if w.toolArgs != nil {
+			delete(w.toolArgs, e.ID)
+		}
 		if toolName := w.toolNames[e.ID]; (toolName == "bash" || toolName == "exec_script") && !e.Result.IsError {
 			det, _ := e.Details.(map[string]any)
 			if det == nil || det["background_job_id"] == nil {
@@ -1697,6 +1711,14 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		}
 		payload["event"] = event
 	case core.EvToolExecutionStart:
+		if w.toolNames == nil {
+			w.toolNames = make(map[string]string)
+		}
+		if w.toolArgs == nil {
+			w.toolArgs = make(map[string]json.RawMessage)
+		}
+		w.toolNames[e.ID] = e.Name
+		w.toolArgs[e.ID] = e.Args
 		// V2-001: foreground tool execution is a declared wait (bounded by
 		// its own deadline; long commands detach to the BG supervisor).
 		wait := tuneWaitTool
@@ -2253,6 +2275,33 @@ func compactedFileAdvisoryForAt(cwd string, history []provider.Message, baseMsgI
 	return ""
 }
 
+func (w *turnBridge) setEagerBindings(m map[string]mcpToolBinding) {
+	if w == nil {
+		return
+	}
+	if len(m) == 0 {
+		w.eagerBindingsPtr.Store(nil)
+		return
+	}
+	cp := make(map[string]mcpToolBinding, len(m))
+	for k, v := range m {
+		cp[k] = v
+	}
+	w.eagerBindingsPtr.Store(&cp)
+}
+
+func (w *turnBridge) lookupEagerBinding(wireName string) (mcpToolBinding, bool) {
+	if w == nil || wireName == "" {
+		return mcpToolBinding{}, false
+	}
+	p := w.eagerBindingsPtr.Load()
+	if p == nil {
+		return mcpToolBinding{}, false
+	}
+	b, ok := (*p)[wireName]
+	return b, ok
+}
+
 // mcpToolWaitDuration computes the declared watchdog wait for a foreground MCP
 // tool call: max(tuneWaitTool, serverCallTimeout + 2*tuneWatchEvery).
 func (w *turnBridge) mcpToolWaitDuration(toolName string, rawArgs json.RawMessage) time.Duration {
@@ -2266,7 +2315,9 @@ func (w *turnBridge) mcpToolWaitDuration(toolName string, rawArgs json.RawMessag
 			serverRef = in.ServerName
 		}
 	default:
-		if b, ok := ResolveEagerWireTool(w.env.mcpSup, w.env.plugins, w.sessionCWD, toolName); ok {
+		if b, ok := w.lookupEagerBinding(toolName); ok {
+			serverRef = b.ServerID
+		} else if b, ok := ResolveEagerWireTool(w.env.mcpSup, w.env.plugins, w.sessionCWD, toolName); ok {
 			serverRef = b.ServerID
 		}
 	}

@@ -722,7 +722,7 @@ func IsSensitiveDaemonPath(targetPath string) bool {
 				return true
 			}
 		}
-		for _, marker := range []string{"/.indirect-code/", "/mcp_pids/", "/runners/"} {
+		for _, marker := range []string{"/.indirect-code/", "/mcp_pids/"} {
 			if strings.Contains(lower, marker) || strings.HasSuffix(lower, strings.TrimSuffix(marker, "/")) {
 				return true
 			}

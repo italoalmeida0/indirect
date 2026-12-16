@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -124,19 +128,111 @@ func ResolveServerForSession(sup *mcpSupervisor, pa *pluginsActor, sessionCWD, s
 	return nil, false
 }
 
+// disambiguateGlobalMCPWireName deterministically derives a globally unique
+// wire tool name (`mcp_...`, <= 64 bytes) when two active MCP servers produce
+// colliding per-server wire names (e.g. server "foo" tool "bar_baz" vs server
+// "foo_bar" tool "baz", or global "github" vs workspace "github").
+func disambiguateGlobalMCPWireName(baseWire, serverID, remoteToolName string, used map[string]bool) string {
+	sum := sha256.Sum256([]byte(serverID + "\x00" + remoteToolName))
+	tag := hex.EncodeToString(sum[:4]) // 8 hex chars
+	prefix := baseWire
+	if !strings.HasPrefix(prefix, "mcp_") {
+		prefix = "mcp_" + prefix
+	}
+	const maxLen = 64
+	if len(prefix) > maxLen-9 {
+		prefix = prefix[:maxLen-9]
+	}
+	prefix = strings.TrimRight(prefix, "_")
+	cand := prefix + "_" + tag
+	for i := 2; used[cand]; i++ {
+		suf := "_" + tag + "_" + strconv.Itoa(i)
+		p := prefix
+		if len(p)+len(suf) > maxLen {
+			p = strings.TrimRight(p[:maxLen-len(suf)], "_")
+		}
+		cand = p + suf
+	}
+	return cand
+}
+
+// buildGlobalEagerWireBindings assigns globally unique wire names across all
+// active servers in deterministic sorted order, returning both the per-server
+// tool wire names (keyed by serverID+"\x00"+remoteToolName) and the exact
+// wireName -> mcpToolBinding map. Used by BOTH ComputeCustomizationBudget and
+// ResolveEagerWireTool so approval evaluation and tool registration can never
+// diverge across colliding servers.
+func buildGlobalEagerWireBindings(servers []*mcpServerSnapshot) (wireByTool map[string]string, bindings map[string]mcpToolBinding) {
+	sorted := make([]*mcpServerSnapshot, 0, len(servers))
+	for _, s := range servers {
+		if s != nil {
+			sorted = append(sorted, s)
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Spec.Name != sorted[j].Spec.Name {
+			return sorted[i].Spec.Name < sorted[j].Spec.Name
+		}
+		return sorted[i].Spec.ID < sorted[j].Spec.ID
+	})
+
+	wireByTool = make(map[string]string)
+	bindings = make(map[string]mcpToolBinding)
+	usedWire := make(map[string]bool)
+
+	// Pass 1: assign globally unique wire names for all enabled non-AppOnly eager tools.
+	for _, srv := range sorted {
+		for _, rt := range srv.Tools {
+			if !rt.Enabled || rt.Tool.AppOnly || !rt.Eager {
+				continue
+			}
+			wireName := rt.WireName
+			if wireName == "" {
+				wireName = mcp.SanitizeMCPName(srv.Spec.Name, rt.Tool.Name)
+			}
+			if usedWire[wireName] {
+				wireName = disambiguateGlobalMCPWireName(wireName, srv.Spec.ID, rt.Tool.Name, usedWire)
+			}
+			usedWire[wireName] = true
+			wireByTool[srv.Spec.ID+"\x00"+rt.Tool.Name] = wireName
+			bindings[wireName] = mcpToolBinding{
+				WireName:       wireName,
+				ServerID:       srv.Spec.ID,
+				ServerName:     srv.Spec.Name,
+				RemoteToolName: rt.Tool.Name,
+				WorkspaceKey:   srv.Spec.WorkspaceKey,
+				WorkspacePath:  srv.Spec.WorkspacePath,
+				IsWorkspace:    srv.Spec.WorkspaceKey != "",
+				Background:     rt.Background,
+				UIResourceURI:  rt.Tool.UIResourceURI,
+			}
+		}
+	}
+
+	// Pass 2: include any remaining non-colliding server WireBindings so callers
+	// resolving a valid non-eager wire name still get a deterministic binding.
+	for _, srv := range sorted {
+		for w, b := range srv.WireBindings {
+			if !usedWire[w] {
+				usedWire[w] = true
+				bindings[w] = b
+			}
+		}
+	}
+	return wireByTool, bindings
+}
+
 // ResolveEagerWireTool maps an eager wire name (`mcp_<srv>_<tool>`) to its
 // structured (serverID, serverName, remoteToolName) binding without ever
-// splitting the name on `_`.
+// splitting the name on `_`, using the exact same cross-server disambiguation
+// as ComputeCustomizationBudget.
 func ResolveEagerWireTool(sup *mcpSupervisor, pa *pluginsActor, sessionCWD, wireName string) (mcpToolBinding, bool) {
 	if wireName == "" {
 		return mcpToolBinding{}, false
 	}
-	for _, srv := range ActiveServersForSession(sup, pa, sessionCWD) {
-		if b, ok := srv.WireBindings[wireName]; ok {
-			return b, true
-		}
-	}
-	return mcpToolBinding{}, false
+	_, bindings := buildGlobalEagerWireBindings(ActiveServersForSession(sup, pa, sessionCWD))
+	b, ok := bindings[wireName]
+	return b, ok
 }
 
 // ValidateLiveMCPCall performs a live mid-turn re-check of server enablement,
@@ -234,10 +330,155 @@ func (h *sessionMCPHost) ToolSchema(serverName, toolName string) (tools.MCPToolI
 	}, nil
 }
 
+// ResolveServerID resolves a logical server name or canonical server ID to the
+// canonical ServerID (even if the server is currently auth_needed or disabled,
+// so UI deep-links and inline auth CTAs always target the exact server).
+func (h *sessionMCPHost) ResolveServerID(serverRef string) string {
+	ref := strings.TrimSpace(serverRef)
+	if ref == "" || h == nil || h.sup == nil {
+		return ""
+	}
+	if srv, ok := ResolveServerForSession(h.sup, h.plugins, h.sessionCWD, ref); ok && srv != nil {
+		return srv.Spec.ID
+	}
+	canonCWD := ""
+	if strings.TrimSpace(h.sessionCWD) != "" {
+		if c, err := canonicalTrustPath(h.sessionCWD); err == nil {
+			canonCWD = c
+		}
+	}
+	snap := h.sup.Snapshot()
+	if srv, ok := snap.ByID[ref]; ok && srv != nil {
+		return srv.Spec.ID
+	}
+	var fallback *mcpServerSnapshot
+	for _, srv := range snap.Servers {
+		if srv == nil || srv.Spec.Name != ref {
+			continue
+		}
+		if srv.Spec.WorkspacePath != "" && canonCWD != "" && pathWithinOrEqual(srv.Spec.WorkspacePath, canonCWD) {
+			return srv.Spec.ID
+		}
+		if fallback == nil && srv.Spec.WorkspacePath == "" {
+			fallback = srv
+		}
+	}
+	if fallback != nil {
+		return fallback.Spec.ID
+	}
+	for _, srv := range snap.Servers {
+		if srv != nil && srv.Spec.Name == ref {
+			return srv.Spec.ID
+		}
+	}
+	return ""
+}
+
+func (h *sessionMCPHost) redactMCPErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := h.sup.redact(err.Error())
+	if errors.Is(err, mcp.ErrUnauthorized) {
+		return fmt.Errorf("%w: %s", mcp.ErrUnauthorized, msg)
+	}
+	return fmt.Errorf("%s", msg)
+}
+
+func redactJSONValue(v any, redact func(string) string) any {
+	switch x := v.(type) {
+	case string:
+		return redact(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = redactJSONValue(item, redact)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = redactJSONValue(val, redact)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func (h *sessionMCPHost) redactCallToolResult(res mcp.CallToolResult) mcp.CallToolResult {
+	if h == nil || h.sup == nil {
+		return res
+	}
+	if len(res.Content) > 0 {
+		blocks := make([]mcp.ContentBlock, len(res.Content))
+		for i, blk := range res.Content {
+			if blk.Text != "" {
+				blk.Text = h.sup.redact(blk.Text)
+			}
+			if blk.URI != "" {
+				blk.URI = h.sup.redact(blk.URI)
+			}
+			if blk.Name != "" {
+				blk.Name = h.sup.redact(blk.Name)
+			}
+			if blk.Description != "" {
+				blk.Description = h.sup.redact(blk.Description)
+			}
+			if blk.Resource != nil {
+				rc := *blk.Resource
+				if rc.Text != "" {
+					rc.Text = h.sup.redact(rc.Text)
+				}
+				if rc.URI != "" {
+					rc.URI = h.sup.redact(rc.URI)
+				}
+				blk.Resource = &rc
+			}
+			blocks[i] = blk
+		}
+		res.Content = blocks
+	}
+	if len(res.StructuredContent) > 0 {
+		var parsed any
+		if json.Unmarshal(res.StructuredContent, &parsed) == nil {
+			scrubbed := redactJSONValue(parsed, h.sup.redact)
+			if encoded, err := json.Marshal(scrubbed); err == nil {
+				res.StructuredContent = encoded
+			}
+		} else {
+			res.StructuredContent = json.RawMessage(h.sup.redact(string(res.StructuredContent)))
+		}
+	}
+	return res
+}
+
+func (h *sessionMCPHost) redactReadResourceResult(res mcp.ReadResourceResult) mcp.ReadResourceResult {
+	if h == nil || h.sup == nil || len(res.Contents) == 0 {
+		return res
+	}
+	contents := make([]mcp.ResourceContent, len(res.Contents))
+	for i, c := range res.Contents {
+		if c.Text != "" {
+			c.Text = h.sup.redact(c.Text)
+		}
+		if c.URI != "" {
+			c.URI = h.sup.redact(c.URI)
+		}
+		contents[i] = c
+	}
+	res.Contents = contents
+	return res
+}
+
 func (h *sessionMCPHost) CallTool(ctx context.Context, serverName, toolName string, arguments any, progress func(string)) (tools.MCPToolCallOutput, error) {
 	srv, rt, err := ValidateLiveMCPCall(h.sup, h.plugins, h.sessionCWD, serverName, toolName)
 	if err != nil {
-		return tools.MCPToolCallOutput{ServerName: serverName, RemoteToolName: toolName}, err
+		return tools.MCPToolCallOutput{
+			ServerID:       h.ResolveServerID(serverName),
+			ServerName:     serverName,
+			RemoteToolName: toolName,
+		}, err
 	}
 	act := h.sup.lookupActor(srv.Spec.ID)
 	if act == nil {
@@ -262,13 +503,13 @@ func (h *sessionMCPHost) CallTool(ctx context.Context, serverName, toolName stri
 			ServerID:       srv.Spec.ID,
 			ServerName:     srv.Spec.Name,
 			RemoteToolName: rt.Tool.Name,
-		}, fmt.Errorf("%s", h.sup.redact(err.Error()))
+		}, h.redactMCPErr(err)
 	}
 	return tools.MCPToolCallOutput{
 		ServerID:       srv.Spec.ID,
 		ServerName:     srv.Spec.Name,
 		RemoteToolName: rt.Tool.Name,
-		Result:         res,
+		Result:         h.redactCallToolResult(res),
 		UIResourceURI:  rt.Tool.UIResourceURI,
 		BackgroundMode: rt.Background,
 	}, nil
@@ -298,7 +539,17 @@ func (h *sessionMCPHost) ListResources(ctx context.Context, serverName string) (
 			}
 			h.sup.reportAuthFailed(srv.Spec.ID, www)
 		}
-		return nil, srv.Spec.Name, fmt.Errorf("%s", h.sup.redact(err.Error()))
+		return nil, srv.Spec.Name, h.redactMCPErr(err)
+	}
+	if len(list) > 0 && h.sup != nil {
+		scrubbed := make([]mcp.Resource, len(list))
+		for i, r := range list {
+			r.URI = h.sup.redact(r.URI)
+			r.Name = h.sup.redact(r.Name)
+			r.Description = h.sup.redact(r.Description)
+			scrubbed[i] = r
+		}
+		list = scrubbed
 	}
 	return list, srv.Spec.Name, nil
 }
@@ -327,7 +578,7 @@ func (h *sessionMCPHost) ReadResource(ctx context.Context, serverName, uri strin
 			}
 			h.sup.reportAuthFailed(srv.Spec.ID, www)
 		}
-		return mcp.ReadResourceResult{}, srv.Spec.Name, fmt.Errorf("%s", h.sup.redact(err.Error()))
+		return mcp.ReadResourceResult{}, srv.Spec.Name, h.redactMCPErr(err)
 	}
-	return res, srv.Spec.Name, nil
+	return h.redactReadResourceResult(res), srv.Spec.Name, nil
 }

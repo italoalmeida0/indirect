@@ -169,7 +169,7 @@ func (a *sessionActor) pruneUnsatisfiedGatedSkills(emitNotice bool) bool {
 	if len(a.rec.Skills) == 0 {
 		return false
 	}
-	store := skillRegistry().all()
+	store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
 	satisfied := skills.Satisfied(store, a.rec.Skills)
 	names := make([]string, 0, len(a.rec.Skills))
 	for name := range a.rec.Skills {

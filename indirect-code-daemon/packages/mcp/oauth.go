@@ -48,6 +48,7 @@ type OAuthTokenRecord struct {
 	TokenType                string `json:"tokenType,omitempty"`
 	Scope                    string `json:"scope,omitempty"`
 	ExpiresAt                int64  `json:"expiresAt,omitempty"` // unix ms
+	AllowPrivateLAN          bool   `json:"allowPrivateLAN,omitempty"`
 }
 
 type oauthTokenFile struct {
@@ -176,6 +177,7 @@ type OAuthStartRequest struct {
 	ManualClientSecret string
 	WWWAuthenticate    string
 	ExtraScopes        []string
+	AllowPrivateLAN    bool
 }
 
 // OAuthManagerOptions configures OAuthManager discovery and HTTP behavior.
@@ -204,6 +206,7 @@ type pendingOAuthFlow struct {
 	tokenEndpointAuthMethod  string
 	codeVerifier             string
 	scope                    string
+	allowPrivateLAN          bool
 	expiresAt                time.Time
 }
 
@@ -216,14 +219,18 @@ type refreshFlight struct {
 // OAuthManager orchestrates MCP OAuth 2.0 + PKCE (S256) discovery, client
 // resolution (Manual -> CIMD -> DCR), token exchange, refresh, and sign-out.
 type OAuthManager struct {
-	store          *OAuthTokenStore
-	opts           OAuthManagerOptions
-	publicPolicy   ssrfPolicy
-	publicClient   *http.Client
-	loopbackPolicy ssrfPolicy
-	loopbackClient *http.Client
-	nowFn          func() time.Time
-	stateTTL       time.Duration
+	store                    *OAuthTokenStore
+	opts                     OAuthManagerOptions
+	publicPolicy             ssrfPolicy
+	publicClient             *http.Client
+	loopbackPolicy           ssrfPolicy
+	loopbackClient           *http.Client
+	privateLANPolicy         ssrfPolicy
+	privateLANClient         *http.Client
+	loopbackPrivateLANPolicy ssrfPolicy
+	loopbackPrivateLANClient *http.Client
+	nowFn                    func() time.Time
+	stateTTL                 time.Duration
 
 	mu       sync.Mutex
 	pending  map[string]*pendingOAuthFlow // keyed by state, strictly in RAM
@@ -258,6 +265,10 @@ func NewOAuthManager(store *OAuthTokenStore, opts OAuthManagerOptions) *OAuthMan
 	}
 	loopbackPolicy := publicPolicy
 	loopbackPolicy.AllowLoopback = opts.AllowLoopbackHTTP
+	privateLANPolicy := publicPolicy
+	privateLANPolicy.AllowPrivateLAN = true
+	loopbackPrivateLANPolicy := loopbackPolicy
+	loopbackPrivateLANPolicy.AllowPrivateLAN = true
 
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -268,35 +279,51 @@ func NewOAuthManager(store *OAuthTokenStore, opts OAuthManagerOptions) *OAuthMan
 		ttl = oauthDefaultStateTTL
 	}
 	mgr := &OAuthManager{
-		store:          store,
-		opts:           opts,
-		publicPolicy:   publicPolicy,
-		publicClient:   newClient(publicPolicy),
-		loopbackPolicy: loopbackPolicy,
-		nowFn:          nowFn,
-		stateTTL:       ttl,
-		pending:        make(map[string]*pendingOAuthFlow),
-		inFlight:       make(map[string]*refreshFlight),
+		store:                    store,
+		opts:                     opts,
+		publicPolicy:             publicPolicy,
+		publicClient:             newClient(publicPolicy),
+		loopbackPolicy:           loopbackPolicy,
+		privateLANPolicy:         privateLANPolicy,
+		privateLANClient:         newClient(privateLANPolicy),
+		loopbackPrivateLANPolicy: loopbackPrivateLANPolicy,
+		nowFn:                    nowFn,
+		stateTTL:                 ttl,
+		pending:                  make(map[string]*pendingOAuthFlow),
+		inFlight:                 make(map[string]*refreshFlight),
 	}
 	if opts.AllowLoopbackHTTP {
 		mgr.loopbackClient = newClient(loopbackPolicy)
+		mgr.loopbackPrivateLANClient = newClient(loopbackPrivateLANPolicy)
 	} else {
 		mgr.loopbackClient = mgr.publicClient
+		mgr.loopbackPrivateLANClient = mgr.privateLANClient
 	}
 	return mgr
 }
 
 // policyAndClientFor derives per-server SSRF policy & HTTP client. Loopback
 // OAuth endpoints are permitted ONLY when opts.AllowLoopbackHTTP is enabled AND
-// the configured MCP server URL itself targets loopback; non-loopback endpoints
-// always require HTTPS regardless.
-func (m *OAuthManager) policyAndClientFor(serverURL string) (ssrfPolicy, *http.Client) {
+// the configured MCP server URL itself targets loopback; private-LAN endpoints
+// are permitted ONLY when allowPrivateLAN is explicitly enabled on that server.
+// Non-loopback endpoints always require HTTPS regardless.
+func (m *OAuthManager) policyAndClientFor(serverURL string, allowPrivateLAN bool) (ssrfPolicy, *http.Client) {
+	isLoopback := false
 	if m.opts.AllowLoopbackHTTP {
 		if u, err := url.Parse(strings.TrimSpace(serverURL)); err == nil && u != nil && isLoopbackHost(u.Hostname()) {
-			return m.loopbackPolicy, m.loopbackClient
+			isLoopback = true
 		}
 	}
-	return m.publicPolicy, m.publicClient
+	switch {
+	case isLoopback && allowPrivateLAN:
+		return m.loopbackPrivateLANPolicy, m.loopbackPrivateLANClient
+	case isLoopback:
+		return m.loopbackPolicy, m.loopbackClient
+	case allowPrivateLAN:
+		return m.privateLANPolicy, m.privateLANClient
+	default:
+		return m.publicPolicy, m.publicClient
+	}
 }
 
 type protectedResourceMetadata struct {
@@ -326,7 +353,7 @@ func (m *OAuthManager) StartAuth(ctx context.Context, req OAuthStartRequest) (au
 	if strings.TrimSpace(req.ServerID) == "" {
 		return "", "", fmt.Errorf("mcp oauth: serverId is required")
 	}
-	policy, client := m.policyAndClientFor(req.ServerURL)
+	policy, client := m.policyAndClientFor(req.ServerURL, req.AllowPrivateLAN)
 	serverU, err := validateTargetURL(req.ServerURL, policy)
 	if err != nil {
 		return "", "", fmt.Errorf("mcp oauth: invalid serverUrl: %w", err)
@@ -422,6 +449,7 @@ func (m *OAuthManager) StartAuth(ctx context.Context, req OAuthStartRequest) (au
 		tokenEndpointAuthMethod:  authMethod,
 		codeVerifier:             verifier,
 		scope:                    scope,
+		allowPrivateLAN:          req.AllowPrivateLAN,
 		expiresAt:                now.Add(m.stateTTL),
 	}
 
@@ -461,7 +489,7 @@ func (m *OAuthManager) CompleteAuth(ctx context.Context, serverID, state, code s
 	form.Set("code_verifier", flow.codeVerifier)
 	form.Set("resource", flow.resource) // RFC 8707
 
-	policy, client := m.policyAndClientFor(flow.serverURL)
+	policy, client := m.policyAndClientFor(flow.serverURL, flow.allowPrivateLAN)
 	tokResp, err := m.exchangeToken(ctx, policy, client, flow.tokenEndpoint, flow.clientID, flow.clientSecret, flow.tokenEndpointAuthMethod, form)
 	if err != nil {
 		return err
@@ -500,6 +528,7 @@ func (m *OAuthManager) CompleteAuth(ctx context.Context, serverID, state, code s
 		TokenType:                tokenType,
 		Scope:                    scope,
 		ExpiresAt:                expiresAt,
+		AllowPrivateLAN:          flow.allowPrivateLAN,
 	}
 	if m.store != nil {
 		if err := m.store.Set(rec); err != nil {
@@ -576,7 +605,7 @@ func (m *OAuthManager) doRefresh(ctx context.Context, serverID string) (string, 
 		form.Set("resource", rec.Resource) // RFC 8707
 	}
 
-	policy, client := m.policyAndClientFor(rec.ServerURL)
+	policy, client := m.policyAndClientFor(rec.ServerURL, rec.AllowPrivateLAN)
 	tokResp, err := m.exchangeToken(ctx, policy, client, rec.TokenEndpoint, rec.ClientID, rec.ClientSecret, rec.TokenEndpointAuthMethod, form)
 	if err != nil {
 		var oauthErr *oauthEndpointError
@@ -632,7 +661,7 @@ func (m *OAuthManager) SignOut(ctx context.Context, serverID string) error {
 }
 
 func (m *OAuthManager) revokeBestEffort(ctx context.Context, rec OAuthTokenRecord) {
-	policy, client := m.policyAndClientFor(rec.ServerURL)
+	policy, client := m.policyAndClientFor(rec.ServerURL, rec.AllowPrivateLAN)
 	if _, err := validateTargetURL(rec.RevocationEndpoint, policy); err != nil {
 		return
 	}

@@ -53,9 +53,10 @@ type InstallOptions struct {
 	Subpath    string        // optional relative subdirectory inside source
 	DryRun     bool          // validate in staging without committing
 	Overwrite  bool          // atomically swap existing install dir with rollback
-	Strict     bool          // pass strict=true to ValidateDir
-	GitTimeout time.Duration // defaults to DefaultGitCloneTimeout (120s)
-	GitBinary  string        // optional override for git binary (tests)
+	Strict       bool                    // pass strict=true to ValidateDir
+	GitTimeout   time.Duration           // defaults to DefaultGitCloneTimeout (120s)
+	GitBinary    string                  // optional override for git binary (tests)
+	BeforeCommit func(targetDir string)  // optional hook called right before atomic commit (e.g. stop running plugin MCP servers)
 }
 
 // InstallResult describes the outcome of a plugin install or dry-run validation.
@@ -104,8 +105,10 @@ func InstallLocal(ctx context.Context, srcPath string, opts InstallOptions) (*In
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := ensurePluginsDir(opts.PluginsDir); err != nil {
-		return nil, err
+	if !opts.DryRun {
+		if err := ensurePluginsDir(opts.PluginsDir); err != nil {
+			return nil, err
+		}
 	}
 	canonSrc, err := canonicalRootDir(srcPath)
 	if err != nil {
@@ -156,8 +159,11 @@ func InstallLocal(ctx context.Context, srcPath string, opts InstallOptions) (*In
 		defer RemoveDirWithRetry(stagingRoot)
 
 		stagedLink := filepath.Join(stagingRoot, targetDir)
-		if err := os.Symlink(canonSrc, stagedLink); err != nil {
-			return res, fmt.Errorf("create plugin symlink: %w", err)
+		if err := createPluginLink(canonSrc, stagedLink); err != nil {
+			return res, err
+		}
+		if opts.BeforeCommit != nil {
+			opts.BeforeCommit(targetDir)
 		}
 		targetPath, replaced, err := commitStagedEntry(opts.PluginsDir, stagedLink, targetDir, opts.Overwrite)
 		if err != nil {
@@ -169,8 +175,8 @@ func InstallLocal(ctx context.Context, srcPath string, opts InstallOptions) (*In
 		return res, nil
 	}
 
-	// Copy mode: stage into <pluginsDir>/.staging-<rand>/payload
-	stagingRoot, err := createStagingDir(opts.PluginsDir)
+	// Copy mode: stage into <pluginsDir>/.staging-<rand>/payload (or os.TempDir for dryRun)
+	stagingRoot, err := createStagingDirForInstall(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -206,11 +212,13 @@ func InstallGit(ctx context.Context, repoURL string, opts InstallOptions) (*Inst
 			return nil, err
 		}
 	}
-	if err := ensurePluginsDir(opts.PluginsDir); err != nil {
-		return nil, err
+	if !opts.DryRun {
+		if err := ensurePluginsDir(opts.PluginsDir); err != nil {
+			return nil, err
+		}
 	}
 
-	stagingRoot, err := createStagingDir(opts.PluginsDir)
+	stagingRoot, err := createStagingDirForInstall(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -302,8 +310,10 @@ func InstallArchive(ctx context.Context, archivePath string, opts InstallOptions
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := ensurePluginsDir(opts.PluginsDir); err != nil {
-		return nil, err
+	if !opts.DryRun {
+		if err := ensurePluginsDir(opts.PluginsDir); err != nil {
+			return nil, err
+		}
 	}
 	var cleanSubpath string
 	if opts.Subpath != "" {
@@ -325,7 +335,7 @@ func InstallArchive(ctx context.Context, archivePath string, opts InstallOptions
 		return nil, fmt.Errorf("%w: compressed archive is %d bytes (max %d)", ErrArchiveTooLarge, st.Size(), MaxArchiveCompressedBytes)
 	}
 
-	stagingRoot, err := createStagingDir(opts.PluginsDir)
+	stagingRoot, err := createStagingDirForInstall(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -590,6 +600,7 @@ func validateSafeArchiveEntryPath(raw string) (string, error) {
 
 func runHardenedGit(ctx context.Context, gitBin, workDir string, args []string) error {
 	cmd := exec.CommandContext(ctx, gitBin, args...)
+	configureHiddenCmd(cmd)
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
@@ -991,6 +1002,9 @@ func validateAndCommitStaged(payloadDir, fallbackDir string, opts InstallOptions
 	if opts.DryRun {
 		return res, nil
 	}
+	if opts.BeforeCommit != nil {
+		opts.BeforeCommit(targetDir)
+	}
 
 	targetPath, replaced, err := commitStagedEntry(opts.PluginsDir, payloadDir, targetDir, opts.Overwrite)
 	if err != nil {
@@ -1063,6 +1077,13 @@ func ensurePluginsDir(pluginsDir string) error {
 		return fmt.Errorf("PluginsDir is required")
 	}
 	return os.MkdirAll(pluginsDir, 0o755)
+}
+
+func createStagingDirForInstall(opts InstallOptions) (string, error) {
+	if opts.DryRun {
+		return os.MkdirTemp("", "indirect-plugin-dryrun-*")
+	}
+	return createStagingDir(opts.PluginsDir)
 }
 
 func createStagingDir(pluginsDir string) (string, error) {

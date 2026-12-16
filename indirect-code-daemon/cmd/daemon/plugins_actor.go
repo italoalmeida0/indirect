@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"indirect/indirect-code-daemon/packages/mcp"
 	"indirect/indirect-code-daemon/packages/plugins"
 	"indirect/indirect-code-daemon/packages/skills"
 )
@@ -161,6 +162,10 @@ type pluginsRefreshWorkspaceDigestMsg struct {
 
 type pluginsMCPStatusChangedMsg struct{}
 
+type pluginsUnwatchWorkspaceMsg struct {
+	WorkspacePath string
+}
+
 // pluginsActor owns plugin discovery, Workspace Trust evaluation, and
 // DaemonConfig.{Plugins, WorkspacePlugins, TrustedWorkspaces, MCPServerOverrides}
 // persistence.
@@ -187,6 +192,7 @@ type pluginsActor struct {
 	lastGlobalSig string
 	lastProjSig   string
 	watchedWS     map[string]string // wsKey -> canonical path
+	lastProjectWS map[string]bool   // wsKeys seen from projects() on last rescan
 	wsSigs        map[string]string // wsKey -> last .indirect signature
 	lastPluginSig string
 	lastMCPSig    string
@@ -204,8 +210,9 @@ func newPluginsActor(rootDir, dataDir, configDir string, cfg *configCell) *plugi
 		inbox:     make(chan Envelope, inboxCap),
 		control:   make(chan any, controlCap),
 		done:      make(chan struct{}),
-		watchedWS: map[string]string{},
-		wsSigs:    map[string]string{},
+		watchedWS:     map[string]string{},
+		lastProjectWS: map[string]bool{},
+		wsSigs:        map[string]string{},
 	}
 	p.snap.Store(&pluginSnapshot{
 		ByKey:                 map[string]*resolvedPlugin{},
@@ -281,6 +288,19 @@ func (p *pluginsActor) NotifyMCPStatusChanged() {
 	}
 	select {
 	case p.inbox <- Envelope{Payload: pluginsMCPStatusChangedMsg{}}:
+	default:
+	}
+}
+
+// UnwatchWorkspace removes a deleted project's workspace from watchedWS and
+// rescans immediately so its workspace plugins and MCP servers unload.
+func (p *pluginsActor) UnwatchWorkspace(workspacePath string) {
+	if p == nil || strings.TrimSpace(workspacePath) == "" {
+		return
+	}
+	select {
+	case p.inbox <- Envelope{Payload: pluginsUnwatchWorkspaceMsg{WorkspacePath: workspacePath}}:
+	case <-p.done:
 	default:
 	}
 }
@@ -378,6 +398,21 @@ func (p *pluginsActor) handle(env Envelope) {
 			m.Reply <- err
 		}
 	case pluginsMCPStatusChangedMsg:
+		p.rescan("", true)
+	case pluginsUnwatchWorkspaceMsg:
+		if canon, err := canonicalTrustPath(m.WorkspacePath); err == nil && canon != "" {
+			k := workspaceKey(canon)
+			delete(p.watchedWS, k)
+			delete(p.wsSigs, k)
+		} else {
+			rawClean := filepath.Clean(strings.TrimSpace(m.WorkspacePath))
+			for k, ws := range p.watchedWS {
+				if pathSamePlatform(ws, rawClean) {
+					delete(p.watchedWS, k)
+					delete(p.wsSigs, k)
+				}
+			}
+		}
 		p.rescan("", true)
 	}
 }
@@ -529,20 +564,33 @@ func (p *pluginsActor) rescan(extraWS string, allowNotify bool) {
 			wsProjectID[k] = projID
 		}
 	}
+	curProjectWS := map[string]bool{}
 	if p.projects != nil {
 		for _, pr := range p.projects() {
 			if pr.Protected {
 				continue
 			}
+			before := len(wsPaths)
 			addWS(pr.Path, pr.ID)
+			if canon, err := canonicalTrustPath(strings.TrimSpace(pr.Path)); err == nil && canon != "" {
+				k := workspaceKey(canon)
+				if _, present := wsPaths[k]; present || len(wsPaths) > before {
+					curProjectWS[k] = true
+				}
+			}
 		}
 	}
-	for _, ws := range p.watchedWS {
+	// Prune any previously watched workspace that belonged to a now-deleted project.
+	for k, ws := range p.watchedWS {
+		if p.lastProjectWS[k] && !curProjectWS[k] {
+			continue
+		}
 		addWS(ws, "")
 	}
 	if extraWS != "" {
 		addWS(extraWS, "")
 	}
+	p.lastProjectWS = curProjectWS
 	p.watchedWS = wsPaths
 	nextWSSigs := make(map[string]string, len(wsPaths))
 	for k, ws := range wsPaths {
@@ -686,10 +734,7 @@ func (p *pluginsActor) rescan(extraWS string, allowNotify bool) {
 				srvCfg := pl.MCPConfig.MCPServers[srvKey]
 				srvID := makePluginMCPServerID(scope, wsKey, pl.Dir, srvKey)
 				srvName := pl.EffectiveName() + "_" + srvKey
-				cacheName := srvName
-				if scope == plugins.ScopeWorkspace {
-					cacheName = "ws_" + shortHash8(wsKey) + "_" + srvName
-				}
+				cacheName := makeMCPCacheName(srvID, srvName)
 
 				if ov, ok := cfg.MCPServerOverrides[srvID]; ok {
 					srvCfg = applyMCPServerOverride(srvCfg, ov)
@@ -887,10 +932,7 @@ func (p *pluginsActor) appendStandaloneMCPServers(
 	for _, srvKey := range keys {
 		srvCfg := parsed.MCPServers[srvKey]
 		srvID := makeStandaloneMCPServerID(scope, wsKey, srvKey)
-		cacheName := srvKey
-		if scope == "workspace" {
-			cacheName = "ws_" + shortHash8(wsKey) + "_" + srvKey
-		}
+		cacheName := makeMCPCacheName(srvID, srvKey)
 		if ov, ok := cfg.MCPServerOverrides[srvID]; ok {
 			srvCfg = applyMCPServerOverride(srvCfg, ov)
 		}
@@ -953,14 +995,18 @@ func applyMCPServerOverride(base plugins.MCPServerConfig, ov MCPServerPolicyOver
 		out.Disabled = *ov.Disabled
 	}
 	if ov.EnabledTools != nil {
-		out.EnabledTools = append([]string(nil), ov.EnabledTools...)
+		out.EnabledTools = append([]string(nil), (*ov.EnabledTools)...)
 	}
 	if ov.DisabledTools != nil {
-		out.DisabledTools = append([]string(nil), ov.DisabledTools...)
+		out.DisabledTools = append([]string(nil), (*ov.DisabledTools)...)
 	}
 	if ov.Tools != nil {
 		cp := make(map[string]plugins.MCPToolConfig, len(ov.Tools))
 		for k, v := range ov.Tools {
+			if v.Eager != nil {
+				b := *v.Eager
+				v.Eager = &b
+			}
 			cp[k] = v
 		}
 		out.Tools = cp
@@ -1494,8 +1540,9 @@ func resolveVerifiedGitMainWorktree(canonWS string) (string, bool) {
 	}
 	// Require commonGitDir to be an actual ".git" directory so non-.git subtrees
 	// inside a trusted repo (e.g. trusted/vendor/worktrees/w1) cannot spoof
-	// linked-worktree trust inheritance.
-	if filepath.Base(commonGitDir) != ".git" {
+	// linked-worktree trust inheritance. Match case-insensitively on Windows.
+	baseGit := filepath.Base(commonGitDir)
+	if (runtime.GOOS == "windows" && !strings.EqualFold(baseGit, ".git")) || (runtime.GOOS != "windows" && baseGit != ".git") {
 		return "", false
 	}
 	if cstDir, err := os.Stat(commonGitDir); err != nil || !cstDir.IsDir() {
@@ -1917,6 +1964,20 @@ func makePluginMCPServerID(scope, wsKey, dir, serverKey string) string {
 	return "plugin:" + dir + ":" + serverKey
 }
 
+func makeMCPCacheName(serverID, label string) string {
+	san := strings.ToLower(mcp.SanitizePathSegment(label))
+	if san == "" {
+		san = "srv"
+	}
+	if len(san) > 55 {
+		san = strings.TrimRight(san[:55], "_")
+	}
+	if san == "" {
+		san = "srv"
+	}
+	return san + "_" + shortHash8(serverID)
+}
+
 func makeStandaloneMCPServerID(scope, wsKey, serverKey string) string {
 	if scope == "workspace" {
 		return "ws:" + shortHash8(wsKey) + ":" + serverKey
@@ -2066,28 +2127,62 @@ func computePluginListSignature(list []*resolvedPlugin) string {
 }
 
 func computeDesiredServersSignature(list []mcpDesiredServer) string {
-	var b strings.Builder
+	h := sha256.New()
 	for _, s := range list {
-		b.WriteString(s.ID)
-		b.WriteByte(':')
-		if s.Enabled {
-			b.WriteByte('1')
-		} else {
-			b.WriteByte('0')
+		_, _ = fmt.Fprintf(h, "ID:%s|N:%s|CN:%s|SC:%s|EN:%v|DR:%s|LC:%v|CMD:%s|URL:%s|CWD:%s|TO:%d|DIS:%v|DE:%v|LB:%v|LAN:%v|",
+			s.ID, s.Name, s.CacheName, s.Scope, s.Enabled, s.DisabledReason, s.LazyConnect,
+			s.Config.Command, s.Config.EffectiveURL(), s.Config.Cwd, s.Config.TimeoutSeconds,
+			s.Config.Disabled, s.Config.DefaultEager, s.Config.AllowLoopback, s.Config.AllowPrivateLAN)
+		for _, a := range s.Config.Args {
+			_, _ = fmt.Fprintf(h, "A:%s|", a)
 		}
-		b.WriteByte(':')
-		b.WriteString(s.DisabledReason)
-		b.WriteByte(':')
-		b.WriteString(s.Config.Command)
-		b.WriteByte(':')
-		b.WriteString(s.Config.EffectiveURL())
-		b.WriteByte(':')
-		b.WriteString(strconv.Itoa(len(s.Config.DisabledTools)))
-		b.WriteByte(':')
-		b.WriteString(strconv.Itoa(len(s.Config.Tools)))
-		b.WriteByte(';')
+		envKeys := make([]string, 0, len(s.Config.Env))
+		for k := range s.Config.Env {
+			envKeys = append(envKeys, k)
+		}
+		sort.Strings(envKeys)
+		for _, k := range envKeys {
+			_, _ = fmt.Fprintf(h, "E:%s=%s|", k, s.Config.Env[k])
+		}
+		hdrKeys := make([]string, 0, len(s.Config.Headers))
+		for k := range s.Config.Headers {
+			hdrKeys = append(hdrKeys, k)
+		}
+		sort.Strings(hdrKeys)
+		for _, k := range hdrKeys {
+			_, _ = fmt.Fprintf(h, "H:%s=%s|", k, s.Config.Headers[k])
+		}
+		for _, et := range s.Config.EnabledTools {
+			_, _ = fmt.Fprintf(h, "ET:%s|", et)
+		}
+		for _, dt := range s.Config.DisabledTools {
+			_, _ = fmt.Fprintf(h, "DT:%s|", dt)
+		}
+		toolKeys := make([]string, 0, len(s.Config.Tools))
+		for k := range s.Config.Tools {
+			toolKeys = append(toolKeys, k)
+		}
+		sort.Strings(toolKeys)
+		for _, k := range toolKeys {
+			tc := s.Config.Tools[k]
+			eagerStr := "nil"
+			if tc.Eager != nil {
+				eagerStr = strconv.FormatBool(*tc.Eager)
+			}
+			_, _ = fmt.Fprintf(h, "T:%s=%s,%s|", k, eagerStr, tc.Background)
+		}
+		for _, v := range s.Config.Variables {
+			_, _ = fmt.Fprintf(h, "V:%s|%s|%s|%s|%v|", v.Name, v.Title, v.Description, v.Link, v.IsSecret())
+		}
+		for _, u := range s.UnsetVars {
+			_, _ = fmt.Fprintf(h, "U:%s|", u)
+		}
+		if s.Config.OAuth != nil {
+			_, _ = fmt.Fprintf(h, "OA:%s|%s|%s|", s.Config.OAuth.ClientID, s.Config.OAuth.ClientSecret, strings.Join(s.Config.OAuth.Scopes, ","))
+		}
+		_, _ = h.Write([]byte(";"))
 	}
-	return b.String()
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func computeSkillMapSignature(m map[string]skills.Skill, errs []string) string {
@@ -2096,22 +2191,19 @@ func computeSkillMapSignature(m map[string]skills.Skill, errs []string) string {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	var b strings.Builder
+	h := sha256.New()
 	for _, n := range names {
 		sk := m[n]
-		b.WriteString(n)
-		b.WriteByte('=')
-		b.WriteString(sk.Description)
-		b.WriteByte(':')
-		b.WriteString(sk.Body)
-		b.WriteByte(';')
+		_, _ = fmt.Fprintf(h, "N:%s|D:%s|M:%s|U:%s|A:%s|DSC:%v|DMI:%v|SC:%s|PN:%s|PD:%s|REQ:%s|B:%s;",
+			n, sk.Description, sk.Mode, sk.Usable, sk.ApprovalMode,
+			sk.DisableSlashCommand, sk.DisableModelInvocation,
+			sk.Scope, sk.PluginName, sk.PluginDir, strings.Join(sk.Requires, ","), sk.Body)
 	}
-	b.WriteByte('|')
+	_, _ = h.Write([]byte("|"))
 	for _, e := range errs {
-		b.WriteString(e)
-		b.WriteByte(';')
+		_, _ = fmt.Fprintf(h, "%s;", e)
 	}
-	return b.String()
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func clonePluginStateMap(src map[string]PluginState) map[string]PluginState {
@@ -2169,14 +2261,20 @@ func cloneMCPOverridesMap(src map[string]MCPServerPolicyOverride) map[string]MCP
 			v.Disabled = &b
 		}
 		if v.EnabledTools != nil {
-			v.EnabledTools = append([]string(nil), v.EnabledTools...)
+			cp := append([]string(nil), (*v.EnabledTools)...)
+			v.EnabledTools = &cp
 		}
 		if v.DisabledTools != nil {
-			v.DisabledTools = append([]string(nil), v.DisabledTools...)
+			cp := append([]string(nil), (*v.DisabledTools)...)
+			v.DisabledTools = &cp
 		}
 		if v.Tools != nil {
 			cp := make(map[string]plugins.MCPToolConfig, len(v.Tools))
 			for tk, tv := range v.Tools {
+				if tv.Eager != nil {
+					b := *tv.Eager
+					tv.Eager = &b
+				}
 				cp[tk] = tv
 			}
 			v.Tools = cp

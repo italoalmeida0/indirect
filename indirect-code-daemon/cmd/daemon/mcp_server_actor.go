@@ -194,9 +194,12 @@ type mcpServerActor struct {
 	id  string
 	sup *mcpSupervisor
 
-	inbox   chan any
-	control chan any
-	done    chan struct{}
+	inbox      chan any
+	control    chan any
+	done       chan struct{}
+	specMu     sync.Mutex
+	pendingSp  *mcpDesiredServer
+	specNotify chan struct{}
 
 	// Concurrency-safe handles for live RPC dispatch from mcp_bridge.
 	clientPtr    atomic.Pointer[mcp.Client]
@@ -233,17 +236,45 @@ type mcpServerActor struct {
 
 func newMCPServerActor(sup *mcpSupervisor, spec mcpDesiredServer) *mcpServerActor {
 	a := &mcpServerActor{
-		id:      spec.ID,
-		sup:     sup,
-		inbox:   make(chan any, 64),
-		control: make(chan any, 16),
-		done:    make(chan struct{}),
-		spec:    spec,
-		status:  initialServerStatus(spec),
+		id:         spec.ID,
+		sup:        sup,
+		inbox:      make(chan any, 64),
+		control:    make(chan any, 16),
+		done:       make(chan struct{}),
+		specNotify: make(chan struct{}, 1),
+		spec:       spec,
+		status:     initialServerStatus(spec),
 	}
-	a.configSig = serverConnectSignature(spec)
+	a.configSig = a.computeConnectSig(spec)
 	a.lastActivity.Store(time.Now().UnixMilli())
 	return a
+}
+
+// enqueueSpecUpdate coalesces the latest desired spec without ever blocking
+// mcpSupervisor, eliminating any two-actor mailbox deadlock cycle.
+func (a *mcpServerActor) enqueueSpecUpdate(spec mcpDesiredServer) {
+	if a == nil {
+		return
+	}
+	cp := spec
+	a.specMu.Lock()
+	a.pendingSp = &cp
+	a.specMu.Unlock()
+	select {
+	case a.specNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (a *mcpServerActor) takePendingSpec() (mcpDesiredServer, bool) {
+	a.specMu.Lock()
+	sp := a.pendingSp
+	a.pendingSp = nil
+	a.specMu.Unlock()
+	if sp == nil {
+		return mcpDesiredServer{}, false
+	}
+	return *sp, true
 }
 
 func (a *mcpServerActor) Client() *mcp.Client {
@@ -298,6 +329,10 @@ func (a *mcpServerActor) run(wg *sync.WaitGroup) {
 		case msg := <-a.control:
 			if a.handleControl(msg) {
 				return
+			}
+		case <-a.specNotify:
+			if sp, ok := a.takePendingSpec(); ok {
+				a.onUpdateSpec(sp)
 			}
 		case msg := <-a.inbox:
 			a.handle(msg)
@@ -415,7 +450,7 @@ func (a *mcpServerActor) disconnectCurrent() {
 
 func (a *mcpServerActor) onUpdateSpec(next mcpDesiredServer) {
 	prevSig := a.configSig
-	nextSig := serverConnectSignature(next)
+	nextSig := a.computeConnectSig(next)
 	wasEnabled := a.spec.Enabled
 	a.spec = next
 	a.configSig = nextSig
@@ -596,7 +631,7 @@ func (a *mcpServerActor) startConnect() {
 		start := time.Now()
 		client, initRes, toolsList, resources, err := a.connectOnce(ctx, gen, spec)
 		latency := time.Since(start).Milliseconds()
-		a.post(mcpActorConnectDoneMsg{
+		if !a.post(mcpActorConnectDoneMsg{
 			Gen:              gen,
 			Client:           client,
 			InitRes:          initRes,
@@ -604,7 +639,15 @@ func (a *mcpServerActor) startConnect() {
 			Resources:        resources,
 			ConnectLatencyMs: latency,
 			Err:              err,
-		})
+		}) {
+			// Actor stopped before connect result could be delivered: close
+			// the live client immediately so stdio child processes never leak.
+			if client != nil {
+				closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = client.Close(closeCtx)
+				closeCancel()
+			}
+		}
 	}()
 }
 
@@ -637,7 +680,8 @@ func (a *mcpServerActor) connectOnce(ctx context.Context, gen uint64, spec mcpDe
 			Cwd:            cwd,
 			PluginRoot:     spec.PluginRoot,
 			PluginData:     spec.PluginData,
-			Variables:      secrets,
+			Variables:      nil,  // already expanded strictly per-server by plugins.ExpandServerConfig
+			PreExpanded:    true, // prevent double expansion or cross-server secret leakage
 			IsPlugin:       spec.PluginScoped,
 			PIDDir:         a.sup.pidDir(),
 			Redact:         a.sup.redact,
@@ -868,10 +912,35 @@ func (a *mcpServerActor) refreshResourcesInPlace() {
 	}()
 }
 
-func (a *mcpServerActor) post(msg any) {
+func (a *mcpServerActor) post(msg any) bool {
+	if a == nil {
+		return false
+	}
+	var supStopping <-chan struct{}
+	if a.sup != nil {
+		supStopping = a.sup.stopping
+	}
 	select {
 	case a.inbox <- msg:
+		return true
 	case <-a.done:
+		return false
+	case <-supStopping:
+		return false
+	}
+}
+
+func (a *mcpServerActor) tryPost(msg any) bool {
+	if a == nil {
+		return false
+	}
+	select {
+	case a.inbox <- msg:
+		return true
+	case <-a.done:
+		return false
+	default:
+		return false
 	}
 }
 
@@ -950,7 +1019,7 @@ func (a *mcpServerActor) buildSnapshot() *mcpServerSnapshot {
 		}
 		enabled := isMCPToolEnabled(t.Name, a.spec.Config)
 		toolCfg := a.spec.Config.Tools[t.Name]
-		eager := toolCfg.Eager || a.materializeFail
+		eager := toolCfg.IsEager(a.spec.Config.DefaultEager) || a.materializeFail
 		bg := strings.ToLower(strings.TrimSpace(toolCfg.Background))
 		if bg != "always" {
 			bg = "off"
@@ -1045,17 +1114,15 @@ func (a *mcpServerActor) publishState(closeWaiters ...[]chan struct{}) {
 	for _, w := range closeWaiters {
 		waiters = append(waiters, w...)
 	}
-	select {
-	case a.sup.inbox <- Envelope{Payload: mcpServerStateUpdateMsg{Snap: snap, CloseWaiters: waiters}}:
-	case <-a.sup.stopping:
-		for _, ch := range waiters {
-			close(ch)
-		}
-	case <-a.sup.done:
-		for _, ch := range waiters {
-			close(ch)
-		}
+	a.sup.enqueueStateUpdate(a.spec.ID, snap, waiters)
+}
+
+func (a *mcpServerActor) computeConnectSig(spec mcpDesiredServer) string {
+	var sec map[string]string
+	if a.sup != nil && a.sup.secrets != nil && spec.SecretScope != "" {
+		sec = a.sup.secrets.GetScope(spec.SecretScope)
 	}
+	return serverConnectSignatureWithSecrets(spec, sec)
 }
 
 func initialServerStatus(spec mcpDesiredServer) string {
@@ -1141,6 +1208,10 @@ func extractURLHost(raw string) string {
 // serverConnectSignature hashes only the connection-affecting fields of spec
 // (so tool policy tweaks don't force a full transport reconnect).
 func serverConnectSignature(spec mcpDesiredServer) string {
+	return serverConnectSignatureWithSecrets(spec, nil)
+}
+
+func serverConnectSignatureWithSecrets(spec mcpDesiredServer, secrets map[string]string) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%v|%v|%v|%d|",
 		spec.ID, spec.PluginRoot, spec.PluginData, spec.WorkspacePath,
@@ -1167,6 +1238,16 @@ func serverConnectSignature(spec mcpDesiredServer) string {
 	_, _ = fmt.Fprintf(h, "LP:%v|%v|", spec.Config.AllowLoopback, spec.Config.AllowPrivateLAN)
 	if spec.Config.OAuth != nil {
 		_, _ = fmt.Fprintf(h, "OA:%s|%s|%s|", spec.Config.OAuth.ClientID, spec.Config.OAuth.ClientSecret, strings.Join(spec.Config.OAuth.Scopes, ","))
+	}
+	if len(secrets) > 0 {
+		secKeys := make([]string, 0, len(secrets))
+		for k := range secrets {
+			secKeys = append(secKeys, k)
+		}
+		sort.Strings(secKeys)
+		for _, k := range secKeys {
+			_, _ = fmt.Fprintf(h, "S:%s=%s|", k, secrets[k])
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

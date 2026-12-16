@@ -101,8 +101,8 @@ func LoadDir(pluginsDir, scope string) ([]*Plugin, []ValidationFinding) {
 			continue
 		}
 		fullPath := filepath.Join(pluginsDir, name)
-		isSymlink := entry.Type()&os.ModeSymlink != 0
-		if scope == ScopeWorkspace && isSymlink {
+		isLinkOrReparse := entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0
+		if scope == ScopeWorkspace && isLinkOrReparse {
 			resolved, rErr := filepath.EvalSymlinks(fullPath)
 			if rErr != nil {
 				dirFinds = append(dirFinds, ValidationFinding{
@@ -124,7 +124,7 @@ func LoadDir(pluginsDir, scope string) ([]*Plugin, []ValidationFinding) {
 			}
 		}
 		isDir := entry.IsDir()
-		if !isDir && isSymlink {
+		if !isDir && isLinkOrReparse {
 			if st, statErr := os.Stat(fullPath); statErr == nil && st.IsDir() {
 				isDir = true
 			}

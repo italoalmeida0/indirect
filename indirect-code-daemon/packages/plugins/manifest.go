@@ -79,6 +79,7 @@ type MCPServerConfig struct {
 	OAuth           *MCPOAuthConfig          `json:"oauth,omitempty"`
 	Variables       []MCPVariable            `json:"variables,omitempty"`
 	Disabled        bool                     `json:"disabled,omitempty"`
+	DefaultEager    bool                     `json:"defaultEager,omitempty"`
 	EnabledTools    []string                 `json:"enabledTools,omitempty"`
 	DisabledTools   []string                 `json:"disabledTools,omitempty"`
 	Tools           map[string]MCPToolConfig `json:"tools,omitempty"`
@@ -132,8 +133,17 @@ func (v MCPVariable) IsSecret() bool {
 
 // MCPToolConfig defines per-tool loading/execution overrides.
 type MCPToolConfig struct {
-	Eager      bool   `json:"eager,omitempty"`
+	Eager      *bool  `json:"eager,omitempty"`
 	Background string `json:"background,omitempty"` // "" | "off" | "always"
+}
+
+// IsEager resolves the effective eager setting for a tool given the server's
+// DefaultEager policy, honoring explicit per-tool overrides (including false).
+func (c MCPToolConfig) IsEager(defaultEager bool) bool {
+	if c.Eager != nil {
+		return *c.Eager
+	}
+	return defaultEager
 }
 
 // HooksSummary holds Phase 1 validation metadata and SHA-256 hash-pinning for
@@ -682,7 +692,7 @@ func ParseMCPConfig(raw []byte, file string, isPlugin bool) (*MCPConfig, []Valid
 	knownSrvFields := map[string]bool{
 		"command": true, "args": true, "env": true, "cwd": true,
 		"serverUrl": true, "url": true, "headers": true, "oauth": true,
-		"variables": true, "disabled": true, "enabledTools": true,
+		"variables": true, "disabled": true, "defaultEager": true, "enabledTools": true,
 		"disabledTools": true, "tools": true, "timeoutSeconds": true,
 		"allowLoopback": true, "allowPrivateLAN": true,
 	}
@@ -773,6 +783,11 @@ func ParseMCPConfig(raw []byte, file string, isPlugin bool) (*MCPConfig, []Valid
 		if v, ok := obj["disabled"]; ok {
 			if err := strictUnmarshal(v, &srv.Disabled); err != nil {
 				srvErr("invalid_type", `"disabled" must be a boolean`)
+			}
+		}
+		if v, ok := obj["defaultEager"]; ok {
+			if err := strictUnmarshal(v, &srv.DefaultEager); err != nil {
+				srvErr("invalid_type", `"defaultEager" must be a boolean`)
 			}
 		}
 		if v, ok := obj["allowLoopback"]; ok {
@@ -951,8 +966,11 @@ func decodeStrictTools(raw json.RawMessage) (map[string]MCPToolConfig, []string)
 		}
 		var tc MCPToolConfig
 		if rawEager, ok := obj["eager"]; ok {
-			if err := strictUnmarshal(rawEager, &tc.Eager); err != nil {
+			var b bool
+			if err := strictUnmarshal(rawEager, &b); err != nil {
 				errs = append(errs, fmt.Sprintf("tools.%s.eager must be a boolean", name))
+			} else {
+				tc.Eager = &b
 			}
 		}
 		if rawBg, ok := obj["background"]; ok {

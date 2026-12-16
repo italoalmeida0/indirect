@@ -135,7 +135,9 @@ func stopProcessTree(pid, _ int, handle *osProcHandle, _ <-chan struct{}) {
 	if pid > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(ctx, "taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").Run()
+		cmd := exec.CommandContext(ctx, "taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
+		configureProcAttr(cmd)
+		_ = cmd.Run()
 		proctable.KillTree(pid, 9)
 	}
 }

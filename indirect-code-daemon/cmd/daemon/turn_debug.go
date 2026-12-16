@@ -14,6 +14,7 @@ import (
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/provider"
+	"indirect/indirect-code-daemon/packages/skills"
 )
 
 // SessionDebugPayload is the captured LLM request for inspection.
@@ -437,6 +438,18 @@ func buildNativeToolsList(cwd string, mode string) []DebugToolInfo {
 }
 
 func simulateSessionPrompt(dcfg DaemonConfig, rec *SessionRecord, promptText string, brainDir string) (*SessionDebugPayload, error) {
+	return simulateSessionPromptWithRuntime(dcfg, rec, promptText, brainDir, "", nil, nil)
+}
+
+func simulateSessionPromptWithRuntime(
+	dcfg DaemonConfig,
+	rec *SessionRecord,
+	promptText string,
+	brainDir string,
+	rootDir string,
+	pa *pluginsActor,
+	mcpSup *mcpSupervisor,
+) (*SessionDebugPayload, error) {
 	ctx := context.Background()
 	modelName := rec.Model
 	if modelName == "" {
@@ -453,7 +466,6 @@ func simulateSessionPrompt(dcfg DaemonConfig, rec *SessionRecord, promptText str
 	if opt.Mode == "" {
 		opt.Mode = "agentic"
 	}
-	system := systemPromptWithBrain(dcfg, rec.CWD, opt, brainDir, rec.SessionGrants...)
 
 	sb := tools.NewSandbox(rec.CWD)
 	baseTools := []core.Tool{
@@ -484,11 +496,65 @@ func simulateSessionPrompt(dcfg DaemonConfig, rec *SessionRecord, promptText str
 		&tools.ExploreTool{CWD: rec.CWD, Sandbox: sb},
 	}
 	masterReg := core.NewRegistry(baseTools...)
-	eff, _ := skillRegistry().resolveSession(rec.Skills, opt.Mode)
-	effReg := skillsRegistry(masterReg, eff)
-	if t, ok := effReg["use_skill"].(*tools.UseSkillTool); ok {
-		t.Listing = skillRegistry().skillsDescription(eff.Mode, rec.Skills)
+	store := skillRegistry().allWithWorkspace(pa, rec.CWD)
+	eff, _ := skills.Resolve(store, rec.Skills, opt.Mode)
+
+	activeServers := ActiveServersForSession(mcpSup, pa, rec.CWD)
+	hasActiveMCP := len(activeServers) > 0
+	effReg := skillsRegistryWithMCP(masterReg, eff, hasActiveMCP)
+	_, hasRead := effReg["read"]
+	visibleSkills := skillRegistry().listVisibleSkillsWithStore(store, eff.Mode, rec.Skills)
+
+	budgetOut := ComputeCustomizationBudget(CustomizationBudgetInput{
+		Servers:     activeServers,
+		Skills:      visibleSkills,
+		Mode:        eff.Mode,
+		HasReadTool: hasRead,
+	})
+
+	mcpSection := ""
+	if hasActiveMCP && effectiveMCPToolDecision(eff, "call_mcp_tool", true) != skills.PolicyDeny {
+		mcpSection = budgetOut.MCPPromptSection
+		host := newSessionMCPHost(mcpSup, pa, rec.CWD)
+		mcpBrainDir := ""
+		if canonicalSessionMode(eff.Mode) == "agentic" {
+			mcpBrainDir = brainDir
+		}
+		effReg["call_mcp_tool"] = tools.NewCallMCPTool(host, mcpBrainDir, nil)
+		hasResources := false
+		for _, srv := range activeServers {
+			if srv.HasResourcesCap {
+				hasResources = true
+				break
+			}
+		}
+		if hasResources {
+			if effectiveMCPToolDecision(eff, "list_resources", true) != skills.PolicyDeny {
+				effReg["list_resources"] = tools.NewListMCPResourcesTool(host, mcpBrainDir)
+			}
+			if effectiveMCPToolDecision(eff, "read_resource", true) != skills.PolicyDeny {
+				effReg["read_resource"] = tools.NewReadMCPResourceTool(host, mcpBrainDir)
+			}
+		}
+		if !hasRead && effectiveMCPToolDecision(eff, "mcp_tool_schema", true) != skills.PolicyDeny {
+			effReg["mcp_tool_schema"] = tools.NewMCPToolSchemaTool(host)
+		}
+		for _, spec := range budgetOut.EagerTools {
+			if effectiveMCPToolDecision(eff, spec.WireName, true) == skills.PolicyDeny {
+				continue
+			}
+			effReg[spec.WireName] = tools.NewEagerMCPTool(host, spec, mcpBrainDir, nil)
+		}
 	}
+
+	if t, ok := effReg["use_skill"].(*tools.UseSkillTool); ok {
+		effReg["use_skill"] = &tools.UseSkillTool{
+			Host:    t.Host,
+			Listing: budgetOut.SkillListing,
+		}
+	}
+
+	system := systemPromptWithCustomizations(dcfg, rec.CWD, opt, brainDir, rootDir, pa, mcpSection, rec.SessionGrants...)
 	toolSpecs := effReg.Specs()
 
 	msgs := cloneMessages(rec.Messages)

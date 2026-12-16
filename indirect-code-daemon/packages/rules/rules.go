@@ -283,38 +283,65 @@ func FormatUntrusted(docs []RuleDoc) string {
 	return b.String()
 }
 
-// EscapeRepositoryContextBody neutralizes embedded </repository-context> closing
-// tags (case-insensitively) so untrusted workspace content cannot break out of
-// its framing wrapper.
+// EscapeRepositoryContextBody neutralizes embedded </repository-context closing
+// tags (case-insensitively, including whitespace/attributes before '>') so
+// untrusted workspace content cannot break out of its framing wrapper.
 func EscapeRepositoryContextBody(s string) string {
-	return escapeTagCaseInsensitive(s, "</repository-context>")
+	return escapeTagCaseInsensitive(s, "</repository-context")
 }
 
 func escapeTrustedRuleBody(s string) string {
-	s = escapeTagCaseInsensitive(s, "</user_rules>")
+	s = escapeTagCaseInsensitive(s, "</user_rules")
 	return escapeTagCaseInsensitive(s, "</RULE[")
 }
 
+// escapeTagCaseInsensitive replaces leading '<' of ASCII target matches using
+// byte-exact ASCII case folding so multi-byte Unicode characters never shift
+// slice offsets.
 func escapeTagCaseInsensitive(s, target string) string {
-	lower := strings.ToLower(s)
-	lowerTarget := strings.ToLower(target)
-	if !strings.Contains(lower, lowerTarget) {
+	n := len(target)
+	if n == 0 || len(s) < n {
 		return s
 	}
-	var out strings.Builder
-	out.Grow(len(s) + 16)
-	i := 0
-	for {
-		idx := strings.Index(lower[i:], lowerTarget)
-		if idx < 0 {
-			out.WriteString(s[i:])
-			break
+	lowerTarget := make([]byte, n)
+	for i := 0; i < n; i++ {
+		c := target[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
 		}
-		out.WriteString(s[i : i+idx])
-		out.WriteString("&lt;")
-		out.WriteString(s[i+idx+1 : i+idx+len(target)])
-		i += idx + len(target)
+		lowerTarget[i] = c
 	}
+	var out strings.Builder
+	last := 0
+	for i := 0; i <= len(s)-n; {
+		matched := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerTarget[j] {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			i++
+			continue
+		}
+		if out.Len() == 0 {
+			out.Grow(len(s) + 16)
+		}
+		out.WriteString(s[last:i])
+		out.WriteString("&lt;")
+		out.WriteString(s[i+1 : i+n])
+		i += n
+		last = i
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
 	return out.String()
 }
 
