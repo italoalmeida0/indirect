@@ -4,12 +4,14 @@ import { press } from "../../ds/motion/press";
 import { hasFileIcon } from "../files";
 import { FileIcon } from "../presentation";
 import { extractTodoItems, tryParseArgs } from "../utils/tools";
+import { isMcpToolName, parseMcpCallMeta } from "../utils/mcpTools";
 import { formatDurationSecs } from "../utils/format";
 import { bgJobSummary } from "../transcript";
 import { useBackground } from "../ctx";
 import type {
   AccessMode,
   ApprovalDecision,
+  ApprovalRuleScope,
   PendingApproval,
   PermissionCapability,
   PermissionRule,
@@ -20,7 +22,11 @@ import { ShellCmd } from "./CodeBlock";
 export interface ApprovalCardProps {
   pendingApproval: () => PendingApproval | null;
   convWidthClass: () => string;
-  respondApproval: (decision: ApprovalDecision) => void;
+  respondApproval: (
+    decision: ApprovalDecision,
+    always?: boolean,
+    ruleScope?: ApprovalRuleScope,
+  ) => void;
   accessMode?: () => AccessMode;
 }
 
@@ -93,6 +99,10 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   bg_await: "Wait",
   bg_cancel: "Stop task",
   use_skill: "Load skill",
+  call_mcp_tool: "MCP tool",
+  list_resources: "MCP resources",
+  read_resource: "MCP resource",
+  mcp_tool_schema: "MCP schema",
 };
 
 const SHOWN_ARG_KEYS: Record<string, Set<string>> = {
@@ -162,13 +172,15 @@ function capabilityBadgeMeta(
       return { label: "Network access", icon: "lucide:globe" };
     case "tool":
       return { label: "Tool", icon: "lucide:wrench" };
+    case "mcp":
+      return { label: "MCP tool", icon: "lucide:plug" };
     default:
       return { label: "Permission check", icon: "lucide:shield-alert" };
   }
 }
 
 function formatProposedRuleScope(rule: PermissionRule): string {
-  const effect = rule.effect === "deny" ? "deny" : "allow";
+  const effect = rule.effect === "deny" ? "deny" : rule.effect === "ask" ? "ask" : "allow";
   switch (rule.kind) {
     case "exec":
       return `Scope: ${effect} command "${rule.pattern}"`;
@@ -180,6 +192,8 @@ function formatProposedRuleScope(rule: PermissionRule): string {
       return `Scope: ${effect} path "${rule.pattern}"`;
     case "tool":
       return `Scope: ${effect} tool "${rule.pattern}"`;
+    case "mcp":
+      return `Scope: ${effect} mcp(${rule.pattern})`;
   }
 }
 
@@ -190,8 +204,37 @@ export function ApprovalCard(props: ApprovalCardProps) {
       {(pa) => {
         const [writeExpanded, setWriteExpanded] = createSignal(false);
         const [editsExpanded, setEditsExpanded] = createSignal(false);
+        const [mcpArgsExpanded, setMcpArgsExpanded] = createSignal(false);
+        const [selectedRuleScope, setSelectedRuleScope] = createSignal<ApprovalRuleScope>("tool");
         const rawArgs = (tryParseArgs(pa.args) ?? {}) as Record<string, unknown>;
         const name = pa.tool || "tool";
+        const isMcpCall = isMcpToolName(name) || pa.capability === "mcp";
+        const mcpMeta = isMcpCall ? parseMcpCallMeta(name, rawArgs, undefined) : null;
+        const mcpArgsStr = (() => {
+          if (!mcpMeta || mcpMeta.argumentsObj === undefined || mcpMeta.argumentsObj === null) {
+            return "";
+          }
+          if (typeof mcpMeta.argumentsObj === "string") return mcpMeta.argumentsObj.trim();
+          if (
+            typeof mcpMeta.argumentsObj === "object" &&
+            Object.keys(mcpMeta.argumentsObj as Record<string, unknown>).length === 0
+          ) {
+            return "";
+          }
+          try {
+            return JSON.stringify(mcpMeta.argumentsObj, null, 2);
+          } catch {
+            return String(mcpMeta.argumentsObj);
+          }
+        })();
+        const mcpArgsLines = mcpArgsStr ? mcpArgsStr.split("\n") : [];
+        const hasMcpScopeChoice = Boolean(
+          pa.proposedRule?.kind === "mcp" && pa.alternateRule?.kind === "mcp",
+        );
+        const activeRule = () =>
+          hasMcpScopeChoice && selectedRuleScope() === "server"
+            ? pa.alternateRule!
+            : pa.proposedRule;
         const legacyLang =
           typeof rawArgs.legacy_lang === "string" ? rawArgs.legacy_lang.trim().toLowerCase() : "";
         const isUnsupportedLegacyPython =
@@ -227,19 +270,21 @@ export function ApprovalCard(props: ApprovalCardProps) {
             ? Object.entries(rawArgs.env as Record<string, unknown>)
             : [];
         const todoItems = name === "todo" || name === "todowrite" ? extractTodoItems(rawArgs) : [];
-        const isDedicatedTool = [
-          "bash",
-          "exec_script",
-          "python",
-          "bg_await",
-          "bg_cancel",
-          "read",
-          "write",
-          "edit",
-          "glob",
-          "todo",
-          "todowrite",
-        ].includes(name);
+        const isDedicatedTool =
+          isMcpCall ||
+          [
+            "bash",
+            "exec_script",
+            "python",
+            "bg_await",
+            "bg_cancel",
+            "read",
+            "write",
+            "edit",
+            "glob",
+            "todo",
+            "todowrite",
+          ].includes(name);
         const fallbackTarget = !isDedicatedTool ? resolveFallbackTarget(rawArgs) : "";
         const fallbackTargetIsPath = Boolean(
           fallbackTarget && scalarText(rawArgs.path) === fallbackTarget,
@@ -278,7 +323,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         };
         const toolLabel = displayToolName(name);
         const isMappedToolName = Boolean(TOOL_DISPLAY_NAMES[name]);
-        const showRawArgs = hasUnshownArgs(name, rawArgs, pa.args, fallbackTarget);
+        const showRawArgs = !isMcpCall && hasUnshownArgs(name, rawArgs, pa.args, fallbackTarget);
         const formattedArgs = (() => {
           if (Object.keys(rawArgs).length > 0) {
             try {
@@ -308,16 +353,18 @@ export function ApprovalCard(props: ApprovalCardProps) {
         const headerIcon =
           isHighRisk
             ? "lucide:shield-alert"
-            : pa.capability === "net"
-              ? "lucide:globe"
-              : pa.capability === "fs_read" || pa.capability === "fs_write"
-                ? "lucide:folder-lock"
-                : pa.capability === "exec"
-                  ? "lucide:terminal"
-                  : "lucide:shield-alert";
+            : pa.capability === "mcp" || isMcpCall
+              ? "lucide:plug"
+              : pa.capability === "net"
+                ? "lucide:globe"
+                : pa.capability === "fs_read" || pa.capability === "fs_write"
+                  ? "lucide:folder-lock"
+                  : pa.capability === "exec"
+                    ? "lucide:terminal"
+                    : "lucide:shield-alert";
         const headerIconClass = isHighRisk
           ? "text-danger shrink-0"
-          : pa.capability === "net"
+          : pa.capability === "net" || pa.capability === "mcp" || isMcpCall
             ? "text-accent shrink-0"
             : "text-warning shrink-0";
         const headerTitle = pa.capability ? "Review permission request" : "Review tool call";
@@ -447,15 +494,51 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         {pa.reason}
                       </p>
                     </Show>
-                    <Show when={pa.proposedRule && showScopedButtons}>
+                    <Show when={activeRule() && showScopedButtons}>
                       <div
                         data-approval-scope
-                        class="pt-1.5 border-t border-border-subtle flex items-center gap-1.5 text-2xs text-fg-muted min-w-0"
+                        class="pt-1.5 border-t border-border-subtle space-y-1.5 text-2xs text-fg-muted min-w-0"
                       >
-                        <Iconify icon="lucide:shield-check" size={12} class="text-accent shrink-0" />
-                        <span class="font-mono text-fg-secondary break-words [overflow-wrap:anywhere] min-w-0">
-                          {formatProposedRuleScope(pa.proposedRule!)}
-                        </span>
+                        <div class="flex items-center gap-1.5 min-w-0">
+                          <Iconify icon="lucide:shield-check" size={12} class="text-accent shrink-0" />
+                          <span class="font-mono text-fg-secondary break-words [overflow-wrap:anywhere] min-w-0">
+                            {formatProposedRuleScope(activeRule()!)}
+                          </span>
+                        </div>
+                        <Show when={hasMcpScopeChoice}>
+                          <div
+                            role="radiogroup"
+                            aria-label="MCP grant scope"
+                            class="inline-flex flex-wrap items-center gap-1 pt-0.5"
+                          >
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={selectedRuleScope() === "tool"}
+                              onClick={() => setSelectedRuleScope("tool")}
+                              class={`rounded-inner border px-2 py-0.5 font-mono text-2xs transition-colors cursor-pointer ${
+                                selectedRuleScope() === "tool"
+                                  ? "border-accent/40 bg-accent-subtle text-accent font-medium"
+                                  : "border-border bg-surface text-fg-muted hover:text-fg"
+                              }`}
+                            >
+                              This tool: mcp({pa.proposedRule!.pattern})
+                            </button>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={selectedRuleScope() === "server"}
+                              onClick={() => setSelectedRuleScope("server")}
+                              class={`rounded-inner border px-2 py-0.5 font-mono text-2xs transition-colors cursor-pointer ${
+                                selectedRuleScope() === "server"
+                                  ? "border-accent/40 bg-accent-subtle text-accent font-medium"
+                                  : "border-border bg-surface text-fg-muted hover:text-fg"
+                              }`}
+                            >
+                              All on server: mcp({pa.alternateRule!.pattern})
+                            </button>
+                          </div>
+                        </Show>
                       </div>
                     </Show>
                   </div>
@@ -810,6 +893,42 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   </Show>
                 </Show>
 
+                <Show when={isMcpCall && mcpMeta}>
+                  <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                    <Iconify icon="lucide:plug" size={14} class="text-accent shrink-0" />
+                    <span class="inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary shrink-0">
+                      {mcpMeta!.serverName || "mcp"}
+                    </span>
+                    <Show when={mcpMeta!.remoteToolName}>
+                      <span class="text-fg-muted" aria-hidden="true">/</span>
+                      <span class="font-mono text-xs font-medium text-fg truncate min-w-0">
+                        {mcpMeta!.remoteToolName}
+                      </span>
+                    </Show>
+                    <Show when={mcpMeta!.uri}>
+                      <span class="text-fg-muted" aria-hidden="true">·</span>
+                      <span class="font-mono text-xs text-fg truncate min-w-0">
+                        {mcpMeta!.uri}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show when={mcpArgsLines.length > 0}>
+                    <pre class={`rounded-lg border border-border bg-surface-subtle px-3 py-2 font-mono text-2xs text-fg-secondary whitespace-pre-wrap break-words ${mcpArgsExpanded() ? "max-h-72" : "max-h-36"} overflow-y-auto`}>
+                      {(mcpArgsExpanded() ? mcpArgsLines : mcpArgsLines.slice(0, 12)).join("\n")}
+                    </pre>
+                    <Show when={mcpArgsLines.length > 12}>
+                      <button
+                        type="button"
+                        aria-expanded={mcpArgsExpanded()}
+                        onClick={() => setMcpArgsExpanded((v) => !v)}
+                        class="inline-flex items-center gap-1 rounded-inner px-2 py-0.5 -ml-2 text-2xs font-medium text-fg-muted hover:text-fg hover:bg-surface-muted tabular-nums transition-colors cursor-pointer"
+                      >
+                        {mcpArgsExpanded() ? "Show fewer lines" : `+${mcpArgsLines.length - 12} more lines`}
+                      </button>
+                    </Show>
+                  </Show>
+                </Show>
+
                 <Show when={!isDedicatedTool}>
                   <div class="flex items-center gap-2 min-w-0">
                     <Show
@@ -887,7 +1006,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     data-action="approval-always"
                     data-rc-tip="Save global allow rule in Settings → Permissions"
                     aria-label="Always allow"
-                    onClick={() => props.respondApproval("always")}
+                    onClick={() =>
+                      props.respondApproval(
+                        "always",
+                        true,
+                        hasMcpScopeChoice ? selectedRuleScope() : undefined,
+                      )
+                    }
                     class="inline-flex items-center justify-center rounded-lg border border-border bg-surface px-3 py-1 min-h-7 text-xs font-medium text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                   >
                     Always allow
@@ -900,7 +1025,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     data-action="approval-session"
                     data-rc-tip="Allow matching requests in this conversation only"
                     aria-label="Allow for session"
-                    onClick={() => props.respondApproval("session")}
+                    onClick={() =>
+                      props.respondApproval(
+                        "session",
+                        false,
+                        hasMcpScopeChoice ? selectedRuleScope() : undefined,
+                      )
+                    }
                     class="inline-flex items-center justify-center rounded-lg border border-border bg-surface px-3 py-1 min-h-7 text-xs font-medium text-fg hover:border-border-strong hover:bg-surface-muted transition-colors cursor-pointer"
                   >
                     Allow for session

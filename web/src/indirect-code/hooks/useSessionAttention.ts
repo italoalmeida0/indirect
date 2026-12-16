@@ -21,6 +21,7 @@ export interface SessionAttentionOpts {
   activeSession: () => SessionSummary | null;
   draftMode: () => boolean;
   historyView: () => boolean;
+  pluginsView?: () => boolean;
   updating: () => boolean;
   isMobile: () => boolean;
   overlaySidebar?: () => boolean;
@@ -102,7 +103,7 @@ export function createSessionAttention(opts: SessionAttentionOpts) {
   function isActiveViewedSession(hostId: string, sessionId: string): boolean {
     if (!hostId || !sessionId) return false;
     if (!opts.wsOpen() || !opts.isHostOnline()) return false;
-    if (opts.draftMode() || opts.historyView() || opts.updating()) return false;
+    if (opts.draftMode() || opts.historyView() || opts.pluginsView?.() || opts.updating()) return false;
     const isDrawer = opts.overlaySidebar ? opts.overlaySidebar() : opts.isMobile();
     if (isDrawer && opts.sidebarOpen()) return false;
     if (!isViewportActive()) return false;

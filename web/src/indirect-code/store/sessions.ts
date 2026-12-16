@@ -17,6 +17,7 @@ import solidReactivityAdapter from "@signaldb/solid";
 import createIndexedDBAdapter from "@signaldb/indexeddb";
 import { SyncManager } from "@signaldb/sync";
 import type { DaemonCommand, DaemonMessage, PullCommand, PullWireMessage } from "../daemon-protocol";
+import type { WorkspaceTrustState } from "../types";
 import {
   normalizeAccessMode,
   normalizePermissionRules,
@@ -76,6 +77,96 @@ export interface RcProject {
   /** The default (home) project — present but never deletable. */
   protected?: boolean;
   collapsed?: boolean;
+  /** Workspace trust status for executable .indirect/ customizations. */
+  trustState?: WorkspaceTrustState;
+  trusted?: boolean;
+  trustReason?: string;
+}
+
+/** One mirrored installed/discovered plugin summary (lean metadata only). */
+export interface RcPlugin {
+  id: string;
+  hostId: string;
+  dir: string;
+  name: string;
+  displayName: string;
+  description: string;
+  version: string;
+  author?: string;
+  homepage?: string;
+  repository?: string;
+  license?: string;
+  keywords: string[];
+  scope: "builtin" | "global" | "workspace";
+  projectId?: string;
+  workspacePath?: string;
+  isBuiltin: boolean;
+  enabled: boolean;
+  userEnabled?: boolean;
+  manifestDisabled?: boolean;
+  status:
+    | "enabled"
+    | "disabled"
+    | "setup_needed"
+    | "auth_needed"
+    | "trust_required"
+    | "reapproval_required"
+    | "error"
+    | "warning";
+  hasLogo: boolean;
+  logoHash?: string;
+  hasReadme: boolean;
+  suggestedPrompts: string[];
+  counts: {
+    mcps: number;
+    skills: number;
+    rules: number;
+    hooks: number;
+  };
+  errorCount: number;
+  warningCount: number;
+  unsetVariableCount: number;
+  source?: string;
+  sourceRef?: string;
+  installedAt?: number;
+  updatedAt?: number;
+}
+
+/** One mirrored MCP server live summary (lean metadata + counts only). */
+export interface RcMcpServer {
+  id: string;
+  hostId: string;
+  name: string;
+  transport: "stdio" | "streamable-http";
+  scope: "global" | "workspace" | "plugin";
+  pluginDir?: string;
+  pluginName?: string;
+  projectId?: string;
+  workspacePath?: string;
+  enabled: boolean;
+  status:
+    | "connected"
+    | "initializing"
+    | "auth_needed"
+    | "setup_needed"
+    | "trust_required"
+    | "reapproval_required"
+    | "error"
+    | "disabled";
+  commandSummary?: string;
+  urlHost?: string;
+  toolCount: number;
+  eagerToolCount: number;
+  lazyToolCount: number;
+  resourceCount: number;
+  hasInstructions: boolean;
+  hasUI?: boolean;
+  authStatus: "none" | "authed" | "auth_needed";
+  oauthExpiresAt?: number;
+  unsetVariableCount: number;
+  lastError?: string;
+  lastConnectedAt?: number;
+  timeoutSeconds?: number;
 }
 
 /** Daemon configuration mirror (single doc per host). */
@@ -105,6 +196,8 @@ export interface RcHostStore {
   projects: Collection<RcProject>;
   sessions: Collection<RcSession>;
   config: Collection<RcConfig>;
+  plugins: Collection<RcPlugin>;
+  mcps: Collection<RcMcpServer>;
   /** (Re)pull everything from the daemon, if the socket is up. */
   syncAll: () => Promise<void>;
 }
@@ -277,6 +370,15 @@ export function createDataLayer(opts: {
     // Windows hosts echo `C:\work\TAP`: strip both separators so the
     // fallback name is `TAP`, not the whole path.
     const fallback = rawPath.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || rawPath || "/";
+    const rawTrust = String(p.trustState ?? p.trust_state ?? "").trim();
+    const trustState: RcProject["trustState"] =
+      rawTrust === "trusted" || rawTrust === "untrusted" || rawTrust === "reapproval_required"
+        ? rawTrust
+        : typeof p.trusted === "boolean"
+          ? p.trusted
+            ? "trusted"
+            : "untrusted"
+          : undefined;
     return {
       id: p.id,
       hostId,
@@ -286,6 +388,194 @@ export function createDataLayer(opts: {
       protected: !!p.protected,
       folderStatus: p.folderStatus,
       collapsed: !!p.collapsed,
+      ...(trustState ? { trustState } : {}),
+      ...(typeof p.trusted === "boolean" ? { trusted: p.trusted } : trustState ? { trusted: trustState === "trusted" } : {}),
+      ...(typeof (p.trustReason ?? p.trust_reason) === "string" && (p.trustReason ?? p.trust_reason)
+        ? { trustReason: String(p.trustReason ?? p.trust_reason) }
+        : {}),
+    };
+  }
+
+  function normalizePlugin(raw: any, hostId: string): RcPlugin {
+    const dir = String(raw.dir || raw.id || "").trim();
+    const name = String(raw.name || dir).trim();
+    const rawScope = String(raw.scope || "").trim();
+    const scope: RcPlugin["scope"] =
+      rawScope === "builtin" || rawScope === "workspace" ? rawScope : raw.isBuiltin || raw.is_builtin ? "builtin" : "global";
+    const workspacePath = typeof (raw.workspacePath ?? raw.workspace_path) === "string"
+      ? String(raw.workspacePath ?? raw.workspace_path)
+      : undefined;
+    const rawStatus = String(raw.status || "").trim();
+    const status: RcPlugin["status"] =
+      rawStatus === "enabled" ||
+      rawStatus === "disabled" ||
+      rawStatus === "setup_needed" ||
+      rawStatus === "auth_needed" ||
+      rawStatus === "trust_required" ||
+      rawStatus === "reapproval_required" ||
+      rawStatus === "error" ||
+      rawStatus === "warning"
+        ? rawStatus
+        : raw.enabled
+          ? "enabled"
+          : "disabled";
+    const rawAuthor = raw.author;
+    const author =
+      typeof rawAuthor === "string"
+        ? rawAuthor.trim() || undefined
+        : rawAuthor && typeof rawAuthor === "object" && typeof rawAuthor.name === "string"
+          ? rawAuthor.name.trim() || undefined
+          : undefined;
+    const rawRepo = raw.repository;
+    const repository =
+      typeof rawRepo === "string"
+        ? rawRepo.trim() || undefined
+        : rawRepo && typeof rawRepo === "object" && typeof rawRepo.url === "string"
+          ? rawRepo.url.trim() || undefined
+          : undefined;
+    const counts = raw.counts && typeof raw.counts === "object" ? raw.counts : {};
+    const prompts = Array.isArray(raw.suggestedPrompts ?? raw.suggested_prompts)
+      ? (raw.suggestedPrompts ?? raw.suggested_prompts)
+          .filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0)
+          .map((x: string) => x.trim())
+          .slice(0, 3)
+      : [];
+    const keywords = Array.isArray(raw.keywords)
+      ? raw.keywords.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0).map((x: string) => x.trim())
+      : [];
+    const id = String(raw.id || `${scope}:${workspacePath ? `${workspacePath}:` : ""}${dir}`);
+    return {
+      id,
+      hostId,
+      dir,
+      name,
+      displayName: String(raw.displayName ?? raw.display_name ?? name),
+      description: String(raw.description || ""),
+      version: String(raw.version || ""),
+      ...(author ? { author } : {}),
+      ...(typeof raw.homepage === "string" && raw.homepage ? { homepage: raw.homepage } : {}),
+      ...(repository ? { repository } : {}),
+      ...(typeof raw.license === "string" && raw.license ? { license: raw.license } : {}),
+      keywords,
+      scope,
+      ...(typeof (raw.projectId ?? raw.project_id) === "string" && (raw.projectId ?? raw.project_id)
+        ? { projectId: String(raw.projectId ?? raw.project_id) }
+        : {}),
+      ...(workspacePath ? { workspacePath } : {}),
+      isBuiltin: Boolean(raw.isBuiltin ?? raw.is_builtin ?? scope === "builtin"),
+      enabled: Boolean(raw.enabled),
+      ...(typeof (raw.userEnabled ?? raw.user_enabled) === "boolean"
+        ? { userEnabled: Boolean(raw.userEnabled ?? raw.user_enabled) }
+        : {}),
+      ...(typeof (raw.manifestDisabled ?? raw.manifest_disabled) === "boolean"
+        ? { manifestDisabled: Boolean(raw.manifestDisabled ?? raw.manifest_disabled) }
+        : {}),
+      status,
+      hasLogo: Boolean(raw.hasLogo ?? raw.has_logo),
+      ...(typeof (raw.logoHash ?? raw.logo_hash) === "string" && (raw.logoHash ?? raw.logo_hash)
+        ? { logoHash: String(raw.logoHash ?? raw.logo_hash) }
+        : {}),
+      hasReadme: Boolean(raw.hasReadme ?? raw.has_readme),
+      suggestedPrompts: prompts,
+      counts: {
+        mcps: Number(counts.mcps ?? raw.mcpCount ?? 0) || 0,
+        skills: Number(counts.skills ?? raw.skillCount ?? 0) || 0,
+        rules: Number(counts.rules ?? raw.ruleCount ?? 0) || 0,
+        hooks: Number(counts.hooks ?? raw.hookCount ?? 0) || 0,
+      },
+      errorCount: Number(raw.errorCount ?? raw.error_count ?? 0) || 0,
+      warningCount: Number(raw.warningCount ?? raw.warning_count ?? 0) || 0,
+      unsetVariableCount: Number(raw.unsetVariableCount ?? raw.unset_variable_count ?? 0) || 0,
+      ...(typeof raw.source === "string" && raw.source ? { source: raw.source } : {}),
+      ...(typeof (raw.sourceRef ?? raw.source_ref) === "string" && (raw.sourceRef ?? raw.source_ref)
+        ? { sourceRef: String(raw.sourceRef ?? raw.source_ref) }
+        : {}),
+      ...(typeof (raw.installedAt ?? raw.installed_at) === "number"
+        ? { installedAt: Number(raw.installedAt ?? raw.installed_at) }
+        : {}),
+      ...(typeof (raw.updatedAt ?? raw.updated_at) === "number"
+        ? { updatedAt: Number(raw.updatedAt ?? raw.updated_at) }
+        : {}),
+    };
+  }
+
+  function normalizeMcpServer(raw: any, hostId: string): RcMcpServer {
+    const id = String(raw.id || raw.serverId || raw.server_id || raw.name || "").trim();
+    const name = String(raw.name || raw.displayKey || raw.display_key || id).trim();
+    const rawTransport = String(raw.transport || "").trim().toLowerCase();
+    const transport: RcMcpServer["transport"] =
+      rawTransport === "streamable-http" || rawTransport === "http" ? "streamable-http" : "stdio";
+    const rawScope = String(raw.scope || "").trim().toLowerCase();
+    const scope: RcMcpServer["scope"] =
+      rawScope === "plugin" || rawScope === "workspace" ? rawScope : raw.pluginDir || raw.plugin_dir ? "plugin" : "global";
+    const rawStatus = String(raw.status || "").trim().toLowerCase();
+    const status: RcMcpServer["status"] =
+      rawStatus === "connected" ||
+      rawStatus === "initializing" ||
+      rawStatus === "auth_needed" ||
+      rawStatus === "setup_needed" ||
+      rawStatus === "trust_required" ||
+      rawStatus === "reapproval_required" ||
+      rawStatus === "error" ||
+      rawStatus === "disabled"
+        ? rawStatus
+        : raw.disabled
+          ? "disabled"
+          : "error";
+    const rawAuth = String(raw.authStatus ?? raw.auth_status ?? "").trim().toLowerCase();
+    const authStatus: RcMcpServer["authStatus"] =
+      rawAuth === "authed" || rawAuth === "auth_needed" ? rawAuth : status === "auth_needed" ? "auth_needed" : "none";
+    const enabled = typeof raw.enabled === "boolean" ? raw.enabled : !raw.disabled;
+    const toolCount = Number(raw.toolCount ?? raw.tool_count ?? 0) || 0;
+    const eagerToolCount = Number(raw.eagerToolCount ?? raw.eager_tool_count ?? raw.eagerCount ?? 0) || 0;
+    const lazyToolCount =
+      Number(raw.lazyToolCount ?? raw.lazy_tool_count ?? raw.lazyCount ?? Math.max(0, toolCount - eagerToolCount)) || 0;
+    return {
+      id,
+      hostId,
+      name,
+      transport,
+      scope,
+      ...(typeof (raw.pluginDir ?? raw.plugin_dir) === "string" && (raw.pluginDir ?? raw.plugin_dir)
+        ? { pluginDir: String(raw.pluginDir ?? raw.plugin_dir) }
+        : {}),
+      ...(typeof (raw.pluginName ?? raw.plugin_name) === "string" && (raw.pluginName ?? raw.plugin_name)
+        ? { pluginName: String(raw.pluginName ?? raw.plugin_name) }
+        : {}),
+      ...(typeof (raw.projectId ?? raw.project_id) === "string" && (raw.projectId ?? raw.project_id)
+        ? { projectId: String(raw.projectId ?? raw.project_id) }
+        : {}),
+      ...(typeof (raw.workspacePath ?? raw.workspace_path) === "string" && (raw.workspacePath ?? raw.workspace_path)
+        ? { workspacePath: String(raw.workspacePath ?? raw.workspace_path) }
+        : {}),
+      enabled,
+      status,
+      ...(typeof (raw.commandSummary ?? raw.command_summary) === "string" && (raw.commandSummary ?? raw.command_summary)
+        ? { commandSummary: String(raw.commandSummary ?? raw.command_summary) }
+        : {}),
+      ...(typeof (raw.urlHost ?? raw.url_host) === "string" && (raw.urlHost ?? raw.url_host)
+        ? { urlHost: String(raw.urlHost ?? raw.url_host) }
+        : {}),
+      toolCount,
+      eagerToolCount,
+      lazyToolCount,
+      resourceCount: Number(raw.resourceCount ?? raw.resource_count ?? 0) || 0,
+      hasInstructions: Boolean(raw.hasInstructions ?? raw.has_instructions),
+      ...(typeof (raw.hasUI ?? raw.has_ui) === "boolean" ? { hasUI: Boolean(raw.hasUI ?? raw.has_ui) } : {}),
+      authStatus,
+      ...(typeof (raw.oauthExpiresAt ?? raw.oauth_expires_at) === "number"
+        ? { oauthExpiresAt: Number(raw.oauthExpiresAt ?? raw.oauth_expires_at) }
+        : {}),
+      unsetVariableCount: Number(raw.unsetVariableCount ?? raw.unset_variable_count ?? 0) || 0,
+      ...(typeof (raw.lastError ?? raw.last_error ?? raw.error) === "string" && (raw.lastError ?? raw.last_error ?? raw.error)
+        ? { lastError: String(raw.lastError ?? raw.last_error ?? raw.error) }
+        : {}),
+      ...(typeof (raw.lastConnectedAt ?? raw.last_connected_at) === "number"
+        ? { lastConnectedAt: Number(raw.lastConnectedAt ?? raw.last_connected_at) }
+        : {}),
+      ...(typeof (raw.timeoutSeconds ?? raw.timeout_seconds) === "number"
+        ? { timeoutSeconds: Number(raw.timeoutSeconds ?? raw.timeout_seconds) }
+        : {}),
     };
   }
 
@@ -317,6 +607,8 @@ export function createDataLayer(opts: {
     const projects = mk<RcProject>("projects");
     const sessions = mk<RcSession>("sessions");
     const config = mk<RcConfig>("config");
+    const plugins = mk<RcPlugin>("plugins");
+    const mcps = mk<RcMcpServer>("mcps");
 
     const mgr = new SyncManager<{ name: string }>({
       id: `rc-${hostId}`,
@@ -325,8 +617,23 @@ export function createDataLayer(opts: {
         createIndexedDBAdapter(`rc:${hostId}:sync:${syncId}`),
       onError: (o, e) => console.warn(`[rc-sync] ${o?.name}:`, e),
       pull: async ({ name }) => {
-        const resp = await request(hostId, { type: "pull", collection: name });
+        let resp: any;
+        try {
+          resp = await request(hostId, { type: "pull", collection: name });
+        } catch (err) {
+          // Older daemons do not recognize "plugins" or "mcps" pull collections:
+          // degrade gracefully to empty collections without breaking syncAll().
+          if (
+            (name === "plugins" || name === "mcps") &&
+            err instanceof Error &&
+            /unknown|unsupported|not supported|invalid collection/i.test(err.message)
+          ) {
+            return { items: [] };
+          }
+          throw err;
+        }
         if (!Array.isArray(resp?.items)) {
+          if (name === "plugins" || name === "mcps") return { items: [] };
           throw new Error(`pull '${name}' returned no items`);
         }
         const raw = resp.items;
@@ -335,6 +642,12 @@ export function createDataLayer(opts: {
         }
         if (name === "sessions") {
           return { items: raw.map((s: any) => normalizeSession(s, hostId)) };
+        }
+        if (name === "plugins") {
+          return { items: raw.map((p: any) => normalizePlugin(p, hostId)) };
+        }
+        if (name === "mcps") {
+          return { items: raw.map((m: any) => normalizeMcpServer(m, hostId)) };
         }
         return { items: raw.map((c: any) => normalizeConfig(c, hostId)) };
       },
@@ -360,17 +673,21 @@ export function createDataLayer(opts: {
     mgr.addCollection(projects, { name: "projects" });
     mgr.addCollection(sessions, { name: "sessions" });
     mgr.addCollection(config, { name: "config" });
+    mgr.addCollection(plugins, { name: "plugins" });
+    mgr.addCollection(mcps, { name: "mcps" });
 
     const api: RcHostStore = {
       projects,
       sessions,
       config,
+      plugins,
+      mcps,
       syncAll: () => {
         if (!opts.isOpen()) return Promise.resolve();
         return mgr.syncAll();
       },
     };
-    stores.set(hostId, { api, mgr, cols: [projects, sessions, config] });
+    stores.set(hostId, { api, mgr, cols: [projects, sessions, config, plugins, mcps] });
     return api;
   }
 

@@ -38,6 +38,10 @@ export const DAEMON_BUILTIN_TOOLS = [
   "finish_entire_request",
   "session_history",
   "explore",
+  "call_mcp_tool",
+  "list_resources",
+  "read_resource",
+  "mcp_tool_schema",
 ] as const;
 
 const DAEMON_BUILTIN_SET: ReadonlySet<string> = new Set<string>(DAEMON_BUILTIN_TOOLS);

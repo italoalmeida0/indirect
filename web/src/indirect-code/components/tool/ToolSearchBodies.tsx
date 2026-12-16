@@ -7,6 +7,7 @@ import { FileIcon } from "../../presentation";
 import { extractArrivalSpillInfo, formatSpillBytes, type ArrivalSpillInfo } from "../../utils/contextTools";
 import { parseGlobList, parseInspectTree } from "../../utils/toolTrees";
 import { isDaemonBuiltinTool } from "../../utils/tools";
+import { isMcpToolName } from "../../utils/mcpTools";
 import { bgJobSummary, conciseBgSummary } from "../../transcript";
 import type { ToolPartProps } from "./toolUnitModel";
 
@@ -871,7 +872,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
             );
           })()}
         </Show>
-        <Show when={!isDaemonBuiltinTool(props.m.name())}>
+        <Show when={!isDaemonBuiltinTool(props.m.name()) && !isMcpToolName(props.m.name())}>
           {(() => {
             const mcpOut = () =>
               props.m.isDetachedBg()

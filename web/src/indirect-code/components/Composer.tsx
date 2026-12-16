@@ -73,7 +73,7 @@ export function Composer() {
   return (
 <>
 
-<Show when={!ui.historyView()}>
+<Show when={!ui.historyView() && !ui.pluginsView?.()}>
 <div class={wrapperClass()} data-composer-shell>
   <ScrollOverlays />
   <div class={`w-full ${ui.convWidthClass?.() ?? "max-w-3xl"} mx-auto my-auto shrink-0`}>

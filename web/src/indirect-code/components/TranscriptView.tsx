@@ -1,5 +1,5 @@
 import { MentionMenu } from "./MentionMenu";
-import { batch, createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
 import { reducedMotion } from "../../ds/motion/reduced";
@@ -9,6 +9,7 @@ import { elapsedLabel, messageText } from "../utils/format";
 import type { TranscriptRenderCtx } from "./TranscriptBlocks";
 import { AssistantTurnContent } from "./TranscriptBlocks";
 import { HistoryView } from "./HistoryView";
+import { PluginsView } from "./plugins/PluginsView";
 import { ApprovalCard } from "./ApprovalCard";
 import { QuestionPanel } from "./QuestionModal";
 import { QueueCard } from "./QueueCard";
@@ -195,7 +196,7 @@ export function TranscriptView() {
   let stickyFrame = 0;
 
   const syncStickyPrompt = () => {
-    if (!scrollEl || ui.historyView() || s.draftMode()) {
+    if (!scrollEl || ui.historyView() || ui.pluginsView?.() || s.draftMode()) {
       setStuckTurnId(null);
       setStickyPushY(0);
       return;
@@ -255,7 +256,7 @@ export function TranscriptView() {
     t.editingMsgIdx();
     ui.convWidthClass();
     s.activeSessionId();
-    const hidden = ui.historyView() || s.draftMode();
+    const hidden = ui.historyView() || ui.pluginsView?.() || s.draftMode();
     if (hidden) {
       setStuckTurnId(null);
       setStickyPushY(0);
@@ -570,29 +571,8 @@ export function TranscriptView() {
 
 
 {/* Chat Stream Viewport */}
-<Show
-  when={!ui.historyView()}
+<Switch
   fallback={
-    <HistoryView
-      sessionFilter={s.sessionFilter}
-      setSessionFilter={s.setSessionFilter}
-      queueDaemonSearch={s.queueDaemonSearch}
-      searchResults={s.searchResults}
-      setSearchResults={s.setSearchResults}
-      setHistoryView={ui.setHistoryView}
-      selectSession={s.selectSession}
-      sessions={s.sessions}
-      matchQuery={s.matchQuery}
-      matchedByCwd={s.matchedByCwd}
-      sortedSessions={s.sortedSessions}
-      isMobile={ui.isMobile}
-      isSessionUnread={s.isSessionUnread}
-      sessionAttentionLabel={s.sessionAttentionLabel}
-      activeSessionId={s.activeSessionId}
-      sessionStatus={t.sessionStatus}
-    />
-  }
->
 <Show when={!s.draftMode()}>
 <div
   ref={(el) => {
@@ -770,7 +750,32 @@ export function TranscriptView() {
 </div>
 </div>
 </Show>
-</Show>
+  }
+>
+  <Match when={ui.historyView()}>
+    <HistoryView
+      sessionFilter={s.sessionFilter}
+      setSessionFilter={s.setSessionFilter}
+      queueDaemonSearch={s.queueDaemonSearch}
+      searchResults={s.searchResults}
+      setSearchResults={s.setSearchResults}
+      setHistoryView={ui.setHistoryView}
+      selectSession={s.selectSession}
+      sessions={s.sessions}
+      matchQuery={s.matchQuery}
+      matchedByCwd={s.matchedByCwd}
+      sortedSessions={s.sortedSessions}
+      isMobile={ui.isMobile}
+      isSessionUnread={s.isSessionUnread}
+      sessionAttentionLabel={s.sessionAttentionLabel}
+      activeSessionId={s.activeSessionId}
+      sessionStatus={t.sessionStatus}
+    />
+  </Match>
+  <Match when={ui.pluginsView?.()}>
+    <PluginsView />
+  </Match>
+</Switch>
 </>
   );
 }

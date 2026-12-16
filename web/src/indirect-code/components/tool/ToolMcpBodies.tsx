@@ -1,0 +1,260 @@
+import { For, Show, useContext } from "solid-js";
+import { Icon as Iconify } from "../../../components/icon";
+import { CopyButton } from "../../../ds/components/tabs";
+import { press } from "../../../ds/motion/press";
+import { UICtx } from "../../ctx";
+import { isMcpToolName, parseMcpCallMeta, parseMcpResourcesList } from "../../utils/mcpTools";
+import { CodeBlock } from "../CodeBlock";
+import type { ToolPartProps } from "./toolUnitModel";
+
+function looksLikeJson(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (!(s.startsWith("{") && s.endsWith("}")) && !(s.startsWith("[") && s.endsWith("]"))) {
+    return false;
+  }
+  try {
+    JSON.parse(s);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function ToolMcpBodies(props: ToolPartProps) {
+  const ui = useContext(UICtx);
+  const name = () => props.m.name();
+  const isMcp = () => isMcpToolName(name());
+  const details = () => props.u.result?.toolDetails as Record<string, unknown> | undefined;
+  const meta = () => parseMcpCallMeta(name(), props.m.args(), details());
+
+  const formattedInputArgs = () => {
+    const obj = meta().argumentsObj;
+    if (obj === undefined || obj === null) return "";
+    if (typeof obj === "string") return obj.trim();
+    if (typeof obj === "object" && Object.keys(obj as Record<string, unknown>).length === 0) {
+      return "";
+    }
+    try {
+      return JSON.stringify(obj, null, 2);
+    } catch {
+      return String(obj);
+    }
+  };
+
+  const outputText = () =>
+    props.m.isDetachedBg()
+      ? props.m.bgDisplayOutput()
+      : props.m.output() || props.m.prog() || "";
+
+  const resources = () =>
+    meta().kind === "list_resources" && !props.u.result?.isError
+      ? parseMcpResourcesList(outputText(), details())
+      : [];
+
+  const images = () => {
+    const raw = details()?.images;
+    if (!Array.isArray(raw)) return [] as Array<{ mime: string; dataUrl: string }>;
+    const out: Array<{ mime: string; dataUrl: string }> = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const mime = String(rec.mimeType ?? rec.mime_type ?? rec.mime ?? "").toLowerCase();
+      const data = typeof rec.data === "string" ? rec.data.trim() : "";
+      if (data && /^image\/(?:png|jpeg|jpg|webp|gif)$/.test(mime)) {
+        out.push({ mime, dataUrl: `data:${mime};base64,${data}` });
+      }
+    }
+    return out;
+  };
+
+  const isJsonOutput = () => looksLikeJson(outputText());
+  const isAuthError = () =>
+    Boolean(props.u.result?.isError && (meta().authNeeded || /auth_needed|unauthorized|sign in/i.test(outputText())));
+
+  return (
+    <Show
+      when={
+        props.m.name() === "call_mcp_tool" ||
+        props.m.name() === "list_resources" ||
+        props.m.name() === "read_resource" ||
+        props.m.name() === "mcp_tool_schema" ||
+        isMcp()
+      }
+    >
+      <div class="w-full min-w-0 divide-y divide-border-subtle">
+        {/* Compact server/tool metadata strip */}
+        <div class="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface text-2xs">
+          <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+            <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-fg-secondary shrink-0">
+              <Iconify icon="lucide:plug" size={10} class="text-fg-muted shrink-0" />
+              <span>{meta().serverName || "mcp"}</span>
+            </span>
+            <Show when={meta().remoteToolName}>
+              <span class="text-fg-muted" aria-hidden="true">/</span>
+              <span class="font-mono font-medium text-fg truncate">
+                {meta().remoteToolName}
+              </span>
+            </Show>
+            <Show when={meta().uri}>
+              <span class="text-fg-muted" aria-hidden="true">·</span>
+              <span class="font-mono text-fg-secondary truncate">
+                {meta().uri}
+              </span>
+            </Show>
+          </div>
+          <Show when={outputText().trim().length > 0}>
+            <CopyButton value={outputText} size="xs" label="Copy MCP output" />
+          </Show>
+        </div>
+
+        {/* Collapsible input arguments */}
+        <Show when={formattedInputArgs().length > 0}>
+          <details class="group bg-surface-subtle/60">
+            <summary class="list-none [&::-webkit-details-marker]:hidden px-3 py-1.5 flex items-center gap-1.5 text-2xs text-fg-muted hover:text-fg-secondary cursor-pointer select-none">
+              <Iconify
+                icon="lucide:chevron-right"
+                size={11}
+                class="shrink-0 transition-transform duration-150 group-open:rotate-90"
+              />
+              <span>Arguments</span>
+            </summary>
+            <div class="border-t border-border-subtle">
+              <CodeBlock
+                embedded
+                text={formattedInputArgs()}
+                language="json"
+                wrap={false}
+                scrollKey={`${props.m.key()}:args`}
+              />
+            </div>
+          </details>
+        </Show>
+
+        {/* Arrival spillover banner (> 10 KiB written to brain/) */}
+        <Show when={props.m.spill().spilled && !props.m.bgRunning()}>
+          <div class="flex items-center gap-2 px-3 py-1.5 bg-surface text-2xs text-fg-secondary">
+            <Iconify icon="lucide:file-text" size={12} class="text-accent shrink-0" />
+            <span class="min-w-0 truncate">
+              Full MCP output saved to{" "}
+              <code class="font-mono text-fg">
+                {props.m.spill().fullPath || props.m.spill().fileName || "brain log"}
+              </code>
+            </span>
+          </div>
+        </Show>
+
+        {/* Auth-needed quick action */}
+        <Show when={isAuthError() && meta().serverName && ui?.openPluginsView}>
+          <div class="flex items-center justify-between gap-2 px-3 py-2 bg-warning-subtle text-xs">
+            <span class="inline-flex items-center gap-1.5 text-fg min-w-0">
+              <Iconify icon="lucide:key-round" size={13} class="text-warning shrink-0" />
+              <span class="truncate">Server {meta().serverName} requires authentication.</span>
+            </span>
+            <button
+              type="button"
+              ref={press}
+              onClick={() =>
+                ui?.openPluginsView?.({
+                  tab: "mcps",
+                  mcpServerId: meta().serverName,
+                })
+              }
+              class="shrink-0 inline-flex items-center gap-1 rounded-control bg-fg text-background px-2.5 py-1 text-2xs font-medium hover:opacity-90 cursor-pointer"
+            >
+              <span>Authenticate {meta().serverName}</span>
+            </button>
+          </div>
+        </Show>
+
+        {/* Structured list_resources output */}
+        <Show when={resources().length > 0}>
+          <div class="divide-y divide-border-subtle bg-surface">
+            <For each={resources()}>
+              {(res) => (
+                <div class="px-3 py-2 text-2xs space-y-0.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono text-fg truncate">{res.uri}</span>
+                    <Show when={res.mimeType}>
+                      <span class="shrink-0 rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-fg-muted">
+                        {res.mimeType}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show when={res.name && res.name !== res.uri}>
+                    <p class="text-fg-secondary font-medium">{res.name}</p>
+                  </Show>
+                  <Show when={res.description}>
+                    <p class="text-fg-muted">{res.description}</p>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        {/* Embedded image blocks */}
+        <Show when={images().length > 0}>
+          <div class="flex flex-wrap gap-2 p-3 bg-surface">
+            <For each={images()}>
+              {(img) => (
+                <img
+                  src={img.dataUrl}
+                  alt="MCP tool image output"
+                  class="max-h-56 rounded-lg border border-border object-contain bg-surface-subtle"
+                />
+              )}
+            </For>
+          </div>
+        </Show>
+
+        {/* Main output or status fallback */}
+        <Show when={resources().length === 0}>
+          <Show
+            when={outputText().trim().length > 0}
+            fallback={
+              <div
+                class={`px-3 py-2 text-2xs ${
+                  props.u.result?.isError
+                    ? "bg-danger-subtle text-danger font-mono whitespace-pre-wrap break-words"
+                    : "text-fg-muted"
+                }`}
+              >
+                {props.ctx.pendingApproval()?.callId === props.u.call?.toolId
+                  ? "Waiting for approval…"
+                  : props.m.bgRunning()
+                    ? "Running in background…"
+                    : !props.u.result
+                      ? props.active
+                        ? "Running…"
+                        : "MCP call did not complete."
+                      : props.u.result.isError
+                        ? String(props.m.mergedEnv()?.error || "MCP call failed.")
+                        : String(props.m.mergedEnv()?.info || "Completed (no output).")}
+              </div>
+            }
+          >
+            <Show
+              when={!props.u.result?.isError}
+              fallback={
+                <div class="px-3 py-2 bg-danger-subtle text-danger font-mono text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                  {outputText()}
+                </div>
+              }
+            >
+              <CodeBlock
+                embedded
+                follow={() => props.m.open() && props.running}
+                text={outputText()}
+                language={isJsonOutput() ? "json" : undefined}
+                plain={!isJsonOutput()}
+                wrap={false}
+                scrollKey={props.m.key()}
+              />
+            </Show>
+          </Show>
+        </Show>
+      </div>
+    </Show>
+  );
+}

@@ -18,6 +18,7 @@ import {
 } from "../utils/settingsValidation";
 import { createAttachmentDraft } from "./useAttachmentDraft";
 import type { Transcript } from "./useTranscript";
+import type { PluginsRouteState } from "../types";
 
 interface AcceptedReply {
   queued: boolean;
@@ -55,6 +56,8 @@ export function createComposer(opts: {
     setEffort: (v: string) => void;
     /** Opens the Mode & Skills picker (/skills). */
     setModeMenuOpen: (open: boolean) => void;
+    /** Opens the Plugins & MCP page (/plugins, /mcp). */
+    openPluginsView?: (route?: Partial<PluginsRouteState>) => void;
   };
   /** /clear: the page opens a fresh draft. */
   onClearConversation: () => void;
@@ -364,8 +367,19 @@ export function createComposer(opts: {
         // /skills command, so sending it down would start a model turn.
         opts.o.setModeMenuOpen(true);
         return true;
+      case "/plugins":
+        if (opts.o.openPluginsView) {
+          opts.o.openPluginsView({ tab: "plugins" });
+        } else {
+          opts.toast("Plugins page is unavailable", "err");
+        }
+        return true;
       case "/mcp":
-        opts.toast("MCP servers are not supported by this host", "err");
+        if (opts.o.openPluginsView) {
+          opts.o.openPluginsView({ tab: "mcps" });
+        } else {
+          opts.toast("MCP servers page is unavailable", "err");
+        }
         return true;
       default:
         return false;

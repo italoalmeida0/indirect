@@ -1,8 +1,9 @@
 export type MidTurnDelivery = "queue" | "steer" | "interrupt";
 export type AccessMode = "ask" | "auto" | "full";
-export type PermissionEffect = "allow" | "deny";
-export type PermissionCapability = "exec" | "fs_read" | "fs_write" | "net" | "tool";
+export type PermissionEffect = "allow" | "ask" | "deny";
+export type PermissionCapability = "exec" | "fs_read" | "fs_write" | "net" | "tool" | "mcp";
 export type ApprovalDecision = "once" | "session" | "always" | "deny";
+export type ApprovalRuleScope = "tool" | "server";
 
 export interface PermissionRule {
   id: string;
@@ -48,7 +49,9 @@ export function resolveDefaultAccess(
 }
 
 export function normalizePermissionEffect(value: unknown): PermissionEffect {
-  return value === "deny" ? "deny" : "allow";
+  if (value === "deny") return "deny";
+  if (value === "ask") return "ask";
+  return "allow";
 }
 
 export function normalizePermissionCapability(
@@ -59,7 +62,8 @@ export function normalizePermissionCapability(
     value === "fs_read" ||
     value === "fs_write" ||
     value === "net" ||
-    value === "tool"
+    value === "tool" ||
+    value === "mcp"
   ) {
     return value;
   }

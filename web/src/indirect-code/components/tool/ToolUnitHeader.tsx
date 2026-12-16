@@ -5,6 +5,7 @@ import { createShimmerStyle } from "../../../ds/motion/shimmer";
 import { absoluteRemotePath, collapseCwd } from "../../paths";
 import { bgJobSummary, conciseBgSummary, decapitalizeToolTarget } from "../../transcript";
 import { latestExploreProgress } from "../../utils/contextTools";
+import { isMcpToolName } from "../../utils/mcpTools";
 import { ShellCmd } from "../CodeBlock";
 import { FileIcon } from "../../presentation";
 import type { ToolPartProps } from "./toolUnitModel";
@@ -12,7 +13,7 @@ import type { ToolPartProps } from "./toolUnitModel";
 export function ToolUnitHeader(props: ToolPartProps) {
   const targetPath = () => {
     const n = props.m.name();
-    if (n.startsWith("mcp__")) return "";
+    if (isMcpToolName(n)) return "";
     const a = props.m.args();
     if (a.path) return String(a.path);
     if (a.file) return String(a.file);
@@ -54,7 +55,8 @@ export function ToolUnitHeader(props: ToolPartProps) {
       n === "widget_set" ||
       n === "widget_edit" ||
       n === "widget_read" ||
-      n === "widget_lint"
+      n === "widget_lint" ||
+      isMcpToolName(n)
     );
   };
 

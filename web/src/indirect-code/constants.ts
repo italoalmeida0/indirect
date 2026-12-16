@@ -48,6 +48,16 @@ export const SLASH_COMMANDS = [
     args: "",
   },
   {
+    cmd: "/plugins",
+    desc: "Open the Plugins and MCP servers manager",
+    args: "",
+  },
+  {
+    cmd: "/mcp",
+    desc: "Open MCP servers status, tools, and authentication",
+    args: "",
+  },
+  {
     cmd: "/clear",
     desc: "Start a fresh blank session (history is kept)",
     args: "",

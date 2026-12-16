@@ -1,10 +1,10 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show, useContext } from "solid-js";
 import { handleBackToGatewayClick } from "../../route-nav";
 import { Icon as Iconify } from "../../components/icon";
 import { SegmentedControl } from "../../ds/components/segmented";
 import { press } from "../../ds/motion/press";
 import { copyWithToast, Kbd } from "../../ui";
-import { useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { PluginsCtx, useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
 import { SessionRow, type SessionRowCtx } from "./SessionSidebar";
 import { FloatMenu } from "./FloatMenu";
 import { HostCard } from "./HostCard";
@@ -48,6 +48,7 @@ export function WorkspaceSidebar() {
   const t = useTranscriptCtx();
   const m = useModal();
   const ui = useUI();
+  const plugins = useContext(PluginsCtx);
   const [narrowViewport, setNarrowViewport] = createSignal(
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? Boolean(window.matchMedia("(max-width: 767.98px)")?.matches)
@@ -118,6 +119,7 @@ export function WorkspaceSidebar() {
     toggleSessionSelect: s.toggleSessionSelect,
     selectSession: s.selectSession,
     setHistoryView: ui.setHistoryView,
+    setPluginsView: ui.setPluginsView,
     closeSidebarOnMobile: ui.closeSidebarOnMobile,
     togglePin: s.togglePin,
     deleteSession: (id, e) => void s.deleteSession(id, e),
@@ -222,7 +224,7 @@ export function WorkspaceSidebar() {
         ui.closeSidebarOnMobile();
       }}
       class={`rc-nav-row text-left cursor-pointer ${
-        s.draftMode?.() && !ui.historyView?.()
+        s.draftMode?.() && !ui.historyView?.() && !ui.pluginsView?.()
           ? "bg-surface-strong/70 font-medium text-fg"
           : "text-fg-secondary hover:text-fg hover:bg-surface-muted/75"
       }`}
@@ -251,6 +253,56 @@ export function WorkspaceSidebar() {
       <span class="min-w-0 flex-1 truncate">Conversation history</span>
       <Show when={!overlaySidebar()}>
         <Kbd class="shrink-0">{shortcutLabel}</Kbd>
+      </Show>
+    </button>
+    <button
+      type="button"
+      ref={press}
+      data-nav="plugins"
+      aria-current={ui.pluginsView?.() ? "page" : undefined}
+      aria-label={
+        plugins && plugins.attentionTone() !== "none"
+          ? `Plugins (${plugins.attentionLabel()})`
+          : "Plugins"
+      }
+      data-rc-tip={
+        plugins && plugins.attentionTone() !== "none"
+          ? plugins.attentionLabel()
+          : undefined
+      }
+      onClick={() => {
+        ui.openPluginsView?.();
+        ui.closeSidebarOnMobile();
+      }}
+      class={`rc-nav-row text-left cursor-pointer ${
+        ui.pluginsView?.()
+          ? "bg-surface-strong/70 font-medium text-fg"
+          : "text-fg-secondary hover:text-fg hover:bg-surface-muted/75"
+      }`}
+    >
+      <span aria-hidden="true" class="rc-nav-icon text-fg-muted">
+        <Iconify icon="lucide:puzzle" size={14} />
+      </span>
+      <span class="min-w-0 flex-1 truncate">Plugins</span>
+      <Show when={plugins && plugins.attentionTone() === "danger"}>
+        <UnreadDot size="sm" tone="danger" label={plugins!.attentionLabel()} />
+      </Show>
+      <Show when={plugins && plugins.attentionTone() === "warning"}>
+        <UnreadDot size="sm" tone="warning" label={plugins!.attentionLabel()} />
+      </Show>
+      <Show when={plugins && plugins.attentionTone() === "initializing"}>
+        <RadialSpokeSpinner size={12} class="text-fg-muted" />
+      </Show>
+      <Show
+        when={
+          plugins &&
+          plugins.attentionTone() === "none" &&
+          plugins.activeCount() > 0
+        }
+      >
+        <span class="shrink-0 font-mono text-2xs text-fg-muted tabular-nums">
+          {plugins!.activeCount()}
+        </span>
       </Show>
     </button>
   </nav>

@@ -1,7 +1,8 @@
-import type { RcProject, RcSession } from "./store/sessions";
+import type { RcMcpServer, RcPlugin, RcProject, RcSession } from "./store/sessions";
 import type {
   AccessMode,
   ApprovalDecision,
+  ApprovalRuleScope,
   MidTurnDelivery,
   PermissionCapability,
   PermissionEffect,
@@ -11,6 +12,7 @@ import type {
 export type {
   AccessMode,
   ApprovalDecision,
+  ApprovalRuleScope,
   PermissionCapability,
   PermissionEffect,
   PermissionRule,
@@ -20,9 +22,11 @@ export type {
  * Interfaces
  */
 
-/** Mirrored daemon data comes from the SignalDB layer (RcSession/RcProject). */
+/** Mirrored daemon data comes from the SignalDB layer (RcSession/RcProject/RcPlugin/RcMcpServer). */
 export type SessionSummary = RcSession;
 export type Project = RcProject;
+export type PluginSummary = RcPlugin;
+export type McpServerSummary = RcMcpServer;
 
 export interface ContentBlock {
   type: "text" | "tool_call" | "tool_result" | "reasoning" | "image";
@@ -169,6 +173,7 @@ export interface PendingApproval {
   risk?: "low" | "medium" | "high";
   accessMode?: "ask" | "auto";
   proposedRule?: PermissionRule;
+  alternateRule?: PermissionRule;
   canAllowSession?: boolean;
   canAllowAlways?: boolean;
 }
@@ -210,6 +215,199 @@ export interface SkillConfig {
   requiresAny?: string[];
   /** Optional extra capability/parent identities this skill satisfies when active. */
   provides?: string[];
+  /** Plugin provenance metadata when contributed by an enabled plugin. */
+  pluginDir?: string;
+  pluginName?: string;
+  pluginDisplayName?: string;
+  source?: "builtin" | "global" | "workspace" | "plugin";
+  disableSlashCommand?: boolean;
+  disableModelInvocation?: boolean;
+}
+
+export type PluginScope = "builtin" | "global" | "workspace";
+
+export type PluginStatus =
+  | "enabled"
+  | "disabled"
+  | "setup_needed"
+  | "auth_needed"
+  | "trust_required"
+  | "reapproval_required"
+  | "error"
+  | "warning";
+
+export type McpServerStatus =
+  | "connected"
+  | "initializing"
+  | "auth_needed"
+  | "setup_needed"
+  | "trust_required"
+  | "reapproval_required"
+  | "error"
+  | "disabled";
+
+export type McpAuthStatus = "none" | "authed" | "auth_needed";
+
+export type WorkspaceTrustState = "trusted" | "untrusted" | "reapproval_required";
+
+export interface ValidationFinding {
+  severity: "error" | "warning" | "note";
+  code?: string;
+  file?: string;
+  message: string;
+}
+
+export interface PluginVariableSpec {
+  name: string;
+  title?: string;
+  description?: string;
+  link?: string;
+  configured: boolean;
+  serverName?: string;
+}
+
+export interface PluginSkillDetail {
+  name: string;
+  description?: string;
+  usable?: string;
+  mode?: string;
+  approvalMode?: string;
+  body?: string;
+  file?: string;
+  disableSlashCommand?: boolean;
+  disableModelInvocation?: boolean;
+}
+
+export interface PluginRuleDetail {
+  file: string;
+  trigger?: string;
+  globs?: string;
+  description?: string;
+  bytes?: number;
+  content?: string;
+}
+
+export interface PluginHookDetail {
+  event: string;
+  matcher?: string;
+  command: string;
+  timeout?: number;
+  phaseNote?: string;
+}
+
+export interface PluginMcpSummary {
+  serverId: string;
+  serverKey: string;
+  transport: "stdio" | "streamable-http";
+  status: McpServerStatus;
+  authStatus: McpAuthStatus;
+  enabled: boolean;
+  toolCount: number;
+  eagerToolCount: number;
+  lazyToolCount: number;
+  variables: PluginVariableSpec[];
+  lastError?: string;
+}
+
+export interface PluginDetail {
+  dir: string;
+  name: string;
+  displayName: string;
+  description: string;
+  version: string;
+  author?: string;
+  authorUrl?: string;
+  homepage?: string;
+  repository?: string;
+  license?: string;
+  keywords: string[];
+  scope: PluginScope;
+  workspacePath?: string;
+  installPath?: string;
+  dataPath?: string;
+  isBuiltin: boolean;
+  enabled: boolean;
+  status: PluginStatus;
+  suggestedPrompts: string[];
+  readme?: string;
+  findings: ValidationFinding[];
+  variables: PluginVariableSpec[];
+  mcpServers: PluginMcpSummary[];
+  skills: PluginSkillDetail[];
+  rules: PluginRuleDetail[];
+  hooks: PluginHookDetail[];
+}
+
+export interface McpToolSpec {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  enabled: boolean;
+  eager: boolean;
+  background?: "off" | "always";
+  hasUI?: boolean;
+  appOnly?: boolean;
+}
+
+export interface McpResourceSpec {
+  uri: string;
+  name?: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpConfigKeyValue {
+  key: string;
+  value?: string;
+  isSecret: boolean;
+  configured: boolean;
+}
+
+export interface McpServerDetail {
+  id: string;
+  name: string;
+  transport: "stdio" | "streamable-http";
+  scope: "global" | "workspace" | "plugin";
+  pluginDir?: string;
+  pluginName?: string;
+  workspacePath?: string;
+  enabled: boolean;
+  status: McpServerStatus;
+  authStatus: McpAuthStatus;
+  oauthExpiresAt?: number;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: McpConfigKeyValue[];
+  url?: string;
+  headers?: McpConfigKeyValue[];
+  oauthClientId?: string;
+  hasOauthClientSecret?: boolean;
+  timeoutSeconds?: number;
+  instructions?: string;
+  tools: McpToolSpec[];
+  resources: McpResourceSpec[];
+  variables: PluginVariableSpec[];
+  stderrTail: string[];
+  lastError?: string;
+  lastConnectedAt?: number;
+  connectLatencyMs?: number;
+}
+
+export interface PluginsRouteState {
+  tab: "plugins" | "mcps" | "add";
+  addKind?: "plugin" | "mcp";
+  pluginDir?: string;
+  pluginScope?: PluginScope;
+  pluginWorkspacePath?: string;
+  mcpServerId?: string;
+  scrollToVariables?: boolean;
+  backToPlugin?: {
+    dir: string;
+    scope: PluginScope;
+    workspacePath?: string;
+    displayName: string;
+  };
 }
 
 export interface ToolUnit {

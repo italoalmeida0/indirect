@@ -40,7 +40,7 @@ import type {
 } from "../daemon-protocol";
 import type { SessionContext } from "../context";
 import type {
-  ApprovalDecision, ChatMessage, CompactionState, PendingApproval, PermissionCapability, RenderBlock, SessionUsage, ToolUnit,
+  ApprovalDecision, ApprovalRuleScope, ChatMessage, CompactionState, PendingApproval, PermissionCapability, RenderBlock, SessionUsage, ToolUnit,
 } from "../types";
 import { normalizePermissionRule } from "../utils/settingsValidation";
 import { createAttachmentDraft } from "./useAttachmentDraft";
@@ -63,7 +63,8 @@ function normalizePendingApproval(raw: any): PendingApproval | null {
     rawCap === "fs_read" ||
     rawCap === "fs_write" ||
     rawCap === "net" ||
-    rawCap === "tool"
+    rawCap === "tool" ||
+    rawCap === "mcp"
       ? rawCap
       : undefined;
   const rawRisk = String(raw.risk ?? "").trim().toLowerCase();
@@ -78,6 +79,8 @@ function normalizePendingApproval(raw: any): PendingApproval | null {
     rawAccess === "ask" || rawAccess === "auto" ? rawAccess : undefined;
   const proposedRule =
     normalizePermissionRule(raw.proposedRule ?? raw.proposed_rule) ?? undefined;
+  const alternateRule =
+    normalizePermissionRule(raw.alternateRule ?? raw.alternate_rule) ?? undefined;
   const rawAllowSession = raw.canAllowSession ?? raw.can_allow_session;
   const rawAllowAlways = raw.canAllowAlways ?? raw.can_allow_always;
   return {
@@ -91,6 +94,7 @@ function normalizePendingApproval(raw: any): PendingApproval | null {
     ...(risk ? { risk } : {}),
     ...(accessMode ? { accessMode } : {}),
     ...(proposedRule ? { proposedRule } : {}),
+    ...(alternateRule ? { alternateRule } : {}),
     ...(typeof rawAllowSession === "boolean" ? { canAllowSession: rawAllowSession } : {}),
     ...(typeof rawAllowAlways === "boolean" ? { canAllowAlways: rawAllowAlways } : {}),
   };
@@ -1394,7 +1398,11 @@ export function createTranscript(opts: {
   function cancelCurrentTurn() {
     cancelTurnForSession(opts.getSessionId());
   }
-  function respondApproval(decision: ApprovalDecision | boolean, always = false) {
+  function respondApproval(
+    decision: ApprovalDecision | boolean,
+    always = false,
+    ruleScope?: ApprovalRuleScope,
+  ) {
     const p = pendingApproval();
     if (!p || !opts.getSessionId()) return;
     const resolvedDecision: ApprovalDecision =
@@ -1405,6 +1413,10 @@ export function createTranscript(opts: {
           : always
             ? "always"
             : "once";
+    const includeScope =
+      ruleScope && (resolvedDecision === "session" || resolvedDecision === "always")
+        ? { ruleScope }
+        : {};
     opts.send({
       type: "tool_approval_response",
       sessionId: opts.getSessionId(),
@@ -1412,6 +1424,7 @@ export function createTranscript(opts: {
       approved: resolvedDecision !== "deny",
       always: resolvedDecision === "always",
       decision: resolvedDecision,
+      ...includeScope,
     });
     setPendingApproval(null);
   }
