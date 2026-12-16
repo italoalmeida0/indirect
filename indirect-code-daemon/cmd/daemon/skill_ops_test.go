@@ -908,3 +908,189 @@ disRefusedChecked:
 		}
 	}
 }
+
+func TestSkillsAuditRegressionsFindings4To7(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	// Finding #4: skillTemplatesListing must NEVER emit source:"plugin" entries (only builtin & global).
+	plDir := filepath.Join(env.rootDir, "plugins", "tmpl-pack")
+	if err := os.MkdirAll(filepath.Join(plDir, "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plDir, "plugin.json"), []byte(`{
+		"schemaVersion": 1,
+		"name": "tmplpack",
+		"version": "1.0.0",
+		"description": "Plugin with mixin"
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plDir, "skills", "internal_mixin.js"), []byte(`
+export default {
+  name: "internal_mixin",
+  description: "Plugin-only mixin",
+  usable: "never",
+  body: "internal",
+};`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = env.server.sendPluginsCall(pluginsRefreshMsg{Notify: false}, 5*time.Second)
+
+	cfgItem := env.pullConfigItem(t)
+	templates, _ := cfgItem["skillTemplates"].([]any)
+	for _, rawT := range templates {
+		tm, _ := rawT.(map[string]any)
+		src := stringField(tm, "source")
+		if src != "builtin" && src != "global" {
+			t.Fatalf("Finding #4: skillTemplates leaked non-importable source=%q entry: %+v", src, tm)
+		}
+		if strings.Contains(stringField(tm, "name"), "tmplpack") {
+			t.Fatalf("Finding #4: plugin mixin leaked into skillTemplates: %+v", tm)
+		}
+	}
+
+	// Finding #5: Uppercase/legacy broken files in skillFileErrors can be inspected, renamed/fixed, and deleted.
+	skillsDirPath := filepath.Join(env.dataDir, "skills")
+	if err := os.MkdirAll(skillsDirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	upperBroken := filepath.Join(skillsDirPath, "MyBrokenSkill.js")
+	upperDel := filepath.Join(skillsDirPath, "UpperDelete.js")
+	if err := os.WriteFile(upperBroken, []byte(`export default { name: "MyBrokenSkill" };`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upperDel, []byte(`export default { name: "UpperDelete" };`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	skillRegistry().reload()
+
+	detUpper := env.sendWSAndWait(t, map[string]any{
+		"type":      "get_skill_detail",
+		"requestId": "det-upper",
+		"stem":      "MyBrokenSkill",
+	}, "skill_detail", "det-upper")
+	uDet, _ := detUpper["detail"].(map[string]any)
+	if uDet == nil || stringField(uDet, "stem") != "MyBrokenSkill" || stringField(uDet, "loadError") == "" {
+		t.Fatalf("Finding #5: get_skill_detail failed on uppercase broken stem: %+v", detUpper)
+	}
+
+	fixUpper := env.sendWSAndWait(t, map[string]any{
+		"type":         "skill_upsert",
+		"requestId":    "fix-upper",
+		"stem":         "my_fixed_skill",
+		"previousStem": "MyBrokenSkill",
+		"source":       `export default { name: "my_fixed_skill", description: "Fixed from uppercase", usable: "ask", body: "ok" };`,
+	}, "skill_action_result", "fix-upper")
+	if !boolField(fixUpper, "ok") {
+		t.Fatalf("Finding #5: renaming uppercase previousStem failed: %+v", fixUpper)
+	}
+	if _, err := os.Stat(upperBroken); !os.IsNotExist(err) {
+		t.Fatal("Finding #5: MyBrokenSkill.js should have been removed after rename")
+	}
+
+	delUpper := env.sendWSAndWait(t, map[string]any{
+		"type":      "skill_delete",
+		"requestId": "del-upper",
+		"stem":      "UpperDelete",
+	}, "skill_action_result", "del-upper")
+	if !boolField(delUpper, "ok") {
+		t.Fatalf("Finding #5: deleting uppercase broken file failed: %+v", delUpper)
+	}
+	if _, err := os.Stat(upperDel); !os.IsNotExist(err) {
+		t.Fatal("Finding #5: UpperDelete.js should have been deleted")
+	}
+
+	// Finding #6: Editing a disabled standalone skill into usable:"never" (omitting enabled)
+	// must prune its stale DisabledSkills entry and reload before config notify.
+	_ = env.sendWSAndWait(t, map[string]any{
+		"type":      "skill_set_enabled",
+		"requestId": "dis-fix",
+		"name":      "my_fixed_skill",
+		"enabled":   false,
+	}, "skill_action_result", "dis-fix")
+	if !env.cfg.load().DisabledSkills["my_fixed_skill"] {
+		t.Fatal("expected my_fixed_skill in DisabledSkills")
+	}
+	toMixin := env.sendWSAndWait(t, map[string]any{
+		"type":      "skill_upsert",
+		"requestId": "to-mixin",
+		"stem":      "my_fixed_skill",
+		"source":    `export default { name: "my_fixed_skill", description: "Now a mixin", usable: "never", body: "mixin" };`,
+	}, "skill_action_result", "to-mixin")
+	if !boolField(toMixin, "ok") {
+		t.Fatalf("Finding #6: converting disabled skill to mixin failed: %+v", toMixin)
+	}
+	if env.cfg.load().DisabledSkills["my_fixed_skill"] {
+		t.Fatalf("Finding #6: stale DisabledSkills key survived conversion to usable:never: %+v", env.cfg.load().DisabledSkills)
+	}
+
+	// Finding #7: readPluginSkillSourceBounded must check Scope and NOT fall back to unconfined sk.Path when s.plugins != nil.
+	outsideFile := filepath.Join(t.TempDir(), "secret_outside.js")
+	if err := os.WriteFile(outsideFile, []byte("TOP SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	leaked := env.server.readPluginSkillSourceBounded(skills.Skill{
+		PluginDir: "nonexistent-plugin",
+		Scope:     "global",
+		Path:      outsideFile,
+	})
+	if leaked != "" {
+		t.Fatalf("Finding #7: readPluginSkillSourceBounded fell back to unconfined sk.Path: %q", leaked)
+	}
+	wrongScope := env.server.readPluginSkillSourceBounded(skills.Skill{
+		PluginDir: "tmpl-pack",
+		Scope:     "builtin", // actual plugin is "global"
+		Path:      filepath.Join(plDir, "skills", "internal_mixin.js"),
+	})
+	if wrongScope != "" {
+		t.Fatalf("Finding #7: readPluginSkillSourceBounded ignored Scope mismatch: %q", wrongScope)
+	}
+
+	// #110 Parity: get_skill_detail includes requires / requiresAny / provides (e.g. genui_games & talk).
+	detGated := env.sendWSAndWait(t, map[string]any{
+		"type":      "get_skill_detail",
+		"requestId": "det-gated",
+		"name":      "genui_games",
+	}, "skill_detail", "det-gated")
+	gDet, _ := detGated["detail"].(map[string]any)
+	if reqs, _ := gDet["requires"].([]any); len(reqs) != 1 || reqs[0] != "generative_ui_talk" {
+		t.Fatalf("#110: get_skill_detail(genui_games) missing requires: %+v", gDet)
+	}
+	detTalk := env.sendWSAndWait(t, map[string]any{
+		"type":      "get_skill_detail",
+		"requestId": "det-talk-prov",
+		"name":      "talk",
+	}, "skill_detail", "det-talk-prov")
+	tDet, _ := detTalk["detail"].(map[string]any)
+	if prov, _ := tDet["provides"].([]any); len(prov) == 0 {
+		t.Fatalf("#110: get_skill_detail(talk) missing provides: %+v", tDet)
+	}
+
+	// #110 Parity: get_plugin_detail sets canDisable=false on workspace plugin skills.
+	wsDir := t.TempDir()
+	wsPl := filepath.Join(wsDir, ".indirect", "plugins", "ws-ro")
+	if err := os.MkdirAll(filepath.Join(wsPl, "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPl, "plugin.json"), []byte(`{"schemaVersion":1,"name":"wsro","version":"1.0.0","description":"ws"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPl, "skills", "addon.js"), []byte(`export default { name: "addon", description: "ws addon", usable: "yolo", body: "ok" };`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = env.sendWSAndWait(t, map[string]any{
+		"type": "set_workspace_trust", "requestId": "trust-wsro", "path": wsDir, "trusted": true,
+	}, "workspace_trust_updated", "trust-wsro")
+	wsDetEv := env.sendWSAndWait(t, map[string]any{
+		"type": "get_plugin_detail", "requestId": "det-wsro", "dir": "ws-ro", "scope": "workspace", "workspacePath": wsDir,
+	}, "plugin_detail", "det-wsro")
+	wsDetObj, _ := wsDetEv["detail"].(map[string]any)
+	wsSkList, _ := wsDetObj["skills"].([]any)
+	if len(wsSkList) != 1 {
+		t.Fatalf("#110: expected 1 workspace plugin skill detail, got %+v", wsSkList)
+	}
+	if wsSk0, _ := wsSkList[0].(map[string]any); boolField(wsSk0, "canDisable") {
+		t.Fatalf("#110: workspace plugin skill must set canDisable=false: %+v", wsSk0)
+	}
+}

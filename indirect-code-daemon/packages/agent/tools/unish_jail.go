@@ -250,6 +250,9 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 
 	var daemonRoots []string
 	for _, dr := range spec.ProtectedDaemonRoots {
+		// Register into process-global protectedDaemonRoots so OpExec in child
+		// --runner / --sh-c / --js processes enforces custom --data-dir roots.
+		RegisterProtectedDaemonRoot(dr)
 		addRootAndCanon(&daemonRoots, dr, false)
 	}
 	for _, dr := range ProtectedDaemonRoots() {
@@ -713,11 +716,36 @@ func (rt *PolicyRuntime) isUnderBrainOrTmp(p string) bool {
 	return false
 }
 
+func (rt *PolicyRuntime) isLexicallyUnderBrainOrTmp(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	var roots []string
+	if strings.TrimSpace(rt.spec.BrainDir) != "" {
+		roots = append(roots, rt.spec.BrainDir)
+	}
+	if strings.TrimSpace(rt.spec.TmpDir) != "" {
+		roots = append(roots, rt.spec.TmpDir)
+	}
+	return isLexicallyUnderRoots(p, roots...)
+}
+
+func (rt *PolicyRuntime) isLexicallyUnderExtraReadOnlyRoot(p string) bool {
+	if len(rt.extraReadOnlyRoots) == 0 || strings.TrimSpace(p) == "" {
+		return false
+	}
+	return isLexicallyUnderRoots(p, rt.extraReadOnlyRoots...)
+}
+
 // isSensitiveDaemonTarget reports whether lexAbs or tCanon touches protected
 // daemon state outside the session's brain/tmp dir and extraReadOnlyRoots
-// (<daemonRoot>/mcp/).
+// (<daemonRoot>/mcp/). Exemption requires BOTH lexical path and canonical
+// target inside brain/tmp or extraReadOnlyRoots so symlinks placed at sensitive
+// daemon paths pointing into brain/tmp/mcp cannot bypass daemon protection.
 func (rt *PolicyRuntime) isSensitiveDaemonTarget(lexAbs, tCanon string) bool {
-	if tCanon != "" && (rt.isUnderBrainOrTmp(tCanon) || rt.isUnderExtraReadOnlyRoot(tCanon)) {
+	inBrainBoth := tCanon != "" && lexAbs != "" && rt.isUnderBrainOrTmp(tCanon) && rt.isLexicallyUnderBrainOrTmp(lexAbs)
+	inExtraROBoth := tCanon != "" && lexAbs != "" && rt.isUnderExtraReadOnlyRoot(tCanon) && rt.isLexicallyUnderExtraReadOnlyRoot(lexAbs)
+	if inBrainBoth || inExtraROBoth {
 		return false
 	}
 	if lexAbs != "" && IsSensitiveDaemonPathWithRoots(lexAbs, rt.protectedDaemonRoots) {

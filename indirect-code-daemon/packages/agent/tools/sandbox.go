@@ -160,7 +160,8 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 
 	locked := s.Locked()
 	projRO := s.ProjectReadOnly()
-	if !interactive && !locked && !projRO && len(extraRO) == 0 && s.Permissions == nil {
+	protectedDaemonRoots := ProtectedDaemonRoots()
+	if !interactive && !locked && !projRO && len(extraRO) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
 		return nil
 	}
 	if !interactive {
@@ -176,7 +177,7 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 		ExtraRoots:           append([]string(nil), s.extraRoots...),
 		ReadOnlyRoots:        s.ReadOnlyRoots(),
 		ExtraReadOnlyRoots:   extraRO,
-		ProtectedDaemonRoots: ProtectedDaemonRoots(),
+		ProtectedDaemonRoots: protectedDaemonRoots,
 		FSReadScopes:         s.FSReadScopes(),
 		FSWriteScopes:        s.FSWriteScopes(),
 		NetAllow:             s.NetAllowScopes(),
@@ -224,6 +225,20 @@ func (s *Sandbox) isUnderExtraRoot(target string) bool {
 		}
 	}
 	return false
+}
+
+// isUnderExtraRootRaw reports whether an unresolved lexical path sits under
+// one of extraRoots (used to prevent symlinks at sensitive daemon paths
+// pointing into brainDir from bypassing sensitive daemon path checks).
+func (s *Sandbox) isUnderExtraRootRaw(rawPath string) bool {
+	if s == nil || len(s.extraRoots) == 0 || strings.TrimSpace(rawPath) == "" {
+		return false
+	}
+	absRaw, err := filepath.Abs(rawPath)
+	if err != nil {
+		absRaw = filepath.Clean(rawPath)
+	}
+	return isLexicallyUnderRoots(absRaw, s.extraRoots...)
 }
 
 // AllowExtra permits one more subtree outside Root. Fail-closed on
@@ -393,7 +408,7 @@ func (s *Sandbox) CheckPath(path string) error {
 		return nil
 	}
 	sensTarget, sensErr := canonicalOrParent(path)
-	inExtra := sensErr == nil && (s.isUnderExtraRoot(sensTarget) || s.isUnderReadOnlyExtra(sensTarget))
+	inExtra := sensErr == nil && ((s.isUnderExtraRoot(sensTarget) && s.isUnderExtraRootRaw(path)) || (s.isUnderReadOnlyExtra(sensTarget) && s.isUnderReadOnlyExtraRaw(path)))
 	if !inExtra && (IsSensitiveDaemonPath(path) || (sensErr == nil && IsSensitiveDaemonPath(sensTarget))) {
 		if !s.hasActiveCallReadGrant(path, sensTarget) {
 			return fmt.Errorf("permission denied: protected daemon path %q requires explicit one-time approval", path)

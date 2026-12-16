@@ -761,7 +761,7 @@ func (s *wsServer) onGetPluginDetail(raw map[string]any) {
 			}
 			skillDisabled := skillRegistry().isSkillDisabled(sk.Name)
 			parentEnabled := rp.Enabled
-			canDisable := usable != "never"
+			canDisable := usable != "never" && pl.Scope != plugins.ScopeWorkspace
 			effEnabled := parentEnabled && !skillDisabled
 			if !canDisable {
 				effEnabled = parentEnabled

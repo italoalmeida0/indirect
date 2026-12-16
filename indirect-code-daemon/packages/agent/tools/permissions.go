@@ -136,7 +136,7 @@ func (s *Sandbox) CheckReadPath(path string) error {
 		if s.isUnderReadOnlyExtraRaw(path) && (tErr != nil || !s.isUnderReadOnlyExtra(target)) {
 			return fmt.Errorf("permission denied: path %q escapes read-only root", path)
 		}
-		if tErr == nil && s.isUnderReadOnlyExtra(target) {
+		if tErr == nil && s.isUnderReadOnlyExtra(target) && (s.isUnderReadOnlyExtraRaw(path) || !IsSensitiveDaemonPath(path)) {
 			// Respect explicit fs_read deny rules even inside read-only extra roots.
 			if s.isInteractive() {
 				if eff, r := MatchRules(s.EffectiveRules(), "fs_read", target, s.Root); eff == "deny" {
@@ -151,7 +151,7 @@ func (s *Sandbox) CheckReadPath(path string) error {
 			}
 			return checkScopedPath("read", path, s.Permissions.FS.Read)
 		}
-		inExtra := tErr == nil && s.isUnderExtraRoot(target)
+		inExtra := tErr == nil && s.isUnderExtraRoot(target) && s.isUnderExtraRootRaw(path)
 		if !inExtra && (IsSensitiveDaemonPath(path) || (tErr == nil && IsSensitiveDaemonPath(target))) {
 			if !s.hasActiveCallReadGrant(path, target) {
 				return fmt.Errorf("permission denied: reading protected daemon path %q requires explicit one-time approval", path)
@@ -275,7 +275,7 @@ func (s *Sandbox) CheckWritePath(path string) error {
 		if s.isUnderReadOnlyExtraRaw(path) || (tErr == nil && s.isUnderReadOnlyExtra(target)) {
 			return fmt.Errorf("permission denied: %q is inside a read-only root and cannot be modified", path)
 		}
-		inExtra := tErr == nil && s.isUnderExtraRoot(target)
+		inExtra := tErr == nil && s.isUnderExtraRoot(target) && s.isUnderExtraRootRaw(path)
 		if !inExtra && (IsSensitiveDaemonPath(path) || (tErr == nil && IsSensitiveDaemonPath(target))) {
 			return fmt.Errorf("permission denied: %q is a protected daemon path and cannot be modified", path)
 		}

@@ -59,8 +59,9 @@ const (
 // PolicyEvaluation is the result of evaluating a tool call or mid-execution
 // capability request against rules and the session access mode.
 type PolicyEvaluation struct {
-	Verdict PolicyVerdict
-	Meta    ToolApprovalMeta
+	Verdict         PolicyVerdict
+	Meta            ToolApprovalMeta
+	sensitiveDaemon bool
 }
 
 // NewRuleID generates a compact unique identifier for a PermissionRule.
@@ -1647,51 +1648,61 @@ func EvaluateFSCheckWithReadOnly(
 			}
 		}
 		if !forWrite && inExtraROCanon {
-			if eff, r := MatchRules(rules, "fs_read", resolvedPath, workspace); eff == "deny" {
-				return PolicyEvaluation{
-					Verdict: VerdictDeny,
-					Meta: ToolApprovalMeta{
-						Capability: "fs_read",
-						Target:     resolvedPath,
-						Reason:     fmt.Sprintf("Permission denied by rule %q", r.Pattern),
-					},
+			// Block symlink placed at a sensitive daemon path pointing into extraReadOnlyRoots.
+			if !inExtraRORaw && (IsSensitiveDaemonPath(resolvedPath) || (rawPath != "" && IsSensitiveDaemonPath(rawPath))) {
+				// Fall through to sensitive daemon path handling below.
+			} else {
+				if eff, r := MatchRules(rules, "fs_read", resolvedPath, workspace); eff == "deny" {
+					return PolicyEvaluation{
+						Verdict: VerdictDeny,
+						Meta: ToolApprovalMeta{
+							Capability: "fs_read",
+							Target:     resolvedPath,
+							Reason:     fmt.Sprintf("Permission denied by rule %q", r.Pattern),
+						},
+					}
+				} else if eff == "ask" {
+					prop, ok := ProposePathRule("fs_read", resolvedPath, workspace, false)
+					return PolicyEvaluation{
+						Verdict: VerdictAsk,
+						Meta: ToolApprovalMeta{
+							Capability:      "fs_read",
+							Target:          nonEmpty(rawPath, resolvedPath),
+							Reason:          fmt.Sprintf("Permission rule %q requires confirmation before reading %q", r.Pattern, nonEmpty(rawPath, resolvedPath)),
+							Risk:            "medium",
+							AccessMode:      accessMode,
+							ProposedRule:    prop,
+							CanAllowSession: ok,
+							CanAllowAlways:  ok,
+							CallGrants:      []PermissionRule{{Effect: "allow", Kind: "fs_read", Pattern: filepath.ToSlash(resolvedPath)}},
+						},
+					}
 				}
-			} else if eff == "ask" {
-				prop, ok := ProposePathRule("fs_read", resolvedPath, workspace, false)
-				return PolicyEvaluation{
-					Verdict: VerdictAsk,
-					Meta: ToolApprovalMeta{
-						Capability:      "fs_read",
-						Target:          nonEmpty(rawPath, resolvedPath),
-						Reason:          fmt.Sprintf("Permission rule %q requires confirmation before reading %q", r.Pattern, nonEmpty(rawPath, resolvedPath)),
-						Risk:            "medium",
-						AccessMode:      accessMode,
-						ProposedRule:    prop,
-						CanAllowSession: ok,
-						CanAllowAlways:  ok,
-						CallGrants:      []PermissionRule{{Effect: "allow", Kind: "fs_read", Pattern: filepath.ToSlash(resolvedPath)}},
-					},
-				}
+				return PolicyEvaluation{Verdict: VerdictAllow}
 			}
-			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
 	}
 
 	inBrain := brainDir != "" && isAllowedInRoots(resolvedPath, brainDir)
+	inBrainLex := brainDir != "" && isLexicallyUnderRoots(resolvedPath, brainDir)
+	inBrainExempt := inBrain && inBrainLex
 	inWorkspace := workspace != "" && isAllowedInRoots(resolvedPath, workspace)
 
 	// 0.5. Sensitive daemon paths (<daemonRoot> outside brain/<sid> and mcp/,
 	//      plus /.indirect-code/, mcp_secrets.json, mcp_oauth_tokens.json,
 	//      slot config.json/projects.json, mcp_pids):
+	//      - Exemption requires BOTH lexical path and canonical target inside brainDir
+	//        (blocking symlinks placed at sensitive daemon paths pointing into brainDir).
 	//      - fs_write: HARD VerdictDeny in ALL access modes (ask, auto, full,
 	//        including Home $HOME sessions and explicit allow rules).
 	//      - fs_read: NEVER auto-approve (even in auto, full, or Home) and
 	//        NEVER eligible for saved allow rules; always VerdictAsk unless
 	//        explicitly denied.
-	if !inBrain && (IsSensitiveDaemonPath(resolvedPath) || (rawPath != "" && IsSensitiveDaemonPath(rawPath))) {
+	if !inBrainExempt && (IsSensitiveDaemonPath(resolvedPath) || (rawPath != "" && IsSensitiveDaemonPath(rawPath))) {
 		if forWrite {
 			return PolicyEvaluation{
-				Verdict: VerdictDeny,
+				Verdict:         VerdictDeny,
+				sensitiveDaemon: true,
 				Meta: ToolApprovalMeta{
 					Capability: capKind,
 					Target:     resolvedPath,
@@ -1701,7 +1712,8 @@ func EvaluateFSCheckWithReadOnly(
 		}
 		if eff, r := MatchRules(rules, "fs_read", resolvedPath, workspace); eff == "deny" {
 			return PolicyEvaluation{
-				Verdict: VerdictDeny,
+				Verdict:         VerdictDeny,
+				sensitiveDaemon: true,
 				Meta: ToolApprovalMeta{
 					Capability: "fs_read",
 					Target:     resolvedPath,
@@ -1710,7 +1722,8 @@ func EvaluateFSCheckWithReadOnly(
 			}
 		}
 		return PolicyEvaluation{
-			Verdict: VerdictAsk,
+			Verdict:         VerdictAsk,
+			sensitiveDaemon: true,
 			Meta: ToolApprovalMeta{
 				Capability:      "fs_read",
 				Target:          nonEmpty(rawPath, resolvedPath),

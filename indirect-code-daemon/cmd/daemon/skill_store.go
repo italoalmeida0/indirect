@@ -835,9 +835,12 @@ func skillFileErrorsListing() []SkillFileErrorEntry {
 }
 
 // skillTemplatesListing returns base-only mixin modules (`usable: "never"`)
-// available for `import base from "skill:<stem>"`. Always non-nil so JSON marshals [].
+// available for `import base from "skill:<stem>"` from standalone user skills
+// (builtins + global standalone skills only; plugin modules cannot be imported
+// by standalone skills and are intentionally excluded). Always non-nil so JSON
+// marshals [].
 func skillTemplatesListing() []SkillTemplateEntry {
-	baseMap, enabledPlugins, _, _ := skillRegistry().allLoadedSnapshots()
+	baseMap, _, _, _ := skillRegistry().allLoadedSnapshots()
 	builtins, _ := builtinSkills()
 	out := []SkillTemplateEntry{}
 
@@ -861,26 +864,20 @@ func skillTemplatesListing() []SkillTemplateEntry {
 		})
 	}
 	for name, sk := range baseMap {
-		source := "global"
 		if sk.PluginDir != "" {
-			source = "plugin"
-		} else if _, isBuiltin := builtins[name]; isBuiltin {
+			continue
+		}
+		source := "global"
+		if _, isBuiltin := builtins[name]; isBuiltin {
 			source = "builtin"
 		}
 		addTemplate(name, sk, source)
 	}
-	for name, sk := range enabledPlugins {
-		addTemplate(name, sk, "plugin")
-	}
 	sourceRank := func(src string) int {
-		switch src {
-		case "builtin":
+		if src == "builtin" {
 			return 0
-		case "global":
-			return 1
-		default:
-			return 2
 		}
+		return 1
 	}
 	sort.Slice(out, func(i, j int) bool {
 		ri, rj := sourceRank(out[i].Source), sourceRank(out[j].Source)

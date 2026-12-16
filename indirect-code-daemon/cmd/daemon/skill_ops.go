@@ -22,7 +22,10 @@ const (
 	skillValidateTimeout       = 1 * time.Second
 )
 
-var skillStemRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var (
+	skillStemRe         = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	skillExistingStemRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+)
 
 func isWindowsReservedDeviceName(stem string) bool {
 	switch strings.ToLower(strings.TrimSpace(stem)) {
@@ -46,6 +49,30 @@ func validateSkillStemSyntax(stem string) error {
 
 func validateSkillStem(stem string) error {
 	if err := validateSkillStemSyntax(stem); err != nil {
+		return err
+	}
+	if isReservedBuiltinStem(stem) {
+		return fmt.Errorf("skill stem %q is reserved by a built-in skill", stem)
+	}
+	return nil
+}
+
+// validateExistingSkillStemSyntax permits uppercase ASCII letters for existing
+// hand-created or broken files on disk (used by skill_delete, get_skill_detail
+// broken-file fallback, and skill_upsert previousStem) while still enforcing
+// strict confinement and blocking Windows reserved device names.
+func validateExistingSkillStemSyntax(stem string) error {
+	if !skillExistingStemRe.MatchString(stem) {
+		return fmt.Errorf("invalid skill stem %q (must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$)", stem)
+	}
+	if isWindowsReservedDeviceName(stem) {
+		return fmt.Errorf("skill stem %q is a reserved device name", stem)
+	}
+	return nil
+}
+
+func validateExistingSkillStem(stem string) error {
+	if err := validateExistingSkillStemSyntax(stem); err != nil {
 		return err
 	}
 	if isReservedBuiltinStem(stem) {
@@ -435,7 +462,7 @@ func (s *wsServer) onSkillUpsert(raw map[string]any) {
 		return
 	}
 	if previousStem != "" && previousStem != stem {
-		if err := validateSkillStem(previousStem); err != nil {
+		if err := validateExistingSkillStem(previousStem); err != nil {
 			emitErr("invalid previousStem: "+err.Error(), []string{err.Error()}, nil)
 			return
 		}
@@ -452,14 +479,9 @@ func (s *wsServer) onSkillUpsert(raw map[string]any) {
 		emitErr(msg, []string{msg}, nil)
 		return
 	}
-	renaming := previousStem != "" && !strings.EqualFold(previousStem, stem)
+	renaming := previousStem != "" && previousStem != stem
 	var prevPath string
 	if renaming {
-		if targetExists {
-			msg := fmt.Sprintf("target skill file %q already exists", stem+".js")
-			emitErr(msg, []string{msg}, nil)
-			return
-		}
 		var prevExists bool
 		prevPath, prevExists, err = checkConfinedSkillFile(dir, previousStem, false, true)
 		if err != nil {
@@ -470,6 +492,21 @@ func (s *wsServer) onSkillUpsert(raw map[string]any) {
 			msg := fmt.Sprintf("previous skill file %q does not exist", previousStem+".js")
 			emitErr(msg, []string{msg}, nil)
 			return
+		}
+		if targetExists {
+			// Allow case-only rename on case-insensitive filesystems when targetPath
+			// and prevPath refer to the exact same file; reject distinct collisions.
+			sameFile := false
+			if tf, err1 := os.Lstat(targetPath); err1 == nil {
+				if pf, err2 := os.Lstat(prevPath); err2 == nil {
+					sameFile = os.SameFile(tf, pf)
+				}
+			}
+			if !sameFile {
+				msg := fmt.Sprintf("target skill file %q already exists", stem+".js")
+				emitErr(msg, []string{msg}, nil)
+				return
+			}
 		}
 	}
 
@@ -502,14 +539,27 @@ func (s *wsServer) onSkillUpsert(raw map[string]any) {
 		return
 	}
 	if renaming && prevPath != "" {
-		// Re-verify non-symlink regular file before removing previousStem.
-		if fi, lerr := os.Lstat(prevPath); lerr == nil && fi.Mode().IsRegular() && fi.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
-			_ = os.Remove(prevPath)
+		// Re-verify non-symlink regular file and ensure we never delete the newly
+		// written file on a case-insensitive filesystem during a case-only rename.
+		if pfi, lerr := os.Lstat(prevPath); lerr == nil && pfi.Mode().IsRegular() && pfi.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+			sameFile := false
+			if tfi, terr := os.Lstat(targetPath); terr == nil {
+				sameFile = os.SameFile(pfi, tfi)
+			}
+			if !sameFile {
+				_ = os.Remove(prevPath)
+			}
 		}
 	}
 
+	// Reload disk store FIRST so mutateDisabledSkills's config notification always
+	// observes the newly written file and reload is never skipped on config error.
+	skillRegistry().reload()
+
 	usable, _ := skills.UsableValue(*sk, "")
-	needDisabledSync := enabledPtr != nil || (oldName != "" && oldName != sk.Name && skillRegistry().isSkillDisabled(oldName))
+	needDisabledSync := enabledPtr != nil ||
+		(oldName != "" && oldName != sk.Name && skillRegistry().isSkillDisabled(oldName)) ||
+		(usable == "never" && skillRegistry().isSkillDisabled(sk.Name))
 	if needDisabledSync {
 		if err := s.mutateDisabledSkills(func(disabled map[string]bool) error {
 			wasDisabled := oldName != "" && disabled[oldName]
@@ -531,13 +581,13 @@ func (s *wsServer) onSkillUpsert(raw map[string]any) {
 			}
 			return nil
 		}); err != nil {
+			s.notifyChange("config")
 			emitErr("skill saved, but failed to update enabled state: "+err.Error(), nil, warnings)
 			return
 		}
+	} else {
+		s.notifyChange("config")
 	}
-
-	skillRegistry().reload()
-	s.notifyChange("config")
 
 	res := map[string]any{
 		"type":      "skill_action_result",
@@ -620,7 +670,7 @@ func (s *wsServer) onSkillDelete(raw map[string]any) {
 			emitErr("built-in skills cannot be deleted")
 			return
 		}
-		if err := validateSkillStemSyntax(resolvedStem); err != nil {
+		if err := validateExistingSkillStemSyntax(resolvedStem); err != nil {
 			emitErr(err.Error())
 			return
 		}
@@ -632,7 +682,7 @@ func (s *wsServer) onSkillDelete(raw map[string]any) {
 		}
 	}
 
-	if err := validateSkillStem(resolvedStem); err != nil {
+	if err := validateExistingSkillStem(resolvedStem); err != nil {
 		emitErr(err.Error())
 		return
 	}
@@ -914,7 +964,7 @@ func (s *wsServer) onGetSkillDetail(raw map[string]any) {
 
 	// 3. Fallback for broken standalone disk files in skillFileErrors (by stem).
 	if !found && stem != "" {
-		if err := validateSkillStemSyntax(stem); err != nil {
+		if err := validateExistingSkillStemSyntax(stem); err != nil {
 			emitErr(err.Error())
 			return
 		}
@@ -1082,6 +1132,15 @@ func (s *wsServer) onGetSkillDetail(raw map[string]any) {
 	if sk.DisableModelInvocation {
 		detail["disableModelInvocation"] = true
 	}
+	if len(sk.Requires) > 0 {
+		detail["requires"] = sk.Requires
+	}
+	if len(sk.RequiresAny) > 0 {
+		detail["requiresAny"] = sk.RequiresAny
+	}
+	if len(sk.Provides) > 0 {
+		detail["provides"] = sk.Provides
+	}
 	if len(sk.Imports) > 0 {
 		detail["imports"] = sk.Imports
 	}
@@ -1101,13 +1160,19 @@ func (s *wsServer) onGetSkillDetail(raw map[string]any) {
 }
 
 func (s *wsServer) readPluginSkillSourceBounded(sk skills.Skill) string {
-	if s.plugins != nil && sk.PluginDir != "" {
+	if s.plugins != nil {
+		if sk.PluginDir == "" {
+			return ""
+		}
 		snap := s.plugins.Snapshot()
 		for _, rp := range snap.Plugins {
 			if rp == nil || rp.Plugin == nil || rp.Plugin.Scope == plugins.ScopeWorkspace {
 				continue
 			}
 			if rp.Plugin.Dir != sk.PluginDir {
+				continue
+			}
+			if sk.Scope != "" && rp.Plugin.Scope != sk.Scope {
 				continue
 			}
 			resolved, err := resolveConfinedPluginFilePath(rp.Plugin.RootDir, sk.Path)
@@ -1120,6 +1185,7 @@ func (s *wsServer) readPluginSkillSourceBounded(sk skills.Skill) string {
 			}
 			return src
 		}
+		return ""
 	}
 	if sk.Path != "" {
 		if src, err := readRegularFileBounded(sk.Path, skillMaxSourceBytes); err == nil {
