@@ -91,6 +91,9 @@ type workerEnv struct {
 	done     <-chan struct{} // actor lifetime, independent of work cancellation
 	actorID  string
 	bg       *bgSupervisor
+	plugins  *pluginsActor
+	mcpSup   *mcpSupervisor
+	rootDir  string
 	hostID   func() string
 	brainDir func(sessionID string) string
 }
@@ -122,9 +125,15 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		compact:     meta["operation"] == "compact",
 		lastDate:    act.rec.LastDate, lastMode: act.rec.LastMode,
 	}
+	rootDir := ""
+	if act.store != nil {
+		rootDir = act.store.rootDir()
+	}
 	env := workerEnv{
 		cfg: act.cfgRef(), store: act.store, emit: act.emit, inbox: act.inbox,
-		actorID: act.id, bg: act.bg, done: act.done,
+		actorID: act.id, bg: act.bg, plugins: act.plugins, mcpSup: act.mcpSup,
+		rootDir:  rootDir,
+		done:     act.done,
 		hostID:   func() string { return act.cfgRef().load().HostID },
 		brainDir: func(sid string) string { return act.store.ensureBrainDir(sid) },
 	}
@@ -236,9 +245,11 @@ type turnBridge struct {
 	activeTool      string
 	activeArgs      json.RawMessage
 	midExecSeq      uint64
-	sandbox         *tools.Sandbox
-	brainDir        string
-	exploreTool     *tools.ExploreTool
+	sandbox          *tools.Sandbox
+	brainDir         string
+	mcpCacheDir      string
+	mcpPromptSection string
+	exploreTool      *tools.ExploreTool
 	agent           *core.Agent
 	client          provider.Client
 	modelInfo       provider.Model
@@ -297,6 +308,21 @@ func (w *turnBridge) run() error {
 	if brainDir != "" {
 		_ = os.MkdirAll(brainDir, 0o700)
 		sb.AllowExtra(brainDir)
+	}
+	// Grant strictly READ-ONLY jail access to <root>/mcp/ for lazy MCP tool
+	// schema files — NEVER AllowExtra (which grants read-write).
+	if w.env.rootDir != "" {
+		mcpDir := filepath.Join(w.env.rootDir, "mcp")
+		w.mcpCacheDir = mcpDir
+		sb.AllowReadOnlyExtra(mcpDir)
+	}
+	// Refresh workspace .indirect/ customizations and wake any lazy-connect
+	// trusted workspace MCP servers before resolving tools and system prompt.
+	if w.env.plugins != nil && w.sessionCWD != "" {
+		w.env.plugins.RefreshWorkspace(w.sessionCWD)
+	}
+	if w.env.mcpSup != nil && w.sessionCWD != "" {
+		w.env.mcpSup.EnsureWorkspaceConnected(w.sessionCWD, 5*time.Second)
 	}
 	if effectiveSessionJailed(w.snap.options.Access, w.snap.jailed) {
 		sb.Lock()
@@ -387,7 +413,8 @@ func (w *turnBridge) run() error {
 
 	initTools := w.effectiveRegistry()
 
-	w.agent = core.NewAgent(w.client, w.modelToUse, systemPromptWithBrain(cfg, w.sessionCWD, w.snap.options, brainDir, w.sessionGrants...), initTools)
+	initSystem := systemPromptWithCustomizations(cfg, w.sessionCWD, w.snap.options, brainDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
+	w.agent = core.NewAgent(w.client, w.modelToUse, initSystem, initTools)
 	w.agent.SessionID = w.env.actorID
 	w.agent.TurnIndex = w.snap.turnIndex
 	w.agent.PersistentTurns = true
@@ -681,9 +708,10 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	if w.env.brainDir != nil {
 		brainDir = w.env.brainDir(w.env.actorID)
 	}
-	system := systemPromptWithBrain(cfg, w.sessionCWD, rf.options, brainDir, w.sessionGrants...)
+	effReg := w.effectiveRegistry()
+	system := systemPromptWithCustomizations(cfg, w.sessionCWD, rf.options, brainDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
 	w.agent.SetSystem(system)
-	w.agent.SetTools(w.effectiveRegistry())
+	w.agent.SetTools(effReg)
 	w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
 	return nil
 }
@@ -784,7 +812,7 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 		scrubbedRaw := scrubDebugJSONBase64(reqBody, defaultDebugBase64Threshold)
 		scrubbedMsgs := scrubDebugMessages(req.Messages, defaultDebugBase64Threshold)
 		ts := time.Now().UnixMilli()
-		debugReq := SessionDebugPayload{
+		debugReq := redactSessionDebugPayload(SessionDebugPayload{
 			TurnIndex:  w.snap.turnIndex,
 			Step:       w.currentStep,
 			Endpoint:   endpoint,
@@ -797,7 +825,7 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 			Messages:   scrubbedMsgs,
 			RawPayload: scrubbedRaw,
 			Timestamp:  ts,
-		}
+		})
 		recordSessionDebugPayload(w.env.actorID, debugReq)
 
 		w.emit(map[string]any{
@@ -806,16 +834,16 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 			"sessionId": w.env.actorID,
 			"event": map[string]any{
 				"type":       "debug_llm_request",
-				"turnIndex":  w.snap.turnIndex,
-				"step":       w.currentStep,
-				"endpoint":   endpoint,
-				"model":      req.Model,
-				"system":     req.System,
-				"reasoning":  req.Reasoning,
-				"maxTokens":  req.MaxTokens,
-				"tools":      req.Tools,
-				"messages":   scrubbedMsgs,
-				"rawPayload": scrubbedRaw,
+				"turnIndex":  debugReq.TurnIndex,
+				"step":       debugReq.Step,
+				"endpoint":   debugReq.Endpoint,
+				"model":      debugReq.Model,
+				"system":     debugReq.System,
+				"reasoning":  debugReq.Reasoning,
+				"maxTokens":  debugReq.MaxTokens,
+				"tools":      debugReq.Tools,
+				"messages":   debugReq.Messages,
+				"rawPayload": debugReq.RawPayload,
 				"timestamp":  ts,
 			},
 		})
@@ -1017,6 +1045,9 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 // call executed by ExploreTool. Designed to wire directly into
 // ExploreTool.BeforeSubTool.
 func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (bool, string) {
+	if skills.IsMCPTool(tool) {
+		return false, fmt.Sprintf("MCP tool %q is not available in explore subagent", tool)
+	}
 	canonArgs, err := canonicalizeToolArgs(args)
 	if err != nil {
 		return false, fmt.Sprintf("explore sub-tool %q arguments rejected: %v", tool, err)
@@ -1051,7 +1082,11 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 	if sp == skills.PolicyYolo && !w.skillEff.AskAutoApprove && evalAccess == "ask" {
 		evalAccess = "auto"
 	}
-	eval := tools.EvaluateToolCall(tool, canonArgs, evalAccess, w.sessionCWD, w.brainDir, true, rules)
+	var extraRO []string
+	if w.sandbox != nil {
+		extraRO = w.sandbox.ReadOnlyExtraRoots()
+	}
+	eval := tools.EvaluateToolCallWithExtraRO(tool, canonArgs, evalAccess, w.sessionCWD, w.brainDir, true, rules, extraRO)
 	switch eval.Verdict {
 	case tools.VerdictAllow:
 		return true, ""
@@ -1607,8 +1642,12 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 			}
 		} else {
 			wait := tuneWaitTool
-			if w.toolNames[e.ID] == "explore" {
+			tname := w.toolNames[e.ID]
+			if tname == "explore" {
 				wait = max(wait, tuneWaitProvider)
+			}
+			if skills.IsMCPTool(tname) {
+				wait = max(wait, w.mcpToolWaitDuration(tname, nil))
 			}
 			w.declareWait("tool", time.Now().Add(wait))
 		}
@@ -1675,6 +1714,9 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		}
 		if e.Name == "explore" {
 			wait = max(wait, tuneWaitProvider)
+		}
+		if skills.IsMCPTool(e.Name) {
+			wait = max(wait, w.mcpToolWaitDuration(e.Name, e.Args))
 		}
 		w.declareWait("tool", time.Now().Add(wait))
 		payload["event"] = map[string]any{"type": "tool_execution_start", "id": e.ID, "startedAt": e.StartedAt}
@@ -2209,4 +2251,25 @@ func compactedFileAdvisoryForAt(cwd string, history []provider.Message, baseMsgI
 		}
 	}
 	return ""
+}
+
+// mcpToolWaitDuration computes the declared watchdog wait for a foreground MCP
+// tool call: max(tuneWaitTool, serverCallTimeout + 2*tuneWatchEvery).
+func (w *turnBridge) mcpToolWaitDuration(toolName string, rawArgs json.RawMessage) time.Duration {
+	serverRef := ""
+	switch toolName {
+	case "call_mcp_tool", "list_resources", "read_resource", "mcp_tool_schema":
+		var in struct {
+			ServerName string `json:"server_name"`
+		}
+		if len(rawArgs) > 0 && json.Unmarshal(rawArgs, &in) == nil {
+			serverRef = in.ServerName
+		}
+	default:
+		if b, ok := ResolveEagerWireTool(w.env.mcpSup, w.env.plugins, w.sessionCWD, toolName); ok {
+			serverRef = b.ServerID
+		}
+	}
+	callTimeout := ServerCallTimeout(w.env.mcpSup, w.env.plugins, w.sessionCWD, serverRef)
+	return max(tuneWaitTool, callTimeout+2*tuneWatchEvery)
 }

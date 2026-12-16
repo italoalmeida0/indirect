@@ -187,6 +187,16 @@ func newBGSupervisor(dataDir string) *bgSupervisor {
 
 func (b *bgSupervisor) bgDir() string { return filepath.Join(b.dataDir, "bg") }
 
+// ActiveControlPorts returns the set of loopback control ports currently held
+// by active runner processes. Safe for concurrent calls without acquiring any
+// supervisor lock.
+func (b *bgSupervisor) ActiveControlPorts() map[int]struct{} {
+	if b == nil {
+		return nil
+	}
+	return activeRunnerControlPorts(b.rootDir())
+}
+
 func (b *bgSupervisor) pidPath(jobID string) string {
 	return filepath.Join(b.bgDir(), jobID+".pid.json")
 }

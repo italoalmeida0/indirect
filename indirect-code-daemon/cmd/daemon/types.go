@@ -6,6 +6,7 @@ import (
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/filetrack"
+	"indirect/indirect-code-daemon/packages/plugins"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/skills"
 )
@@ -31,18 +32,52 @@ type HarnessSettings struct {
 	HTTPProxy            string                 `json:"http_proxy,omitempty"`
 }
 
-// DaemonConfig holds credentials and gateway connection details.
-// v2: MCPServers/Skills removed. v1 files with those keys still parse
-// (encoding/json ignores unknown fields).
+// PluginState persists user enablement and installation metadata for one
+// plugin directory in config.json.
+type PluginState struct {
+	Enabled        *bool  `json:"enabled,omitempty"`
+	Source         string `json:"source,omitempty"`          // "local" | "git" | "archive" | "builtin"
+	SourceRef      string `json:"source_ref,omitempty"`      // original path/url
+	Mode           string `json:"mode,omitempty"`            // "copy" | "link"
+	InstalledAt    int64  `json:"installed_at,omitempty"`    // unix ms
+	UpdatedAt      int64  `json:"updated_at,omitempty"`      // unix ms
+	ApprovedDigest string `json:"approved_digest,omitempty"` // sha256 digest
+}
+
+// WorkspaceTrustEntry records an explicit user trust decision for a canonical
+// workspace directory along with pinned SHA-256 digests of its .indirect/
+// executable artifacts.
+type WorkspaceTrustEntry struct {
+	CanonicalPath   string            `json:"canonical_path"`
+	TrustedAt       int64             `json:"trusted_at"`
+	ApprovedDigests map[string]string `json:"approved_digests,omitempty"`
+}
+
+// MCPServerPolicyOverride persists user per-server enablement and tool-policy
+// overrides (especially for plugin-bundled or built-in MCP servers whose
+// mcp_config.json is read-only).
+type MCPServerPolicyOverride struct {
+	Disabled      *bool                            `json:"disabled,omitempty"`
+	EnabledTools  []string                         `json:"enabled_tools,omitempty"`
+	DisabledTools []string                         `json:"disabled_tools,omitempty"`
+	Tools         map[string]plugins.MCPToolConfig `json:"tools,omitempty"`
+}
+
+// DaemonConfig holds credentials, gateway connection details, settings,
+// plugin enablement state, and trusted workspace pins.
 type DaemonConfig struct {
-	AutoUpdate    *bool           `json:"auto_update,omitempty"`
-	LastSelection *ModelSelection `json:"last_selection,omitempty"`
-	GatewayURL    string          `json:"gateway_url"`
-	DaemonToken   string          `json:"daemon_token"`
-	APIKey        string          `json:"api_key"`
-	HostID        string          `json:"host_id"`
-	Name          string          `json:"name"`
-	Settings      HarnessSettings `json:"settings"`
+	AutoUpdate         *bool                              `json:"auto_update,omitempty"`
+	LastSelection      *ModelSelection                    `json:"last_selection,omitempty"`
+	GatewayURL         string                             `json:"gateway_url"`
+	DaemonToken        string                             `json:"daemon_token"`
+	APIKey             string                             `json:"api_key"`
+	HostID             string                             `json:"host_id"`
+	Name               string                             `json:"name"`
+	Settings           HarnessSettings                    `json:"settings"`
+	Plugins            map[string]PluginState             `json:"plugins,omitempty"`
+	WorkspacePlugins   map[string]map[string]PluginState  `json:"workspace_plugins,omitempty"`
+	TrustedWorkspaces  map[string]WorkspaceTrustEntry     `json:"trusted_workspaces,omitempty"`
+	MCPServerOverrides map[string]MCPServerPolicyOverride `json:"mcp_server_overrides,omitempty"`
 }
 
 // AttachmentRef is a file the user attached to a session. The bytes live on
@@ -231,7 +266,7 @@ func (r *SessionRecord) globalMsgCount() int {
 // report stable ranges ("lines X–Y of N, Z dropped above").
 type BgTask struct {
 	ID           string `json:"id"`
-	Kind         string `json:"kind"` // "bash" | "exec_script"
+	Kind         string `json:"kind"` // "bash" | "exec_script" | "mcp"
 	Label        string `json:"label"`
 	Command      string `json:"command,omitempty"`
 	Status       string `json:"status"` // "running" | "done" | "error" | "cancelled"

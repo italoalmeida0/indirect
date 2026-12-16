@@ -1,0 +1,711 @@
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"indirect/indirect-code-daemon/packages/mcp"
+	"indirect/indirect-code-daemon/packages/plugins"
+)
+
+const (
+	mcpMaxConcurrentConnects = 4
+	mcpShutdownDeadline      = 5 * time.Second
+)
+
+// MCPSnapshot is the immutable, lock-free snapshot published by mcpSupervisor.
+// It never exposes raw secrets; UI mirror pulls only emit lean metadata.
+type MCPSnapshot struct {
+	UpdatedAt int64
+	Servers   []*mcpServerSnapshot
+	ByID      map[string]*mcpServerSnapshot
+}
+
+// ---- mcpSupervisor mailbox messages ----
+
+type mcpPingMsg struct{ Reply chan any }
+
+type mcpReconcileMsg struct {
+	Servers []mcpDesiredServer
+}
+
+type mcpServerStateUpdateMsg struct {
+	Snap         *mcpServerSnapshot
+	CloseWaiters []chan struct{}
+}
+
+type mcpEnsureWorkspaceMsg struct {
+	WorkspaceKey string
+	Reply        chan []<-chan struct{}
+}
+
+type mcpStopPluginServersMsg struct {
+	PluginScope  string
+	WorkspaceKey string
+	PluginDir    string
+	Reply        chan struct{}
+}
+
+type mcpRefreshServerMsg struct {
+	ServerID string
+	Reply    chan error
+}
+
+type mcpRefreshPluginServersMsg struct {
+	PluginScope  string
+	WorkspaceKey string
+	PluginDir    string
+}
+
+type mcpGetClientMsg struct {
+	ServerID string
+	Reply    chan *mcpServerActor
+}
+
+type mcpReportAuthFailedMsg struct {
+	ServerID string
+	WWWAuth  string
+}
+
+// mcpSupervisor owns per-server MCP actors, mcp_secrets.json,
+// mcp_oauth_tokens.json, SecretRedactor, and OAuthManager.
+type mcpSupervisor struct {
+	rootDir   string
+	dataDir   string
+	configDir string
+	cfg       *configCell
+
+	inbox   chan Envelope
+	control chan any
+	done    chan struct{}
+
+	secrets    *plugins.SecretStore
+	oauthStore *mcp.OAuthTokenStore
+	redactor   *plugins.SecretRedactor
+	oauthMgr   *mcp.OAuthManager
+	connectSem chan struct{}
+
+	// Lock-free external collaborators.
+	notify              func(collection string)
+	onStatusForPlugins  func()
+	activeControlPorts  func() map[int]struct{}
+
+	// Actor-owned state (only accessed on mcpSupervisor's goroutine).
+	actors      map[string]*mcpServerActor
+	desired     map[string]mcpDesiredServer
+	states      map[string]*mcpServerSnapshot
+	lastWireSig string
+	actorWG     sync.WaitGroup
+
+	snap atomic.Pointer[MCPSnapshot]
+}
+
+func newMCPSupervisor(rootDir, dataDir, configDir string, cfg *configCell, activeControlPorts func() map[int]struct{}) *mcpSupervisor {
+	secPath := filepath.Join(configDir, "mcp_secrets.json")
+	secStore, err := plugins.NewSecretStore(secPath)
+	if err != nil {
+		fmt.Printf("[WARN] mcp secrets load: %v\n", err)
+		secStore, _ = plugins.NewSecretStore("")
+	}
+
+	tokPath := filepath.Join(configDir, "mcp_oauth_tokens.json")
+	tokStore, err := mcp.NewOAuthTokenStore(tokPath)
+	if err != nil {
+		fmt.Printf("[WARN] mcp oauth store load: %v\n", err)
+		tokStore, _ = mcp.NewOAuthTokenStore("")
+	}
+
+	var insecureTLS bool
+	var httpProxy string
+	if cfg != nil {
+		if c := cfg.load(); c != nil {
+			insecureTLS = c.Settings.Insecure
+			httpProxy = c.Settings.HTTPProxy
+		}
+	}
+
+	redactor := plugins.NewSecretRedactor()
+	oauthMgr := mcp.NewOAuthManager(tokStore, mcp.OAuthManagerOptions{
+		AllowLoopbackHTTP:  true, // OAuthManager gates loopback strictly to loopback serverURLs
+		InsecureTLS:        insecureTLS,
+		HTTPProxy:          httpProxy,
+		ActiveControlPorts: activeControlPorts,
+	})
+
+	s := &mcpSupervisor{
+		rootDir:            rootDir,
+		dataDir:            dataDir,
+		configDir:          configDir,
+		cfg:                cfg,
+		inbox:              make(chan Envelope, inboxCap),
+		control:            make(chan any, controlCap),
+		done:               make(chan struct{}),
+		secrets:            secStore,
+		oauthStore:         tokStore,
+		redactor:           redactor,
+		oauthMgr:           oauthMgr,
+		connectSem:         make(chan struct{}, mcpMaxConcurrentConnects),
+		activeControlPorts: activeControlPorts,
+		actors:             map[string]*mcpServerActor{},
+		desired:            map[string]mcpDesiredServer{},
+		states:             map[string]*mcpServerSnapshot{},
+	}
+	s.refreshRedactor()
+	setGlobalSecretRedactor(s.redactor)
+	s.snap.Store(&MCPSnapshot{
+		ByID: map[string]*mcpServerSnapshot{},
+	})
+	return s
+}
+
+func (s *mcpSupervisor) mcpCacheDir() string { return filepath.Join(s.rootDir, "mcp") }
+func (s *mcpSupervisor) pidDir() string      { return filepath.Join(s.rootDir, "mcp_pids") }
+
+func (s *mcpSupervisor) Snapshot() *MCPSnapshot {
+	if s == nil {
+		return &MCPSnapshot{ByID: map[string]*mcpServerSnapshot{}}
+	}
+	if p := s.snap.Load(); p != nil {
+		return p
+	}
+	return &MCPSnapshot{ByID: map[string]*mcpServerSnapshot{}}
+}
+
+func (s *mcpSupervisor) redact(text string) string {
+	if s == nil || s.redactor == nil || text == "" {
+		return text
+	}
+	return s.redactor.Redact(text)
+}
+
+func (s *mcpSupervisor) refreshRedactor() {
+	if s == nil || s.redactor == nil {
+		return
+	}
+	var all []string
+	if s.secrets != nil {
+		all = append(all, s.secrets.AllValues()...)
+	}
+	if s.oauthStore != nil {
+		all = append(all, s.oauthStore.AllSecrets()...)
+	}
+	if s.cfg != nil {
+		if c := s.cfg.load(); c != nil {
+			if c.APIKey != "" {
+				all = append(all, c.APIKey)
+			}
+			if c.DaemonToken != "" {
+				all = append(all, c.DaemonToken)
+			}
+		}
+	}
+	s.redactor.Update(all)
+}
+
+// ConfiguredKeys returns configured variable names for scope (never values).
+func (s *mcpSupervisor) ConfiguredKeys(scope string) map[string]bool {
+	if s == nil || s.secrets == nil {
+		return map[string]bool{}
+	}
+	return s.secrets.ConfiguredKeys(scope)
+}
+
+// SetSecrets persists secret key/value mutations and refreshes SecretRedactor.
+func (s *mcpSupervisor) SetSecrets(scope string, setVals map[string]string, unsetKeys []string) error {
+	if s == nil || s.secrets == nil {
+		return fmt.Errorf("secret store unavailable")
+	}
+	if err := s.secrets.Set(scope, setVals, unsetKeys); err != nil {
+		return err
+	}
+	s.refreshRedactor()
+	return nil
+}
+
+// DeletePluginCredentials deletes plugin secrets and OAuth tokens for any server
+// belonging to the uninstalled plugin.
+func (s *mcpSupervisor) DeletePluginCredentials(secretScope, pluginScope, wsKey, pluginDir string) error {
+	if s == nil {
+		return nil
+	}
+	if s.secrets != nil && secretScope != "" {
+		_ = s.secrets.DeleteScope(secretScope)
+	}
+	if s.oauthStore != nil {
+		prefix := "plugin:" + pluginDir + ":"
+		if pluginScope == plugins.ScopeWorkspace {
+			prefix = "wsplugin:" + shortHash8(wsKey) + ":" + pluginDir + ":"
+		}
+		for srvID := range s.oauthStore.List() {
+			if strings.HasPrefix(srvID, prefix) {
+				_ = s.oauthStore.Delete(srvID)
+			}
+		}
+	}
+	s.refreshRedactor()
+	return nil
+}
+
+// DeleteServerCredentials deletes standalone secrets and OAuth token for server.
+func (s *mcpSupervisor) DeleteServerCredentials(serverID, secretScope string) {
+	if s == nil {
+		return
+	}
+	if s.secrets != nil && secretScope != "" {
+		_ = s.secrets.DeleteScope(secretScope)
+	}
+	if s.oauthStore != nil && serverID != "" {
+		_ = s.oauthStore.Delete(serverID)
+	}
+	s.refreshRedactor()
+}
+
+// Reconcile posts desired MCP servers from pluginsActor to mcpSup.inbox.
+func (s *mcpSupervisor) Reconcile(servers []mcpDesiredServer) {
+	if s == nil {
+		return
+	}
+	cp := append([]mcpDesiredServer(nil), servers...)
+	select {
+	case s.inbox <- Envelope{Payload: mcpReconcileMsg{Servers: cp}}:
+	case <-s.done:
+	}
+}
+
+// EnsureWorkspaceConnected triggers lazy-connect for all enabled trusted
+// workspace servers matching workspacePath and waits briefly for them to finish
+// initializing so the first turn can immediately see their tools.
+func (s *mcpSupervisor) EnsureWorkspaceConnected(workspacePath string, waitTimeout time.Duration) {
+	if s == nil || strings.TrimSpace(workspacePath) == "" {
+		return
+	}
+	canon, err := canonicalTrustPath(workspacePath)
+	if err != nil || canon == "" {
+		return
+	}
+	wsKey := workspaceKey(canon)
+	reply := make(chan []<-chan struct{}, 1)
+	select {
+	case s.inbox <- Envelope{Payload: mcpEnsureWorkspaceMsg{WorkspaceKey: wsKey, Reply: reply}}:
+	case <-s.done:
+		return
+	case <-time.After(replyTimeout):
+		return
+	}
+	var waiters []<-chan struct{}
+	select {
+	case waiters = <-reply:
+	case <-s.done:
+		return
+	case <-time.After(replyTimeout):
+		return
+	}
+	if len(waiters) == 0 || waitTimeout <= 0 {
+		return
+	}
+	deadline := time.After(waitTimeout)
+	for _, ch := range waiters {
+		select {
+		case <-ch:
+		case <-deadline:
+			return
+		case <-s.done:
+			return
+		}
+	}
+}
+
+// StopPluginServers synchronously stops all MCP servers owned by the given
+// plugin and waits until their child processes exit (preventing Windows NTFS
+// sharing violations during uninstall/overwrite).
+func (s *mcpSupervisor) StopPluginServers(pluginScope, wsKey, pluginDir string) {
+	if s == nil || pluginDir == "" {
+		return
+	}
+	reply := make(chan struct{}, 1)
+	select {
+	case s.inbox <- Envelope{Payload: mcpStopPluginServersMsg{
+		PluginScope:  pluginScope,
+		WorkspaceKey: wsKey,
+		PluginDir:    pluginDir,
+		Reply:        reply,
+	}}:
+	case <-s.done:
+		return
+	case <-time.After(mcpShutdownDeadline):
+		return
+	}
+	select {
+	case <-reply:
+	case <-s.done:
+	case <-time.After(mcpShutdownDeadline):
+	}
+}
+
+// RefreshServer reconnects one server (or all enabled servers when serverID == "").
+func (s *mcpSupervisor) RefreshServer(serverID string) error {
+	if s == nil {
+		return fmt.Errorf("MCP supervisor unavailable")
+	}
+	reply := make(chan error, 1)
+	select {
+	case s.inbox <- Envelope{Payload: mcpRefreshServerMsg{ServerID: serverID, Reply: reply}}:
+	case <-s.done:
+		return fmt.Errorf("MCP supervisor stopped")
+	case <-time.After(replyTimeout):
+		return fmt.Errorf("MCP supervisor busy")
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-s.done:
+		return fmt.Errorf("MCP supervisor stopped")
+	case <-time.After(30 * time.Second):
+		// Connection may still proceed asynchronously in the background.
+		return nil
+	}
+}
+
+// RefreshPluginServers restarts all enabled MCP servers belonging to a plugin.
+func (s *mcpSupervisor) RefreshPluginServers(pluginScope, wsKey, pluginDir string) {
+	if s == nil {
+		return
+	}
+	select {
+	case s.inbox <- Envelope{Payload: mcpRefreshPluginServersMsg{
+		PluginScope:  pluginScope,
+		WorkspaceKey: wsKey,
+		PluginDir:    pluginDir,
+	}}:
+	case <-s.done:
+	}
+}
+
+func (s *mcpSupervisor) lookupActor(serverID string) *mcpServerActor {
+	if s == nil || serverID == "" {
+		return nil
+	}
+	reply := make(chan *mcpServerActor, 1)
+	select {
+	case s.inbox <- Envelope{Payload: mcpGetClientMsg{ServerID: serverID, Reply: reply}}:
+	case <-s.done:
+		return nil
+	case <-time.After(replyTimeout):
+		return nil
+	}
+	select {
+	case a := <-reply:
+		return a
+	case <-s.done:
+		return nil
+	case <-time.After(replyTimeout):
+		return nil
+	}
+}
+
+func (s *mcpSupervisor) reportAuthFailed(serverID, wwwAuth string) {
+	if s == nil || serverID == "" {
+		return
+	}
+	select {
+	case s.inbox <- Envelope{Payload: mcpReportAuthFailedMsg{ServerID: serverID, WWWAuth: wwwAuth}}:
+	case <-s.done:
+	default:
+	}
+}
+
+func (s *mcpSupervisor) pullPayload(hostID string) []map[string]any {
+	snap := s.Snapshot()
+	out := make([]map[string]any, 0, len(snap.Servers))
+	for _, srv := range snap.Servers {
+		out = append(out, srv.toWireRecord(hostID))
+	}
+	return out
+}
+
+func (s *mcpSupervisor) run(wg *sync.WaitGroup) {
+	defer wg.Done()
+	defer close(s.done)
+
+	for {
+		// Control channel has priority (actor invariant #4).
+		select {
+		case msg := <-s.control:
+			if s.handleControl(msg) {
+				s.shutdownAllActors()
+				return
+			}
+			continue
+		default:
+		}
+
+		select {
+		case msg := <-s.control:
+			if s.handleControl(msg) {
+				s.shutdownAllActors()
+				return
+			}
+		case env := <-s.inbox:
+			s.handle(env)
+		}
+	}
+}
+
+func (s *mcpSupervisor) handleControl(msg any) bool {
+	switch m := msg.(type) {
+	case shutdownMsg:
+		return true
+	case mcpPingMsg:
+		if m.Reply != nil {
+			m.Reply <- true
+		}
+	}
+	return false
+}
+
+func (s *mcpSupervisor) handle(env Envelope) {
+	switch m := env.Payload.(type) {
+	case mcpPingMsg:
+		if m.Reply != nil {
+			m.Reply <- true
+		}
+	case mcpReconcileMsg:
+		s.onReconcile(m.Servers)
+	case mcpServerStateUpdateMsg:
+		s.onServerStateUpdate(m.Snap, m.CloseWaiters)
+	case mcpEnsureWorkspaceMsg:
+		s.onEnsureWorkspace(m)
+	case mcpStopPluginServersMsg:
+		s.onStopPluginServers(m)
+	case mcpRefreshServerMsg:
+		s.onRefreshServer(m)
+	case mcpRefreshPluginServersMsg:
+		s.onRefreshPluginServers(m)
+	case mcpGetClientMsg:
+		m.Reply <- s.actors[m.ServerID]
+	case mcpReportAuthFailedMsg:
+		if a := s.actors[m.ServerID]; a != nil {
+			a.post(mcpActorAuthFailedMsg{WWWAuth: m.WWWAuth})
+		}
+	}
+}
+
+func (s *mcpSupervisor) onReconcile(desired []mcpDesiredServer) {
+	want := make(map[string]mcpDesiredServer, len(desired))
+	for _, d := range desired {
+		want[d.ID] = d
+	}
+	s.desired = want
+
+	// Stop actors that are no longer in desired set.
+	for id, act := range s.actors {
+		if _, ok := want[id]; ok {
+			continue
+		}
+		cacheName := act.spec.CacheName
+		delete(s.actors, id)
+		delete(s.states, id)
+		select {
+		case act.control <- mcpActorStopMsg{}:
+		case <-act.done:
+		}
+		if cacheName != "" {
+			go func(cn string) {
+				<-act.done
+				_ = mcp.RemoveServerCache(s.mcpCacheDir(), cn)
+			}(cacheName)
+		}
+	}
+
+	// Spawn or update actors for desired servers.
+	for _, d := range desired {
+		if act, ok := s.actors[d.ID]; ok {
+			act.post(mcpActorUpdateSpecMsg{Spec: d})
+			continue
+		}
+		act := newMCPServerActor(s, d)
+		s.actors[d.ID] = act
+		s.states[d.ID] = act.buildSnapshot()
+		s.actorWG.Add(1)
+		go act.run(&s.actorWG)
+	}
+
+	s.publishSnapshot(true)
+}
+
+func (s *mcpSupervisor) onServerStateUpdate(snap *mcpServerSnapshot, closeWaiters []chan struct{}) {
+	defer func() {
+		for _, ch := range closeWaiters {
+			close(ch)
+		}
+	}()
+	if snap == nil {
+		return
+	}
+	if _, ok := s.actors[snap.Spec.ID]; !ok {
+		return // ignore late update from removed actor
+	}
+	prev := s.states[snap.Spec.ID]
+	authChanged := prev == nil || prev.AuthStatus != snap.AuthStatus || prev.Status != snap.Status
+	s.states[snap.Spec.ID] = snap
+	s.publishSnapshot(true)
+	if authChanged && snap.Spec.Scope == "plugin" && s.onStatusForPlugins != nil {
+		s.onStatusForPlugins()
+	}
+}
+
+func (s *mcpSupervisor) onEnsureWorkspace(m mcpEnsureWorkspaceMsg) {
+	var waiters []<-chan struct{}
+	for id, act := range s.actors {
+		d, ok := s.desired[id]
+		if !ok || !d.Enabled || d.WorkspaceKey != m.WorkspaceKey {
+			continue
+		}
+		if st := s.states[id]; st != nil && st.Status == "connected" && st.Spec.Enabled {
+			act.Touch()
+			continue
+		}
+		ch := make(chan struct{})
+		act.post(mcpActorWakeMsg{Reply: ch})
+		waiters = append(waiters, ch)
+	}
+	m.Reply <- waiters
+}
+
+func (s *mcpSupervisor) onStopPluginServers(m mcpStopPluginServersMsg) {
+	var dones []<-chan struct{}
+	for id, act := range s.actors {
+		st := s.states[id]
+		if st == nil || st.Spec.Scope != "plugin" || st.Spec.PluginDir != m.PluginDir {
+			continue
+		}
+		if m.PluginScope != "" && st.Spec.PluginScope != m.PluginScope {
+			continue
+		}
+		if m.WorkspaceKey != "" && st.Spec.WorkspaceKey != m.WorkspaceKey {
+			continue
+		}
+		cacheName := st.Spec.CacheName
+		delete(s.actors, id)
+		delete(s.states, id)
+		select {
+		case act.control <- mcpActorStopMsg{}:
+		case <-act.done:
+		}
+		dones = append(dones, act.done)
+		if cacheName != "" {
+			_ = mcp.RemoveServerCache(s.mcpCacheDir(), cacheName)
+		}
+	}
+	s.publishSnapshot(true)
+
+	// Wait off-loop so supervisor mailbox stays responsive while stdio children reap.
+	go func() {
+		deadline := time.After(mcpShutdownDeadline)
+		for _, d := range dones {
+			select {
+			case <-d:
+			case <-deadline:
+				close(m.Reply)
+				return
+			}
+		}
+		close(m.Reply)
+	}()
+}
+
+func (s *mcpSupervisor) onRefreshServer(m mcpRefreshServerMsg) {
+	if strings.TrimSpace(m.ServerID) != "" {
+		act := s.actors[m.ServerID]
+		if act == nil {
+			m.Reply <- fmt.Errorf("MCP server %q not found", m.ServerID)
+			return
+		}
+		act.post(mcpActorRefreshMsg{Reply: m.Reply})
+		return
+	}
+	// Refresh all enabled servers.
+	for _, act := range s.actors {
+		act.post(mcpActorRefreshMsg{})
+	}
+	m.Reply <- nil
+}
+
+func (s *mcpSupervisor) onRefreshPluginServers(m mcpRefreshPluginServersMsg) {
+	for id, act := range s.actors {
+		st := s.states[id]
+		if st == nil || st.Spec.Scope != "plugin" || st.Spec.PluginDir != m.PluginDir {
+			continue
+		}
+		if m.PluginScope != "" && st.Spec.PluginScope != m.PluginScope {
+			continue
+		}
+		if m.WorkspaceKey != "" && st.Spec.WorkspaceKey != m.WorkspaceKey {
+			continue
+		}
+		act.post(mcpActorRefreshMsg{})
+	}
+}
+
+func (s *mcpSupervisor) publishSnapshot(allowNotify bool) {
+	list := make([]*mcpServerSnapshot, 0, len(s.states))
+	byID := make(map[string]*mcpServerSnapshot, len(s.states))
+	for id, st := range s.states {
+		list = append(list, st)
+		byID[id] = st
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Spec.Name != list[j].Spec.Name {
+			return list[i].Spec.Name < list[j].Spec.Name
+		}
+		return list[i].Spec.ID < list[j].Spec.ID
+	})
+
+	next := &MCPSnapshot{
+		UpdatedAt: time.Now().UnixMilli(),
+		Servers:   list,
+		ByID:      byID,
+	}
+	s.snap.Store(next)
+
+	sig := computeMCPSnapshotSig(list)
+	if allowNotify && sig != s.lastWireSig && s.notify != nil {
+		s.notify("mcps")
+	}
+	s.lastWireSig = sig
+}
+
+func (s *mcpSupervisor) shutdownAllActors() {
+	for _, act := range s.actors {
+		select {
+		case act.control <- mcpActorStopMsg{}:
+		case <-act.done:
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		s.actorWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(mcpShutdownDeadline):
+		fmt.Println("[WARN] shutdown: mcpSupervisor actor stop timed out")
+	}
+}
+
+func computeMCPSnapshotSig(list []*mcpServerSnapshot) string {
+	var b strings.Builder
+	for _, s := range list {
+		fmt.Fprintf(&b, "%s:%s:%s:%v:%d:%d:%d:%d:%v:%s;",
+			s.Spec.ID, s.Status, s.AuthStatus, s.Spec.Enabled,
+			s.ToolCount, s.EagerToolCount, s.LazyToolCount, s.ResourceCount,
+			s.HasUI, s.LastError)
+	}
+	return b.String()
+}

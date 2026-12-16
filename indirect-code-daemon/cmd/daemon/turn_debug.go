@@ -58,7 +58,7 @@ func recordSessionDebugPayload(sessionID string, p SessionDebugPayload) {
 	if sessionID == "" {
 		return
 	}
-	p = scrubLargeDebugStrings(p, maxSessionDebugStringBytes)
+	p = redactSessionDebugPayload(scrubLargeDebugStrings(p, maxSessionDebugStringBytes))
 
 	sessionDebugMu.Lock()
 	defer sessionDebugMu.Unlock()
@@ -268,6 +268,85 @@ func scrubLargeDebugJSONStrings(raw []byte, maxBytes int) json.RawMessage {
 		i = strEnd + 1
 	}
 	return json.RawMessage(bytes.Clone(out.Bytes()))
+}
+
+// redactSessionDebugPayload scrubs any configured secrets (mcp_secrets.json,
+// OAuth tokens, daemon credentials) from debug request payloads before they
+// are stored in memory or broadcast to clients.
+func redactSessionDebugPayload(p SessionDebugPayload) SessionDebugPayload {
+	if globalSecretRedactor.Load() == nil {
+		return p
+	}
+	p.System = redactSecretText(p.System)
+	if len(p.Tools) > 0 {
+		toolsCp := make([]provider.Tool, len(p.Tools))
+		for i, t := range p.Tools {
+			t.Description = redactSecretText(t.Description)
+			if len(t.Schema) > 0 {
+				t.Schema = json.RawMessage(redactSecretText(string(t.Schema)))
+			}
+			toolsCp[i] = t
+		}
+		p.Tools = toolsCp
+	}
+	if len(p.Messages) > 0 {
+		msgsCp := make([]provider.Message, len(p.Messages))
+		for i, m := range p.Messages {
+			msgsCp[i] = redactDebugMessage(m)
+		}
+		p.Messages = msgsCp
+	}
+	if len(p.RawPayload) > 0 {
+		p.RawPayload = json.RawMessage(redactSecretText(string(p.RawPayload)))
+	}
+	return p
+}
+
+func redactDebugMessage(m provider.Message) provider.Message {
+	if len(m.Content) == 0 {
+		return m
+	}
+	cp := m
+	cp.Content = make([]provider.Content, len(m.Content))
+	for i, c := range m.Content {
+		cp.Content[i] = redactDebugContent(c)
+	}
+	return cp
+}
+
+func redactDebugContent(c provider.Content) provider.Content {
+	switch v := c.(type) {
+	case provider.TextBlock:
+		v.Text = redactSecretText(v.Text)
+		return v
+	case provider.ReasoningBlock:
+		v.Summary = redactSecretText(v.Summary)
+		return v
+	case provider.ToolCallBlock:
+		if len(v.Arguments) > 0 {
+			v.Arguments = json.RawMessage(redactSecretText(string(v.Arguments)))
+		}
+		return v
+	case provider.ToolResultBlock:
+		if len(v.Content) > 0 {
+			inner := make([]provider.Content, len(v.Content))
+			for i, ic := range v.Content {
+				inner[i] = redactDebugContent(ic)
+			}
+			v.Content = inner
+		}
+		if v.Details != nil {
+			if raw, err := json.Marshal(v.Details); err == nil {
+				var parsed any
+				if json.Unmarshal([]byte(redactSecretText(string(raw))), &parsed) == nil {
+					v.Details = parsed
+				}
+			}
+		}
+		return v
+	default:
+		return c
+	}
 }
 
 func clearSessionDebug(sessionID string) {

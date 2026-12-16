@@ -36,9 +36,13 @@ type wsServer struct {
 	sessions *sessionSupervisor
 	bg       *bgSupervisor
 	projects *projectsActor
+	plugins  *pluginsActor
+	mcpSup   *mcpSupervisor
 	admin    *sessionAdmin
 	ws       *wsActor
 	root     *root
+	// installSem bounds concurrent off-lane plugin_install workers.
+	installSem chan struct{}
 	// resyncFlush single-flights the V2-002 gap-recovery flusher.
 	resyncFlush atomic.Bool
 	// lanes dispatch per-session command lanes + the host lane (V2-006).
@@ -86,6 +90,7 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 		hostLane:     &dispatchLane{},
 		searchEngine: getSearchEngine(dataDir),
 		searchSem:    make(chan struct{}, 4),
+		installSem:   make(chan struct{}, pluginInstallMaxConcurrent),
 	}
 	if sessions != nil && sessions.onPurge == nil {
 		sessions.onPurge = s.deleteLane
@@ -193,6 +198,38 @@ func (s *wsServer) host() string {
 		return cfg.HostID
 	}
 	return ""
+}
+
+func (s *wsServer) hostID() string { return s.host() }
+
+func (s *wsServer) rootDir() string {
+	if s.root != nil {
+		return s.root.rootDir()
+	}
+	if filepath.Base(filepath.Dir(s.dataDir)) == "slots" {
+		return filepath.Dir(filepath.Dir(s.dataDir))
+	}
+	return s.dataDir
+}
+
+func stringField(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if v, ok := m[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func boolField(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	if v, ok := m[key].(bool); ok {
+		return v
+	}
+	return false
 }
 
 func (s *wsServer) emit(ev any) { s.ws.emit(ev) }
@@ -314,6 +351,19 @@ func (s *wsServer) dispatch(raw []byte) {
 				return
 			}
 			s.onSearchWithContext(ctx, req.Query, req.Limit, req.RequestID)
+		}()
+		return
+	}
+	if base.Type == "plugin_install" {
+		rawCopy := append([]byte(nil), raw...)
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			var m map[string]any
+			if err := json.Unmarshal(rawCopy, &m); err != nil {
+				return
+			}
+			s.onPluginInstall(m)
 		}()
 		return
 	}
@@ -1061,9 +1111,10 @@ func (s *wsServer) handleRaw(raw []byte) {
 			CallID    string `json:"callId"`
 			Approved  bool   `json:"approved"`
 			Decision  string `json:"decision"`
+			RuleScope string `json:"ruleScope"`
 		}
 		_ = json.Unmarshal(raw, &req)
-		s.onApprovalResponse(req.SessionID, req.CallID, req.Approved, req.Always, req.Decision)
+		s.onApprovalResponse(req.SessionID, req.CallID, req.Approved, req.Always, req.Decision, req.RuleScope)
 
 	case "question_response":
 		var req struct {
@@ -1184,6 +1235,55 @@ func (s *wsServer) handleRaw(raw []byte) {
 	case "update_config":
 		s.onUpdateConfig(raw)
 
+	case "plugin_install", "plugin_set_enabled", "plugin_uninstall", "plugin_set_variables",
+		"plugin_validate", "plugin_refresh", "get_plugin_detail", "get_plugin_logo",
+		"set_workspace_trust",
+		"mcp_upsert_server", "mcp_remove_server", "mcp_set_enabled", "mcp_update_tool_policy",
+		"mcp_refresh_server", "get_mcp_server_detail",
+		"mcp_oauth_start", "mcp_oauth_complete", "mcp_oauth_signout":
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return
+		}
+		switch base.Type {
+		case "plugin_install":
+			s.onPluginInstall(m)
+		case "plugin_set_enabled":
+			s.onPluginSetEnabled(m)
+		case "plugin_uninstall":
+			s.onPluginUninstall(m)
+		case "plugin_set_variables":
+			s.onPluginSetVariables(m)
+		case "plugin_validate":
+			s.onPluginValidate(m)
+		case "plugin_refresh":
+			s.onPluginRefresh(m)
+		case "get_plugin_detail":
+			s.onGetPluginDetail(m)
+		case "get_plugin_logo":
+			s.onGetPluginLogo(m)
+		case "set_workspace_trust":
+			s.onSetWorkspaceTrust(m)
+		case "mcp_upsert_server":
+			s.onMCPUpsertServer(m)
+		case "mcp_remove_server":
+			s.onMCPRemoveServer(m)
+		case "mcp_set_enabled":
+			s.onMCPSetEnabled(m)
+		case "mcp_update_tool_policy":
+			s.onMCPUpdateToolPolicy(m)
+		case "mcp_refresh_server":
+			s.onMCPRefreshServer(m)
+		case "get_mcp_server_detail":
+			s.onGetMCPServerDetail(m)
+		case "mcp_oauth_start":
+			s.onMCPOAuthStart(m)
+		case "mcp_oauth_complete":
+			s.onMCPOAuthComplete(m)
+		case "mcp_oauth_signout":
+			s.onMCPOAuthSignOut(m)
+		}
+
 	case "daemon_update_check":
 		// Async only: checkForUpdates fetches the manifest and broadcasts
 		// daemon_update at the end (dispatch must never block the read loop).
@@ -1250,6 +1350,9 @@ func (s *wsServer) onPrompt(sessionID, text string, attachmentIDs []string, mode
 	if strings.HasPrefix(text, "/") {
 		if s.onSlashCommand(res, sessionID, text) {
 			return
+		}
+		if rewritten, ok := s.tryPluginSkillSlashCommand(res, sessionID, text); ok {
+			text = rewritten
 		}
 	}
 	resolvedDelivery := strings.TrimSpace(midTurnDelivery)
@@ -1354,12 +1457,15 @@ func (s *wsServer) onApprovalResponse(sessionID, callID string, approved, always
 	if res.Error != "" {
 		return
 	}
-	var dec string
+	var dec, ruleScope string
 	if len(decision) > 0 {
 		dec = decision[0]
 	}
+	if len(decision) > 1 {
+		ruleScope = decision[1]
+	}
 	select {
-	case res.Inbox <- Envelope{SessionID: sessionID, Payload: approvalResponseMsg{ID: callID, Approved: approved, Always: always, Decision: dec}}:
+	case res.Inbox <- Envelope{SessionID: sessionID, Payload: approvalResponseMsg{ID: callID, Approved: approved, Always: always, Decision: dec, RuleScope: ruleScope}}:
 	case <-time.After(replyTimeout):
 	}
 }
@@ -1415,6 +1521,18 @@ func (s *wsServer) onPull(id json.RawMessage, collection string) {
 			"settings": settings, "lastSelection": last,
 			"mcpServers": map[string]any{}, "skills": skillsListing(), "skillErrors": skillLoadErrors(), "name": name,
 		}}, "")
+	case "plugins":
+		if s.plugins == nil {
+			reply([]map[string]any{}, "")
+			return
+		}
+		reply(s.plugins.pullPayload(s.host()), "")
+	case "mcps":
+		if s.mcpSup == nil {
+			reply([]map[string]any{}, "")
+			return
+		}
+		reply(s.mcpSup.pullPayload(s.host()), "")
 	default:
 		reply(nil, "unknown collection")
 	}
@@ -1824,6 +1942,72 @@ func (s *wsServer) onSlashCommand(res spawnResult, sessionID, text string) bool 
 		return true
 	}
 	return false
+}
+
+// tryPluginSkillSlashCommand handles `/<plugin>:<skill> [prompt]` slash
+// invocations: activates the matching plugin skill on the session (respecting
+// disableSlashCommand and Workspace Trust) and returns the rewritten user
+// prompt text for normal turn submission.
+func (s *wsServer) tryPluginSkillSlashCommand(res spawnResult, sessionID, text string) (string, bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "/") {
+		return text, false
+	}
+	first := trimmed
+	rest := ""
+	if idx := strings.IndexAny(trimmed, " \t\r\n"); idx >= 0 {
+		first = trimmed[:idx]
+		rest = strings.TrimSpace(trimmed[idx+1:])
+	}
+	skillName := strings.TrimPrefix(first, "/")
+	if !strings.Contains(skillName, ":") {
+		return text, false
+	}
+
+	// Read session CWD so trusted workspace plugin skills resolve cleanly.
+	cwd := ""
+	rr := make(chan any, 1)
+	select {
+	case res.Inbox <- Envelope{SessionID: sessionID, Payload: readReqMsg{What: "summary", Reply: rr}}:
+		select {
+		case r := <-rr:
+			if rd, ok := r.(readResult); ok {
+				switch v := rd.Payload.(type) {
+				case SessionSummary:
+					cwd = v.CWD
+				case map[string]any:
+					cwd = stringField(v, "cwd")
+				}
+			}
+		case <-time.After(replyTimeout):
+		}
+	case <-time.After(replyTimeout):
+	}
+	if s.plugins != nil && cwd != "" {
+		s.plugins.RefreshWorkspace(cwd)
+	}
+
+	store := skillRegistry().allWithWorkspace(s.plugins, cwd)
+	sk, ok := store[skillName]
+	if !ok || sk.DisableSlashCommand {
+		return text, false
+	}
+	if usable, err := skills.UsableValue(sk, ""); err != nil || usable == "never" {
+		return text, false
+	}
+
+	select {
+	case res.Inbox <- Envelope{SessionID: sessionID, Payload: skillsUpdateMsg{
+		Set: map[string]skills.SessionSkill{sk.Name: {Active: true}},
+	}}:
+	case <-time.After(replyTimeout):
+		return text, false
+	}
+
+	if rest == "" {
+		return fmt.Sprintf("Use the %s skill to assist with this request.", sk.Name), true
+	}
+	return rest, true
 }
 
 // slashReply appends a deterministic user/assistant pair to the transcript

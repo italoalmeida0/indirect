@@ -345,3 +345,27 @@ func sanitizeID(s string) string {
 
 // pidString is the shared pid formatting for state files.
 func pidString(pid int) string { return strconv.Itoa(pid) }
+
+// activeRunnerControlPorts returns the loopback TCP control ports of all
+// currently non-terminal runner processes under root. Lock-free so MCP HTTP
+// and OAuth SSRF dialers can query it without touching actor state.
+func activeRunnerControlPorts(root string) map[int]struct{} {
+	if root == "" {
+		return nil
+	}
+	states := runner.LoadStates(root)
+	if len(states) == 0 {
+		return nil
+	}
+	var ports map[int]struct{}
+	for _, st := range states {
+		if st == nil || st.Terminal() || st.Transport.Port <= 0 {
+			continue
+		}
+		if ports == nil {
+			ports = make(map[int]struct{}, len(states))
+		}
+		ports[st.Transport.Port] = struct{}{}
+	}
+	return ports
+}

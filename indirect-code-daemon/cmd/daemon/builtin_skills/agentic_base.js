@@ -21,6 +21,7 @@ export default {
     bg_await: "ask",
     bg_check: "ask",
     bg_cancel: "ask",
+    mcp: "ask",
   },
   body: `You are an expert autonomous AI software engineering agent running directly on the user's machine.
 

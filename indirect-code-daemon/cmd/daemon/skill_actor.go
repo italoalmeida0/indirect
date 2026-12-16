@@ -25,7 +25,7 @@ func (a *sessionActor) onSkillActivate(m skillActivateMsg) {
 	if m.gen != a.gen || m.name == "" {
 		return
 	}
-	store := skillRegistry().all()
+	store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
 	sk, ok := store[m.name]
 	if !ok {
 		return
@@ -82,8 +82,9 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 	if a.rec.Skills == nil {
 		a.rec.Skills = map[string]skills.SessionSkill{}
 	}
+	wsStore := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
 	for name, upd := range m.Set {
-		if _, ok := skillRegistry().get(name); !ok {
+		if _, ok := wsStore[name]; !ok {
 			continue
 		}
 		st := a.rec.Skills[name]
@@ -450,6 +451,10 @@ func sortSkillsByNamePriority(m map[string]skills.SessionSkill, names []string) 
 // refused with a pointer back to the listing — asking a human to approve
 // a load that can only fail would be noise.
 func useSkillUsableGate(active map[string]skills.SessionSkill, mode string, args json.RawMessage) (verdict string, reason string) {
+	return useSkillUsableGateWithStore(skillRegistry().all(), active, mode, args)
+}
+
+func useSkillUsableGateWithStore(store map[string]skills.Skill, active map[string]skills.SessionSkill, mode string, args json.RawMessage) (verdict string, reason string) {
 	canon, err := canonicalizeToolArgs(args)
 	if err != nil {
 		return "refuse", "invalid use_skill arguments: " + err.Error()
@@ -460,10 +465,12 @@ func useSkillUsableGate(active map[string]skills.SessionSkill, mode string, args
 	if len(canon) > 0 {
 		_ = json.Unmarshal(canon, &parsed)
 	}
-	store := skillRegistry().all()
 	sk, ok := store[parsed.Name]
 	if !ok {
 		return "refuse", "unknown skill (use a name exactly as listed in the use_skill description)"
+	}
+	if sk.DisableModelInvocation {
+		return "refuse", "skill cannot be invoked autonomously by the model"
 	}
 	if !skillModeMatches(sk, mode) {
 		return "refuse", "skill is not available in this mode"

@@ -57,10 +57,11 @@ type queueOpMsg struct {
 // approvalResponseMsg answers a pending tool approval. Correlated by id;
 // a stale id (turn moved on) is dropped.
 type approvalResponseMsg struct {
-	ID       string
-	Approved bool
-	Always   bool
-	Decision string // "" | "once" | "session" | "always" | "deny"
+	ID        string
+	Approved  bool
+	Always    bool
+	Decision  string // "" | "once" | "session" | "always" | "deny"
+	RuleScope string // "" | "tool" | "server" (enum only, never arbitrary pattern)
 }
 
 // questionResponseMsg answers a pending question. Correlated by id.

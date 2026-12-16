@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,9 +45,29 @@ type projectsActor struct {
 	emit         func(any)
 	hostID       func() string
 	onEvent      func(string)
-	purgeSession func(id string) error // session supervisor cascade
+	purgeSession func(id string) error                                            // session supervisor cascade
+	trustOf      func(path string) (trustState string, trusted bool, reason string) // lock-free trust lookup
 
 	list []ProjectEntry
+	snap atomic.Pointer[[]ProjectEntry]
+}
+
+// snapshot returns an immutable copy of the registered project list without
+// acquiring any lock or sending a mailbox message.
+func (p *projectsActor) snapshot() []ProjectEntry {
+	if p == nil {
+		return nil
+	}
+	ptr := p.snap.Load()
+	if ptr == nil {
+		return nil
+	}
+	return *ptr
+}
+
+func (p *projectsActor) publishSnapshot(list []ProjectEntry) {
+	cp := append([]ProjectEntry(nil), list...)
+	p.snap.Store(&cp)
 }
 
 func newProjectsActor(dataDir string) *projectsActor {
@@ -96,6 +117,7 @@ func (p *projectsActor) load() {
 		_ = p.save(list)
 	}
 	p.list = list
+	p.publishSnapshot(list)
 }
 
 func (p *projectsActor) write(list []ProjectEntry) error {
@@ -117,6 +139,7 @@ func (p *projectsActor) save(list []ProjectEntry) error {
 		return err
 	}
 	p.list = append([]ProjectEntry(nil), list...)
+	p.publishSnapshot(p.list)
 	if p.onEvent != nil {
 		p.onEvent("projects")
 	}
@@ -156,7 +179,7 @@ func (p *projectsActor) handle(env Envelope) {
 	case projListMsg:
 		items := make([]map[string]any, 0, len(p.list))
 		for _, pr := range p.list {
-			items = append(items, projectPayload(pr))
+			items = append(items, p.projectPayload(pr))
 		}
 		m.Reply <- items
 	}
@@ -214,7 +237,7 @@ func (p *projectsActor) onCreate(m projCreateMsg) {
 				pr.Protected = true
 				_ = p.save(p.list)
 			}
-			m.Reply <- map[string]any{"type": "project_created", "hostId": p.host(), "project": projectPayload(pr)}
+			m.Reply <- map[string]any{"type": "project_created", "hostId": p.host(), "project": p.projectPayload(pr)}
 			return
 		}
 	}
@@ -223,7 +246,7 @@ func (p *projectsActor) onCreate(m projCreateMsg) {
 		fail("Failed to save project: " + err.Error())
 		return
 	}
-	m.Reply <- map[string]any{"type": "project_created", "hostId": p.host(), "project": projectPayload(entry)}
+	m.Reply <- map[string]any{"type": "project_created", "hostId": p.host(), "project": p.projectPayload(entry)}
 }
 
 func (p *projectsActor) onDelete(m projDeleteMsg) {
@@ -279,6 +302,25 @@ func (p *projectsActor) onDelete(m projDeleteMsg) {
 		return
 	}
 	m.Reply <- map[string]any{"type": "project_deleted", "hostId": p.host(), "projectId": m.ProjectID}
+}
+
+func (p *projectsActor) projectPayload(pr ProjectEntry) map[string]any {
+	out := projectPayload(pr)
+	if p != nil && p.trustOf != nil {
+		state, trusted, reason := p.trustOf(pr.Path)
+		if state == "" {
+			state = "untrusted"
+		}
+		out["trustState"] = state
+		out["trusted"] = trusted
+		if reason != "" {
+			out["trustReason"] = reason
+		}
+	} else {
+		out["trustState"] = "untrusted"
+		out["trusted"] = false
+	}
+	return out
 }
 
 func projectPayload(pr ProjectEntry) map[string]any {

@@ -118,6 +118,8 @@ type sessionSupervisor struct {
 	notifyFn func(string)
 	onPurge  func(string)
 	search   *searchindex.Engine
+	plugins  *pluginsActor
+	mcpSup   *mcpSupervisor
 }
 
 func newSessionSupervisor(dataDir string, cfg *configCell, ws *wsActor, bg *bgSupervisor) *sessionSupervisor {
@@ -337,6 +339,8 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	}
 	act.epoch = prevEpoch + 1
 	act.supCfg = s.cfg
+	act.plugins = s.plugins
+	act.mcpSup = s.mcpSup
 	act.convertServer = func(msg map[string]any) {
 		if host := s.cfg.load(); host != nil {
 			msg["hostId"] = host.HostID

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"indirect/indirect-code-daemon/packages/agent/tools"
 )
 
 // root wires every actor together and owns shutdown. No global lock:
@@ -25,6 +27,8 @@ type root struct {
 	bgSup      *bgSupervisor
 	ws         *wsActor
 	projects   *projectsActor
+	plugins    *pluginsActor
+	mcpSup     *mcpSupervisor
 	server     *wsServer
 	admin      *sessionAdmin
 	maint      *maintenanceWorker
@@ -69,14 +73,22 @@ func (r *root) stopMaintenance() {
 	}
 }
 
-// bootActors starts the four actors (called by main after pairing/config).
+// bootActors starts the infra and session actors (called by main after pairing/config).
 func (r *root) bootActors() {
 	r.cfg.configDir = r.configPathDir()
+	tools.RegisterProtectedDaemonRoot(r.rootDir())
+	if r.dataDir != "" && r.dataDir != r.rootDir() {
+		tools.RegisterProtectedDaemonRoot(r.dataDir)
+	}
 
 	r.ws = newWSActor()
 	r.bgSup = newBGSupervisor(r.dataDir)
 	r.projects = newProjectsActor(r.dataDir)
+	r.mcpSup = newMCPSupervisor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg, r.bgSup.ActiveControlPorts)
+	r.plugins = newPluginsActor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg)
 	r.sessionSup = newSessionSupervisor(r.dataDir, &r.cfg, r.ws, r.bgSup)
+	r.sessionSup.plugins = r.plugins
+	r.sessionSup.mcpSup = r.mcpSup
 
 	hostOf := func() string {
 		if cfg := r.cfg.load(); cfg != nil {
@@ -90,6 +102,18 @@ func (r *root) bootActors() {
 			r.server.notifyChange(collection)
 		}
 	}
+
+	// Plugins & MCP supervisor lock-free wiring (strictly mailboxes + atomic snapshots).
+	r.plugins.hostID = hostOf
+	r.plugins.notify = notifyTo
+	r.plugins.projects = r.projects.snapshot
+	r.plugins.configuredKeys = r.mcpSup.ConfiguredKeys
+	r.plugins.mcpSnapshot = r.mcpSup.Snapshot
+	r.plugins.reconcileMCP = r.mcpSup.Reconcile
+	r.plugins.onPluginSkills = skillRegistry().setPluginSkills
+	r.mcpSup.notify = notifyTo
+	r.mcpSup.onStatusForPlugins = r.plugins.NotifyMCPStatusChanged
+	r.projects.trustOf = r.plugins.TrustOf
 
 	// Session supervisor callbacks.
 	r.sessionSup.emitFn = emitTo
@@ -126,6 +150,8 @@ func (r *root) bootActors() {
 	r.server = newWSServer(r.dataDir, &r.cfg, r.sessionSup, r.bgSup, r.projects, r.admin, r.ws)
 	r.server.root = r
 	r.server.configDir = r.configPathDir()
+	r.server.plugins = r.plugins
+	r.server.mcpSup = r.mcpSup
 	r.server.onRemoteKill = r.shutdown
 	r.sessionSup.onPurge = r.server.deleteLane
 
@@ -133,7 +159,7 @@ func (r *root) bootActors() {
 	go r.watchdogLoop()
 
 	for _, child := range []interface{ run(*sync.WaitGroup) }{
-		r.projects, r.ws, r.bgSup, r.sessionSup,
+		r.projects, r.ws, r.bgSup, r.mcpSup, r.plugins, r.sessionSup,
 	} {
 		r.wg.Add(1)
 		go child.run(&r.wg)
@@ -225,6 +251,44 @@ func (r *root) watchdogLoop() {
 			}
 		}()
 		round["ws"] = wsH
+		// plugins actor: control ping.
+		if r.plugins != nil {
+			plugOK := false
+			func() {
+				defer func() { _ = recover() }()
+				reply := make(chan any, 1)
+				select {
+				case r.plugins.control <- pluginsPingMsg{Reply: reply}:
+				case <-time.After(5 * time.Second):
+					return
+				}
+				select {
+				case <-reply:
+					plugOK = true
+				case <-time.After(5 * time.Second):
+				}
+			}()
+			round["plugins"] = infraHealth{Alive: plugOK}
+		}
+		// mcp supervisor: control ping.
+		if r.mcpSup != nil {
+			mcpOK := false
+			func() {
+				defer func() { _ = recover() }()
+				reply := make(chan any, 1)
+				select {
+				case r.mcpSup.control <- mcpPingMsg{Reply: reply}:
+				case <-time.After(5 * time.Second):
+					return
+				}
+				select {
+				case <-reply:
+					mcpOK = true
+				case <-time.After(5 * time.Second):
+				}
+			}()
+			round["mcp"] = infraHealth{Alive: mcpOK}
+		}
 		healthy := r.sessionSup.watchdogHealthy()
 		for _, h := range round {
 			healthy = healthy && h.Alive

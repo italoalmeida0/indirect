@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"indirect/indirect-code-daemon/packages/plugins"
 )
 
 // traceSink is the dev-only append-everything JSONL log
@@ -22,7 +25,21 @@ type traceSink struct {
 	date string
 }
 
-var globalTrace = &traceSink{}
+var (
+	globalTrace          = &traceSink{}
+	globalSecretRedactor atomic.Pointer[plugins.SecretRedactor]
+)
+
+func setGlobalSecretRedactor(r *plugins.SecretRedactor) {
+	globalSecretRedactor.Store(r)
+}
+
+func redactSecretText(s string) string {
+	if r := globalSecretRedactor.Load(); r != nil && s != "" {
+		return r.Redact(s)
+	}
+	return s
+}
 
 // trace appends one structured event (dev only). Keys must never carry
 // secrets or full user text — lengths/hashes/ids only (secrets rule).
@@ -53,6 +70,9 @@ func (t *traceSink) append(what string, fields map[string]any) {
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return
+	}
+	if r := globalSecretRedactor.Load(); r != nil {
+		data = []byte(r.Redact(string(data)))
 	}
 	data = append(data, '\n')
 	_, _ = t.w.Write(data)

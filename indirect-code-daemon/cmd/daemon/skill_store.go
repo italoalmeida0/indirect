@@ -21,10 +21,13 @@ import (
 // edited or new skill file reaches the next turn and the frontend picker
 // without a daemon restart.
 type skillStore struct {
-	mu   sync.RWMutex
-	dir  string
-	list map[string]skills.Skill
-	errs []error
+	mu           sync.RWMutex
+	dir          string
+	baseList     map[string]skills.Skill // builtins + standalone user skills
+	pluginSkills map[string]skills.Skill // enabled builtin/global plugin skills
+	list         map[string]skills.Skill // merged view (baseList + pluginSkills)
+	errs         []error
+	pluginErrs   []string
 	// sig is the directory signature the current list was loaded from
 	// (see dirSignature); watch() reloads when it changes.
 	sig string
@@ -96,7 +99,8 @@ func (s *skillStore) reload() []error {
 		}
 	}
 	s.mu.Lock()
-	s.list = merged
+	s.baseList = merged
+	s.list = mergeSkillMaps(merged, s.pluginSkills)
 	s.errs = errs
 	s.sig = sig
 	s.mu.Unlock()
@@ -104,6 +108,77 @@ func (s *skillStore) reload() []error {
 		trace("skills.load.error", map[string]any{"err": e.Error()})
 	}
 	return errs
+}
+
+// setPluginSkills replaces the enabled builtin/global plugin skills merged
+// into the global skill registry (called by pluginsActor on rescan).
+func (s *skillStore) setPluginSkills(ps map[string]skills.Skill, errs []string) {
+	if s == nil {
+		return
+	}
+	cp := make(map[string]skills.Skill, len(ps))
+	for k, v := range ps {
+		cp[k] = v
+	}
+	errCp := append([]string(nil), errs...)
+	s.mu.Lock()
+	if s.baseList == nil && len(s.list) > 0 {
+		// Preserve test-seeded stores constructed directly as &skillStore{list: ...}.
+		s.baseList = make(map[string]skills.Skill, len(s.list))
+		for k, v := range s.list {
+			if v.PluginDir == "" {
+				s.baseList[k] = v
+			}
+		}
+	}
+	s.pluginSkills = cp
+	s.pluginErrs = errCp
+	s.list = mergeSkillMaps(s.baseList, cp)
+	s.mu.Unlock()
+}
+
+func mergeSkillMaps(base, plugin map[string]skills.Skill) map[string]skills.Skill {
+	out := make(map[string]skills.Skill, len(base)+len(plugin))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range plugin {
+		if _, exists := out[k]; exists {
+			continue // builtins and standalone skills never get shadowed by plugin skills
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// allWithWorkspace returns the global skill store overlaid with enabled
+// workspace plugin skills when cwd belongs to a currently-trusted workspace.
+func (s *skillStore) allWithWorkspace(pa *pluginsActor, cwd string) map[string]skills.Skill {
+	out := s.all()
+	if pa == nil || strings.TrimSpace(cwd) == "" {
+		return out
+	}
+	trust := pa.EvaluateTrust(cwd)
+	if !trust.Trusted {
+		return out
+	}
+	snap := pa.Snapshot()
+	if snap == nil || len(snap.WorkspacePluginSkills) == 0 {
+		return out
+	}
+	// Check exact workspace key and trusted ancestor (if inherited).
+	checkKeys := []string{trust.Key}
+	if trust.InheritedFrom != "" {
+		checkKeys = append(checkKeys, workspaceKey(trust.InheritedFrom))
+	}
+	for _, k := range checkKeys {
+		for name, sk := range snap.WorkspacePluginSkills[k] {
+			if _, exists := out[name]; !exists {
+				out[name] = sk
+			}
+		}
+	}
+	return out
 }
 
 // dirSignature fingerprints the skill directory's *.js files (name, size,
@@ -272,19 +347,19 @@ func skillModeMatches(sk skills.Skill, mode string) bool {
 // requires/requiresAny parent satisfied). The system prompt never lists
 // skills — the tool description is the single source. Bodies ride the
 // ephemeral <skill> prefix of the turns where they are active.
-func (s *skillStore) skillsDescription(mode string, active map[string]skills.SessionSkill) string {
-	store := s.all()
+func (s *skillStore) listVisibleSkillsWithStore(store map[string]skills.Skill, mode string, active map[string]skills.SessionSkill) []skills.Skill {
 	satisfied := skills.Satisfied(store, active)
-
-	type entry struct{ display, description string }
-	var entries []entry
 	names := make([]string, 0, len(store))
 	for name := range store {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	var out []skills.Skill
 	for _, name := range names {
 		sk := store[name]
+		if sk.DisableModelInvocation {
+			continue
+		}
 		if !skillModeMatches(sk, mode) {
 			continue
 		}
@@ -295,15 +370,24 @@ func (s *skillStore) skillsDescription(mode string, active map[string]skills.Ses
 		if !skills.RequirementsMet(sk, satisfied) {
 			continue // gated behind an inactive parent skill
 		}
-		entries = append(entries, entry{name, sk.Description})
+		out = append(out, sk)
 	}
-	if len(entries) == 0 {
+	return out
+}
+
+func (s *skillStore) skillsDescription(mode string, active map[string]skills.SessionSkill) string {
+	return s.skillsDescriptionWithStore(s.all(), mode, active)
+}
+
+func (s *skillStore) skillsDescriptionWithStore(store map[string]skills.Skill, mode string, active map[string]skills.SessionSkill) string {
+	visible := s.listVisibleSkillsWithStore(store, mode, active)
+	if len(visible) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	b.WriteString("Skills available (name exactly as listed):\n")
-	for _, e := range entries {
-		fmt.Fprintf(&b, "- %s: %s\n", e.display, e.description)
+	for _, sk := range visible {
+		fmt.Fprintf(&b, "- %s: %s\n", sk.Name, sk.Description)
 	}
 	return b.String()
 }
@@ -314,7 +398,10 @@ func (s *skillStore) skillsDescription(mode string, active map[string]skills.Ses
 // skill's use_skill tool_result (in addition to updating use_skill's tool
 // description on the next step).
 func (s *skillStore) newlyUnlockedSkills(mode string, active map[string]skills.SessionSkill, activating string) []skills.Skill {
-	store := s.all()
+	return s.newlyUnlockedSkillsWithStore(s.all(), mode, active, activating)
+}
+
+func (s *skillStore) newlyUnlockedSkillsWithStore(store map[string]skills.Skill, mode string, active map[string]skills.SessionSkill, activating string) []skills.Skill {
 	before := skills.Satisfied(store, active)
 	afterActive := cloneSkillsMap(active)
 	if afterActive == nil {
@@ -336,7 +423,7 @@ func (s *skillStore) newlyUnlockedSkills(mode string, active map[string]skills.S
 			continue
 		}
 		sk := store[name]
-		if !sk.IsGated() || !skillModeMatches(sk, mode) {
+		if sk.DisableModelInvocation || !sk.IsGated() || !skillModeMatches(sk, mode) {
 			continue
 		}
 		usable, err := skills.UsableValue(sk, active[name].Usable)
@@ -369,6 +456,7 @@ func formatUnlockedSkillsHint(unlocked []skills.Skill) string {
 // separately (skillLoadErrors).
 func skillsListing() map[string]any {
 	list := skillRegistry().all()
+	builtins, _ := builtinSkills()
 	out := make(map[string]any, len(list))
 	for name, sk := range list {
 		// The official list carries the file ORIGINAL: no usable key (or a
@@ -401,6 +489,24 @@ func skillsListing() map[string]any {
 		if len(sk.Provides) > 0 {
 			entry["provides"] = sk.Provides
 		}
+		if sk.PluginDir != "" {
+			entry["pluginDir"] = sk.PluginDir
+			entry["pluginName"] = sk.PluginName
+			entry["pluginDisplayName"] = sk.PluginDisplayName
+			entry["source"] = "plugin"
+		} else if _, isBuiltin := builtins[name]; isBuiltin {
+			entry["source"] = "builtin"
+		} else if sk.Scope != "" {
+			entry["source"] = sk.Scope
+		} else {
+			entry["source"] = "global"
+		}
+		if sk.DisableSlashCommand {
+			entry["disableSlashCommand"] = true
+		}
+		if sk.DisableModelInvocation {
+			entry["disableModelInvocation"] = true
+		}
 		out[name] = entry
 	}
 	return out
@@ -414,9 +520,10 @@ func skillLoadErrors() []string {
 	store := skillRegistry()
 	store.mu.RLock()
 	dir := store.dir
+	pluginErrs := append([]string(nil), store.pluginErrs...)
 	store.mu.RUnlock()
 	errs := store.loadErrors()
-	out := make([]string, 0, len(errs))
+	out := make([]string, 0, len(errs)+len(pluginErrs))
 	for _, e := range errs {
 		msg := e.Error()
 		if dir != "" {
@@ -425,5 +532,6 @@ func skillLoadErrors() []string {
 		}
 		out = append(out, msg)
 	}
+	out = append(out, pluginErrs...)
 	return out
 }

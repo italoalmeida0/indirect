@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/mcp"
+	"indirect/indirect-code-daemon/packages/plugins"
 	"indirect/indirect-code-daemon/packages/qjs"
 	"indirect/indirect-code-daemon/packages/unishcli"
 
@@ -415,6 +417,22 @@ func daemonMain() {
 	}
 	sweepTmpOrphans(dataDir, time.Hour)
 	_ = st
+
+	// Protect daemon root from tool rule proposals, ensure root-shared plugin/MCP/rules
+	// directories exist, and sweep any staging/stdio-PID crash orphans before booting actors.
+	tools.RegisterProtectedDaemonRoot(root.rootDir())
+	if dataDir != root.rootDir() {
+		tools.RegisterProtectedDaemonRoot(dataDir)
+	}
+	for _, d := range []string{"plugins", "plugin_data", "mcp", "mcp_pids", "rules"} {
+		_ = os.MkdirAll(filepath.Join(root.rootDir(), d), 0o700)
+	}
+	if err := plugins.SweepStagingOrphans(filepath.Join(root.rootDir(), "plugins"), time.Hour); err != nil {
+		fmt.Printf("[WARN] plugin staging sweep: %v\n", err)
+	}
+	if n := mcp.SweepOrphanPIDs(filepath.Join(root.rootDir(), "mcp_pids")); n > 0 {
+		fmt.Printf("Reaped %d orphaned MCP stdio process(es).\n", n)
+	}
 
 	root.bootActors()
 	// Skill files are hand-edited: watch the directory so changes apply
@@ -854,12 +872,22 @@ func (r *root) shutdown(reason string) {
 	r.stopSkillWatcher()
 	r.stopMaintenance()
 	// Ordered, awaited shutdown: session commits (commitWAL per resident)
-	// complete BEFORE the process exits. Each stage has a deadline; a
-	// wedged actor delays exit but never skips the commit attempt.
+	// complete BEFORE plugins/MCP servers shut down (5s deadline reaping all
+	// stdio children), and WS flushes last.
 	r.projects.control <- shutdownMsg{}
 	r.bgSup.control <- shutdownMsg{}
 	r.sessionSup.control <- shutdownMsg{}
 	waitActors("sessions", 45*time.Second, r.sessionSupDone())
+	var pluginMCPDones []<-chan struct{}
+	if r.plugins != nil {
+		r.plugins.control <- shutdownMsg{}
+		pluginMCPDones = append(pluginMCPDones, r.plugins.done)
+	}
+	if r.mcpSup != nil {
+		r.mcpSup.control <- shutdownMsg{}
+		pluginMCPDones = append(pluginMCPDones, r.mcpSup.done)
+	}
+	waitActors("plugins/mcp", 5*time.Second, pluginMCPDones)
 	// WS last: completion snapshots must still flush to the socket.
 	r.ws.control <- shutdownMsg{}
 	r.waitWG(5 * time.Second)

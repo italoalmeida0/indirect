@@ -72,6 +72,8 @@ type sessionActor struct {
 	store      *diskStore
 	wsSend     func(any)
 	bg         *bgSupervisor
+	plugins    *pluginsActor
+	mcpSup     *mcpSupervisor
 	supCfg     *configCell             // supervisor-owned config; worker reads via load()
 	onEvent    func(collection string) // change ping fan-out (notifyChange)
 
@@ -1454,18 +1456,37 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 		decision = "deny"
 	}
 
+	grantErrMsg := ""
+	// Live mid-turn re-check for MCP calls before honoring approval: closes
+	// TOCTOU if the server/plugin was disabled or workspace trust was revoked /
+	// .indirect/ files changed while the approval card was open.
+	if approved && !a.pending.midExec && skills.IsMCPTool(a.pending.tool) {
+		if _, _, liveErr := a.resolveMCPCallTarget(a.pending.tool, a.pending.args); liveErr != nil {
+			approved = false
+			decision = "deny"
+			grantErrMsg = liveErr.Error()
+		}
+	}
+
 	pendingMeta := a.pending.meta
 	var grantedRule *tools.PermissionRule
 	if approved && (decision == "session" || decision == "always") {
 		if pendingMeta != nil {
 			allowPersist := (decision == "session" && pendingMeta.CanAllowSession) ||
 				(decision == "always" && pendingMeta.CanAllowAlways)
-			if allowPersist && pendingMeta.ProposedRule != nil {
-				if normRule, err := tools.ValidateAndNormalizeRule(*pendingMeta.ProposedRule); err == nil {
+			// Strictly select between daemon-generated ProposedRule and
+			// AlternateRule via enum ruleScope ("tool" | "server") — NEVER
+			// accept arbitrary client patterns.
+			chosen := pendingMeta.ProposedRule
+			if strings.EqualFold(strings.TrimSpace(m.RuleScope), "server") && pendingMeta.AlternateRule != nil {
+				chosen = pendingMeta.AlternateRule
+			}
+			if allowPersist && chosen != nil {
+				if normRule, err := tools.ValidateAndNormalizeRule(*chosen); err == nil {
 					grantedRule = &normRule
 				}
 			}
-		} else if a.pending.tool != "" {
+		} else if a.pending.tool != "" && !skills.IsMCPTool(a.pending.tool) {
 			if normRule, err := tools.ValidateAndNormalizeRule(tools.PermissionRule{
 				Effect:  "allow",
 				Kind:    "tool",
@@ -1478,7 +1499,6 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 
 	persistedGrant := false
 	notifiedConfig := false
-	grantErrMsg := ""
 	if approved && grantedRule != nil {
 		// Scoped grant persistence is part of this validated approval transaction:
 		// grants MUST reach durable storage before the worker wakes, and NEVER
@@ -2900,14 +2920,17 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			m.reply <- approvalOutcome{reason: reason}
 			return
 		}
-		eff, err := skillRegistry().resolveSession(a.rec.Skills, options.Mode)
+		store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
+		eff, err := skills.Resolve(store, a.rec.Skills, options.Mode)
 		if err != nil {
 			m.reply <- approvalOutcome{reason: "skill policy: " + err.Error()}
 			return
 		}
-		if reason := skillsArgRestriction(eff, m.tool, m.args); reason != "" {
-			m.reply <- approvalOutcome{reason: reason}
-			return
+		if !skills.IsMCPTool(m.tool) {
+			if reason := skillsArgRestriction(eff, m.tool, m.args); reason != "" {
+				m.reply <- approvalOutcome{reason: reason}
+				return
+			}
 		}
 		if m.tool == "summary" || m.tool == completionToolName {
 			m.reply <- approvalOutcome{approved: true, decision: "once"}
@@ -2915,7 +2938,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 		}
 		forceHuman := false
 		if m.tool == "use_skill" {
-			switch verdict, reason := useSkillUsableGate(a.rec.Skills, options.Mode, m.args); verdict {
+			switch verdict, reason := useSkillUsableGateWithStore(store, a.rec.Skills, options.Mode, m.args); verdict {
 			case "approve":
 				m.reply <- approvalOutcome{approved: true, decision: "once"}
 				return
@@ -2934,49 +2957,113 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			}
 		}
 		if !forceHuman {
-			sp := skillsApproval(eff, m.tool, m.args)
-			if sp == skills.PolicyDeny {
-				m.reply <- approvalOutcome{reason: "tool denied by the active skill policy"}
-				return
-			}
-			if m.tool == "question" || m.tool == "todo" || m.tool == "session_history" {
-				if effRule, r := tools.MatchRules(effectiveRules, "tool", m.tool, a.rec.CWD); effRule == "deny" {
-					m.reply <- approvalOutcome{reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)}
+			if skills.IsMCPTool(m.tool) {
+				hasActiveMCP := len(ActiveServersForSession(a.mcpSup, a.plugins, a.rec.CWD)) > 0
+				mcpPol := effectiveMCPToolDecision(eff, m.tool, hasActiveMCP)
+				if mcpPol == skills.PolicyDeny {
+					m.reply <- approvalOutcome{reason: "MCP tool denied by active skill policy or no active MCP server"}
 					return
 				}
-				m.reply <- approvalOutcome{approved: true, decision: "once"}
-				return
-			}
-			ro := eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny
-			evalAccess := effAccess
-			if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
-				evalAccess = "auto"
-			}
-			eval := tools.EvaluateToolCall(m.tool, m.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules)
-			switch eval.Verdict {
-			case tools.VerdictDeny:
-				reason := eval.Meta.Reason
-				if reason == "" {
-					reason = fmt.Sprintf("Blocked by permission policy for %s: %s", eval.Meta.Capability, eval.Meta.Target)
+				srvName, targetTool, liveErr := a.resolveMCPCallTarget(m.tool, m.args)
+				if liveErr != nil {
+					m.reply <- approvalOutcome{
+						approved: false,
+						decision: "deny",
+						reason:   liveErr.Error(),
+					}
+					return
 				}
-				m.reply <- approvalOutcome{
-					approved: false,
-					decision: "deny",
-					reason:   reason,
-					meta:     &eval.Meta,
+				// mcp_tool_schema is read-only metadata inspection (talk-mode
+				// equivalent of reading <root>/mcp/<srv>/<tool>.json): allow
+				// unless explicitly denied by an mcp/tool deny rule.
+				if m.tool == "mcp_tool_schema" {
+					if effRule, r := tools.MatchRules(effectiveRules, "mcp", srvName+"/"+targetTool, a.rec.CWD); effRule == "deny" {
+						m.reply <- approvalOutcome{approved: false, decision: "deny", reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)}
+						return
+					}
+					if effRule, r := tools.MatchRules(effectiveRules, "tool", "mcp_tool_schema", a.rec.CWD); effRule == "deny" {
+						m.reply <- approvalOutcome{approved: false, decision: "deny", reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)}
+						return
+					}
+					m.reply <- approvalOutcome{approved: true, decision: "once", effectiveRules: effectiveRules}
+					return
 				}
-				return
-			case tools.VerdictAllow:
-				m.reply <- approvalOutcome{
-					approved:       true,
-					decision:       "once",
-					callGrants:     eval.Meta.CallGrants,
-					effectiveRules: effectiveRules,
+				// Evaluate strictly through Kind: "mcp" (Deny > Ask > Allow;
+				// tool: "call_mcp_tool" rules never bypass Kind: "mcp").
+				eval := tools.EvaluateMCPToolCall(srvName, targetTool, effAccess, effectiveRules)
+				switch eval.Verdict {
+				case tools.VerdictDeny:
+					reason := eval.Meta.Reason
+					if reason == "" {
+						reason = fmt.Sprintf("Blocked by permission policy for mcp: %s", eval.Meta.Target)
+					}
+					m.reply <- approvalOutcome{
+						approved: false,
+						decision: "deny",
+						reason:   reason,
+						meta:     &eval.Meta,
+					}
+					return
+				case tools.VerdictAllow:
+					m.reply <- approvalOutcome{
+						approved:       true,
+						decision:       "once",
+						effectiveRules: effectiveRules,
+					}
+					return
+				default:
+					cp := eval.Meta
+					reqMeta = &cp
 				}
-				return
-			default:
-				cp := eval.Meta
-				reqMeta = &cp
+			} else {
+				sp := skillsApproval(eff, m.tool, m.args)
+				if sp == skills.PolicyDeny {
+					m.reply <- approvalOutcome{reason: "tool denied by the active skill policy"}
+					return
+				}
+				if m.tool == "question" || m.tool == "todo" || m.tool == "session_history" {
+					if effRule, r := tools.MatchRules(effectiveRules, "tool", m.tool, a.rec.CWD); effRule == "deny" {
+						m.reply <- approvalOutcome{reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)}
+						return
+					}
+					m.reply <- approvalOutcome{approved: true, decision: "once"}
+					return
+				}
+				ro := eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny
+				evalAccess := effAccess
+				if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
+					evalAccess = "auto"
+				}
+				var extraRO []string
+				if mcpDir := a.mcpCacheDir(); mcpDir != "" {
+					extraRO = []string{mcpDir}
+				}
+				eval := tools.EvaluateToolCallWithExtraRO(m.tool, m.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, extraRO)
+				switch eval.Verdict {
+				case tools.VerdictDeny:
+					reason := eval.Meta.Reason
+					if reason == "" {
+						reason = fmt.Sprintf("Blocked by permission policy for %s: %s", eval.Meta.Capability, eval.Meta.Target)
+					}
+					m.reply <- approvalOutcome{
+						approved: false,
+						decision: "deny",
+						reason:   reason,
+						meta:     &eval.Meta,
+					}
+					return
+				case tools.VerdictAllow:
+					m.reply <- approvalOutcome{
+						approved:       true,
+						decision:       "once",
+						callGrants:     eval.Meta.CallGrants,
+						effectiveRules: effectiveRules,
+					}
+					return
+				default:
+					cp := eval.Meta
+					reqMeta = &cp
+				}
 			}
 		}
 	}
@@ -3096,8 +3183,75 @@ func applyApprovalMetaToMap(dst map[string]any, meta *tools.ToolApprovalMeta) {
 	if meta.ProposedRule != nil {
 		dst["proposedRule"] = meta.ProposedRule
 	}
+	if meta.AlternateRule != nil {
+		dst["alternateRule"] = meta.AlternateRule
+	}
 	dst["canAllowSession"] = meta.CanAllowSession
 	dst["canAllowAlways"] = meta.CanAllowAlways
+}
+
+func (a *sessionActor) mcpCacheDir() string {
+	if a == nil || a.store == nil {
+		return ""
+	}
+	return filepath.Join(a.store.rootDir(), "mcp")
+}
+
+// resolveMCPCallTarget resolves an MCP bridge or eager tool invocation to its
+// canonical (serverName, targetTool) pair using structured metadata (NEVER
+// splitting eager wire names on `_`) while performing a live re-check of
+// server enablement, tool enablement, AppOnly, and Workspace Trust digests.
+func (a *sessionActor) resolveMCPCallTarget(tool string, args json.RawMessage) (serverName, targetTool string, err error) {
+	switch tool {
+	case "call_mcp_tool", "mcp_tool_schema":
+		var in struct {
+			ServerName string `json:"server_name"`
+			ToolName   string `json:"tool_name"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return "", "", fmt.Errorf("invalid MCP arguments: %v", err)
+		}
+		srv, rt, verr := ValidateLiveMCPCall(a.mcpSup, a.plugins, a.rec.CWD, in.ServerName, in.ToolName)
+		if verr != nil {
+			return "", "", verr
+		}
+		return srv.Spec.Name, rt.Tool.Name, nil
+	case "list_resources":
+		var in struct {
+			ServerName string `json:"server_name"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return "", "", fmt.Errorf("invalid MCP arguments: %v", err)
+		}
+		srv, _, verr := ValidateLiveMCPCall(a.mcpSup, a.plugins, a.rec.CWD, in.ServerName, "")
+		if verr != nil {
+			return "", "", verr
+		}
+		return srv.Spec.Name, "$list_resources", nil
+	case "read_resource":
+		var in struct {
+			ServerName string `json:"server_name"`
+			URI        string `json:"uri"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return "", "", fmt.Errorf("invalid MCP arguments: %v", err)
+		}
+		srv, _, verr := ValidateLiveMCPCall(a.mcpSup, a.plugins, a.rec.CWD, in.ServerName, "")
+		if verr != nil {
+			return "", "", verr
+		}
+		return srv.Spec.Name, "$read_resource", nil
+	default:
+		binding, ok := ResolveEagerWireTool(a.mcpSup, a.plugins, a.rec.CWD, tool)
+		if !ok {
+			return "", "", fmt.Errorf("MCP tool %q is no longer available", tool)
+		}
+		srv, rt, verr := ValidateLiveMCPCall(a.mcpSup, a.plugins, a.rec.CWD, binding.ServerID, binding.RemoteToolName)
+		if verr != nil {
+			return "", "", verr
+		}
+		return srv.Spec.Name, rt.Tool.Name, nil
+	}
 }
 
 func approvalEventPayload(hostID, sessionID, callID, tool string, args json.RawMessage, meta *tools.ToolApprovalMeta) map[string]any {

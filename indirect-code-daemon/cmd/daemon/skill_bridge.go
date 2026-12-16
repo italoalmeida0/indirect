@@ -27,10 +27,18 @@ type skillUseRecord struct {
 // rode an earlier use_skill tool_result, or the skill is active and its
 // body is in this request's <skill> prefix — the tool answers with a short
 // loaded ack instead.
+func (w *turnBridge) sessionSkillStore() map[string]skills.Skill {
+	return skillRegistry().allWithWorkspace(w.env.plugins, w.sessionCWD)
+}
+
 func (w *turnBridge) LoadSkill(name string) (string, error) {
-	sk, ok := skillRegistry().get(name)
+	store := w.sessionSkillStore()
+	sk, ok := store[name]
 	if !ok {
 		return "", fmt.Errorf("unknown skill (ask the user to check the skill name)")
+	}
+	if sk.DisableModelInvocation {
+		return "", fmt.Errorf("skill cannot be invoked autonomously by the model")
 	}
 	if !skillModeMatches(sk, w.skillEff.Mode) {
 		return "", fmt.Errorf("skill is not available in this mode")
@@ -49,7 +57,7 @@ func (w *turnBridge) LoadSkill(name string) (string, error) {
 	if !skills.RequirementsMet(sk, w.skillEff.Satisfied) {
 		return "", fmt.Errorf("skill requires an active parent skill")
 	}
-	unlockedHint := formatUnlockedSkillsHint(skillRegistry().newlyUnlockedSkills(w.skillEff.Mode, w.snap.skills, name))
+	unlockedHint := formatUnlockedSkillsHint(skillRegistry().newlyUnlockedSkillsWithStore(store, w.skillEff.Mode, w.snap.skills, name))
 	if w.skillBodyInContext(name) {
 		w.lastSkillDelivered = false
 		ack := skillFoldPlaceholder(name)
@@ -144,7 +152,7 @@ func (w *turnBridge) RecordSkillUse(name string, once bool) string {
 // drives the tool list, the approval gate and the ephemeral prefix; the
 // MODE is the session's own mode (snapshot options, frontend-derived).
 func (w *turnBridge) resolveSkillPolicy() error {
-	eff, err := skillRegistry().resolveSession(w.snap.skills, w.snap.options.Mode)
+	eff, err := skills.Resolve(w.sessionSkillStore(), w.snap.skills, w.snap.options.Mode)
 	if err != nil {
 		return err
 	}
@@ -153,16 +161,71 @@ func (w *turnBridge) resolveSkillPolicy() error {
 }
 
 // effectiveRegistry combines the base mode allowlist with the resolved
-// skill policy: denied tools vanish from the model-facing registry. The
-// use_skill tool carries the live skill listing (ask/yolo only, respecting
-// mode and parent gating) on a fresh tool instance so concurrent readers
-// never race on Listing.
+// skill policy, applies the shared 20,000-token customization budget across
+// eager MCP schemas, <mcp_servers>, and non-builtin skills, and attaches
+// MCP bridge + eager tools when >= 1 active MCP server is connected.
 func (w *turnBridge) effectiveRegistry() core.Registry {
-	reg := skillsRegistry(w.reg, w.skillEff)
+	activeServers := ActiveServersForSession(w.env.mcpSup, w.env.plugins, w.sessionCWD)
+	hasActiveMCP := len(activeServers) > 0
+
+	reg := skillsRegistryWithMCP(w.reg, w.skillEff, hasActiveMCP)
+	_, hasRead := reg["read"]
+
+	store := w.sessionSkillStore()
+	visibleSkills := skillRegistry().listVisibleSkillsWithStore(store, w.skillEff.Mode, w.snap.skills)
+
+	budgetOut := ComputeCustomizationBudget(CustomizationBudgetInput{
+		Servers:     activeServers,
+		Skills:      visibleSkills,
+		Mode:        w.skillEff.Mode,
+		HasReadTool: hasRead,
+	})
+
+	if hasActiveMCP && effectiveMCPToolDecision(w.skillEff, "call_mcp_tool", true) != skills.PolicyDeny {
+		w.mcpPromptSection = budgetOut.MCPPromptSection
+		mcpBrainDir := ""
+		if canonicalSessionMode(w.skillEff.Mode) == "agentic" {
+			mcpBrainDir = w.brainDir
+		}
+		host := newSessionMCPHost(w.env.mcpSup, w.env.plugins, w.sessionCWD)
+		slow := w.slowHook()
+
+		reg["call_mcp_tool"] = tools.NewCallMCPTool(host, mcpBrainDir, slow)
+
+		hasResources := false
+		for _, srv := range activeServers {
+			if srv.HasResourcesCap {
+				hasResources = true
+				break
+			}
+		}
+		if hasResources {
+			if effectiveMCPToolDecision(w.skillEff, "list_resources", true) != skills.PolicyDeny {
+				reg["list_resources"] = tools.NewListMCPResourcesTool(host, mcpBrainDir)
+			}
+			if effectiveMCPToolDecision(w.skillEff, "read_resource", true) != skills.PolicyDeny {
+				reg["read_resource"] = tools.NewReadMCPResourceTool(host, mcpBrainDir)
+			}
+		}
+		if !hasRead {
+			if effectiveMCPToolDecision(w.skillEff, "mcp_tool_schema", true) != skills.PolicyDeny {
+				reg["mcp_tool_schema"] = tools.NewMCPToolSchemaTool(host)
+			}
+		}
+		for _, spec := range budgetOut.EagerTools {
+			if effectiveMCPToolDecision(w.skillEff, spec.WireName, true) == skills.PolicyDeny {
+				continue
+			}
+			reg[spec.WireName] = tools.NewEagerMCPTool(host, spec, mcpBrainDir, slow)
+		}
+	} else {
+		w.mcpPromptSection = ""
+	}
+
 	if t, ok := reg["use_skill"].(*tools.UseSkillTool); ok {
 		reg["use_skill"] = &tools.UseSkillTool{
 			Host:    t.Host,
-			Listing: skillRegistry().skillsDescription(w.skillEff.Mode, w.snap.skills),
+			Listing: budgetOut.SkillListing,
 		}
 	}
 	return reg
