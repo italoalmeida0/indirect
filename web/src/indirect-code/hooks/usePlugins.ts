@@ -749,7 +749,7 @@ export function createPlugins(opts: {
 
   async function fetchMcpServerDetail(serverId: string, force = false): Promise<McpServerDetail | null> {
     if (!force && mcpDetails()[serverId]) return mcpDetails()[serverId]!;
-    if (!opts.isOpen() || !opts.isHostOnline()) return mcpDetails()[serverId] ?? null;
+    if (!opts.isOpen() || !opts.isHostOnline()) return force ? null : (mcpDetails()[serverId] ?? null);
 
     setMcpDetailLoading((prev) => ({ ...prev, [serverId]: true }));
     setMcpDetailErrors((prev) => {
@@ -1139,12 +1139,6 @@ export function createPlugins(opts: {
       }
       const resolvedId = res.serverId || params.serverName;
       if (resolvedId) {
-        setMcpDetails((prev) => {
-          if (!(resolvedId in prev)) return prev;
-          const next = { ...prev };
-          delete next[resolvedId];
-          return next;
-        });
         void fetchMcpServerDetail(resolvedId, true);
       }
       opts.toast(`Saved MCP server ${params.serverName}`, "ok");

@@ -1,10 +1,10 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { batch, createEffect, createSignal, Show } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { Alert, Spinner } from "../../ds/components/controls";
 import { Button } from "../../ds/components/button";
 import { Dialog } from "../../ds/components/dialog";
 import { useHost, usePluginsCtx } from "../ctx";
-import type { McpServerSummary } from "../types";
+import type { McpServerDetail, McpServerSummary } from "../types";
 import { McpServerEditorForm } from "../components/plugins/McpServerEditorForm";
 
 export function EditMcpServerModal() {
@@ -13,6 +13,8 @@ export function EditMcpServerModal() {
 
   const [fetchState, setFetchState] = createSignal<"idle" | "loading" | "ready" | "error">("idle");
   const [fetchError, setFetchError] = createSignal("");
+  const [loadedDetail, setLoadedDetail] = createSignal<McpServerDetail | null>(null);
+  const [loadSeq, setLoadSeq] = createSignal(0);
   let activeSeq = 0;
 
   const editing = () => p.editingMcpServer();
@@ -20,21 +22,31 @@ export function EditMcpServerModal() {
 
   const loadFreshDetail = async (srv: McpServerSummary) => {
     const seq = ++activeSeq;
-    setFetchState("loading");
-    setFetchError("");
+    batch(() => {
+      setFetchState("loading");
+      setFetchError("");
+      setLoadedDetail(null);
+    });
     const result = await p.fetchMcpServerDetail(srv.id, true);
     if (seq !== activeSeq) return;
     if (result) {
-      setFetchState("ready");
-      setFetchError("");
+      batch(() => {
+        setLoadedDetail(result);
+        setLoadSeq((v) => v + 1);
+        setFetchState("ready");
+        setFetchError("");
+      });
     } else {
-      setFetchState("error");
-      setFetchError(
-        p.mcpDetailErrors()[srv.id] ||
-          (hostOnline()
-            ? "Could not load server configuration from the host."
-            : "Host is offline. Reconnect and retry to edit this server."),
-      );
+      batch(() => {
+        setLoadedDetail(null);
+        setFetchState("error");
+        setFetchError(
+          p.mcpDetailErrors()[srv.id] ||
+            (hostOnline()
+              ? "Could not load server configuration from the host."
+              : "Host is offline. Reconnect and retry to edit this server."),
+        );
+      });
     }
   };
 
@@ -42,21 +54,16 @@ export function EditMcpServerModal() {
     const srv = editing();
     if (!srv) {
       activeSeq++;
-      setFetchState("idle");
-      setFetchError("");
+      batch(() => {
+        setFetchState("idle");
+        setFetchError("");
+        setLoadedDetail(null);
+      });
       return;
     }
     void loadFreshDetail(srv);
   });
 
-  const detail = () => {
-    const srv = editing();
-    return srv ? p.mcpDetails()[srv.id] ?? null : null;
-  };
-  const detailVersion = () => {
-    const srv = editing();
-    return srv ? p.mcpDetailVersions()[srv.id] ?? 0 : 0;
-  };
   const errorText = () => {
     const srv = editing();
     return fetchError() || (srv ? p.mcpDetailErrors()[srv.id] ?? "" : "");
@@ -80,7 +87,7 @@ export function EditMcpServerModal() {
         }
       >
         <Show
-          when={fetchState() === "ready" && detail()}
+          when={fetchState() === "ready" && loadedDetail()}
           fallback={
             <div class="space-y-3 py-2">
               <Alert tone="danger" title="Could not load server configuration">
@@ -112,7 +119,7 @@ export function EditMcpServerModal() {
             <McpServerEditorForm
               mode="edit"
               initial={freshDetail()}
-              detailVersion={detailVersion()}
+              detailVersion={loadSeq()}
               hostOnline={hostOnline}
               onSaved={() => p.closeEditMcpModal()}
               onCancel={p.closeEditMcpModal}

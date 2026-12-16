@@ -472,6 +472,11 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
         unsetSet.add(vName);
       }
     }
+    for (const vName of unsetSet) {
+      if (!referenced.has(vName) && !(vName in secrets)) {
+        secrets[vName] = null;
+      }
+    }
 
     return { config: cfg, secrets, unsetSecrets: Array.from(unsetSet) };
   }
@@ -693,8 +698,47 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
         return;
       }
       config = { ...parsed };
-      if (props.mode === "edit" && hadInitialOauth() && !("oauth" in config)) {
-        config.oauth = null;
+      const init = props.initial;
+      if (props.mode === "edit" && init) {
+        if (init.disabled && !("disabled" in config)) {
+          config.disabled = false;
+        }
+        if (init.defaultEager && !("defaultEager" in config)) {
+          config.defaultEager = false;
+        }
+        if ((init.enabledTools?.length ?? 0) > 0 && !("enabledTools" in config)) {
+          config.enabledTools = [];
+        }
+        if ((init.disabledTools?.length ?? 0) > 0 && !("disabledTools" in config)) {
+          config.disabledTools = [];
+        }
+        if (
+          init.toolPolicies &&
+          Object.keys(init.toolPolicies).length > 0 &&
+          !("tools" in config)
+        ) {
+          config.tools = {};
+        }
+        if (init.allowLoopback && !("allowLoopback" in config)) {
+          config.allowLoopback = false;
+        }
+        if (init.allowPrivateLAN && !("allowPrivateLAN" in config)) {
+          config.allowPrivateLAN = false;
+        }
+        if (hadInitialOauth() && !("oauth" in config)) {
+          config.oauth = null;
+        } else if (
+          config.oauth &&
+          typeof config.oauth === "object" &&
+          !Array.isArray(config.oauth) &&
+          (init.oauth?.scopes?.length ?? 0) > 0 &&
+          !("scopes" in (config.oauth as Record<string, unknown>))
+        ) {
+          config.oauth = {
+            ...(config.oauth as Record<string, unknown>),
+            scopes: [],
+          };
+        }
       }
       const referenced = collectReferencedVarsFromConfig(config);
       for (const [vName, secretVal] of Object.entries(stagedSecrets)) {
@@ -708,6 +752,11 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
         if (!referenced.has(vName) && !(vName in secrets)) {
           secrets[vName] = null;
           unsetSet.add(vName);
+        }
+      }
+      for (const vName of unsetSet) {
+        if (!(vName in secrets)) {
+          secrets[vName] = null;
         }
       }
       unsetSecrets = Array.from(unsetSet);
@@ -772,6 +821,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
   };
 
   const renderKeyValSection = (opts: {
+    kind: "env" | "header";
     label: string;
     rows: () => KeyValRow[];
     setRows: (fn: (prev: KeyValRow[]) => KeyValRow[]) => void;
@@ -813,11 +863,17 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 opts.setRows((prev) =>
                   prev.map((item) => (item.id === row.id ? { ...item, ...patch } : item)),
                 );
+              const clearRowStaged = (r: KeyValRow) => {
+                if (r.varName) delete stagedSecrets[r.varName];
+                if (r.key.trim()) {
+                  delete stagedSecrets[defaultSecretVarName(opts.kind, r.key)];
+                }
+              };
               const remove = () => {
                 if (row.varName && initialConfiguredVars.has(row.varName)) {
                   removedSecretVars.add(row.varName);
                 }
-                if (row.varName) delete stagedSecrets[row.varName];
+                clearRowStaged(row);
                 opts.setRows((prev) => prev.filter((item) => item.id !== row.id));
               };
               const hasCustomTemplate = () =>
@@ -855,11 +911,13 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                                 if (row.varName && initialConfiguredVars.has(row.varName)) {
                                   removedSecretVars.add(row.varName);
                                 }
-                                if (row.varName) delete stagedSecrets[row.varName];
+                                clearRowStaged(row);
                                 update({
                                   configured: false,
                                   replacing: false,
                                   literalSecret: false,
+                                  template: undefined,
+                                  varName: undefined,
                                   value: "",
                                 });
                               }}
@@ -877,7 +935,13 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                           aria-label={`${opts.label} value`}
                           autocomplete="off"
                           value={row.value}
-                          onInput={(e) => update({ value: e.currentTarget.value })}
+                          onInput={(e) => {
+                            const nextVal = e.currentTarget.value;
+                            if (row.isSecret && nextVal.length === 0) {
+                              clearRowStaged(row);
+                            }
+                            update({ value: nextVal });
+                          }}
                           placeholder={
                             row.isSecret
                               ? row.varName
@@ -905,7 +969,10 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         <Show when={row.isSecret && row.configured && row.replacing}>
                           <button
                             type="button"
-                            onClick={() => update({ replacing: false, value: "" })}
+                            onClick={() => {
+                              clearRowStaged(row);
+                              update({ replacing: false, value: "" });
+                            }}
                             class="px-1.5 text-2xs font-medium text-fg-muted hover:text-fg cursor-pointer shrink-0"
                           >
                             Cancel
@@ -919,12 +986,23 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         aria-pressed={row.isSecret}
                         onClick={() => {
                           const nextSecret = !row.isSecret;
-                          if (!nextSecret && row.varName && initialConfiguredVars.has(row.varName)) {
-                            removedSecretVars.add(row.varName);
+                          if (!nextSecret) {
+                            if (row.varName && initialConfiguredVars.has(row.varName)) {
+                              removedSecretVars.add(row.varName);
+                            }
+                            clearRowStaged(row);
                           }
                           update({
                             isSecret: nextSecret,
-                            ...(nextSecret ? {} : { configured: false, replacing: false, literalSecret: false }),
+                            ...(nextSecret
+                              ? {}
+                              : {
+                                  configured: false,
+                                  replacing: false,
+                                  literalSecret: false,
+                                  template: undefined,
+                                  varName: undefined,
+                                }),
                           });
                         }}
                         class={`inline-flex h-7 items-center gap-1 rounded-control border px-2 text-2xs font-medium transition-colors cursor-pointer ${
@@ -1131,6 +1209,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 </div>
 
                 {renderKeyValSection({
+                  kind: "header",
                   label: "HTTP headers",
                   rows: headerRows,
                   setRows: setHeaderRows,
@@ -1209,15 +1288,19 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setOauthSecretCleared(true);
-                                    setOauthSecretConfigured(false);
-                                    setOauthSecretReplacing(false);
-                                    setOauthClientSecret("");
                                     const vName = oauthSecretVarName();
                                     if (vName) {
                                       if (initialConfiguredVars.has(vName)) removedSecretVars.add(vName);
                                       delete stagedSecrets[vName];
                                     }
+                                    delete stagedSecrets.OAUTH_CLIENT_SECRET;
+                                    setOauthSecretCleared(true);
+                                    setOauthSecretConfigured(false);
+                                    setOauthSecretReplacing(false);
+                                    setOauthSecretTemplate(undefined);
+                                    setOauthSecretVarName(undefined);
+                                    setOauthSecretLiteral(false);
+                                    setOauthClientSecret("");
                                   }}
                                   class="text-fg-muted hover:text-danger cursor-pointer font-medium"
                                 >
@@ -1233,8 +1316,15 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                               autocomplete="off"
                               value={oauthClientSecret()}
                               onInput={(e) => {
-                                setOauthClientSecret(e.currentTarget.value);
-                                if (e.currentTarget.value) setOauthSecretCleared(false);
+                                const nextVal = e.currentTarget.value;
+                                setOauthClientSecret(nextVal);
+                                if (nextVal) {
+                                  setOauthSecretCleared(false);
+                                } else {
+                                  const vName = oauthSecretVarName() || "OAUTH_CLIENT_SECRET";
+                                  delete stagedSecrets[vName];
+                                  delete stagedSecrets.OAUTH_CLIENT_SECRET;
+                                }
                               }}
                               placeholder="Confidential client secret"
                               class="h-7 min-w-0 flex-1 rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
@@ -1256,6 +1346,9 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const vName = oauthSecretVarName() || "OAUTH_CLIENT_SECRET";
+                                  delete stagedSecrets[vName];
+                                  delete stagedSecrets.OAUTH_CLIENT_SECRET;
                                   setOauthSecretReplacing(false);
                                   setOauthClientSecret("");
                                 }}
@@ -1339,6 +1432,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               </div>
 
               {renderKeyValSection({
+                kind: "env",
                 label: "Environment variables",
                 rows: envRows,
                 setRows: setEnvRows,

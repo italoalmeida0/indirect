@@ -563,7 +563,10 @@ export default function IndirectCodePage() {
     getProjectId: () => projects.activeProject()?.id || "",
     getModel: () => options.activeModel(),
     getAvailableModels: () => gatewayModels().map((m) => m.id),
-    getSkills: () => settings.savedSkills(),
+    getSkills: () => {
+      const doc = mirror.configDoc();
+      return doc?.hostId === hosts.activeHostId() ? doc.skills || {} : {};
+    },
     getDefaultMidTurnSend: () =>
       normalizeMidTurnSend(mirror.configDoc()?.settings?.mid_turn_send),
     getOptions: () => options.sessionOptions(),
