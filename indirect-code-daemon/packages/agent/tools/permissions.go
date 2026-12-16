@@ -151,6 +151,12 @@ func (s *Sandbox) CheckReadPath(path string) error {
 			}
 			return checkScopedPath("read", path, s.Permissions.FS.Read)
 		}
+		inExtra := tErr == nil && s.isUnderExtraRoot(target)
+		if !inExtra && (IsSensitiveDaemonPath(path) || (tErr == nil && IsSensitiveDaemonPath(target))) {
+			if !s.hasActiveCallReadGrant(path, target) {
+				return fmt.Errorf("permission denied: reading protected daemon path %q requires explicit one-time approval", path)
+			}
+		}
 	}
 	if s != nil && s.isInteractive() {
 		locked := s.Locked()
@@ -218,6 +224,11 @@ func (s *Sandbox) CheckWalkedReadEntry(path string, d os.DirEntry) error {
 	if d != nil && d.Type()&os.ModeSymlink != 0 {
 		return s.CheckReadPath(path)
 	}
+	if isSensitiveDaemonPathLexical(path, nil) && !s.isUnderExtraRoot(path) && !s.isUnderReadOnlyExtra(path) {
+		if !s.hasActiveCallReadGrant(path, path) {
+			return fmt.Errorf("permission denied: reading protected daemon path %q requires explicit one-time approval", path)
+		}
+	}
 	if s.isInteractive() {
 		locked := s.Locked()
 		rules := s.EffectiveRules()
@@ -263,6 +274,10 @@ func (s *Sandbox) CheckWritePath(path string) error {
 		target, tErr := canonicalOrParent(path)
 		if s.isUnderReadOnlyExtraRaw(path) || (tErr == nil && s.isUnderReadOnlyExtra(target)) {
 			return fmt.Errorf("permission denied: %q is inside a read-only root and cannot be modified", path)
+		}
+		inExtra := tErr == nil && s.isUnderExtraRoot(target)
+		if !inExtra && (IsSensitiveDaemonPath(path) || (tErr == nil && IsSensitiveDaemonPath(target))) {
+			return fmt.Errorf("permission denied: %q is a protected daemon path and cannot be modified", path)
 		}
 	}
 	if s != nil && s.ProjectReadOnly() {

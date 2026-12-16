@@ -48,6 +48,8 @@ type wsServer struct {
 	root     *root
 	// installSem bounds concurrent off-lane plugin_install workers.
 	installSem chan struct{}
+	// skillValSem bounds concurrent off-lane skill_validate workers (cap 2).
+	skillValSem chan struct{}
 	// mcpOpSem bounds concurrent off-lane MCP OAuth/refresh operations so
 	// 15-60s network handshakes never starve hostLane.
 	mcpOpSem chan struct{}
@@ -103,6 +105,7 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 		searchEngine: getSearchEngine(dataDir),
 		searchSem:    make(chan struct{}, 4),
 		installSem:   make(chan struct{}, pluginInstallMaxConcurrent),
+		skillValSem:  make(chan struct{}, skillValidateMaxConcurrent),
 		mcpOpSem:     make(chan struct{}, 8),
 	}
 	if sessions != nil && sessions.onPurge == nil {
@@ -413,6 +416,19 @@ func (s *wsServer) dispatch(raw []byte) {
 				return
 			}
 			s.onPluginInstall(m)
+		}()
+		return
+	}
+	if base.Type == "skill_validate" {
+		rawCopy := append([]byte(nil), raw...)
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			var m map[string]any
+			if err := json.Unmarshal(rawCopy, &m); err != nil {
+				return
+			}
+			s.onSkillValidate(m)
 		}()
 		return
 	}
@@ -1320,6 +1336,8 @@ func (s *wsServer) handleRaw(raw []byte) {
 	case "plugin_install", "plugin_set_enabled", "plugin_uninstall", "plugin_set_variables",
 		"plugin_validate", "plugin_refresh", "get_plugin_detail", "get_plugin_logo",
 		"set_workspace_trust",
+		"skill_validate", "skill_upsert", "skill_delete", "skill_set_enabled",
+		"skill_set_plugin_enabled_all", "get_skill_detail",
 		"mcp_upsert_server", "mcp_remove_server", "mcp_set_enabled", "mcp_update_tool_policy",
 		"mcp_set_variables", "mcp_refresh_server", "get_mcp_server_detail",
 		"mcp_oauth_start", "mcp_oauth_complete", "mcp_oauth_signout":
@@ -1328,6 +1346,18 @@ func (s *wsServer) handleRaw(raw []byte) {
 			return
 		}
 		switch base.Type {
+		case "skill_validate":
+			s.onSkillValidate(m)
+		case "skill_upsert":
+			s.onSkillUpsert(m)
+		case "skill_delete":
+			s.onSkillDelete(m)
+		case "skill_set_enabled":
+			s.onSkillSetEnabled(m)
+		case "skill_set_plugin_enabled_all":
+			s.onSkillSetPluginEnabledAll(m)
+		case "get_skill_detail":
+			s.onGetSkillDetail(m)
 		case "plugin_install":
 			s.onPluginInstall(m)
 		case "plugin_set_enabled":
@@ -1603,7 +1633,11 @@ func (s *wsServer) onPull(id json.RawMessage, collection string) {
 		reply([]map[string]any{{
 			"id": "daemon", "revision": configRevision(cfg),
 			"settings": settings, "lastSelection": last,
-			"mcpServers": map[string]any{}, "skills": skillsListing(), "skillErrors": skillLoadErrors(), "name": name,
+			"mcpServers": map[string]any{}, "skills": skillsListing(),
+			"skillErrors":     skillLoadErrors(),
+			"skillFileErrors": skillFileErrorsListing(),
+			"skillTemplates":  skillTemplatesListing(),
+			"name":            name,
 		}}, "")
 	case "plugins":
 		if s.plugins == nil {
@@ -2073,7 +2107,7 @@ func (s *wsServer) tryPluginSkillSlashCommand(res spawnResult, sessionID, text s
 
 	store := skillRegistry().allWithWorkspace(s.plugins, cwd)
 	sk, ok := store[skillName]
-	if !ok || sk.DisableSlashCommand {
+	if !ok || sk.DisableSlashCommand || sk.Base {
 		return text, false
 	}
 	if usable, err := skills.UsableValue(sk, ""); err != nil || usable == "never" {
@@ -2565,6 +2599,7 @@ func (s *wsServer) rememberSelection(model string, options SessionOptions) error
 func rememberableSkills(in []SkillChoice) []SkillChoice {
 	out := []SkillChoice{}
 	store := skillRegistry().all()
+	baseSeen := false
 	for _, choice := range in {
 		sk, ok := store[choice.Name]
 		if !ok {
@@ -2575,6 +2610,12 @@ func rememberableSkills(in []SkillChoice) []SkillChoice {
 		}
 		if sk.IsGated() {
 			continue
+		}
+		if sk.Base {
+			if baseSeen {
+				continue
+			}
+			baseSeen = true
 		}
 		out = append(out, choice)
 	}

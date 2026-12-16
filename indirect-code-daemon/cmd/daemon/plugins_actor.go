@@ -96,12 +96,13 @@ type pluginSnapshot struct {
 	ByKey                 map[string]*resolvedPlugin // key = scope + "\x00" + wsKey + "\x00" + dir
 	DesiredServers        []mcpDesiredServer
 	DesiredByID           map[string]mcpDesiredServer
-	GlobalRuleFiles       []string
-	WorkspaceRuleFiles    map[string][]string               // wsKey -> enabled trusted workspace plugin rules/AGENTS.md
-	GlobalPluginSkills    map[string]skills.Skill           // enabled global/builtin plugin skills
-	GlobalSkillErrors     []string                          // load errors from global/builtin plugin skills
-	WorkspacePluginSkills map[string]map[string]skills.Skill // wsKey -> enabled trusted workspace plugin skills
-	WorkspaceTrust        map[string]WorkspaceTrustStatus   // wsKey -> last evaluated status
+	GlobalRuleFiles            []string
+	WorkspaceRuleFiles         map[string][]string               // wsKey -> enabled trusted workspace plugin rules/AGENTS.md
+	GlobalPluginSkills         map[string]skills.Skill           // enabled global/builtin plugin skills
+	DisabledGlobalPluginSkills map[string]skills.Skill           // loaded metadata for disabled global/builtin plugins (UI listing only, never runtime)
+	GlobalSkillErrors          []string                          // load errors from global/builtin plugin skills
+	WorkspacePluginSkills      map[string]map[string]skills.Skill // wsKey -> enabled trusted workspace plugin skills
+	WorkspaceTrust             map[string]WorkspaceTrustStatus   // wsKey -> last evaluated status
 }
 
 func pluginLookupKey(scope, wsKey, dir string) string {
@@ -143,6 +144,7 @@ type pluginsRecordInstallMsg struct {
 
 type pluginsDeleteStateMsg struct {
 	Dir           string
+	PluginName    string
 	Scope         string
 	WorkspacePath string
 	Reply         chan any
@@ -186,7 +188,7 @@ type pluginsActor struct {
 	configuredKeys func(scope string) map[string]bool
 	mcpSnapshot    func() *MCPSnapshot
 	reconcileMCP   func(servers []mcpDesiredServer)
-	onPluginSkills func(sk map[string]skills.Skill, errs []string)
+	onPluginSkills func(enabled, disabled map[string]skills.Skill, errs []string)
 
 	// Actor-owned state (only touched on the actor goroutine).
 	lastGlobalSig string
@@ -215,12 +217,13 @@ func newPluginsActor(rootDir, dataDir, configDir string, cfg *configCell) *plugi
 		wsSigs:        map[string]string{},
 	}
 	p.snap.Store(&pluginSnapshot{
-		ByKey:                 map[string]*resolvedPlugin{},
-		DesiredByID:           map[string]mcpDesiredServer{},
-		WorkspaceRuleFiles:    map[string][]string{},
-		GlobalPluginSkills:    map[string]skills.Skill{},
-		WorkspacePluginSkills: map[string]map[string]skills.Skill{},
-		WorkspaceTrust:        map[string]WorkspaceTrustStatus{},
+		ByKey:                      map[string]*resolvedPlugin{},
+		DesiredByID:                map[string]mcpDesiredServer{},
+		WorkspaceRuleFiles:         map[string][]string{},
+		GlobalPluginSkills:         map[string]skills.Skill{},
+		DisabledGlobalPluginSkills: map[string]skills.Skill{},
+		WorkspacePluginSkills:      map[string]map[string]skills.Skill{},
+		WorkspaceTrust:             map[string]WorkspaceTrustStatus{},
 	})
 	return p
 }
@@ -604,13 +607,14 @@ func (p *pluginsActor) rescan(extraWS string, allowNotify bool) {
 	}
 
 	snap := &pluginSnapshot{
-		UpdatedAt:             time.Now().UnixMilli(),
-		ByKey:                 map[string]*resolvedPlugin{},
-		DesiredByID:           map[string]mcpDesiredServer{},
-		WorkspaceRuleFiles:    map[string][]string{},
-		GlobalPluginSkills:    map[string]skills.Skill{},
-		WorkspacePluginSkills: map[string]map[string]skills.Skill{},
-		WorkspaceTrust:        map[string]WorkspaceTrustStatus{},
+		UpdatedAt:                  time.Now().UnixMilli(),
+		ByKey:                      map[string]*resolvedPlugin{},
+		DesiredByID:                map[string]mcpDesiredServer{},
+		WorkspaceRuleFiles:         map[string][]string{},
+		GlobalPluginSkills:         map[string]skills.Skill{},
+		DisabledGlobalPluginSkills: map[string]skills.Skill{},
+		WorkspacePluginSkills:      map[string]map[string]skills.Skill{},
+		WorkspaceTrust:             map[string]WorkspaceTrustStatus{},
 	}
 
 	builtinSources := builtinSkillSources()
@@ -804,7 +808,10 @@ func (p *pluginsActor) rescan(extraWS string, allowNotify bool) {
 			}
 		}
 
-		// Atomic enablement: disabled plugins export ZERO skills and ZERO rules.
+		// Atomic enablement: disabled plugins export ZERO runtime skills and ZERO rules.
+		// For disabled global/builtin plugins ONLY (NEVER untrusted workspace plugins),
+		// preserve loaded skill metadata in DisabledGlobalPluginSkills so the Skills UI
+		// can render the disabled plugin group with an "Enable plugin" CTA.
 		if enabled {
 			if len(pl.RuleFiles) > 0 {
 				if scope == plugins.ScopeWorkspace {
@@ -822,6 +829,9 @@ func (p *pluginsActor) rescan(extraWS string, allowNotify bool) {
 					for k, sk := range loadedSkills {
 						snap.WorkspacePluginSkills[wsKey][k] = sk
 					}
+					for _, err := range skillErrs {
+						snap.GlobalSkillErrors = append(snap.GlobalSkillErrors, fmt.Sprintf("%s: %v", pl.EffectiveName(), err))
+					}
 				} else {
 					for k, sk := range loadedSkills {
 						snap.GlobalPluginSkills[k] = sk
@@ -830,6 +840,11 @@ func (p *pluginsActor) rescan(extraWS string, allowNotify bool) {
 						snap.GlobalSkillErrors = append(snap.GlobalSkillErrors, fmt.Sprintf("%s: %v", pl.EffectiveName(), err))
 					}
 				}
+			}
+		} else if scope != plugins.ScopeWorkspace && len(pl.SkillFiles) > 0 {
+			loadedSkills, _ := loadConfinedPluginSkills(pl, scope, builtinSources)
+			for k, sk := range loadedSkills {
+				snap.DisabledGlobalPluginSkills[k] = sk
 			}
 		}
 
@@ -879,9 +894,9 @@ func (p *pluginsActor) rescan(extraWS string, allowNotify bool) {
 	p.snap.Store(snap)
 
 	// Push updated plugin skills into skillStore.
-	skillSig := computeSkillMapSignature(snap.GlobalPluginSkills, snap.GlobalSkillErrors)
+	skillSig := computeSkillMapSignature(snap.GlobalPluginSkills, snap.DisabledGlobalPluginSkills, snap.GlobalSkillErrors)
 	if p.onPluginSkills != nil {
-		p.onPluginSkills(snap.GlobalPluginSkills, snap.GlobalSkillErrors)
+		p.onPluginSkills(snap.GlobalPluginSkills, snap.DisabledGlobalPluginSkills, snap.GlobalSkillErrors)
 	}
 
 	// Reconcile MCP supervisor with desired server set.
@@ -1036,6 +1051,7 @@ func (p *pluginsActor) mutateConfig(fn func(cfg *DaemonConfig) error) error {
 	next.WorkspacePlugins = cloneWorkspacePluginStateMap(next.WorkspacePlugins)
 	next.TrustedWorkspaces = cloneTrustedWorkspacesMap(next.TrustedWorkspaces)
 	next.MCPServerOverrides = cloneMCPOverridesMap(next.MCPServerOverrides)
+	next.DisabledSkills = cloneBoolMap(next.DisabledSkills)
 
 	if err := fn(&next); err != nil {
 		return err
@@ -1274,9 +1290,33 @@ func (p *pluginsActor) onDeleteState(m pluginsDeleteStateMsg) error {
 				delete(cfg.MCPServerOverrides, srvID)
 			}
 		}
+		// Prune per-skill disabled entries belonging to the uninstalled plugin.
+		if len(cfg.DisabledSkills) > 0 {
+			var skillPrefixes []string
+			if ns := strings.TrimSpace(m.PluginName); ns != "" {
+				skillPrefixes = append(skillPrefixes, ns+":")
+			}
+			if dir != "" && dir != strings.TrimSpace(m.PluginName) {
+				skillPrefixes = append(skillPrefixes, dir+":")
+			}
+			for skillKey := range cfg.DisabledSkills {
+				for _, sp := range skillPrefixes {
+					if strings.HasPrefix(skillKey, sp) {
+						delete(cfg.DisabledSkills, skillKey)
+						break
+					}
+				}
+			}
+			if len(cfg.DisabledSkills) == 0 {
+				cfg.DisabledSkills = nil
+			}
+		}
 		return nil
 	}); err != nil {
 		return err
+	}
+	if cfg := p.cfg.load(); cfg != nil {
+		skillRegistry().setDisabledSkills(cfg.DisabledSkills)
 	}
 	p.rescan(wsPath, true)
 	return nil
@@ -1787,7 +1827,22 @@ func loadConfinedPluginSkills(pl *plugins.Plugin, scope string, builtins []skill
 		roots,
 		builtins,
 	)
-	return loaded, append(errs, loadErrs...)
+	errs = append(errs, loadErrs...)
+	if scope == plugins.ScopeWorkspace {
+		keys := make([]string, 0, len(loaded))
+		for k := range loaded {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			sk := loaded[k]
+			if sk.Base {
+				delete(loaded, k)
+				errs = append(errs, fmt.Errorf("skill %s: workspace plugin skill %q cannot declare base: true (base skills are host-wide only)", filepath.Base(sk.Path), k))
+			}
+		}
+	}
+	return loaded, errs
 }
 
 // canonicalTrustPath resolves ~, makes path absolute, and resolves symlinks on
@@ -2185,25 +2240,47 @@ func computeDesiredServersSignature(list []mcpDesiredServer) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func computeSkillMapSignature(m map[string]skills.Skill, errs []string) string {
-	names := make([]string, 0, len(m))
-	for k := range m {
-		names = append(names, k)
-	}
-	sort.Strings(names)
+func computeSkillMapSignature(enabled, disabled map[string]skills.Skill, errs []string) string {
 	h := sha256.New()
-	for _, n := range names {
-		sk := m[n]
-		_, _ = fmt.Fprintf(h, "N:%s|D:%s|M:%s|U:%s|A:%s|DSC:%v|DMI:%v|SC:%s|PN:%s|PD:%s|REQ:%s|B:%s;",
-			n, sk.Description, sk.Mode, sk.Usable, sk.ApprovalMode,
-			sk.DisableSlashCommand, sk.DisableModelInvocation,
-			sk.Scope, sk.PluginName, sk.PluginDir, strings.Join(sk.Requires, ","), sk.Body)
+	writeMap := func(tag string, m map[string]skills.Skill) {
+		names := make([]string, 0, len(m))
+		for k := range m {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		_, _ = fmt.Fprintf(h, "[%s]", tag)
+		for _, n := range names {
+			sk := m[n]
+			_, _ = fmt.Fprintf(h, "N:%s|D:%s|DN:%s|M:%s|U:%s|A:%s|BASE:%v|IC:%s|ORD:%d|SN:%v|DSC:%v|DMI:%v|SC:%s|PN:%s|PD:%s|REQ:%s|B:%s;",
+				n, sk.Description, sk.DisplayName, sk.Mode, sk.Usable, sk.ApprovalMode,
+				sk.Base, sk.Icon, sk.Order, sk.SilentNotify,
+				sk.DisableSlashCommand, sk.DisableModelInvocation,
+				sk.Scope, sk.PluginName, sk.PluginDir, strings.Join(sk.Requires, ","), sk.Body)
+		}
 	}
+	writeMap("E", enabled)
+	writeMap("D", disabled)
 	_, _ = h.Write([]byte("|"))
 	for _, e := range errs {
 		_, _ = fmt.Fprintf(h, "%s;", e)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func cloneBoolMap(src map[string]bool) map[string]bool {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(src))
+	for k, v := range src {
+		if v {
+			out[k] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func clonePluginStateMap(src map[string]PluginState) map[string]PluginState {

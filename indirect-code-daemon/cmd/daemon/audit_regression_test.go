@@ -526,12 +526,24 @@ func TestIsPublicHTTPSGatewayRootPathAndSignatures(t *testing.T) {
 
 	sk0 := computeSkillMapSignature(map[string]skills.Skill{
 		"p:s": {Name: "p:s", Description: "d", Body: "b", Mode: "agentic", DisableSlashCommand: false},
-	}, nil)
+	}, nil, nil)
 	sk1 := computeSkillMapSignature(map[string]skills.Skill{
 		"p:s": {Name: "p:s", Description: "d", Body: "b", Mode: "agentic", DisableSlashCommand: true},
-	}, nil)
+	}, nil, nil)
 	if sk0 == sk1 {
 		t.Fatalf("skill signature missed DisableSlashCommand change")
+	}
+	sk2 := computeSkillMapSignature(map[string]skills.Skill{
+		"p:s": {Name: "p:s", Description: "d", Body: "b", Mode: "agentic", Icon: "lucide:hammer"},
+	}, nil, nil)
+	if sk0 == sk2 {
+		t.Fatalf("skill signature missed Icon change")
+	}
+	sk3 := computeSkillMapSignature(nil, map[string]skills.Skill{
+		"p:s": {Name: "p:s", Description: "d", Body: "b", Mode: "agentic"},
+	}, nil)
+	if sk0 == sk3 {
+		t.Fatalf("skill signature missed enabled->disabled plugin transition")
 	}
 }
 

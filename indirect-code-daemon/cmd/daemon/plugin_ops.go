@@ -444,6 +444,7 @@ func (s *wsServer) onPluginUninstall(raw map[string]any) {
 
 	if _, err := s.sendPluginsCall(pluginsDeleteStateMsg{
 		Dir:           dir,
+		PluginName:    rp.Plugin.EffectiveName(),
 		Scope:         scope,
 		WorkspacePath: wsPath,
 	}, replyTimeout); err != nil {
@@ -754,16 +755,41 @@ func (s *wsServer) onGetPluginDetail(raw map[string]any) {
 			if r, err := filepath.Rel(pl.RootDir, sk.Path); err == nil {
 				relFile = filepath.ToSlash(r)
 			}
+			usable := string(sk.Usable)
+			if usable == "" {
+				usable = "deny"
+			}
+			skillDisabled := skillRegistry().isSkillDisabled(sk.Name)
+			parentEnabled := rp.Enabled
+			canDisable := usable != "never"
+			effEnabled := parentEnabled && !skillDisabled
+			if !canDisable {
+				effEnabled = parentEnabled
+			}
 			item := map[string]any{
 				"name":                   sk.Name,
 				"description":            sk.Description,
-				"usable":                 string(sk.Usable),
+				"usable":                 usable,
 				"mode":                   sk.Mode,
 				"approvalMode":           sk.ApprovalMode,
+				"base":                   sk.Base,
+				"enabled":                effEnabled,
+				"parentEnabled":          parentEnabled,
+				"skillDisabled":          skillDisabled,
+				"canDisable":             canDisable,
 				"body":                   sk.Body,
 				"file":                   relFile,
 				"disableSlashCommand":    sk.DisableSlashCommand,
 				"disableModelInvocation": sk.DisableModelInvocation,
+			}
+			if sk.Icon != "" {
+				item["icon"] = sk.Icon
+			}
+			if sk.DisplayName != "" {
+				item["displayName"] = sk.DisplayName
+			}
+			if sk.Order != 0 {
+				item["order"] = sk.Order
 			}
 			skillDetails = append(skillDetails, item)
 		}

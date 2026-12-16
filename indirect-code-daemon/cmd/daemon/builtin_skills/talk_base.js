@@ -2,9 +2,9 @@ import generativeUITalk from "skill:generative_ui_talk";
 
 export default {
   ...generativeUITalk,
-  name: "talk",
-  description: "Conversational agent with web research, no workspace access",
-  usable: "deny",
+  name: "talk_base",
+  description: "talk_base",
+  usable: "never",
   mode: "talk",
   approvalMode: "yolo",
   permissions: {

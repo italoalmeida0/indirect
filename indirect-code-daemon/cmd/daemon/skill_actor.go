@@ -27,7 +27,7 @@ func (a *sessionActor) onSkillActivate(m skillActivateMsg) {
 	}
 	store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
 	sk, ok := store[m.name]
-	if !ok {
+	if !ok || sk.Base {
 		return
 	}
 	if !skills.RequirementsMet(sk, skills.Satisfied(store, a.rec.Skills)) {
@@ -83,9 +83,59 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 		a.rec.Skills = map[string]skills.SessionSkill{}
 	}
 	wsStore := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
-	for name, upd := range m.Set {
-		if _, ok := wsStore[name]; !ok {
+	isBaseSkill := func(name string) bool {
+		if sk, ok := wsStore[name]; ok {
+			return sk.Base
+		}
+		if sk, ok := skillRegistry().getLoaded(name); ok {
+			return sk.Base
+		}
+		return false
+	}
+	setNames := make([]string, 0, len(m.Set))
+	for name := range m.Set {
+		setNames = append(setNames, name)
+	}
+	sort.Strings(setNames)
+	activatedBase := ""
+	for _, name := range setNames {
+		upd := m.Set[name]
+		sk, ok := wsStore[name]
+		if !ok {
+			// Disabled or deleted skill: allow deactivating an already-present
+			// entry, but refuse activating a disabled/unknown skill.
+			if !upd.Active {
+				if st, exists := a.rec.Skills[name]; exists {
+					if st.Active && st.ByAI {
+						a.noticeSkillDeactivation(name)
+					}
+					st.Active = false
+					st.ByAI = false
+					st.Once = false
+					st.Usable = upd.Usable
+					a.rec.Skills[name] = st
+				}
+			}
 			continue
+		}
+		if upd.Active && sk.Base {
+			if !skillModeMatches(sk, a.rec.Options.Mode) {
+				continue // base skill must match the session's immutable mode
+			}
+			// Atomically deactivate every other active base: true skill.
+			for otherName, otherSt := range a.rec.Skills {
+				if otherName == name || !otherSt.Active {
+					continue
+				}
+				if isBaseSkill(otherName) {
+					otherSt.Active = false
+					otherSt.ByAI = false
+					otherSt.Once = false
+					otherSt.InContext = false
+					a.rec.Skills[otherName] = otherSt
+				}
+			}
+			activatedBase = name
 		}
 		st := a.rec.Skills[name]
 		// Passive: the usable override is stored verbatim (missing key =
@@ -154,6 +204,48 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 			st.Priority = prio
 			a.rec.Skills[name] = st
 			prio++
+		}
+	}
+	// Pin the active base: true skill (if any) at priority 1 so add-ons always
+	// layer cleanly on top of the base skill.
+	if activatedBase == "" {
+		var activeBases []string
+		for name, st := range a.rec.Skills {
+			if st.Active && isBaseSkill(name) {
+				activeBases = append(activeBases, name)
+			}
+		}
+		if len(activeBases) > 0 {
+			sortSkillsByNamePriority(a.rec.Skills, activeBases)
+			activatedBase = activeBases[0]
+			for _, extra := range activeBases[1:] {
+				st := a.rec.Skills[extra]
+				st.Active = false
+				st.ByAI = false
+				st.Once = false
+				st.InContext = false
+				a.rec.Skills[extra] = st
+			}
+		}
+	}
+	if activatedBase != "" {
+		if baseSt, ok := a.rec.Skills[activatedBase]; ok && baseSt.Active {
+			others := make([]string, 0, len(a.rec.Skills)-1)
+			for name := range a.rec.Skills {
+				if name != activatedBase {
+					others = append(others, name)
+				}
+			}
+			sortSkillsByNamePriority(a.rec.Skills, others)
+			baseSt.Priority = 1
+			a.rec.Skills[activatedBase] = baseSt
+			prio := 2
+			for _, name := range others {
+				st := a.rec.Skills[name]
+				st.Priority = prio
+				a.rec.Skills[name] = st
+				prio++
+			}
 		}
 	}
 	a.pruneUnsatisfiedGatedSkills(true)
@@ -468,6 +560,9 @@ func useSkillUsableGateWithStore(store map[string]skills.Skill, active map[strin
 	sk, ok := store[parsed.Name]
 	if !ok {
 		return "refuse", "unknown skill (use a name exactly as listed in the use_skill description)"
+	}
+	if sk.Base {
+		return "refuse", "base skills cannot be activated by the model"
 	}
 	if sk.DisableModelInvocation {
 		return "refuse", "skill cannot be invoked autonomously by the model"

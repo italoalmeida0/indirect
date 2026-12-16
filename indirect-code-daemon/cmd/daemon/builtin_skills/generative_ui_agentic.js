@@ -8,6 +8,8 @@ import generativeUI from "skill:generative_ui";
 export default {
   ...generativeUI,
   name: "generative_ui_agentic",
+  displayName: "Generative UI",
+  icon: "lucide:blocks",
   description:
     "Activate when an interactive visual widget makes a developer or professional answer dramatically clearer than static text: system/service architecture topologies, protocol/sequence tracers, state-machine/concurrency/distributed-systems simulators, algorithm/data-structure debuggers, AST/memory/DB-schema/latency explorers, interactive forms/configurators/spec builders that attach structured data back to chat, embedded AI prompt/eval harnesses, scientific/spatial/CAD/financial models, or live UI prototypes. Do NOT activate for simple coding Q&A, routine file edits, short snippets, or plain CLI/test explanations.",
   usable: "yolo",

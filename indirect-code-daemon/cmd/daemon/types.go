@@ -78,6 +78,7 @@ type DaemonConfig struct {
 	WorkspacePlugins   map[string]map[string]PluginState  `json:"workspace_plugins,omitempty"`
 	TrustedWorkspaces  map[string]WorkspaceTrustEntry     `json:"trusted_workspaces,omitempty"`
 	MCPServerOverrides map[string]MCPServerPolicyOverride `json:"mcp_server_overrides,omitempty"`
+	DisabledSkills     map[string]bool                    `json:"disabled_skills,omitempty"`
 }
 
 // AttachmentRef is a file the user attached to a session. The bytes live on

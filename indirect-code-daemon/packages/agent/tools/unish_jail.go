@@ -80,20 +80,21 @@ func buildUnishCLIEnvJail(rawEnv []string) (*unishcli.EnvJailSessionConfig, erro
 // RuntimeJailSpec describes the complete sandbox, policy rules, and control-port
 // isolation configuration for one bash or exec_script execution.
 type RuntimeJailSpec struct {
-	Workspace          string           `json:"workspace"`
-	BrainDir           string           `json:"brainDir,omitempty"`
-	TmpDir             string           `json:"tmpDir,omitempty"`
-	ExtraRoots         []string         `json:"extraRoots,omitempty"`
-	ReadOnlyRoots      []string         `json:"readOnlyRoots,omitempty"`
-	ExtraReadOnlyRoots []string         `json:"extraReadOnlyRoots,omitempty"`
-	FSReadScopes       []string         `json:"fsReadScopes,omitempty"`
-	FSWriteScopes      []string         `json:"fsWriteScopes,omitempty"`
-	NetAllow           []string         `json:"netAllow,omitempty"`
-	ProjectReadOnly    bool             `json:"projectReadOnly,omitempty"`
-	AccessMode         string           `json:"accessMode"` // "ask" | "auto" | "full"
-	Rules              []PermissionRule `json:"rules,omitempty"`
-	CallGrants         []PermissionRule `json:"callGrants,omitempty"`
-	ControlPort        int              `json:"controlPort,omitempty"`
+	Workspace            string           `json:"workspace"`
+	BrainDir             string           `json:"brainDir,omitempty"`
+	TmpDir               string           `json:"tmpDir,omitempty"`
+	ExtraRoots           []string         `json:"extraRoots,omitempty"`
+	ReadOnlyRoots        []string         `json:"readOnlyRoots,omitempty"`
+	ExtraReadOnlyRoots   []string         `json:"extraReadOnlyRoots,omitempty"`
+	ProtectedDaemonRoots []string         `json:"protectedDaemonRoots,omitempty"`
+	FSReadScopes         []string         `json:"fsReadScopes,omitempty"`
+	FSWriteScopes        []string         `json:"fsWriteScopes,omitempty"`
+	NetAllow             []string         `json:"netAllow,omitempty"`
+	ProjectReadOnly      bool             `json:"projectReadOnly,omitempty"`
+	AccessMode           string           `json:"accessMode"` // "ask" | "auto" | "full"
+	Rules                []PermissionRule `json:"rules,omitempty"`
+	CallGrants           []PermissionRule `json:"callGrants,omitempty"`
+	ControlPort          int              `json:"controlPort,omitempty"`
 }
 
 // MidExecApprovalReq carries a mid-execution capability prompt from a running
@@ -122,17 +123,18 @@ type MidExecApprover func(ctx context.Context, req MidExecApprovalReq) (MidExecA
 // PolicyRuntime wraps a live *unish.Jail and PolicyCapabilityHook shared by
 // in-process unish sessions and QuickJS exec_script runtimes.
 type PolicyRuntime struct {
-	spec               RuntimeJailSpec
-	jail               *unish.Jail
-	hook               *PolicyCapabilityHook
-	approver           MidExecApprover
-	apprMu             sync.Mutex
-	rulesMu            sync.RWMutex
-	liveRules          []PermissionRule
-	onceGrants         map[string]bool
-	writableRoots      []string
-	readableRoots      []string
-	extraReadOnlyRoots []string
+	spec                 RuntimeJailSpec
+	jail                 *unish.Jail
+	hook                 *PolicyCapabilityHook
+	approver             MidExecApprover
+	apprMu               sync.Mutex
+	rulesMu              sync.RWMutex
+	liveRules            []PermissionRule
+	onceGrants           map[string]bool
+	writableRoots        []string
+	readableRoots        []string
+	extraReadOnlyRoots   []string
+	protectedDaemonRoots []string
 }
 
 // PolicyCapabilityHook implements unish.CapabilityHook with full argv-aware
@@ -245,6 +247,16 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 		addRootAndCanon(&extraRORoots, eror, false)
 	}
 	rt.extraReadOnlyRoots = extraRORoots
+
+	var daemonRoots []string
+	for _, dr := range spec.ProtectedDaemonRoots {
+		addRootAndCanon(&daemonRoots, dr, false)
+	}
+	for _, dr := range ProtectedDaemonRoots() {
+		addRootAndCanon(&daemonRoots, dr, false)
+	}
+	rt.protectedDaemonRoots = daemonRoots
+	rt.spec.ProtectedDaemonRoots = append([]string(nil), daemonRoots...)
 
 	jailed := mode != "full"
 	if jailed {
@@ -678,7 +690,67 @@ func (rt *PolicyRuntime) isExtraReadOnlyEscape(lexAbs, tCanon string) bool {
 	return lexIn && !canonIn
 }
 
+func (rt *PolicyRuntime) isUnderBrainOrTmp(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	canon, err := canonicalOrParent(p)
+	if err != nil {
+		canon = filepath.Clean(p)
+	}
+	for _, root := range []string{rt.spec.BrainDir, rt.spec.TmpDir} {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		rCanon, rerr := canonicalOrParent(root)
+		if rerr != nil {
+			rCanon = filepath.Clean(root)
+		}
+		if isUnderCleanOSPath(rCanon, canon) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSensitiveDaemonTarget reports whether lexAbs or tCanon touches protected
+// daemon state outside the session's brain/tmp dir and extraReadOnlyRoots
+// (<daemonRoot>/mcp/).
+func (rt *PolicyRuntime) isSensitiveDaemonTarget(lexAbs, tCanon string) bool {
+	if tCanon != "" && (rt.isUnderBrainOrTmp(tCanon) || rt.isUnderExtraReadOnlyRoot(tCanon)) {
+		return false
+	}
+	if lexAbs != "" && IsSensitiveDaemonPathWithRoots(lexAbs, rt.protectedDaemonRoots) {
+		return true
+	}
+	if tCanon != "" && IsSensitiveDaemonPathWithRoots(tCanon, rt.protectedDaemonRoots) {
+		return true
+	}
+	return false
+}
+
+// hasSensitiveReadCallGrant reports whether a one-time CallGrant or onceGrant
+// authorizes reading a sensitive daemon path. Durable session/global rules are
+// intentionally ignored.
+func (rt *PolicyRuntime) hasSensitiveReadCallGrant(lexAbs, tCanon string) bool {
+	for _, candidate := range []string{tCanon, lexAbs} {
+		if candidate == "" {
+			continue
+		}
+		if rt.hasOnceGrant("fs_read", candidate) {
+			return true
+		}
+		if len(rt.spec.CallGrants) > 0 {
+			if eff, _ := MatchRules(rt.spec.CallGrants, "fs_read", candidate, rt.spec.Workspace); eff == "allow" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (rt *PolicyRuntime) promptUser(ctx context.Context, req MidExecApprovalReq) (bool, error) {
+	sensitiveRead := req.Capability == "fs_read" && rt.isSensitiveDaemonTarget(req.Target, req.Target)
 	if rt.hasOnceGrant(req.Capability, req.Target) {
 		return true, nil
 	}
@@ -690,10 +762,10 @@ func (rt *PolicyRuntime) promptUser(ctx context.Context, req MidExecApprovalReq)
 	if rt.hasOnceGrant(req.Capability, req.Target) {
 		return true, nil
 	}
-	if eff, _ := MatchRules(rt.effectiveRules(), req.Capability, req.Target, rt.spec.Workspace); eff == "allow" {
-		return true, nil
-	} else if eff == "deny" {
+	if eff, _ := MatchRules(rt.effectiveRules(), req.Capability, req.Target, rt.spec.Workspace); eff == "deny" {
 		return false, nil
+	} else if eff == "allow" && !sensitiveRead {
+		return true, nil
 	}
 
 	if rt.approver == nil {
@@ -708,10 +780,12 @@ func (rt *PolicyRuntime) promptUser(ctx context.Context, req MidExecApprovalReq)
 		rt.recordOnceGrant(req.Capability, req.Target)
 		return true, nil
 	case "session", "always":
-		if resp.GrantedRule != nil {
-			rt.recordPersistentGrant(resp.GrantedRule)
-		} else if req.ProposedRule != nil {
-			rt.recordPersistentGrant(req.ProposedRule)
+		if !sensitiveRead && (req.CanAllowSession || req.CanAllowAlways) {
+			if resp.GrantedRule != nil {
+				rt.recordPersistentGrant(resp.GrantedRule)
+			} else if req.ProposedRule != nil {
+				rt.recordPersistentGrant(req.ProposedRule)
+			}
 		}
 		rt.recordOnceGrant(req.Capability, req.Target)
 		return true, nil
@@ -859,6 +933,25 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 				readAsk = true
 			}
 		}
+		if req.Op != unish.OpStat && rt.isSensitiveDaemonTarget(lexAbs, tCanon) {
+			if rt.hasSensitiveReadCallGrant(lexAbs, tCanon) {
+				return unish.DecisionAllow, nil
+			}
+			allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
+				Capability:      "fs_read",
+				Target:          target,
+				Reason:          fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", target),
+				Risk:            "high",
+				AccessMode:      rt.promptAccessMode(),
+				ProposedRule:    nil,
+				CanAllowSession: false,
+				CanAllowAlways:  false,
+			})
+			if err != nil || !allowed {
+				return unish.DecisionDeny, err
+			}
+			return unish.DecisionAllow, nil
+		}
 		prot, protReason := rt.checkProtectedWorkspaceTarget(lexAbs, tCanon, false)
 		if !readAsk && (allowsPathByRule(rules, "fs_read", target, rt.spec.Workspace, prot) || allowsPathByRule(rules, "fs_write", target, rt.spec.Workspace, prot)) {
 			return unish.DecisionAllow, nil
@@ -895,6 +988,9 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
 		target := nonEmptyStr(tCanon, rawTarget)
 		if rt.isUnderExtraReadOnlyRoot(lexAbs) || rt.isUnderExtraReadOnlyRoot(tCanon) {
+			return unish.DecisionDeny, nil
+		}
+		if rt.isSensitiveDaemonTarget(lexAbs, tCanon) {
 			return unish.DecisionDeny, nil
 		}
 		if rt.isUnderReadOnlyProject(lexAbs) || rt.isUnderReadOnlyProject(tCanon) {
@@ -1146,6 +1242,33 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				readAsk = true
 			}
 		}
+		if req.Op != unish.OpStat && rt.isSensitiveDaemonTarget(lexAbs, tCanon) {
+			if rt.hasSensitiveReadCallGrant(lexAbs, tCanon) {
+				return nil
+			}
+			target := nonEmptyStr(tCanon, lexAbs)
+			allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
+				Capability:      "fs_read",
+				Target:          target,
+				Reason:          fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", target),
+				Risk:            "high",
+				AccessMode:      rt.promptAccessMode(),
+				ProposedRule:    nil,
+				CanAllowSession: false,
+				CanAllowAlways:  false,
+			})
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return &unish.AccessDenialError{
+					Op:     req.Op,
+					Target: rawTarget,
+					Reason: "reading protected daemon path denied",
+				}
+			}
+			return nil
+		}
 		if readAsk && req.Op != unish.OpStat {
 			dec, err := rt.jailApprover(ctx, req)
 			if err != nil {
@@ -1221,6 +1344,14 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				Op:     req.Op,
 				Target: rawTarget,
 				Reason: "write not allowed in read-only root",
+			}
+		}
+		if rt.isSensitiveDaemonTarget(lexAbs, tCanon) ||
+			(req.TargetPath != "" && rt.isSensitiveDaemonTarget(linkLex, linkCanon)) {
+			return &unish.AccessDenialError{
+				Op:     req.Op,
+				Target: rawTarget,
+				Reason: "modifying protected daemon path is not allowed",
 			}
 		}
 		if rt.isUnderReadOnlyProject(lexAbs) || rt.isUnderReadOnlyProject(tCanon) ||

@@ -1,5 +1,6 @@
 export default {
   name: "genui_business",
+  icon: "lucide:briefcase",
   description:
     "Craft guide for finance, valuation, legal/contract analysis, strategy, and project/operations workbenches: DCF/runway/cap-table models, clause risk matrices, Gantt/roadmap timelines, and weighted decision scorecards.",
   usable: "yolo",

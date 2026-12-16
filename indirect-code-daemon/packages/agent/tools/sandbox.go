@@ -171,18 +171,19 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 		}
 	}
 	return &RuntimeJailSpec{
-		Workspace:          s.Root,
-		BrainDir:           brainDir,
-		ExtraRoots:         append([]string(nil), s.extraRoots...),
-		ReadOnlyRoots:      s.ReadOnlyRoots(),
-		ExtraReadOnlyRoots: extraRO,
-		FSReadScopes:       s.FSReadScopes(),
-		FSWriteScopes:      s.FSWriteScopes(),
-		NetAllow:           s.NetAllowScopes(),
-		ProjectReadOnly:    projRO,
-		AccessMode:         mode,
-		Rules:              rules,
-		CallGrants:         callGrants,
+		Workspace:            s.Root,
+		BrainDir:             brainDir,
+		ExtraRoots:           append([]string(nil), s.extraRoots...),
+		ReadOnlyRoots:        s.ReadOnlyRoots(),
+		ExtraReadOnlyRoots:   extraRO,
+		ProtectedDaemonRoots: ProtectedDaemonRoots(),
+		FSReadScopes:         s.FSReadScopes(),
+		FSWriteScopes:        s.FSWriteScopes(),
+		NetAllow:             s.NetAllowScopes(),
+		ProjectReadOnly:      projRO,
+		AccessMode:           mode,
+		Rules:                rules,
+		CallGrants:           callGrants,
 	}
 }
 
@@ -356,14 +357,47 @@ func (s *Sandbox) JailRoots() []string {
 	return roots
 }
 
+// hasActiveCallReadGrant reports whether s carries an ephemeral one-shot
+// fs_read CallGrant for path/target (set strictly for the current tool call
+// after explicit user confirmation; ignores durable session/global rules).
+func (s *Sandbox) hasActiveCallReadGrant(path, target string) bool {
+	if s == nil {
+		return false
+	}
+	s.policyMu.RLock()
+	grants := append([]PermissionRule(nil), s.activeCallGrants...)
+	s.policyMu.RUnlock()
+	if len(grants) == 0 {
+		return false
+	}
+	if target != "" {
+		if eff, _ := MatchRules(grants, "fs_read", target, s.Root); eff == "allow" {
+			return true
+		}
+	}
+	if path != "" && path != target {
+		if eff, _ := MatchRules(grants, "fs_read", path, s.Root); eff == "allow" {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckPath verifies that path resolves inside the sandbox root (or matches an
 // active permission grant when interactive policy is enabled).
 // Returns an error describing the violation if not. No-op when unlocked unless
-// an explicit deny rule matches.
+// an explicit deny rule matches or path targets a protected daemon path.
 // Callers should pass an already-absolute path (use resolvePath() first).
 func (s *Sandbox) CheckPath(path string) error {
 	if s == nil {
 		return nil
+	}
+	sensTarget, sensErr := canonicalOrParent(path)
+	inExtra := sensErr == nil && (s.isUnderExtraRoot(sensTarget) || s.isUnderReadOnlyExtra(sensTarget))
+	if !inExtra && (IsSensitiveDaemonPath(path) || (sensErr == nil && IsSensitiveDaemonPath(sensTarget))) {
+		if !s.hasActiveCallReadGrant(path, sensTarget) {
+			return fmt.Errorf("permission denied: protected daemon path %q requires explicit one-time approval", path)
+		}
 	}
 	if s.isInteractive() {
 		target, err := canonicalOrParent(path)

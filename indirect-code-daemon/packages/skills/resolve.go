@@ -48,6 +48,9 @@ type Effective struct {
 	// skill and sends it on create/configure; the daemon only validates
 	// the enum). It is never derived from skills here.
 	Mode string
+	// BaseSkill names the single active base: true skill in this session, if
+	// any. Always ordered first (fallback layer in Chain).
+	BaseSkill string
 	// AskAutoApprove is the main skill's approvalMode. It
 	// decides how a tool whose policy resolves to "ask" is handled: "ask"
 	// (default) shows human approval, "yolo" auto-approves (it bypasses
@@ -119,7 +122,7 @@ func Satisfied(store map[string]Skill, active map[string]SessionSkill) map[strin
 }
 
 func resolveActiveSatisfied(store map[string]Skill, active map[string]SessionSkill) (map[string]bool, map[string]bool) {
-	candidates := make([]string, 0, len(active))
+	rawCandidates := make([]string, 0, len(active))
 	for name, s := range active {
 		if !s.Active {
 			continue
@@ -131,9 +134,28 @@ func resolveActiveSatisfied(store map[string]Skill, active map[string]SessionSki
 		if usable, err := UsableValue(sk, ""); err == nil && usable == "never" {
 			continue // base-only: invisible even to the user
 		}
+		rawCandidates = append(rawCandidates, name)
+	}
+	sort.Slice(rawCandidates, func(i, j int) bool {
+		pi, pj := active[rawCandidates[i]].Priority, active[rawCandidates[j]].Priority
+		if pi != pj {
+			return pi < pj
+		}
+		return rawCandidates[i] < rawCandidates[j]
+	})
+	// Defensively enforce mutual exclusion: accept at most ONE active base: true
+	// skill (lowest priority / alphabetically first wins).
+	candidates := make([]string, 0, len(rawCandidates))
+	baseAccepted := false
+	for _, name := range rawCandidates {
+		if store[name].Base {
+			if baseAccepted {
+				continue
+			}
+			baseAccepted = true
+		}
 		candidates = append(candidates, name)
 	}
-	sort.Strings(candidates)
 
 	satisfied := map[string]bool{}
 	effectiveActive := map[string]bool{}
@@ -195,11 +217,18 @@ func Resolve(store map[string]Skill, active map[string]SessionSkill, mode string
 		names = append(names, name)
 	}
 	sort.Slice(names, func(i, j int) bool {
+		bi, bj := store[names[i]].Base, store[names[j]].Base
+		if bi != bj {
+			return bi
+		}
 		if active[names[i]].Priority != active[names[j]].Priority {
 			return active[names[i]].Priority < active[names[j]].Priority
 		}
 		return names[i] < names[j]
 	})
+	if len(names) > 0 && store[names[0]].Base {
+		eff.BaseSkill = names[0]
+	}
 
 	// Only the approvalMode still comes from the PRIMARY skill (first
 	// active by priority): it is a property of the skill, not a mode
@@ -232,6 +261,9 @@ func Resolve(store map[string]Skill, active map[string]SessionSkill, mode string
 	// gated behind an inactive parent never show.
 	eff.Delivered = map[string]bool{}
 	for name, sk := range store {
+		if sk.Base {
+			continue // base skills are user-selected only, never AI-activatable
+		}
 		if sk.DisableModelInvocation {
 			continue // hidden from autonomous use_skill
 		}

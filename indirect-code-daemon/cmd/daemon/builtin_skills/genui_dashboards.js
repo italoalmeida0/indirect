@@ -1,5 +1,6 @@
 export default {
   name: "genui_dashboards",
+  icon: "lucide:bar-chart-3",
   description:
     "Craft guide for airy interactive data dashboards, collision-free Chart.js / D3 / SVG analytics, Leaflet maps, financial/planning calculators, and scenario comparators.",
   usable: "yolo",

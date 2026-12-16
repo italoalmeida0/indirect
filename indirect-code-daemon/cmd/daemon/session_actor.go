@@ -337,7 +337,12 @@ func (a *sessionActor) handleData(env Envelope) {
 							modelChanged = true
 						}
 						if item.Options != nil {
-							a.rec.Options = normalizedOptions(*item.Options)
+							lockedMode := a.rec.Options.Mode
+							nextOpts := normalizedOptions(*item.Options)
+							if lockedMode != "" {
+								nextOpts.Mode = canonicalSessionMode(lockedMode)
+							}
+							a.rec.Options = nextOpts
 							optsChanged = true
 						}
 						if item.YOLO && (item.Options == nil || item.Options.Access == "") && a.rec.Options.Access != "full" {
@@ -484,7 +489,12 @@ func (a *sessionActor) handleData(env Envelope) {
 			a.rec.Model = m.Model
 			a.saveOrAppend(walEvent{Type: walTypeModel, Model: m.Model})
 		}
-		a.rec.Options = normalizedOptions(m.Options)
+		lockedMode := a.rec.Options.Mode
+		nextOpts := normalizedOptions(m.Options)
+		if lockedMode != "" {
+			nextOpts.Mode = canonicalSessionMode(lockedMode)
+		}
+		a.rec.Options = nextOpts
 		a.jailed = a.rec.Options.Access == "ask" || a.rec.Options.Access == "auto"
 		a.rec.Jailed = a.jailed
 		opts := a.rec.Options
@@ -937,13 +947,18 @@ func (a *sessionActor) onQueueOp(m queueOpMsg) {
 
 func applyTurnOptionsAndAccess(rec *SessionRecord, actorJailed *bool, yolo bool, options *SessionOptions) {
 	prevAccess := rec.Options.Access
+	prevMode := rec.Options.Mode
 	prevJailed := rec.Jailed
 	if actorJailed != nil && *actorJailed {
 		prevJailed = true
 	}
 	hasExplicitAccess := options != nil && strings.TrimSpace(options.Access) != ""
 	if options != nil {
-		rec.Options = normalizedOptions(*options)
+		nextOpts := normalizedOptions(*options)
+		if prevMode != "" {
+			nextOpts.Mode = canonicalSessionMode(prevMode)
+		}
+		rec.Options = nextOpts
 	}
 	if !hasExplicitAccess {
 		if yolo {

@@ -178,8 +178,29 @@ func (a *sessionAdmin) purgeSession(id string) error {
 }
 
 func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOptions, requestID string) bool {
+	if strings.TrimSpace(options.Access) == "" {
+		if cfg := a.cfg.load(); cfg != nil {
+			switch strings.ToLower(strings.TrimSpace(cfg.Settings.DefaultAccess)) {
+			case "auto", "ask", "full":
+				options.Access = strings.ToLower(strings.TrimSpace(cfg.Settings.DefaultAccess))
+			default:
+				if cfg.Settings.JailByDefault {
+					options.Access = "auto"
+				} else {
+					options.Access = "full"
+				}
+			}
+		} else {
+			options.Access = "auto"
+		}
+	}
+	norm := normalizedOptions(options)
+
 	cwd = strings.TrimSpace(cwd)
-	if cwd == "" || cwd == "~" {
+	if norm.Mode == "talk" {
+		home, _ := os.UserHomeDir()
+		cwd = home
+	} else if cwd == "" || cwd == "~" {
 		home, _ := os.UserHomeDir()
 		cwd = home
 	} else if strings.HasPrefix(cwd, "~/") {
@@ -215,35 +236,15 @@ func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOp
 		model = lastModel
 	}
 	now := time.Now().UnixMilli()
-	if strings.TrimSpace(options.Access) == "" {
-		if cfg := a.cfg.load(); cfg != nil {
-			switch strings.ToLower(strings.TrimSpace(cfg.Settings.DefaultAccess)) {
-			case "auto", "ask", "full":
-				options.Access = strings.ToLower(strings.TrimSpace(cfg.Settings.DefaultAccess))
-			default:
-				if cfg.Settings.JailByDefault {
-					options.Access = "auto"
-				} else {
-					options.Access = "full"
-				}
-			}
-		} else {
-			options.Access = "auto"
-		}
-	}
-	norm := normalizedOptions(options)
-	// Creation is passive: the client sends ONLY the active skills,
-	// sorted by priority (first = primary), each with a usable override
-	// only when it differs from the skill file's original (missing =
-	// inherit, stored verbatim — the frontend owns validation);
-	// unknown/never names drop silently. The session MODE is the wire's
-	// mode as canonicalized by normalizedOptions above (the frontend
-	// derives it from the primary skill; invalid falls back to "talk").
+	// Enforce at most ONE active base: true skill matching norm.Mode (pinned
+	// at priority 1), followed by enabled add-ons in client order.
 	recSkills := map[string]skills.SessionSkill{}
-	prio := 1
+	var baseChoice *SkillChoice
+	var addons []SkillChoice
+	seenChoice := map[string]bool{}
 	for _, choice := range options.Skills {
 		name := strings.TrimSpace(choice.Name)
-		if name == "" || recSkills[name].Active {
+		if name == "" || seenChoice[name] {
 			continue
 		}
 		sk, ok := skillRegistry().get(name)
@@ -253,7 +254,27 @@ func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOp
 		if usable, err := skills.UsableValue(sk, ""); err != nil || usable == "never" {
 			continue // never: base-only, invisible even to the user
 		}
-		recSkills[name] = skills.SessionSkill{Priority: prio, Active: true, Usable: choice.Usable}
+		seenChoice[name] = true
+		if sk.Base {
+			if baseChoice != nil || !skillModeMatches(sk, norm.Mode) {
+				continue
+			}
+			c := choice
+			c.Name = name
+			baseChoice = &c
+			continue
+		}
+		c := choice
+		c.Name = name
+		addons = append(addons, c)
+	}
+	prio := 1
+	if baseChoice != nil {
+		recSkills[baseChoice.Name] = skills.SessionSkill{Priority: prio, Active: true, Usable: baseChoice.Usable}
+		prio++
+	}
+	for _, c := range addons {
+		recSkills[c.Name] = skills.SessionSkill{Priority: prio, Active: true, Usable: c.Usable}
 		prio++
 	}
 	recSkills = skillRegistry().normalizeSessionSkills(recSkills)

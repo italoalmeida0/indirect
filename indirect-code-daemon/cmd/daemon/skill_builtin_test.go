@@ -18,8 +18,8 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 19 {
-		t.Fatalf("embedded builtin files = %d, want 19", len(entries))
+	if len(entries) != 20 {
+		t.Fatalf("embedded builtin files = %d, want 20", len(entries))
 	}
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".js") {
@@ -31,11 +31,11 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("builtin parse errors: %v", errs)
 	}
-	if len(list) != 19 {
-		t.Fatalf("parsed builtins = %d, want 19: %v", len(list), list)
+	if len(list) != 20 {
+		t.Fatalf("parsed builtins = %d, want 20: %v", len(list), list)
 	}
 	for _, name := range []string{
-		"agentic_base", "talk", "build", "plan", "learning",
+		"agentic_base", "talk_base", "talk", "build", "plan", "learning",
 		"generative_ui", "generative_ui_agentic", "generative_ui_talk",
 		"genui_games", "genui_visualizers", "genui_dashboards", "genui_engineering",
 		"genui_ai_apps", "genui_forms", "genui_science", "genui_spatial",
@@ -55,14 +55,18 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		}
 	}
 	agentic := list["agentic_base"]
-	if agentic.Usable != "never" || agentic.Mode != "agentic" || len(agentic.Permissions) != 18 {
+	if agentic.Usable != "never" || agentic.Mode != "agentic" || len(agentic.Permissions) != 18 || agentic.Base || agentic.Icon != "" || agentic.Order != 0 || agentic.DisplayName != "" {
 		t.Fatalf("agentic_base conversion drifted: %+v", agentic)
 	}
 	if agentic.Permissions["read"].Policy != skills.PolicyAsk || agentic.Permissions["session_history"].Policy != skills.PolicyYolo || agentic.Permissions["explore"].Policy != skills.PolicyAsk || agentic.Permissions["mcp"].Policy != skills.PolicyAsk {
 		t.Fatalf("agentic_base must keep the base grants: %+v", agentic.Permissions)
 	}
+	talkBase := list["talk_base"]
+	if talkBase.Usable != "never" || talkBase.Mode != "talk" || talkBase.Base || talkBase.Icon != "" || talkBase.Order != 0 || talkBase.DisplayName != "" {
+		t.Fatalf("talk_base mixin drifted: %+v", talkBase)
+	}
 	talk := list["talk"]
-	if talk.Mode != "talk" || talk.ApprovalMode != "yolo" || talk.Usable != "deny" || talk.Permissions["search_web"].Policy != skills.PolicyYolo || talk.Permissions["session_history"].Policy != skills.PolicyYolo || talk.Permissions["mcp"].Policy != skills.PolicyAsk || !strings.HasPrefix(talk.Body, "You are a helpful AI assistant.") {
+	if !talk.Base || talk.Order != 40 || talk.Icon != "lucide:messages-square" || talk.DisplayName != "" || talk.SilentNotify || talk.Mode != "talk" || talk.ApprovalMode != "yolo" || talk.Usable != "deny" || talk.Permissions["search_web"].Policy != skills.PolicyYolo || talk.Permissions["session_history"].Policy != skills.PolicyYolo || talk.Permissions["mcp"].Policy != skills.PolicyAsk || !strings.HasPrefix(talk.Body, "You are a helpful AI assistant.") {
 		t.Fatalf("talk conversion drifted: %+v", talk)
 	}
 	if talk.Permissions["widget_set"].Policy != skills.PolicyYolo || talk.Permissions["widget_set"].Args["src_file"] != skills.PolicyDeny {
@@ -72,8 +76,16 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		t.Fatalf("talk must spread generative_ui_talk provides: %+v", talk.Provides)
 	}
 	build := list["build"]
-	if build.Mode != "agentic" || build.Usable != "deny" || build.Permissions["read"].Policy != skills.PolicyAsk {
+	if !build.Base || build.Order != 10 || build.Icon != "lucide:hammer" || build.DisplayName != "" || build.SilentNotify || build.Mode != "agentic" || build.Usable != "deny" || build.Permissions["read"].Policy != skills.PolicyAsk {
 		t.Fatalf("build conversion drifted: %+v", build)
+	}
+	plan := list["plan"]
+	if !plan.Base || plan.Order != 20 || plan.Icon != "lucide:list-checks" || plan.DisplayName != "" || plan.SilentNotify {
+		t.Fatalf("plan base metadata drifted: %+v", plan)
+	}
+	learning := list["learning"]
+	if !learning.Base || learning.Order != 30 || learning.Icon != "lucide:graduation-cap" || learning.DisplayName != "" || !learning.SilentNotify {
+		t.Fatalf("learning base metadata drifted: %+v", learning)
 	}
 	gen := list["generative_ui"]
 	if gen.Usable != "never" || gen.Permissions["widget_set"].Policy != skills.PolicyYolo || !strings.HasPrefix(gen.Body, "# Interactive widgets (generative_ui)") || !containsStr(gen.Provides, "generative_ui") {
@@ -87,8 +99,32 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	}
 	// Agentic widgets are discoverable and self-activatable by the agent via
 	// use_skill (usable: "yolo"), pinned to agentic sessions.
-	if genAgentic := list["generative_ui_agentic"]; genAgentic.Usable != "yolo" || genAgentic.Mode != "agentic" || !containsStr(genAgentic.Provides, "generative_ui_agentic") || genAgentic.Permissions["widget_read"].Policy != skills.PolicyDeny || genAgentic.Permissions["widget_edit"].Policy != skills.PolicyDeny || genAgentic.Permissions["widget_set"].Policy != skills.PolicyYolo {
+	if genAgentic := list["generative_ui_agentic"]; genAgentic.Usable != "yolo" || genAgentic.Mode != "agentic" || genAgentic.DisplayName != "Generative UI" || genAgentic.Icon != "lucide:blocks" || !containsStr(genAgentic.Provides, "generative_ui_agentic") || genAgentic.Permissions["widget_read"].Policy != skills.PolicyDeny || genAgentic.Permissions["widget_edit"].Policy != skills.PolicyDeny || genAgentic.Permissions["widget_set"].Policy != skills.PolicyYolo {
 		t.Fatalf("generative_ui_agentic conversion drifted: %+v", genAgentic)
+	}
+	wantSubskillIcons := map[string]string{
+		"genui_games":       "lucide:gamepad-2",
+		"genui_dashboards":  "lucide:bar-chart-3",
+		"genui_engineering": "lucide:cpu",
+		"genui_ai_apps":     "lucide:bot",
+		"genui_forms":       "lucide:clipboard-list",
+		"genui_science":     "lucide:flask-conical",
+		"genui_spatial":     "lucide:compass",
+		"genui_business":    "lucide:briefcase",
+		"genui_education":   "lucide:book-open",
+		"genui_creative":    "lucide:palette",
+		"genui_visualizers": "lucide:orbit",
+	}
+	for name, wantIcon := range wantSubskillIcons {
+		if got := list[name].Icon; got != wantIcon {
+			t.Fatalf("%s icon = %q, want %q", name, got, wantIcon)
+		}
+	}
+	if !isReservedBuiltinName("talk") || !isReservedBuiltinName("talk_base") || !isReservedBuiltinStem("talk") || !isReservedBuiltinStem("talk_base") {
+		t.Fatal("reserved builtin checks failed for split talk/talk_base")
+	}
+	if src, ok := builtinSkillSourceByName("talk"); !ok || !strings.Contains(string(src.Data), `import talkBase from "skill:talk_base"`) {
+		t.Fatalf("builtinSkillSourceByName(talk) unexpected: ok=%v src=%q", ok, string(src.Data))
 	}
 	// Text-only gated Gen-UI subskills: no extra tool permissions, usable:"yolo",
 	// properly gated behind their parent Gen-UI skill(s).

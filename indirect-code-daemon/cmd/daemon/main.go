@@ -408,6 +408,9 @@ func daemonMain() {
 	// same name is ignored (builtins cannot be overridden). The directory
 	// is watched after the actors boot (startSkillWatcher).
 	skillRegistry().initFrom(dataDir)
+	if cfg := root.cfg.load(); cfg != nil {
+		skillRegistry().setDisabledSkills(cfg.DisabledSkills)
+	}
 
 	// Crash debris: sweep stale tmp files; boot() in the supervisor flips
 	// stale running sessions back to idle (WAL sessions resume on route).
