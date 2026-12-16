@@ -48,6 +48,7 @@ export interface NavProjectionState {
   folderNavDepth: number;
   showPairModal: boolean;
   showEditMcpModal?: boolean;
+  showEditSkillModal?: boolean;
   showPluginFolderModal?: boolean;
   hasPreviewFile: boolean;
   showPreviewSlicer: boolean;
@@ -94,6 +95,7 @@ export interface NavLayerActions {
   stepBackNewProjectFolder: () => void;
   closePairModal: () => void;
   closeEditMcpModal?: () => void;
+  closeEditSkillModal?: () => void;
   closePluginFolderModal?: () => void;
   closePreviewModal: () => void;
   closePreviewSlicer: () => void;
@@ -287,6 +289,12 @@ export function projectNavLayers(
     stack.push({
       key: "modal:edit-mcp",
       pop: () => actions.closeEditMcpModal!(),
+    });
+  }
+  if (state.showEditSkillModal && actions.closeEditSkillModal) {
+    stack.push({
+      key: "modal:edit-skill",
+      pop: () => actions.closeEditSkillModal!(),
     });
   }
   if (state.showPluginFolderModal && actions.closePluginFolderModal) {

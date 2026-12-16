@@ -1,0 +1,904 @@
+import { createEffect, createMemo, createSignal, For, on, Show, untrack } from "solid-js";
+import { Icon as Iconify } from "../../../components/icon";
+import { Alert, Badge, Switch } from "../../../ds/components/controls";
+import { Button } from "../../../ds/components/button";
+import { Collapse } from "../../../ds/components/overlay";
+import { SegmentedControl } from "../../../ds/components/segmented";
+import { CopyButton } from "../../../ds/components/tabs";
+import { usePluginsCtx } from "../../ctx";
+import type { SkillDetail, SkillValidationResult } from "../../types";
+import { SkillIcon } from "../SkillIcon";
+import { SkillIconPicker } from "./SkillIconPicker";
+import {
+  createEmptyGuidedForm,
+  generateSkillSource,
+  parseGuidedSkillSource,
+  slugifySkillStem,
+  validateSkillStem,
+  type GuidedSkillForm,
+} from "../../utils/skillCodegen";
+import { formatSkillLabel } from "../../utils/modeSkills";
+
+export interface SkillEditorActionState {
+  submitting: boolean;
+  validating: boolean;
+  saveDisabled: boolean;
+  validateDisabled: boolean;
+  onValidate: () => void;
+}
+
+export interface SkillEditorFormProps {
+  mode: "create" | "edit" | "duplicate" | "fix";
+  initial?: SkillDetail | null;
+  initialStem?: string;
+  detailVersion?: number;
+  hostOnline: () => boolean;
+  formId?: string;
+  hideActions?: boolean;
+  onActionStateChange?: (state: SkillEditorActionState) => void;
+  onSaved?: (name: string, stem: string) => void;
+  onCancel?: () => void;
+}
+
+function replaceExportedName(source: string, nextName: string): string {
+  const replacedDouble = source.replace(
+    /(\bname\s*:\s*)"(?:\\.|[^"\\])*"/,
+    `$1${JSON.stringify(nextName)}`,
+  );
+  if (replacedDouble !== source) return replacedDouble;
+  return source.replace(
+    /(\bname\s*:\s*)'(?:\\.|[^'\\])*'/,
+    `$1${JSON.stringify(nextName)}`,
+  );
+}
+
+export function SkillEditorForm(props: SkillEditorFormProps) {
+  const p = usePluginsCtx();
+
+  const [editorMode, setEditorMode] = createSignal<"guided" | "code">("guided");
+  const [form, setForm] = createSignal<GuidedSkillForm>(createEmptyGuidedForm());
+  const [code, setCode] = createSignal("");
+  const [codeDirtyFromGuided, setCodeDirtyFromGuided] = createSignal(false);
+  const [complexCodeNotice, setComplexCodeNotice] = createSignal("");
+  const [stemManuallyEdited, setStemManuallyEdited] = createSignal(false);
+  const [previewOpen, setPreviewOpen] = createSignal(false);
+  const [validating, setValidating] = createSignal(false);
+  const [submitting, setSubmitting] = createSignal(false);
+  const [validation, setValidation] = createSignal<SkillValidationResult | null>(null);
+  const [saveErrors, setSaveErrors] = createSignal<string[]>([]);
+
+  const originalStem = () => props.initial?.stem || props.initialStem || "";
+
+  // Built-in stems + built-in template stems are reserved by the daemon.
+  const reservedStems = createMemo(() => {
+    const out = new Set<string>();
+    for (const sk of Object.values(p.skills())) {
+      if (sk.source === "builtin") {
+        if (sk.stem) out.add(sk.stem);
+        if (sk.name) out.add(sk.name);
+      }
+    }
+    for (const tpl of p.skillTemplates()) {
+      if (tpl.source === "builtin") {
+        if (tpl.stem) out.add(tpl.stem);
+        if (tpl.name) out.add(tpl.name);
+      }
+    }
+    return out;
+  });
+
+  const existingStems = createMemo(() => {
+    const out = new Set<string>(reservedStems());
+    for (const sk of Object.values(p.skills())) {
+      if (sk.source === "global") {
+        if (sk.stem) out.add(sk.stem);
+        if (sk.name) out.add(sk.name);
+      }
+    }
+    for (const err of p.skillFileErrors()) {
+      if (err.stem) out.add(err.stem);
+    }
+    return out;
+  });
+
+  const knownBaseStems = createMemo(() => {
+    const out = new Set<string>();
+    for (const sk of Object.values(p.skills())) {
+      if (sk.base) {
+        if (sk.stem) out.add(sk.stem);
+        if (sk.name) out.add(sk.name);
+      }
+    }
+    return out;
+  });
+
+  const templateOptions = createMemo(() => {
+    const opts: Array<{ stem: string; label: string; isBase: boolean; mode?: string; group: string }> = [];
+    const seen = new Set<string>();
+    for (const tpl of p.skillTemplates()) {
+      if ((tpl.source as string) === "plugin") continue;
+      if (!tpl.stem || seen.has(tpl.stem)) continue;
+      seen.add(tpl.stem);
+      opts.push({
+        stem: tpl.stem,
+        label: `${tpl.stem} (${tpl.source === "builtin" ? "built-in template" : "custom template"})`,
+        isBase: false,
+        mode: tpl.mode,
+        group: "Templates",
+      });
+    }
+    for (const sk of Object.values(p.skills())) {
+      if (sk.source === "plugin") continue;
+      const stem = sk.stem || sk.name;
+      if (!stem || seen.has(stem)) continue;
+      seen.add(stem);
+      opts.push({
+        stem,
+        label: `${stem} (${sk.base ? "base" : "add-on"} · ${sk.source === "builtin" ? "built-in" : "custom"})`,
+        isBase: Boolean(sk.base),
+        mode: sk.mode,
+        group: "Existing skills",
+      });
+    }
+    return opts;
+  });
+
+  const suggestDuplicateStem = (baseStem: string): string => {
+    const taken = existingStems();
+    const cleaned = slugifySkillStem(baseStem.replace(/:/g, "_")) || "custom_skill";
+    const first = slugifySkillStem(`${cleaned}_custom`);
+    if (first && !taken.has(first)) return first;
+    for (let i = 2; i < 100; i++) {
+      const candidate = slugifySkillStem(`${cleaned}_${i}`);
+      if (candidate && !taken.has(candidate)) return candidate;
+    }
+    return slugifySkillStem(`${cleaned}_copy`);
+  };
+
+  // Hydrate initial state strictly when mode / initial payload / stem / version
+  // changes (never on background p.skills() mirror ticks that would wipe unsaved edits).
+  createEffect(
+    on(
+      () => [props.mode, props.initial, props.initialStem, props.detailVersion] as const,
+      ([mode, init, rawInitStem]) => {
+        const initStem = rawInitStem || "";
+
+        setValidation(null);
+        setSaveErrors([]);
+        setComplexCodeNotice("");
+        setCodeDirtyFromGuided(false);
+
+        if (mode === "create") {
+          const empty = createEmptyGuidedForm();
+          setForm(empty);
+          setCode(generateSkillSource(empty));
+          setEditorMode("guided");
+          setStemManuallyEdited(false);
+          return;
+        }
+
+        if (mode === "fix") {
+          const stem = init?.stem || initStem;
+          const src = init?.sourceCode || "";
+          const empty = { ...createEmptyGuidedForm(), stem, name: stem };
+          setForm(empty);
+          setCode(src);
+          setCodeDirtyFromGuided(true);
+          setEditorMode("code");
+          setStemManuallyEdited(true);
+          setComplexCodeNotice(
+            init?.loadError
+              ? `Load error: ${init.loadError}`
+              : "Fix the JavaScript module below and validate before saving.",
+          );
+          return;
+        }
+
+        if (mode === "duplicate" && init) {
+          const nextStem = untrack(() => suggestDuplicateStem(init.stem || init.name));
+          const rawSrc = init.sourceCode
+            ? replaceExportedName(init.sourceCode, nextStem)
+            : "";
+          const parsed = rawSrc
+            ? parseGuidedSkillSource(rawSrc, nextStem, untrack(knownBaseStems))
+            : null;
+          if (parsed) {
+            const nextForm: GuidedSkillForm = {
+              ...parsed,
+              stem: nextStem,
+              name: nextStem,
+              displayName: parsed.displayName ? `${parsed.displayName} (Copy)` : "",
+            };
+            setForm(nextForm);
+            setCode(generateSkillSource(nextForm));
+            setEditorMode("guided");
+          } else {
+            setForm({
+              ...createEmptyGuidedForm(),
+              stem: nextStem,
+              name: nextStem,
+              base: init.base,
+              icon: init.icon || "",
+            });
+            setCode(
+              rawSrc ||
+                generateSkillSource({ ...createEmptyGuidedForm(), stem: nextStem, name: nextStem }),
+            );
+            setCodeDirtyFromGuided(true);
+            setEditorMode("code");
+            setComplexCodeNotice("Duplicated in Code mode to preserve custom JavaScript logic.");
+          }
+          setStemManuallyEdited(true);
+          return;
+        }
+
+        if (mode === "edit" && init) {
+          const parsed = parseGuidedSkillSource(
+            init.sourceCode,
+            init.stem,
+            untrack(knownBaseStems),
+          );
+          if (parsed) {
+            setForm(parsed);
+            setCode(init.sourceCode);
+            setEditorMode("guided");
+          } else {
+            setForm({
+              ...createEmptyGuidedForm(),
+              stem: init.stem,
+              name: init.name,
+              displayName: init.displayName || "",
+              description: init.description || "",
+              base: init.base,
+              mode: init.mode === "agentic" ? "agentic" : init.mode === "talk" ? "talk" : "",
+              icon: init.icon || "",
+              body: init.body || "",
+            });
+            setCode(init.sourceCode);
+            setCodeDirtyFromGuided(true);
+            setEditorMode("code");
+            setComplexCodeNotice(
+              "Opened in Code mode to preserve custom JavaScript logic and permissions.",
+            );
+          }
+          setStemManuallyEdited(true);
+        }
+      },
+    ),
+  );
+
+  const activeStem = () => form().stem.trim();
+  const effectiveSource = () =>
+    editorMode() === "guided" && !codeDirtyFromGuided()
+      ? generateSkillSource(form())
+      : code();
+
+  const stemError = createMemo(() => {
+    const s = activeStem();
+    if (!s) return "";
+    return validateSkillStem(s, reservedStems()) ?? "";
+  });
+
+  const duplicateStemConflict = createMemo(() => {
+    if (props.mode !== "create" && props.mode !== "duplicate") return "";
+    const s = activeStem();
+    if (!s || stemError()) return "";
+    if (existingStems().has(s)) {
+      return `A skill with stem "${s}" already exists. Choose a different stem.`;
+    }
+    return "";
+  });
+
+  const updateForm = (patch: Partial<GuidedSkillForm>) => {
+    setForm((prev) => {
+      const next = { ...prev, ...patch };
+      if (editorMode() === "guided" && !codeDirtyFromGuided()) {
+        setCode(generateSkillSource(next));
+      }
+      return next;
+    });
+    setValidation(null);
+    setSaveErrors([]);
+  };
+
+  const handleModeSwitch = (nextMode: "guided" | "code") => {
+    if (nextMode === editorMode()) return;
+    if (nextMode === "code") {
+      if (!codeDirtyFromGuided()) {
+        setCode(generateSkillSource(form()));
+      }
+      setEditorMode("code");
+      return;
+    }
+    // Switching Code -> Guided: try conservative parse so custom JS is never silently lost.
+    const parsed = parseGuidedSkillSource(code(), activeStem(), knownBaseStems());
+    if (parsed) {
+      setForm(parsed);
+      setCodeDirtyFromGuided(false);
+      setComplexCodeNotice("");
+      setEditorMode("guided");
+    } else {
+      setComplexCodeNotice(
+        "This JavaScript file uses custom expressions or permissions that cannot round-trip to Guided fields. Continue editing in Code mode, or regenerate from Guided below.",
+      );
+    }
+  };
+
+  const handleSelectBaseType = (isBase: boolean) => {
+    const cur = form();
+    const tpls = p.skillTemplates();
+    const defaultTpl =
+      isBase && !cur.templateStem && !cur.body.trim()
+        ? (cur.mode === "talk"
+            ? tpls.find((t) => t.stem === "talk_base")?.stem
+            : tpls.find((t) => t.stem === "agentic_base")?.stem) ?? ""
+        : cur.templateStem;
+    const tplOpt = templateOptions().find((t) => t.stem === defaultTpl);
+    updateForm({
+      base: isBase,
+      mode: isBase ? (cur.mode === "talk" ? "talk" : "agentic") : cur.mode,
+      usable: isBase ? "deny" : cur.usable === "deny" ? "ask" : cur.usable,
+      templateStem: defaultTpl,
+      templateIsBase: Boolean(tplOpt?.isBase),
+      appendBaseBody: Boolean(defaultTpl) && (cur.appendBaseBody || !cur.body.trim()),
+    });
+  };
+
+  const handleSelectTemplate = (tplStem: string) => {
+    const tplOpt = templateOptions().find((t) => t.stem === tplStem);
+    const cur = form();
+    updateForm({
+      templateStem: tplStem,
+      templateIsBase: Boolean(tplOpt?.isBase),
+      appendBaseBody: Boolean(tplStem),
+      ...(tplStem && cur.base && tplOpt?.mode
+        ? { mode: tplOpt.mode === "talk" ? "talk" : "agentic" }
+        : {}),
+    });
+  };
+
+  const canValidate = () =>
+    props.hostOnline() &&
+    activeStem().length > 0 &&
+    !stemError() &&
+    effectiveSource().trim().length > 0 &&
+    !validating() &&
+    !submitting();
+
+  const canSave = () =>
+    canValidate() &&
+    !duplicateStemConflict();
+
+  const runValidate = async () => {
+    if (!canValidate()) return;
+    setValidating(true);
+    setSaveErrors([]);
+    try {
+      const res = await p.validateSkill({
+        stem: activeStem(),
+        source: effectiveSource(),
+        ...(props.mode === "edit" || props.mode === "fix"
+          ? { previousStem: originalStem() }
+          : {}),
+      });
+      setValidation(res);
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const runSave = async (e?: Event) => {
+    e?.preventDefault();
+    if (!canSave()) return;
+    setSubmitting(true);
+    setSaveErrors([]);
+    try {
+      const stem = activeStem();
+      const source = effectiveSource();
+      const res = await p.upsertSkill({
+        stem,
+        source,
+        createOnly: props.mode === "create" || props.mode === "duplicate",
+        ...(props.mode === "edit" || props.mode === "fix"
+          ? { previousStem: originalStem() }
+          : {}),
+      });
+      if (!res.ok) {
+        const errs = res.errors && res.errors.length > 0
+          ? res.errors
+          : [res.error || "Could not save skill."];
+        setSaveErrors(errs);
+        return;
+      }
+      props.onSaved?.(res.name || stem, res.stem || stem);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  createEffect(() => {
+    props.onActionStateChange?.({
+      submitting: submitting(),
+      validating: validating(),
+      saveDisabled: !canSave(),
+      validateDisabled: !canValidate(),
+      onValidate: () => void runValidate(),
+    });
+  });
+
+  const lineCount = createMemo(() => effectiveSource().split("\n").length);
+
+  return (
+    <form id={props.formId} onSubmit={(e) => void runSave(e)} class="space-y-4">
+      {/* Top authoring-mode toggle + filename stem */}
+      <div class="flex items-center justify-between gap-3 flex-wrap">
+        <SegmentedControl
+          size="sm"
+          label="Skill editor mode"
+          value={editorMode()}
+          onChange={handleModeSwitch}
+          options={[
+            { value: "guided" as const, label: "Guided" },
+            { value: "code" as const, label: "Code (.js)" },
+          ]}
+        />
+        <span class="font-mono text-2xs text-fg-muted">
+          skills/{activeStem() || "<stem>"}.js
+        </span>
+      </div>
+
+      <Show when={complexCodeNotice()}>
+        <Alert
+          tone="info"
+          action={
+            editorMode() === "code" && props.mode !== "fix" ? (
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  setCodeDirtyFromGuided(false);
+                  setCode(generateSkillSource(form()));
+                  setComplexCodeNotice("");
+                  setEditorMode("guided");
+                }}
+              >
+                Use Guided template
+              </Button>
+            ) : undefined
+          }
+        >
+          <span class="text-xs">{complexCodeNotice()}</span>
+        </Alert>
+      </Show>
+
+      {/* Stem input (shared across Guided & Code modes) */}
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="space-y-1">
+          <label class="block text-xs font-medium text-fg">
+            File stem <span class="text-danger">*</span>
+          </label>
+          <div class="flex items-center rounded-control border border-border-strong bg-surface focus-within:border-accent overflow-hidden">
+            <input
+              type="text"
+              aria-label="Skill file stem"
+              disabled={!props.hostOnline() || submitting()}
+              value={form().stem}
+              onInput={(e) => {
+                setStemManuallyEdited(true);
+                const nextStem = e.currentTarget.value;
+                updateForm({
+                  stem: nextStem,
+                  name: nextStem.trim(),
+                });
+              }}
+              placeholder="code_reviewer"
+              class="h-8 min-w-0 flex-1 bg-transparent px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:outline-none disabled:opacity-50"
+            />
+            <span class="shrink-0 border-l border-border-subtle bg-surface-subtle px-2 py-1.5 font-mono text-2xs text-fg-muted">
+              .js
+            </span>
+          </div>
+          <Show when={stemError() || duplicateStemConflict()}>
+            <p class="text-2xs text-danger">{stemError() || duplicateStemConflict()}</p>
+          </Show>
+        </div>
+
+        <Show when={editorMode() === "guided"}>
+          <div class="space-y-1">
+            <label class="block text-xs font-medium text-fg">Display label (optional)</label>
+            <input
+              type="text"
+              aria-label="Skill display label"
+              disabled={!props.hostOnline() || submitting()}
+              value={form().displayName}
+              onInput={(e) => {
+                const label = e.currentTarget.value;
+                const patch: Partial<GuidedSkillForm> = { displayName: label };
+                if (!stemManuallyEdited() && (props.mode === "create")) {
+                  const slug = slugifySkillStem(label);
+                  patch.stem = slug;
+                  patch.name = slug;
+                }
+                updateForm(patch);
+              }}
+              placeholder="Code Reviewer"
+              class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 text-xs text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
+            />
+          </div>
+        </Show>
+      </div>
+
+      {/* Guided authoring fields */}
+      <Show when={editorMode() === "guided"}>
+        <div class="space-y-4">
+          <div class="space-y-1">
+            <label class="block text-xs font-medium text-fg">Description</label>
+            <input
+              type="text"
+              aria-label="Skill description"
+              disabled={!props.hostOnline() || submitting()}
+              value={form().description}
+              onInput={(e) => updateForm({ description: e.currentTarget.value })}
+              placeholder="Short summary shown in the composer and Skills manager."
+              class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 text-xs text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
+            />
+          </div>
+
+          {/* Skill type & Mode */}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="space-y-1.5">
+              <span class="block text-xs font-medium text-fg">Skill type</span>
+              <SegmentedControl
+                size="sm"
+                label="Skill type"
+                value={form().base ? "base" : "addon"}
+                onChange={(v) => handleSelectBaseType(v === "base")}
+                options={[
+                  { value: "addon" as const, label: "Add-on" },
+                  { value: "base" as const, label: "Base skill" },
+                ]}
+              />
+              <p class="text-2xs text-fg-muted">
+                {form().base
+                  ? "Mutually exclusive primary mode (1 active per conversation)."
+                  : "Stackable skill toggled alongside any base skill."}
+              </p>
+            </div>
+
+            <div class="space-y-1.5">
+              <span class="block text-xs font-medium text-fg">Mode</span>
+              <SegmentedControl
+                size="sm"
+                label="Skill mode"
+                value={form().base ? (form().mode === "talk" ? "talk" : "agentic") : form().mode}
+                onChange={(v) => updateForm({ mode: v as GuidedSkillForm["mode"] })}
+                options={
+                  form().base
+                    ? [
+                        { value: "agentic" as const, label: "Agentic" },
+                        { value: "talk" as const, label: "Talk" },
+                      ]
+                    : [
+                        { value: "" as const, label: "Any" },
+                        { value: "agentic" as const, label: "Agentic" },
+                        { value: "talk" as const, label: "Talk" },
+                      ]
+                }
+              />
+              <p class="text-2xs text-fg-muted">
+                {form().base
+                  ? form().mode === "talk"
+                    ? "Conversational mode (starts in Home, no workspace edits)."
+                    : "Workspace mode (runs inside a project folder)."
+                  : "Restrict AI auto-activation to a specific session mode, or allow in any mode."}
+              </p>
+            </div>
+          </div>
+
+          {/* Visual Icon Picker */}
+          <div class="space-y-1">
+            <span class="block text-xs font-medium text-fg">Icon</span>
+            <SkillIconPicker
+              value={form().icon}
+              onChange={(next) => updateForm({ icon: next })}
+              isBase={form().base}
+              disabled={!props.hostOnline() || submitting()}
+            />
+          </div>
+
+          {/* Template / Base import */}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <label class="block text-xs font-medium text-fg">Extend template / skill</label>
+              <select
+                aria-label="Extend base template or skill"
+                disabled={!props.hostOnline() || submitting()}
+                value={form().templateStem}
+                onChange={(e) => handleSelectTemplate(e.currentTarget.value)}
+                class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 text-xs text-fg focus:border-accent focus:outline-none disabled:opacity-50"
+              >
+                <option value="">Start from scratch (no import)</option>
+                <For each={templateOptions()}>
+                  {(opt) => <option value={opt.stem}>{opt.label}</option>}
+                </For>
+              </select>
+              <Show when={form().templateStem && form().templateIsBase && !form().base}>
+                <p class="text-2xs text-fg-muted">
+                  Emits <code class="font-mono">base: false</code> automatically so spreading the base skill keeps this as an add-on.
+                </p>
+              </Show>
+            </div>
+
+            {/* Policy controls */}
+            <Show
+              when={form().base}
+              fallback={
+                <div class="space-y-1.5">
+                  <span class="block text-xs font-medium text-fg">AI activation policy</span>
+                  <SegmentedControl
+                    size="sm"
+                    label="AI activation policy"
+                    value={form().usable}
+                    onChange={(v) => updateForm({ usable: v })}
+                    options={[
+                      { value: "ask" as const, label: "Ask" },
+                      { value: "yolo" as const, label: "Always" },
+                      { value: "deny" as const, label: "Manual only" },
+                    ]}
+                  />
+                </div>
+              }
+            >
+              <div class="space-y-1.5">
+                <span class="block text-xs font-medium text-fg">Approval mode</span>
+                <SegmentedControl
+                  size="sm"
+                  label="Base skill approval mode"
+                  value={form().approvalMode}
+                  onChange={(v) => updateForm({ approvalMode: v })}
+                  options={[
+                    { value: "" as const, label: "Inherit" },
+                    { value: "ask" as const, label: "Ask" },
+                    { value: "yolo" as const, label: "Auto (yolo)" },
+                  ]}
+                />
+              </div>
+            </Show>
+          </div>
+
+          {/* Preset toggles */}
+          <div class="flex items-center gap-4 flex-wrap rounded-lg border border-border-subtle bg-surface-subtle px-3 py-2">
+            <Switch
+              checked={form().readOnlyPreset}
+              disabled={!props.hostOnline() || submitting()}
+              label={<span class="text-xs text-fg-secondary">Read-only preset (deny write &amp; edit)</span>}
+              onChange={(checked) => updateForm({ readOnlyPreset: checked })}
+            />
+            <Show when={form().base}>
+              <Switch
+                checked={form().silentNotify}
+                disabled={!props.hostOnline() || submitting()}
+                label={<span class="text-xs text-fg-secondary">Silent turn-end notifications</span>}
+                onChange={(checked) => updateForm({ silentNotify: checked })}
+              />
+            </Show>
+            <Show when={Boolean(form().templateStem)}>
+              <Switch
+                checked={form().appendBaseBody}
+                disabled={!props.hostOnline() || submitting()}
+                label={<span class="text-xs text-fg-secondary">Append base instructions</span>}
+                onChange={(checked) => updateForm({ appendBaseBody: checked })}
+              />
+            </Show>
+          </div>
+
+          {/* Prompt body */}
+          <div class="space-y-1">
+            <label class="block text-xs font-medium text-fg">Instructions (prompt body)</label>
+            <textarea
+              aria-label="Skill prompt instructions"
+              rows={7}
+              disabled={!props.hostOnline() || submitting()}
+              value={form().body}
+              onInput={(e) => updateForm({ body: e.currentTarget.value })}
+              placeholder="Write instructions injected inside <skill>...</skill> when this skill is active."
+              class="w-full rounded-control border border-border-strong bg-surface p-2.5 font-mono text-xs leading-relaxed text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50 resize-y min-h-[8rem]"
+            />
+          </div>
+
+          {/* Collapsible generated JS preview */}
+          <div class="rounded-panel border border-border bg-surface overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setPreviewOpen((v) => !v)}
+              aria-expanded={previewOpen()}
+              class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-fg-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
+            >
+              <span class="inline-flex items-center gap-1.5 font-medium">
+                <Iconify icon="lucide:file-code" size={13} class="text-fg-muted" />
+                <span>Generated JavaScript preview</span>
+                <span class="font-mono text-2xs text-fg-muted tabular-nums">({lineCount()} lines)</span>
+              </span>
+              <Iconify
+                icon="lucide:chevron-right"
+                size={13}
+                class={`text-fg-muted transition-transform ${previewOpen() ? "rotate-90" : ""}`}
+              />
+            </button>
+            <Collapse open={previewOpen()}>
+              <div class="border-t border-border-subtle bg-surface-subtle p-3">
+                <div class="flex justify-end mb-1.5">
+                  <CopyButton value={effectiveSource} size="xs" label="Copy generated source" />
+                </div>
+                <pre class="overflow-x-auto font-mono text-2xs leading-relaxed text-fg-secondary whitespace-pre">
+                  {effectiveSource()}
+                </pre>
+              </div>
+            </Collapse>
+          </div>
+        </div>
+      </Show>
+
+      {/* Raw Code (.js) editor */}
+      <Show when={editorMode() === "code"}>
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <label class="text-xs font-medium text-fg">ES module source (.js)</label>
+            <div class="flex items-center gap-1.5">
+              <span class="font-mono text-2xs text-fg-muted tabular-nums">{lineCount()} lines</span>
+              <CopyButton value={effectiveSource} size="xs" label="Copy skill source" />
+              <Show when={props.initial?.sourceCode}>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    const baseSrc = props.initial!.sourceCode;
+                    const resetSrc =
+                      props.mode === "duplicate" && activeStem()
+                        ? replaceExportedName(baseSrc, activeStem())
+                        : baseSrc;
+                    setCode(resetSrc);
+                    setCodeDirtyFromGuided(true);
+                    setValidation(null);
+                  }}
+                >
+                  Reset
+                </Button>
+              </Show>
+            </div>
+          </div>
+          <textarea
+            aria-label="Skill JavaScript source"
+            spellcheck={false}
+            rows={15}
+            disabled={!props.hostOnline() || submitting()}
+            value={code()}
+            onInput={(e) => {
+              setCode(e.currentTarget.value);
+              setCodeDirtyFromGuided(true);
+              setValidation(null);
+              setSaveErrors([]);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Tab") {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const start = el.selectionStart;
+                const end = el.selectionEnd;
+                const next = el.value.slice(0, start) + "  " + el.value.slice(end);
+                setCode(next);
+                setCodeDirtyFromGuided(true);
+                requestAnimationFrame(() => {
+                  el.selectionStart = el.selectionEnd = start + 2;
+                });
+              }
+            }}
+            class="w-full rounded-panel border border-border-strong bg-surface p-3 font-mono text-xs leading-relaxed text-fg focus:border-accent focus:outline-none disabled:opacity-50 resize-y min-h-[16rem]"
+          />
+          <p class="text-2xs text-fg-muted">
+            Pure QuickJS ES module. Import other skills with{" "}
+            <code class="font-mono">import base from &quot;skill:agentic_base&quot;</code>; default export must be plain data.
+          </p>
+        </div>
+      </Show>
+
+      {/* Live QuickJS Validation results */}
+      <Show when={validation()}>
+        {(res) => (
+          <Show
+            when={res().ok && res().skill}
+            fallback={
+              <Alert tone="danger" title="QuickJS validation failed">
+                <ul class="mt-1 space-y-1 font-mono text-2xs">
+                  <For each={res().errors.length > 0 ? res().errors : ["Skill module failed validation."]}>
+                    {(err) => <li class="break-words">{err}</li>}
+                  </For>
+                </ul>
+              </Alert>
+            }
+          >
+            {(sk) => (
+              <Alert tone="success" title="Valid skill module">
+                <div class="mt-1.5 space-y-1.5 text-xs">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="inline-flex h-6 w-6 items-center justify-center rounded border border-border-subtle bg-surface text-accent">
+                      <SkillIcon icon={sk().icon} isBase={sk().base} size={13} />
+                    </span>
+                    <span class="font-medium text-fg">
+                      {formatSkillLabel(sk().name, sk(), sk().base)}
+                    </span>
+                    <Badge size="sm" tone={sk().base ? "accent" : "neutral"}>
+                      {sk().base ? "Base skill" : "Add-on"}
+                    </Badge>
+                    <Show when={sk().mode}>
+                      <Badge size="sm" tone="neutral">{sk().mode === "talk" ? "Talk" : "Agentic"}</Badge>
+                    </Show>
+                    <Badge size="sm" tone="neutral">{sk().usable}</Badge>
+                    <Show when={sk().permissions && Object.keys(sk().permissions!).length > 0}>
+                      <span class="text-2xs text-fg-muted tabular-nums">
+                        {Object.keys(sk().permissions!).length} tool permission{Object.keys(sk().permissions!).length === 1 ? "" : "s"}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show when={sk().description}>
+                    <p class="text-2xs text-fg-secondary">{sk().description}</p>
+                  </Show>
+                  <Show when={res().warnings.length > 0}>
+                    <ul class="space-y-0.5 text-2xs text-warning">
+                      <For each={res().warnings}>{(w) => <li>{w}</li>}</For>
+                    </ul>
+                  </Show>
+                </div>
+              </Alert>
+            )}
+          </Show>
+        )}
+      </Show>
+
+      {/* Save errors */}
+      <Show when={saveErrors().length > 0}>
+        <Alert tone="danger" title="Could not save skill">
+          <ul class="mt-1 space-y-1 font-mono text-2xs">
+            <For each={saveErrors()}>{(err) => <li class="break-words">{err}</li>}</For>
+          </ul>
+        </Alert>
+      </Show>
+
+      {/* Inline footer actions (when rendered directly inside AddPluginsTab) */}
+      <Show when={!props.hideActions}>
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-border-subtle flex-wrap">
+          <Show when={props.onCancel}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={submitting()}
+              onClick={props.onCancel}
+            >
+              Cancel
+            </Button>
+          </Show>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={validating()}
+            disabled={!canValidate()}
+            onClick={() => void runValidate()}
+          >
+            <Iconify icon="lucide:check-circle" size={13} />
+            <span>Validate</span>
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            loading={submitting()}
+            disabled={!canSave()}
+          >
+            <Iconify icon="lucide:save" size={13} />
+            <span>{props.mode === "create" || props.mode === "duplicate" ? "Create skill" : "Save skill"}</span>
+          </Button>
+        </div>
+      </Show>
+    </form>
+  );
+}

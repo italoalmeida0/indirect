@@ -1,85 +1,161 @@
 import type { SkillConfig } from "../types";
 
-/** The 4 legacy-mode skills (build/plan/learning/talk) as a TEMPORARY
- * frontend cache: they render the mode picker before the daemon's official
- * skill list arrives (config mirror). Once the official list is loaded it
- * is the source of truth — cache entries are adjusted from it (description,
- * mode, usable, approvalMode) and any that no longer exist there (deleted
- * or turned usable:"never", which the daemon omits) are hidden.
- *
- * Mode skills are special: exactly one of them is the session's PRIMARY
- * skill (lowest priority number, first in the selection) and its `mode:`
- * gives the session mode. If none of them exists on the daemon, there is
- * no mandatory primary — the mode comes from the first selected skill. */
-export interface ModeSkillSpec {
-  name: string;
-  label: string;
-  icon: string;
-  mode: string;
-  description: string;
-  usable?: string;
-  approvalMode?: string;
+const SKILL_ACRONYMS: Record<string, string> = {
+  ui: "UI",
+  api: "API",
+  cli: "CLI",
+  sql: "SQL",
+  css: "CSS",
+  html: "HTML",
+  json: "JSON",
+  llm: "LLM",
+  mcp: "MCP",
+  sdk: "SDK",
+  url: "URL",
+  http: "HTTP",
+};
+
+export function splitPluginSkillName(name: string): { namespace?: string; stem: string } {
+  const idx = name.indexOf(":");
+  if (idx <= 0 || idx >= name.length - 1) return { stem: name };
+  return { namespace: name.slice(0, idx), stem: name.slice(idx + 1) };
 }
 
-const MODE_SKILL_CACHE: ModeSkillSpec[] = [
-  { name: "build", label: "Build", mode: "agentic", description: "Implement and validate changes", icon: "lucide:hammer" },
-  { name: "plan", label: "Plan", mode: "agentic", description: "Explore and plan without editing files", icon: "lucide:list-checks" },
-  { name: "talk", label: "Talk", mode: "talk", description: "Conversational agent with web research, no workspace access", icon: "lucide:messages-square", approvalMode: "yolo" },
-  { name: "learning", label: "Learning", mode: "agentic", description: "Learn through hints and guiding questions", icon: "lucide:graduation-cap" },
-];
+/** True when a skill metadata record declares itself a mutually exclusive base skill. */
+export function isBaseSkill(skill: Pick<SkillConfig, "base"> | undefined): boolean {
+  return Boolean(skill?.base);
+}
 
-export const MODE_SKILL_NAMES = MODE_SKILL_CACHE.map((m) => m.name);
+/**
+ * Formats a skill's human-facing label from daemon metadata:
+ * 1. Explicit `displayName` wins when present.
+ * 2. Snake/kebab stems format into sentence-cased words with acronym preservation.
+ * 3. Single-word base skills capitalize their first letter ("build" -> "Build");
+ *    single-word add-on skills keep their stem intact unless `forceCapitalize` is set.
+ */
+export function formatSkillLabel(
+  name: string,
+  skill?: Pick<SkillConfig, "displayName" | "base">,
+  forceCapitalize = false,
+): string {
+  const custom = skill?.displayName?.trim();
+  if (custom) return custom;
+  const { stem } = splitPluginSkillName(name);
+  if (!stem) return name;
+  if (!/[_-]/.test(stem)) {
+    if (skill?.base || forceCapitalize) {
+      return stem.charAt(0).toUpperCase() + stem.slice(1);
+    }
+    return stem;
+  }
+  return stem
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((part, idx) => {
+      const lower = part.toLowerCase();
+      if (SKILL_ACRONYMS[lower]) return SKILL_ACRONYMS[lower];
+      return idx === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+    })
+    .join(" ");
+}
 
-export const isModeSkillName = (name: string) => MODE_SKILL_NAMES.includes(name);
-
-/** The picker-ready mode skills. Before the official list loads this is the
- * plain cache; afterwards only the ones the daemon still has (present in
- * the list and not usable:"never"), with description/mode/usable/
- * approvalMode taken from the official entries. Label and icon stay
- * frontend-owned (the daemon list has neither). */
-export function effectiveModeSkills(
-  official: Record<string, SkillConfig> | undefined,
-  loaded: boolean,
-): ModeSkillSpec[] {
-  if (!loaded) return MODE_SKILL_CACHE;
-  const out: ModeSkillSpec[] = [];
-  for (const cached of MODE_SKILL_CACHE) {
-    const real = official?.[cached.name];
-    if (!real || originalUsable(real.usable) === "never") continue;
-    out.push({
-      ...cached,
-      description: real.description || cached.description,
-      mode: real.mode || cached.mode,
-      usable: originalUsable(real.usable),
-      approvalMode: real.approvalMode,
-    });
+/** Set of all skill names marked `base: true` in the daemon catalog (including disabled/other-mode). */
+export function allBaseSkillNames(catalog: Record<string, SkillConfig> | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!catalog) return out;
+  for (const [name, sk] of Object.entries(catalog)) {
+    if (sk?.base) out.add(name);
   }
   return out;
 }
 
-/** Enforces the primary-skill invariant on a selection: at most one mode
- * skill, always first (lowest priority). Mode skills that are not in
- * `available` (the effective mode skills) drop out; when none is selected
- * but some exist, the first available becomes primary. When no mode skill
- * exists at all, the selection is just the additional skills. */
-export function ensureModeSkill(selection: string[], available: string[]): string[] {
-  const rest = selection.filter((n) => !isModeSkillName(n));
-  const chosen = selection.find((n) => isModeSkillName(n) && available.includes(n)) ?? available[0];
-  return chosen ? [chosen, ...rest] : rest;
+/** Sort comparator for skills: explicit positive `order` ascending, then label, then name. */
+export function compareSkillsByOrder(a: SkillConfig, b: SkillConfig): number {
+  const ao = typeof a.order === "number" && a.order > 0 ? a.order : Number.MAX_SAFE_INTEGER;
+  const bo = typeof b.order === "number" && b.order > 0 ? b.order : Number.MAX_SAFE_INTEGER;
+  if (ao !== bo) return ao - bo;
+  const al = formatSkillLabel(a.name, a);
+  const bl = formatSkillLabel(b.name, b);
+  const byLabel = al.localeCompare(bl, undefined, { sensitivity: "base" });
+  if (byLabel !== 0) return byLabel;
+  return a.name.localeCompare(b.name);
 }
 
-/** Collapses a skill `mode:` to the base session mode. Only agentic-shaped
- * values are workspace work; anything else (missing, invalid, "talk") is
- * conversational. */
+/**
+ * All picker-ready base skills from the daemon catalog:
+ * `base === true`, enabled, and not `usable: "never"`, optionally scoped to
+ * `lockedMode` for existing sessions. Ordered by `order` ascending, then label.
+ */
+export function effectiveBaseSkills(
+  catalog: Record<string, SkillConfig> | undefined,
+  lockedMode?: "agentic" | "talk",
+): SkillConfig[] {
+  if (!catalog) return [];
+  const out: SkillConfig[] = [];
+  for (const sk of Object.values(catalog)) {
+    if (!sk || !sk.base) continue;
+    if (sk.enabled === false) continue;
+    if (originalUsable(sk.usable) === "never") continue;
+    if (lockedMode && baseMode(sk.mode) !== lockedMode) continue;
+    out.push(sk);
+  }
+  out.sort(compareSkillsByOrder);
+  return out;
+}
+
+/**
+ * Enforces the single-base-skill invariant on a selection: at most one base
+ * skill, always first (lowest priority). Any other base skill in `allBaseNames`
+ * is stripped. When none from `availableBaseNames` is selected, seeds
+ * `availableBaseNames[0]` unless `preserveUnavailable` keeps an existing
+ * session's now-disabled or removed primary base skill visible.
+ */
+export function ensureBaseSkill(
+  selection: string[],
+  availableBaseNames: readonly string[],
+  allBaseNames: ReadonlySet<string>,
+  opts?: {
+    preserveUnavailable?: boolean;
+    catalog?: Record<string, SkillConfig>;
+    catalogLoaded?: boolean;
+  },
+): string[] {
+  const availableSet = new Set(availableBaseNames);
+  const isUnavailablePrimary = (name: string): boolean => {
+    if (!opts?.preserveUnavailable) return false;
+    if (allBaseNames.has(name) && !availableSet.has(name)) return true;
+    if (opts.catalogLoaded && opts.catalog && !(name in opts.catalog)) return true;
+    return false;
+  };
+
+  const chosenAvailable = selection.find((n) => availableSet.has(n));
+  if (chosenAvailable) {
+    const rest = selection.filter((n) => n !== chosenAvailable && !allBaseNames.has(n) && !availableSet.has(n));
+    return [chosenAvailable, ...rest];
+  }
+
+  const first = selection[0];
+  if (first && isUnavailablePrimary(first)) {
+    const rest = selection.slice(1).filter((n) => !allBaseNames.has(n) && !availableSet.has(n));
+    return [first, ...rest];
+  }
+
+  const rest = selection.filter((n) => !allBaseNames.has(n) && !availableSet.has(n));
+  const fallback = availableBaseNames[0];
+  return fallback ? [fallback, ...rest] : rest;
+}
+
+/** Collapses a skill or session `mode` to the canonical v5 base session mode.
+ * Only `"agentic"` is workspace work; anything else (missing, invalid, `"talk"`)
+ * is conversational (`"talk"`). */
 export function baseMode(raw: string | undefined): "agentic" | "talk" {
-  const m = (raw || "").toLowerCase();
-  return m === "agentic" || m === "build" || m === "plan" || m === "learning" ? "agentic" : "talk";
+  return (raw || "").trim().toLowerCase() === "agentic" ? "agentic" : "talk";
 }
 
 /** The mode the frontend sends on create/configure: derived from the
- * lowest-priority (first) selected skill — normally the mode skill, but
- * simply the first additional skill when no mode skill exists. No
- * selection (or a first skill without a mode) falls back to "talk". */
+ * lowest-priority (first) selected skill — normally the base skill, or
+ * the first additional skill when no base skill exists. No selection
+ * (or a first skill without a mode) falls back to `"talk"`. */
 export function deriveSessionMode(
   selection: string[],
   modeOf: (name: string) => string | undefined,

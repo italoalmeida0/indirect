@@ -9,9 +9,12 @@ import { useHost, usePluginsCtx, useSession, useUI } from "../../ctx";
 import type { PluginsRouteState } from "../../types";
 import { PluginsTab } from "./PluginsTab";
 import { McpServersTab } from "./McpServersTab";
+import { SkillsTab } from "./SkillsTab";
 import { AddPluginsTab } from "./AddPluginsTab";
 import { PluginDetailDrawer } from "./PluginDetailDrawer";
 import { McpServerDetailDrawer } from "./McpServerDetailDrawer";
+import { SkillDetailDrawer } from "./SkillDetailDrawer";
+import { isGatedSkill, originalUsable } from "../../utils/modeSkills";
 
 function PluginFolderPickerModal() {
   const p = usePluginsCtx();
@@ -175,6 +178,14 @@ export function PluginsView() {
   const enabledPluginCount = createMemo(
     () => p.plugins().filter((item) => item.enabled).length,
   );
+  const visibleSkills = createMemo(() =>
+    Object.values(p.skills()).filter(
+      (sk) => sk && originalUsable(sk.usable) !== "never" && !isGatedSkill(sk),
+    ),
+  );
+  const enabledSkillCount = createMemo(
+    () => visibleSkills().filter((sk) => p.isSkillEnabled(sk)).length,
+  );
   const pluginAttentionCount = createMemo(
     () =>
       p.plugins().filter(
@@ -203,6 +214,7 @@ export function PluginsView() {
   const summaryLine = createMemo(() => {
     const totalPlugins = p.plugins().length;
     const totalMcps = p.mcps().length;
+    const totalSkills = visibleSkills().length;
     const pluginPart =
       totalPlugins === 0
         ? "No plugins installed"
@@ -211,19 +223,29 @@ export function PluginsView() {
       totalMcps === 0
         ? "No MCP servers"
         : `${connectedMcpCount()} of ${totalMcps} MCP ${totalMcps === 1 ? "server" : "servers"} connected`;
-    return `${pluginPart} · ${mcpPart}`;
+    const skillPart =
+      totalSkills === 0
+        ? "No skills"
+        : `${enabledSkillCount()} of ${totalSkills} ${totalSkills === 1 ? "skill" : "skills"} enabled`;
+    return `${pluginPart} · ${mcpPart} · ${skillPart}`;
   });
 
   const handleRefreshAll = () => {
     if (!hostOnline()) return;
     if (activeTab() === "mcps") {
       void p.refreshMcpServer();
+    } else if (activeTab() === "skills") {
+      void p.refreshSkills();
     } else {
       void p.refreshPlugins(activeWorkspacePath());
     }
   };
 
   const handlePrimaryCta = () => {
+    if (activeTab() === "skills") {
+      ui.setPluginsRoute({ tab: "add", addKind: "skill" });
+      return;
+    }
     ui.setPluginsRoute({
       tab: "add",
       addKind: activeTab() === "mcps" ? "mcp" : "plugin",
@@ -247,7 +269,13 @@ export function PluginsView() {
                 onClick={handlePrimaryCta}
               >
                 <Iconify icon="lucide:plus" size={13} />
-                <span>{activeTab() === "mcps" ? "Add server" : "Install plugin"}</span>
+                <span>
+                  {activeTab() === "mcps"
+                    ? "Add server"
+                    : activeTab() === "skills"
+                      ? "Create skill"
+                      : "Install plugin"}
+                </span>
               </Button>
             </Show>
             <button
@@ -256,8 +284,20 @@ export function PluginsView() {
               disabled={!hostOnline() || p.refreshingAll()}
               onClick={handleRefreshAll}
               class="ui-icon-button h-7 w-7 rounded-lg border border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-              data-rc-tip={activeTab() === "mcps" ? "Refresh all MCP servers" : "Refresh plugins"}
-              aria-label={activeTab() === "mcps" ? "Refresh all MCP servers" : "Refresh plugins"}
+              data-rc-tip={
+                activeTab() === "mcps"
+                  ? "Refresh all MCP servers"
+                  : activeTab() === "skills"
+                    ? "Refresh skills"
+                    : "Refresh plugins"
+              }
+              aria-label={
+                activeTab() === "mcps"
+                  ? "Refresh all MCP servers"
+                  : activeTab() === "skills"
+                    ? "Refresh skills"
+                    : "Refresh plugins"
+              }
             >
               <Iconify
                 icon="lucide:refresh-cw"
@@ -305,7 +345,9 @@ export function PluginsView() {
                 variant="secondary"
                 size="xs"
                 onClick={() => {
-                  if (mcpAttentionCount() > 0 && pluginAttentionCount() === 0) {
+                  if (p.skillErrorCount() > 0 && pluginAttentionCount() === 0 && mcpAttentionCount() === 0) {
+                    setTab("skills");
+                  } else if (mcpAttentionCount() > 0 && pluginAttentionCount() === 0) {
                     setTab("mcps");
                   } else {
                     setTab("plugins");
@@ -319,7 +361,7 @@ export function PluginsView() {
           >
             <span class="text-xs">
               {p.errorCount() > 0
-                ? "One or more enabled plugins or MCP servers reported an error."
+                ? "One or more enabled plugins, MCP servers, or skill files reported an error."
                 : "Some plugins or MCP servers need variable setup, OAuth sign-in, or workspace trust."}
             </span>
           </Alert>
@@ -374,6 +416,24 @@ export function PluginsView() {
                 ),
               },
               {
+                value: "skills" as const,
+                icon: "lucide:sparkles",
+                label: (
+                  <span class="inline-flex items-center gap-1.5">
+                    <span>Skills</span>
+                    <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                      {enabledSkillCount()}/{visibleSkills().length}
+                    </span>
+                    <Show when={p.skillErrorCount() > 0}>
+                      <span
+                        aria-hidden="true"
+                        class="h-1.5 w-1.5 rounded-full bg-danger"
+                      />
+                    </Show>
+                  </span>
+                ),
+              },
+              {
                 value: "add" as const,
                 icon: "lucide:plus",
                 label: <span>Add</span>,
@@ -402,6 +462,15 @@ export function PluginsView() {
           />
         </TabPanel>
 
+        <TabPanel id="rc-plugins-tabs" value="skills" active={activeTab()}>
+          <SkillsTab
+            hostOnline={hostOnline}
+            onGoCreate={() =>
+              ui.setPluginsRoute((prev) => ({ ...prev, tab: "add", addKind: "skill" }))
+            }
+          />
+        </TabPanel>
+
         <TabPanel id="rc-plugins-tabs" value="add" active={activeTab()}>
           <AddPluginsTab hostOnline={hostOnline} />
         </TabPanel>
@@ -409,6 +478,7 @@ export function PluginsView() {
 
       <PluginDetailDrawer hostOnline={hostOnline} />
       <McpServerDetailDrawer hostOnline={hostOnline} />
+      <SkillDetailDrawer hostOnline={hostOnline} />
       <PluginFolderPickerModal />
     </div>
   );

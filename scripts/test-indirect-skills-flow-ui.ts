@@ -74,9 +74,9 @@ try {
   // Official skill list: build is the agentic mode skill; custom/extra are
   // ask-original additions.
   await ev(`a => { a.setOfficial({
-    build: { name: "build", description: "Daemon Build desc", body: "", enabled: true, usable: "deny", mode: "agentic" },
-    plan: { name: "plan", description: "p", body: "", enabled: true, usable: "never", mode: "agentic" },
-    talk: { name: "talk", description: "t", body: "", enabled: true, usable: "deny", mode: "talk", approvalMode: "yolo" },
+    build: { name: "build", description: "Daemon Build desc", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "p", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "never", mode: "agentic" },
+    talk: { name: "talk", description: "t", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
     custom: { name: "custom", description: "Custom skill", body: "", enabled: true, usable: "ask", mode: "agentic" },
     extra: { name: "extra", description: "Extra skill", body: "", enabled: true, usable: "ask", mode: "agentic" },
   }); a.setLoaded(true); }`);

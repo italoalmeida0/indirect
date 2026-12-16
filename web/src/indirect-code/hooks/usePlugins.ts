@@ -24,6 +24,12 @@ import type {
   PluginSkillDetail,
   PluginSummary,
   PluginVariableSpec,
+  SkillConfig,
+  SkillDetail,
+  SkillFileErrorEntry,
+  SkillPreview,
+  SkillTemplateEntry,
+  SkillValidationResult,
   ValidationFinding,
 } from "../types";
 
@@ -73,6 +79,21 @@ export interface OAuthPendingState {
 export interface HostFolderEntry {
   name: string;
   path: string;
+}
+
+export interface SkillEditTarget {
+  mode: "create" | "edit" | "duplicate" | "fix";
+  name?: string;
+  stem?: string;
+}
+
+export interface SkillActionOutcome {
+  ok: boolean;
+  name?: string;
+  stem?: string;
+  warnings?: string[];
+  error?: string;
+  errors?: string[];
 }
 
 export function safeHttpsUrl(raw?: string): string | null {
@@ -304,6 +325,22 @@ function normalizePluginDetail(raw: any): PluginDetail | null {
           : {}),
         ...(typeof s.body === "string" ? { body: s.body } : {}),
         ...(typeof s.file === "string" ? { file: s.file } : {}),
+        ...(typeof s.base === "boolean" ? { base: s.base } : {}),
+        ...(typeof s.icon === "string" && s.icon ? { icon: s.icon } : {}),
+        ...(typeof (s.displayName ?? s.display_name) === "string" && (s.displayName ?? s.display_name)
+          ? { displayName: String(s.displayName ?? s.display_name) }
+          : {}),
+        ...(typeof s.order === "number" && Number.isFinite(s.order) ? { order: s.order } : {}),
+        ...(typeof s.enabled === "boolean" ? { enabled: s.enabled } : {}),
+        ...(typeof (s.parentEnabled ?? s.parent_enabled) === "boolean"
+          ? { parentEnabled: Boolean(s.parentEnabled ?? s.parent_enabled) }
+          : {}),
+        ...(typeof (s.skillDisabled ?? s.skill_disabled) === "boolean"
+          ? { skillDisabled: Boolean(s.skillDisabled ?? s.skill_disabled) }
+          : {}),
+        ...(typeof (s.canDisable ?? s.can_disable) === "boolean"
+          ? { canDisable: Boolean(s.canDisable ?? s.can_disable) }
+          : {}),
         disableSlashCommand: Boolean(s.disableSlashCommand ?? s.disable_slash_command),
         disableModelInvocation: Boolean(s.disableModelInvocation ?? s.disable_model_invocation),
       }))
@@ -502,6 +539,137 @@ export function pluginKeyOf(dir: string, scope: PluginScope, workspacePath?: str
   return `${scope}:${workspacePath || ""}:${dir}`;
 }
 
+function normalizeStringList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out = raw
+    .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+    .map((x) => x.trim());
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeSkillPreview(raw: any): SkillPreview | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const name = String(raw.name || "").trim();
+  if (!name) return undefined;
+  const imports = normalizeStringList(raw.imports);
+  return {
+    name,
+    ...(typeof (raw.displayName ?? raw.display_name) === "string" && (raw.displayName ?? raw.display_name)
+      ? { displayName: String(raw.displayName ?? raw.display_name) }
+      : {}),
+    description: String(raw.description || ""),
+    ...(typeof raw.mode === "string" && raw.mode ? { mode: raw.mode } : {}),
+    usable: typeof raw.usable === "string" && raw.usable ? raw.usable : "deny",
+    ...(typeof (raw.approvalMode ?? raw.approval_mode) === "string" && (raw.approvalMode ?? raw.approval_mode)
+      ? { approvalMode: String(raw.approvalMode ?? raw.approval_mode) }
+      : {}),
+    base: Boolean(raw.base),
+    ...(typeof raw.icon === "string" && raw.icon ? { icon: raw.icon } : {}),
+    ...(typeof raw.order === "number" && Number.isFinite(raw.order) ? { order: raw.order } : {}),
+    ...(typeof (raw.silentNotify ?? raw.silent_notify) === "boolean"
+      ? { silentNotify: Boolean(raw.silentNotify ?? raw.silent_notify) }
+      : {}),
+    ...(typeof raw.gated === "boolean" ? { gated: raw.gated } : {}),
+    ...(imports ? { imports } : {}),
+    ...(raw.permissions && typeof raw.permissions === "object" && !Array.isArray(raw.permissions)
+      ? { permissions: raw.permissions as Record<string, unknown> }
+      : {}),
+  };
+}
+
+function normalizeSkillDetail(raw: any): SkillDetail | null {
+  if (!raw || typeof raw !== "object") return null;
+  const name = String(raw.name || "").trim();
+  const stem = String(raw.stem || "").trim();
+  if (!name && !stem) return null;
+  const rawSource = String(raw.source || "global").toLowerCase();
+  const source: SkillDetail["source"] =
+    rawSource === "builtin" || rawSource === "plugin" || rawSource === "workspace"
+      ? rawSource
+      : "global";
+  const rawScope = String(raw.scope || "").toLowerCase();
+  const scope: PluginScope | undefined =
+    rawScope === "builtin" || rawScope === "global" || rawScope === "workspace"
+      ? rawScope
+      : undefined;
+  const imports = normalizeStringList(raw.imports);
+  const provides = normalizeStringList(raw.provides);
+  const requires = normalizeStringList(raw.requires);
+  const requiresAny = normalizeStringList(raw.requiresAny ?? raw.requires_any);
+  const loadError =
+    typeof (raw.loadError ?? raw.load_error) === "string" && (raw.loadError ?? raw.load_error)
+      ? String(raw.loadError ?? raw.load_error)
+      : "";
+  return {
+    name: name || (loadError ? "" : stem),
+    stem: stem || name,
+    file: String(raw.file || (stem ? `skills/${stem}.js` : "")),
+    ...(typeof (raw.displayName ?? raw.display_name) === "string" && (raw.displayName ?? raw.display_name)
+      ? { displayName: String(raw.displayName ?? raw.display_name) }
+      : {}),
+    description: String(raw.description || ""),
+    ...(typeof raw.mode === "string" && raw.mode ? { mode: raw.mode } : {}),
+    usable: typeof raw.usable === "string" && raw.usable ? raw.usable : "deny",
+    ...(typeof (raw.approvalMode ?? raw.approval_mode) === "string" && (raw.approvalMode ?? raw.approval_mode)
+      ? { approvalMode: String(raw.approvalMode ?? raw.approval_mode) }
+      : {}),
+    base: Boolean(raw.base),
+    ...(typeof raw.icon === "string" && raw.icon ? { icon: raw.icon } : {}),
+    ...(typeof raw.order === "number" && Number.isFinite(raw.order) ? { order: raw.order } : {}),
+    ...(typeof (raw.silentNotify ?? raw.silent_notify) === "boolean"
+      ? { silentNotify: Boolean(raw.silentNotify ?? raw.silent_notify) }
+      : {}),
+    ...(typeof raw.gated === "boolean" ? { gated: raw.gated } : {}),
+    source,
+    ...(typeof (raw.pluginDir ?? raw.plugin_dir) === "string" && (raw.pluginDir ?? raw.plugin_dir)
+      ? { pluginDir: String(raw.pluginDir ?? raw.plugin_dir) }
+      : {}),
+    ...(typeof (raw.pluginName ?? raw.plugin_name) === "string" && (raw.pluginName ?? raw.plugin_name)
+      ? { pluginName: String(raw.pluginName ?? raw.plugin_name) }
+      : {}),
+    ...(typeof (raw.pluginDisplayName ?? raw.plugin_display_name) === "string" && (raw.pluginDisplayName ?? raw.plugin_display_name)
+      ? { pluginDisplayName: String(raw.pluginDisplayName ?? raw.plugin_display_name) }
+      : {}),
+    ...(typeof (raw.pluginNs ?? raw.plugin_ns) === "string" && (raw.pluginNs ?? raw.plugin_ns)
+      ? { pluginNs: String(raw.pluginNs ?? raw.plugin_ns) }
+      : {}),
+    ...(scope ? { scope } : {}),
+    ...(typeof (raw.workspacePath ?? raw.workspace_path) === "string" && (raw.workspacePath ?? raw.workspace_path)
+      ? { workspacePath: String(raw.workspacePath ?? raw.workspace_path) }
+      : {}),
+    enabled: typeof raw.enabled === "boolean" ? raw.enabled : source === "builtin",
+    ...(typeof (raw.parentEnabled ?? raw.parent_enabled) === "boolean"
+      ? { parentEnabled: Boolean(raw.parentEnabled ?? raw.parent_enabled) }
+      : {}),
+    ...(typeof (raw.skillDisabled ?? raw.skill_disabled) === "boolean"
+      ? { skillDisabled: Boolean(raw.skillDisabled ?? raw.skill_disabled) }
+      : {}),
+    editable: typeof raw.editable === "boolean" ? raw.editable : source === "global",
+    deletable: typeof raw.deletable === "boolean" ? raw.deletable : source === "global",
+    canDisable: typeof (raw.canDisable ?? raw.can_disable) === "boolean"
+      ? Boolean(raw.canDisable ?? raw.can_disable)
+      : source !== "builtin",
+    disableSlashCommand: Boolean(raw.disableSlashCommand ?? raw.disable_slash_command),
+    disableModelInvocation: Boolean(raw.disableModelInvocation ?? raw.disable_model_invocation),
+    ...(imports ? { imports } : {}),
+    ...(provides ? { provides } : {}),
+    ...(requires ? { requires } : {}),
+    ...(requiresAny ? { requiresAny } : {}),
+    ...(raw.permissions && typeof raw.permissions === "object" && !Array.isArray(raw.permissions)
+      ? { permissions: raw.permissions as Record<string, unknown> }
+      : {}),
+    ...(typeof raw.body === "string" ? { body: raw.body } : {}),
+    sourceCode: String(raw.sourceCode ?? raw.source_code ?? ""),
+    ...(loadError ? { loadError } : {}),
+  };
+}
+
+function skillDetailKey(params: { name?: string; stem?: string }): string {
+  if (params.name) return `name:${params.name}`;
+  if (params.stem) return `stem:${params.stem}`;
+  return "";
+}
+
 interface PendingRpc<T = any> {
   resolve: (value: T) => void;
   reject: (err: Error) => void;
@@ -516,14 +684,26 @@ export function createPlugins(opts: {
   getHostId: () => string;
   plugins: () => PluginSummary[];
   mcps: () => McpServerSummary[];
+  skills?: () => Record<string, SkillConfig>;
+  skillErrors?: () => string[];
+  skillFileErrors?: () => SkillFileErrorEntry[];
+  skillTemplates?: () => SkillTemplateEntry[];
+  refreshConfig?: () => Promise<void>;
   toast: (message: string, kind?: "ok" | "err") => void;
 }) {
+  const skillsGetter = () => opts.skills?.() ?? {};
+  const skillErrorsGetter = () => opts.skillErrors?.() ?? [];
+  const skillFileErrorsGetter = () => opts.skillFileErrors?.() ?? [];
+  const skillTemplatesGetter = () => opts.skillTemplates?.() ?? [];
+
   const pendingRpcs = new Map<string, PendingRpc>();
   const pendingToggleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Short-lived in-flight toggle overlays (never mutating SignalDB directly).
   const [pendingPluginToggles, setPendingPluginToggles] = createSignal<Record<string, boolean>>({});
   const [pendingMcpToggles, setPendingMcpToggles] = createSignal<Record<string, boolean>>({});
+  const [pendingSkillToggles, setPendingSkillToggles] = createSignal<Record<string, boolean>>({});
+  const [pluginSkillsBusy, setPluginSkillsBusy] = createSignal<Record<string, boolean>>({});
   const [refreshingAll, setRefreshingAll] = createSignal(false);
   const [refreshingServers, setRefreshingServers] = createSignal<Record<string, boolean>>({});
 
@@ -537,6 +717,10 @@ export function createPlugins(opts: {
   const [mcpDetailLoading, setMcpDetailLoading] = createSignal<Record<string, boolean>>({});
   const [mcpDetailErrors, setMcpDetailErrors] = createSignal<Record<string, string>>({});
 
+  const [skillDetails, setSkillDetails] = createSignal<Record<string, SkillDetail>>({});
+  const [skillDetailLoading, setSkillDetailLoading] = createSignal<Record<string, boolean>>({});
+  const [skillDetailErrors, setSkillDetailErrors] = createSignal<Record<string, string>>({});
+
   // Lazy logo data URLs keyed by `${hostId}:${scope}:${workspacePath}:${dir}:${logoHash}`
   const [logoDataUrls, setLogoDataUrls] = createSignal<Record<string, string>>({});
   const logoInFlight = new Set<string>();
@@ -545,6 +729,8 @@ export function createPlugins(opts: {
 
   // Edit existing standalone MCP server modal state
   const [editingMcpServer, setEditingMcpServer] = createSignal<McpServerSummary | null>(null);
+  // Create / edit / duplicate / fix custom skill modal state
+  const [editingSkill, setEditingSkill] = createSignal<SkillEditTarget | null>(null);
 
   // Active OAuth sign-in flow state
   const [oauthPending, setOauthPending] = createSignal<OAuthPendingState | null>(null);
@@ -619,6 +805,32 @@ export function createPlugins(opts: {
     });
   }
 
+  function clearPendingSkillToggle(name: string) {
+    clearToggleTimer(`skill:${name}`);
+    setPendingSkillToggles((prev) => {
+      if (!(name in prev)) return prev;
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  }
+
+  // Reconcile pending skill toggles as config mirror updates arrive.
+  createEffect(() => {
+    const map = skillsGetter();
+    const pending = untrack(pendingSkillToggles);
+    const keys = Object.keys(pending);
+    if (keys.length === 0) return;
+    for (const name of keys) {
+      const sk = map[name];
+      if (!sk) continue;
+      const savedEnabled = sk.source === "plugin" ? !sk.skillDisabled : sk.enabled !== false;
+      if (savedEnabled === pending[name]) {
+        clearPendingSkillToggle(name);
+      }
+    }
+  });
+
   // Reconcile pending toggle overlays automatically as mirror updates arrive.
   createEffect(() => {
     const list = opts.plugins();
@@ -672,6 +884,27 @@ export function createPlugins(opts: {
 
   function isMcpToggling(serverId: string): boolean {
     return serverId in pendingMcpToggles();
+  }
+
+  function isSkillSavedEnabled(sk: Pick<SkillConfig, "name" | "source" | "enabled" | "skillDisabled">): boolean {
+    const pending = pendingSkillToggles();
+    if (sk.name in pending) return pending[sk.name]!;
+    if (sk.source === "plugin") return !sk.skillDisabled;
+    return sk.enabled !== false;
+  }
+
+  function isSkillEnabled(sk: Pick<SkillConfig, "name" | "source" | "enabled" | "parentEnabled" | "skillDisabled">): boolean {
+    const saved = isSkillSavedEnabled(sk);
+    if (sk.source === "plugin" && sk.parentEnabled === false) return false;
+    return saved;
+  }
+
+  function isSkillToggling(name: string): boolean {
+    return name in pendingSkillToggles();
+  }
+
+  function isPluginSkillsBusy(pluginDir: string): boolean {
+    return Boolean(pluginSkillsBusy()[pluginDir]);
   }
 
   function logoCacheKey(p: Pick<PluginSummary, "dir" | "scope" | "workspacePath" | "logoHash">): string {
@@ -816,6 +1049,7 @@ export function createPlugins(opts: {
         return false;
       }
       void fetchPluginDetail(dir, scope, workspacePath, true);
+      refreshCachedPluginSkillDetails(dir);
       return true;
     } catch (err) {
       clearPendingPluginToggle(key);
@@ -885,6 +1119,7 @@ export function createPlugins(opts: {
         delete next[key];
         return next;
       });
+      invalidateSkillDetailCache({ pluginDir: dir });
       opts.toast("Plugin uninstalled", "ok");
       return true;
     } catch (err) {
@@ -1491,6 +1726,300 @@ export function createPlugins(opts: {
     if (cb && path.trim()) cb(path.trim());
   }
 
+  async function fetchSkillDetail(
+    params: { name?: string; stem?: string },
+    force = false,
+  ): Promise<SkillDetail | null> {
+    const key = skillDetailKey(params);
+    if (!key) return null;
+    if (!force && skillDetails()[key]) return skillDetails()[key]!;
+    if (!opts.isOpen() || !opts.isHostOnline()) return force ? null : (skillDetails()[key] ?? null);
+
+    setSkillDetailLoading((prev) => ({ ...prev, [key]: true }));
+    setSkillDetailErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    const { requestId, promise } = startRpc<SkillDetail | null>();
+    opts.send({
+      type: "get_skill_detail",
+      requestId,
+      ...(params.name ? { name: params.name } : {}),
+      ...(params.stem ? { stem: params.stem } : {}),
+    });
+    try {
+      const detail = await promise;
+      if (detail) {
+        setSkillDetails((prev) => {
+          const next = { ...prev, [key]: detail };
+          if (detail.name && !detail.loadError) next[`name:${detail.name}`] = detail;
+          if (detail.stem) next[`stem:${detail.stem}`] = detail;
+          return next;
+        });
+      }
+      return detail;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not load skill details";
+      setSkillDetailErrors((prev) => ({ ...prev, [key]: msg }));
+      return null;
+    } finally {
+      setSkillDetailLoading((prev) => ({ ...prev, [key]: false }));
+    }
+  }
+
+  function invalidateSkillDetailCache(params: { name?: string; stem?: string; pluginDir?: string }) {
+    setSkillDetails((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const [k, d] of Object.entries(prev)) {
+        const hitName = Boolean(params.name && (k === `name:${params.name}` || d.name === params.name));
+        const hitStem = Boolean(params.stem && (k === `stem:${params.stem}` || d.stem === params.stem));
+        const hitPlugin = Boolean(params.pluginDir && d.pluginDir === params.pluginDir);
+        if (hitName || hitStem || hitPlugin) {
+          delete next[k];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }
+
+  function hasCachedSkillDetail(params: { name?: string; stem?: string }): boolean {
+    const cached = untrack(skillDetails);
+    if (params.name && cached[`name:${params.name}`]) return true;
+    if (params.stem && cached[`stem:${params.stem}`]) return true;
+    for (const d of Object.values(cached)) {
+      if (params.name && d.name === params.name) return true;
+      if (params.stem && d.stem === params.stem) return true;
+    }
+    return false;
+  }
+
+  function refreshCachedPluginSkillDetails(pluginDir: string) {
+    const cached = untrack(skillDetails);
+    const seen = new Set<string>();
+    for (const d of Object.values(cached)) {
+      if (d.pluginDir !== pluginDir) continue;
+      const req = d.name ? { name: d.name } : d.stem ? { stem: d.stem } : null;
+      const key = req ? skillDetailKey(req) : "";
+      if (!req || !key || seen.has(key)) continue;
+      seen.add(key);
+      void fetchSkillDetail(req, true);
+    }
+  }
+
+  async function validateSkill(params: {
+    stem: string;
+    source: string;
+    previousStem?: string;
+  }): Promise<SkillValidationResult> {
+    if (!requireOnline()) {
+      return { ok: false, stem: params.stem, errors: ["Host is offline"], warnings: [] };
+    }
+    const { requestId, promise } = startRpc<SkillValidationResult>();
+    opts.send({
+      type: "skill_validate",
+      requestId,
+      stem: params.stem,
+      source: params.source,
+      ...(params.previousStem ? { previousStem: params.previousStem } : {}),
+    });
+    try {
+      return await promise;
+    } catch (err) {
+      return {
+        ok: false,
+        stem: params.stem,
+        errors: [err instanceof Error ? err.message : "Skill validation failed"],
+        warnings: [],
+      };
+    }
+  }
+
+  async function upsertSkill(params: {
+    stem: string;
+    source: string;
+    createOnly?: boolean;
+    previousStem?: string;
+    enabled?: boolean;
+  }): Promise<SkillActionOutcome> {
+    if (!requireOnline()) {
+      return { ok: false, error: "Host is offline" };
+    }
+    const { requestId, promise } = startRpc<SkillActionOutcome>();
+    opts.send({
+      type: "skill_upsert",
+      requestId,
+      stem: params.stem,
+      source: params.source,
+      ...(params.createOnly ? { createOnly: true } : {}),
+      ...(params.previousStem ? { previousStem: params.previousStem } : {}),
+      ...(typeof params.enabled === "boolean" ? { enabled: params.enabled } : {}),
+    });
+    try {
+      const res = await promise;
+      if (!res.ok) {
+        const msg = res.error || res.errors?.[0] || "Could not save skill";
+        opts.toast(msg, "err");
+        return res;
+      }
+      const hadCached = hasCachedSkillDetail({ name: res.name, stem: params.stem });
+      if (params.previousStem && params.previousStem !== params.stem) {
+        invalidateSkillDetailCache({ stem: params.previousStem });
+      }
+      if (hadCached) {
+        void fetchSkillDetail(
+          { ...(res.name ? { name: res.name } : {}), stem: params.stem },
+          true,
+        );
+      } else {
+        invalidateSkillDetailCache({ name: res.name, stem: params.stem });
+      }
+      opts.toast(
+        params.createOnly ? `Created skill ${res.name || params.stem}` : `Saved skill ${res.name || params.stem}`,
+        "ok",
+      );
+      void opts.refreshConfig?.();
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not save skill";
+      opts.toast(msg, "err");
+      return { ok: false, error: msg };
+    }
+  }
+
+  async function deleteSkill(params: { name?: string; stem?: string }): Promise<boolean> {
+    if (!requireOnline()) return false;
+    const { requestId, promise } = startRpc<SkillActionOutcome>();
+    opts.send({
+      type: "skill_delete",
+      requestId,
+      ...(params.name ? { name: params.name } : {}),
+      ...(params.stem ? { stem: params.stem } : {}),
+    });
+    try {
+      const res = await promise;
+      if (!res.ok) {
+        opts.toast(res.error || "Could not delete skill", "err");
+        return false;
+      }
+      invalidateSkillDetailCache({ name: params.name ?? res.name, stem: params.stem ?? res.stem });
+      opts.toast(`Deleted skill ${params.name || params.stem || ""}`.trim(), "ok");
+      void opts.refreshConfig?.();
+      return true;
+    } catch (err) {
+      opts.toast(err instanceof Error ? err.message : "Could not delete skill", "err");
+      return false;
+    }
+  }
+
+  async function setSkillEnabled(name: string, enabled: boolean): Promise<boolean> {
+    if (!requireOnline()) return false;
+    clearToggleTimer(`skill:${name}`);
+    setPendingSkillToggles((prev) => ({ ...prev, [name]: enabled }));
+    pendingToggleTimers.set(
+      `skill:${name}`,
+      setTimeout(() => {
+        clearPendingSkillToggle(name);
+      }, PENDING_TOGGLE_TIMEOUT_MS),
+    );
+    const { requestId, promise } = startRpc<SkillActionOutcome>();
+    opts.send({
+      type: "skill_set_enabled",
+      requestId,
+      name,
+      enabled,
+    });
+    try {
+      const res = await promise;
+      if (!res.ok) {
+        clearPendingSkillToggle(name);
+        opts.toast(res.error || "Could not update skill state", "err");
+        return false;
+      }
+      if (hasCachedSkillDetail({ name })) {
+        void fetchSkillDetail({ name }, true);
+      } else {
+        invalidateSkillDetailCache({ name });
+      }
+      void opts.refreshConfig?.();
+      // Keep any open parent plugin detail in sync with the skill toggle.
+      const sk = skillsGetter()[name];
+      if (sk?.pluginDir) {
+        const match = opts.plugins().find(
+          (pl) =>
+            pl.dir === sk.pluginDir &&
+            (!sk.workspacePath || pl.workspacePath === sk.workspacePath),
+        );
+        if (match) {
+          const pk = pluginKeyOf(match.dir, match.scope, match.workspacePath);
+          if (untrack(pluginDetails)[pk]) {
+            void fetchPluginDetail(match.dir, match.scope, match.workspacePath, true);
+          }
+        }
+      }
+      return true;
+    } catch (err) {
+      clearPendingSkillToggle(name);
+      opts.toast(err instanceof Error ? err.message : "Could not update skill state", "err");
+      return false;
+    }
+  }
+
+  async function setPluginSkillsEnabledAll(pluginDir: string, enabled: boolean): Promise<boolean> {
+    if (!requireOnline()) return false;
+    if (pluginSkillsBusy()[pluginDir]) return false;
+    setPluginSkillsBusy((prev) => ({ ...prev, [pluginDir]: true }));
+    const { requestId, promise } = startRpc<SkillActionOutcome>();
+    opts.send({
+      type: "skill_set_plugin_enabled_all",
+      requestId,
+      pluginDir,
+      enabled,
+    });
+    try {
+      const res = await promise;
+      if (!res.ok) {
+        opts.toast(res.error || "Could not update plugin skills", "err");
+        return false;
+      }
+      opts.toast(enabled ? "Enabled all plugin skills" : "Disabled all plugin skills", "ok");
+      void opts.refreshConfig?.();
+      const cachedPlugins = untrack(pluginDetails);
+      for (const detail of Object.values(cachedPlugins)) {
+        if (detail.dir === pluginDir) {
+          void fetchPluginDetail(detail.dir, detail.scope, detail.workspacePath, true);
+        }
+      }
+      refreshCachedPluginSkillDetails(pluginDir);
+      return true;
+    } catch (err) {
+      opts.toast(err instanceof Error ? err.message : "Could not update plugin skills", "err");
+      return false;
+    } finally {
+      setPluginSkillsBusy((prev) => {
+        if (!(pluginDir in prev)) return prev;
+        const next = { ...prev };
+        delete next[pluginDir];
+        return next;
+      });
+    }
+  }
+
+  async function refreshSkills(): Promise<void> {
+    if (!requireOnline()) return;
+    setRefreshingAll(true);
+    try {
+      await opts.refreshConfig?.();
+    } catch (err) {
+      opts.toast(err instanceof Error ? err.message : "Could not refresh skills", "err");
+    } finally {
+      setRefreshingAll(false);
+    }
+  }
+
   function handleMessage(msg: DaemonMessage): boolean {
     if (msg.hostId && msg.hostId !== opts.getHostId()) return false;
     switch (msg.type) {
@@ -1584,6 +2113,34 @@ export function createPlugins(opts: {
           error: msg.error,
         });
       }
+      case "skill_validation_result": {
+        const result: SkillValidationResult = {
+          ok: Boolean(msg.ok),
+          stem: typeof msg.stem === "string" ? msg.stem : "",
+          errors: Array.isArray(msg.errors) ? msg.errors.map(String).filter(Boolean) : [],
+          warnings: Array.isArray(msg.warnings) ? msg.warnings.map(String).filter(Boolean) : [],
+          ...(msg.skill ? { skill: normalizeSkillPreview(msg.skill) } : {}),
+        };
+        return settleRpc(msg.requestId, result);
+      }
+      case "skill_action_result": {
+        const outcome: SkillActionOutcome = {
+          ok: Boolean(msg.ok),
+          ...(typeof msg.name === "string" && msg.name ? { name: msg.name } : {}),
+          ...(typeof msg.stem === "string" && msg.stem ? { stem: msg.stem } : {}),
+          ...(Array.isArray(msg.warnings) ? { warnings: msg.warnings.map(String).filter(Boolean) } : {}),
+          ...(typeof msg.error === "string" && msg.error ? { error: msg.error } : {}),
+          ...(Array.isArray(msg.errors) ? { errors: msg.errors.map(String).filter(Boolean) } : {}),
+        };
+        return settleRpc(msg.requestId, outcome);
+      }
+      case "skill_detail": {
+        if (msg.error) {
+          return settleRpc(msg.requestId, null, msg.error);
+        }
+        const detail = normalizeSkillDetail(msg.detail);
+        return settleRpc(msg.requestId, detail, detail ? undefined : "Skill details unavailable");
+      }
       case "folders": {
         if (!activeFolderReqId || msg.requestId !== activeFolderReqId) return false;
         setPluginFolderLoading(false);
@@ -1644,10 +2201,13 @@ export function createPlugins(opts: {
     batch(() => {
       setPendingPluginToggles({});
       setPendingMcpToggles({});
+      setPendingSkillToggles({});
+      setPluginSkillsBusy({});
       setRefreshingAll(false);
       setRefreshingServers({});
       setPluginDetailLoading({});
       setMcpDetailLoading({});
+      setSkillDetailLoading({});
       setPluginFolderLoading(false);
       if (hadFolderReq && untrack(showPluginFolderModal)) {
         setPluginFolderError("Host disconnected. Reconnect to browse folders.");
@@ -1671,6 +2231,8 @@ export function createPlugins(opts: {
     batch(() => {
       setPendingPluginToggles({});
       setPendingMcpToggles({});
+      setPendingSkillToggles({});
+      setPluginSkillsBusy({});
       setRefreshingAll(false);
       setRefreshingServers({});
       setPluginDetails({});
@@ -1680,8 +2242,12 @@ export function createPlugins(opts: {
       setMcpDetailVersions({});
       setMcpDetailLoading({});
       setMcpDetailErrors({});
+      setSkillDetails({});
+      setSkillDetailLoading({});
+      setSkillDetailErrors({});
       setLogoDataUrls({});
       setEditingMcpServer(null);
+      setEditingSkill(null);
     });
   }
 
@@ -1693,6 +2259,11 @@ export function createPlugins(opts: {
   });
 
   // --- Attention & summary rollup memos (all getters declared above!) ---
+  const skillErrorCount = createMemo(() => {
+    const fileErrs = skillFileErrorsGetter();
+    return fileErrs.length > 0 ? fileErrs.length : skillErrorsGetter().length;
+  });
+
   const errorCount = createMemo(() => {
     let n = 0;
     for (const p of opts.plugins()) {
@@ -1701,6 +2272,7 @@ export function createPlugins(opts: {
     for (const m of opts.mcps()) {
       if (m.enabled && m.status === "error") n++;
     }
+    n += skillErrorCount();
     return n;
   });
 
@@ -1762,7 +2334,7 @@ export function createPlugins(opts: {
   const attentionLabel = createMemo(() => {
     const errs = errorCount();
     if (errs > 0) {
-      return errs === 1 ? "1 plugin or MCP error" : `${errs} plugin or MCP errors`;
+      return errs === 1 ? "1 plugin, MCP, or skill error" : `${errs} plugin, MCP, or skill errors`;
     }
     const warns = warningCount();
     if (warns > 0) {
@@ -1772,16 +2344,25 @@ export function createPlugins(opts: {
     if (init > 0) {
       return init === 1 ? "1 MCP server connecting" : `${init} MCP servers connecting`;
     }
-    return "Plugins and MCP servers";
+    return "Plugins, MCP servers, and skills";
   });
 
   return {
     plugins: opts.plugins,
     mcps: opts.mcps,
+    skills: skillsGetter,
+    skillErrors: skillErrorsGetter,
+    skillFileErrors: skillFileErrorsGetter,
+    skillTemplates: skillTemplatesGetter,
+    skillErrorCount,
     isPluginEnabled,
     isPluginToggling,
     isMcpEnabled,
     isMcpToggling,
+    isSkillEnabled,
+    isSkillSavedEnabled,
+    isSkillToggling,
+    isPluginSkillsBusy,
     refreshingAll,
     refreshingServers,
     pluginDetails,
@@ -1791,9 +2372,13 @@ export function createPlugins(opts: {
     mcpDetailVersions,
     mcpDetailLoading,
     mcpDetailErrors,
+    skillDetails,
+    skillDetailLoading,
+    skillDetailErrors,
     getLogoDataUrl,
     fetchPluginDetail,
     fetchMcpServerDetail,
+    fetchSkillDetail,
     setPluginEnabled,
     installPlugin,
     uninstallPlugin,
@@ -1801,12 +2386,18 @@ export function createPlugins(opts: {
     saveMcpVariables,
     validatePlugin,
     refreshPlugins,
+    refreshSkills,
     setWorkspaceTrust,
     setMcpEnabled,
     upsertMcpServer,
     removeMcpServer,
     updateMcpToolPolicy,
     refreshMcpServer,
+    validateSkill,
+    upsertSkill,
+    deleteSkill,
+    setSkillEnabled,
+    setPluginSkillsEnabledAll,
     oauthPending,
     startMcpOAuth,
     cancelMcpOAuth: clearOAuthState,
@@ -1814,6 +2405,9 @@ export function createPlugins(opts: {
     editingMcpServer,
     openEditMcpModal: (srv: McpServerSummary) => setEditingMcpServer(srv),
     closeEditMcpModal: () => setEditingMcpServer(null),
+    editingSkill,
+    openEditSkillModal: (target: SkillEditTarget) => setEditingSkill(target),
+    closeEditSkillModal: () => setEditingSkill(null),
     showPluginFolderModal,
     pluginFolderCurrent,
     pluginFolderParent,

@@ -11,6 +11,8 @@ import type { PluginScope, PluginStatus } from "../../types";
 import { RadialSpokeSpinner } from "../LiveIndicators";
 import { TarnavMarkdown } from "../TarnavMarkdown";
 import { CodeBlock } from "../CodeBlock";
+import { SkillIcon } from "../SkillIcon";
+import { formatSkillLabel } from "../../utils/modeSkills";
 import { PluginVariablesForm } from "./PluginVariablesForm";
 import { findProjectForWorkspace, mcpStatusMeta, pluginStatusMeta } from "./pluginHelpers";
 
@@ -37,7 +39,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   let varsEl: HTMLDivElement | undefined;
 
   const route = () => ui.pluginsRoute();
-  const open = () => Boolean(route().pluginDir && !route().mcpServerId);
+  const open = () => Boolean(route().pluginDir && !route().mcpServerId && !route().skillName && !route().skillStem);
   const dir = () => route().pluginDir || "";
   const scope = (): PluginScope => route().pluginScope ?? "global";
   const workspacePath = () => route().pluginWorkspacePath;
@@ -284,6 +286,19 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
     ui.setPluginsRoute((prev) => ({
       ...prev,
       mcpServerId: serverId,
+      backToPlugin: {
+        dir: summary()?.dir ?? dir(),
+        scope: summary()?.scope ?? scope(),
+        workspacePath: summary()?.workspacePath ?? workspacePath(),
+        displayName: displayName(),
+      },
+    }));
+  };
+
+  const drillIntoSkill = (skillName: string) => {
+    ui.setPluginsRoute((prev) => ({
+      ...prev,
+      skillName,
       backToPlugin: {
         dir: summary()?.dir ?? dir(),
         scope: summary()?.scope ?? scope(),
@@ -742,55 +757,155 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                 </p>
               }
             >
-              <div class="rounded-panel border border-border bg-surface divide-y divide-border-subtle overflow-hidden">
-                <For each={skills()}>
-                  {(sk) => {
-                    const key = `skill:${sk.name}`;
-                    const isOpen = () => Boolean(expandedItems()[key]);
-                    const usableLabel = () => formatSkillUsableLabel(sk.usable, sk.disableModelInvocation);
-                    return (
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => toggleExpand(key)}
-                          aria-expanded={isOpen()}
-                          class="flex w-full items-start justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-surface-subtle transition-colors cursor-pointer"
-                        >
-                          <div class="min-w-0 flex-1 space-y-0.5">
-                            <div class="flex items-center gap-1.5 flex-wrap">
-                              <span class="font-mono text-xs font-medium text-fg">{sk.name}</span>
-                              <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-muted">
-                                .js
-                              </span>
-                              <Show when={usableLabel()}>
-                                <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary">
-                                  {usableLabel()}
+              <div class="space-y-2.5">
+                {(() => {
+                  const toggleableSkills = () =>
+                    isWorkspace() ? [] : skills().filter((sk) => sk.canDisable !== false);
+                  return (
+                    <Show when={!isWorkspace() && enabled() && toggleableSkills().length >= 2}>
+                      {(() => {
+                        const pluginDir = () => summary()?.dir ?? dir();
+                        const busy = () => p.isPluginSkillsBusy(pluginDir());
+                        const liveSkills = () => p.skills();
+                        const allOn = () =>
+                          toggleableSkills().every((sk) => {
+                            const live = liveSkills()[sk.name];
+                            return live ? p.isSkillSavedEnabled(live) : !sk.skillDisabled;
+                          });
+                        const noneOn = () =>
+                          toggleableSkills().every((sk) => {
+                            const live = liveSkills()[sk.name];
+                            return live ? !p.isSkillSavedEnabled(live) : Boolean(sk.skillDisabled);
+                          });
+                        return (
+                          <div class="flex items-center justify-end gap-1.5">
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!props.hostOnline() || busy() || allOn()}
+                              onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), true)}
+                            >
+                              Enable all
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!props.hostOnline() || busy() || noneOn()}
+                              onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), false)}
+                            >
+                              Disable all
+                            </Button>
+                          </div>
+                        );
+                      })()}
+                    </Show>
+                  );
+                })()}
+
+                <div class="rounded-panel border border-border bg-surface divide-y divide-border-subtle overflow-hidden">
+                  <For each={skills()}>
+                    {(sk) => {
+                      const key = `skill:${sk.name}`;
+                      const isOpen = () => Boolean(expandedItems()[key]);
+                      const usableLabel = () => formatSkillUsableLabel(sk.usable, sk.disableModelInvocation);
+                      const liveSkill = () => p.skills()[sk.name];
+                      const savedOn = () => {
+                        const live = liveSkill();
+                        if (live) return p.isSkillSavedEnabled(live);
+                        return !sk.skillDisabled;
+                      };
+                      const effectiveOn = () => enabled() && savedOn();
+                      const skillLabel = () =>
+                        formatSkillLabel(
+                          sk.name,
+                          { displayName: sk.displayName ?? liveSkill()?.displayName, base: sk.base ?? liveSkill()?.base },
+                          true,
+                        );
+                      return (
+                        <div>
+                          <div class="flex items-start justify-between gap-2 px-3.5 py-2.5 hover:bg-surface-subtle transition-colors">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpand(key)}
+                              aria-expanded={isOpen()}
+                              class="flex min-w-0 flex-1 items-start gap-2.5 text-left cursor-pointer"
+                            >
+                              <div class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-subtle">
+                                <SkillIcon
+                                  icon={sk.icon ?? liveSkill()?.icon}
+                                  isBase={Boolean(sk.base ?? liveSkill()?.base)}
+                                  size={13}
+                                  class={effectiveOn() ? "text-accent" : "text-fg-muted"}
+                                />
+                              </div>
+                              <div class="min-w-0 flex-1 space-y-0.5">
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                  <span class="text-xs font-medium text-fg">{skillLabel()}</span>
+                                  <span class="font-mono text-2xs text-fg-muted">{sk.name}</span>
+                                  <Show when={sk.base ?? liveSkill()?.base}>
+                                    <Badge size="sm" tone="accent">Base</Badge>
+                                  </Show>
+                                  <Show when={usableLabel()}>
+                                    <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary">
+                                      {usableLabel()}
+                                    </span>
+                                  </Show>
+                                  <Show when={isWorkspace()}>
+                                    <span class="rounded-inner border border-border bg-surface-subtle px-1.5 py-px text-2xs text-fg-muted">
+                                      Workspace
+                                    </span>
+                                  </Show>
+                                </div>
+                                <Show when={sk.description}>
+                                  <p class="text-2xs text-fg-muted leading-snug">{sk.description}</p>
+                                </Show>
+                              </div>
+                            </button>
+                            <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
+                              <Show when={!isWorkspace() && sk.canDisable !== false}>
+                                <span
+                                  class="inline-flex items-center"
+                                  data-rc-tip={!enabled() ? "Enable parent plugin to change" : undefined}
+                                >
+                                  <Switch
+                                    checked={savedOn()}
+                                    disabled={
+                                      !props.hostOnline() ||
+                                      !enabled() ||
+                                      p.isPluginSkillsBusy(summary()?.dir ?? dir()) ||
+                                      p.isSkillToggling(sk.name)
+                                    }
+                                    ariaLabel={`Toggle plugin skill ${skillLabel()}`}
+                                    onChange={(next) => void p.setSkillEnabled(sk.name, next)}
+                                  />
                                 </span>
                               </Show>
+                              <Show when={!isWorkspace()}>
+                                <button
+                                  type="button"
+                                  ref={press}
+                                  onClick={() => drillIntoSkill(sk.name)}
+                                  class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+                                  aria-label={`Inspect skill ${skillLabel()}`}
+                                  data-rc-tip="Inspect skill details"
+                                >
+                                  <Iconify icon="lucide:chevron-right" size={14} />
+                                </button>
+                              </Show>
                             </div>
-                            <Show when={sk.description}>
-                              <p class="text-2xs text-fg-muted leading-snug">{sk.description}</p>
-                            </Show>
                           </div>
                           <Show when={sk.body}>
-                            <Iconify
-                              icon="lucide:chevron-right"
-                              size={13}
-                              class={`mt-1 shrink-0 text-fg-muted transition-transform ${isOpen() ? "rotate-90" : ""}`}
-                            />
+                            <Collapse open={isOpen()}>
+                              <div class="border-t border-border-subtle bg-surface-subtle px-3.5 py-2.5">
+                                <CodeBlock text={sk.body!} plain wrap maxH="max-h-60" />
+                              </div>
+                            </Collapse>
                           </Show>
-                        </button>
-                        <Show when={sk.body}>
-                          <Collapse open={isOpen()}>
-                            <div class="border-t border-border-subtle bg-surface-subtle px-3.5 py-2.5">
-                              <CodeBlock text={sk.body!} plain wrap maxH="max-h-60" />
-                            </div>
-                          </Collapse>
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
               </div>
             </Show>
           </TabPanel>

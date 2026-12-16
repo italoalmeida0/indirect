@@ -139,9 +139,11 @@ export interface NotifySession {
   skills?: Record<string, { priority?: number; active?: boolean }>;
 }
 
-/** Mode skills watched up-close: their sessions are conversational or
- * tutor-style, so sounds + popups would only annoy. */
-const SILENT_MODE = new Set(["talk", "learning"]);
+/** Optional skill lookup so turn-end silencing reads daemon `silentNotify` metadata. */
+export type NotifySkillLookup = (
+  name: string,
+  hostId?: string,
+) => { silentNotify?: boolean } | undefined;
 
 /** The primary skill is the lowest-priority active entry (first in the
  * selection). */
@@ -157,19 +159,21 @@ function primarySkillName(session: NotifySession | undefined): string | undefine
 
 /** Whether a finished turn on this session deserves a notification.
  *
- * Workspace work (Build/Plan) notifies; Talk and Learning stay silent
- * because they are used up-close. Since storage v5 the wire mode collapses
- * every workspace session to "agentic", so the base mode decides first and
- * the primary skill then separates Learning from Build/Plan. Legacy
- * "build"/"plan"/"learning" modes (older mirrors) keep working. An empty
- * mode or a session not in the mirror yet notifies: better loud than
- * silent. */
-export function notifiesOnTurnEnd(session: NotifySession | undefined): boolean {
+ * Talk-mode sessions and sessions whose active primary skill declares
+ * `silentNotify: true` stay silent because they are watched up-close.
+ * An empty mode or a session not in the mirror yet notifies: better loud
+ * than silent. */
+export function notifiesOnTurnEnd(
+  session: NotifySession | undefined,
+  lookupSkill?: NotifySkillLookup,
+): boolean {
   if (!session) return true;
   const mode = (session.options?.mode || "").toLowerCase();
   if (!mode) return true;
-  if (SILENT_MODE.has(mode)) return false;
-  return !SILENT_MODE.has(primarySkillName(session) || "");
+  if (mode === "talk") return false;
+  const primary = primarySkillName(session);
+  if (!primary) return true;
+  return !lookupSkill?.(primary, session.hostId)?.silentNotify;
 }
 
 function turnToastLabel(disposition: TurnDisposition): string {
@@ -191,6 +195,7 @@ export function createTurnNotify(opts: {
   hosts: () => RemoteHostDto[];
   sessions: () => NotifySession[];
   sessionsForHost?: (hostId: string) => NotifySession[];
+  lookupSkill?: NotifySkillLookup;
   toast: (message: string, kind?: "ok" | "err") => void;
   onOpenSession: (hostId: string, sessionId: string) => void;
   activeHostId?: () => string;
@@ -303,7 +308,8 @@ export function createTurnNotify(opts: {
    * notifiesOnTurnEnd for how the primary skill and the base mode combine. */
   function shouldNotify(hostId: string, sessionId: string): boolean {
     const session = findSession(hostId, sessionId);
-    return notifiesOnTurnEnd(session);
+    const resolved = session && !session.hostId ? { ...session, hostId } : session;
+    return notifiesOnTurnEnd(resolved, opts.lookupSkill);
   }
 
   /** Whether the user is actively viewing this exact host+session right now. */

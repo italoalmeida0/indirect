@@ -62,16 +62,41 @@ try {
     await page.waitForSelector('[role="dialog"][aria-label="Mode & skills"]', { state: "detached" });
   };
 
-  // --- Draft bootstrap (page calls ensureSelection for a new draft) ---
-  assert.equal(await ev(`a => { a.options.ensureSelection(); return a.options.selectedSkills().join(",") }`), "build", "draft must default to the first cached mode skill");
-  assert.equal(await ev(`a => a.options.pendingMode()`), "agentic");
-
-  // --- Phase A: cache renders all 4; project picker visible for agentic draft ---
+  // --- Phase A: pre-load shows neutral placeholder (zero hardcoded base-skill cache),
+  // then daemon skills hydrate with `base: true` + `order` + `icon`. ---
   await openModeMenu();
-  assert.equal((await radios()).length, 4, "cache must show 4 mode skills");
+  assert.equal((await radios()).length, 0, "before daemon skills hydrate, no hardcoded base skills should render");
+  await ev(`a => { a.setOfficial({
+    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
+    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
+    talk: { name: "talk", description: "Conversational agent with web research, no workspace access", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
+  }); a.setLoaded(true); a.options.ensureSelection(); }`);
+  assert.equal(await ev(`a => a.options.selectedSkills().join(",")`), "build", "draft must default to the first ordered base skill");
+  assert.equal(await ev(`a => a.options.pendingMode()`), "agentic");
+  assert.equal((await radios()).length, 4, "loaded daemon catalog must show all 4 base skills");
   assert.equal(await page.locator("[data-draft-project]").count(), 1, "project picker must show for an agentic draft");
   assert.equal(await page.getByRole("button", { name: "Agent permissions" }).count(), 1, "ask/yolo selector must be visible for a non-yolo primary");
-  await page.screenshot({ path: "/tmp/mode-skills-cache.png" });
+  await page.screenshot({ path: "/tmp/mode-skills-loaded.png" });
+
+  // 5+ base skills adapt cleanly into the 2-column grid layout.
+  await ev(`a => { a.setOfficial({
+    ...a.options,
+    build: { name: "build", description: "Implement", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "Plan", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
+    learning: { name: "learning", description: "Learn", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
+    talk: { name: "talk", description: "Talk", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
+    architect: { name: "architect", displayName: "Architect", description: "Custom system architect", body: "", enabled: true, base: true, icon: "lucide:compass", usable: "deny", mode: "agentic" },
+  }); }`);
+  assert.equal(await page.locator("[data-base-skill-grid]").count(), 1, "5+ base skills must switch to the adaptive 2-column radio grid");
+  assert.equal((await radios()).length, 5, "all 5 base skills (including custom) must render");
+  // Restore 4 base skills for the remaining checks.
+  await ev(`a => { a.setOfficial({
+    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
+    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
+    talk: { name: "talk", description: "Conversational agent with web research, no workspace access", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
+  }); }`);
 
   const fps = await page.evaluate(() => new Promise<number>((resolve) => {
     let n = 0; const start = performance.now();
@@ -107,9 +132,9 @@ try {
 
   // --- Open the talk session: mode is locked to talk in picker and wire ---
   await ev(`a => { a.setOfficial({
-    build: { name: "build", description: "Daemon Build desc", body: "", enabled: true, usable: "deny", mode: "agentic" },
-    plan: { name: "plan", description: "p", body: "", enabled: true, usable: "never", mode: "agentic" },
-    talk: { name: "talk", description: "Daemon Talk desc", body: "", enabled: true, usable: "deny", mode: "talk", approvalMode: "yolo" },
+    build: { name: "build", description: "Daemon Build desc", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "p", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "never", mode: "agentic" },
+    talk: { name: "talk", description: "Daemon Talk desc", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
     shared: { name: "shared", description: "Shared skill", body: "", enabled: true, usable: "ask" },
     custom: { name: "custom", description: "Custom skill", body: "", enabled: true, usable: "ask", mode: "agentic" },
     plain: { name: "plain", description: "No usable key", body: "", enabled: true, mode: "agentic" },

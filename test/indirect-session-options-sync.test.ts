@@ -8,7 +8,11 @@ import { createTranscript } from "../web/src/indirect-code/hooks/useTranscript";
 import { createTurnChanges } from "../web/src/indirect-code/hooks/useTurnChanges";
 import { normalizeSessionMessages } from "../web/src/indirect-code/transcript/updaters";
 import { slashCommand } from "../web/src/indirect-code/utils/composerTokens";
-import { effectiveModeSkills } from "../web/src/indirect-code/utils/modeSkills";
+import {
+  allBaseSkillNames,
+  effectiveBaseSkills,
+} from "../web/src/indirect-code/utils/modeSkills";
+import type { SkillConfig } from "../web/src/indirect-code/types";
 import { resolveDefaultAccess } from "../web/src/indirect-code/utils/settingsValidation";
 
 function installMinimalDocument() {
@@ -63,13 +67,13 @@ function createHarness(initialSid = "s1") {
   let mirrorRow: any = undefined;
   let savedSelection: any = undefined;
   const sent: any[] = [];
-  const catalog: Record<string, { mode?: string; usable?: string; approvalMode?: string }> = {
-    build: { mode: "agentic", usable: "deny", approvalMode: "ask" },
-    plan: { mode: "agentic", usable: "deny", approvalMode: "ask" },
-    learning: { mode: "agentic", usable: "deny", approvalMode: "ask" },
-    talk: { mode: "talk", usable: "deny", approvalMode: "yolo" },
-    review: { mode: "agentic", usable: "ask", approvalMode: "ask" },
-    lint: { mode: "agentic", usable: "yolo", approvalMode: "ask" },
+  const catalog: Record<string, SkillConfig> = {
+    build: { name: "build", description: "Build", body: "", enabled: true, base: true, order: 10, mode: "agentic", usable: "deny", approvalMode: "ask", icon: "lucide:hammer" },
+    plan: { name: "plan", description: "Plan", body: "", enabled: true, base: true, order: 20, mode: "agentic", usable: "deny", approvalMode: "ask", icon: "lucide:list-checks" },
+    learning: { name: "learning", description: "Learning", body: "", enabled: true, base: true, order: 30, mode: "agentic", usable: "deny", approvalMode: "ask", icon: "lucide:graduation-cap" },
+    talk: { name: "talk", description: "Talk", body: "", enabled: true, base: true, order: 40, mode: "talk", usable: "deny", approvalMode: "yolo", icon: "lucide:messages-square" },
+    review: { name: "review", description: "Review", body: "", enabled: true, mode: "agentic", usable: "ask", approvalMode: "ask" },
+    lint: { name: "lint", description: "Lint", body: "", enabled: true, mode: "agentic", usable: "yolo", approvalMode: "ask" },
   };
 
   let disposeRoot = () => {};
@@ -78,12 +82,12 @@ function createHarness(initialSid = "s1") {
     return createSessionOptions({
       send: (cmd) => sent.push(cmd),
       getSessionId: () => sid,
-      getSkill: (name) => {
-        if (catalog[name]) return catalog[name];
-        const cached = effectiveModeSkills(undefined, false).find((m) => m.name === name);
-        return cached ? { mode: cached.mode, usable: cached.usable, approvalMode: cached.approvalMode } : undefined;
-      },
-      listModeSkills: () => (sid ? ["build", "plan", "learning"] : ["build", "plan", "talk", "learning"]),
+      getSkill: (name) => catalog[name],
+      getSkillCatalog: () => catalog,
+      isSkillsLoaded: () => true,
+      listBaseSkills: () =>
+        effectiveBaseSkills(catalog, sid ? "agentic" : undefined).map((sk) => sk.name),
+      getAllBaseSkills: () => allBaseSkillNames(catalog),
       getLockedMode: () => (sid ? "agentic" : undefined),
       getMirrorSession: (id) => (mirrorRow?.id === id ? mirrorRow : undefined),
       getSavedSelection: () => savedSelection,
@@ -446,8 +450,8 @@ describe("Dual-horizon composer option & skill synchronization", () => {
   test("isolates concurrent syncSkills (update_skills) and configureSession (configure_session) acks", () => {
     const h = createHarness("s1");
     try {
-      h.catalog.build = { mode: "agentic", usable: "deny", approvalMode: "yolo" };
-      h.catalog.plan = { mode: "agentic", usable: "deny", approvalMode: "ask" };
+      h.catalog.build = { ...h.catalog.build!, approvalMode: "yolo" };
+      h.catalog.plan = { ...h.catalog.plan!, approvalMode: "ask" };
 
       const initialSkills = { build: { priority: 1, active: true, usable: "" } };
       const initialRow = {
@@ -1197,10 +1201,10 @@ describe("3-way AccessMode (ask / auto / full), scoped approvals & Settings perm
     const sent: any[] = [];
     let defaultAccess: "ask" | "auto" | "full" = "auto";
     let disposeRoot = () => {};
-    const catalog: Record<string, { mode?: string; usable?: string; approvalMode?: string }> = {
-      build: { mode: "agentic", usable: "deny", approvalMode: "ask" },
-      talk: { mode: "talk", usable: "deny", approvalMode: "yolo" },
-      plan: { mode: "agentic", usable: "deny", approvalMode: "ask" },
+    const catalog: Record<string, { base?: boolean; mode?: string; usable?: string; approvalMode?: string }> = {
+      build: { base: true, mode: "agentic", usable: "deny", approvalMode: "ask" },
+      talk: { base: true, mode: "talk", usable: "deny", approvalMode: "yolo" },
+      plan: { base: true, mode: "agentic", usable: "deny", approvalMode: "ask" },
     };
     const opts = createRoot((dispose) => {
       disposeRoot = dispose;
@@ -1208,7 +1212,8 @@ describe("3-way AccessMode (ask / auto / full), scoped approvals & Settings perm
         send: (cmd) => sent.push(cmd),
         getSessionId: () => "",
         getSkill: (name) => catalog[name],
-        listModeSkills: () => ["build", "plan", "talk"],
+        listBaseSkills: () => ["build", "plan", "talk"],
+        getAllBaseSkills: () => new Set(["build", "plan", "talk"]),
         getDefaultAccess: () => defaultAccess,
       });
     });

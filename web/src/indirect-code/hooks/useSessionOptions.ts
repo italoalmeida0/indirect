@@ -7,14 +7,12 @@ import {
   type AccessMode,
 } from "../utils/settingsValidation";
 import {
-  MODE_SKILL_NAMES,
   baseMode,
   deriveSessionMode,
-  effectiveModeSkills,
-  ensureModeSkill,
-  isModeSkillName,
+  ensureBaseSkill,
   usableDiffers,
 } from "../utils/modeSkills";
+import type { SkillConfig } from "../types";
 import { batch, createSignal, untrack } from "solid-js";
 
 const PENDING_SYNC_TTL_MS = 8000;
@@ -77,12 +75,26 @@ function advanceTransitionQueue<T>(
 export function createSessionOptions(opts: {
   send: (payload: DaemonCommand) => void;
   getSessionId: () => string;
-  /** Effective catalog lookup (official daemon list reconciled with the
-   * mode-skill cache): a skill's original mode/usable/approvalMode, if known. */
-  getSkill?: (name: string) => { mode?: string; usable?: string; approvalMode?: string } | undefined;
-  /** Mode-skill names currently available, in preference order (the
-   * effective picker list). Defaults to the 4 cached names. */
-  listModeSkills?: () => string[];
+  /** Official daemon skill catalog lookup (when loaded). */
+  getSkill?: (name: string) =>
+    | {
+        mode?: string;
+        usable?: string;
+        approvalMode?: string;
+        base?: boolean;
+        enabled?: boolean;
+        icon?: string;
+        displayName?: string;
+      }
+    | undefined;
+  /** Full daemon skill catalog (used to detect disabled/deleted primary base skills on existing sessions). */
+  getSkillCatalog?: () => Record<string, SkillConfig>;
+  /** Whether the daemon skill catalog has hydrated at least once for this host. */
+  isSkillsLoaded?: () => boolean;
+  /** Enabled base-skill names currently available for this session/draft, in display order. */
+  listBaseSkills?: () => string[];
+  /** Every known `base: true` skill name on this host (including disabled/other-mode) for mutual exclusion. */
+  getAllBaseSkills?: () => ReadonlySet<string>;
   /** The ACTIVE session's locked base mode: a session keeps the mode it
    * was created with, so for existing sessions the wire mode is always
    * this — never re-derived from the (possibly edited) selection.
@@ -145,19 +157,48 @@ export function createSessionOptions(opts: {
    * base-only and never appear here. */
   const [skillUsables, setSkillUsables] = createSignal<Record<string, string>>({}, { equals: recordsEqual });
 
-  function lookupSkill(name: string): { mode?: string; usable?: string; approvalMode?: string } | undefined {
-    if (opts.getSkill) return opts.getSkill(name);
-    const cached = effectiveModeSkills(undefined, false).find((m) => m.name === name);
-    return cached ? { mode: cached.mode, usable: cached.usable, approvalMode: cached.approvalMode } : undefined;
+  function lookupSkill(name: string) {
+    return opts.getSkill?.(name);
   }
 
-  /** The selection with the primary-skill invariant applied: exactly one
-   * available mode skill first (when any exists). */
-  function ensuredSelection(sel: string[]): string[] {
-    return ensureModeSkill(normalizeSkillSelection(sel), opts.listModeSkills?.() ?? MODE_SKILL_NAMES);
+  function availableBaseList(): string[] {
+    return opts.listBaseSkills?.() ?? [];
+  }
+
+  function allBaseSet(): ReadonlySet<string> {
+    if (opts.getAllBaseSkills) return opts.getAllBaseSkills();
+    return new Set(availableBaseList());
+  }
+
+  /** The selection with the single-base-skill invariant applied: at most one
+   * base skill first. On existing sessions (`preserveUnavailable: true`), a
+   * previously selected base skill that was later disabled or removed stays
+   * preserved until the user explicitly picks a replacement. */
+  function ensuredSelection(sel: string[], preserveUnavailable = Boolean(opts.getSessionId())): string[] {
+    return ensureBaseSkill(normalizeSkillSelection(sel), availableBaseList(), allBaseSet(), {
+      preserveUnavailable,
+      catalog: opts.getSkillCatalog?.(),
+      catalogLoaded: opts.isSkillsLoaded?.(),
+    });
+  }
+  /** Resolves wire mode for a selection: locked session mode wins; otherwise
+   * derive from the primary skill's daemon metadata when loaded, preserving
+   * the current `agentMode()` if the skill catalog has not hydrated yet. */
+  function deriveModeOrKeep(sel: string[]): "agentic" | "talk" {
+    const locked = opts.getLockedMode?.();
+    if (locked) return locked;
+    const first = sel[0];
+    if (first) {
+      if (lookupSkill(first)) {
+        return deriveSessionMode(sel, (n) => lookupSkill(n)?.mode);
+      }
+      return baseMode(agentMode());
+    }
+    if (opts.isSkillsLoaded?.()) return "talk";
+    return baseMode(agentMode());
   }
   /** Applies the invariant to the live selection state (draft bootstrap:
-   * a fresh draft with no mode skill picks the first available one). */
+   * a fresh draft with no base skill picks the first available one). */
   function ensureSelection() {
     return untrack(() => {
       const current = selectedSkills();
@@ -165,7 +206,7 @@ export function createSessionOptions(opts: {
       if (!arraysEqual(current, next)) {
         setSelectedSkills(next);
       }
-      const derived = deriveSessionMode(next, (n) => lookupSkill(n)?.mode);
+      const derived = deriveModeOrKeep(next);
       if (agentMode() !== derived) {
         setAgentMode(derived);
       }
@@ -185,7 +226,7 @@ export function createSessionOptions(opts: {
    * selection's lowest-priority skill. Drives draft UI (project picker
    * visibility) before anything is sent. */
   function pendingMode(): "agentic" | "talk" {
-    return opts.getLockedMode?.() ?? deriveSessionMode(ensuredSelection(selectedSkills()), (n) => lookupSkill(n)?.mode);
+    return deriveModeOrKeep(ensuredSelection(selectedSkills()));
   }
   function sessionOptions() {
     // The wire carries the mode owned HERE: a session's locked mode once
@@ -949,17 +990,25 @@ export function createSessionOptions(opts: {
         ensureSelection();
         return;
       }
-      const available = opts.listModeSkills?.() ?? MODE_SKILL_NAMES;
+      const available = availableBaseList();
       const rememberedNames = (remembered?.skills ?? [])
         .map((s) => (typeof s === "string" ? s : s?.name))
         .filter(Boolean) as string[];
       const primary =
-        rememberedNames.find((n) => isModeSkillName(n) && available.includes(n)) ??
+        rememberedNames.find((n) => available.includes(n)) ??
         (remembered?.mode
           ? available.find((n) => baseMode(lookupSkill(n)?.mode) === baseMode(remembered.mode))
-          : undefined);
+          : undefined) ??
+        available[0];
+      // Before the daemon skill catalog hydrates (`available` is empty and not
+      // loaded), keep the remembered primary provisionally so early draft edits
+      // preserve the user's saved skill; `draftSeeded` stays false so hydration
+      // reconciles it against the authoritative base skills once loaded.
+      const provisional =
+        available.length === 0 && !opts.isSkillsLoaded?.() ? rememberedNames[0] : undefined;
+      const effective = primary ?? provisional;
       setSkillUsables({});
-      setSelectedSkills(primary ? [primary] : []);
+      setSelectedSkills(effective ? [effective] : []);
       const settled = ensureSelection();
       const effectivePrimary = settled[0];
       const primaryAp = effectivePrimary ? lookupSkill(effectivePrimary)?.approvalMode : undefined;
@@ -978,7 +1027,9 @@ export function createSessionOptions(opts: {
    * diff (pure reorder) sends an empty set/unset. */
   function syncSkills(next: string[], usables?: Record<string, string>) {
     untrack(() => {
-      const skills = ensuredSelection(next);
+      const availableSet = new Set(availableBaseList());
+      const picksNewAvailableBase = next.some((n) => availableSet.has(n));
+      const skills = ensuredSelection(next, Boolean(opts.getSessionId()) && !picksNewAvailableBase);
       const prev = selectedSkills();
       const prevUsables = skillUsables();
       const targetUsables = usables ?? prevUsables;
@@ -997,13 +1048,10 @@ export function createSessionOptions(opts: {
         // true removal from the session map.
         if (!nextSet.has(name)) set[name] = { active: false, ...usableEntry(name, targetUsables[name]) };
       }
-      // Ensure mutual exclusion between base modes (build, plan, learning,
-      // talk): a mode skill the session map still knows (it has an entry,
-      // active or not, in the last snapshot) and that is not the chosen one
-      // is explicitly deactivated. Mode skills the session never had need no
-      // entry — sending {active:false} for them only bloats the map.
-      const modeSkillsList = opts.listModeSkills?.() ?? MODE_SKILL_NAMES;
-      for (const m of modeSkillsList) {
+      // Ensure mutual exclusion across ALL known base skills on the host: any
+      // other base skill present in the session map is explicitly deactivated.
+      const allBases = allBaseSet();
+      for (const m of allBases) {
         if (!nextSet.has(m) && !set[m] && m in prevUsables) {
           set[m] = { active: false, ...usableEntry(m, targetUsables[m]) };
         }

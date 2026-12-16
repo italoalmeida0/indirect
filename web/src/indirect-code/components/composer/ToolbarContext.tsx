@@ -1,63 +1,27 @@
 import { batch, createEffect, createSignal, untrack, useContext, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
+import { Skeleton } from "../../../ds/components/controls";
 import { createGlide } from "../../../ds/motion/glide";
 import { press } from "../../../ds/motion/press";
 import { attachSortable } from "../../../sortable";
 import { PluginsCtx, useComposerCtx, useModal, useSession, useUI } from "../../ctx";
 import { FloatMenu } from "../FloatMenu";
 import { MenuItem } from "../MenuItem";
+import { SkillIcon } from "../SkillIcon";
 import {
+  allBaseSkillNames,
   baseMode,
-  effectiveModeSkills,
+  effectiveBaseSkills,
+  formatSkillLabel,
+  isBaseSkill,
   isGatedSkill,
-  isModeSkillName as isModeSkill,
   originalUsable,
   pruneUnsatisfiedGatedSkills,
   skillMatchesMode,
+  splitPluginSkillName,
 } from "../../utils/modeSkills";
 import type { AccessMode } from "../../utils/settingsValidation";
-
-const SKILL_ACRONYMS: Record<string, string> = {
-  ui: "UI",
-  api: "API",
-  cli: "CLI",
-  sql: "SQL",
-  css: "CSS",
-  html: "HTML",
-  json: "JSON",
-  llm: "LLM",
-  mcp: "MCP",
-  sdk: "SDK",
-  url: "URL",
-  http: "HTTP",
-};
-
-const BUILTIN_SKILL_LABELS: Record<string, string> = {
-  generative_ui_agentic: "Generative UI",
-  generative_ui_talk: "Generative UI (Talk)",
-  generative_ui: "Generative UI",
-};
-
-function splitPluginSkillName(name: string): { namespace?: string; stem: string } {
-  const idx = name.indexOf(":");
-  if (idx <= 0 || idx >= name.length - 1) return { stem: name };
-  return { namespace: name.slice(0, idx), stem: name.slice(idx + 1) };
-}
-
-function formatSkillLabel(name: string): string {
-  if (BUILTIN_SKILL_LABELS[name]) return BUILTIN_SKILL_LABELS[name];
-  const { stem } = splitPluginSkillName(name);
-  if (!/[_-]/.test(stem)) return stem;
-  return stem
-    .split(/[_-]+/)
-    .filter(Boolean)
-    .map((part, idx) => {
-      const lower = part.toLowerCase();
-      if (SKILL_ACRONYMS[lower]) return SKILL_ACRONYMS[lower];
-      return idx === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
-    })
-    .join(" ");
-}
+import type { SkillConfig } from "../../types";
 
 function formatUsableLabel(usable: string): string {
   if (usable === "yolo") return "always";
@@ -104,13 +68,11 @@ export const ACCESS_MODE_SPECS: readonly {
   },
 ];
 
-/** The 4 mode skills form the single-choice primary selector. They render
- * from a temporary frontend cache until the daemon's official skill list
- * arrives; then the official list rules (description/mode taken from it,
- * entries that vanished or turned usable:"never" hidden). Exactly one is
- * mandatory as the primary skill (when any exists) and its mode becomes
- * the session mode the frontend sends. These never appear in the
- * additional skills list. */
+/** Enabled `base: true` skills from the daemon catalog form the mutually
+ * exclusive primary selector (ordered by daemon `order`, then label). On
+ * existing sessions, only base skills matching the session's locked base mode
+ * are offered; drafts offer all enabled base skills. Base skills never appear
+ * in the Additional skills list. */
 
 export function ToolbarContext() {
   const c = useComposerCtx();
@@ -210,40 +172,71 @@ export function ToolbarContext() {
     c.configureSession();
   }
 
-  /** The effective mode-skill list: cache before the official daemon list
-   * loads, reconciled with it afterwards. For an EXISTING session the mode
-   * is fixed at creation, so only skills of the session's own base mode
-   * are offered (a talk session never shows build/plan/learning, an
-   * agentic one never shows talk); drafts see the whole list. */
-  function modeSkills() {
-    const list = effectiveModeSkills(m.savedSkills?.() ?? {}, m.skillsLoaded?.() ?? false);
-    if (s.draftMode()) return list;
-    const base = baseMode(effectiveAgentMode());
-    return list.filter((spec) => baseMode(spec.mode) === base);
+  const savedCatalog = () => m.savedSkills?.() ?? {};
+  const skillsLoaded = () => Boolean(m.skillsLoaded?.());
+  const allBaseNames = () => allBaseSkillNames(savedCatalog());
+  const isBaseEntry = (name: string) => isBaseSkill(savedCatalog()[name]) || allBaseNames().has(name);
+
+  /** Enabled base skills for the current session/draft, purely metadata-driven. */
+  function baseSkills(): SkillConfig[] {
+    if (!skillsLoaded()) return [];
+    const locked = s.draftMode() ? undefined : baseMode(effectiveAgentMode());
+    return effectiveBaseSkills(savedCatalog(), locked);
+  }
+
+  /** On an existing session whose saved primary base skill was later disabled
+   * or deleted, surface a subtle unavailable indicator while allowing the user
+   * to switch cleanly to any enabled base skill of the same mode. */
+  function unavailablePrimary(): { name: string; label: string; reason: "Disabled" | "Removed"; icon?: string } | null {
+    if (s.draftMode() || !skillsLoaded()) return null;
+    const sel0 = effectiveSelectedSkills()[0];
+    if (!sel0) return null;
+    if (baseSkills().some((sk) => sk.name === sel0)) return null;
+    const saved = savedCatalog()[sel0];
+    if (saved) {
+      if (saved.base && saved.enabled === false) {
+        return {
+          name: sel0,
+          label: formatSkillLabel(sel0, saved, true),
+          reason: "Disabled",
+          icon: saved.icon,
+        };
+      }
+      return null;
+    }
+    if (baseSkills().length > 0) {
+      return {
+        name: sel0,
+        label: formatSkillLabel(sel0, undefined, true),
+        reason: "Removed",
+      };
+    }
+    return null;
   }
 
   /** The ASK/YOLO selector is hidden when the primary (lowest-priority)
-   * skill has approvalMode "yolo" — derived here from the effective
-   * catalog (the daemon-sent approvalMode of an existing session is the
-   * fallback for skills the catalog no longer knows). */
+   * skill has approvalMode "yolo" — derived here from the daemon catalog
+   * (with the daemon-sent session approvalMode as fallback). */
   function approvalSelectorHidden() {
     const primary = effectiveSelectedSkills()[0];
-    const saved = m.savedSkills?.() ?? {};
+    const saved = savedCatalog();
     const ap = primary
-      ? saved[primary]?.approvalMode ?? modeSkills().find((s) => s.name === primary)?.approvalMode
+      ? saved[primary]?.approvalMode ?? baseSkills().find((sk) => sk.name === primary)?.approvalMode
       : undefined;
     return ap === "yolo" || c.approvalMode?.() === "yolo";
   }
 
-  /** Chooses one of the mode skills as the session's primary skill: it goes
-   * first in the active order (lowest priority number). */
-  function chooseModeSkill(name: string) {
-    const spec = modeSkills().find((s) => s.name === name);
+  /** Chooses one of the enabled base skills as the session's primary skill: it
+   * goes first in the active order (lowest priority number) and atomically
+   * replaces any other active base skill (including disabled/removed ones). */
+  function chooseBaseSkill(name: string) {
+    const spec = baseSkills().find((sk) => sk.name === name);
     if (!spec) return;
     const mode = baseMode(spec.mode);
-    const saved = m.savedSkills?.() ?? {};
+    const saved = savedCatalog();
+    const unavail = unavailablePrimary()?.name;
     const currentSkills = isEditing() ? draftSkills() : c.selectedSkills();
-    const rest = currentSkills.filter((n) => n !== name && !isModeSkill(n));
+    const rest = currentSkills.filter((n) => n !== name && !isBaseEntry(n) && n !== unavail);
     const nextSkills = pruneUnsatisfiedGatedSkills([name, ...rest], saved);
     const nextUsables = isEditing() ? draftUsables() : undefined;
     const alreadyCommitted =
@@ -267,45 +260,50 @@ export function ToolbarContext() {
     c.configureSession();
   }
 
-  /** Additional skills = everything except the 4 mode skills and conditional
-   * gated subskills (which unlock via use_skill when their parent is active).
+  /** Additional skills = everything except `base: true` skills, an existing
+   * session's unavailable primary base skill, and conditional gated subskills.
    * Displayed order: selected (session priority order) first, then the rest by name. */
-  function additionalSkills(): [string, any][] {
-    const saved = m.savedSkills?.() ?? {};
+  function additionalSkills(): [string, SkillConfig | undefined][] {
+    const saved = savedCatalog();
     const mode = effectiveAgentMode();
-    const sel = effectiveSelectedSkills().filter((n) => !isModeSkill(n) && !isGatedSkill(saved[n]));
+    const unavail = unavailablePrimary()?.name;
+    const sel = effectiveSelectedSkills().filter(
+      (n) => !isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n]),
+    );
     const rest = Object.entries(saved)
-      .filter(([n, skill]) =>
-        !isModeSkill(n) && !isGatedSkill(skill) && skill.enabled && originalUsable(skill.usable) !== "never" && skillMatchesMode(skill, mode),
+      .filter(([_n, skill]) =>
+        !isBaseSkill(skill) && !isGatedSkill(skill) && skill.enabled !== false && originalUsable(skill.usable) !== "never" && skillMatchesMode(skill, mode),
       )
       .map(([n]) => n)
       .filter((n) => !sel.includes(n))
       .sort();
-    return [...sel, ...rest].map((n) => [n, saved[n]] as [string, any]);
+    return [...sel, ...rest].map((n) => [n, saved[n]] as [string, SkillConfig | undefined]);
   }
 
   /** Drag-to-sort of the additional list: active visible skills keep their
-   * order under the primary (mode) skill; hidden gated subskills stay
+   * order under the primary base skill; hidden gated subskills stay
    * preserved at the tail; unused rows are ignored. */
   function reorderAdditional(ids: string[]) {
-    const saved = m.savedSkills?.() ?? {};
+    const saved = savedCatalog();
+    const unavail = unavailablePrimary()?.name;
+    const isPrimary = (n: string) => isBaseEntry(n) || n === unavail;
     if (isEditing()) {
       const sel = draftSkills();
-      const primary = sel.filter(isModeSkill);
-      const hidden = sel.filter((n) => !isModeSkill(n) && isGatedSkill(saved[n]));
-      const rest = ids.filter((n) => sel.includes(n) && !isModeSkill(n) && !isGatedSkill(saved[n]));
+      const primary = sel.filter(isPrimary);
+      const hidden = sel.filter((n) => !isPrimary(n) && isGatedSkill(saved[n]));
+      const rest = ids.filter((n) => sel.includes(n) && !isPrimary(n) && !isGatedSkill(saved[n]));
       setDraftSkills([...primary, ...rest, ...hidden]);
     } else {
       const sel = c.selectedSkills();
-      const primary = sel.filter(isModeSkill);
-      const hidden = sel.filter((n) => !isModeSkill(n) && isGatedSkill(saved[n]));
-      const rest = ids.filter((n) => sel.includes(n) && !isModeSkill(n) && !isGatedSkill(saved[n]));
+      const primary = sel.filter(isPrimary);
+      const hidden = sel.filter((n) => !isPrimary(n) && isGatedSkill(saved[n]));
+      const rest = ids.filter((n) => sel.includes(n) && !isPrimary(n) && !isGatedSkill(saved[n]));
       c.syncSkills?.([...primary, ...rest, ...hidden]);
     }
   }
 
   function toggleAdditional(name: string) {
-    const saved = m.savedSkills?.() ?? {};
+    const saved = savedCatalog();
     if (isEditing()) {
       const sel = draftSkills();
       const next = sel.includes(name)
@@ -347,31 +345,49 @@ export function ToolbarContext() {
     return !v || v === "inherit" ? "ask" : v;
   }
 
-  function activeModeSkillName(): string {
+  function activeBaseSkillName(): string {
     const sel0 = effectiveSelectedSkills()[0];
-    if (sel0 && isModeSkill(sel0)) return sel0;
+    if (sel0 && baseSkills().some((sk) => sk.name === sel0)) return sel0;
+    if (unavailablePrimary()) return "";
     const base = baseMode(effectiveAgentMode());
-    return modeSkills().find((m) => baseMode(m.mode) === base)?.name ?? (base === "talk" ? "talk" : "build");
+    return baseSkills().find((sk) => baseMode(sk.mode) === base)?.name ?? baseSkills()[0]?.name ?? "";
   }
 
-  function currentModeSpec() {
-    const name = activeModeSkillName();
-    return modeSkills().find((s) => s.name === name) || modeSkills()[0];
+  function currentBaseSpec(): SkillConfig | undefined {
+    const name = activeBaseSkillName();
+    if (!name) return undefined;
+    return baseSkills().find((sk) => sk.name === name);
+  }
+
+  function currentTriggerLabel(): string {
+    const unavail = unavailablePrimary();
+    if (unavail) return unavail.label;
+    const spec = currentBaseSpec();
+    if (spec) return formatSkillLabel(spec.name, spec, true);
+    if (!skillsLoaded()) return c.agentMode() === "talk" ? "Talk" : "Mode";
+    return c.agentMode() === "talk" ? "Talk" : "Agentic";
   }
 
   function additionalCount() {
-    const saved = m.savedSkills?.() ?? {};
-    return c.selectedSkills().filter((name) => !isModeSkill(name) && !isGatedSkill(saved[name]) && saved[name]?.enabled).length;
+    const saved = savedCatalog();
+    const unavail = unavailablePrimary()?.name;
+    return c.selectedSkills().filter(
+      (name) => !isBaseEntry(name) && name !== unavail && !isGatedSkill(saved[name]) && saved[name]?.enabled !== false,
+    ).length;
   }
 
   function activeAdditionalCount() {
-    const saved = m.savedSkills?.() ?? {};
-    return effectiveSelectedSkills().filter((name) => !isModeSkill(name) && !isGatedSkill(saved[name]) && saved[name]?.enabled).length;
+    const saved = savedCatalog();
+    const unavail = unavailablePrimary()?.name;
+    return effectiveSelectedSkills().filter(
+      (name) => !isBaseEntry(name) && name !== unavail && !isGatedSkill(saved[name]) && saved[name]?.enabled !== false,
+    ).length;
   }
 
   function canReorderAdditional() {
-    const saved = m.savedSkills?.() ?? {};
-    return effectiveSelectedSkills().filter((n) => !isModeSkill(n) && !isGatedSkill(saved[n])).length >= 2;
+    const saved = savedCatalog();
+    const unavail = unavailablePrimary()?.name;
+    return effectiveSelectedSkills().filter((n) => !isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n])).length >= 2;
   }
 
   const PostureSection = () => {
@@ -382,93 +398,194 @@ export function ToolbarContext() {
       container: postureTrack,
       indicator: postureInd,
       target: () => {
-        void activeModeSkillName();
-        void modeSkills().length;
+        void activeBaseSkillName();
+        void baseSkills().length;
         return postureTrack()?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]') ?? null;
       },
     });
     const captionSpec = () => {
       const h = hoveredMode();
       if (h) {
-        const found = modeSkills().find((x) => x.name === h);
+        const found = baseSkills().find((x) => x.name === h);
         if (found) return found;
       }
-      return currentModeSpec();
+      return currentBaseSpec();
     };
+    const isGridLayout = () => baseSkills().length >= 5;
     return (
-      <Show when={modeSkills().length > 0}>
-        <div class="px-1.5 pt-1 pb-1.5">
-          <div class="flex items-center justify-between px-0.5 pb-1.5">
-            <span class="text-2xs font-medium text-fg-muted">Mode</span>
+      <Show
+        when={skillsLoaded()}
+        fallback={
+          <div class="px-1.5 pt-1 pb-1.5 space-y-1.5" aria-busy="true">
+            <div class="flex items-center justify-between px-0.5">
+              <span class="text-2xs font-medium text-fg-muted">Mode</span>
+            </div>
+            <Skeleton class="h-8 w-full rounded-lg" />
           </div>
-          <Show
-            when={modeSkills().length > 1}
-            fallback={
+        }
+      >
+        <Show when={baseSkills().length > 0 || Boolean(unavailablePrimary())}>
+          <div class="px-1.5 pt-1 pb-1.5">
+            <div class="flex items-center justify-between px-0.5 pb-1.5">
+              <span class="text-2xs font-medium text-fg-muted">Mode</span>
+              <Show when={isGridLayout()}>
+                <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                  {baseSkills().length} modes
+                </span>
+              </Show>
+            </div>
+
+            <Show when={unavailablePrimary()}>
+              {(unavail) => (
+                <div
+                  role="status"
+                  class="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[color-mix(in_oklab,var(--warning)_32%,var(--border))] bg-warning-subtle px-2.5 py-1.5 text-2xs"
+                >
+                  <span class="flex items-center gap-1.5 min-w-0 text-fg">
+                    <SkillIcon icon={unavail().icon} isBase size={13} class="text-warning shrink-0" />
+                    <span class="font-medium truncate">{unavail().label}</span>
+                    <span class="text-warning shrink-0">· {unavail().reason}</span>
+                  </span>
+                  <Show when={baseSkills().length > 0}>
+                    <span class="text-fg-muted shrink-0">Pick replacement</span>
+                  </Show>
+                </div>
+              )}
+            </Show>
+
+            <Show when={baseSkills().length === 1 && !unavailablePrimary()}>
               <div role="status" aria-label="Agent mode">
-                <For each={modeSkills()}>
+                <For each={baseSkills()}>
                   {(mode) => (
                     <div class="w-full flex items-center gap-2.5 rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 text-left cursor-default">
-                      <Iconify icon={mode.icon} size={14} class="text-accent shrink-0" />
+                      <SkillIcon icon={mode.icon} isBase size={14} class="text-accent shrink-0" />
                       <span class="flex-1 min-w-0">
                         <span class="flex items-center gap-1.5">
-                          <span class="text-xs font-medium text-fg">{mode.label}</span>
+                          <span class="text-xs font-medium text-fg">{formatSkillLabel(mode.name, mode, true)}</span>
                           <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface px-1.5 py-px text-2xs font-medium text-fg-muted">
                             <Iconify icon="lucide:lock" size={9} class="shrink-0" />
                             <span>Locked</span>
                           </span>
                         </span>
-                        <span class="block text-2xs text-fg-muted mt-0.5 leading-snug">{mode.description}</span>
+                        <Show when={mode.description}>
+                          <span class="block text-2xs text-fg-muted mt-0.5 leading-snug">{mode.description}</span>
+                        </Show>
                       </span>
                     </div>
                   )}
                 </For>
               </div>
-            }
-          >
-            <div
-              ref={setPostureTrack}
-              data-glide=""
-              role="menu"
-              aria-label="Agent mode"
-              onPointerLeave={() => setHoveredMode(null)}
-              class="ui-segmented relative flex w-full items-center p-0.5 gap-0.5"
-            >
-              <span ref={setPostureInd} class="ui-segmented-indicator" aria-hidden="true" />
-              <For each={modeSkills()}>
-                {(mode) => {
-                  const active = () => activeModeSkillName() === mode.name;
-                  return (
-                    <button
-                      type="button"
-                      ref={press}
-                      role="menuitemradio"
-                      aria-checked={active()}
-                      onPointerEnter={() => setHoveredMode(mode.name)}
-                      onFocus={() => setHoveredMode(mode.name)}
-                      onBlur={() => setHoveredMode((cur) => (cur === mode.name ? null : cur))}
-                      onClick={() => chooseModeSkill(mode.name)}
-                      class={`ui-segment flex-auto px-2 py-1 text-xs font-medium flex items-center justify-center gap-1.5 rounded-inner cursor-pointer transition-colors ${
-                        active() ? "text-fg" : "text-fg-muted hover:text-fg-secondary"
-                      }`}
-                    >
-                      <Iconify
-                        icon={mode.icon}
-                        size={13}
-                        class={active() ? "text-accent shrink-0" : "text-fg-muted shrink-0"}
-                      />
-                      <span>{mode.label}</span>
-                      <span class="sr-only">: {mode.description}</span>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
-            <div class="mt-1.5 px-0.5 flex items-start gap-1.5 text-2xs text-fg-muted min-h-[1rem]">
-              <span class="mt-1.5 h-1 w-1 rounded-full bg-accent shrink-0" aria-hidden="true" />
-              <span class="line-clamp-2 leading-snug">{captionSpec()?.description}</span>
-            </div>
-          </Show>
-        </div>
+            </Show>
+
+            <Show when={baseSkills().length >= 2 && baseSkills().length <= 4 || (baseSkills().length === 1 && Boolean(unavailablePrimary()))}>
+              <div
+                ref={setPostureTrack}
+                data-glide=""
+                role="menu"
+                aria-label="Agent mode"
+                onPointerLeave={() => setHoveredMode(null)}
+                class="ui-segmented relative flex w-full items-center p-0.5 gap-0.5"
+              >
+                <span ref={setPostureInd} class="ui-segmented-indicator" aria-hidden="true" />
+                <For each={baseSkills()}>
+                  {(mode) => {
+                    const active = () => activeBaseSkillName() === mode.name;
+                    const label = () => formatSkillLabel(mode.name, mode, true);
+                    return (
+                      <button
+                        type="button"
+                        ref={press}
+                        role="menuitemradio"
+                        aria-checked={active()}
+                        onPointerEnter={() => setHoveredMode(mode.name)}
+                        onFocus={() => setHoveredMode(mode.name)}
+                        onBlur={() => setHoveredMode((cur) => (cur === mode.name ? null : cur))}
+                        onClick={() => chooseBaseSkill(mode.name)}
+                        class={`ui-segment flex-auto min-w-0 px-2 py-1 text-xs font-medium flex items-center justify-center gap-1.5 rounded-inner cursor-pointer transition-colors ${
+                          active() ? "text-fg" : "text-fg-muted hover:text-fg-secondary"
+                        }`}
+                      >
+                        <SkillIcon
+                          icon={mode.icon}
+                          isBase
+                          size={13}
+                          class={active() ? "text-accent shrink-0" : "text-fg-muted shrink-0"}
+                        />
+                        <span class="truncate">{label()}</span>
+                        <Show when={mode.description}>
+                          <span class="sr-only">: {mode.description}</span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+              <Show when={captionSpec()?.description}>
+                <div class="mt-1.5 px-0.5 flex items-start gap-1.5 text-2xs text-fg-muted min-h-[1rem]">
+                  <span class="mt-1.5 h-1 w-1 rounded-full bg-accent shrink-0" aria-hidden="true" />
+                  <span class="line-clamp-2 leading-snug">{captionSpec()?.description}</span>
+                </div>
+              </Show>
+            </Show>
+
+            <Show when={isGridLayout()}>
+              <div
+                role="menu"
+                aria-label="Agent mode"
+                data-base-skill-grid
+                onPointerLeave={() => setHoveredMode(null)}
+                class="grid grid-cols-2 gap-1 max-h-40 overflow-y-auto overscroll-contain pr-0.5"
+              >
+                <For each={baseSkills()}>
+                  {(mode) => {
+                    const active = () => activeBaseSkillName() === mode.name;
+                    const label = () => formatSkillLabel(mode.name, mode, true);
+                    const isTalkBase = () => baseMode(mode.mode) === "talk";
+                    return (
+                      <button
+                        type="button"
+                        ref={press}
+                        role="menuitemradio"
+                        aria-checked={active()}
+                        onPointerEnter={() => setHoveredMode(mode.name)}
+                        onFocus={() => setHoveredMode(mode.name)}
+                        onBlur={() => setHoveredMode((cur) => (cur === mode.name ? null : cur))}
+                        onClick={() => chooseBaseSkill(mode.name)}
+                        class={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-xs font-medium transition-colors cursor-pointer min-w-0 ${
+                          active()
+                            ? "border-[color-mix(in_oklab,var(--accent)_35%,var(--border))] bg-accent-subtle/60 text-fg"
+                            : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
+                        }`}
+                      >
+                        <SkillIcon
+                          icon={mode.icon}
+                          isBase
+                          size={13}
+                          class={active() ? "text-accent shrink-0" : "text-fg-muted shrink-0"}
+                        />
+                        <span class="truncate flex-1 min-w-0">{label()}</span>
+                        <Show when={s.draftMode()}>
+                          <span class="shrink-0 rounded-inner border border-border bg-surface-subtle px-1 py-px text-2xs font-normal text-fg-muted">
+                            {isTalkBase() ? "Talk" : "Agentic"}
+                          </span>
+                        </Show>
+                        <Show when={mode.description}>
+                          <span class="sr-only">: {mode.description}</span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+              <Show when={captionSpec()?.description}>
+                <div class="mt-1.5 px-0.5 flex items-start gap-1.5 text-2xs text-fg-muted min-h-[1rem]">
+                  <span class="mt-1.5 h-1 w-1 rounded-full bg-accent shrink-0" aria-hidden="true" />
+                  <span class="line-clamp-2 leading-snug">{captionSpec()?.description}</span>
+                </div>
+              </Show>
+            </Show>
+          </div>
+        </Show>
       </Show>
     );
   };
@@ -482,7 +599,7 @@ export function ToolbarContext() {
               const selected = () => effectiveSelectedSkills().includes(name);
               const { namespace } = splitPluginSkillName(name);
               const pluginNs = namespace || skill?.pluginName;
-              const label = formatSkillLabel(name);
+              const label = formatSkillLabel(name, skill);
               const usableLabel = () => formatUsableLabel(shownUsable(name));
               return (
                 <li data-id={name} class="group/skill flex items-center gap-1 rounded-lg px-1 py-0.5 hover:bg-surface-muted transition-colors">
@@ -526,6 +643,11 @@ export function ToolbarContext() {
                           <Iconify icon="lucide:check" size={10} />
                         </Show>
                       </span>
+                      <SkillIcon
+                        icon={skill?.icon}
+                        size={13}
+                        class={selected() ? "text-accent shrink-0" : "text-fg-muted shrink-0"}
+                      />
                       <span class="flex-1 min-w-0">
                         <span class="flex items-center gap-1.5 min-w-0">
                           <Show when={pluginNs}>
@@ -606,13 +728,13 @@ export function ToolbarContext() {
             onClick={() => {
               applyDraft();
               c.setModeMenuOpen(false);
-              ui.openPluginsView?.();
+              ui.openPluginsView?.({ tab: "skills" });
             }}
             class="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
           >
             <span class="inline-flex items-center gap-1.5 min-w-0">
-              <Iconify icon="lucide:puzzle" size={12} class="shrink-0 text-fg-muted" />
-              <span class="truncate">Manage plugins & MCP…</span>
+              <Iconify icon="lucide:sparkles" size={12} class="shrink-0 text-fg-muted" />
+              <span class="truncate">Manage skills & plugins…</span>
             </span>
             <Show when={plugins && (plugins.errorCount() > 0 || plugins.warningCount() > 0)}>
               <span
@@ -715,8 +837,9 @@ export function ToolbarContext() {
     </div>
   );
 
-  const modeIcon = () =>
-    currentModeSpec()?.icon ?? (c.agentMode() === "talk" ? "lucide:messages-square" : "lucide:hammer");
+  const triggerIcon = () => unavailablePrimary()?.icon ?? currentBaseSpec()?.icon;
+  const triggerFallbackIcon = () =>
+    c.agentMode() === "talk" ? "lucide:message-circle" : "lucide:layers";
 
   return (
 <>
@@ -805,7 +928,7 @@ export function ToolbarContext() {
     }}
     data-menubtn
     data-rc-tip="Mode & skills"
-    aria-label={`Agent mode and skills: ${currentModeSpec()?.label ?? c.agentMode()}${additionalCount() > 0 ? ` +${additionalCount()}` : ""}`}
+    aria-label={`Agent mode and skills: ${currentTriggerLabel()}${additionalCount() > 0 ? ` +${additionalCount()}` : ""}`}
     aria-expanded={c.modeMenuOpen()}
     onClick={(e) => {
       e.stopPropagation();
@@ -819,7 +942,13 @@ export function ToolbarContext() {
         : "h-7 shrink-0 flex items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
     }
   >
-    <Iconify icon={modeIcon()} size={ui.isMobile() ? 14 : 13} class="text-accent shrink-0" />
+    <SkillIcon
+      icon={triggerIcon()}
+      isBase
+      fallback={triggerFallbackIcon()}
+      size={ui.isMobile() ? 14 : 13}
+      class={unavailablePrimary() ? "text-warning shrink-0" : "text-accent shrink-0"}
+    />
     <Show
       when={!ui.isMobile()}
       fallback={
@@ -831,8 +960,8 @@ export function ToolbarContext() {
         </Show>
       }
     >
-      <span class="capitalize whitespace-nowrap">
-        {currentModeSpec()?.label ?? c.agentMode()}
+      <span class="whitespace-nowrap">
+        {currentTriggerLabel()}
         <Show when={additionalCount() > 0}>
           <span class="font-mono text-2xs text-accent">{` +${additionalCount()}`}</span>
         </Show>
@@ -868,7 +997,7 @@ export function ToolbarContext() {
       </button>
     </div>
     <PostureSection />
-    <div class={`${modeSkills().length > 0 ? "mt-1 -mx-1.5 border-t border-border-subtle pt-1.5 px-1.5" : "pt-1"}`}>
+    <div class={`${!skillsLoaded() || baseSkills().length > 0 || Boolean(unavailablePrimary()) ? "mt-1 -mx-1.5 border-t border-border-subtle pt-1.5 px-1.5" : "pt-1"}`}>
       <div class="flex items-center justify-between px-1.5 pb-1">
         <span class="text-2xs font-medium text-fg-muted">Additional skills</span>
         <Show when={additionalSkills().length > 0}>
