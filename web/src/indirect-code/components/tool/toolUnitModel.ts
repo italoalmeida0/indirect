@@ -10,6 +10,7 @@ import {
 import { toolRowKey } from "../../utils/titles";
 import { formatDurationSecs } from "../../utils/format";
 import { extractArrivalSpillInfo, parseHumanDurationMs } from "../../utils/contextTools";
+import { isMcpToolName } from "../../utils/mcpTools";
 import { bodyWithoutFooter, stripToolEnvelopeDetailed, type FooterFact } from "../../utils/envelope";
 import type { ToolUnit } from "../../types";
 import type { TranscriptRenderCtx } from "../TranscriptBlocks";
@@ -174,11 +175,11 @@ const footer = (): FooterFact[] => {
   const showsDurationInHeader =
     Boolean(elapsed()) &&
     !isDetachedBg() &&
-    (n === "bash" || n === "exec_script" || n === "python" || n === "explore" || n.startsWith("mcp__"));
+    (n === "bash" || n === "exec_script" || n === "python" || n === "explore" || isMcpToolName(n));
   const showsSpillBanner =
     spill().spilled &&
     !bgRunning() &&
-    (n === "bash" || n === "exec_script" || n === "python" || n === "fetch_url");
+    (n === "bash" || n === "exec_script" || n === "python" || n === "fetch_url" || isMcpToolName(n));
   return facts.filter((fact) => {
     const lbl = fact.label.trim();
     if (!lbl) return false;
@@ -278,7 +279,7 @@ const sleepLabel = () => {
   return when ? `${when} · ${summary}` : summary;
 };
 const elapsed = () => {
-  if (name() !== "bash" && name() !== "exec_script" && name() !== "python" && name() !== "explore" && !name().startsWith("mcp__")) return "";
+  if (name() !== "bash" && name() !== "exec_script" && name() !== "python" && name() !== "explore" && !isMcpToolName(name())) return "";
   const details = u.result?.toolDetails as any;
   const duration =
     u.result?.toolDurationMs ??

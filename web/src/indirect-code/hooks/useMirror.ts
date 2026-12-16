@@ -2,7 +2,7 @@ import { createMemo, onCleanup } from "solid-js";
 import { createDataLayer } from "../store/sessions";
 import type { DaemonCommand } from "../daemon-protocol";
 import { projectsByActivity, compareSessions } from "../paths";
-import type { Project, SessionSummary } from "../types";
+import type { McpServerSummary, PluginSummary, Project, SessionSummary } from "../types";
 import { arePermissionRulesEqual } from "../utils/settingsValidation";
 
 function areSessionOptionsEqual(
@@ -106,7 +106,10 @@ export function areProjectsEqual(a: Project, b: Project): boolean {
     a.createdAt === b.createdAt &&
     a.protected === b.protected &&
     a.folderStatus === b.folderStatus &&
-    a.collapsed === b.collapsed
+    a.collapsed === b.collapsed &&
+    a.trustState === b.trustState &&
+    a.trusted === b.trusted &&
+    a.trustReason === b.trustReason
   );
 }
 
@@ -115,6 +118,105 @@ export function areProjectListsEqual(a: Project[], b: Project[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (!areProjectsEqual(a[i]!, b[i]!)) return false;
+  }
+  return true;
+}
+
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function arePluginsEqual(a: PluginSummary, b: PluginSummary): boolean {
+  if (a === b) return true;
+  return (
+    a.id === b.id &&
+    a.hostId === b.hostId &&
+    a.dir === b.dir &&
+    a.name === b.name &&
+    a.displayName === b.displayName &&
+    a.description === b.description &&
+    a.version === b.version &&
+    a.author === b.author &&
+    a.homepage === b.homepage &&
+    a.repository === b.repository &&
+    a.license === b.license &&
+    a.scope === b.scope &&
+    a.projectId === b.projectId &&
+    a.workspacePath === b.workspacePath &&
+    a.isBuiltin === b.isBuiltin &&
+    a.enabled === b.enabled &&
+    a.userEnabled === b.userEnabled &&
+    a.manifestDisabled === b.manifestDisabled &&
+    a.status === b.status &&
+    a.hasLogo === b.hasLogo &&
+    a.logoHash === b.logoHash &&
+    a.hasReadme === b.hasReadme &&
+    a.counts.mcps === b.counts.mcps &&
+    a.counts.skills === b.counts.skills &&
+    a.counts.rules === b.counts.rules &&
+    a.counts.hooks === b.counts.hooks &&
+    a.errorCount === b.errorCount &&
+    a.warningCount === b.warningCount &&
+    a.unsetVariableCount === b.unsetVariableCount &&
+    a.source === b.source &&
+    a.sourceRef === b.sourceRef &&
+    a.installedAt === b.installedAt &&
+    a.updatedAt === b.updatedAt &&
+    areStringArraysEqual(a.suggestedPrompts, b.suggestedPrompts) &&
+    areStringArraysEqual(a.keywords, b.keywords)
+  );
+}
+
+export function arePluginListsEqual(a: PluginSummary[], b: PluginSummary[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!arePluginsEqual(a[i]!, b[i]!)) return false;
+  }
+  return true;
+}
+
+export function areMcpServersEqual(a: McpServerSummary, b: McpServerSummary): boolean {
+  if (a === b) return true;
+  return (
+    a.id === b.id &&
+    a.hostId === b.hostId &&
+    a.name === b.name &&
+    a.transport === b.transport &&
+    a.scope === b.scope &&
+    a.pluginDir === b.pluginDir &&
+    a.pluginName === b.pluginName &&
+    a.projectId === b.projectId &&
+    a.workspacePath === b.workspacePath &&
+    a.enabled === b.enabled &&
+    a.status === b.status &&
+    a.commandSummary === b.commandSummary &&
+    a.urlHost === b.urlHost &&
+    a.toolCount === b.toolCount &&
+    a.eagerToolCount === b.eagerToolCount &&
+    a.lazyToolCount === b.lazyToolCount &&
+    a.resourceCount === b.resourceCount &&
+    a.hasInstructions === b.hasInstructions &&
+    a.hasUI === b.hasUI &&
+    a.authStatus === b.authStatus &&
+    a.oauthExpiresAt === b.oauthExpiresAt &&
+    a.unsetVariableCount === b.unsetVariableCount &&
+    a.lastError === b.lastError &&
+    a.lastConnectedAt === b.lastConnectedAt &&
+    a.timeoutSeconds === b.timeoutSeconds
+  );
+}
+
+export function areMcpServerListsEqual(a: McpServerSummary[], b: McpServerSummary[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!areMcpServersEqual(a[i]!, b[i]!)) return false;
   }
   return true;
 }
@@ -151,6 +253,24 @@ export function createMirror(opts: {
     if (!st) return null;
     return st.config.find({ hostId: opts.getHostId() }).fetch()[0] ?? null;
   });
+  const plugins = createMemo<PluginSummary[]>(() => {
+    const st = store();
+    if (!st) return [];
+    return st.plugins
+      .find({ hostId: opts.getHostId() })
+      .fetch()
+      .slice()
+      .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.dir.localeCompare(b.dir));
+  }, [], { equals: arePluginListsEqual });
+  const mcps = createMemo<McpServerSummary[]>(() => {
+    const st = store();
+    if (!st) return [];
+    return st.mcps
+      .find({ hostId: opts.getHostId() })
+      .fetch()
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }, [], { equals: areMcpServerListsEqual });
 
   function sessionsForHost(hostId: string): SessionSummary[] {
     if (!hostId) return [];
@@ -162,7 +282,7 @@ export function createMirror(opts: {
     void dataLayer.disposeAll();
   });
 
-  return { dataLayer, store, sessions, sessionsForHost, projects, configDoc };
+  return { dataLayer, store, sessions, sessionsForHost, projects, configDoc, plugins, mcps };
 }
 
 export type Mirror = ReturnType<typeof createMirror>;

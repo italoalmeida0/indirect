@@ -1,5 +1,5 @@
 import { createContext, useContext, type JSX } from "solid-js";
-import type { ChatMessage, Project, SessionSummary } from "./types";
+import type { ChatMessage, McpServerSummary, PluginSummary, PluginsRouteState, Project, SessionSummary } from "./types";
 import type { WorkspaceStatus } from "./viewTypes";
 import type { Hosts } from "./hooks/useHosts";
 import type { Relay } from "./hooks/useRelay";
@@ -17,6 +17,7 @@ import type { Settings } from "./hooks/useSettings";
 import type { Notice } from "./hooks/useNotice";
 import type { TurnNotify } from "./hooks/useTurnNotify";
 import type { PushSubscription } from "./hooks/usePushSubscription";
+import type { PluginsDomain } from "./hooks/usePlugins";
 import { contextDisplay, type GatewayModel } from "./context";
 
 /** Solid contexts for Remote Code — replace the god-object
@@ -112,6 +113,11 @@ export interface UICtxValue extends Notice {
   isMobile: () => boolean;
   historyView: () => boolean;
   setHistoryView: (v: boolean | ((p: boolean) => boolean)) => void;
+  pluginsView: () => boolean;
+  setPluginsView: (v: boolean | ((p: boolean) => boolean)) => void;
+  openPluginsView: (route?: Partial<PluginsRouteState>) => void;
+  pluginsRoute: () => PluginsRouteState;
+  setPluginsRoute: (v: PluginsRouteState | ((p: PluginsRouteState) => PluginsRouteState)) => void;
   closeSidebarOnMobile: () => void;
   closeMenus: () => void;
   verboseChat: () => boolean;
@@ -153,6 +159,7 @@ export const [TurnChangesCtx, useTurnChanges] = defineCtx<ReturnType<typeof impo
 export const [ComposerCtx, useComposerCtx] = defineCtx<ComposerCtxValue>();
 export const [QueueCtx, useQueue] = defineCtx<Queue>();
 export const [BackgroundCtx, useBackground] = defineCtx<Background>();
+export const [PluginsCtx, usePluginsCtx] = defineCtx<PluginsDomain>();
 export const [ModalCtx, useModal] = defineCtx<ModalCtxValue>();
 export const [UICtx, useUI] = defineCtx<UICtxValue>();
 
@@ -164,6 +171,7 @@ export interface RemoteCodeProviderValue {
   composer: ComposerCtxValue;
   queue: Queue;
   background: Background;
+  plugins?: PluginsDomain;
   modal: ModalCtxValue;
   ui: UICtxValue;
 }
@@ -175,15 +183,17 @@ export function RemoteCodeProvider(props: RemoteCodeProviderValue & { children: 
       <SessionCtx.Provider value={props.session}>
         <TranscriptCtx.Provider value={props.transcript}>
           <TurnChangesCtx.Provider value={props.turnChanges}>
-          <ComposerCtx.Provider value={props.composer}>
-          <QueueCtx.Provider value={props.queue}>
-          <BackgroundCtx.Provider value={props.background}>
-            <ModalCtx.Provider value={props.modal}>
-              <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
-            </ModalCtx.Provider>
-          </BackgroundCtx.Provider>
-          </QueueCtx.Provider>
-          </ComposerCtx.Provider>
+            <ComposerCtx.Provider value={props.composer}>
+              <QueueCtx.Provider value={props.queue}>
+                <BackgroundCtx.Provider value={props.background}>
+                  <PluginsCtx.Provider value={props.plugins as PluginsDomain}>
+                    <ModalCtx.Provider value={props.modal}>
+                      <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
+                    </ModalCtx.Provider>
+                  </PluginsCtx.Provider>
+                </BackgroundCtx.Provider>
+              </QueueCtx.Provider>
+            </ComposerCtx.Provider>
           </TurnChangesCtx.Provider>
         </TranscriptCtx.Provider>
       </SessionCtx.Provider>
@@ -192,4 +202,4 @@ export function RemoteCodeProvider(props: RemoteCodeProviderValue & { children: 
 }
 
 // Re-export of types used in signatures above (avoids scattered imports).
-export type { GatewayModel, SessionSummary, Project, WorkspaceStatus };
+export type { GatewayModel, SessionSummary, Project, WorkspaceStatus, PluginSummary, McpServerSummary, PluginsRouteState };

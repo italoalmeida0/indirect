@@ -1,9 +1,9 @@
-import { batch, createEffect, createSignal, untrack, For, Show } from "solid-js";
+import { batch, createEffect, createSignal, untrack, useContext, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { createGlide } from "../../../ds/motion/glide";
 import { press } from "../../../ds/motion/press";
 import { attachSortable } from "../../../sortable";
-import { useComposerCtx, useModal, useSession, useUI } from "../../ctx";
+import { PluginsCtx, useComposerCtx, useModal, useSession, useUI } from "../../ctx";
 import { FloatMenu } from "../FloatMenu";
 import { MenuItem } from "../MenuItem";
 import {
@@ -38,10 +38,17 @@ const BUILTIN_SKILL_LABELS: Record<string, string> = {
   generative_ui: "Generative UI",
 };
 
+function splitPluginSkillName(name: string): { namespace?: string; stem: string } {
+  const idx = name.indexOf(":");
+  if (idx <= 0 || idx >= name.length - 1) return { stem: name };
+  return { namespace: name.slice(0, idx), stem: name.slice(idx + 1) };
+}
+
 function formatSkillLabel(name: string): string {
   if (BUILTIN_SKILL_LABELS[name]) return BUILTIN_SKILL_LABELS[name];
-  if (!/[_-]/.test(name)) return name;
-  return name
+  const { stem } = splitPluginSkillName(name);
+  if (!/[_-]/.test(stem)) return stem;
+  return stem
     .split(/[_-]+/)
     .filter(Boolean)
     .map((part, idx) => {
@@ -110,6 +117,7 @@ export function ToolbarContext() {
   const m = useModal();
   const s = useSession();
   const ui = useUI();
+  const plugins = useContext(PluginsCtx);
 
   // Local draft state while the Mode & Skills popup is open: avoids lag/stutter
   // by deferring network sync and session re-snapshots until "Done" or close.
@@ -472,6 +480,8 @@ export function ToolbarContext() {
           <For each={additionalSkills()} fallback={<li class="px-2 py-2 text-xs text-fg-muted">No additional skills on this host.</li>}>
             {([name, skill]) => {
               const selected = () => effectiveSelectedSkills().includes(name);
+              const { namespace } = splitPluginSkillName(name);
+              const pluginNs = namespace || skill?.pluginName;
               const label = formatSkillLabel(name);
               const usableLabel = () => formatUsableLabel(shownUsable(name));
               return (
@@ -517,11 +527,21 @@ export function ToolbarContext() {
                         </Show>
                       </span>
                       <span class="flex-1 min-w-0">
-                        <span
-                          data-rc-tip={label !== name ? name : undefined}
-                          class={`text-xs block truncate ${label === name ? "font-mono" : ""} ${selected() ? "font-medium text-fg" : "text-fg-secondary"}`}
-                        >
-                          {label}
+                        <span class="flex items-center gap-1.5 min-w-0">
+                          <Show when={pluginNs}>
+                            <span
+                              data-rc-tip={`Plugin: ${skill?.pluginDisplayName || pluginNs}`}
+                              class="shrink-0 rounded-inner border border-border bg-surface-subtle px-1 py-px font-mono text-2xs text-fg-muted max-w-24 truncate"
+                            >
+                              {pluginNs}
+                            </span>
+                          </Show>
+                          <span
+                            data-rc-tip={label !== name ? name : undefined}
+                            class={`text-xs truncate ${label === name ? "font-mono" : ""} ${selected() ? "font-medium text-fg" : "text-fg-secondary"}`}
+                          >
+                            {label}
+                          </span>
                         </span>
                         <Show when={skill?.description}>
                           <span class="block text-2xs text-fg-muted leading-tight truncate mt-0.5">
@@ -576,6 +596,38 @@ export function ToolbarContext() {
               )}
             </For>
           </ul>
+        </div>
+      </Show>
+      <Show when={ui.openPluginsView}>
+        <div class="mt-1.5 -mx-1.5 border-t border-border-subtle pt-1 px-1.5">
+          <button
+            type="button"
+            ref={press}
+            onClick={() => {
+              applyDraft();
+              c.setModeMenuOpen(false);
+              ui.openPluginsView?.();
+            }}
+            class="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
+          >
+            <span class="inline-flex items-center gap-1.5 min-w-0">
+              <Iconify icon="lucide:puzzle" size={12} class="shrink-0 text-fg-muted" />
+              <span class="truncate">Manage plugins & MCP…</span>
+            </span>
+            <Show when={plugins && (plugins.errorCount() > 0 || plugins.warningCount() > 0)}>
+              <span
+                class={`inline-flex items-center gap-1 rounded-inner px-1.5 py-px text-2xs font-medium shrink-0 ${
+                  plugins!.errorCount() > 0
+                    ? "bg-danger-subtle text-danger"
+                    : "bg-warning-subtle text-warning"
+                }`}
+              >
+                {plugins!.errorCount() > 0
+                  ? `${plugins!.errorCount()} error`
+                  : `${plugins!.warningCount()} notice`}
+              </span>
+            </Show>
+          </button>
         </div>
       </Show>
     </>

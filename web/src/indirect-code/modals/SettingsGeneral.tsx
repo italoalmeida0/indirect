@@ -146,6 +146,13 @@ const PERMISSION_KIND_OPTIONS: Array<{
     icon: "lucide:wrench",
     placeholder: "e.g. fetch_url",
   },
+  {
+    value: "mcp",
+    label: "MCP tool",
+    shortLabel: "MCP",
+    icon: "lucide:plug",
+    placeholder: "e.g. github/create_issue or github/*",
+  },
 ];
 
 const COMPACT_RULER_STOPS = [50, 65, 80, 95] as const;
@@ -1174,6 +1181,23 @@ function GlobalPermissionRulesManager(props: {
               </button>
               <button
                 type="button"
+                data-rule-effect="ask"
+                aria-pressed={draftEffect() === "ask"}
+                ref={press}
+                onClick={() => {
+                  setDraftEffect("ask");
+                  setRuleFeedback("");
+                }}
+                class={`rounded-md px-2 py-1 text-2xs font-medium transition-colors cursor-pointer ${
+                  draftEffect() === "ask"
+                    ? "bg-warning-subtle text-warning border border-warning/30"
+                    : "border border-transparent text-fg-muted hover:text-fg"
+                }`}
+              >
+                Ask
+              </button>
+              <button
+                type="button"
                 data-rule-effect="deny"
                 aria-pressed={draftEffect() === "deny"}
                 ref={press}
@@ -1283,14 +1307,15 @@ function GlobalPermissionRulesManager(props: {
             {(rule) => {
               const kMeta = () => kindMetaFor(rule.kind);
               const isDeny = () => rule.effect === "deny";
+              const isAsk = () => rule.effect === "ask";
               return (
                 <div
                   data-permission-rule-row={rule.id}
                   class="px-3 py-2 border-b border-border-subtle last:border-b-0 bg-surface hover:bg-surface-subtle/60 flex items-center justify-between gap-2 min-w-0 transition-colors"
                 >
                   <div class="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
-                    <Badge tone={isDeny() ? "danger" : "success"}>
-                      {isDeny() ? "Deny" : "Allow"}
+                    <Badge tone={isDeny() ? "danger" : isAsk() ? "warning" : "success"}>
+                      {isDeny() ? "Deny" : isAsk() ? "Ask" : "Allow"}
                     </Badge>
                     <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs font-medium text-fg-secondary shrink-0">
                       <Iconify

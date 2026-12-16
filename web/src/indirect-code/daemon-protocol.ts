@@ -3,6 +3,7 @@ import type { SessionContext } from "./context";
 import type {
   AccessMode,
   ApprovalDecision,
+  ApprovalRuleScope,
   MidTurnDelivery,
   PermissionCapability,
   PermissionEffect,
@@ -13,6 +14,7 @@ import type { QueuedMessage, TodoItem } from "./viewTypes";
 export type {
   AccessMode,
   ApprovalDecision,
+  ApprovalRuleScope,
   PermissionCapability,
   PermissionEffect,
   PermissionRule,
@@ -112,13 +114,145 @@ export type DaemonCommand = CommandBase &
   | { type: "check_workspace"; requestId: string; sessionId: string; projectId?: string }
   | { type: "question_response"; sessionId: string; questionId: string; answers: string[][] }
   | { type: "convert_response"; sessionId: string; requestId: string; text?: string; error?: string }
-  | { type: "tool_approval_response"; sessionId: string; callId: string; approved: boolean; always: boolean; decision: ApprovalDecision }
+  | { type: "tool_approval_response"; sessionId: string; callId: string; approved: boolean; always: boolean; decision: ApprovalDecision; ruleScope?: ApprovalRuleScope }
   | { type: "set_todos_open"; sessionId: string; open: boolean }
   | { type: "set_project_collapsed"; projectId: string; collapsed: boolean }
   | { type: "get_turn_changes"; sessionId: string; requestId?: string }
   | { type: "daemon_update_check" }
   | { type: "daemon_update_apply" }
   | { type: "daemon_update_toggle"; enabled: boolean }
+  | {
+      type: "plugin_install";
+      requestId: string;
+      sourceType: "local" | "git" | "archive";
+      source: string;
+      scope: "global" | "workspace";
+      workspacePath?: string;
+      mode?: "copy" | "link";
+      ref?: string;
+      subpath?: string;
+      dir?: string;
+      dryRun?: boolean;
+      overwrite?: boolean;
+    }
+  | {
+      type: "plugin_set_enabled";
+      requestId: string;
+      dir: string;
+      scope: "builtin" | "global" | "workspace";
+      workspacePath?: string;
+      enabled: boolean;
+    }
+  | {
+      type: "plugin_uninstall";
+      requestId: string;
+      dir: string;
+      scope: "global" | "workspace";
+      workspacePath?: string;
+      purgeData?: boolean;
+    }
+  | {
+      type: "plugin_set_variables";
+      requestId: string;
+      dir: string;
+      scope: "builtin" | "global" | "workspace";
+      workspacePath?: string;
+      serverName?: string;
+      variables: Record<string, string | null>;
+      enableAfter?: boolean;
+    }
+  | {
+      type: "plugin_validate";
+      requestId: string;
+      dir: string;
+      scope: "builtin" | "global" | "workspace";
+      workspacePath?: string;
+    }
+  | {
+      type: "plugin_refresh";
+      requestId: string;
+      workspacePath?: string;
+    }
+  | {
+      type: "get_plugin_detail";
+      requestId: string;
+      dir: string;
+      scope: "builtin" | "global" | "workspace";
+      workspacePath?: string;
+    }
+  | {
+      type: "get_plugin_logo";
+      requestId: string;
+      dir: string;
+      scope: "builtin" | "global" | "workspace";
+      workspacePath?: string;
+    }
+  | {
+      type: "set_workspace_trust";
+      requestId: string;
+      projectId?: string;
+      path?: string;
+      trusted: boolean;
+    }
+  | {
+      type: "mcp_upsert_server";
+      requestId: string;
+      scope: "global" | "workspace";
+      workspacePath?: string;
+      serverName: string;
+      config: Record<string, unknown>;
+      secrets?: Record<string, string | null>;
+    }
+  | {
+      type: "mcp_remove_server";
+      requestId: string;
+      scope: "global" | "workspace";
+      workspacePath?: string;
+      serverName: string;
+    }
+  | {
+      type: "mcp_set_enabled";
+      requestId: string;
+      serverId: string;
+      enabled: boolean;
+    }
+  | {
+      type: "mcp_update_tool_policy";
+      requestId: string;
+      serverId: string;
+      enabledTools?: string[];
+      disabledTools?: string[];
+      tools?: Record<string, { eager?: boolean; background?: "off" | "always" }>;
+    }
+  | {
+      type: "mcp_refresh_server";
+      requestId: string;
+      serverId?: string;
+    }
+  | {
+      type: "get_mcp_server_detail";
+      requestId: string;
+      serverId: string;
+    }
+  | {
+      type: "mcp_oauth_start";
+      requestId: string;
+      serverId: string;
+    }
+  | {
+      type: "mcp_oauth_complete";
+      requestId: string;
+      serverId: string;
+      state: string;
+      code?: string;
+      error?: string;
+      errorDescription?: string;
+    }
+  | {
+      type: "mcp_oauth_signout";
+      requestId: string;
+      serverId: string;
+    }
     | {
         type: "update_config";
         expectedRevision?: string;
@@ -208,6 +342,7 @@ export type DaemonEvent = EventBase &
         risk?: "low" | "medium" | "high";
         accessMode?: "ask" | "auto";
         proposedRule?: PermissionRule;
+        alternateRule?: PermissionRule;
         canAllowSession?: boolean;
         canAllowAlways?: boolean;
       }
@@ -229,6 +364,15 @@ export type DaemonEvent = EventBase &
     | { type: "edit_message_result"; sessionId?: string; hostId?: string; ok?: boolean; error?: string }
     | { type: "bg_task_registered"; sessionId?: string; jobId?: string; kind?: string; label?: string; command?: string; startedAt?: number }
     | { type: "bg_task_finished"; sessionId?: string; jobId?: string; status?: string; exitCode?: number }
+    | { type: "plugin_install_result"; requestId?: string; ok?: boolean; dir?: string; plugin?: WireRecord; findings?: WireRecord[]; error?: string }
+    | { type: "plugin_action_result"; requestId?: string; action?: string; ok?: boolean; dir?: string; findings?: WireRecord[]; error?: string }
+    | { type: "plugin_validation_result"; requestId?: string; dir?: string; ok?: boolean; findings?: WireRecord[]; error?: string }
+    | { type: "plugin_detail"; requestId?: string; dir?: string; scope?: string; detail?: WireRecord; error?: string }
+    | { type: "plugin_logo_data"; requestId?: string; dir?: string; scope?: string; mediaType?: string; data?: string; sha256?: string; error?: string }
+    | { type: "workspace_trust_updated"; requestId?: string; ok?: boolean; projectId?: string; path?: string; trusted?: boolean; trustState?: string; error?: string }
+    | { type: "mcp_action_result"; requestId?: string; action?: string; serverId?: string; ok?: boolean; error?: string }
+    | { type: "mcp_server_detail"; requestId?: string; serverId?: string; detail?: WireRecord; error?: string }
+    | { type: "mcp_oauth_authorize"; requestId?: string; serverId?: string; authorizeUrl?: string; state?: string; expiresAt?: number; error?: string }
     | { type: "error"; id?: number; requestId?: string; sessionId?: string; message?: string; replyTo?: string }
   );
 

@@ -6,6 +6,7 @@ import { ToolEditBodies } from "./ToolEditBodies";
 import { ToolSearchBodies } from "./ToolSearchBodies";
 import { ToolQuestionBodies } from "./ToolQuestionBodies";
 import { ToolWidgetBodies } from "./ToolWidgetBodies";
+import { ToolMcpBodies } from "./ToolMcpBodies";
 import type { ToolPartProps } from "./toolUnitModel";
 
 /** Tools whose body is wrapped prose/cards rather than unwrapped horizontal code/terminal output. */
@@ -51,6 +52,7 @@ export function ToolBody(props: ToolPartProps) {
         <ToolContextBodies {...props} />
         <ToolQuestionBodies {...props} />
         <ToolWidgetBodies {...props} />
+        <ToolMcpBodies {...props} />
         <ToolFooter facts={props.m.footer()} />
       </div>
     </div>

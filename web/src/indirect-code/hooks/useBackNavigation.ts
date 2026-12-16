@@ -35,6 +35,8 @@ export interface NavProjectionState {
   updating: boolean;
   sidebarOpen: boolean;
   historyView: boolean;
+  pluginsView?: boolean;
+  pluginsDetailOpen?: boolean;
   selectionMode: boolean;
   renamingId: string | null;
   editingMsgIdx: number | null;
@@ -44,6 +46,8 @@ export interface NavProjectionState {
   showNewProjectModal: boolean;
   folderNavDepth: number;
   showPairModal: boolean;
+  showEditMcpModal?: boolean;
+  showPluginFolderModal?: boolean;
   hasPreviewFile: boolean;
   showPreviewSlicer: boolean;
   hasChoiceModal: boolean;
@@ -74,6 +78,9 @@ export interface NavLayerActions {
   closeSidebar: () => void;
   closeHistoryView: () => void;
   openHistoryView: () => void;
+  closePluginsView?: () => void;
+  openPluginsView?: () => void;
+  closePluginsDetail?: () => void;
   exitSelectionMode: () => void;
   cancelRename: () => void;
   cancelEditMsg: () => void;
@@ -84,6 +91,8 @@ export interface NavLayerActions {
   closeNewProjectModal: () => void;
   stepBackNewProjectFolder: () => void;
   closePairModal: () => void;
+  closeEditMcpModal?: () => void;
+  closePluginFolderModal?: () => void;
   closePreviewModal: () => void;
   closePreviewSlicer: () => void;
   cancelChoiceModal: () => void;
@@ -185,13 +194,25 @@ export function projectNavLayers(
     });
   }
 
-  // 2. Full-pane Conversation History view.
+  // 2. Full-pane Conversation History or Plugins view.
   if (state.historyView) {
     stack.push({
       key: "history-view",
       pop: () => actions.closeHistoryView(),
       restore: () => actions.openHistoryView(),
     });
+  } else if (state.pluginsView && actions.closePluginsView) {
+    stack.push({
+      key: "plugins-view",
+      pop: () => actions.closePluginsView!(),
+      ...(actions.openPluginsView ? { restore: () => actions.openPluginsView!() } : {}),
+    });
+    if (state.pluginsDetailOpen && actions.closePluginsDetail) {
+      stack.push({
+        key: "plugins-detail",
+        pop: () => actions.closePluginsDetail!(),
+      });
+    }
   }
 
   // 3. In-page transient modes.
@@ -252,6 +273,18 @@ export function projectNavLayers(
     stack.push({
       key: "modal:pair",
       pop: () => actions.closePairModal(),
+    });
+  }
+  if (state.showEditMcpModal && actions.closeEditMcpModal) {
+    stack.push({
+      key: "modal:edit-mcp",
+      pop: () => actions.closeEditMcpModal!(),
+    });
+  }
+  if (state.showPluginFolderModal && actions.closePluginFolderModal) {
+    stack.push({
+      key: "modal:plugin-folder",
+      pop: () => actions.closePluginFolderModal!(),
     });
   }
   if (state.hasPreviewFile) {
@@ -500,6 +533,10 @@ export function createBackNavigation(opts: BackNavigationOptions) {
     }
     if (key === "history-view") {
       opts.actions.openHistoryView();
+      return true;
+    }
+    if (key === "plugins-view" && opts.actions.openPluginsView) {
+      opts.actions.openPluginsView();
       return true;
     }
     if (key === "modal:settings") {

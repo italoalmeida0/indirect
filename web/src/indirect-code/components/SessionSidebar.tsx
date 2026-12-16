@@ -68,6 +68,7 @@ export interface SessionRowCtx {
   toggleSessionSelect: (id: string) => void;
   selectSession: (id: string) => void;
   setHistoryView: (v: boolean) => void;
+  setPluginsView?: (v: boolean) => void;
   closeSidebarOnMobile: () => void;
   togglePin: (id: string, e: MouseEvent) => void;
   deleteSession: (id: string, e: MouseEvent) => void;
@@ -208,6 +209,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
         // Second click of a desktop double-click should not trigger a duplicate navigation right before inline rename.
         if (e.detail >= 2 && !isOverlay()) return;
         ctx.setHistoryView(false);
+        ctx.setPluginsView?.(false);
         ctx.selectSession(s.id);
         ctx.closeSidebarOnMobile();
       }}
@@ -222,6 +224,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
             return;
           }
           ctx.setHistoryView(false);
+          ctx.setPluginsView?.(false);
           ctx.selectSession(s.id);
           ctx.closeSidebarOnMobile();
         }

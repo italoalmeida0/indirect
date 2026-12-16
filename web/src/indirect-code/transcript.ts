@@ -2,6 +2,7 @@ import type { ChatMessage, ContentBlock, RenderBlock, ToolUnit, TurnBalloon, Tur
 import { formatDurationSecs } from "./utils/format";
 import { displayToolArgs, withoutContinueNudges, withoutTodoActivity } from "./live";
 import { parseExploreView, parseSessionHistoryView } from "./utils/contextTools";
+import { isMcpToolName, parseMcpCallMeta } from "./utils/mcpTools";
 import { bodyWithoutFooter, stripToolEnvelopeDetailed } from "./utils/envelope";
 import { extractTodoItems, resolveWidgetId } from "./utils/tools";
 
@@ -880,8 +881,54 @@ export function toolSummary(u: ToolUnit): ToolSummary {
   const args = displayToolArgs(u.call?.toolArgs);
   const res = u.result?.toolResult || "";
   const details = u.result?.toolDetails as any;
-  if (name.startsWith("mcp__")) {
-    return { icon: "lucide:plug", verb: "MCP", target: name.slice(5).replace(/_[a-f0-9]{12}$/, "").replaceAll("__", " / "), stat: u.result ? (u.result.isError ? "Failed" : "Complete") : undefined };
+  if (isMcpToolName(name)) {
+    const meta = parseMcpCallMeta(name, args, details);
+    if (meta.kind === "list_resources") {
+      return {
+        icon: "lucide:folder-search",
+        verb: u.result ? "Listed resources" : "Listing resources",
+        target: meta.serverName || "MCP server",
+        stat:
+          u.result?.isError
+            ? "Failed"
+            : typeof meta.resourceCount === "number"
+              ? `${meta.resourceCount} ${meta.resourceCount === 1 ? "resource" : "resources"}`
+              : undefined,
+      };
+    }
+    if (meta.kind === "read_resource") {
+      const target = meta.uri
+        ? meta.serverName
+          ? `${meta.serverName} · ${meta.uri}`
+          : meta.uri
+        : meta.serverName || "resource";
+      return {
+        icon: "lucide:file-code",
+        verb: u.result ? "Read resource" : "Reading resource",
+        target: target.length > 90 ? target.slice(0, 90) + "…" : target,
+        stat: u.result?.isError ? "Failed" : undefined,
+      };
+    }
+    if (meta.kind === "tool_schema") {
+      const target = meta.remoteToolName
+        ? `${meta.serverName || "mcp"} / ${meta.remoteToolName}`
+        : meta.serverName || "MCP schema";
+      return {
+        icon: "lucide:plug",
+        verb: u.result ? "Inspected MCP" : "Inspecting MCP",
+        target,
+        stat: u.result?.isError ? "Failed" : undefined,
+      };
+    }
+    const target = meta.remoteToolName
+      ? `${meta.serverName || "mcp"} / ${meta.remoteToolName}`
+      : meta.serverName || name;
+    return {
+      icon: "lucide:plug",
+      verb: u.result ? "MCP" : "Calling MCP",
+      target: target.length > 90 ? target.slice(0, 90) + "…" : target,
+      stat: u.result ? (u.result.isError ? "Failed" : details?.spilled ? "saved to file" : undefined) : undefined,
+    };
   }
   switch (name) {
     case "question": {

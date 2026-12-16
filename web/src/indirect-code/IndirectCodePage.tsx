@@ -10,7 +10,7 @@ import {
   useContext,
   type JSX,
 } from "solid-js";
-import { useUI, useHost, useSession, TranscriptCtx } from "./ctx";
+import { useUI, useHost, useSession, TranscriptCtx, PluginsCtx } from "./ctx";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { Icon as Iconify } from "../components/icon";
 import { IndirectBrand } from "./components/IndirectBrand";
@@ -36,11 +36,13 @@ import { closeTopFullscreenWidget, hasFullscreenWidget } from "./components/gene
 import { createBackNavigation } from "./hooks/useBackNavigation";
 import { sharedBlobUrlCache } from "./utils/blobUrlCache";
 import { SettingsModal } from "./modals/SettingsModal";
+import { EditMcpServerModal } from "./modals/EditMcpServerModal";
 import {
   RemoteCodeProvider,
   type ComposerCtxValue, type HostCtxValue, type ModalCtxValue,
   type SessionCtxValue, type TranscriptCtxValue, type UICtxValue,
 } from "./ctx";
+import type { PluginScope, PluginsRouteState } from "./types";
 import { parseDaemonMessage, type DaemonMessage } from "./daemon-protocol";
 import { createNotice } from "./hooks/useNotice";
 import { createTurnNotify } from "./hooks/useTurnNotify";
@@ -62,6 +64,7 @@ import { createProjects } from "./hooks/useProjects";
 import { createWorkspace } from "./hooks/useWorkspace";
 import { createHosts } from "./hooks/useHosts";
 import { createSettings } from "./hooks/useSettings";
+import { createPlugins } from "./hooks/usePlugins";
 import { createSessionAttention, type LiveSessionAttentionOverlay } from "./hooks/useSessionAttention";
 import { createActivePresence } from "./utils/activePresence";
 import { normalizeAttentionKind } from "./store/sessions";
@@ -102,12 +105,15 @@ function WorkspaceHeader() {
   const ui = useUI();
   const session = useSession();
   const transcript = useContext(TranscriptCtx);
+  const plugins = useContext(PluginsCtx);
   const shortcutLabel = isApplePlatform() ? "⌘K" : "Ctrl+K";
   const isHistory = () => Boolean(ui.historyView?.());
+  const isPlugins = () => Boolean(ui.pluginsView?.());
   const title = () => isHistory() ? "Conversation history"
+    : isPlugins() ? "Plugins"
     : session.draftMode() ? "New conversation" : session.activeSession()?.title || "Conversation";
-  const project = () => (!isHistory() ? session.currentProject?.() : null);
-  const running = () => !isHistory() && !session.draftMode() && transcript?.sessionStatus?.() === "running";
+  const project = () => (!isHistory() && !isPlugins() ? session.currentProject?.() : null);
+  const running = () => !isHistory() && !isPlugins() && !session.draftMode() && transcript?.sessionStatus?.() === "running";
   return (
     <header class="rc-workspace-header rc-window-header shrink-0 border-b border-border bg-background">
       <div class="rc-window-content flex h-full min-w-0 items-center gap-2">
@@ -127,7 +133,10 @@ function WorkspaceHeader() {
           <Show when={isHistory()}>
             <Iconify icon="lucide:history" size={13} class="shrink-0 text-fg-muted" />
           </Show>
-          <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() ? "text-fg-muted" : "font-medium text-fg"}`}>
+          <Show when={isPlugins()}>
+            <Iconify icon="lucide:puzzle" size={13} class="shrink-0 text-fg-muted" />
+          </Show>
+          <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() && !isPlugins() ? "text-fg-muted" : "font-medium text-fg"}`}>
             {title()}
           </span>
           <Show when={running()}>
@@ -148,6 +157,27 @@ function WorkspaceHeader() {
               aria-label="Conversation history"
             >
               <Iconify icon="lucide:history" size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (isPlugins()) ui.setPluginsView?.(false);
+                else ui.openPluginsView?.();
+              }}
+              class={`ui-icon-button relative h-7 w-7 rounded-lg ${isPlugins() ? "bg-surface-muted text-fg" : "text-fg-muted hover:bg-surface-muted hover:text-fg"}`}
+              data-rc-tip={plugins && plugins.attentionTone() !== "none" ? `Plugins (${plugins.attentionLabel()})` : "Plugins"}
+              data-rc-tip-placement="bottom"
+              aria-label="Plugins"
+            >
+              <Iconify icon="lucide:puzzle" size={14} />
+              <Show when={plugins && (plugins.attentionTone() === "danger" || plugins.attentionTone() === "warning")}>
+                <span
+                  aria-hidden="true"
+                  class={`pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 rounded-full ring-2 ring-background ${
+                    plugins!.attentionTone() === "danger" ? "bg-danger" : "bg-warning"
+                  }`}
+                />
+              </Show>
             </button>
             <button
               type="button"
@@ -540,6 +570,7 @@ export default function IndirectCodePage() {
       setActiveModel: (v: string) => options.setActiveModel(v),
       setEffort: (v: string) => options.setEffort(v),
       setModeMenuOpen: (open: boolean) => options.setModeMenuOpen(open),
+      openPluginsView: (route?: Partial<PluginsRouteState>) => openPluginsView(route),
     },
     onClearConversation: () => startNewConversation(),
     onBeginConversation: () => beginConversationWith(),
@@ -563,18 +594,22 @@ export default function IndirectCodePage() {
     else setSidebarOpen(!isMobile());
   });
 
-  const [historyView, setHistoryViewSignal] = createSignal(false);
+  const [mainView, setMainViewSignal] = createSignal<"chat" | "history" | "plugins">("chat");
+  const [pluginsRoute, setPluginsRoute] = createSignal<PluginsRouteState>({ tab: "plugins" });
+  const historyView = () => mainView() === "history";
+  const pluginsView = () => mainView() === "plugins";
+  const pluginsDetailOpen = () => Boolean(pluginsRoute().pluginDir || pluginsRoute().mcpServerId);
   let previousActiveElement: HTMLElement | null = null;
-  function setHistoryView(v: boolean | ((p: boolean) => boolean)) {
-    const next = typeof v === "function" ? v(historyView()) : v;
-    if (next) {
+  function setMainView(next: "chat" | "history" | "plugins") {
+    const prev = mainView();
+    if (next !== "chat") {
       if (overlaySidebar()) setSidebarOpen(false);
     }
-    if (next && !historyView()) {
+    if (next !== "chat" && prev === "chat") {
       if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
         previousActiveElement = document.activeElement;
       }
-    } else if (!next && historyView()) {
+    } else if (next === "chat" && prev !== "chat") {
       const el = previousActiveElement;
       previousActiveElement = null;
       queueMicrotask(() => {
@@ -586,8 +621,47 @@ export default function IndirectCodePage() {
         }
       });
     }
-    setHistoryViewSignal(next);
+    setMainViewSignal(next);
   }
+  function setHistoryView(v: boolean | ((p: boolean) => boolean)) {
+    const next = typeof v === "function" ? v(historyView()) : v;
+    setMainView(next ? "history" : mainView() === "history" ? "chat" : mainView());
+  }
+  function setPluginsView(v: boolean | ((p: boolean) => boolean)) {
+    const next = typeof v === "function" ? v(pluginsView()) : v;
+    if (!next && mainView() === "plugins") {
+      setMainView("chat");
+    } else if (next) {
+      setMainView("plugins");
+    }
+  }
+  function openPluginsView(route?: Partial<PluginsRouteState>) {
+    closeMenus();
+    if (route) {
+      setPluginsRoute((prev) => ({
+        ...prev,
+        ...route,
+        tab: route.tab ?? (route.mcpServerId ? "mcps" : route.addKind ? "add" : prev.tab),
+      }));
+    }
+    setMainView("plugins");
+  }
+  function closePluginsDetail() {
+    setPluginsRoute((prev) => ({
+      tab: prev.tab,
+      ...(prev.addKind ? { addKind: prev.addKind } : {}),
+    }));
+  }
+
+  const plugins = createPlugins({
+    send: (payload) => relay.send(payload),
+    isOpen: () => relay.wsOpen(),
+    isHostOnline,
+    getHostId: () => hosts.activeHostId(),
+    plugins: () => mirror.plugins(),
+    mcps: () => mirror.mcps(),
+    toast: notice.toast,
+  });
 
   const [liveSessionAttention, setLiveSessionAttention] = createSignal<LiveSessionAttentionOverlay | null>(null);
   const isActiveHostUpdating = () => {
@@ -606,6 +680,7 @@ export default function IndirectCodePage() {
     activeSession,
     draftMode,
     historyView,
+    pluginsView,
     updating: isActiveHostUpdating,
     isMobile,
     overlaySidebar,
@@ -670,6 +745,7 @@ export default function IndirectCodePage() {
   const isSessionViewBlocked = () =>
     draftMode() ||
     historyView() ||
+    pluginsView() ||
     isActiveHostUpdating() ||
     (overlaySidebar() && sidebarOpen());
 
@@ -802,7 +878,7 @@ export default function IndirectCodePage() {
     }
   });
   createEffect(() => {
-    if (historyView() || workspace.workspaceBlocked()) {
+    if (historyView() || pluginsView() || workspace.workspaceBlocked()) {
       untrack(() => {
         if (voice.isActive()) voice.cancel();
         else voice.clearReveal();
@@ -892,6 +968,7 @@ export default function IndirectCodePage() {
   // --- Session orchestration (composes the domains) ---
   function selectSession(id: string, messageIdx?: number) {
     if (creatingSession()) return;
+    if (mainView() !== "chat") setMainView("chat");
     if (activeSessionId() === id && !draftMode()) {
       closeMenus();
       if (typeof messageIdx === "number") {
@@ -949,7 +1026,7 @@ export default function IndirectCodePage() {
     }
     setLiveSessionAttention(null);
     setDraftMode(true);
-    setHistoryView(false);
+    setMainView("chat");
     setActiveSessionId("");
     try {
       const hid = hosts.activeHostId();
@@ -1079,6 +1156,7 @@ export default function IndirectCodePage() {
       transcript.noteForkAndResendResult({ ...msg, ok: false });
     }
     if (settings.handleSettingsMessage(msg)) return;
+    if (plugins.handleMessage(msg)) return;
     if ((msg as { type?: string }).type === "system_notice") {
       const sn = msg as { text?: unknown; message?: unknown; level?: unknown };
       const text =
@@ -1589,6 +1667,31 @@ export default function IndirectCodePage() {
     void Promise.allSettled([loadGatewayModels(), hosts.loadHosts()]).then(() => {
       if (!relay.isDisposed() && hosts.hosts().length === 0) modals.generatePairingToken({ silent: true });
     });
+    // Optional deep-link into Plugins view (#/code?view=plugins&tab=mcps&server=<id>&plugin=<dir>).
+    try {
+      const rawHash = location.hash || "";
+      const qIdx = rawHash.indexOf("?");
+      if (qIdx >= 0) {
+        const params = new URLSearchParams(rawHash.slice(qIdx + 1));
+        if (params.get("view") === "plugins") {
+          const tabParam = params.get("tab");
+          const tab: PluginsRouteState["tab"] =
+            tabParam === "mcps" || tabParam === "add" ? tabParam : "plugins";
+          const serverId = params.get("server") || undefined;
+          const pluginDir = params.get("plugin") || undefined;
+          const scopeParam = params.get("scope");
+          const pluginScope: PluginScope | undefined =
+            scopeParam === "builtin" || scopeParam === "global" || scopeParam === "workspace"
+              ? scopeParam
+              : undefined;
+          openPluginsView({
+            tab: serverId ? "mcps" : tab,
+            ...(serverId ? { mcpServerId: serverId } : {}),
+            ...(pluginDir ? { pluginDir, pluginScope: pluginScope ?? "global" } : {}),
+          });
+        }
+      }
+    } catch {}
     // Sidebar starts closed on mobile or narrow (<768px) viewports.
     if (overlaySidebar()) setSidebarOpen(false);
     // The html.mobile flag (web/index.html) tracks resize/orientationchange
@@ -1685,6 +1788,12 @@ export default function IndirectCodePage() {
           setHistoryView(false);
           return;
         }
+        if (pluginsView()) {
+          e.preventDefault();
+          if (pluginsDetailOpen()) closePluginsDetail();
+          else setPluginsView(false);
+          return;
+        }
         closeMenus();
       }
     };
@@ -1716,6 +1825,8 @@ export default function IndirectCodePage() {
         transcript.resetForSession();
         transcript.resetCaches();
         background.reset();
+        plugins.reset();
+        closePluginsDetail();
         sharedBlobUrlCache.clear();
         setLiveSessionAttention(null);
         setActiveSessionId("");
@@ -1906,6 +2017,8 @@ export default function IndirectCodePage() {
       updating: isActiveHostUpdating(),
       sidebarOpen: sidebarOpen(),
       historyView: historyView(),
+      pluginsView: pluginsView(),
+      pluginsDetailOpen: pluginsDetailOpen(),
       selectionMode: projects.selectionMode(),
       renamingId: projects.renamingId(),
       editingMsgIdx: transcript.editingMsgIdx(),
@@ -1915,6 +2028,8 @@ export default function IndirectCodePage() {
       showNewProjectModal: projects.showNewProjectModal(),
       folderNavDepth: projects.folderNavStack().length,
       showPairModal: modals.showPairModal(),
+      showEditMcpModal: plugins.editingMcpServer() !== null,
+      showPluginFolderModal: plugins.showPluginFolderModal(),
       hasPreviewFile: review.previewFile() !== null,
       showPreviewSlicer:
         review.previewFile() !== null &&
@@ -1947,6 +2062,9 @@ export default function IndirectCodePage() {
       closeSidebar: () => setSidebarOpen(false),
       closeHistoryView: () => setHistoryView(false),
       openHistoryView: () => setHistoryView(true),
+      closePluginsView: () => setPluginsView(false),
+      openPluginsView: () => openPluginsView(),
+      closePluginsDetail: () => closePluginsDetail(),
       exitSelectionMode: () => projects.exitSelectionMode(),
       cancelRename: () => projects.setRenamingId(null),
       cancelEditMsg: () => transcript.cancelEditMsg(),
@@ -1974,6 +2092,8 @@ export default function IndirectCodePage() {
         projects.stepBackFolder();
       },
       closePairModal: () => modals.setShowPairModal(false),
+      closeEditMcpModal: () => plugins.closeEditMcpModal(),
+      closePluginFolderModal: () => plugins.closePluginFolderBrowser(),
       closePreviewModal: () => review.setPreviewFile(null),
       closePreviewSlicer: () => review.setShowTruncateInput(false),
       cancelChoiceModal: () => modals.choiceState()?.resolve(null),
@@ -2112,6 +2232,11 @@ export default function IndirectCodePage() {
     isMobile,
     historyView,
     setHistoryView,
+    pluginsView,
+    setPluginsView,
+    openPluginsView,
+    pluginsRoute,
+    setPluginsRoute,
     closeSidebarOnMobile,
     closeMenus,
     verboseChat,
@@ -2145,6 +2270,7 @@ export default function IndirectCodePage() {
       composer={composerValue}
       queue={queue}
       background={background}
+      plugins={plugins}
       modal={modalValue}
       ui={uiValue}
     >
@@ -2166,6 +2292,7 @@ export default function IndirectCodePage() {
       <ConfirmModal />
       <PairModal />
       <SettingsModal />
+      <EditMcpServerModal />
       <UpdateFreezeOverlay />
     </WorkspaceShell>
     </RemoteCodeProvider>

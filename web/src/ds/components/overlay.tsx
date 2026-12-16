@@ -31,6 +31,12 @@ const OFFSCREEN = { left: "translateX(-100%)", right: "translateX(100%)", bottom
 export function Drawer(props: DrawerProps) {
   const side = () => props.side ?? "left";
   let scrim: HTMLDivElement | undefined;
+  let anchorEl: HTMLSpanElement | undefined;
+  const readDensity = () =>
+    anchorEl?.closest?.("[data-density]")?.getAttribute("data-density") ??
+    (typeof document !== "undefined" ? document.querySelector(".rc-app-shell[data-density]")?.getAttribute("data-density") : null) ??
+    undefined;
+  const [inheritedDensity, setInheritedDensity] = createSignal<string | undefined>(undefined);
   const presence = createPresence(() => props.open, {
     enter: (panel, reversing) => {
       if (scrim) animate(scrim, { opacity: "1" }, tween.enter, reversing ? undefined : { from: { opacity: "0" } });
@@ -48,6 +54,10 @@ export function Drawer(props: DrawerProps) {
   });
 
   const [panelEl, setPanelEl] = createSignal<HTMLDivElement>();
+
+  createEffect(() => {
+    if (presence.present()) setInheritedDensity(readDensity());
+  });
 
   createEffect(() => {
     const panel = panelEl();
@@ -101,26 +111,34 @@ export function Drawer(props: DrawerProps) {
     : `inset-y-0 ${side() === "left" ? "left-0 rounded-r-[var(--radius-panel)]" : "right-0 rounded-l-[var(--radius-panel)]"} w-[min(85vw,22rem)]`;
 
   return (
-    <Show when={presence.present()}>
-      <Portal>
-        <div class={`fixed inset-0 ${props.open ? "" : "pointer-events-none"}`} style={{ "z-index": "var(--z-drawer)" }} data-state={presence.state()}>
-          <div ref={scrim} class="ui-dialog-scrim" aria-hidden="true" onClick={() => { if (props.open) props.onClose(); }} />
+    <>
+      <span ref={(el) => { anchorEl = el; }} class="hidden" aria-hidden="true" />
+      <Show when={presence.present()}>
+        <Portal>
           <div
-            ref={setup}
-            role="dialog"
-            aria-modal="true"
-            aria-label={props.label}
-            tabIndex={-1}
-            class={`fixed flex flex-col overflow-hidden border border-border bg-surface-raised shadow-floating outline-none touch-pan-y ${position()} ${props.class ?? ""}`}
+            class={`fixed inset-0 ${props.open ? "" : "pointer-events-none"}`}
+            data-density={inheritedDensity() ?? readDensity()}
+            style={{ "z-index": "var(--z-drawer)" }}
+            data-state={presence.state()}
           >
-            <Show when={side() === "bottom"}>
-              <div class="mx-auto mt-2 mb-1 h-1 w-9 shrink-0 rounded-pill bg-border-strong" aria-hidden="true" />
-            </Show>
-            {props.children}
+            <div ref={scrim} class="ui-dialog-scrim" aria-hidden="true" onClick={() => { if (props.open) props.onClose(); }} />
+            <div
+              ref={setup}
+              role="dialog"
+              aria-modal="true"
+              aria-label={props.label}
+              tabIndex={-1}
+              class={`fixed flex flex-col overflow-hidden border border-border bg-surface-raised shadow-floating outline-none touch-pan-y ${position()} ${props.class ?? ""}`}
+            >
+              <Show when={side() === "bottom"}>
+                <div class="mx-auto mt-2 mb-1 h-1 w-9 shrink-0 rounded-pill bg-border-strong" aria-hidden="true" />
+              </Show>
+              {props.children}
+            </div>
           </div>
-        </div>
-      </Portal>
-    </Show>
+        </Portal>
+      </Show>
+    </>
   );
 }
 

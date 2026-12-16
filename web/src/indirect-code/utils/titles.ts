@@ -1,4 +1,5 @@
 import type { ToolUnit } from "../types";
+import { isMcpToolName } from "./mcpTools";
 
 export function groupTitle(cat: "explore" | "command", units: ToolUnit[]): string {
   if (cat === "command") {
@@ -48,7 +49,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const finishes = count("finish_entire_request");
   const historyLookups = count("session_history");
   const explorations = count("explore");
-  const mcp = names.filter((n) => n.startsWith("mcp__")).length;
+  const mcp = names.filter((n) => isMcpToolName(n)).length;
 
   const accounted =
     files +
