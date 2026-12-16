@@ -670,7 +670,7 @@ export function relayDispositionCacheSize(): number {
   return lastDisposition.size;
 }
 
-/** Large transcript-carrying events compress 5-10x; small status
+/** Large transcript, snapshot, and detail events compress 5-10x; small status
  *  signals skip it (deflate overhead exceeds the savings). Exported for
  *  the whitelist contract test (test/relay-regression.test.ts). */
 export function shouldCompressRelayEvent(parsed: unknown): boolean {
@@ -679,7 +679,10 @@ export function shouldCompressRelayEvent(parsed: unknown): boolean {
     t === "session_data" ||
     t === "session_content" ||
     t === "agent_event" ||
-    t === "turn_file_changes"
+    t === "turn_file_changes" ||
+    t === "pull-response" ||
+    t === "plugin_detail" ||
+    t === "mcp_server_detail"
   );
 }
 

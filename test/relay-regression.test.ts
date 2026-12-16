@@ -5,16 +5,20 @@ import { shouldCompressRelayEvent, relayFrameSessionId } from "../server/routes/
 // session-id extraction. Both are pure (exported test seams).
 
 describe("Bug 64 — compression whitelist matches the real frame types", () => {
-  test("turn_file_changes compresses (was missing) and file_balloon does not (phantom)", () => {
-    // Real balloon-carrying frames from the daemon:
+  test("large payload frames compress and phantom/small signals do not", () => {
+    // Real transcript, snapshot, and plugin/MCP detail frames from the daemon:
     expect(shouldCompressRelayEvent({ type: "turn_file_changes" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "session_data" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "session_content" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "agent_event" })).toBe(true);
+    expect(shouldCompressRelayEvent({ type: "pull-response" })).toBe(true);
+    expect(shouldCompressRelayEvent({ type: "plugin_detail" })).toBe(true);
+    expect(shouldCompressRelayEvent({ type: "mcp_server_detail" })).toBe(true);
     // file_balloon exists nowhere else in the repo (phantom type).
     expect(shouldCompressRelayEvent({ type: "file_balloon" })).toBe(false);
-    // Small status signals stay uncompressed.
+    // Small status and invalidation signals stay uncompressed.
     expect(shouldCompressRelayEvent({ type: "session_status" })).toBe(false);
+    expect(shouldCompressRelayEvent({ type: "change" })).toBe(false);
   });
 
   test("non-record input is not compressed", () => {

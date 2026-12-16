@@ -3,8 +3,9 @@ import { requireAuth } from "../auth";
 import { insertPreparedKey, markKeyRevoked, prepareKey } from "../keys";
 import { decryptSecret, randomToken, sha256Hex } from "../crypto";
 import { dropKeyLimiter } from "../ratelimit";
-import { ApiError, err, json, readJsonBody } from "../http";
+import { ApiError, err, hasControlCharacters, json, readJsonBody } from "../http";
 import { GATEWAY_SECRET, PUBLIC_URL } from "../config";
+import { isBlockedAddress, isIPv4Literal } from "../safe-fetch";
 import { closeDaemonSocket, disconnectDaemonSocket, isHostOnline, isHostUpdating } from "./relay";
 import { publicModelEntry, routerSnapshot } from "../models";
 import { allowedModels, modelAllowed } from "../model-policy";
@@ -13,18 +14,250 @@ import { requireKeyProject } from "../projects";
 
 /**
  * Indirect Code REST endpoints:
- *  - GET    /api/indirect-code/models         -> gateway model metadata (daemon token)
- *  - POST   /api/indirect-code/pair           -> generate a temporary pairing token + connect URL
- *  - POST   /api/indirect-code/connect/:token -> daemon handshake (exchanges pairing token for persistent host credentials + API key)
- *  - GET    /api/indirect-code/hosts          -> list user's registered indirect-code hosts
- *  - DELETE /api/indirect-code/hosts/:id      -> disconnect host (revokes daemon access & dedicated API key)
+ *  - GET    /api/indirect-code/mcp/oauth/callback             -> stateless MCP OAuth popup callback (public)
+ *  - GET    /api/indirect-code/mcp/oauth/client-metadata.json -> stateless MCP OAuth CIMD metadata (public HTTPS only)
+ *  - GET    /api/indirect-code/models                         -> gateway model metadata (daemon token)
+ *  - POST   /api/indirect-code/pair                           -> generate a temporary pairing token + connect URL
+ *  - POST   /api/indirect-code/connect/:token                 -> daemon handshake (exchanges pairing token for persistent host credentials + API key)
+ *  - GET    /api/indirect-code/hosts                          -> list user's registered indirect-code hosts
+ *  - DELETE /api/indirect-code/hosts/:id                      -> disconnect host (revokes daemon access & dedicated API key)
  */
+
+function cspSha256(content: string): string {
+  return new Bun.CryptoHasher("sha256").update(content).digest("base64");
+}
+
+const MCP_OAUTH_CALLBACK_STYLE = String.raw`
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+.card {
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, CanvasText 15%, transparent);
+  background: color-mix(in srgb, Canvas 96%, CanvasText 4%);
+}
+h1 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.detail {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  opacity: 0.78;
+  word-break: break-word;
+}
+.detail.error {
+  opacity: 1;
+  color: #c62828;
+}
+@media (prefers-color-scheme: dark) {
+  .detail.error {
+    color: #ef9a9a;
+  }
+}
+`.trim();
+
+const MCP_OAUTH_CALLBACK_SCRIPT = String.raw`
+(function () {
+  const titleEl = document.getElementById("title");
+  const detailEl = document.getElementById("detail");
+  function cleanText(value, maxLen) {
+    if (!value) return "";
+    return String(value)
+      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, maxLen);
+  }
+  function setStatus(title, detail, isError) {
+    if (titleEl) titleEl.textContent = title;
+    if (detailEl) {
+      detailEl.textContent = detail;
+      detailEl.className = isError ? "detail error" : "detail";
+    }
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get("code") || undefined;
+  const state = params.get("state") || "";
+  const error = params.get("error") || undefined;
+  const errorDescription = params.get("error_description") || undefined;
+
+  try {
+    window.history.replaceState(null, "", window.location.pathname);
+  } catch (_) {}
+
+  const payload = {
+    type: "mcp_oauth_callback",
+    state,
+    code,
+    error,
+    errorDescription,
+  };
+
+  if (code || error || state) {
+    if (typeof BroadcastChannel === "function") {
+      try {
+        const channel = new BroadcastChannel("indirect-mcp-oauth");
+        channel.postMessage(payload);
+        channel.close();
+      } catch (_) {}
+    }
+    try {
+      if (
+        window.opener &&
+        window.opener !== window &&
+        typeof window.opener.postMessage === "function" &&
+        window.location.origin &&
+        window.location.origin !== "null"
+      ) {
+        window.opener.postMessage(payload, window.location.origin);
+      }
+    } catch (_) {}
+  }
+
+  if (error) {
+    const safeError = cleanText(error, 120);
+    const safeDesc = cleanText(errorDescription, 240);
+    const msg = safeDesc ? safeError + ": " + safeDesc : safeError;
+    setStatus(
+      "Authentication failed",
+      (msg || "Authorization was denied") + " — you can close this window.",
+      true,
+    );
+    return;
+  }
+
+  if (!code) {
+    setStatus(
+      "Authentication incomplete",
+      "No authorization code was received — you can close this window.",
+      true,
+    );
+    return;
+  }
+
+  setStatus(
+    "Authentication complete — you can close this window",
+    "You can return to Indirect Code now.",
+    false,
+  );
+  window.setTimeout(function () {
+    try {
+      window.close();
+    } catch (_) {}
+  }, 100);
+})();
+`.trim();
+
+const MCP_OAUTH_CALLBACK_CSP = [
+  "default-src 'none'",
+  `script-src 'sha256-${cspSha256(MCP_OAUTH_CALLBACK_SCRIPT)}'`,
+  `style-src 'sha256-${cspSha256(MCP_OAUTH_CALLBACK_STYLE)}'`,
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+const MCP_OAUTH_CALLBACK_HTML =
+  "<!doctype html>\n" +
+  '<html lang="en">\n' +
+  "<head>\n" +
+  '  <meta charset="utf-8">\n' +
+  '  <meta name="viewport" content="width=device-width, initial-scale=1">\n' +
+  '  <meta name="referrer" content="no-referrer">\n' +
+  "  <title>Indirect Code — Authentication</title>\n" +
+  `  <style>${MCP_OAUTH_CALLBACK_STYLE}</style>\n` +
+  "</head>\n" +
+  "<body>\n" +
+  '  <main class="card" role="status" aria-live="polite">\n' +
+  '    <h1 id="title">Completing authentication…</h1>\n' +
+  '    <p id="detail" class="detail">Returning to Indirect Code…</p>\n' +
+  '    <noscript><p class="detail error">JavaScript is required to complete authentication.</p></noscript>\n' +
+  "  </main>\n" +
+  `  <script>${MCP_OAUTH_CALLBACK_SCRIPT}</script>\n` +
+  "</body>\n" +
+  "</html>\n";
+
+function resolvePublicCimdOrigin(rawPublicUrl: string): string | null {
+  const trimmed = rawPublicUrl.trim();
+  if (!trimmed || hasControlCharacters(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+  if (parsed.pathname !== "/" && parsed.pathname !== "") return null;
+  const host = parsed.hostname;
+  if (!host || isBlockedAddress(host)) return null;
+  const bare = host.replace(/^\[|\]$/g, "").split("%")[0]!.replace(/\.+$/, "");
+  if (!bare || (!isIPv4Literal(bare) && !bare.includes(":") && !bare.includes("."))) return null;
+  return parsed.origin;
+}
+
+const MCP_OAUTH_CIMD_ORIGIN = resolvePublicCimdOrigin(PUBLIC_URL);
 
 export async function handleIndirectCodeRestRoute(
   path: string,
   req: Request,
   _url: URL,
 ): Promise<Response | null> {
+  // Stateless public MCP OAuth popup callback: never reflects query params into
+  // HTML; the inline script scrubs the URL and hands off via BroadcastChannel.
+  if (path === "/api/indirect-code/mcp/oauth/callback" && req.method === "GET") {
+    return new Response(MCP_OAUTH_CALLBACK_HTML, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+        "Content-Security-Policy": MCP_OAUTH_CALLBACK_CSP,
+      },
+    });
+  }
+
+  // Stateless MCP OAuth Client ID Metadata Document (CIMD): served only when
+  // PUBLIC_URL is a valid public, non-loopback https:// origin.
+  if (path === "/api/indirect-code/mcp/oauth/client-metadata.json" && req.method === "GET") {
+    if (!MCP_OAUTH_CIMD_ORIGIN) {
+      return err(404, "MCP OAuth client metadata requires a public HTTPS PUBLIC_URL", req);
+    }
+    const res = json(
+      {
+        client_id: `${MCP_OAUTH_CIMD_ORIGIN}/api/indirect-code/mcp/oauth/client-metadata.json`,
+        client_name: "Indirect Code",
+        client_uri: MCP_OAUTH_CIMD_ORIGIN,
+        redirect_uris: [`${MCP_OAUTH_CIMD_ORIGIN}/api/indirect-code/mcp/oauth/callback`],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      },
+      { req },
+    );
+    res.headers.set("Cache-Control", "public, max-age=3600");
+    return res;
+  }
   // The daemon reads the configured registry even in passthrough mode.
   // /v1/models may proxy an upstream catalog with different limits.
   if (path === "/api/indirect-code/models" && req.method === "GET") {
