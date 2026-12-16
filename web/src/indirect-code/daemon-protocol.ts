@@ -262,6 +262,46 @@ export type DaemonCommand = CommandBase &
       requestId: string;
       serverId: string;
     }
+  | {
+      type: "skill_validate";
+      requestId: string;
+      stem: string;
+      source: string;
+      previousStem?: string;
+    }
+  | {
+      type: "skill_upsert";
+      requestId: string;
+      stem: string;
+      source: string;
+      createOnly?: boolean;
+      previousStem?: string;
+      enabled?: boolean;
+    }
+  | {
+      type: "skill_delete";
+      requestId: string;
+      name?: string;
+      stem?: string;
+    }
+  | {
+      type: "skill_set_enabled";
+      requestId: string;
+      name: string;
+      enabled: boolean;
+    }
+  | {
+      type: "skill_set_plugin_enabled_all";
+      requestId: string;
+      pluginDir: string;
+      enabled: boolean;
+    }
+  | {
+      type: "get_skill_detail";
+      requestId: string;
+      name?: string;
+      stem?: string;
+    }
     | {
         type: "update_config";
         expectedRevision?: string;
@@ -382,6 +422,9 @@ export type DaemonEvent = EventBase &
     | { type: "mcp_action_result"; requestId?: string; action?: string; serverId?: string; ok?: boolean; error?: string }
     | { type: "mcp_server_detail"; requestId?: string; serverId?: string; detail?: WireRecord; error?: string }
     | { type: "mcp_oauth_authorize"; requestId?: string; serverId?: string; authorizeUrl?: string; state?: string; expiresAt?: number; error?: string }
+    | { type: "skill_validation_result"; requestId?: string; ok?: boolean; stem?: string; errors?: string[]; warnings?: string[]; skill?: WireRecord }
+    | { type: "skill_action_result"; requestId?: string; action?: string; name?: string; stem?: string; pluginDir?: string; enabled?: boolean; ok?: boolean; warnings?: string[]; error?: string; errors?: string[] }
+    | { type: "skill_detail"; requestId?: string; name?: string; stem?: string; detail?: WireRecord; error?: string }
     | { type: "error"; id?: number; requestId?: string; sessionId?: string; message?: string; replyTo?: string }
   );
 

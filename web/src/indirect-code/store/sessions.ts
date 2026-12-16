@@ -17,7 +17,7 @@ import solidReactivityAdapter from "@signaldb/solid";
 import createIndexedDBAdapter from "@signaldb/indexeddb";
 import { SyncManager } from "@signaldb/sync";
 import type { DaemonCommand, DaemonMessage, PullCommand, PullWireMessage } from "../daemon-protocol";
-import type { WorkspaceTrustState } from "../types";
+import type { SkillFileErrorEntry, SkillTemplateEntry, WorkspaceTrustState } from "../types";
 import {
   normalizeAccessMode,
   normalizePermissionRules,
@@ -190,6 +190,10 @@ export interface RcConfig {
   skills?: Record<string, any>;
   /** Skill files the daemon could not load (one message per file). */
   skillErrors?: string[];
+  /** Structured per-file load errors for standalone custom skills. */
+  skillFileErrors?: SkillFileErrorEntry[];
+  /** Base-only (usable:"never") skill templates available for JS imports. */
+  skillTemplates?: SkillTemplateEntry[];
   name?: string;
 }
 
@@ -581,6 +585,50 @@ export function createDataLayer(opts: {
     };
   }
 
+  function normalizeSkillFileErrors(raw: unknown): SkillFileErrorEntry[] {
+    if (!Array.isArray(raw)) return [];
+    const out: SkillFileErrorEntry[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const stem = typeof r.stem === "string" ? r.stem.trim() : "";
+      const file = typeof r.file === "string" ? r.file.trim() : "";
+      const error = typeof r.error === "string" ? r.error.trim() : "";
+      if (!stem && !file) continue;
+      out.push({
+        stem: stem || file.replace(/^skills\//, "").replace(/\.js$/i, ""),
+        file: file || `${stem}.js`,
+        source: "global",
+        editable: r.editable !== false,
+        deletable: r.deletable !== false,
+        error: error || "Skill file failed to load",
+      });
+    }
+    return out;
+  }
+
+  function normalizeSkillTemplates(raw: unknown): SkillTemplateEntry[] {
+    if (!Array.isArray(raw)) return [];
+    const out: SkillTemplateEntry[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const stem = typeof r.stem === "string" ? r.stem.trim() : "";
+      const name = typeof r.name === "string" ? r.name.trim() : stem;
+      if (!stem && !name) continue;
+      out.push({
+        stem: stem || name,
+        name: name || stem,
+        description: typeof r.description === "string" ? r.description : "",
+        ...(typeof r.mode === "string" && r.mode ? { mode: r.mode } : {}),
+        source: r.source === "builtin" ? "builtin" : "global",
+        editable: Boolean(r.editable),
+        deletable: Boolean(r.deletable),
+      });
+    }
+    return out;
+  }
+
   function normalizeConfig(c: any, hostId: string): RcConfig {
     return {
       id: c.id || "daemon",
@@ -591,6 +639,8 @@ export function createDataLayer(opts: {
       mcpServers: c.mcpServers ?? c.mcp_servers ?? {},
       skills: c.skills ?? {},
       skillErrors: Array.isArray(c.skillErrors) ? c.skillErrors.filter((e: unknown) => typeof e === "string") : [],
+      skillFileErrors: normalizeSkillFileErrors(c.skillFileErrors ?? c.skill_file_errors),
+      skillTemplates: normalizeSkillTemplates(c.skillTemplates ?? c.skill_templates),
       name: c.name,
     };
   }

@@ -38,6 +38,7 @@ import { createBackNavigation } from "./hooks/useBackNavigation";
 import { sharedBlobUrlCache } from "./utils/blobUrlCache";
 import { SettingsModal } from "./modals/SettingsModal";
 import { EditMcpServerModal } from "./modals/EditMcpServerModal";
+import { EditSkillModal } from "./modals/EditSkillModal";
 import {
   RemoteCodeProvider,
   type ComposerCtxValue, type HostCtxValue, type ModalCtxValue,
@@ -69,7 +70,7 @@ import { createPlugins } from "./hooks/usePlugins";
 import { createSessionAttention, type LiveSessionAttentionOverlay } from "./hooks/useSessionAttention";
 import { createActivePresence } from "./utils/activePresence";
 import { normalizeAttentionKind } from "./store/sessions";
-import { baseMode, effectiveModeSkills } from "./utils/modeSkills";
+import { allBaseSkillNames, baseMode, effectiveBaseSkills } from "./utils/modeSkills";
 import { createVoiceController } from "./voice/useVoice";
 import { VoiceProvider } from "./voice/VoiceContext";
 
@@ -504,6 +505,16 @@ export default function IndirectCodePage() {
     toast: notice.toast,
   });
 
+  const settings = createSettings({
+    send: (payload) => relay.send(payload),
+    isOpen: () => relay.wsOpen(),
+    isHostOnline,
+    toast: notice.toast,
+    getConfigDoc: () => mirror.configDoc(),
+    getHostId: () => hosts.activeHostId(),
+    refreshConfig: () => mirror.dataLayer.storeFor(hosts.activeHostId()).syncAll(),
+  });
+
   /** An existing session's mode is FIXED (the mode it was created with):
    * the wire must always carry it, and the mode picker only offers skills
    * of that same base mode. Undefined in draft, where the primary skill
@@ -515,19 +526,24 @@ export default function IndirectCodePage() {
   const options = createSessionOptions({
     send: (payload) => relay.send(payload),
     getSessionId: () => activeSessionId(),
-    // Catalog lookups run lazily (settings is created below): the official
-    // daemon skill list wins; the 4-skill cache answers before it loads.
     getSkill: (name) => {
       const real = settings.savedSkills()[name];
-      if (real) return { mode: real.mode, usable: real.usable, approvalMode: real.approvalMode };
-      const cached = effectiveModeSkills(undefined, false).find((m) => m.name === name);
-      return cached ? { mode: cached.mode, usable: cached.usable, approvalMode: cached.approvalMode } : undefined;
+      if (!real) return undefined;
+      return {
+        mode: real.mode,
+        usable: real.usable,
+        approvalMode: real.approvalMode,
+        base: real.base,
+        enabled: real.enabled,
+        icon: real.icon,
+        displayName: real.displayName,
+      };
     },
-    listModeSkills: () => {
-      const list = effectiveModeSkills(settings.savedSkills(), settings.skillsLoaded());
-      const locked = lockedSessionMode();
-      return (locked ? list.filter((m) => baseMode(m.mode) === locked) : list).map((m) => m.name);
-    },
+    getSkillCatalog: () => settings.savedSkills(),
+    isSkillsLoaded: () => settings.skillsLoaded(),
+    listBaseSkills: () =>
+      effectiveBaseSkills(settings.savedSkills(), lockedSessionMode()).map((sk) => sk.name),
+    getAllBaseSkills: () => allBaseSkillNames(settings.savedSkills()),
     getLockedMode: () => lockedSessionMode(),
     getMirrorSession: (sid) => mirror.sessions().find((x) => x.id === sid),
     getSavedSelection: () => mirror.configDoc()?.lastSelection,
@@ -609,8 +625,10 @@ export default function IndirectCodePage() {
   const [pluginsRoute, setPluginsRoute] = createSignal<PluginsRouteState>({ tab: "plugins" });
   const historyView = () => mainView() === "history";
   const pluginsView = () => mainView() === "plugins";
-  const pluginsDetailOpen = () => Boolean(pluginsRoute().pluginDir || pluginsRoute().mcpServerId);
-  const pluginsMcpDrillOpen = () => Boolean(pluginsRoute().mcpServerId && pluginsRoute().backToPlugin);
+  const pluginsDetailOpen = () =>
+    Boolean(pluginsRoute().pluginDir || pluginsRoute().mcpServerId || pluginsRoute().skillName || pluginsRoute().skillStem);
+  const pluginsMcpDrillOpen = () =>
+    Boolean((pluginsRoute().mcpServerId || pluginsRoute().skillName || pluginsRoute().skillStem) && pluginsRoute().backToPlugin);
   let previousActiveElement: HTMLElement | null = null;
   function setMainView(next: "chat" | "history" | "plugins") {
     const prev = mainView();
@@ -650,7 +668,15 @@ export default function IndirectCodePage() {
   function openPluginsView(route?: Partial<PluginsRouteState>) {
     closeMenus();
     setPluginsRoute((prev) => {
-      const nextTab = route?.tab ?? (route?.mcpServerId ? "mcps" : route?.addKind ? "add" : prev.tab);
+      const nextTab =
+        route?.tab ??
+        (route?.mcpServerId
+          ? "mcps"
+          : route?.skillName || route?.skillStem
+            ? "skills"
+            : route?.addKind
+              ? "add"
+              : prev.tab);
       const nextAddKind = route?.addKind ?? (nextTab === "add" ? prev.addKind : undefined);
       return {
         tab: nextTab,
@@ -659,6 +685,8 @@ export default function IndirectCodePage() {
         ...(route?.pluginScope !== undefined ? { pluginScope: route.pluginScope } : {}),
         ...(route?.pluginWorkspacePath !== undefined ? { pluginWorkspacePath: route.pluginWorkspacePath } : {}),
         ...(route?.mcpServerId !== undefined ? { mcpServerId: route.mcpServerId } : {}),
+        ...(route?.skillName !== undefined ? { skillName: route.skillName } : {}),
+        ...(route?.skillStem !== undefined ? { skillStem: route.skillStem } : {}),
         ...(route?.backToPlugin !== undefined ? { backToPlugin: route.backToPlugin } : {}),
         ...(route?.scrollToVariables !== undefined ? { scrollToVariables: route.scrollToVariables } : {}),
       };
@@ -693,6 +721,11 @@ export default function IndirectCodePage() {
     getHostId: () => hosts.activeHostId(),
     plugins: () => mirror.plugins(),
     mcps: () => mirror.mcps(),
+    skills: () => settings.savedSkills(),
+    skillErrors: () => settings.skillErrors(),
+    skillFileErrors: () => settings.skillFileErrors(),
+    skillTemplates: () => settings.skillTemplates(),
+    refreshConfig: () => mirror.dataLayer.storeFor(hosts.activeHostId()).syncAll(),
     toast: notice.toast,
   });
 
@@ -763,16 +796,6 @@ export default function IndirectCodePage() {
   });
   transcript.setWorkspaceSink(workspace.setWorkspace);
 
-  const settings = createSettings({
-    send: (payload) => relay.send(payload),
-    isOpen: () => relay.wsOpen(),
-    isHostOnline,
-    toast: notice.toast,
-    getConfigDoc: () => mirror.configDoc(),
-    getHostId: () => hosts.activeHostId(),
-    refreshConfig: () => mirror.dataLayer.storeFor(hosts.activeHostId()).syncAll(),
-  });
-
   // Turn-end notifications (Camada A: tab open). Fed BEFORE the
   // active-host filter below so turns on any host/session notify.
   const isSessionViewBlocked = () =>
@@ -786,6 +809,7 @@ export default function IndirectCodePage() {
     hosts: () => hosts.hosts(),
     sessions: () => mirror.sessions(),
     sessionsForHost: (hid) => mirror.sessionsForHost(hid),
+    lookupSkill: (name) => settings.savedSkills()[name],
     toast: notice.toast,
     activeHostId: () => hosts.activeHostId(),
     activeSessionId: () => (isSessionViewBlocked() ? "" : activeSessionId()),
@@ -2015,6 +2039,8 @@ export default function IndirectCodePage() {
     const catalog = gatewayModels();
     const saved = mirror.configDoc()?.lastSelection;
     void resolveDefaultAccess(mirror.configDoc()?.settings);
+    void settings.skillsLoaded();
+    void settings.savedSkills();
     const selection = options.reconcileSavedSelection(saved);
     if (activeSessionId()) return;
     untrack(() => {
@@ -2078,6 +2104,7 @@ export default function IndirectCodePage() {
       folderNavDepth: projects.folderNavStack().length,
       showPairModal: modals.showPairModal(),
       showEditMcpModal: plugins.editingMcpServer() !== null,
+      showEditSkillModal: plugins.editingSkill() !== null,
       showPluginFolderModal: plugins.showPluginFolderModal(),
       hasPreviewFile: review.previewFile() !== null,
       showPreviewSlicer:
@@ -2143,6 +2170,7 @@ export default function IndirectCodePage() {
       },
       closePairModal: () => modals.setShowPairModal(false),
       closeEditMcpModal: () => plugins.closeEditMcpModal(),
+      closeEditSkillModal: () => plugins.closeEditSkillModal(),
       closePluginFolderModal: () => plugins.closePluginFolderBrowser(),
       closePreviewModal: () => review.setPreviewFile(null),
       closePreviewSlicer: () => review.setShowTruncateInput(false),
@@ -2343,6 +2371,7 @@ export default function IndirectCodePage() {
       <PairModal />
       <SettingsModal />
       <EditMcpServerModal />
+      <EditSkillModal />
       <UpdateFreezeOverlay />
     </WorkspaceShell>
     </RemoteCodeProvider>

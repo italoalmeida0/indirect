@@ -7,7 +7,7 @@ import {
   on,
   onCleanup,
 } from "solid-js";
-import type { AgentSettings, SkillConfig } from "../types";
+import type { AgentSettings, SkillConfig, SkillFileErrorEntry, SkillTemplateEntry } from "../types";
 import type { RcConfig } from "../store/sessions";
 import {
   arePermissionRulesEqual,
@@ -88,14 +88,20 @@ export function createSettings(opts: {
     () => configDoc()?.skills || {},
   );
   /** Whether the daemon's OFFICIAL skill list has been received for this
-   * host (config mirror present and skills field populated). Before that, the
-   * mode picker renders its temporary 4-skill cache; afterwards the official
-   * list rules. */
+   * host (config mirror present and skills field populated). */
   const skillsLoaded = () => configDoc()?.skills != null;
   /** Skill files the daemon failed to load (hand-edited modules with a
    * syntax or schema error). The daemon watches its skills directory, so
    * this list — like savedSkills — refreshes on its own after an edit. */
   const skillErrors = createMemo<string[]>(() => configDoc()?.skillErrors ?? []);
+  /** Structured per-file load errors for standalone user skill files. */
+  const skillFileErrors = createMemo<SkillFileErrorEntry[]>(
+    () => configDoc()?.skillFileErrors ?? [],
+  );
+  /** Base-only (`usable: "never"`) skill templates available for JS imports. */
+  const skillTemplates = createMemo<SkillTemplateEntry[]>(
+    () => configDoc()?.skillTemplates ?? [],
+  );
   function readMirrorSettings(doc: RcConfig | null): AgentSettings {
     const s = doc?.settings || {};
     const defaultAccess = resolveDefaultAccess(s);
@@ -358,6 +364,8 @@ export function createSettings(opts: {
     savedSkills,
     skillsLoaded,
     skillErrors,
+    skillFileErrors,
+    skillTemplates,
     openSettings,
     cancelSettings,
     reloadSettings,

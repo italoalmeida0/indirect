@@ -8,6 +8,7 @@ import { usePluginsCtx, useSession, useUI } from "../../ctx";
 import type { PluginInstallOutcome } from "../../hooks/usePlugins";
 import type { ValidationFinding } from "../../types";
 import { McpServerEditorForm } from "./McpServerEditorForm";
+import { SkillEditorForm } from "./SkillEditorForm";
 
 type InstallSourceType = "local" | "git" | "archive";
 
@@ -79,7 +80,7 @@ export function AddPluginsTab(props: { hostOnline: () => boolean }) {
   const hasWorkspace = () => Boolean(currentProject() && !currentProject()!.protected);
 
   const addKind = () => ui.pluginsRoute().addKind ?? "plugin";
-  const setAddKind = (next: "plugin" | "mcp") => {
+  const setAddKind = (next: "plugin" | "mcp" | "skill") => {
     ui.setPluginsRoute((prev) => ({ ...prev, tab: "add", addKind: next }));
   };
 
@@ -166,13 +167,13 @@ export function AddPluginsTab(props: { hostOnline: () => boolean }) {
           options={[
             { value: "plugin" as const, label: "Install plugin" },
             { value: "mcp" as const, label: "Add MCP server" },
+            { value: "skill" as const, label: "Create skill" },
           ]}
         />
       </div>
 
-      <Show
-        when={addKind() === "plugin"}
-        fallback={
+      <Switch>
+        <Match when={addKind() === "mcp"}>
           <div class="rounded-panel border border-border bg-surface p-4 sm:p-5">
             <div class="mb-4">
               <h3 class="text-sm font-medium text-fg">Add standalone MCP server</h3>
@@ -192,8 +193,30 @@ export function AddPluginsTab(props: { hostOnline: () => boolean }) {
               }}
             />
           </div>
-        }
-      >
+        </Match>
+        <Match when={addKind() === "skill"}>
+          <div class="rounded-panel border border-border bg-surface p-4 sm:p-5">
+            <div class="mb-4">
+              <h3 class="text-sm font-medium text-fg">Create custom skill</h3>
+              <p class="mt-0.5 text-xs text-fg-muted">
+                Author a custom base mode or stackable add-on JavaScript skill module.
+              </p>
+            </div>
+            <SkillEditorForm
+              mode="create"
+              hostOnline={props.hostOnline}
+              onSaved={(savedName, savedStem) => {
+                ui.setPluginsRoute((prev) => ({
+                  tab: "skills",
+                  ...(prev.addKind ? { addKind: prev.addKind } : {}),
+                  skillName: savedName,
+                  skillStem: savedStem,
+                }));
+              }}
+            />
+          </div>
+        </Match>
+        <Match when={addKind() === "plugin"}>
         <div class="rounded-panel border border-border bg-surface p-4 sm:p-5 space-y-4">
           <div>
             <h3 class="text-sm font-medium text-fg">Install native Indirect Code plugin</h3>
@@ -428,7 +451,8 @@ export function AddPluginsTab(props: { hostOnline: () => boolean }) {
             </Button>
           </div>
         </div>
-      </Show>
+        </Match>
+      </Switch>
     </div>
   );
 }

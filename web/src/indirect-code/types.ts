@@ -194,6 +194,28 @@ export interface SkillConfig {
   description: string;
   body: string;
   enabled: boolean;
+  /** True when this skill is a mutually exclusive base/mode skill. */
+  base?: boolean;
+  /** Iconify icon identifier (e.g. "lucide:hammer"). */
+  icon?: string;
+  /** File stem (e.g. "build" for build.js). */
+  stem?: string;
+  /** Optional human-friendly display label. */
+  displayName?: string;
+  /** Optional display order (positive numbers sort ascending before unset). */
+  order?: number;
+  /** True when turn-end notifications stay silent while this skill is primary. */
+  silentNotify?: boolean;
+  /** True only for editable custom standalone skills (source === "global"). */
+  editable?: boolean;
+  /** True only for deletable custom standalone skills (source === "global"). */
+  deletable?: boolean;
+  /** True for custom & plugin skills; false for built-in core skills. */
+  canDisable?: boolean;
+  /** Present on plugin-owned skills: whether the parent plugin is enabled. */
+  parentEnabled?: boolean;
+  /** Present on plugin-owned skills: saved per-skill disabled state independent of parent. */
+  skillDisabled?: boolean;
   /** The skill module's ORIGINAL activation policy: "ask", "yolo",
    * "deny" (AI-hidden, user-activatable) or "never" (omitted by the
    * daemon). There is no file-level "inherit": a file without the key
@@ -215,13 +237,98 @@ export interface SkillConfig {
   requiresAny?: string[];
   /** Optional extra capability/parent identities this skill satisfies when active. */
   provides?: string[];
-  /** Plugin provenance metadata when contributed by an enabled plugin. */
+  /** Plugin provenance metadata when contributed by an enabled or disabled plugin. */
   pluginDir?: string;
   pluginName?: string;
   pluginDisplayName?: string;
+  pluginNs?: string;
+  scope?: PluginScope;
+  workspacePath?: string;
   source?: "builtin" | "global" | "workspace" | "plugin";
   disableSlashCommand?: boolean;
   disableModelInvocation?: boolean;
+}
+
+export interface SkillFileErrorEntry {
+  stem: string;
+  file: string;
+  source: "global";
+  editable: boolean;
+  deletable: boolean;
+  error: string;
+}
+
+export interface SkillTemplateEntry {
+  stem: string;
+  name: string;
+  description: string;
+  mode?: string;
+  source: "builtin" | "global";
+  editable: boolean;
+  deletable: boolean;
+}
+
+export interface SkillPreview {
+  name: string;
+  displayName?: string;
+  description: string;
+  mode?: string;
+  usable: string;
+  approvalMode?: string;
+  base: boolean;
+  icon?: string;
+  order?: number;
+  silentNotify?: boolean;
+  gated?: boolean;
+  imports?: string[];
+  permissions?: Record<string, unknown>;
+}
+
+export interface SkillValidationResult {
+  ok: boolean;
+  stem: string;
+  errors: string[];
+  warnings: string[];
+  skill?: SkillPreview;
+}
+
+export interface SkillDetail {
+  name: string;
+  stem: string;
+  file: string;
+  displayName?: string;
+  description: string;
+  mode?: string;
+  usable: string;
+  approvalMode?: string;
+  base: boolean;
+  icon?: string;
+  order?: number;
+  silentNotify?: boolean;
+  gated?: boolean;
+  source: "builtin" | "global" | "workspace" | "plugin";
+  pluginDir?: string;
+  pluginName?: string;
+  pluginDisplayName?: string;
+  pluginNs?: string;
+  scope?: PluginScope;
+  workspacePath?: string;
+  enabled: boolean;
+  parentEnabled?: boolean;
+  skillDisabled?: boolean;
+  editable: boolean;
+  deletable: boolean;
+  canDisable: boolean;
+  disableSlashCommand?: boolean;
+  disableModelInvocation?: boolean;
+  imports?: string[];
+  permissions?: Record<string, unknown>;
+  body?: string;
+  sourceCode: string;
+  loadError?: string;
+  provides?: string[];
+  requires?: string[];
+  requiresAny?: string[];
 }
 
 export type PluginScope = "builtin" | "global" | "workspace";
@@ -276,6 +383,14 @@ export interface PluginSkillDetail {
   approvalMode?: string;
   body?: string;
   file?: string;
+  base?: boolean;
+  icon?: string;
+  displayName?: string;
+  order?: number;
+  enabled?: boolean;
+  parentEnabled?: boolean;
+  skillDisabled?: boolean;
+  canDisable?: boolean;
   disableSlashCommand?: boolean;
   disableModelInvocation?: boolean;
 }
@@ -423,12 +538,14 @@ export interface McpServerDetail {
 }
 
 export interface PluginsRouteState {
-  tab: "plugins" | "mcps" | "add";
-  addKind?: "plugin" | "mcp";
+  tab: "plugins" | "mcps" | "skills" | "add";
+  addKind?: "plugin" | "mcp" | "skill";
   pluginDir?: string;
   pluginScope?: PluginScope;
   pluginWorkspacePath?: string;
   mcpServerId?: string;
+  skillName?: string;
+  skillStem?: string;
   scrollToVariables?: boolean;
   backToPlugin?: {
     dir: string;

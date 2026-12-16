@@ -11,7 +11,7 @@ import { ComposerFooter } from "../../web/src/indirect-code/components/composer/
 import { ComposerInput } from "../../web/src/indirect-code/components/composer/ComposerInput";
 import { WorkspaceSidebar } from "../../web/src/indirect-code/components/WorkspaceSidebar";
 import { RemoteCodeProvider } from "../../web/src/indirect-code/ctx";
-import { baseMode, effectiveModeSkills } from "../../web/src/indirect-code/utils/modeSkills";
+import { allBaseSkillNames, baseMode, effectiveBaseSkills } from "../../web/src/indirect-code/utils/modeSkills";
 import type { SkillConfig } from "../../web/src/indirect-code/types";
 
 const api: any = { commands: [], notices: [] };
@@ -75,22 +75,30 @@ render(() => {
     if (draftMode() || !sid()) return undefined;
     return baseMode(sessions().find((s) => s.id === sid())?.options?.mode || options.agentMode());
   }
-  // Wired exactly like IndirectCodePage: official daemon list wins, the
-  // 4-skill cache answers before it loads.
+  // Wired exactly like IndirectCodePage: strictly metadata-driven from official daemon skills.
   const options = createSessionOptions({
     send,
     getSessionId: sid,
     getSkill: (name) => {
       const real = official()[name];
-      if (real) return { mode: real.mode, usable: real.usable, approvalMode: real.approvalMode };
-      const cached = effectiveModeSkills(undefined, false).find((m) => m.name === name);
-      return cached ? { mode: cached.mode, usable: cached.usable, approvalMode: cached.approvalMode } : undefined;
+      if (!real) return undefined;
+      return {
+        mode: real.mode,
+        usable: real.usable,
+        approvalMode: real.approvalMode,
+        base: real.base,
+        enabled: real.enabled,
+        icon: real.icon,
+        displayName: real.displayName,
+      };
     },
-    listModeSkills: () => {
-      const list = effectiveModeSkills(official(), loaded());
-      const locked = lockedSessionMode();
-      return (locked ? list.filter((m) => baseMode(m.mode) === locked) : list).map((m) => m.name);
-    },
+    getSkillCatalog: () => official(),
+    isSkillsLoaded: () => loaded(),
+    listBaseSkills: () =>
+      loaded()
+        ? effectiveBaseSkills(official(), lockedSessionMode()).map((sk) => sk.name)
+        : [],
+    getAllBaseSkills: () => allBaseSkillNames(official()),
     getLockedMode: () => lockedSessionMode(),
     getMirrorSession: (id) => sessions().find((s) => s.id === id),
     getSavedSelection: () => lastSelection(),

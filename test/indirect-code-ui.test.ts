@@ -1758,36 +1758,42 @@ describe("Turn notifications follow the primary skill, not the collapsed mode", 
       close() {}
     };
     try {
-      // Storage v5 collapses every workspace session to mode "agentic"; the
-      // primary skill is what still separates Plan from Learning/Talk.
+      // Storage v5 collapses every workspace session to mode "agentic"; turn-end
+      // silencing follows session mode "talk" OR primary skill metadata `silentNotify`.
+      const skillsCatalog: Record<string, { silentNotify?: boolean }> = {
+        build: {},
+        plan: {},
+        talk: { silentNotify: true },
+        learning: { silentNotify: true },
+        mentor: { silentNotify: true },
+        architect: { silentNotify: false },
+      };
       const mkSessions = () => [
         { id: "build-s", title: "Build", hostId: "h1", options: { mode: "agentic" }, skills: { build: { priority: 0, active: true } } },
         { id: "plan-s", title: "Plan", hostId: "h1", options: { mode: "agentic" }, skills: { plan: { priority: 0, active: true } } },
         { id: "talk-s", title: "Talk", hostId: "h1", options: { mode: "talk" }, skills: { talk: { priority: 0, active: true } } },
         { id: "learn-s", title: "Learn", hostId: "h1", options: { mode: "agentic" }, skills: { learning: { priority: 0, active: true } } },
-        // Legacy mirrors (pre-v5 rows) only carry the mode.
-        { id: "legacy-build", title: "Legacy build", hostId: "h1", options: { mode: "build" } },
-        { id: "legacy-plan", title: "Legacy plan", hostId: "h1", options: { mode: "plan" } },
-        { id: "legacy-learn", title: "Legacy learn", hostId: "h1", options: { mode: "learning" } },
+        { id: "mentor-s", title: "Custom mentor", hostId: "h1", options: { mode: "agentic" }, skills: { mentor: { priority: 0, active: true } } },
+        { id: "arch-s", title: "Custom architect", hostId: "h1", options: { mode: "agentic" }, skills: { architect: { priority: 0, active: true } } },
       ];
       const n = createTurnNotify({
         hosts: () => [],
         sessions: mkSessions as any,
+        lookupSkill: (name) => skillsCatalog[name],
         toast: () => {},
         onOpenSession: () => {},
       });
       const idle = (sid: string) => ({ type: "session_status", hostId: "h1", sessionId: sid, status: "idle" }) as any;
       const run = (sid: string) => ({ type: "session_status", hostId: "h1", sessionId: sid, status: "running" }) as any;
-      const ids = ["build-s", "plan-s", "talk-s", "learn-s", "legacy-build", "legacy-plan", "legacy-learn", "unknown-s"];
+      const ids = ["build-s", "plan-s", "talk-s", "learn-s", "mentor-s", "arch-s", "unknown-s"];
       for (const sid of ids) n.noteMessage(run(sid));
       for (const sid of ids) n.noteMessage(idle(sid));
       expect(shown.filter((t) => t.includes("Build"))).toHaveLength(1);
       expect(shown.filter((t) => t.includes("Plan"))).toHaveLength(1);
       expect(shown.filter((t) => t.includes("Talk"))).toHaveLength(0);
       expect(shown.filter((t) => t.includes("Learn"))).toHaveLength(0);
-      expect(shown.filter((t) => t.includes("Legacy build"))).toHaveLength(1);
-      expect(shown.filter((t) => t.includes("Legacy plan"))).toHaveLength(1);
-      expect(shown.filter((t) => t.includes("Legacy learn"))).toHaveLength(0);
+      expect(shown.filter((t) => t.includes("Custom mentor"))).toHaveLength(0);
+      expect(shown.filter((t) => t.includes("Custom architect"))).toHaveLength(1);
       // Unknown sessions still notify using a clean fallback title instead of leaking raw session IDs.
       expect(shown.filter((t) => t.includes("Conversation"))).toHaveLength(1);
       expect(shown.some((t) => t.includes("unknown"))).toBe(false);
@@ -1797,15 +1803,18 @@ describe("Turn notifications follow the primary skill, not the collapsed mode", 
     }
   });
 
-  test("notifiesOnTurnEnd resolves an inactive primary away", async () => {
+  test("notifiesOnTurnEnd resolves an inactive primary away and respects silentNotify metadata", async () => {
     const { notifiesOnTurnEnd } = await import("../web/src/indirect-code/hooks/useTurnNotify");
-    expect(notifiesOnTurnEnd(undefined)).toBe(true);
-    expect(notifiesOnTurnEnd({ id: "s", title: "t" })).toBe(true);
+    const lookup = (name: string) =>
+      name === "learning" || name === "coach" ? { silentNotify: true } : undefined;
+    expect(notifiesOnTurnEnd(undefined, lookup)).toBe(true);
+    expect(notifiesOnTurnEnd({ id: "s", title: "t" }, lookup)).toBe(true);
     // talk primary kept inactive: the agentic mode decides again.
-    expect(notifiesOnTurnEnd({ id: "s", title: "t", options: { mode: "agentic" }, skills: { talk: { priority: 0, active: false } } })).toBe(true);
-    expect(notifiesOnTurnEnd({ id: "s", title: "t", options: { mode: "talk" }, skills: { build: { priority: 0, active: true } } })).toBe(false);
-    // Lowest priority wins as the primary.
-    expect(notifiesOnTurnEnd({ id: "s", title: "t", options: { mode: "agentic" }, skills: { build: { priority: 2, active: true }, learning: { priority: 1, active: true } } })).toBe(false);
+    expect(notifiesOnTurnEnd({ id: "s", title: "t", options: { mode: "agentic" }, skills: { talk: { priority: 0, active: false } } }, lookup)).toBe(true);
+    expect(notifiesOnTurnEnd({ id: "s", title: "t", options: { mode: "talk" }, skills: { build: { priority: 0, active: true } } }, lookup)).toBe(false);
+    // Lowest priority wins as the primary (driven by silentNotify metadata, never hardcoded names).
+    expect(notifiesOnTurnEnd({ id: "s", title: "t", options: { mode: "agentic" }, skills: { build: { priority: 2, active: true }, learning: { priority: 1, active: true } } }, lookup)).toBe(false);
+    expect(notifiesOnTurnEnd({ id: "s", title: "t", options: { mode: "agentic" }, skills: { build: { priority: 2, active: true }, coach: { priority: 1, active: true } } }, lookup)).toBe(false);
   });
 });
 

@@ -270,6 +270,7 @@ export function createComposer(opts: {
     for (const sk of Object.values(skills)) {
       if (!sk || typeof sk.name !== "string") continue;
       if (!sk.name.includes(":")) continue;
+      if (sk.base || sk.enabled === false) continue;
       if (sk.disableSlashCommand || sk.usable === "never") continue;
       pluginCmds.push({
         cmd: `/${sk.name}`,

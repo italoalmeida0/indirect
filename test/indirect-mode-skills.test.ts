@@ -3,90 +3,156 @@ import path from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import {
+  allBaseSkillNames,
   deriveSessionMode,
-  effectiveModeSkills,
-  ensureModeSkill,
+  effectiveBaseSkills,
+  ensureBaseSkill,
+  formatSkillLabel,
+  isBaseSkill,
   isGatedSkill,
   originalUsable,
   pruneUnsatisfiedGatedSkills,
   skillMatchesMode,
   usableDiffers,
 } from "../web/src/indirect-code/utils/modeSkills";
-import { normalizeSession } from "../web/src/indirect-code/store/sessions";
+import { createRoot } from "solid-js";
+import { normalizeSession, type RcConfig } from "../web/src/indirect-code/store/sessions";
+import { createSettings } from "../web/src/indirect-code/hooks/useSettings";
 import type { SkillConfig } from "../web/src/indirect-code/types";
 
-const official = (over: Record<string, Partial<SkillConfig>>): Record<string, SkillConfig> => {
+const catalogOf = (over: Record<string, Partial<SkillConfig>>): Record<string, SkillConfig> => {
   const base = (name: string): SkillConfig => ({ name, description: `${name} official`, body: "", enabled: true });
   const out: Record<string, SkillConfig> = {};
   for (const [name, o] of Object.entries(over)) out[name] = { ...base(name), ...o };
   return out;
 };
 
-describe("effectiveModeSkills (cache -> official reconciliation)", () => {
-  test("before the official list loads, the 4 cached skills render", () => {
-    const list = effectiveModeSkills(undefined, false);
-    expect(list.map((m) => m.name)).toEqual(["build", "plan", "talk", "learning"]);
-    expect(list.find((m) => m.name === "talk")?.mode).toBe("talk");
-    // The cache mirrors the talk builtin's approvalMode so the ASK/YOLO
-    // selector already hides pre-load when talk is primary.
-    expect(list.find((m) => m.name === "talk")?.approvalMode).toBe("yolo");
+describe("effectiveBaseSkills (metadata-driven, zero hardcoded names)", () => {
+  test("returns empty list before daemon catalog arrives", () => {
+    expect(effectiveBaseSkills(undefined)).toEqual([]);
+    expect(effectiveBaseSkills({})).toEqual([]);
   });
 
-  test("after load, official values win and missing/never entries hide", () => {
-    const list = effectiveModeSkills(
-      official({
-        build: { description: "Build from daemon", mode: "agentic", approvalMode: "yolo" },
-        talk: { mode: "talk" },
-        plan: { usable: "never" },
-        // learning: absent entirely (deleted on the daemon)
-      }),
-      true,
-    );
-    expect(list.map((m) => m.name)).toEqual(["build", "talk"]);
-    const build = list[0];
-    expect(build.description).toBe("Build from daemon");
-    expect(build.approvalMode).toBe("yolo");
-    // Label/icon stay frontend-owned.
-    expect(build.label).toBe("Build");
-    expect(build.icon).toBe("lucide:hammer");
+  test("filters base: true enabled skills, hides usable: never and disabled, and sorts by order then label", () => {
+    const catalog = catalogOf({
+      build: { base: true, mode: "agentic", order: 10, icon: "lucide:hammer", description: "Build from daemon" },
+      plan: { base: true, mode: "agentic", order: 20, usable: "never" },
+      talk: { base: true, mode: "talk", order: 40, icon: "lucide:messages-square", approvalMode: "yolo" },
+      reviewer: { base: true, mode: "agentic", displayName: "PR Reviewer", icon: "lucide:git-pull-request" },
+      architect: { base: true, mode: "agentic", displayName: "Architect", order: 15, icon: "lucide:compass" },
+      disabled_base: { base: true, mode: "agentic", enabled: false },
+      addon_only: { base: false, mode: "agentic", usable: "ask" },
+    });
+
+    const all = effectiveBaseSkills(catalog);
+    expect(all.map((s) => s.name)).toEqual(["build", "architect", "talk", "reviewer"]);
+    expect(all[0]?.description).toBe("Build from daemon");
+    expect(all[2]?.approvalMode).toBe("yolo");
+
+    // Mode-scoped list for existing agentic or talk sessions
+    expect(effectiveBaseSkills(catalog, "agentic").map((s) => s.name)).toEqual(["build", "architect", "reviewer"]);
+    expect(effectiveBaseSkills(catalog, "talk").map((s) => s.name)).toEqual(["talk"]);
+
+    // allBaseSkillNames tracks disabled / never / other-mode base skills too so switching strips them
+    expect([...allBaseSkillNames(catalog)].sort()).toEqual([
+      "architect",
+      "build",
+      "disabled_base",
+      "plan",
+      "reviewer",
+      "talk",
+    ]);
   });
 
-  test("loaded with none of the 4 existing yields an empty list", () => {
-    expect(effectiveModeSkills(official({ custom: {} }), true)).toEqual([]);
+  test("works with 100% custom base skills even when build/plan/learning/talk do not exist", () => {
+    const catalog = catalogOf({
+      spanish_tutor: { base: true, mode: "talk", displayName: "Spanish Tutor", icon: "lucide:languages" },
+      audit_readonly: { base: true, mode: "agentic", displayName: "Read-only Audit", icon: "lucide:shield-check" },
+    });
+    expect(effectiveBaseSkills(catalog).map((s) => s.name)).toEqual(["audit_readonly", "spanish_tutor"]);
+    expect(isBaseSkill(catalog.spanish_tutor)).toBe(true);
+    expect(isBaseSkill(undefined)).toBe(false);
   });
 });
 
-describe("ensureModeSkill (mandatory exclusive primary)", () => {
-  const all = ["build", "plan", "talk", "learning"];
+describe("formatSkillLabel (displayName -> formatted stem)", () => {
+  test("prefers explicit displayName, formats snake/kebab stems with acronyms, and capitalizes single-word base skills", () => {
+    expect(formatSkillLabel("build", { base: true })).toBe("Build");
+    expect(formatSkillLabel("custom_skill", { displayName: "Custom Pro" })).toBe("Custom Pro");
+    expect(formatSkillLabel("generative_ui_agentic", { base: false })).toBe("Generative UI agentic");
+    expect(formatSkillLabel("myplugin:sql_helper", { base: false })).toBe("SQL helper");
+    expect(formatSkillLabel("notes", { base: false })).toBe("notes");
+    expect(formatSkillLabel("notes", { base: false }, true)).toBe("Notes");
+  });
+});
 
-  test("inserts the first available mode skill when none is selected", () => {
-    expect(ensureModeSkill(["custom"], all)).toEqual(["build", "custom"]);
-    expect(ensureModeSkill([], all)).toEqual(["build"]);
+describe("ensureBaseSkill (mutually exclusive base skill invariant)", () => {
+  const all = new Set(["build", "plan", "talk", "learning", "reviewer"]);
+  const available = ["build", "plan", "talk", "reviewer"];
+
+  test("inserts the first available base skill when none is selected", () => {
+    expect(ensureBaseSkill(["custom"], available, all)).toEqual(["build", "custom"]);
+    expect(ensureBaseSkill([], available, all)).toEqual(["build"]);
   });
 
-  test("keeps exactly one mode skill, moved to the front", () => {
-    expect(ensureModeSkill(["custom", "talk", "build"], all)).toEqual(["talk", "custom"]);
+  test("keeps exactly one base skill, moved to the front, stripping all other base skills", () => {
+    expect(ensureBaseSkill(["custom", "reviewer", "build"], available, all)).toEqual(["reviewer", "custom"]);
   });
 
-  test("drops a mode skill that is no longer available and re-primaries", () => {
-    expect(ensureModeSkill(["learning", "custom"], ["build", "talk"])).toEqual(["build", "custom"]);
+  test("drops an unavailable base skill on drafts and re-primaries to available[0]", () => {
+    expect(ensureBaseSkill(["learning", "custom"], ["build", "talk"], all)).toEqual(["build", "custom"]);
   });
 
-  test("with no mode skill in existence, additionals stand alone", () => {
-    expect(ensureModeSkill(["build", "custom"], [])).toEqual(["custom"]);
-    expect(ensureModeSkill(["custom"], [])).toEqual(["custom"]);
+  test("preserves a disabled or deleted primary base skill on existing sessions when preserveUnavailable is set", () => {
+    const catalog = catalogOf({
+      build: { base: true, mode: "agentic", enabled: true },
+      reviewer: { base: true, mode: "agentic", enabled: false },
+      addon: { base: false, enabled: true },
+    });
+    // Disabled custom base skill on an existing session stays intact instead of silently faking "build"
+    expect(
+      ensureBaseSkill(["reviewer", "addon"], ["build"], allBaseSkillNames(catalog), {
+        preserveUnavailable: true,
+        catalog,
+        catalogLoaded: true,
+      }),
+    ).toEqual(["reviewer", "addon"]);
+
+    // Deleted custom base skill on an existing session stays intact
+    expect(
+      ensureBaseSkill(["deleted_base", "addon"], ["build"], allBaseSkillNames(catalog), {
+        preserveUnavailable: true,
+        catalog,
+        catalogLoaded: true,
+      }),
+    ).toEqual(["deleted_base", "addon"]);
+
+    // Switching to an enabled base skill drops any old disabled base skill
+    expect(
+      ensureBaseSkill(["build", "reviewer", "addon"], ["build"], allBaseSkillNames(catalog), {
+        preserveUnavailable: true,
+        catalog,
+        catalogLoaded: true,
+      }),
+    ).toEqual(["build", "addon"]);
+  });
+
+  test("with no base skill in existence, additionals stand alone", () => {
+    expect(ensureBaseSkill(["build", "custom"], [], all)).toEqual(["custom"]);
+    expect(ensureBaseSkill(["custom"], [], all)).toEqual(["custom"]);
   });
 });
 
 describe("deriveSessionMode (frontend-derived wire mode)", () => {
-  const modes: Record<string, string> = { build: "agentic", talk: "talk", legacy: "build", plain: "" };
+  const modes: Record<string, string> = { build: "agentic", reviewer: "agentic", talk: "talk", legacy: "build", plain: "" };
   const modeOf = (n: string) => modes[n];
 
   test("comes from the lowest-priority (first) selected skill", () => {
     expect(deriveSessionMode(["build", "talk"], modeOf)).toBe("agentic");
+    expect(deriveSessionMode(["reviewer", "talk"], modeOf)).toBe("agentic");
     expect(deriveSessionMode(["talk", "build"], modeOf)).toBe("talk");
-    // No mode skills around: the first additional skill decides.
-    expect(deriveSessionMode(["legacy"], modeOf)).toBe("agentic");
+    // Only literal "agentic" is agentic; legacy/empty collapses to "talk"
+    expect(deriveSessionMode(["legacy"], modeOf)).toBe("talk");
   });
 
   test("missing mode or empty selection falls back to talk", () => {
@@ -118,11 +184,7 @@ describe("usableDiffers (omit the key when it equals the original)", () => {
   });
 });
 
-describe("session mirror summary (list pulls)", () => {
-  // The sessions collection is re-applied on every mirror refresh, session
-  // selection and reconnect. The daemon summary must therefore carry the
-  // skill selection and resolved approval mode; otherwise the picker resets
-  // to the default primary and the permissions UI to "ask".
+describe("session & config mirror normalization", () => {
   test("normalizeSession keeps skills and approvalMode from the summary", () => {
     const session = normalizeSession(
       {
@@ -147,9 +209,64 @@ describe("session mirror summary (list pulls)", () => {
     expect(session.skills?.plan).toEqual({ priority: 3, active: false, usable: "" });
     expect(session.approvalMode).toBe("yolo");
   });
+
+  test("createSettings exposes skillFileErrors and skillTemplates from mirrored config", () => {
+    const doc: RcConfig = {
+      id: "config",
+      hostId: "h1",
+      skills: {
+        build: { name: "build", base: true, icon: "lucide:hammer", description: "Build", body: "", enabled: true },
+      },
+      skillErrors: ["broken.js: syntax error"],
+      skillFileErrors: [
+        {
+          stem: "broken",
+          file: "broken.js",
+          source: "global",
+          editable: true,
+          deletable: true,
+          error: "SyntaxError: unexpected token",
+        },
+      ],
+      skillTemplates: [
+        {
+          stem: "agentic_base",
+          name: "agentic_base",
+          description: "Agentic base template",
+          mode: "agentic",
+          source: "builtin",
+          editable: false,
+          deletable: false,
+        },
+      ],
+    };
+    let disposeRoot = () => {};
+    const settings = createRoot((dispose) => {
+      disposeRoot = dispose;
+      return createSettings({
+        send: () => {},
+        isOpen: () => true,
+        isHostOnline: () => true,
+        getHostId: () => "h1",
+        toast: () => {},
+        getConfigDoc: () => doc,
+        refreshConfig: async () => {},
+      });
+    });
+    try {
+      expect(settings.skillsLoaded()).toBe(true);
+      expect(settings.savedSkills().build?.icon).toBe("lucide:hammer");
+      expect(settings.skillFileErrors()).toHaveLength(1);
+      expect(settings.skillFileErrors()[0]?.stem).toBe("broken");
+      expect(settings.skillTemplates()).toHaveLength(1);
+      expect(settings.skillTemplates()[0]?.stem).toBe("agentic_base");
+    } finally {
+      disposeRoot();
+    }
+  });
 });
 
-describe("composer execution-permission trigger (ToolbarContext)", () => {
+describe("composer ToolbarContext (adaptive base selector & zero hardcoding)", () => {
   const src = readFileSync(
     path.join(import.meta.dir, "..", "web/src/indirect-code/components/composer/ToolbarContext.tsx"),
     "utf8",
@@ -165,11 +282,19 @@ describe("composer execution-permission trigger (ToolbarContext)", () => {
     expect(src).toContain('label: "Full access"');
   });
 
-  test("gated subskills stay hidden from the manual picker list and badge counts while preserving active order", () => {
-    expect(src).toContain("!isModeSkill(n) && !isGatedSkill(saved[n])");
-    expect(src).toContain("!isModeSkill(n) && !isGatedSkill(skill)");
+  test("gated subskills stay hidden from manual picker list and badge counts while preserving active order", () => {
+    expect(src).toContain("!isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n])");
+    expect(src).toContain("!isBaseSkill(skill) && !isGatedSkill(skill)");
     expect(src).toContain("pruneUnsatisfiedGatedSkills(");
     expect(src).toContain("skillMatchesMode(skill, mode)");
+  });
+
+  test("contains zero hardcoded base skill tables and supports adaptive 1 / 2-4 / 5+ base selector + SkillIcon", () => {
+    expect(src).not.toContain("BUILTIN_SKILL_LABELS");
+    expect(src).not.toContain("MODE_SKILL_NAMES");
+    expect(src).toContain("data-base-skill-grid");
+    expect(src).toContain("<SkillIcon");
+    expect(src).toContain('tab: "skills"');
   });
 });
 
@@ -178,7 +303,6 @@ describe("skillMatchesMode (unselected additional skills mode filter)", () => {
     expect(skillMatchesMode({ mode: undefined }, "talk")).toBe(true);
     expect(skillMatchesMode({ mode: "" }, "agentic")).toBe(true);
     expect(skillMatchesMode({ mode: "agentic" }, "agentic")).toBe(true);
-    expect(skillMatchesMode({ mode: "agentic" }, "build")).toBe(true);
     expect(skillMatchesMode({ mode: "agentic" }, "talk")).toBe(false);
     expect(skillMatchesMode({ mode: "talk" }, "talk")).toBe(true);
     expect(skillMatchesMode({ mode: "talk" }, "agentic")).toBe(false);
@@ -186,9 +310,9 @@ describe("skillMatchesMode (unselected additional skills mode filter)", () => {
 });
 
 describe("gated subskills (isGatedSkill & pruneUnsatisfiedGatedSkills)", () => {
-  const catalog = official({
-    talk: { mode: "talk", provides: ["generative_ui", "generative_ui_talk"] },
-    build: { mode: "agentic" },
+  const catalog = catalogOf({
+    talk: { base: true, mode: "talk", provides: ["generative_ui", "generative_ui_talk"] },
+    build: { base: true, mode: "agentic" },
     generative_ui_agentic: { mode: "agentic", usable: "yolo", provides: ["generative_ui", "generative_ui_agentic"] },
     genui_games: { mode: "talk", usable: "yolo", requires: ["generative_ui_talk"] },
     genui_visualizers: { usable: "yolo", requiresAny: ["generative_ui_talk", "generative_ui_agentic"] },
