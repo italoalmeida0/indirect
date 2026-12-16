@@ -245,10 +245,10 @@ func TestProposePathRuleBlocksSensitiveDaemonFiles(t *testing.T) {
 		filepath.Join(customRoot, "runners", "job.state.json"),
 		filepath.Join(customRoot, "anything.txt"),
 		"/home/alice/.indirect-code/config.json",
+		"/home/alice/.indirect-code/runners/job.log",
 		"/var/lib/other/mcp_secrets.json",
 		"/var/lib/other/mcp_oauth_tokens.json",
 		"/var/lib/other/mcp_pids/x.pid.json",
-		"/var/lib/other/runners/job.log",
 	}
 	for _, p := range blocked {
 		if prop, ok := ProposePathRule("fs_read", p, ws, false); ok || prop != nil {
@@ -257,6 +257,11 @@ func TestProposePathRuleBlocksSensitiveDaemonFiles(t *testing.T) {
 		if prop, ok := ProposePathRule("fs_write", p, ws, false); ok || prop != nil {
 			t.Fatalf("ProposePathRule(write, %q) should refuse sensitive daemon path, got prop=%+v", p, prop)
 		}
+	}
+	// Normal repository paths containing a "runners" folder must NOT be flagged.
+	normalRepoRunner := filepath.Join(ws, "src", "runners", "job.go")
+	if IsSensitiveDaemonPath(normalRepoRunner) {
+		t.Fatalf("IsSensitiveDaemonPath(%q) falsely flagged normal repository path", normalRepoRunner)
 	}
 }
 

@@ -75,7 +75,8 @@ type Client struct {
 	pending       map[uint64]chan Response
 	progressHooks map[string]func(string)
 
-	reinitMu sync.Mutex
+	reinitMu     sync.Mutex
+	sessionEpoch atomic.Uint64
 }
 
 // NewClient constructs a Client over transport with opts.
@@ -378,16 +379,21 @@ func (c *Client) Close(ctx context.Context) error {
 // call executes a JSON-RPC request and transparently re-initializes once on
 // ErrSessionExpired (Streamable HTTP 404 session timeout).
 func (c *Client) call(ctx context.Context, method string, params any, out any) error {
+	epoch := c.sessionEpoch.Load()
 	err := c.callRaw(ctx, method, params, out)
 	if !errors.Is(err, ErrSessionExpired) {
 		return err
 	}
 	c.reinitMu.Lock()
-	_, initErr := c.doInitialize(ctx)
-	c.reinitMu.Unlock()
-	if initErr != nil {
-		return fmt.Errorf("mcp: session re-initialize failed: %w", initErr)
+	if c.sessionEpoch.Load() == epoch {
+		_, initErr := c.doInitialize(ctx)
+		if initErr != nil {
+			c.reinitMu.Unlock()
+			return fmt.Errorf("mcp: session re-initialize failed: %w", initErr)
+		}
+		c.sessionEpoch.Add(1)
 	}
+	c.reinitMu.Unlock()
 	return c.callRaw(ctx, method, params, out)
 }
 

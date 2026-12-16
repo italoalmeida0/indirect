@@ -37,6 +37,7 @@ type StdioConfig struct {
 	PluginRoot     string
 	PluginData     string
 	Variables      map[string]string
+	PreExpanded    bool
 	IsPlugin       bool
 	PIDDir         string
 	Redact         func(string) string
@@ -412,24 +413,36 @@ func lookupExpandedVar(name string, vars map[string]string, pluginRoot, pluginDa
 }
 
 func prepareStdioLaunch(cfg StdioConfig) (cmdStr string, args []string, cwd string, env []string, err error) {
-	// Command expands declared variables only (not PLUGIN_ROOT/PLUGIN_DATA unless explicitly allowed;
-	// Antigravity Section 4.4 expands ${VAR} in command and ${PLUGIN_ROOT}/${PLUGIN_DATA}/${VAR} in args, cwd, env).
-	cmdStr = strings.TrimSpace(ExpandVariables(cfg.Command, cfg.Variables, cfg.PluginRoot, cfg.PluginData, false))
+	allowPluginPaths := cfg.PluginRoot != "" || cfg.PluginData != ""
+	if cfg.PreExpanded {
+		cmdStr = strings.TrimSpace(cfg.Command)
+	} else {
+		// Command expands declared variables only (not PLUGIN_ROOT/PLUGIN_DATA unless explicitly allowed;
+		// Antigravity Section 4.4 expands ${VAR} in command and ${PLUGIN_ROOT}/${PLUGIN_DATA}/${VAR} in args, cwd, env).
+		cmdStr = strings.TrimSpace(ExpandVariables(cfg.Command, cfg.Variables, cfg.PluginRoot, cfg.PluginData, false))
+	}
 	if cmdStr == "" {
 		return "", nil, "", nil, fmt.Errorf("mcp stdio: command is required")
 	}
 
-	allowPluginPaths := cfg.PluginRoot != "" || cfg.PluginData != ""
 	args = make([]string, len(cfg.Args))
 	for i, a := range cfg.Args {
-		args[i] = ExpandVariables(a, cfg.Variables, cfg.PluginRoot, cfg.PluginData, allowPluginPaths)
+		if cfg.PreExpanded {
+			args[i] = a
+		} else {
+			args[i] = ExpandVariables(a, cfg.Variables, cfg.PluginRoot, cfg.PluginData, allowPluginPaths)
+		}
 	}
 
 	if err := validateCommandArgsForPlatform(cmdStr, args); err != nil {
 		return "", nil, "", nil, err
 	}
 
-	cwd = strings.TrimSpace(ExpandVariables(cfg.Cwd, cfg.Variables, cfg.PluginRoot, cfg.PluginData, allowPluginPaths))
+	if cfg.PreExpanded {
+		cwd = strings.TrimSpace(cfg.Cwd)
+	} else {
+		cwd = strings.TrimSpace(ExpandVariables(cfg.Cwd, cfg.Variables, cfg.PluginRoot, cfg.PluginData, allowPluginPaths))
+	}
 	if cwd != "" && !filepath.IsAbs(cwd) && cfg.PluginRoot != "" {
 		cwd = filepath.Join(cfg.PluginRoot, cwd)
 	}
@@ -459,8 +472,11 @@ func buildStdioEnv(cfg StdioConfig, allowPluginPaths bool) []string {
 		if strings.TrimSpace(k) == "" {
 			continue
 		}
-		expanded := ExpandVariables(v, cfg.Variables, cfg.PluginRoot, cfg.PluginData, allowPluginPaths)
-		env = setEnvVar(env, k, expanded)
+		val := v
+		if !cfg.PreExpanded {
+			val = ExpandVariables(v, cfg.Variables, cfg.PluginRoot, cfg.PluginData, allowPluginPaths)
+		}
+		env = setEnvVar(env, k, val)
 	}
 	return env
 }
@@ -529,7 +545,7 @@ func validateWindowsBatchArgs(cmdPath string, args []string) error {
 	}
 	for _, a := range args {
 		if strings.ContainsAny(a, "&|<>^%!\r\n\x00") {
-			return fmt.Errorf("mcp stdio: refusing to pass shell metacharacters to Windows batch shim %q", filepath.Base(cmdPath))
+			return fmt.Errorf("mcp stdio: refusing to pass shell metacharacters to Windows batch shim %q (invoke the target binary such as node directly or pass URLs containing '&' via an environment variable)", filepath.Base(cmdPath))
 		}
 	}
 	return nil

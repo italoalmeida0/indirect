@@ -73,6 +73,16 @@ type mcpReportAuthFailedMsg struct {
 	WWWAuth  string
 }
 
+type mcpCleanupCacheMsg struct {
+	CacheName string
+	Done      chan struct{}
+}
+
+type mcpPendingStateUpdate struct {
+	snap    *mcpServerSnapshot
+	waiters []chan struct{}
+}
+
 // mcpSupervisor owns per-server MCP actors, mcp_secrets.json,
 // mcp_oauth_tokens.json, SecretRedactor, and OAuthManager.
 type mcpSupervisor struct {
@@ -86,6 +96,18 @@ type mcpSupervisor struct {
 	stopping chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
+
+	// Coalesced non-blocking ingress channels breaking all two-actor mailbox cycles
+	// (pluginsActor -> mcpSupervisor.Reconcile, mcpServerActor -> publishState).
+	reconcileMu     sync.Mutex
+	hasPendingRec   bool
+	pendingRec      []mcpDesiredServer
+	reconcileNotify chan struct{}
+
+	stateMu       sync.Mutex
+	stateStopped  bool
+	pendingStates map[string]*mcpPendingStateUpdate
+	stateNotify   chan struct{}
 
 	secrets    *plugins.SecretStore
 	oauthStore *mcp.OAuthTokenStore
@@ -149,6 +171,9 @@ func newMCPSupervisor(rootDir, dataDir, configDir string, cfg *configCell, activ
 		control:            make(chan any, controlCap),
 		stopping:           make(chan struct{}),
 		done:               make(chan struct{}),
+		reconcileNotify:    make(chan struct{}, 1),
+		pendingStates:      map[string]*mcpPendingStateUpdate{},
+		stateNotify:        make(chan struct{}, 1),
 		secrets:            secStore,
 		oauthStore:         tokStore,
 		redactor:           redactor,
@@ -269,15 +294,81 @@ func (s *mcpSupervisor) DeleteServerCredentials(serverID, secretScope string) {
 	s.refreshRedactor()
 }
 
-// Reconcile posts desired MCP servers from pluginsActor to mcpSup.inbox.
+// Reconcile posts desired MCP servers from pluginsActor to mcpSupervisor
+// without blocking pluginsActor (coalesced latest-wins delivery).
 func (s *mcpSupervisor) Reconcile(servers []mcpDesiredServer) {
 	if s == nil {
 		return
 	}
 	cp := append([]mcpDesiredServer(nil), servers...)
+	s.reconcileMu.Lock()
+	s.pendingRec = cp
+	s.hasPendingRec = true
+	s.reconcileMu.Unlock()
 	select {
-	case s.inbox <- Envelope{Payload: mcpReconcileMsg{Servers: cp}}:
-	case <-s.done:
+	case s.reconcileNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (s *mcpSupervisor) takePendingReconcile() ([]mcpDesiredServer, bool) {
+	s.reconcileMu.Lock()
+	if !s.hasPendingRec {
+		s.reconcileMu.Unlock()
+		return nil, false
+	}
+	servers := s.pendingRec
+	s.pendingRec = nil
+	s.hasPendingRec = false
+	s.reconcileMu.Unlock()
+	return servers, true
+}
+
+// enqueueStateUpdate coalesces the latest snapshot from an mcpServerActor
+// without ever blocking the child actor goroutine.
+func (s *mcpSupervisor) enqueueStateUpdate(serverID string, snap *mcpServerSnapshot, waiters []chan struct{}) {
+	if s == nil {
+		for _, ch := range waiters {
+			close(ch)
+		}
+		return
+	}
+	s.stateMu.Lock()
+	if s.stateStopped {
+		s.stateMu.Unlock()
+		for _, ch := range waiters {
+			close(ch)
+		}
+		return
+	}
+	entry := s.pendingStates[serverID]
+	if entry == nil {
+		entry = &mcpPendingStateUpdate{}
+		s.pendingStates[serverID] = entry
+	}
+	entry.snap = snap
+	if len(waiters) > 0 {
+		entry.waiters = append(entry.waiters, waiters...)
+	}
+	s.stateMu.Unlock()
+	select {
+	case s.stateNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (s *mcpSupervisor) drainPendingStates() {
+	s.stateMu.Lock()
+	if len(s.pendingStates) == 0 {
+		s.stateMu.Unlock()
+		return
+	}
+	batch := s.pendingStates
+	s.pendingStates = make(map[string]*mcpPendingStateUpdate, len(batch))
+	s.stateMu.Unlock()
+
+	for _, entry := range batch {
+		s.onServerStateUpdate(entry.snap, entry.waiters)
 	}
 }
 
@@ -447,6 +538,17 @@ func (s *mcpSupervisor) run(wg *sync.WaitGroup) {
 			continue
 		default:
 		}
+		// Drain pending reconciles before regular inbox commands so callers
+		// issuing RefreshServer/EnsureWorkspace right after pluginsRefreshMsg
+		// always observe the freshly reconciled server actors.
+		select {
+		case <-s.reconcileNotify:
+			if servers, ok := s.takePendingReconcile(); ok {
+				s.onReconcile(servers)
+			}
+			continue
+		default:
+		}
 
 		select {
 		case msg := <-s.control:
@@ -454,6 +556,12 @@ func (s *mcpSupervisor) run(wg *sync.WaitGroup) {
 				s.shutdownAllActors()
 				return
 			}
+		case <-s.reconcileNotify:
+			if servers, ok := s.takePendingReconcile(); ok {
+				s.onReconcile(servers)
+			}
+		case <-s.stateNotify:
+			s.drainPendingStates()
 		case env := <-s.inbox:
 			s.handle(env)
 		}
@@ -494,9 +602,31 @@ func (s *mcpSupervisor) handle(env Envelope) {
 		m.Reply <- s.actors[m.ServerID]
 	case mcpReportAuthFailedMsg:
 		if a := s.actors[m.ServerID]; a != nil {
-			a.post(mcpActorAuthFailedMsg{WWWAuth: m.WWWAuth})
+			a.tryPost(mcpActorAuthFailedMsg{WWWAuth: m.WWWAuth})
+		}
+	case mcpCleanupCacheMsg:
+		s.onCleanupCache(m)
+	}
+}
+
+func (s *mcpSupervisor) onCleanupCache(m mcpCleanupCacheMsg) {
+	if m.Done != nil {
+		defer close(m.Done)
+	}
+	if m.CacheName == "" {
+		return
+	}
+	// Guard against recreate races: never delete a cache directory currently
+	// owned by any active or newly re-created server actor.
+	for id := range s.actors {
+		if st := s.states[id]; st != nil && st.Spec.CacheName == m.CacheName {
+			return
+		}
+		if d, ok := s.desired[id]; ok && d.CacheName == m.CacheName {
+			return
 		}
 	}
+	_ = mcp.RemoveServerCache(s.mcpCacheDir(), m.CacheName)
 }
 
 func (s *mcpSupervisor) onReconcile(desired []mcpDesiredServer) {
@@ -525,17 +655,22 @@ func (s *mcpSupervisor) onReconcile(desired []mcpDesiredServer) {
 		case <-act.done:
 		}
 		if cacheName != "" {
-			go func(cn string) {
-				<-act.done
-				_ = mcp.RemoveServerCache(s.mcpCacheDir(), cn)
-			}(cacheName)
+			actDone := act.done
+			go func(cn string, doneCh <-chan struct{}) {
+				<-doneCh
+				select {
+				case s.inbox <- Envelope{Payload: mcpCleanupCacheMsg{CacheName: cn}}:
+				case <-s.stopping:
+				case <-s.done:
+				}
+			}(cacheName, actDone)
 		}
 	}
 
 	// Spawn or update actors for desired servers.
 	for _, d := range desired {
 		if act, ok := s.actors[d.ID]; ok {
-			act.post(mcpActorUpdateSpecMsg{Spec: d})
+			act.enqueueSpecUpdate(d)
 			continue
 		}
 		act := newMCPServerActor(s, d)
@@ -586,14 +721,21 @@ func (s *mcpSupervisor) onEnsureWorkspace(m mcpEnsureWorkspaceMsg) {
 			continue
 		}
 		ch := make(chan struct{})
-		act.post(mcpActorWakeMsg{Reply: ch})
-		waiters = append(waiters, ch)
+		if act.tryPost(mcpActorWakeMsg{Reply: ch}) {
+			waiters = append(waiters, ch)
+		} else {
+			close(ch)
+		}
 	}
 	m.Reply <- waiters
 }
 
 func (s *mcpSupervisor) onStopPluginServers(m mcpStopPluginServersMsg) {
-	var dones []<-chan struct{}
+	type stoppedTarget struct {
+		done      <-chan struct{}
+		cacheName string
+	}
+	var stopped []stoppedTarget
 	for id, act := range s.actors {
 		st := s.states[id]
 		if st == nil || st.Spec.Scope != "plugin" || st.Spec.PluginDir != m.PluginDir {
@@ -612,25 +754,40 @@ func (s *mcpSupervisor) onStopPluginServers(m mcpStopPluginServersMsg) {
 		case act.control <- mcpActorStopMsg{}:
 		case <-act.done:
 		}
-		dones = append(dones, act.done)
-		if cacheName != "" {
-			_ = mcp.RemoveServerCache(s.mcpCacheDir(), cacheName)
-		}
+		stopped = append(stopped, stoppedTarget{done: act.done, cacheName: cacheName})
 	}
 	s.publishSnapshot(true)
 
-	// Wait off-loop so supervisor mailbox stays responsive while stdio children reap.
+	// Wait off-loop so supervisor mailbox stays responsive while stdio children
+	// reap, and only remove cache directories AFTER each actor exits and is
+	// confirmed not recreated.
 	go func() {
+		defer close(m.Reply)
 		deadline := time.After(mcpShutdownDeadline)
-		for _, d := range dones {
+		for _, t := range stopped {
 			select {
-			case <-d:
+			case <-t.done:
 			case <-deadline:
-				close(m.Reply)
 				return
 			}
+			if t.cacheName != "" {
+				ack := make(chan struct{})
+				select {
+				case s.inbox <- Envelope{Payload: mcpCleanupCacheMsg{CacheName: t.cacheName, Done: ack}}:
+					select {
+					case <-ack:
+					case <-deadline:
+						return
+					case <-s.done:
+						return
+					}
+				case <-s.stopping:
+					return
+				case <-s.done:
+					return
+				}
+			}
 		}
-		close(m.Reply)
 	}()
 }
 
@@ -638,17 +795,23 @@ func (s *mcpSupervisor) onRefreshServer(m mcpRefreshServerMsg) {
 	if strings.TrimSpace(m.ServerID) != "" {
 		act := s.actors[m.ServerID]
 		if act == nil {
-			m.Reply <- fmt.Errorf("MCP server %q not found", m.ServerID)
+			if m.Reply != nil {
+				m.Reply <- fmt.Errorf("MCP server %q not found", m.ServerID)
+			}
 			return
 		}
-		act.post(mcpActorRefreshMsg{Reply: m.Reply})
+		if !act.tryPost(mcpActorRefreshMsg{Reply: m.Reply}) && m.Reply != nil {
+			m.Reply <- fmt.Errorf("MCP server %q busy or stopped", m.ServerID)
+		}
 		return
 	}
 	// Refresh all enabled servers.
 	for _, act := range s.actors {
-		act.post(mcpActorRefreshMsg{})
+		act.tryPost(mcpActorRefreshMsg{})
 	}
-	m.Reply <- nil
+	if m.Reply != nil {
+		m.Reply <- nil
+	}
 }
 
 func (s *mcpSupervisor) onRefreshPluginServers(m mcpRefreshPluginServersMsg) {
@@ -663,7 +826,7 @@ func (s *mcpSupervisor) onRefreshPluginServers(m mcpRefreshPluginServersMsg) {
 		if m.WorkspaceKey != "" && st.Spec.WorkspaceKey != m.WorkspaceKey {
 			continue
 		}
-		act.post(mcpActorRefreshMsg{})
+		act.tryPost(mcpActorRefreshMsg{})
 	}
 }
 
@@ -697,6 +860,16 @@ func (s *mcpSupervisor) publishSnapshot(allowNotify bool) {
 
 func (s *mcpSupervisor) shutdownAllActors() {
 	s.stopOnce.Do(func() { close(s.stopping) })
+	s.stateMu.Lock()
+	s.stateStopped = true
+	pending := s.pendingStates
+	s.pendingStates = nil
+	s.stateMu.Unlock()
+	for _, entry := range pending {
+		for _, ch := range entry.waiters {
+			close(ch)
+		}
+	}
 	for _, act := range s.actors {
 		select {
 		case act.control <- mcpActorStopMsg{}:

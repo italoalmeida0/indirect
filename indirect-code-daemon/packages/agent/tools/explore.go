@@ -144,7 +144,7 @@ func (t *ExploreTool) Execute(ctx context.Context, raw json.RawMessage, progress
 				if t.Sandbox.Root != "" {
 					ws = t.Sandbox.Root
 				}
-				ev := EvaluateToolCall(call.Name, canonArgs, mode, ws, t.BrainDir, true, t.Sandbox.EffectiveRules())
+				ev := EvaluateToolCallWithExtraRO(call.Name, canonArgs, mode, ws, t.BrainDir, true, t.Sandbox.EffectiveRules(), t.Sandbox.ReadOnlyExtraRoots())
 				switch ev.Verdict {
 				case VerdictDeny:
 					return false, nonEmpty(ev.Meta.Reason, fmt.Sprintf("tool %q blocked by permission policy", call.Name)), nil
@@ -373,6 +373,9 @@ func cloneReadOnlySandbox(parent *Sandbox, cwd, brainDir string) *Sandbox {
 		sb.Permissions = parent.Permissions
 		for _, extra := range parent.extraRoots {
 			sb.AllowExtra(extra)
+		}
+		for _, roExtra := range parent.extraReadOnlyRoots {
+			sb.AllowReadOnlyExtra(roExtra)
 		}
 		if mode, ok := parent.InteractiveAccessMode(); ok {
 			sb.SetInteractivePolicy(mode, parent.EffectiveRules())

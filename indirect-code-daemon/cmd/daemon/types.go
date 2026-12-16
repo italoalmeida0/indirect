@@ -58,8 +58,8 @@ type WorkspaceTrustEntry struct {
 // mcp_config.json is read-only).
 type MCPServerPolicyOverride struct {
 	Disabled      *bool                            `json:"disabled,omitempty"`
-	EnabledTools  []string                         `json:"enabled_tools,omitempty"`
-	DisabledTools []string                         `json:"disabled_tools,omitempty"`
+	EnabledTools  *[]string                        `json:"enabled_tools,omitempty"`
+	DisabledTools *[]string                        `json:"disabled_tools,omitempty"`
 	Tools         map[string]plugins.MCPToolConfig `json:"tools,omitempty"`
 }
 

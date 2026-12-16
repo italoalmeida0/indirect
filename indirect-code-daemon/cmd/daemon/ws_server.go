@@ -43,6 +43,9 @@ type wsServer struct {
 	root     *root
 	// installSem bounds concurrent off-lane plugin_install workers.
 	installSem chan struct{}
+	// mcpOpSem bounds concurrent off-lane MCP OAuth/refresh operations so
+	// 15-60s network handshakes never starve hostLane.
+	mcpOpSem chan struct{}
 	// resyncFlush single-flights the V2-002 gap-recovery flusher.
 	resyncFlush atomic.Bool
 	// lanes dispatch per-session command lanes + the host lane (V2-006).
@@ -91,6 +94,7 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 		searchEngine: getSearchEngine(dataDir),
 		searchSem:    make(chan struct{}, 4),
 		installSem:   make(chan struct{}, pluginInstallMaxConcurrent),
+		mcpOpSem:     make(chan struct{}, 8),
 	}
 	if sessions != nil && sessions.onPurge == nil {
 		sessions.onPurge = s.deleteLane
@@ -364,6 +368,39 @@ func (s *wsServer) dispatch(raw []byte) {
 				return
 			}
 			s.onPluginInstall(m)
+		}()
+		return
+	}
+	if base.Type == "mcp_oauth_start" || base.Type == "mcp_oauth_complete" ||
+		base.Type == "mcp_oauth_signout" || base.Type == "mcp_refresh_server" {
+		rawCopy := append([]byte(nil), raw...)
+		cmdType := base.Type
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			var m map[string]any
+			if err := json.Unmarshal(rawCopy, &m); err != nil {
+				return
+			}
+			if s.mcpOpSem != nil {
+				select {
+				case s.mcpOpSem <- struct{}{}:
+					defer func() { <-s.mcpOpSem }()
+				default:
+					s.emitMCPOpBusy(cmdType, m)
+					return
+				}
+			}
+			switch cmdType {
+			case "mcp_oauth_start":
+				s.onMCPOAuthStart(m)
+			case "mcp_oauth_complete":
+				s.onMCPOAuthComplete(m)
+			case "mcp_oauth_signout":
+				s.onMCPOAuthSignOut(m)
+			case "mcp_refresh_server":
+				s.onMCPRefreshServer(m)
+			}
 		}()
 		return
 	}
@@ -1239,7 +1276,7 @@ func (s *wsServer) handleRaw(raw []byte) {
 		"plugin_validate", "plugin_refresh", "get_plugin_detail", "get_plugin_logo",
 		"set_workspace_trust",
 		"mcp_upsert_server", "mcp_remove_server", "mcp_set_enabled", "mcp_update_tool_policy",
-		"mcp_refresh_server", "get_mcp_server_detail",
+		"mcp_set_variables", "mcp_refresh_server", "get_mcp_server_detail",
 		"mcp_oauth_start", "mcp_oauth_complete", "mcp_oauth_signout":
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil {
@@ -1272,6 +1309,8 @@ func (s *wsServer) handleRaw(raw []byte) {
 			s.onMCPSetEnabled(m)
 		case "mcp_update_tool_policy":
 			s.onMCPUpdateToolPolicy(m)
+		case "mcp_set_variables":
+			s.onMCPSetVariables(m)
 		case "mcp_refresh_server":
 			s.onMCPRefreshServer(m)
 		case "get_mcp_server_detail":
@@ -2626,7 +2665,7 @@ func (s *wsServer) handlePreviewPrompt(sessionID, text, requestID string) {
 		}
 	}
 
-	payload, err := simulateSessionPrompt(dcfg, rec, text, brainDir)
+	payload, err := simulateSessionPromptWithRuntime(dcfg, rec, text, brainDir, s.rootDir(), s.plugins, s.mcpSup)
 	if err != nil {
 		sendResult(nil, err.Error())
 		return

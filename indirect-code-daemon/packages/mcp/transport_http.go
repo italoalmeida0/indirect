@@ -197,8 +197,9 @@ func (t *HTTPTransport) doPost(ctx context.Context, method string, payload []byt
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
 		wwwAuth := resp.Header.Get("WWW-Authenticate")
+		detail := t.redactText(readErrorSnippet(resp.Body))
+		closeBody()
 		if allowRefresh && t.cfg.RefreshToken != nil {
-			closeBody()
 			if newTok, rerr := t.cfg.RefreshToken(ctx); rerr == nil && newTok != "" {
 				return t.doPost(ctx, method, payload, false, newTok)
 			}
@@ -207,7 +208,6 @@ func (t *HTTPTransport) doPost(ctx context.Context, method string, payload []byt
 			t.cfg.OnUnauthorized(wwwAuth)
 		}
 		resMeta, scope := ParseWWWAuthenticate(wwwAuth)
-		detail := t.redactText(readErrorSnippet(resp.Body))
 		return &UnauthorizedError{
 			StatusCode:          http.StatusUnauthorized,
 			WWWAuthenticate:     wwwAuth,

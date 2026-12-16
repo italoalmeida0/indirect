@@ -114,6 +114,7 @@ func (r *root) bootActors() {
 	r.mcpSup.notify = notifyTo
 	r.mcpSup.onStatusForPlugins = r.plugins.NotifyMCPStatusChanged
 	r.projects.trustOf = r.plugins.TrustOf
+	r.projects.onProjectDeleted = r.plugins.UnwatchWorkspace
 
 	// Session supervisor callbacks.
 	r.sessionSup.emitFn = emitTo

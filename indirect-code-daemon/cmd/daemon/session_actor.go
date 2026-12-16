@@ -45,9 +45,10 @@ type pendingAsk struct {
 	deadline int64 // unix milli, persisted in rec.ApprovalDeadlineUnix
 	// approval resume data (V2-004: enough to re-render the original
 	// request after a reconnect — correlation id, tool, arguments).
-	args    json.RawMessage
-	meta    *tools.ToolApprovalMeta
-	midExec bool
+	args       json.RawMessage
+	meta       *tools.ToolApprovalMeta
+	mcpBinding *mcpToolBinding
+	midExec    bool
 	// question resume data
 	recommended [][]string
 	notice      string
@@ -1461,7 +1462,7 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 	// TOCTOU if the server/plugin was disabled or workspace trust was revoked /
 	// .indirect/ files changed while the approval card was open.
 	if approved && !a.pending.midExec && skills.IsMCPTool(a.pending.tool) {
-		if _, _, liveErr := a.resolveMCPCallTarget(a.pending.tool, a.pending.args); liveErr != nil {
+		if _, _, liveErr := a.resolveMCPCallTarget(a.pending.tool, a.pending.args, a.pending.mcpBinding); liveErr != nil {
 			approved = false
 			decision = "deny"
 			grantErrMsg = liveErr.Error()
@@ -2964,7 +2965,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 					m.reply <- approvalOutcome{reason: "MCP tool denied by active skill policy or no active MCP server"}
 					return
 				}
-				srvName, targetTool, liveErr := a.resolveMCPCallTarget(m.tool, m.args)
+				srvName, targetTool, liveErr := a.resolveMCPCallTarget(m.tool, m.args, m.mcpBinding)
 				if liveErr != nil {
 					m.reply <- approvalOutcome{
 						approved: false,
@@ -3079,6 +3080,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 	a.pending.tool = m.tool
 	a.pending.args = m.args
 	a.pending.meta = reqMeta
+	a.pending.mcpBinding = m.mcpBinding
 	a.pending.midExec = m.midExec
 	a.emit(approvalEventPayload(a.hostID(), a.id, m.id, m.tool, m.args, reqMeta))
 }
@@ -3201,7 +3203,7 @@ func (a *sessionActor) mcpCacheDir() string {
 // canonical (serverName, targetTool) pair using structured metadata (NEVER
 // splitting eager wire names on `_`) while performing a live re-check of
 // server enablement, tool enablement, AppOnly, and Workspace Trust digests.
-func (a *sessionActor) resolveMCPCallTarget(tool string, args json.RawMessage) (serverName, targetTool string, err error) {
+func (a *sessionActor) resolveMCPCallTarget(tool string, args json.RawMessage, registeredBinding *mcpToolBinding) (serverName, targetTool string, err error) {
 	switch tool {
 	case "call_mcp_tool", "mcp_tool_schema":
 		var in struct {
@@ -3242,9 +3244,15 @@ func (a *sessionActor) resolveMCPCallTarget(tool string, args json.RawMessage) (
 		}
 		return srv.Spec.Name, "$read_resource", nil
 	default:
-		binding, ok := ResolveEagerWireTool(a.mcpSup, a.plugins, a.rec.CWD, tool)
-		if !ok {
-			return "", "", fmt.Errorf("MCP tool %q is no longer available", tool)
+		var binding mcpToolBinding
+		if registeredBinding != nil && registeredBinding.ServerID != "" {
+			binding = *registeredBinding
+		} else {
+			var ok bool
+			binding, ok = ResolveEagerWireTool(a.mcpSup, a.plugins, a.rec.CWD, tool)
+			if !ok {
+				return "", "", fmt.Errorf("MCP tool %q is no longer available", tool)
+			}
 		}
 		srv, rt, verr := ValidateLiveMCPCall(a.mcpSup, a.plugins, a.rec.CWD, binding.ServerID, binding.RemoteToolName)
 		if verr != nil {

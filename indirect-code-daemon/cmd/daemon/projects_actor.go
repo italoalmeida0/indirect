@@ -45,8 +45,9 @@ type projectsActor struct {
 	emit         func(any)
 	hostID       func() string
 	onEvent      func(string)
-	purgeSession func(id string) error                                            // session supervisor cascade
-	trustOf      func(path string) (trustState string, trusted bool, reason string) // lock-free trust lookup
+	purgeSession     func(id string) error                                            // session supervisor cascade
+	trustOf          func(path string) (trustState string, trusted bool, reason string) // lock-free trust lookup
+	onProjectDeleted func(path string)                                                // notify pluginsActor to unwatch workspace
 
 	list []ProjectEntry
 	snap atomic.Pointer[[]ProjectEntry]
@@ -300,6 +301,9 @@ func (p *projectsActor) onDelete(m projDeleteMsg) {
 	if err := p.save(next); err != nil {
 		m.Reply <- map[string]any{"type": "error", "hostId": p.host(), "message": "Failed to save project: " + err.Error()}
 		return
+	}
+	if doomed != nil && p.onProjectDeleted != nil {
+		p.onProjectDeleted(doomed.Path)
 	}
 	m.Reply <- map[string]any{"type": "project_deleted", "hostId": p.host(), "projectId": m.ProjectID}
 }

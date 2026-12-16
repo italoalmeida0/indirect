@@ -95,6 +95,10 @@ func ComputeCustomizationBudget(in CustomizationBudgetInput) CustomizationBudget
 
 	builtins, _ := builtinSkills()
 
+	// Globally disambiguate colliding eager wire names across ALL active servers
+	// using the exact same algorithm as ResolveEagerWireTool.
+	wireByTool, _ := buildGlobalEagerWireBindings(servers)
+
 	// Build initial eager list and server states.
 	srvStates := make([]*budgetServerState, len(servers))
 	var eagerEntries []*budgetEagerEntry
@@ -107,8 +111,12 @@ func ComputeCustomizationBudget(in CustomizationBudgetInput) CustomizationBudget
 				continue
 			}
 			if rt.Eager {
+				wireName := wireByTool[srv.Spec.ID+"\x00"+rt.Tool.Name]
+				if wireName == "" {
+					wireName = rt.WireName
+				}
 				spec := tools.EagerMCPToolSpec{
-					WireName:       rt.WireName,
+					WireName:       wireName,
 					ServerID:       srv.Spec.ID,
 					ServerName:     srv.Spec.Name,
 					RemoteToolName: rt.Tool.Name,
@@ -316,8 +324,8 @@ func renderSingleMCPServerSection(st *budgetServerState, hasReadTool bool) strin
 		}
 	} else if srv.HasInstructions {
 		inst := strings.TrimSpace(srv.Instructions)
-		if len(inst) > 1000 {
-			inst = inst[:1000] + "…"
+		if runes := []rune(inst); len(runes) > 1000 {
+			inst = string(runes[:1000]) + "…"
 		}
 		fmt.Fprintf(&b, "Instructions: %s\n", inst)
 	}
@@ -330,7 +338,8 @@ func renderSingleMCPServerSection(st *budgetServerState, hasReadTool bool) strin
 				fmt.Fprintf(&b, "Lazy tools (%d): read %s to discover tool names and schema files.\n",
 					len(st.lazyToolNames), filepath.Join(srv.MaterializedDir, "index.json"))
 			} else {
-				fmt.Fprintf(&b, "Lazy tools (%d): %s\n", len(st.lazyToolNames), strings.Join(st.lazyToolNames, ", "))
+				fmt.Fprintf(&b, "Lazy tools (%d): tool list collapsed for token budget; call `mcp_tool_schema({ server_name: %q, tool_name })` to inspect a tool.\n",
+					len(st.lazyToolNames), srv.Spec.Name)
 			}
 		} else {
 			if hasReadTool && srv.MaterializedDir != "" {

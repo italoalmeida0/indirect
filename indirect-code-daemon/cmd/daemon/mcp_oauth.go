@@ -17,7 +17,10 @@ import (
 	"indirect/indirect-code-daemon/packages/plugins"
 )
 
-const mcpOAuthFlowTTL = 10 * time.Minute
+const (
+	mcpOAuthFlowTTL         = 10 * time.Minute
+	mcpSecretSavedSentinel  = "__INDIRECT_SECRET_SAVED__"
+)
 
 var standaloneVarRefRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
@@ -39,6 +42,10 @@ func deriveOAuthURLs(gatewayURL string) (redirectURI string, clientMetadataURL s
 func isPublicHTTPSGateway(base string) bool {
 	u, err := url.Parse(strings.TrimSpace(base))
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return false
+	}
+	// Align with gateway resolvePublicCimdOrigin: CIMD is only served at root path.
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	host := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
@@ -73,6 +80,39 @@ func (s *wsServer) lookupMCPServerSnapshot(serverID string) (*mcpServerSnapshot,
 }
 
 // ---- OAuth WS handlers ----
+
+func (s *wsServer) emitMCPOpBusy(cmdType string, raw map[string]any) {
+	reqID := stringField(raw, "requestId")
+	hostID := s.hostID()
+	serverID := strings.TrimSpace(stringField(raw, "serverId"))
+	const msg = "too many concurrent MCP network operations in progress; try again shortly"
+	if cmdType == "mcp_oauth_start" {
+		s.emit(map[string]any{
+			"type":      "mcp_oauth_authorize",
+			"requestId": reqID,
+			"hostId":    hostID,
+			"serverId":  serverID,
+			"error":     msg,
+		})
+		return
+	}
+	action := "refresh"
+	switch cmdType {
+	case "mcp_oauth_complete":
+		action = "oauth_complete"
+	case "mcp_oauth_signout":
+		action = "oauth_signout"
+	}
+	s.emit(map[string]any{
+		"type":      "mcp_action_result",
+		"requestId": reqID,
+		"hostId":    hostID,
+		"action":    action,
+		"serverId":  serverID,
+		"ok":        false,
+		"error":     msg,
+	})
+}
 
 func (s *wsServer) onMCPOAuthStart(raw map[string]any) {
 	reqID := stringField(raw, "requestId")
@@ -128,6 +168,7 @@ func (s *wsServer) onMCPOAuthStart(raw map[string]any) {
 		RedirectURI:       redirectURI,
 		ClientMetadataURL: cimdURL,
 		WWWAuthenticate:   srv.WWWAuthenticate,
+		AllowPrivateLAN:   expanded.AllowPrivateLAN,
 	}
 	if expanded.OAuth != nil {
 		req.ManualClientID = expanded.OAuth.ClientID
@@ -210,8 +251,11 @@ func (s *wsServer) onMCPOAuthComplete(raw map[string]any) {
 		return
 	}
 	s.mcpSup.refreshRedactor()
-	// Reconnect immediately with the freshly stored OAuth token.
-	_ = s.mcpSup.RefreshServer(serverID)
+	// Reconnect immediately with the freshly stored OAuth token and report any failure.
+	if err := s.mcpSup.RefreshServer(serverID); err != nil {
+		emitRes(false, "OAuth tokens saved, but MCP server reconnect failed: "+err.Error())
+		return
+	}
 	emitRes(true, "")
 }
 
@@ -307,35 +351,12 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 		return
 	}
 
-	// Validate the single server config through the strict native parser.
-	wrapperBytes, err := json.Marshal(map[string]any{
-		"mcpServers": map[string]any{serverName: rawCfg},
-	})
-	if err != nil {
-		emitRes("", false, "invalid server config: "+err.Error())
-		return
-	}
-	parsed, findings := plugins.ParseMCPConfig(wrapperBytes, "mcp_config.json", false)
-	if plugins.HasErrorFindings(findings) || parsed == nil {
-		var msgs []string
-		for _, f := range findings {
-			if f.Severity == plugins.SeverityError {
-				msgs = append(msgs, f.Message)
-			}
-		}
-		if len(msgs) == 0 {
-			msgs = append(msgs, "invalid MCP server config")
-		}
-		emitRes("", false, strings.Join(msgs, "; "))
-		return
-	}
-	srvCfg := parsed.MCPServers[serverName]
-
 	var (
 		configFilePath string
 		canonWS        string
 		wsKey          string
 		wasTrusted     bool
+		err            error
 	)
 	switch scope {
 	case "global":
@@ -375,36 +396,188 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 	serverID := makeStandaloneMCPServerID(scope, wsKey, serverName)
 	secScope := standaloneSecretScope(scope, wsKey, serverName)
 
+	// Read existing standalone server config (failing loudly if existing file
+	// has syntax errors) so untouched fields and literal secrets are preserved.
+	var existingCfg plugins.MCPServerConfig
+	hasExisting := false
+	if existingDoc, rErr := readExistingStandaloneMCPConfig(configFilePath); rErr != nil {
+		emitRes(serverID, false, rErr.Error())
+		return
+	} else if existingDoc != nil {
+		existingCfg, hasExisting = existingDoc.MCPServers[serverName]
+	}
+
+	// Build a shallow copy of rawCfg resolving preserved literal secret sentinels
+	// and handling explicit `"oauth": null` before running strict ParseMCPConfig.
+	parseCfg := make(map[string]any, len(rawCfg))
+	for k, v := range rawCfg {
+		parseCfg[k] = v
+	}
+	clearOAuth := false
+	if rawOA, hasOA := parseCfg["oauth"]; hasOA && rawOA == nil {
+		clearOAuth = true
+		delete(parseCfg, "oauth")
+	}
+	if hasExisting {
+		if rawEnv, ok := parseCfg["env"].(map[string]any); ok {
+			cpEnv := make(map[string]any, len(rawEnv))
+			for k, v := range rawEnv {
+				if sv, isStr := v.(string); isStr && sv == mcpSecretSavedSentinel {
+					if prev, exists := existingCfg.Env[k]; exists {
+						cpEnv[k] = prev
+						continue
+					}
+				}
+				cpEnv[k] = v
+			}
+			parseCfg["env"] = cpEnv
+		}
+		if rawHdrs, ok := parseCfg["headers"].(map[string]any); ok {
+			cpHdrs := make(map[string]any, len(rawHdrs))
+			for k, v := range rawHdrs {
+				if sv, isStr := v.(string); isStr && sv == mcpSecretSavedSentinel {
+					if prev, exists := existingCfg.Headers[k]; exists {
+						cpHdrs[k] = prev
+						continue
+					}
+				}
+				cpHdrs[k] = v
+			}
+			parseCfg["headers"] = cpHdrs
+		}
+		if rawOA, ok := parseCfg["oauth"].(map[string]any); ok && existingCfg.OAuth != nil {
+			cpOA := make(map[string]any, len(rawOA))
+			for k, v := range rawOA {
+				cpOA[k] = v
+			}
+			if sv, isStr := cpOA["clientSecret"].(string); isStr && sv == mcpSecretSavedSentinel {
+				cpOA["clientSecret"] = existingCfg.OAuth.ClientSecret
+			}
+			parseCfg["oauth"] = cpOA
+		}
+	}
+
+	// Validate the single server config through the strict native parser.
+	wrapperBytes, err := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{serverName: parseCfg},
+	})
+	if err != nil {
+		emitRes(serverID, false, "invalid server config: "+err.Error())
+		return
+	}
+	parsed, findings := plugins.ParseMCPConfig(wrapperBytes, "mcp_config.json", false)
+	if plugins.HasErrorFindings(findings) || parsed == nil {
+		var msgs []string
+		for _, f := range findings {
+			if f.Severity == plugins.SeverityError {
+				msgs = append(msgs, f.Message)
+			}
+		}
+		if len(msgs) == 0 {
+			msgs = append(msgs, "invalid MCP server config")
+		}
+		emitRes(serverID, false, strings.Join(msgs, "; "))
+		return
+	}
+	srvCfg := parsed.MCPServers[serverName]
+
+	// Preserve untouched fields from existingCfg on edit unless explicitly provided.
+	if hasExisting {
+		if _, ok := rawCfg["disabled"]; !ok {
+			srvCfg.Disabled = existingCfg.Disabled
+		}
+		if _, ok := rawCfg["defaultEager"]; !ok {
+			srvCfg.DefaultEager = existingCfg.DefaultEager
+		}
+		if _, ok := rawCfg["tools"]; !ok {
+			srvCfg.Tools = existingCfg.Tools
+		}
+		if _, ok := rawCfg["enabledTools"]; !ok {
+			srvCfg.EnabledTools = existingCfg.EnabledTools
+		}
+		if _, ok := rawCfg["disabledTools"]; !ok {
+			srvCfg.DisabledTools = existingCfg.DisabledTools
+		}
+		if _, ok := rawCfg["allowLoopback"]; !ok {
+			srvCfg.AllowLoopback = existingCfg.AllowLoopback
+		}
+		if _, ok := rawCfg["allowPrivateLAN"]; !ok {
+			srvCfg.AllowPrivateLAN = existingCfg.AllowPrivateLAN
+		}
+		if clearOAuth {
+			srvCfg.OAuth = nil
+		} else if rawOA, hasOA := rawCfg["oauth"]; hasOA {
+			if oaMap, ok := rawOA.(map[string]any); ok && existingCfg.OAuth != nil && srvCfg.OAuth != nil {
+				if _, hasScopes := oaMap["scopes"]; !hasScopes {
+					srvCfg.OAuth.Scopes = existingCfg.OAuth.Scopes
+				}
+			}
+		} else if srvCfg.Transport() == "streamable-http" && existingCfg.OAuth != nil {
+			oaCopy := *existingCfg.OAuth
+			if existingCfg.OAuth.Scopes != nil {
+				oaCopy.Scopes = append([]string(nil), existingCfg.OAuth.Scopes...)
+			}
+			srvCfg.OAuth = &oaCopy
+		}
+	}
+
 	// Persist secrets (if any) in SecretStore FIRST so the server has them on
-	// first reconcile. Track which secret keys are referenced so standalone UI
-	// submissions (which emit ${VAR} without config.variables) declare them in
-	// srvCfg.Variables for ExpandServerConfig.
+	// first reconcile. Support both `secrets: { KEY: null|"" }` and `unsetSecrets: ["KEY"]`.
 	rawSecretKeys := map[string]bool{}
+	setVals := map[string]string{}
+	unsetSet := map[string]bool{}
+	var unsetKeys []string
+	addUnset := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || unsetSet[name] {
+			return
+		}
+		unsetSet[name] = true
+		unsetKeys = append(unsetKeys, name)
+	}
 	if rawSecrets, ok := raw["secrets"].(map[string]any); ok && len(rawSecrets) > 0 {
-		setVals := map[string]string{}
-		var unsetKeys []string
 		for k, v := range rawSecrets {
 			name := strings.TrimSpace(k)
 			if name == "" {
 				continue
 			}
-			rawSecretKeys[name] = true
 			if v == nil {
-				unsetKeys = append(unsetKeys, name)
+				addUnset(name)
 				continue
 			}
 			sv, isStr := v.(string)
 			if !isStr || sv == "" {
-				unsetKeys = append(unsetKeys, name)
+				addUnset(name)
 				continue
 			}
+			rawSecretKeys[name] = true
 			setVals[name] = sv
 		}
-		if s.mcpSup != nil {
-			if err := s.mcpSup.SetSecrets(secScope, setVals, unsetKeys); err != nil {
-				emitRes(serverID, false, "failed to save server secrets: "+err.Error())
-				return
+	}
+	if rawUnset, exists := raw["unsetSecrets"]; exists {
+		for _, name := range parseStringSlice(rawUnset) {
+			if _, setting := setVals[name]; !setting {
+				addUnset(name)
 			}
+		}
+	}
+	if s.mcpSup != nil && (len(setVals) > 0 || len(unsetKeys) > 0) {
+		if err := s.mcpSup.SetSecrets(secScope, setVals, unsetKeys); err != nil {
+			emitRes(serverID, false, "failed to save server secrets: "+err.Error())
+			return
+		}
+	}
+
+	// Preserve existing declared variable metadata (title/description/link/secret)
+	// unless explicitly supplied in rawCfg, keeping only variables that are still
+	// referenced in srvCfg so deleting an unconfigured ${VAR} row clears setup_needed.
+	if _, hasVars := rawCfg["variables"]; !hasVars && hasExisting && len(existingCfg.Variables) > 0 {
+		refs := collectServerVarRefs(&srvCfg)
+		for _, v := range existingCfg.Variables {
+			if !refs[v.Name] {
+				continue
+			}
+			srvCfg.Variables = append(srvCfg.Variables, v)
 		}
 	}
 
@@ -425,14 +598,33 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 		return
 	}
 
-	// Clear any stale config override for this standalone server since the
-	// authoritative mcp_config.json was just updated directly.
-	_, _ = s.sendPluginsCall(pluginsSetServerOverrideMsg{
-		ServerID: serverID,
-		Update: func(_ MCPServerPolicyOverride) (MCPServerPolicyOverride, bool) {
-			return MCPServerPolicyOverride{}, false
-		},
-	}, replyTimeout)
+	// Preserve untouched MCPServerOverrides fields; only clear fields that were
+	// explicitly supplied in this upsert payload.
+	_, hasDisabled := rawCfg["disabled"]
+	_, hasEnabledTools := rawCfg["enabledTools"]
+	_, hasDisabledTools := rawCfg["disabledTools"]
+	_, hasTools := rawCfg["tools"]
+	if hasDisabled || hasEnabledTools || hasDisabledTools || hasTools {
+		_, _ = s.sendPluginsCall(pluginsSetServerOverrideMsg{
+			ServerID: serverID,
+			Update: func(cur MCPServerPolicyOverride) (MCPServerPolicyOverride, bool) {
+				if hasDisabled {
+					cur.Disabled = nil
+				}
+				if hasEnabledTools {
+					cur.EnabledTools = nil
+				}
+				if hasDisabledTools {
+					cur.DisabledTools = nil
+				}
+				if hasTools {
+					cur.Tools = nil
+				}
+				keep := cur.Disabled != nil || cur.EnabledTools != nil || cur.DisabledTools != nil || len(cur.Tools) > 0
+				return cur, keep
+			},
+		}, replyTimeout)
+	}
 
 	if scope == "workspace" && wasTrusted {
 		_, _ = s.sendPluginsCall(pluginsRefreshWorkspaceDigestMsg{
@@ -440,6 +632,9 @@ func (s *wsServer) onMCPUpsertServer(raw map[string]any) {
 			OnlyKey:       ".indirect/mcp_config.json",
 		}, replyTimeout)
 	}
+	// pluginsRefreshMsg reconciles the updated spec (with secret-aware
+	// computeConnectSig) so running servers reconnect once cleanly while
+	// lazy workspace servers are not spuriously woken.
 	_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: canonWS, Notify: true}, replyTimeout)
 	emitRes(serverID, true, "")
 }
@@ -650,15 +845,32 @@ func (s *wsServer) onMCPUpdateToolPolicy(raw map[string]any) {
 
 	hasEnabledTools := false
 	var enabledTools []string
-	if rawList, exists := raw["enabledTools"]; exists {
+	if boolField(raw, "clearEnabledTools") {
 		hasEnabledTools = true
-		enabledTools = parseStringSlice(rawList)
+		enabledTools = []string{}
+	} else if rawList, exists := raw["enabledTools"]; exists {
+		hasEnabledTools = true
+		if rawList == nil {
+			enabledTools = []string{}
+		} else {
+			enabledTools = parseStringSlice(rawList)
+			if enabledTools == nil {
+				enabledTools = []string{}
+			}
+		}
 	}
 	hasDisabledTools := false
 	var disabledTools []string
 	if rawList, exists := raw["disabledTools"]; exists {
 		hasDisabledTools = true
-		disabledTools = parseStringSlice(rawList)
+		if rawList == nil {
+			disabledTools = []string{}
+		} else {
+			disabledTools = parseStringSlice(rawList)
+			if disabledTools == nil {
+				disabledTools = []string{}
+			}
+		}
 	}
 	hasToolsMap := false
 	var toolsMap map[string]plugins.MCPToolConfig
@@ -735,10 +947,12 @@ func (s *wsServer) onMCPUpdateToolPolicy(raw map[string]any) {
 		ServerID: serverID,
 		Update: func(cur MCPServerPolicyOverride) (MCPServerPolicyOverride, bool) {
 			if hasEnabledTools {
-				cur.EnabledTools = enabledTools
+				cp := append([]string{}, enabledTools...)
+				cur.EnabledTools = &cp
 			}
 			if hasDisabledTools {
-				cur.DisabledTools = disabledTools
+				cp := append([]string{}, disabledTools...)
+				cur.DisabledTools = &cp
 			}
 			if hasToolsMap {
 				cur.Tools = toolsMap
@@ -749,6 +963,89 @@ func (s *wsServer) onMCPUpdateToolPolicy(raw map[string]any) {
 		emitRes(false, err.Error())
 		return
 	}
+	emitRes(true, "")
+}
+
+func (s *wsServer) onMCPSetVariables(raw map[string]any) {
+	reqID := stringField(raw, "requestId")
+	hostID := s.hostID()
+	serverID := strings.TrimSpace(stringField(raw, "serverId"))
+
+	emitRes := func(ok bool, errMsg string) {
+		ev := map[string]any{
+			"type":      "mcp_action_result",
+			"requestId": reqID,
+			"hostId":    hostID,
+			"action":    "set_variables",
+			"serverId":  serverID,
+			"ok":        ok,
+		}
+		if errMsg != "" {
+			ev["error"] = redactSecretText(errMsg)
+		}
+		s.emit(ev)
+	}
+
+	if s.mcpSup == nil {
+		emitRes(false, "MCP secret store unavailable")
+		return
+	}
+	srv, ok := s.lookupMCPServerSnapshot(serverID)
+	if !ok {
+		emitRes(false, fmt.Sprintf("MCP server %q not found", serverID))
+		return
+	}
+	serverID = srv.Spec.ID
+
+	setVals := map[string]string{}
+	unsetSeen := map[string]bool{}
+	var unsetKeys []string
+	addUnset := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || unsetSeen[name] {
+			return
+		}
+		unsetSeen[name] = true
+		unsetKeys = append(unsetKeys, name)
+	}
+
+	// Accept canonical "values" map as well as "variables" alias.
+	rawVals, _ := raw["values"].(map[string]any)
+	if rawVals == nil {
+		rawVals, _ = raw["variables"].(map[string]any)
+	}
+	for k, v := range rawVals {
+		name := strings.TrimSpace(k)
+		if name == "" {
+			continue
+		}
+		if v == nil {
+			addUnset(name)
+			continue
+		}
+		sv, isStr := v.(string)
+		if !isStr || sv == "" {
+			addUnset(name)
+			continue
+		}
+		setVals[name] = sv
+	}
+	if rawUnset, exists := raw["unset"]; exists {
+		for _, name := range parseStringSlice(rawUnset) {
+			if _, setting := setVals[name]; !setting {
+				addUnset(name)
+			}
+		}
+	}
+
+	if err := s.mcpSup.SetSecrets(srv.Spec.SecretScope, setVals, unsetKeys); err != nil {
+		emitRes(false, "failed to save MCP server variables: "+err.Error())
+		return
+	}
+	// pluginsRefreshMsg reconciles the updated secrets via secret-aware
+	// computeConnectSig, reconnecting active servers once cleanly while
+	// respecting LazyConnect for unwoken workspace servers.
+	_, _ = s.sendPluginsCall(pluginsRefreshMsg{WorkspacePath: srv.Spec.WorkspacePath, Notify: true}, replyTimeout)
 	emitRes(true, "")
 }
 
@@ -816,6 +1113,7 @@ func (s *wsServer) onGetMCPServerDetail(raw map[string]any) {
 		row := map[string]any{
 			"name":       v.Name,
 			"configured": configured[v.Name],
+			"secret":     v.IsSecret(),
 			"serverName": srv.Spec.ServerKey,
 		}
 		if v.Title != "" {
@@ -875,18 +1173,32 @@ func (s *wsServer) onGetMCPServerDetail(raw map[string]any) {
 		transport = "stdio"
 	}
 
+	enabledToolsCopy := append([]string{}, cfg.EnabledTools...)
+	disabledToolsCopy := append([]string{}, cfg.DisabledTools...)
+	toolPoliciesCopy := make(map[string]plugins.MCPToolConfig, len(cfg.Tools))
+	for k, tc := range cfg.Tools {
+		toolPoliciesCopy[k] = tc
+	}
+
 	detail := map[string]any{
-		"id":         srv.Spec.ID,
-		"name":       srv.Spec.Name,
-		"transport":  transport,
-		"scope":      srv.Spec.Scope,
-		"enabled":    srv.Spec.Enabled,
-		"status":     srv.Status,
-		"authStatus": srv.AuthStatus,
-		"tools":      toolsList,
-		"resources":  resList,
-		"variables":  varSpecs,
-		"stderrTail": stderrTail,
+		"id":              srv.Spec.ID,
+		"name":            srv.Spec.Name,
+		"transport":       transport,
+		"scope":           srv.Spec.Scope,
+		"enabled":         srv.Spec.Enabled,
+		"disabled":        cfg.Disabled,
+		"defaultEager":    cfg.DefaultEager,
+		"enabledTools":    enabledToolsCopy,
+		"disabledTools":   disabledToolsCopy,
+		"toolPolicies":    toolPoliciesCopy,
+		"allowLoopback":   cfg.AllowLoopback,
+		"allowPrivateLAN": cfg.AllowPrivateLAN,
+		"status":          srv.Status,
+		"authStatus":      srv.AuthStatus,
+		"tools":           toolsList,
+		"resources":       resList,
+		"variables":       varSpecs,
+		"stderrTail":      stderrTail,
 	}
 	if srv.Spec.PluginDir != "" {
 		detail["pluginDir"] = srv.Spec.PluginDir
@@ -923,12 +1235,35 @@ func (s *wsServer) onGetMCPServerDetail(raw map[string]any) {
 		detail["headers"] = sanitizeConfigKV(cfg.Headers, secretVarNames, configured)
 	}
 	if cfg.OAuth != nil {
-		if cfg.OAuth.ClientID != "" && !valueReferencesSecret(cfg.OAuth.ClientID, secretVarNames) {
-			detail["oauthClientId"] = cfg.OAuth.ClientID
+		oaDetail := map[string]any{
+			"hasClientSecret": false,
+		}
+		if cfg.OAuth.ClientID != "" {
+			if valueReferencesSecret(cfg.OAuth.ClientID, secretVarNames) {
+				oaDetail["clientIdTemplate"] = redactSecretText(cfg.OAuth.ClientID)
+			} else {
+				detail["oauthClientId"] = cfg.OAuth.ClientID
+				oaDetail["clientId"] = cfg.OAuth.ClientID
+			}
+		}
+		if len(cfg.OAuth.Scopes) > 0 {
+			oaDetail["scopes"] = append([]string{}, cfg.OAuth.Scopes...)
 		}
 		if cfg.OAuth.ClientSecret != "" {
-			detail["hasOauthClientSecret"] = valueConfigured(cfg.OAuth.ClientSecret, configured)
+			hasSec := valueConfigured(cfg.OAuth.ClientSecret, configured)
+			detail["hasOauthClientSecret"] = hasSec
+			oaDetail["hasClientSecret"] = hasSec
+			refs := extractVarRefs(cfg.OAuth.ClientSecret)
+			if len(refs) > 0 {
+				oaDetail["clientSecretTemplate"] = redactSecretText(cfg.OAuth.ClientSecret)
+				if len(refs) == 1 {
+					oaDetail["clientSecretVarName"] = refs[0]
+				}
+			} else if strings.TrimSpace(cfg.OAuth.ClientSecret) != "" {
+				oaDetail["clientSecretLiteral"] = true
+			}
 		}
+		detail["oauth"] = oaDetail
 	}
 	if cfg.TimeoutSeconds != 0 {
 		detail["timeoutSeconds"] = cfg.TimeoutSeconds
@@ -955,6 +1290,27 @@ func (s *wsServer) onGetMCPServerDetail(raw map[string]any) {
 	})
 }
 
+func extractVarRefs(val string) []string {
+	if !strings.Contains(val, "${") {
+		return nil
+	}
+	matches := standaloneVarRefRe.FindAllStringSubmatch(val, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range matches {
+		name := m[1]
+		if name == "PLUGIN_ROOT" || name == "PLUGIN_DATA" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
 func sanitizeConfigKV(m map[string]string, secretVars, configured map[string]bool) []map[string]any {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -964,6 +1320,7 @@ func sanitizeConfigKV(m map[string]string, secretVars, configured map[string]boo
 	out := make([]map[string]any, 0, len(keys))
 	for _, k := range keys {
 		val := m[k]
+		refs := extractVarRefs(val)
 		isSec := looksLikeSecretKey(k) || valueReferencesSecret(val, secretVars)
 		row := map[string]any{
 			"key":        k,
@@ -972,6 +1329,17 @@ func sanitizeConfigKV(m map[string]string, secretVars, configured map[string]boo
 		}
 		if !isSec {
 			row["value"] = redactSecretText(val)
+		} else {
+			// NEVER emit raw secret values over the wire; expose only safe ${VAR}
+			// templates (like `Bearer ${MY_TOKEN}`) or flag literal secrets.
+			if len(refs) > 0 {
+				row["template"] = redactSecretText(val)
+				if len(refs) == 1 {
+					row["varName"] = refs[0]
+				}
+			} else if strings.TrimSpace(val) != "" {
+				row["literalSecret"] = true
+			}
 		}
 		out = append(out, row)
 	}
@@ -1030,24 +1398,13 @@ func valueConfigured(val string, configured map[string]bool) bool {
 // that corresponds to a configured or submitted secret so plugins.ExpandServerConfig
 // expands standalone UI secrets (e.g. env/headers/oauth.clientSecret) without
 // requiring callers to duplicate every secret into config.variables.
-func ensureStandaloneSecretVariables(srv *plugins.MCPServerConfig, configured, submitted map[string]bool) {
-	if srv == nil {
-		return
-	}
-	declared := make(map[string]bool, len(srv.Variables))
-	for _, v := range srv.Variables {
-		declared[v.Name] = true
-	}
+func collectServerVarRefs(srv *plugins.MCPServerConfig) map[string]bool {
 	referenced := map[string]bool{}
+	if srv == nil {
+		return referenced
+	}
 	scan := func(s string) {
-		if !strings.Contains(s, "${") {
-			return
-		}
-		for _, m := range standaloneVarRefRe.FindAllStringSubmatch(s, -1) {
-			name := m[1]
-			if name == "PLUGIN_ROOT" || name == "PLUGIN_DATA" {
-				continue
-			}
+		for _, name := range extractVarRefs(s) {
 			referenced[name] = true
 		}
 	}
@@ -1068,6 +1425,18 @@ func ensureStandaloneSecretVariables(srv *plugins.MCPServerConfig, configured, s
 		scan(srv.OAuth.ClientID)
 		scan(srv.OAuth.ClientSecret)
 	}
+	return referenced
+}
+
+func ensureStandaloneSecretVariables(srv *plugins.MCPServerConfig, configured, submitted map[string]bool) {
+	if srv == nil {
+		return
+	}
+	declared := make(map[string]bool, len(srv.Variables))
+	for _, v := range srv.Variables {
+		declared[v.Name] = true
+	}
+	referenced := collectServerVarRefs(srv)
 
 	var toAdd []string
 	for name := range referenced {
@@ -1088,24 +1457,55 @@ func ensureStandaloneSecretVariables(srv *plugins.MCPServerConfig, configured, s
 	}
 }
 
-func mutateStandaloneMCPConfigFile(path string, fn func(doc *plugins.MCPConfig) error) error {
+func readExistingStandaloneMCPConfig(path string) (*plugins.MCPConfig, error) {
 	if fi, err := os.Lstat(path); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to mutate symlink %s", filepath.Base(path))
+			return nil, fmt.Errorf("refusing to mutate symlink %s", filepath.Base(path))
 		}
 		if !fi.Mode().IsRegular() {
-			return fmt.Errorf("%s is not a regular file", filepath.Base(path))
+			return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
 		}
-	} else if !os.IsNotExist(err) {
+	} else if os.IsNotExist(err) {
+		return nil, nil
+	} else {
+		return nil, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return &plugins.MCPConfig{MCPServers: map[string]plugins.MCPServerConfig{}}, nil
+	}
+	parsed, findings := plugins.ParseMCPConfig(raw, filepath.Base(path), false)
+	if parsed == nil || plugins.HasErrorFindings(findings) {
+		var msgs []string
+		for _, f := range findings {
+			if f.Severity == plugins.SeverityError {
+				msgs = append(msgs, f.Message)
+			}
+		}
+		if len(msgs) == 0 {
+			msgs = append(msgs, "invalid JSON")
+		}
+		return nil, fmt.Errorf("existing %s has parse errors and cannot be safely modified: %s", filepath.Base(path), strings.Join(msgs, "; "))
+	}
+	if parsed.MCPServers == nil {
+		parsed.MCPServers = map[string]plugins.MCPServerConfig{}
+	}
+	return parsed, nil
+}
+
+func mutateStandaloneMCPConfigFile(path string, fn func(doc *plugins.MCPConfig) error) error {
+	doc, err := readExistingStandaloneMCPConfig(path)
+	if err != nil {
 		return err
 	}
-	doc := &plugins.MCPConfig{MCPServers: map[string]plugins.MCPServerConfig{}}
-	if raw, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-		if parsed, _ := plugins.ParseMCPConfig(raw, filepath.Base(path), false); parsed != nil && parsed.MCPServers != nil {
-			doc.MCPServers = parsed.MCPServers
-		}
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
+	if doc == nil {
+		doc = &plugins.MCPConfig{MCPServers: map[string]plugins.MCPServerConfig{}}
 	}
 	if err := fn(doc); err != nil {
 		return err

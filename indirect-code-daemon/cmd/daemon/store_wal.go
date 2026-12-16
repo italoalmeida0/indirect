@@ -304,6 +304,57 @@ func (s *diskStore) readWALHeader(sessionID string) (*walHeader, error) {
 	return ev.Header, nil
 }
 
+func redactJSONValueChanged(v any, redact func(string) string) (any, bool) {
+	switch x := v.(type) {
+	case string:
+		out := redact(x)
+		return out, out != x
+	case []any:
+		changed := false
+		for i, item := range x {
+			next, c := redactJSONValueChanged(item, redact)
+			if c {
+				x[i] = next
+				changed = true
+			}
+		}
+		return x, changed
+	case map[string]any:
+		changed := false
+		for k, val := range x {
+			next, c := redactJSONValueChanged(val, redact)
+			if c {
+				x[k] = next
+				changed = true
+			}
+		}
+		return x, changed
+	default:
+		return v, false
+	}
+}
+
+func redactWALJSON(data []byte) []byte {
+	r := globalSecretRedactor.Load()
+	if r == nil || len(data) == 0 {
+		return data
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return []byte(r.Redact(string(data)))
+	}
+	scrubbed, changed := redactJSONValueChanged(parsed, r.Redact)
+	if !changed {
+		return data
+	}
+	if enc, err := json.Marshal(scrubbed); err == nil {
+		return enc
+	}
+	return data
+}
+
 func (ww *walWriter) append(ev walEvent) error {
 	if ww == nil {
 		return fmt.Errorf("nil wal writer")
@@ -313,6 +364,7 @@ func (ww *walWriter) append(ev walEvent) error {
 	if err != nil {
 		return err
 	}
+	data = redactWALJSON(data)
 	ww.mu.Lock()
 	defer ww.mu.Unlock()
 	if _, err := ww.w.Write(data); err != nil {

@@ -525,6 +525,17 @@ func TestMCPEndToEndWithStdioServerAndSessionActor(t *testing.T) {
 // TestDeriveOAuthURLs verifies redirectUri derivation from paired GatewayURL
 // and that CIMD clientMetadataURL is emitted only for public non-loopback https://.
 func TestDeriveOAuthURLs(t *testing.T) {
+	redirRoot, cimdRoot, err := deriveOAuthURLs("https://gw.indirect.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if redirRoot != "https://gw.indirect.example/api/indirect-code/mcp/oauth/callback" {
+		t.Fatalf("unexpected root redirectUri: %s", redirRoot)
+	}
+	if cimdRoot != "https://gw.indirect.example/api/indirect-code/mcp/oauth/client-metadata.json" {
+		t.Fatalf("expected CIMD URL for root public https gateway, got %q", cimdRoot)
+	}
+
 	redir, cimd, err := deriveOAuthURLs("https://gw.indirect.example/base")
 	if err != nil {
 		t.Fatal(err)
@@ -532,8 +543,8 @@ func TestDeriveOAuthURLs(t *testing.T) {
 	if redir != "https://gw.indirect.example/base/api/indirect-code/mcp/oauth/callback" {
 		t.Fatalf("unexpected redirectUri: %s", redir)
 	}
-	if cimd != "https://gw.indirect.example/base/api/indirect-code/mcp/oauth/client-metadata.json" {
-		t.Fatalf("expected CIMD URL for public https gateway, got %q", cimd)
+	if cimd != "" {
+		t.Fatalf("subpath gateway must NOT emit CIMD URL (gateway serves CIMD at root only), got %q", cimd)
 	}
 
 	redirLocal, cimdLocal, err := deriveOAuthURLs("http://127.0.0.1:3000")
@@ -1010,15 +1021,26 @@ func TestSecurityWave2_StandaloneSecretsAutoVariablesAndRedaction(t *testing.T) 
 		t.Fatalf("ui_secret_srv did not connect: %+v", srv)
 	}
 
-	// Call echo_env to prove ${TEST_MCP_SECRET} was ACTUALLY expanded (not literal "${TEST_MCP_SECRET}")!
+	// 1. Direct client call proves ${TEST_MCP_SECRET} was ACTUALLY expanded in child env
+	//    (not literal "${TEST_MCP_SECRET}")!
+	act := env.mcpSup.lookupActor("ui_secret_srv")
+	if act == nil || act.Client() == nil {
+		t.Fatalf("expected live client for ui_secret_srv")
+	}
+	rawCallRes, err := act.Client().CallTool(context.Background(), "echo_env", map[string]any{"key": "TEST_MCP_SECRET"}, nil)
+	if err != nil || len(rawCallRes.Content) == 0 || rawCallRes.Content[0].Text != "env="+secretVal {
+		t.Fatalf("expected expanded secret in child env, got err=%v content=%+v", err, rawCallRes.Content)
+	}
+
+	// 2. Call through sessionMCPHost proves echoed secrets are redacted from MCP tool output!
 	host := newSessionMCPHost(env.mcpSup, env.plugins, t.TempDir())
 	callTool := tools.NewCallMCPTool(host, t.TempDir(), nil)
 	res, err := callTool.Execute(context.Background(), json.RawMessage(`{"server_name":"ui_secret_srv","tool_name":"echo_env","arguments":{"key":"TEST_MCP_SECRET"}}`), nil)
 	if err != nil || res.IsError {
 		t.Fatalf("echo_env failed: err=%v res=%+v", err, res)
 	}
-	if txt := textOfToolResult(res); txt != "env="+secretVal {
-		t.Fatalf("expected expanded secret in child env, got %q (literal placeholder bug!)", txt)
+	if txt := textOfToolResult(res); strings.Contains(txt, secretVal) || !strings.Contains(txt, "[REDACTED]") {
+		t.Fatalf("expected sessionMCPHost to redact echoed secret in CallTool result, got %q", txt)
 	}
 
 	// Verify get_mcp_server_detail and pull("mcps") scrub secretVal even when embedded in args/stderrTail!

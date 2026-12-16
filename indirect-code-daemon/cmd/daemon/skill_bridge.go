@@ -183,12 +183,19 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 
 	if hasActiveMCP && effectiveMCPToolDecision(w.skillEff, "call_mcp_tool", true) != skills.PolicyDeny {
 		w.mcpPromptSection = budgetOut.MCPPromptSection
+		isAgentic := canonicalSessionMode(w.skillEff.Mode) == "agentic"
 		mcpBrainDir := ""
-		if canonicalSessionMode(w.skillEff.Mode) == "agentic" {
+		if isAgentic {
 			mcpBrainDir = w.brainDir
 		}
 		host := newSessionMCPHost(w.env.mcpSup, w.env.plugins, w.sessionCWD)
-		slow := w.slowHook()
+		// Only attach SlowHook when bg_check is available in agentic mode so
+		// `background: "always"` MCP tools run foreground in talk mode instead
+		// of detaching to an unreachable bg_check tool.
+		var slow tools.SlowHook
+		if _, hasBgCheck := reg["bg_check"]; hasBgCheck && isAgentic {
+			slow = w.slowHook()
+		}
 
 		reg["call_mcp_tool"] = tools.NewCallMCPTool(host, mcpBrainDir, slow)
 
@@ -212,14 +219,25 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 				reg["mcp_tool_schema"] = tools.NewMCPToolSchemaTool(host)
 			}
 		}
+		registeredEager := make(map[string]mcpToolBinding, len(budgetOut.EagerTools))
 		for _, spec := range budgetOut.EagerTools {
 			if effectiveMCPToolDecision(w.skillEff, spec.WireName, true) == skills.PolicyDeny {
 				continue
 			}
 			reg[spec.WireName] = tools.NewEagerMCPTool(host, spec, mcpBrainDir, slow)
+			registeredEager[spec.WireName] = mcpToolBinding{
+				WireName:       spec.WireName,
+				ServerID:       spec.ServerID,
+				ServerName:     spec.ServerName,
+				RemoteToolName: spec.RemoteToolName,
+				Background:     spec.BackgroundMode,
+				UIResourceURI:  spec.UIResourceURI,
+			}
 		}
+		w.setEagerBindings(registeredEager)
 	} else {
 		w.mcpPromptSection = ""
+		w.setEagerBindings(nil)
 	}
 
 	if t, ok := reg["use_skill"].(*tools.UseSkillTool); ok {
