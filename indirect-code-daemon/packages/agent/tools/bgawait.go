@@ -26,6 +26,9 @@ type BgAwaitArgs struct {
 	Summary string `json:"summary"`
 	// Reason is the legacy alias for Summary (accepted for backward compatibility).
 	Reason string `json:"reason,omitempty"`
+	// Description is accepted as a fallback alias for Summary when callers pass
+	// `description` instead of `summary`.
+	Description string `json:"description,omitempty"`
 }
 
 // BgAwaitHost lets the bg_await tool observe background jobs: while it waits,
@@ -80,6 +83,9 @@ func (t *BgAwaitTool) Execute(ctx context.Context, raw json.RawMessage, progress
 	summary := normalizeTaskSummary(a.Summary)
 	if summary == "" {
 		summary = normalizeTaskSummary(a.Reason)
+	}
+	if summary == "" {
+		summary = normalizeTaskSummary(a.Description)
 	}
 	if summary == "" {
 		return core.ToolResult{}, fmt.Errorf("summary is required: describe in ≤100 chars what you are waiting for")

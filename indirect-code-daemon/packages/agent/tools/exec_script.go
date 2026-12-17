@@ -21,6 +21,9 @@ type ExecScriptArgs struct {
 	Code string `json:"code"`
 	// Summary is a brief 2-5 word noun phrase describing the script task.
 	Summary string `json:"summary"`
+	// Description is accepted as a fallback alias for Summary when callers pass
+	// `description` instead of `summary`.
+	Description string `json:"description,omitempty"`
 	// Stdin feeds text into the process standard input.
 	Stdin string `json:"stdin,omitempty"`
 	// Env adds extra environment variables (SANDBOX-safe keys only).
@@ -58,13 +61,16 @@ type ExecScriptTool struct {
 func (t *ExecScriptTool) Name() string { return "exec_script" }
 
 func (t *ExecScriptTool) Description() string {
+	dur := humanDuration(AutoBackgroundAfter)
 	return fmt.Sprintf("Execute JavaScript (`code`) in Node.js (supports ES module `import`, CommonJS `require`, and top-level `await`), with optional `stdin`, `env`, and `work_dir`. "+
 		"In addition to standard Node.js APIs, a global `$` shell helper is built in: ``await $`cmd` `` (with `.text()`, `.json()`, `.lines()`, `.nothrow()`, `.cwd(dir)`, `.env(vars)`, `.stdin(input)`) and `$.sync(\"cmd\")`. "+
 		"Returns stdout and stderr, truncated to last 2000 lines or 50KB (whichever is hit first); a non-zero exit code is reported in the output without failing the tool call. "+
-		"There is no timeout: if the script still runs after %s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel).", humanDuration(AutoBackgroundAfter))
+		"There is no timeout: if the script still runs after %s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel). "+
+		"Child processes spawned with `&` or `detached: true` are terminated by runner KillTree when the script exits. "+
+		"To keep a dev server running, launch it directly in the foreground (it auto-backgrounds cleanly after %s so you can test against it and stop it later with bg_cancel), or supervise the server and test run together in a single foreground script.", dur, dur)
 }
 
-const execScriptSchema = `{"type":"object","properties":{"code":{"type":"string","description":"JavaScript code to execute in Node.js (supports ES import, CommonJS require, top-level await, and the global $ shell helper)."},"summary":{"type":"string","description":"Brief 2-5 word noun phrase describing the script task. Capitalize like a sentence. Some examples: 'JSON data parsing', 'API response check', 'Package build', 'Dev server startup'."},"stdin":{"type":"string","description":"Text piped to process.stdin."},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Extra environment variables."},"work_dir":{"type":"string","description":"Working directory (defaults to the current working directory)."}},"required":["code","summary"]}`
+const execScriptSchema = `{"type":"object","properties":{"code":{"type":"string","description":"JavaScript code to execute in Node.js (supports ES import, CommonJS require, top-level await, and the global $ shell helper)."},"summary":{"type":"string","description":"Required brief 2-5 word noun phrase describing the script task (use parameter name 'summary', capitalized like a sentence). Examples: 'JSON data parsing', 'API response check', 'Package build', 'Dev server startup'."},"stdin":{"type":"string","description":"Text piped to process.stdin."},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Extra environment variables."},"work_dir":{"type":"string","description":"Working directory (defaults to the current working directory)."}},"required":["code","summary"]}`
 
 func (t *ExecScriptTool) Schema() json.RawMessage { return json.RawMessage(execScriptSchema) }
 
@@ -84,6 +90,9 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 		return core.ToolResult{}, fmt.Errorf("exec_script: `code` is required")
 	}
 	summary := normalizeTaskSummary(a.Summary)
+	if summary == "" {
+		summary = normalizeTaskSummary(a.Description)
+	}
 	if summary == "" {
 		return core.ToolResult{}, fmt.Errorf("exec_script: summary is required: provide a brief 2-5 word noun phrase describing the script task")
 	}

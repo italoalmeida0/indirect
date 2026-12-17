@@ -40,15 +40,17 @@ type BashTool struct {
 }
 
 type bashArgs struct {
-	Command string `json:"command"`
-	Summary string `json:"summary"`
+	Command     string `json:"command"`
+	Summary     string `json:"summary"`
+	Description string `json:"description,omitempty"`
 }
 
-const bashSchema = `{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"summary":{"type":"string","description":"Brief 2-5 word noun phrase describing the command task. Capitalize like a sentence. Some examples: 'Git status check', 'Unit test execution', 'Package build', 'Dev server startup'."}},"required":["command","summary"]}`
+const bashSchema = `{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"summary":{"type":"string","description":"Required brief 2-5 word noun phrase describing the command task (use parameter name 'summary', capitalized like a sentence). Examples: 'Git status check', 'Unit test execution', 'Package build', 'Dev server startup'."}},"required":["command","summary"]}`
 
 func (t *BashTool) Name() string { return "bash" }
 func (t *BashTool) Description() string {
-	return fmt.Sprintf("Execute a POSIX/bash-compatible shell command (embedded cross-platform unish builtins plus host binaries on PATH across Linux, macOS, and Windows) in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). There is no timeout: if the command still runs after %s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel).", humanDuration(AutoBackgroundAfter))
+	dur := humanDuration(AutoBackgroundAfter)
+	return fmt.Sprintf("Execute a POSIX/bash-compatible shell command (embedded cross-platform unish builtins plus host binaries on PATH across Linux, macOS, and Windows) in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). There is no timeout: if the command still runs after %s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel). Child processes spawned with `&` or `detached: true` are terminated by runner KillTree when the command exits. To keep a dev server running, launch it directly in the foreground (it auto-backgrounds cleanly after %s so you can test against it and stop it later with bg_cancel), or supervise the server and test run together in a single foreground command/script.", dur, dur)
 }
 func (t *BashTool) Schema() json.RawMessage { return json.RawMessage(bashSchema) }
 
@@ -61,6 +63,9 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 		return core.ToolResult{}, fmt.Errorf("command is required")
 	}
 	summary := normalizeTaskSummary(a.Summary)
+	if summary == "" {
+		summary = normalizeTaskSummary(a.Description)
+	}
 	if summary == "" {
 		return core.ToolResult{}, fmt.Errorf("summary is required: provide a brief 2-5 word noun phrase describing the command task")
 	}

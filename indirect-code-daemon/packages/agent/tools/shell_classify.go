@@ -637,6 +637,7 @@ func (s *shellWalkState) walkCommand(cmd syntax.Command) {
 					}
 				}
 			}
+			s.checkScratchVarSpoofAssign(as)
 			if as.Name != nil && isDangerousExecEnvVar(as.Name.Value) && s.accessMode != "full" {
 				s.recordEval(askNonPersistable(
 					"exec",
@@ -751,6 +752,7 @@ func (s *shellWalkState) walkCommand(cmd syntax.Command) {
 			if as.Value != nil {
 				s.walkWordSubscripts(as.Value)
 			}
+			s.checkScratchVarSpoofAssign(as)
 			if as.Name != nil && isDangerousExecEnvVar(as.Name.Value) && s.accessMode != "full" {
 				s.recordEval(askNonPersistable(
 					"exec",
@@ -1338,6 +1340,8 @@ func evaluateExecArgvCore(
 			}, false
 		}
 		switch bin {
+		case "curl", "wget":
+			// Already evaluated by evalCurlWgetCommand above (outFiles, inFiles, file:// URLs, and network policy).
 		case "rm", "rmdir", "del", "shred":
 			if ev := evalRmCommand(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots); ev.Verdict == VerdictDeny || (ev.Verdict == VerdictAsk && ev.sensitiveDaemon) {
 				return ev, false
@@ -2421,6 +2425,45 @@ func evalCurlWgetCommand(
 		if candidate == "" {
 			continue
 		}
+		if localPath, remoteHost, isFile := parseFileURLArg(candidate); isFile {
+			if remoteHost != "" {
+				if isCloudMetadataHost(remoteHost) {
+					return PolicyEvaluation{
+						Verdict: VerdictDeny,
+						Meta: ToolApprovalMeta{
+							Capability: "net",
+							Target:     remoteHost,
+							Reason:     fmt.Sprintf("Cloud metadata endpoint %q is blocked", remoteHost),
+						},
+					}, false
+				}
+				return PolicyEvaluation{
+					Verdict: VerdictDeny,
+					Meta: ToolApprovalMeta{
+						Capability: "fs_read",
+						Target:     candidate,
+						Reason:     fmt.Sprintf("Remote file URL %q is not allowed", candidate),
+					},
+				}, false
+			}
+			if localPath == "" {
+				return PolicyEvaluation{
+					Verdict: VerdictDeny,
+					Meta: ToolApprovalMeta{
+						Capability: "fs_read",
+						Target:     candidate,
+						Reason:     fmt.Sprintf("Invalid file URL %q is not allowed", candidate),
+					},
+				}, false
+			}
+			resolved := resolvePath(cwd, expandHomePrefix(localPath))
+			ev := EvaluateFSCheckWithRoots("fs_read", "", resolved, candidate, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+			if ev.Verdict != VerdictAllow {
+				ev.Meta.AccessMode = accessMode
+				return ev, false
+			}
+			continue
+		}
 		if !strings.Contains(candidate, "://") {
 			candidate = "http://" + candidate
 		}
@@ -3297,12 +3340,12 @@ func argvMentionsSensitiveDaemonPath(args []string, brainDir string, extraReadOn
 		if raw == "" {
 			continue
 		}
-		norm := strings.ToLower(filepath.ToSlash(raw))
+		norm := normalizeMentionPathText(raw)
 		if strings.Contains(norm, "~/.indirect-code") || strings.Contains(norm, "$home/.indirect-code") || strings.Contains(norm, "${home}/.indirect-code") {
 			return raw, true
 		}
 		scrubbed := norm
-		if !strings.Contains(norm, "..") {
+		if !containsPathTraversalDotDot(norm) {
 			for _, okSub := range allowedSubMarkers {
 				if okSub != "" {
 					scrubbed = stripAllowedSubMarker(scrubbed, okSub)
@@ -3324,6 +3367,60 @@ func argvMentionsSensitiveDaemonPath(args []string, brainDir string, extraReadOn
 		}
 	}
 	return "", false
+}
+
+// normalizeMentionPathText lowercases raw, normalizes backslashes to forward
+// slashes across all OSes, and collapses repeated slashes so escaped Windows
+// paths (e.g. `C:\\Users\\...\\.indirect-code\\...`) match both allowed
+// brain/scratch roots and sensitive daemon markers consistently.
+func normalizeMentionPathText(raw string) string {
+	lower := strings.ToLower(raw)
+	var b strings.Builder
+	b.Grow(len(lower))
+	prevSlash := false
+	for i := 0; i < len(lower); i++ {
+		ch := lower[i]
+		if ch == '\\' || ch == '/' {
+			if !prevSlash {
+				b.WriteByte('/')
+				prevSlash = true
+			}
+			continue
+		}
+		prevSlash = false
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+// containsPathTraversalDotDot reports whether s contains a parent-directory
+// traversal segment ("..") rather than a multi-dot operator/ellipsis ("...",
+// e.g. JS spread `{ ...process.env }`) or identifier-bounded range ("0..10",
+// "HEAD~1..HEAD"). Any standalone two-dot token (such as "../", "/..", "'..'",
+// `".."`, or "path.join(d, '..')") returns true.
+func containsPathTraversalDotDot(s string) bool {
+	isIdent := func(ch byte) bool {
+		return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+	}
+	for i := 0; i < len(s); {
+		if s[i] != '.' {
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && s[j] == '.' {
+			j++
+		}
+		if j-i == 2 {
+			prevIdent := i > 0 && isIdent(s[i-1])
+			nextIdent := j < len(s) && isIdent(s[j])
+			if !prevIdent && !nextIdent {
+				return true
+			}
+		}
+		i = j
+	}
+	return false
 }
 
 // stripAllowedSubMarker removes occurrences of an allowed subpath marker (such as
@@ -3473,8 +3570,42 @@ func checkArgvPaths(
 		if skipFirstNonFlag && nonFlagSeen == 1 {
 			continue
 		}
-		if isDyn || a == "" || a == "-" || isNullTarget(a) {
+		if isDyn || a == "" || a == "-" || isNullTarget(a) || isURLArg(a) {
 			continue
+		}
+		pathArg := a
+		if localPath, remoteHost, isFile := parseFileURLArg(a); isFile {
+			if remoteHost != "" {
+				if isCloudMetadataHost(remoteHost) {
+					return &PolicyEvaluation{
+						Verdict: VerdictDeny,
+						Meta: ToolApprovalMeta{
+							Capability: "net",
+							Target:     remoteHost,
+							Reason:     fmt.Sprintf("Cloud metadata endpoint %q is blocked", remoteHost),
+						},
+					}
+				}
+				return &PolicyEvaluation{
+					Verdict: VerdictDeny,
+					Meta: ToolApprovalMeta{
+						Capability: "fs_read",
+						Target:     a,
+						Reason:     fmt.Sprintf("Remote file URL %q is not allowed", a),
+					},
+				}
+			}
+			if localPath == "" {
+				return &PolicyEvaluation{
+					Verdict: VerdictDeny,
+					Meta: ToolApprovalMeta{
+						Capability: "fs_read",
+						Target:     a,
+						Reason:     fmt.Sprintf("Invalid file URL %q is not allowed", a),
+					},
+				}
+			}
+			pathArg = localPath
 		}
 		// For `cp`/`ln`/`install`/`rsync src dst`, earlier args are read, last arg is write.
 		// For `unzip archive.zip`, the positional archive argument is read (writes go to `-d` or cwd).
@@ -3489,7 +3620,7 @@ func checkArgvPaths(
 				capKind = "fs_write"
 			}
 		}
-		resolved := resolvePath(cwd, expandHomePrefix(a))
+		resolved := resolvePath(cwd, expandHomePrefix(pathArg))
 		ev := EvaluateFSCheckWithRoots(capKind, "", resolved, a, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		if ev.Verdict != VerdictAllow {
 			ev.Meta.AccessMode = accessMode
@@ -3787,5 +3918,104 @@ func flagTakesNonPathValue(bin, flag string) bool {
 	case "-e", "-m", "-A", "-B", "-C", "-n", "-c", "-d", "-f", "-k", "-t", "-g", "--glob", "--iglob", "-T", "--type", "--type-not":
 		return bin != "tar"
 	}
+	switch bin {
+	case "node", "bun", "deno", "python", "python3", "perl", "ruby", "php":
+		switch flag {
+		case "--eval", "-p", "--print":
+			return true
+		}
+	}
 	return false
+}
+
+// isURLArg reports whether s is a network URL argument (http://, https://,
+// ftp://, ftps://, ws://, wss:// — case-insensitive) that must not be passed
+// through filesystem/symlink path confinement checks. Non-network schemes such
+// as file:// deliberately return false so they remain subject to filesystem
+// path and protected-daemon checks.
+func isURLArg(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 5 {
+		return false
+	}
+	idx := strings.Index(trimmed, "://")
+	if idx <= 0 {
+		return false
+	}
+	switch strings.ToLower(trimmed[:idx]) {
+	case "http", "https", "ftp", "ftps", "ws", "wss":
+		return true
+	default:
+		return false
+	}
+}
+
+// parseFileURLArg checks whether raw uses the file: scheme (case-insensitive)
+// and extracts either a local filesystem path or a non-local remote host (for
+// remote UNC/SMB file://host/share URLs).
+func parseFileURLArg(raw string) (localPath string, remoteHost string, isFileURL bool) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "file:") {
+		return "", "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", "", true
+	}
+	host := strings.TrimSpace(u.Host)
+	p := u.Path
+	// Handle Windows drive letter parsed as Host: e.g. `file://C:/Users/...`
+	// where url.Parse gives Host="C:" and Path="/Users/...".
+	if len(host) == 2 && isASCIIAlpha(host[0]) && host[1] == ':' {
+		p = host + p
+		host = ""
+	}
+	if host != "" && !strings.EqualFold(host, "localhost") && host != "127.0.0.1" && host != "::1" && host != "[::1]" {
+		return "", host, true
+	}
+	// Normalize RFC 8089 Windows drive URL `/C:/Users/...` -> `C:/Users/...`.
+	if len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
+		p = p[1:]
+	}
+	if p == "" && u.Opaque != "" {
+		p = u.Opaque
+	}
+	return p, "", true
+}
+
+func (s *shellWalkState) checkScratchVarSpoofAssign(as *syntax.Assign) {
+	if as == nil || as.Name == nil {
+		return
+	}
+	name := as.Name.Value
+	if name != "SWARM_SCRATCH" && name != "BRAIN_DIR" {
+		return
+	}
+	info, exists := s.sensitiveVarTargets[name]
+	if !exists {
+		return
+	}
+	if info.readDeny {
+		s.recordEval(PolicyEvaluation{
+			Verdict: VerdictDeny,
+			Meta: ToolApprovalMeta{
+				Capability: "fs_read",
+				Target:     info.target,
+				Reason:     fmt.Sprintf("Path %q escapes allowed root via symlink", info.target),
+			},
+		}, false)
+		return
+	}
+	if info.readAsk {
+		ev := askNonPersistable(
+			"fs_read",
+			info.target,
+			fmt.Sprintf("Reassigning %s to protected daemon path %q requires explicit one-time confirmation", name, info.target),
+			"high",
+			s.accessMode,
+			"",
+		)
+		ev.sensitiveDaemon = true
+		s.recordEval(ev, false)
+	}
 }
