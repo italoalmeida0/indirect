@@ -88,12 +88,10 @@ try {
     // Plugin group batch toggle & individual toggle (smart single contextual bulk action)
     const countLabel = (n: number) => (width === 390 ? `${n}/2` : `${n}/2 active`);
     await beta.getByRole("button", { name: "Enable plugin" }).click();
-    if (width === 390) {
-      // Once Plugins becomes 2/2 (active === total), hide redundant /2 on narrow mobile while keeping MCP 2/4.
-      const pluginsTabText = await topbar.getByRole("tab", { name: /^Plugins/ }).innerText();
-      assert(pluginsTabText.includes("2") && !pluginsTabText.includes("/2"), `expected compact Plugins 2 on mobile, got ${pluginsTabText}`);
-      assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes("2/4"));
-    }
+    // Once Plugins becomes 2/2 (active === total), collapse redundant /2 on desktop & mobile while keeping MCP 2/4.
+    const pluginsTabText = await topbar.getByRole("tab", { name: /^Plugins/ }).innerText();
+    assert(pluginsTabText.includes("2") && !pluginsTabText.includes("/2"), `expected compact Plugins 2 at ${width}px, got ${pluginsTabText}`);
+    assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes("2/4"));
     await beta.getByRole("button", { name: "Disable all" }).click();
     await beta.getByText(countLabel(0)).waitFor();
     await beta.getByRole("button", { name: "Enable all" }).click();
@@ -263,10 +261,10 @@ try {
       await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
       await settleAnimations();
       await page.screenshot({ path: join(tmpdir(), `plugins-mcp-drawer-${width}.png`) });
-      // Also test Edit MCP modal with Advanced expanded
+      // Also test Edit MCP modal with Advanced expanded (transport-aware stdio label omits "and network")
       await mcpDrawer.getByRole("button", { name: "Edit", exact: true }).click();
       const editMcpDialog = page.getByRole("dialog", { name: "Edit local_vault" });
-      await editMcpDialog.getByText("Advanced (timeout, tool loading, and network)").click();
+      await editMcpDialog.getByText("Advanced (timeout and tool loading)").click();
       await page.waitForTimeout(260);
       await settleAnimations();
       await page.screenshot({ path: join(tmpdir(), `plugins-edit-mcp-${width}.png`) });
@@ -277,12 +275,17 @@ try {
     await mcpDrawer.getByRole("button", { name: "Close MCP server details" }).click();
     await mcpDrawer.waitFor({ state: "detached" });
 
-    // Open Add MCP server modal and test Visual <-> Raw JSON round-trip + clean Scope segment
+    // Open Add MCP server modal and test transport-aware Advanced label + Visual <-> Raw JSON round-trip + clean Scope segment
     await topbar.getByRole("button", { name: "Add", exact: true }).click();
     const mcpModal = page.getByRole("dialog");
     const mcpScopeWs = mcpModal.getByRole("button", { name: "Workspace", exact: true });
     await mcpScopeWs.waitFor();
     assert(await mcpScopeWs.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1));
+    await mcpModal.getByText("Advanced (timeout and tool loading)").waitFor();
+    await mcpModal.getByRole("button", { name: /Remote HTTP/ }).click();
+    await mcpModal.getByText("Advanced (timeout, tool loading, and network)").waitFor();
+    await mcpModal.getByRole("button", { name: /Local command \(stdio\)/ }).click();
+    await mcpModal.getByText("Advanced (timeout and tool loading)").waitFor();
     await mcpModal.getByText("Add variable", { exact: true }).click();
     const key = mcpModal.getByLabel("Environment variables key");
     await key.pressSequentially("REGION");

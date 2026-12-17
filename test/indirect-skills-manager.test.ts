@@ -855,7 +855,10 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(pluginsView).toContain("<SkillsTab");
     expect(pluginsView).toContain("<SkillDetailDrawer");
     expect(pluginsView).toContain("const totalSkillCount = createMemo(() => visibleSkills().length + p.skillErrorCount());");
-    expect(pluginsView).toContain("/{totalSkillCount()}");
+    expect(pluginsView).toContain("formatTabCount(enabledPluginCount(), p.plugins().length)");
+    expect(pluginsView).toContain("formatTabCount(connectedMcpCount(), p.mcps().length)");
+    expect(pluginsView).toContain("formatTabCount(enabledSkillCount(), totalSkillCount())");
+    expect(pluginsView).not.toContain("rc-tab-denom");
     expect(editModal).not.toContain("data-usal");
     expect(installModal).not.toContain("data-usal");
     expect(editMcpModal).not.toContain("data-usal");
@@ -906,5 +909,37 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(installModal).toContain('class="h-8 box-border shrink-0"');
     expect(mcpEditor).toContain("Available across all projects");
     expect(mcpEditor).toContain("Scoped to ${currentProject()!.name}");
+  });
+
+  test("Round 8 visual craft: compact tab counts, embedded secret toggle, transport-aware MCP Advanced header, snug prose code, and balanced template caption", () => {
+    const inventoryCss = readWeb("web/src/styles/inventory.css");
+    const varsForm = readWeb("web/src/indirect-code/components/plugins/PluginVariablesForm.tsx");
+    const mcpEditor = readWeb("web/src/indirect-code/components/plugins/McpServerEditorForm.tsx");
+
+    // 1. Compact tab count formatting on both desktop and mobile (never 0/0 or redundant N/N)
+    expect(pluginsView).toContain('if (total === 0) return "0";');
+    expect(pluginsView).toContain("return active === total ? String(total) : `${active}/${total}`;");
+    expect(inventoryCss).not.toContain("rc-tab-denom");
+
+    // 2 & 3. Full-width secret input with embedded eye toggle and no duplicate Setup required pill in card header
+    expect(varsForm).not.toContain("Setup required");
+    expect(varsForm).toContain('<div class="relative min-w-0 flex-1">');
+    expect(varsForm).toContain("pl-2.5 pr-8 font-mono text-xs");
+    expect(varsForm).toContain("absolute right-1 top-1/2 -translate-y-1/2");
+
+    // 4. Snug editorial inline code inside drawer prose
+    expect(inventoryCss).toContain("box-shadow: none !important;");
+    expect(inventoryCss).toContain("padding-inline: 0.16rem !important;");
+
+    // 5. Transport-aware MCP Advanced accordion header
+    expect(mcpEditor).toContain('transport() === "streamable-http"');
+    expect(mcpEditor).toContain('"Advanced (timeout, tool loading, and network)"');
+    expect(mcpEditor).toContain('"Advanced (timeout and tool loading)"');
+
+    // 6. Balanced 2-column baseline on Extend template / skill + Approval mode
+    expect(editorForm).toContain("flex h-8 box-border w-full items-center justify-between");
+    expect(editorForm).toContain("Imports template with base: false so it stays an add-on.");
+    expect(editorForm).toContain("Inherits permissions and defaults from this template.");
+    expect(editorForm).toContain("Starts standalone without importing another skill.");
   });
 });

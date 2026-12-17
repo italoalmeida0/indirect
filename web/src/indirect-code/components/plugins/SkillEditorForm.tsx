@@ -756,7 +756,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 aria-expanded={templateMenuOpen()}
                 disabled={!props.hostOnline() || submitting()}
                 onClick={() => setTemplateMenuOpen((v) => !v)}
-                class="inline-flex h-8 box-border w-full items-center justify-between gap-2 rounded-control border border-border-strong bg-surface px-2.5 text-left text-xs text-fg hover:bg-surface-subtle transition-colors cursor-pointer disabled:opacity-50"
+                class="flex h-8 box-border w-full items-center justify-between gap-2 rounded-control border border-border-strong bg-surface px-2.5 text-left text-xs text-fg hover:bg-surface-subtle transition-colors cursor-pointer disabled:opacity-50"
               >
                 <span class="min-w-0 flex-1 truncate">{selectedTemplateLabel()}</span>
                 <Iconify
@@ -811,11 +811,13 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                   </For>
                 </Show>
               </Menu>
-              <Show when={form().templateStem && form().templateIsBase && !form().base}>
-                <p class="text-2xs text-fg-muted">
-                  Emits <code class="font-mono">base: false</code> automatically so spreading the base skill keeps this as an add-on.
-                </p>
-              </Show>
+              <p class="text-2xs text-fg-muted">
+                {form().templateStem && form().templateIsBase && !form().base
+                  ? "Imports template with base: false so it stays an add-on."
+                  : form().templateStem
+                    ? "Inherits permissions and defaults from this template."
+                    : "Starts standalone without importing another skill."}
+              </p>
             </div>
 
             {/* Policy controls */}

@@ -1559,7 +1559,11 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
             >
               <span class="inline-flex items-center gap-1.5">
                 <Iconify icon="lucide:sliders-horizontal" size={13} class="text-fg-muted" />
-                <span>Advanced (timeout, tool loading, and network)</span>
+                <span>
+                  {transport() === "streamable-http"
+                    ? "Advanced (timeout, tool loading, and network)"
+                    : "Advanced (timeout and tool loading)"}
+                </span>
               </span>
               <Iconify
                 icon="lucide:chevron-right"

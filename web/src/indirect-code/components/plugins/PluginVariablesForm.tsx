@@ -104,12 +104,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
       }`}
     >
       <div class="rc-section-strip flex items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2">
-        <div class="flex items-center gap-2 min-w-0">
-          <h4 class="rc-section-strip-title">Variables</h4>
-          <Show when={needsSetup()}>
-            <InventoryStatusPill tone="warning">Setup required</InventoryStatusPill>
-          </Show>
-        </div>
+        <h4 class="rc-section-strip-title">Variables</h4>
         <span
           class="text-2xs text-fg-muted truncate"
           data-rc-tip="Stored in the host secret vault (0600) and never returned to the browser."
@@ -194,42 +189,44 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
 
                 <Show when={isEditing()}>
                   <div class="flex items-center gap-1.5">
-                    <input
-                      type={isRevealed() ? "text" : "password"}
-                      autocomplete="off"
-                      disabled={!props.hostOnline() || saving()}
-                      aria-label={v().title || v().name}
-                      value={drafts()[v().name] ?? ""}
-                      onInput={(e) => {
-                        const val = e.currentTarget.value;
-                        setDrafts((prev) => ({ ...prev, [v().name]: val }));
-                        if (cleared()[v().name] && val.length > 0) {
-                          setCleared((prev) => ({ ...prev, [v().name]: false }));
+                    <div class="relative min-w-0 flex-1">
+                      <input
+                        type={isRevealed() ? "text" : "password"}
+                        autocomplete="off"
+                        disabled={!props.hostOnline() || saving()}
+                        aria-label={v().title || v().name}
+                        value={drafts()[v().name] ?? ""}
+                        onInput={(e) => {
+                          const val = e.currentTarget.value;
+                          setDrafts((prev) => ({ ...prev, [v().name]: val }));
+                          if (cleared()[v().name] && val.length > 0) {
+                            setCleared((prev) => ({ ...prev, [v().name]: false }));
+                          }
+                        }}
+                        placeholder={
+                          v().configured
+                            ? "Enter replacement value…"
+                            : `Enter ${v().title || v().name}…`
                         }
-                      }}
-                      placeholder={
-                        v().configured
-                          ? "Enter replacement value…"
-                          : `Enter ${v().title || v().name}…`
-                      }
-                      class="h-8 min-w-0 flex-1 rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
-                    />
-                    <button
-                      type="button"
-                      ref={press}
-                      onClick={() =>
-                        setRevealed((prev) => ({ ...prev, [v().name]: !prev[v().name] }))
-                      }
-                      class="ui-icon-button h-8 w-8 text-fg-muted hover:text-fg"
-                      aria-label={isRevealed() ? "Hide secret value" : "Reveal secret value"}
-                    >
-                      <Show
-                        when={isRevealed()}
-                        fallback={<Iconify icon="lucide:eye" size={13} />}
+                        class="h-8 w-full rounded-control border border-border-strong bg-surface pl-2.5 pr-8 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        ref={press}
+                        onClick={() =>
+                          setRevealed((prev) => ({ ...prev, [v().name]: !prev[v().name] }))
+                        }
+                        class="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
+                        aria-label={isRevealed() ? "Hide secret value" : "Reveal secret value"}
                       >
-                        <Iconify icon="lucide:eye-off" size={13} />
-                      </Show>
-                    </button>
+                        <Show
+                          when={isRevealed()}
+                          fallback={<Iconify icon="lucide:eye" size={13} />}
+                        >
+                          <Iconify icon="lucide:eye-off" size={13} />
+                        </Show>
+                      </button>
+                    </div>
                     <Show when={v().configured && (replacing()[v().name] || cleared()[v().name])}>
                       <button
                         type="button"
@@ -245,7 +242,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                             return next;
                           });
                         }}
-                        class="px-2 py-1 text-2xs font-medium text-fg-muted hover:text-fg cursor-pointer"
+                        class="px-2 py-1 text-2xs font-medium text-fg-muted hover:text-fg cursor-pointer shrink-0"
                       >
                         Cancel
                       </button>

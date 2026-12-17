@@ -150,6 +150,11 @@ function PluginFolderPickerModal() {
   );
 }
 
+function formatTabCount(active: number, total: number): string {
+  if (total === 0) return "0";
+  return active === total ? String(total) : `${active}/${total}`;
+}
+
 export function PluginsView() {
   const ui = useUI();
   const h = useHost();
@@ -264,13 +269,7 @@ export function PluginsView() {
                     <span class="inline-flex items-center gap-1 sm:gap-1.5">
                       <span>Plugins</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
-                        {enabledPluginCount()}
-                        <span
-                          class="rc-tab-denom"
-                          data-redundant={enabledPluginCount() === p.plugins().length ? "true" : undefined}
-                        >
-                          /{p.plugins().length}
-                        </span>
+                        {formatTabCount(enabledPluginCount(), p.plugins().length)}
                       </span>
                       <Show when={pluginAttentionCount() > 0}>
                         <span
@@ -291,13 +290,7 @@ export function PluginsView() {
                     <span class="inline-flex items-center gap-1 sm:gap-1.5">
                       <span>MCP</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
-                        {connectedMcpCount()}
-                        <span
-                          class="rc-tab-denom"
-                          data-redundant={connectedMcpCount() === p.mcps().length ? "true" : undefined}
-                        >
-                          /{p.mcps().length}
-                        </span>
+                        {formatTabCount(connectedMcpCount(), p.mcps().length)}
                       </span>
                       <Show when={mcpAttentionCount() > 0}>
                         <span
@@ -318,13 +311,7 @@ export function PluginsView() {
                     <span class="inline-flex items-center gap-1 sm:gap-1.5">
                       <span>Skills</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
-                        {enabledSkillCount()}
-                        <span
-                          class="rc-tab-denom"
-                          data-redundant={enabledSkillCount() === totalSkillCount() ? "true" : undefined}
-                        >
-                          /{totalSkillCount()}
-                        </span>
+                        {formatTabCount(enabledSkillCount(), totalSkillCount())}
                       </span>
                       <Show when={p.skillErrorCount() > 0}>
                         <span
