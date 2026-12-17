@@ -80,6 +80,9 @@ export function formatSkillDescription(
   ) {
     return "Render interactive diagrams, simulators, and visual widgets inline in agentic answers.";
   }
+  if (/^activate when a task benefits from parallel or isolated multi-agent delegation\b/i.test(cleaned)) {
+    return "Delegate parallel or isolated work to child subagents with live inspection.";
+  }
   return /[.!?…)]$/.test(cleaned) ? cleaned : `${cleaned}.`;
 }
 

@@ -11,11 +11,11 @@ import {
 import { Icon as Iconify } from "../../../components/icon";
 import { ConfirmButton, Drawer } from "../../../ds/components/overlay";
 import { press } from "../../../ds/motion/press";
-import { HostCtx, ModalCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
+import { ComposerCtx, HostCtx, ModalCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { ChatMessage, SubagentInfo, SubagentStatus } from "../../types";
 import { elapsedLabel, messageText } from "../../utils/format";
 import { followTail } from "../../utils/scrollMemory";
-import { subagentStatusMeta, workspaceBadgeMeta } from "../../utils/subagentTools";
+import { formatModelDisplayName, subagentStatusMeta, workspaceBadgeMeta } from "../../utils/subagentTools";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 import { AssistantTurnContent, type TranscriptRenderCtx } from "../TranscriptBlocks";
 
@@ -100,6 +100,7 @@ export function ChildInspectorTranscriptBody(props: {
   const session = useContext(SessionCtx);
   const modal = useContext(ModalCtx);
   const swarm = useContext(SwarmCtx);
+  const composer = useContext(ComposerCtx);
   if (!subCtx || !ui) return null;
   const inspector = subCtx.inspector;
 
@@ -128,7 +129,9 @@ export function ChildInspectorTranscriptBody(props: {
     subagents: subCtx.activeSubagents,
     subagentClock: subCtx.clock,
     inspectSubagent: (childSid) => inspector.inspect(childSid),
+    inspectedSubagentId: inspector.inspectedSessionId,
     cancelSubagent: (childSid, opts) => subCtx.cancelSubagent(childSid, opts),
+    models: composer?.models,
     ...(swarm
       ? {
           swarmState: swarm.activeSwarm,
@@ -220,6 +223,7 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
   const host = useContext(HostCtx);
   const session = useContext(SessionCtx);
   const modal = useContext(ModalCtx);
+  const composer = useContext(ComposerCtx);
 
   if (!subCtx || !ui) return null;
 
@@ -231,6 +235,24 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
   const [resizing, setResizing] = createSignal(false);
   const [steerText, setSteerText] = createSignal("");
   const [steering, setSteering] = createSignal(false);
+  const [switcherFadeLeft, setSwitcherFadeLeft] = createSignal(false);
+  const [switcherFadeRight, setSwitcherFadeRight] = createSignal(false);
+
+  const updateSwitcherFade = (el: HTMLElement | undefined) => {
+    if (!el) {
+      setSwitcherFadeLeft(false);
+      setSwitcherFadeRight(false);
+      return;
+    }
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 2) {
+      setSwitcherFadeLeft(false);
+      setSwitcherFadeRight(false);
+      return;
+    }
+    setSwitcherFadeLeft(el.scrollLeft > 2);
+    setSwitcherFadeRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+  };
 
   const isVisible = () =>
     inspector.open() &&
@@ -318,7 +340,9 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
     subagents: subCtx.activeSubagents,
     subagentClock: subCtx.clock,
     inspectSubagent: (childSid) => inspector.inspect(childSid),
+    inspectedSubagentId: inspector.inspectedSessionId,
     cancelSubagent: (childSid, opts) => subCtx.cancelSubagent(childSid, opts),
+    models: composer?.models,
     send: host?.send,
   });
 
@@ -383,12 +407,14 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
     const canKillWorkspace = () =>
       Boolean(sub()?.workspaceMode === "share" || sub()?.workspaceMode === "branch");
     const statusMeta = () => subagentStatusMeta(effectiveStatus());
+    const formattedModel = () =>
+      sub()?.model ? formatModelDisplayName(sub()!.model, undefined, composer?.models?.()) : "";
 
     return (
       <div class="rc-agent-inspector-inner flex flex-col h-full min-h-0 min-w-0 bg-surface-subtle text-fg">
-        {/* Header: breadcrumb + close */}
+        {/* Header: Row 1 = breadcrumb + Stop/Kill + close; Row 2 = metadata chips */}
         <div class="rc-agent-header shrink-0 border-b border-border bg-surface px-3.5 py-2.5 space-y-2">
-          <div class="flex items-center gap-2 min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0">
             <Show when={isOverlay}>
               <button
                 type="button"
@@ -406,7 +432,7 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
               <button
                 type="button"
                 onClick={() => inspector.close()}
-                class="text-fg-muted hover:text-fg transition-colors truncate shrink-0 max-w-28 cursor-pointer"
+                class="text-fg-muted hover:text-fg transition-colors truncate shrink-0 max-w-20 sm:max-w-28 cursor-pointer"
               >
                 {props.parentBreadcrumb || "Conversation"}
               </button>
@@ -415,62 +441,8 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
                 {roleTitle()}
               </span>
             </nav>
-            <Show when={!isOverlay}>
-              <button
-                type="button"
-                ref={press}
-                onClick={() => inspector.close()}
-                data-child-inspector-close
-                data-rc-tip="Close inspector"
-                aria-label="Close inspector"
-                class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
-              >
-                <Iconify icon="lucide:panel-right-close" size={14} />
-              </button>
-            </Show>
-          </div>
-
-          {/* Metadata & controls strip */}
-          <div class="flex items-center justify-between gap-2 flex-wrap min-w-0">
-            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-              <span
-                data-child-inspector-status={effectiveStatus()}
-                class="inline-flex items-center gap-1.5 rounded-inner border border-border bg-surface-subtle px-2 py-0.5 text-2xs font-medium shrink-0"
-              >
-                <StatusGlyph status={effectiveStatus()} size={11} />
-                <span class={statusMeta().toneClass}>{statusMeta().label}</span>
-                <Show when={elapsed()}>
-                  <span class="text-fg-muted font-normal tabular-nums">· {elapsed()}</span>
-                </Show>
-              </span>
-              <Show when={sub()?.agent}>
-                <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg-secondary shrink-0">
-                  {sub()!.agent}
-                </span>
-              </Show>
-              <Show when={sub()?.model}>
-                <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-0.5 font-mono text-2xs text-fg-muted truncate max-w-44">
-                  {sub()!.model}
-                </span>
-              </Show>
-              <Show when={wsMeta()}>
-                {(ws) => (
-                  <span
-                    data-rc-tip={
-                      sub()?.workspacePath
-                        ? `${ws().tipPrefix}: ${sub()!.workspacePath}`
-                        : ws().tipPrefix
-                    }
-                    class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary shrink-0"
-                  >
-                    <Iconify icon={ws().icon} size={11} class="text-fg-muted shrink-0" />
-                    <span>{ws().label}</span>
-                  </span>
-                )}
-              </Show>
-            </div>
             <Show when={(isActiveChild() || canKillWorkspace()) && inspector.inspectedSessionId()}>
-              <div class="ml-auto flex items-center gap-1.5 shrink-0">
+              <div class="flex items-center gap-1.5 shrink-0">
                 <Show when={isActiveChild() && inspector.inspectedSessionId()}>
                   <ConfirmButton
                     label="Stop"
@@ -493,6 +465,62 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
                 </Show>
               </div>
             </Show>
+            <Show when={!isOverlay}>
+              <button
+                type="button"
+                ref={press}
+                onClick={() => inspector.close()}
+                data-child-inspector-close
+                data-rc-tip="Close inspector"
+                aria-label="Close inspector"
+                class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
+              >
+                <Iconify icon="lucide:panel-right-close" size={14} />
+              </button>
+            </Show>
+          </div>
+
+          {/* Metadata strip */}
+          <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span
+              data-child-inspector-status={effectiveStatus()}
+              class="inline-flex items-center gap-1.5 rounded-inner border border-border bg-surface-subtle px-2 py-0.5 text-2xs font-medium shrink-0"
+            >
+              <StatusGlyph status={effectiveStatus()} size={11} />
+              <span class={statusMeta().toneClass}>{statusMeta().label}</span>
+              <Show when={elapsed()}>
+                <span class="text-fg-muted font-normal tabular-nums">· {elapsed()}</span>
+              </Show>
+            </span>
+            <Show when={sub()?.agent}>
+              <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg-secondary shrink-0">
+                {sub()!.agent}
+              </span>
+            </Show>
+            <Show when={formattedModel()}>
+              <span
+                data-child-inspector-model
+                data-rc-tip={sub()?.model && formattedModel() !== sub()!.model ? sub()!.model : undefined}
+                class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-0.5 text-2xs text-fg-secondary truncate max-w-44"
+              >
+                {formattedModel()}
+              </span>
+            </Show>
+            <Show when={wsMeta()}>
+              {(ws) => (
+                <span
+                  data-rc-tip={
+                    sub()?.workspacePath
+                      ? `${ws().tipPrefix}: ${sub()!.workspacePath}`
+                      : ws().tipPrefix
+                  }
+                  class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary shrink-0"
+                >
+                  <Iconify icon={ws().icon} size={11} class="text-fg-muted shrink-0" />
+                  <span>{ws().label}</span>
+                </span>
+              )}
+            </Show>
           </div>
         </div>
 
@@ -500,9 +528,33 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
         <Show when={siblings().length > 1}>
           <div
             data-child-inspector-switcher
-            class="shrink-0 border-b border-border-subtle bg-surface px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto"
+            class="shrink-0 border-b border-border-subtle bg-surface px-3 py-1.5 flex items-center gap-1.5 min-w-0"
           >
-            <div class="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
+            <div
+              data-switcher-scroll
+              data-fade-left={switcherFadeLeft() ? "true" : undefined}
+              data-fade-right={switcherFadeRight() ? "true" : undefined}
+              onScroll={(e) => updateSwitcherFade(e.currentTarget)}
+              ref={(el) => {
+                updateSwitcherFade(el);
+                const raf =
+                  typeof requestAnimationFrame === "function"
+                    ? requestAnimationFrame(() => updateSwitcherFade(el))
+                    : null;
+                const ro =
+                  typeof ResizeObserver !== "undefined"
+                    ? new ResizeObserver(() => updateSwitcherFade(el))
+                    : null;
+                ro?.observe(el);
+                onCleanup(() => {
+                  if (raf !== null && typeof cancelAnimationFrame === "function") {
+                    cancelAnimationFrame(raf);
+                  }
+                  ro?.disconnect();
+                });
+              }}
+              class="rc-agent-switcher-scroll flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar pr-2"
+            >
               <For each={siblings()}>
                 {(item) => {
                   const selected = () => item.sessionId === inspector.inspectedSessionId();

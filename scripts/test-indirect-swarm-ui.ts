@@ -97,21 +97,34 @@ try {
     assert.equal(await composerInput.inputValue(), "Keep desktop Swarm panel resizable");
     await composerInput.fill("");
 
-    // Unread divider + Show earlier posts button in Board tab
+    // Unread divider + Show earlier posts button + parsed screenshot chips & clean protocol tags in Board tab
     assert.equal(await page.locator("[data-swarm-unread-divider]").count(), 1);
+    assert.equal(await page.locator("[data-swarm-channel-all]").innerText(), "All");
+    assert((await page.locator("[data-board-screenshot-chip]").count()) >= 3, "expected clickable inline screenshot attachment chips");
+    const boardBodies = await page.locator("[data-board-msg-body]").allInnerTexts();
+    for (const body of boardBodies) {
+      assert(!body.includes("Screenshot:"), `raw Screenshot: directive leaked into Board body: ${body}`);
+      assert(!body.includes("[done]") && !body.includes("[stall]"), `raw protocol tag leaked into Board body: ${body}`);
+    }
     await page.locator("[data-swarm-load-earlier]").click();
     await page.locator('[data-board-seq="1"]').waitFor();
     await snap(page, "01-desktop-dark-board");
 
-    // Switch to Overview tab -> verify Goal ring, stopped vs done count, stall banner, Needs you, threads, screenshot timeline
+    // Switch to Overview tab -> verify Goal ring, multi-segment bar, compact approval row (NO duplicate ApprovalCard), worker chip approval state, threads, screenshot timeline
     await docked.getByRole("tab", { name: "Overview" }).click();
     await page.locator('[data-swarm-tab-panel="overview"]').waitFor();
     assert((await page.locator("[data-swarm-progress-summary]").innerText()).includes("2"));
     assert((await page.locator("[data-swarm-stopped-count]").innerText()).includes("1"));
+    assert.equal(await page.locator('[data-swarm-progress-bar] [data-progress-segment="done"]').count(), 1);
+    assert.equal(await page.locator('[data-swarm-progress-bar] [data-progress-segment="stopped"]').count(), 1);
+    assert.equal(await page.locator('[data-swarm-progress-bar] [data-progress-segment="blocked"]').count(), 1);
     assert.equal(await page.locator("[data-swarm-stall-banner]").count(), 1);
     assert.equal(await page.locator("[data-swarm-needs-you]").count(), 1);
     assert.equal(await page.locator("[data-swarm-reply-ask]").count(), 1);
+    assert.equal(await page.locator('[data-swarm-approval-row="call-swarm-1"]').count(), 1);
+    assert.equal(await page.locator('[data-swarm-tab-panel="overview"] [data-approval-card]').count(), 0, "Overview must not embed giant duplicate ApprovalCard");
     assert.equal(await page.locator('[data-swarm-quota-error="api-author"]').count(), 1);
+    assert((await page.locator('[data-swarm-worker-chip="ui-author"]').innerText()).includes("Approval"));
     await page.locator("[data-swarm-screenshot-timeline]").waitFor();
     await page.waitForTimeout(300);
     await snap(page, "02-desktop-dark-overview");
@@ -152,6 +165,8 @@ try {
     await page.keyboard.press("ArrowRight");
     await page.locator("[data-lightbox-compare-toggle]").click();
     await page.locator('[data-lightbox-stage="compare"]').waitFor();
+    assert.equal(await page.locator("[data-lightbox-before-badge]").count(), 1, "expected Before pill indicator in Compare filmstrip");
+    assert.equal(await page.locator("[data-lightbox-selected-badge]").count(), 1, "expected Selected pill indicator in Compare filmstrip");
     await page.waitForTimeout(260);
     await snap(page, "04-desktop-dark-lightbox-compare");
     await page.keyboard.press("Escape");
@@ -179,10 +194,13 @@ try {
     assert.equal(await page.locator('[data-swarm-member-row="coordinator"] [data-confirm-phase]').count(), 0);
     assert.equal(await page.locator('[data-swarm-member-row="monitor"] [data-confirm-phase]').count(), 0);
 
-    // Inner Worker Inspector drilldown inside SwarmPane (breadcrumb Swarm / Members / ui-author + Steer + Back preserves Members tab!)
+    // Inner Worker Inspector drilldown inside SwarmPane (breadcrumb + Approval banner + close button + formatted model + Steer)
     await page.locator('[data-swarm-member-inspect="ui-author"]').click();
     const drill = page.locator('[data-swarm-member-drilldown="ui-author"]');
     await drill.waitFor();
+    assert.equal(await drill.locator("[data-swarm-drill-approval-banner]").count(), 1, "expected pending approval banner in Swarm Worker Inspector");
+    assert.equal(await drill.locator("[data-swarm-pane-close]").count(), 1, "expected close-pane icon button in Swarm Worker Inspector");
+    assert.equal(await drill.locator("[data-swarm-drill-model]").innerText(), "Claude Sonnet 4.6");
     await drill.getByText("Implemented").waitFor();
     await drill.locator("[data-swarm-steer-input]").fill("Double-check high-contrast borders");
     await drill.locator("[data-swarm-steer-submit]").click();
@@ -202,6 +220,9 @@ try {
     await docked.getByRole("tab", { name: "Graph" }).click();
     await page.locator('[data-swarm-graph-stage="hive"]').waitFor();
     assert((await page.locator("[data-hive-cell]").count()) >= 4, "expected Hive hex cells");
+    assert((await page.locator("[data-hive-cell-counts]").innerText()).includes("2 blocked"), "expected blocked count in Coordinator inspector summary");
+    const coordArcStroke = await page.locator('[data-hive-progress-arc="coordinator"]').getAttribute("stroke");
+    assert.notEqual(coordArcStroke, "var(--danger)", "completed progress arc must NEVER stroke in danger/rose");
     await snap(page, "07-desktop-dark-graph-hive");
 
     // Light theme Graph Hive screenshot too
@@ -222,6 +243,10 @@ try {
     await slider.fill("5");
     await slider.dispatchEvent("input");
     assert((await page.locator("[data-replay-seq-readout]").innerText()).includes("#5/9"));
+    assert.equal(await page.locator('[data-mention-avatar="ui-author"]').textContent(), "UA");
+    assert.equal(await page.locator('[data-mention-avatar="ui-helper"]').textContent(), "UH");
+    const mentionsDetail = await page.locator('[data-graph-detail-card="mentions"]').innerText();
+    assert(!mentionsDetail.includes("In review"), `coordinator replay status must not be In review: ${mentionsDetail}`);
     await snap(page, "09-desktop-dark-graph-mentions-replay");
 
     // Snap back to Live
@@ -289,11 +314,15 @@ try {
     );
     assert.equal(overflowBefore, false, "unexpected horizontal overflow at 390px before opening drawer");
 
-    // Verify 4 Agentic base skills switch cleanly to 2x2 grid on 390px so "Learning" never clips
+    // Verify 4 Agentic base skills switch cleanly to 2x2 grid on 390px and Ask policy pill stays compact (<= 28px)
     await page.evaluate(() => {
       (window as any).__swarmFixture.setModeMenuOpen(true);
     });
     await page.locator("[data-base-skill-grid]").waitFor();
+    const askPillHeight = await page.locator(".rc-skill-usable-pill").first().evaluate(
+      (el: HTMLElement) => el.getBoundingClientRect().height,
+    );
+    assert(askPillHeight <= 28, `expected compact Ask policy pill on 390px mobile (<= 28px), got ${askPillHeight}px`);
     await page.waitForTimeout(260);
     await snap(page, "11-mobile-390-mode-grid");
     await page.keyboard.press("Escape");

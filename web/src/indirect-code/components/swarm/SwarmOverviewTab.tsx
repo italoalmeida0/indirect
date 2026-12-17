@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Alert, Badge, Progress } from "../../../ds/components/controls";
+import { Alert, Badge } from "../../../ds/components/controls";
 import { Collapse } from "../../../ds/components/overlay";
 import { RollingNumber } from "../../../ds/components/rolling-number";
 import { press } from "../../../ds/motion/press";
@@ -14,8 +14,18 @@ import {
   type DerivedSwarmThread,
   type DerivedWorkstreamStatus,
 } from "../../utils/swarmTools";
-import { ApprovalCard } from "../ApprovalCard";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
+
+function compactApprovalPreview(pa: PendingApproval): string {
+  if (pa.target && pa.target.trim()) return pa.target.trim();
+  const a = (pa.args && typeof pa.args === "object" ? pa.args : {}) as Record<string, unknown>;
+  for (const key of ["command", "path", "url", "query", "pattern", "summary", "description"]) {
+    const v = a[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  if (pa.reason && pa.reason.trim()) return pa.reason.trim();
+  return pa.tool;
+}
 
 function threadStatusBadge(status: DerivedWorkstreamStatus): {
   label: string;
@@ -30,6 +40,8 @@ function threadStatusBadge(status: DerivedWorkstreamStatus): {
       return { label: "Blocked", tone: "danger" };
     case "review":
       return { label: "In review", tone: "info" };
+    case "waiting":
+      return { label: "Waiting", tone: "neutral" };
     default:
       return { label: "Active", tone: "accent" };
   }
@@ -207,16 +219,26 @@ function ThreadGroupCard(props: {
             <For each={props.thread.workers}>
               {(worker) => {
                 const canInspect = () => Boolean(worker.member && worker.member.role !== "coordinator");
-                const isWorking = () =>
-                  worker.outcome === "active" ||
-                  Boolean(worker.member && !worker.member.killed && (worker.member.activeBgCount ?? 0) > 0);
+                const needsApproval = () =>
+                  Boolean(worker.member && !worker.member.killed && worker.member.hasPendingApproval);
+                const isWorking = () => worker.outcome === "active" && !needsApproval();
+                const chipLabel = () =>
+                  needsApproval() ? "Approval" : threadStatusBadge(worker.outcome).label;
+                const chipLabelClass = () =>
+                  needsApproval()
+                    ? "text-warning font-medium"
+                    : worker.outcome === "blocked"
+                      ? "text-danger"
+                      : worker.outcome === "stopped"
+                        ? "text-warning"
+                        : "text-fg-muted";
                 return (
                   <button
                     type="button"
                     ref={press}
                     disabled={!canInspect()}
                     data-swarm-worker-chip={worker.name}
-                    data-worker-outcome={worker.outcome}
+                    data-worker-outcome={needsApproval() ? "approval" : worker.outcome}
                     data-rc-tip={
                       worker.taskLine
                         ? `${worker.name}: ${worker.taskLine}`
@@ -232,26 +254,33 @@ function ThreadGroupCard(props: {
                     <Show
                       when={isWorking()}
                       fallback={
-                        <span
-                          class="h-1.5 w-1.5 rounded-full shrink-0"
-                          style={{
-                            background:
-                              worker.outcome === "done"
-                                ? "var(--success)"
-                                : worker.outcome === "stopped"
-                                  ? "var(--warning)"
-                                  : worker.outcome === "blocked"
-                                    ? "var(--danger)"
-                                    : `var(${authorToneVar(worker.name)})`,
-                          }}
-                          aria-hidden="true"
-                        />
+                        <Show
+                          when={needsApproval()}
+                          fallback={
+                            <span
+                              class="h-1.5 w-1.5 rounded-full shrink-0"
+                              style={{
+                                background:
+                                  worker.outcome === "done"
+                                    ? "var(--success)"
+                                    : worker.outcome === "stopped"
+                                      ? "var(--warning)"
+                                      : worker.outcome === "blocked"
+                                        ? "var(--danger)"
+                                        : `var(${authorToneVar(worker.name)})`,
+                              }}
+                              aria-hidden="true"
+                            />
+                          }
+                        >
+                          <UnreadDot size="sm" tone="warning" />
+                        </Show>
                       }
                     >
                       <NeuralMatrixLoader size={10} class="text-accent shrink-0" />
                     </Show>
                     <span class="font-medium text-fg">{worker.name}</span>
-                    <span class="text-fg-muted">{threadStatusBadge(worker.outcome).label}</span>
+                    <span class={chipLabelClass()}>{chipLabel()}</span>
                   </button>
                 );
               }}
@@ -407,12 +436,61 @@ export function SwarmOverviewTab() {
               </div>
             </div>
           </div>
-          <Progress
-            value={progress()!.percent}
-            max={100}
-            tone={progress()!.stoppedCount > 0 && progress()!.doneCount === 0 ? "warning" : "default"}
-            label="Swarm completion progress"
-          />
+          <div
+            data-swarm-progress-bar
+            role="progressbar"
+            aria-label="Swarm completion progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress()!.percent}
+            class="flex h-1.5 w-full overflow-hidden rounded-pill bg-surface-muted"
+          >
+            {(() => {
+              const p = progress()!;
+              const total = Math.max(1, p.totalCount);
+              const donePct = (p.doneCount / total) * 100;
+              const stoppedPct = (p.stoppedCount / total) * 100;
+              const blockedPct = (p.blockedCount / total) * 100;
+              const closedClean = snap()!.phase === "closed" && p.stoppedCount === 0 && p.blockedCount === 0;
+              return (
+                <>
+                  <Show when={donePct > 0}>
+                    <span
+                      data-progress-segment="done"
+                      data-rc-tip={`${p.doneCount} done`}
+                      style={{
+                        width: `${donePct.toFixed(2)}%`,
+                        transition: "width 280ms var(--ease-standard)",
+                      }}
+                      class={`h-full shrink-0 ${closedClean ? "bg-success" : "bg-accent"}`}
+                    />
+                  </Show>
+                  <Show when={stoppedPct > 0}>
+                    <span
+                      data-progress-segment="stopped"
+                      data-rc-tip={`${p.stoppedCount} stopped`}
+                      style={{
+                        width: `${stoppedPct.toFixed(2)}%`,
+                        transition: "width 280ms var(--ease-standard)",
+                      }}
+                      class="h-full shrink-0 bg-warning"
+                    />
+                  </Show>
+                  <Show when={blockedPct > 0}>
+                    <span
+                      data-progress-segment="blocked"
+                      data-rc-tip={`${p.blockedCount} blocked`}
+                      style={{
+                        width: `${blockedPct.toFixed(2)}%`,
+                        transition: "width 280ms var(--ease-standard)",
+                      }}
+                      class="h-full shrink-0 bg-danger"
+                    />
+                  </Show>
+                </>
+              );
+            })()}
+          </div>
         </section>
 
         {/* 2. [stall] Monitor Banner */}
@@ -446,7 +524,10 @@ export function SwarmOverviewTab() {
                         onClick={() => void swarm.openAtSeq(stall().seq)}
                         class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
                       >
-                        <span class="ui-button-label font-mono tabular-nums">Jump to #{stall().seq}</span>
+                        <span class="ui-button-label inline-flex items-center gap-1">
+                          <span>Jump to</span>
+                          <span class="font-mono tabular-nums">#{stall().seq}</span>
+                        </span>
                         <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
                       </button>
                     </Show>
@@ -509,27 +590,82 @@ export function SwarmOverviewTab() {
               )}
             </Show>
 
-            {/* Inline Swarm pending approvals */}
+            {/* Compact Swarm pending approval rows (avoids duplicating the full chat ApprovalCard) */}
             <Show when={swarmApprovals().length > 0 && sub}>
-              <div class="rc-swarm-needs-approval space-y-2">
+              <div class="space-y-1.5">
                 <For each={swarmApprovals()}>
-                  {(pa, idx) => (
-                    <ApprovalCard
-                      pendingApproval={() => pa}
-                      convWidthClass={() => "w-full"}
-                      respondApproval={(decision, always, ruleScope, feedback) => {
-                        sub!.respondChildApproval(pa, decision, always, ruleScope, feedback);
-                      }}
-                      accessMode={composer?.accessMode}
-                      queueIndex={() => idx() + 1}
-                      queueTotal={() => swarmApprovals().length}
-                      onInspectSession={(childSid) => {
-                        if (!swarm.inspectMemberBySessionId(childSid)) {
-                          sub!.inspector.inspect(childSid);
-                        }
-                      }}
-                    />
-                  )}
+                  {(pa) => {
+                    const workerLabel = () => pa.agentName || "Worker";
+                    const preview = () => compactApprovalPreview(pa);
+                    const canInspect = () => Boolean(pa.sessionId || pa.agentName);
+                    return (
+                      <div
+                        data-swarm-approval-row={pa.callId}
+                        class="rounded-control border border-border bg-surface-subtle px-3 py-2 space-y-2"
+                      >
+                        <div class="flex items-center gap-1.5 min-w-0 text-xs">
+                          <Iconify icon="lucide:shield-alert" size={13} class="text-warning shrink-0" />
+                          <span
+                            class="h-1.5 w-1.5 rounded-full shrink-0"
+                            style={{ background: `var(${authorToneVar(workerLabel())})` }}
+                            aria-hidden="true"
+                          />
+                          <span class="font-medium text-fg shrink-0">{workerLabel()}</span>
+                          <span class="rounded-inner border border-border-subtle bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary shrink-0">
+                            {pa.tool}
+                          </span>
+                          <span
+                            data-rc-tip={preview()}
+                            class="font-mono text-2xs text-fg-muted truncate min-w-0 flex-1"
+                          >
+                            {preview()}
+                          </span>
+                        </div>
+                        <div class="flex items-center justify-end gap-1.5 flex-wrap">
+                          <Show when={canInspect()}>
+                            <button
+                              type="button"
+                              ref={press}
+                              data-swarm-approval-inspect={pa.callId}
+                              data-rc-tip={`Inspect ${workerLabel()} transcript`}
+                              onClick={() => {
+                                if (pa.sessionId && swarm.inspectMemberBySessionId(pa.sessionId)) return;
+                                if (pa.agentName) {
+                                  swarm.inspectMember(pa.agentName);
+                                } else if (pa.sessionId) {
+                                  sub!.inspector.inspect(pa.sessionId);
+                                }
+                              }}
+                              class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 mr-auto"
+                            >
+                              <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
+                              <span class="ui-button-label">Inspect</span>
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            ref={press}
+                            data-swarm-approval-deny={pa.callId}
+                            data-rc-tip={`Deny ${pa.tool} for ${workerLabel()}`}
+                            onClick={() => sub!.respondChildApproval(pa, "deny", false)}
+                            class="ui-button ui-button-secondary ui-button-xs"
+                          >
+                            <span class="ui-button-label">Deny</span>
+                          </button>
+                          <button
+                            type="button"
+                            ref={press}
+                            data-swarm-approval-allow={pa.callId}
+                            data-rc-tip={`Allow ${pa.tool} once for ${workerLabel()}`}
+                            onClick={() => sub!.respondChildApproval(pa, "once", false)}
+                            class="ui-button ui-button-xs rc-swarm-accent-btn"
+                          >
+                            <span class="ui-button-label">Allow</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }}
                 </For>
               </div>
             </Show>
@@ -547,8 +683,8 @@ export function SwarmOverviewTab() {
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-1.5 text-xs">
                           <span class="font-medium text-fg">{member.name}</span>
-                          <span class="font-mono text-2xs text-fg-muted truncate">
-                            {shortModelLabel(member.model, member.modelDisplayName)}
+                          <span class="text-2xs text-fg-muted truncate">
+                            {shortModelLabel(member.model, member.modelDisplayName, composer?.models?.())}
                           </span>
                         </div>
                         <p class="text-2xs text-fg-secondary leading-snug [overflow-wrap:anywhere]">
@@ -561,7 +697,7 @@ export function SwarmOverviewTab() {
                         data-swarm-quota-switch={member.name}
                         data-rc-tip={`Switch model for ${member.name}`}
                         onClick={() => openSwitchModelFor(member.name)}
-                        class="ui-button ui-button-primary ui-button-xs shrink-0"
+                        class="ui-button ui-button-secondary ui-button-xs shrink-0"
                       >
                         <span class="ui-button-label">Switch model</span>
                       </button>

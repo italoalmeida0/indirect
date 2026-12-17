@@ -72,15 +72,21 @@ try {
     assert((await headerPill.innerText()).includes("2"));
     assert.equal(await headerPill.locator('[data-indicator="unread-dot"][data-tone="warning"]').count(), 1);
 
-    // Parallel subagent cards render with role, profile, model, worktree/clone badges, nested steps, and live elapsed
+    // Parallel subagent cards render with role, profile, formatted model, worktree/clone badges, nested steps, and live elapsed
     const authCard = page.locator('[data-tool-subagent="invoke"][data-subagent-id="sub-auth"]');
     await authCard.waitFor();
     assert.equal(await authCard.locator("[data-subagent-role]").innerText(), "Auth Auditor");
     assert.equal(await authCard.locator("[data-subagent-profile]").innerText(), "explore");
-    assert.equal(await authCard.locator("[data-subagent-model]").innerText(), "claude-sonnet-4-6");
+    assert.equal(await authCard.locator("[data-subagent-model]").innerText(), "Claude Sonnet 4.6");
     assert.equal(await authCard.locator('[data-subagent-workspace="share"]').innerText(), "worktree");
     assert.equal(await authCard.locator("[data-subagent-step]").count(), 3);
     assert.equal(await authCard.locator("[data-subagent-needs-approval]").count(), 1);
+    assert((await page.locator("[data-subagent-meta-sep]").count()) >= 2, "expected middot delimiters between role/tool/duration");
+
+    // send_message summary row resolves human role title ("Messaged Auth Auditor", never raw "sub-auth")
+    const transcriptText = await page.locator("[data-tool-aggregate]").first().innerText();
+    assert(transcriptText.includes("Auth Auditor"), "expected human role title in send_message row");
+    assert(!transcriptText.includes("Messaged\nsub-auth") && !transcriptText.includes("Messaged sub-auth"), "must not leak raw sub-auth slug");
 
     const migCard = page.locator('[data-tool-subagent="invoke"][data-subagent-id="sub-mig"]');
     await migCard.waitFor();
@@ -154,12 +160,15 @@ try {
     assert.equal(approveResp.approved, true);
     assert.equal(await page.locator("[data-approval-card]").count(), 0);
 
-    // Click Inspect on Auth Auditor card -> mounts DOCKED split pane (NEVER <Drawer>!)
+    // Click Inspect on Auth Auditor card -> mounts DOCKED split pane (NEVER <Drawer>!) and highlights active card
     await authCard.locator('[data-subagent-inspect="sub-auth"]').click();
     const docked = page.locator('[data-child-inspector="docked"]');
     await docked.waitFor();
     assert.equal(await page.locator('[role="dialog"]').count(), 0, "Desktop Inspector must be docked, NOT a Drawer dialog");
     assert.equal(await docked.locator("[data-child-inspector-title]").innerText(), "Auth Auditor");
+    assert.equal(await docked.locator("[data-child-inspector-model]").innerText(), "Claude Sonnet 4.6");
+    assert.equal(await authCard.getAttribute("data-subagent-inspecting"), "true");
+    assert.equal(await authCard.locator('[data-subagent-inspect="sub-auth"]').innerText(), "Inspecting");
     await docked.getByText("Reviewed").waitFor();
 
     // Parent Composer remains 100% interactive (not inert!) while docked Inspector is open

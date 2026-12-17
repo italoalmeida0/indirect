@@ -4,6 +4,7 @@ import { ConfirmButton } from "../../../ds/components/overlay";
 import { press } from "../../../ds/motion/press";
 import { elapsedLabel } from "../../utils/format";
 import {
+  formatModelDisplayName,
   parseAwaitSubagentsView,
   parseInvokeSubagentView,
   parseManageSubagentsView,
@@ -91,16 +92,23 @@ export function ToolSubagentBodies(props: ToolPartProps) {
       <Show when={props.m.name() === "invoke_subagent" && invokeView()}>
         {(view) => {
           const isActive = () => view().status === "running" || view().status === "waiting";
+          const isInspecting = () =>
+            Boolean(view().sessionId && props.ctx.inspectedSubagentId?.() === view().sessionId);
           const wsMeta = () => workspaceBadgeMeta(view().workspaceMode);
           const statusMeta = () => subagentStatusMeta(view().status);
+          const formattedModel = () =>
+            view().model ? formatModelDisplayName(view().model, undefined, props.ctx.models?.()) : "";
+          const footerTag = () =>
+            view().isContinuation ? "Continued" : view().depth && view().depth! > 1 ? `Depth ${view().depth}` : "";
           return (
             <div
               data-tool-subagent="invoke"
               data-subagent-id={view().sessionId || undefined}
               data-subagent-status={view().status}
+              data-subagent-inspecting={isInspecting() ? "true" : undefined}
               class="rc-subagent-card overflow-visible min-w-0 max-w-full"
             >
-              <div class="bg-surface-subtle border-b border-border-subtle px-3 py-2 flex items-center gap-1.5 flex-wrap min-w-0">
+              <div class="rc-subagent-card-header bg-surface-subtle border-b border-border-subtle px-3 py-2 flex items-center gap-1.5 flex-wrap min-w-0">
                 <SubagentStatusGlyph status={view().status} />
                 <span data-subagent-role class="text-xs font-medium text-fg truncate min-w-0">
                   {view().role}
@@ -111,12 +119,13 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                 >
                   {view().agent}
                 </span>
-                <Show when={view().model}>
+                <Show when={formattedModel()}>
                   <span
                     data-subagent-model
-                    class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-px font-mono text-2xs text-fg-muted truncate max-w-44"
+                    data-rc-tip={view().model && formattedModel() !== view().model ? view().model : undefined}
+                    class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-px text-2xs text-fg-secondary truncate max-w-44"
                   >
-                    {view().model}
+                    {formattedModel()}
                   </span>
                 </Show>
                 <Show when={wsMeta()}>
@@ -222,9 +231,11 @@ export function ToolSubagentBodies(props: ToolPartProps) {
 
               <Show when={view().sessionId && (props.ctx.inspectSubagent || (isActive() && props.ctx.cancelSubagent))}>
                 <div class="border-t border-border-subtle bg-surface-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
-                  <span class="font-mono text-2xs text-fg-muted truncate min-w-0">
-                    {view().isContinuation ? "Continued" : view().depth && view().depth! > 1 ? `Depth ${view().depth}` : "Subagent"}
-                  </span>
+                  <Show when={footerTag()}>
+                    <span class="font-mono text-2xs text-fg-muted truncate min-w-0">
+                      {footerTag()}
+                    </span>
+                  </Show>
                   <div class="flex items-center gap-1.5 ml-auto shrink-0">
                     <Show when={isActive() && props.ctx.cancelSubagent}>
                       <ConfirmButton
@@ -240,13 +251,17 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                         type="button"
                         ref={press}
                         data-subagent-inspect={view().sessionId}
-                        data-rc-tip="Inspect subagent transcript"
-                        aria-label={`Inspect ${view().role}`}
+                        data-subagent-inspect-active={isInspecting() ? "true" : undefined}
+                        aria-pressed={isInspecting()}
+                        data-rc-tip={isInspecting() ? "Currently inspecting transcript" : "Inspect subagent transcript"}
+                        aria-label={isInspecting() ? `Inspecting ${view().role}` : `Inspect ${view().role}`}
                         onClick={() => props.ctx.inspectSubagent?.(view().sessionId)}
-                        class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
+                        class={`ui-button ui-button-xs inline-flex items-center gap-1.5 ${
+                          isInspecting() ? "rc-subagent-inspect-active" : "ui-button-secondary"
+                        }`}
                       >
                         <Iconify icon="lucide:panel-right-open" size={12} class="shrink-0" />
-                        <span class="ui-button-label">Inspect</span>
+                        <span class="ui-button-label">{isInspecting() ? "Inspecting" : "Inspect"}</span>
                       </button>
                     </Show>
                   </div>
@@ -258,7 +273,10 @@ export function ToolSubagentBodies(props: ToolPartProps) {
       </Show>
 
       <Show when={props.m.name() === "send_message" && sendView()}>
-        {(view) => (
+        {(view) => {
+          const isInspecting = () =>
+            Boolean(view().sessionId && props.ctx.inspectedSubagentId?.() === view().sessionId);
+          return (
           <div
             data-tool-subagent="send-message"
             data-subagent-id={view().sessionId || undefined}
@@ -279,13 +297,16 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                   type="button"
                   ref={press}
                   data-subagent-inspect={view().sessionId}
-                  data-rc-tip="Inspect subagent transcript"
-                  aria-label={`Inspect ${view().role}`}
+                  aria-pressed={isInspecting()}
+                  data-rc-tip={isInspecting() ? "Currently inspecting transcript" : "Inspect subagent transcript"}
+                  aria-label={isInspecting() ? `Inspecting ${view().role}` : `Inspect ${view().role}`}
                   onClick={() => props.ctx.inspectSubagent?.(view().sessionId)}
-                  class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5 shrink-0"
+                  class={`ui-button ui-button-xs inline-flex items-center gap-1.5 shrink-0 ${
+                    isInspecting() ? "rc-subagent-inspect-active" : "ui-button-secondary"
+                  }`}
                 >
                   <Iconify icon="lucide:panel-right-open" size={12} class="shrink-0" />
-                  <span class="ui-button-label">Inspect</span>
+                  <span class="ui-button-label">{isInspecting() ? "Inspecting" : "Inspect"}</span>
                 </button>
               </Show>
             </div>
@@ -305,7 +326,8 @@ export function ToolSubagentBodies(props: ToolPartProps) {
               </div>
             </Show>
           </div>
-        )}
+          );
+        }}
       </Show>
 
       <Show when={props.m.name() === "await_subagents" && awaitView()}>

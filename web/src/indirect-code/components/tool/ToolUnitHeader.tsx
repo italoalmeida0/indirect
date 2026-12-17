@@ -91,6 +91,16 @@ export function ToolUnitHeader(props: ToolPartProps) {
       return decapitalizeToolTarget(raw);
     }
     const base = props.m.sum().target;
+    if (n === "send_message") {
+      const liveRole = props.m.subagent()?.role?.trim();
+      if (liveRole) return liveRole.length > 80 ? `${liveRole.slice(0, 80)}…` : liveRole;
+    }
+    if (n === "invoke_subagent") {
+      const liveRole = props.m.subagent()?.role?.trim();
+      if (liveRole && (base === "subagent" || base === props.m.subagentId())) {
+        return liveRole.length > 80 ? `${liveRole.slice(0, 80)}…` : liveRole;
+      }
+    }
     if (isBgRefTool()) {
       let resolved = base;
       if (!bgExplicitSummary()) {
@@ -163,16 +173,19 @@ export function ToolUnitHeader(props: ToolPartProps) {
           </Show>
         </span>
       </Show>
-      <Show when={props.m.sum().stat && props.m.sum().statAdd == null}>
-        <span class="text-2xs text-fg-muted shrink-0 tabular-nums">{props.m.sum().stat}</span>
-      </Show>
       <Show when={props.m.name() === "invoke_subagent" && props.m.subagent()?.hasPendingApproval}>
-        <span class="inline-flex items-center gap-1 shrink-0 text-2xs text-warning font-medium">
+        <span class="inline-flex items-center gap-1 shrink-0 rounded-inner bg-warning-subtle/80 px-1.5 py-px text-2xs text-warning font-medium">
           <UnreadDot size="sm" tone="warning" />
           <span class="hidden sm:inline">Approval</span>
         </span>
       </Show>
+      <Show when={props.m.sum().stat && props.m.sum().statAdd == null}>
+        <span class="text-2xs text-fg-muted shrink-0 tabular-nums">{props.m.sum().stat}</span>
+      </Show>
       <Show when={props.m.name() === "invoke_subagent" && props.m.subagentRunning() && props.m.subagent()?.currentTool}>
+        <Show when={props.m.sum().stat && props.m.sum().statAdd == null}>
+          <span aria-hidden="true" data-subagent-meta-sep class="text-2xs text-fg-muted/55 shrink-0 select-none">·</span>
+        </Show>
         <span data-subagent-current-tool class="font-mono text-2xs text-fg-muted truncate max-w-[35%] sm:max-w-[10rem]">
           {props.m.subagent()!.currentTool}
         </span>
@@ -180,7 +193,18 @@ export function ToolUnitHeader(props: ToolPartProps) {
       <Show when={props.m.name() === "explore" && props.running && props.active && !props.u.result && latestExploreProgress(props.m.prog())}>
         <span data-explore-step class="font-mono text-2xs text-accent truncate max-w-[40%] sm:max-w-[14rem]">{latestExploreProgress(props.m.prog())}</span>
       </Show>
-      <Show when={props.m.elapsed() && !props.m.isDetachedBg()}><span data-tool-duration class="text-2xs text-fg-muted tabular-nums shrink-0">{props.m.elapsed()}</span></Show>
+      <Show when={props.m.elapsed() && !props.m.isDetachedBg()}>
+        <Show
+          when={
+            props.m.name() === "invoke_subagent" &&
+            ((props.m.sum().stat && props.m.sum().statAdd == null) ||
+              (props.m.subagentRunning() && props.m.subagent()?.currentTool))
+          }
+        >
+          <span aria-hidden="true" data-subagent-meta-sep class="text-2xs text-fg-muted/55 shrink-0 select-none">·</span>
+        </Show>
+        <span data-tool-duration class="text-2xs text-fg-muted tabular-nums shrink-0">{props.m.elapsed()}</span>
+      </Show>
       <Show when={props.m.expandable()}>
         <Iconify
           icon="lucide:chevron-right"

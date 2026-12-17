@@ -7,6 +7,7 @@ import { SwarmCtx } from "../../ctx";
 import {
   buildGraphSnapshotAtSeq,
   flatTopHexPoints,
+  memberInitials,
   type DerivedWorkstreamStatus,
   type HiveCellNode,
   type MentionGraphNode,
@@ -17,6 +18,9 @@ type GraphMode = "hive" | "mentions";
 
 const SPEEDS = [0.5, 1, 2, 4] as const;
 const HEX_RADIUS = 50;
+const COORD_HALF_W = 44;
+const COORD_HALF_H = 16;
+const WORKER_RADIUS = 19;
 
 function statusStrokeVar(status: DerivedWorkstreamStatus): string {
   switch (status) {
@@ -28,6 +32,8 @@ function statusStrokeVar(status: DerivedWorkstreamStatus): string {
       return "var(--danger)";
     case "review":
       return "var(--tone-sky)";
+    case "waiting":
+      return "var(--border-strong)";
     default:
       return "var(--accent)";
   }
@@ -46,9 +52,72 @@ function statusBadgeMeta(status: DerivedWorkstreamStatus): {
       return { label: "Blocked", tone: "danger" };
     case "review":
       return { label: "In review", tone: "info" };
+    case "waiting":
+      return { label: "Waiting", tone: "neutral" };
     default:
       return { label: "Active", tone: "accent" };
   }
+}
+
+function mentionNodeStatusBadge(node: MentionGraphNode): {
+  label: string;
+  tone: "accent" | "success" | "warning" | "danger" | "info" | "neutral";
+} {
+  if (node.role === "coordinator") {
+    if (node.status === "done") return { label: "Done", tone: "success" };
+    if (node.status === "blocked") return { label: "Blocked", tone: "danger" };
+    if (node.status === "active") return { label: "Working", tone: "accent" };
+    return { label: "Waiting", tone: "neutral" };
+  }
+  if (node.status === "active") return { label: "Working", tone: "accent" };
+  return statusBadgeMeta(node.status);
+}
+
+/** Exact ray intersection outside a Mentions node perimeter (capsule for coordinator, circle for workers). */
+function nodeBoundaryPoint(
+  node: MentionGraphNode,
+  ux: number,
+  uy: number,
+  extraPad: number,
+): { x: number; y: number } {
+  if (node.role !== "coordinator") {
+    const r = WORKER_RADIUS + extraPad;
+    return { x: node.x + ux * r, y: node.y + uy * r };
+  }
+  const r = COORD_HALF_H + extraPad;
+  const flatHalf = COORD_HALF_W - COORD_HALF_H;
+  if (Math.abs(uy) > 1e-4) {
+    const ty = r / Math.abs(uy);
+    if (Math.abs(ux) * ty <= flatHalf) {
+      return { x: node.x + ux * ty, y: node.y + uy * ty };
+    }
+  }
+  const capX = ux >= 0 ? flatHalf : -flatHalf;
+  const b = ux * capX;
+  const disc = Math.max(0, b * b - (capX * capX - r * r));
+  const t = b + Math.sqrt(disc);
+  return { x: node.x + ux * t, y: node.y + uy * t };
+}
+
+/** Positions outer worker labels radially away from center so zero edges or arrowheads cross text. */
+function outerLabelLayout(node: MentionGraphNode): {
+  x: number;
+  y: number;
+  anchor: "start" | "middle" | "end";
+} {
+  const dist = Math.max(1, Math.hypot(node.x, node.y));
+  const ux = node.x / dist;
+  const uy = node.y / dist;
+  if (uy < -0.55) {
+    return { x: node.x, y: node.y - WORKER_RADIUS - 10, anchor: "middle" };
+  }
+  if (uy > 0.55) {
+    return { x: node.x, y: node.y + WORKER_RADIUS + 14, anchor: "middle" };
+  }
+  if (ux >= 0) {
+    return { x: node.x + WORKER_RADIUS + 9, y: node.y + 3.5, anchor: "start" };
+  }
+  return { x: node.x - WORKER_RADIUS - 9, y: node.y + 3.5, anchor: "end" };
 }
 
 function truncateLabel(text: string, max = 16): string {
@@ -127,9 +196,10 @@ export function SwarmGraphTab() {
       if (p.y < minY) minY = p.y;
       if (p.y > maxY) maxY = p.y;
     }
-    const pad = mode() === "hive" ? HEX_RADIUS * 1.55 : 74;
-    const width = Math.max(320, maxX - minX + pad * 2);
-    const height = Math.max(260, maxY - minY + pad * 2);
+    const padX = mode() === "hive" ? HEX_RADIUS * 1.55 : 116;
+    const padY = mode() === "hive" ? HEX_RADIUS * 1.55 : 68;
+    const width = Math.max(320, maxX - minX + padX * 2);
+    const height = Math.max(260, maxY - minY + padY * 2);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     return {
@@ -445,15 +515,19 @@ export function SwarmGraphTab() {
                   {(cell) => {
                     const selected = () => selectedHiveCell()?.id === cell.id;
                     const strokeColor = () => statusStrokeVar(cell.status);
+                    const progressArcColor = () =>
+                      cell.status === "done" || cell.completionRatio >= 1
+                        ? "var(--success)"
+                        : "var(--accent)";
                     const fillColor = () =>
-                      cell.isCoordinator
-                        ? "color-mix(in oklab, var(--accent) 12%, var(--surface))"
-                        : cell.status === "done"
-                          ? "color-mix(in oklab, var(--success) 11%, var(--surface))"
-                          : cell.status === "stopped"
-                            ? "color-mix(in oklab, var(--warning) 10%, var(--surface))"
-                            : cell.status === "blocked"
-                              ? "color-mix(in oklab, var(--danger) 11%, var(--surface))"
+                      cell.status === "done"
+                        ? "color-mix(in oklab, var(--success) 11%, var(--surface))"
+                        : cell.status === "stopped"
+                          ? "color-mix(in oklab, var(--warning) 10%, var(--surface))"
+                          : cell.status === "blocked"
+                            ? "color-mix(in oklab, var(--danger) 11%, var(--surface))"
+                            : cell.isCoordinator
+                              ? "color-mix(in oklab, var(--accent) 12%, var(--surface))"
                               : `color-mix(in oklab, var(${cell.toneVar}) ${Math.round(6 + cell.completionRatio * 12)}%, var(--surface))`;
                     const ringCircumference = 2 * Math.PI * 16;
                     const progressDash = () =>
@@ -487,15 +561,25 @@ export function SwarmGraphTab() {
                             class="rc-swarm-pulse-ring"
                           />
                         </Show>
+                        {/* Crisp status-faithful selection halo (never overrides Blocked rose with teal) */}
+                        <Show when={selected() && cell.status !== "active"}>
+                          <polygon
+                            points={flatTopHexPoints(cell.x, cell.y, HEX_RADIUS + 4.5)}
+                            fill="none"
+                            stroke={strokeColor()}
+                            stroke-width="1.25"
+                            opacity="0.42"
+                          />
+                        </Show>
                         <polygon
                           points={flatTopHexPoints(cell.x, cell.y, HEX_RADIUS)}
                           fill={fillColor()}
-                          stroke={selected() ? "var(--accent)" : strokeColor()}
+                          stroke={strokeColor()}
                           stroke-width={selected() ? "2.25" : cell.isCoordinator ? "1.75" : "1.25"}
                           stroke-dasharray={cell.status === "stopped" ? "4 3" : undefined}
                           class="rc-swarm-hex-poly"
                         />
-                        {/* Completion mini-ring inside top of hex */}
+                        {/* Completion mini-ring inside top of hex: completed arcs ALWAYS teal/green */}
                         <circle
                           cx={cell.x}
                           cy={cell.y - 14}
@@ -504,18 +588,21 @@ export function SwarmGraphTab() {
                           stroke="var(--border)"
                           stroke-width="2"
                         />
-                        <circle
-                          cx={cell.x}
-                          cy={cell.y - 14}
-                          r="12"
-                          fill="none"
-                          stroke={strokeColor()}
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-dasharray={`${(2 * Math.PI * 12).toFixed(1)}`}
-                          stroke-dashoffset={`${(2 * Math.PI * 12 * (1 - Math.max(0, Math.min(1, cell.completionRatio)))).toFixed(1)}`}
-                          transform={`rotate(-90 ${cell.x} ${cell.y - 14})`}
-                        />
+                        <Show when={cell.completionRatio > 0}>
+                          <circle
+                            data-hive-progress-arc={cell.id}
+                            cx={cell.x}
+                            cy={cell.y - 14}
+                            r="12"
+                            fill="none"
+                            stroke={progressArcColor()}
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-dasharray={`${(2 * Math.PI * 12).toFixed(1)}`}
+                            stroke-dashoffset={`${(2 * Math.PI * 12 * (1 - Math.max(0, Math.min(1, cell.completionRatio)))).toFixed(1)}`}
+                            transform={`rotate(-90 ${cell.x} ${cell.y - 14})`}
+                          />
+                        </Show>
                         <text
                           x={cell.x}
                           y={cell.y - 10.5}
@@ -528,7 +615,7 @@ export function SwarmGraphTab() {
                           {cell.totalCount > 0 ? `${cell.doneCount}/${cell.totalCount}` : `${Math.round(progressDash() >= 0 ? cell.completionRatio * 100 : 0)}%`}
                         </text>
 
-                        {/* Cell title (up to 2 crisp centered lines inside hex) */}
+                        {/* Cell title: ALL wrapped lines render at identical font-size, weight 500, primary ink */}
                         {(() => {
                           const [line1, line2] = wrapHexTitle(cell.title, 13);
                           return (
@@ -538,7 +625,7 @@ export function SwarmGraphTab() {
                                 y={line2 ? cell.y + 6.5 : cell.y + 10.5}
                                 text-anchor="middle"
                                 fill="var(--foreground)"
-                                font-size="9.4"
+                                font-size="9.2"
                                 font-weight="500"
                                 font-family="var(--font-body)"
                               >
@@ -549,8 +636,8 @@ export function SwarmGraphTab() {
                                   x={cell.x}
                                   y={cell.y + 17.5}
                                   text-anchor="middle"
-                                  fill="var(--text-secondary)"
-                                  font-size="8.8"
+                                  fill="var(--foreground)"
+                                  font-size="9.2"
                                   font-weight="500"
                                   font-family="var(--font-body)"
                                 >
@@ -587,7 +674,7 @@ export function SwarmGraphTab() {
 
             {/* ===== MENTIONS DIRECTED GRAPH ===== */}
             <Show when={mode() === "mentions"}>
-              {/* Directed curved edges */}
+              {/* Directed curved edges trimmed cleanly outside node perimeters & arrowheads */}
               <g>
                 <For each={graph()!.mentionEdges}>
                   {(edge) => {
@@ -603,26 +690,32 @@ export function SwarmGraphTab() {
                           const dist = Math.max(1, Math.hypot(dx, dy));
                           const nx = -dy / dist;
                           const ny = dx / dist;
-                          const curve = Math.min(30, dist * 0.18);
+                          const curve = Math.min(22, dist * 0.14);
                           const mx = (f.x + t.x) / 2 + nx * curve;
                           const my = (f.y + t.y) / 2 + ny * curve;
-                          const rFrom = f.role === "coordinator" ? 26 : 21;
-                          const rTo = t.role === "coordinator" ? 29 : 24;
-                          const sx = f.x + (dx / dist) * rFrom;
-                          const sy = f.y + (dy / dist) * rFrom;
-                          const ex = t.x - (dx / dist) * rTo;
-                          const ey = t.y - (dy / dist) * rTo;
+
+                          // Trim start & end along quadratic curve tangents toward (mx, my)
+                          const sdx = mx - f.x;
+                          const sdy = my - f.y;
+                          const sLen = Math.max(1, Math.hypot(sdx, sdy));
+                          const startPt = nodeBoundaryPoint(f, sdx / sLen, sdy / sLen, 4.5);
+
+                          const edx = mx - t.x;
+                          const edy = my - t.y;
+                          const eLen = Math.max(1, Math.hypot(edx, edy));
+                          const endPt = nodeBoundaryPoint(t, edx / eLen, edy / eLen, 8.5);
+
                           const strokeW = Math.min(3.2, 1.15 + edge.weight * 0.45);
-                          const lx = 0.25 * sx + 0.5 * mx + 0.25 * ex;
-                          const ly = 0.25 * sy + 0.5 * my + 0.25 * ey;
+                          const lx = 0.25 * startPt.x + 0.5 * mx + 0.25 * endPt.x;
+                          const ly = 0.25 * startPt.y + 0.5 * my + 0.25 * endPt.y;
                           return (
                             <g data-mention-edge={edge.id} data-edge-weight={edge.weight}>
                               <path
-                                d={`M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`}
+                                d={`M ${startPt.x.toFixed(1)} ${startPt.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${endPt.x.toFixed(1)} ${endPt.y.toFixed(1)}`}
                                 fill="none"
                                 stroke={edge.isLatest ? "var(--accent)" : "var(--border-strong)"}
                                 stroke-width={strokeW.toFixed(2)}
-                                opacity={edge.isLatest ? "0.95" : "0.75"}
+                                opacity={edge.isLatest ? "0.95" : "0.78"}
                                 marker-end={edge.isLatest ? "url(#rc-swarm-arrow-accent)" : "url(#rc-swarm-arrow)"}
                               />
                               <Show when={edge.weight > 1 || edge.isLatest}>
@@ -655,12 +748,13 @@ export function SwarmGraphTab() {
                 </For>
               </g>
 
-              {/* Agent nodes */}
+              {/* Agent nodes: Coordinator capsule at center; workers on ring with radial outer labels */}
               <g>
                 <For each={graph()!.mentionNodes}>
                   {(node) => {
-                    const r = node.role === "coordinator" ? 24 : 19;
                     const selected = () => selectedMention()?.name === node.name;
+                    const isCoord = node.role === "coordinator";
+                    const labelPos = isCoord ? null : outerLabelLayout(node);
                     return (
                       <g
                         data-graph-interactive
@@ -678,47 +772,92 @@ export function SwarmGraphTab() {
                           }
                         }}
                       >
-                        <Show when={node.isLatestAuthor || node.isLatestTarget}>
-                          <circle
-                            cx={node.x}
-                            cy={node.y}
-                            r={r + 5.5}
-                            fill="none"
-                            stroke={`var(${node.toneVar})`}
-                            stroke-width="1.25"
-                            class="rc-swarm-pulse-ring"
+                        <Show
+                          when={isCoord}
+                          fallback={
+                            <>
+                              <Show when={node.isLatestAuthor || node.isLatestTarget}>
+                                <circle
+                                  cx={node.x}
+                                  cy={node.y}
+                                  r={WORKER_RADIUS + 5.5}
+                                  fill="none"
+                                  stroke={`var(${node.toneVar})`}
+                                  stroke-width="1.25"
+                                  class="rc-swarm-pulse-ring"
+                                />
+                              </Show>
+                              <circle
+                                cx={node.x}
+                                cy={node.y}
+                                r={WORKER_RADIUS}
+                                fill={`color-mix(in oklab, var(${node.toneVar}) 14%, var(--surface))`}
+                                stroke={selected() ? "var(--accent)" : `var(${node.toneVar})`}
+                                stroke-width={selected() ? "2.25" : "1.5"}
+                              />
+                              <text
+                                data-mention-avatar={node.name}
+                                x={node.x}
+                                y={node.y + 3.5}
+                                text-anchor="middle"
+                                fill="var(--foreground)"
+                                font-size="9.5"
+                                font-weight="500"
+                                font-family="var(--font-code)"
+                              >
+                                {memberInitials(node.name)}
+                              </text>
+                              <text
+                                data-mention-label={node.name}
+                                x={labelPos!.x}
+                                y={labelPos!.y}
+                                text-anchor={labelPos!.anchor}
+                                fill="var(--foreground)"
+                                font-size="10"
+                                font-weight="500"
+                                font-family="var(--font-body)"
+                              >
+                                {truncateLabel(node.name, 16)}
+                              </text>
+                            </>
+                          }
+                        >
+                          <Show when={node.isLatestAuthor || node.isLatestTarget}>
+                            <rect
+                              x={node.x - COORD_HALF_W - 4}
+                              y={node.y - COORD_HALF_H - 4}
+                              width={(COORD_HALF_W + 4) * 2}
+                              height={(COORD_HALF_H + 4) * 2}
+                              rx={COORD_HALF_H + 4}
+                              fill="none"
+                              stroke={`var(${node.toneVar})`}
+                              stroke-width="1.25"
+                              class="rc-swarm-pulse-ring"
+                            />
+                          </Show>
+                          <rect
+                            x={node.x - COORD_HALF_W}
+                            y={node.y - COORD_HALF_H}
+                            width={COORD_HALF_W * 2}
+                            height={COORD_HALF_H * 2}
+                            rx={COORD_HALF_H}
+                            fill={`color-mix(in oklab, var(${node.toneVar}) 14%, var(--surface))`}
+                            stroke={selected() ? "var(--accent)" : `var(${node.toneVar})`}
+                            stroke-width={selected() ? "2.25" : "1.5"}
                           />
+                          <text
+                            data-mention-label={node.name}
+                            x={node.x}
+                            y={node.y + 3.5}
+                            text-anchor="middle"
+                            fill="var(--foreground)"
+                            font-size="10"
+                            font-weight="500"
+                            font-family="var(--font-body)"
+                          >
+                            {node.name}
+                          </text>
                         </Show>
-                        <circle
-                          cx={node.x}
-                          cy={node.y}
-                          r={r}
-                          fill={`color-mix(in oklab, var(${node.toneVar}) 14%, var(--surface))`}
-                          stroke={selected() ? "var(--accent)" : `var(${node.toneVar})`}
-                          stroke-width={selected() ? "2.25" : "1.5"}
-                        />
-                        <text
-                          x={node.x}
-                          y={node.y + 3.5}
-                          text-anchor="middle"
-                          fill="var(--foreground)"
-                          font-size="9.5"
-                          font-weight="500"
-                          font-family="var(--font-code)"
-                        >
-                          {node.name.slice(0, 2)}
-                        </text>
-                        <text
-                          x={node.x}
-                          y={node.y + r + 13}
-                          text-anchor="middle"
-                          fill="var(--foreground)"
-                          font-size="10"
-                          font-weight="500"
-                          font-family="var(--font-body)"
-                        >
-                          {truncateLabel(node.name, 16)}
-                        </text>
                       </g>
                     );
                   }}
@@ -756,8 +895,8 @@ export function SwarmGraphTab() {
                         aria-hidden="true"
                       />
                       <span class="text-xs font-medium text-fg truncate">{node().name}</span>
-                      <Badge tone={statusBadgeMeta(node().status).tone} size="sm">
-                        {statusBadgeMeta(node().status).label}
+                      <Badge tone={mentionNodeStatusBadge(node()).tone} size="sm">
+                        {mentionNodeStatusBadge(node()).label}
                       </Badge>
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">
@@ -807,9 +946,10 @@ export function SwarmGraphTab() {
                   </Badge>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                  <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                  <span data-hive-cell-counts class="font-mono text-2xs text-fg-muted tabular-nums">
                     {cell().doneCount}/{cell().totalCount} done
                     {cell().stoppedCount > 0 ? ` · ${cell().stoppedCount} stopped` : ""}
+                    {cell().blockedCount > 0 ? ` · ${cell().blockedCount} blocked` : ""}
                   </span>
                   <Show when={cell().latestSeq}>
                     {(seq) => (

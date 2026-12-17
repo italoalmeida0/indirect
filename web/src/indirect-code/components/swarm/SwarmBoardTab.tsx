@@ -7,6 +7,7 @@ import {
   authorToneVar,
   classifyBoardMessage,
   formatBoardTimestamp,
+  parseBoardMessageBody,
   type ClassifiedBoardKind,
 } from "../../utils/swarmTools";
 import { FloatMenu } from "../FloatMenu";
@@ -20,6 +21,15 @@ const KIND_FILTERS: readonly { id: BoardKindFilter; label: string }[] = [
   { id: "done", label: "Done" },
   { id: "stall", label: "Stalls" },
 ];
+
+function shotBasename(rawPath: string): string {
+  const parts = (rawPath || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts[parts.length - 1] || rawPath || "Screenshot";
+}
+
+function normShotPath(p: string): string {
+  return (p || "").trim().replace(/\\/g, "/").toLowerCase();
+}
 
 /** Renders board message text with interactive `@mention` pills and `#seq` jump buttons. */
 function renderBoardText(
@@ -40,6 +50,9 @@ function renderBoardText(
     if (tokenStart > last) {
       parts.push(text.slice(last, tokenStart));
     }
+    const tokenEnd = match.index + raw.length;
+    const nextChar = text[tokenEnd] || "";
+    const followedByPunct = /^[,.;:!?)]$/.test(nextChar);
     if (token.startsWith("@")) {
       const target = token.slice(1);
       parts.push(
@@ -51,7 +64,7 @@ function renderBoardText(
             e.stopPropagation();
             onClickMention(token);
           }}
-          class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1 py-px font-mono text-2xs font-medium hover:border-border-strong transition-colors cursor-pointer align-baseline"
+          class="inline rounded-inner border border-border-subtle bg-surface-subtle px-1 py-0 font-mono text-2xs font-medium hover:border-border-strong transition-colors cursor-pointer align-baseline"
           style={{ color: `var(${authorToneVar(target.replace(/^#/, ""))})` }}
         >
           {token}
@@ -69,7 +82,9 @@ function renderBoardText(
               e.stopPropagation();
               onClickSeq(seqNum);
             }}
-            class="inline-flex items-center rounded-inner bg-accent-subtle px-1 py-px font-mono text-2xs font-medium text-accent hover:underline cursor-pointer tabular-nums align-baseline"
+            class={`inline rounded-inner border border-accent/20 bg-accent-subtle ${
+              followedByPunct ? "px-0.5" : "px-1"
+            } py-0 font-mono text-2xs font-medium text-accent hover:underline cursor-pointer tabular-nums align-baseline`}
           >
             {token}
           </button>,
@@ -78,7 +93,7 @@ function renderBoardText(
         parts.push(token);
       }
     }
-    last = match.index + raw.length;
+    last = tokenEnd;
   }
   if (parts.length === 0) return text;
   if (last < text.length) parts.push(text.slice(last));
@@ -455,14 +470,15 @@ export function SwarmBoardTab() {
                 <div class="flex items-center gap-1 overflow-x-auto" data-swarm-channel-bar>
                   <button
                     type="button"
+                    data-swarm-channel-all
                     onClick={() => setChannelFilter("all")}
-                    class={`rounded-inner border px-1.5 py-0.5 font-mono text-2xs cursor-pointer transition-colors ${
+                    class={`rounded-inner border px-1.5 py-0.5 text-2xs cursor-pointer transition-colors ${
                       channelFilter() === "all"
                         ? "border-border-strong bg-surface-muted text-fg font-medium"
                         : "border-transparent text-fg-muted hover:text-fg"
                     }`}
                   >
-                    all
+                    All
                   </button>
                   <button
                     type="button"
@@ -635,9 +651,69 @@ export function SwarmBoardTab() {
                               </span>
                             </Show>
                           </header>
-                          <div class="text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-                            {renderBoardText(msg.text, handleMentionClick, handleJumpInline)}
-                          </div>
+                          {(() => {
+                            const parsed = () => parseBoardMessageBody(msg.text, kind());
+                            const screenshotsList = () => sw().screenshots ?? [];
+                            const resolveLightboxIndex = (shotPath: string, shotCaption: string): number => {
+                              const list = screenshotsList();
+                              const targetNorm = normShotPath(shotPath);
+                              const byPath = list.findIndex((s) => normShotPath(s.path) === targetNorm);
+                              if (byPath >= 0) return byPath;
+                              if (shotCaption) {
+                                const bySeqCap = list.findIndex(
+                                  (s) => s.seq === msg.seq && (s.caption || "").trim() === shotCaption.trim(),
+                                );
+                                if (bySeqCap >= 0) return bySeqCap;
+                              }
+                              return list.findIndex((s) => s.seq === msg.seq);
+                            };
+                            return (
+                              <>
+                                <Show when={parsed().text}>
+                                  <div
+                                    data-board-msg-body
+                                    class="text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
+                                  >
+                                    {renderBoardText(parsed().text, handleMentionClick, handleJumpInline)}
+                                  </div>
+                                </Show>
+                                <Show when={parsed().screenshots.length > 0}>
+                                  <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                    <For each={parsed().screenshots}>
+                                      {(shot) => {
+                                        const lbIdx = () => resolveLightboxIndex(shot.path, shot.caption);
+                                        const label = () => shot.caption || shotBasename(shot.path);
+                                        return (
+                                          <button
+                                            type="button"
+                                            ref={press}
+                                            data-board-screenshot-chip={shot.path}
+                                            disabled={lbIdx() < 0}
+                                            data-rc-tip={
+                                              lbIdx() >= 0
+                                                ? `Open screenshot in Lightbox: ${label()}`
+                                                : shot.path
+                                            }
+                                            onClick={() => {
+                                              const idx = lbIdx();
+                                              if (idx >= 0) swarm.openLightbox(idx);
+                                            }}
+                                            class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer disabled:cursor-default max-w-full"
+                                          >
+                                            <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
+                                            <span class="truncate font-medium text-fg">{label()}</span>
+                                            <Show when={lbIdx() >= 0}>
+                                              <Iconify icon="lucide:arrow-up-right" size={11} class="text-fg-muted shrink-0" />
+                                            </Show>
+                                          </button>
+                                        );
+                                      }}
+                                    </For>
+                                  </div>
+                                </Show>
+                              </>
+                            );
+                          })()}
                         </article>
                       </Show>
                     </>

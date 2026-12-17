@@ -146,7 +146,7 @@ const SAVED_SKILLS: Record<string, SkillConfig> = {
   subagents: {
     name: "subagents",
     displayName: "Subagents",
-    description: "Delegate parallel research or implementation tasks to isolated child sessions.",
+    description: "Delegate parallel or isolated work to child subagents with live inspection.",
     body: "",
     enabled: true,
     base: false,
