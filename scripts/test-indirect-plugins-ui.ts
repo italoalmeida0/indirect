@@ -22,10 +22,11 @@ try {
     assert.equal(await page.getByText("Back to chat").count(), 0);
     assert.equal(await topbar.getByRole("tab", { name: /^Add/ }).count(), 0);
     assert.equal(await topbar.getByRole("tab", { name: /MCP servers/ }).count(), 0);
-    assert((await topbar.getByRole("tab", { name: /^Plugins/ }).innerText()).includes(width === 390 ? "1" : "1/2"));
-    assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes(width === 390 ? "2" : "2/4"));
+    // Partial ratios (active !== total) stay explicit on narrow mobile too so counts never contradict lists below.
+    assert((await topbar.getByRole("tab", { name: /^Plugins/ }).innerText()).includes("1/2"));
+    assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes("2/4"));
+    assert((await topbar.getByRole("tab", { name: /^Skills/ }).innerText()).includes("4/6"));
     if (width === 390) {
-      assert(!(await topbar.getByRole("tab", { name: /^Plugins/ }).innerText()).includes("/2"));
       assert(await topbar.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1));
     }
 
@@ -87,6 +88,12 @@ try {
     // Plugin group batch toggle & individual toggle (smart single contextual bulk action)
     const countLabel = (n: number) => (width === 390 ? `${n}/2` : `${n}/2 active`);
     await beta.getByRole("button", { name: "Enable plugin" }).click();
+    if (width === 390) {
+      // Once Plugins becomes 2/2 (active === total), hide redundant /2 on narrow mobile while keeping MCP 2/4.
+      const pluginsTabText = await topbar.getByRole("tab", { name: /^Plugins/ }).innerText();
+      assert(pluginsTabText.includes("2") && !pluginsTabText.includes("/2"), `expected compact Plugins 2 on mobile, got ${pluginsTabText}`);
+      assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes("2/4"));
+    }
     await beta.getByRole("button", { name: "Disable all" }).click();
     await beta.getByText(countLabel(0)).waitFor();
     await beta.getByRole("button", { name: "Enable all" }).click();

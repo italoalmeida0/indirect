@@ -928,14 +928,14 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           </div>
 
           {/* Collapsible generated JS preview */}
-          <div class="border-t border-border-subtle pt-1">
+          <div class="rounded-xl border border-border-subtle bg-surface-subtle/30 overflow-hidden">
             <button
               type="button"
               onClick={() => setPreviewOpen((v) => !v)}
               aria-expanded={previewOpen()}
-              class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-fg-secondary hover:bg-surface-subtle transition-colors cursor-pointer"
+              class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-subtle/70 transition-colors cursor-pointer"
             >
-              <span class="inline-flex items-center gap-1.5 font-medium">
+              <span class="inline-flex items-center gap-1.5">
                 <Iconify icon="lucide:file-code" size={13} class="text-fg-muted" />
                 <span>Generated JavaScript preview</span>
                 <span class="font-mono text-2xs text-fg-muted tabular-nums">({lineCount()} lines)</span>

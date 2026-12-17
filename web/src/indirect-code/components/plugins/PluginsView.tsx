@@ -264,7 +264,12 @@ export function PluginsView() {
                       <span>Plugins</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
                         {enabledPluginCount()}
-                        <span class="rc-tab-denom">/{p.plugins().length}</span>
+                        <span
+                          class="rc-tab-denom"
+                          data-redundant={enabledPluginCount() === p.plugins().length ? "true" : undefined}
+                        >
+                          /{p.plugins().length}
+                        </span>
                       </span>
                       <Show when={pluginAttentionCount() > 0}>
                         <span
@@ -286,7 +291,12 @@ export function PluginsView() {
                       <span>MCP</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
                         {connectedMcpCount()}
-                        <span class="rc-tab-denom">/{p.mcps().length}</span>
+                        <span
+                          class="rc-tab-denom"
+                          data-redundant={connectedMcpCount() === p.mcps().length ? "true" : undefined}
+                        >
+                          /{p.mcps().length}
+                        </span>
                       </span>
                       <Show when={mcpAttentionCount() > 0}>
                         <span
@@ -308,7 +318,12 @@ export function PluginsView() {
                       <span>Skills</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
                         {enabledSkillCount()}
-                        <span class="rc-tab-denom">/{visibleSkills().length}</span>
+                        <span
+                          class="rc-tab-denom"
+                          data-redundant={enabledSkillCount() === visibleSkills().length ? "true" : undefined}
+                        >
+                          /{visibleSkills().length}
+                        </span>
                       </span>
                       <Show when={p.skillErrorCount() > 0}>
                         <span

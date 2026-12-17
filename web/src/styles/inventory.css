@@ -648,7 +648,7 @@ button.rc-status-pill {
   .rc-inventory-nav .ui-tabs-line {
     gap: 0.875rem;
   }
-  .rc-tab-denom {
+  .rc-tab-denom[data-redundant="true"] {
     display: none;
   }
   .rc-inventory-search-controls:has(.ui-segmented) {
