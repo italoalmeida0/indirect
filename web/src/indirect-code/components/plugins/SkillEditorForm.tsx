@@ -110,6 +110,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const [validation, setValidation] = createSignal<SkillValidationResult | null>(null);
   const [saveErrors, setSaveErrors] = createSignal<string[]>([]);
   let templateTriggerEl: HTMLButtonElement | undefined;
+  let codeTextareaEl: HTMLTextAreaElement | undefined;
   let disposed = false;
   onCleanup(() => { disposed = true; });
 
@@ -992,6 +993,12 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           <div
             class="rc-code-editor"
             data-highlighted={highlightedHtml() !== null ? "true" : undefined}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && codeTextareaEl && !codeTextareaEl.disabled) {
+                e.preventDefault();
+                codeTextareaEl.focus();
+              }
+            }}
           >
             <div class="rc-code-editor-scroll">
               <div class="rc-code-editor-stage">
@@ -1007,6 +1014,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                   </Show>
                 </pre>
                 <textarea
+                  ref={(el) => { codeTextareaEl = el; }}
                   id={`${fieldPrefix}-source`}
                   aria-label="Skill JavaScript source"
                   spellcheck={false}

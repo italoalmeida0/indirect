@@ -523,13 +523,15 @@ button.rc-status-pill {
 }
 
 /* Soft-wrapping syntax-highlighted code editor overlay inside SkillEditorForm.
- * A shared grid stage inside one scrollable viewport keeps highlight and textarea
- * line-wrapping and scrolling 100% locked with zero mid-character or bottom clipping. */
+ * A shared grid stage inside one bounded scrollable viewport keeps highlight and
+ * textarea line-wrapping and scrolling 100% locked while framing the entire Code
+ * mode body cleanly above the modal footer with zero outer-scroll clipping. */
 .rc-code-editor {
   position: relative;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-panel);
   background: var(--surface);
+  padding: 0.5rem 0 0.75rem;
   overflow: hidden;
   transition: border-color var(--duration-fast) var(--ease-standard);
 }
@@ -537,15 +539,17 @@ button.rc-status-pill {
   border-color: var(--accent);
 }
 .rc-code-editor-scroll {
-  max-height: 26rem;
+  max-height: min(19rem, 36dvh);
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
+  scroll-padding-bottom: 0.75rem;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent) transparent;
 }
 .rc-code-editor-stage {
   display: grid;
-  min-height: 16rem;
+  min-height: min(13rem, 30dvh);
 }
 .rc-code-editor-pre,
 .rc-code-editor-ta {
@@ -555,10 +559,10 @@ button.rc-status-pill {
   min-width: 0;
   margin: 0;
   border: 0;
-  padding: 0.75rem 0.875rem 1.75rem;
+  padding: 0.25rem 0.875rem 0.75rem;
   font-family: var(--font-code);
   font-size: var(--text-xs);
-  line-height: 1.625;
+  line-height: 1.25rem;
   letter-spacing: normal;
   tab-size: 2;
   white-space: pre-wrap;
