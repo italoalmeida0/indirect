@@ -4,7 +4,7 @@ import { Alert, Badge } from "../../../ds/components/controls";
 import { Collapse } from "../../../ds/components/overlay";
 import { RollingNumber } from "../../../ds/components/rolling-number";
 import { press } from "../../../ds/motion/press";
-import { ComposerCtx, SubagentsCtx, SwarmCtx } from "../../ctx";
+import { ComposerCtx, SessionCtx, SubagentsCtx, SwarmCtx } from "../../ctx";
 import type { PendingApproval, SwarmMember, SwarmScreenshotRef } from "../../types";
 import {
   authorToneVar,
@@ -312,6 +312,7 @@ function ThreadGroupCard(props: {
 export function SwarmOverviewTab() {
   const swarm = useContext(SwarmCtx);
   const sub = useContext(SubagentsCtx);
+  const session = useContext(SessionCtx);
   const composer = useContext(ComposerCtx);
   const [nudging, setNudging] = createSignal(false);
 
@@ -633,7 +634,7 @@ export function SwarmOverviewTab() {
                                 if (pa.agentName) {
                                   swarm.inspectMember(pa.agentName);
                                 } else if (pa.sessionId) {
-                                  sub!.inspector.inspect(pa.sessionId);
+                                  session?.openChildSession?.(pa.sessionId);
                                 }
                               }}
                               class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 mr-auto"

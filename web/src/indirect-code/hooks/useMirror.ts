@@ -1,5 +1,5 @@
 import { createMemo, onCleanup } from "solid-js";
-import { createDataLayer } from "../store/sessions";
+import { createDataLayer, isChildSessionKind } from "../store/sessions";
 import type { DaemonCommand } from "../daemon-protocol";
 import { projectsByActivity, compareSessions } from "../paths";
 import type { McpServerSummary, PluginSummary, Project, SessionSummary } from "../types";
@@ -60,7 +60,7 @@ function areSessionSkillsEqual(
 }
 
 function isMainSession(s: SessionSummary): boolean {
-  return s.kind !== "subagent" && s.kind !== "swarm_worker";
+  return !isChildSessionKind(s.kind);
 }
 
 function areSubagentCountsEqual(
@@ -101,6 +101,15 @@ export function areSessionsEqual(a: SessionSummary, b: SessionSummary): boolean 
     a.updatedAt === b.updatedAt &&
     a.kind === b.kind &&
     a.parentSessionId === b.parentSessionId &&
+    a.rootSessionId === b.rootSessionId &&
+    a.swarmId === b.swarmId &&
+    a.agentName === b.agentName &&
+    a.agentRole === b.agentRole &&
+    a.agentProfile === b.agentProfile &&
+    a.workspaceMode === b.workspaceMode &&
+    a.sourceCwd === b.sourceCwd &&
+    a.swarmKilled === b.swarmKilled &&
+    a.depth === b.depth &&
     a.lastTurnStartedAt === b.lastTurnStartedAt &&
     a.lastTurnEndedAt === b.lastTurnEndedAt &&
     a.attentionSeq === b.attentionSeq &&

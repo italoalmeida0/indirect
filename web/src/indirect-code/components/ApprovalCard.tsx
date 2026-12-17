@@ -436,13 +436,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         type="button"
                         ref={press}
                         data-action="approval-inspect"
-                        data-rc-tip="Inspect subagent transcript"
-                        aria-label={`Inspect ${childAgentLabel}`}
+                        data-rc-tip="Open session"
+                        aria-label={`Open ${childAgentLabel}`}
                         onClick={() => props.onInspectSession?.(pa.sessionId!)}
                         class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-2 py-0.5 text-2xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                       >
-                        <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
-                        <span>Inspect</span>
+                        <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                        <span>Open</span>
                       </button>
                     </Show>
                   </div>

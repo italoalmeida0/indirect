@@ -600,8 +600,8 @@ describe("useSwarm hook: hydration, dedup, gap recovery, pagination, jumpToSeq, 
   });
 });
 
-describe("useBackNavigation Swarm layer stack (swarm-pane -> swarm-inspector -> swarm-lightbox)", () => {
-  test("projects Swarm layers in exact unwind order and pops top-down cleanly", () => {
+describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> swarm-inspector -> swarm-lightbox)", () => {
+  test("projects Swarm layers in exact unwind order on parent and full-screen worker views", () => {
     const popped: string[] = [];
     const baseState = {
       hostsCount: 1,
@@ -614,7 +614,7 @@ describe("useBackNavigation Swarm layer stack (swarm-pane -> swarm-inspector -> 
       renamingId: null,
       editingMsgIdx: null,
       editingQueueId: null,
-      childInspectorOpen: true,
+      childSessionOpen: false,
       swarmPaneOpen: true,
       swarmInspectorOpen: true,
       swarmLightboxOpen: true,
@@ -656,7 +656,7 @@ describe("useBackNavigation Swarm layer stack (swarm-pane -> swarm-inspector -> 
       cancelRename: noop,
       cancelEditMsg: noop,
       cancelEditQueue: noop,
-      closeChildInspector: () => popped.push("child-inspector"),
+      returnToParentSession: () => popped.push("child-session"),
       closeSwarmPane: () => popped.push("swarm-pane"),
       closeSwarmInspector: () => popped.push("swarm-inspector"),
       closeSwarmLightbox: () => popped.push("swarm-lightbox"),
@@ -689,6 +689,7 @@ describe("useBackNavigation Swarm layer stack (swarm-pane -> swarm-inspector -> 
       dismissSlash: noop,
     };
 
+    // Parent view: swarm-pane -> swarm-inspector -> swarm-lightbox
     const layers = projectNavLayers(baseState, actions);
     expect(layers.map((l) => l.key)).toEqual([
       "swarm-pane",
@@ -696,16 +697,30 @@ describe("useBackNavigation Swarm layer stack (swarm-pane -> swarm-inspector -> 
       "swarm-lightbox",
     ]);
 
-    // Unwind top-down
     layers[2]!.pop();
     layers[1]!.pop();
     layers[0]!.pop();
     expect(popped).toEqual(["swarm-lightbox", "swarm-inspector", "swarm-pane"]);
+
+    // Full-screen worker view with SwarmPane open: overlays unwind BEFORE returning to parent!
+    popped.length = 0;
+    const workerLayers = projectNavLayers({ ...baseState, childSessionOpen: true }, actions);
+    expect(workerLayers.map((l) => l.key)).toEqual([
+      "child-session",
+      "swarm-pane",
+      "swarm-inspector",
+      "swarm-lightbox",
+    ]);
+    for (let i = workerLayers.length - 1; i >= 0; i--) {
+      workerLayers[i]!.pop();
+    }
+    expect(popped).toEqual(["swarm-lightbox", "swarm-inspector", "swarm-pane", "child-session"]);
   });
 
-  test("Swarm UI files contain zero native title= attrs and zero data-usal on overlays", () => {
+  test("Swarm UI files contain zero data-usal on overlays and simplified preview has no steer/duplicate approval", () => {
     const swarmFiles = [
       "web/src/indirect-code/components/swarm/SwarmPane.tsx",
+      "web/src/indirect-code/components/swarm/SwarmWorkerPreview.tsx",
       "web/src/indirect-code/components/swarm/SwarmOverviewTab.tsx",
       "web/src/indirect-code/components/swarm/SwarmBoardTab.tsx",
       "web/src/indirect-code/components/swarm/SwarmMembersTab.tsx",
@@ -717,5 +732,12 @@ describe("useBackNavigation Swarm layer stack (swarm-pane -> swarm-inspector -> 
       const src = readFileSync(path.join(ROOT, rel), "utf8");
       expect(src).not.toMatch(/\bdata-usal\s*=/);
     }
+    const paneSrc = readFileSync(
+      path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmPane.tsx"),
+      "utf8",
+    );
+    expect(paneSrc).not.toContain("data-swarm-steer-form");
+    expect(paneSrc).not.toContain("data-swarm-drill-approval-banner");
+    expect(paneSrc).toContain("data-swarm-open-full-session");
   });
 });

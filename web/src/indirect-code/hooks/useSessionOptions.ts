@@ -114,6 +114,8 @@ export function createSessionOptions(opts: {
   getSavedSelection?: () => any;
   /** Host-level default access mode for new drafts when `lastSelection.access` is unset. */
   getDefaultAccess?: () => AccessMode;
+  /** True when currently viewing a child subagent or swarm worker session in full screen. */
+  isChildSession?: () => boolean;
   /** Optional causal pull clock tracker from the WS transport layer. */
   causalPullClock?: CausalPullClock;
 }) {
@@ -173,9 +175,15 @@ export function createSessionOptions(opts: {
   /** The selection with the single-base-skill invariant applied: at most one
    * base skill first. On existing sessions (`preserveUnavailable: true`), a
    * previously selected base skill that was later disabled or removed stays
-   * preserved until the user explicitly picks a replacement. */
+   * preserved until the user explicitly picks a replacement. Child subagents
+   * and swarm workers keep their internal profile skill untouched without
+   * forcing a user base skill. */
   function ensuredSelection(sel: string[], preserveUnavailable = Boolean(opts.getSessionId())): string[] {
-    return ensureBaseSkill(normalizeSkillSelection(sel), availableBaseList(), allBaseSet(), {
+    const normalized = normalizeSkillSelection(sel);
+    if (opts.isChildSession?.()) {
+      return normalized;
+    }
+    return ensureBaseSkill(normalized, availableBaseList(), allBaseSet(), {
       preserveUnavailable,
       pruneMissing: !opts.getSessionId(),
       catalog: opts.getSkillCatalog?.(),
@@ -456,12 +464,15 @@ export function createSessionOptions(opts: {
   }
 
   function configureSession() {
+    const isChild = Boolean(opts.isChildSession?.());
     const nextSelection: LocalSelection = {
       model: untrack(activeModel),
       ...sessionOptions(),
       ...(untrack(approvalMode) === "yolo" ? { userAccess: untrack(rawAccessMode) } : {}),
     };
-    recordLocalSelection(nextSelection, true);
+    if (!isChild) {
+      recordLocalSelection(nextSelection, true);
+    }
     const sid = untrack(() => opts.getSessionId());
     if (sid) {
       const now = Date.now();
@@ -1051,10 +1062,12 @@ export function createSessionOptions(opts: {
       }
       // Ensure mutual exclusion across ALL known base skills on the host: any
       // other base skill present in the session map is explicitly deactivated.
-      const allBases = allBaseSet();
-      for (const m of allBases) {
-        if (!nextSet.has(m) && !set[m] && m in prevUsables) {
-          set[m] = { active: false, ...usableEntry(m, targetUsables[m]) };
+      if (!opts.isChildSession?.()) {
+        const allBases = allBaseSet();
+        for (const m of allBases) {
+          if (!nextSet.has(m) && !set[m] && m in prevUsables) {
+            set[m] = { active: false, ...usableEntry(m, targetUsables[m]) };
+          }
         }
       }
       if (usables) {

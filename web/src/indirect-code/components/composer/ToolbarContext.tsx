@@ -25,6 +25,13 @@ import {
 import type { AccessMode } from "../../utils/settingsValidation";
 import type { SkillConfig } from "../../types";
 
+const INTERNAL_CHILD_PROFILES = new Set([
+  "subagent_general",
+  "subagent_explore",
+  "swarm_worker",
+  "swarm_monitor",
+]);
+
 const PLUGIN_ACRONYMS: Record<string, string> = {
   ui: "UI",
   api: "API",
@@ -233,10 +240,54 @@ export function ToolbarContext() {
   const skillsLoaded = () => Boolean(m.skillsLoaded?.());
   const allBaseNames = () => allBaseSkillNames(savedCatalog());
   const isBaseEntry = (name: string) => isBaseSkill(savedCatalog()[name]) || allBaseNames().has(name);
+  const isChildSession = () => Boolean(s.isChildView?.());
+
+  const activeChildProfileName = () => {
+    const explicit = (s.activeSession?.()?.agentProfile || "").trim();
+    if (explicit) return explicit;
+    return effectiveSelectedSkills().find((n) => INTERNAL_CHILD_PROFILES.has(n)) ?? "";
+  };
+
+  const isInternalChildProfile = (name: string): boolean => {
+    if (!name) return false;
+    if (INTERNAL_CHILD_PROFILES.has(name)) return true;
+    const explicit = (s.activeSession?.()?.agentProfile || "").trim();
+    if (explicit && name === explicit) return true;
+    const saved = savedCatalog()[name];
+    if (saved && originalUsable(saved.usable) === "never") return true;
+    return false;
+  };
+
+  function childRoleMeta(): { title: string; shortLabel: string; icon: string } {
+    const sess = s.activeSession?.();
+    const profile = (sess?.agentProfile || activeChildProfileName()).toLowerCase();
+    const role = (sess?.agentRole || "").toLowerCase();
+    const isSwarm =
+      sess?.kind === "swarm_worker" ||
+      profile === "swarm_worker" ||
+      profile === "swarm_monitor" ||
+      Boolean(sess?.swarmId);
+    if (isSwarm) {
+      if (profile === "swarm_monitor" || role === "monitor") {
+        return { title: "Swarm monitor", shortLabel: "Monitor", icon: "lucide:network" };
+      }
+      return { title: "Swarm worker", shortLabel: "Worker", icon: "lucide:network" };
+    }
+    if (profile === "subagent_explore" || role === "explore") {
+      return { title: "Subagent · explore", shortLabel: "Explore", icon: "lucide:git-fork" };
+    }
+    const displayRole = role && role !== "subagent" ? role : "general";
+    const shortLabel = displayRole.charAt(0).toUpperCase() + displayRole.slice(1);
+    return {
+      title: `Subagent · ${displayRole}`,
+      shortLabel,
+      icon: "lucide:git-fork",
+    };
+  }
 
   /** Enabled base skills for the current session/draft, purely metadata-driven. */
   function baseSkills(): SkillConfig[] {
-    if (!skillsLoaded()) return [];
+    if (isChildSession() || !skillsLoaded()) return [];
     const locked = s.draftMode() ? undefined : baseMode(effectiveAgentMode());
     return effectiveBaseSkills(savedCatalog(), locked);
   }
@@ -245,7 +296,7 @@ export function ToolbarContext() {
    * or deleted, surface a subtle unavailable indicator while allowing the user
    * to switch cleanly to any enabled base skill of the same mode. */
   function unavailablePrimary(): { name: string; label: string; reason: "Disabled" | "Removed"; icon?: string } | null {
-    if (s.draftMode() || !skillsLoaded()) return null;
+    if (isChildSession() || s.draftMode() || !skillsLoaded()) return null;
     const sel0 = effectiveSelectedSkills()[0];
     if (!sel0) return null;
     if (baseSkills().some((sk) => sk.name === sel0)) return null;
@@ -322,19 +373,23 @@ export function ToolbarContext() {
     c.configureSession();
   }
 
-  /** Additional skills = everything except `base: true` skills, an existing
-   * session's unavailable primary base skill, and conditional gated subskills.
-   * Displayed order: selected (session priority order) first, then the rest by name. */
+  /** Additional skills = everything except `base: true` skills, internal child
+   * profile skills (`usable: "never"`), an existing session's unavailable
+   * primary base skill, and conditional gated subskills. Displayed order:
+   * selected (session priority order) first, then the rest by name. */
   function additionalSkills(): string[] {
     const saved = savedCatalog();
     const mode = effectiveAgentMode();
     const unavail = unavailablePrimary()?.name;
     const sel = effectiveSelectedSkills().filter(
-      (n) => !isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n]),
+      (n) => !isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n]) && !isInternalChildProfile(n),
     );
     const rest = Object.entries(saved)
-      .filter(([_n, skill]) =>
-        !isBaseSkill(skill) && !isGatedSkill(skill) && skill.enabled !== false && originalUsable(skill.usable) !== "never" && skillMatchesMode(skill, mode),
+      .filter(([n, skill]) =>
+        !isBaseSkill(skill) && !isGatedSkill(skill) && !isInternalChildProfile(n) &&
+        skill.enabled !== false &&
+        originalUsable(skill.usable) !== "never" &&
+        skillMatchesMode(skill, mode),
       )
       .map(([n]) => n)
       .filter((n) => !sel.includes(n))
@@ -343,12 +398,12 @@ export function ToolbarContext() {
   }
 
   /** Drag-to-sort of the additional list: active visible skills keep their
-   * order under the primary base skill; hidden gated subskills stay
+   * order under the primary base/profile skill; hidden gated subskills stay
    * preserved at the tail; unused rows are ignored. */
   function reorderAdditional(ids: string[]) {
     const saved = savedCatalog();
     const unavail = unavailablePrimary()?.name;
-    const isPrimary = (n: string) => isBaseEntry(n) || n === unavail;
+    const isPrimary = (n: string) => isBaseEntry(n) || n === unavail || isInternalChildProfile(n);
     if (isEditing()) {
       const sel = draftSkills();
       const primary = sel.filter(isPrimary);
@@ -365,6 +420,7 @@ export function ToolbarContext() {
   }
 
   function toggleAdditional(name: string) {
+    if (isInternalChildProfile(name)) return;
     const saved = savedCatalog();
     if (isEditing()) {
       const sel = draftSkills();
@@ -422,6 +478,7 @@ export function ToolbarContext() {
   }
 
   function currentTriggerLabel(): string {
+    if (isChildSession()) return childRoleMeta().shortLabel;
     const unavail = unavailablePrimary();
     if (unavail) return unavail.label;
     const spec = currentBaseSpec();
@@ -434,7 +491,12 @@ export function ToolbarContext() {
     const saved = savedCatalog();
     const unavail = unavailablePrimary()?.name;
     return effectiveSelectedSkills().filter(
-      (name) => !isBaseEntry(name) && name !== unavail && !isGatedSkill(saved[name]) && saved[name]?.enabled !== false,
+      (name) =>
+        !isBaseEntry(name) &&
+        name !== unavail &&
+        !isInternalChildProfile(name) &&
+        !isGatedSkill(saved[name]) &&
+        saved[name]?.enabled !== false,
     ).length;
   }
 
@@ -445,7 +507,11 @@ export function ToolbarContext() {
   function canReorderAdditional() {
     const saved = savedCatalog();
     const unavail = unavailablePrimary()?.name;
-    return effectiveSelectedSkills().filter((n) => !isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n])).length >= 2;
+    return (
+      effectiveSelectedSkills().filter(
+        (n) => !isBaseEntry(n) && n !== unavail && !isInternalChildProfile(n) && !isGatedSkill(saved[n]),
+      ).length >= 2
+    );
   }
 
   const skillErrors = () => m.skillErrors?.() ?? [];
@@ -629,6 +695,35 @@ export function ToolbarContext() {
 
     return (
       <Show
+        when={!isChildSession()}
+        fallback={
+          <div class="px-2.5 pt-2 pb-1.5">
+            <div class="flex items-center justify-between px-0.5 pb-1">
+              <span class="text-2xs font-medium text-fg-muted">Mode</span>
+            </div>
+            <div role="status" aria-label="Agent mode" data-child-role-locked>
+              <div class="rc-mode-locked w-full flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-left">
+                <span class="rc-mode-medallion is-active mt-0.5 shrink-0" aria-hidden="true">
+                  <Iconify icon={childRoleMeta().icon} size={13} class="shrink-0" />
+                </span>
+                <span class="flex-1 min-w-0">
+                  <span class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-medium text-fg truncate">{childRoleMeta().title}</span>
+                    <span class="shrink-0 inline-flex items-center gap-1 text-2xs text-fg-muted">
+                      <Iconify icon="lucide:lock" size={10} class="shrink-0" />
+                      <span>Locked</span>
+                    </span>
+                  </span>
+                  <span class="block text-2xs text-fg-muted mt-0.5 leading-snug">
+                    Role profile is fixed for this session. Toggle add-on skills below.
+                  </span>
+                </span>
+              </div>
+            </div>
+          </div>
+        }
+      >
+      <Show
         when={skillsLoaded()}
         fallback={
           <div class="px-2.5 pt-2.5 pb-2 space-y-1.5" aria-busy="true">
@@ -763,6 +858,7 @@ export function ToolbarContext() {
             </Show>
           </div>
         </Show>
+      </Show>
       </Show>
     );
   };
@@ -1023,7 +1119,8 @@ export function ToolbarContext() {
     </div>
   );
 
-  const triggerIcon = () => unavailablePrimary()?.icon ?? currentBaseSpec()?.icon;
+  const triggerIcon = () =>
+    isChildSession() ? childRoleMeta().icon : (unavailablePrimary()?.icon ?? currentBaseSpec()?.icon);
   const triggerFallbackIcon = () =>
     c.agentMode() === "talk" ? "lucide:message-circle" : "lucide:layers";
 
@@ -1169,7 +1266,7 @@ export function ToolbarContext() {
   >
     <div class="rc-mode-picker">
       <PostureSection />
-      <div class={`${!skillsLoaded() || baseSkills().length > 0 || Boolean(unavailablePrimary()) ? "border-t border-border/65 pt-1.5" : "pt-2"} px-2.5 pb-1.5`}>
+      <div class={`${isChildSession() || !skillsLoaded() || baseSkills().length > 0 || Boolean(unavailablePrimary()) ? "border-t border-border/65 pt-1.5" : "pt-2"} px-2.5 pb-1.5`}>
         <div class="flex items-center justify-between px-0.5 pb-1">
           <span class="text-2xs font-medium text-fg-muted">Skills</span>
           <Show when={additionalSkills().length > 0}>

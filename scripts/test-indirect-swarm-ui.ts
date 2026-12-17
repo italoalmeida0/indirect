@@ -194,27 +194,89 @@ try {
     assert.equal(await page.locator('[data-swarm-member-row="coordinator"] [data-confirm-phase]').count(), 0);
     assert.equal(await page.locator('[data-swarm-member-row="monitor"] [data-confirm-phase]').count(), 0);
 
-    // Inner Worker Inspector drilldown inside SwarmPane (breadcrumb + Approval banner + close button + formatted model + Steer)
-    await page.locator('[data-swarm-member-inspect="ui-author"]').click();
+    // Simplified Read-Only Worker Preview inside SwarmPane (breadcrumb + Open session + close button + formatted model + Approval chip, ZERO steer form, ZERO duplicate approval banner!)
+    assert.equal(await page.locator('[data-member-preview="ui-author"]').count(), 1);
+    assert.equal(await page.locator('[data-member-open="ui-author"]').count(), 1);
+    await page.locator('[data-member-preview="ui-author"]').click();
     const drill = page.locator('[data-swarm-member-drilldown="ui-author"]');
     await drill.waitFor();
-    assert.equal(await drill.locator("[data-swarm-drill-approval-banner]").count(), 1, "expected pending approval banner in Swarm Worker Inspector");
-    assert.equal(await drill.locator("[data-swarm-pane-close]").count(), 1, "expected close-pane icon button in Swarm Worker Inspector");
+    assert.equal(await drill.locator("[data-swarm-steer-form]").count(), 0, "Swarm worker preview must have ZERO steer input form");
+    assert.equal(await drill.locator("[data-swarm-drill-approval-banner]").count(), 0, "Swarm worker preview must have ZERO duplicate approval banner");
+    assert.equal(await drill.locator("[data-swarm-open-full-session]").count(), 1, "expected Open session button in Swarm worker preview");
+    assert.equal(await drill.locator("[data-swarm-pane-close]").count(), 1, "expected close-pane icon button in Swarm worker preview");
     assert.equal(await drill.locator("[data-swarm-drill-model]").innerText(), "Claude Sonnet 4.6");
+    assert((await drill.innerText()).includes("Approval"), "expected compact Approval chip in preview metadata row");
     await drill.getByText("Implemented").waitFor();
-    await drill.locator("[data-swarm-steer-input]").fill("Double-check high-contrast borders");
-    await drill.locator("[data-swarm-steer-submit]").click();
-    const steerCmd = await page.evaluate(() =>
-      ((window as any).__sent as any[]).find(
-        (c) => c.type === "swarm_steer_member" && c.name === "ui-author",
-      ),
-    );
-    assert(steerCmd, "expected swarm_steer_member command");
-    await snap(page, "06-desktop-dark-worker-inspector");
+    await snap(page, "06-desktop-dark-worker-preview");
 
     // Back returns cleanly to Members tab without closing SwarmPane
     await drill.locator("[data-swarm-drill-back]").click();
     await page.locator('[data-swarm-tab-panel="members"]').waitFor();
+
+    // Open full-screen Swarm worker from Preview header "Open session" button
+    await page.locator('[data-member-preview="ui-author"]').click();
+    await drill.waitFor();
+    await drill.locator("[data-swarm-open-full-session]").click();
+    await docked.waitFor({ state: "detached" });
+    await page.locator("[data-child-back-to-parent]").waitFor();
+    assert.equal(await page.locator("[data-child-header-title]").innerText(), "ui-author");
+    assert.equal(await page.locator("[data-child-header-role]").innerText(), "Swarm worker");
+    assert.equal(await page.locator("[data-swarm-header-pill]").count(), 1, "Swarm header pill stays live in full-screen worker view");
+    await page.getByText("Implemented").waitFor();
+    // Native ApprovalCard renders inside full-screen worker TranscriptView WITHOUT redundant Open button
+    await page.locator("[data-approval-card]").waitFor();
+    assert.equal(await page.locator('[data-approval-card] [data-action="approval-inspect"]').count(), 0, "redundant Open button omitted inside worker view");
+    // Mode & skills shows locked Swarm worker role + interactive add-on skills
+    await page.locator('[data-rc-tip="Mode & skills"]').click();
+    const workerRoleLocked = page.locator("[data-child-role-locked]");
+    await workerRoleLocked.waitFor();
+    assert((await workerRoleLocked.innerText()).includes("Swarm worker"));
+    assert((await workerRoleLocked.innerText()).includes("Locked"));
+    await page.locator("[data-floatmenu]").getByText("Security Audit").click();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() =>
+      ((window as any).__sent as any[]).some(
+        (c) => c.type === "update_skills" && c.sessionId === "conv-ui-author",
+      ),
+    );
+    const workerSkillsCmd = await page.evaluate(() =>
+      ((window as any).__sent as any[]).find(
+        (c) => c.type === "update_skills" && c.sessionId === "conv-ui-author",
+      ),
+    );
+    assert(workerSkillsCmd, "expected update_skills command for Swarm worker");
+    assert.deepEqual(workerSkillsCmd.order, ["swarm_worker", "security_audit"]);
+    // Native Composer sends a prompt directly to conv-ui-author
+    await composerInput.fill("Double-check high-contrast borders");
+    await composerInput.press("Enter");
+    await page.waitForFunction(() =>
+      ((window as any).__sent as any[]).some(
+        (c) => c.type === "prompt" && c.sessionId === "conv-ui-author" && c.text === "Double-check high-contrast borders",
+      ),
+    );
+    await snap(page, "06b-desktop-dark-worker-fullscreen");
+
+    // Return to coordinator session cleanly via header breadcrumb
+    await page.locator("[data-child-back-to-parent]").click();
+    await page.locator('a[data-swarm-link="swarm:board/8"]').waitFor();
+    assert.equal(await page.locator("[data-child-back-to-parent]").count(), 0);
+
+    // Open a KILLED Swarm worker directly from Members row Open button -> read-only killed banner, ZERO editable composer
+    await swarmPill.click();
+    await docked.waitFor();
+    await docked.getByRole("tab", { name: "Members" }).click();
+    await page.locator('[data-member-open="qa-verifier"]').click();
+    await docked.waitFor({ state: "detached" });
+    await page.locator("[data-killed-worker-banner]").waitFor();
+    assert((await page.locator("[data-killed-worker-banner]").innerText()).includes("killed"));
+    assert.equal(await page.locator("[data-child-killed-badge]").innerText(), "Killed");
+    assert.equal(await page.locator("#rc-composer").count(), 0, "killed Swarm worker must not render editable composer");
+    await snap(page, "06c-desktop-dark-worker-killed");
+    // Return via banner button -> back to coordinator session, then reopen SwarmPane for Graph checks
+    await page.locator("[data-killed-worker-return]").click();
+    await page.locator('a[data-swarm-link="swarm:board/8"]').waitFor();
+    await swarmPill.click();
+    await docked.waitFor();
 
     // Graph Tab: Hive hex map -> Mentions directed graph -> Timeline Replay scrub
     await docked.getByRole("tab", { name: "Graph" }).click();

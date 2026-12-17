@@ -52,10 +52,8 @@ export interface TranscriptRenderCtx {
   subagents?: () => import("../types").SubagentInfo[];
   /** Shared 1Hz clock while any subagent runs. */
   subagentClock?: () => number;
-  /** Opens the Child Transcript Inspector for a specific child session. */
+  /** Opens a specific child subagent session in full screen. */
   inspectSubagent?: (childSessionId: string) => void;
-  /** Currently inspected child session ID (when ChildTranscriptInspector is open). */
-  inspectedSubagentId?: () => string | null;
   /** Stops (or kills) a running subagent from its transcript card. */
   cancelSubagent?: (childSessionId: string, opts?: { kill?: boolean }) => Promise<boolean> | void;
   /** Loaded gateway models for consistent human model badge display. */

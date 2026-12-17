@@ -42,6 +42,7 @@ let clientMod: {
   normalizeSubagentInfo: typeof import("../web/src/indirect-code/hooks/useSubagents").normalizeSubagentInfo;
   createChildInspector: typeof import("../web/src/indirect-code/hooks/useChildInspector").createChildInspector;
   createTranscript: typeof import("../web/src/indirect-code/hooks/useTranscript").createTranscript;
+  createSessionOptions: typeof import("../web/src/indirect-code/hooks/useSessionOptions").createSessionOptions;
 };
 
 let renderApprovalSsr: (opts: {
@@ -71,6 +72,7 @@ beforeAll(async () => {
               export { createSubagents, normalizeSubagentInfo } from "./hooks/useSubagents";
               export { createChildInspector } from "./hooks/useChildInspector";
               export { createTranscript } from "./hooks/useTranscript";
+              export { createSessionOptions } from "./hooks/useSessionOptions";
             `,
             loader: "ts",
           }));
@@ -211,11 +213,15 @@ describe("Subagent icons & non-hidden Lucide catalog hygiene", () => {
       expect(isNonHidden(id.slice("lucide:".length))).toBe(true);
     }
 
-    // Verify every lucide:* literal in new/updated subagent UI files is non-hidden
+    // Verify every lucide:* literal in new/updated subagent & swarm UI files is non-hidden
     const files = [
       "web/src/indirect-code/utils/subagentTools.ts",
       "web/src/indirect-code/components/tool/ToolSubagentBodies.tsx",
-      "web/src/indirect-code/components/agents/ChildTranscriptInspector.tsx",
+      "web/src/indirect-code/components/swarm/SwarmWorkerPreview.tsx",
+      "web/src/indirect-code/components/swarm/SwarmPane.tsx",
+      "web/src/indirect-code/components/swarm/SwarmMembersTab.tsx",
+      "web/src/indirect-code/components/swarm/SwarmGraphTab.tsx",
+      "web/src/indirect-code/components/composer/ToolbarContext.tsx",
       "web/src/indirect-code/components/ApprovalCard.tsx",
       "web/src/indirect-code/components/SessionSidebar.tsx",
     ];
@@ -264,11 +270,31 @@ describe("Session summary normalization & child filtering", () => {
         updatedAt: 2000,
         session_kind: "subagent",
         parent_session_id: "s-parent",
+        root_session_id: "s-root",
+        swarm_id: "sw-1",
+        agent_name: "Auth Auditor",
+        agent_role: "explore",
+        agent_profile: "subagent_explore",
+        workspace_mode: "share",
+        source_cwd: "/workspace/indirect",
+        swarm_killed: false,
+        depth: 1,
       },
       "host-1",
     );
     expect(child.kind).toBe("subagent");
     expect(child.parentSessionId).toBe("s-parent");
+    expect(child.rootSessionId).toBe("s-root");
+    expect(child.swarmId).toBe("sw-1");
+    expect(child.agentName).toBe("Auth Auditor");
+    expect(child.agentRole).toBe("explore");
+    expect(child.agentProfile).toBe("subagent_explore");
+    expect(child.workspaceMode).toBe("share");
+    expect(child.sourceCwd).toBe("/workspace/indirect");
+    expect(child.swarmKilled).toBe(false);
+    expect(child.depth).toBe(1);
+    expect(areSessionsEqual(child, { ...child, swarmKilled: true })).toBe(false);
+    expect(areSessionsEqual(child, { ...child })).toBe(true);
 
     const updatedParent = {
       ...parent,
@@ -641,10 +667,10 @@ describe("useSubagents reactive state, FIFO approvals, and commands", () => {
 });
 
 describe("useChildInspector isolation & subscribe/unsubscribe lifecycle", () => {
-  test("intercepts inspected-child frames without touching parent session and unsubscribes on close/switch", () => {
+  test("intercepts inspected-child frames without touching active session and unsubscribes on close/switch", () => {
     clientMod.createRoot((dispose) => {
       const sent: DaemonCommand[] = [];
-      const [activeSid] = clientMod.createSignal("parent-1");
+      const [activeSid, setActiveSid] = clientMod.createSignal("parent-1");
 
       const inspector = clientMod.createChildInspector({
         send: (p) => sent.push(p),
@@ -712,12 +738,43 @@ describe("useChildInspector isolation & subscribe/unsubscribe lifecycle", () => 
       inspector.inspect("sub-2");
       expect(sent.some((c) => c.type === "unsubscribe_session" && c.sessionId === "sub-1")).toBe(true);
       expect(sent.some((c) => c.type === "subscribe_session" && c.sessionId === "sub-2")).toBe(true);
+      const sub2ReqId = (sent.at(-1) as any).requestId as string;
 
-      // Closing unsubscribes sub-2 and clears state
+      // If sub-2 becomes the active full-screen session, inspector MUST yield all frames for sub-2
+      // and close() MUST NOT unsubscribe the active full-screen session.
+      setActiveSid("sub-2");
+      expect(
+        inspector.handleMessage({
+          type: "session_data",
+          requestId: sub2ReqId,
+          sessionId: "sub-2",
+          session: { id: "sub-2", status: "running", messages: [] },
+        } as DaemonMessage),
+      ).toBe(false);
+      expect(inspector.pendingFetchIds.has(sub2ReqId)).toBe(false);
+      expect(
+        inspector.handleMessage({
+          type: "agent_event",
+          sessionId: "sub-2",
+          event: { type: "text_delta", delta: "Full-screen delta" },
+        } as DaemonMessage),
+      ).toBe(false);
+
+      const unsubCountBeforeClose = sent.filter(
+        (c) => c.type === "unsubscribe_session" && c.sessionId === "sub-2",
+      ).length;
       inspector.close();
-      expect(sent.at(-1)).toEqual({ type: "unsubscribe_session", sessionId: "sub-2" });
+      expect(
+        sent.filter((c) => c.type === "unsubscribe_session" && c.sessionId === "sub-2").length,
+      ).toBe(unsubCountBeforeClose);
       expect(inspector.open()).toBe(false);
       expect(inspector.messages()).toHaveLength(0);
+
+      // When closing a non-active preview, it unsubscribes cleanly
+      setActiveSid("parent-1");
+      inspector.inspect("sub-3");
+      inspector.close();
+      expect(sent.at(-1)).toEqual({ type: "unsubscribe_session", sessionId: "sub-3" });
 
       dispose();
     });
@@ -810,36 +867,47 @@ describe("useTurnNotify child suppression & approval parent routing", () => {
 });
 
 describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing", () => {
-  test("ApprovalCard renders child provenance chip, 1 of N queue pill, Inspect button, and denial note toggle", () => {
+  test("ApprovalCard renders child provenance chip, 1 of N queue pill, Open button (parent only), and denial note toggle", () => {
+    const approval: PendingApproval = {
+      callId: "call-sub-1",
+      sessionId: "sub-auth",
+      parentSessionId: "parent-1",
+      rootSessionId: "parent-1",
+      agentName: "Auth Auditor",
+      agentRole: "explore",
+      source: "subagent",
+      tool: "bash",
+      args: JSON.stringify({ command: "git diff HEAD~1" }),
+      canAllowSession: true,
+      canAllowAlways: true,
+    };
     const html = renderApprovalSsr({
       queueIndex: 1,
       queueTotal: 3,
       withInspect: true,
-      approval: {
-        callId: "call-sub-1",
-        sessionId: "sub-auth",
-        parentSessionId: "parent-1",
-        rootSessionId: "parent-1",
-        agentName: "Auth Auditor",
-        agentRole: "explore",
-        source: "subagent",
-        tool: "bash",
-        args: JSON.stringify({ command: "git diff HEAD~1" }),
-        canAllowSession: true,
-        canAllowAlways: true,
-      },
+      approval,
     });
     expect(html).toContain("data-approval-provenance");
     expect(html).toContain("Subagent · Auth Auditor");
     expect(html).toContain("data-approval-queue");
     expect(html).toContain("1 of 3");
     expect(html).toContain('data-action="approval-inspect"');
+    expect(html).toContain(">Open<");
+    expect(html).not.toContain(">Inspect<");
     expect(html).toContain('data-action="approval-toggle-note"');
     expect(html).toContain('data-approval-session="sub-auth"');
     // Whisper-quiet design system hygiene
     expect(html).not.toContain("font-semibold");
     expect(html).not.toContain("font-bold");
     expect(html).not.toContain("bg-warning-subtle");
+
+    // Full-screen child view omits redundant Open button
+    const childHtml = renderApprovalSsr({
+      withInspect: false,
+      approval,
+    });
+    expect(childHtml).toContain("data-approval-provenance");
+    expect(childHtml).not.toContain('data-action="approval-inspect"');
   });
 
   test("useTranscript.respondApproval threads pa.sessionId and optional feedback", () => {
@@ -912,8 +980,8 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
     }
   });
 
-  test("projectNavLayers registers child-inspector layer and invokes closeChildInspector on pop", () => {
-    let closed = false;
+  test("projectNavLayers registers child-session layer and invokes returnToParentSession on pop", () => {
+    let returned = false;
     const layers = projectNavLayers(
       {
         hostsCount: 1,
@@ -926,7 +994,7 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
         renamingId: null,
         editingMsgIdx: null,
         editingQueueId: null,
-        childInspectorOpen: true,
+        childSessionOpen: true,
         fullscreenWidget: false,
         showConfigModal: false,
         showNewProjectModal: false,
@@ -964,8 +1032,8 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
         cancelRename: () => {},
         cancelEditMsg: () => {},
         cancelEditQueue: () => {},
-        closeChildInspector: () => {
-          closed = true;
+        returnToParentSession: () => {
+          returned = true;
         },
         closeFullscreenWidget: () => {},
         closeSettingsModal: () => true,
@@ -996,8 +1064,102 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
         dismissSlash: () => {},
       },
     );
-    expect(layers.map((l) => l.key)).toContain("child-inspector");
-    layers.find((l) => l.key === "child-inspector")?.pop();
-    expect(closed).toBe(true);
+    expect(layers.map((l) => l.key)).toContain("child-session");
+    layers.find((l) => l.key === "child-session")?.pop();
+    expect(returned).toBe(true);
+  });
+
+  test("createSessionOptions preserves internal child profile skill and never pollutes draft lastLocalSelection", () => {
+    clientMod.createRoot((dispose) => {
+      const sent: DaemonCommand[] = [];
+      const [sid, setSid] = clientMod.createSignal("parent-1");
+      const [isChild, setIsChild] = clientMod.createSignal(false);
+      const savedSkills = {
+        build: {
+          name: "build",
+          displayName: "Build",
+          description: "Build",
+          body: "",
+          enabled: true,
+          base: true,
+          mode: "agentic" as const,
+          usable: "deny" as const,
+        },
+        security_audit: {
+          name: "security_audit",
+          displayName: "Security Audit",
+          description: "Audit",
+          body: "",
+          enabled: true,
+          base: false,
+          mode: "agentic" as const,
+          usable: "ask" as const,
+        },
+        subagent_explore: {
+          name: "subagent_explore",
+          displayName: "Explore",
+          description: "Explore",
+          body: "",
+          enabled: true,
+          base: false,
+          mode: "agentic" as const,
+          usable: "never" as const,
+        },
+      };
+
+      const opts = clientMod.createSessionOptions({
+        send: (p) => sent.push(p),
+        getSessionId: sid,
+        isChildSession: isChild,
+        getDefaultAccess: () => "ask",
+        getSkill: (name) => (savedSkills as Record<string, any>)[name],
+        getSkillCatalog: () => savedSkills as any,
+        isSkillsLoaded: () => true,
+        listBaseSkills: () => ["build"],
+        getAllBaseSkills: () => new Set(["build"]),
+      });
+
+      // Configure parent session first so lastLocalSelection records parent's model/effort
+      opts.setActiveModel("anthropic/claude-opus-4-6");
+      opts.setEffort("high");
+      opts.configureSession();
+      expect(opts.getLastLocalSelection()?.model).toBe("anthropic/claude-opus-4-6");
+      expect(opts.getLastLocalSelection()?.effort).toBe("high");
+
+      // Enter child subagent view
+      setSid("sub-1");
+      setIsChild(true);
+      opts.applyOptions({
+        effort: "medium",
+        mode: "agentic",
+        skills: [{ name: "subagent_explore" }],
+        access: "ask",
+      });
+      opts.applySessionSkills({
+        subagent_explore: { priority: 0, active: true, usable: "never" },
+      });
+
+      // Must NOT inject "build" when applying or syncing add-on skills
+      expect(opts.selectedSkills()).toEqual(["subagent_explore"]);
+      opts.syncSkills(["subagent_explore", "security_audit"]);
+      expect(opts.selectedSkills()).toEqual(["subagent_explore", "security_audit"]);
+      const skillCmd = sent.find((c) => c.type === "update_skills" && c.sessionId === "sub-1") as any;
+      expect(skillCmd).toBeTruthy();
+      expect(skillCmd.order).toEqual(["subagent_explore", "security_audit"]);
+      expect(skillCmd.set?.security_audit?.active).toBe(true);
+      expect(skillCmd.set?.build).toBeUndefined();
+
+      // Changing model/effort on child MUST send configure_session for sub-1 AND NOT overwrite lastLocalSelection
+      opts.setActiveModel("openai/gpt-5.4");
+      opts.setEffort("low");
+      opts.configureSession();
+      const cfgCmd = sent.find((c) => c.type === "configure_session" && c.sessionId === "sub-1") as any;
+      expect(cfgCmd?.model).toBe("openai/gpt-5.4");
+      expect(cfgCmd?.options?.effort).toBe("low");
+      expect(opts.getLastLocalSelection()?.model).toBe("anthropic/claude-opus-4-6");
+      expect(opts.getLastLocalSelection()?.effort).toBe("high");
+
+      dispose();
+    });
   });
 });

@@ -41,7 +41,8 @@ const browser = await chromium.launch({
 });
 
 try {
-  // 1. Desktop 1440px (dark + light): cards, FIFO approval queue, docked split-pane Inspector, live streaming & Steer
+  // 1. Desktop 1440px (dark + light): cards, FIFO approval queue, Subagents switcher FloatMenu,
+  // full-screen subagent session (TranscriptView + Composer), model switch, Mode & skills locked role + add-on skills, sibling switch, and parent return
   {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(6000);
@@ -67,12 +68,18 @@ try {
     assert.equal(await page.locator('[data-session-id="swarm-w1"]').count(), 0);
     assert.equal(await page.locator('[data-session-subagents="sess-parent"]').innerText(), "2");
 
-    // Header pill reflects 2 running + warning dot
+    // Header pill reflects 2 running + warning dot and opens FloatMenu switcher
     const headerPill = page.locator("[data-subagents-header-pill]");
     assert((await headerPill.innerText()).includes("2"));
     assert.equal(await headerPill.locator('[data-indicator="unread-dot"][data-tone="warning"]').count(), 1);
+    await headerPill.click();
+    const switcher = page.locator("[data-subagents-switcher-menu]");
+    await switcher.waitFor();
+    assert.equal(await switcher.locator("[data-subagent-switcher-item]").count(), 3);
+    await page.keyboard.press("Escape");
+    await switcher.waitFor({ state: "detached" });
 
-    // Parallel subagent cards render with role, profile, formatted model, worktree/clone badges, nested steps, and live elapsed
+    // Parallel subagent cards render with role, profile, formatted model, worktree/clone badges, nested steps, Open button, and live elapsed
     const authCard = page.locator('[data-tool-subagent="invoke"][data-subagent-id="sub-auth"]');
     await authCard.waitFor();
     assert.equal(await authCard.locator("[data-subagent-role]").innerText(), "Auth Auditor");
@@ -81,6 +88,7 @@ try {
     assert.equal(await authCard.locator('[data-subagent-workspace="share"]').innerText(), "worktree");
     assert.equal(await authCard.locator("[data-subagent-step]").count(), 3);
     assert.equal(await authCard.locator("[data-subagent-needs-approval]").count(), 1);
+    assert.equal(await authCard.locator('[data-subagent-open="sub-auth"]').innerText(), "Open");
     assert((await page.locator("[data-subagent-meta-sep]").count()) >= 2, "expected middot delimiters between role/tool/duration");
 
     // send_message summary row resolves human role title ("Messaged Auth Auditor", never raw "sub-auth")
@@ -98,7 +106,7 @@ try {
     const t1 = await authCard.locator("[data-subagent-elapsed]").innerText();
     assert.notEqual(t0, t1, `expected live 1Hz elapsed tick (${t0} vs ${t1})`);
 
-    // Dark + Light horizontal overflow hygiene
+    // Dark + Light horizontal overflow hygiene on parent view
     for (const theme of ["dark", "light"]) {
       await page.evaluate((t: string) => {
         document.documentElement.dataset.theme = t;
@@ -123,12 +131,12 @@ try {
     );
     assert(cancelSent, "expected cancel_subagent command on ConfirmButton confirm");
 
-    // FIFO child approval queue: head is Auth Auditor (1 of 2), deny with feedback note -> routes to sub-auth
+    // FIFO child approval queue: head is Auth Auditor (1 of 2), Open button present, deny with feedback note -> routes to sub-auth
     const approvalCard = page.locator("[data-approval-card]");
     await approvalCard.waitFor();
     assert((await approvalCard.locator("[data-approval-provenance]").innerText()).includes("Subagent · Auth Auditor"));
     assert.equal(await approvalCard.locator("[data-approval-queue]").innerText(), "1 of 2");
-    assert.equal(await approvalCard.locator('[data-action="approval-inspect"]').count(), 1);
+    assert.equal(await approvalCard.locator('[data-action="approval-inspect"]').innerText(), "Open");
 
     await approvalCard.locator('[data-action="approval-toggle-note"]').click();
     await approvalCard.locator("[data-approval-feedback]").fill("Use read tool instead of git log");
@@ -160,84 +168,134 @@ try {
     assert.equal(approveResp.approved, true);
     assert.equal(await page.locator("[data-approval-card]").count(), 0);
 
-    // Click Inspect on Auth Auditor card -> mounts DOCKED split pane (NEVER <Drawer>!) and highlights active card
-    await authCard.locator('[data-subagent-inspect="sub-auth"]').click();
-    const docked = page.locator('[data-child-inspector="docked"]');
-    await docked.waitFor();
-    assert.equal(await page.locator('[role="dialog"]').count(), 0, "Desktop Inspector must be docked, NOT a Drawer dialog");
-    assert.equal(await docked.locator("[data-child-inspector-title]").innerText(), "Auth Auditor");
-    assert.equal(await docked.locator("[data-child-inspector-model]").innerText(), "Claude Sonnet 4.6");
-    assert.equal(await authCard.getAttribute("data-subagent-inspecting"), "true");
-    assert.equal(await authCard.locator('[data-subagent-inspect="sub-auth"]').innerText(), "Inspecting");
-    await docked.getByText("Reviewed").waitFor();
+    // Click Open on Auth Auditor card -> opens TRUE FULL-SCREEN session (ZERO docked pane, ZERO Drawer!)
+    await authCard.locator('[data-subagent-open="sub-auth"]').click();
+    await page.locator("[data-child-back-to-parent]").waitFor();
+    assert.equal(await page.locator('[data-child-inspector="docked"]').count(), 0, "must NOT mount docked split-pane inspector");
+    assert.equal(await page.locator('[role="dialog"]').count(), 0, "must NOT mount Drawer dialog for subagent");
+    assert((await page.locator("[data-child-back-to-parent]").innerText()).includes("Harden auth"));
+    assert.equal(await page.locator("[data-child-header-title]").innerText(), "Auth Auditor");
+    assert.equal(await page.locator("[data-child-header-role]").innerText(), "explore");
+    assert.equal(await page.locator('[data-child-header-workspace="share"]').innerText(), "worktree");
 
-    // Parent Composer remains 100% interactive (not inert!) while docked Inspector is open
-    const composerInput = page.locator("#rc-composer");
-    await composerInput.fill("Keep auditing refresh tokens");
-    assert.equal(await composerInput.inputValue(), "Keep auditing refresh tokens");
+    // Verify subscribe_session + get_session sent for sub-auth
+    const subInit = await page.evaluate(() => ({
+      sub: ((window as any).__sent as any[]).some((c) => c.type === "subscribe_session" && c.sessionId === "sub-auth"),
+      get: ((window as any).__sent as any[]).some((c) => c.type === "get_session" && c.sessionId === "sub-auth"),
+    }));
+    assert.equal(subInit.sub, true, "expected subscribe_session for sub-auth");
+    assert.equal(subInit.get, true, "expected get_session for sub-auth");
 
-    // Live streaming agent_event lands in docked Inspector without altering parent transcript
+    // Full-screen TranscriptView renders child transcript AND live streaming agent_event
+    await page.getByText("Reviewed").waitFor();
     await page.evaluate(() => {
-      (window as any).__subagentsFixture.pushChildAgentEvent("sub-auth", {
+      (window as any).__subagentsFixture.pushActiveAgentEvent("sub-auth", {
         type: "text_delta",
         delta: " Verified HMAC rotation path.",
       });
     });
-    await docked.getByText("Verified HMAC rotation path.").waitFor();
+    await page.getByText("Verified HMAC rotation path.").waitFor();
 
-    // Switch sibling subagent inside Inspector switcher
-    await docked.locator('[data-subagent-tab="sub-mig"]').click();
-    assert.equal(await docked.locator("[data-child-inspector-title]").innerText(), "Migration Writer");
-    await docked.getByText("Added 6 workspace isolation tests").waitFor();
-
-    // Steer subagent directly from Inspector bottom bar
-    await docked.locator("[data-child-steer-input]").fill("Add a rollback test case too");
-    await docked.locator("[data-child-steer-submit]").click();
-    const steerCmd = await page.evaluate(() =>
-      ((window as any).__sent as any[]).find(
-        (c) => c.type === "steer_subagent" && c.childSessionId === "sub-mig",
-      ),
-    );
-    assert(steerCmd, "expected steer_subagent command");
-    assert.equal(steerCmd.message, "Add a rollback test case too");
-
-    // Escape closes docked Inspector cleanly and unsubscribes
-    await page.keyboard.press("Escape");
-    await docked.waitFor({ state: "detached" });
-    const unsubSent = await page.evaluate(() =>
+    // Native Composer sends a prompt directly to sub-auth
+    const composerInput = page.locator("#rc-composer");
+    await composerInput.fill("Check refresh token revocation too");
+    await composerInput.press("Enter");
+    await page.waitForFunction(() =>
       ((window as any).__sent as any[]).some(
-        (c) => c.type === "unsubscribe_session" && c.sessionId === "sub-mig",
+        (c) => c.type === "prompt" && c.sessionId === "sub-auth" && c.text === "Check refresh token revocation too",
       ),
     );
-    assert.equal(unsubSent, true, "expected unsubscribe_session on Inspector close");
+
+    // Switch model directly on child session via native Effort & model picker (without polluting draft lastLocalSelection)
+    await page.locator('[data-rc-tip="Effort & model"]').click();
+    await page.locator("[data-effort-model-btn]").click();
+    const modelMenu = page.locator("[data-floatmenu]");
+    await modelMenu.waitFor();
+    await modelMenu.getByText("GPT-5.4").first().click();
+    const childCfg = await page.evaluate(() => ({
+      cmd: ((window as any).__sent as any[]).find(
+        (c) => c.type === "configure_session" && c.sessionId === "sub-auth" && c.model === "gpt-5.4",
+      ),
+      lastLocal: (window as any).__subagentsFixture.options.getLastLocalSelection(),
+    }));
+    assert(childCfg.cmd, "expected configure_session with model=gpt-5.4 for sub-auth");
+    assert.notEqual(childCfg.lastLocal?.model, "gpt-5.4", "child model switch must not pollute draft lastLocalSelection");
+
+    // Open Mode & skills popover: shows locked child role card + interactive add-on skills
+    await page.locator('[data-rc-tip="Mode & skills"]').click();
+    const roleLocked = page.locator("[data-child-role-locked]");
+    await roleLocked.waitFor();
+    const lockedText = await roleLocked.innerText();
+    assert(lockedText.includes("Subagent · explore"), `expected Subagent · explore in locked card, got: ${lockedText}`);
+    assert(lockedText.includes("Locked"), `expected Locked badge, got: ${lockedText}`);
+
+    // Toggle Security Audit add-on skill ON and close popover -> flushes draft & sends update_skills preserving subagent_explore
+    await page.locator("[data-floatmenu]").getByText("Security Audit").click();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() =>
+      ((window as any).__sent as any[]).some(
+        (c) => c.type === "update_skills" && c.sessionId === "sub-auth",
+      ),
+    );
+    const childSkillsCmd = await page.evaluate(() =>
+      ((window as any).__sent as any[]).find(
+        (c) => c.type === "update_skills" && c.sessionId === "sub-auth",
+      ),
+    );
+    assert(childSkillsCmd, "expected update_skills command for sub-auth");
+    assert.deepEqual(childSkillsCmd.order, ["subagent_explore", "security_audit"]);
+    assert.equal(childSkillsCmd.set?.security_audit?.active, true);
+
+    // Trigger pill now shows "Explore" + "+1"
+    const modeTriggerText = await page.locator('[data-rc-tip="Mode & skills"]').innerText();
+    assert(modeTriggerText.includes("Explore"), `expected Explore label on mode trigger, got: ${modeTriggerText}`);
+    assert(modeTriggerText.includes("+1"), `expected +1 add-on badge on mode trigger, got: ${modeTriggerText}`);
+
+    // Switch sibling via header Subagents FloatMenu -> unsubscribes sub-auth, subscribes sub-mig
+    await page.locator("[data-subagents-header-pill]").click();
+    const childSwitcher = page.locator("[data-subagents-switcher-menu]");
+    await childSwitcher.waitFor();
+    assert.equal(await childSwitcher.locator("[data-subagent-switcher-parent]").count(), 1);
+    await childSwitcher.locator('[data-subagent-switcher-item="sub-mig"]').click();
+    await page.waitForFunction(
+      () => document.querySelector("[data-child-header-title]")?.textContent?.trim() === "Migration Writer",
+    );
+    await page.getByText("Added 6 workspace isolation tests").waitFor();
+    const siblingSwitch = await page.evaluate(() => ({
+      unsubAuth: ((window as any).__sent as any[]).some((c) => c.type === "unsubscribe_session" && c.sessionId === "sub-auth"),
+      subMig: ((window as any).__sent as any[]).some((c) => c.type === "subscribe_session" && c.sessionId === "sub-mig"),
+    }));
+    assert.equal(siblingSwitch.unsubAuth, true, "expected unsubscribe_session for sub-auth");
+    assert.equal(siblingSwitch.subMig, true, "expected subscribe_session for sub-mig");
+
+    // Return to parent via header breadcrumb -> unsubscribes sub-mig and restores parent transcript
+    await page.locator("[data-child-back-to-parent]").click();
+    await page.locator('[data-tool-subagent="invoke"][data-subagent-id="sub-auth"]').waitFor();
+    assert.equal(await page.locator("[data-child-back-to-parent]").count(), 0);
+    const unsubMig = await page.evaluate(() =>
+      ((window as any).__sent as any[]).some((c) => c.type === "unsubscribe_session" && c.sessionId === "sub-mig"),
+    );
+    assert.equal(unsubMig, true, "expected unsubscribe_session for sub-mig on return to parent");
+
+    // Dark + Light check inside full-screen child view too
+    await page.locator('[data-subagent-open="sub-auth"]').click();
+    await page.locator("[data-child-back-to-parent]").waitFor();
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate((t: string) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+      );
+      assert.equal(overflow, false, `unexpected horizontal overflow in child view (${theme}) at 1440px`);
+    }
 
     assert.deepEqual(consoleErrors, [], `console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join("; ")}`);
     await page.close();
   }
 
-  // 2. Compact Desktop 1180px (< 1280px): opening docked Inspector auto-collapses left sidebar so chat >= 420px
-  {
-    const page = await browser.newPage({ viewport: { width: 1180, height: 844 } });
-    page.setDefaultTimeout(6000);
-    await page.goto(server.url.toString());
-    await page.locator("[data-subagents-header-pill]").click();
-    const docked = page.locator('[data-child-inspector="docked"]');
-    await docked.waitFor();
-    const layoutCheck = await page.evaluate(() => {
-      const aside = document.querySelector('[data-child-inspector="docked"]') as HTMLElement | null;
-      const chatCol = aside?.previousElementSibling as HTMLElement | null;
-      return {
-        chatWidth: chatCol?.getBoundingClientRect().width ?? 0,
-        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-      };
-    });
-    assert(layoutCheck.chatWidth >= 420, `expected chat width >= 420px at 1180px, got ${layoutCheck.chatWidth}px`);
-    assert.equal(layoutCheck.overflow, false, "unexpected overflow at 1180px with docked Inspector");
-    await page.close();
-  }
-
-  // 3. Mobile 390px: <Drawer side="right"> with zero data-usal, zero overflow, and Escape dismissal
+  // 2. Mobile 390px: parent view + full-screen subagent view (ZERO Drawer dialog, zero overflow, zero data-usal)
   {
     const page = await browser.newPage({
       viewport: { width: 390, height: 844 },
@@ -262,34 +320,35 @@ try {
     const mobileOverflowBefore = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
     );
-    assert.equal(mobileOverflowBefore, false, "unexpected horizontal overflow at 390px before opening drawer");
+    assert.equal(mobileOverflowBefore, false, "unexpected horizontal overflow at 390px in parent view");
 
+    // Open subagent via header switcher on 390px mobile -> lands in true full-screen view (ZERO Drawer!)
     await page.locator("[data-subagents-header-pill]").click();
-    const drawer = page.locator('[role="dialog"]');
-    await drawer.waitFor();
-    assert.equal(await page.locator('[data-child-inspector="docked"]').count(), 0);
-    assert.equal(await page.locator("[data-usal]").count(), 0, "zero data-usal permitted on overlays");
-    assert(Boolean(await drawer.getAttribute("data-state")), "Drawer must expose data-state");
-    await drawer.getByText("Reviewed").waitFor();
+    await page.locator('[data-subagent-switcher-item="sub-auth"]').click();
+    await page.locator("[data-child-back-to-parent]").waitFor();
+    assert.equal(await page.locator('[role="dialog"]').count(), 0, "Mobile subagent view must be full-screen, NOT a Drawer dialog");
+    assert.equal(await page.locator("[data-usal]").count(), 0, "zero data-usal permitted");
+    await page.getByText("Reviewed").waitFor();
 
-    const drawerOverflow = await drawer.evaluate(
-      (el: HTMLElement) => el.scrollWidth > el.clientWidth + 1,
+    const mobileChildOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
     );
-    assert.equal(drawerOverflow, false, "unexpected horizontal overflow inside mobile Inspector Drawer");
+    assert.equal(mobileChildOverflow, false, "unexpected horizontal overflow at 390px in full-screen child view");
 
-    await page.keyboard.press("Escape");
-    await drawer.waitFor({ state: "detached" });
+    // Back breadcrumb returns cleanly to parent on mobile and unsubscribes
+    await page.locator("[data-child-back-to-parent]").click();
+    await page.locator('[data-tool-subagent="invoke"][data-subagent-id="sub-auth"]').waitFor();
     const mobileUnsub = await page.evaluate(() =>
-      ((window as any).__sent as any[]).some((c) => c.type === "unsubscribe_session"),
+      ((window as any).__sent as any[]).some((c) => c.type === "unsubscribe_session" && c.sessionId === "sub-auth"),
     );
-    assert.equal(mobileUnsub, true, "expected unsubscribe_session when closing mobile Drawer with Escape");
+    assert.equal(mobileUnsub, true, "expected unsubscribe_session on mobile return to parent");
 
     assert.deepEqual(consoleErrors, [], `mobile console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `mobile page errors: ${pageErrors.join("; ")}`);
     await page.close();
   }
 
-  console.log("✓ indirect-subagents-ui Playwright checks passed (1440px dark/light, 1180px auto-collapse, 390px mobile Drawer)");
+  console.log("✓ indirect-subagents-ui Playwright checks passed (1440px dark/light full-screen subagent, 390px mobile)");
 } finally {
   await browser.close();
   server.stop(true);

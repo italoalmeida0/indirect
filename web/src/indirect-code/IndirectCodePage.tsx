@@ -6,19 +6,24 @@ import {
   untrack,
   onMount,
   onCleanup,
+  For,
   Show,
   useContext,
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
-import { useUI, useHost, useSession, TranscriptCtx, PluginsCtx, SubagentsCtx, SwarmCtx } from "./ctx";
+import { useUI, useHost, useSession, HostCtx, TranscriptCtx, PluginsCtx, SubagentsCtx, SwarmCtx } from "./ctx";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { Icon as Iconify } from "../components/icon";
+import { ConfirmButton } from "../ds/components/overlay";
+import { press } from "../ds/motion/press";
+import { FloatMenu } from "./components/FloatMenu";
 import { IndirectBrand } from "./components/IndirectBrand";
 import { HostCard } from "./components/HostCard";
-import { UnreadDot } from "./components/LiveIndicators";
-import { ChildTranscriptInspector } from "./components/agents/ChildTranscriptInspector";
+import { NeuralMatrixLoader, UnreadDot } from "./components/LiveIndicators";
 import { SwarmPane } from "./components/swarm/SwarmPane";
+import { elapsedLabel } from "./utils/format";
+import { subagentStatusMeta, workspaceBadgeMeta } from "./utils/subagentTools";
 import { projectForDirectory } from "./paths";
 import { createMobileFlag } from "./utils/mobileFlag";
 import { useIndirectCodeDocumentScope } from "./utils/documentScope";
@@ -48,7 +53,7 @@ import {
   type ComposerCtxValue, type HostCtxValue, type ModalCtxValue,
   type SessionCtxValue, type SubagentsCtxValue, type TranscriptCtxValue, type UICtxValue,
 } from "./ctx";
-import type { PluginScope, PluginsRouteState } from "./types";
+import type { PluginScope, PluginsRouteState, SessionSummary, SubagentStatus } from "./types";
 import { parseDaemonMessage, type DaemonMessage } from "./daemon-protocol";
 import { createNotice } from "./hooks/useNotice";
 import { createTurnNotify } from "./hooks/useTurnNotify";
@@ -76,7 +81,7 @@ import { createSettings } from "./hooks/useSettings";
 import { createPlugins } from "./hooks/usePlugins";
 import { createSessionAttention, type LiveSessionAttentionOverlay } from "./hooks/useSessionAttention";
 import { createActivePresence } from "./utils/activePresence";
-import { normalizeAttentionKind } from "./store/sessions";
+import { isChildSessionKind, normalizeAttentionKind, normalizeSession, type SessionKind } from "./store/sessions";
 import { allBaseSkillNames, baseMode, effectiveBaseSkills } from "./utils/modeSkills";
 import { createVoiceController } from "./voice/useVoice";
 import { VoiceProvider } from "./voice/VoiceContext";
@@ -109,17 +114,36 @@ function isApplePlatform(): boolean {
   }
 }
 
+function HeaderSubagentStatusGlyph(props: { status: SubagentStatus; size?: number }) {
+  const meta = () => subagentStatusMeta(props.status);
+  return (
+    <Show
+      when={props.status === "running"}
+      fallback={<Iconify icon={meta().icon} size={props.size ?? 12} class={`shrink-0 ${meta().toneClass}`} />}
+    >
+      <NeuralMatrixLoader size={props.size ? props.size - 1 : 11} class="text-accent shrink-0" />
+    </Show>
+  );
+}
+
 /** The workspace header becomes the native titlebar when WCO is enabled. */
 function WorkspaceHeader() {
   const ui = useUI();
   const session = useSession();
+  const host = useContext(HostCtx);
   const transcript = useContext(TranscriptCtx);
   const plugins = useContext(PluginsCtx);
   const subagents = useContext(SubagentsCtx);
   const swarm = useContext(SwarmCtx);
   const shortcutLabel = isApplePlatform() ? "⌘K" : "Ctrl+K";
+  const [subMenuOpen, setSubMenuOpen] = createSignal(false);
+  let subPillRef: HTMLButtonElement | undefined;
+
   const isHistory = () => Boolean(ui.historyView?.());
   const isPlugins = () => Boolean(ui.pluginsView?.());
+  const isChild = () =>
+    !isHistory() && !isPlugins() && !session.draftMode() && Boolean(session.isChildView?.());
+  const rootId = () => session.rootSessionId?.() || session.activeSessionId();
   const pluginsTab = () => ui.pluginsRoute?.().tab ?? "plugins";
   const pluginsTitle = () =>
     pluginsTab() === "mcps" ? "MCP" : pluginsTab() === "skills" ? "Skills" : "Plugins";
@@ -130,6 +154,14 @@ function WorkspaceHeader() {
     : session.draftMode() ? "New conversation" : session.activeSession()?.title || "Conversation";
   const project = () => (!isHistory() && !isPlugins() ? session.currentProject?.() : null);
   const running = () => !isHistory() && !isPlugins() && !session.draftMode() && transcript?.sessionStatus?.() === "running";
+
+  createEffect(() => {
+    void session.activeSessionId();
+    void isHistory();
+    void isPlugins();
+    setSubMenuOpen(false);
+  });
+
   const activeSubs = () =>
     !isHistory() && !isPlugins() && !session.draftMode() && subagents
       ? subagents.activeSubagents()
@@ -137,26 +169,14 @@ function WorkspaceHeader() {
   const subRunningCount = () =>
     activeSubs().filter((s) => s.status === "running" || s.status === "waiting").length;
   const subNeedsYou = () => (subagents ? subagents.needsYouCount() : 0);
-  const toggleSubagentInspector = () => {
-    if (!subagents) return;
-    if (subagents.inspector.open()) {
-      subagents.inspector.close();
-      return;
-    }
-    const list = activeSubs();
-    const target =
-      list.find((s) => s.hasPendingApproval) ??
-      list.find((s) => s.status === "running" || s.status === "waiting") ??
-      list[list.length - 1];
-    if (target) subagents.inspector.inspect(target.sessionId);
-  };
+
   const activeSwarm = () =>
     !isHistory() && !isPlugins() && !session.draftMode() && swarm
       ? swarm.activeSwarm()
       : null;
   const sessionSwarmSummary = () =>
     !isHistory() && !isPlugins() && !session.draftMode()
-      ? session.activeSession()?.swarmSummary
+      ? (session.parentSession?.()?.swarmSummary ?? session.activeSession()?.swarmSummary)
       : undefined;
   const hasSwarm = () =>
     Boolean(activeSwarm() || (sessionSwarmSummary() && (sessionSwarmSummary()!.active || sessionSwarmSummary()!.total > 0)));
@@ -180,45 +200,224 @@ function WorkspaceHeader() {
       : 0;
     return Math.max(sumNeeds, replyAskCount + quotaCount + approvalCount);
   };
+
+  const activeSwarmMember = createMemo(() => {
+    if (!isChild() || !swarm) return null;
+    const cid = session.activeSessionId();
+    const sw = activeSwarm();
+    if (!sw || !cid) return null;
+    return sw.members.find((m) => m.conversationId === cid && m.role !== "coordinator") ?? null;
+  });
+  const isSwarmWorkerView = () =>
+    isChild() && (session.activeSession()?.kind === "swarm_worker" || Boolean(activeSwarmMember()));
+  const activeSubagentInfo = createMemo(() => {
+    if (!isChild() || !subagents) return null;
+    const cid = session.activeSessionId();
+    return cid ? (subagents.subagentById(cid, rootId()) ?? null) : null;
+  });
+  const parentTitle = () => session.parentSession?.()?.title || "Conversation";
+  const childTitle = () =>
+    activeSwarmMember()?.name ||
+    activeSubagentInfo()?.role ||
+    session.activeSession()?.agentName ||
+    session.activeSession()?.title ||
+    "Subagent";
+  const childRoleLabel = () => {
+    if (isSwarmWorkerView()) {
+      return activeSwarmMember()?.role === "monitor" ? "Monitor" : "Swarm worker";
+    }
+    return activeSubagentInfo()?.agent || session.activeSession()?.agentRole || "general";
+  };
+  const childWorkspaceMode = () =>
+    activeSwarmMember()?.workspaceMode ??
+    activeSubagentInfo()?.workspaceMode ??
+    session.activeSession()?.workspaceMode;
+  const childWorkspacePath = () =>
+    activeSwarmMember()?.workspacePath ??
+    activeSubagentInfo()?.workspacePath ??
+    session.activeSession()?.cwd;
+  const childWsMeta = createMemo(() => workspaceBadgeMeta(childWorkspaceMode()));
+  const childKilled = () =>
+    isSwarmWorkerView() && Boolean(session.activeSession()?.swarmKilled || activeSwarmMember()?.killed);
+  const childSubRunning = () => {
+    if (!isChild() || isSwarmWorkerView()) return false;
+    const sub = activeSubagentInfo();
+    if (sub) return sub.status === "running" || sub.status === "waiting";
+    return running();
+  };
+  const canKillSubagent = () =>
+    isChild() &&
+    !isSwarmWorkerView() &&
+    Boolean(subagents && session.activeSessionId()) &&
+    (childSubRunning() || childWorkspaceMode() === "share" || childWorkspaceMode() === "branch");
+  const canKillSwarmWorker = () =>
+    isSwarmWorkerView() &&
+    Boolean(
+      swarm &&
+        activeSwarmMember() &&
+        activeSwarmMember()!.role === "worker" &&
+        !activeSwarmMember()!.killed &&
+        !session.activeSession()?.swarmKilled,
+    );
+  const showSubagentsPill = () => activeSubs().length > 0 && !isSwarmWorkerView();
+
   const toggleSwarmPane = () => {
     if (!swarm) return;
-    if (!swarm.activeSwarm() && session.activeSessionId()) {
-      swarm.fetchSwarm(session.activeSessionId());
+    const targetRoot = rootId();
+    if (!swarm.activeSwarm() && targetRoot) {
+      swarm.fetchSwarm(targetRoot);
     }
     swarm.togglePane();
   };
+
+  const formatSubElapsed = (item: { status: SubagentStatus; startedAt: number; updatedAt: number; finishedAt?: number }) => {
+    if (!item.startedAt) return "";
+    if (item.status === "running" || item.status === "waiting") {
+      const now = subagents ? subagents.clock() : Date.now();
+      return elapsedLabel(Math.max(0, now - item.startedAt));
+    }
+    const end = item.finishedAt || item.updatedAt;
+    return end && end >= item.startedAt ? elapsedLabel(Math.max(0, end - item.startedAt)) : "";
+  };
+
   return (
     <header class="rc-workspace-header rc-window-header shrink-0 border-b border-border bg-background">
       <div class="rc-window-content flex h-full min-w-0 items-center gap-2">
         <Show when={!ui.sidebarOpen()}><SidebarToggle /></Show>
         <div class="flex min-w-0 flex-1 items-center gap-1.5">
-          <Show when={project()?.name}>
-            <span
-              data-rc-tip={project()!.path}
+          <Show
+            when={isChild()}
+            fallback={
+              <>
+                <Show when={project()?.name}>
+                  <span
+                    data-rc-tip={project()!.path}
+                    data-rc-tip-placement="bottom"
+                    class="inline-flex max-w-28 sm:max-w-44 shrink-0 items-center gap-1.5 truncate text-[12.5px] text-fg-muted select-none"
+                  >
+                    <Iconify icon="lucide:folder" size={12} class="shrink-0 text-fg-muted" />
+                    <span class="truncate">{project()!.name}</span>
+                  </span>
+                  <span class="inline text-xs text-fg-muted/50 select-none" aria-hidden="true">/</span>
+                </Show>
+                <Show when={isHistory()}>
+                  <Iconify icon="lucide:history" size={13} class="shrink-0 text-fg-muted" />
+                </Show>
+                <Show when={isPlugins() && ui.sidebarOpen()}>
+                  <Iconify icon={pluginsHeaderIcon()} size={13} class="shrink-0 text-fg-muted" />
+                </Show>
+                <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() && !isPlugins() ? "text-fg-muted" : "font-medium text-fg"}`}>
+                  {title()}
+                </span>
+                <Show when={running()}>
+                  <span class="inline-flex shrink-0 items-center gap-1.5 pl-1 text-2xs text-fg-muted select-none">
+                    <span class="text-fg-muted/60" aria-hidden="true">·</span>
+                    <span>Running</span>
+                  </span>
+                </Show>
+              </>
+            }
+          >
+            <button
+              type="button"
+              ref={press}
+              data-child-back-to-parent
+              data-rc-tip="Return to parent conversation"
               data-rc-tip-placement="bottom"
-              class="inline-flex max-w-28 sm:max-w-44 shrink-0 items-center gap-1.5 truncate text-[12.5px] text-fg-muted select-none"
+              aria-label={`Return to ${parentTitle()}`}
+              onClick={() => session.returnToParentSession?.()}
+              class="inline-flex max-w-24 sm:max-w-40 shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 -ml-1.5 text-[12.5px] text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer select-none"
             >
-              <Iconify icon="lucide:folder" size={12} class="shrink-0 text-fg-muted" />
-              <span class="truncate">{project()!.name}</span>
+              <Iconify icon="lucide:arrow-left" size={12} class="shrink-0" />
+              <span class="truncate">{parentTitle()}</span>
+            </button>
+            <span class="inline text-xs text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
+            <Iconify
+              icon={isSwarmWorkerView() ? "lucide:network" : "lucide:git-fork"}
+              size={12}
+              class="shrink-0 text-accent"
+            />
+            <span
+              data-child-header-title
+              class="min-w-0 truncate text-[12.5px] font-medium text-fg select-none"
+            >
+              {childTitle()}
             </span>
-            <span class="inline text-xs text-fg-muted/50 select-none" aria-hidden="true">/</span>
-          </Show>
-          <Show when={isHistory()}>
-            <Iconify icon="lucide:history" size={13} class="shrink-0 text-fg-muted" />
-          </Show>
-          <Show when={isPlugins() && ui.sidebarOpen()}>
-            <Iconify icon={pluginsHeaderIcon()} size={13} class="shrink-0 text-fg-muted" />
-          </Show>
-          <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() && !isPlugins() ? "text-fg-muted" : "font-medium text-fg"}`}>
-            {title()}
-          </span>
-          <Show when={running()}>
-            <span class="inline-flex shrink-0 items-center gap-1.5 pl-1 text-2xs text-fg-muted select-none">
-              <span class="text-fg-muted/60" aria-hidden="true">·</span>
-              <span>Running</span>
+            <span
+              data-child-header-role
+              class="hidden sm:inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px text-2xs text-fg-secondary shrink-0 select-none"
+            >
+              {childRoleLabel()}
             </span>
+            <Show when={childWsMeta()}>
+              {(ws) => (
+                <span
+                  data-child-header-workspace={childWorkspaceMode()}
+                  data-rc-tip={
+                    childWorkspacePath()
+                      ? `${ws().tipPrefix}: ${childWorkspacePath()}`
+                      : ws().tipPrefix
+                  }
+                  data-rc-tip-placement="bottom"
+                  class="hidden md:inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary shrink-0 select-none"
+                >
+                  <Iconify icon={ws().icon} size={10} class="text-fg-muted shrink-0" />
+                  <span>{ws().label}</span>
+                </span>
+              )}
+            </Show>
+            <Show when={childKilled()}>
+              <span
+                data-child-killed-badge
+                class="inline-flex items-center rounded-inner border border-border bg-surface-muted px-1.5 py-px text-2xs font-medium text-fg-muted shrink-0 select-none"
+              >
+                Killed
+              </span>
+            </Show>
           </Show>
         </div>
+
+        {/* Inline child Stop / Kill actions */}
+        <Show when={isChild() && !isSwarmWorkerView() && (childSubRunning() || canKillSubagent())}>
+          <div class="rc-child-header-actions flex items-center gap-1 shrink-0">
+            <Show when={childSubRunning() && subagents && session.activeSessionId()}>
+              <ConfirmButton
+                label="Stop"
+                question="Stop subagent?"
+                confirmLabel="Stop"
+                size="xs"
+                disabled={host ? !host.wsOpen() : false}
+                onConfirm={() => subagents!.cancelSubagent(session.activeSessionId())}
+              />
+            </Show>
+            <Show when={canKillSubagent()}>
+              <span class="hidden sm:inline-flex">
+                <ConfirmButton
+                  label="Kill"
+                  question="Kill subagent?"
+                  confirmLabel="Kill"
+                  size="xs"
+                  disabled={host ? !host.wsOpen() : false}
+                  onConfirm={() => subagents!.cancelSubagent(session.activeSessionId(), { kill: true })}
+                />
+              </span>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={canKillSwarmWorker()}>
+          <div class="rc-child-header-actions flex items-center gap-1 shrink-0">
+            <ConfirmButton
+              label="Kill"
+              question={`Kill ${activeSwarmMember()!.name}?`}
+              confirmLabel="Kill"
+              size="xs"
+              disabled={host ? !host.wsOpen() : false}
+              onConfirm={() => swarm!.killMember(activeSwarmMember()!.name)}
+            />
+          </div>
+        </Show>
+
         <Show when={hasSwarm()}>
           <button
             type="button"
@@ -252,43 +451,153 @@ function WorkspaceHeader() {
             </Show>
           </button>
         </Show>
-        <Show when={activeSubs().length > 0}>
-          <button
-            type="button"
-            data-subagents-header-pill
-            aria-expanded={subagents?.inspector.open() ?? false}
-            aria-label={
-              subRunningCount() > 0
-                ? `Subagents (${subRunningCount()} running)`
-                : `Subagents (${activeSubs().length})`
-            }
-            data-rc-tip={
-              subNeedsYou() > 0
-                ? `${subNeedsYou()} subagent permission ${subNeedsYou() === 1 ? "request" : "requests"} pending`
-                : subagents?.inspector.open()
-                  ? "Hide subagent inspector"
-                  : "Inspect subagents"
-            }
-            data-rc-tip-placement="bottom"
-            onClick={toggleSubagentInspector}
-            class={`rc-header-agent-pill inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
-              subagents?.inspector.open()
-                ? "border-border-strong bg-surface-muted text-fg"
-                : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
-            }`}
-          >
-            <Iconify icon="lucide:git-fork" size={12} class="text-accent shrink-0" />
-            <span class="tabular-nums">
-              {subRunningCount() > 0 ? subRunningCount() : activeSubs().length}
-            </span>
-            <span class="hidden sm:inline text-fg-muted font-normal">
-              {subRunningCount() > 0 ? "running" : activeSubs().length === 1 ? "subagent" : "subagents"}
-            </span>
-            <Show when={subNeedsYou() > 0}>
-              <UnreadDot size="sm" tone="warning" />
-            </Show>
-          </button>
+
+        <Show when={showSubagentsPill()}>
+          <div class="shrink-0">
+            <button
+              type="button"
+              ref={(el) => {
+                subPillRef = el;
+                press(el);
+              }}
+              data-subagents-header-pill
+              data-menubtn
+              aria-haspopup="menu"
+              aria-expanded={subMenuOpen()}
+              aria-label={
+                subRunningCount() > 0
+                  ? `Subagents (${subRunningCount()} running)`
+                  : `Subagents (${activeSubs().length})`
+              }
+              data-rc-tip={
+                subNeedsYou() > 0
+                  ? `${subNeedsYou()} subagent permission ${subNeedsYou() === 1 ? "request" : "requests"} pending`
+                  : "Switch between subagents"
+              }
+              data-rc-tip-placement="bottom"
+              onClick={(e) => {
+                e.stopPropagation();
+                const next = !subMenuOpen();
+                if (next) ui.closeMenus?.();
+                setSubMenuOpen(next);
+              }}
+              class={`rc-header-agent-pill inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
+                subMenuOpen()
+                  ? "border-border-strong bg-surface-muted text-fg"
+                  : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
+              }`}
+            >
+              <Iconify icon="lucide:git-fork" size={12} class="text-accent shrink-0" />
+              <span class="tabular-nums">
+                {subRunningCount() > 0 ? subRunningCount() : activeSubs().length}
+              </span>
+              <span class="hidden sm:inline text-fg-muted font-normal">
+                {subRunningCount() > 0 ? "running" : activeSubs().length === 1 ? "subagent" : "subagents"}
+              </span>
+              <Show when={subNeedsYou() > 0}>
+                <UnreadDot size="sm" tone="warning" />
+              </Show>
+              <Iconify
+                icon="lucide:chevron-down"
+                size={10}
+                class={`text-fg-muted shrink-0 transition-transform duration-150 ${subMenuOpen() ? "rotate-180" : ""}`}
+              />
+            </button>
+            <FloatMenu
+              anchor={() => subPillRef}
+              open={subMenuOpen()}
+              onClose={() => setSubMenuOpen(false)}
+              placement="bottom-end"
+              width="min(19.5rem, calc(100vw - 1rem))"
+              aria-label="Subagents"
+            >
+              <div data-subagents-switcher-menu class="space-y-0.5">
+                <Show when={isChild()}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-subagent-switcher-parent
+                    onClick={() => {
+                      setSubMenuOpen(false);
+                      session.returnToParentSession?.();
+                    }}
+                    class="ui-menu-item w-full rounded-lg px-2.5 py-1.5 text-xs text-fg hover:bg-surface-muted"
+                  >
+                    <Iconify icon="lucide:arrow-left" size={12} class="text-fg-muted shrink-0" />
+                    <span class="min-w-0 flex-1 truncate font-medium text-left">{parentTitle()}</span>
+                    <span class="text-2xs text-fg-muted shrink-0">Parent</span>
+                  </button>
+                  <div role="separator" class="my-1 border-t border-border-subtle" />
+                </Show>
+                <div class="flex items-center justify-between px-2.5 py-1 text-2xs font-medium text-fg-muted select-none">
+                  <span>Subagents</span>
+                  <span class="font-mono tabular-nums">
+                    {subRunningCount() > 0 ? `${subRunningCount()} running` : `${activeSubs().length}`}
+                  </span>
+                </div>
+                <div class="max-h-72 overflow-y-auto overscroll-contain space-y-0.5">
+                  <For each={activeSubs()}>
+                    {(item) => {
+                      const active = () => item.sessionId === session.activeSessionId();
+                      const elapsed = () => formatSubElapsed(item);
+                      return (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-subagent-switcher-item={item.sessionId}
+                          aria-current={active() ? "page" : undefined}
+                          onClick={() => {
+                            setSubMenuOpen(false);
+                            session.openChildSession?.(item.sessionId);
+                          }}
+                          class={`ui-menu-item w-full rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
+                            active()
+                              ? "bg-surface-muted font-medium text-fg"
+                              : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
+                          }`}
+                        >
+                          <HeaderSubagentStatusGlyph status={item.status} size={12} />
+                          <span class="min-w-0 flex-1 truncate text-left">{item.role}</span>
+                          <span class="rounded-inner border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-fg-muted shrink-0">
+                            {item.agent}
+                          </span>
+                          <Show when={elapsed()}>
+                            <span class="font-mono text-2xs text-fg-muted tabular-nums shrink-0">
+                              {elapsed()}
+                            </span>
+                          </Show>
+                          <Show when={item.hasPendingApproval}>
+                            <UnreadDot size="sm" tone="warning" label="Needs approval" />
+                          </Show>
+                          <Show when={active()}>
+                            <Iconify icon="lucide:check" size={12} class="text-accent shrink-0" />
+                          </Show>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+                <Show when={subRunningCount() > 1 && subagents}>
+                  <div role="separator" class="my-1 border-t border-border-subtle" />
+                  <div class="flex items-center justify-end px-2 py-1">
+                    <ConfirmButton
+                      label="Stop all"
+                      question={`Stop ${subRunningCount()} running?`}
+                      confirmLabel="Stop all"
+                      size="xs"
+                      disabled={host ? !host.wsOpen() : false}
+                      onConfirm={() => {
+                        setSubMenuOpen(false);
+                        return subagents!.cancelAllSubagents();
+                      }}
+                    />
+                  </div>
+                </Show>
+              </div>
+            </FloatMenu>
+          </div>
         </Show>
+
         <Show when={!ui.sidebarOpen()}>
           <div class="ml-auto flex shrink-0 items-center gap-0.5">
             <button
@@ -480,6 +789,9 @@ export default function IndirectCodePage() {
   const [creatingSession, setCreatingSession] = createSignal(false);
   let creationRequestId = "";
   const [activeSessionId, setActiveSessionId] = createSignal<string>("");
+  const [activeChildSession, setActiveChildSession] = createSignal<SessionSummary | null>(null);
+  const [activeChildParentId, setActiveChildParentId] = createSignal<string>("");
+  let subscribedChildSid = "";
   let restoredHostId = "";
   let restoreTimeout: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => {
@@ -546,9 +858,16 @@ export default function IndirectCodePage() {
           mirror.dataLayer.storeFor(h.id).syncAll().catch((e) => console.warn("[rc-sync] syncAll:", e));
         }
       }
-      if (activeSessionId()) { transcript.fetchSession(activeSessionId()); turnChanges.requestBalloons(); swarm.fetchSwarm(activeSessionId()); }
+      if (activeSessionId()) {
+        if (isChildView()) ensureChildSubscribed(activeSessionId(), true);
+        transcript.fetchSession(activeSessionId());
+        turnChanges.requestBalloons();
+        const rSid = rootSessionId();
+        if (rSid) swarm.fetchSwarm(rSid);
+      }
     },
     onClose: () => {
+      subscribedChildSid = "";
       inFlightPullClocks.clear();
       syncedOnlineHosts.clear();
       options.resetPendingChoice();
@@ -588,6 +907,27 @@ export default function IndirectCodePage() {
     },
     isOpen: () => relay.wsOpen(),
     getHostId: () => hosts.activeHostId(),
+  });
+
+  const activeSession = createMemo<SessionSummary | null>(() => {
+    const sid = activeSessionId();
+    if (!sid) return null;
+    return (
+      mirror.sessions().find((s) => s.id === sid) ??
+      (activeChildSession()?.id === sid ? activeChildSession() : null)
+    );
+  });
+
+  const rootSessionId = createMemo<string>(() => {
+    const s = activeSession();
+    return s?.rootSessionId || s?.parentSessionId || activeChildParentId() || activeSessionId();
+  });
+
+  const parentSession = createMemo<SessionSummary | null>(() => {
+    const rootId = rootSessionId();
+    const curId = activeSessionId();
+    if (!rootId || rootId === curId) return null;
+    return mirror.sessions().find((s) => s.id === rootId) ?? null;
   });
 
   const [verboseChat, setVerboseChat] = createSignal(
@@ -645,7 +985,7 @@ export default function IndirectCodePage() {
   const subagents = createSubagents({
     send: (payload) => relay.send(payload),
     isOpen: () => relay.wsOpen(),
-    getSessionId: () => activeSessionId(),
+    getSessionId: () => rootSessionId(),
     toast: notice.toast,
   });
 
@@ -658,10 +998,55 @@ export default function IndirectCodePage() {
   const swarm = createSwarm({
     send: (payload) => relay.send(payload),
     isOpen: () => relay.wsOpen(),
-    getSessionId: () => activeSessionId(),
+    getSessionId: () => rootSessionId(),
     toast: notice.toast,
     onInspectMemberSession: (convId) => childInspector.inspect(convId),
     onCloseMemberSession: () => childInspector.close(),
+  });
+
+  const isChildView = createMemo<boolean>(() => {
+    const sid = activeSessionId();
+    if (!sid) return false;
+    if (mirror.sessions().some((s) => s.id === sid)) return false;
+    return (
+      activeChildSession()?.id === sid ||
+      Boolean(activeChildParentId()) ||
+      subagents.isKnownChildSession(sid) ||
+      swarm.isKnownSwarmWorkerSession(sid)
+    );
+  });
+
+  function ensureChildSubscribed(sid: string, force = false) {
+    if (!sid || !relay.wsOpen()) return;
+    if (subscribedChildSid && subscribedChildSid !== sid) {
+      relay.send({ type: "unsubscribe_session", sessionId: subscribedChildSid });
+    }
+    if (force || subscribedChildSid !== sid) {
+      subscribedChildSid = sid;
+      relay.send({ type: "subscribe_session", sessionId: sid });
+    }
+  }
+
+  createEffect(() => {
+    const open = wsOpen();
+    const child = isChildView();
+    const sid = activeSessionId();
+    const target = open && child && sid ? sid : "";
+    if (subscribedChildSid === target) return;
+    const prev = subscribedChildSid;
+    subscribedChildSid = target;
+    if (prev && open) {
+      relay.send({ type: "unsubscribe_session", sessionId: prev });
+    }
+    if (target) {
+      relay.send({ type: "subscribe_session", sessionId: target });
+    }
+  });
+  onCleanup(() => {
+    if (subscribedChildSid && wsOpen()) {
+      relay.send({ type: "unsubscribe_session", sessionId: subscribedChildSid });
+    }
+    subscribedChildSid = "";
   });
 
   const queue = createQueue({
@@ -716,6 +1101,7 @@ export default function IndirectCodePage() {
     getMirrorSession: (sid) => mirror.sessions().find((x) => x.id === sid),
     getSavedSelection: () => mirror.configDoc()?.lastSelection,
     getDefaultAccess: () => resolveDefaultAccess(mirror.configDoc()?.settings),
+    isChildSession: () => isChildView(),
     causalPullClock: {
       nextClock: () => ++causalClock,
       confirmedClock: (collection) => confirmedPullClocks[collection],
@@ -770,10 +1156,6 @@ export default function IndirectCodePage() {
     onClearConversation: () => startNewConversation(),
     onBeginConversation: () => beginConversationWith(),
     isCreatingSession: () => creatingSession(),
-  });
-
-  const activeSession = createMemo(() => {
-    return mirror.sessions().find((s) => s.id === activeSessionId()) ?? null;
   });
 
   // Mobile = the pre-paint html.mobile flag (web/index.html script): the
@@ -942,16 +1324,23 @@ export default function IndirectCodePage() {
     isSessionUnread: (s) => sessionAttention.isSessionUnread(s),
   });
 
-  const currentProject = createMemo(() => activeSessionId() ? projectForDirectory(activeSession()?.cwd || "", mirror.projects()) : projects.activeProject());
+  const currentProject = createMemo(() =>
+    activeSessionId()
+      ? projectForDirectory(
+          activeSession()?.sourceCwd || activeSession()?.cwd || parentSession()?.cwd || "",
+          mirror.projects(),
+        )
+      : projects.activeProject(),
+  );
 
   const workspace = createWorkspace({
     send: (payload) => relay.send(payload),
     isOpen: () => relay.wsOpen(),
     getSessionId: () => activeSessionId(),
-    getSessionCwd: () => activeSession()?.cwd || "",
-    getProjectPath: () => projects.activeProject()?.path || "",
-    getProjectId: () => projects.activeProject()?.id,
-    getFolderStatus: () => projects.activeProject()?.folderStatus,
+    getSessionCwd: () => activeSession()?.cwd || parentSession()?.cwd || "",
+    getProjectPath: () => currentProject()?.path || projects.activeProject()?.path || "",
+    getProjectId: () => currentProject()?.id || projects.activeProject()?.id,
+    getFolderStatus: () => currentProject()?.folderStatus ?? projects.activeProject()?.folderStatus,
     getHostId: () => hosts.activeHostId(),
     isConnected: () => relay.connectionState() === "connected",
   });
@@ -990,6 +1379,7 @@ export default function IndirectCodePage() {
     isChildSession: (_hostId, sessionId) =>
       subagents.isKnownChildSession(sessionId) ||
       swarm.isKnownSwarmWorkerSession(sessionId) ||
+      (isChildView() && activeSessionId() === sessionId) ||
       childInspector.inspectedSessionId() === sessionId,
     onOpenSession: (hostId, sessionId) => {
       try { window.focus(); } catch {}
@@ -1161,7 +1551,7 @@ export default function IndirectCodePage() {
   const widgetToolCalls = new Map<string, string>();
   function reloadSessionFromDaemon(sid: string) {
     if (!sid || sid !== activeSessionId()) return;
-    const s = mirror.sessions().find((x) => x.id === sid);
+    const s = activeSession();
     if (s) {
       transcript.setSessionStatus(s.status);
       if (s.model) options.setActiveModel(s.model);
@@ -1197,7 +1587,7 @@ export default function IndirectCodePage() {
   function selectSession(id: string, messageIdx?: number, opts?: { preserveView?: boolean }) {
     if (creatingSession()) return;
     if (!opts?.preserveView && mainView() !== "chat") setMainView("chat");
-    if (activeSessionId() === id && !draftMode()) {
+    if (activeSessionId() === id && !draftMode() && !isChildView()) {
       closeMenus();
       if (typeof messageIdx === "number") {
         transcript.jumpToMessage(messageIdx);
@@ -1205,14 +1595,21 @@ export default function IndirectCodePage() {
       return;
     }
     const prevSessionId = untrack(activeSessionId);
+    const prevRootId = untrack(rootSessionId);
     if (prevSessionId !== id) {
       setLiveSessionAttention(null);
       childInspector.close();
-      swarm.closePane();
+      if (prevRootId !== id) {
+        swarm.closePane();
+      }
     }
     closeMenus();
     options.resetPending();
-    setDraftMode(false);
+    batch(() => {
+      setActiveChildSession(null);
+      setActiveChildParentId("");
+      setDraftMode(false);
+    });
     transcript.resetForSession();
     // Evict widget sources on the departing session so switching conversations
     // never leaks cached TSX sources in widget-source.ts.
@@ -1242,15 +1639,154 @@ export default function IndirectCodePage() {
     swarm.fetchSwarm(id);
   }
 
+  function openChildSession(
+    childSessionId: string,
+    opts?: { parentSessionId?: string; closeSwarmPane?: boolean },
+  ) {
+    const cid = (childSessionId || "").trim();
+    if (!cid || creatingSession()) return;
+    if (mainView() !== "chat") setMainView("chat");
+    closeMenus();
+    childInspector.close();
+    if (opts?.closeSwarmPane !== false) {
+      swarm.closePane();
+    }
+    if (activeSessionId() === cid && !draftMode()) {
+      return;
+    }
+
+    const knownSub = subagents.subagentById(cid, opts?.parentSessionId);
+    let swarmParentId = "";
+    for (const [coordSid, sw] of Object.entries(swarm.bySession())) {
+      if (sw.members.some((m) => m.conversationId === cid && m.role !== "coordinator")) {
+        swarmParentId = coordSid;
+        break;
+      }
+    }
+    const parentId =
+      opts?.parentSessionId ||
+      knownSub?.rootSessionId ||
+      knownSub?.parentSessionId ||
+      swarmParentId ||
+      rootSessionId() ||
+      activeSessionId();
+    const sw = (parentId ? swarm.swarmOf(parentId) : null) ?? swarm.activeSwarm();
+    const member = sw?.members.find((m) => m.conversationId === cid && m.role !== "coordinator");
+    const parentRec = mirror.sessions().find((x) => x.id === parentId) ?? null;
+
+    const hid = hosts.activeHostId();
+    const now = Date.now();
+    const isSwarmWorker = Boolean(member);
+    const seededKind: SessionKind = isSwarmWorker ? "swarm_worker" : "subagent";
+    const seededTitle = (isSwarmWorker ? member!.name : knownSub?.role) || cid;
+    const seededRole = isSwarmWorker ? member!.role : knownSub?.agent || "general";
+    const seededProfile = isSwarmWorker
+      ? member!.role === "monitor"
+        ? "swarm_monitor"
+        : "swarm_worker"
+      : knownSub?.agent === "explore"
+        ? "subagent_explore"
+        : "subagent_general";
+    const seededModel =
+      (isSwarmWorker ? member!.model : knownSub?.model) ||
+      parentRec?.model ||
+      options.activeModel() ||
+      "";
+    const seededStatus: "idle" | "running" = isSwarmWorker
+      ? member!.runState === "working"
+        ? "running"
+        : "idle"
+      : knownSub && (knownSub.status === "running" || knownSub.status === "waiting")
+        ? "running"
+        : "idle";
+    const seededAccess = parentRec?.options?.access ?? resolveDefaultAccess(mirror.configDoc()?.settings);
+    const optimistic: SessionSummary = {
+      id: cid,
+      hostId: hid,
+      cwd: (isSwarmWorker ? member!.workspacePath : knownSub?.workspacePath) || parentRec?.cwd || "",
+      sourceCwd: parentRec?.cwd || "",
+      title: seededTitle,
+      model: seededModel,
+      status: seededStatus,
+      pinned: false,
+      createdAt: (isSwarmWorker ? member!.createdAt : knownSub?.startedAt) || now,
+      updatedAt: (isSwarmWorker ? now : knownSub?.updatedAt) || now,
+      kind: seededKind,
+      parentSessionId: knownSub?.parentSessionId || parentId || undefined,
+      rootSessionId: parentId || undefined,
+      ...(isSwarmWorker && sw?.swarmId ? { swarmId: sw.swarmId } : {}),
+      agentName: seededTitle,
+      agentRole: seededRole,
+      agentProfile: seededProfile,
+      workspaceMode: isSwarmWorker ? member!.workspaceMode : knownSub?.workspaceMode,
+      ...(isSwarmWorker ? { swarmKilled: Boolean(member!.killed) } : {}),
+      ...(knownSub?.depth !== undefined ? { depth: knownSub.depth } : {}),
+      options: {
+        effort: parentRec?.options?.effort || "medium",
+        mode: "agentic",
+        skills: [{ name: seededProfile }],
+        access: seededAccess,
+      },
+      skills: {
+        [seededProfile]: { priority: 0, active: true, usable: "never" },
+      },
+    };
+
+    const prevSessionId = untrack(activeSessionId);
+    if (prevSessionId && prevSessionId !== cid) {
+      setLiveSessionAttention(null);
+      invalidateWidgetSources(prevSessionId);
+    }
+    options.resetPendingChoice();
+    options.setEffortPreviewing(false);
+    transcript.resetForSession();
+    turnChanges.reset();
+    transcript.beginLoad(cid);
+    batch(() => {
+      setDraftMode(false);
+      setActiveChildParentId(parentId);
+      setActiveChildSession(optimistic);
+      setActiveSessionId(cid);
+    });
+    // Keep parentId persisted so F5 always restores cleanly to the mirrored parent.
+    if (parentId && hid) {
+      try {
+        localStorage.setItem(`llmgw-rc-session:${hid}`, parentId);
+      } catch {}
+    }
+    projects.setSearchResults([]);
+    composer.clearAttachments();
+    transcript.setSessionStatus(optimistic.status);
+    if (optimistic.model) options.setActiveModel(optimistic.model);
+    if (optimistic.options) options.applyOptions(optimistic.options);
+    options.applyApprovalMode(undefined);
+    options.applySessionSkills(optimistic.skills);
+    ensureChildSubscribed(cid);
+    transcript.fetchSession(cid);
+    turnChanges.requestBalloons();
+  }
+
+  function returnToParentSession() {
+    const parentId = rootSessionId();
+    if (!parentId || parentId === activeSessionId()) {
+      batch(() => {
+        setActiveChildSession(null);
+        setActiveChildParentId("");
+      });
+      return;
+    }
+    selectSession(parentId);
+  }
+
   // Open a centered draft without creating a conversation on the host.
   function startNewConversation(projectId?: string, opts?: { preserveView?: boolean }) {
     if (creatingSession()) return;
     const prevSessionId = untrack(activeSessionId);
     if (voice.isActive()) voice.cancel();
     else voice.clearReveal();
-    closeMenus();
     childInspector.close();
     swarm.closePane();
+    closeMenus();
     options.resetPendingChoice();
     options.setEffortPreviewing(false);
     transcript.resetForSession();
@@ -1258,7 +1794,11 @@ export default function IndirectCodePage() {
       invalidateWidgetSources(prevSessionId);
     }
     setLiveSessionAttention(null);
-    setDraftMode(true);
+    batch(() => {
+      setActiveChildSession(null);
+      setActiveChildParentId("");
+      setDraftMode(true);
+    });
     if (!opts?.preserveView) setMainView("chat");
     setActiveSessionId("");
     try {
@@ -1433,9 +1973,11 @@ export default function IndirectCodePage() {
             syncedOnlineHosts.add(msg.hostId);
             mirror.dataLayer.storeFor(msg.hostId).syncAll().catch((e) => console.warn("[rc-sync] syncAll:", e));
             if (msg.hostId === hosts.activeHostId() && activeSessionId()) {
+              if (isChildView()) ensureChildSubscribed(activeSessionId(), true);
               transcript.fetchSession(activeSessionId());
               childInspector.resubscribe();
-              swarm.fetchSwarm(activeSessionId());
+              const rSid = rootSessionId();
+              if (rSid) swarm.fetchSwarm(rSid);
             }
           } else {
             syncedOnlineHosts.delete(msg.hostId);
@@ -1574,6 +2116,38 @@ export default function IndirectCodePage() {
           if (Array.isArray(rawSubagents)) subagents.noteSessionSubagents(sid, rawSubagents);
         }
         if (sid && sid === activeSessionId()) {
+          const rawKind = (r as any).kind ?? (r as any).sessionKind ?? (r as any).session_kind;
+          if (isChildSessionKind(rawKind) || isChildView()) {
+            const prevChild = untrack(activeChildSession);
+            const normalized = normalizeSession(r, msg.hostId || hosts.activeHostId());
+            const inferredParent =
+              normalized.parentSessionId ||
+              prevChild?.parentSessionId ||
+              untrack(activeChildParentId) ||
+              undefined;
+            const inferredRoot =
+              normalized.rootSessionId ||
+              prevChild?.rootSessionId ||
+              inferredParent ||
+              undefined;
+            setActiveChildSession({
+              ...normalized,
+              kind: normalized.kind ?? prevChild?.kind ?? "subagent",
+              parentSessionId: inferredParent,
+              rootSessionId: inferredRoot,
+              swarmId: normalized.swarmId ?? prevChild?.swarmId,
+              agentName: normalized.agentName ?? prevChild?.agentName,
+              agentRole: normalized.agentRole ?? prevChild?.agentRole,
+              agentProfile: normalized.agentProfile ?? prevChild?.agentProfile,
+              workspaceMode: normalized.workspaceMode ?? prevChild?.workspaceMode,
+              sourceCwd: normalized.sourceCwd ?? prevChild?.sourceCwd,
+              swarmKilled: normalized.swarmKilled ?? prevChild?.swarmKilled,
+              depth: normalized.depth ?? prevChild?.depth,
+            });
+            if (inferredRoot && !untrack(activeChildParentId)) {
+              setActiveChildParentId(inferredRoot);
+            }
+          }
           const rawAttSeq = (r as any).attentionSeq ?? (r as any).attention_seq;
           const rawSeenSeq = (r as any).seenSeq ?? (r as any).seen_seq;
           const rawAttKind = (r as any).attentionKind ?? (r as any).attention_kind;
@@ -1752,7 +2326,8 @@ export default function IndirectCodePage() {
         break;
       }
       case "tool_approval_request": {
-        if (!subagents.noteChildApprovalRequest(msg)) {
+        const tracked = subagents.noteChildApprovalRequest(msg);
+        if (!tracked || msg.sessionId === activeSessionId()) {
           transcript.noteApprovalRequest(msg);
         }
         break;
@@ -2069,11 +2644,6 @@ export default function IndirectCodePage() {
           swarm.closePane();
           return;
         }
-        if (childInspector.open()) {
-          e.preventDefault();
-          childInspector.close();
-          return;
-        }
         if (historyView()) {
           e.preventDefault();
           setHistoryView(false);
@@ -2140,6 +2710,8 @@ export default function IndirectCodePage() {
         }
         sharedBlobUrlCache.clear();
         setLiveSessionAttention(null);
+        setActiveChildSession(null);
+        setActiveChildParentId("");
         setActiveSessionId("");
         projects.setActiveProjectId("");
         composer.clearAttachments();
@@ -2180,7 +2752,9 @@ export default function IndirectCodePage() {
     for (const id of knownSessionIds) {
       if (cur.has(id)) continue;
       purgeSessionTrace(id);
-      if (activeSessionId() === id) {
+      if (activeSessionId() === id || (isChildView() && rootSessionId() === id)) {
+        setActiveChildSession(null);
+        setActiveChildParentId("");
         startNewConversation(undefined, { preserveView: true });
       }
       projects.dropVanishedSession(id);
@@ -2255,6 +2829,7 @@ export default function IndirectCodePage() {
 
   // Sync active session state (todosOpen, options) from mirror to UI
   createEffect(() => {
+    if (isChildView()) return;
     const s = activeSession();
     const catalog = gatewayModels();
     if (!s) return;
@@ -2337,7 +2912,7 @@ export default function IndirectCodePage() {
       renamingId: projects.renamingId(),
       editingMsgIdx: transcript.editingMsgIdx(),
       editingQueueId: queue.editingQueueId(),
-      childInspectorOpen: childInspector.open(),
+      childSessionOpen: isChildView(),
       swarmPaneOpen: swarm.paneOpen(),
       swarmInspectorOpen: swarm.inspectedMemberName() !== null,
       swarmLightboxOpen: swarm.lightboxIndex() !== null,
@@ -2393,7 +2968,7 @@ export default function IndirectCodePage() {
         queue.setEditingQueueId(null);
         queue.editDraft.clearAttachments();
       },
-      closeChildInspector: () => childInspector.close(),
+      returnToParentSession: () => returnToParentSession(),
       closeSwarmPane: () => swarm.closePane(),
       closeSwarmInspector: () => swarm.closeMemberInspector(),
       closeSwarmLightbox: () => swarm.closeLightbox(),
@@ -2477,6 +3052,11 @@ export default function IndirectCodePage() {
     activeSession,
     currentProject,
     activeSessionId,
+    isChildView,
+    rootSessionId,
+    parentSession,
+    openChildSession,
+    returnToParentSession,
     draftMode,
     creatingSession,
     selectSession,
@@ -2615,12 +3195,7 @@ export default function IndirectCodePage() {
       >
         <WorkspaceLayout
           sidebar={<WorkspaceSidebar />}
-          rightPane={
-            <>
-              <SwarmPane />
-              <ChildTranscriptInspector />
-            </>
-          }
+          rightPane={<SwarmPane />}
         >
           <TranscriptView />
           <Composer />
