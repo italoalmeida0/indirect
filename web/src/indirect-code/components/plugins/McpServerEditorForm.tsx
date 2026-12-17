@@ -302,7 +302,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
     const u = serverUrl().trim().toLowerCase();
     if (!u) return "";
     if (/\/sse(?:$|[/?#])/.test(u)) {
-      return "This URL looks like legacy HTTP+SSE (2024-11-05). Indirect Code uses Streamable HTTP (2025-03-26). For legacy SSE servers, use a stdio bridge such as: npx -y mcp-remote <url>.";
+      return "This URL looks like legacy HTTP+SSE. Indirect Code uses Streamable HTTP. For legacy SSE servers, use a stdio bridge such as: npx -y mcp-remote <url>.";
     }
     return "";
   });
@@ -537,7 +537,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
       const obj = parsed as Record<string, unknown>;
       if ("sseUrl" in obj || "httpUrl" in obj) {
         setJsonWarning(
-          "Legacy keys 'sseUrl' and 'httpUrl' are not supported. Use 'serverUrl' for Streamable HTTP (2025-03-26) or a stdio bridge.",
+          "Legacy keys 'sseUrl' and 'httpUrl' are not supported. Use 'serverUrl' for remote HTTP servers or a stdio bridge.",
         );
       }
       return obj;
@@ -1072,29 +1072,41 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
   );
 
   return (
-    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="rc-inventory-form space-y-5">
-      <div class="flex items-center justify-between gap-3 flex-wrap">
-        <SegmentedControl
-          size="sm"
-          label="MCP editor mode"
-          value={editorMode()}
-          onChange={switchEditorMode}
-          options={[
-            { value: "visual" as const, label: "Visual form" },
-            { value: "json" as const, label: "Raw JSON" },
-          ]}
-        />
-        <Show when={props.mode === "add" && hasWorkspace()}>
+    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="rc-inventory-form space-y-5 pb-4">
+      <div
+        class={`grid grid-cols-1 gap-4 items-end ${
+          props.mode === "add" && hasWorkspace() ? "sm:grid-cols-2" : ""
+        }`}
+      >
+        <div class="space-y-1.5 min-w-0">
+          <span class="block text-2xs font-medium text-fg-muted">Editor</span>
           <SegmentedControl
             size="sm"
-            label="MCP server scope"
-            value={scope()}
-            onChange={setScope}
+            label="MCP editor mode"
+            class={props.mode === "add" && hasWorkspace() ? "rc-segmented-fill" : undefined}
+            value={editorMode()}
+            onChange={switchEditorMode}
             options={[
-              { value: "global" as const, label: "Global" },
-              { value: "workspace" as const, label: `Workspace (${currentProject()!.name})` },
+              { value: "visual" as const, label: "Visual form" },
+              { value: "json" as const, label: "Raw JSON" },
             ]}
           />
+        </div>
+        <Show when={props.mode === "add" && hasWorkspace()}>
+          <div class="space-y-1.5 min-w-0">
+            <span class="block text-2xs font-medium text-fg-muted">Scope</span>
+            <SegmentedControl
+              size="sm"
+              label="MCP server scope"
+              class="rc-segmented-fill"
+              value={scope()}
+              onChange={setScope}
+              options={[
+                { value: "global" as const, label: "Global" },
+                { value: "workspace" as const, label: `Workspace (${currentProject()!.name})` },
+              ]}
+            />
+          </div>
         </Show>
         <Show when={props.mode === "edit" && scope() === "workspace" && props.initial?.workspacePath}>
           <span class="min-w-0 font-mono text-2xs text-fg-muted [overflow-wrap:anywhere]">
@@ -1177,8 +1189,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 onClick={() => setTransport("stdio")}
                 class={`flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
                   transport() === "stdio"
-                    ? "border-transparent bg-accent-subtle text-fg"
-                    : "border-transparent bg-surface-subtle hover:bg-surface-muted text-fg-secondary"
+                    ? "border-accent/35 bg-accent-subtle text-fg"
+                    : "border-border-subtle bg-surface-subtle hover:bg-surface-muted text-fg-secondary"
                 }`}
               >
                 <Iconify
@@ -1189,7 +1201,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 <span class="min-w-0">
                   <span class="block text-xs font-medium text-fg">Local command (stdio)</span>
                   <span class="block text-2xs text-fg-muted mt-0.5">
-                    Spawn a local process on the host over stdin/stdout.
+                    Run a local command on this host.
                   </span>
                 </span>
               </button>
@@ -1200,8 +1212,8 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 onClick={() => setTransport("streamable-http")}
                 class={`flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
                   transport() === "streamable-http"
-                    ? "border-transparent bg-accent-subtle text-fg"
-                    : "border-transparent bg-surface-subtle hover:bg-surface-muted text-fg-secondary"
+                    ? "border-accent/35 bg-accent-subtle text-fg"
+                    : "border-border-subtle bg-surface-subtle hover:bg-surface-muted text-fg-secondary"
                 }`}
               >
                 <Iconify
@@ -1210,9 +1222,9 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                   class={`mt-0.5 shrink-0 ${transport() === "streamable-http" ? "text-accent" : "text-fg-muted"}`}
                 />
                 <span class="min-w-0">
-                  <span class="block text-xs font-medium text-fg">Remote (Streamable HTTP)</span>
+                  <span class="block text-xs font-medium text-fg">Remote HTTP</span>
                   <span class="block text-2xs text-fg-muted mt-0.5">
-                    Connect to an MCP 2025-03-26 endpoint with optional OAuth.
+                    Connect to a remote HTTP MCP server with optional OAuth.
                   </span>
                 </span>
               </button>
@@ -1436,7 +1448,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                   <div class="flex flex-wrap gap-1.5 pt-0.5">
                     <For each={args()}>
                       {(arg, idx) => (
-                        <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle pl-2 pr-1 py-0.5 font-mono text-2xs text-fg">
+                        <span class="inline-flex items-center gap-1 rounded-md border border-border-strong/75 bg-surface-muted/75 pl-2 pr-1 py-0.5 font-mono text-2xs text-fg">
                           <span class="max-w-60 truncate whitespace-pre" data-rc-tip={JSON.stringify(arg)}>{arg || '""'}</span>
                           <button
                             type="button"
@@ -1495,10 +1507,17 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               />
             </button>
             <Collapse open={advancedOpen()}>
-              <div class="border-t border-border-subtle p-3 space-y-3 bg-surface">
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div
+                ref={(el) => {
+                  if (advancedOpen()) revealFormResult(el);
+                }}
+                class="border-t border-border-subtle p-3 pb-4 space-y-3.5 bg-surface"
+              >
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                   <div class="space-y-1">
-                    <label for={`${fieldPrefix}-timeout`} class="block text-2xs font-medium text-fg">Timeout (seconds)</label>
+                    <label for={`${fieldPrefix}-timeout`} class="block text-2xs font-medium text-fg">
+                      Timeout (seconds)
+                    </label>
                     <input id={`${fieldPrefix}-timeout`}
                       type="number"
                       value={timeoutSeconds()}
@@ -1507,21 +1526,28 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                       class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                     />
                   </div>
-                  <div class="flex items-center justify-between gap-2 py-1.5">
-                    <div>
-                      <span class="block text-2xs font-medium text-fg">Eager tool loading</span>
-                      <span class="block text-2xs text-fg-muted">Lazy by default to save tokens</span>
+                  <div class="space-y-1">
+                    <span class="block text-2xs font-medium text-fg">Tool loading</span>
+                    <div class="flex h-8 items-center justify-between gap-2 rounded-control border border-border-subtle bg-surface-subtle/50 px-2.5">
+                      <span
+                        class="text-xs text-fg-secondary truncate"
+                        data-rc-tip="On demand by default to save context tokens"
+                      >
+                        Preload all tools
+                      </span>
+                      <Switch
+                        checked={defaultEager()}
+                        ariaLabel="Default eager tool loading"
+                        onChange={setDefaultEager}
+                      />
                     </div>
-                    <Switch
-                      checked={defaultEager()}
-                      ariaLabel="Default eager tool loading"
-                      onChange={setDefaultEager}
-                    />
                   </div>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div class="space-y-1">
-                    <label for={`${fieldPrefix}-allow`} class="block text-2xs font-medium text-fg">Enabled tools allowlist (optional)</label>
+                    <label for={`${fieldPrefix}-allow`} class="block text-2xs font-medium text-fg">
+                      Enabled tools allowlist
+                    </label>
                     <input id={`${fieldPrefix}-allow`}
                       type="text"
                       value={enabledToolsText()}
@@ -1531,7 +1557,9 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     />
                   </div>
                   <div class="space-y-1">
-                    <label for={`${fieldPrefix}-deny`} class="block text-2xs font-medium text-fg">Disabled tools denylist (optional)</label>
+                    <label for={`${fieldPrefix}-deny`} class="block text-2xs font-medium text-fg">
+                      Disabled tools denylist
+                    </label>
                     <input id={`${fieldPrefix}-deny`}
                       type="text"
                       value={disabledToolsText()}

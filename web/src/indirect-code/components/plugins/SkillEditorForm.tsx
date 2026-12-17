@@ -2,11 +2,15 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, on, onClea
 import { Icon as Iconify } from "../../../components/icon";
 import { Alert, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
+import { Menu, MenuItem, MenuLabel, MenuSeparator } from "../../../ds/components/menu";
 import { Collapse } from "../../../ds/components/overlay";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { CopyButton } from "../../../ds/components/tabs";
+import { press } from "../../../ds/motion/press";
 import { usePluginsCtx } from "../../ctx";
 import type { SkillDetail, SkillValidationResult } from "../../types";
+import { CodeBlock } from "../CodeBlock";
+import { highlightCode } from "../../utils/lang";
 import { SkillIconPicker } from "./SkillIconPicker";
 import { revealFormResult } from "./Inventory";
 import {
@@ -24,6 +28,9 @@ export interface SkillEditorActionState {
   validating: boolean;
   saveDisabled: boolean;
   validateDisabled: boolean;
+  validationStatus: "idle" | "valid" | "invalid";
+  validationSummary: string;
+  validationWarnings: string[];
   onValidate: () => void;
 }
 
@@ -63,10 +70,14 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const [complexCodeNotice, setComplexCodeNotice] = createSignal("");
   const [stemManuallyEdited, setStemManuallyEdited] = createSignal(false);
   const [previewOpen, setPreviewOpen] = createSignal(false);
+  const [templateMenuOpen, setTemplateMenuOpen] = createSignal(false);
+  const [highlightedHtml, setHighlightedHtml] = createSignal<string | null>(null);
   const [validating, setValidating] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
   const [validation, setValidation] = createSignal<SkillValidationResult | null>(null);
   const [saveErrors, setSaveErrors] = createSignal<string[]>([]);
+  let templateTriggerEl: HTMLButtonElement | undefined;
+  let codePreEl: HTMLPreElement | undefined;
   let disposed = false;
   onCleanup(() => { disposed = true; });
 
@@ -439,11 +450,60 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   };
 
   createEffect(() => {
+    if (editorMode() !== "code") return;
+    const src = code();
+    let cancelled = false;
+    onCleanup(() => { cancelled = true; });
+    void highlightCode(src, "javascript")
+      .then((html) => {
+        if (!cancelled) setHighlightedHtml(html);
+      })
+      .catch(() => {
+        if (!cancelled) setHighlightedHtml(null);
+      });
+  });
+
+  const validationSummary = createMemo(() => {
+    const res = validation();
+    if (!res || !res.ok || !res.skill) return "";
+    const sk = res.skill;
+    const permCount = sk.permissions ? Object.keys(sk.permissions).length : 0;
+    return [
+      sk.base ? "Base" : "Add-on",
+      sk.mode && (sk.mode === "talk" ? "Conversation" : "Workspace"),
+      permCount > 0 ? `${permCount} ${permCount === 1 ? "permission" : "permissions"}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  });
+
+  const templateGroupTemplates = createMemo(() =>
+    templateOptions().filter((o) => o.group === "Templates"),
+  );
+  const templateGroupSkills = createMemo(() =>
+    templateOptions().filter((o) => o.group === "Existing skills"),
+  );
+  const selectedTemplateLabel = createMemo(() => {
+    const cur = form().templateStem;
+    if (!cur) return "Start from scratch";
+    return templateOptions().find((o) => o.stem === cur)?.label ?? cur;
+  });
+
+  createEffect(() => {
+    const res = validation();
+    const status: SkillEditorActionState["validationStatus"] = !res
+      ? "idle"
+      : res.ok && res.skill
+        ? "valid"
+        : "invalid";
     props.onActionStateChange?.({
       submitting: submitting(),
       validating: validating(),
       saveDisabled: !canSave(),
       validateDisabled: !canValidate(),
+      validationStatus: status,
+      validationSummary: validationSummary(),
+      validationWarnings: res?.warnings ?? [],
       onValidate: () => void runValidate(),
     });
   });
@@ -495,16 +555,16 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
         </Alert>
       </Show>
 
-      {/* Stem input (shared across Guided & Code modes) */}
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {/* Identifier input (full-width in Code mode, 2-col with Display label in Guided mode) */}
+      <div class={`grid grid-cols-1 gap-4 ${editorMode() === "guided" ? "sm:grid-cols-2" : ""}`}>
         <div class="space-y-1">
           <label for={`${fieldPrefix}-stem`} class="block text-xs font-medium text-fg">
-            File stem <span class="text-danger">*</span>
+            Identifier
           </label>
           <div class="flex items-center rounded-control border border-border-strong bg-surface focus-within:border-accent overflow-hidden">
             <input id={`${fieldPrefix}-stem`}
               type="text"
-              aria-label="Skill file stem"
+              aria-label="Skill identifier"
               aria-invalid={Boolean(stemError() || duplicateStemConflict())}
               aria-describedby={stemError() || duplicateStemConflict() ? `${fieldPrefix}-stem-error` : undefined}
               disabled={!props.hostOnline() || submitting()}
@@ -531,7 +591,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
 
         <Show when={editorMode() === "guided"}>
           <div class="space-y-1">
-            <label for={`${fieldPrefix}-display`} class="block text-xs font-medium text-fg">Display label (optional)</label>
+            <label for={`${fieldPrefix}-display`} class="block text-xs font-medium text-fg">Display label</label>
             <input id={`${fieldPrefix}-display`}
               type="text"
               aria-label="Skill display label"
@@ -632,22 +692,75 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             />
           </div>
 
-          {/* Template / Base import */}
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="space-y-1">
-              <label for={`${fieldPrefix}-template`} class="block text-xs font-medium text-fg">Extend template / skill</label>
-              <select id={`${fieldPrefix}-template`}
-                aria-label="Extend base template or skill"
+          {/* Template / Base import — matched h-8 DS dropdown aligned with SegmentedControl */}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+            <div class="space-y-1.5 min-w-0">
+              <span id={`${fieldPrefix}-template-label`} class="block text-xs font-medium text-fg">
+                Extend template / skill
+              </span>
+              <button
+                type="button"
+                ref={(el) => { templateTriggerEl = el; press(el); }}
+                aria-labelledby={`${fieldPrefix}-template-label`}
+                aria-haspopup="menu"
+                aria-expanded={templateMenuOpen()}
                 disabled={!props.hostOnline() || submitting()}
-                value={form().templateStem}
-                onChange={(e) => handleSelectTemplate(e.currentTarget.value)}
-                class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 text-xs text-fg focus:border-accent focus:outline-none disabled:opacity-50"
+                onClick={() => setTemplateMenuOpen((v) => !v)}
+                class="inline-flex h-8 w-full items-center justify-between gap-2 rounded-control border border-border-strong bg-surface px-2.5 text-left text-xs text-fg hover:bg-surface-subtle transition-colors cursor-pointer disabled:opacity-50"
               >
-                <option value="">Start from scratch (no import)</option>
-                <For each={templateOptions()}>
-                  {(opt) => <option value={opt.stem}>{opt.label}</option>}
-                </For>
-              </select>
+                <span class="min-w-0 flex-1 truncate">{selectedTemplateLabel()}</span>
+                <Iconify
+                  icon="lucide:chevron-down"
+                  size={13}
+                  class={`shrink-0 text-fg-muted transition-transform duration-150 ${templateMenuOpen() ? "rotate-180" : ""}`}
+                />
+              </button>
+              <Menu
+                open={templateMenuOpen()}
+                onClose={() => setTemplateMenuOpen(false)}
+                anchor={() => templateTriggerEl}
+                placement="bottom-start"
+                matchWidth
+                label="Extend base template or skill"
+              >
+                <MenuItem
+                  index={0}
+                  checked={form().templateStem === ""}
+                  onSelect={() => handleSelectTemplate("")}
+                >
+                  Start from scratch (no import)
+                </MenuItem>
+                <Show when={templateGroupTemplates().length > 0}>
+                  <MenuSeparator />
+                  <MenuLabel>Templates</MenuLabel>
+                  <For each={templateGroupTemplates()}>
+                    {(opt, idx) => (
+                      <MenuItem
+                        index={idx() + 1}
+                        checked={form().templateStem === opt.stem}
+                        onSelect={() => handleSelectTemplate(opt.stem)}
+                      >
+                        {opt.label}
+                      </MenuItem>
+                    )}
+                  </For>
+                </Show>
+                <Show when={templateGroupSkills().length > 0}>
+                  <MenuSeparator />
+                  <MenuLabel>Existing skills</MenuLabel>
+                  <For each={templateGroupSkills()}>
+                    {(opt, idx) => (
+                      <MenuItem
+                        index={idx() + 1}
+                        checked={form().templateStem === opt.stem}
+                        onSelect={() => handleSelectTemplate(opt.stem)}
+                      >
+                        {opt.label}
+                      </MenuItem>
+                    )}
+                  </For>
+                </Show>
+              </Menu>
               <Show when={form().templateStem && form().templateIsBase && !form().base}>
                 <p class="text-2xs text-fg-muted">
                   Emits <code class="font-mono">base: false</code> automatically so spreading the base skill keeps this as an add-on.
@@ -659,11 +772,12 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             <Show
               when={form().base}
               fallback={
-                <div class="space-y-1.5">
+                <div class="space-y-1.5 min-w-0">
                   <span class="block text-xs font-medium text-fg">AI activation policy</span>
                   <SegmentedControl
                     size="sm"
                     label="AI activation policy"
+                    class="rc-segmented-fill"
                     value={form().usable}
                     onChange={(v) => updateForm({ usable: v })}
                     options={[
@@ -675,17 +789,18 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 </div>
               }
             >
-              <div class="space-y-1.5">
+              <div class="space-y-1.5 min-w-0">
                 <span class="block text-xs font-medium text-fg">Approval mode</span>
                 <SegmentedControl
                   size="sm"
                   label="Base skill approval mode"
+                  class="rc-segmented-fill"
                   value={form().approvalMode}
                   onChange={(v) => updateForm({ approvalMode: v })}
                   options={[
                     { value: "" as const, label: "Inherit" },
                     { value: "ask" as const, label: "Ask" },
-                    { value: "yolo" as const, label: "Auto (yolo)" },
+                    { value: "yolo" as const, label: "Auto" },
                   ]}
                 />
               </div>
@@ -752,7 +867,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               value={form().body}
               onInput={(e) => updateForm({ body: e.currentTarget.value })}
               placeholder="Write instructions injected inside <skill>...</skill> when this skill is active."
-              class="w-full rounded-control border border-border-strong bg-surface p-2.5 font-mono text-xs leading-relaxed text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50 resize-y min-h-[8rem]"
+              class="w-full rounded-control border border-border-strong bg-surface p-2.5 pb-4 font-mono text-xs leading-relaxed text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50 resize-y min-h-[8rem]"
             />
           </div>
 
@@ -776,13 +891,11 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               />
             </button>
             <Collapse open={previewOpen()}>
-              <div class="border-t border-border-subtle bg-surface-subtle p-3">
-                <div class="flex justify-end mb-1.5">
+              <div class="border-t border-border-subtle bg-surface-subtle overflow-hidden">
+                <div class="flex justify-end px-3 pt-2">
                   <CopyButton value={effectiveSource} size="xs" label="Copy generated source" />
                 </div>
-                <pre class="overflow-x-auto font-mono text-2xs leading-relaxed text-fg-secondary whitespace-pre">
-                  {effectiveSource()}
-                </pre>
+                <CodeBlock text={effectiveSource()} language="javascript" wrap={false} maxH="max-h-60" />
               </div>
             </Collapse>
           </div>
@@ -818,38 +931,58 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               </Show>
             </div>
           </div>
-          <textarea id={`${fieldPrefix}-source`}
-            aria-label="Skill JavaScript source"
-            spellcheck={false}
-            rows={15}
-            disabled={!props.hostOnline() || submitting()}
-            value={code()}
-            onInput={(e) => {
-              setCode(e.currentTarget.value);
-              setCodeDirtyFromGuided(true);
-              setValidation(null);
-              setSaveErrors([]);
-            }}
-            onKeyDown={(e) => {
-              if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
-              e.preventDefault();
-              const el = e.currentTarget;
-              el.setRangeText("  ", el.selectionStart, el.selectionEnd, "end");
-              setCode(el.value);
-              setCodeDirtyFromGuided(true);
-              setValidation(null);
-              setSaveErrors([]);
-            }}
-            class="w-full rounded-panel border border-border-strong bg-surface p-3 font-mono text-xs leading-relaxed text-fg focus:border-accent focus:outline-none disabled:opacity-50 resize-y min-h-[16rem]"
-          />
+          <div
+            class="rc-code-editor rc-scroll-fade-wrap"
+            data-highlighted={highlightedHtml() !== null ? "true" : undefined}
+          >
+            <Show when={highlightedHtml()}>
+              {(html) => (
+                <pre ref={codePreEl} aria-hidden="true" class="rc-code-editor-pre">
+                  {/* eslint-disable-next-line solid/no-innerhtml */}
+                  <code class="tok" innerHTML={`${html()}\n`} />
+                </pre>
+              )}
+            </Show>
+            <textarea
+              id={`${fieldPrefix}-source`}
+              aria-label="Skill JavaScript source"
+              spellcheck={false}
+              rows={15}
+              disabled={!props.hostOnline() || submitting()}
+              value={code()}
+              onScroll={(e) => {
+                if (!codePreEl) return;
+                codePreEl.scrollTop = e.currentTarget.scrollTop;
+                codePreEl.scrollLeft = e.currentTarget.scrollLeft;
+              }}
+              onInput={(e) => {
+                setCode(e.currentTarget.value);
+                setCodeDirtyFromGuided(true);
+                setValidation(null);
+                setSaveErrors([]);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+                e.preventDefault();
+                const el = e.currentTarget;
+                el.setRangeText("  ", el.selectionStart, el.selectionEnd, "end");
+                setCode(el.value);
+                setCodeDirtyFromGuided(true);
+                setValidation(null);
+                setSaveErrors([]);
+              }}
+              class="rc-code-editor-ta text-fg disabled:opacity-50"
+            />
+            <div class="rc-scroll-fade-mask" aria-hidden="true" />
+          </div>
           <p class="text-2xs text-fg-muted">
             Shift+Tab leaves the editor. Import skills with{" "}
-            <code class="font-mono">import base from &quot;skill:agentic_base&quot;</code>. The QuickJS module must export plain data by default.
+            <code class="font-mono">import base from &quot;skill:agentic_base&quot;</code>. Export a plain object as default.
           </p>
         </div>
       </Show>
 
-      {/* Compact 1-line QuickJS validation status bar */}
+      {/* Validation status: errors stay inline; valid status folds cleanly into modal footer rail */}
       <Show when={validation()}>
         {(res) => (
           <Show
@@ -880,37 +1013,44 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             }
           >
             {(sk) => (
-              <div
-                ref={revealFormResult}
-                role="status"
-                class="rounded-lg border border-success/35 bg-surface-subtle/60 px-3 py-2 text-xs space-y-1 [overflow-wrap:anywhere]"
+              <Show
+                when={!props.hideActions}
+                fallback={
+                  <Show when={res().warnings.length > 0}>
+                    <div
+                      ref={revealFormResult}
+                      role="status"
+                      class="rounded-lg border border-warning/35 bg-surface-subtle/60 px-3 py-2 text-2xs text-warning [overflow-wrap:anywhere]"
+                    >
+                      {res().warnings.join(" · ")}
+                    </div>
+                  </Show>
+                }
               >
-                <div class="flex items-center justify-between gap-2 min-w-0">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <Iconify icon="lucide:circle-check" size={14} class="shrink-0 text-success" />
-                    <span class="font-medium text-fg truncate">
-                      {formatSkillLabel(sk().name, sk(), sk().base)}
-                    </span>
-                    <span class="text-2xs text-fg-muted truncate">
-                      {[
-                        sk().base ? "Base" : "Add-on",
-                        sk().mode && (sk().mode === "talk" ? "Talk" : "Agentic"),
-                        sk().permissions && Object.keys(sk().permissions!).length > 0
-                          ? `${Object.keys(sk().permissions!).length} ${Object.keys(sk().permissions!).length === 1 ? "permission" : "permissions"}`
-                          : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
+                <div
+                  ref={revealFormResult}
+                  role="status"
+                  class="rounded-lg border border-success/35 bg-surface-subtle/60 px-3 py-2 text-xs space-y-1 [overflow-wrap:anywhere]"
+                >
+                  <div class="flex items-center justify-between gap-2 min-w-0">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <Iconify icon="lucide:circle-check" size={14} class="shrink-0 text-success" />
+                      <span class="font-medium text-fg truncate">
+                        {formatSkillLabel(sk().name, sk(), sk().base)}
+                      </span>
+                      <span class="text-2xs text-fg-muted truncate">
+                        {validationSummary()}
+                      </span>
+                    </div>
+                    <span class="text-2xs text-success shrink-0">Valid</span>
                   </div>
-                  <span class="text-2xs text-success shrink-0">Valid</span>
+                  <Show when={res().warnings.length > 0}>
+                    <p class="pl-5.5 text-2xs text-warning truncate" data-rc-tip={res().warnings.join("\n")}>
+                      {res().warnings.join(" · ")}
+                    </p>
+                  </Show>
                 </div>
-                <Show when={res().warnings.length > 0}>
-                  <p class="pl-5.5 text-2xs text-warning truncate" data-rc-tip={res().warnings.join("\n")}>
-                    {res().warnings.join(" · ")}
-                  </p>
-                </Show>
-              </div>
+              </Show>
             )}
           </Show>
         )}

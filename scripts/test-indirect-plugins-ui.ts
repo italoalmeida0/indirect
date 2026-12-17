@@ -15,26 +15,38 @@ try {
     page.on("pageerror", (e: Error) => { errors.push(String(e)); console.error(e); });
     await page.goto(server.url.toString());
 
-    // 1. Header bar invariants: 3 tabs (Plugins, MCP, Skills), NO Back to chat, NO + Add tab
+    // 1. Header bar invariants: 3 tabs (Plugins, MCP, Skills) with active/total ratios, NO Back to chat, NO + Add tab
     const topbar = page.locator(".rc-inventory-topbar");
     await topbar.waitFor();
     assert.equal(await topbar.getByRole("tab").count(), 3);
     assert.equal(await page.getByText("Back to chat").count(), 0);
     assert.equal(await topbar.getByRole("tab", { name: /^Add/ }).count(), 0);
     assert.equal(await topbar.getByRole("tab", { name: /MCP servers/ }).count(), 0);
+    assert((await topbar.getByRole("tab", { name: /^Plugins/ }).innerText()).includes("1/2"));
+    assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes("2/4"));
 
     // 2. Skills tab: Built-in immutability, inline broken file inside Custom, plugin skill groups
     const builtin = page.locator('[data-skills-section="builtin"]');
     await builtin.waitFor();
     assert.equal(await builtin.locator('[role="switch"], [aria-label^="Edit"]').count(), 0);
     assert.equal(await builtin.getByText("Delete").count(), 0);
-    assert.equal(await builtin.getByText("Duplicate").count(), 1);
+    assert.equal(await builtin.getByRole("button", { name: /^Duplicate / }).count(), 1);
     const customSection = page.locator('[data-skills-section="custom"]');
     const brokenRow = customSection.locator('[data-skill-file-error="broken"]');
     await brokenRow.waitFor();
     assert(await brokenRow.innerText().then((t: string) => t.includes("Line 5:1 · unexpected token in expression")));
     const alpha = page.locator('[data-plugin-skill-group="alpha"]');
     const beta = page.locator('[data-plugin-skill-group="beta"]');
+
+    // Disabled plugin group has NO redundant "Plugin disabled" sub-row and paused switches are NOT checked
+    assert.equal(await beta.getByText("Plugin disabled").count(), 0);
+    assert.equal(await beta.locator('.rc-plugin-group-header').getByRole("button", { name: "Enable plugin" }).count(), 1);
+    assert.equal(await beta.locator('[role="switch"][aria-checked="true"]').count(), 0);
+    assert.equal(await beta.locator('.rc-switch-paused').count(), 2);
+    if (width === 390) {
+      const headerBox = await alpha.locator(".rc-plugin-group-header").boundingBox();
+      assert(headerBox && headerBox.height <= 48, `390px plugin group header must stay single-row, got ${headerBox?.height}px`);
+    }
 
     for (const theme of ["dark", "light"]) {
       await page.evaluate((t: string) => { document.documentElement.dataset.theme = t; }, theme);
@@ -62,14 +74,15 @@ try {
     await page.getByRole("button", { name: "Remove Source: Built-in filter" }).click();
     await customSection.waitFor();
 
-    // Plugin group batch toggle & individual toggle
-    await beta.getByText("Enable plugin").click();
-    await beta.getByText("Disable all").click();
-    await beta.getByText("0/2 active").waitFor();
-    await beta.getByText("Enable all").click();
-    await beta.getByText("2/2 active").waitFor();
+    // Plugin group batch toggle & individual toggle (smart single contextual bulk action)
+    const countLabel = (n: number) => (width === 390 ? `${n}/2` : `${n}/2 active`);
+    await beta.getByRole("button", { name: "Enable plugin" }).click();
+    await beta.getByRole("button", { name: "Disable all" }).click();
+    await beta.getByText(countLabel(0)).waitFor();
+    await beta.getByRole("button", { name: "Enable all" }).click();
+    await beta.getByText(countLabel(2)).waitFor();
     await alpha.getByRole("switch").first().click();
-    await alpha.getByText("1/2 active").waitFor();
+    await alpha.getByText(countLabel(1)).waitFor();
 
     const settleAnimations = async () => {
       await page.evaluate(async () => {
@@ -78,10 +91,14 @@ try {
       });
     };
 
-    // Plugin detail drawer: configured variables hide disabled Save button, Replace reveals Save, tabs sync
+    // Plugin detail drawer: configured variables hide disabled Save button, Replace reveals Save, empty (0) tabs hidden, README above Technical details
     await alpha.getByRole("button", { name: "Open plugin Alpha Tools" }).click();
     const drawer = page.getByRole("dialog");
     await drawer.getByText("Workspace name").waitFor();
+    assert(Boolean(await drawer.getAttribute("data-state")), "Drawer [role=dialog] must expose data-state");
+    assert.equal(await drawer.getByRole("tab", { name: /^Hooks \(0\)/ }).count(), 0);
+    assert.equal(await drawer.getByText("README").count(), 1);
+    assert.equal(await drawer.getByRole("button", { name: "Technical details" }).count(), 1);
     await settleAnimations();
     if (width === 1184) await page.screenshot({ path: join(tmpdir(), `plugins-drawer-${width}.png`) });
     assert.equal(await drawer.getByRole("button", { name: "Save variables" }).count(), 0);
@@ -98,23 +115,29 @@ try {
     await drawer.getByRole("button", { name: "Back to Alpha Tools" }).click();
     await drawer.getByRole("tab", { name: "Skills (2)", selected: true }).waitFor();
     await drawer.getByRole("button", { name: "Close plugin details" }).click();
-    await alpha.getByText("2/2 active").waitFor();
+    await alpha.getByText(countLabel(2)).waitFor();
 
-    // 3. New skill modal via header CTA + icon picker keyboard selection
+    // 3. New skill modal via header CTA + icon picker keyboard selection (clean human label, no raw lucide:* leak)
     await topbar.getByRole("button", { name: "New skill", exact: true }).click();
     const skillModal = page.getByRole("dialog");
-    await skillModal.getByRole("button", { name: "Browse skill icons" }).click();
+    const iconTrigger = skillModal.getByRole("button", { name: "Browse skill icons" });
+    await iconTrigger.click();
     const icons = skillModal.getByLabel("Search bundled skill icons");
     await icons.fill("rocket");
     await icons.press("ArrowDown");
     await page.keyboard.press("Enter");
-    assert.equal(await skillModal.getByLabel("Custom icon identifier").inputValue(), "lucide:rocket");
+    assert.equal(await iconTrigger.getAttribute("data-selected-icon"), "lucide:rocket");
+    assert.equal((await iconTrigger.innerText()).trim(), "Deploy");
+    assert(!(await iconTrigger.innerText()).includes("lucide:"));
     await skillModal.getByRole("button", { name: "Cancel", exact: true }).click();
     await skillModal.waitFor({ state: "detached" });
 
-    // 4. Plugins tab: unified list rows + InstallPluginModal
+    // 4. Plugins tab: unified list rows (counts visible on mobile too, zero redundant Enabled) + InstallPluginModal
     await topbar.getByRole("tab", { name: /^Plugins/ }).click();
-    await page.locator('[data-plugin-card="alpha"]').waitFor();
+    const alphaCard = page.locator('[data-plugin-card="alpha"]');
+    await alphaCard.waitFor();
+    assert((await alphaCard.innerText()).includes("1 MCP · 2 skills · 1 rule"));
+    assert(!(await alphaCard.innerText()).includes("Enabled"));
     await settleAnimations();
     await page.screenshot({ path: join(tmpdir(), `plugins-list-${width}.png`) });
     await topbar.getByRole("button", { name: "Install", exact: true }).click();
@@ -137,13 +160,23 @@ try {
     await settleAnimations();
     await page.screenshot({ path: join(tmpdir(), `plugins-mcp-${width}.png`) });
 
-    // Open MCP detail drawer: no raw path in header, expanded tool does NOT duplicate description
+    // Open MCP detail drawer: no raw path in header, Preloaded pill stays pixel-aligned on expand, no-op Enable all hidden
     await vaultRow.getByRole("button", { name: "local_vault", exact: true }).click();
     const mcpDrawer = page.getByRole("dialog");
+    await mcpDrawer.getByRole("button", { name: "Inspect schema for read_secret" }).waitFor();
+    await settleAnimations();
     assert(!(await mcpDrawer.locator(".rc-inspector-heading").innerText()).includes("AppData\\Local\\Temp"));
+    assert.equal(await mcpDrawer.getByRole("button", { name: "Enable all" }).count(), 0);
+    const preloadPill = mcpDrawer.getByRole("button", { name: "Preloaded" }).first();
+    const pillBefore = await preloadPill.boundingBox();
     await mcpDrawer.getByRole("button", { name: "Inspect schema for read_secret" }).click();
     assert.equal(await mcpDrawer.getByText("Fetch a named secret entry from the local vault.").count(), 1);
     await settleAnimations();
+    const pillAfter = await preloadPill.boundingBox();
+    assert(
+      pillBefore && pillAfter && Math.abs(pillBefore.x - pillAfter.x) <= 1,
+      `Preloaded pill must not shift horizontally on expand: before=${pillBefore?.x}, after=${pillAfter?.x}`,
+    );
     if (width === 1184) await page.screenshot({ path: join(tmpdir(), `plugins-mcp-drawer-${width}.png`) });
     await mcpDrawer.getByRole("button", { name: "Close MCP server details" }).click();
     await mcpDrawer.waitFor({ state: "detached" });

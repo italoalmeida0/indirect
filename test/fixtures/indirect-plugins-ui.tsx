@@ -197,6 +197,7 @@ render(() => {
           ...summary,
           installPath: "C:\\Users\\demo\\.indirect\\plugins\\alpha-tools",
           dataPath: "C:\\Users\\demo\\.indirect\\plugin-data\\alpha-tools",
+          readme: "## Alpha Tools\n\nProvides workspace automation helpers (`lookup_orbit`, `ping_orbit`) and review workflows.",
           skills: Object.values(skills()).filter((sk) => sk.pluginDir === cmd.dir),
           mcpServers: mcps()
             .filter((m) => m.pluginDir === cmd.dir)
@@ -335,7 +336,7 @@ render(() => {
       queue={empty}
       background={empty}
     >
-      <main style={{ display: "flex", height: "100dvh" }}>
+      <main data-density="compact" style={{ display: "flex", height: "100dvh" }}>
         <PluginsView />
       </main>
       <InstallPluginModal />

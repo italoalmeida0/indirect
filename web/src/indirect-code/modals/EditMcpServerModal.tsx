@@ -100,7 +100,7 @@ export function EditMcpServerModal() {
 
   const description = () =>
     isCreate()
-      ? "Configure a local stdio process or remote Streamable HTTP server."
+      ? "Configure a local command or remote HTTP MCP server."
       : "Update command, endpoint, headers, or tool defaults for this server.";
 
   const formReady = () =>

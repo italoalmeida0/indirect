@@ -700,6 +700,28 @@ export function createPlugins(opts: {
 
   const pendingRpcs = new Map<string, PendingRpc>();
   const pendingToggleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const coalescedToastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function clearCoalescedToasts() {
+    for (const timer of coalescedToastTimers.values()) clearTimeout(timer);
+    coalescedToastTimers.clear();
+  }
+
+  /**
+   * Coalesce rapid opposing foreground confirmations (e.g. Disable all -> Enable all)
+   * so only the latest settled action surfaces to the user.
+   */
+  function toastCoalesced(key: string, message: string, kind: "ok" | "err" = "ok", delayMs = 220) {
+    const existing = coalescedToastTimers.get(key);
+    if (existing !== undefined) clearTimeout(existing);
+    coalescedToastTimers.set(
+      key,
+      setTimeout(() => {
+        coalescedToastTimers.delete(key);
+        opts.toast(message, kind);
+      }, delayMs),
+    );
+  }
 
   // A drawer, an editor and a post-mutation refresh can all read the same
   // detail concurrently. Only the newest request owns its cache and spinner.
@@ -1334,9 +1356,10 @@ export function createPlugins(opts: {
         opts.toast(res.error || "Could not update workspace trust", "err");
         return false;
       }
-      opts.toast(
+      toastCoalesced(
+        `workspace-trust:${params.projectId || params.path || "default"}`,
         params.trusted
-          ? "Workspace trusted. Executable customizations enabled"
+          ? "Workspace trusted — workspace servers and plugins enabled"
           : "Workspace trust revoked",
         "ok",
       );
@@ -2040,7 +2063,11 @@ export function createPlugins(opts: {
         opts.toast(res.error || "Could not update plugin skills", "err");
         return false;
       }
-      opts.toast(enabled ? "Enabled all plugin skills" : "Disabled all plugin skills", "ok");
+      toastCoalesced(
+        `plugin-skills-bulk:${pluginDir}`,
+        enabled ? "Enabled all plugin skills" : "Disabled all plugin skills",
+        "ok",
+      );
       void opts.refreshConfig?.();
       const cachedPlugins = untrack(pluginDetails);
       for (const detail of Object.values(cachedPlugins)) {
@@ -2249,6 +2276,7 @@ export function createPlugins(opts: {
     pendingRpcs.clear();
     for (const timer of pendingToggleTimers.values()) clearTimeout(timer);
     pendingToggleTimers.clear();
+    clearCoalescedToasts();
     logoInFlight.clear();
     logoReqMap.clear();
     logoFailed.clear();
@@ -2280,6 +2308,7 @@ export function createPlugins(opts: {
     pendingRpcs.clear();
     for (const timer of pendingToggleTimers.values()) clearTimeout(timer);
     pendingToggleTimers.clear();
+    clearCoalescedToasts();
     logoInFlight.clear();
     logoFailed.clear();
     logoReqMap.clear();
@@ -2315,6 +2344,7 @@ export function createPlugins(opts: {
     pendingRpcs.clear();
     for (const timer of pendingToggleTimers.values()) clearTimeout(timer);
     pendingToggleTimers.clear();
+    clearCoalescedToasts();
   });
 
   // --- Attention & summary rollup memos (all getters declared above!) ---

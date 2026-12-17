@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, Index, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { InventoryStatus } from "./Inventory";
+import { InventoryStatusPill } from "./Inventory";
 import { Button } from "../../../ds/components/button";
 import { press } from "../../../ds/motion/press";
 import { safeHttpsUrl } from "../../hooks/usePlugins";
@@ -107,7 +107,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
         <div class="flex items-center gap-2 min-w-0">
           <h4 class="text-xs font-medium text-fg">Variables</h4>
           <Show when={needsSetup()}>
-            <InventoryStatus tone="warning">Setup required</InventoryStatus>
+            <InventoryStatusPill tone="warning">Setup required</InventoryStatusPill>
           </Show>
         </div>
         <span
@@ -130,14 +130,14 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
               <div class="py-2.5 space-y-2">
                 <div class="flex items-center justify-between gap-2 flex-wrap">
                   <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                    <span class="text-xs font-medium text-fg">
+                    <span
+                      class="text-xs font-medium text-fg"
+                      data-rc-tip={v().title ? `Environment variable: ${v().name}` : undefined}
+                    >
                       {v().title || v().name}
                     </span>
-                    <code class="font-mono text-2xs text-fg-muted [overflow-wrap:anywhere]">
-                      {`\${${v().name}}`}
-                    </code>
                     <Show when={!isConfigured()}>
-                      <InventoryStatus tone="warning">Required</InventoryStatus>
+                      <InventoryStatusPill tone="warning">Required</InventoryStatusPill>
                     </Show>
                   </div>
                   <Show

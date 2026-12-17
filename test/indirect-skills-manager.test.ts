@@ -32,6 +32,10 @@ const { notifiesOnTurnEnd } = await import("../web/src/indirect-code/hooks/useTu
 const {
   formatCompactError,
   formatCompactSkillError,
+  formatIconLabel,
+  formatSkillDescription,
+  isPluginExceptionStatus,
+  skillIconTone,
 } = await import("../web/src/indirect-code/components/plugins/pluginHelpers");
 
 const ROOT = path.join(import.meta.dir, "..");
@@ -745,6 +749,32 @@ describe("Compact error formatting for MCP & Skill inventory rows", () => {
       formatCompactSkillError("Unexpected token at skills/broken.js:12:4", "skills/broken.js"),
     ).toBe("Line 12:4 · Unexpected token");
   });
+
+  test("pluginHelpers humanizes skill descriptions, icon labels, medallion tones, and exception statuses", () => {
+    expect(
+      formatSkillDescription({
+        name: "generative_ui_agentic",
+        description: "Activate when an interactive visual widget makes a developer answer clearer.",
+      }),
+    ).toBe("Render interactive diagrams, simulators, and visual widgets inline in agentic answers.");
+    expect(
+      formatSkillDescription({
+        name: "talk",
+        description: "Conversational agent with web research, no workspace access",
+      }),
+    ).toBe("Conversational agent with web research, no workspace access.");
+    expect(formatIconLabel("lucide:rocket")).toBe("Rocket");
+    expect(formatIconLabel("lucide:list-checks")).toBe("List checks");
+    expect(skillIconTone({ name: "build", base: true, mode: "agentic" }, true)).toBe("accent");
+    expect(skillIconTone({ name: "plan", base: true, mode: "agentic" }, true)).toBe("violet");
+    expect(skillIconTone({ name: "learning", base: true, mode: "agentic" }, true)).toBe("amber");
+    expect(skillIconTone({ name: "talk", base: true, mode: "talk" }, true)).toBe("green");
+    expect(skillIconTone({ name: "build", base: true, mode: "agentic" }, false)).toBe("muted");
+    expect(isPluginExceptionStatus("enabled")).toBe(false);
+    expect(isPluginExceptionStatus("disabled")).toBe(false);
+    expect(isPluginExceptionStatus("setup_needed")).toBe(true);
+    expect(isPluginExceptionStatus("error")).toBe(true);
+  });
 });
 
 describe("Skills Manager UI architectural invariants", () => {
@@ -762,7 +792,10 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(skillsTab).toContain('data-skills-section="custom"');
     expect(skillsTab).toContain("From plugins");
     expect(skillsTab).toContain("Always enabled");
-    expect(skillsTab).toContain("Plugin disabled");
+    // Disabled plugins surface recovery CTA directly in the group header (no redundant sub-row) and pause child switches
+    expect(skillsTab).not.toContain("Plugin disabled");
+    expect(skillsTab).toContain("Enable plugin");
+    expect(skillsTab).toContain("rc-switch-paused");
     expect(skillsTab).toContain("Enable all");
     expect(skillsTab).toContain("Disable all");
     expect(skillsTab).toContain("data-skill-file-error");
@@ -773,6 +806,7 @@ describe("Skills Manager UI architectural invariants", () => {
     const builtinSection = skillsTab.slice(skillsTab.indexOf('data-skills-section="builtin"'));
     expect(builtinSection).not.toContain("<Switch");
     expect(builtinSection).not.toContain("<ConfirmButton");
+    expect(builtinSection).not.toContain("<InventoryConfirmButton");
     expect(builtinSection).not.toContain("<RowConfirmDelete");
     expect(builtinSection).toContain("Duplicate");
   });
@@ -836,6 +870,10 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(confirmSrc).toContain('transitioning = next === "confirm";');
     expect(confirmSrc).toContain("if (transitioning || phase() !== \"confirm\") return;");
     expect(confirmSrc).toContain("!root?.contains(document.activeElement)");
+    // Drawer dialog element carries data-state so rapid double-Escape is never swallowed while closing
+    const drawerSrc = overlaySrc.slice(0, start);
+    expect(drawerSrc).toContain('role="dialog"');
+    expect(drawerSrc).toContain("data-state={presence.state()}");
   });
 
   test("ToolbarContext and ToolbarModel collapse desktop triggers responsively below sm so narrow viewports never collide with Voice/Send", () => {

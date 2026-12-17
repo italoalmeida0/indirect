@@ -30,7 +30,7 @@ export function InventorySearch(props: {
   return (
     <div class="space-y-2">
       <div class="rc-inventory-search flex flex-wrap items-center gap-2">
-        <div class="flex min-w-0 flex-[1_1_13rem] items-center gap-2 rounded-control border border-border-subtle bg-surface-subtle px-2.5 focus-within:border-accent focus-within:bg-surface transition-colors">
+        <div class="flex min-w-0 flex-[1_1_13rem] items-center gap-2 rounded-lg border border-border-subtle bg-surface px-2.5 focus-within:border-accent transition-colors">
           <Icon icon="lucide:search" size={13} class="shrink-0 text-fg-muted" />
           <input
             ref={input}
@@ -94,10 +94,10 @@ export function FilterMenuButton(props: {
         aria-expanded={open()}
         aria-label={props.label}
         onClick={() => setOpen((v) => !v)}
-        class={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+        class={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
           active()
             ? "border-accent/40 bg-accent-subtle text-accent"
-            : "border-border-subtle bg-surface-subtle text-fg-secondary hover:bg-surface-muted hover:text-fg"
+            : "border-border-subtle bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
         }`}
       >
         <Icon icon="lucide:list-filter" size={13} class="shrink-0" />
@@ -139,12 +139,109 @@ export function ActiveFilterChip(props: {
   );
 }
 
+export type IconTileTone =
+  | "neutral"
+  | "accent"
+  | "sky"
+  | "violet"
+  | "amber"
+  | "green"
+  | "danger"
+  | "muted";
+
+/** Uniform 32px squircle medallion shared across Plugins, MCP, Skills & Drawer headers. */
+export function InventoryIconTile(props: {
+  tone?: IconTileTone;
+  size?: "sm" | "md";
+  logoUrl?: string;
+  icon?: string;
+  iconSize?: number;
+  class?: string;
+  children?: JSX.Element;
+}) {
+  const dim = () => (props.size === "sm" ? "rc-icon-tile-sm" : "");
+  const glyphSize = () => props.iconSize ?? (props.size === "sm" ? 13 : 15);
+  return (
+    <span
+      class={`rc-icon-tile ${dim()} ${props.logoUrl ? "p-1" : ""} ${props.class ?? ""}`}
+      data-tone={
+        props.logoUrl
+          ? undefined
+          : props.tone && props.tone !== "neutral"
+            ? props.tone
+            : undefined
+      }
+      aria-hidden="true"
+    >
+      <Show
+        when={props.logoUrl}
+        fallback={
+          <Show
+            when={props.children}
+            fallback={<Icon icon={props.icon ?? "lucide:puzzle"} size={glyphSize()} />}
+          >
+            {props.children}
+          </Show>
+        }
+      >
+        {(url) => <img src={url()} alt="" class="h-full w-full object-contain" />}
+      </Show>
+    </span>
+  );
+}
+
 /** Status stays readable without introducing a second control shape. */
 export function InventoryStatus(props: { tone: BadgeTone; children: JSX.Element }) {
   return (
     <span class="rc-inventory-status inline-flex items-center gap-1.5 text-2xs whitespace-nowrap" data-tone={props.tone}>
       <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
       {props.children}
+    </span>
+  );
+}
+
+/** Micro-tinted glass exception pill — optionally clickable to jump straight to recovery. */
+export function InventoryStatusPill(props: {
+  tone: BadgeTone;
+  onClick?: (e: MouseEvent) => void;
+  tip?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <Show
+      when={props.onClick}
+      fallback={
+        <span class="rc-status-pill" data-tone={props.tone} data-rc-tip={props.tip}>
+          <span class="size-1.5 shrink-0 rounded-full bg-current" aria-hidden="true" />
+          <span>{props.children}</span>
+        </span>
+      }
+    >
+      {(handler) => (
+        <button
+          type="button"
+          onClick={(e) => handler()(e)}
+          class="rc-status-pill"
+          data-tone={props.tone}
+          data-rc-tip={props.tip}
+        >
+          <span class="size-1.5 shrink-0 rounded-full bg-current" aria-hidden="true" />
+          <span>{props.children}</span>
+        </button>
+      )}
+    </Show>
+  );
+}
+
+/** Quiet 6px emerald beacon with a soft radial halo for healthy connected MCP servers. */
+export function ConnectedBeacon(props: { label?: string; tip?: string }) {
+  return (
+    <span
+      class="inline-flex items-center gap-1.5 text-2xs font-medium text-success whitespace-nowrap"
+      data-rc-tip={props.tip}
+    >
+      <span class="rc-status-beacon" aria-hidden="true" />
+      <span>{props.label ?? "Connected"}</span>
     </span>
   );
 }
@@ -268,6 +365,144 @@ export function RowConfirmDelete(props: {
       <Show when={phase() === "done" || phase() === "error"}>
         <span class={`text-xs px-1.5 ${phase() === "done" ? "text-success" : "text-danger"}`} role="status">
           {phase() === "done" ? "Done" : "Failed"}
+        </span>
+      </Show>
+    </span>
+  );
+}
+
+/**
+ * Destructive confirm button with leading icon (e.g. Trash2) scoped strictly to
+ * Plugins/MCP/Skills drawers & broken-file rows (never mutates global DS ConfirmButton).
+ */
+export function InventoryConfirmButton(props: {
+  label: string;
+  icon?: string;
+  question: string;
+  confirmLabel?: string;
+  size?: "xs" | "sm";
+  disabled?: boolean;
+  class?: string;
+  onConfirm: () => Promise<unknown> | unknown;
+}) {
+  const [phase, setPhase] = createSignal<"idle" | "confirm" | "busy" | "done" | "error">("idle");
+  let root: HTMLSpanElement | undefined;
+  let transitioning = false;
+  let resetTimer: number | undefined;
+
+  onCleanup(() => {
+    if (resetTimer !== undefined) window.clearTimeout(resetTimer);
+  });
+
+  const morph = () => {
+    if (!root) return;
+    const from = root.getBoundingClientRect().width;
+    queueMicrotask(() => {
+      if (!root) return;
+      const to = root.scrollWidth;
+      animate(root, { width: `${to}px` }, motionTokens.spring.morph, {
+        from: { width: `${from}px` },
+        clear: ["width"],
+      });
+    });
+  };
+
+  const go = (next: ReturnType<typeof phase>) => {
+    morph();
+    transitioning = next === "confirm";
+    setPhase(next);
+  };
+
+  const confirm = async () => {
+    go("busy");
+    try {
+      await props.onConfirm();
+      go("done");
+      resetTimer = window.setTimeout(() => go("idle"), 1400);
+    } catch {
+      go("error");
+      resetTimer = window.setTimeout(() => go("idle"), 2000);
+    }
+  };
+
+  const size = () => props.size ?? "xs";
+
+  return (
+    <span
+      ref={root}
+      data-confirm-phase={phase()}
+      class={`inline-flex items-center gap-1.5 overflow-hidden whitespace-nowrap ${props.class ?? ""}`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && phase() === "confirm") {
+          event.stopPropagation();
+          go("idle");
+        }
+      }}
+      onFocusOut={(event) => {
+        if (transitioning || phase() !== "confirm") return;
+        const related = event.relatedTarget as Node | null;
+        if (related && root?.contains(related)) return;
+        queueMicrotask(() => {
+          if (transitioning || phase() !== "confirm") return;
+          if (!root?.contains(document.activeElement)) go("idle");
+        });
+      }}
+    >
+      <Show when={phase() === "idle"}>
+        <button
+          type="button"
+          ref={press}
+          disabled={props.disabled}
+          class={`ui-button ui-button-danger ui-button-${size()}`}
+          onClick={() => go("confirm")}
+        >
+          <span class="ui-button-label">
+            <Show when={props.icon}>{(ic) => <Icon icon={ic()} size={12} />}</Show>
+            <span>{props.label}</span>
+          </span>
+        </button>
+      </Show>
+      <Show when={phase() === "confirm"}>
+        <span class="text-xs text-fg-secondary px-1">{props.question}</span>
+        <button
+          type="button"
+          ref={press}
+          class={`ui-button ui-button-ghost ui-button-${size()}`}
+          onClick={() => go("idle")}
+        >
+          <span class="ui-button-label">Cancel</span>
+        </button>
+        <button
+          type="button"
+          ref={(el) => {
+            press(el);
+            queueMicrotask(() => {
+              if (phase() === "confirm") el.focus({ preventScroll: true });
+              transitioning = false;
+            });
+          }}
+          class={`ui-button ui-button-danger-solid ui-button-${size()}`}
+          onClick={() => void confirm()}
+        >
+          <span class="ui-button-label">{props.confirmLabel ?? props.label}</span>
+        </button>
+      </Show>
+      <Show when={phase() === "busy"}>
+        <span
+          class={`ui-button ui-button-secondary ui-button-${size()}`}
+          aria-busy="true"
+          role="status"
+          aria-label="Working"
+        >
+          <span class="ui-spinner" />
+        </span>
+      </Show>
+      <Show when={phase() === "done" || phase() === "error"}>
+        <span
+          class={`text-xs px-1.5 ${phase() === "done" ? "text-success" : "text-danger"}`}
+          role="status"
+        >
+          {phase() === "done" ? "Done" : "Failed. Try again"}
         </span>
       </Show>
     </span>

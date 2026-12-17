@@ -112,8 +112,13 @@ function WorkspaceHeader() {
   const shortcutLabel = isApplePlatform() ? "⌘K" : "Ctrl+K";
   const isHistory = () => Boolean(ui.historyView?.());
   const isPlugins = () => Boolean(ui.pluginsView?.());
+  const pluginsTab = () => ui.pluginsRoute?.().tab ?? "plugins";
+  const pluginsTitle = () =>
+    pluginsTab() === "mcps" ? "MCP" : pluginsTab() === "skills" ? "Skills" : "Plugins";
+  const pluginsHeaderIcon = () =>
+    pluginsTab() === "mcps" ? "lucide:plug" : pluginsTab() === "skills" ? "lucide:sparkles" : "lucide:puzzle";
   const title = () => isHistory() ? "Conversation history"
-    : isPlugins() ? "Plugins"
+    : isPlugins() ? pluginsTitle()
     : session.draftMode() ? "New conversation" : session.activeSession()?.title || "Conversation";
   const project = () => (!isHistory() && !isPlugins() ? session.currentProject?.() : null);
   const running = () => !isHistory() && !isPlugins() && !session.draftMode() && transcript?.sessionStatus?.() === "running";
@@ -136,8 +141,8 @@ function WorkspaceHeader() {
           <Show when={isHistory()}>
             <Iconify icon="lucide:history" size={13} class="shrink-0 text-fg-muted" />
           </Show>
-          <Show when={isPlugins()}>
-            <Iconify icon="lucide:puzzle" size={13} class="shrink-0 text-fg-muted" />
+          <Show when={isPlugins() && ui.sidebarOpen()}>
+            <Iconify icon={pluginsHeaderIcon()} size={13} class="shrink-0 text-fg-muted" />
           </Show>
           <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() && !isPlugins() ? "text-fg-muted" : "font-medium text-fg"}`}>
             {title()}

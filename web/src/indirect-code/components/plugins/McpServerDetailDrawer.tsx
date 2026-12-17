@@ -1,9 +1,16 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { InventorySearch, InventoryStatus } from "./Inventory";
+import {
+  ConnectedBeacon,
+  InventoryConfirmButton,
+  InventoryIconTile,
+  InventorySearch,
+  InventoryStatus,
+  InventoryStatusPill,
+} from "./Inventory";
 import { Alert, Checkbox, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
-import { Collapse, ConfirmButton, Drawer } from "../../../ds/components/overlay";
+import { Collapse, Drawer } from "../../../ds/components/overlay";
 import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession, useUI } from "../../ctx";
@@ -14,7 +21,12 @@ import { RadialSpokeSpinner } from "../LiveIndicators";
 import { TarnavMarkdown } from "../TarnavMarkdown";
 import { CodeBlock } from "../CodeBlock";
 import { PluginVariablesForm } from "./PluginVariablesForm";
-import { findProjectForWorkspace, formatCompactError, mcpStatusMeta } from "./pluginHelpers";
+import {
+  findProjectForWorkspace,
+  formatCompactError,
+  isMcpExceptionStatus,
+  mcpStatusMeta,
+} from "./pluginHelpers";
 
 type ServerTab = "tools" | "resources" | "diagnostics";
 
@@ -64,6 +76,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
   const [rawSchemaTools, setRawSchemaTools] = createSignal<Record<string, boolean>>({});
   const [policyBusy, setPolicyBusy] = createSignal(false);
   const [trustingWorkspace, setTrustingWorkspace] = createSignal(false);
+  const [lastServerName, setLastServerName] = createSignal("");
 
   const route = () => ui.pluginsRoute();
   const serverId = () => route().mcpServerId || "";
@@ -144,6 +157,12 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
     summary()?.status ?? detail()?.status ?? "disabled";
   const badge = () => mcpStatusMeta(status());
   const name = () => summary()?.name ?? detail()?.name ?? serverId();
+  createEffect(() => {
+    if (open()) {
+      const n = name();
+      if (n) setLastServerName(n);
+    }
+  });
   const transport = () => summary()?.transport ?? detail()?.transport ?? "stdio";
   const scope = () => summary()?.scope ?? detail()?.scope ?? "global";
   const isStandalone = () => scope() !== "plugin";
@@ -222,6 +241,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
   const lazyCount = createMemo(() =>
     tools().filter((t) => t.enabled && !t.appOnly && !t.eager).length,
   );
+  const hasDisabledTool = createMemo(() => tools().some((t) => !t.enabled));
 
   const commitToolPolicy = async (
     changes: Omit<Parameters<typeof p.updateMcpToolPolicy>[0], "serverId">,
@@ -261,10 +281,10 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
       open={open()}
       onClose={() => (backToPlugin() ? goBackToPlugin() : closeDrawer())}
       side="right"
-      label={`MCP server details: ${name()}`}
+      label={`MCP server details: ${name() || lastServerName() || "MCP server"}`}
       class="rc-inspector !w-full sm:!w-[36rem] lg:!w-[42rem]"
     >
-      {/* Clean header — no raw command paths dumped here */}
+      {/* Clean 2-band header — no raw command paths dumped here */}
       <div class="rc-inspector-heading space-y-2.5">
         <Show when={backToPlugin()}>
           {(back) => (
@@ -281,14 +301,19 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
         </Show>
 
         <div class="flex items-start gap-3 min-w-0">
-          <span class="mt-1 shrink-0 text-fg-muted" aria-hidden="true">
-            <Show
-              when={transport() === "streamable-http"}
-              fallback={<Iconify icon="lucide:terminal" size={18} />}
-            >
-              <Iconify icon="lucide:globe" size={18} />
-            </Show>
-          </span>
+          <InventoryIconTile
+            icon={transport() === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
+            tone={
+              status() === "error"
+                ? "danger"
+                : !enabled() || parentDisabled()
+                  ? "muted"
+                  : transport() === "streamable-http"
+                    ? "sky"
+                    : "neutral"
+            }
+            class="mt-0.5"
+          />
 
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2 flex-wrap">
@@ -304,9 +329,19 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                   </span>
                 }
               >
-                <span class="inline-flex" data-rc-tip={badge().tip}>
-                  <InventoryStatus tone={badge().tone}>{badge().label}</InventoryStatus>
-                </span>
+                <Show when={status() === "connected"}>
+                  <ConnectedBeacon />
+                </Show>
+                <Show when={isMcpExceptionStatus(status())}>
+                  <InventoryStatusPill tone={badge().tone} tip={badge().tip}>
+                    {badge().label}
+                  </InventoryStatusPill>
+                </Show>
+                <Show when={status() === "idle"}>
+                  <span class="inline-flex" data-rc-tip={badge().tip}>
+                    <InventoryStatus tone={badge().tone}>{badge().label}</InventoryStatus>
+                  </span>
+                </Show>
               </Show>
             </div>
             <div class="mt-0.5 flex items-center gap-x-1.5 gap-y-0.5 flex-wrap text-xs text-fg-muted">
@@ -341,6 +376,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                   p.isMcpToggling(serverId()) ||
                   Boolean(toggleBlockedReason())
                 }
+                class={parentDisabled() ? "rc-switch-paused" : undefined}
                 ariaLabel={`Toggle MCP server ${name()}`}
                 onChange={(next) => void p.setMcpEnabled(serverId(), next)}
               />
@@ -348,8 +384,9 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
             <button
               type="button"
               onClick={closeDrawer}
-              class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+              class="ui-dialog-close"
               aria-label="Close MCP server details"
+              data-rc-tip="Close"
             >
               <Iconify icon="lucide:x" size={15} />
             </button>
@@ -358,9 +395,9 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
 
         {/* Compact action strip */}
         <div class="flex items-center justify-between gap-2 flex-wrap">
-          <div class="flex items-center gap-1 flex-wrap">
+          <div class="flex items-center gap-1.5 flex-wrap">
             <Button
-              variant="ghost"
+              variant="secondary"
               size="xs"
               loading={refreshing()}
               disabled={!props.hostOnline() || !enabled() || Boolean(toggleBlockedReason())}
@@ -371,7 +408,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
             </Button>
             <Show when={isStandalone() && summary()}>
               <Button
-                variant="ghost"
+                variant="secondary"
                 size="xs"
                 disabled={!props.hostOnline()}
                 onClick={() => p.openEditMcpModal(summary()!)}
@@ -410,7 +447,8 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
             </Show>
           </div>
           <Show when={isStandalone()}>
-            <ConfirmButton
+            <InventoryConfirmButton
+              icon="lucide:trash-2"
               label="Remove"
               question={`Remove ${name()}?`}
               confirmLabel="Remove"
@@ -536,11 +574,11 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               )}
             </Show>
 
-            {/* Quiet workspace trust strip */}
+            {/* Warm amber-rimmed workspace trust callout */}
             <Show when={status() === "trust_required" || status() === "reapproval_required"}>
-              <div class="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-subtle/50 px-3.5 py-2.5">
+              <div class="rc-trust-callout flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                  <Iconify icon="lucide:shield-alert" size={15} class="shrink-0 text-warning" />
                   <span class="text-xs text-fg-secondary">
                     {status() === "reapproval_required"
                       ? "Workspace files changed since last approval."
@@ -630,8 +668,8 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                     />
                   </button>
                   <Collapse open={instructionsOpen()}>
-                    <div class="border-t border-border-subtle px-3.5 py-2.5 text-xs">
-                      <TarnavMarkdown embedded mode="compact" class="text-xs leading-relaxed">
+                    <div class="border-t border-border-subtle px-3.5 py-2.5">
+                      <TarnavMarkdown embedded mode="compact" class="rc-inspector-prose">
                         {instr()}
                       </TarnavMarkdown>
                     </div>
@@ -649,24 +687,28 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                 onChange={setToolFilter}
               >
                 <span class="text-2xs text-fg-muted tabular-nums">
-                  {eagerCount()} eager · {lazyCount()} lazy
+                  {eagerCount()} preloaded · {lazyCount()} on demand
                 </span>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={!props.hostOnline() || policyBusy() || tools().length === 0}
-                  onClick={enableAllTools}
-                >
-                  Enable all
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={!props.hostOnline() || policyBusy() || eagerCount() === 0}
-                  onClick={setAllLazy}
-                >
-                  All lazy
-                </Button>
+                <Show when={hasDisabledTool()}>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={!props.hostOnline() || policyBusy()}
+                    onClick={enableAllTools}
+                  >
+                    Enable all
+                  </Button>
+                </Show>
+                <Show when={eagerCount() > 0}>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={!props.hostOnline() || policyBusy()}
+                    onClick={setAllLazy}
+                  >
+                    All on demand
+                  </Button>
+                </Show>
               </InventorySearch>
             </Show>
 
@@ -733,7 +775,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                               </p>
                             </Show>
                           </button>
-                          <div class="flex items-center gap-1 shrink-0">
+                          <div class="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
                               ref={press}
@@ -748,22 +790,22 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                 tool.appOnly
                                   ? "App-only tools are not exposed to the model"
                                   : tool.eager
-                                    ? "Eager: full schema sent in every turn prompt. Click for Lazy."
-                                    : "Lazy: schema read on demand to save context tokens. Click for Eager."
+                                    ? "Preloaded: full schema included in every turn. Click to load on demand."
+                                    : "On demand: schema loaded only when needed to save context. Click to preload."
                               }
                               aria-description={
                                 tool.appOnly
                                   ? `${tool.name} is app only`
-                                  : `Eager loading for ${tool.name}`
+                                  : `Preload schema for ${tool.name}`
                               }
                               aria-pressed={tool.eager && !tool.appOnly}
-                              class={`rounded-lg px-2 py-1 text-2xs font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                              class={`rounded-md px-2 py-1 text-2xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 ${
                                 tool.eager && !tool.appOnly
                                   ? "bg-accent-subtle text-accent"
                                   : "bg-surface-subtle text-fg-muted hover:text-fg"
                               }`}
                             >
-                              {tool.appOnly ? "App only" : tool.eager ? "Eager" : "Lazy"}
+                              {tool.appOnly ? "App only" : tool.eager ? "Preloaded" : "On demand"}
                             </button>
                             <button
                               type="button"
@@ -773,7 +815,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                   [tool.name]: !prev[tool.name],
                                 }))
                               }
-                              class="ui-icon-button h-6 w-6 rounded-md text-fg-muted hover:text-fg"
+                              class="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                               aria-label={`Inspect schema for ${tool.name}`}
                               aria-expanded={isExpanded()}
                             >
@@ -804,7 +846,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                   }
                                   class="text-2xs font-medium text-accent hover:underline cursor-pointer"
                                 >
-                                  {showRaw() ? "Show table" : "Raw JSON schema"}
+                                  {showRaw() ? "Show table" : "JSON schema"}
                                 </button>
                               </Show>
                             </div>
@@ -913,24 +955,24 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               )}
             </Show>
 
-            <div class="rc-inspector-facts divide-y divide-border-subtle text-xs">
+            <div class="rc-inspector-facts divide-y divide-border-subtle">
               <div class="flex items-center justify-between gap-3">
-                <span class="text-fg-muted">Status</span>
-                <span class="font-mono text-fg">{status()}</span>
+                <span>Status</span>
+                <span class="font-mono">{status()}</span>
               </div>
               <div class="flex items-center justify-between gap-3">
-                <span class="text-fg-muted">Transport</span>
-                <span class="text-fg">
+                <span>Transport</span>
+                <span>
                   {transport() === "streamable-http" ? "Streamable HTTP" : "stdio"}
                 </span>
               </div>
               <Show when={transport() === "streamable-http" && (detail()?.url || summary()?.urlHost)}>
                 {(endpoint) => (
                   <div class="flex items-center justify-between gap-3 min-w-0">
-                    <span class="text-fg-muted">Endpoint</span>
-                    <div class="flex min-w-0 flex-1 items-center justify-end gap-1">
+                    <span>Endpoint</span>
+                    <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
                       <span
-                        class="min-w-0 truncate font-mono text-2xs text-fg-secondary"
+                        class="min-w-0 truncate font-mono"
                         data-rc-tip={endpoint()}
                       >
                         {endpoint()}
@@ -943,10 +985,10 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               <Show when={transport() === "stdio" && fullCommandText()}>
                 {(cmd) => (
                   <div class="flex items-center justify-between gap-3 min-w-0">
-                    <span class="text-fg-muted">Command</span>
-                    <div class="flex min-w-0 flex-1 items-center justify-end gap-1">
+                    <span>Command</span>
+                    <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
                       <span
-                        class="min-w-0 truncate font-mono text-2xs text-fg-secondary"
+                        class="min-w-0 truncate font-mono"
                         data-rc-tip={cmd()}
                       >
                         {cmd()}
@@ -959,10 +1001,10 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               <Show when={detail()?.cwd}>
                 {(cwdPath) => (
                   <div class="flex items-center justify-between gap-3 min-w-0">
-                    <span class="text-fg-muted">Working directory</span>
-                    <div class="flex min-w-0 flex-1 items-center justify-end gap-1">
+                    <span>Working directory</span>
+                    <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
                       <span
-                        class="min-w-0 truncate font-mono text-2xs text-fg-secondary"
+                        class="min-w-0 truncate font-mono"
                         data-rc-tip={cwdPath()}
                       >
                         {cwdPath()}
@@ -975,23 +1017,23 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               <Show when={detail()?.lastConnectedAt || summary()?.lastConnectedAt}>
                 {(ts) => (
                   <div class="flex items-center justify-between gap-3">
-                    <span class="text-fg-muted">Last connected</span>
-                    <span class="text-fg tabular-nums">{timeAgo(ts())}</span>
+                    <span>Last connected</span>
+                    <span class="tabular-nums">{timeAgo(ts())}</span>
                   </div>
                 )}
               </Show>
               <Show when={typeof detail()?.connectLatencyMs === "number"}>
                 <div class="flex items-center justify-between gap-3">
-                  <span class="text-fg-muted">Handshake latency</span>
-                  <span class="font-mono text-fg tabular-nums">
+                  <span>Handshake latency</span>
+                  <span class="font-mono tabular-nums">
                     {detail()!.connectLatencyMs}ms
                   </span>
                 </div>
               </Show>
               <Show when={detail()?.timeoutSeconds}>
                 <div class="flex items-center justify-between gap-3">
-                  <span class="text-fg-muted">Timeout override</span>
-                  <span class="font-mono text-fg tabular-nums">
+                  <span>Timeout override</span>
+                  <span class="font-mono tabular-nums">
                     {detail()!.timeoutSeconds! < 0 ? "Disabled" : `${detail()!.timeoutSeconds}s`}
                   </span>
                 </div>

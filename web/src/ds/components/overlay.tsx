@@ -138,6 +138,7 @@ export function Drawer(props: DrawerProps) {
               aria-modal="true"
               aria-label={props.label}
               tabIndex={-1}
+              data-state={presence.state()}
               class={`fixed flex flex-col overflow-hidden border border-border bg-surface-raised shadow-floating outline-none touch-pan-y ${position()} ${props.class ?? ""}`}
             >
               <Show when={side() === "bottom"}>

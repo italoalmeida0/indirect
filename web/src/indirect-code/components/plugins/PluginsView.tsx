@@ -167,6 +167,9 @@ export function PluginsView() {
     ui.setPluginsRoute(() => ({ tab }));
   };
 
+  const enabledPluginCount = createMemo(
+    () => p.plugins().filter((item) => p.isPluginEnabled(item)).length,
+  );
   const connectedMcpCount = createMemo(
     () => p.mcps().filter((m) => m.status === "connected").length,
   );
@@ -241,7 +244,7 @@ export function PluginsView() {
   return (
     <div class="rc-inventory flex-1 min-w-0 overflow-y-auto">
       {/* Single 44px sticky header bar resting on a crisp bottom hairline */}
-      <div class="sticky top-0 z-10 border-b border-border-subtle bg-background/95 backdrop-blur-sm">
+      <div class="rc-inventory-topbar-wrap sticky top-0 z-10 border-b border-border-subtle backdrop-blur-sm">
         <div class="rc-inventory-topbar mx-auto flex h-11 w-full max-w-5xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
           <div class="rc-inventory-nav min-w-0 flex-1">
             <Tabs
@@ -260,7 +263,7 @@ export function PluginsView() {
                     <span class="inline-flex items-center gap-1.5">
                       <span>Plugins</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
-                        {p.plugins().length}
+                        {enabledPluginCount()}/{p.plugins().length}
                       </span>
                       <Show when={pluginAttentionCount() > 0}>
                         <span
@@ -338,10 +341,19 @@ export function PluginsView() {
               size="xs"
               disabled={!hostOnline()}
               onClick={handlePrimaryCta}
+              aria-label={primaryCtaLabel()}
               labelKey={primaryCtaLabel()}
+              class="rounded-lg"
             >
               <Iconify icon="lucide:plus" size={12} />
-              <span>{primaryCtaLabel()}</span>
+              <Show
+                when={activeTab() === "skills"}
+                fallback={<span>{primaryCtaLabel()}</span>}
+              >
+                <span>
+                  New<span class="hidden sm:inline"> skill</span>
+                </span>
+              </Show>
             </Button>
           </div>
         </div>
