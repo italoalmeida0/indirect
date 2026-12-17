@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { Alert, Kbd, Spinner } from "../../../ds/components/controls";
+import { Alert, Spinner } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Dialog } from "../../../ds/components/dialog";
 import { TabPanel, Tabs } from "../../../ds/components/tabs";
@@ -10,7 +10,6 @@ import type { PluginsRouteState } from "../../types";
 import { PluginsTab } from "./PluginsTab";
 import { McpServersTab } from "./McpServersTab";
 import { SkillsTab } from "./SkillsTab";
-import { AddPluginsTab } from "./AddPluginsTab";
 import { PluginDetailDrawer } from "./PluginDetailDrawer";
 import { McpServerDetailDrawer } from "./McpServerDetailDrawer";
 import { SkillDetailDrawer } from "./SkillDetailDrawer";
@@ -20,7 +19,6 @@ function PluginFolderPickerModal() {
   const p = usePluginsCtx();
   const [manualPath, setManualPath] = createSignal("");
 
-  // Polish #1: reset typed manual path whenever the folder modal opens or closes.
   createEffect(() => {
     void p.showPluginFolderModal();
     setManualPath("");
@@ -42,7 +40,7 @@ function PluginFolderPickerModal() {
           </span>
           <div class="flex items-center gap-2 shrink-0">
             <Button
-              variant="secondary"
+              variant="ghost"
               size="sm"
               onClick={p.closePluginFolderBrowser}
             >
@@ -112,7 +110,7 @@ function PluginFolderPickerModal() {
           <Alert tone="danger">{p.pluginFolderError()}</Alert>
         </Show>
 
-        <div class="rounded-panel border border-border bg-surface overflow-hidden max-h-72 overflow-y-auto divide-y divide-border-subtle">
+        <div class="rounded-xl border border-border bg-surface overflow-hidden max-h-72 overflow-y-auto divide-y divide-border-subtle">
           <Show
             when={!p.pluginFolderLoading()}
             fallback={
@@ -166,17 +164,11 @@ export function PluginsView() {
   const activeWorkspacePath = () => s.currentProject?.()?.path || s.activeProject?.()?.path || undefined;
 
   const setTab = (tab: PluginsRouteState["tab"]) => {
-    ui.setPluginsRoute((prev) => ({
-      tab,
-      ...(tab === "add" && prev.addKind ? { addKind: prev.addKind } : {}),
-    }));
+    ui.setPluginsRoute(() => ({ tab }));
   };
 
   const connectedMcpCount = createMemo(
     () => p.mcps().filter((m) => m.status === "connected").length,
-  );
-  const enabledPluginCount = createMemo(
-    () => p.plugins().filter((item) => item.enabled).length,
   );
   const visibleSkills = createMemo(() =>
     Object.values(p.skills()).filter(
@@ -196,7 +188,8 @@ export function PluginsView() {
           item.status === "trust_required" ||
           item.status === "reapproval_required" ||
           item.status === "warning" ||
-          item.errorCount > 0 || item.warningCount > 0,
+          item.errorCount > 0 ||
+          item.warningCount > 0,
       ).length,
   );
   const mcpAttentionCount = createMemo(
@@ -211,37 +204,6 @@ export function PluginsView() {
       ).length,
   );
 
-  const summaryLine = createMemo(() => {
-    const totalPlugins = p.plugins().length;
-    const totalMcps = p.mcps().length;
-    const totalSkills = visibleSkills().length;
-    const pluginPart =
-      totalPlugins === 0
-        ? "No plugins installed"
-        : `${enabledPluginCount()} of ${totalPlugins} ${totalPlugins === 1 ? "plugin" : "plugins"} enabled`;
-    const mcpPart =
-      totalMcps === 0
-        ? "No MCP servers"
-        : `${connectedMcpCount()} of ${totalMcps} MCP ${totalMcps === 1 ? "server" : "servers"} connected`;
-    const skillPart =
-      totalSkills === 0
-        ? "No skills"
-        : `${enabledSkillCount()} of ${totalSkills} ${totalSkills === 1 ? "skill" : "skills"} enabled`;
-    return [pluginPart, mcpPart, skillPart];
-  });
-
-  // Review the most urgent issue outside the current inventory. The active
-  // tab already exposes its own status, filters and recovery actions.
-  const review = createMemo(() => {
-    const issues = [
-      { tab: "skills", label: "skill file", count: p.skillErrorCount(), error: p.skillErrorCount() > 0 },
-      { tab: "mcps", label: "MCP server", count: mcpAttentionCount(), error: p.mcps().some((m) => m.status === "error") },
-      { tab: "plugins", label: "plugin", count: pluginAttentionCount(), error: p.plugins().some((pl) => pl.status === "error" || pl.errorCount > 0) },
-    ] as const;
-    const others = issues.filter((item) => item.count && item.tab !== activeTab());
-    return others.find((item) => item.error) ?? others[0];
-  });
-
   const handleRefreshAll = () => {
     if (!hostOnline()) return;
     if (activeTab() === "mcps") {
@@ -254,77 +216,116 @@ export function PluginsView() {
   };
 
   const handlePrimaryCta = () => {
-    if (activeTab() === "skills") {
-      ui.setPluginsRoute({ tab: "add", addKind: "skill" });
+    if (!hostOnline()) return;
+    if (activeTab() === "mcps") {
+      p.openAddMcpModal();
       return;
     }
-    ui.setPluginsRoute({
-      tab: "add",
-      addKind: activeTab() === "mcps" ? "mcp" : "plugin",
-    });
+    if (activeTab() === "skills") {
+      p.openEditSkillModal({ mode: "create" });
+      return;
+    }
+    p.openInstallPluginModal();
   };
 
+  const primaryCtaLabel = () =>
+    activeTab() === "mcps" ? "Add" : activeTab() === "skills" ? "New skill" : "Install";
+
+  const refreshTooltip = () =>
+    activeTab() === "mcps"
+      ? "Refresh MCP servers"
+      : activeTab() === "skills"
+        ? "Refresh skills"
+        : "Refresh plugins";
+
   return (
-    <div class="rc-inventory flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 lg:px-8">
-      <div class="max-w-5xl w-full mx-auto py-4 sm:py-6 space-y-5">
-        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div class="rc-inventory-metrics min-w-0 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-fg-muted tabular-nums">
-            <For each={summaryLine()}>{(metric) => <span>{metric}</span>}</For>
-            <Show when={hostOnline() && review()}>
-              {(issue) => (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAttentionFilterOnly(issue().tab !== "skills");
-                    setTab(issue().tab);
-                  }}
-                  class={`inline-flex items-center gap-1.5 hover:underline cursor-pointer ${issue().error ? "text-danger" : "text-warning"}`}
-                  data-rc-tip={p.attentionLabel()}
-                >
-                  <Iconify icon={issue().error ? "lucide:circle-alert" : "lucide:triangle-alert"} size={13} />
-                  Review {issue().count} {issue().label}{issue().count === 1 ? "" : "s"}
-                </button>
-              )}
-            </Show>
+    <div class="rc-inventory flex-1 min-w-0 overflow-y-auto">
+      {/* Single 44px sticky header bar resting on a crisp bottom hairline */}
+      <div class="sticky top-0 z-10 border-b border-border-subtle bg-background/95 backdrop-blur-sm">
+        <div class="rc-inventory-topbar mx-auto flex h-11 w-full max-w-5xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
+          <div class="rc-inventory-nav min-w-0 flex-1">
+            <Tabs
+              id="rc-plugins-tabs"
+              variant="line"
+              label="Plugins sections"
+              value={activeTab()}
+              onChange={(next) => {
+                setAttentionFilterOnly(false);
+                setTab(next);
+              }}
+              items={[
+                {
+                  value: "plugins" as const,
+                  label: (
+                    <span class="inline-flex items-center gap-1.5">
+                      <span>Plugins</span>
+                      <span class="text-2xs text-fg-muted tabular-nums">
+                        {p.plugins().length}
+                      </span>
+                      <Show when={pluginAttentionCount() > 0}>
+                        <span
+                          aria-hidden="true"
+                          class={`size-1.5 rounded-full ${
+                            p.plugins().some((x) => x.status === "error" || x.errorCount > 0)
+                              ? "bg-danger"
+                              : "bg-warning"
+                          }`}
+                        />
+                      </Show>
+                    </span>
+                  ),
+                },
+                {
+                  value: "mcps" as const,
+                  label: (
+                    <span class="inline-flex items-center gap-1.5">
+                      <span>MCP</span>
+                      <span class="text-2xs text-fg-muted tabular-nums">
+                        {connectedMcpCount()}/{p.mcps().length}
+                      </span>
+                      <Show when={mcpAttentionCount() > 0}>
+                        <span
+                          aria-hidden="true"
+                          class={`size-1.5 rounded-full ${
+                            p.mcps().some((x) => x.status === "error")
+                              ? "bg-danger"
+                              : "bg-warning"
+                          }`}
+                        />
+                      </Show>
+                    </span>
+                  ),
+                },
+                {
+                  value: "skills" as const,
+                  label: (
+                    <span class="inline-flex items-center gap-1.5">
+                      <span>Skills</span>
+                      <span class="text-2xs text-fg-muted tabular-nums">
+                        {enabledSkillCount()}/{visibleSkills().length}
+                      </span>
+                      <Show when={p.skillErrorCount() > 0}>
+                        <span
+                          aria-hidden="true"
+                          class="size-1.5 rounded-full bg-danger"
+                        />
+                      </Show>
+                    </span>
+                  ),
+                },
+              ]}
+            />
           </div>
-          <div class="ml-auto flex items-center gap-1.5 shrink-0">
-            <Show when={activeTab() !== "add"}>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!hostOnline()}
-                onClick={handlePrimaryCta}
-              >
-                <Iconify icon="lucide:plus" size={13} />
-                <span>
-                  {activeTab() === "mcps"
-                    ? "Add server"
-                    : activeTab() === "skills"
-                      ? "Create skill"
-                      : "Install plugin"}
-                </span>
-              </Button>
-            </Show>
+
+          <div class="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               ref={press}
               disabled={!hostOnline() || p.refreshingAll()}
               onClick={handleRefreshAll}
-              class="ui-icon-button rounded-lg text-fg-muted hover:text-fg disabled:opacity-45"
-              data-rc-tip={
-                activeTab() === "mcps"
-                  ? "Refresh all MCP servers"
-                  : activeTab() === "skills"
-                    ? "Refresh skills"
-                    : "Refresh plugins"
-              }
-              aria-label={
-                activeTab() === "mcps"
-                  ? "Refresh all MCP servers"
-                  : activeTab() === "skills"
-                    ? "Refresh skills"
-                    : "Refresh plugins"
-              }
+              class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
+              data-rc-tip={refreshTooltip()}
+              aria-label="Refresh"
             >
               <Iconify
                 icon="lucide:refresh-cw"
@@ -332,121 +333,44 @@ export function PluginsView() {
                 class={p.refreshingAll() ? "animate-spin" : ""}
               />
             </button>
-            <button
-              type="button"
-              ref={press}
-              onClick={() => ui.setPluginsView(false)}
-              class="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer shrink-0"
-              data-rc-tip="Back to chat"
-              aria-label="Back to chat"
+            <Button
+              variant="primary"
+              size="xs"
+              disabled={!hostOnline()}
+              onClick={handlePrimaryCta}
+              labelKey={primaryCtaLabel()}
             >
-              <span>Back to chat</span>
-              <Kbd class="hidden sm:inline-flex">Esc</Kbd>
-            </button>
+              <Iconify icon="lucide:plus" size={12} />
+              <span>{primaryCtaLabel()}</span>
+            </Button>
           </div>
         </div>
+      </div>
 
-        {/* Host unavailable banner */}
+      {/* Main inventory body */}
+      <div class="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6 lg:px-8 space-y-5">
         <Show when={!hostOnline()}>
-          <Alert
-            tone="warning"
-            title={
-              hostStatus() === "updating"
-                ? "Host is updating"
-                : "Host is offline"
-            }
+          <div
+            role="status"
+            class="flex items-center gap-2.5 rounded-xl border border-border-subtle bg-surface-subtle/50 px-3.5 py-2.5 text-xs text-fg-secondary"
           >
-            <span class="text-xs">
-              Showing cached inventory for {h.activeHost?.()?.name || "this host"}. Reconnect to install, toggle, or authenticate plugins and MCP servers.
+            <span class="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+            <span class="min-w-0">
+              <span class="font-medium text-fg">
+                {hostStatus() === "updating" ? "Host is updating" : "Host is offline"}
+              </span>
+              {" — showing cached inventory for "}
+              {h.activeHost?.()?.name || "this host"}.
             </span>
-          </Alert>
+          </div>
         </Show>
-
-        <div class="rc-inventory-nav">
-          <Tabs
-            id="rc-plugins-tabs"
-            variant="line"
-            label="Plugins sections"
-            value={activeTab()}
-            onChange={(next) => {
-              setAttentionFilterOnly(false);
-              setTab(next);
-            }}
-            items={[
-              {
-                value: "plugins" as const,
-                icon: "lucide:puzzle",
-                label: (
-                  <span class="inline-flex items-center gap-1.5">
-                    <span class="sr-only">Installed plugins</span>
-                    <span aria-hidden="true" class="rc-inventory-long">Installed plugins</span>
-                    <span aria-hidden="true" class="rc-inventory-short">Plugins</span>
-                    <span class="text-2xs text-fg-muted tabular-nums">
-                      {p.plugins().length}
-                    </span>
-                    <Show when={pluginAttentionCount() > 0}>
-                      <span
-                        aria-hidden="true"
-                        class={`h-1.5 w-1.5 rounded-full ${p.plugins().some((x) => x.status === "error" || x.errorCount > 0) ? "bg-danger" : "bg-warning"}`}
-                      />
-                    </Show>
-                  </span>
-                ),
-              },
-              {
-                value: "mcps" as const,
-                icon: "lucide:plug",
-                label: (
-                  <span class="inline-flex items-center gap-1.5">
-                    <span class="sr-only">MCP servers</span>
-                    <span aria-hidden="true">MCP<span class="rc-inventory-long"> servers</span></span>
-                    <span class="text-2xs text-fg-muted tabular-nums">
-                      {connectedMcpCount()}/{p.mcps().length}
-                    </span>
-                    <Show when={mcpAttentionCount() > 0}>
-                      <span
-                        aria-hidden="true"
-                        class={`h-1.5 w-1.5 rounded-full ${p.mcps().some((x) => x.status === "error") ? "bg-danger" : "bg-warning"}`}
-                      />
-                    </Show>
-                  </span>
-                ),
-              },
-              {
-                value: "skills" as const,
-                icon: "lucide:sparkles",
-                label: (
-                  <span class="inline-flex items-center gap-1.5">
-                    <span>Skills</span>
-                    <span class="text-2xs text-fg-muted tabular-nums">
-                      {enabledSkillCount()}/{visibleSkills().length}
-                    </span>
-                    <Show when={p.skillErrorCount() > 0}>
-                      <span
-                        aria-hidden="true"
-                        class="h-1.5 w-1.5 rounded-full bg-danger"
-                      />
-                    </Show>
-                  </span>
-                ),
-              },
-              {
-                value: "add" as const,
-                icon: "lucide:plus",
-                label: <span>Add</span>,
-              },
-            ]}
-          />
-        </div>
 
         <TabPanel id="rc-plugins-tabs" value="plugins" active={activeTab()}>
           <PluginsTab
             hostOnline={hostOnline}
             attentionOnly={attentionFilterOnly}
             setAttentionOnly={setAttentionFilterOnly}
-            onGoInstall={() =>
-              ui.setPluginsRoute((prev) => ({ ...prev, tab: "add", addKind: "plugin" }))
-            }
+            onGoInstall={() => p.openInstallPluginModal()}
           />
         </TabPanel>
 
@@ -454,23 +378,15 @@ export function PluginsView() {
           <McpServersTab
             reviewIssues={attentionFilterOnly()}
             hostOnline={hostOnline}
-            onGoAddServer={() =>
-              ui.setPluginsRoute((prev) => ({ ...prev, tab: "add", addKind: "mcp" }))
-            }
+            onGoAddServer={() => p.openAddMcpModal()}
           />
         </TabPanel>
 
         <TabPanel id="rc-plugins-tabs" value="skills" active={activeTab()}>
           <SkillsTab
             hostOnline={hostOnline}
-            onGoCreate={() =>
-              ui.setPluginsRoute((prev) => ({ ...prev, tab: "add", addKind: "skill" }))
-            }
+            onGoCreate={() => p.openEditSkillModal({ mode: "create" })}
           />
-        </TabPanel>
-
-        <TabPanel id="rc-plugins-tabs" value="add" active={activeTab()}>
-          <AddPluginsTab hostOnline={hostOnline} />
         </TabPanel>
       </div>
 

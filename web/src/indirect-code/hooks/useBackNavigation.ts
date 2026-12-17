@@ -47,6 +47,7 @@ export interface NavProjectionState {
   showNewProjectModal: boolean;
   folderNavDepth: number;
   showPairModal: boolean;
+  showInstallPluginModal?: boolean;
   showEditMcpModal?: boolean;
   showEditSkillModal?: boolean;
   showPluginFolderModal?: boolean;
@@ -94,6 +95,7 @@ export interface NavLayerActions {
   closeNewProjectModal: () => void;
   stepBackNewProjectFolder: () => void;
   closePairModal: () => void;
+  closeInstallPluginModal?: () => void;
   closeEditMcpModal?: () => void;
   closeEditSkillModal?: () => void;
   closePluginFolderModal?: () => void;
@@ -283,6 +285,12 @@ export function projectNavLayers(
     stack.push({
       key: "modal:pair",
       pop: () => actions.closePairModal(),
+    });
+  }
+  if (state.showInstallPluginModal && actions.closeInstallPluginModal) {
+    stack.push({
+      key: "modal:install-plugin",
+      pop: () => actions.closeInstallPluginModal!(),
     });
   }
   if (state.showEditMcpModal && actions.closeEditMcpModal) {

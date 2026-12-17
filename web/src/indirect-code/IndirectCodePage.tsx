@@ -37,6 +37,7 @@ import { closeTopFullscreenWidget, hasFullscreenWidget } from "./components/gene
 import { createBackNavigation } from "./hooks/useBackNavigation";
 import { sharedBlobUrlCache } from "./utils/blobUrlCache";
 import { SettingsModal } from "./modals/SettingsModal";
+import { InstallPluginModal } from "./modals/InstallPluginModal";
 import { EditMcpServerModal } from "./modals/EditMcpServerModal";
 import { EditSkillModal } from "./modals/EditSkillModal";
 import {
@@ -668,19 +669,15 @@ export default function IndirectCodePage() {
   function openPluginsView(route?: Partial<PluginsRouteState>) {
     closeMenus();
     setPluginsRoute((prev) => {
-      const nextTab =
+      const nextTab: PluginsRouteState["tab"] =
         route?.tab ??
         (route?.mcpServerId
           ? "mcps"
           : route?.skillName || route?.skillStem
             ? "skills"
-            : route?.addKind
-              ? "add"
-              : prev.tab);
-      const nextAddKind = route?.addKind ?? (nextTab === "add" ? prev.addKind : undefined);
+            : prev.tab);
       return {
         tab: nextTab,
-        ...(nextAddKind !== undefined ? { addKind: nextAddKind } : {}),
         ...(route?.pluginDir !== undefined ? { pluginDir: route.pluginDir } : {}),
         ...(route?.pluginScope !== undefined ? { pluginScope: route.pluginScope } : {}),
         ...(route?.pluginWorkspacePath !== undefined ? { pluginWorkspacePath: route.pluginWorkspacePath } : {}),
@@ -694,10 +691,7 @@ export default function IndirectCodePage() {
     setMainView("plugins");
   }
   function closePluginsDetail() {
-    setPluginsRoute((prev) => ({
-      tab: prev.tab,
-      ...(prev.addKind ? { addKind: prev.addKind } : {}),
-    }));
+    setPluginsRoute((prev) => ({ tab: prev.tab }));
   }
   function stepBackPluginMcp() {
     const back = pluginsRoute().backToPlugin;
@@ -707,7 +701,6 @@ export default function IndirectCodePage() {
     }
     setPluginsRoute((prev) => ({
       tab: prev.tab,
-      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: back.dir,
       pluginTab: prev.mcpServerId ? "mcps" : "skills",
       pluginScope: back.scope,
@@ -1742,7 +1735,7 @@ export default function IndirectCodePage() {
         if (params.get("view") === "plugins") {
           const tabParam = params.get("tab");
           const tab: PluginsRouteState["tab"] =
-            tabParam === "mcps" || tabParam === "add" ? tabParam : "plugins";
+            tabParam === "mcps" || tabParam === "skills" ? tabParam : "plugins";
           const serverId = params.get("server") || undefined;
           const pluginDir = params.get("plugin") || undefined;
           const scopeParam = params.get("scope");
@@ -1862,6 +1855,17 @@ export default function IndirectCodePage() {
           return;
         }
         if (pluginsView()) {
+          const active = document.activeElement as HTMLElement | null;
+          if (
+            active &&
+            (active.tagName === "INPUT" ||
+              active.tagName === "TEXTAREA" ||
+              active.tagName === "SELECT" ||
+              active.isContentEditable)
+          ) {
+            active.blur();
+            return;
+          }
           e.preventDefault();
           if (pluginsMcpDrillOpen()) stepBackPluginMcp();
           else if (pluginsDetailOpen()) closePluginsDetail();
@@ -2110,7 +2114,8 @@ export default function IndirectCodePage() {
       showNewProjectModal: projects.showNewProjectModal(),
       folderNavDepth: projects.folderNavStack().length,
       showPairModal: modals.showPairModal(),
-      showEditMcpModal: plugins.editingMcpServer() !== null,
+      showInstallPluginModal: plugins.showInstallPluginModal(),
+      showEditMcpModal: plugins.mcpModal() !== null,
       showEditSkillModal: plugins.editingSkill() !== null,
       showPluginFolderModal: plugins.showPluginFolderModal(),
       hasPreviewFile: review.previewFile() !== null,
@@ -2176,6 +2181,7 @@ export default function IndirectCodePage() {
         projects.stepBackFolder();
       },
       closePairModal: () => modals.setShowPairModal(false),
+      closeInstallPluginModal: () => plugins.closeInstallPluginModal(),
       closeEditMcpModal: () => plugins.closeEditMcpModal(),
       closeEditSkillModal: () => plugins.closeEditSkillModal(),
       closePluginFolderModal: () => plugins.closePluginFolderBrowser(),
@@ -2377,6 +2383,7 @@ export default function IndirectCodePage() {
       <ConfirmModal />
       <PairModal />
       <SettingsModal />
+      <InstallPluginModal />
       <EditMcpServerModal />
       <EditSkillModal />
       <UpdateFreezeOverlay />

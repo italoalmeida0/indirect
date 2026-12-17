@@ -26,9 +26,11 @@ export function EditSkillModal() {
     validateDisabled: true,
     onValidate: () => {},
   });
+  const [lastTarget, setLastTarget] = createSignal<SkillEditTarget | null>(null);
   let activeSeq = 0;
 
   const target = () => p.editingSkill();
+  const displayTarget = () => target() ?? lastTarget();
   const hostOnline = () => h.activeHost?.()?.status === "online" && h.wsOpen();
 
   const loadTargetDetail = async (t: SkillEditTarget) => {
@@ -73,32 +75,28 @@ export function EditSkillModal() {
     const t = target();
     if (!t) {
       activeSeq++;
-      batch(() => {
-        setFetchState("idle");
-        setFetchError("");
-        setLoadedDetail(null);
-      });
       return;
     }
+    setLastTarget(t);
     void loadTargetDetail(t);
   });
 
   const dialogTitle = () => {
-    const t = target();
+    const t = displayTarget();
     if (!t) return "Skill";
-    if (t.mode === "create") return "Create skill";
-    if (t.mode === "duplicate") return `Customize copy of ${t.name || t.stem || "skill"}`;
-    if (t.mode === "fix") return `Fix skill: ${t.stem || t.name || "broken file"}`;
-    return `Edit skill: ${t.name || t.stem || ""}`;
+    if (t.mode === "create") return "New skill";
+    if (t.mode === "duplicate") return `Duplicate ${t.name || t.stem || "skill"}`;
+    if (t.mode === "fix") return `Fix ${t.stem || t.name || "skill"}`;
+    return `Edit ${t.name || t.stem || "skill"}`;
   };
 
   const dialogDescription = () => {
-    const t = target();
+    const t = displayTarget();
     if (!t) return "";
-    if (t.mode === "create") return "Save a JavaScript module in the skills folder on this host.";
-    if (t.mode === "duplicate") return "The copy is an independent custom skill. You can edit, disable, or delete it.";
-    if (t.mode === "fix") return "Correct the module and check it in QuickJS before saving.";
-    return "Changes apply the next time this skill is used.";
+    if (t.mode === "create") return "Create a custom base mode or add-on skill in JavaScript.";
+    if (t.mode === "duplicate") return "Creates an independent custom skill you can edit, toggle, or delete.";
+    if (t.mode === "fix") return "Fix the module and validate in QuickJS before saving.";
+    return "Changes apply on the next turn this skill is used.";
   };
 
   return (
@@ -126,8 +124,7 @@ export function EditSkillModal() {
               disabled={actionState().validateDisabled}
               onClick={() => actionState().onValidate()}
             >
-              <Iconify icon="lucide:check-circle" size={13} />
-              <span>Validate</span>
+              Validate
             </Button>
             <Button
               type="submit"
@@ -137,11 +134,9 @@ export function EditSkillModal() {
               loading={actionState().submitting}
               disabled={actionState().saveDisabled}
             >
-              <span>
-                {target()?.mode === "create" || target()?.mode === "duplicate"
-                  ? "Create skill"
-                  : "Save skill"}
-              </span>
+              {displayTarget()?.mode === "create" || displayTarget()?.mode === "duplicate"
+                ? "Create skill"
+                : "Save skill"}
             </Button>
           </div>
         ) : undefined
@@ -157,32 +152,34 @@ export function EditSkillModal() {
         }
       >
         <Show
-          when={fetchState() === "ready" && target()}
+          when={fetchState() === "ready" && displayTarget()}
           fallback={
-            <div class="space-y-3 py-2">
-              <Alert tone="danger" title="Could not load skill">
-                <span class="text-xs">
-                  {fetchError() || "Skill source could not be retrieved from the host."}
-                </span>
-              </Alert>
-              <div class="flex items-center justify-end gap-2">
-                <Button variant="secondary" size="sm" onClick={p.closeEditSkillModal}>
-                  Close
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={!hostOnline() || !target()}
-                  onClick={() => {
-                    const t = target();
-                    if (t) void loadTargetDetail(t);
-                  }}
-                >
-                  <Iconify icon="lucide:refresh-cw" size={13} />
-                  <span>Retry</span>
-                </Button>
+            <Show when={fetchState() === "error"}>
+              <div class="space-y-3 py-2">
+                <Alert tone="danger" title="Could not load skill">
+                  <span class="text-xs">
+                    {fetchError() || "Skill source could not be retrieved from the host."}
+                  </span>
+                </Alert>
+                <div class="flex items-center justify-end gap-2">
+                  <Button variant="secondary" size="sm" onClick={p.closeEditSkillModal}>
+                    Close
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={!hostOnline() || !target()}
+                    onClick={() => {
+                      const t = target();
+                      if (t) void loadTargetDetail(t);
+                    }}
+                  >
+                    <Iconify icon="lucide:refresh-cw" size={13} />
+                    <span>Retry</span>
+                  </Button>
+                </div>
               </div>
-            </div>
+            </Show>
           }
         >
           {(t) => (

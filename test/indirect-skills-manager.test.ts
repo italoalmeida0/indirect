@@ -29,6 +29,10 @@ const {
 
 const { createPlugins } = await import("../web/src/indirect-code/hooks/usePlugins");
 const { notifiesOnTurnEnd } = await import("../web/src/indirect-code/hooks/useTurnNotify");
+const {
+  formatCompactError,
+  formatCompactSkillError,
+} = await import("../web/src/indirect-code/components/plugins/pluginHelpers");
 
 const ROOT = path.join(import.meta.dir, "..");
 const readWeb = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -90,13 +94,18 @@ describe("skillIcons (offline CSP-safe icon catalog & resolution)", () => {
 
     // Also verify every lucide:* literal across the Skills Manager & composer UI files resolves non-hidden
     const uiFiles = [
+      "web/src/indirect-code/components/plugins/Inventory.tsx",
+      "web/src/indirect-code/components/plugins/PluginsTab.tsx",
+      "web/src/indirect-code/components/plugins/McpServersTab.tsx",
+      "web/src/indirect-code/components/plugins/McpServerDetailDrawer.tsx",
       "web/src/indirect-code/components/plugins/SkillsTab.tsx",
       "web/src/indirect-code/components/plugins/SkillDetailDrawer.tsx",
       "web/src/indirect-code/components/plugins/SkillEditorForm.tsx",
       "web/src/indirect-code/components/plugins/SkillIconPicker.tsx",
       "web/src/indirect-code/components/plugins/PluginDetailDrawer.tsx",
       "web/src/indirect-code/components/plugins/PluginsView.tsx",
-      "web/src/indirect-code/components/plugins/AddPluginsTab.tsx",
+      "web/src/indirect-code/modals/InstallPluginModal.tsx",
+      "web/src/indirect-code/modals/EditMcpServerModal.tsx",
       "web/src/indirect-code/modals/EditSkillModal.tsx",
       "web/src/indirect-code/components/SkillIcon.tsx",
       "web/src/indirect-code/components/composer/ToolbarContext.tsx",
@@ -710,31 +719,61 @@ describe("multi-host turn notifications (notifiesOnTurnEnd threads hostId)", () 
   });
 });
 
+describe("Compact error formatting for MCP & Skill inventory rows", () => {
+  test("formatCompactError turns verbose Go transport errors into calm readable summaries", () => {
+    expect(
+      formatCompactError(
+        'mcp http initialize: Post "https://api.example.com/mcp": lookup api.example.com: no such host',
+      ),
+    ).toBe("Cannot reach api.example.com — host not found");
+    expect(
+      formatCompactError('Post "https://vault.local/mcp": dial tcp 127.0.0.1:8080: connection refused'),
+    ).toBe("Cannot connect to vault.local — connection refused");
+    expect(formatCompactError('exec: "uvx": executable file not found in $PATH')).toBe(
+      'Command "uvx" not found',
+    );
+  });
+
+  test("formatCompactSkillError strips redundant filename prefixes and highlights line:col", () => {
+    expect(
+      formatCompactSkillError(
+        "skill broken_demo.js: skills/broken_demo.js: at skills/broken_demo.js:5:1: unexpected token in expression",
+        "skills/broken_demo.js",
+      ),
+    ).toBe("Line 5:1 · unexpected token in expression");
+    expect(
+      formatCompactSkillError("Unexpected token at skills/broken.js:12:4", "skills/broken.js"),
+    ).toBe("Line 12:4 · Unexpected token");
+  });
+});
+
 describe("Skills Manager UI architectural invariants", () => {
   const skillsTab = readWeb("web/src/indirect-code/components/plugins/SkillsTab.tsx");
   const skillDetail = readWeb("web/src/indirect-code/components/plugins/SkillDetailDrawer.tsx");
   const pluginDetail = readWeb("web/src/indirect-code/components/plugins/PluginDetailDrawer.tsx");
   const pluginsView = readWeb("web/src/indirect-code/components/plugins/PluginsView.tsx");
   const editModal = readWeb("web/src/indirect-code/modals/EditSkillModal.tsx");
-  const addTab = readWeb("web/src/indirect-code/components/plugins/AddPluginsTab.tsx");
+  const installModal = readWeb("web/src/indirect-code/modals/InstallPluginModal.tsx");
+  const editMcpModal = readWeb("web/src/indirect-code/modals/EditMcpServerModal.tsx");
   const editorForm = readWeb("web/src/indirect-code/components/plugins/SkillEditorForm.tsx");
   const sessionsStore = readWeb("web/src/indirect-code/store/sessions.ts");
 
-  test("SkillsTab organizes Custom, From plugins (grouped per plugin), and immutable Built-in sections", () => {
-    expect(skillsTab).toContain("Custom skills");
+  test("SkillsTab organizes Custom (with inline broken file rows), From plugins, and immutable Built-in sections", () => {
+    expect(skillsTab).toContain('data-skills-section="custom"');
     expect(skillsTab).toContain("From plugins");
-    expect(skillsTab).toContain("Core · Always enabled");
-    expect(skillsTab).toContain("Plugin disabled — skills are inactive");
+    expect(skillsTab).toContain("Always enabled");
+    expect(skillsTab).toContain("Plugin disabled");
     expect(skillsTab).toContain("Enable all");
     expect(skillsTab).toContain("Disable all");
-    expect(skillsTab).toContain("Fix code");
+    expect(skillsTab).toContain("data-skill-file-error");
     // Bulk toggles evaluate over allToggleableSkills (unfiltered) and exclude workspace plugins
     expect(skillsTab).toContain("group.allToggleableSkills");
     expect(skillsTab).toContain('group.scope !== "workspace"');
     // Built-in section has zero switches and zero Edit/Delete buttons — only Duplicate
-    const builtinSection = skillsTab.slice(skillsTab.indexOf("Core · Always enabled"));
+    const builtinSection = skillsTab.slice(skillsTab.indexOf('data-skills-section="builtin"'));
     expect(builtinSection).not.toContain("<Switch");
     expect(builtinSection).not.toContain("<ConfirmButton");
+    expect(builtinSection).not.toContain("<RowConfirmDelete");
     expect(builtinSection).toContain("Duplicate");
   });
 
@@ -768,21 +807,25 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(sessionsStore).toContain('if (rawSource === "plugin") continue;');
   });
 
-  test("PluginsView wires Skills tab, contextual + Create skill button, and SkillDetailDrawer; EditSkillModal avoids data-usal", () => {
+  test("PluginsView uses a 3-tab topbar with contextual modal triggers (Install / Add / New skill) and no data-usal on modals", () => {
+    expect(pluginsView).toContain('value: "plugins"');
+    expect(pluginsView).toContain('value: "mcps"');
     expect(pluginsView).toContain('value: "skills"');
-    expect(pluginsView).toContain("Create skill");
+    expect(pluginsView).not.toContain("Back to chat");
+    expect(pluginsView).not.toContain('value: "add"');
+    expect(pluginsView).toContain("New skill");
     expect(pluginsView).toContain("<SkillsTab");
     expect(pluginsView).toContain("<SkillDetailDrawer");
     expect(editModal).not.toContain("data-usal");
-    expect(addTab).toContain('value: "skill"');
+    expect(installModal).not.toContain("data-usal");
+    expect(editMcpModal).not.toContain("data-usal");
   });
 
-  test("SkillsTab uses non-hidden circle-alert icon, stacks file errors vertically on mobile, and uses compact empty banner when sourceFilter is all", () => {
+  test("SkillsTab uses non-hidden circle-alert icon, renders broken files inline, and avoids empty Custom box when sourceFilter is all", () => {
     expect(skillsTab).not.toContain("lucide:file-warning");
     expect(skillsTab).toContain("lucide:circle-alert");
-    expect(skillsTab).toContain("flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5");
-    expect(skillsTab).toContain('data-skills-custom-empty="compact"');
-    expect(skillsTab).toContain('when={sourceFilter() === "all"}');
+    expect(skillsTab).not.toContain('data-skills-custom-empty="compact"');
+    expect(skillsTab).toContain('sourceFilter() === "all" && hasCustomRows()');
   });
 
   test("ConfirmButton guards synchronous focusout during idle->confirm unmount so Chrome clicks open confirm phase", () => {

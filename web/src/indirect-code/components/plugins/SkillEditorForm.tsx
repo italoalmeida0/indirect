@@ -7,7 +7,6 @@ import { SegmentedControl } from "../../../ds/components/segmented";
 import { CopyButton } from "../../../ds/components/tabs";
 import { usePluginsCtx } from "../../ctx";
 import type { SkillDetail, SkillValidationResult } from "../../types";
-import { SkillIcon } from "../SkillIcon";
 import { SkillIconPicker } from "./SkillIconPicker";
 import { revealFormResult } from "./Inventory";
 import {
@@ -693,29 +692,53 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             </Show>
           </div>
 
-          {/* Preset toggles */}
-          <div class="flex items-center gap-x-5 gap-y-2 flex-wrap py-1">
-            <Switch
-              checked={form().readOnlyPreset}
-              disabled={!props.hostOnline() || submitting()}
-              label={<span class="text-xs text-fg-secondary">Read-only preset (deny write &amp; edit)</span>}
-              onChange={(checked) => updateForm({ readOnlyPreset: checked })}
-            />
-            <Show when={form().base}>
+          {/* Preset options as clean aligned toggle rows */}
+          <div class="rounded-xl border border-border-subtle bg-surface-subtle/40 divide-y divide-border-subtle overflow-hidden">
+            <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <div class="min-w-0">
+                <span class="block text-xs font-medium text-fg">Read-only</span>
+                <span class="block text-2xs text-fg-muted">
+                  Deny write and edit tools while this skill is active.
+                </span>
+              </div>
               <Switch
-                checked={form().silentNotify}
+                checked={form().readOnlyPreset}
                 disabled={!props.hostOnline() || submitting()}
-                label={<span class="text-xs text-fg-secondary">Silent turn-end notifications</span>}
-                onChange={(checked) => updateForm({ silentNotify: checked })}
+                ariaLabel="Read-only preset (deny write and edit)"
+                onChange={(checked) => updateForm({ readOnlyPreset: checked })}
               />
+            </div>
+            <Show when={form().base}>
+              <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div class="min-w-0">
+                  <span class="block text-xs font-medium text-fg">Silent notifications</span>
+                  <span class="block text-2xs text-fg-muted">
+                    Skip turn-end notifications in conversations using this mode.
+                  </span>
+                </div>
+                <Switch
+                  checked={form().silentNotify}
+                  disabled={!props.hostOnline() || submitting()}
+                  ariaLabel="Silent turn-end notifications"
+                  onChange={(checked) => updateForm({ silentNotify: checked })}
+                />
+              </div>
             </Show>
             <Show when={Boolean(form().templateStem)}>
-              <Switch
-                checked={form().appendBaseBody}
-                disabled={!props.hostOnline() || submitting()}
-                label={<span class="text-xs text-fg-secondary">Append base instructions</span>}
-                onChange={(checked) => updateForm({ appendBaseBody: checked })}
-              />
+              <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div class="min-w-0">
+                  <span class="block text-xs font-medium text-fg">Append base instructions</span>
+                  <span class="block text-2xs text-fg-muted">
+                    Keep the imported template&apos;s prompt body before yours.
+                  </span>
+                </div>
+                <Switch
+                  checked={form().appendBaseBody}
+                  disabled={!props.hostOnline() || submitting()}
+                  ariaLabel="Append base instructions"
+                  onChange={(checked) => updateForm({ appendBaseBody: checked })}
+                />
+              </div>
             </Show>
           </div>
 
@@ -826,55 +849,67 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
         </div>
       </Show>
 
-      {/* Live QuickJS Validation results */}
+      {/* Compact 1-line QuickJS validation status bar */}
       <Show when={validation()}>
         {(res) => (
           <Show
             when={res().ok && res().skill}
             fallback={
-              <div ref={revealFormResult}>
-                <Alert tone="danger" title="QuickJS validation failed">
-                  <ul class="mt-1 space-y-1 font-mono text-2xs">
+              <div
+                ref={revealFormResult}
+                role="alert"
+                class="rounded-lg border border-danger/35 bg-surface-subtle/60 px-3 py-2 text-xs space-y-1 [overflow-wrap:anywhere]"
+              >
+                <div class="flex items-center gap-2 text-danger">
+                  <Iconify icon="lucide:circle-alert" size={14} class="shrink-0" />
+                  <span class="font-medium">Validation failed</span>
+                  <Show when={res().errors.length === 1}>
+                    <span class="min-w-0 flex-1 truncate font-mono text-2xs text-fg-secondary" data-rc-tip={res().errors[0]}>
+                      · {res().errors[0]}
+                    </span>
+                  </Show>
+                </div>
+                <Show when={res().errors.length !== 1}>
+                  <ul class="pl-5.5 space-y-0.5 font-mono text-2xs text-fg-secondary">
                     <For each={res().errors.length > 0 ? res().errors : ["Skill module failed validation."]}>
-                      {(err) => <li class="[overflow-wrap:anywhere]">{err}</li>}
+                      {(err) => <li>{err}</li>}
                     </For>
                   </ul>
-                </Alert>
+                </Show>
               </div>
             }
           >
             {(sk) => (
-              <div ref={revealFormResult} role="status" class="space-y-2 border-t border-border-subtle pt-3 [overflow-wrap:anywhere]">
-                <div class="flex items-center gap-1.5 text-xs font-medium text-success">
-                  <Iconify icon="lucide:check-circle" size={14} />
-                  <span>Valid skill module</span>
-                </div>
-                <div class="space-y-1.5 text-xs">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="inline-flex items-center text-fg-muted">
-                      <SkillIcon icon={sk().icon} isBase={sk().base} size={13} />
-                    </span>
-                    <span class="font-medium text-fg">
+              <div
+                ref={revealFormResult}
+                role="status"
+                class="rounded-lg border border-success/35 bg-surface-subtle/60 px-3 py-2 text-xs space-y-1 [overflow-wrap:anywhere]"
+              >
+                <div class="flex items-center justify-between gap-2 min-w-0">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <Iconify icon="lucide:circle-check" size={14} class="shrink-0 text-success" />
+                    <span class="font-medium text-fg truncate">
                       {formatSkillLabel(sk().name, sk(), sk().base)}
                     </span>
-                    <span class="text-fg-secondary">
-                      {[sk().base ? "Base skill" : "Add-on", sk().mode && (sk().mode === "talk" ? "Talk" : "Agentic"), sk().usable].filter(Boolean).join(" · ")}
+                    <span class="text-2xs text-fg-muted truncate">
+                      {[
+                        sk().base ? "Base" : "Add-on",
+                        sk().mode && (sk().mode === "talk" ? "Talk" : "Agentic"),
+                        sk().permissions && Object.keys(sk().permissions!).length > 0
+                          ? `${Object.keys(sk().permissions!).length} ${Object.keys(sk().permissions!).length === 1 ? "permission" : "permissions"}`
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </span>
-                    <Show when={sk().permissions && Object.keys(sk().permissions!).length > 0}>
-                      <span class="text-2xs text-fg-muted tabular-nums">
-                        {Object.keys(sk().permissions!).length} tool permission{Object.keys(sk().permissions!).length === 1 ? "" : "s"}
-                      </span>
-                    </Show>
                   </div>
-                  <Show when={sk().description}>
-                    <p class="text-2xs text-fg-secondary">{sk().description}</p>
-                  </Show>
-                  <Show when={res().warnings.length > 0}>
-                    <ul class="space-y-0.5 text-2xs text-warning">
-                      <For each={res().warnings}>{(w) => <li>{w}</li>}</For>
-                    </ul>
-                  </Show>
+                  <span class="text-2xs text-success shrink-0">Valid</span>
                 </div>
+                <Show when={res().warnings.length > 0}>
+                  <p class="pl-5.5 text-2xs text-warning truncate" data-rc-tip={res().warnings.join("\n")}>
+                    {res().warnings.join(" · ")}
+                  </p>
+                </Show>
               </div>
             )}
           </Show>
@@ -883,16 +918,22 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
 
       {/* Save errors */}
       <Show when={saveErrors().length > 0}>
-        <div ref={revealFormResult}>
-          <Alert tone="danger" title="Could not save skill">
-            <ul class="mt-1 space-y-1 font-mono text-2xs">
-              <For each={saveErrors()}>{(err) => <li class="[overflow-wrap:anywhere]">{err}</li>}</For>
-            </ul>
-          </Alert>
+        <div
+          ref={revealFormResult}
+          role="alert"
+          class="rounded-lg border border-danger/35 bg-surface-subtle/60 px-3 py-2 text-xs space-y-1 [overflow-wrap:anywhere]"
+        >
+          <div class="flex items-center gap-2 text-danger">
+            <Iconify icon="lucide:circle-alert" size={14} class="shrink-0" />
+            <span class="font-medium">Could not save skill</span>
+          </div>
+          <ul class="pl-5.5 space-y-0.5 font-mono text-2xs text-fg-secondary">
+            <For each={saveErrors()}>{(err) => <li>{err}</li>}</For>
+          </ul>
         </div>
       </Show>
 
-      {/* Inline footer actions (when rendered directly inside AddPluginsTab) */}
+      {/* Inline footer actions (fallback when rendered standalone) */}
       <Show when={!props.hideActions}>
         <div class="rc-inventory-footer flex flex-wrap items-center justify-end gap-2">
           <Show when={props.onCancel}>
