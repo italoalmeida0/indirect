@@ -876,6 +876,55 @@ export function parseImageReadDetails(input: {
   };
 }
 
+/**
+ * Extracts the latest status label from a streamed `tool_progress` buffer for
+ * `read` calls (e.g. native PDF ingestion). `EvToolProgress` concatenates
+ * chunks directly (`"PDF · rendering 1/48PDF · transcribing 13-18/48"`), so
+ * slice from the final `PDF · ` marker when present and otherwise fall back to
+ * the last non-empty line.
+ */
+export function latestReadProgress(raw?: string): string {
+  const s = typeof raw === "string" ? raw : "";
+  if (!s.trim()) return "";
+  const matches = Array.from(s.matchAll(/PDF\s*·\s*/g));
+  const tail = matches.length > 0 ? s.slice(matches[matches.length - 1]!.index ?? 0) : s;
+  const lines = tail
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return lines.length > 0 ? lines[lines.length - 1]! : "";
+}
+
+function isPdfIngestRead(details: any): boolean {
+  if (!details || typeof details !== "object") return false;
+  if (details.kind === "pdf_ingest") return true;
+  const env = details.env;
+  return Boolean(
+    env &&
+      typeof env === "object" &&
+      String(env.format || "").trim().toLowerCase() === "pdf" &&
+      !env.page,
+  );
+}
+
+function formatPdfIngestSummaryStat(details: any): string | undefined {
+  const env = details?.env;
+  const pages = posInt(details?.pages) ?? posInt(env?.pages);
+  const rawMode = String(details?.mode ?? env?.mode ?? "").trim().toLowerCase();
+  const mode = rawMode === "vision" || rawMode === "text" ? rawMode : "";
+  const rawCache = String(details?.cache ?? env?.cache ?? "").trim().toLowerCase();
+  const cacheLabel =
+    rawCache === "hit" ? "cached" : rawCache === "upgraded" ? "upgraded" : "";
+
+  const parts: string[] = [];
+  if (pages !== undefined) {
+    parts.push(`${pages} ${pages === 1 ? "page" : "pages"}`);
+  }
+  if (mode) parts.push(mode);
+  if (cacheLabel) parts.push(cacheLabel);
+  return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
 export function toolSummary(u: ToolUnit): ToolSummary {
   const name = u.call?.toolName || "tool";
   const args = displayToolArgs(u.call?.toolArgs);
@@ -973,6 +1022,15 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         };
       }
       const fileLabel = baseNameOf(args.path) || args.path || "file";
+      if (u.result && !u.result.isError && isPdfIngestRead(mergedDetails)) {
+        const stat = formatPdfIngestSummaryStat(mergedDetails);
+        return {
+          icon: "lucide:file-text",
+          verb: "Read",
+          target: fileLabel,
+          ...(stat ? { stat } : {}),
+        };
+      }
       const pageStr = String(mergedDetails?.env?.page || "").trim();
       const pageRange = /^(\d+)-(\d+)(?:\/\d+)?$/.exec(pageStr);
       if (pageRange) {

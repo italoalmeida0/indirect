@@ -3,7 +3,7 @@ import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { createShimmerStyle } from "../../../ds/motion/shimmer";
 import { absoluteRemotePath, collapseCwd } from "../../paths";
-import { bgJobSummary, conciseBgSummary, decapitalizeToolTarget } from "../../transcript";
+import { bgJobSummary, conciseBgSummary, decapitalizeToolTarget, latestReadProgress } from "../../transcript";
 import { latestExploreProgress } from "../../utils/contextTools";
 import { isMcpToolName } from "../../utils/mcpTools";
 import { ShellCmd } from "../CodeBlock";
@@ -122,6 +122,16 @@ export function ToolUnitHeader(props: ToolPartProps) {
     return base;
   };
 
+  const exploreStep = () =>
+    props.m.name() === "explore" && props.running && props.active && !props.u.result
+      ? latestExploreProgress(props.m.prog())
+      : "";
+
+  const readProgress = () =>
+    props.m.name() === "read" && props.running && props.active && !props.u.result
+      ? latestReadProgress(props.m.prog())
+      : "";
+
   const rowChildren = () => (
     <>
       <span class="inline-flex w-3.5 shrink-0 items-center justify-center">
@@ -190,8 +200,15 @@ export function ToolUnitHeader(props: ToolPartProps) {
           {props.m.subagent()!.currentTool}
         </span>
       </Show>
-      <Show when={props.m.name() === "explore" && props.running && props.active && !props.u.result && latestExploreProgress(props.m.prog())}>
-        <span data-explore-step class="font-mono text-2xs text-accent truncate max-w-[40%] sm:max-w-[14rem]">{latestExploreProgress(props.m.prog())}</span>
+      <Show when={exploreStep()}>
+        {(step) => (
+          <span data-explore-step class="font-mono text-2xs text-accent truncate max-w-[40%] sm:max-w-[14rem]">{step()}</span>
+        )}
+      </Show>
+      <Show when={readProgress()}>
+        {(progress) => (
+          <span data-read-progress class="font-mono text-2xs text-accent tabular-nums truncate max-w-[40%] sm:max-w-[14rem]">{progress()}</span>
+        )}
       </Show>
       <Show when={props.m.elapsed() && !props.m.isDetachedBg()}>
         <Show
