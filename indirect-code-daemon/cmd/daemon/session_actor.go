@@ -149,9 +149,10 @@ type sessionActor struct {
 	// (F3 escalation → quarantine).
 	cancelRounds     int
 	cancelReason     string
-	lastTurnErr      string
-	lastTurnErrKind  string
-	activeSwarmLease int64
+	lastTurnErr        string
+	lastTurnErrKind    string
+	activeSwarmLease   int64
+	lastSwarmLeasePing int64 // unix milli, throttles RAM-only swarm lease progress pings
 
 	// epoch is this incarnation's spawn number (supervisor assigns;
 	// worker mail carrying another epoch is dropped — see handleData).
@@ -193,7 +194,38 @@ func newSessionActor(id string, rec *SessionRecord, store *diskStore, wsSend fun
 	}
 }
 
-func (a *sessionActor) touch() { a.lastProgress = time.Now().UnixMilli() }
+func (a *sessionActor) touch() {
+	a.lastProgress = time.Now().UnixMilli()
+	a.pingSwarmLeaseProgress()
+}
+
+// pingSwarmLeaseProgress sends a throttled, non-blocking, RAM-only lease
+// renewal heartbeat to swarmActor while this sessionActor is actively running
+// a turn. Never blocks sessionActor and never triggers disk writes.
+func (a *sessionActor) pingSwarmLeaseProgress() {
+	if a.swarms == nil || a.rec == nil {
+		return
+	}
+	if a.state != stateRunning && a.state != stateAwaitAppr && a.state != stateAwaitQ && a.state != stateCancel {
+		return
+	}
+	swarmID := a.rec.SwarmID
+	if swarmID == "" {
+		if ref, ok := a.swarms.MemberIdentity(a.id); ok && !ref.Killed {
+			swarmID = ref.SwarmID
+		}
+	}
+	if swarmID == "" {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	intervalMs := swarmLeaseProgressInterval.Milliseconds()
+	if intervalMs > 0 && a.lastSwarmLeasePing > 0 && nowMs-a.lastSwarmLeasePing < intervalMs {
+		return
+	}
+	a.lastSwarmLeasePing = nowMs
+	a.swarms.OnMemberProgress(swarmID, a.id, a.activeSwarmLease)
+}
 
 // setState is the ONLY way to change a.state. Every transition is traced
 // (dev) with before/after + gen, so a trace file tells the exact story of
@@ -324,6 +356,7 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.onWALAppend(m)
 	case workerEmitMsg:
 		if m.gen == a.gen && a.state != stateOrphaned {
+			a.pingSwarmLeaseProgress()
 			a.emit(m.event)
 		}
 	case workerRefreshMsg:
@@ -666,6 +699,7 @@ func (a *sessionActor) handleData(env Envelope) {
 		// actor-owned so a reconnect snapshot can restore it.
 		if m.gen == a.gen {
 			a.live = m.live
+			a.pingSwarmLeaseProgress()
 		}
 	case workerFinishedMsg:
 		a.onWorkerFinished(m)
@@ -1286,6 +1320,7 @@ func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []stri
 		a.notifyChildModelChanged(model)
 	}
 	a.activeSwarmLease = parseSwarmLeaseEpoch(meta)
+	a.lastSwarmLeasePing = time.Now().UnixMilli()
 	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent {
 		a.subagents.OnChildTurnStarted(a.id)
 	}
@@ -1468,6 +1503,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 	a.lastTurnErr = ""
 	a.lastTurnErrKind = ""
 	a.activeSwarmLease = 0
+	a.lastSwarmLeasePing = 0
 	a.persistErr = nil
 	a.wal = nil
 	a.workerInStep = false
@@ -2294,6 +2330,7 @@ func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, att
 		a.notifyChildModelChanged(model)
 	}
 	a.activeSwarmLease = 0
+	a.lastSwarmLeasePing = time.Now().UnixMilli()
 	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent {
 		a.subagents.OnChildTurnStarted(a.id)
 	}

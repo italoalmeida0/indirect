@@ -1373,10 +1373,11 @@ func (s *swarmSupervisor) handleModelSwitchAction(ctx context.Context, callerSes
 	releaseLease := func() {
 		if !res.SelfSwitch && res.LeaseEpoch > 0 {
 			_ = sendSwarmActorBounded(act, swarmWakeDeferredMsg{
-				Member:     res.TargetName,
-				ConvID:     res.TargetConvID,
-				LeaseEpoch: res.LeaseEpoch,
-				RetryAfter: swarmWakeDeferredBackoff,
+				Member:       res.TargetName,
+				ConvID:       res.TargetConvID,
+				LeaseEpoch:   res.LeaseEpoch,
+				ForceRelease: true,
+				RetryAfter:   swarmWakeDeferredBackoff,
 			}, 5*time.Second)
 		}
 	}
@@ -1599,6 +1600,44 @@ func (s *swarmSupervisor) OnMemberTurnStarted(swarmID, convID string, leaseEpoch
 		return
 	}
 	_ = sendSwarmActorBounded(act, swarmMemberTurnStartMsg{ConvID: convID, LeaseEpoch: leaseEpoch}, 5*time.Second)
+}
+
+// OnMemberProgress sends a non-blocking, RAM-only lease renewal heartbeat to
+// swarmActor while a swarm member's sessionActor makes progress during a turn.
+func (s *swarmSupervisor) OnMemberProgress(swarmID, convID string, leaseEpoch int64) {
+	if s == nil || convID == "" {
+		return
+	}
+	act := s.resolveActorForConv(swarmID, convID)
+	if act == nil {
+		return
+	}
+	_ = sendSwarmActorNoWait(act, swarmMemberProgressMsg{ConvID: convID, LeaseEpoch: leaseEpoch})
+}
+
+// IsSessionTurnRunning reports whether convID currently has a live, resident
+// sessionActor running an active turn (stateRunning, awaiting approval/question,
+// cancelling, or persisting WAL). Returns false when idle, quarantined/orphaned,
+// passivated, or exited. Never blocks on actor mailboxes or I/O.
+func (s *swarmSupervisor) IsSessionTurnRunning(convID string) bool {
+	if s == nil || s.sessions == nil || convID == "" {
+		return false
+	}
+	s.sessions.mu.Lock()
+	ent := s.sessions.resident[convID]
+	s.sessions.mu.Unlock()
+	if ent == nil || ent.handle == nil {
+		return false
+	}
+	select {
+	case <-ent.handle.done:
+		return false
+	default:
+	}
+	if ent.active == nil {
+		return false
+	}
+	return ent.active.Load()
 }
 
 func (s *swarmSupervisor) OnMemberTurnFinished(swarmID, convID string, leaseEpoch int64, ok bool, cancelReason, errStr, errKind, finalReply string) {
@@ -1825,13 +1864,19 @@ func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, le
 }
 
 func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWakeOutboxEntry, leaseEpoch int64, model, text string) {
-	deferWake := func() {
+	s.deliverSwarmWakeWithPrev(swarmID, convID, wake, leaseEpoch, 0, model, text)
+}
+
+func (s *swarmSupervisor) deliverSwarmWakeWithPrev(swarmID, convID string, wake swarmWakeOutboxEntry, leaseEpoch, prevLeaseEpoch int64, model, text string) {
+	deferWake := func(sessionBusy bool, rollbackPrev int64) {
 		if a := s.getActor(swarmID); a != nil {
 			_ = sendSwarmActorBounded(a, swarmWakeDeferredMsg{
-				Member:     wake.Member,
-				ConvID:     convID,
-				LeaseEpoch: leaseEpoch,
-				RetryAfter: swarmWakeDeferredBackoff,
+				Member:         wake.Member,
+				ConvID:         convID,
+				LeaseEpoch:     leaseEpoch,
+				PrevLeaseEpoch: rollbackPrev,
+				SessionBusy:    sessionBusy,
+				RetryAfter:     swarmWakeDeferredBackoff,
 			}, 5*time.Second)
 		}
 	}
@@ -1855,7 +1900,7 @@ func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWak
 	r := s.sessions.route(convID, false)
 	if r.Error != "" {
 		// Session unavailable right now: release tentative lease cleanly with bounded backoff (no 0ms spin).
-		deferWake()
+		deferWake(s.IsSessionTurnRunning(convID), prevLeaseEpoch)
 		return
 	}
 	ack := make(chan swarmWakeAck, 1)
@@ -1872,7 +1917,7 @@ func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWak
 		},
 	}:
 	case <-time.After(replyTimeout):
-		deferWake()
+		deferWake(s.IsSessionTurnRunning(convID), 0)
 		return
 	}
 	select {
@@ -1887,12 +1932,12 @@ func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWak
 				}, 5*time.Second)
 			}
 		} else {
-			// Session wasn't idle yet: release tentative lease without immediate
-			// 0ms re-flush; finishTurn's OnMemberTurnFinished or bounded backoff retries.
-			deferWake()
+			// Session wasn't idle yet: report live busy state + prevLeaseEpoch so
+			// swarmActor keeps working state without LeaseEpoch/state.json spin-storms.
+			deferWake(s.IsSessionTurnRunning(convID), prevLeaseEpoch)
 		}
 	case <-time.After(replyTimeout):
-		deferWake()
+		deferWake(s.IsSessionTurnRunning(convID), 0)
 	}
 }
 
@@ -2007,10 +2052,11 @@ func (s *swarmSupervisor) SteerMemberFromClient(ctx context.Context, sessionID, 
 	releaseLease := func() {
 		if res.ClaimedLease && res.LeaseEpoch > 0 {
 			_ = sendSwarmActorBounded(act, swarmWakeDeferredMsg{
-				Member:     res.TargetName,
-				ConvID:     res.TargetConvID,
-				LeaseEpoch: res.LeaseEpoch,
-				RetryAfter: swarmWakeDeferredBackoff,
+				Member:       res.TargetName,
+				ConvID:       res.TargetConvID,
+				LeaseEpoch:   res.LeaseEpoch,
+				ForceRelease: true,
+				RetryAfter:   swarmWakeDeferredBackoff,
 			}, 5*time.Second)
 		}
 	}

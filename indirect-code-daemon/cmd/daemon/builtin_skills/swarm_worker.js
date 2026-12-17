@@ -29,8 +29,8 @@ export default {
   \`Screenshot: <absolute path in Shared Swarm Scratch or your brain dir> | <short caption <= 10 words>\`
 
 ### Workspace, Tools & Delivery Discipline
-- **Shared Scratch & Zero Workspace Pollution**: Put all temporary scripts, unpacked archives, extracted notes, probe outputs, and screenshots in the **Shared Swarm Scratch directory** (provided in your system prompt — use it for anything peers or the coordinator may inspect) or your private session workspace (brain directory) for private scratch. **NEVER** create \`.tmp_*\`, \`tmp/\`, scratch scripts, or extracted archive directories inside the user's project workspace.
-- **Native Tools First**: Use the native \`read\` tool directly for PDFs (with page ranges) and images — NEVER write custom Python PDF parsers or manually decompress PDF streams.
+- **Shared Scratch & Zero Workspace Pollution**: Put all temporary scripts, unpacked archives, extracted notes, probe outputs, and screenshots in the **Shared Swarm Scratch directory** (anything peers or the coordinator may inspect) or your private session workspace (brain directory) for private scratch. In \`bash\` and \`exec_script\` commands, ALWAYS use the exported \`"$SWARM_SCRATCH"\` and \`"$BRAIN_DIR"\` environment variables (\`process.env.SWARM_SCRATCH\` / \`process.env.BRAIN_DIR\` in \`exec_script\`) instead of hand-typing long hex swarm/session IDs. **NEVER** create \`.tmp_*\`, \`tmp/\`, scratch scripts, extracted archive directories, or temp packages inside the user's project workspace.
+- **Native Tools First**: Try the native \`read\` tool first for images and PDFs (with page ranges; PDF conversion works natively when a client is connected). If \`read\` reports that a PDF looks binary or conversion is unavailable (e.g. headless mode), extract its text using a quick script or CLI inside \`"$SWARM_SCRATCH"\` — never dump temp files or install packages inside the user's project workspace.
 - **Deliverable-First Execution**: Write and verify your owned deliverables early and cleanly; keep exploration and reasoning proportional rather than looping endlessly.
 
 ### Addressing Rules

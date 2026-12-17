@@ -983,10 +983,35 @@ func TestSwarmCase7_RestartRecoveryLeaseFencingAndIdempotency(t *testing.T) {
 		t.Fatal("expected conflict error for reused request_id with different payload")
 	}
 
-	// Lease expiry fencing: expire builder's lease -> RecoverExpiredLeases bumps leaseEpoch!
+	// Live-session guard: while builder's sessionActor is actively running a turn,
+	// RecoverExpiredLeases MUST NOT expire or fence it (extends LeaseUntil in RAM).
+	if recoveredLive := h1.swarms.RecoverExpiredLeases(coord.ID, time.Now().Add(swarmLeaseTTL+time.Minute)); recoveredLive {
+		t.Fatal("RecoverExpiredLeases must NOT expire a worker whose sessionActor is actively running")
+	}
+	if !h1.swarms.IsSessionTurnRunning(builderConv) {
+		t.Fatal("expected builder sessionActor to report IsSessionTurnRunning == true while blocked")
+	}
+
+	// Release builder so its sessionActor transitions to idle, then simulate a lost
+	// OnMemberTurnFinished (swarm still thinks builder is working at epoch 1 while
+	// sessionActor is idle). RecoverExpiredLeases MUST recover & fence epoch 1!
+	close(blockWorker)
+	h1.waitFor(3*time.Second, "builder sessionActor returns to idle", func() bool {
+		return !h1.swarms.IsSessionTurnRunning(builderConv)
+	})
+	h1.swarms.OnMemberTurnStarted(coord.ID, builderConv, 1)
+	h1.waitFor(2*time.Second, "builder marked working again on swarmActor", func() bool {
+		snap := h1.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "builder" && m.RunState == swarmRunWorking {
+				return true
+			}
+		}
+		return false
+	})
 	recovered := h1.swarms.RecoverExpiredLeases(coord.ID, time.Now().Add(swarmLeaseTTL+time.Minute))
 	if !recovered {
-		t.Fatal("expected RecoverExpiredLeases to recover expired worker lease")
+		t.Fatal("expected RecoverExpiredLeases to recover expired orphaned worker lease")
 	}
 	// Stale executor with old leaseEpoch=1 MUST be fenced out of post_message!
 	if _, err := h1.swarms.PostBoardMessage(ctx, builderConv, 1, tools.SwarmPostRequest{
@@ -997,7 +1022,6 @@ func TestSwarmCase7_RestartRecoveryLeaseFencingAndIdempotency(t *testing.T) {
 
 	// Shut down h1 (simulating daemon stop while builder was working).
 	// Force builder back to working on disk + append a torn trailing line to board.jsonl!
-	close(blockWorker)
 	h1.shutdown()
 
 	rootDir := newDiskStore(dataDir).rootDir()
@@ -2720,11 +2744,18 @@ func TestSwarmBuiltinPromptsContract(t *testing.T) {
 	}
 	for _, needle := range []string{
 		"DO NOT DO THE WORK YOURSELF",
+		"STRICT PRE-SPAWN BUDGET",
+		"unzip",
+		"pip",
+		"CONTRACT.md",
 		"KICKOFF MUST PARK IMMEDIATELY",
 		"does NOT end the swarm",
 		"NEVER ASSIGN `coordinator` IN `swarm_plan`",
 		"Shared Swarm Scratch",
+		"$SWARM_SCRATCH",
+		"$BRAIN_DIR",
 		"NATIVE TOOLS FIRST",
+		"headless",
 		"[Open Swarm Board](swarm:board)",
 	} {
 		if !strings.Contains(sw.Body, needle) {
@@ -2733,8 +2764,11 @@ func TestSwarmBuiltinPromptsContract(t *testing.T) {
 	}
 	for _, needle := range []string{
 		"Shared Swarm Scratch",
+		"$SWARM_SCRATCH",
+		"$BRAIN_DIR",
 		"NEVER",
 		"read",
+		"headless",
 		"post_message",
 		"swarm_wait",
 	} {
@@ -3226,4 +3260,546 @@ func TestSwarmTurnWorkerSharedScratchWiringEndToEnd(t *testing.T) {
 			}
 		}
 	}
+}
+
+// ============================================================================
+// Case 23: Long-running worker lease renewal (> 3x swarmLeaseTTL) — zero expiry,
+//          zero fencing, zero disk spam, clean [done] + park
+// ============================================================================
+
+func TestSwarmLeaseProgressRenewalAndLongRunningWorkerNoExpiry(t *testing.T) {
+	prevTTL := swarmLeaseTTL
+	prevProgressInterval := swarmLeaseProgressInterval
+	prevStallTick := swarmStallTickInterval
+	t.Cleanup(func() {
+		swarmLeaseTTL = prevTTL
+		swarmLeaseProgressInterval = prevProgressInterval
+		swarmStallTickInterval = prevStallTick
+	})
+	swarmLeaseTTL = 180 * time.Millisecond
+	swarmLeaseProgressInterval = 25 * time.Millisecond
+	swarmStallTickInterval = 45 * time.Millisecond
+
+	t.Run("progress_heartbeats_renew_lease_past_3x_ttl_zero_disk_spam", func(t *testing.T) {
+		workDir := t.TempDir()
+		releaseWorker := make(chan struct{})
+		workerStarted := make(chan workerSnapshot, 1)
+		workerDonePosted := make(chan int, 1)
+		workerErrCh := make(chan error, 1)
+		var heartbeatsSent atomic.Int32
+		var h *swarmTestHarness
+
+		h = newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+			if snap.sessionKind == SessionKindSwarmWorker && snap.agentName == "builder" {
+				workerStarted <- snap
+				ticker := time.NewTicker(20 * time.Millisecond)
+				defer ticker.Stop()
+			loop:
+				for {
+					select {
+					case <-ticker.C:
+						select {
+						case env.inbox <- Envelope{Payload: workerHeartbeatMsg{gen: snap.gen}, Epoch: snap.epoch}:
+							heartbeatsSent.Add(1)
+						case <-env.done:
+							break loop
+						}
+					case <-releaseWorker:
+						break loop
+					case <-ctx.Done():
+						finishWorkerMsg(env, snap, "", "")
+						return
+					}
+				}
+				// After > 3x swarmLeaseTTL, post [done] and call swarm_wait using the ORIGINAL LeaseEpoch!
+				out, err := h.swarms.PostBoardMessage(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmPostRequest{
+					Text: "@coordinator [done] Completed long build cleanly after >3x lease TTL",
+				})
+				if err != nil {
+					workerErrCh <- fmt.Errorf("post_message fenced after long run: %w", err)
+					finishWorkerMsg(env, snap, err.Error(), "error")
+					return
+				}
+				if _, err := h.swarms.SwarmWait(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmWaitRequest{
+					Since:        1,
+					MentionsOnly: true,
+				}); err != nil {
+					workerErrCh <- fmt.Errorf("swarm_wait fenced after long run: %w", err)
+					finishWorkerMsg(env, snap, err.Error(), "error")
+					return
+				}
+				if nudge, ok := h.swarms.OnTurnNaturalStop(ctx, snap.swarmID, env.actorID, snap.swarmLeaseEpoch); !ok || nudge != "" {
+					workerErrCh <- fmt.Errorf("OnTurnNaturalStop failed: ok=%v nudge=%q", ok, nudge)
+					finishWorkerMsg(env, snap, "stop hook error", "error")
+					return
+				}
+				workerDonePosted <- out.Details["seq"].(int)
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+			finishWorkerMsg(env, snap, "", "")
+		})
+
+		coord := h.createCoordinator("sess_coord_lease_renew")
+		ctx := context.Background()
+		addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+			Action: "add", Name: "builder", Brief: "Build MighT for > 3x TTL",
+		})
+		if err != nil {
+			t.Fatalf("add builder: %v", err)
+		}
+		builderConv := addOut.Details["conversation_id"].(string)
+		var snap1 workerSnapshot
+		select {
+		case snap1 = <-workerStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("builder turn did not start")
+		}
+		if snap1.swarmLeaseEpoch != 1 {
+			t.Fatalf("expected initial swarmLeaseEpoch=1, got %d", snap1.swarmLeaseEpoch)
+		}
+
+		// Barrier: drain startup OnMemberTurnStarted on swarmActor FIFO before snapshotting state.json!
+		_ = h.swarms.GetSwarm(coord.ID, 50)
+		stPath := swarmStatePath(h.swarms.rootDir(), coord.ID)
+		stBefore, err := loadSwarmDiskState(stPath)
+		if err != nil {
+			t.Fatalf("load initial state.json: %v", err)
+		}
+		diskUpdatedBefore := stBefore.UpdatedAt
+		initialLeaseUntil := stBefore.Members["builder"].LeaseUntil
+
+		// Wait > 3.5x swarmLeaseTTL while repeatedly triggering RunStallCheck alongside the live stall ticker!
+		runUntil := time.Now().Add(3*swarmLeaseTTL + 120*time.Millisecond)
+		for time.Now().Before(runUntil) {
+			h.swarms.RunStallCheck(coord.ID, time.Now())
+			time.Sleep(45 * time.Millisecond)
+		}
+
+		if heartbeatsSent.Load() < 5 {
+			t.Fatalf("expected multiple worker progress heartbeats, got %d", heartbeatsSent.Load())
+		}
+
+		// Verify LeaseEpoch stayed 1, RunState stayed working, StallBanner stayed nil,
+		// and state.json was NOT rewritten on progress heartbeats!
+		snapMid := h.swarms.GetSwarm(coord.ID, 50)
+		if snapMid.StallBanner != nil {
+			t.Fatalf("long-running active worker triggered false stall banner: %+v", snapMid.StallBanner)
+		}
+		var midBuilder *SwarmMember
+		for i := range snapMid.Members {
+			if snapMid.Members[i].Name == "builder" {
+				midBuilder = &snapMid.Members[i]
+			}
+		}
+		if midBuilder == nil || midBuilder.RunState != swarmRunWorking {
+			t.Fatalf("expected builder still working after >3x TTL, got %+v", midBuilder)
+		}
+		stMid, err := loadSwarmDiskState(stPath)
+		if err != nil {
+			t.Fatalf("load mid state.json: %v", err)
+		}
+		if stMid.Members["builder"].LeaseEpoch != 1 {
+			t.Fatalf("healthy long-running worker LeaseEpoch drifted from 1 to %d", stMid.Members["builder"].LeaseEpoch)
+		}
+		if stMid.UpdatedAt != diskUpdatedBefore {
+			t.Fatalf("progress heartbeats should NOT spam state.json writes on disk: UpdatedAt %d -> %d", diskUpdatedBefore, stMid.UpdatedAt)
+		}
+
+		// Flush current actor RAM state to state.json via an unrelated title update
+		// and verify builder's in-RAM LeaseUntil genuinely advanced past its initial TTL!
+		if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+			Action: "title", Title: "Long Build Running",
+		}); err != nil {
+			t.Fatalf("set title to flush snapshot: %v", err)
+		}
+		stFlushed, err := loadSwarmDiskState(stPath)
+		if err != nil {
+			t.Fatalf("load flushed state.json: %v", err)
+		}
+		if stFlushed.Members["builder"].LeaseUntil <= initialLeaseUntil+300 {
+			t.Fatalf("expected progress heartbeats to advance in-RAM LeaseUntil well past initial %d, got %d",
+				initialLeaseUntil, stFlushed.Members["builder"].LeaseUntil)
+		}
+
+		// Release builder -> must post [done] + swarm_wait with original LeaseEpoch=1 and park cleanly!
+		close(releaseWorker)
+		select {
+		case werr := <-workerErrCh:
+			t.Fatal(werr)
+		case doneSeq := <-workerDonePosted:
+			if doneSeq <= 0 {
+				t.Fatalf("unexpected done seq %d", doneSeq)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for builder [done] post")
+		}
+
+		h.waitFor(3*time.Second, "builder parks cleanly in waiting after [done]", func() bool {
+			s := h.swarms.GetSwarm(coord.ID, 50)
+			for _, m := range s.Members {
+				if m.Name == "builder" && m.RunState == swarmRunWaiting && m.LastPostSeq >= 2 {
+					return true
+				}
+			}
+			return false
+		})
+		stAfter, err := loadSwarmDiskState(stPath)
+		if err != nil {
+			t.Fatalf("load final state.json: %v", err)
+		}
+		if stAfter.Members["builder"].LeaseEpoch != 1 {
+			t.Fatalf("expected builder LeaseEpoch to remain 1 across entire >3x TTL run, got %d", stAfter.Members["builder"].LeaseEpoch)
+		}
+		h.waitFor(2*time.Second, "builder sessionActor returns to idle", func() bool {
+			return !h.swarms.IsSessionTurnRunning(builderConv)
+		})
+	})
+
+	t.Run("silent_live_session_not_expired_by_stall_check", func(t *testing.T) {
+		workDir := t.TempDir()
+		releaseSilent := make(chan struct{})
+		silentStarted := make(chan workerSnapshot, 1)
+		silentPostErr := make(chan error, 1)
+		var h *swarmTestHarness
+
+		h = newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+			if snap.sessionKind == SessionKindSwarmWorker && snap.agentName == "silent-tool" {
+				silentStarted <- snap
+				// Emit ZERO heartbeats (simulating a long silent foreground tool/LLM call).
+				select {
+				case <-releaseSilent:
+				case <-ctx.Done():
+					finishWorkerMsg(env, snap, "", "")
+					return
+				}
+				_, err := h.swarms.PostBoardMessage(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmPostRequest{
+					Text: "@coordinator [done] Silent long command succeeded",
+				})
+				silentPostErr <- err
+			}
+			finishWorkerMsg(env, snap, "", "")
+		})
+
+		coord := h.createCoordinator("sess_coord_silent_live")
+		ctx := context.Background()
+		_, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+			Action: "add", Name: "silent-tool", Brief: "Run long npm install",
+		})
+		if err != nil {
+			t.Fatalf("add silent-tool: %v", err)
+		}
+		select {
+		case <-silentStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("silent-tool did not start")
+		}
+
+		// Jump well past 3x TTL and run stall check: live sessionActor MUST prevent expiry!
+		time.Sleep(2*swarmLeaseTTL + 60*time.Millisecond)
+		h.swarms.RunStallCheck(coord.ID, time.Now().Add(swarmLeaseTTL))
+
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "silent-tool" && m.RunState != swarmRunWorking {
+				t.Fatalf("live silent worker should stay working, got %q", m.RunState)
+			}
+		}
+		close(releaseSilent)
+		select {
+		case perr := <-silentPostErr:
+			if perr != nil {
+				t.Fatalf("silent live worker should NOT be fenced after >3x TTL: %v", perr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for silent-tool post")
+		}
+	})
+}
+
+// ============================================================================
+// Case 24: Genuinely orphaned/crashed worker IS recovered after swarmLeaseTTL
+// ============================================================================
+
+func TestSwarmOrphanedTurnLeaseRecoveredAfterTTL(t *testing.T) {
+	prevTTL := swarmLeaseTTL
+	prevStallTick := swarmStallTickInterval
+	t.Cleanup(func() {
+		swarmLeaseTTL = prevTTL
+		swarmStallTickInterval = prevStallTick
+	})
+	swarmLeaseTTL = 120 * time.Millisecond
+	swarmStallTickInterval = 10 * time.Second // manual deterministic RunStallCheck
+
+	workDir := t.TempDir()
+	var wakeMu sync.Mutex
+	var recoveredPrompts []string
+	var turnCount atomic.Int32
+
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.sessionKind == SessionKindSwarmWorker && snap.agentName == "crasher" {
+			n := turnCount.Add(1)
+			if n >= 2 {
+				wakeMu.Lock()
+				recoveredPrompts = append(recoveredPrompts, snap.prompt)
+				wakeMu.Unlock()
+			}
+		}
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_orphan_recover")
+	ctx := context.Background()
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "crasher", Brief: "Initial task",
+	})
+	if err != nil {
+		t.Fatalf("add crasher: %v", err)
+	}
+	crasherConv := addOut.Details["conversation_id"].(string)
+
+	// Wait until crasher's initial turn completes so its sessionActor is genuinely idle.
+	h.waitFor(3*time.Second, "crasher idle after turn 1", func() bool {
+		if h.swarms.IsSessionTurnRunning(crasherConv) {
+			return false
+		}
+		s := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range s.Members {
+			if m.Name == "crasher" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Simulate an orphaned turn whose OnMemberTurnFinished was lost:
+	// swarmActor believes crasher is working on LeaseEpoch=5, while sessionActor is idle!
+	h.swarms.OnMemberTurnStarted(coord.ID, crasherConv, 5)
+	h.waitFor(2*time.Second, "crasher marked working at epoch 5", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range s.Members {
+			if m.Name == "crasher" && m.RunState == swarmRunWorking {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Post a mention for @crasher while it is stuck working (queued in PendingWakes).
+	postOut, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "@crasher recover and resume after crash",
+	})
+	if err != nil {
+		t.Fatalf("post mention: %v", err)
+	}
+	recoverSeq := postOut.Details["seq"].(int)
+
+	// Before TTL expires, RunStallCheck must NOT recover it yet.
+	h.swarms.RunStallCheck(coord.ID, time.Now())
+	if turnCount.Load() != 1 {
+		t.Fatalf("orphaned lease should not expire before swarmLeaseTTL; turns=%d", turnCount.Load())
+	}
+
+	// After swarmLeaseTTL, sessionActor is idle (IsSessionTurnRunning == false), so
+	// RunStallCheck MUST expire the lease, fence epoch 5, AND flush the pending wake!
+	h.swarms.RunStallCheck(coord.ID, time.Now().Add(swarmLeaseTTL+50*time.Millisecond))
+
+	// Old orphaned executor with LeaseEpoch=5 MUST be fenced out!
+	if _, err := h.swarms.PostBoardMessage(ctx, crasherConv, 5, tools.SwarmPostRequest{
+		Text: "stale post from crashed turn",
+	}); err == nil || !strings.Contains(err.Error(), "stale lease") {
+		t.Fatalf("expected stale lease fencing error for orphaned epoch 5, got: %v", err)
+	}
+
+	// Pending wake MUST flush and start a fresh recovery turn on crasher!
+	h.waitFor(3*time.Second, "crasher recovered and received pending wake", func() bool {
+		wakeMu.Lock()
+		defer wakeMu.Unlock()
+		return len(recoveredPrompts) >= 1
+	})
+	wakeMu.Lock()
+	gotPrompt := recoveredPrompts[0]
+	wakeMu.Unlock()
+	wantNeedle := fmt.Sprintf("[swarm] new board message #%d", recoverSeq)
+	if !strings.Contains(gotPrompt, wantNeedle) {
+		t.Fatalf("recovered turn prompt missing %q:\n%s", wantNeedle, gotPrompt)
+	}
+
+	// Once recovered turn finishes, crasher returns cleanly to waiting.
+	h.waitFor(3*time.Second, "crasher returns to waiting after recovery turn", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range s.Members {
+			if m.Name == "crasher" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// ============================================================================
+// Case 25: Busy sessionActor receiving deferred wake -> ZERO LeaseEpoch /
+//          state.json spin-storm, RunState stays working, flushes on finish
+// ============================================================================
+
+func TestSwarmBusySessionDeferredWakeNoSpinStorm(t *testing.T) {
+	prevBusyBackoff := swarmWakeBusyBackoff
+	prevTTL := swarmLeaseTTL
+	t.Cleanup(func() {
+		swarmWakeBusyBackoff = prevBusyBackoff
+		swarmLeaseTTL = prevTTL
+	})
+	// Small safety backoff so even multiple safety ticks fire during the test window,
+	// proving that safety re-checks ALSO perform zero LeaseEpoch/state.json spin!
+	swarmWakeBusyBackoff = 120 * time.Millisecond
+	swarmLeaseTTL = 5 * time.Second
+
+	workDir := t.TempDir()
+	turn1Entered := make(chan workerSnapshot, 1)
+	releaseTurn1 := make(chan struct{})
+	turn2Prompt := make(chan string, 1)
+	var turns atomic.Int32
+	var h *swarmTestHarness
+
+	h = newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.sessionKind == SessionKindSwarmWorker && snap.agentName == "artisan" {
+			n := turns.Add(1)
+			if n == 1 {
+				turn1Entered <- snap
+				select {
+				case <-releaseTurn1:
+				case <-ctx.Done():
+					finishWorkerMsg(env, snap, "", "")
+					return
+				}
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+			turn2Prompt <- snap.prompt
+			finishWorkerMsg(env, snap, "", "")
+			return
+		}
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_busy_defer")
+	ctx := context.Background()
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "artisan", Brief: "Build figure art",
+	})
+	if err != nil {
+		t.Fatalf("add artisan: %v", err)
+	}
+	artisanConv := addOut.Details["conversation_id"].(string)
+	var snap1 workerSnapshot
+	select {
+	case snap1 = <-turn1Entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("artisan turn 1 did not start")
+	}
+
+	// Simulate the exact race/condition where swarmActor flips to waiting (via onTryPark)
+	// while sessionActor is STILL actively running turn 1, AND a board mention arrives.
+	if nudge, ok := h.swarms.OnTurnNaturalStop(ctx, coord.ID, artisanConv, snap1.swarmLeaseEpoch); !ok || nudge != "" {
+		t.Fatalf("expected clean park approval, got ok=%v nudge=%q", ok, nudge)
+	}
+
+	rosterUpdates := func() int {
+		h.evMu.Lock()
+		defer h.evMu.Unlock()
+		cnt := 0
+		for _, ev := range h.events {
+			if ev["type"] == "swarm_roster_update" {
+				cnt++
+			}
+		}
+		return cnt
+	}
+
+	postOut, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "@artisan follow-up design note while busy",
+	})
+	if err != nil {
+		t.Fatalf("post mention: %v", err)
+	}
+	mentionSeq := postOut.Details["seq"].(int)
+
+	// Wait past parkingGuardTTL (300ms) + several swarmWakeBusyBackoff cycles (120ms each).
+	// Also inject a direct deliverSwarmWakeWithPrev against the busy sessionActor!
+	time.Sleep(350 * time.Millisecond)
+	beforeRoster := rosterUpdates()
+	stPath := swarmStatePath(h.swarms.rootDir(), coord.ID)
+	stMid1, err := loadSwarmDiskState(stPath)
+	if err != nil {
+		t.Fatalf("load state.json: %v", err)
+	}
+	if stMid1.Members["artisan"].RunState != swarmRunWorking {
+		t.Fatalf("expected artisan RunState restored to working while sessionActor is busy, got %q", stMid1.Members["artisan"].RunState)
+	}
+	if stMid1.Members["artisan"].LeaseEpoch != 1 {
+		t.Fatalf("expected LeaseEpoch bounded at 1 (no spin bump), got %d", stMid1.Members["artisan"].LeaseEpoch)
+	}
+
+	// Directly exercise the deliverSwarmWake -> sessionActor busy rejection -> onWakeDeferred(SessionBusy=true) path!
+	h.swarms.deliverSwarmWakeWithPrev(coord.ID, artisanConv, swarmWakeOutboxEntry{
+		ID:         fmt.Sprintf("sw_artisan_%d", mentionSeq),
+		Member:     "artisan",
+		TriggerSeq: mentionSeq,
+		Kind:       "board",
+	}, 1, 1, "claude-sonnet-4-6", "busy retry probe")
+
+	// Let 4 more safety-timer cycles elapse while turn 1 stays busy.
+	time.Sleep(550 * time.Millisecond)
+
+	deltaRoster := rosterUpdates() - beforeRoster
+	if deltaRoster > 2 {
+		t.Fatalf("busy wake spin-storm detected! got %d extra swarm_roster_update frames in 550ms (expected <= 2)", deltaRoster)
+	}
+	stMid2, err := loadSwarmDiskState(stPath)
+	if err != nil {
+		t.Fatalf("load state.json after busy window: %v", err)
+	}
+	if stMid2.Members["artisan"].LeaseEpoch > 2 {
+		t.Fatalf("LeaseEpoch spin-storm detected! got %d (expected <= 2)", stMid2.Members["artisan"].LeaseEpoch)
+	}
+	if stMid2.Members["artisan"].RunState != swarmRunWorking {
+		t.Fatalf("busy artisan must stay RunState=working, got %q", stMid2.Members["artisan"].RunState)
+	}
+	if stMid2.UpdatedAt != stMid1.UpdatedAt {
+		t.Fatalf("state.json was rewritten during busy backoff ticks! UpdatedAt %d -> %d", stMid1.UpdatedAt, stMid2.UpdatedAt)
+	}
+	for _, w := range stMid2.PendingWakes {
+		if w.Member == "artisan" && w.Attempts > 2 {
+			t.Fatalf("pending wake Attempts spun while sessionActor was busy: got %d (expected <= 2)", w.Attempts)
+		}
+	}
+
+	// Turn 1 (still running with original LeaseEpoch=1) MUST NOT be fenced out of post_message!
+	if _, err := h.swarms.PostBoardMessage(ctx, artisanConv, snap1.swarmLeaseEpoch, tools.SwarmPostRequest{
+		Text: "@coordinator [done] Finished figure art without being fenced",
+	}); err != nil {
+		t.Fatalf("busy worker was wrongly fenced out of post_message: %v", err)
+	}
+
+	// Now finish turn 1 -> pending wake MUST flush cleanly into turn 2!
+	close(releaseTurn1)
+	select {
+	case p := <-turn2Prompt:
+		wantNeedle := fmt.Sprintf("[swarm] new board message #%d", mentionSeq)
+		if !strings.Contains(p, wantNeedle) {
+			t.Fatalf("turn 2 wake prompt missing %q:\n%s", wantNeedle, p)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for pending wake to flush into turn 2 after turn 1 finished")
+	}
+
+	h.waitFor(3*time.Second, "artisan finishes turn 2 and returns to waiting", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range s.Members {
+			if m.Name == "artisan" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
 }

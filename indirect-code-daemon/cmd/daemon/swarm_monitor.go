@@ -20,6 +20,10 @@ var swarmStallTickInterval = 60 * time.Second
 // before the host monitor recovers it via lease_epoch fencing. Overridable in tests.
 var swarmLeaseTTL = 15 * time.Minute
 
+// swarmLeaseProgressInterval throttles in-RAM progress heartbeats from
+// sessionActor to swarmActor during active turns. Overridable in tests.
+var swarmLeaseProgressInterval = 20 * time.Second
+
 // runStallCheck performs one deterministic host stall evaluation inside the
 // swarmActor goroutine (zero LLM tokens while healthy!).
 func (a *swarmActor) runStallCheck(now time.Time) {
@@ -242,7 +246,16 @@ func (a *swarmActor) recoverExpiredLeasesLocked(now time.Time) bool {
 		if m.LeaseUntil <= 0 || nowMs < m.LeaseUntil {
 			continue
 		}
-		// Expired lease: fence old executor by bumping LeaseEpoch and clear active turn state.
+		// Never expire or fence a member whose sessionActor is genuinely alive
+		// and actively running a turn (e.g. long build, foreground tool, slow
+		// provider call, or pending approval). Extend LeaseUntil in RAM only.
+		if a.sup != nil && a.sup.IsSessionTurnRunning(m.ConversationID) {
+			m.LeaseUntil = now.Add(swarmLeaseTTL).UnixMilli()
+			continue
+		}
+		// Genuinely orphaned/crashed turn (sessionActor idle, quarantined, or
+		// dead with lost OnMemberTurnFinished): fence old executor by bumping
+		// LeaseEpoch and clear active turn state so pending wakes can recover.
 		m.LeaseEpoch++
 		m.LeaseUntil = 0
 		m.RunState = swarmRunWaiting
@@ -251,6 +264,9 @@ func (a *swarmActor) recoverExpiredLeasesLocked(now time.Time) bool {
 		if m.WakeMode == swarmWakeWorking {
 			m.WakeMode = swarmWakeMentions
 		}
+		delete(a.busyDeferred, m.Name)
+		delete(a.parkingLease, m.Name)
+		delete(a.wakeBackoff, m.Name)
 		changed = true
 	}
 	if changed {
