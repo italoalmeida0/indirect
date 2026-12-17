@@ -1,5 +1,7 @@
 package provider
 
+import "strings"
+
 // Model describes a single LLM configuration received from the gateway registry.
 type Model struct {
 	Provider          string            `json:"provider"`
@@ -10,6 +12,7 @@ type Model struct {
 	MaxOutput         int               `json:"max_output,omitempty"`
 	Reasoning         bool              `json:"reasoning,omitempty"`
 	ReasoningLevelMap map[string]string `json:"reasoning_level_map,omitempty"`
+	InputModalities   []string          `json:"input_modalities,omitempty"`
 
 	// Prices are USD per 1M tokens (optional, gateway tracks billing).
 	PriceInput           float64 `json:"price_input,omitempty"`
@@ -24,6 +27,27 @@ type Model struct {
 
 	BaseURL string `json:"base_url,omitempty"`
 	Source  string `json:"source,omitempty"`
+}
+
+// SupportsVision reports whether the model's catalog metadata advertises image
+// input support. When InputModalities is empty (passthrough/offline/unenriched),
+// it returns (false, true) so callers can attempt vision with runtime fallback.
+func (m Model) SupportsVision() (known bool, supported bool) {
+	hasAny := false
+	for _, mod := range m.InputModalities {
+		trimmed := strings.TrimSpace(mod)
+		if trimmed == "" {
+			continue
+		}
+		hasAny = true
+		if strings.EqualFold(trimmed, "image") {
+			return true, true
+		}
+	}
+	if !hasAny {
+		return false, true
+	}
+	return true, false
 }
 
 // ComputeCostBreakdown splits the USD cost per bucket: fresh input,

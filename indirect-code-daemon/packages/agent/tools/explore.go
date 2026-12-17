@@ -56,6 +56,10 @@ type ExploreTool struct {
 	SessionHistory *SessionHistoryTool
 	HistorySource  SessionHistorySource
 
+	// PDFIngest optionally enables native PDF ingestion for ReadTool inside the
+	// explore subagent.
+	PDFIngest PDFIngestFunc
+
 	// OnUsage receives incremental provider.Usage deltas from each subagent
 	// model turn so session/billing usage accounting remains exact.
 	OnUsage func(provider.Usage)
@@ -387,7 +391,7 @@ func formatExploreDuration(d time.Duration) string {
 
 func (t *ExploreTool) buildReadOnlyRegistry(roSandbox *Sandbox) core.Registry {
 	reg := core.Registry{
-		"read":    &ReadTool{CWD: t.CWD, Sandbox: roSandbox, BrainDir: t.BrainDir},
+		"read":    &ReadTool{CWD: t.CWD, Sandbox: roSandbox, BrainDir: t.BrainDir, PDFIngest: t.PDFIngest},
 		"glob":    &GlobTool{CWD: t.CWD, Sandbox: roSandbox},
 		"search":  &SearchTool{CWD: t.CWD, Sandbox: roSandbox},
 		"inspect": &InspectTool{CWD: t.CWD, Sandbox: roSandbox},

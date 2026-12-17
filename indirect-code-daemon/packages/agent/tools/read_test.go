@@ -221,3 +221,219 @@ func TestSessionHistoryIndexesAndRecallsVisualDigests(t *testing.T) {
 		t.Fatalf("expected tool image visual digest in recall output, got:\n%s", recallBody)
 	}
 }
+
+type recordingChangeTracker struct {
+	reads []string
+}
+
+func (r *recordingChangeTracker) NoteRead(path, _ string)      { r.reads = append(r.reads, path) }
+func (r *recordingChangeTracker) NoteWrite(_ string, _ bool, _ string) {}
+func (r *recordingChangeTracker) NoteEditBefore(_, _ string)   {}
+func (r *recordingChangeTracker) NoteBinaryNew(_ string)       {}
+func (r *recordingChangeTracker) NoteBinaryEdit(_ string, _ bool) {}
+
+func TestReadToolPDFIngestMagicCapGuidanceAndExplorePassthrough(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Magic-byte %PDF- detection (even with non-.pdf extension and leading
+	// preamble bytes within the first 1024 bytes per PDF §7.5.2).
+	pdfPath := filepath.Join(dir, "spec.bin")
+	rawPDF := append([]byte("preamble-123\n%PDF-1.7\n"), []byte("1 0 obj <<>> endobj\x00\x01\x02%%EOF\n")...)
+	if err := os.WriteFile(pdfPath, rawPDF, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	convertCalled := false
+	ingestCalled := 0
+	var gotProgress []string
+	tracker := &recordingChangeTracker{}
+	fakeCacheDir := filepath.Join(dir, "cache", "abcd1234")
+
+	// Build >40 page PNGs to verify compact range rendering while all .md and images/ list cleanly.
+	files := []PDFIngestFile{
+		{Path: "index.md", Kind: "index", Size: 1200},
+		{Path: "sections/pages-001-008.md", Kind: "markdown", Size: 8400, PageRange: "1-8"},
+		{Path: "sections/pages-009-016.md", Kind: "markdown", Size: 7900, PageRange: "9-16"},
+		{Path: "images/p002-img01.png", Kind: "image", Size: 42100, Description: "800x600, page 2"},
+	}
+	for i := 1; i <= 50; i++ {
+		files = append(files, PDFIngestFile{
+			Path:      filepath.ToSlash(filepath.Join("pages", "page-"+pad3(i)+".png")),
+			Kind:      "page",
+			Size:      10240,
+			PageRange: strings.TrimSpace(strings.ReplaceAll(pad3(i), "0", "")),
+		})
+	}
+
+	rt := &ReadTool{
+		CWD:     dir,
+		Changes: tracker,
+		Convert: func(context.Context, string, string) (string, error) {
+			convertCalled = true
+			return "browser-convert-should-not-run", nil
+		},
+		PDFIngest: func(_ context.Context, absPath string, progress func(string)) (PDFIngestResult, error) {
+			ingestCalled++
+			if progress != nil {
+				progress("PDF · rendering 1/50")
+				progress("PDF · transcribing 1-8/50")
+			}
+			return PDFIngestResult{
+				CacheDir:    fakeCacheDir,
+				SHA256:      strings.Repeat("a", 64),
+				SourceName:  filepath.Base(absPath),
+				SourceBytes: int64(len(rawPDF)),
+				PageCount:   50,
+				Mode:        "vision",
+				CacheStatus: "miss",
+				Warning:     "",
+				Files:       files,
+			}, nil
+		},
+	}
+
+	if !strings.Contains(rt.Description(), "PDFs (natively extracted") {
+		t.Fatalf("ReadTool.Description should describe native PDF support when PDFIngest is wired, got: %s", rt.Description())
+	}
+
+	rawArgs, _ := json.Marshal(map[string]any{"path": "spec.bin"})
+	res, err := rt.Execute(context.Background(), rawArgs, func(p string) {
+		gotProgress = append(gotProgress, p)
+	})
+	if err != nil {
+		t.Fatalf("ReadTool PDF Execute failed: %v", err)
+	}
+	if ingestCalled != 1 || convertCalled {
+		t.Fatalf("ingestCalled=%d convertCalled=%v", ingestCalled, convertCalled)
+	}
+	if len(tracker.reads) != 0 {
+		t.Fatalf("PDF read must skip change tracking, got reads=%v", tracker.reads)
+	}
+	if len(gotProgress) != 2 || gotProgress[0] != "PDF · rendering 1/50" {
+		t.Fatalf("expected forwarded live progress, got %v", gotProgress)
+	}
+
+	attrs := map[string]string{}
+	for _, a := range res.Attrs {
+		attrs[a.Key] = a.Value
+	}
+	for k, want := range map[string]string{
+		"format":    "pdf",
+		"mode":      "vision",
+		"cache":     "miss",
+		"pages":     "50",
+		"sha256":    strings.Repeat("a", 64),
+		"cache_dir": fakeCacheDir,
+	} {
+		if attrs[k] != want {
+			t.Fatalf("attr %q = %q, want %q", k, attrs[k], want)
+		}
+	}
+
+	det, ok := res.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map[string]any Details, got %T", res.Details)
+	}
+	if det["kind"] != "pdf_ingest" || det["pages"] != 50 || det["mode"] != "vision" || det["cache"] != "miss" ||
+		det["files_count"] != len(files) || det["images_count"] != 1 || det["pages_png_count"] != 50 {
+		t.Fatalf("unexpected Details: %+v", det)
+	}
+
+	body := res.Content[0].(provider.TextBlock).Text
+	for _, wantSub := range []string{
+		fakeCacheDir,
+		"Read `index.md` and the `.md` files first",
+		"ONLY read PNG files in `images/` or `pages/`",
+		"sections/pages-001-008.md",
+		"sections/pages-009-016.md",
+		"images/p002-img01.png",
+		"pages/page-001.png .. pages/page-050.png",
+	} {
+		if !strings.Contains(body, wantSub) {
+			t.Fatalf("PDF tool output missing %q:\n%s", wantSub, body)
+		}
+	}
+	// Individual middle page PNG must NOT be listed when >40 pages (compact format).
+	if strings.Contains(body, "pages/page-025.png") {
+		t.Fatalf("expected compact pages/ listing for 50 pages, got:\n%s", body)
+	}
+
+	// 2. Sparse >250 MiB PDF rejected pre-ingest without invoking PDFIngest.
+	hugePDF := filepath.Join(dir, "huge.pdf")
+	f, err := os.Create(hugePDF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("%PDF-1.7\n")); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Truncate(MaxPDFIngestBytes + 4096); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	hugeArgs, _ := json.Marshal(map[string]any{"path": "huge.pdf"})
+	if _, err := rt.Execute(context.Background(), hugeArgs, nil); err == nil || !strings.Contains(err.Error(), "250 MiB") {
+		t.Fatalf("expected >250 MiB PDF rejection, got %v", err)
+	}
+	if ingestCalled != 1 {
+		t.Fatalf("PDFIngest must not be called for >250 MiB PDF, calls=%d", ingestCalled)
+	}
+
+	// 3. Corrupt binary .pdf without %PDF- magic must NOT fall back to browser Convert when PDFIngest != nil.
+	badPDF := filepath.Join(dir, "corrupt.pdf")
+	if err := os.WriteFile(badPDF, []byte("NOTAPDF\x00\x01\x02\x03"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badArgs, _ := json.Marshal(map[string]any{"path": "corrupt.pdf"})
+	if _, err := rt.Execute(context.Background(), badArgs, nil); err == nil || convertCalled {
+		t.Fatalf("expected binary refusal without browser convert, err=%v convertCalled=%v", err, convertCalled)
+	}
+
+	// 4. ExploreTool passes PDFIngest through to its internal ReadTool.
+	exploreIngestCalled := false
+	exploreClient := &mockExploreClient{
+		handler: func(callIdx int, _ provider.Request) ([]provider.Event, error) {
+			if callIdx == 0 {
+				return streamToolCallTurn("c_pdf", "read", map[string]any{"path": "spec.bin"}, provider.Usage{InputTokens: 10, OutputTokens: 5}), nil
+			}
+			return streamFinalTextTurn("Read PDF via explore successfully.", provider.Usage{InputTokens: 20, OutputTokens: 8}), nil
+		},
+	}
+	et := &ExploreTool{
+		Client: exploreClient,
+		Model:  "test-model",
+		CWD:    dir,
+		PDFIngest: func(_ context.Context, absPath string, _ func(string)) (PDFIngestResult, error) {
+			exploreIngestCalled = true
+			return PDFIngestResult{
+				CacheDir:    fakeCacheDir,
+				SHA256:      strings.Repeat("b", 64),
+				SourceName:  filepath.Base(absPath),
+				SourceBytes: int64(len(rawPDF)),
+				PageCount:   3,
+				Mode:        "text",
+				CacheStatus: "hit",
+				Files:       []PDFIngestFile{{Path: "index.md", Kind: "index", Size: 100}},
+			}, nil
+		},
+	}
+	exploreArgs, _ := json.Marshal(map[string]any{"task": "Inspect spec.bin"})
+	exploreRes, err := et.Execute(context.Background(), exploreArgs, nil)
+	if err != nil {
+		t.Fatalf("ExploreTool Execute failed: %v", err)
+	}
+	if !exploreIngestCalled {
+		t.Fatalf("ExploreTool did not pass PDFIngest through to internal ReadTool")
+	}
+	if !strings.Contains(exploreRes.Content[0].(provider.TextBlock).Text, "Read PDF via explore") {
+		t.Fatalf("unexpected ExploreTool synthesis: %+v", exploreRes)
+	}
+}
+
+func pad3(n int) string {
+	s := strings.Repeat("0", 3) + string(rune('0'+n/100)) + string(rune('0'+(n/10)%10)) + string(rune('0'+n%10))
+	return s[len(s)-3:]
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,16 +27,36 @@ const (
 
 	// DefaultMaxDaemonLogBytes rotates logs/daemon.log above 16 MiB.
 	DefaultMaxDaemonLogBytes int64 = 16 << 20
+
+	// DefaultPDFCacheMaxAge evicts PDF cache entries untouched for > 30 days.
+	DefaultPDFCacheMaxAge = 30 * 24 * time.Hour
+
+	// DefaultPDFCacheMaxBytes caps total on-disk pdf_cache size at 2 GiB (LRU).
+	DefaultPDFCacheMaxBytes int64 = 2 << 30
+
+	// DefaultPDFCacheGracePeriod protects recently accessed PDF cache entries
+	// and in-progress pdf_tmp staging directories (1 hour).
+	DefaultPDFCacheGracePeriod = 1 * time.Hour
 )
 
 // GCPolicy configures auxiliary log compression, expiration, CAS blob sweeping,
-// and daemon log rotation.
+// PDF cache LRU eviction, and daemon log rotation.
 type GCPolicy struct {
 	CompressLogsAfter time.Duration
 	DeleteLogsAfter   time.Duration
 	CASGracePeriod    time.Duration
 	MaxDaemonLogBytes int64
 	Now               time.Time
+
+	// Optional PDF cache GC configuration. When PDFCacheDir / PDFTmpDir are
+	// empty and rootDir is non-empty, defaults to <rootDir>/pdf_cache and
+	// <rootDir>/pdf_tmp.
+	PDFCacheDir         string
+	PDFTmpDir           string
+	PDFCacheMaxAge      time.Duration
+	PDFCacheMaxBytes    int64
+	PDFCacheGracePeriod time.Duration
+	ActivePDFHashes     func() map[string]bool
 }
 
 func normalizeGCPolicy(p GCPolicy) GCPolicy {
@@ -51,6 +72,15 @@ func normalizeGCPolicy(p GCPolicy) GCPolicy {
 	if p.MaxDaemonLogBytes <= 0 {
 		p.MaxDaemonLogBytes = DefaultMaxDaemonLogBytes
 	}
+	if p.PDFCacheMaxAge <= 0 {
+		p.PDFCacheMaxAge = DefaultPDFCacheMaxAge
+	}
+	if p.PDFCacheMaxBytes <= 0 {
+		p.PDFCacheMaxBytes = DefaultPDFCacheMaxBytes
+	}
+	if p.PDFCacheGracePeriod <= 0 {
+		p.PDFCacheGracePeriod = DefaultPDFCacheGracePeriod
+	}
 	if p.Now.IsZero() {
 		p.Now = time.Now()
 	}
@@ -62,6 +92,8 @@ type GCStats struct {
 	CompressedLogs   int   `json:"compressedLogs"`
 	DeletedLogs      int   `json:"deletedLogs"`
 	DeletedBlobs     int   `json:"deletedBlobs"`
+	DeletedPDFCaches int   `json:"deletedPdfCaches,omitempty"`
+	DeletedPDFTmps   int   `json:"deletedPdfTmps,omitempty"`
 	RotatedDaemonLog bool  `json:"rotatedDaemonLog"`
 	BytesReclaimed   int64 `json:"bytesReclaimed"`
 }
@@ -240,6 +272,13 @@ func RunDiskGC(ctx context.Context, rootDir, slotDir string, policy GCPolicy) (G
 	// 4. Sweep unreferenced CAS blobs older than CASGracePeriod across all sessions + active WALs.
 	if slotDir != "" {
 		if err := sweepUnreferencedCASBlobs(ctx, rootDir, slotDir, policy, &stats); err != nil {
+			return stats, err
+		}
+	}
+
+	// 5. Sweep orphaned pdf_tmp staging directories and apply 30d + 2 GiB LRU eviction on pdf_cache.
+	if rootDir != "" || policy.PDFCacheDir != "" || policy.PDFTmpDir != "" {
+		if err := sweepPDFCache(ctx, rootDir, policy, &stats); err != nil {
 			return stats, err
 		}
 	}
@@ -546,4 +585,238 @@ func sweepUnreferencedCASBlobs(ctx context.Context, rootDir, slotDir string, pol
 		}
 	}
 	return nil
+}
+
+func sweepPDFCache(ctx context.Context, rootDir string, policy GCPolicy, stats *GCStats) error {
+	cacheDir := policy.PDFCacheDir
+	if cacheDir == "" && rootDir != "" {
+		cacheDir = filepath.Join(rootDir, "pdf_cache")
+	}
+	tmpDir := policy.PDFTmpDir
+	if tmpDir == "" && rootDir != "" {
+		tmpDir = filepath.Join(rootDir, "pdf_tmp")
+	}
+
+	active := make(map[string]bool)
+	if policy.ActivePDFHashes != nil {
+		for h, on := range policy.ActivePDFHashes() {
+			if !on {
+				continue
+			}
+			if norm, ok := NormalizeSHA256(h); ok {
+				active[norm] = true
+			}
+		}
+	}
+
+	// 1. Sweep orphaned <pdf_tmp>/* entries older than PDFCacheGracePeriod (1h).
+	if tmpDir != "" {
+		if entries, err := os.ReadDir(tmpDir); err == nil {
+			for _, de := range entries {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if de.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				name := de.Name()
+				if len(name) > 65 && name[64] == '-' {
+					if norm, ok := NormalizeSHA256(name[:64]); ok && active[norm] {
+						continue
+					}
+				}
+				entryPath := filepath.Join(tmpDir, name)
+				size, latestMod, ok := treeSizeAndLatestMod(entryPath)
+				if !ok {
+					continue
+				}
+				if policy.Now.Sub(latestMod) > policy.PDFCacheGracePeriod {
+					if err := os.RemoveAll(entryPath); err == nil {
+						stats.DeletedPDFTmps++
+						stats.BytesReclaimed += size
+					}
+				}
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+
+	// 2. Sweep <pdf_cache>/<sha256>/ entries by age (>30d) and LRU size cap (<=2 GiB).
+	if cacheDir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+
+	type cacheEntry struct {
+		hash       string
+		path       string
+		lastAccess time.Time
+		size       int64
+		protected  bool
+		deleted    bool
+	}
+	var list []*cacheEntry
+	for _, de := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if de.Type()&os.ModeSymlink != 0 || !de.IsDir() {
+			continue
+		}
+		norm, ok := NormalizeSHA256(de.Name())
+		if !ok {
+			continue
+		}
+		entryPath := filepath.Join(cacheDir, de.Name())
+		lastAccess, ok := readPDFCacheLastAccess(entryPath)
+		if !ok {
+			continue
+		}
+		size, _, sizeOK := treeSizeAndLatestMod(entryPath)
+		if !sizeOK {
+			continue
+		}
+		protected := active[norm] || policy.Now.Sub(lastAccess) < policy.PDFCacheGracePeriod
+		list = append(list, &cacheEntry{
+			hash:       norm,
+			path:       entryPath,
+			lastAccess: lastAccess,
+			size:       size,
+			protected:  protected,
+		})
+	}
+
+	evictEntry := func(e *cacheEntry) bool {
+		// Re-check last access right before deletion to respect concurrent cache hits.
+		if freshAccess, ok := readPDFCacheLastAccess(e.path); ok {
+			if policy.Now.Sub(freshAccess) < policy.PDFCacheGracePeriod {
+				e.protected = true
+				return false
+			}
+		}
+		if err := os.RemoveAll(e.path); err != nil {
+			return false
+		}
+		e.deleted = true
+		stats.DeletedPDFCaches++
+		stats.BytesReclaimed += e.size
+		return true
+	}
+
+	// Pass 1: evict entries untouched for > PDFCacheMaxAge (30 days).
+	for _, e := range list {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if e.protected {
+			continue
+		}
+		if policy.Now.Sub(e.lastAccess) > policy.PDFCacheMaxAge {
+			evictEntry(e)
+		}
+	}
+
+	// Pass 2: if total remaining cache size exceeds PDFCacheMaxBytes (2 GiB),
+	// evict oldest unprotected entries by LRU until within cap.
+	var totalBytes int64
+	var evictable []*cacheEntry
+	for _, e := range list {
+		if e.deleted {
+			continue
+		}
+		totalBytes += e.size
+		if !e.protected {
+			evictable = append(evictable, e)
+		}
+	}
+	if totalBytes <= policy.PDFCacheMaxBytes || len(evictable) == 0 {
+		return nil
+	}
+
+	sort.Slice(evictable, func(i, j int) bool {
+		if !evictable[i].lastAccess.Equal(evictable[j].lastAccess) {
+			return evictable[i].lastAccess.Before(evictable[j].lastAccess)
+		}
+		return evictable[i].hash < evictable[j].hash
+	})
+	for _, e := range evictable {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if totalBytes <= policy.PDFCacheMaxBytes {
+			break
+		}
+		if evictEntry(e) {
+			totalBytes -= e.size
+		}
+	}
+	return nil
+}
+
+// readPDFCacheLastAccess reads .last_access mtime, falling back to
+// integrity.json mtime and then directory mtime, never following symlinks.
+func readPDFCacheLastAccess(dir string) (time.Time, bool) {
+	for _, rel := range []string{".last_access", "integrity.json"} {
+		if fi, err := os.Lstat(filepath.Join(dir, rel)); err == nil {
+			if fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() {
+				return fi.ModTime(), true
+			}
+		}
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return time.Time{}, false
+	}
+	return fi.ModTime(), true
+}
+
+// treeSizeAndLatestMod sums regular file sizes and finds the newest mtime under
+// path without ever following symlinks.
+func treeSizeAndLatestMod(path string) (int64, time.Time, bool) {
+	rootInfo, err := os.Lstat(path)
+	if err != nil || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return 0, time.Time{}, false
+	}
+	latest := rootInfo.ModTime()
+	if !rootInfo.IsDir() {
+		if rootInfo.Mode().IsRegular() {
+			return rootInfo.Size(), latest, true
+		}
+		return 0, latest, true
+	}
+	var total int64
+	var walk func(string)
+	walk = func(dir string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, de := range entries {
+			if de.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			full := filepath.Join(dir, de.Name())
+			fi, lerr := os.Lstat(full)
+			if lerr != nil || fi.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+			if fi.ModTime().After(latest) {
+				latest = fi.ModTime()
+			}
+			if fi.IsDir() {
+				walk(full)
+			} else if fi.Mode().IsRegular() {
+				total += fi.Size()
+			}
+		}
+	}
+	walk(path)
+	return total, latest, true
 }

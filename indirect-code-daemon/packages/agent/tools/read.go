@@ -22,6 +22,36 @@ import (
 // read/write/edit content.
 const LinePrefixNotice = "[Note: The line prefix \"<number>:\" is for line identification only and is not part of the file content.]\n"
 
+// MaxPDFIngestBytes is the hard file-size limit for native PDF ingestion
+// (250 MiB). There is no arbitrary page-count cap.
+const MaxPDFIngestBytes int64 = 250 << 20
+
+// PDFIngestFile describes one generated file inside a PDF ingestion cache dir.
+type PDFIngestFile struct {
+	Path        string `json:"path"` // relative inside CacheDir, e.g. "index.md", "images/p001-img01.png"
+	Kind        string `json:"kind"` // "index" | "markdown" | "image" | "page"
+	Size        int64  `json:"size"`
+	PageRange   string `json:"page_range,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// PDFIngestResult summarizes the cached output of native PDF ingestion.
+type PDFIngestResult struct {
+	CacheDir    string          `json:"cache_dir"`
+	SHA256      string          `json:"sha256"`
+	SourceName  string          `json:"source_name"`
+	SourceBytes int64           `json:"source_bytes"`
+	PageCount   int             `json:"page_count"`
+	Mode        string          `json:"mode"`  // "vision" | "text"
+	CacheStatus string          `json:"cache"` // "hit" | "miss" | "upgraded"
+	Warning     string          `json:"warning,omitempty"`
+	Files       []PDFIngestFile `json:"files"`
+}
+
+// PDFIngestFunc extracts a PDF at absPath into a read-only cache directory and
+// returns its structured index.
+type PDFIngestFunc func(ctx context.Context, absPath string, progress func(string)) (PDFIngestResult, error)
+
 type ReadTool struct {
 	CWD     string
 	Sandbox *Sandbox
@@ -29,6 +59,10 @@ type ReadTool struct {
 	// BrainDir is the absolute path of the per-session private workspace.
 	// Scratch-space reads are never tracked: they are not user-facing changes.
 	BrainDir string
+	// PDFIngest, when set, handles PDF files natively (detected by %PDF- magic
+	// bytes) into a content-addressed read-only cache of Markdown, extracted
+	// images, and rendered page PNGs instead of browser conversion.
+	PDFIngest PDFIngestFunc
 	// Convert, when set, asks a connected browser to convert files the tool
 	// cannot parse natively (PDF, docx, odt, epub, rtf, rst, ipynb) using the
 	// same pipeline as attachments. Nil means no browser assist: binary
@@ -46,6 +80,9 @@ const readSchema = `{"type":"object","properties":{"path":{"type":"string","desc
 
 func (t *ReadTool) Name() string { return "read" }
 func (t *ReadTool) Description() string {
+	if t.PDFIngest != nil {
+		return "Read the contents of a file. Supports text files, images (jpg, png, gif, webp, bmp), and PDFs (natively extracted into a read-only cache of Markdown files, extracted images, and rendered page PNGs). Images are sent as attachments. docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
+	}
 	return "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. PDF, docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
 }
 func (t *ReadTool) Schema() json.RawMessage { return json.RawMessage(readSchema) }
@@ -140,6 +177,20 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			Attrs:   attrs,
 			Details: details,
 		}, nil
+	}
+
+	// Native PDF ingestion detects PDFs by magic bytes (%PDF- within first 1024
+	// bytes per PDF §7.5.2), bypassing the 100 MB text buffer cap and the 4 MB
+	// browser-conversion cap. PDFs are never change-tracked.
+	if t.PDFIngest != nil && isPDFMagic(path) {
+		if info.Size() > MaxPDFIngestBytes {
+			return core.ToolResult{}, fmt.Errorf("%s is %.1f MiB (exceeds 250 MiB PDF limit)", shown, float64(info.Size())/(1024*1024))
+		}
+		res, err := t.PDFIngest(ctx, path, progress)
+		if err != nil {
+			return core.ToolResult{}, err
+		}
+		return formatPDFIngestToolResult(shown, res), nil
 	}
 
 	// A media file is not currently representable by provider.Content in this
@@ -328,7 +379,11 @@ var convertibleExt = map[string]bool{
 // It reports false when conversion is unavailable so the caller falls back
 // to the plain binary refusal — the turn never hangs on a missing browser.
 func (t *ReadTool) tryBrowserConvert(ctx context.Context, abs string, data []byte) (string, bool) {
-	if t.Convert == nil || !convertibleExt[strings.ToLower(filepath.Ext(abs))] {
+	ext := strings.ToLower(filepath.Ext(abs))
+	if ext == ".pdf" && t.PDFIngest != nil {
+		return "", false
+	}
+	if t.Convert == nil || !convertibleExt[ext] {
 		return "", false
 	}
 	if len(data) > maxConvertBytes {
@@ -432,6 +487,144 @@ func detectImageMIME(path string) string {
 	prefix := make([]byte, 512)
 	n, _ := f.Read(prefix)
 	return sniffImageMIME(prefix[:n])
+}
+
+// isPDFMagic reports whether path contains the "%PDF-" header signature within
+// its first 1024 bytes (per PDF 1.7 §7.5.2).
+func isPDFMagic(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 1024)
+	n, _ := io.ReadFull(f, buf)
+	return bytes.Contains(buf[:n], []byte("%PDF-"))
+}
+
+const pdfCompactPagesThreshold = 40
+
+func formatPDFIngestToolResult(shown string, res PDFIngestResult) core.ToolResult {
+	var indexFiles, mdFiles, imgFiles, pageFiles []PDFIngestFile
+	for _, f := range res.Files {
+		switch f.Kind {
+		case "index":
+			indexFiles = append(indexFiles, f)
+		case "markdown":
+			mdFiles = append(mdFiles, f)
+		case "image":
+			imgFiles = append(imgFiles, f)
+		case "page":
+			pageFiles = append(pageFiles, f)
+		default:
+			mdFiles = append(mdFiles, f)
+		}
+	}
+
+	sourceLabel := strings.TrimSpace(res.SourceName)
+	if sourceLabel == "" {
+		sourceLabel = shown
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "PDF: %s (%d pages", sourceLabel, res.PageCount)
+	if res.SourceBytes > 0 {
+		fmt.Fprintf(&sb, ", %s", formatSize64(res.SourceBytes))
+	}
+	fmt.Fprintf(&sb, ", mode: %s, cache: %s)\n", res.Mode, res.CacheStatus)
+	fmt.Fprintf(&sb, "Cache directory: %s\n", res.CacheDir)
+	if w := strings.TrimSpace(res.Warning); w != "" {
+		fmt.Fprintf(&sb, "Warning: %s\n", w)
+	}
+	sb.WriteString("\nRead `index.md` and the `.md` files first with `read` — they already contain full text, tables, and rich descriptions of all charts/diagrams/images. ONLY read PNG files in `images/` or `pages/` if the user specifically asked to inspect an image or if you genuinely need fine visual detail/context beyond the `.md` description.\n")
+
+	if len(indexFiles) > 0 {
+		sb.WriteString("\nIndex:\n")
+		for _, f := range indexFiles {
+			writePDFFileLine(&sb, f)
+		}
+	}
+	if len(mdFiles) > 0 {
+		sb.WriteString("\nMarkdown:\n")
+		for _, f := range mdFiles {
+			writePDFFileLine(&sb, f)
+		}
+	}
+	if len(imgFiles) > 0 {
+		fmt.Fprintf(&sb, "\nExtracted images (%d in images/):\n", len(imgFiles))
+		for _, f := range imgFiles {
+			writePDFFileLine(&sb, f)
+		}
+	}
+	if len(pageFiles) > 0 {
+		fmt.Fprintf(&sb, "\nRendered pages (%d in pages/):\n", len(pageFiles))
+		if len(pageFiles) > pdfCompactPagesThreshold {
+			var totalBytes int64
+			for _, f := range pageFiles {
+				totalBytes += f.Size
+			}
+			fmt.Fprintf(&sb, "- %s .. %s (%d files, %s total)\n",
+				pageFiles[0].Path, pageFiles[len(pageFiles)-1].Path, len(pageFiles), formatSize64(totalBytes))
+		} else {
+			for _, f := range pageFiles {
+				writePDFFileLine(&sb, f)
+			}
+		}
+	}
+
+	attrs := []core.Attr{
+		{Key: "format", Value: "pdf"},
+		{Key: "mode", Value: res.Mode},
+		{Key: "cache", Value: res.CacheStatus},
+		{Key: "pages", Value: strconv.Itoa(res.PageCount)},
+		{Key: "sha256", Value: res.SHA256},
+		{Key: "cache_dir", Value: res.CacheDir},
+	}
+	details := map[string]any{
+		"kind":            "pdf_ingest",
+		"path":            shown,
+		"cache_dir":       res.CacheDir,
+		"sha256":          res.SHA256,
+		"pages":           res.PageCount,
+		"mode":            res.Mode,
+		"cache":           res.CacheStatus,
+		"files_count":     len(res.Files),
+		"images_count":    len(imgFiles),
+		"pages_png_count": len(pageFiles),
+	}
+	return core.ToolResult{
+		Content: []provider.Content{provider.TextBlock{Text: strings.TrimRight(sb.String(), "\n")}},
+		Attrs:   attrs,
+		Details: details,
+	}
+}
+
+func writePDFFileLine(sb *strings.Builder, f PDFIngestFile) {
+	var meta []string
+	if f.PageRange != "" {
+		meta = append(meta, "pages "+f.PageRange)
+	}
+	if f.Size > 0 {
+		meta = append(meta, formatSize64(f.Size))
+	}
+	if f.Description != "" {
+		meta = append(meta, f.Description)
+	}
+	if len(meta) > 0 {
+		fmt.Fprintf(sb, "- %s (%s)\n", f.Path, strings.Join(meta, ", "))
+	} else {
+		fmt.Fprintf(sb, "- %s\n", f.Path)
+	}
+}
+
+func formatSize64(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%dB", n)
+	}
+	if n < 1024*1024 {
+		return strconv.FormatFloat(float64(n)/1024, 'f', 1, 64) + "KB"
+	}
+	return strconv.FormatFloat(float64(n)/(1024*1024), 'f', 1, 64) + "MB"
 }
 
 func sniffImageMIME(data []byte) string {
