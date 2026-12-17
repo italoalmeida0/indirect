@@ -50,8 +50,9 @@ type swarmSupervisor struct {
 	control chan any
 	done    chan struct{}
 
-	actorsMu sync.RWMutex
-	actors   map[string]*swarmActor // swarmID (= coordinatorSessionID) -> actor
+	actorsMu      sync.RWMutex
+	actors        map[string]*swarmActor // swarmID (= coordinatorSessionID) -> actor
+	purgingSwarms map[string]bool        // swarmID currently undergoing parent-first purge
 
 	indexMu       sync.Mutex
 	rollups       map[string]*SwarmRollup
@@ -72,6 +73,7 @@ func newSwarmSupervisor(dataDir string, cfg *configCell, sessions *sessionSuperv
 		control:       make(chan any, controlCap),
 		done:          make(chan struct{}),
 		actors:        map[string]*swarmActor{},
+		purgingSwarms: map[string]bool{},
 		rollups:       map[string]*SwarmRollup{},
 		activeWorkers: map[string]bool{},
 		memberIndex:   map[string]swarmMemberIndexRef{},
@@ -258,6 +260,34 @@ func (s *swarmSupervisor) updateActorIndex(swarmID, coordSID string, rollup *Swa
 	s.pingSessions()
 }
 
+func (s *swarmSupervisor) markActorIndexPurging(swarmID, coordSID string) {
+	if s == nil {
+		return
+	}
+	s.indexMu.Lock()
+	delete(s.rollups, coordSID)
+	delete(s.activeWorkers, coordSID)
+	for convID, ref := range s.memberIndex {
+		if ref.SwarmID == swarmID {
+			ref.Killed = true
+			s.memberIndex[convID] = ref
+		}
+	}
+	s.publishIndexLocked()
+	s.indexMu.Unlock()
+	s.pingSessions()
+}
+
+func (s *swarmSupervisor) isPurgingSwarm(swarmID string) bool {
+	if s == nil || swarmID == "" {
+		return false
+	}
+	s.actorsMu.RLock()
+	purging := s.purgingSwarms[swarmID]
+	s.actorsMu.RUnlock()
+	return purging
+}
+
 func (s *swarmSupervisor) removeActorIndex(swarmID, coordSID string) {
 	if s == nil {
 		return
@@ -392,7 +422,7 @@ func (s *swarmSupervisor) ensureSwarmForCoordinator(coord *SessionRecord) (*swar
 		s.actorsMu.Unlock()
 		return existing, nil
 	}
-	if (s.sessions != nil && s.sessions.isDeleted(coord.ID)) || sessionPurged(s.dataDir, coord.ID) {
+	if s.purgingSwarms[coord.ID] || (s.sessions != nil && s.sessions.isDeleted(coord.ID)) || sessionPurged(s.dataDir, coord.ID) {
 		s.actorsMu.Unlock()
 		return nil, fmt.Errorf("session %s has been deleted", coord.ID)
 	}
@@ -1278,37 +1308,60 @@ func (s *swarmSupervisor) handleModelSwitchAction(ctx context.Context, callerSes
 
 	// Mutate rec.Model in place on target's sessionActor, preserving conversationId/transcript/workspace,
 	// and inject resume <SYSTEM_MESSAGE> for external waiting workers!
-	if s.sessions != nil && res.TargetConvID != "" {
+	releaseLease := func() {
+		if !res.SelfSwitch && res.LeaseEpoch > 0 {
+			_ = sendSwarmActorBounded(act, swarmWakeDeferredMsg{
+				Member:     res.TargetName,
+				ConvID:     res.TargetConvID,
+				LeaseEpoch: res.LeaseEpoch,
+				RetryAfter: swarmWakeDeferredBackoff,
+			}, 5*time.Second)
+		}
+	}
+	if s.sessions == nil || res.TargetConvID == "" {
+		releaseLease()
+		if !res.SelfSwitch {
+			return tools.SwarmToolOutput{}, fmt.Errorf("session supervisor unavailable for %s", res.TargetName)
+		}
+	} else {
 		r := s.sessions.route(res.TargetConvID, false)
-		if r.Error == "" {
-			resumeText := fmt.Sprintf("<system-reminder>\nYou switched to the model %s. If your assignment is unfinished, carry on with it where you left off; otherwise call swarm_wait.\n</system-reminder>", res.Model)
-			ack := make(chan string, 1)
+		if r.Error != "" {
+			releaseLease()
+			return tools.SwarmToolOutput{}, fmt.Errorf("route target session %s: %s", res.TargetName, r.Error)
+		}
+		resumeText := fmt.Sprintf("<system-reminder>\nYou switched to the model %s. If your assignment is unfinished, carry on with it where you left off; otherwise call swarm_wait.\n</system-reminder>", res.Model)
+		ack := make(chan string, 1)
+		select {
+		case r.Inbox <- Envelope{
+			SessionID: res.TargetConvID,
+			Payload: swarmModelSwitchMsg{
+				SwarmID:    act.swarmID,
+				Model:      res.Model,
+				LeaseEpoch: res.LeaseEpoch,
+				ResumeTurn: !res.SelfSwitch,
+				ResumeText: resumeText,
+				Reply:      ack,
+			},
+		}:
 			select {
-			case r.Inbox <- Envelope{
-				SessionID: res.TargetConvID,
-				Payload: swarmModelSwitchMsg{
-					SwarmID:    act.swarmID,
-					Model:      res.Model,
-					LeaseEpoch: res.LeaseEpoch,
-					ResumeTurn: !res.SelfSwitch,
-					ResumeText: resumeText,
-					Reply:      ack,
-				},
-			}:
-				select {
-				case errStr := <-ack:
-					if errStr != "" {
-						return tools.SwarmToolOutput{}, fmt.Errorf("apply model switch: %s", errStr)
-					}
-				case <-ctx.Done():
-					return tools.SwarmToolOutput{}, ctx.Err()
-				case <-time.After(replyTimeout):
+			case errStr := <-ack:
+				if errStr != "" {
+					releaseLease()
+					return tools.SwarmToolOutput{}, fmt.Errorf("apply model switch: %s", errStr)
 				}
 			case <-ctx.Done():
+				releaseLease()
 				return tools.SwarmToolOutput{}, ctx.Err()
 			case <-time.After(replyTimeout):
-				return tools.SwarmToolOutput{}, fmt.Errorf("target session %s busy", res.TargetName)
+				releaseLease()
+				return tools.SwarmToolOutput{}, fmt.Errorf("timed out applying model switch to %s", res.TargetName)
 			}
+		case <-ctx.Done():
+			releaseLease()
+			return tools.SwarmToolOutput{}, ctx.Err()
+		case <-time.After(replyTimeout):
+			releaseLease()
+			return tools.SwarmToolOutput{}, fmt.Errorf("target session %s busy", res.TargetName)
 		}
 	}
 
@@ -1522,8 +1575,19 @@ func (s *swarmSupervisor) IsWorkerKilled(swarmID, convID string) bool {
 	if s == nil || convID == "" {
 		return false
 	}
+	if swarmID != "" {
+		if s.isPurgingSwarm(swarmID) || sessionPurged(s.dataDir, swarmID) || (s.sessions != nil && s.sessions.isDeleted(swarmID)) {
+			return true
+		}
+	}
 	if ref, ok := s.MemberIdentity(convID); ok {
-		return ref.Killed
+		if ref.Killed {
+			return true
+		}
+		if ref.SwarmID != "" && (s.isPurgingSwarm(ref.SwarmID) || sessionPurged(s.dataDir, ref.SwarmID) || (s.sessions != nil && s.sessions.isDeleted(ref.SwarmID))) {
+			return true
+		}
+		return false
 	}
 	if swarmID != "" {
 		if st, err := loadSwarmDiskState(swarmStatePath(s.rootDir(), swarmID)); err == nil && st != nil {
@@ -1849,11 +1913,23 @@ func (s *swarmSupervisor) SteerMemberFromClient(ctx context.Context, sessionID, 
 	if res.Err != "" {
 		return fmt.Errorf("%s", res.Err)
 	}
+	releaseLease := func() {
+		if res.ClaimedLease && res.LeaseEpoch > 0 {
+			_ = sendSwarmActorBounded(act, swarmWakeDeferredMsg{
+				Member:     res.TargetName,
+				ConvID:     res.TargetConvID,
+				LeaseEpoch: res.LeaseEpoch,
+				RetryAfter: swarmWakeDeferredBackoff,
+			}, 5*time.Second)
+		}
+	}
 	if s.sessions == nil {
+		releaseLease()
 		return fmt.Errorf("session supervisor unavailable")
 	}
 	r := s.sessions.route(res.TargetConvID, false)
 	if r.Error != "" {
+		releaseLease()
 		return fmt.Errorf("route worker %s: %s", res.TargetName, r.Error)
 	}
 	pReply := make(chan any, 1)
@@ -1863,22 +1939,29 @@ func (s *swarmSupervisor) SteerMemberFromClient(ctx context.Context, sessionID, 
 		Payload: userPromptMsg{
 			Text:            strings.TrimSpace(message),
 			MidTurnDelivery: deliverySteer,
+			SwarmID:         act.swarmID,
+			SwarmLeaseEpoch: res.LeaseEpoch,
 			Reply:           pReply,
 		},
 	}:
 	case <-ctx.Done():
+		releaseLease()
 		return ctx.Err()
 	case <-time.After(replyTimeout):
+		releaseLease()
 		return fmt.Errorf("worker session busy")
 	}
 	select {
 	case resp := <-pReply:
 		if pr, ok := resp.(promptResult); ok && pr.Error != "" {
+			releaseLease()
 			return fmt.Errorf("%s", pr.Error)
 		}
 	case <-ctx.Done():
+		releaseLease()
 		return ctx.Err()
 	case <-time.After(replyTimeout):
+		releaseLease()
 		return fmt.Errorf("timed out steering worker")
 	}
 	return nil
@@ -1942,6 +2025,10 @@ func (s *swarmSupervisor) BeginParentPurge(coordSID string) []swarmKillTarget {
 		return nil
 	}
 	s.actorsMu.Lock()
+	if s.purgingSwarms == nil {
+		s.purgingSwarms = map[string]bool{}
+	}
+	s.purgingSwarms[coordSID] = true
 	act := s.actors[coordSID]
 	delete(s.actors, coordSID)
 	s.actorsMu.Unlock()
@@ -1980,7 +2067,7 @@ func (s *swarmSupervisor) BeginParentPurge(coordSID string) []swarmKillTarget {
 			}
 		}
 	}
-	s.removeActorIndex(coordSID, coordSID)
+	s.markActorIndexPurging(coordSID, coordSID)
 	return targets
 }
 
@@ -1990,6 +2077,12 @@ func (s *swarmSupervisor) CascadePurgeSwarm(coordSID string, targets []swarmKill
 	if s == nil || coordSID == "" {
 		return
 	}
+	defer func() {
+		s.removeActorIndex(coordSID, coordSID)
+		s.actorsMu.Lock()
+		delete(s.purgingSwarms, coordSID)
+		s.actorsMu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, tgt := range targets {

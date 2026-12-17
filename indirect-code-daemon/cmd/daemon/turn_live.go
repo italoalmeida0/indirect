@@ -453,6 +453,9 @@ func sessionPayloadMeta(rec *SessionRecord) map[string]any {
 	if rec.Depth > 0 {
 		out["depth"] = rec.Depth
 	}
+	if rec.SubagentKilled {
+		out["subagentKilled"] = true
+	}
 	return out
 }
 

@@ -354,10 +354,12 @@ func (s *subagentSupervisor) boot() {
 				UpdatedAt:       meta.UpdatedAt,
 				FinishedAt:      finishedAt,
 				Depth:           depth,
+				Killed:          meta.SubagentKilled,
 			},
 			sourceCWD:     meta.SourceCWD,
 			agentProfile:  meta.AgentProfile,
-			forceReadOnly: isReadOnlyRoleProfile(meta.AgentRole, meta.AgentProfile, meta.Skills),
+			forceReadOnly: meta.ForceReadOnly || isReadOnlyRoleProfile(meta.AgentRole, meta.AgentProfile, meta.Skills),
+			killed:        meta.SubagentKilled,
 		}
 	}
 	s.loadPersistedOutboxes()
@@ -535,6 +537,7 @@ func (s *subagentSupervisor) handle(env Envelope) {
 			stopQuiesceWatcher(r)
 			r.quiesceGen++
 			r.killed = true
+			r.info.Killed = true
 			r.info.CurrentTool = ""
 			r.info.HasPendingApproval = false
 			if r.info.Status == "running" || r.info.Status == "waiting" {
@@ -591,6 +594,7 @@ func (s *subagentSupervisor) handle(env Envelope) {
 					stopQuiesceWatcher(rec)
 					rec.quiesceGen++
 					rec.killed = true
+					rec.info.Killed = true
 					rec.suppressNotice = true
 					out = append(out, subagentKillMeta{
 						Found:         true,
@@ -1556,6 +1560,7 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 		BaseRevision:    prov.BaseRevision,
 		AddedBy:         caller.ID,
 		Depth:           childDepth,
+		ForceReadOnly:   forceReadOnly,
 	}
 
 	st := newDiskStore(s.dataDir)
@@ -1687,7 +1692,9 @@ func resolveSubagentProfile(
 	store map[string]skills.Skill,
 	callerReadOnly bool,
 ) (map[string]skills.SessionSkill, string, bool, error) {
-	switch strings.ToLower(strings.TrimSpace(agent)) {
+	agentTrim := strings.TrimSpace(agent)
+	agentNorm := strings.ToLower(agentTrim)
+	switch agentNorm {
 	case "", "general":
 		if callerReadOnly {
 			return map[string]skills.SessionSkill{
@@ -1698,15 +1705,26 @@ func resolveSubagentProfile(
 			"subagent_general": {Priority: 1, Active: true},
 		}, "subagent_general", false, nil
 
-	case "explore":
+	case "explore", "subagent_explore":
 		return map[string]skills.SessionSkill{
 			"subagent_explore": {Priority: 1, Active: true},
 		}, "subagent_explore", true, nil
+
+	case "subagent_general":
+		if callerReadOnly {
+			return nil, "", false, fmt.Errorf("read-only parent cannot spawn read-write subagent profile %q", agentTrim)
+		}
+		return map[string]skills.SessionSkill{
+			"subagent_general": {Priority: 1, Active: true},
+		}, "subagent_general", false, nil
 
 	case "self":
 		copied := map[string]skills.SessionSkill{}
 		for name, st := range callerSkills {
 			if !st.Active {
+				continue
+			}
+			if strings.EqualFold(name, "swarm") || isSkillForbiddenForSession(name, SessionKindSubagent, nil) {
 				continue
 			}
 			copied[name] = skills.SessionSkill{
@@ -1725,30 +1743,37 @@ func resolveSubagentProfile(
 		return copied, "self", callerReadOnly, nil
 
 	default:
-		sk, ok := store[agent]
-		if !ok {
-			return nil, "", false, fmt.Errorf("unknown subagent profile %q (expected general, explore, self, or an installed skill name)", agent)
+		if agentNorm == "swarm" || isSkillForbiddenForSession(agentTrim, SessionKindSubagent, nil) || isSkillForbiddenForSession(agentNorm, SessionKindSubagent, nil) {
+			return nil, "", false, fmt.Errorf("skill %q cannot be used as a subagent profile", agentTrim)
 		}
-		if usable, err := skills.UsableValue(sk, ""); err != nil || (usable == "never" && agent != "subagent_general" && agent != "subagent_explore") {
-			return nil, "", false, fmt.Errorf("skill %q is internal (usable: never) and cannot be selected directly", agent)
+		sk, ok := store[agentTrim]
+		if !ok {
+			return nil, "", false, fmt.Errorf("unknown subagent profile %q (expected general, explore, self, or an installed skill name)", agentTrim)
+		}
+		if usable, err := skills.UsableValue(sk, ""); err != nil || usable == "never" {
+			return nil, "", false, fmt.Errorf("skill %q is internal (usable: never) and cannot be selected directly", agentTrim)
 		}
 		if sk.Mode != "" && canonicalSessionMode(sk.Mode) != "agentic" {
-			return nil, "", false, fmt.Errorf("skill %q is pinned to %q mode and cannot be used by an agentic subagent", agent, sk.Mode)
+			return nil, "", false, fmt.Errorf("skill %q is pinned to %q mode and cannot be used by an agentic subagent", agentTrim, sk.Mode)
 		}
 		out := map[string]skills.SessionSkill{}
 		if sk.Base {
-			out[agent] = skills.SessionSkill{Priority: 1, Active: true}
+			out[agentTrim] = skills.SessionSkill{Priority: 1, Active: true}
 		} else {
 			baseName := "subagent_general"
 			if callerReadOnly {
 				baseName = "subagent_explore"
 			}
 			out[baseName] = skills.SessionSkill{Priority: 1, Active: true}
-			out[agent] = skills.SessionSkill{Priority: 2, Active: true}
+			out[agentTrim] = skills.SessionSkill{Priority: 2, Active: true}
 		}
 		eff, err := skills.ResolveWithOptions(store, out, "agentic", skills.ResolveOptions{AllowInternalNever: true})
-		ro := callerReadOnly || (err == nil && eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny)
-		return out, agent, ro, nil
+		profileReadOnly := err == nil && eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny
+		if callerReadOnly && sk.Base && !profileReadOnly {
+			return nil, "", false, fmt.Errorf("read-only parent cannot spawn read-write profile %q", agentTrim)
+		}
+		ro := callerReadOnly || profileReadOnly
+		return out, agentTrim, ro, nil
 	}
 }
 
@@ -2294,7 +2319,7 @@ func isReadOnlySubagent(rec *SessionRecord) bool {
 	if rec == nil {
 		return false
 	}
-	return isReadOnlyRoleProfile(rec.AgentRole, rec.AgentProfile, rec.Skills)
+	return rec.ForceReadOnly || isReadOnlyRoleProfile(rec.AgentRole, rec.AgentProfile, rec.Skills)
 }
 
 func compactSubagentStepSummary(toolName string, rawArgs json.RawMessage) string {

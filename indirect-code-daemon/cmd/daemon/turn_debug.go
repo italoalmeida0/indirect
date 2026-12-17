@@ -512,17 +512,29 @@ func simulateSessionPromptWithRuntime(
 		}
 	}
 	_, hasRead := effReg["read"]
-	visibleSkills := skillRegistry().listVisibleSkillsForSessionWithStore(store, eff.Mode, rec.Skills, rec.SessionKind)
+	var visibleSkills []skills.Skill
+	if !isSwarmMonitorProfile(rec.AgentRole, rec.AgentProfile, rec.Skills) {
+		visibleSkills = skillRegistry().listVisibleSkillsForSessionWithStore(store, eff.Mode, rec.Skills, rec.SessionKind)
+	}
+
+	mcpHardDenied := func(toolName string) bool {
+		return hardDeniedToolReason(toolName, rec.SessionKind, rec.AgentRole, rec.AgentProfile, rec.Depth, isReadOnlySubagent(rec), rec.Skills) != ""
+	}
+	mcpAllowed := hasActiveMCP && !mcpHardDenied("call_mcp_tool") && effectiveMCPToolDecision(eff, "call_mcp_tool", true) != skills.PolicyDeny
+	budgetServers := activeServers
+	if !mcpAllowed {
+		budgetServers = nil
+	}
 
 	budgetOut := ComputeCustomizationBudget(CustomizationBudgetInput{
-		Servers:     activeServers,
+		Servers:     budgetServers,
 		Skills:      visibleSkills,
 		Mode:        eff.Mode,
 		HasReadTool: hasRead,
 	})
 
 	mcpSection := ""
-	if hasActiveMCP && effectiveMCPToolDecision(eff, "call_mcp_tool", true) != skills.PolicyDeny {
+	if mcpAllowed {
 		mcpSection = budgetOut.MCPPromptSection
 		host := newSessionMCPHost(mcpSup, pa, rec.CWD)
 		mcpBrainDir := ""
@@ -538,18 +550,18 @@ func simulateSessionPromptWithRuntime(
 			}
 		}
 		if hasResources {
-			if effectiveMCPToolDecision(eff, "list_resources", true) != skills.PolicyDeny {
+			if !mcpHardDenied("list_resources") && effectiveMCPToolDecision(eff, "list_resources", true) != skills.PolicyDeny {
 				effReg["list_resources"] = tools.NewListMCPResourcesTool(host, mcpBrainDir)
 			}
-			if effectiveMCPToolDecision(eff, "read_resource", true) != skills.PolicyDeny {
+			if !mcpHardDenied("read_resource") && effectiveMCPToolDecision(eff, "read_resource", true) != skills.PolicyDeny {
 				effReg["read_resource"] = tools.NewReadMCPResourceTool(host, mcpBrainDir)
 			}
 		}
-		if !hasRead && effectiveMCPToolDecision(eff, "mcp_tool_schema", true) != skills.PolicyDeny {
+		if !hasRead && !mcpHardDenied("mcp_tool_schema") && effectiveMCPToolDecision(eff, "mcp_tool_schema", true) != skills.PolicyDeny {
 			effReg["mcp_tool_schema"] = tools.NewMCPToolSchemaTool(host)
 		}
 		for _, spec := range budgetOut.EagerTools {
-			if effectiveMCPToolDecision(eff, spec.WireName, true) == skills.PolicyDeny {
+			if mcpHardDenied(spec.WireName) || effectiveMCPToolDecision(eff, spec.WireName, true) == skills.PolicyDeny {
 				continue
 			}
 			effReg[spec.WireName] = tools.NewEagerMCPTool(host, spec, mcpBrainDir, nil)

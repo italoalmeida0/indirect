@@ -1403,7 +1403,14 @@ func TestSwarmCase11_StallMonitorBgImmunityDoneDormancyAndReplyAsk(t *testing.T)
 
 	// Part B: Deterministic stall monitor + bgSup immunity + re-ping -> escalate + [done] dormancy!
 	workDir := t.TempDir()
+	var revTurns atomic.Int32
+	var coordTurns atomic.Int32
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.agentName == "reviewer" {
+			revTurns.Add(1)
+		} else if snap.sessionKind != SessionKindSwarmWorker {
+			coordTurns.Add(1)
+		}
 		finishWorkerMsg(env, snap, "", "")
 	})
 	coord := h.createCoordinator("sess_coord_c11")
@@ -1465,15 +1472,29 @@ func TestSwarmCase11_StallMonitorBgImmunityDoneDormancyAndReplyAsk(t *testing.T)
 		t.Fatalf("expected reviewer activeBgCount=1, got %d", revBgCount)
 	}
 
-	// Finish the bg job -> now reviewer is genuinely idle with unanswered brief #1!
+	// Finish the bg job -> wait for reviewer's bgNoticeMsg wake-up turn to settle back to waiting!
+	turnsBeforeBg := revTurns.Load()
 	h.bg.inbox <- Envelope{Payload: bgFinishMsg{JobID: bgRes.JobID, Status: BgStatusDone, ExitCode: 0}}
-	h.waitFor(2*time.Second, "bg job finished", func() bool {
-		return len(h.swarms.queryActiveBgJobs(revConv)) == 0
+	h.waitFor(3*time.Second, "bg job finished and reviewer wake-up turn settled", func() bool {
+		if len(h.swarms.queryActiveBgJobs(revConv)) != 0 || revTurns.Load() <= turnsBeforeBg {
+			return false
+		}
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "reviewer" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
 	})
 
 	// Tick 1: Monitor re-pings @reviewer once!
+	turnsBeforeTick1 := revTurns.Load()
 	h.swarms.RunStallCheck(coord.ID, time.Now())
 	h.waitFor(3*time.Second, "reviewer finishes re-ping turn", func() bool {
+		if revTurns.Load() <= turnsBeforeTick1 {
+			return false
+		}
 		snap := h.swarms.GetSwarm(coord.ID, 50)
 		for _, m := range snap.Members {
 			if m.Name == "reviewer" && m.RunState == swarmRunWaiting {
@@ -1488,8 +1509,12 @@ func TestSwarmCase11_StallMonitorBgImmunityDoneDormancyAndReplyAsk(t *testing.T)
 	}
 
 	// Tick 2: Still unanswered (reviewer LastPostSeq < briefSeq) -> escalates to @coordinator!
+	turnsBeforeTick2 := coordTurns.Load()
 	h.swarms.RunStallCheck(coord.ID, time.Now())
 	h.waitFor(3*time.Second, "coordinator finishes escalation turn", func() bool {
+		if coordTurns.Load() <= turnsBeforeTick2 {
+			return false
+		}
 		snap := h.swarms.GetSwarm(coord.ID, 50)
 		for _, m := range snap.Members {
 			if m.Name == "coordinator" && m.RunState == swarmRunWaiting {

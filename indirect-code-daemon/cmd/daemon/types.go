@@ -257,6 +257,8 @@ type SessionRecord struct {
 	BaseRevision    string `json:"baseRevision,omitempty"`    // git HEAD commit SHA at isolation time
 	AddedBy         string `json:"addedBy,omitempty"`         // parent/coordinator actor that spawned it
 	Depth           int    `json:"depth,omitempty"`           // 0 = main, 1..2 = nested subagent
+	ForceReadOnly   bool   `json:"forceReadOnly,omitempty"`   // immutable read-only ceiling from parent/profile
+	SubagentKilled  bool   `json:"subagentKilled,omitempty"`  // persisted killed lock for subagent sessions
 
 	// Hot Resident Window tracking (transient in-memory state, never serialized).
 	// When HotBaseMsgIdx > 0, Messages holds global messages [HotBaseMsgIdx .. TotalMsgs)
@@ -398,4 +400,5 @@ type SubagentInfo struct {
 	Error              string         `json:"error"`
 	Depth              int            `json:"depth"`
 	HasPendingApproval bool           `json:"hasPendingApproval"`
+	Killed             bool           `json:"killed,omitempty"`
 }

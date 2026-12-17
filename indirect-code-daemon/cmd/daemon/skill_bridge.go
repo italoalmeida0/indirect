@@ -42,14 +42,29 @@ var readOnlyDeniedTools = map[string]bool{
 	"edit":        true,
 	"patch":       true,
 	"exec_script": true,
+	"widget_set":  true,
+	"widget_edit": true,
+}
+
+var swarmMonitorAllowedTools = map[string]bool{
+	"read_board":   true,
+	"post_message": true,
+	"swarm_wait":   true,
+}
+
+func isSwarmMonitorProfile(agentRole, agentProfile string, active map[string]skills.SessionSkill) bool {
+	return agentRole == swarmRoleMonitor || agentProfile == "swarm_monitor" || active["swarm_monitor"].Active
+}
+
+func isExploreProfile(agentRole, agentProfile string, active map[string]skills.SessionSkill) bool {
+	return agentRole == "explore" || agentProfile == "subagent_explore" || active["subagent_explore"].Active
 }
 
 func isReadOnlyRoleProfile(agentRole, agentProfile string, active map[string]skills.SessionSkill) bool {
-	if agentRole == "explore" || agentProfile == "subagent_explore" ||
-		agentRole == swarmRoleMonitor || agentProfile == "swarm_monitor" {
+	if isExploreProfile(agentRole, agentProfile, active) || isSwarmMonitorProfile(agentRole, agentProfile, active) {
 		return true
 	}
-	return active["subagent_explore"].Active || active["swarm_monitor"].Active
+	return false
 }
 
 func subagentToolsForbidden(sessionKind, agentRole, agentProfile string, active map[string]skills.SessionSkill) bool {
@@ -68,6 +83,9 @@ func subagentToolsForbidden(sessionKind, agentRole, agentProfile string, active 
 }
 
 func isSkillForbiddenForSession(skillName, sessionKind string, active map[string]skills.SessionSkill) bool {
+	if active["swarm_monitor"].Active {
+		return skillName != "swarm_monitor"
+	}
 	if skillName != "subagents" {
 		return false
 	}
@@ -89,6 +107,12 @@ func hardDeniedToolReason(
 	forceReadOnly bool,
 	active map[string]skills.SessionSkill,
 ) string {
+	if isSwarmMonitorProfile(agentRole, agentProfile, active) {
+		if !swarmMonitorAllowedTools[toolName] {
+			return fmt.Sprintf("tool %q is disabled for swarm_monitor", toolName)
+		}
+		return ""
+	}
 	if isChildSessionKind(sessionKind) {
 		switch toolName {
 		case "question", "summary", completionToolName:
@@ -101,8 +125,13 @@ func hardDeniedToolReason(
 	if subagentToolNames[toolName] && subagentToolsForbidden(sessionKind, agentRole, agentProfile, active) {
 		return fmt.Sprintf("tool %q is disabled for this session role", toolName)
 	}
-	if readOnlyDeniedTools[toolName] && (forceReadOnly || isReadOnlyRoleProfile(agentRole, agentProfile, active)) {
-		return fmt.Sprintf("tool %q is disabled in read-only profile", toolName)
+	if forceReadOnly || isReadOnlyRoleProfile(agentRole, agentProfile, active) {
+		if readOnlyDeniedTools[toolName] || skills.IsMCPTool(toolName) {
+			return fmt.Sprintf("tool %q is disabled in read-only profile", toolName)
+		}
+		if toolName == "explore" && isExploreProfile(agentRole, agentProfile, active) {
+			return fmt.Sprintf("tool %q is disabled in explore profile", toolName)
+		}
 	}
 	return ""
 }
@@ -123,7 +152,7 @@ func (w *turnBridge) LoadSkill(name string) (string, error) {
 	if sk.DisableModelInvocation {
 		return "", fmt.Errorf("skill cannot be invoked autonomously by the model")
 	}
-	if isSkillForbiddenForSession(name, w.snap.sessionKind, w.snap.skills) {
+	if isSwarmMonitorProfile(w.snap.agentRole, w.snap.agentProfile, w.snap.skills) || isSkillForbiddenForSession(name, w.snap.sessionKind, w.snap.skills) {
 		return "", fmt.Errorf("skill is not available for this session role")
 	}
 	if !skillModeMatches(sk, w.skillEff.Mode) {
@@ -268,16 +297,28 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 	_, hasRead := reg["read"]
 
 	store := w.sessionSkillStore()
-	visibleSkills := skillRegistry().listVisibleSkillsForSessionWithStore(store, w.skillEff.Mode, w.snap.skills, w.snap.sessionKind)
+	var visibleSkills []skills.Skill
+	if !isSwarmMonitorProfile(w.snap.agentRole, w.snap.agentProfile, w.snap.skills) {
+		visibleSkills = skillRegistry().listVisibleSkillsForSessionWithStore(store, w.skillEff.Mode, w.snap.skills, w.snap.sessionKind)
+	}
+
+	mcpHardDenied := func(toolName string) bool {
+		return hardDeniedToolReason(toolName, w.snap.sessionKind, w.snap.agentRole, w.snap.agentProfile, w.snap.depth, w.snap.forceReadOnly, w.snap.skills) != ""
+	}
+	mcpAllowed := hasActiveMCP && !mcpHardDenied("call_mcp_tool") && effectiveMCPToolDecision(w.skillEff, "call_mcp_tool", true) != skills.PolicyDeny
+	budgetServers := activeServers
+	if !mcpAllowed {
+		budgetServers = nil
+	}
 
 	budgetOut := ComputeCustomizationBudget(CustomizationBudgetInput{
-		Servers:     activeServers,
+		Servers:     budgetServers,
 		Skills:      visibleSkills,
 		Mode:        w.skillEff.Mode,
 		HasReadTool: hasRead,
 	})
 
-	if hasActiveMCP && effectiveMCPToolDecision(w.skillEff, "call_mcp_tool", true) != skills.PolicyDeny {
+	if mcpAllowed {
 		w.mcpPromptSection = budgetOut.MCPPromptSection
 		isAgentic := canonicalSessionMode(w.skillEff.Mode) == "agentic"
 		mcpBrainDir := ""
@@ -303,21 +344,21 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 			}
 		}
 		if hasResources {
-			if effectiveMCPToolDecision(w.skillEff, "list_resources", true) != skills.PolicyDeny {
+			if !mcpHardDenied("list_resources") && effectiveMCPToolDecision(w.skillEff, "list_resources", true) != skills.PolicyDeny {
 				reg["list_resources"] = tools.NewListMCPResourcesTool(host, mcpBrainDir)
 			}
-			if effectiveMCPToolDecision(w.skillEff, "read_resource", true) != skills.PolicyDeny {
+			if !mcpHardDenied("read_resource") && effectiveMCPToolDecision(w.skillEff, "read_resource", true) != skills.PolicyDeny {
 				reg["read_resource"] = tools.NewReadMCPResourceTool(host, mcpBrainDir)
 			}
 		}
 		if !hasRead {
-			if effectiveMCPToolDecision(w.skillEff, "mcp_tool_schema", true) != skills.PolicyDeny {
+			if !mcpHardDenied("mcp_tool_schema") && effectiveMCPToolDecision(w.skillEff, "mcp_tool_schema", true) != skills.PolicyDeny {
 				reg["mcp_tool_schema"] = tools.NewMCPToolSchemaTool(host)
 			}
 		}
 		registeredEager := make(map[string]mcpToolBinding, len(budgetOut.EagerTools))
 		for _, spec := range budgetOut.EagerTools {
-			if effectiveMCPToolDecision(w.skillEff, spec.WireName, true) == skills.PolicyDeny {
+			if mcpHardDenied(spec.WireName) || effectiveMCPToolDecision(w.skillEff, spec.WireName, true) == skills.PolicyDeny {
 				continue
 			}
 			reg[spec.WireName] = tools.NewEagerMCPTool(host, spec, mcpBrainDir, slow)

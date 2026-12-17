@@ -115,6 +115,8 @@ type metaLine struct {
 	BaseRevision    string `json:"baseRevision,omitempty"`
 	AddedBy         string `json:"addedBy,omitempty"`
 	Depth           int    `json:"depth,omitempty"`
+	ForceReadOnly   bool   `json:"forceReadOnly,omitempty"`
+	SubagentKilled  bool   `json:"subagentKilled,omitempty"`
 }
 
 // validSessionID refuses traversal.
@@ -217,6 +219,8 @@ func splitRecord(rec *SessionRecord) ([]turnLine, metaLine) {
 		BaseRevision:         rec.BaseRevision,
 		AddedBy:              rec.AddedBy,
 		Depth:                rec.Depth,
+		ForceReadOnly:        rec.ForceReadOnly,
+		SubagentKilled:       rec.SubagentKilled,
 	}
 	// Group message indices by turn with the shared rule (turnGroups):
 	// zero-index messages attach to the FOLLOWING turn, trailing zeros to
@@ -540,6 +544,8 @@ func assembleRecord(lines []turnLine, meta metaLine) *SessionRecord {
 		BaseRevision:         meta.BaseRevision,
 		AddedBy:              meta.AddedBy,
 		Depth:                meta.Depth,
+		ForceReadOnly:        meta.ForceReadOnly,
+		SubagentKilled:       meta.SubagentKilled,
 	}
 	// Merge turn lines by message identity instead of "last line wins":
 	// lines sharing a Turn merge in order, deduped by message ID (the

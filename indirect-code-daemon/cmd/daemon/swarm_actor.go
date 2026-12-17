@@ -250,6 +250,7 @@ type swarmSteerOutcome struct {
 	TargetName   string
 	TargetConvID string
 	LeaseEpoch   int64
+	ClaimedLease bool
 }
 
 type swarmMemberTurnStartMsg struct {
@@ -1875,6 +1876,7 @@ func (a *swarmActor) onSteerReq(m swarmSteerReqMsg) swarmSteerOutcome {
 	if strings.TrimSpace(m.Message) == "" {
 		return swarmSteerOutcome{Err: "message is required"}
 	}
+	claimedLease := false
 	if target.RunState != swarmRunWorking {
 		target.LeaseEpoch++
 		target.LeaseUntil = time.Now().Add(swarmLeaseTTL).UnixMilli()
@@ -1882,6 +1884,7 @@ func (a *swarmActor) onSteerReq(m swarmSteerReqMsg) swarmSteerOutcome {
 		target.WakeMode = swarmWakeWorking
 		target.TurnOwnPostSeq = 0
 		target.TurnWaitRequested = false
+		claimedLease = true
 	}
 	a.persistStateLocked()
 	a.emitRosterUpdateLocked()
@@ -1889,6 +1892,7 @@ func (a *swarmActor) onSteerReq(m swarmSteerReqMsg) swarmSteerOutcome {
 		TargetName:   target.Name,
 		TargetConvID: target.ConversationID,
 		LeaseEpoch:   target.LeaseEpoch,
+		ClaimedLease: claimedLease,
 	}
 }
 

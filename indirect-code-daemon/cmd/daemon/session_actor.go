@@ -463,6 +463,10 @@ func (a *sessionActor) handleData(env Envelope) {
 		default:
 		}
 	case renameMsg:
+		if killed, msg := a.isKilledChild(); killed {
+			m.Reply <- fmt.Errorf("%s", msg)
+			break
+		}
 		a.touch()
 		a.rec.Title = m.Title
 		a.rec.TitleSource = "manual"
@@ -476,6 +480,10 @@ func (a *sessionActor) handleData(env Envelope) {
 		}
 		m.Reply <- err
 	case togglePinMsg:
+		if killed, msg := a.isKilledChild(); killed {
+			a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+			break
+		}
 		a.touch()
 		a.rec.Pinned = !a.rec.Pinned
 		a.rec.UpdatedAt = time.Now().UnixMilli()
@@ -485,6 +493,10 @@ func (a *sessionActor) handleData(env Envelope) {
 		// protocol declares session_pinned). v2 dropped the emit.
 		a.emit(map[string]any{"type": "session_pinned", "hostId": a.hostID(), "sessionId": a.id, "pinned": a.rec.Pinned})
 	case todosOpenMsg:
+		if killed, msg := a.isKilledChild(); killed {
+			a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+			break
+		}
 		a.touch()
 		open := m.Open
 		a.rec.TodosOpen = &open
@@ -695,10 +707,42 @@ func (a *sessionActor) isKilledChild() (bool, string) {
 	if a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
 		return true, "This swarm worker has been killed and is read-only"
 	}
-	if a.rec.SessionKind == SessionKindSubagent && a.subagents != nil && a.subagents.IsKilled(a.id) {
+	if a.rec.SessionKind == SessionKindSubagent && (a.rec.SubagentKilled || (a.subagents != nil && a.subagents.IsKilled(a.id))) {
 		return true, "This subagent has been killed and is read-only"
 	}
 	return false, ""
+}
+
+func stampChildApprovalProvenance(m map[string]any, rec *SessionRecord) {
+	if m == nil || !isChildSession(rec) {
+		return
+	}
+	rootSID := rec.RootSessionID
+	if rootSID == "" {
+		rootSID = rec.ParentSessionID
+	}
+	agentName := rec.AgentName
+	if agentName == "" {
+		agentName = rec.Title
+	}
+	agentRole := rec.AgentRole
+	if agentRole == "" {
+		agentRole = "general"
+	}
+	source := "subagent"
+	if rec.SessionKind == SessionKindSwarmWorker {
+		source = "swarm"
+	}
+	m["sessionId"] = rec.ID
+	m["parentSessionId"] = rec.ParentSessionID
+	m["rootSessionId"] = rootSID
+	m["sessionKind"] = rec.SessionKind
+	m["agentName"] = agentName
+	m["agentRole"] = agentRole
+	m["source"] = source
+	if rec.SwarmID != "" {
+		m["swarmId"] = rec.SwarmID
+	}
 }
 
 func (a *sessionActor) emit(ev any) {
@@ -718,7 +762,7 @@ func (a *sessionActor) emit(ev any) {
 				if a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
 					sess["swarmKilled"] = true
 				}
-				if a.rec.SessionKind == SessionKindSubagent && a.subagents != nil && a.subagents.IsKilled(a.id) {
+				if a.rec.SessionKind == SessionKindSubagent && (a.rec.SubagentKilled || (a.subagents != nil && a.subagents.IsKilled(a.id))) {
 					sess["subagentKilled"] = true
 				}
 			}
@@ -730,27 +774,7 @@ func (a *sessionActor) emit(ev any) {
 			}
 			switch evType {
 			case "tool_approval_request":
-				m["parentSessionId"] = a.rec.ParentSessionID
-				m["rootSessionId"] = rootSID
-				m["sessionKind"] = a.rec.SessionKind
-				agentName := a.rec.AgentName
-				if agentName == "" {
-					agentName = a.rec.Title
-				}
-				agentRole := a.rec.AgentRole
-				if agentRole == "" {
-					agentRole = "general"
-				}
-				source := "subagent"
-				if a.rec.SessionKind == SessionKindSwarmWorker {
-					source = "swarm"
-				}
-				if a.rec.SwarmID != "" {
-					m["swarmId"] = a.rec.SwarmID
-				}
-				m["agentName"] = agentName
-				m["agentRole"] = agentRole
-				m["source"] = source
+				stampChildApprovalProvenance(m, a.rec)
 				a.wsSend(ev)
 				return
 			case "approval_resolved":
@@ -914,6 +938,9 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 			m.Reply <- promptResult{Error: err.Error()}
 			return
 		}
+		if m.SwarmLeaseEpoch > 0 && m.SwarmLeaseEpoch > a.activeSwarmLease {
+			a.activeSwarmLease = m.SwarmLeaseEpoch
+		}
 		if seenChanged && a.wal != nil {
 			_ = a.saveOrAppend(walEvent{Type: walTypeMeta})
 		}
@@ -957,7 +984,17 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 			promptText = "<system-reminder>\n" + notice + "\n</system-reminder>\n\n" + promptText
 		}
 	}
-	if err := a.startTurn(promptText, m.AttachmentIDs, m.Model, m.YOLO, m.Options); err != nil {
+	var turnMeta map[string]string
+	if m.SwarmLeaseEpoch > 0 {
+		turnMeta = map[string]string{
+			"swarm_lease_epoch": fmt.Sprintf("%d", m.SwarmLeaseEpoch),
+		}
+		if m.SwarmID != "" {
+			turnMeta["swarm_id"] = m.SwarmID
+		}
+	}
+	applyTurnOptionsAndAccess(a.rec, &a.jailed, m.YOLO, m.Options)
+	if err := a.startTurnWithMetaOpts(promptText, m.AttachmentIDs, m.Model, turnMeta, false); err != nil {
 		a.rec.SeenSeq, a.rec.AttentionKind = prevSeen, prevKind
 		m.Reply <- promptResult{Error: err.Error()}
 		return
@@ -966,16 +1003,16 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 }
 
 func (a *sessionActor) onQueueOp(m queueOpMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		m.Reply <- queueOpResult{Error: msg}
+		return
+	}
 	previous := cloneQueueSlice(a.rec.Queue)
 	prevSeen, prevKind := a.rec.SeenSeq, a.rec.AttentionKind
 	seenChanged := false
 	addedInterrupt := false
 	switch m.Op {
 	case "add":
-		if killed, msg := a.isKilledChild(); killed {
-			m.Reply <- queueOpResult{Error: msg}
-			return
-		}
 		if len(a.rec.Queue) >= maxQueueItems {
 			m.Reply <- queueOpResult{Error: "queue_full"}
 			return
@@ -1116,8 +1153,21 @@ func (a *sessionActor) startTurn(prompt string, attachmentIDs []string, model st
 }
 
 func (a *sessionActor) startQueuedTurn(item QueuedMessage) error {
+	return a.startQueuedTurnWithLease(item, 0)
+}
+
+func (a *sessionActor) startQueuedTurnWithLease(item QueuedMessage, swarmLease int64) error {
 	applyTurnOptionsAndAccess(a.rec, &a.jailed, item.YOLO, item.Options)
-	return a.startTurnWithMetaOpts(item.Text, item.AttachmentIDs, item.Model, nil, true)
+	var meta map[string]string
+	if swarmLease > 0 {
+		meta = map[string]string{
+			"swarm_lease_epoch": fmt.Sprintf("%d", swarmLease),
+		}
+		if a.rec != nil && a.rec.SwarmID != "" {
+			meta["swarm_id"] = a.rec.SwarmID
+		}
+	}
+	return a.startTurnWithMetaOpts(item.Text, item.AttachmentIDs, item.Model, meta, true)
 }
 
 // startTurnWithMeta seeds the opening user message with extra meta (used by
@@ -1435,7 +1485,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 		if demoteInterruptToSteer(a.rec.Queue) {
 			sortQueueByDelivery(a.rec.Queue)
 		}
-		if err := a.startQueuedTurn(head); err != nil {
+		if err := a.startQueuedTurnWithLease(head, swarmLease); err != nil {
 			head.Delivery = deliveryQueue
 			a.rec.Queue = append([]QueuedMessage{head}, a.rec.Queue...)
 			demoteStagedQueueItems(a.rec.Queue)
@@ -1475,6 +1525,14 @@ func (a *sessionActor) doCancel(reason string) {
 	trace("actor.cancel", map[string]any{"sid": a.id, "reason": reason, "state": a.state, "gen": a.gen})
 	a.waitOp, a.waitUntil = "", 0 // cancellation ends any declared wait
 	if reason == "swarm_killed" || reason == "subagent_killed" {
+		if reason == "subagent_killed" && a.rec != nil && !a.rec.SubagentKilled {
+			a.rec.SubagentKilled = true
+			if a.state != statePersist {
+				killedTrue := true
+				_ = a.saveOrAppend(walEvent{Type: walTypeMeta, SubagentKilled: &killedTrue})
+				a.pingChange()
+			}
+		}
 		if op := a.pendingResend; op != nil {
 			a.pendingResend = nil
 			errMsg := "This child session has been killed and is read-only"
@@ -1506,6 +1564,9 @@ func (a *sessionActor) doCancel(reason string) {
 		a.emit(map[string]any{"type": "session_queue", "hostId": a.hostID(), "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
 	}
 	if a.state == stateIdle || a.state == statePersist {
+		if a.state == stateIdle && (reason == "subagent_killed" || reason == "swarm_killed") && a.rec != nil {
+			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+		}
 		return
 	}
 	if a.cancelReason == "" || isUserCancelReason(reason) {
@@ -3004,7 +3065,11 @@ func (a *sessionActor) clientOverlay() map[string]any {
 	if p := a.pending; p != nil {
 		switch p.kind {
 		case "approval":
-			extra["pendingApproval"] = pendingApprovalPayload(p)
+			pa := pendingApprovalPayload(p)
+			if isChildSession(a.rec) {
+				stampChildApprovalProvenance(pa, a.rec)
+			}
+			extra["pendingApproval"] = pa
 		case "question":
 			if p.question != nil {
 				extra["question"] = map[string]any{"id": p.id, "questions": p.question.Questions}
@@ -4011,7 +4076,15 @@ func (a *sessionActor) onSwarmModelSwitch(m swarmModelSwitchMsg) {
 		a.pingChange()
 		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
 	}
-	if m.ResumeTurn && a.state == stateIdle && strings.TrimSpace(m.ResumeText) != "" {
+	if m.ResumeTurn {
+		if a.state != stateIdle {
+			reply("worker is still busy; retry shortly")
+			return
+		}
+		if strings.TrimSpace(m.ResumeText) == "" {
+			reply("resume prompt is required")
+			return
+		}
 		meta := map[string]string{
 			"swarm_delivery":    "true",
 			"swarm_id":          m.SwarmID,
@@ -4102,6 +4175,10 @@ func (a *sessionActor) saveOrAppend(ev walEvent) error {
 			ev.Pinned, ev.Jailed, ev.TodosOpen = &pinned, &jailed, a.rec.TodosOpen
 			attSeq, seenSeq, attKind := a.rec.AttentionSeq, a.rec.SeenSeq, a.rec.AttentionKind
 			ev.AttentionSeq, ev.SeenSeq, ev.AttentionKind = &attSeq, &seenSeq, &attKind
+			if a.rec.SubagentKilled {
+				subKilled := true
+				ev.SubagentKilled = &subKilled
+			}
 		}
 		err = appendWALEvent(a.wal, ev)
 	} else if ev.Type == walTypeMsg {

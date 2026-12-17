@@ -30,7 +30,7 @@ func (a *sessionActor) onSkillActivate(m skillActivateMsg) {
 	if !ok || sk.Base {
 		return
 	}
-	if isSkillForbiddenForSession(m.name, a.rec.SessionKind, a.rec.Skills) {
+	if isSwarmMonitorProfile(a.rec.AgentRole, a.rec.AgentProfile, a.rec.Skills) || isSkillForbiddenForSession(m.name, a.rec.SessionKind, a.rec.Skills) {
 		return
 	}
 	if usable, err := skills.UsableValue(sk, ""); err == nil && usable == "never" {
@@ -107,6 +107,7 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 	// e.g. subagent_general, subagent_explore, swarm_worker, swarm_monitor)
 	// locked at the head of priority order while freely toggling add-on skills.
 	childSession := isChildSession(a.rec)
+	isMonitor := isSwarmMonitorProfile(a.rec.AgentRole, a.rec.AgentProfile, a.rec.Skills)
 	protectedInternal := map[string]bool{}
 	if childSession {
 		if a.rec.AgentProfile != "" {
@@ -198,6 +199,9 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 		upd := m.Set[name]
 		if childSession && protectedInternal[name] {
 			upd.Active = true
+		}
+		if isMonitor && name != "swarm_monitor" {
+			continue // swarm_monitor cannot activate or attach any add-on skills
 		}
 		sk, ok := wsStore[name]
 		if !ok {
@@ -396,6 +400,21 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 			st.Priority = prio
 			a.rec.Skills[name] = st
 			prio++
+		}
+	}
+	if isMonitor {
+		for name, st := range a.rec.Skills {
+			if name == "swarm_monitor" || !st.Active {
+				continue
+			}
+			if st.ByAI {
+				a.noticeSkillDeactivation(name)
+			}
+			st.Active = false
+			st.ByAI = false
+			st.Once = false
+			st.InContext = false
+			a.rec.Skills[name] = st
 		}
 	}
 	// Enforce mutual exclusion: when "swarm" base skill is active on a

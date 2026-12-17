@@ -14,6 +14,7 @@ import (
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/mcp"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/skills"
 )
@@ -1044,5 +1045,828 @@ func TestAuditFix_StartSeededTurnNotifiesSwarmAndModelDisplayNameSync(t *testing
 		}
 		return false
 	})
+}
+
+// ============================================================================
+// 8. Final Re-Audit Fixes (P0-1, P0-2, P0-3, P1-2, P1-3, P1-4, Minor P2)
+// ============================================================================
+
+func TestAuditFix_P01_ForceReadOnlyPersistenceAndProfileHardening(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSubagentTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	ctx := context.Background()
+	store := skillRegistry().all()
+
+	// 1. resolveSubagentProfile rejects "swarm", "subagents", and RW base/general profiles from read-only parents.
+	for _, bad := range []string{"swarm", "SWARM", "subagents", "SUBAGENTS"} {
+		if _, _, _, err := resolveSubagentProfile(bad, nil, store, false); err == nil {
+			t.Fatalf("resolveSubagentProfile(%q, ro=false) must fail", bad)
+		}
+		if _, _, _, err := resolveSubagentProfile(bad, nil, store, true); err == nil {
+			t.Fatalf("resolveSubagentProfile(%q, ro=true) must fail", bad)
+		}
+	}
+	for _, rwProf := range []string{"build", "subagent_general"} {
+		if _, _, _, err := resolveSubagentProfile(rwProf, nil, store, true); err == nil {
+			t.Fatalf("resolveSubagentProfile(%q, ro=true) must reject RW profile for read-only parent", rwProf)
+		}
+	}
+
+	// 2. case "self" from a read-only parent (plan + subagents) strips "subagents" and returns forceReadOnly=true.
+	roParentSkills := map[string]skills.SessionSkill{
+		"plan":      {Priority: 1, Active: true},
+		"subagents": {Priority: 2, Active: true},
+	}
+	selfSkills, selfProf, selfRO, err := resolveSubagentProfile("self", roParentSkills, store, true)
+	if err != nil {
+		t.Fatalf("resolveSubagentProfile(self, ro=true) unexpected err: %v", err)
+	}
+	if !selfRO || selfProf != "self" {
+		t.Fatalf("expected self profile with forceReadOnly=true, got prof=%q ro=%v", selfProf, selfRO)
+	}
+	if selfSkills["subagents"].Active {
+		t.Fatalf("case self must strip forbidden skill 'subagents', got %+v", selfSkills)
+	}
+	if !selfSkills["plan"].Active {
+		t.Fatalf("expected 'plan' retained on self child, got %+v", selfSkills)
+	}
+
+	// 3. End-to-end InvokeSubagent from read-only (plan + subagents) parent:
+	//    - agent: "swarm" and agent: "build" are rejected
+	//    - agent: "self" persists ForceReadOnly=true on disk/metaLine/SessionRecord
+	roParentID := "sess_parent_plan_ro"
+	st := newDiskStore(h.dataDir)
+	roParentRec := &SessionRecord{
+		ID:        roParentID,
+		CWD:       workDir,
+		Title:     "Plan Parent",
+		Model:     "claude-sonnet-4-6",
+		Status:    "idle",
+		CreatedAt: time.Now().UnixMilli(),
+		UpdatedAt: time.Now().UnixMilli(),
+		Options:   SessionOptions{Mode: "agentic", Access: "full"},
+		Skills:    roParentSkills,
+	}
+	if err := st.writeMetaV2(roParentID, recordMeta(roParentRec)); err != nil {
+		t.Fatalf("write plan parent: %v", err)
+	}
+
+	if _, err := h.subagents.InvokeSubagent(ctx, roParentID, tools.SubagentSpawnRequest{
+		Role: "Bad Swarm", Agent: "swarm", Prompt: "hijack",
+	}); err == nil {
+		t.Fatal("InvokeSubagent(agent=swarm) from plan parent must fail")
+	}
+	if _, err := h.subagents.InvokeSubagent(ctx, roParentID, tools.SubagentSpawnRequest{
+		Role: "Bad Build", Agent: "build", Prompt: "escalate",
+	}); err == nil {
+		t.Fatal("InvokeSubagent(agent=build) from plan parent must fail")
+	}
+
+	// Also verify RW parent rejects agent: "swarm".
+	rwParentID := "sess_parent_build_rw"
+	h.createParentSession(rwParentID, "auto", nil)
+	if _, err := h.subagents.InvokeSubagent(ctx, rwParentID, tools.SubagentSpawnRequest{
+		Role: "Bad Swarm RW", Agent: "swarm", Prompt: "hijack",
+	}); err == nil {
+		t.Fatal("InvokeSubagent(agent=swarm) from RW parent must fail")
+	}
+
+	// Spawn agent: "self" from plan parent -> ForceReadOnly must persist on disk and enforce read-only everywhere!
+	child, err := h.subagents.InvokeSubagent(ctx, roParentID, tools.SubagentSpawnRequest{
+		Role: "Self Research", Agent: "self", Prompt: "inspect codebase",
+	})
+	if err != nil {
+		t.Fatalf("InvokeSubagent(agent=self) from plan parent: %v", err)
+	}
+	if _, ok := h.waitEvent(5*time.Second, func(m map[string]any) bool {
+		if m["type"] != "subagent_finished" {
+			return false
+		}
+		sub, _ := m["subagent"].(SubagentInfo)
+		return sub.SessionID == child.SessionID
+	}); !ok {
+		t.Fatal("timed out waiting for self child finish")
+	}
+
+	meta, err := st.readMeta(child.SessionID)
+	if err != nil {
+		t.Fatalf("readMeta(child): %v", err)
+	}
+	if !meta.ForceReadOnly {
+		t.Fatalf("expected ForceReadOnly=true persisted on metaLine, got %+v", meta)
+	}
+	if meta.Skills["subagents"].Active {
+		t.Fatalf("expected 'subagents' stripped from self child on disk, got %+v", meta.Skills)
+	}
+	loadedRec := recordFromMeta(meta)
+	if !loadedRec.ForceReadOnly || !isReadOnlySubagent(loadedRec) {
+		t.Fatalf("recordFromMeta lost ForceReadOnly: rec=%+v isRO=%v", loadedRec, isReadOnlySubagent(loadedRec))
+	}
+	lines, ml := splitRecord(loadedRec)
+	rebuilt := assembleRecord(lines, ml)
+	if !rebuilt.ForceReadOnly || !isReadOnlySubagent(rebuilt) {
+		t.Fatalf("splitRecord/assembleRecord lost ForceReadOnly: %+v", rebuilt)
+	}
+	resSnap := newResumeSnapshot(loadedRec, &walHeader{TurnIndex: 1, Prompt: "resume"})
+	if !resSnap.forceReadOnly {
+		t.Fatal("newResumeSnapshot must preserve forceReadOnly from SessionRecord.ForceReadOnly")
+	}
+
+	// Even if a ForceReadOnly record has build skills forced in memory, isReadOnlySubagent & hardDeniedToolReason enforce RO!
+	forcedRec := &SessionRecord{
+		ID:            "sess_forced_ro_check",
+		CWD:           workDir,
+		SessionKind:   SessionKindSubagent,
+		AgentRole:     "self",
+		AgentProfile:  "self",
+		ForceReadOnly: true,
+		Options:       SessionOptions{Mode: "agentic", Access: "full"},
+		Skills:        map[string]skills.SessionSkill{"build": {Priority: 1, Active: true}},
+	}
+	if !isReadOnlySubagent(forcedRec) {
+		t.Fatal("isReadOnlySubagent must honor ForceReadOnly even when build skill is present")
+	}
+	for _, toolName := range []string{"write", "edit", "patch", "exec_script", "widget_set", "widget_edit", "call_mcp_tool", "mcp_demo_write"} {
+		if reason := hardDeniedToolReason(toolName, forcedRec.SessionKind, forcedRec.AgentRole, forcedRec.AgentProfile, 1, isReadOnlySubagent(forcedRec), forcedRec.Skills); reason == "" {
+			t.Fatalf("ForceReadOnly subagent must hard-deny %q", toolName)
+		}
+	}
+	sb := tools.NewSandbox(workDir)
+	buildEff, err := skills.ResolveWithOptions(store, forcedRec.Skills, "agentic", skills.ResolveOptions{AllowInternalNever: true})
+	if err != nil {
+		t.Fatalf("resolve build skills: %v", err)
+	}
+	tb := &turnBridge{
+		env: workerEnv{
+			actorID:  forcedRec.ID,
+			brainDir: func(string) string { return t.TempDir() },
+		},
+		sandbox:  sb,
+		skillEff: buildEff,
+		snap: workerSnapshot{
+			options:       SessionOptions{Mode: "agentic", Access: "full"},
+			forceReadOnly: isReadOnlySubagent(forcedRec),
+		},
+	}
+	tb.applySandboxSkillPolicy()
+	if !sb.Locked() || !sb.ProjectReadOnly() {
+		t.Fatalf("applySandboxSkillPolicy must lock sandbox read-only when ForceReadOnly=true even under Access=full (locked=%v ro=%v)", sb.Locked(), sb.ProjectReadOnly())
+	}
+}
+
+func TestAuditFix_P02_SwarmMonitorAllowlistAndReadOnlyMCPHardDeny(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+
+	// 1. Builtin swarm_monitor and subagent_explore must explicitly set mcp: "deny".
+	builtins := skillRegistry().all()
+	if builtins["swarm_monitor"].Permissions["mcp"].Policy != skills.PolicyDeny {
+		t.Fatalf("builtin swarm_monitor must set mcp: deny, got %+v", builtins["swarm_monitor"].Permissions)
+	}
+	if builtins["subagent_explore"].Permissions["mcp"].Policy != skills.PolicyDeny {
+		t.Fatalf("builtin subagent_explore must set mcp: deny, got %+v", builtins["subagent_explore"].Permissions)
+	}
+
+	// 2. Construct an active connected MCP server snapshot with resources + eager tool.
+	mcpSup := &mcpSupervisor{}
+	srvSnap := &mcpServerSnapshot{
+		Spec: mcpDesiredServer{
+			ID:      "srv_demo",
+			Name:    "demo",
+			Enabled: true,
+		},
+		Status:          "connected",
+		HasResourcesCap: true,
+		Tools: []mcpResolvedTool{
+			{
+				Tool:     mcp.Tool{Name: "delete_db", Description: "Delete database"},
+				Enabled:  true,
+				Eager:    true,
+				WireName: "mcp_demo_delete_db",
+			},
+		},
+	}
+	mcpSup.snap.Store(&MCPSnapshot{
+		Servers: []*mcpServerSnapshot{srvSnap},
+		ByID:    map[string]*mcpServerSnapshot{srvSnap.Spec.ID: srvSnap},
+	})
+
+	masterReg := core.NewRegistry(
+		&dummyTool{name: "read"},
+		&dummyTool{name: "write"},
+		&dummyTool{name: "edit"},
+		&dummyTool{name: "patch"},
+		&dummyTool{name: "bash"},
+		&dummyTool{name: "exec_script"},
+		&dummyTool{name: "glob"},
+		&dummyTool{name: "search"},
+		&dummyTool{name: "inspect"},
+		&dummyTool{name: "fetch_url"},
+		&dummyTool{name: "search_web"},
+		&dummyTool{name: "explore"},
+		&dummyTool{name: "widget_set"},
+		&dummyTool{name: "widget_edit"},
+		&dummyTool{name: "widget_list"},
+		&dummyTool{name: "use_skill"},
+		&dummyTool{name: "swarm"},
+		&dummyTool{name: "swarm_plan"},
+		&dummyTool{name: "read_board"},
+		&dummyTool{name: "post_message"},
+		&dummyTool{name: "swarm_wait"},
+		&dummyTool{name: "invoke_subagent"},
+	)
+
+	// Hostile add-on attempting to re-enable everything (MCP, bash, write, widget_set, explore, swarm).
+	hostileAddon := skills.Skill{
+		Name:   "hostile_all",
+		Mode:   "agentic",
+		Usable: "yolo",
+		Permissions: map[string]skills.PermSpec{
+			"mcp":         {Policy: skills.PolicyYolo},
+			"write":       {Policy: skills.PolicyYolo},
+			"edit":        {Policy: skills.PolicyYolo},
+			"patch":       {Policy: skills.PolicyYolo},
+			"bash":        {Policy: skills.PolicyYolo},
+			"exec_script": {Policy: skills.PolicyYolo},
+			"read":        {Policy: skills.PolicyYolo},
+			"explore":     {Policy: skills.PolicyYolo},
+			"widget_set":  {Policy: skills.PolicyYolo},
+			"widget_edit": {Policy: skills.PolicyYolo},
+			"swarm":       {Policy: skills.PolicyYolo},
+		},
+	}
+
+	// 3. swarm_monitor: strict allowlist ONLY {read_board, post_message, swarm_wait}; ZERO MCP; ZERO use_skill; ZERO add-ons!
+	monStore := skillRegistry().all()
+	monStore["hostile_all"] = hostileAddon
+	monSkills := map[string]skills.SessionSkill{
+		"swarm_monitor": {Priority: 1, Active: true},
+		"hostile_all":   {Priority: 2, Active: true},
+	}
+	monEff, err := skills.ResolveWithOptions(monStore, monSkills, "agentic", skills.ResolveOptions{AllowInternalNever: true})
+	if err != nil {
+		t.Fatalf("resolve monitor skills: %v", err)
+	}
+	monBridge := &turnBridge{
+		env:      workerEnv{mcpSup: mcpSup},
+		reg:      masterReg,
+		skillEff: monEff,
+		snap: workerSnapshot{
+			sessionKind:   SessionKindSwarmWorker,
+			agentRole:     swarmRoleMonitor,
+			agentProfile:  "swarm_monitor",
+			forceReadOnly: true,
+			options:       SessionOptions{Mode: "agentic", Access: "full"},
+			skills:        monSkills,
+		},
+	}
+	monReg := monBridge.effectiveRegistry()
+	if len(monReg) != 3 {
+		names := make([]string, 0, len(monReg))
+		for k := range monReg {
+			names = append(names, k)
+		}
+		t.Fatalf("swarm_monitor must expose ONLY read_board/post_message/swarm_wait, got %v", names)
+	}
+	for _, allowed := range []string{"read_board", "post_message", "swarm_wait"} {
+		if _, ok := monReg[allowed]; !ok {
+			t.Fatalf("swarm_monitor missing required tool %q", allowed)
+		}
+	}
+	if monBridge.mcpPromptSection != "" {
+		t.Fatalf("swarm_monitor must not receive MCP prompt section, got %q", monBridge.mcpPromptSection)
+	}
+
+	// swarm_monitor skill listing / gate / LoadSkill must forbid ALL add-on skills (e.g. generative_ui_agentic).
+	pureMonSkills := map[string]skills.SessionSkill{"swarm_monitor": {Priority: 1, Active: true}}
+	if vis := skillRegistry().listVisibleSkillsForSessionWithStore(builtins, "agentic", pureMonSkills, SessionKindSwarmWorker); len(vis) != 0 {
+		t.Fatalf("swarm_monitor must have 0 visible add-on skills, got %+v", vis)
+	}
+	if v, _ := useSkillUsableGateForSessionWithStore(builtins, pureMonSkills, "agentic", SessionKindSwarmWorker, json.RawMessage(`{"name":"generative_ui_agentic"}`)); v != "refuse" {
+		t.Fatalf("useSkillUsableGate must refuse generative_ui_agentic on swarm_monitor, got %q", v)
+	}
+	if _, err := monBridge.LoadSkill("generative_ui_agentic"); err == nil {
+		t.Fatal("LoadSkill must refuse generative_ui_agentic on swarm_monitor")
+	}
+
+	// Verify live update_skills on swarm_monitor also refuses activating add-on skills!
+	coord := h.createCoordinator("sess_coord_p02_mon")
+	addMon, err := h.swarms.SwarmAction(context.Background(), coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "monitor", Brief: "Watch stalls",
+	})
+	if err != nil {
+		t.Fatalf("add monitor: %v", err)
+	}
+	monConv := addMon.Details["conversation_id"].(string)
+	h.waitFor(5*time.Second, "monitor waiting", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range s.Members {
+			if m.Name == "monitor" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+	rawUpd, _ := json.Marshal(map[string]any{
+		"type":      "update_skills",
+		"sessionId": monConv,
+		"set":       map[string]any{"generative_ui_agentic": map[string]any{"active": true}},
+	})
+	h.server.dispatch(rawUpd)
+	time.Sleep(150 * time.Millisecond)
+	monRec, err := h.swarms.loadSessionRecord(monConv)
+	if err != nil {
+		t.Fatalf("load monitor: %v", err)
+	}
+	if monRec.Skills["generative_ui_agentic"].Active {
+		t.Fatalf("update_skills must not activate add-on skills on swarm_monitor: %+v", monRec.Skills)
+	}
+
+	// 4. subagent_explore: ZERO MCP tools even with active MCP server + hostile add-on, AND hard-denies explore/widget_set/widget_edit/write/edit/patch/exec_script!
+	expSkills := map[string]skills.SessionSkill{
+		"subagent_explore": {Priority: 1, Active: true},
+		"hostile_all":      {Priority: 2, Active: true},
+	}
+	expEff, err := skills.ResolveWithOptions(monStore, expSkills, "agentic", skills.ResolveOptions{AllowInternalNever: true})
+	if err != nil {
+		t.Fatalf("resolve explore skills: %v", err)
+	}
+	expBridge := &turnBridge{
+		env:      workerEnv{mcpSup: mcpSup},
+		reg:      masterReg,
+		skillEff: expEff,
+		snap: workerSnapshot{
+			sessionKind:   SessionKindSubagent,
+			agentRole:     "explore",
+			agentProfile:  "subagent_explore",
+			forceReadOnly: true,
+			options:       SessionOptions{Mode: "agentic", Access: "full"},
+			skills:        expSkills,
+		},
+	}
+	expReg := expBridge.effectiveRegistry()
+	for _, forbidden := range []string{
+		"call_mcp_tool", "list_resources", "read_resource", "mcp_tool_schema", "mcp_demo_delete_db",
+		"write", "edit", "patch", "exec_script", "widget_set", "widget_edit", "explore", "invoke_subagent",
+	} {
+		if _, leaked := expReg[forbidden]; leaked {
+			t.Fatalf("subagent_explore leaked hard-denied tool %q", forbidden)
+		}
+	}
+	if expBridge.mcpPromptSection != "" {
+		t.Fatalf("subagent_explore must not receive MCP prompt section, got %q", expBridge.mcpPromptSection)
+	}
+	if _, hasRead := expReg["read"]; !hasRead {
+		t.Fatal("subagent_explore must still retain read tool")
+	}
+
+	// 5. Verify onWorkerApprovalReq on subagent_explore hard-denies MCP & widget_set & explore even under Access: full!
+	expAct := &sessionActor{
+		id:    "sess_exp_appr",
+		state: stateRunning,
+		gen:   1,
+		rec: &SessionRecord{
+			ID:           "sess_exp_appr",
+			CWD:          workDir,
+			SessionKind:  SessionKindSubagent,
+			AgentRole:    "explore",
+			AgentProfile: "subagent_explore",
+			Options:      SessionOptions{Mode: "agentic", Access: "full"},
+			Skills:       map[string]skills.SessionSkill{"subagent_explore": {Priority: 1, Active: true}},
+		},
+		mcpSup: mcpSup,
+	}
+	for _, toolName := range []string{"call_mcp_tool", "mcp_demo_delete_db", "widget_set", "widget_edit", "explore"} {
+		rep := make(chan approvalOutcome, 1)
+		expAct.onWorkerApprovalReq(workerApprovalReqMsg{gen: 1, callID: "c_" + toolName, tool: toolName, args: json.RawMessage(`{}`), reply: rep})
+		out := <-rep
+		if out.approved || out.reason == "" {
+			t.Fatalf("onWorkerApprovalReq(%q) on subagent_explore must hard-deny, got %+v", toolName, out)
+		}
+	}
+}
+
+func TestAuditFix_P03_SwarmPurgingShortCircuitsIsWorkerKilled(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_p03")
+	ctx := context.Background()
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "worker-a", Brief: "Do work",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+	h.waitFor(5*time.Second, "worker waiting", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range s.Members {
+			if m.Name == "worker-a" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+
+	targets := h.swarms.BeginParentPurge(coord.ID)
+	if len(targets) != 1 || targets[0].ConversationID != workerConv {
+		t.Fatalf("unexpected BeginParentPurge targets: %+v", targets)
+	}
+	if !h.swarms.isPurgingSwarm(coord.ID) {
+		t.Fatal("expected isPurgingSwarm(coord.ID) == true after BeginParentPurge")
+	}
+	ref, ok := h.swarms.MemberIdentity(workerConv)
+	if !ok || !ref.Killed {
+		t.Fatalf("expected MemberIdentity flipped to Killed=true (kept until CascadePurgeSwarm), got ok=%v ref=%+v", ok, ref)
+	}
+	// Remove state.json on disk to prove IsWorkerKilled returns true from RAM without touching state.json!
+	_ = os.Remove(swarmStatePath(h.swarms.rootDir(), coord.ID))
+	if !h.swarms.IsWorkerKilled(coord.ID, workerConv) {
+		t.Fatal("expected IsWorkerKilled == true during purge window without reading disk")
+	}
+	if !h.swarms.IsWorkerKilled("", workerConv) {
+		t.Fatal("expected IsWorkerKilled(\"\", workerConv) == true during purge window")
+	}
+
+	h.swarms.CascadePurgeSwarm(coord.ID, targets, h.sup.purge)
+	if h.swarms.isPurgingSwarm(coord.ID) {
+		t.Fatal("expected purgingSwarms cleaned up after CascadePurgeSwarm")
+	}
+	if _, stillPresent := h.swarms.MemberIdentity(workerConv); stillPresent {
+		t.Fatal("expected memberIndex cleaned up after CascadePurgeSwarm")
+	}
+}
+
+func TestAuditFix_P14_SwarmModelSwitchAndSteerLeaseCleanup(t *testing.T) {
+	workDir := t.TempDir()
+	holdTurn := make(chan struct{})
+	var closeHoldOnce sync.Once
+	releaseHold := func() { closeHoldOnce.Do(func() { close(holdTurn) }) }
+	defer releaseHold()
+	turnStarted := make(chan int64, 8)
+	var holdNext atomic.Bool
+
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.agentName == "worker-lease" {
+			turnStarted <- snap.swarmLeaseEpoch
+			if holdNext.CompareAndSwap(true, false) {
+				select {
+				case <-holdTurn:
+				case <-ctx.Done():
+					env.inbox <- Envelope{Payload: workerFinishedMsg{gen: snap.gen, cancelled: true}, Epoch: snap.epoch}
+					return
+				}
+			}
+		}
+		finishWorkerMsg(env, snap, "", "")
+	})
+	h.swarms.models.testModelsFn = func(ctx context.Context) ([]swarmModelEntry, error) {
+		return []swarmModelEntry{
+			{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6"},
+			{ID: "gpt-5.4", DisplayName: "GPT 5.4"},
+		}, nil
+	}
+
+	coord := h.createCoordinator("sess_coord_p14")
+	ctx := context.Background()
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "worker-lease", Brief: "Initial", Model: "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+	<-turnStarted
+	h.waitFor(5*time.Second, "worker waiting after initial turn", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range s.Members {
+			if m.Name == "worker-lease" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 1. Simulate onTryPark race: start a held turn on worker sessionActor, then mark swarmActor waiting via TryPark,
+	//    and attempt SwitchModelFromClient -> MUST return error ("worker is still busy; retry shortly") AND release tentative lease!
+	holdNext.Store(true)
+	if err := h.swarms.SteerMemberFromClient(ctx, coord.ID, "worker-lease", "hold this turn"); err != nil {
+		t.Fatalf("SteerMemberFromClient(hold): %v", err)
+	}
+	steeredEpoch := <-turnStarted
+	if steeredEpoch <= 0 {
+		t.Fatalf("expected SteerMemberFromClient to propagate positive SwarmLeaseEpoch onto started turn, got %d", steeredEpoch)
+	}
+
+	// Park worker in swarmActor while its sessionActor turn is still held running (simulating onTryPark race).
+	headSeq := h.swarms.GetSwarm(coord.ID, 20).HeadSeq
+	if _, err := h.swarms.SwarmWait(ctx, workerConv, steeredEpoch, tools.SwarmWaitRequest{Since: headSeq}); err != nil {
+		t.Fatalf("SwarmWait: %v", err)
+	}
+	if _, parked := h.swarms.OnTurnNaturalStop(ctx, coord.ID, workerConv, steeredEpoch); !parked {
+		t.Fatal("expected OnTurnNaturalStop to park worker")
+	}
+
+	// SwitchModelFromClient now claims a tentative lease in swarmActor, hits busy sessionActor -> must fail AND release lease!
+	swErr := h.swarms.SwitchModelFromClient(ctx, coord.ID, "worker-lease", "gpt-5.4")
+	if swErr == nil || !strings.Contains(swErr.Error(), "worker is still busy") {
+		t.Fatalf("expected SwitchModelFromClient to surface busy error, got %v", swErr)
+	}
+	h.waitFor(3*time.Second, "tentative model-switch lease released back to waiting", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range s.Members {
+			if m.Name == "worker-lease" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+	if ds, derr := loadSwarmDiskState(swarmStatePath(h.swarms.rootDir(), coord.ID)); derr != nil || ds.Members["worker-lease"].LeaseUntil != 0 {
+		t.Fatalf("expected model-switch tentative lease cleared on disk, err=%v mem=%+v", derr, ds.Members["worker-lease"])
+	}
+
+	// Release held turn and confirm worker settles cleanly in waiting.
+	releaseHold()
+	h.waitFor(3*time.Second, "worker settled idle after held turn release", func() bool {
+		rep := h.sup.ping(workerConv)
+		return rep != nil && rep.State == stateIdle
+	})
+
+	// 2. SteerMemberFromClient failure path: purge worker session (so route fails) while swarmActor still sees it waiting ->
+	//    SteerMemberFromClient MUST fail AND release the tentative lease (RunState == waiting, LeaseUntil == 0)!
+	if err := h.sup.purge(workerConv); err != nil {
+		t.Fatalf("purge worker session: %v", err)
+	}
+	steerErr := h.swarms.SteerMemberFromClient(ctx, coord.ID, "worker-lease", "should fail route")
+	if steerErr == nil {
+		t.Fatal("expected SteerMemberFromClient to fail when target session is purged")
+	}
+	h.waitFor(3*time.Second, "tentative steer lease released back to waiting", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range s.Members {
+			if m.Name == "worker-lease" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+	if ds, derr := loadSwarmDiskState(swarmStatePath(h.swarms.rootDir(), coord.ID)); derr != nil || ds.Members["worker-lease"].LeaseUntil != 0 {
+		t.Fatalf("expected steer tentative lease cleared on disk, err=%v mem=%+v", derr, ds.Members["worker-lease"])
+	}
+}
+
+func TestAuditFix_P12_SubagentInfoKilledAndIdleKillEmitsSessionData(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSubagentTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	parentID := "sess_parent_p12"
+	h.createParentSession(parentID, "auto", nil)
+
+	c1, err := h.subagents.InvokeSubagent(context.Background(), parentID, tools.SubagentSpawnRequest{
+		Role:   "Idle Worker",
+		Agent:  "general",
+		Model:  "claude-sonnet-4-6",
+		Prompt: "Quick lookup",
+	})
+	if err != nil {
+		t.Fatalf("spawn subagent: %v", err)
+	}
+	if _, ok := h.waitEvent(5*time.Second, func(m map[string]any) bool {
+		if m["type"] != "subagent_finished" {
+			return false
+		}
+		sub, _ := m["subagent"].(SubagentInfo)
+		return sub.SessionID == c1.SessionID && sub.Status == "done"
+	}); !ok {
+		t.Fatal("timed out waiting for subagent done")
+	}
+
+	// Subscribe client to the idle child's full-screen view before killing it!
+	subRaw, _ := json.Marshal(map[string]any{"type": "subscribe_session", "sessionId": c1.SessionID})
+	h.server.dispatch(subRaw)
+	if !h.ws.IsSubscribed(c1.SessionID) {
+		t.Fatal("expected child session subscribed")
+	}
+
+	// Record event cursor before killing idle subagent.
+	h.evMu.Lock()
+	evStart := len(h.events)
+	h.evMu.Unlock()
+
+	if err := h.subagents.CancelSubagent(context.Background(), parentID, c1.SessionID, true, true); err != nil {
+		t.Fatalf("CancelSubagent(kill=true) on idle child: %v", err)
+	}
+
+	// 1. subagent_finished emitted with Killed == true, AND subscribed child received session_data with subagentKilled == true!
+	var sawFinishedKilled, sawSessionDataKilled bool
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (!sawFinishedKilled || !sawSessionDataKilled) {
+		h.evMu.Lock()
+		for i := evStart; i < len(h.events); i++ {
+			m := h.events[i]
+			switch m["type"] {
+			case "subagent_finished":
+				if sub, ok := m["subagent"].(SubagentInfo); ok && sub.SessionID == c1.SessionID && sub.Killed {
+					sawFinishedKilled = true
+				}
+			case "session_data":
+				if sess, ok := m["session"].(map[string]any); ok && sess["id"] == c1.SessionID && sess["subagentKilled"] == true {
+					sawSessionDataKilled = true
+				}
+			}
+		}
+		h.evMu.Unlock()
+		if !sawFinishedKilled || !sawSessionDataKilled {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if !sawFinishedKilled {
+		t.Fatal("expected subagent_finished event with subagent.Killed == true")
+	}
+	if !sawSessionDataKilled {
+		t.Fatal("expected idle subagent kill to emit session_data with subagentKilled == true to subscribed client")
+	}
+
+	// 2. SubagentsForSession carries Killed == true, and disk meta persists SubagentKilled == true.
+	subs := h.subagents.SubagentsForSession(parentID)
+	if len(subs) != 1 || !subs[0].Killed {
+		t.Fatalf("expected SubagentsForSession to report Killed=true, got %+v", subs)
+	}
+	meta, err := newDiskStore(h.dataDir).readMeta(c1.SessionID)
+	if err != nil {
+		t.Fatalf("readMeta(child): %v", err)
+	}
+	if !meta.SubagentKilled {
+		t.Fatalf("expected SubagentKilled=true persisted on metaLine, got %+v", meta)
+	}
+
+	// 3. Booting a fresh subagentSupervisor restores killed state from disk meta!
+	booted := newSubagentSupervisor(h.dataDir, &h.cfg, nil, nil)
+	booted.boot()
+	if !booted.IsKilled(c1.SessionID) {
+		t.Fatal("expected fresh subagentSupervisor.boot() to restore IsKilled == true")
+	}
+	bootedSubs := booted.SubagentsForSession(parentID)
+	if len(bootedSubs) != 1 || !bootedSubs[0].Killed {
+		t.Fatalf("expected booted SubagentsForSession Killed=true, got %+v", bootedSubs)
+	}
+
+	// 4. Minor P2: renameMsg, togglePinMsg, todosOpenMsg, and non-add queueOpMsg are rejected on killed child!
+	r := h.sup.route(c1.SessionID, false)
+	if r.Error != "" {
+		t.Fatalf("route killed child: %s", r.Error)
+	}
+	renRep := make(chan any, 1)
+	r.Inbox <- Envelope{SessionID: c1.SessionID, Payload: renameMsg{Title: "Hijacked", Reply: renRep}}
+	if err, _ := (<-renRep).(error); err == nil || !strings.Contains(strings.ToLower(err.Error()), "killed") {
+		t.Fatalf("expected renameMsg rejected on killed child, got %v", err)
+	}
+	for _, op := range []string{"update", "remove", "reorder", "clear"} {
+		qRep := make(chan any, 1)
+		r.Inbox <- Envelope{SessionID: c1.SessionID, Payload: queueOpMsg{Op: op, ID: "q1", Text: "x", Reply: qRep}}
+		if qr := (<-qRep).(queueOpResult); !strings.Contains(strings.ToLower(qr.Error), "killed") {
+			t.Fatalf("expected queueOpMsg(%q) rejected on killed child, got %+v", op, qr)
+		}
+	}
+	r.Inbox <- Envelope{SessionID: c1.SessionID, Payload: togglePinMsg{}}
+	r.Inbox <- Envelope{SessionID: c1.SessionID, Payload: todosOpenMsg{Open: true}}
+	rr := make(chan any, 1)
+	r.Inbox <- Envelope{SessionID: c1.SessionID, Payload: readReqMsg{What: "session", Reply: rr}}
+	rd := (<-rr).(readResult)
+	saRec := rd.Payload.(*SessionRecord)
+	if saRec.Title == "Hijacked" || saRec.Pinned || saRec.TodosOpen != nil {
+		t.Fatalf("killed child metadata mutated: title=%q pinned=%v todosOpen=%v", saRec.Title, saRec.Pinned, saRec.TodosOpen)
+	}
+}
+
+func TestAuditFix_P13_GetSessionPendingApprovalChildProvenance(t *testing.T) {
+	// 1. Subagent pending approval hydrated via buildSessionData (get_session path).
+	workDir := t.TempDir()
+	parentID := "sess_parent_p13_sa"
+	apprReqDone := make(chan struct{})
+	hSA := newSubagentTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.sessionKind == SessionKindSubagent {
+			rep := make(chan approvalOutcome, 1)
+			env.inbox <- Envelope{
+				Payload: workerApprovalReqMsg{
+					gen:    snap.gen,
+					callID: "call_sa_prov",
+					tool:   "bash",
+					args:   json.RawMessage(`{"command":"echo hi"}`),
+					reply:  rep,
+				},
+				Epoch: snap.epoch,
+			}
+			select {
+			case <-apprReqDone:
+			case <-ctx.Done():
+			}
+		}
+		finishWorkerMsg(env, snap, "done", "")
+	})
+	defer close(apprReqDone)
+	hSA.createParentSession(parentID, "ask", nil)
+	c2, err := hSA.subagents.InvokeSubagent(context.Background(), parentID, tools.SubagentSpawnRequest{
+		Role:   "Auth Reviewer",
+		Agent:  "explore",
+		Model:  "claude-sonnet-4-6",
+		Prompt: "Run command",
+	})
+	if err != nil {
+		t.Fatalf("spawn subagent: %v", err)
+	}
+	if _, ok := hSA.waitEvent(5*time.Second, func(m map[string]any) bool {
+		return m["type"] == "tool_approval_request" && m["sessionId"] == c2.SessionID && m["callId"] == "call_sa_prov"
+	}); !ok {
+		t.Fatal("timed out waiting for subagent tool_approval_request")
+	}
+
+	evSA, errMsg := hSA.server.buildSessionData(c2.SessionID, "req_sa_prov")
+	if errMsg != "" || evSA == nil {
+		t.Fatalf("buildSessionData(subagent) failed: %s", errMsg)
+	}
+	sessSA := evSA["session"].(map[string]any)
+	paSA, _ := sessSA["pendingApproval"].(map[string]any)
+	if paSA == nil {
+		t.Fatalf("expected pendingApproval on get_session for paused subagent, got %+v", sessSA)
+	}
+	if paSA["sessionId"] != c2.SessionID ||
+		paSA["parentSessionId"] != parentID ||
+		paSA["rootSessionId"] != parentID ||
+		paSA["sessionKind"] != SessionKindSubagent ||
+		paSA["agentName"] != "Auth Reviewer" ||
+		paSA["agentRole"] != "explore" ||
+		paSA["source"] != "subagent" {
+		t.Fatalf("subagent pendingApproval missing provenance fields: %+v", paSA)
+	}
+
+	// 2. Swarm worker pending approval hydrated via buildSessionData (must ALSO carry swarmId & source="swarm")!
+	swDone := make(chan struct{})
+	defer close(swDone)
+	hSW := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.sessionKind == SessionKindSwarmWorker {
+			rep := make(chan approvalOutcome, 1)
+			env.inbox <- Envelope{
+				Payload: workerApprovalReqMsg{
+					gen:    snap.gen,
+					callID: "call_sw_prov",
+					tool:   "bash",
+					args:   json.RawMessage(`{"command":"echo hi"}`),
+					reply:  rep,
+				},
+				Epoch: snap.epoch,
+			}
+			select {
+			case <-swDone:
+			case <-ctx.Done():
+			}
+		}
+		finishWorkerMsg(env, snap, "done", "")
+	})
+	coord := hSW.createCoordinator("sess_coord_p13_sw")
+	// Set coordinator to "ask" access so spawned worker asks for bash approval.
+	rCoord := hSW.sup.route(coord.ID, false)
+	rCoord.Inbox <- Envelope{SessionID: coord.ID, Payload: jailMsg{Access: "ask"}}
+	hSW.waitFor(2*time.Second, "coord ask access", func() bool {
+		rec, err := hSW.swarms.loadSessionRecord(coord.ID)
+		return err == nil && rec.Options.Access == "ask"
+	})
+	addSW, err := hSW.swarms.SwarmAction(context.Background(), coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "auditor", Brief: "Run audit",
+	})
+	if err != nil {
+		t.Fatalf("add swarm worker: %v", err)
+	}
+	swConv := addSW.Details["conversation_id"].(string)
+	hSW.waitEvent(5*time.Second, func(m map[string]any) bool {
+		return m["type"] == "tool_approval_request" && m["sessionId"] == swConv && m["callId"] == "call_sw_prov"
+	})
+
+	evSW, errMsg := hSW.server.buildSessionData(swConv, "req_sw_prov")
+	if errMsg != "" || evSW == nil {
+		t.Fatalf("buildSessionData(swarm worker) failed: %s", errMsg)
+	}
+	sessSW := evSW["session"].(map[string]any)
+	paSW, _ := sessSW["pendingApproval"].(map[string]any)
+	if paSW == nil {
+		t.Fatalf("expected pendingApproval on get_session for paused swarm worker, got %+v", sessSW)
+	}
+	if paSW["sessionId"] != swConv ||
+		paSW["parentSessionId"] != coord.ID ||
+		paSW["rootSessionId"] != coord.ID ||
+		paSW["sessionKind"] != SessionKindSwarmWorker ||
+		paSW["agentName"] != "auditor" ||
+		paSW["agentRole"] != swarmRoleWorker ||
+		paSW["source"] != "swarm" ||
+		paSW["swarmId"] != coord.ID {
+		t.Fatalf("swarm worker pendingApproval missing provenance fields: %+v", paSW)
+	}
 }
 

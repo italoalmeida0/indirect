@@ -7,6 +7,7 @@ export default {
     read_board: "yolo",
     post_message: "yolo",
     swarm_wait: "yolo",
+    mcp: "deny",
   },
   body: `You are the Swarm stall monitor. Never do technical work, never edit files, and never reply to board acknowledgements.
 

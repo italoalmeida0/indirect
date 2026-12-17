@@ -27,6 +27,8 @@ type userPromptMsg struct {
 	YOLO            bool
 	Options         *SessionOptions // nil = keep current (v1 startPrompt parity)
 	MidTurnDelivery string          // "" | "queue" | "steer" | "interrupt"
+	SwarmID         string          // optional swarm ID for swarm steer/wake lease fencing
+	SwarmLeaseEpoch int64           // optional swarm lease epoch claimed for this turn
 	Reply           chan any        // promptResult
 }
 

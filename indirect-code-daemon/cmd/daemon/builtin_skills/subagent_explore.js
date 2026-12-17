@@ -12,6 +12,7 @@ export default {
     exec_script: "deny",
     question: "deny",
     explore: "deny",
+    mcp: "deny",
     invoke_subagent: "deny",
     send_message: "deny",
     await_subagents: "deny",

@@ -240,6 +240,8 @@ func recordFromMeta(meta metaLine) *SessionRecord {
 		BaseRevision:         meta.BaseRevision,
 		AddedBy:              meta.AddedBy,
 		Depth:                meta.Depth,
+		ForceReadOnly:        meta.ForceReadOnly,
+		SubagentKilled:       meta.SubagentKilled,
 	}
 }
 

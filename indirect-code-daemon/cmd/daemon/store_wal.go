@@ -133,6 +133,7 @@ type walEvent struct {
 	Pinned                *bool   `json:"pinned,omitempty"`
 	Jailed                *bool   `json:"jailed,omitempty"`
 	TodosOpen             *bool   `json:"todosOpen,omitempty"`
+	SubagentKilled        *bool   `json:"subagentKilled,omitempty"`
 	LastDate              string  `json:"lastDate,omitempty"`
 	LastMode              string  `json:"lastMode,omitempty"`
 	AttentionSeq          *int64  `json:"attentionSeq,omitempty"`
@@ -642,6 +643,9 @@ func applyWALEvent(rec *SessionRecord, ev *walEvent, seen *msgDedup) error {
 			v := *ev.TodosOpen
 			rec.TodosOpen = &v
 		}
+		if ev.SubagentKilled != nil {
+			rec.SubagentKilled = *ev.SubagentKilled
+		}
 		if ev.UpdatedAt > 0 {
 			rec.UpdatedAt = ev.UpdatedAt
 		}
@@ -998,6 +1002,8 @@ func recordMeta(rec *SessionRecord) metaLine {
 		BaseRevision:    rec.BaseRevision,
 		AddedBy:         rec.AddedBy,
 		Depth:           rec.Depth,
+		ForceReadOnly:   rec.ForceReadOnly,
+		SubagentKilled:  rec.SubagentKilled,
 	}
 }
 
