@@ -96,9 +96,13 @@ func TestWorkspaceIsolationInheritShareBranchAndSafeTeardown(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(sh.WorkspacePath, "dirty.txt")); !os.IsNotExist(err) {
 		t.Fatalf("worktree should start from HEAD and not contain uncommitted dirty.txt")
 	}
+	canonIsolationRoot := sh.IsolationRoot
+	if eval, eerr := filepath.EvalSymlinks(sh.IsolationRoot); eerr == nil && eval != "" {
+		canonIsolationRoot = eval
+	}
 	wtListBefore, err := runGitCommand(ctx, repoDir, "worktree", "list", "--porcelain")
-	if err != nil || !strings.Contains(strings.ToLower(filepath.ToSlash(wtListBefore)), strings.ToLower(filepath.ToSlash(sh.IsolationRoot))) {
-		t.Fatalf("expected worktree in git worktree list: err=%v out=%q", err, wtListBefore)
+	if err != nil || !strings.Contains(strings.ToLower(filepath.ToSlash(wtListBefore)), strings.ToLower(filepath.ToSlash(canonIsolationRoot))) {
+		t.Fatalf("expected worktree in git worktree list: err=%v out=%q want=%q", err, wtListBefore, canonIsolationRoot)
 	}
 	if err := teardownIsolatedWorkspace(ctx, sh.Mode, sh.SourceCWD, sh.WorkspacePath); err != nil {
 		t.Fatalf("share teardown failed: %v", err)
@@ -107,8 +111,8 @@ func TestWorkspaceIsolationInheritShareBranchAndSafeTeardown(t *testing.T) {
 		t.Fatalf("expected share worktree dir to be removed, stat err=%v", err)
 	}
 	wtListAfter, _ := runGitCommand(ctx, repoDir, "worktree", "list", "--porcelain")
-	if strings.Contains(strings.ToLower(filepath.ToSlash(wtListAfter)), strings.ToLower(filepath.ToSlash(sh.IsolationRoot))) {
-		t.Fatalf("expected pruned worktree list not to mention %q, got %q", sh.IsolationRoot, wtListAfter)
+	if strings.Contains(strings.ToLower(filepath.ToSlash(wtListAfter)), strings.ToLower(filepath.ToSlash(canonIsolationRoot))) {
+		t.Fatalf("expected pruned worktree list not to mention %q, got %q", canonIsolationRoot, wtListAfter)
 	}
 
 	// 3. branch mode: local clone (--local --no-hardlinks) + clean teardown.

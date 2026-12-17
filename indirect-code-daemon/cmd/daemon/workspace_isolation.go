@@ -225,6 +225,11 @@ func provisionIsolatedWorkspace(ctx context.Context, mode, sourceCWD, rootSeed, 
 	if err := os.MkdirAll(bucketDir, 0o700); err != nil {
 		return ProvisionedWorkspace{}, fmt.Errorf("create workspace bucket: %w", err)
 	}
+	// Canonicalize bucketDir so Windows 8.3 short paths (e.g. RUNNER~1) and
+	// macOS /var -> /private/var symlinks resolve consistently with git output.
+	if eval, eerr := filepath.EvalSymlinks(bucketDir); eerr == nil && strings.TrimSpace(eval) != "" {
+		bucketDir = eval
+	}
 
 	cleanSlug := sanitizeWorkspaceSlug(slug)
 	var targetRoot string
@@ -387,7 +392,11 @@ func teardownIsolatedWorkspace(ctx context.Context, mode, sourceCWD, workspacePa
 	}
 	// Best-effort cleanup of empty parent bucket directory (<base>/<8hex>).
 	bucket := filepath.Dir(root)
-	if bucket != "" && bucket != workspaceBaseDir() {
+	baseCanon := workspaceBaseDir()
+	if eval, eerr := filepath.EvalSymlinks(baseCanon); eerr == nil && strings.TrimSpace(eval) != "" {
+		baseCanon = eval
+	}
+	if bucket != "" && !strings.EqualFold(filepath.Clean(bucket), filepath.Clean(baseCanon)) {
 		_ = os.Remove(bucket)
 	}
 	return rmErr
