@@ -1893,3 +1893,138 @@ func TestSwarmCase14_ParentPurgeCascadeAndWSCommands(t *testing.T) {
 		t.Fatal("expected swarm actor removed after parent purge")
 	}
 }
+
+// ============================================================================
+// Case 15: Full-screen Swarm worker direct interact, model/skill edit & killed guard
+// ============================================================================
+
+func TestSwarmCase15_WorkerFullScreenInteractModelSkillsAndKilledGuard(t *testing.T) {
+	workDir := t.TempDir()
+	var turnMu sync.Mutex
+	var prompts []string
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		turnMu.Lock()
+		prompts = append(prompts, snap.prompt)
+		turnMu.Unlock()
+		finishWorkerMsg(env, snap, "ok:"+snap.prompt, "")
+	})
+	coord := h.createCoordinator("sess_coord_c15")
+	if err := h.server.rememberSelection("claude-opus-4-6", SessionOptions{Effort: "high", Mode: "agentic", Access: "auto"}); err != nil {
+		t.Fatalf("rememberSelection: %v", err)
+	}
+	ctx := context.Background()
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "ui-author", Brief: "Build UI", Model: "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	memberByName := func(snap *SwarmStateSnapshot, name string) *SwarmMember {
+		if snap == nil {
+			return nil
+		}
+		for i := range snap.Members {
+			if snap.Members[i].Name == name {
+				return &snap.Members[i]
+			}
+		}
+		return nil
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+	h.waitFor(5*time.Second, "worker finishes initial brief and parks waiting", func() bool {
+		m := memberByName(h.swarms.GetSwarm(coord.ID, 20), "ui-author")
+		return m != nil && m.RunState == swarmRunWaiting
+	})
+
+	// Subscribe to the worker session as the full-screen UI does.
+	sendWS := func(payload map[string]any) {
+		raw, _ := json.Marshal(payload)
+		h.server.dispatch(raw)
+	}
+	sendWS(map[string]any{"type": "subscribe_session", "sessionId": workerConv})
+
+	// 1. Direct configure_session on worker updates swarm member model & leaves host lastSelection untouched!
+	sendWS(map[string]any{
+		"type":      "configure_session",
+		"sessionId": workerConv,
+		"model":     "gpt-5.4",
+		"options":   map[string]any{"effort": "medium", "mode": "agentic", "access": "auto"},
+	})
+	h.waitFor(5*time.Second, "swarm member model synced from direct configure_session", func() bool {
+		m := memberByName(h.swarms.GetSwarm(coord.ID, 20), "ui-author")
+		return m != nil && m.Model == "gpt-5.4"
+	})
+	if cfg := h.cfg.load(); cfg == nil || cfg.LastSelection == nil || cfg.LastSelection.Model != "claude-opus-4-6" {
+		t.Fatalf("worker configure_session must not overwrite host lastSelection, got %+v", cfg.LastSelection)
+	}
+
+	// 2. Direct update_skills on worker toggles add-on skills while keeping swarm_worker locked at priority 1.
+	sendWS(map[string]any{
+		"type":      "update_skills",
+		"sessionId": workerConv,
+		"set": map[string]any{
+			"generative_ui_agentic": map[string]any{"active": true},
+			"build":                 map[string]any{"active": true},
+			"swarm_worker":          map[string]any{"active": false},
+		},
+		"unset": []string{"swarm_worker"},
+		"order": []string{"generative_ui_agentic", "swarm_worker"},
+	})
+	h.waitFor(5*time.Second, "worker add-on skill activated and swarm_worker protected", func() bool {
+		rec, err := h.swarms.loadSessionRecord(workerConv)
+		return err == nil &&
+			rec.Skills["swarm_worker"].Active &&
+			rec.Skills["swarm_worker"].Priority == 1 &&
+			!rec.Skills["build"].Active &&
+			rec.Skills["generative_ui_agentic"].Active
+	})
+
+	// 3. Direct prompt to live waiting worker runs turn & returns to waiting!
+	sendWS(map[string]any{
+		"type":      "prompt",
+		"sessionId": workerConv,
+		"requestId": "req_worker_direct_1",
+		"text":      "Tighten header padding to 12px",
+	})
+	h.waitEvent(5*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "prompt_accepted" && ev["requestId"] == "req_worker_direct_1"
+	})
+	h.waitFor(5*time.Second, "worker executed direct prompt and returned to waiting", func() bool {
+		turnMu.Lock()
+		seen := false
+		for _, p := range prompts {
+			if p == "Tighten header padding to 12px" {
+				seen = true
+			}
+		}
+		turnMu.Unlock()
+		m := memberByName(h.swarms.GetSwarm(coord.ID, 20), "ui-author")
+		return seen && m != nil && m.RunState == swarmRunWaiting
+	})
+
+	// 4. Kill worker -> buildSessionDataOpts sets swarmKilled=true AND direct send_prompt is rejected read-only!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{Action: "kill", Name: "ui-author"}); err != nil {
+		t.Fatalf("kill worker: %v", err)
+	}
+	evData, errMsg := h.server.buildSessionData(workerConv, "req_killed_data")
+	if errMsg != "" || evData == nil {
+		t.Fatalf("buildSessionData on killed worker failed: %s", errMsg)
+	}
+	sessMap, _ := evData["session"].(map[string]any)
+	if sessMap["swarmKilled"] != true {
+		t.Fatalf("expected swarmKilled=true on killed worker session_data, got %+v", sessMap)
+	}
+	sendWS(map[string]any{
+		"type":      "prompt",
+		"sessionId": workerConv,
+		"requestId": "req_worker_killed_1",
+		"text":      "Should fail read-only",
+	})
+	errEv := h.waitEvent(5*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "error" && ev["requestId"] == "req_worker_killed_1"
+	})
+	if errEv == nil || !strings.Contains(strings.ToLower(fmt.Sprint(errEv["message"])), "killed") {
+		t.Fatalf("expected read-only killed worker error, got %+v", errEv)
+	}
+}

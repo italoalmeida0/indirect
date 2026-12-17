@@ -1066,6 +1066,28 @@ func (s *sessionSupervisor) isDeleted(id string) bool {
 	return del
 }
 
+// isChildSessionID reports whether id is a subagent or Swarm worker session
+// without blocking on any session actor turn.
+func (s *sessionSupervisor) isChildSessionID(id string) bool {
+	if s == nil || id == "" {
+		return false
+	}
+	if s.subagents != nil && s.subagents.IsKnownChild(id) {
+		return true
+	}
+	if s.swarms != nil {
+		if ref, ok := s.swarms.MemberIdentity(id); ok && ref.Role != swarmRoleCoordinator {
+			return true
+		}
+	}
+	if validSessionID(id) {
+		if meta, err := s.disk().readMeta(id); err == nil {
+			return isChildSessionKind(meta.SessionKind)
+		}
+	}
+	return false
+}
+
 // purge fences cold loads before stopping the owner. No recovery worker is
 // started merely to delete a cold session, and no late writer can resurrect it.
 func (s *sessionSupervisor) purge(id string) error {

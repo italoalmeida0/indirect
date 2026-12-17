@@ -96,6 +96,11 @@ type subagentApprovalStateMsg struct {
 	Pending bool
 }
 
+type subagentModelChangedMsg struct {
+	ChildID string
+	Model   string
+}
+
 type subagentTurnFinishMsg struct {
 	ChildID        string
 	Status         string // "done" | "error" | "cancelled"
@@ -490,6 +495,16 @@ func (s *subagentSupervisor) handle(env Envelope) {
 		s.publishSnapshot()
 		s.emitSubagentEvent("subagent_update", rec.info)
 		s.pingSessions()
+
+	case subagentModelChangedMsg:
+		rec := s.children[m.ChildID]
+		if rec == nil || rec.killed || m.Model == "" || rec.info.Model == m.Model {
+			return
+		}
+		rec.info.Model = m.Model
+		rec.info.UpdatedAt = time.Now().UnixMilli()
+		s.publishSnapshot()
+		s.emitSubagentEvent("subagent_update", rec.info)
 
 	case subagentTurnFinishMsg:
 		s.onTurnFinish(m)
@@ -1149,6 +1164,19 @@ func (s *subagentSupervisor) collectSubtreeKillMeta(id string) subagentKillMeta 
 
 // ---- Public lock-free read APIs ----
 
+// IsKnownChild reports lock-free whether childID is a tracked subagent session.
+func (s *subagentSupervisor) IsKnownChild(childID string) bool {
+	if s == nil || childID == "" {
+		return false
+	}
+	snap := s.snapshot()
+	if snap == nil {
+		return false
+	}
+	_, ok := snap.byChild[childID]
+	return ok
+}
+
 // SubagentsForSession returns all subagent cards belonging to sessionID
 // (direct children + any nested grandchildren under that root) for session_data hydration.
 func (s *subagentSupervisor) SubagentsForSession(sessionID string) []SubagentInfo {
@@ -1281,6 +1309,13 @@ func (s *subagentSupervisor) OnChildToolResult(childID, toolName string, isError
 
 func (s *subagentSupervisor) OnChildApprovalState(childID string, pending bool) {
 	s.sendAsync(subagentApprovalStateMsg{ChildID: childID, Pending: pending})
+}
+
+func (s *subagentSupervisor) OnChildModelChanged(childID, model string) {
+	if s == nil || childID == "" || strings.TrimSpace(model) == "" {
+		return
+	}
+	s.sendAsync(subagentModelChangedMsg{ChildID: childID, Model: strings.TrimSpace(model)})
 }
 
 func (s *subagentSupervisor) OnChildTurnFinished(childID, status, summary, errMsg string, suppressNotice bool) {

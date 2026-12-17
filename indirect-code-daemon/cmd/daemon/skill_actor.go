@@ -92,6 +92,30 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 		}
 		return false
 	}
+	// Child/worker sessions keep their internal profile skill (usable: "never",
+	// e.g. subagent_general, subagent_explore, swarm_worker, swarm_monitor)
+	// locked at the head of priority order while freely toggling add-on skills.
+	childSession := isChildSession(a.rec)
+	protectedInternal := map[string]bool{}
+	if childSession {
+		if a.rec.AgentProfile != "" {
+			if _, exists := a.rec.Skills[a.rec.AgentProfile]; exists {
+				protectedInternal[a.rec.AgentProfile] = true
+			}
+		}
+		for name, st := range a.rec.Skills {
+			if !st.Active {
+				continue
+			}
+			sk, ok := wsStore[name]
+			if !ok {
+				sk, ok = skillRegistry().getLoaded(name)
+			}
+			if ok && sk.Usable == "never" {
+				protectedInternal[name] = true
+			}
+		}
+	}
 	// Mode-switch guard: refuse switching base:true away from "swarm" while
 	// non-killed swarm workers exist on this coordinator session.
 	if a.swarms != nil && a.swarms.HasActiveWorkers(a.id) && a.rec.Skills["swarm"].Active {
@@ -132,11 +156,14 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 	activatedBase := ""
 	for _, name := range setNames {
 		upd := m.Set[name]
+		if childSession && protectedInternal[name] {
+			upd.Active = true
+		}
 		sk, ok := wsStore[name]
 		if !ok {
 			// Disabled or deleted skill: allow deactivating an already-present
 			// entry, but refuse activating a disabled/unknown skill.
-			if !upd.Active {
+			if !upd.Active && !protectedInternal[name] {
 				if st, exists := a.rec.Skills[name]; exists {
 					if st.Active && st.ByAI {
 						a.noticeSkillDeactivation(name)
@@ -149,6 +176,9 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 				}
 			}
 			continue
+		}
+		if childSession && upd.Active && sk.Base {
+			continue // child/worker sessions cannot switch to top-level base modes
 		}
 		if upd.Active && sk.Base {
 			if !skillModeMatches(sk, a.rec.Options.Mode) {
@@ -200,6 +230,9 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 		a.rec.Skills[name] = st
 	}
 	for _, name := range m.Unset {
+		if protectedInternal[name] {
+			continue
+		}
 		st, ok := a.rec.Skills[name]
 		if !ok {
 			continue
@@ -278,6 +311,36 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 				a.rec.Skills[name] = st
 				prio++
 			}
+		}
+	}
+	if childSession && len(protectedInternal) > 0 {
+		pinned := make([]string, 0, len(protectedInternal))
+		others := make([]string, 0, len(a.rec.Skills))
+		for name, st := range a.rec.Skills {
+			if protectedInternal[name] {
+				if !st.Active {
+					st.Active = true
+					a.rec.Skills[name] = st
+				}
+				pinned = append(pinned, name)
+			} else {
+				others = append(others, name)
+			}
+		}
+		sortSkillsByNamePriority(a.rec.Skills, pinned)
+		sortSkillsByNamePriority(a.rec.Skills, others)
+		prio := 1
+		for _, name := range pinned {
+			st := a.rec.Skills[name]
+			st.Priority = prio
+			a.rec.Skills[name] = st
+			prio++
+		}
+		for _, name := range others {
+			st := a.rec.Skills[name]
+			st.Priority = prio
+			a.rec.Skills[name] = st
+			prio++
 		}
 	}
 	a.pruneUnsatisfiedGatedSkills(true)

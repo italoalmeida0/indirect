@@ -304,6 +304,12 @@ func (s *wsServer) buildSessionDataOpts(sid, requestID string, q historyQuery) (
 					p[k] = v
 				}
 				ev := map[string]any{"type": "session_data", "requestId": requestID, "hostId": s.host(), "session": p}
+				if kind, _ := p["kind"].(string); kind == SessionKindSwarmWorker && s.swarms != nil {
+					swarmID, _ := p["swarmId"].(string)
+					if s.swarms.IsWorkerKilled(swarmID, sid) {
+						p["swarmKilled"] = true
+					}
+				}
 				if s.subagents != nil {
 					if subs := s.subagents.SubagentsForSession(sid); len(subs) > 0 {
 						p["subagents"] = subs
@@ -601,7 +607,9 @@ func (s *wsServer) dispatch(raw []byte) {
 	// back by `pull config`): enqueue that half on the host lane AT
 	// ADMISSION so later host reads are ordered after it (read-after-write
 	// across lanes). The actor half rides the session lane below.
-	if base.Type == "configure_session" {
+	// Child/worker sessions never overwrite host-wide lastSelection so tweaking
+	// a subagent's or Swarm worker's model/effort/access never hijacks new chats.
+	if base.Type == "configure_session" && !s.sessions.isChildSessionID(sid) {
 		s.hostLane.pushFn(func() {
 			var req struct {
 				Model   string         `json:"model"`

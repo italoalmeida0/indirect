@@ -924,3 +924,141 @@ func TestSubagentParentFirstRecursivePurge(t *testing.T) {
 		t.Fatalf("expected 0 remaining subagents for purged parent, got %+v", subs)
 	}
 }
+
+func TestSubagentFullScreenDirectInteractModelAndSkills(t *testing.T) {
+	workDir := t.TempDir()
+	var turnMu sync.Mutex
+	var prompts []string
+	h := newSubagentTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		turnMu.Lock()
+		prompts = append(prompts, snap.prompt)
+		turnMu.Unlock()
+		finishWorkerMsg(env, snap, "", "")
+	})
+
+	parentID := "sess_parent_fullscreen"
+	h.createParentSession(parentID, "auto", nil)
+	// Seed host lastSelection so we verify child configure_session never overwrites it.
+	if err := h.server.rememberSelection("claude-sonnet-4-6", SessionOptions{Effort: "medium", Mode: "agentic", Access: "auto"}); err != nil {
+		t.Fatalf("rememberSelection: %v", err)
+	}
+
+	c1, err := h.subagents.InvokeSubagent(context.Background(), parentID, tools.SubagentSpawnRequest{
+		Role:   "Auth Auditor",
+		Agent:  "explore",
+		Model:  "claude-sonnet-4-6",
+		Prompt: "Initial audit",
+	})
+	if err != nil {
+		t.Fatalf("spawn child: %v", err)
+	}
+	// Wait for initial turn to finish.
+	if _, ok := h.waitEvent(5*time.Second, func(m map[string]any) bool {
+		if m["type"] != "subagent_finished" {
+			return false
+		}
+		sub, _ := m["subagent"].(SubagentInfo)
+		return sub.SessionID == c1.SessionID
+	}); !ok {
+		t.Fatal("timed out waiting for initial child turn finish")
+	}
+
+	// Subscribe to the child session as the full-screen UI does.
+	subRaw, _ := json.Marshal(map[string]any{"type": "subscribe_session", "sessionId": c1.SessionID})
+	h.server.dispatch(subRaw)
+
+	// 1. Direct configure_session on child: updates model, emits subagent_update, and leaves host lastSelection untouched!
+	cfgRaw, _ := json.Marshal(map[string]any{
+		"type":      "configure_session",
+		"sessionId": c1.SessionID,
+		"model":     "gpt-5.4",
+		"options":   map[string]any{"effort": "high", "mode": "agentic", "access": "ask"},
+	})
+	h.server.dispatch(cfgRaw)
+
+	if _, ok := h.waitEvent(5*time.Second, func(m map[string]any) bool {
+		if m["type"] != "subagent_update" {
+			return false
+		}
+		sub, _ := m["subagent"].(SubagentInfo)
+		return sub.SessionID == c1.SessionID && sub.Model == "gpt-5.4"
+	}); !ok {
+		t.Fatal("expected subagent_update with synced model gpt-5.4")
+	}
+	if cfg := h.cfg.load(); cfg == nil || cfg.LastSelection == nil || cfg.LastSelection.Model != "claude-sonnet-4-6" {
+		t.Fatalf("child configure_session must not overwrite host lastSelection, got %+v", cfg.LastSelection)
+	}
+
+	// 2. Direct update_skills on child: activates add-on skill, ignores base:true switch, protects internal profile at priority 1!
+	updRaw, _ := json.Marshal(map[string]any{
+		"type":      "update_skills",
+		"sessionId": c1.SessionID,
+		"set": map[string]any{
+			"generative_ui_agentic": map[string]any{"active": true},
+			"build":                 map[string]any{"active": true},  // top-level base: must be ignored
+			"subagent_explore":      map[string]any{"active": false}, // protected internal profile: must stay active
+		},
+		"unset": []string{"subagent_explore"},
+		"order": []string{"generative_ui_agentic", "subagent_explore"},
+	})
+	h.server.dispatch(updRaw)
+
+	if _, ok := h.waitEvent(5*time.Second, func(m map[string]any) bool {
+		if m["type"] != "session_data" {
+			return false
+		}
+		sess, _ := m["session"].(map[string]any)
+		if sess["id"] != c1.SessionID {
+			return false
+		}
+		skMap, _ := sess["skills"].(map[string]any)
+		genUI, _ := skMap["generative_ui_agentic"].(map[string]any)
+		return genUI != nil && genUI["active"] == true
+	}); !ok {
+		t.Fatal("expected session_data reflecting activated add-on skill on child")
+	}
+	rec, _, err := newDiskStore(h.dataDir).loadSessionHotFused(c1.SessionID, true)
+	if err != nil {
+		t.Fatalf("load child record: %v", err)
+	}
+	if !rec.Skills["subagent_explore"].Active || rec.Skills["subagent_explore"].Priority != 1 {
+		t.Fatalf("expected protected subagent_explore active at priority 1, got %+v", rec.Skills["subagent_explore"])
+	}
+	if rec.Skills["build"].Active {
+		t.Fatalf("child session must not activate top-level base skill build: %+v", rec.Skills)
+	}
+	if !rec.Skills["generative_ui_agentic"].Active {
+		t.Fatalf("expected generative_ui_agentic active on child: %+v", rec.Skills)
+	}
+
+	// 3. Direct prompt to child runs a follow-up turn cleanly!
+	promptRaw, _ := json.Marshal(map[string]any{
+		"type":      "prompt",
+		"sessionId": c1.SessionID,
+		"requestId": "req_child_prompt_1",
+		"text":      "Check refresh token rotation too",
+	})
+	h.server.dispatch(promptRaw)
+	if _, ok := h.waitEvent(5*time.Second, func(m map[string]any) bool {
+		return m["type"] == "prompt_accepted" && m["requestId"] == "req_child_prompt_1"
+	}); !ok {
+		t.Fatal("expected prompt_accepted for direct user prompt to child session")
+	}
+	if _, ok := h.waitEvent(5*time.Second, func(m map[string]any) bool {
+		return m["type"] == "session_status" && m["sessionId"] == c1.SessionID && m["status"] == "idle"
+	}); !ok {
+		t.Fatal("expected child session_status idle after follow-up turn")
+	}
+	turnMu.Lock()
+	gotPrompts := append([]string(nil), prompts...)
+	turnMu.Unlock()
+	found := false
+	for _, p := range gotPrompts {
+		if p == "Check refresh token rotation too" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected direct follow-up prompt executed on child, got %v", gotPrompts)
+	}
+}

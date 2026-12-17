@@ -259,6 +259,11 @@ type swarmMemberApprovalMsg struct {
 	Pending bool
 }
 
+type swarmMemberModelChangedMsg struct {
+	ConvID string
+	Model  string
+}
+
 type swarmWakeAckMsg struct {
 	Member string
 	WakeID string
@@ -455,6 +460,8 @@ func (a *swarmActor) handle(env Envelope) {
 		a.onMemberTurnFinish(m)
 	case swarmMemberApprovalMsg:
 		a.onMemberApproval(m)
+	case swarmMemberModelChangedMsg:
+		a.onMemberModelChanged(m)
 	case swarmWakeAckMsg:
 		a.onWakeAck(m)
 	case swarmRunStallCheckMsg:
@@ -1901,6 +1908,29 @@ func (a *swarmActor) onMemberApproval(m swarmMemberApprovalMsg) {
 		return
 	}
 	mem.HasPendingApproval = m.Pending
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+}
+
+func (a *swarmActor) onMemberModelChanged(m swarmMemberModelChangedMsg) {
+	model := strings.TrimSpace(m.Model)
+	if model == "" {
+		return
+	}
+	mem := a.memberByConvIDLocked(m.ConvID)
+	if mem == nil || mem.Killed {
+		return
+	}
+	clearedQuota := mem.LastErrorKind == "quota"
+	if mem.Model == model && !clearedQuota {
+		return
+	}
+	mem.Model = model
+	mem.ModelDisplayName = ""
+	if clearedQuota {
+		mem.LastError = ""
+		mem.LastErrorKind = ""
+	}
 	a.persistStateLocked()
 	a.emitRosterUpdateLocked()
 }

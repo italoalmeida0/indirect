@@ -1468,6 +1468,40 @@ func (s *swarmSupervisor) OnMemberApprovalState(swarmID, convID string, pending 
 	_ = sendSwarmActorNoWait(act, swarmMemberApprovalMsg{ConvID: convID, Pending: pending})
 }
 
+// IsWorkerKilled reports whether convID belongs to a permanently killed Swarm
+// worker (lock-free hot path via the atomic snapshot, with cold disk fallback).
+func (s *swarmSupervisor) IsWorkerKilled(swarmID, convID string) bool {
+	if s == nil || convID == "" {
+		return false
+	}
+	if ref, ok := s.MemberIdentity(convID); ok {
+		return ref.Killed
+	}
+	if swarmID != "" {
+		if st, err := loadSwarmDiskState(swarmStatePath(s.rootDir(), swarmID)); err == nil && st != nil {
+			for _, m := range st.Members {
+				if m != nil && m.ConversationID == convID {
+					return m.Killed
+				}
+			}
+		}
+	}
+	return false
+}
+
+// OnWorkerModelChanged syncs a direct Composer model change on a Swarm worker
+// session back into swarm state (and clears any parked 429 quota error).
+func (s *swarmSupervisor) OnWorkerModelChanged(swarmID, convID, model string) {
+	if s == nil || convID == "" || strings.TrimSpace(model) == "" {
+		return
+	}
+	act := s.resolveActorForConv(swarmID, convID)
+	if act == nil {
+		return
+	}
+	_ = sendSwarmActorNoWait(act, swarmMemberModelChangedMsg{ConvID: convID, Model: strings.TrimSpace(model)})
+}
+
 // OnWorkerSessionGrant fans a validated "session" PermissionRule approved on a
 // swarm worker up to the coordinator and across active peer workers.
 func (s *swarmSupervisor) OnWorkerSessionGrant(swarmID, sourceConvID string, rule tools.PermissionRule) {

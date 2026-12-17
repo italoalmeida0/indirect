@@ -519,6 +519,9 @@ func (a *sessionActor) handleData(env Envelope) {
 		if a.persistErr != nil {
 			break
 		}
+		if m.Model != "" {
+			a.notifyChildModelChanged(m.Model)
+		}
 		a.pingChange()
 		// v1 parity: configuring a session acks with the updated snapshot so
 		// the composer reflects the new options immediately. v2 dropped this
@@ -809,9 +812,25 @@ func (a *sessionActor) onMarkSeen(m markSeenMsg) {
 
 // ---- prompts & queue ----
 
+func (a *sessionActor) notifyChildModelChanged(model string) {
+	if model == "" || a.rec == nil || !isChildSession(a.rec) {
+		return
+	}
+	if a.rec.SessionKind == SessionKindSubagent && a.subagents != nil {
+		a.subagents.OnChildModelChanged(a.id, model)
+	}
+	if a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil {
+		a.swarms.OnWorkerModelChanged(a.rec.SwarmID, a.id, model)
+	}
+}
+
 func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 	if a.closing || a.persistErr != nil {
 		m.Reply <- promptResult{Error: "Session storage is unavailable; retry after recovery"}
+		return
+	}
+	if a.rec != nil && a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
+		m.Reply <- promptResult{Error: "This swarm worker has been killed and is read-only"}
 		return
 	}
 	a.touch()
@@ -915,6 +934,10 @@ func (a *sessionActor) onQueueOp(m queueOpMsg) {
 	addedInterrupt := false
 	switch m.Op {
 	case "add":
+		if a.rec != nil && a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
+			m.Reply <- queueOpResult{Error: "This swarm worker has been killed and is read-only"}
+			return
+		}
 		if len(a.rec.Queue) >= maxQueueItems {
 			m.Reply <- queueOpResult{Error: "queue_full"}
 			return
@@ -1141,6 +1164,9 @@ func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []stri
 	})
 	if emitQueue {
 		a.emit(map[string]any{"type": "session_queue", "hostId": hostID, "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
+	}
+	if model != "" && model != previous.Model {
+		a.notifyChildModelChanged(model)
 	}
 	a.activeSwarmLease = parseSwarmLeaseEpoch(meta)
 	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent {
@@ -2082,6 +2108,9 @@ func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, att
 		"type": "session_status", "hostId": hostID, "sessionId": a.id,
 		"status": "running", "turn": map[string]any{"startedAt": a.rec.Turn.StartedAt, "status": "running"},
 	})
+	if model != "" && model != previous.Model {
+		a.notifyChildModelChanged(model)
+	}
 	startFn := a.startWorker
 	workerDone := a.workerDone
 	go func() {
