@@ -25,9 +25,42 @@ import type { AccessMode } from "../../utils/settingsValidation";
 import type { SkillConfig } from "../../types";
 
 function formatUsableLabel(usable: string): string {
-  if (usable === "yolo") return "always";
-  if (usable === "deny") return "hidden";
+  if (usable === "yolo") return "Auto";
+  if (usable === "deny") return "Manual";
+  if (usable === "ask") return "Ask";
   return usable;
+}
+
+function formatUsableTip(usable: string, interactive: boolean): string {
+  const suffix = interactive ? " (click to change)" : "";
+  if (usable === "yolo") return `AI activates automatically${suffix}`;
+  if (usable === "deny") return `Manual only — enabled when checked${suffix}`;
+  return `AI asks before activating${suffix}`;
+}
+
+function navigateGridRadios(container: HTMLElement, target: HTMLElement, key: string): HTMLButtonElement | null {
+  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+  const index = buttons.indexOf(target as HTMLButtonElement);
+  if (index < 0) return null;
+  if (key === "ArrowRight") return buttons[index + 1] ?? null;
+  if (key === "ArrowLeft") return buttons[index - 1] ?? null;
+  if (key === "Home") return buttons[0] ?? null;
+  if (key === "End") return buttons[buttons.length - 1] ?? null;
+  if (key !== "ArrowDown" && key !== "ArrowUp") return null;
+
+  const rows: { top: number; items: HTMLButtonElement[] }[] = [];
+  for (const btn of buttons) {
+    const top = btn.getBoundingClientRect().top;
+    const row = rows.find((r) => Math.abs(r.top - top) < 8);
+    if (row) row.items.push(btn);
+    else rows.push({ top, items: [btn] });
+  }
+  const rowIdx = rows.findIndex((r) => r.items.includes(target as HTMLButtonElement));
+  if (rowIdx < 0) return null;
+  const colIdx = rows[rowIdx]!.items.indexOf(target as HTMLButtonElement);
+  const nextRow = rows[rowIdx + (key === "ArrowDown" ? 1 : -1)];
+  if (!nextRow) return null;
+  return nextRow.items[Math.min(colIdx, nextRow.items.length - 1)] ?? null;
 }
 
 export const ACCESS_MODE_SPECS: readonly {
@@ -82,8 +115,9 @@ export function ToolbarContext() {
   const ui = useUI();
   const plugins = useContext(PluginsCtx);
 
-  // Local draft state while the Mode & Skills popup is open: avoids lag/stutter
-  // by deferring network sync and session re-snapshots until "Done" or close.
+  // Local draft state while the Mode & skills popover is open: avoids lag/stutter
+  // by committing base-mode switches immediately and flushing additional-skill
+  // edits cleanly on close (outside click, Escape, trigger toggle, or navigate).
   const [draftSkills, setDraftSkills] = createSignal<string[]>([]);
   const [draftUsables, setDraftUsables] = createSignal<Record<string, string>>({});
   const [draftAgentMode, setDraftAgentMode] = createSignal<string>("");
@@ -366,17 +400,13 @@ export function ToolbarContext() {
   function additionalCount() {
     const saved = savedCatalog();
     const unavail = unavailablePrimary()?.name;
-    return c.selectedSkills().filter(
+    return effectiveSelectedSkills().filter(
       (name) => !isBaseEntry(name) && name !== unavail && !isGatedSkill(saved[name]) && saved[name]?.enabled !== false,
     ).length;
   }
 
   function activeAdditionalCount() {
-    const saved = savedCatalog();
-    const unavail = unavailablePrimary()?.name;
-    return effectiveSelectedSkills().filter(
-      (name) => !isBaseEntry(name) && name !== unavail && !isGatedSkill(saved[name]) && saved[name]?.enabled !== false,
-    ).length;
+    return additionalCount();
   }
 
   function canReorderAdditional() {
@@ -385,19 +415,96 @@ export function ToolbarContext() {
     return effectiveSelectedSkills().filter((n) => !isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n])).length >= 2;
   }
 
-  const PostureSection = () => {
-    const [postureTrack, setPostureTrack] = createSignal<HTMLDivElement>();
-    const [postureInd, setPostureInd] = createSignal<HTMLSpanElement>();
-    const [hoveredMode, setHoveredMode] = createSignal<string | null>(null);
+  const skillErrors = () => m.skillErrors?.() ?? [];
+  const skillErrorsHeadline = () => {
+    const count = skillErrors().length;
+    return count === 1 ? "1 skill failed to load" : `${count} skills failed to load`;
+  };
+  const skillErrorsTooltip = () => skillErrors().join("\n");
+  const footerIssueCount = () => {
+    if (!plugins) return 0;
+    const total = plugins.errorCount();
+    if (total <= 0) return 0;
+    const skillErrCount = skillErrors().length;
+    return skillErrCount > 0 ? Math.max(0, total - skillErrCount) : total;
+  };
+
+  const openSkillsManager = () => {
+    applyDraft();
+    c.setModeMenuOpen(false);
+    ui.openPluginsView?.({ tab: "skills" });
+  };
+
+  const SegmentedBasePicker = (props: { onHover: (name: string | null) => void; onClearHover: (name: string) => void }) => {
+    const [track, setTrack] = createSignal<HTMLDivElement>();
+    const [indicator, setIndicator] = createSignal<HTMLSpanElement>();
     createGlide({
-      container: postureTrack,
-      indicator: postureInd,
+      container: track,
+      indicator,
       target: () => {
         void activeBaseSkillName();
         void baseSkills().length;
-        return postureTrack()?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]') ?? null;
+        return track()?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]') ?? null;
       },
     });
+    return (
+      <div
+        ref={setTrack}
+        role="menu"
+        aria-label="Agent mode"
+        data-glide=""
+        onPointerLeave={() => props.onHover(null)}
+        onKeyDown={(e) => {
+          const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+          const index = buttons.indexOf(e.target as HTMLButtonElement);
+          if (index < 0) return;
+          let target: HTMLButtonElement | undefined;
+          if (e.key === "ArrowRight") target = buttons[(index + 1) % buttons.length];
+          else if (e.key === "ArrowLeft") target = buttons[(index - 1 + buttons.length) % buttons.length];
+          else if (e.key === "Home") target = buttons[0];
+          else if (e.key === "End") target = buttons[buttons.length - 1];
+          if (!target) return;
+          e.preventDefault();
+          e.stopPropagation();
+          target.focus();
+        }}
+        class="ui-segmented rc-mode-segmented"
+      >
+        <span ref={setIndicator} class="ui-segmented-indicator" aria-hidden="true" />
+        <For each={baseSkills()}>
+          {(mode) => {
+            const active = () => activeBaseSkillName() === mode.name;
+            const label = () => formatSkillLabel(mode.name, mode, true);
+            return (
+              <button
+                type="button"
+                ref={press}
+                role="menuitemradio"
+                aria-checked={active()}
+                onPointerEnter={() => props.onHover(mode.name)}
+                onFocus={() => props.onHover(mode.name)}
+                onBlur={() => props.onClearHover(mode.name)}
+                onClick={() => chooseBaseSkill(mode.name)}
+                class="ui-segment"
+              >
+                <SkillIcon
+                  icon={mode.icon}
+                  isBase
+                  size={13}
+                  class={`shrink-0 transition-colors ${active() ? "text-accent" : "text-fg-muted"}`}
+                />
+                <span class="truncate">{label()}</span>
+                <Show when={mode.description}><span class="sr-only">: {mode.description}</span></Show>
+              </button>
+            );
+          }}
+        </For>
+      </div>
+    );
+  };
+
+  const PostureSection = () => {
+    const [hoveredMode, setHoveredMode] = createSignal<string | null>(null);
     const captionSpec = () => {
       const h = hoveredMode();
       if (h) {
@@ -407,25 +514,65 @@ export function ToolbarContext() {
       return currentBaseSpec();
     };
     const isGridLayout = () => baseSkills().length >= 5;
+    const agenticBases = () => baseSkills().filter((sk) => baseMode(sk.mode) === "agentic");
+    const talkBases = () => baseSkills().filter((sk) => baseMode(sk.mode) === "talk");
+    const groupDraftModes = () => s.draftMode() && agenticBases().length > 0 && talkBases().length > 0;
+
+    const renderGridTile = (mode: SkillConfig) => {
+      const active = () => activeBaseSkillName() === mode.name;
+      const label = () => formatSkillLabel(mode.name, mode, true);
+      return (
+        <button
+          type="button"
+          ref={press}
+          role="menuitemradio"
+          aria-checked={active()}
+          onPointerEnter={() => setHoveredMode(mode.name)}
+          onFocus={() => setHoveredMode(mode.name)}
+          onBlur={() => setHoveredMode((cur) => (cur === mode.name ? null : cur))}
+          onClick={() => chooseBaseSkill(mode.name)}
+          class={`flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+            active()
+              ? "bg-accent-subtle/80 text-fg focus-visible:bg-accent-subtle"
+              : "text-fg-secondary hover:bg-surface-muted/70 hover:text-fg focus-visible:bg-surface-muted/70"
+          }`}
+        >
+          <SkillIcon
+            icon={mode.icon}
+            isBase
+            size={14}
+            class={`shrink-0 ${active() ? "text-accent" : "text-fg-muted"}`}
+          />
+          <span class="flex-1 min-w-0 font-medium leading-snug [overflow-wrap:anywhere]">
+            {label()}
+          </span>
+          <span class="flex w-3 shrink-0 items-center justify-end" aria-hidden="true">
+            <Show when={active()}><Iconify icon="lucide:check" size={12} class="text-accent" /></Show>
+          </span>
+          <Show when={mode.description}><span class="sr-only">: {mode.description}</span></Show>
+        </button>
+      );
+    };
+
     return (
       <Show
         when={skillsLoaded()}
         fallback={
-          <div class="px-1.5 pt-1 pb-1.5 space-y-1.5" aria-busy="true">
+          <div class="px-2.5 pt-2.5 pb-2 space-y-1.5" aria-busy="true">
             <div class="flex items-center justify-between px-0.5">
               <span class="text-2xs font-medium text-fg-muted">Mode</span>
             </div>
-            <Skeleton class="h-8 w-full rounded-lg" />
+            <Skeleton class="h-8 w-full rounded-control" />
           </div>
         }
       >
         <Show when={baseSkills().length > 0 || Boolean(unavailablePrimary())}>
-          <div class="px-1.5 pt-0.5 pb-1">
-            <div class="flex items-center justify-between px-0.5 pb-1">
+          <div class="px-2.5 pt-2.5 pb-2">
+            <div class="flex items-center justify-between px-0.5 pb-1.5">
               <span class="text-2xs font-medium text-fg-muted">Mode</span>
               <Show when={isGridLayout()}>
-                <span class="text-2xs text-fg-muted tabular-nums">
-                  {baseSkills().length} modes
+                <span class="text-2xs text-fg-muted/80 tabular-nums">
+                  {baseSkills().length}
                 </span>
               </Show>
             </div>
@@ -434,7 +581,7 @@ export function ToolbarContext() {
               {(unavail) => (
                 <div
                   role="status"
-                  class="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-subtle px-2.5 py-2 text-2xs"
+                  class="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-subtle px-2.5 py-1.5 text-2xs"
                 >
                   <span class="flex items-center gap-1.5 min-w-0 text-fg">
                     <SkillIcon icon={unavail().icon} isBase size={13} class="text-warning shrink-0" />
@@ -453,22 +600,17 @@ export function ToolbarContext() {
                 <For each={baseSkills()}>
                   {(mode) => (
                     <div class="w-full flex items-start gap-2.5 rounded-lg bg-surface-subtle px-2.5 py-2 text-left">
-                      <SkillIcon icon={mode.icon} isBase size={14} class="text-accent shrink-0" />
+                      <SkillIcon icon={mode.icon} isBase size={14} class="mt-0.5 text-accent shrink-0" />
                       <span class="flex-1 min-w-0">
-                        <span class="flex items-start gap-1.5">
-                          <span class="min-w-0 [overflow-wrap:anywhere]">
-                            <span class="block text-xs font-medium text-fg">{formatSkillLabel(mode.name, mode, true)}</span>
-                            <Show when={s.draftMode()}>
-                              <span class="block text-2xs text-fg-muted">{baseMode(mode.mode) === "talk" ? "Talk" : "Agentic"}</span>
-                            </Show>
-                          </span>
-                          <span class="ml-auto shrink-0 inline-flex items-center gap-1 text-2xs text-fg-muted">
-                            <Iconify icon="lucide:lock" size={9} class="shrink-0" />
+                        <span class="flex items-center justify-between gap-2">
+                          <span class="text-xs font-medium text-fg truncate">{formatSkillLabel(mode.name, mode, true)}</span>
+                          <span class="shrink-0 inline-flex items-center gap-1 text-2xs text-fg-muted">
+                            <Iconify icon="lucide:lock" size={10} class="shrink-0" />
                             <span>Locked</span>
                           </span>
                         </span>
                         <Show when={mode.description}>
-                          <span class="block text-2xs text-fg-muted mt-0.5 leading-snug [overflow-wrap:anywhere]">{mode.description}</span>
+                          <span class="block text-2xs text-fg-muted mt-0.5 leading-snug line-clamp-2 [overflow-wrap:anywhere]">{mode.description}</span>
                         </Show>
                       </span>
                     </div>
@@ -478,63 +620,56 @@ export function ToolbarContext() {
             </Show>
 
             <Show when={baseSkills().length > 1 || (baseSkills().length === 1 && unavailablePrimary())}>
-              <div class="max-h-44 overflow-y-auto overscroll-contain">
-                <div
-                  ref={setPostureTrack}
-                  role="menu"
-                  aria-label="Agent mode"
-                  data-base-skill-grid={isGridLayout() ? "" : undefined}
-                  onPointerLeave={() => setHoveredMode(null)}
-                  onKeyDown={(e) => {
-                    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
-                    const index = buttons.indexOf(e.target as HTMLButtonElement);
-                    const columns = 2;
-                    const delta = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1
-                      : e.key === "ArrowDown" ? columns : e.key === "ArrowUp" ? -columns : 0;
-                    if (!delta || index < 0 || !buttons[index + delta]) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    buttons[index + delta]?.focus();
-                  }}
-                  class="relative isolate grid grid-cols-2 gap-1"
-                >
-                  <span ref={setPostureInd} class="absolute top-0 left-0 -z-10 pointer-events-none rounded-lg bg-accent-subtle opacity-0" aria-hidden="true" />
-                  <For each={baseSkills()}>
-                    {(mode) => {
-                      const active = () => activeBaseSkillName() === mode.name;
-                      return (
-                        <button
-                          type="button"
-                          ref={press}
-                          role="menuitemradio"
-                          aria-checked={active()}
-                          onPointerEnter={() => setHoveredMode(mode.name)}
-                          onFocus={() => setHoveredMode(mode.name)}
-                          onBlur={() => setHoveredMode((cur) => (cur === mode.name ? null : cur))}
-                          onClick={() => chooseBaseSkill(mode.name)}
-                          class={`flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-                            active() ? "text-fg" : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
-                          }`}
-                        >
-                          <SkillIcon icon={mode.icon} isBase size={15} class={active() ? "text-accent" : "text-fg-muted"} />
-                          <span class="flex-1 min-w-0 [overflow-wrap:anywhere]">
-                            <span class="block font-medium leading-snug">{formatSkillLabel(mode.name, mode, true)}</span>
-                            <Show when={s.draftMode()}>
-                              <span class="block text-2xs text-fg-muted leading-snug">{baseMode(mode.mode) === "talk" ? "Talk" : "Agentic"}</span>
-                            </Show>
-                          </span>
-                          <span class="flex w-3 shrink-0" aria-hidden="true">
-                            <Show when={active()}><Iconify icon="lucide:check" size={13} class="text-accent" /></Show>
-                          </span>
-                          <Show when={mode.description}><span class="sr-only">: {mode.description}</span></Show>
-                        </button>
-                      );
+              <Show
+                when={isGridLayout()}
+                fallback={
+                  <SegmentedBasePicker
+                    onHover={setHoveredMode}
+                    onClearHover={(name) => setHoveredMode((cur) => (cur === name ? null : cur))}
+                  />
+                }
+              >
+                <div class="max-h-48 overflow-y-auto overscroll-contain">
+                  <div
+                    role="menu"
+                    aria-label="Agent mode"
+                    data-base-skill-grid=""
+                    onPointerLeave={() => setHoveredMode(null)}
+                    onKeyDown={(e) => {
+                      const next = navigateGridRadios(e.currentTarget, e.target as HTMLElement, e.key);
+                      if (!next) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      next.focus();
                     }}
-                  </For>
+                  >
+                    <Show
+                      when={groupDraftModes()}
+                      fallback={
+                        <div class="grid grid-cols-2 gap-1">
+                          <For each={baseSkills()}>{(mode) => renderGridTile(mode)}</For>
+                        </div>
+                      }
+                    >
+                      <div class="grid grid-cols-2 gap-1">
+                        <For each={agenticBases()}>{(mode) => renderGridTile(mode)}</For>
+                      </div>
+                      <div class="flex items-center gap-2 px-1 pt-2 pb-1">
+                        <span class="text-2xs font-medium text-fg-muted/80">Conversation</span>
+                        <span class="h-px flex-1 bg-border/65" aria-hidden="true" />
+                      </div>
+                      <div class={talkBases().length > 1 ? "grid grid-cols-2 gap-1" : "grid grid-cols-1 gap-1"}>
+                        <For each={talkBases()}>{(mode) => renderGridTile(mode)}</For>
+                      </div>
+                    </Show>
+                  </div>
                 </div>
-              </div>
+              </Show>
               <Show when={captionSpec()?.description}>
-                <p class="mt-1 px-2.5 text-2xs leading-snug text-fg-secondary [overflow-wrap:anywhere]">
+                <p
+                  data-mode-caption=""
+                  class="mt-1.5 px-0.5 text-2xs leading-snug text-fg-muted line-clamp-2 [overflow-wrap:anywhere]"
+                >
                   {captionSpec()?.description}
                 </p>
               </Show>
@@ -546,144 +681,130 @@ export function ToolbarContext() {
   };
 
   const additionalSkillList = () => (
-    <>
-      <div class="max-h-56 overflow-y-auto overscroll-contain">
-        <ul role="group" aria-label="Additional skills" class="space-y-0.5" ref={(el) => attachSortable(el, { onReorder: reorderAdditional })}>
-          <For each={additionalSkills()} fallback={<li class="px-2 py-2 text-xs text-fg-muted">No additional skills on this host.</li>}>
-            {(name) => {
-              const skill = () => savedCatalog()[name];
-              const selected = () => effectiveSelectedSkills().includes(name);
-              const { namespace } = splitPluginSkillName(name);
-              const pluginNs = () => namespace || skill()?.pluginName;
-              const label = () => formatSkillLabel(name, skill());
-              const usableLabel = () => formatUsableLabel(shownUsable(name));
-              return (
-                <li data-id={name} class="group/skill flex items-center gap-1 rounded-lg px-1 py-1 hover:bg-surface-muted transition-colors">
-                  <Show when={canReorderAdditional()}>
-                    <Show
-                      when={selected()}
-                      fallback={<span class="w-5 shrink-0" aria-hidden="true" />}
-                    >
-                      <button
-                        type="button"
-                        data-handle
-                        aria-label={`Reorder ${name}`}
-                        data-rc-tip="Drag or use the up and down arrow keys to reorder"
-                        onKeyDown={(e) => {
-                          if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-                          e.preventDefault();
-                          e.stopPropagation();
-                          const ids = additionalSkills().filter((id) => effectiveSelectedSkills().includes(id));
-                          const from = ids.indexOf(name);
-                          const to = from + (e.key === "ArrowUp" ? -1 : 1);
-                          if (to < 0 || to >= ids.length) return;
-                          ids.splice(from, 1);
-                          ids.splice(to, 0, name);
-                          const handle = e.currentTarget;
-                          reorderAdditional(ids);
-                          handle.focus();
-                        }}
-                        class={`shrink-0 p-1 rounded-inner text-fg-muted hover:text-fg cursor-grab active:cursor-grabbing transition-opacity ${
-                          ui.isMobile() ? "opacity-60" : "opacity-0 group-hover/skill:opacity-70 focus-visible:opacity-100"
-                        }`}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <Iconify icon="lucide:grip-vertical" size={13} />
-                      </button>
-                    </Show>
-                  </Show>
-                  <div class="flex-1 flex min-w-0">
+    <div class="max-h-52 overflow-y-auto overscroll-contain -mx-1 px-1">
+      <ul role="group" aria-label="Additional skills" class="space-y-0.5" ref={(el) => attachSortable(el, { onReorder: reorderAdditional })}>
+        <For each={additionalSkills()} fallback={<li class="px-1.5 py-2 text-xs text-fg-muted">No additional skills on this host.</li>}>
+          {(name) => {
+            const skill = () => savedCatalog()[name];
+            const selected = () => effectiveSelectedSkills().includes(name);
+            const { namespace } = splitPluginSkillName(name);
+            const pluginNs = () => namespace || skill()?.pluginName;
+            const label = () => formatSkillLabel(name, skill());
+            const usableLabel = () => formatUsableLabel(shownUsable(name));
+            return (
+              <li data-id={name} class="group/skill flex items-center gap-1 rounded-lg px-1 py-1 hover:bg-surface-muted/70 transition-colors">
+                <Show when={canReorderAdditional()}>
+                  <Show
+                    when={selected()}
+                    fallback={<span class="w-5 shrink-0" aria-hidden="true" />}
+                  >
                     <button
                       type="button"
-                      ref={press}
-                      role="menuitemcheckbox"
-                      aria-checked={selected()}
-                      onClick={() => toggleAdditional(name)}
-                      class={`flex-1 min-w-0 py-0.5 pr-1.5 flex items-center gap-2 text-left cursor-pointer ${canReorderAdditional() ? "" : "pl-1"}`}
+                      data-handle
+                      aria-label={`Reorder ${name}`}
+                      data-rc-tip="Drag or use the up and down arrow keys to reorder"
+                      onKeyDown={(e) => {
+                        if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const ids = additionalSkills().filter((id) => effectiveSelectedSkills().includes(id));
+                        const from = ids.indexOf(name);
+                        const to = from + (e.key === "ArrowUp" ? -1 : 1);
+                        if (to < 0 || to >= ids.length) return;
+                        ids.splice(from, 1);
+                        ids.splice(to, 0, name);
+                        const handle = e.currentTarget;
+                        reorderAdditional(ids);
+                        handle.focus();
+                      }}
+                      class={`shrink-0 p-1 rounded-inner text-fg-muted hover:text-fg cursor-grab active:cursor-grabbing transition-opacity ${
+                        ui.isMobile() ? "opacity-60" : "opacity-0 group-hover/skill:opacity-70 focus-visible:opacity-100"
+                      }`}
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      <span
-                        aria-hidden="true"
-                        class={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition-colors ${
-                          selected()
-                            ? "border-accent bg-accent text-accent-foreground"
-                            : "border-border-strong bg-surface group-hover/skill:border-fg-muted"
-                        }`}
-                      >
-                        <Show when={selected()}>
-                          <Iconify icon="lucide:check" size={10} />
-                        </Show>
-                      </span>
-                      <SkillIcon
-                        icon={skill()?.icon}
-                        size={13}
-                        class={selected() ? "text-accent shrink-0" : "text-fg-muted shrink-0"}
-                      />
-                      <span class="flex-1 min-w-0">
-                        <span class="flex flex-wrap items-baseline gap-x-1.5 [overflow-wrap:anywhere]">
-                          <span
-                            data-rc-tip={label() !== name ? name : undefined}
-                            class={`text-xs ${label() === name ? "font-mono" : ""} ${selected() ? "font-medium text-fg" : "text-fg-secondary"}`}
-                          >
-                            {label()}
-                          </span>
-                          <Show when={pluginNs()}>
-                            <span data-rc-tip={`Plugin: ${skill()?.pluginDisplayName || pluginNs()}`} class="text-2xs text-fg-muted">
-                              · {pluginNs()}
-                            </span>
-                          </Show>
-                        </span>
-                        <Show when={skill()?.description}>
-                          <span class="line-clamp-2 text-2xs leading-snug text-fg-muted mt-0.5 [overflow-wrap:anywhere]" data-rc-tip={skill()?.description}>
-                            {skill()?.description}
-                          </span>
-                        </Show>
-                      </span>
+                      <Iconify icon="lucide:grip-vertical" size={13} />
                     </button>
-                  </div>
-                  <Show when={originalUsable(skill()?.usable) === "ask"}>
-                    <button
-                      type="button"
-                      ref={press}
-                      aria-label={`Change activation policy for ${name}: ${usableLabel()}`}
-                      data-rc-tip={`Activation policy: ${usableLabel()} (click to cycle)`}
-                      onClick={(e) => { e.stopPropagation(); cycleSkillUsable(name, skill()?.usable); }}
-                      class={`inline-flex items-center gap-1 shrink-0 rounded-lg bg-surface-muted px-2 py-1 text-2xs font-medium transition-colors cursor-pointer hover:bg-surface-strong ${
-                        shownUsable(name) === "yolo" ? "text-warning" : shownUsable(name) === "deny" ? "text-danger" : "text-fg-secondary"
+                  </Show>
+                </Show>
+                <div class="flex-1 flex min-w-0">
+                  <button
+                    type="button"
+                    ref={press}
+                    role="menuitemcheckbox"
+                    aria-checked={selected()}
+                    onClick={() => toggleAdditional(name)}
+                    class={`flex-1 min-w-0 py-0.5 pr-1.5 flex items-center gap-2 text-left cursor-pointer ${canReorderAdditional() ? "" : "pl-1"}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      class={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
+                        selected()
+                          ? "border-accent bg-accent text-accent-foreground"
+                          : "border-border-strong/80 bg-transparent group-hover/skill:border-fg-muted"
                       }`}
                     >
-                      {usableLabel()}<Iconify icon="lucide:chevrons-up-down" size={10} />
-                    </button>
-                  </Show>
-                  <Show when={originalUsable(skill()?.usable) === "yolo"}>
-                    <span data-rc-tip="Always usable without asking" class="shrink-0 px-2 text-2xs text-fg-muted">always</span>
-                  </Show>
-                  <Show when={originalUsable(skill()?.usable) === "deny"}>
-                    <span data-rc-tip="Hidden from model auto-activation" class="shrink-0 px-2 text-2xs text-fg-muted">hidden</span>
-                  </Show>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
-      </div>
-      <Show when={(m.skillErrors?.() ?? []).length > 0}>
-        <div role="status" class="mt-1.5 rounded-lg bg-warning-subtle px-2.5 py-1.5 text-2xs text-warning">
-          <div class="flex items-center gap-1.5 font-medium">
-            <Iconify icon="lucide:circle-alert" size={12} class="shrink-0" />
-            <span>{(m.skillErrors?.() ?? []).length === 1 ? "1 skill file failed to load" : `${(m.skillErrors?.() ?? []).length} skill files failed to load`}</span>
-          </div>
-          <ul class="mt-1 max-h-20 overflow-y-auto overscroll-contain space-y-0.5 text-fg-secondary font-mono text-2xs">
-            <For each={m.skillErrors?.() ?? []}>
-              {(err) => (
-                <li class="line-clamp-2 [overflow-wrap:anywhere]" data-rc-tip={err.length > 80 ? err : undefined}>
-                  {err}
-                </li>
-              )}
-            </For>
-          </ul>
-        </div>
-      </Show>
-    </>
+                      <Show when={selected()}>
+                        <Iconify icon="lucide:check" size={10} />
+                      </Show>
+                    </span>
+                    <SkillIcon
+                      icon={skill()?.icon}
+                      size={13}
+                      class={selected() ? "text-accent shrink-0" : "text-fg-muted shrink-0"}
+                    />
+                    <span class="flex-1 min-w-0">
+                      <span class="flex flex-wrap items-baseline gap-x-1.5 [overflow-wrap:anywhere]">
+                        <span
+                          data-rc-tip={label() !== name ? name : undefined}
+                          class={`text-xs leading-snug ${selected() ? "font-medium text-fg" : "text-fg-secondary"}`}
+                        >
+                          {label()}
+                        </span>
+                        <Show when={pluginNs()}>
+                          <span data-rc-tip={`Plugin: ${skill()?.pluginDisplayName || pluginNs()}`} class="text-2xs text-fg-muted/80">
+                            · {pluginNs()}
+                          </span>
+                        </Show>
+                      </span>
+                      <Show when={skill()?.description}>
+                        <span class="line-clamp-1 text-2xs leading-snug text-fg-muted mt-0.5 [overflow-wrap:anywhere]" data-rc-tip={skill()?.description}>
+                          {skill()?.description}
+                        </span>
+                      </Show>
+                    </span>
+                  </button>
+                </div>
+                <Show when={originalUsable(skill()?.usable) === "ask"}>
+                  <button
+                    type="button"
+                    ref={press}
+                    aria-label={`Change activation policy for ${name}: ${usableLabel()}`}
+                    data-rc-tip={formatUsableTip(shownUsable(name), true)}
+                    onClick={(e) => { e.stopPropagation(); cycleSkillUsable(name, skill()?.usable); }}
+                    class={`inline-flex items-center gap-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
+                      shownUsable(name) === "yolo"
+                        ? "bg-warning-subtle text-warning hover:bg-warning-subtle"
+                        : shownUsable(name) === "deny"
+                          ? "bg-surface-muted text-fg-secondary hover:bg-surface-strong"
+                          : "text-fg-muted hover:bg-surface-muted hover:text-fg-secondary"
+                    }`}
+                  >
+                    <span>{usableLabel()}</span>
+                    <Iconify icon="lucide:chevrons-up-down" size={10} class="shrink-0 opacity-75" />
+                  </button>
+                </Show>
+                <Show when={originalUsable(skill()?.usable) === "yolo"}>
+                  <span data-rc-tip={formatUsableTip("yolo", false)} class="shrink-0 px-1.5 text-2xs text-fg-muted/80">Auto</span>
+                </Show>
+                <Show when={originalUsable(skill()?.usable) === "deny"}>
+                  <span data-rc-tip={formatUsableTip("deny", false)} class="shrink-0 px-1.5 text-2xs text-fg-muted/75">Manual</span>
+                </Show>
+              </li>
+            );
+          }}
+        </For>
+      </ul>
+    </div>
   );
 
   const currentAccessSpec = () =>
@@ -850,7 +971,7 @@ export function ToolbarContext() {
   </FloatMenu>
 </div>
 
-<div class="rc-mode-trigger flex min-w-0 shrink">
+<div class={`rc-mode-trigger flex ${ui.isMobile() ? "shrink-0" : "min-w-0 shrink"}`}>
   <button
     type="button"
     ref={(el) => {
@@ -870,8 +991,8 @@ export function ToolbarContext() {
     }}
     class={
       ui.isMobile()
-        ? "rc-composer-icon-btn relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
-        : "relative h-7 max-w-full min-w-0 inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-lg w-7 px-0 sm:w-auto sm:px-2 text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
+        ? `rc-composer-icon-btn relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer ${c.modeMenuOpen() ? "bg-surface-muted text-fg" : ""}`
+        : `relative h-7 max-w-full min-w-0 inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-lg w-7 px-0 sm:w-auto sm:px-2 text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer ${c.modeMenuOpen() ? "bg-surface-muted text-fg" : ""}`
     }
   >
     <SkillIcon
@@ -889,7 +1010,7 @@ export function ToolbarContext() {
     </Show>
     <Show when={!ui.isMobile()}>
       <span class="hidden sm:inline-flex items-center min-w-0">
-        <span class="truncate max-w-[8.5rem] md:max-w-[11rem]">{currentTriggerLabel()}</span>
+        <span class="truncate max-w-[8.5rem] md:max-w-[11rem] text-fg">{currentTriggerLabel()}</span>
         <Show when={additionalCount() > 0}>
           <span class="font-mono text-2xs text-accent shrink-0 whitespace-pre">{` +${additionalCount()}`}</span>
         </Show>
@@ -910,64 +1031,79 @@ export function ToolbarContext() {
     role="dialog"
     aria-label="Mode & skills"
     placement="top-start"
-    width="min(26rem, calc(100vw - 1rem))"
+    width="min(24.5rem, calc(100vw - 1rem))"
   >
     <div class="rc-mode-picker">
-    <div class="-mx-1.5 -mt-1.5 mb-1 flex items-center justify-between px-3 py-1.5 border-b border-border-subtle">
-      <span class="font-medium text-xs text-fg">Mode & skills</span>
-      <button
-        type="button"
-        ref={press}
-        onClick={() => {
-          applyDraft();
-          c.setModeMenuOpen(false);
-          c.modeBtn?.focus();
-        }}
-        class="px-1.5 py-0.5 rounded-md hover:bg-surface-muted text-fg-secondary hover:text-fg font-medium text-xs cursor-pointer transition-colors"
-      >
-        Done
-      </button>
-    </div>
-    <PostureSection />
-    <div class={`${!skillsLoaded() || baseSkills().length > 0 || Boolean(unavailablePrimary()) ? "mt-1 -mx-1.5 border-t border-border-subtle pt-1.5 px-1.5" : "pt-1"}`}>
-      <div class="flex items-center justify-between px-1.5 pb-1">
-        <span class="text-2xs font-medium text-fg-muted">Additional skills</span>
-        <Show when={additionalSkills().length > 0}>
-          <span class="text-2xs text-fg-muted tabular-nums">
-            {activeAdditionalCount()}/{additionalSkills().length} active
-          </span>
-        </Show>
-      </div>
-      {additionalSkillList()}
-    </div>
-    <Show when={ui.openPluginsView}>
-      <div class="rc-mode-picker-footer sticky bottom-0 z-10 mt-1.5 -mx-1.5 border-t border-border-subtle bg-surface-raised px-1.5 pt-1 pb-1.5">
-        <button
-          type="button"
-          ref={press}
-          onClick={() => {
-            applyDraft();
-            c.setModeMenuOpen(false);
-            ui.openPluginsView?.({ tab: "skills" });
-          }}
-          class="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
-        >
-          <span class="inline-flex items-center gap-1.5 min-w-0">
-            <Iconify icon="lucide:sparkles" size={12} class="shrink-0 text-fg-muted" />
-            <span class="truncate">Manage skills & plugins…</span>
-          </span>
-          <Show when={plugins && (plugins.errorCount() > 0 || plugins.warningCount() > 0)}>
-            <span
-              class={`inline-flex items-center gap-1 text-2xs shrink-0 ${plugins!.errorCount() > 0 ? "text-danger" : "text-warning"}`}
-            >
-              {plugins!.errorCount() > 0
-                ? `${plugins!.errorCount()} ${plugins!.errorCount() === 1 ? "error" : "errors"}`
-                : `${plugins!.warningCount()} ${plugins!.warningCount() === 1 ? "notice" : "notices"}`}
+      <PostureSection />
+      <div class={`${!skillsLoaded() || baseSkills().length > 0 || Boolean(unavailablePrimary()) ? "border-t border-border/65 pt-2" : "pt-2.5"} px-2.5 pb-2`}>
+        <div class="flex items-center justify-between px-0.5 pb-1">
+          <span class="text-2xs font-medium text-fg-muted">Skills</span>
+          <Show when={additionalSkills().length > 0}>
+            <span class={`text-2xs tabular-nums ${activeAdditionalCount() > 0 ? "text-accent" : "text-fg-muted/80"}`}>
+              {activeAdditionalCount() > 0
+                ? `${activeAdditionalCount()}/${additionalSkills().length} active`
+                : `0/${additionalSkills().length}`}
             </span>
           </Show>
-        </button>
+        </div>
+        {additionalSkillList()}
       </div>
-    </Show>
+      <Show when={skillErrors().length > 0}>
+        <div role="status" class="border-t border-border/65 px-1.5 py-1">
+          <Show
+            when={ui.openPluginsView}
+            fallback={
+              <div
+                data-rc-tip={skillErrorsTooltip()}
+                class="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-2xs text-fg-secondary"
+              >
+                <span class="inline-flex items-center gap-2 min-w-0">
+                  <span class="h-1.5 w-1.5 rounded-full bg-danger shrink-0" aria-hidden="true" />
+                  <span class="truncate">{skillErrorsHeadline()}</span>
+                </span>
+              </div>
+            }
+          >
+            <button
+              type="button"
+              ref={press}
+              data-rc-tip={skillErrorsTooltip()}
+              onClick={openSkillsManager}
+              class="group/err w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-2xs text-fg-secondary hover:bg-danger-subtle/60 hover:text-fg transition-colors cursor-pointer"
+            >
+              <span class="inline-flex items-center gap-2 min-w-0">
+                <span class="h-1.5 w-1.5 rounded-full bg-danger shrink-0" aria-hidden="true" />
+                <span class="truncate">{skillErrorsHeadline()}</span>
+              </span>
+              <span class="inline-flex items-center gap-0.5 font-medium text-danger shrink-0">
+                <span>Fix</span>
+                <Iconify icon="lucide:arrow-right" size={11} class="shrink-0 transition-transform group-hover/err:translate-x-0.5" />
+              </span>
+            </button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={ui.openPluginsView}>
+        <div class="rc-mode-picker-footer sticky bottom-0 z-10 border-t border-border/65 bg-surface-raised px-1.5 py-1.5">
+          <button
+            type="button"
+            ref={press}
+            onClick={openSkillsManager}
+            class="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-fg-secondary hover:bg-surface-muted/70 hover:text-fg transition-colors cursor-pointer"
+          >
+            <span class="inline-flex items-center gap-1.5 min-w-0">
+              <Iconify icon="lucide:sparkles" size={12} class="shrink-0 text-fg-muted" />
+              <span class="truncate">Manage skills & plugins…</span>
+            </span>
+            <Show when={footerIssueCount() > 0}>
+              <span class="inline-flex items-center gap-1.5 text-2xs text-danger/85 shrink-0">
+                <span class="h-1.5 w-1.5 rounded-full bg-danger shrink-0" aria-hidden="true" />
+                <span>{footerIssueCount() === 1 ? "1 issue" : `${footerIssueCount()} issues`}</span>
+              </span>
+            </Show>
+          </button>
+        </div>
+      </Show>
     </div>
   </FloatMenu>
 </div>
