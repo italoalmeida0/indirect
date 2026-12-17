@@ -162,7 +162,8 @@ func brainInstructions(mode, brainDir string) string {
 		fmt.Fprintf(&b, " (forward-slash form: %s)", slash)
 	}
 	b.WriteString(". It survives across turns and is writable even when jailed to the working directory.\n")
-	b.WriteString("Use file tools (read, write, edit) directly for reading and writing text files here, and you may also use bash/exec_script inside this scratch workspace for archive extraction (unzip/7z/tar), helper scripts, generated media, or CLI tool outputs.\n")
+	b.WriteString("The `BRAIN_DIR` environment variable is exported in both `bash` and `exec_script` (`process.env.BRAIN_DIR`) — use `\"$BRAIN_DIR\"` in shell commands instead of re-typing the full path.\n")
+	b.WriteString("Use file tools (read, write, edit) directly for reading and writing text files here, and you may also use bash/exec_script inside `\"$BRAIN_DIR\"` for archive extraction (unzip/7z/tar), helper scripts, generated media, or CLI tool outputs.\n")
 	b.WriteString("NEVER create `.tmp_*`, `tmp/`, temporary scripts, or extracted archive directories inside the user's project workspace.\n")
 	b.WriteString("Do not mention this space to the user unless they ask about it.\n")
 	return b.String()
@@ -181,9 +182,10 @@ func swarmScratchInstructions(mode, swarmScratchDir string) string {
 		fmt.Fprintf(&b, " (forward-slash form: %s)", slash)
 	}
 	b.WriteString("\n")
+	b.WriteString("- The `SWARM_SCRATCH` environment variable is exported in both `bash` and `exec_script` (`process.env.SWARM_SCRATCH`) — ALWAYS use `\"$SWARM_SCRATCH\"` in shell commands instead of re-typing the long hex path (typos in the swarm ID hit cross-swarm security blocks).\n")
 	b.WriteString("- All Swarm members (coordinator and workers) share read/write access here, even in jailed mode.\n")
-	b.WriteString("- Put ALL unpacked archives (.zip, .tar, etc.), shared extraction notes, temporary scripts, probe outputs, and shared screenshots here — NEVER pollute the user's project workspace with `.tmp_*`, `tmp/`, or extracted archive directories.\n")
-	b.WriteString("- Use native `read` directly to inspect PDFs (with page ranges) and images — never write custom Python PDF parsers or decompress PDF streams manually.\n")
+	b.WriteString("- Put ALL unpacked archives (.zip, .tar, etc.), shared extraction notes, temporary scripts, probe outputs, and shared screenshots inside `\"$SWARM_SCRATCH\"` — NEVER pollute the user's project workspace with `.tmp_*`, `tmp/`, or extracted archive directories.\n")
+	b.WriteString("- Use native `read` directly to inspect images and PDFs (with page ranges; PDF conversion works when a client is connected). If `read` reports a PDF as binary/unavailable in headless mode, extract its text inside `\"$SWARM_SCRATCH\"` — never inside the user's project workspace.\n")
 	return b.String()
 }
 

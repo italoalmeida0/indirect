@@ -104,6 +104,7 @@ func EvaluateShellCommandWithRoots(
 		extraReadOnlyRoots: extraReadOnlyRoots,
 		extraScratchRoots:  extraScratchRoots,
 	}
+	st.initScriptScratchVars(prog)
 	st.walkStmts(prog.Stmts)
 
 	if st.deny != nil {
@@ -212,21 +213,367 @@ func riskRank(r string) int {
 	}
 }
 
+type sensitiveVarInfo struct {
+	target   string
+	readDeny bool
+	readAsk  bool
+}
+
 type shellWalkState struct {
-	cwd                string
-	workspace          string
-	brainDir           string
-	accessMode         string
-	projectReadOnly    bool
-	rules              []PermissionRule
-	extraReadOnlyRoots []string
-	extraScratchRoots  []string
-	deny               *PolicyEvaluation
-	asks               []PolicyEvaluation
-	callGrants         []PermissionRule
-	callArgvs          [][]string
-	callCount          int
-	explicitAllowCount int
+	cwd                 string
+	workspace           string
+	brainDir            string
+	accessMode          string
+	projectReadOnly     bool
+	rules               []PermissionRule
+	extraReadOnlyRoots  []string
+	extraScratchRoots   []string
+	trustedVars         map[string]string
+	sensitiveVarTargets map[string]sensitiveVarInfo
+	deny                *PolicyEvaluation
+	asks                []PolicyEvaluation
+	callGrants          []PermissionRule
+	callArgvs           [][]string
+	callCount           int
+	explicitAllowCount  int
+}
+
+func (s *shellWalkState) initScriptScratchVars(prog *syntax.File) {
+	initial := make(map[string]string, 2)
+	if v := formatScratchEnvPath(s.brainDir); v != "" {
+		initial["BRAIN_DIR"] = v
+	}
+	for _, sr := range s.extraScratchRoots {
+		if v := formatScratchEnvPath(sr); v != "" {
+			initial["SWARM_SCRATCH"] = v
+			break
+		}
+	}
+
+	tainted := make(map[string]bool, 2)
+	taintBoth := func() {
+		tainted["BRAIN_DIR"] = true
+		tainted["SWARM_SCRATCH"] = true
+	}
+	taintName := func(name string) {
+		if name == "BRAIN_DIR" || name == "SWARM_SCRATCH" {
+			tainted[name] = true
+		}
+	}
+
+	sensitiveVars := make(map[string]sensitiveVarInfo)
+	checkAssignSensitive := func(name string, w *syntax.Word) {
+		if name == "" || w == nil {
+			return
+		}
+		lit, ok := wordStaticStringWithVars(w, initial)
+		if !ok || strings.TrimSpace(lit) == "" {
+			return
+		}
+		resolved := resolvePath(s.cwd, expandHomePrefix(lit))
+		writeEv := EvaluateFSCheckWithRoots("fs_write", "", resolved, lit, "full", s.workspace, s.brainDir, false, nil, s.extraReadOnlyRoots, s.extraScratchRoots)
+		if writeEv.Verdict == VerdictDeny {
+			readEv := EvaluateFSCheckWithRoots("fs_read", "", resolved, lit, "full", s.workspace, s.brainDir, false, nil, s.extraReadOnlyRoots, s.extraScratchRoots)
+			info := sensitiveVarInfo{
+				target:   resolved,
+				readDeny: readEv.Verdict == VerdictDeny,
+				readAsk:  readEv.Verdict == VerdictAsk,
+			}
+			if prev, exists := sensitiveVars[name]; exists {
+				// Fail-closed merge if assigned multiple times.
+				info.readDeny = info.readDeny || prev.readDeny
+				info.readAsk = info.readAsk || prev.readAsk
+			}
+			sensitiveVars[name] = info
+		}
+	}
+
+	if prog != nil {
+		syntax.Walk(prog, func(n syntax.Node) bool {
+			switch x := n.(type) {
+			case *syntax.DeclClause:
+				variant := ""
+				if x.Variant != nil {
+					variant = x.Variant.Value
+				}
+				if variant == "nameref" {
+					taintBoth()
+				}
+				for _, as := range x.Args {
+					if as.Naked && as.Name == nil {
+						if as.Value != nil {
+							lit, ok := wordStaticString(as.Value)
+							if !ok || lit == "-n" || (strings.HasPrefix(lit, "-") && !strings.HasPrefix(lit, "--") && strings.ContainsRune(lit[1:], 'n')) {
+								taintBoth()
+							}
+						} else {
+							taintBoth()
+						}
+						continue
+					}
+					if as.Name != nil {
+						if !(variant == "export" && as.Naked && as.Value == nil && as.Array == nil) {
+							taintName(as.Name.Value)
+						}
+						if as.Value != nil {
+							checkAssignSensitive(as.Name.Value, as.Value)
+						}
+					}
+				}
+
+			case *syntax.CallExpr:
+				for _, as := range x.Assigns {
+					if as.Name != nil {
+						taintName(as.Name.Value)
+						if as.Value != nil {
+							checkAssignSensitive(as.Name.Value, as.Value)
+						}
+					}
+				}
+				if len(x.Args) == 0 {
+					return true
+				}
+				rawArgv, rawDyn := wordsToArgv(x.Args)
+				if len(rawArgv) == 0 {
+					return true
+				}
+				if rawDyn[0] {
+					taintBoth()
+					return true
+				}
+				// Unwrap env / command / builtin to inspect variable-mutating commands.
+				idx := 0
+				for idx < len(rawArgv) {
+					if rawDyn[idx] {
+						taintBoth()
+						return true
+					}
+					b := baseProgName(rawArgv[idx])
+					switch b {
+					case "builtin", "command":
+						idx++
+						for idx < len(rawArgv) && !rawDyn[idx] && strings.HasPrefix(rawArgv[idx], "-") {
+							if rawArgv[idx] == "--" {
+								idx++
+								break
+							}
+							idx++
+						}
+						continue
+					case "env":
+						idx++
+						for idx < len(rawArgv) {
+							if rawDyn[idx] {
+								taintBoth()
+								break
+							}
+							a := rawArgv[idx]
+							if a == "--" {
+								idx++
+								break
+							}
+							if a == "-i" || a == "--ignore-environment" || a == "-S" || a == "--split-string" || strings.HasPrefix(a, "-S") || strings.HasPrefix(a, "--split-string=") {
+								taintBoth()
+								idx++
+								continue
+							}
+							if a == "-u" || a == "--unset" {
+								if idx+1 < len(rawArgv) {
+									if rawDyn[idx+1] {
+										taintBoth()
+									} else {
+										taintName(rawArgv[idx+1])
+									}
+									idx += 2
+								} else {
+									idx++
+								}
+								continue
+							}
+							if strings.HasPrefix(a, "--unset=") {
+								taintName(strings.TrimPrefix(a, "--unset="))
+								idx++
+								continue
+							}
+							if strings.HasPrefix(a, "-") {
+								if a == "-C" && idx+1 < len(rawArgv) {
+									idx += 2
+								} else {
+									idx++
+								}
+								continue
+							}
+							if isEnvAssignToken(a) {
+								if eq := strings.IndexByte(a, '='); eq > 0 {
+									taintName(a[:eq])
+								}
+								idx++
+								continue
+							}
+							break
+						}
+						continue
+					}
+					break
+				}
+				if idx >= len(rawArgv) {
+					return true
+				}
+				bin := baseProgName(rawArgv[idx])
+				switch bin {
+				case "eval", "source", ".":
+					taintBoth()
+				case "unset", "read", "mapfile", "readarray", "getopts":
+					for i := idx + 1; i < len(rawArgv); i++ {
+						if rawDyn[i] {
+							taintBoth()
+							break
+						}
+						taintName(rawArgv[i])
+					}
+				case "printf":
+					for i := idx + 1; i < len(rawArgv); i++ {
+						if rawDyn[i] {
+							taintBoth()
+							break
+						}
+						a := rawArgv[i]
+						if a == "--" {
+							break
+						}
+						if a == "-v" && i+1 < len(rawArgv) {
+							if rawDyn[i+1] {
+								taintBoth()
+							} else {
+								taintName(rawArgv[i+1])
+							}
+							i++
+							continue
+						}
+						if strings.HasPrefix(a, "-v") && len(a) > 2 {
+							taintName(a[2:])
+						}
+					}
+				}
+
+			case *syntax.WordIter:
+				if x.Name != nil {
+					taintName(x.Name.Value)
+				}
+
+			case *syntax.ParamExp:
+				if x.Param != nil && x.Exp != nil {
+					switch x.Exp.Op {
+					case syntax.AssignUnset, syntax.AssignUnsetOrNull:
+						taintName(x.Param.Value)
+					}
+				}
+
+			case *syntax.ArithmCmd, *syntax.ArithmExp:
+				syntax.Walk(x, func(an syntax.Node) bool {
+					if lit, ok := an.(*syntax.Lit); ok {
+						taintName(lit.Value)
+					}
+					return true
+				})
+			}
+			return true
+		})
+	}
+
+	if len(initial) > 0 {
+		trusted := make(map[string]string, len(initial))
+		for k, v := range initial {
+			if !tainted[k] && v != "" {
+				trusted[k] = v
+			}
+		}
+		if len(trusted) > 0 {
+			s.trustedVars = trusted
+		}
+	}
+	if len(sensitiveVars) > 0 {
+		s.sensitiveVarTargets = sensitiveVars
+	}
+}
+
+func (s *shellWalkState) wordSensitiveVarTarget(w *syntax.Word) (sensitiveVarInfo, bool) {
+	if w == nil || len(s.sensitiveVarTargets) == 0 {
+		return sensitiveVarInfo{}, false
+	}
+	var found sensitiveVarInfo
+	okFound := false
+	syntax.Walk(w, func(n syntax.Node) bool {
+		if okFound {
+			return false
+		}
+		if pe, ok := n.(*syntax.ParamExp); ok && pe.Param != nil {
+			if info, exists := s.sensitiveVarTargets[pe.Param.Value]; exists {
+				found = info
+				okFound = true
+				return false
+			}
+		}
+		return true
+	})
+	return found, okFound
+}
+
+func (s *shellWalkState) checkSensitiveVarCall(words []*syntax.Word, argv []string, dynamic []bool) {
+	if len(s.sensitiveVarTargets) == 0 || len(argv) == 0 {
+		return
+	}
+	innerArgv, _, _, _ := unwrapArgvWithDynamic(argv, dynamic)
+	if len(innerArgv) == 0 {
+		return
+	}
+	bin := baseProgName(innerArgv[0])
+	switch bin {
+	case "echo", "printf", "export", "unset", "local", "declare", "typeset", "readonly", "true", "false", ":":
+		return
+	}
+	writes := commandWritesPaths(bin, innerArgv[1:])
+	switch bin {
+	case "rm", "rmdir", "del", "shred", "mkdir", "touch", "mv", "cp", "ln", "truncate", "install", "patch", "tee", "tar", "unzip", "chmod", "chown", "chgrp", "dd", "rsync":
+		writes = true
+	}
+	for _, w := range words {
+		info, ok := s.wordSensitiveVarTarget(w)
+		if !ok {
+			continue
+		}
+		if writes || info.readDeny {
+			capKind := "fs_write"
+			reason := fmt.Sprintf("Protected daemon path: modifying %q is not allowed", info.target)
+			if !writes && info.readDeny {
+				capKind = "fs_read"
+				reason = fmt.Sprintf("Path %q escapes allowed root via symlink", info.target)
+			}
+			s.recordEval(PolicyEvaluation{
+				Verdict: VerdictDeny,
+				Meta: ToolApprovalMeta{
+					Capability: capKind,
+					Target:     info.target,
+					Reason:     reason,
+				},
+			}, false)
+			return
+		}
+		if info.readAsk {
+			rawCmdStr := normalizeExecString(strings.Join(innerArgv, " "))
+			ev := askNonPersistable(
+				"fs_read",
+				info.target,
+				fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", info.target),
+				"high",
+				s.accessMode,
+				rawCmdStr,
+			)
+			ev.sensitiveDaemon = true
+			s.recordEval(ev, false)
+			return
+		}
+	}
 }
 
 func (s *shellWalkState) recordEval(ev PolicyEvaluation, explicitAllow bool) {
@@ -310,7 +657,11 @@ func (s *shellWalkState) walkCommand(cmd syntax.Command) {
 		if len(c.Args) == 0 {
 			return // pure variable assignment
 		}
-		argv, dynamic := wordsToArgv(c.Args)
+		argv, dynamic := s.wordsToArgv(c.Args)
+		s.checkSensitiveVarCall(c.Args, argv, dynamic)
+		if s.deny != nil {
+			return
+		}
 		s.evalCall(argv, dynamic)
 
 	case *syntax.BinaryCmd:
@@ -516,8 +867,42 @@ func (s *shellWalkState) checkRedirect(r *syntax.Redirect) {
 	case syntax.DplIn, syntax.DplOut, syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
 		return // fd dup (2>&1) or heredoc
 	}
-	lit, isStatic := wordStaticString(r.Word)
+	lit, isStatic := s.wordStaticString(r.Word)
 	if !isStatic || lit == "" {
+		if info, ok := s.wordSensitiveVarTarget(r.Word); ok {
+			if r.Op == syntax.RdrIn {
+				if info.readDeny {
+					s.recordEval(PolicyEvaluation{
+						Verdict: VerdictDeny,
+						Meta: ToolApprovalMeta{
+							Capability: "fs_read",
+							Target:     info.target,
+							Reason:     fmt.Sprintf("Path %q escapes allowed root via symlink", info.target),
+						},
+					}, false)
+				} else if info.readAsk {
+					ev := askNonPersistable(
+						"fs_read",
+						info.target,
+						fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", info.target),
+						"high",
+						s.accessMode,
+						"",
+					)
+					ev.sensitiveDaemon = true
+					s.recordEval(ev, false)
+				}
+			} else {
+				s.recordEval(PolicyEvaluation{
+					Verdict: VerdictDeny,
+					Meta: ToolApprovalMeta{
+						Capability: "fs_write",
+						Target:     info.target,
+						Reason:     fmt.Sprintf("Protected daemon path: modifying %q is not allowed", info.target),
+					},
+				}, false)
+			}
+		}
 		return // runtime unish.Jail checks dynamic redirections
 	}
 	if isNullTarget(lit) {
@@ -562,11 +947,23 @@ func userHomeOrEmpty() string {
 	return h
 }
 
+func (s *shellWalkState) wordsToArgv(words []*syntax.Word) ([]string, []bool) {
+	return wordsToArgvWithVars(words, s.trustedVars)
+}
+
+func (s *shellWalkState) wordStaticString(w *syntax.Word) (string, bool) {
+	return wordStaticStringWithVars(w, s.trustedVars)
+}
+
 func wordsToArgv(words []*syntax.Word) ([]string, []bool) {
+	return wordsToArgvWithVars(words, nil)
+}
+
+func wordsToArgvWithVars(words []*syntax.Word, vars map[string]string) ([]string, []bool) {
 	argv := make([]string, len(words))
 	dynamic := make([]bool, len(words))
 	for i, w := range words {
-		lit, ok := wordStaticString(w)
+		lit, ok := wordStaticStringWithVars(w, vars)
 		if ok {
 			argv[i] = lit
 		} else {
@@ -577,7 +974,24 @@ func wordsToArgv(words []*syntax.Word) ([]string, []bool) {
 	return argv, dynamic
 }
 
+func isPlainParamExp(pe *syntax.ParamExp) (string, bool) {
+	if pe == nil || pe.Param == nil || pe.Param.Value == "" {
+		return "", false
+	}
+	if pe.Flags != nil || pe.Excl || pe.Length || pe.Width || pe.IsSet ||
+		pe.Split != 0 || pe.GlobSubst != 0 || pe.RcExpand != 0 ||
+		pe.NestedParam != nil || pe.Index != nil || len(pe.Modifiers) > 0 ||
+		pe.Slice != nil || pe.Repl != nil || pe.Names != 0 || pe.Exp != nil {
+		return "", false
+	}
+	return pe.Param.Value, true
+}
+
 func wordStaticString(w *syntax.Word) (string, bool) {
+	return wordStaticStringWithVars(w, nil)
+}
+
+func wordStaticStringWithVars(w *syntax.Word, vars map[string]string) (string, bool) {
 	if w == nil {
 		return "", true
 	}
@@ -588,13 +1002,40 @@ func wordStaticString(w *syntax.Word) (string, bool) {
 			b.WriteString(x.Value)
 		case *syntax.SglQuoted:
 			b.WriteString(x.Value)
+		case *syntax.ParamExp:
+			if len(vars) == 0 {
+				return "", false
+			}
+			name, ok := isPlainParamExp(x)
+			if !ok {
+				return "", false
+			}
+			val, exists := vars[name]
+			if !exists || val == "" || strings.ContainsAny(val, " \t\n*?[") {
+				return "", false
+			}
+			b.WriteString(val)
 		case *syntax.DblQuoted:
 			for _, dp := range x.Parts {
-				lit, ok := dp.(*syntax.Lit)
-				if !ok {
+				switch dx := dp.(type) {
+				case *syntax.Lit:
+					b.WriteString(dx.Value)
+				case *syntax.ParamExp:
+					if len(vars) == 0 {
+						return "", false
+					}
+					name, ok := isPlainParamExp(dx)
+					if !ok {
+						return "", false
+					}
+					val, exists := vars[name]
+					if !exists || val == "" {
+						return "", false
+					}
+					b.WriteString(val)
+				default:
 					return "", false
 				}
-				b.WriteString(lit.Value)
 			}
 		default:
 			return "", false

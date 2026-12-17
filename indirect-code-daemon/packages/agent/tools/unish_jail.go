@@ -1652,15 +1652,74 @@ func (h *PolicyCapabilityHook) ListenPacket(ctx context.Context, cmdName, networ
 	return h.rt.jail.ListenPacket(ctx, cmdName, network, address)
 }
 
-// PrepareEnv injects session TMPDIR/TEMP/TMP, strips internal __INDIRECT_*
-// variables, strips non-existent PATH entries that would otherwise trigger
-// outside-jail stat prompts during binary lookup, and scrubs daemon secrets,
-// proxy credentials, and dangerous loader/execution environment overrides when
-// jailed.
+func formatScratchEnvPath(p string) string {
+	p = strings.Trim(strings.TrimSpace(p), `"`)
+	if p == "" {
+		return ""
+	}
+	if runtime.GOOS == "windows" && strings.HasPrefix(p, `\\?\`) && !strings.HasPrefix(strings.ToUpper(p), `\\?\UNC\`) {
+		p = p[4:]
+	}
+	p = normalizePlatformPath(p)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return filepath.ToSlash(filepath.Clean(p))
+}
+
+func (rt *PolicyRuntime) brainDirEnvValue() string {
+	if rt == nil || strings.TrimSpace(rt.spec.BrainDir) == "" {
+		return ""
+	}
+	return formatScratchEnvPath(rt.spec.BrainDir)
+}
+
+func (rt *PolicyRuntime) swarmScratchEnvValue() string {
+	if rt == nil {
+		return ""
+	}
+	for _, sr := range rt.spec.ExtraScratchRoots {
+		if strings.TrimSpace(sr) != "" {
+			return formatScratchEnvPath(sr)
+		}
+	}
+	return ""
+}
+
+func matchesEnvKeyName(k, upper, canonical string) bool {
+	if k == canonical {
+		return true
+	}
+	return runtime.GOOS == "windows" && upper == canonical
+}
+
+// isQJSBootstrapEnvKey reports whether upper is one of the internal QuickJS
+// worker_threads / child_process.fork IPC bootstrap variables consumed by
+// qjs.RunScript before hiding all __INDIRECT_* keys from JS process.env.
+func isQJSBootstrapEnvKey(upper string) bool {
+	switch upper {
+	case "__INDIRECT_WORKER_THREAD_ID", "__INDIRECT_WORKER_THREAD", "__INDIRECT_WORKER_ID",
+		"__INDIRECT_WORKER_DATA", "__INDIRECT_WORKER_DATA_FILE", "__INDIRECT_WORKER_EVAL_FILE",
+		"__INDIRECT_WORKER_ENV_DATA", "__INDIRECT_WT_CTL_PORT", "__INDIRECT_WT_TOKEN",
+		"__INDIRECT_FORK_IPC":
+		return true
+	}
+	return false
+}
+
+// PrepareEnv injects session TMPDIR/TEMP/TMP, BRAIN_DIR, and SWARM_SCRATCH,
+// strips internal __INDIRECT_* variables, strips non-existent PATH entries that
+// would otherwise trigger outside-jail stat prompts during binary lookup, and
+// scrubs daemon secrets, proxy credentials, and dangerous loader/execution
+// environment overrides when jailed.
 func (rt *PolicyRuntime) PrepareEnv(env []string) []string {
-	out := make([]string, 0, len(env)+4)
+	out := make([]string, 0, len(env)+6)
 	jailed := rt.spec.AccessMode != "full"
+	brainEnv := rt.brainDirEnvValue()
+	scratchEnv := rt.swarmScratchEnvValue()
 	seenTmp := map[string]bool{}
+	seenBrain := false
+	seenScratch := false
 	seenPath := false
 	for _, kv := range env {
 		idx := strings.IndexByte(kv, '=')
@@ -1687,6 +1746,22 @@ func (rt *PolicyRuntime) PrepareEnv(env []string) []string {
 			out = append(out, k+"="+rt.spec.TmpDir)
 			continue
 		}
+		if brainEnv != "" && matchesEnvKeyName(k, upper, "BRAIN_DIR") {
+			if seenBrain {
+				continue
+			}
+			seenBrain = true
+			out = append(out, "BRAIN_DIR="+brainEnv)
+			continue
+		}
+		if scratchEnv != "" && matchesEnvKeyName(k, upper, "SWARM_SCRATCH") {
+			if seenScratch {
+				continue
+			}
+			seenScratch = true
+			out = append(out, "SWARM_SCRATCH="+scratchEnv)
+			continue
+		}
 		if jailed && upper == "PATH" {
 			if runtime.GOOS == "windows" {
 				if seenPath {
@@ -1706,6 +1781,12 @@ func (rt *PolicyRuntime) PrepareEnv(env []string) []string {
 				out = append(out, k+"="+rt.spec.TmpDir)
 			}
 		}
+	}
+	if brainEnv != "" && !seenBrain {
+		out = append(out, "BRAIN_DIR="+brainEnv)
+	}
+	if scratchEnv != "" && !seenScratch {
+		out = append(out, "SWARM_SCRATCH="+scratchEnv)
 	}
 	return out
 }
@@ -1892,11 +1973,26 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 	if out.TmpDir == "" && rt.spec.TmpDir != "" {
 		out.TmpDir = rt.spec.TmpDir
 	}
-	if out.Env != nil && (rt.spec.TmpDir != "" || rt.spec.AccessMode != "full") {
-		envCopy := make(map[string]string, len(out.Env)+3)
-		for k, v := range out.Env {
+	brainEnv := rt.brainDirEnvValue()
+	scratchEnv := rt.swarmScratchEnvValue()
+	if rt.spec.TmpDir != "" || brainEnv != "" || scratchEnv != "" || rt.spec.AccessMode != "full" {
+		srcEnv := out.Env
+		if srcEnv == nil {
+			raw := os.Environ()
+			srcEnv = make(map[string]string, len(raw))
+			for _, kv := range raw {
+				if idx := strings.IndexByte(kv, '='); idx > 0 {
+					srcEnv[kv[:idx]] = kv[idx+1:]
+				}
+			}
+		}
+		envCopy := make(map[string]string, len(srcEnv)+5)
+		for k, v := range srcEnv {
+			upper := strings.ToUpper(strings.TrimSpace(k))
+			if strings.HasPrefix(upper, "__INDIRECT_") && !isQJSBootstrapEnvKey(upper) {
+				continue
+			}
 			if rt.spec.AccessMode != "full" {
-				upper := strings.ToUpper(strings.TrimSpace(k))
 				if isDangerousLoaderEnv(upper) || isDaemonSecretEnvKey(k) {
 					continue
 				}
@@ -1905,12 +2001,27 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 					v = rt.sanitizePathEnvValue(v, rt.spec.Workspace)
 				}
 			}
+			if rt.spec.TmpDir != "" && (upper == "TMPDIR" || upper == "TEMP" || upper == "TMP") {
+				continue
+			}
+			if brainEnv != "" && matchesEnvKeyName(k, upper, "BRAIN_DIR") {
+				continue
+			}
+			if scratchEnv != "" && matchesEnvKeyName(k, upper, "SWARM_SCRATCH") {
+				continue
+			}
 			envCopy[k] = v
 		}
 		if rt.spec.TmpDir != "" {
 			envCopy["TMPDIR"] = rt.spec.TmpDir
 			envCopy["TEMP"] = rt.spec.TmpDir
 			envCopy["TMP"] = rt.spec.TmpDir
+		}
+		if brainEnv != "" {
+			envCopy["BRAIN_DIR"] = brainEnv
+		}
+		if scratchEnv != "" {
+			envCopy["SWARM_SCRATCH"] = scratchEnv
 		}
 		out.Env = envCopy
 	}
