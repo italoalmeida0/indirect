@@ -50,6 +50,7 @@ type swarmActor struct {
 	parkingLease    map[string]swarmParkingGuard // exiting turns between onTryPark and OnMemberTurnFinished
 	wakeBackoff     map[string]time.Time         // bounded backoff after deferred wake delivery
 	busyDeferred    map[string]bool              // members held in working while a wake waits for a busy sessionActor
+	midTurnAcked    map[string]map[int]bool      // per-member board seqs durably absorbed mid-turn (prevents duplicate wakes/stop-blocks)
 	deferredTimer   *time.Timer
 	deferredTimerCh <-chan time.Time
 	deferredAt      time.Time
@@ -307,6 +308,19 @@ type swarmMemberModelChangedMsg struct {
 	DisplayName string
 }
 
+type swarmMemberBgChangedMsg struct{}
+
+type swarmMidTurnAckMsg struct {
+	Member string
+	WakeID string
+	Seq    int
+}
+
+type swarmMidTurnDispatch struct {
+	convID string
+	notice swarmMidTurnNoticeMsg
+}
+
 type swarmWakeAckMsg struct {
 	Member       string
 	WakeID       string
@@ -399,6 +413,7 @@ func newSwarmActor(sup *swarmSupervisor, rootDir string, st *swarmDiskState, boa
 		parkingLease: map[string]swarmParkingGuard{},
 		wakeBackoff:  map[string]time.Time{},
 		busyDeferred: map[string]bool{},
+		midTurnAcked: map[string]map[int]bool{},
 	}
 	return a
 }
@@ -534,6 +549,13 @@ func (a *swarmActor) handle(env Envelope) {
 		a.onMemberApproval(m)
 	case swarmMemberModelChangedMsg:
 		a.onMemberModelChanged(m)
+	case swarmMemberBgChangedMsg:
+		if a.refreshActiveBgLocked() {
+			a.persistStateLocked()
+			a.emitRosterUpdateLocked()
+		}
+	case swarmMidTurnAckMsg:
+		a.onMidTurnAck(m)
 	case swarmWakeAckMsg:
 		a.onWakeAck(m)
 	case swarmWakeDeferredMsg:
@@ -761,7 +783,7 @@ func (a *swarmActor) appendBoardLocked(agent, channel, kind, text, requestID str
 	a.board = append(a.board, msg)
 	a.state.NextSeq = seq + 1
 
-	// Update author post metadata & turn ownPostSeq.
+	// Update author post metadata, turn ownPostSeq, and contiguous LastReadSeq.
 	authorRole := ""
 	if author := a.state.Members[agent]; author != nil {
 		authorRole = author.Role
@@ -770,6 +792,16 @@ func (a *swarmActor) appendBoardLocked(agent, channel, kind, text, requestID str
 			author.LastPostTime = msg.Time
 			if seq > author.TurnOwnPostSeq {
 				author.TurnOwnPostSeq = seq
+			}
+			// Advance author.LastReadSeq on own posts/briefs only when contiguous
+			// (no unread non-control messages exist between LastReadSeq and seq).
+			if author.LastReadSeq < seq && !a.hasUnreadNonControlBetweenLocked(author.LastReadSeq, seq) {
+				prevRead := author.LastReadSeq
+				author.LastReadSeq = seq
+				if author.WaitSince == prevRead {
+					author.WaitSince = seq
+				}
+				a.pruneMidTurnAckedLocked(author.Name, author.LastReadSeq)
 			}
 		}
 	}
@@ -811,9 +843,13 @@ func (a *swarmActor) appendBoardLocked(agent, channel, kind, text, requestID str
 		}
 	}
 
-	// Enqueue durable wakes for eligible non-author, non-killed members.
-	if kind != swarmMsgKindControl {
-		a.enqueueBoardWakesLocked(msg)
+	// Enqueue durable wakes (and collect mid-turn notices for working targets)
+	// strictly for normal board posts — NEVER for control rows and NEVER for
+	// kind=="brief" prose (whose sole addressee already receives its startup
+	// brief directly from onCommitAdd/startWorkerTurn).
+	var midTurnDispatches []swarmMidTurnDispatch
+	if kind != swarmMsgKindControl && kind != swarmMsgKindBrief {
+		midTurnDispatches = a.enqueueBoardWakesLocked(msg)
 	}
 
 	a.persistStateLocked()
@@ -831,11 +867,90 @@ func (a *swarmActor) appendBoardLocked(agent, channel, kind, text, requestID str
 		ev["screenshots"] = newShots
 	}
 	a.emit(ev)
+	for _, d := range midTurnDispatches {
+		go a.sup.deliverSwarmMidTurnNotice(d.convID, d.notice)
+	}
 	return msg, nil
 }
 
-func (a *swarmActor) enqueueBoardWakesLocked(post SwarmBoardMessage) {
+const swarmMidTurnPreviewMaxRunes = 1200
+
+func (a *swarmActor) hasUnreadNonControlBetweenLocked(afterSeq, beforeSeq int) bool {
+	for i := len(a.board) - 1; i >= 0; i-- {
+		p := a.board[i]
+		if p.Seq >= beforeSeq {
+			continue
+		}
+		if p.Seq <= afterSeq {
+			break
+		}
+		if p.Kind != swarmMsgKindControl {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *swarmActor) pruneMidTurnAckedLocked(member string, maxSeq int) {
+	acked := a.midTurnAcked[member]
+	if len(acked) == 0 {
+		return
+	}
+	for seq := range acked {
+		if seq <= maxSeq {
+			delete(acked, seq)
+		}
+	}
+	if len(acked) == 0 {
+		delete(a.midTurnAcked, member)
+	}
+}
+
+func (a *swarmActor) formatMidTurnNoticeLocked(m *swarmMemberState, post SwarmBoardMessage) string {
+	ch := normalizeBoardChannel(post.Channel)
+	header := fmt.Sprintf("[swarm] mid-turn board mention #%d from @%s (#%s)", post.Seq, post.Agent, ch)
+
+	body := strings.TrimSpace(post.Text)
+	truncated := false
+	if runes := []rune(body); len(runes) > swarmMidTurnPreviewMaxRunes {
+		body = strings.TrimSpace(string(runes[:swarmMidTurnPreviewMaxRunes])) + "…"
+		truncated = true
+	}
+
+	var hint string
+	hasIntervening := a.hasUnreadNonControlBetweenLocked(m.LastReadSeq, post.Seq)
+	switch {
+	case truncated && hasIntervening:
+		hint = fmt.Sprintf(
+			"Preview truncated — call read_board({ seqs: [%d] }) for the full post, or read_board({ since: %d }) for earlier unread messages (you have read up to #%d).",
+			post.Seq, m.LastReadSeq, m.LastReadSeq,
+		)
+	case truncated:
+		hint = fmt.Sprintf(
+			"Preview truncated — call read_board({ seqs: [%d] }) for the full post (you have read up to #%d).",
+			post.Seq, m.LastReadSeq,
+		)
+	case hasIntervening:
+		hint = fmt.Sprintf(
+			"You have read up to #%d and there are earlier unread board messages. Call read_board({ since: %d }) if you need intervening context; otherwise act on #%d now.",
+			m.LastReadSeq, m.LastReadSeq, post.Seq,
+		)
+	default:
+		hint = fmt.Sprintf(
+			"You have read up to #%d. Act on #%d now if it affects your current work (or call read_board({ since: %d }) to inspect the board).",
+			m.LastReadSeq, post.Seq, m.LastReadSeq,
+		)
+	}
+
+	return "<system-reminder>\n" + header + "\n\n" + body + "\n\n" + hint + "\n</system-reminder>"
+}
+
+func (a *swarmActor) enqueueBoardWakesLocked(post SwarmBoardMessage) []swarmMidTurnDispatch {
+	if post.Kind == swarmMsgKindControl || post.Kind == swarmMsgKindBrief {
+		return nil
+	}
 	now := time.Now().UnixMilli()
+	var midTurn []swarmMidTurnDispatch
 	for _, m := range a.state.Members {
 		if m == nil || m.Killed || strings.EqualFold(m.Name, post.Agent) {
 			continue
@@ -856,14 +971,36 @@ func (a *swarmActor) enqueueBoardWakesLocked(post SwarmBoardMessage) {
 		if (m.RunState == swarmRunWaiting || m.RunState == swarmRunStopped) && post.Seq <= m.WaitSince {
 			continue
 		}
+		wakeID := fmt.Sprintf("sw_%s_%d", m.Name, post.Seq)
 		a.upsertPendingWakeLocked(swarmWakeOutboxEntry{
-			ID:         fmt.Sprintf("sw_%s_%d", m.Name, post.Seq),
+			ID:         wakeID,
 			Member:     m.Name,
 			TriggerSeq: post.Seq,
 			Kind:       "board",
 			CreatedAt:  now,
 		})
+		// Mid-turn injection: if a direct @mention targets an actively running
+		// member (worker or coordinator), also push a lightweight mid-turn
+		// <system-reminder> notice to its running sessionActor. The durable
+		// PendingWakes entry above stays intact until sessionActor durably
+		// flushes & acknowledges the mid-turn notice at workerRefreshMsg, so
+		// exiting/crashing before refresh still falls back to a clean wake.
+		if direct && m.RunState == swarmRunWorking && a.sup != nil && a.sup.IsSessionTurnRunning(m.ConversationID) {
+			midTurn = append(midTurn, swarmMidTurnDispatch{
+				convID: m.ConversationID,
+				notice: swarmMidTurnNoticeMsg{
+					SwarmID: a.swarmID,
+					Member:  m.Name,
+					WakeID:  wakeID,
+					Seq:     post.Seq,
+					Author:  post.Agent,
+					Channel: normalizeBoardChannel(post.Channel),
+					Text:    a.formatMidTurnNoticeLocked(m, post),
+				},
+			})
+		}
 	}
+	return midTurn
 }
 
 func memberErrorDedupKey(w swarmWakeOutboxEntry) string {
@@ -1538,6 +1675,7 @@ func (a *swarmActor) onRead(m swarmReadMsg) swarmCmdResult {
 	}
 	if nextCursor > caller.LastReadSeq {
 		caller.LastReadSeq = nextCursor
+		a.pruneMidTurnAckedLocked(caller.Name, caller.LastReadSeq)
 		if chFilter == "" || chFilter == "*" {
 			a.dropPendingBoardWakeLocked(caller.Name, caller.LastReadSeq)
 		} else if len(page) > 0 {
@@ -1693,9 +1831,17 @@ func (a *swarmActor) onTryPark(m swarmTryParkMsg) swarmTryParkOutcome {
 	member.WaitSince = effectiveSince
 	member.WakeMode = wakeMode
 
-	// Check if any eligible non-control post with seq > effectiveSince already exists!
+	// Check if any eligible normal board post with seq > effectiveSince already exists!
+	// Briefs (whose addressee already received its startup brief directly) and
+	// posts already absorbed mid-turn during this turn must not spuriously block parking.
 	for _, post := range a.board {
 		if post.Seq <= effectiveSince {
+			continue
+		}
+		if post.Kind == swarmMsgKindControl || post.Kind == swarmMsgKindBrief {
+			continue
+		}
+		if a.midTurnAcked[member.Name][post.Seq] {
 			continue
 		}
 		if postWakesMember(a.board, post, member, wakeMode, a.state.Members) {
@@ -1735,6 +1881,7 @@ func (a *swarmActor) onTryPark(m swarmTryParkMsg) swarmTryParkOutcome {
 	member.LeaseUntil = 0
 	delete(a.busyDeferred, member.Name)
 	a.dropPendingBoardWakeLocked(member.Name, effectiveSince)
+	a.pruneMidTurnAckedLocked(member.Name, effectiveSince)
 	if a.parkingLease == nil {
 		a.parkingLease = map[string]swarmParkingGuard{}
 	}
@@ -1954,6 +2101,7 @@ func (a *swarmActor) onKillReq(m swarmKillReqMsg) swarmKillOutcome {
 		delete(a.busyDeferred, target.Name)
 		delete(a.parkingLease, target.Name)
 		delete(a.wakeBackoff, target.Name)
+		delete(a.midTurnAcked, target.Name)
 		killedSet[target.Name] = true
 		targets = append(targets, swarmKillTarget{
 			Name:           target.Name,
@@ -2273,6 +2421,47 @@ func (a *swarmActor) onMemberModelChanged(m swarmMemberModelChangedMsg) {
 	a.emitRosterUpdateLocked()
 }
 
+func (a *swarmActor) onMidTurnAck(m swarmMidTurnAckMsg) {
+	mem := a.state.Members[m.Member]
+	if mem == nil || mem.Killed {
+		return
+	}
+	changed := false
+	if m.Seq > 0 {
+		if a.midTurnAcked == nil {
+			a.midTurnAcked = map[string]map[int]bool{}
+		}
+		if a.midTurnAcked[mem.Name] == nil {
+			a.midTurnAcked[mem.Name] = map[int]bool{}
+		}
+		a.midTurnAcked[mem.Name][m.Seq] = true
+		if m.Seq > mem.LastNudgedSeq {
+			mem.LastNudgedSeq = m.Seq
+			changed = true
+		}
+		before := len(a.state.PendingWakes)
+		a.dropPendingBoardWakeLocked(mem.Name, m.Seq)
+		if len(a.state.PendingWakes) != before {
+			changed = true
+		}
+	} else if m.WakeID != "" {
+		kept := a.state.PendingWakes[:0]
+		for _, w := range a.state.PendingWakes {
+			if w.Member == mem.Name && w.ID == m.WakeID {
+				continue
+			}
+			kept = append(kept, w)
+		}
+		if len(kept) != len(a.state.PendingWakes) {
+			a.state.PendingWakes = kept
+			changed = true
+		}
+	}
+	if changed {
+		a.persistStateLocked()
+	}
+}
+
 func (a *swarmActor) onWakeAck(m swarmWakeAckMsg) {
 	delete(a.busyDeferred, m.Member)
 	delete(a.wakeBackoff, m.Member)
@@ -2577,10 +2766,9 @@ func (a *swarmActor) buildPinnedPrefixLocked(startIdx int) []SwarmBoardMessage {
 		}
 		lastByAgent[p.Agent] = i
 		if p.Kind == swarmMsgKindBrief {
-			pm := parseBoardMentions(p.Text, a.state.Members)
-			for _, t := range pm.Members {
-				if !firstBrief[t] {
-					firstBrief[t] = true
+			if target := briefTargetMemberName(p.Text, a.state.Members); target != "" {
+				if !firstBrief[target] {
+					firstBrief[target] = true
 					keepIdx[i] = true
 				}
 			}
@@ -2737,6 +2925,31 @@ func (a *swarmActor) buildBoardPageLocked(beforeSeq, since, fromSeq, limit int) 
 		EarliestSeq: earliest,
 		HeadSeq:     head,
 	}
+}
+
+func briefTargetMemberName(text string, roster map[string]*swarmMemberState) string {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "@") {
+		return ""
+	}
+	runes := []rune(trimmed)
+	j := 1
+	for j < len(runes) && isSwarmNameRune(runes[j]) {
+		j++
+	}
+	if j == 1 {
+		return ""
+	}
+	tok := string(runes[1:j])
+	if _, ok := roster[tok]; ok {
+		return tok
+	}
+	for name := range roster {
+		if strings.EqualFold(name, tok) {
+			return name
+		}
+	}
+	return ""
 }
 
 func isSwarmQuotaErrorString(msg string) bool {

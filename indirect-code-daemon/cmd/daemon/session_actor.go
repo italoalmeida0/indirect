@@ -64,17 +64,35 @@ type pendingResendOp struct {
 	fork forkAndResendMsg
 }
 
+// swarmMidTurnNoticeMsg delivers a lightweight mid-turn board @mention
+// reminder into an actively running swarm member (coordinator or worker).
+// Always buffered via deferredNotices and persisted + acknowledged ONLY at
+// the workerRefreshMsg boundary so open tool batches are never split and
+// RAM vs disk/WAL message indices (and EvictedImages keys) never drift.
+type swarmMidTurnNoticeMsg struct {
+	SwarmID string
+	Member  string
+	WakeID  string
+	Seq     int
+	Author  string
+	Channel string
+	Text    string
+}
+
 // deferredNotice buffers a mid-turn notice (background completion, subagent
-// completion, or skill deactivation) while a worker step or open tool batch is
-// in flight so appending RoleUser never splits a tool_use -> tool_result batch
-// or desynchronizes worker RAM vs WAL/disk message indices. Deferred bg and
-// subagent notices remain UNACKNOWLEDGED until durably persisted on refresh or
-// replayed on idle, preserving crash recovery durability.
+// completion, skill deactivation, or swarm board @mention) while a worker step
+// or open tool batch is in flight so appending RoleUser never splits a
+// tool_use -> tool_result batch or desynchronizes worker RAM vs WAL/disk
+// message indices. Deferred bg, subagent, and swarm notices remain
+// UNACKNOWLEDGED until durably persisted on refresh (or replayed on idle for
+// bg/subagent, or woken from durable PendingWakes for swarm), preserving crash
+// recovery durability.
 type deferredNotice struct {
-	kind     string // "bg" | "subagent" | "skill"
+	kind     string // "bg" | "subagent" | "skill" | "swarm"
 	bg       bgNoticeMsg
 	subagent subagentNoticeMsg
 	skill    string
+	swarm    swarmMidTurnNoticeMsg
 }
 
 // sessionActor owns one SessionRecord. Single goroutine, no locks.
@@ -199,6 +217,27 @@ func (a *sessionActor) touch() {
 	a.pingSwarmLeaseProgress()
 }
 
+func (a *sessionActor) activeSwarmID() string {
+	if a == nil || a.swarms == nil || a.rec == nil {
+		return ""
+	}
+	if a.rec.SwarmID != "" {
+		return a.rec.SwarmID
+	}
+	if ref, ok := a.swarms.MemberIdentity(a.id); ok && !ref.Killed {
+		return ref.SwarmID
+	}
+	return ""
+}
+
+func (a *sessionActor) notifySwarmBgChanged() {
+	swarmID := a.activeSwarmID()
+	if swarmID == "" {
+		return
+	}
+	a.swarms.OnMemberBgChanged(swarmID)
+}
+
 // pingSwarmLeaseProgress sends a throttled, non-blocking, RAM-only lease
 // renewal heartbeat to swarmActor while this sessionActor is actively running
 // a turn. Never blocks sessionActor and never triggers disk writes.
@@ -209,12 +248,7 @@ func (a *sessionActor) pingSwarmLeaseProgress() {
 	if a.state != stateRunning && a.state != stateAwaitAppr && a.state != stateAwaitQ && a.state != stateCancel {
 		return
 	}
-	swarmID := a.rec.SwarmID
-	if swarmID == "" {
-		if ref, ok := a.swarms.MemberIdentity(a.id); ok && !ref.Killed {
-			swarmID = ref.SwarmID
-		}
-	}
+	swarmID := a.activeSwarmID()
 	if swarmID == "" {
 		return
 	}
@@ -351,7 +385,12 @@ func (a *sessionActor) handleData(env Envelope) {
 	case readReqMsg:
 		a.onRead(m)
 	case hookMsg:
-		m.fn()
+		if m.fn != nil {
+			m.fn()
+		}
+		if m.fnActor != nil {
+			m.fnActor(a)
+		}
 	case walAppendMsg:
 		a.onWALAppend(m)
 	case workerEmitMsg:
@@ -474,6 +513,8 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.onSubagentNotice(m)
 	case swarmWakeMsg:
 		a.onSwarmWake(m)
+	case swarmMidTurnNoticeMsg:
+		a.onSwarmMidTurnNotice(m)
 	case swarmModelSwitchMsg:
 		a.onSwarmModelSwitch(m)
 	case sessionGrantAddMsg:
@@ -1346,10 +1387,11 @@ func defaultStartWorker(snap workerSnapshot, env workerEnv, ctx context.Context)
 	runTurnWorker(ctx, env, snap)
 }
 
-// hookMsg runs fn on the actor goroutine. Production use: none yet;
-// tests use it to drive the actor into awaiting* deterministically.
+// hookMsg runs fn (or fnActor) on the actor goroutine. Production use: none;
+// tests use it to inspect or drive actor state deterministically without races.
 type hookMsg struct {
-	fn func()
+	fn      func()
+	fnActor func(*sessionActor)
 }
 
 // workerHeartbeatMsg proves the worker is alive and making progress.
@@ -3820,6 +3862,7 @@ func (a *sessionActor) onBgTaskRegister(m bgTaskRegisterMsg) {
 		}
 		a.emit(ev)
 	}
+	a.notifySwarmBgChanged()
 	if m.Reply != nil {
 		select {
 		case m.Reply <- bgTaskRegisterResult{}:
@@ -3878,6 +3921,7 @@ func (a *sessionActor) onBgTaskChunk(m bgTaskChunkMsg) {
 // onBgTaskFinish marks a BgTask terminal and persists its display snapshot;
 // the complete runner/brain logs remain available for recovery and reading.
 func (a *sessionActor) onBgTaskFinish(m bgTaskFinishMsg) {
+	defer a.notifySwarmBgChanged()
 	i := findBgTask(a.rec, m.JobID)
 	if i < 0 {
 		return
@@ -3970,7 +4014,7 @@ func hasOpenToolBatch(msgs []provider.Message) bool {
 		case provider.RoleUser:
 			// Skip already-interleaved synthetic notices (e.g. legacy transcripts)
 			// so an open tool batch behind them is still recognized.
-			if m.Meta != nil && (m.Meta["background_delivery"] != "" || m.Meta["subagent_delivery"] != "" || m.Meta[skillNoticeMetaKey] != "") {
+			if m.Meta != nil && (m.Meta["background_delivery"] != "" || m.Meta["subagent_delivery"] != "" || m.Meta["swarm_delivery"] != "" || m.Meta[skillNoticeMetaKey] != "") {
 				continue
 			}
 			return false
@@ -4013,6 +4057,20 @@ func (a *sessionActor) enqueueDeferredNotice(n deferredNotice) {
 			if cur.skill == n.skill {
 				return
 			}
+		case "swarm":
+			if cur.swarm.WakeID == n.swarm.WakeID || (n.swarm.Seq > 0 && cur.swarm.Seq == n.swarm.Seq) {
+				return
+			}
+		}
+	}
+	if n.kind == "swarm" && n.swarm.Seq > 0 {
+		for i := range a.deferredNotices {
+			if a.deferredNotices[i].kind == "swarm" && a.deferredNotices[i].swarm.Seq > n.swarm.Seq {
+				a.deferredNotices = append(a.deferredNotices, deferredNotice{})
+				copy(a.deferredNotices[i+1:], a.deferredNotices[i:])
+				a.deferredNotices[i] = n
+				return
+			}
 		}
 	}
 	a.deferredNotices = append(a.deferredNotices, n)
@@ -4024,7 +4082,7 @@ func (a *sessionActor) dropTurnScopedDeferredNotices() {
 	}
 	kept := a.deferredNotices[:0]
 	for _, item := range a.deferredNotices {
-		if item.kind == "skill" {
+		if item.kind == "skill" || item.kind == "swarm" {
 			continue
 		}
 		kept = append(kept, item)
@@ -4129,6 +4187,43 @@ func (a *sessionActor) flushDeferredNoticesForRefresh() {
 				goto done
 			}
 			a.pendingContext = append(a.pendingContext, msg)
+
+		case "swarm":
+			m := item.swarm
+			if killed {
+				continue
+			}
+			if a.swarmWakeDelivered(m.WakeID) {
+				a.ackSwarmMidTurnNotice(m.SwarmID, m.Member, m.WakeID, m.Seq)
+				continue
+			}
+			meta := map[string]string{
+				"swarm_delivery": "true",
+				"swarm_midturn":  "true",
+				"swarm_id":       m.SwarmID,
+				"swarm_wake_id":  m.WakeID,
+			}
+			if m.Seq > 0 {
+				meta["swarm_seq"] = fmt.Sprintf("%d", m.Seq)
+			}
+			msg := provider.Message{
+				ID:        provider.NewMessageID(),
+				Role:      provider.RoleUser,
+				Content:   []provider.Content{provider.TextBlock{Text: m.Text}},
+				TurnIndex: a.rec.TurnSeq,
+				Meta:      meta,
+			}
+			a.rec.Messages = append(a.rec.Messages, msg)
+			a.rec.TotalMsgs = a.rec.globalMsgCount()
+			if err := a.saveOrAppend(walMsgEvent(msg)); err != nil {
+				a.rec.Messages = a.rec.Messages[:len(a.rec.Messages)-1]
+				a.rec.TotalMsgs = a.rec.globalMsgCount()
+				remaining = append(remaining, a.deferredNotices[i:]...)
+				goto done
+			}
+			a.pendingContext = append(a.pendingContext, msg)
+			a.ackSwarmMidTurnNotice(m.SwarmID, m.Member, m.WakeID, m.Seq)
+			changed = true
 		}
 	}
 done:
@@ -4355,6 +4450,37 @@ func (a *sessionActor) swarmWakeDelivered(wakeID string) bool {
 		}
 	}
 	return false
+}
+
+func (a *sessionActor) ackSwarmMidTurnNotice(swarmID, member, wakeID string, seq int) {
+	if a.swarms == nil || swarmID == "" || member == "" {
+		return
+	}
+	a.swarms.AckMidTurnNotice(swarmID, member, wakeID, seq)
+}
+
+func (a *sessionActor) onSwarmMidTurnNotice(m swarmMidTurnNoticeMsg) {
+	if a.closing || a.rec == nil {
+		return
+	}
+	if killed, _ := a.isKilledChild(); killed {
+		return
+	}
+	if a.swarmWakeDelivered(m.WakeID) {
+		a.ackSwarmMidTurnNotice(m.SwarmID, m.Member, m.WakeID, m.Seq)
+		return
+	}
+	if a.state != stateRunning && a.state != stateAwaitAppr && a.state != stateAwaitQ {
+		// Turn is not actively running (idle/cancelling/persisting/orphaned):
+		// leave unacknowledged so swarmActor's durable PendingWakes fires a
+		// normal wake cleanly once the session is idle.
+		return
+	}
+	a.touch()
+	// Always defer until workerRefreshMsg so we never split an open tool_use ->
+	// tool_result batch, never prepend before the opening user prompt, and
+	// never drift worker RAM vs disk/WAL indices (or EvictedImages keys).
+	a.enqueueDeferredNotice(deferredNotice{kind: "swarm", swarm: m})
 }
 
 func (a *sessionActor) onSwarmWake(m swarmWakeMsg) {

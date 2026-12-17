@@ -1670,6 +1670,62 @@ func (s *swarmSupervisor) OnMemberApprovalState(swarmID, convID string, pending 
 	_ = sendSwarmActorBounded(act, swarmMemberApprovalMsg{ConvID: convID, Pending: pending}, 5*time.Second)
 }
 
+// OnMemberBgChanged notifies swarmActor to refresh activeBgCount/activeBgLabel
+// immediately when a swarm member registers or finishes a background task.
+func (s *swarmSupervisor) OnMemberBgChanged(swarmID string) {
+	if s == nil || swarmID == "" {
+		return
+	}
+	act := s.resolveActorForConv(swarmID, swarmID)
+	if act == nil {
+		return
+	}
+	_ = sendSwarmActorBounded(act, swarmMemberBgChangedMsg{}, 5*time.Second)
+}
+
+// AckMidTurnNotice informs swarmActor that sessionActor durably persisted and
+// delivered a mid-turn board @mention notice at workerRefreshMsg, retiring any
+// redundant pending board wake up to seq.
+func (s *swarmSupervisor) AckMidTurnNotice(swarmID, member, wakeID string, seq int) {
+	if s == nil || swarmID == "" || member == "" {
+		return
+	}
+	act := s.getActor(swarmID)
+	if act == nil {
+		return
+	}
+	_ = sendSwarmActorBounded(act, swarmMidTurnAckMsg{
+		Member: member,
+		WakeID: wakeID,
+		Seq:    seq,
+	}, 5*time.Second)
+}
+
+// deliverSwarmMidTurnNotice sends a lightweight mid-turn @mention reminder to
+// an actively running swarm member's sessionActor without waking idle/passivated
+// sessions. Always invoked in its own goroutine so swarmActor never blocks on
+// sessionActor mailboxes.
+func (s *swarmSupervisor) deliverSwarmMidTurnNotice(convID string, notice swarmMidTurnNoticeMsg) {
+	if s == nil || s.sessions == nil || convID == "" || s.sessions.isDeleted(convID) {
+		return
+	}
+	if !s.IsSessionTurnRunning(convID) {
+		return
+	}
+	r := s.sessions.route(convID, false)
+	if r.Error != "" {
+		return
+	}
+	select {
+	case r.Inbox <- Envelope{
+		SessionID: convID,
+		Payload:   notice,
+	}:
+	case <-time.After(replyTimeout):
+		trace("swarm.midturn.timeout", map[string]any{"swarm": notice.SwarmID, "member": notice.Member, "seq": notice.Seq})
+	}
+}
+
 // IsWorkerKilled reports whether convID belongs to a permanently killed Swarm
 // worker (lock-free hot path via the atomic snapshot, with cold disk fallback).
 func (s *swarmSupervisor) IsWorkerKilled(swarmID, convID string) bool {

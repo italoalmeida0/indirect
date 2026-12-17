@@ -3803,3 +3803,654 @@ func TestSwarmBusySessionDeferredWakeNoSpinStorm(t *testing.T) {
 		return false
 	})
 }
+
+// ============================================================================
+// Case 26: Mid-turn @mention injection for working coordinator, @all, @#channel,
+//          plus partial consumption preserving newer unconsumed mentions
+// ============================================================================
+
+func TestSwarmMidTurnMentionCoordinatorAndChannelAndAll(t *testing.T) {
+	workDir := t.TempDir()
+	coordInTurn := make(chan struct{})
+	coordDoRefresh := make(chan struct{})
+	coordRefreshed := make(chan []provider.Message, 1)
+	coordFinish := make(chan struct{})
+	var coordTurns atomic.Int32
+
+	devInTurn := make(chan struct{})
+	devDoRefresh1 := make(chan struct{})
+	devRefreshed1 := make(chan []provider.Message, 1)
+	devFinishTurn1 := make(chan struct{})
+	devTurn2Prompt := make(chan string, 1)
+	var devTurns atomic.Int32
+
+	var h *swarmTestHarness
+	workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if env.actorID == "sess_coord_midturn_all" {
+			n := coordTurns.Add(1)
+			if n > 1 {
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+			sendMsg := func(m provider.Message) {
+				m.ID = provider.NewMessageID()
+				m.TurnIndex = snap.turnIndex
+				env.inbox <- Envelope{Epoch: snap.epoch, Payload: walAppendMsg{gen: snap.gen, ev: walMsgEvent(m)}}
+			}
+			sendMsg(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: snap.prompt}}})
+			r0 := make(chan any, 1)
+			env.inbox <- Envelope{Epoch: snap.epoch, Payload: workerRefreshMsg{gen: snap.gen, allowSteer: true, Reply: r0}}
+			<-r0
+			close(coordInTurn)
+			<-coordDoRefresh
+			r1 := make(chan any, 1)
+			env.inbox <- Envelope{Epoch: snap.epoch, Payload: workerRefreshMsg{gen: snap.gen, allowSteer: true, Reply: r1}}
+			res1 := (<-r1).(workerRefreshResult)
+			coordRefreshed <- res1.context
+			<-coordFinish
+			sendMsg(provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "Coordinator done."}}})
+			finishWorkerMsg(env, snap, "", "")
+			return
+		}
+
+		if snap.sessionKind == SessionKindSwarmWorker && snap.agentName == "api-dev" {
+			n := devTurns.Add(1)
+			if n == 1 {
+				sendMsg := func(m provider.Message) {
+					m.ID = provider.NewMessageID()
+					m.TurnIndex = snap.turnIndex
+					env.inbox <- Envelope{Epoch: snap.epoch, Payload: walAppendMsg{gen: snap.gen, ev: walMsgEvent(m)}}
+				}
+				sendMsg(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: snap.prompt}}, Meta: snap.promptMeta})
+				r0 := make(chan any, 1)
+				env.inbox <- Envelope{Epoch: snap.epoch, Payload: workerRefreshMsg{gen: snap.gen, allowSteer: true, Reply: r0}}
+				<-r0
+				close(devInTurn)
+				<-devDoRefresh1
+				r1 := make(chan any, 1)
+				env.inbox <- Envelope{Epoch: snap.epoch, Payload: workerRefreshMsg{gen: snap.gen, allowSteer: true, Reply: r1}}
+				res1 := (<-r1).(workerRefreshResult)
+				devRefreshed1 <- res1.context
+				<-devFinishTurn1
+				sendMsg(provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "Turn 1 done."}}})
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+			devTurn2Prompt <- snap.prompt
+			finishWorkerMsg(env, snap, "", "")
+			return
+		}
+
+		finishWorkerMsg(env, snap, "", "")
+	}
+
+	h = newSwarmTestHarness(t, workDir, workerFn)
+	coord := h.createCoordinator("sess_coord_midturn_all")
+	ctx := context.Background()
+
+	// Start a live running turn on coordinator via userPromptMsg.
+	rCoord := h.sup.route(coord.ID, false)
+	if rCoord.Error != "" {
+		t.Fatalf("route coordinator: %s", rCoord.Error)
+	}
+	pReply := make(chan any, 1)
+	rCoord.Inbox <- Envelope{SessionID: coord.ID, Payload: userPromptMsg{Text: "Kick off swarm", Reply: pReply}}
+	if res := (<-pReply).(promptResult); !res.Accepted {
+		t.Fatalf("coordinator prompt rejected: %+v", res)
+	}
+	select {
+	case <-coordInTurn:
+	case <-time.After(3 * time.Second):
+		t.Fatal("coordinator did not enter Turn 1")
+	}
+
+	// Coordinator creates #backend and spawns api-dev (subscribed to #backend) and scout.
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "channel", Op: "create", Channel: "backend", Topic: "API",
+	}); err != nil {
+		t.Fatalf("create #backend: %v", err)
+	}
+	devAdd, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "api-dev", Brief: "Build API", Channels: []string{"backend"},
+	})
+	if err != nil {
+		t.Fatalf("add api-dev: %v", err)
+	}
+	devConv := devAdd.Details["conversation_id"].(string)
+
+	scoutAdd, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "scout", Brief: "Scout codebase",
+	})
+	if err != nil {
+		t.Fatalf("add scout: %v", err)
+	}
+	scoutConv := scoutAdd.Details["conversation_id"].(string)
+
+	select {
+	case <-devInTurn:
+	case <-time.After(3 * time.Second):
+		t.Fatal("api-dev did not enter Turn 1")
+	}
+
+	// 1) scout posts @coordinator while coordinator is actively working!
+	coordPingOut, err := h.swarms.PostBoardMessage(ctx, scoutConv, 0, tools.SwarmPostRequest{
+		Text: "@coordinator [done] Scout finished PDF extraction cleanly",
+	})
+	if err != nil {
+		t.Fatalf("scout post @coordinator: %v", err)
+	}
+	coordPingSeq := coordPingOut.Details["seq"].(int)
+
+	// 2) scout posts @#backend AND @all while api-dev is actively working!
+	chPingOut, err := h.swarms.PostBoardMessage(ctx, scoutConv, 0, tools.SwarmPostRequest{
+		Channel: "backend",
+		Text:    "@#backend OpenAPI contract is ready in CONTRACT.md",
+	})
+	if err != nil {
+		t.Fatalf("scout post @#backend: %v", err)
+	}
+	chPingSeq := chPingOut.Details["seq"].(int)
+
+	allPingOut, err := h.swarms.PostBoardMessage(ctx, scoutConv, 0, tools.SwarmPostRequest{
+		Text: "@all Freeze schema edits before integration test",
+	})
+	if err != nil {
+		t.Fatalf("scout post @all: %v", err)
+	}
+	allPingSeq := allPingOut.Details["seq"].(int)
+
+	// Wait until coordinator has 3 deferred notices (@coordinator, @#backend, @all — coordinator has wildcard channel role).
+	h.waitFor(3*time.Second, "coordinator buffers mid-turn notices", func() bool {
+		ch := make(chan struct{})
+		var cnt int
+		rCoord.Inbox <- Envelope{Payload: hookMsg{fnActor: func(act *sessionActor) {
+			cnt = len(act.deferredNotices)
+			close(ch)
+		}}}
+		<-ch
+		return cnt == 3
+	})
+
+	// Wait until api-dev buffers BOTH @#backend and @all notices!
+	rDev := h.sup.route(devConv, false)
+	h.waitFor(3*time.Second, "api-dev buffers @#backend and @all mid-turn notices", func() bool {
+		ch := make(chan struct{})
+		var cnt int
+		rDev.Inbox <- Envelope{Payload: hookMsg{fnActor: func(act *sessionActor) {
+			cnt = len(act.deferredNotices)
+			close(ch)
+		}}}
+		<-ch
+		return cnt == 2
+	})
+
+	// Trigger coordinator refresh -> must receive all 3 in chronological seq order, then finish with ZERO duplicate wake!
+	close(coordDoRefresh)
+	coordCtx := <-coordRefreshed
+	if len(coordCtx) != 3 {
+		t.Fatalf("coordinator expected 3 mid-turn notices, got %d", len(coordCtx))
+	}
+	if coordCtx[0].Meta["swarm_seq"] != fmt.Sprintf("%d", coordPingSeq) ||
+		coordCtx[1].Meta["swarm_seq"] != fmt.Sprintf("%d", chPingSeq) ||
+		coordCtx[2].Meta["swarm_seq"] != fmt.Sprintf("%d", allPingSeq) {
+		t.Fatalf("coordinator mid-turn notices out of seq order: %+v, %+v, %+v", coordCtx[0].Meta, coordCtx[1].Meta, coordCtx[2].Meta)
+	}
+	close(coordFinish)
+	h.waitFor(3*time.Second, "coordinator finishes Turn 1 to waiting", func() bool {
+		if h.swarms.IsSessionTurnRunning(coord.ID) {
+			return false
+		}
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == swarmRoleCoordinator && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(150 * time.Millisecond)
+	if coordTurns.Load() != 1 {
+		t.Fatalf("coordinator received duplicate wake after absorbing mid-turn mentions: turns=%d", coordTurns.Load())
+	}
+
+	// Trigger api-dev refresh -> must receive @#backend then @all in order!
+	close(devDoRefresh1)
+	devCtx := <-devRefreshed1
+	if len(devCtx) != 2 {
+		t.Fatalf("api-dev expected 2 mid-turn notices (@#backend + @all), got %d", len(devCtx))
+	}
+	if devCtx[0].Meta["swarm_seq"] != fmt.Sprintf("%d", chPingSeq) || devCtx[1].Meta["swarm_seq"] != fmt.Sprintf("%d", allPingSeq) {
+		t.Fatalf("api-dev mid-turn notices out of seq order: %+v, %+v", devCtx[0].Meta, devCtx[1].Meta)
+	}
+	if !strings.Contains(devCtx[0].Content[0].(provider.TextBlock).Text, "(#backend)") {
+		t.Fatalf("expected #backend channel label in notice: %s", devCtx[0].Content[0].(provider.TextBlock).Text)
+	}
+
+	// Partial consumption test: AFTER devDoRefresh1 absorbed chPingSeq & allPingSeq,
+	// post a NEWER mention #lateSeq that api-dev does NOT refresh before exiting Turn 1!
+	lateOut, err := h.swarms.PostBoardMessage(ctx, scoutConv, 0, tools.SwarmPostRequest{
+		Text: "@api-dev late post after last refresh must still wake Turn 2",
+	})
+	if err != nil {
+		t.Fatalf("post late mention: %v", err)
+	}
+	lateSeq := lateOut.Details["seq"].(int)
+
+	// Finish api-dev Turn 1 without another refresh -> Turn 2 MUST wake for lateSeq!
+	close(devFinishTurn1)
+	select {
+	case p := <-devTurn2Prompt:
+		want := fmt.Sprintf("[swarm] new board message #%d", lateSeq)
+		if !strings.Contains(p, want) {
+			t.Fatalf("expected Turn 2 fallback wake for newer unconsumed #%d, got:\n%s", lateSeq, p)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("newer unconsumed mention after earlier mid-turn ack was lost!")
+	}
+}
+
+// ============================================================================
+// Case 27: kind:"brief" prose @mentions NEVER wake or block third-party workers
+// ============================================================================
+
+func TestSwarmBriefProseMentionsDoNotWakeThirdParties(t *testing.T) {
+	workDir := t.TempDir()
+	backendInTurn := make(chan struct{})
+	backendCheckRefresh := make(chan struct{})
+	backendRefreshed := make(chan []provider.Message, 1)
+	backendParkRes := make(chan string, 1)
+	var frontendTurns atomic.Int32
+	var backendTurns atomic.Int32
+
+	var h *swarmTestHarness
+	workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		switch snap.agentName {
+		case "frontend-core":
+			frontendTurns.Add(1)
+			finishWorkerMsg(env, snap, "", "")
+			return
+		case "backend-dev":
+			n := backendTurns.Add(1)
+			if n > 1 {
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+			sendMsg := func(m provider.Message) {
+				m.ID = provider.NewMessageID()
+				m.TurnIndex = snap.turnIndex
+				env.inbox <- Envelope{Epoch: snap.epoch, Payload: walAppendMsg{gen: snap.gen, ev: walMsgEvent(m)}}
+			}
+			sendMsg(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: snap.prompt}}, Meta: snap.promptMeta})
+			r0 := make(chan any, 1)
+			env.inbox <- Envelope{Epoch: snap.epoch, Payload: workerRefreshMsg{gen: snap.gen, allowSteer: true, Reply: r0}}
+			<-r0
+			close(backendInTurn)
+			<-backendCheckRefresh
+			r1 := make(chan any, 1)
+			env.inbox <- Envelope{Epoch: snap.epoch, Payload: workerRefreshMsg{gen: snap.gen, allowSteer: true, Reply: r1}}
+			res1 := (<-r1).(workerRefreshResult)
+			backendRefreshed <- res1.context
+
+			// Call swarm_wait + Stop hook using original brief cursor: verifier's brief MUST NOT block parking!
+			nudge, ok := h.swarms.OnTurnNaturalStop(ctx, snap.swarmID, env.actorID, snap.swarmLeaseEpoch)
+			if !ok {
+				backendParkRes <- "blocked:" + nudge
+			} else {
+				backendParkRes <- "ok"
+			}
+			finishWorkerMsg(env, snap, "", "")
+			return
+		}
+		finishWorkerMsg(env, snap, "", "")
+	}
+
+	h = newSwarmTestHarness(t, workDir, workerFn)
+	coord := h.createCoordinator("sess_coord_brief_prose")
+	ctx := context.Background()
+
+	// Add frontend-core (parks waiting) and backend-dev (stays working).
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "frontend-core", Brief: "Build core UI",
+	}); err != nil {
+		t.Fatalf("add frontend-core: %v", err)
+	}
+	h.waitFor(3*time.Second, "frontend-core parked waiting", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "frontend-core" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "backend-dev", Brief: "Build backend API",
+	}); err != nil {
+		t.Fatalf("add backend-dev: %v", err)
+	}
+	select {
+	case <-backendInTurn:
+	case <-time.After(3 * time.Second):
+		t.Fatal("backend-dev did not enter Turn 1")
+	}
+
+	// Add verifier whose brief prose names (@backend-dev / @frontend-core / @all / @coordinator)!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add",
+		Name:   "verifier",
+		Brief:  "Write E2E tests and coordinate with (@backend-dev / @frontend-core / @all / @coordinator) once ready.",
+	}); err != nil {
+		t.Fatalf("add verifier: %v", err)
+	}
+
+	// Wait briefly to ensure no spurious wakes fire.
+	time.Sleep(150 * time.Millisecond)
+
+	// 1) state.json PendingWakes must have ZERO entries for any third-party member!
+	st, err := loadSwarmDiskState(swarmStatePath(h.swarms.rootDir(), coord.ID))
+	if err != nil {
+		t.Fatalf("load state.json: %v", err)
+	}
+	if len(st.PendingWakes) != 0 {
+		t.Fatalf("kind=brief prose mentions created spurious PendingWakes: %+v", st.PendingWakes)
+	}
+
+	// 2) Parked frontend-core must NOT have been woken!
+	if got := frontendTurns.Load(); got != 1 {
+		t.Fatalf("parked frontend-core was falsely woken by verifier brief prose: turns=%d (want 1)", got)
+	}
+
+	// 3) Working backend-dev must receive ZERO mid-turn notices AND park cleanly without Stop-hook block!
+	close(backendCheckRefresh)
+	if ctxMsgs := <-backendRefreshed; len(ctxMsgs) != 0 {
+		t.Fatalf("working backend-dev received spurious mid-turn notice from verifier brief prose: %+v", ctxMsgs)
+	}
+	if res := <-backendParkRes; res != "ok" {
+		t.Fatalf("verifier brief prose falsely blocked backend-dev Stop hook: %s", res)
+	}
+	h.waitFor(3*time.Second, "backend-dev parked waiting", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "backend-dev" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(120 * time.Millisecond)
+	if got := backendTurns.Load(); got != 1 {
+		t.Fatalf("backend-dev falsely woke after parking from verifier brief: turns=%d (want 1)", got)
+	}
+
+	// 4) Normal kind=="post" mentioning @frontend-core and @backend-dev MUST still wake both!
+	if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "@frontend-core @backend-dev normal post wake check",
+	}); err != nil {
+		t.Fatalf("normal post: %v", err)
+	}
+	h.waitFor(3*time.Second, "normal post wakes both frontend-core and backend-dev", func() bool {
+		return frontendTurns.Load() >= 2 && backendTurns.Load() >= 2
+	})
+}
+
+// ============================================================================
+// Case 28: Poster's LastReadSeq advances on own contiguous briefs/posts,
+//          while preserving unread peer posts when LastReadSeq < seq-1
+// ============================================================================
+
+func TestSwarmOwnPostAdvancesLastReadSeqWhenContiguous(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_cursor_adv")
+	ctx := context.Background()
+
+	memberCursor := func(name string) int {
+		t.Helper()
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == name {
+				return m.LastReadSeq
+			}
+		}
+		t.Fatalf("member %q not found", name)
+		return -1
+	}
+
+	// Coordinator starts at 0; adding alpha (#1) and beta (#2) advances LastReadSeq 0 -> 1 -> 2!
+	alphaAdd, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "alpha", Brief: "Wave 1 alpha",
+	})
+	if err != nil {
+		t.Fatalf("add alpha: %v", err)
+	}
+	alphaConv := alphaAdd.Details["conversation_id"].(string)
+	seq1 := alphaAdd.Details["brief_seq"].(int)
+	if got := memberCursor(swarmRoleCoordinator); got != seq1 {
+		t.Fatalf("coordinator LastReadSeq after brief #%d = %d, want %d", seq1, got, seq1)
+	}
+
+	betaAdd, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "beta", Brief: "Wave 1 beta",
+	})
+	if err != nil {
+		t.Fatalf("add beta: %v", err)
+	}
+	seq2 := betaAdd.Details["brief_seq"].(int)
+	if got := memberCursor(swarmRoleCoordinator); got != seq2 {
+		t.Fatalf("coordinator LastReadSeq after brief #%d = %d, want %d", seq2, got, seq2)
+	}
+
+	// Coordinator posts normal message (#3) contiguously -> advances to 3!
+	post3, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "Kickoff notes posted",
+	})
+	if err != nil {
+		t.Fatalf("post #3: %v", err)
+	}
+	seq3 := post3.Details["seq"].(int)
+	if got := memberCursor(swarmRoleCoordinator); got != seq3 {
+		t.Fatalf("coordinator LastReadSeq after contiguous post #%d = %d, want %d", seq3, got, seq3)
+	}
+
+	// Control rows (channel create/subscribe) are invisible in read_board; adding gamma in #api
+	// after control rows MUST still advance coordinator LastReadSeq contiguously!
+	gammaAdd, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "gamma", Brief: "API slice", Channels: []string{"api"},
+	})
+	if err != nil {
+		t.Fatalf("add gamma in #api: %v", err)
+	}
+	gammaSeq := gammaAdd.Details["brief_seq"].(int)
+	if got := memberCursor(swarmRoleCoordinator); got != gammaSeq {
+		t.Fatalf("coordinator LastReadSeq after channel control rows + brief #%d = %d, want %d", gammaSeq, got, gammaSeq)
+	}
+
+	// Now peer alpha posts #peerSeq!
+	// Alpha started at LastReadSeq=seq1 (1) and missed seq2..gammaSeq, so alpha's LastReadSeq MUST stay seq1!
+	peerOut, err := h.swarms.PostBoardMessage(ctx, alphaConv, 0, tools.SwarmPostRequest{
+		Text: "Alpha finished wave 1 findings",
+	})
+	if err != nil {
+		t.Fatalf("alpha post: %v", err)
+	}
+	peerSeq := peerOut.Details["seq"].(int)
+	if got := memberCursor("alpha"); got != seq1 {
+		t.Fatalf("alpha had unread messages before #%d, LastReadSeq must stay %d, got %d", peerSeq, seq1, got)
+	}
+
+	// Coordinator has NOT read peerSeq yet (LastReadSeq == gammaSeq < peerSeq).
+	// Posting another coordinator message or adding delta MUST NOT skip past unread peerSeq!
+	if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "Coordinator note before reading alpha",
+	}); err != nil {
+		t.Fatalf("coord post with unread peer: %v", err)
+	}
+	if got := memberCursor(swarmRoleCoordinator); got != gammaSeq {
+		t.Fatalf("coordinator skipped unread peer post #%d! LastReadSeq = %d, want %d", peerSeq, got, gammaSeq)
+	}
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "delta", Brief: "Wave 2 delta",
+	}); err != nil {
+		t.Fatalf("add delta with unread peer: %v", err)
+	}
+	if got := memberCursor(swarmRoleCoordinator); got != gammaSeq {
+		t.Fatalf("coordinator brief skipped unread peer post #%d! LastReadSeq = %d, want %d", peerSeq, got, gammaSeq)
+	}
+
+	// Reading from coordinator's cursor (gammaSeq) fetches ONLY peerSeq onwards — never re-fetching own #1..gammaSeq briefs!
+	readOut, err := h.swarms.ReadBoard(ctx, coord.ID, tools.SwarmReadRequest{
+		Since:    gammaSeq,
+		HasSince: true,
+		Limit:    50,
+	})
+	if err != nil {
+		t.Fatalf("coordinator read_board: %v", err)
+	}
+	var parsed struct {
+		Messages []SwarmBoardMessage `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(readOut.Text), &parsed); err != nil {
+		t.Fatalf("unmarshal read_board: %v", err)
+	}
+	if len(parsed.Messages) != 3 || parsed.Messages[0].Seq != peerSeq {
+		t.Fatalf("expected read_board(since:%d) to start at unread peer #%d with 3 msgs, got %+v", gammaSeq, peerSeq, parsed.Messages)
+	}
+
+	// Alpha catches up via read_board and then posts contiguously -> alpha.LastReadSeq MUST advance!
+	if _, err := h.swarms.ReadBoard(ctx, alphaConv, tools.SwarmReadRequest{
+		Since:    0,
+		HasSince: true,
+		Limit:    50,
+		Channel:  "*",
+	}); err != nil {
+		t.Fatalf("alpha read_board: %v", err)
+	}
+	headAfterRead := h.swarms.GetSwarm(coord.ID, 50).HeadSeq
+	if got := memberCursor("alpha"); got != headAfterRead {
+		t.Fatalf("alpha LastReadSeq after catch-up read = %d, want %d", got, headAfterRead)
+	}
+	alphaContig, err := h.swarms.PostBoardMessage(ctx, alphaConv, 0, tools.SwarmPostRequest{
+		Text: "Alpha contiguous follow-up",
+	})
+	if err != nil {
+		t.Fatalf("alpha contiguous post: %v", err)
+	}
+	alphaContigSeq := alphaContig.Details["seq"].(int)
+	if got := memberCursor("alpha"); got != alphaContigSeq {
+		t.Fatalf("alpha LastReadSeq after contiguous own post #%d = %d, want %d", alphaContigSeq, got, alphaContigSeq)
+	}
+}
+
+// ============================================================================
+// Case 29: state.json activeBgCount syncs immediately on bg register & bg_finish
+// ============================================================================
+
+func TestSwarmActiveBgCountSyncedInStateJSONOnRegisterAndFinish(t *testing.T) {
+	prevStallTick := swarmStallTickInterval
+	t.Cleanup(func() { swarmStallTickInterval = prevStallTick })
+	// Disable periodic stall tick during test so ONLY prompt bg register/finish sync can update state.json!
+	swarmStallTickInterval = 10 * time.Minute
+
+	workDir := t.TempDir()
+	workerInTurn := make(chan struct{})
+	releaseWorker := make(chan struct{})
+
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.sessionKind == SessionKindSwarmWorker && snap.agentName == "frontend-core" {
+			close(workerInTurn)
+			select {
+			case <-releaseWorker:
+			case <-ctx.Done():
+			}
+		}
+		finishWorkerMsg(env, snap, "", "")
+	})
+	defer close(releaseWorker)
+
+	coord := h.createCoordinator("sess_coord_bg_sync")
+	ctx := context.Background()
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "frontend-core", Brief: "Run dev server and verify screens",
+	})
+	if err != nil {
+		t.Fatalf("add frontend-core: %v", err)
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+
+	select {
+	case <-workerInTurn:
+	case <-time.After(3 * time.Second):
+		t.Fatal("frontend-core did not enter Turn 1")
+	}
+
+	stPath := swarmStatePath(h.swarms.rootDir(), coord.ID)
+
+	// 1) Register a background task in bgSupervisor + sessionActor (exact production slowHook flow).
+	regReply := make(chan any, 1)
+	h.bg.inbox <- Envelope{Payload: bgRegisterMsg{
+		Kind:      "bash",
+		SessionID: workerConv,
+		Label:     "npm run dev",
+		Command:   "npm run dev",
+		StartedAt: time.Now().UnixMilli(),
+		Reply:     regReply,
+	}}
+	regRes := (<-regReply).(bgRegisterResult)
+	if regRes.Error != "" || regRes.JobID == "" {
+		t.Fatalf("bgRegisterMsg failed: %+v", regRes)
+	}
+
+	rWorker := h.sup.route(workerConv, false)
+	if rWorker.Error != "" {
+		t.Fatalf("route frontend-core: %s", rWorker.Error)
+	}
+	taskRegReply := make(chan any, 1)
+	rWorker.Inbox <- Envelope{
+		SessionID: workerConv,
+		Payload: bgTaskRegisterMsg{
+			JobID:     regRes.JobID,
+			Kind:      "bash",
+			Label:     "npm run dev",
+			Command:   "npm run dev",
+			StartedAt: time.Now().UnixMilli(),
+			Reply:     taskRegReply,
+		},
+	}
+	<-taskRegReply
+
+	// state.json MUST promptly reflect ActiveBgCount=1 WHILE frontend-core is still working!
+	h.waitFor(3*time.Second, "state.json persists activeBgCount=1 on register", func() bool {
+		st, err := loadSwarmDiskState(stPath)
+		if err != nil || st == nil || st.Members["frontend-core"] == nil {
+			return false
+		}
+		m := st.Members["frontend-core"]
+		return m.ActiveBgCount == 1 && m.ActiveBgLabel == "npm run dev"
+	})
+
+	// 2) Finish the background task via bgFinishMsg -> bgSupervisor updates activeSnap & sends bgTaskFinishMsg!
+	h.bg.inbox <- Envelope{Payload: bgFinishMsg{
+		JobID:    regRes.JobID,
+		Status:   BgStatusDone,
+		ExitCode: 0,
+	}}
+
+	// state.json MUST immediately drop ActiveBgCount back to 0 WHILE frontend-core is STILL in Turn 1!
+	h.waitFor(3*time.Second, "state.json drops activeBgCount to 0 on bg_finish", func() bool {
+		st, err := loadSwarmDiskState(stPath)
+		if err != nil || st == nil || st.Members["frontend-core"] == nil {
+			return false
+		}
+		m := st.Members["frontend-core"]
+		return m.ActiveBgCount == 0 && m.ActiveBgLabel == ""
+	})
+
+	// Confirm frontend-core is STILL working (proving sync did not rely on finishTurn or stall tick!).
+	if !h.swarms.IsSessionTurnRunning(workerConv) {
+		t.Fatal("expected frontend-core to still be actively running Turn 1 during bg_finish sync check")
+	}
+}
