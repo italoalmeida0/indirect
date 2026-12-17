@@ -136,7 +136,7 @@ func buildSearchExtractOpts(rec *SessionRecord) *searchindex.ExtractOptions {
 }
 
 func indexTurnSliceIntoSearch(eng *searchindex.Engine, rec *SessionRecord, turnIndex int, firstMsgIdx int, turnMsgs []provider.Message) {
-	if eng == nil || rec == nil || len(turnMsgs) == 0 {
+	if eng == nil || rec == nil || isChildSession(rec) || len(turnMsgs) == 0 {
 		return
 	}
 	opts := buildSearchExtractOpts(rec)
@@ -163,7 +163,7 @@ func indexColdSessionIntoSearchFenced(st *diskStore, eng *searchindex.Engine, id
 	}
 	if st.v2.HasV2Session(id) {
 		meta, err := st.readMeta(id)
-		if err != nil {
+		if err != nil || isChildSessionKind(meta.SessionKind) {
 			return
 		}
 		recMeta := recordFromMeta(meta)
@@ -239,7 +239,7 @@ func indexColdSessionIntoSearchFenced(st *diskStore, eng *searchindex.Engine, id
 
 	if st.v2.HasLegacySession(id) {
 		lines, meta, err := st.readSessionFile(id)
-		if err != nil {
+		if err != nil || isChildSessionKind(meta.SessionKind) {
 			return
 		}
 		rec := assembleRecord(lines, meta)

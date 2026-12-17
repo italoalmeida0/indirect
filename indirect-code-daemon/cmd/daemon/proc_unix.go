@@ -10,3 +10,5 @@ import (
 func setChildPgid(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
+
+func configureHiddenCmd(cmd *exec.Cmd) {}

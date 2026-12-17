@@ -1,6 +1,8 @@
 package core
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -284,10 +286,154 @@ var nonRetryablePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)unsupported scheme`),
 }
 
+// QuotaErrorKind distinguishes hard billing/quota exhaustion from transient
+// rate-limit / capacity rejections.
+type QuotaErrorKind int
+
+const (
+	QuotaKindNone QuotaErrorKind = iota
+	// QuotaKindTerminalQuota indicates non-transient quota/billing exhaustion
+	// (e.g. insufficient_quota, billing limit, HTTP 402, budget exceeded) that
+	// must not spin in exponential backoff.
+	QuotaKindTerminalQuota
+	// QuotaKindCapacityRateLimit indicates a transient 429 / overloaded /
+	// capacity rejection that may retry up to Agent.MaxRateLimitRetries when set.
+	QuotaKindCapacityRateLimit
+)
+
+// QuotaOrCapacityError wraps a provider quota, billing, or capacity/rate-limit
+// error so callers (e.g. subagents and swarm workers) can detect it via
+// errors.As and surface or park cleanly instead of spinning in backoff.
+type QuotaOrCapacityError struct {
+	Kind QuotaErrorKind
+	Err  error
+}
+
+func (e *QuotaOrCapacityError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.Kind == QuotaKindTerminalQuota {
+		return "quota or billing limit exhausted"
+	}
+	return "rate limit or capacity exceeded"
+}
+
+func (e *QuotaOrCapacityError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// IsTerminalQuota reports whether this error represents hard quota/billing
+// exhaustion that should not be retried verbatim.
+func (e *QuotaOrCapacityError) IsTerminalQuota() bool {
+	return e != nil && e.Kind == QuotaKindTerminalQuota
+}
+
+var terminalQuotaPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)insufficient_quota`),
+	regexp.MustCompile(`(?i)exceeded your current quota`),
+	regexp.MustCompile(`(?i)billing_hard_limit`),
+	regexp.MustCompile(`(?i)billing limit`),
+	regexp.MustCompile(`(?i)credit balance is too low`),
+	regexp.MustCompile(`(?i)insufficient credits`),
+	regexp.MustCompile(`(?i)out of credits`),
+	regexp.MustCompile(`(?i)payment required`),
+	regexp.MustCompile(`(?i)\bhttp 402\b`),
+	regexp.MustCompile(`(?i)\bstatus code 402\b`),
+	regexp.MustCompile(`(?i)account_budget_exceeded`),
+	regexp.MustCompile(`(?i)key_budget_exceeded`),
+	regexp.MustCompile(`(?i)plan_limit_exceeded`),
+	regexp.MustCompile(`(?i)budget[_ ]exceeded`),
+	regexp.MustCompile(`(?i)allowance[_ ]exceeded`),
+	regexp.MustCompile(`(?i)quota_exhausted`),
+}
+
+var genericQuotaExceededPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bquota[_ ]exceeded\b`),
+	regexp.MustCompile(`(?i)you have exceeded your quota`),
+}
+
+var transientRetryHintPattern = regexp.MustCompile(`(?i)(try again|retry after|per minute|per second|\brpm\b|\btpm\b|rate[_ ]limit)`)
+
+var capacityRateLimitPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bhttp 429\b`),
+	regexp.MustCompile(`(?i)\bstatus code 429\b`),
+	regexp.MustCompile(`(?i)rate_limit_error`),
+	regexp.MustCompile(`(?i)rate[_ ]limit`),
+	regexp.MustCompile(`(?i)too many requests`),
+	regexp.MustCompile(`(?i)overloaded_error`),
+	regexp.MustCompile(`(?i)\boverloaded\b`),
+	regexp.MustCompile(`(?i)\bhttp 529\b`),
+	regexp.MustCompile(`(?i)\bstatus code 529\b`),
+	regexp.MustCompile(`(?i)resource_exhausted`),
+	regexp.MustCompile(`(?i)usage limit`),
+	regexp.MustCompile(`(?i)quota[_ ]exceeded`),
+	regexp.MustCompile(`(?i)at capacity`),
+	regexp.MustCompile(`(?i)servers are busy`),
+}
+
+// ClassifyQuotaOrCapacityError inspects an upstream provider error and returns
+// a structured *QuotaOrCapacityError if it reflects quota/billing exhaustion or
+// a rate-limit/capacity rejection. Returns nil for unrelated errors.
+func ClassifyQuotaOrCapacityError(err error) *QuotaOrCapacityError {
+	if err == nil {
+		return nil
+	}
+	var existing *QuotaOrCapacityError
+	if errors.As(err, &existing) && existing != nil {
+		return existing
+	}
+	msg := strings.TrimSpace(unicodeJSONUnescaper.Replace(err.Error()))
+	if msg == "" {
+		return nil
+	}
+	for _, p := range terminalQuotaPatterns {
+		if p.MatchString(msg) {
+			return &QuotaOrCapacityError{Kind: QuotaKindTerminalQuota, Err: err}
+		}
+	}
+	if !transientRetryHintPattern.MatchString(msg) {
+		for _, p := range genericQuotaExceededPatterns {
+			if p.MatchString(msg) {
+				return &QuotaOrCapacityError{Kind: QuotaKindTerminalQuota, Err: err}
+			}
+		}
+	}
+	for _, p := range capacityRateLimitPatterns {
+		if p.MatchString(msg) {
+			return &QuotaOrCapacityError{Kind: QuotaKindCapacityRateLimit, Err: err}
+		}
+	}
+	return nil
+}
+
+// wrapQuotaOrCapacityError ensures err carries *QuotaOrCapacityError when
+// classified, without double-wrapping an existing instance.
+func wrapQuotaOrCapacityError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var existing *QuotaOrCapacityError
+	if errors.As(err, &existing) {
+		return err
+	}
+	if q := ClassifyQuotaOrCapacityError(err); q != nil {
+		return fmt.Errorf("%w", q)
+	}
+	return err
+}
+
 // isRetryableUpstream reports whether an upstream error is worth retrying
-// verbatim on the backoff schedule. Context-overflow and vision/payload
-// rejections are NEVER retried verbatim here — once agent.go's finite
-// compaction/shedding passes are exhausted, they fail fast instead of looping.
+// verbatim on the backoff schedule. Context-overflow, vision/payload, and
+// terminal quota/billing rejections are NEVER retried verbatim here — once
+// agent.go's finite compaction/shedding passes are exhausted, they fail fast
+// instead of looping.
 func isRetryableUpstream(err error) bool {
 	if err == nil {
 		return false
@@ -296,6 +442,9 @@ func isRetryableUpstream(err error) bool {
 		return false
 	}
 	if ClassifyVisionOrPayloadError(err) != nil {
+		return false
+	}
+	if q := ClassifyQuotaOrCapacityError(err); q != nil && q.IsTerminalQuota() {
 		return false
 	}
 	msg := err.Error()

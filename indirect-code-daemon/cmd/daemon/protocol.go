@@ -62,6 +62,7 @@ type approvalResponseMsg struct {
 	Always    bool
 	Decision  string // "" | "once" | "session" | "always" | "deny"
 	RuleScope string // "" | "tool" | "server" (enum only, never arbitrary pattern)
+	Feedback  string // optional user denial feedback note
 }
 
 // questionResponseMsg answers a pending question. Correlated by id.
@@ -225,6 +226,25 @@ type tickFlushMsg struct{}
 // without touching UpdatedAt.
 type markSeenMsg struct {
 	Seq int64
+}
+
+// subagentNoticeMsg delivers a settled child subagent's completion notice from
+// the durable outbox into the parent session actor.
+type subagentNoticeMsg struct {
+	NoticeID       string
+	ChildSessionID string
+	Role           string
+	Agent          string
+	Status         string
+	Text           string
+}
+
+// sessionGrantAddMsg fans a validated session-scoped PermissionRule from an
+// approved child up to its parent (and across active sibling children) so
+// matching pending approval asks auto-resolve without duplicate prompts.
+type sessionGrantAddMsg struct {
+	Rule          tools.PermissionRule
+	SourceChildID string
 }
 
 // ---- control lane (control, priority: senders wait or answer busy,

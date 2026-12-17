@@ -79,23 +79,32 @@ type workerSnapshot struct {
 	// discard&resend/fork&resend). The worker runs Continue — no duplicate
 	// user row, and the row survives even if this turn never starts.
 	seeded bool
+	// Multi-agent / subagent metadata copied from SessionRecord at turn start.
+	sessionKind     string
+	parentSessionID string
+	rootSessionID   string
+	agentRole       string
+	agentProfile    string
+	depth           int
+	forceReadOnly   bool
 }
 
 // workerEnv are the actor services the worker may call. All are
 // goroutine-safe by construction (mailbox or atomic).
 type workerEnv struct {
-	cfg      *configCell
-	store    *diskStore
-	emit     func(any)
-	inbox    chan Envelope   // actor inbox (for state-change messages)
-	done     <-chan struct{} // actor lifetime, independent of work cancellation
-	actorID  string
-	bg       *bgSupervisor
-	plugins  *pluginsActor
-	mcpSup   *mcpSupervisor
-	rootDir  string
-	hostID   func() string
-	brainDir func(sessionID string) string
+	cfg       *configCell
+	store     *diskStore
+	emit      func(any)
+	inbox     chan Envelope   // actor inbox (for state-change messages)
+	done      <-chan struct{} // actor lifetime, independent of work cancellation
+	actorID   string
+	bg        *bgSupervisor
+	subagents *subagentSupervisor
+	plugins   *pluginsActor
+	mcpSup    *mcpSupervisor
+	rootDir   string
+	hostID    func() string
+	brainDir  func(sessionID string) string
 }
 
 // snapshotTurn copies everything the worker needs. Call on-loop only:
@@ -122,8 +131,15 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		cwd:         act.rec.CWD,
 		prompt:      prompt,
 		promptMeta:  cloneJSON(meta),
-		compact:     meta["operation"] == "compact",
-		lastDate:    act.rec.LastDate, lastMode: act.rec.LastMode,
+		compact:         meta["operation"] == "compact",
+		lastDate:        act.rec.LastDate, lastMode: act.rec.LastMode,
+		sessionKind:     act.rec.SessionKind,
+		parentSessionID: act.rec.ParentSessionID,
+		rootSessionID:   act.rec.RootSessionID,
+		agentRole:       act.rec.AgentRole,
+		agentProfile:    act.rec.AgentProfile,
+		depth:           act.rec.Depth,
+		forceReadOnly:   isReadOnlySubagent(act.rec),
 	}
 	rootDir := ""
 	if act.store != nil {
@@ -131,7 +147,7 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 	}
 	env := workerEnv{
 		cfg: act.cfgRef(), store: act.store, emit: act.emit, inbox: act.inbox,
-		actorID: act.id, bg: act.bg, plugins: act.plugins, mcpSup: act.mcpSup,
+		actorID: act.id, bg: act.bg, subagents: act.subagents, plugins: act.plugins, mcpSup: act.mcpSup,
 		rootDir:  rootDir,
 		done:     act.done,
 		hostID:   func() string { return act.cfgRef().load().HostID },
@@ -398,7 +414,11 @@ func (w *turnBridge) run() error {
 		BeforeSubTool:  w.checkExploreSubTool,
 	}
 	w.exploreTool = exploreTool
-	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool)...)
+	invokeSubagentTool := &tools.InvokeSubagentTool{Host: w.env.subagents, SessionID: w.env.actorID}
+	sendMessageTool := &tools.SendMessageTool{Host: w.env.subagents, SessionID: w.env.actorID}
+	awaitSubagentsTool := &tools.AwaitSubagentsTool{Host: w.env.subagents, SessionID: w.env.actorID}
+	manageSubagentsTool := &tools.ManageSubagentsTool{Host: w.env.subagents, SessionID: w.env.actorID}
+	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool)...)
 
 	if w.env.store != nil {
 		header, err := w.env.store.readWALHeader(w.env.actorID)
@@ -420,7 +440,18 @@ func (w *turnBridge) run() error {
 	w.agent.SessionID = w.env.actorID
 	w.agent.TurnIndex = w.snap.turnIndex
 	w.agent.PersistentTurns = true
-	w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+	if isChildSessionKind(w.snap.sessionKind) {
+		w.agent.CompletionTool = ""
+		w.agent.DisableSummaryTool = true
+		w.agent.MaxRateLimitRetries = 3
+	} else {
+		w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+	}
+	if w.env.subagents != nil {
+		w.agent.CompactionExtraContext = func() string {
+			return w.env.subagents.FormatCompactionSnapshot(w.env.actorID)
+		}
+	}
 	w.agent.Reasoning = w.snap.options.Effort
 	w.agent.BeforeRequest = w.beforeRequest
 	w.agent.MaxTokens = maxOutputTokens(w.modelInfo)
@@ -504,7 +535,8 @@ func (w *turnBridge) run() error {
 		w.sendInbox(turnBalloonMsg{balloon: *b})
 	}
 	// Auto-title in background (fire-and-forget goroutine, gen-guarded).
-	if !cfg.Settings.NoAutoTitle && w.ctx.Err() == nil && turnErr == nil {
+	// Child/worker sessions keep their explicit role title and never auto-title.
+	if !cfg.Settings.NoAutoTitle && !isChildSessionKind(w.snap.sessionKind) && w.ctx.Err() == nil && turnErr == nil {
 		go w.maybeAutoTitle()
 	}
 	return turnErr
@@ -714,7 +746,12 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	system := systemPromptWithCustomizations(cfg, w.sessionCWD, rf.options, brainDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
 	w.agent.SetSystem(system)
 	w.agent.SetTools(effReg)
-	w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+	if isChildSessionKind(w.snap.sessionKind) {
+		w.agent.CompletionTool = ""
+		w.agent.DisableSummaryTool = true
+	} else {
+		w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+	}
 	return nil
 }
 
@@ -749,7 +786,7 @@ func (w *turnBridge) applySandboxSkillPolicy() {
 	if w.sandbox == nil {
 		return
 	}
-	ro := w.skillEff.ToolDecision("write") == skills.PolicyDeny && w.skillEff.ToolDecision("edit") == skills.PolicyDeny
+	ro := w.snap.forceReadOnly || (w.skillEff.ToolDecision("write") == skills.PolicyDeny && w.skillEff.ToolDecision("edit") == skills.PolicyDeny)
 	w.sandbox.SetProjectReadOnly(ro)
 	w.syncSandboxInteractivePolicy()
 	if ro || effectiveSessionJailed(w.snap.options.Access, w.snap.jailed) {
@@ -1618,7 +1655,11 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		w.currentStep = e.Step
 		payload["event"] = map[string]any{"type": "turn_start", "step": e.Step}
 	case core.EvUserMessage:
-		payload["event"] = map[string]any{"type": "user_message", "message": sanitizeMessagesForFrontend(w.snap.options.Mode, []provider.Message{e.Message})[0]}
+		modeForSanitize := w.snap.options.Mode
+		if isChildSessionKind(w.snap.sessionKind) {
+			modeForSanitize = "talk"
+		}
+		payload["event"] = map[string]any{"type": "user_message", "message": sanitizeMessagesForFrontend(modeForSanitize, []provider.Message{e.Message})[0]}
 	case core.EvAssistantMessage:
 		w.declareWait("", time.Time{}) // response arrived: provider wait over
 		payload["event"] = map[string]any{"type": "assistant_message", "message": e.Message}
@@ -1653,6 +1694,9 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 			if tname == "explore" {
 				wait = max(wait, tuneWaitProvider)
 			}
+			if tname == "await_subagents" {
+				wait = max(wait, awaitTimeout+2*tuneWatchEvery)
+			}
 			if skills.IsMCPTool(tname) {
 				wait = max(wait, w.mcpToolWaitDuration(tname, w.toolArgs[e.ID]))
 			}
@@ -1685,6 +1729,9 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		w.declareWait("", time.Time{}) // tool finished: declared wait over
 		if w.toolArgs != nil {
 			delete(w.toolArgs, e.ID)
+		}
+		if isChildSessionKind(w.snap.sessionKind) && w.env.subagents != nil {
+			w.env.subagents.OnChildToolResult(w.env.actorID, w.toolNames[e.ID], e.Result.IsError)
 		}
 		if toolName := w.toolNames[e.ID]; (toolName == "bash" || toolName == "exec_script") && !e.Result.IsError {
 			det, _ := e.Details.(map[string]any)
@@ -1737,8 +1784,16 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		if e.Name == "explore" {
 			wait = max(wait, tuneWaitProvider)
 		}
+		if e.Name == "await_subagents" {
+			// Extend wait past child's 15m approval timeout so watchdog never
+			// kills a parent waiting on a child paused for human approval.
+			wait = max(wait, awaitTimeout+2*tuneWatchEvery)
+		}
 		if skills.IsMCPTool(e.Name) {
 			wait = max(wait, w.mcpToolWaitDuration(e.Name, e.Args))
+		}
+		if isChildSessionKind(w.snap.sessionKind) && w.env.subagents != nil {
+			w.env.subagents.OnChildToolStart(w.env.actorID, e.Name, e.Args)
 		}
 		w.declareWait("tool", time.Now().Add(wait))
 		payload["event"] = map[string]any{"type": "tool_execution_start", "id": e.ID, "startedAt": e.StartedAt}

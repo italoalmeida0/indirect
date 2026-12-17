@@ -494,10 +494,14 @@ func (s *skillStore) loadErrors() []error {
 // frontend on create/configure, canonicalized at ingestion). The daemon
 // never derives the mode from the skill selection.
 func (s *skillStore) resolveSession(active map[string]skills.SessionSkill, mode string) (skills.Effective, error) {
+	return s.resolveSessionWithOpts(active, mode, skills.ResolveOptions{})
+}
+
+func (s *skillStore) resolveSessionWithOpts(active map[string]skills.SessionSkill, mode string, opts skills.ResolveOptions) (skills.Effective, error) {
 	s.mu.RLock()
 	store := s.list
 	s.mu.RUnlock()
-	return skills.Resolve(store, active, mode)
+	return skills.ResolveWithOptions(store, active, mode, opts)
 }
 
 // normalizeSessionSkills relaxes one set of session skill entries into a

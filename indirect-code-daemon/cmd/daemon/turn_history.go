@@ -302,7 +302,7 @@ func (a *sessionActor) queryHistoryBlock(q historyQuery) historyBlock {
 		block := sliceHistoryBlockForRecord(rec, 0)
 		block.Messages = cloneMessages(block.Messages)
 		block.Attachments = append([]AttachmentRef(nil), rec.Attachments...)
-		block.Mode = rec.Options.Mode
+		block.Mode = sanitizeModeForRecord(rec)
 		return block
 	}
 
@@ -323,7 +323,7 @@ func (a *sessionActor) queryHistoryBlock(q historyQuery) historyBlock {
 		}
 		block.Messages = cloneMessages(block.Messages)
 		block.Attachments = append([]AttachmentRef(nil), rec.Attachments...)
-		block.Mode = rec.Options.Mode
+		block.Mode = sanitizeModeForRecord(rec)
 		return block
 	}
 
@@ -334,7 +334,7 @@ func (a *sessionActor) queryHistoryBlock(q historyQuery) historyBlock {
 		block.Direction = "older"
 		block.Messages = cloneMessages(block.Messages)
 		block.Attachments = append([]AttachmentRef(nil), rec.Attachments...)
-		block.Mode = rec.Options.Mode
+		block.Mode = sanitizeModeForRecord(rec)
 		return block
 	}
 
@@ -456,7 +456,7 @@ func (a *sessionActor) queryHistoryBlock(q historyQuery) historyBlock {
 
 	block.Messages = cloneMessages(block.Messages)
 	block.Attachments = append([]AttachmentRef(nil), rec.Attachments...)
-	block.Mode = rec.Options.Mode
+	block.Mode = sanitizeModeForRecord(rec)
 	return block
 }
 

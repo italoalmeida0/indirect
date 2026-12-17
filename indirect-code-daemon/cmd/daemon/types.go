@@ -244,6 +244,20 @@ type SessionRecord struct {
 	SeenSeq       int64  `json:"seenSeq,omitempty"`
 	AttentionKind string `json:"attentionKind,omitempty"`
 
+	// Additive multi-agent / subagent / swarm metadata (empty = regular "main" session).
+	SessionKind     string `json:"sessionKind,omitempty"`     // "" | "main" | "subagent" | "swarm_worker"
+	ParentSessionID string `json:"parentSessionId,omitempty"` // direct parent session ID
+	RootSessionID   string `json:"rootSessionId,omitempty"`   // root user session ID
+	SwarmID         string `json:"swarmId,omitempty"`         // owning swarm ID (Phase 2)
+	AgentName       string `json:"agentName,omitempty"`       // human-readable role / worker roster name
+	AgentRole       string `json:"agentRole,omitempty"`       // "general" | "explore" | "self" | custom
+	AgentProfile    string `json:"agentProfile,omitempty"`    // resolved skill profile name
+	WorkspaceMode   string `json:"workspaceMode,omitempty"`   // "inherit" | "share" | "branch"
+	SourceCWD       string `json:"sourceCwd,omitempty"`       // original parent repo/workspace path
+	BaseRevision    string `json:"baseRevision,omitempty"`    // git HEAD commit SHA at isolation time
+	AddedBy         string `json:"addedBy,omitempty"`         // parent/coordinator actor that spawned it
+	Depth           int    `json:"depth,omitempty"`           // 0 = main, 1..2 = nested subagent
+
 	// Hot Resident Window tracking (transient in-memory state, never serialized).
 	// When HotBaseMsgIdx > 0, Messages holds global messages [HotBaseMsgIdx .. TotalMsgs)
 	// and FileBalloons holds turns >= HotBaseTurn.
@@ -316,7 +330,72 @@ type SessionSummary struct {
 	// or refreshing the list never resets the permissions UI.
 	ApprovalMode  string                 `json:"approvalMode,omitempty"`
 	SessionGrants []tools.PermissionRule `json:"sessionGrants,omitempty"`
-	AttentionSeq  int64                  `json:"attentionSeq,omitempty"`
+	AttentionSeq  int64  `json:"attentionSeq,omitempty"`
 	SeenSeq       int64  `json:"seenSeq,omitempty"`
 	AttentionKind string `json:"attentionKind,omitempty"`
+
+	// Parent rollup and optional session-kind fields for multi-agent sessions.
+	Kind            string          `json:"kind,omitempty"`
+	ParentSessionID string          `json:"parentSessionId,omitempty"`
+	SubagentCount   *SubagentRollup `json:"subagentCount,omitempty"`
+	SwarmSummary    *SwarmRollup    `json:"swarmSummary,omitempty"`
+}
+
+const (
+	SessionKindMain        = "main"
+	SessionKindSubagent    = "subagent"
+	SessionKindSwarmWorker = "swarm_worker"
+)
+
+func isChildSessionKind(kind string) bool {
+	return kind == SessionKindSubagent || kind == SessionKindSwarmWorker
+}
+
+func isChildSession(rec *SessionRecord) bool {
+	return rec != nil && isChildSessionKind(rec.SessionKind)
+}
+
+// SubagentRollup summarizes active/total/attention-needed subagents on a parent session.
+type SubagentRollup struct {
+	Running  int `json:"running"`
+	Total    int `json:"total"`
+	NeedsYou int `json:"needsYou"`
+}
+
+// SwarmRollup summarizes swarm state on a parent session (populated in Phase 2).
+type SwarmRollup struct {
+	Active   bool `json:"active"`
+	Working  int  `json:"working"`
+	Total    int  `json:"total"`
+	NeedsYou int  `json:"needsYou"`
+	Stalled  bool `json:"stalled,omitempty"`
+}
+
+// SubagentStep is one compact recent tool step shown on a SubagentInfo card.
+type SubagentStep struct {
+	Tool    string `json:"tool"`
+	Summary string `json:"summary"`
+	Status  string `json:"status"` // "running" | "done" | "error"
+}
+
+// SubagentInfo is the shared wire contract for child subagent cards, events, and hydration.
+type SubagentInfo struct {
+	SessionID          string         `json:"sessionId"`
+	ParentSessionID    string         `json:"parentSessionId"`
+	RootSessionID      string         `json:"rootSessionId"`
+	Role               string         `json:"role"`
+	Agent              string         `json:"agent"`
+	Model              string         `json:"model"`
+	WorkspaceMode      string         `json:"workspaceMode"`
+	WorkspacePath      string         `json:"workspacePath"`
+	Status             string         `json:"status"` // "running" | "waiting" | "done" | "error" | "cancelled"
+	CurrentTool        string         `json:"currentTool"`
+	RecentSteps        []SubagentStep `json:"recentSteps"`
+	StartedAt          int64          `json:"startedAt"`
+	UpdatedAt          int64          `json:"updatedAt"`
+	FinishedAt         int64          `json:"finishedAt"`
+	Summary            string         `json:"summary"`
+	Error              string         `json:"error"`
+	Depth              int            `json:"depth"`
+	HasPendingApproval bool           `json:"hasPendingApproval"`
 }

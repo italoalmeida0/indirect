@@ -46,6 +46,10 @@ type ToolResult struct {
 	// ActivateTools names previously deferred tools that become available
 	// after this result. Unknown names are ignored by the agent.
 	ActivateTools []string
+	// EndTurn, when true on a non-error tool result, instructs runLoop to end
+	// the turn cleanly AFTER all sibling tool calls in the assistant's batch
+	// have finished executing, without issuing another LLM request.
+	EndTurn bool
 	// Details is arbitrary data for UIs and logs; not sent to the LLM.
 	Details any
 }

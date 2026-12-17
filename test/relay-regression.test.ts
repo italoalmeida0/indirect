@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { shouldCompressRelayEvent, relayFrameSessionId } from "../server/routes/relay";
+import { shouldCompressRelayEvent, relayFrameSessionId, isChildRelayFrame } from "../server/routes/relay";
 
 // Regression: audit bugs 5, 64 — the compression whitelist and the push
 // session-id extraction. Both are pure (exported test seams).
@@ -15,6 +15,9 @@ describe("Bug 64 — compression whitelist matches the real frame types", () => 
     expect(shouldCompressRelayEvent({ type: "plugin_detail" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "mcp_server_detail" })).toBe(true);
     expect(shouldCompressRelayEvent({ type: "skill_detail" })).toBe(true);
+    expect(shouldCompressRelayEvent({ type: "swarm_state" })).toBe(true);
+    expect(shouldCompressRelayEvent({ type: "swarm_board_page" })).toBe(true);
+    expect(shouldCompressRelayEvent({ type: "swarm_screenshot_data" })).toBe(true);
     // file_balloon exists nowhere else in the repo (phantom type).
     expect(shouldCompressRelayEvent({ type: "file_balloon" })).toBe(false);
     // Small status and invalidation signals stay uncompressed.
@@ -47,5 +50,24 @@ describe("Bug 5 — push title reads the session id from nested session", () => 
     expect(relayFrameSessionId(null)).toBe("");
     expect(relayFrameSessionId("x")).toBe("");
     expect(relayFrameSessionId({ type: "session_data", session: {} })).toBe("");
+  });
+});
+
+describe("Subagent / swarm worker relay push suppression", () => {
+  test("identifies child and worker frames from top-level or nested session metadata", () => {
+    expect(isChildRelayFrame({ type: "session_status", sessionId: "child1", parentSessionId: "parent1", status: "idle" })).toBe(true);
+    expect(isChildRelayFrame({ type: "agent_event", sessionId: "child1", sessionKind: "subagent", event: { type: "turn_end" } })).toBe(true);
+    expect(isChildRelayFrame({ type: "session_status", sessionId: "w1", sessionKind: "swarm_worker", status: "idle" })).toBe(true);
+    expect(isChildRelayFrame({ type: "session_status", sessionId: "child1", kind: "subagent", status: "idle" })).toBe(true);
+    expect(isChildRelayFrame({ type: "session_data", session: { id: "child1", parentSessionId: "parent1" } })).toBe(true);
+    expect(isChildRelayFrame({ type: "session_data", session: { id: "w1", kind: "swarm_worker" } })).toBe(true);
+  });
+
+  test("does not suppress main session frames", () => {
+    expect(isChildRelayFrame({ type: "session_status", sessionId: "main1", status: "idle" })).toBe(false);
+    expect(isChildRelayFrame({ type: "session_status", sessionId: "main1", sessionKind: "main", status: "idle" })).toBe(false);
+    expect(isChildRelayFrame({ type: "session_data", session: { id: "main1", title: "Main" } })).toBe(false);
+    expect(isChildRelayFrame({ type: "session_data", session: { id: "main1", kind: "main" } })).toBe(false);
+    expect(isChildRelayFrame(null)).toBe(false);
   });
 });

@@ -494,14 +494,26 @@ func simulateSessionPromptWithRuntime(
 		&tools.UseSkillTool{},
 		&tools.SessionHistoryTool{},
 		&tools.ExploreTool{CWD: rec.CWD, Sandbox: sb},
+		&tools.InvokeSubagentTool{SessionID: rec.ID},
+		&tools.SendMessageTool{SessionID: rec.ID},
+		&tools.AwaitSubagentsTool{SessionID: rec.ID},
+		&tools.ManageSubagentsTool{SessionID: rec.ID},
 	}
 	masterReg := core.NewRegistry(baseTools...)
 	store := skillRegistry().allWithWorkspace(pa, rec.CWD)
-	eff, _ := skills.Resolve(store, rec.Skills, opt.Mode)
+	eff, _ := skills.ResolveWithOptions(store, rec.Skills, opt.Mode, skills.ResolveOptions{AllowInternalNever: isChildSession(rec)})
 
 	activeServers := ActiveServersForSession(mcpSup, pa, rec.CWD)
 	hasActiveMCP := len(activeServers) > 0
 	effReg := skillsRegistryWithMCP(masterReg, eff, hasActiveMCP)
+	if isChildSession(rec) {
+		delete(effReg, "summary")
+		delete(effReg, completionToolName)
+		delete(effReg, "question")
+		if rec.Depth >= maxSubagentDepth {
+			delete(effReg, "invoke_subagent")
+		}
+	}
 	_, hasRead := effReg["read"]
 	visibleSkills := skillRegistry().listVisibleSkillsWithStore(store, eff.Mode, rec.Skills)
 

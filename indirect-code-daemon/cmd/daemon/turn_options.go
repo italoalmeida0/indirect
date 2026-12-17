@@ -416,6 +416,7 @@ func modeCompletionTool(mode string) string {
 var modeExclusive = map[string][]string{
 	"agentic": {
 		"read", "write", "edit", "bash", "exec_script", "glob", "search", "inspect", "explore",
+		"invoke_subagent", "send_message", "await_subagents", "manage_subagents",
 		"summary", "bg_await", "bg_check", "bg_cancel", completionToolName,
 	},
 	"talk": {},

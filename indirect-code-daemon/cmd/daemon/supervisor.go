@@ -117,9 +117,11 @@ type sessionSupervisor struct {
 	emitFn   func(any)
 	notifyFn func(string)
 	onPurge  func(string)
-	search   *searchindex.Engine
-	plugins  *pluginsActor
-	mcpSup   *mcpSupervisor
+	search          *searchindex.Engine
+	plugins         *pluginsActor
+	mcpSup          *mcpSupervisor
+	subagents       *subagentSupervisor
+	testStartWorker func(snap workerSnapshot, env workerEnv, ctx context.Context)
 }
 
 func newSessionSupervisor(dataDir string, cfg *configCell, ws *wsActor, bg *bgSupervisor) *sessionSupervisor {
@@ -327,7 +329,12 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	prevEpoch := s.epochs[id] - 1
 	s.mu.Unlock()
 	act := newSessionActor(id, rec, st, s.emit, s.bg, s.onEvent)
-	act.search = s.searchRef()
+	if s.testStartWorker != nil {
+		act.startWorker = s.testStartWorker
+	}
+	if !isChildSession(rec) {
+		act.search = s.searchRef()
+	}
 	// Fork&resend continuation: the actor reaches OTHER session actors
 	// (the fork's actor spawns transparently on first route).
 	act.routeFn = func(other string) (chan Envelope, chan any, bool) {
@@ -339,6 +346,8 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	}
 	act.epoch = prevEpoch + 1
 	act.supCfg = s.cfg
+	act.ws = s.ws
+	act.subagents = s.subagents
 	act.plugins = s.plugins
 	act.mcpSup = s.mcpSup
 	act.convertServer = func(msg map[string]any) {
@@ -420,7 +429,8 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 		// values (env/snap); runTurnWorker never touches the actor.
 		env := workerEnv{
 			cfg: act.cfgRef(), store: act.store, emit: act.emit, inbox: act.inbox,
-			actorID: act.id, bg: act.bg, done: act.done,
+			actorID: act.id, bg: act.bg, subagents: act.subagents, plugins: act.plugins, mcpSup: act.mcpSup,
+			done:     act.done,
 			hostID:   func() string { return act.cfgRef().load().HostID },
 			brainDir: func(sid string) string { return act.store.ensureBrainDir(sid) },
 		}
@@ -880,9 +890,16 @@ func newResumeSnapshot(rec *SessionRecord, header *walHeader) *workerSnapshot {
 		promptMeta:  cloneJSON(header.PromptMeta),
 		compact:     header.PromptMeta["operation"] == "compact",
 		lastDate:    rec.LastDate, lastMode: rec.LastMode,
-		attachIDs: append([]string(nil), header.AttachmentIDs...),
-		incoming:  append([]filetrack.TrackedFile(nil), header.Incoming...),
-		resume:    opened,
+		attachIDs:       append([]string(nil), header.AttachmentIDs...),
+		incoming:        append([]filetrack.TrackedFile(nil), header.Incoming...),
+		resume:          opened,
+		sessionKind:     rec.SessionKind,
+		parentSessionID: rec.ParentSessionID,
+		rootSessionID:   rec.RootSessionID,
+		agentRole:       rec.AgentRole,
+		agentProfile:    rec.AgentProfile,
+		depth:           rec.Depth,
+		forceReadOnly:   isReadOnlySubagent(rec),
 	}
 }
 
@@ -948,6 +965,10 @@ func (s *sessionSupervisor) mirrorSummaries() ([]map[string]any, error) {
 		if err != nil || fused == nil || fused.ID != wid {
 			continue
 		}
+		if isChildSession(fused) {
+			delete(byID, wid)
+			continue
+		}
 		if walIsResumable(fused, header) {
 			if fused.Turn == nil || fused.Turn.Status != "running" {
 				fused.Turn = &TurnActivity{StartedAt: header.StartedAt, Status: "running"}
@@ -986,10 +1007,19 @@ func (s *sessionSupervisor) mirrorSummaries() ([]map[string]any, error) {
 		if r.err {
 			return nil, fmt.Errorf("session %s is busy; retry mirror pull", r.id)
 		}
+		if kind, _ := r.item["kind"].(string); isChildSessionKind(kind) {
+			delete(byID, r.id)
+			continue
+		}
 		byID[r.id] = r.item
 	}
 	out := make([]map[string]any, 0, len(byID))
-	for _, item := range byID {
+	for id, item := range byID {
+		if s.subagents != nil {
+			if rollup := s.subagents.RollupForParent(id); rollup != nil {
+				item["subagentCount"] = rollup
+			}
+		}
 		out = append(out, item)
 	}
 	return out, nil

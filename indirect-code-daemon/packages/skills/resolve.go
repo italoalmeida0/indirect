@@ -110,6 +110,15 @@ func RequirementsMet(sk Skill, satisfied map[string]bool) bool {
 	return true
 }
 
+// ResolveOptions tunes skill resolution for internal runtime contexts.
+type ResolveOptions struct {
+	// AllowInternalNever permits daemon-assigned internal profile skills
+	// (usable: "never", e.g. subagent_general, subagent_explore) when they are
+	// explicitly placed in a child/worker session's active skill map. Never
+	// enabled for user-facing main sessions and never surfaces them in Listed.
+	AllowInternalNever bool
+}
+
 // Satisfied computes the set of active skill names and provided identities
 // from the session's active skills using a bottom-up fixed point:
 // unconditional active skills activate first, then any active gated skill
@@ -117,11 +126,11 @@ func RequirementsMet(sk Skill, satisfied map[string]bool) bool {
 // mutual cycles without an active root, and stale orphan subskills when a
 // parent deactivates.
 func Satisfied(store map[string]Skill, active map[string]SessionSkill) map[string]bool {
-	satisfied, _ := resolveActiveSatisfied(store, active)
+	satisfied, _ := resolveActiveSatisfied(store, active, false)
 	return satisfied
 }
 
-func resolveActiveSatisfied(store map[string]Skill, active map[string]SessionSkill) (map[string]bool, map[string]bool) {
+func resolveActiveSatisfied(store map[string]Skill, active map[string]SessionSkill, allowInternalNever bool) (map[string]bool, map[string]bool) {
 	rawCandidates := make([]string, 0, len(active))
 	for name, s := range active {
 		if !s.Active {
@@ -131,8 +140,10 @@ func resolveActiveSatisfied(store map[string]Skill, active map[string]SessionSki
 		if !ok {
 			continue // deleted skill never breaks a session
 		}
-		if usable, err := UsableValue(sk, ""); err == nil && usable == "never" {
-			continue // base-only: invisible even to the user
+		if !allowInternalNever {
+			if usable, err := UsableValue(sk, ""); err == nil && usable == "never" {
+				continue // base-only: invisible even to the user
+			}
 		}
 		rawCandidates = append(rawCandidates, name)
 	}
@@ -197,6 +208,12 @@ func resolveActiveSatisfied(store map[string]Skill, active map[string]SessionSki
 // USER selection: it only keeps the skill out of the model's use_skill
 // listing (and the use_skill gate) in sessions of another mode.
 func Resolve(store map[string]Skill, active map[string]SessionSkill, mode string) (Effective, error) {
+	return ResolveWithOptions(store, active, mode, ResolveOptions{})
+}
+
+// ResolveWithOptions computes the effective skill state with optional internal
+// runtime flags (e.g. AllowInternalNever for child/worker sessions).
+func ResolveWithOptions(store map[string]Skill, active map[string]SessionSkill, mode string, opts ResolveOptions) (Effective, error) {
 	eff := Effective{
 		Bodies: map[string]string{},
 		Listed: map[string]bool{},
@@ -209,7 +226,7 @@ func Resolve(store map[string]Skill, active map[string]SessionSkill, mode string
 		eff.Mode = "talk"
 	}
 
-	satisfied, effectiveActive := resolveActiveSatisfied(store, active)
+	satisfied, effectiveActive := resolveActiveSatisfied(store, active, opts.AllowInternalNever)
 	eff.Satisfied = satisfied
 
 	names := make([]string, 0, len(effectiveActive))
