@@ -54,8 +54,12 @@ export interface TranscriptRenderCtx {
   subagentClock?: () => number;
   /** Opens the Child Transcript Inspector for a specific child session. */
   inspectSubagent?: (childSessionId: string) => void;
+  /** Currently inspected child session ID (when ChildTranscriptInspector is open). */
+  inspectedSubagentId?: () => string | null;
   /** Stops (or kills) a running subagent from its transcript card. */
   cancelSubagent?: (childSessionId: string, opts?: { kill?: boolean }) => Promise<boolean> | void;
+  /** Loaded gateway models for consistent human model badge display. */
+  models?: () => import("../context").GatewayModel[];
   /** Live Swarm snapshot of the active session (Phase 2 Swarm mode). */
   swarmState?: () => import("../types").SwarmStateSnapshot | null;
   /** Opens the Swarm panel on the requested tab. */

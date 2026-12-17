@@ -719,7 +719,7 @@ button.rc-status-pill {
   :is(.rc-inspector, .rc-inventory-form, .rc-mode-picker) :is(.ui-icon-button, .ui-switch, .ui-button, .ui-tab),
   .rc-inventory .ui-tab,
   .rc-inventory-form :is(input:not([type="checkbox"]), select, [aria-label="Browse skill icons"], [aria-haspopup="menu"]),
-  .rc-mode-picker button {
+  .rc-mode-picker button:not(.rc-skill-usable-pill) {
     min-height: 40px;
   }
   .rc-inventory-form .ui-segmented-sm {

@@ -327,9 +327,11 @@ export function TranscriptView() {
           subagents: sub.activeSubagents,
           subagentClock: sub.clock,
           inspectSubagent: (childSid: string) => sub.inspector.inspect(childSid),
+          inspectedSubagentId: () => (swarm?.paneOpen() ? null : sub.inspector.inspectedSessionId()),
           cancelSubagent: (childSid: string, opts?: { kill?: boolean }) => sub.cancelSubagent(childSid, opts),
         }
       : {}),
+    models: c.models,
     ...(swarm
       ? {
           swarmState: swarm.activeSwarm,

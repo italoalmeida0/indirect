@@ -55,6 +55,43 @@
   min-height: 1.625rem;
 }
 
+/* Active inspecting state on the subagent card currently open in ChildTranscriptInspector. */
+[data-tool-body="invoke_subagent"]:has([data-subagent-inspecting="true"]) {
+  border-color: color-mix(in oklab, var(--accent) 48%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent) 18%, transparent);
+}
+
+.rc-subagent-card[data-subagent-inspecting="true"] > .rc-subagent-card-header {
+  background: color-mix(in oklab, var(--accent) 7%, var(--surface-subtle));
+}
+
+.rc-subagent-inspect-active {
+  border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.rc-subagent-inspect-active:hover {
+  border-color: color-mix(in oklab, var(--accent) 65%, var(--border));
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+}
+
+/* Smooth edge fade masks on the horizontally scrollable sibling switcher strip. */
+.rc-agent-switcher-scroll[data-fade-right="true"]:not([data-fade-left="true"]) {
+  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
+}
+
+.rc-agent-switcher-scroll[data-fade-left="true"]:not([data-fade-right="true"]) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 22px, black 100%);
+  mask-image: linear-gradient(to right, transparent 0, black 22px, black 100%);
+}
+
+.rc-agent-switcher-scroll[data-fade-left="true"][data-fade-right="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 20px, black calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, black 20px, black calc(100% - 28px), transparent 100%);
+}
+
 /* Subagent tool card inside transcript: keep ConfirmButton morph bounded inside card width. */
 .rc-subagent-card [data-confirm-phase="confirm"],
 .rc-agent-header [data-confirm-phase="confirm"] {
@@ -99,24 +136,27 @@
     inset: -8px -6px;
   }
 
+  .rc-inspector .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab]),
   .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab]),
   .rc-subagent-card :is(.ui-button, .ui-icon-button),
   [data-action="approval-inspect"],
   [data-action="approval-toggle-note"] {
     position: relative;
-    min-height: 32px;
+    min-height: 30px;
   }
 
+  .rc-inspector .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab])::after,
   .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab])::after,
   .rc-subagent-card :is(.ui-button, .ui-icon-button)::after,
   [data-action="approval-inspect"]::after,
   [data-action="approval-toggle-note"]::after {
     content: "";
     position: absolute;
-    inset: -6px -4px;
+    inset: -7px -4px;
   }
 
+  .rc-inspector .rc-agent-inspector-inner .ui-icon-button,
   .rc-agent-inspector-inner .ui-icon-button {
-    min-width: 32px;
+    min-width: 30px;
   }
 }

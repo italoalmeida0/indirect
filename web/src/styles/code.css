@@ -724,6 +724,17 @@ html.mobile .rc-mode-trigger-pill:active,
     height: 44px;
     transform: translateY(-50%);
   }
+  /* Keep activation policy pill (Ask/Auto/Manual) compact visually while preserving a 44px touch hit area. */
+  .rc-mode-picker .rc-skill-usable-pill {
+    position: relative;
+    height: 1.5rem;
+    min-height: 1.5rem;
+  }
+  .rc-mode-picker .rc-skill-usable-pill::after {
+    content: "";
+    position: absolute;
+    inset: -10px -6px;
+  }
 }
 .rc-markdown blockquote {
   margin: 0 0 0.65rem; padding: 0.25rem 0.75rem;

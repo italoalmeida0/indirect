@@ -27,7 +27,15 @@ function LightboxFrame(props: {
       <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface px-3 py-1.5 text-2xs">
         <div class="flex items-center gap-1.5 min-w-0">
           <Show when={props.label}>
-            <span class="rounded-inner border border-border bg-surface-muted px-1.5 py-px font-medium text-fg shrink-0">
+            <span
+              class={`rounded-inner border px-1.5 py-px font-medium shrink-0 ${
+                props.label === "Selected"
+                  ? "border-accent/40 bg-accent-subtle text-accent"
+                  : props.label === "Before"
+                    ? "border-info/40 bg-info-subtle text-info"
+                    : "border-border bg-surface-muted text-fg"
+              }`}
+            >
               {props.label}
             </span>
           </Show>
@@ -195,7 +203,7 @@ export function SwarmLightbox() {
               onClick={() => step(-1)}
               class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
             >
-              <Iconify icon="lucide:chevron-left" size={13} class="shrink-0" />
+              <Iconify icon="lucide:chevron-left" size={14} strokeWidth={1.75} class="shrink-0 text-fg-muted" />
               <span class="ui-button-label">Prev</span>
             </button>
             <button
@@ -209,7 +217,7 @@ export function SwarmLightbox() {
               class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
             >
               <span class="ui-button-label">Next</span>
-              <Iconify icon="lucide:chevron-right" size={13} class="shrink-0" />
+              <Iconify icon="lucide:chevron-right" size={14} strokeWidth={1.75} class="shrink-0 text-fg-muted" />
             </button>
           </div>
           <Show when={screenshots().length >= 2}>
@@ -265,49 +273,64 @@ export function SwarmLightbox() {
                 const isSelected = () => idx() === activeIdx();
                 const isCompared = () => compareMode() && idx() === compareIdx();
                 return (
-                  <button
-                    type="button"
-                    ref={press}
-                    data-lightbox-thumb={idx()}
-                    onClick={() => {
-                      if (compareMode() && idx() !== activeIdx() && isSelected() === false) {
-                        // In compare mode, shift-click sets compare frame; plain click focuses primary
-                      }
-                      swarm.openLightbox(idx());
-                    }}
-                    onContextMenu={(e) => {
-                      if (compareMode() && idx() !== activeIdx()) {
-                        e.preventDefault();
-                        setCompareIdx(idx());
-                      }
-                    }}
-                    data-rc-tip={`${shot.agent} · #${shot.seq}${shot.caption ? ` — ${shot.caption}` : ""}`}
-                    class={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs shrink-0 transition-colors cursor-pointer ${
+                  <div
+                    data-lightbox-pill-role={isSelected() ? "selected" : isCompared() ? "before" : "idle"}
+                    class={`group/pill inline-flex items-center rounded-lg border text-2xs shrink-0 transition-colors ${
                       isSelected()
                         ? "border-accent bg-accent-subtle text-fg font-medium"
                         : isCompared()
-                          ? "border-border-strong bg-surface-muted text-fg"
-                          : "border-border bg-surface text-fg-secondary hover:bg-surface-muted"
+                          ? "border-info/55 bg-info-subtle/60 text-fg font-medium"
+                          : "border-border bg-surface text-fg-secondary hover:border-border-strong hover:bg-surface-muted"
                     }`}
                   >
-                    <span class="font-mono tabular-nums">#{shot.seq}</span>
-                    <span class="truncate max-w-28">{shot.caption || shot.agent}</span>
+                    <button
+                      type="button"
+                      ref={press}
+                      data-lightbox-thumb={idx()}
+                      onClick={() => swarm.openLightbox(idx())}
+                      onContextMenu={(e) => {
+                        if (compareMode() && idx() !== activeIdx()) {
+                          e.preventDefault();
+                          setCompareIdx(idx());
+                        }
+                      }}
+                      data-rc-tip={`${shot.agent} · #${shot.seq}${shot.caption ? ` — ${shot.caption}` : ""}`}
+                      class="inline-flex items-center gap-1.5 px-2.5 py-1 cursor-pointer min-w-0"
+                    >
+                      <span class="font-mono tabular-nums shrink-0">#{shot.seq}</span>
+                      <span class="truncate max-w-52">{shot.caption || shot.agent}</span>
+                      <Show when={compareMode() && isSelected()}>
+                        <span
+                          data-lightbox-selected-badge
+                          class="rounded-inner bg-accent/15 px-1 py-px text-2xs font-medium text-accent shrink-0"
+                        >
+                          Selected
+                        </span>
+                      </Show>
+                      <Show when={compareMode() && isCompared()}>
+                        <span
+                          data-lightbox-before-badge
+                          class="rounded-inner bg-info/15 px-1 py-px text-2xs font-medium text-info shrink-0"
+                        >
+                          Before
+                        </span>
+                      </Show>
+                    </button>
                     <Show when={compareMode() && !isSelected() && !isCompared()}>
-                      <span
-                        role="button"
-                        tabIndex={-1}
+                      <button
+                        type="button"
                         data-lightbox-set-compare={idx()}
                         data-rc-tip="Compare with this frame"
                         onClick={(e) => {
                           e.stopPropagation();
                           setCompareIdx(idx());
                         }}
-                        class="ml-0.5 rounded-inner border border-border-subtle bg-surface-subtle px-1 py-px text-2xs text-fg-muted hover:text-fg"
+                        class="rc-lightbox-compare-hover rounded-inner border border-border-subtle bg-surface-subtle text-2xs text-fg-secondary hover:border-border-strong hover:text-fg cursor-pointer"
                       >
-                        vs
-                      </span>
+                        Compare
+                      </button>
                     </Show>
-                  </button>
+                  </div>
                 );
               }}
             </For>

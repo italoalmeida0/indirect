@@ -23,6 +23,8 @@ const {
   hexAxialSpiral,
   isSwarmToolName,
   memberDeliveredDone,
+  memberInitials,
+  parseBoardMessageBody,
   parsePostMessageView,
   parseReadBoardView,
   parseSwarmHref,
@@ -266,6 +268,28 @@ describe("Swarm tool registration, parsers & TarnavMarkdown swarm: links", () =>
     expect(classifyBoardMessage({ seq: 4, agent: "c", kind: "control", text: "", time: "" })).toBe("control");
     expect(authorToneVar("coordinator")).toBe("--accent");
     expect(authorToneVar("ui-author")).toBe(authorToneVar("ui-author"));
+
+    expect(memberInitials("ui-author")).toBe("UA");
+    expect(memberInitials("ui-helper")).toBe("UH");
+    expect(memberInitials("api-author")).toBe("AA");
+    expect(memberInitials("legacy-migrator")).toBe("LM");
+    expect(memberInitials("verifier")).toBe("VE");
+
+    const parsedDone = parseBoardMessageBody(
+      "@ui-author [done] Verified tokens. Screenshot: C:/work/shots/board.png | Filtered board stream",
+      "done",
+    );
+    expect(parsedDone.text).toBe("@ui-author Verified tokens.");
+    expect(parsedDone.screenshots).toEqual([
+      { path: "C:/work/shots/board.png", caption: "Filtered board stream" },
+    ]);
+
+    const parsedStall = parseBoardMessageBody(
+      "@coordinator [stall] api-author hit 429 on #5; switch model.",
+      "stall",
+    );
+    expect(parsedStall.text).toBe("@coordinator api-author hit 429 on #5; switch model.");
+    expect(parsedStall.screenshots).toEqual([]);
   });
 });
 
@@ -337,12 +361,15 @@ describe("Deterministic Hive & Mentions graph replay computation", () => {
     const atSeq4 = buildGraphSnapshotAtSeq(snap, 4);
     expect(atSeq4.mentionEdges.some((e) => e.from === "api-author" && e.to === "verifier" && e.isLatest)).toBe(true);
     expect(atSeq4.hiveWaitArrows.some((a) => a.fromCellId === "th-api" && a.toCellId === "th-qa")).toBe(true);
+    // Coordinator replay status is Waiting/Working — never "review"
+    expect(atSeq4.mentionNodes.find((n) => n.name === "coordinator")?.status).toBe("waiting");
 
-    // At Seq 5 (live): verifier answered with [done], wait arrow clears, verifier cell is done
+    // At Seq 5 (live): verifier answered with [done], wait arrow clears, verifier cell is done, replay preview strips [done]
     const atSeq5 = buildGraphSnapshotAtSeq(snap, 5);
     expect(atSeq5.isLive).toBe(true);
     expect(atSeq5.hiveWaitArrows.some((a) => a.fromCellId === "th-api" && a.toCellId === "th-qa")).toBe(false);
     expect(atSeq5.hiveCells.find((c) => c.id === "th-qa")?.status).toBe("done");
+    expect(atSeq5.latestMessage?.preview).not.toContain("[done]");
   });
 });
 

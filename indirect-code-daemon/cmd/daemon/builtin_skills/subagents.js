@@ -7,7 +7,7 @@ export default {
   usable: "ask",
   provides: ["subagents"],
   description:
-    "Activate when a task benefits from parallel or isolated multi-agent delegation: investigating multiple subsystems at once, implementing independent changes in isolated git worktrees, or delegating noisy research/verification so the main conversation stays focused.",
+    "Delegate parallel or isolated work to child subagents with live inspection.",
   permissions: {
     invoke_subagent: "yolo",
     send_message: "yolo",

@@ -1,5 +1,93 @@
 import type { SubagentInfo, SubagentStatus, SubagentStep, SubagentWorkspaceMode } from "../types";
 
+export interface ModelCatalogRef {
+  id: string;
+  name?: string;
+  upstreamModel?: string;
+}
+
+const MODEL_WORD_CAPS: Record<string, string> = {
+  claude: "Claude",
+  opus: "Opus",
+  sonnet: "Sonnet",
+  haiku: "Haiku",
+  gemini: "Gemini",
+  pro: "Pro",
+  flash: "Flash",
+  lite: "Lite",
+  ultra: "Ultra",
+  mini: "Mini",
+  nano: "Nano",
+  turbo: "Turbo",
+  preview: "Preview",
+  thinking: "Thinking",
+  codex: "Codex",
+  gpt: "GPT",
+  deepseek: "DeepSeek",
+  qwen: "Qwen",
+  llama: "Llama",
+  mistral: "Mistral",
+  grok: "Grok",
+};
+
+/**
+ * Formats a model ID consistently into a clean human-readable display name across
+ * Subagent cards, Subagent Inspector, and Swarm Worker Inspector.
+ */
+export function formatModelDisplayName(
+  model?: string,
+  displayName?: string,
+  catalog?: readonly ModelCatalogRef[],
+): string {
+  if (displayName && displayName.trim()) return displayName.trim();
+  const raw = (model || "").trim();
+  if (!raw) return "";
+  const tail = raw.split("/").pop() || raw;
+  const rawLower = raw.toLowerCase();
+  const tailLower = tail.toLowerCase();
+  if (catalog && catalog.length > 0) {
+    const match = catalog.find((m) => {
+      const mId = (m.id || "").trim().toLowerCase();
+      const mUp = (m.upstreamModel || "").trim().toLowerCase();
+      const mTail = mId.split("/").pop() || mId;
+      return mId === rawLower || mUp === rawLower || mTail === tailLower || mUp === tailLower;
+    });
+    if (match?.name?.trim()) return match.name.trim();
+  }
+  if (/\s/.test(tail)) return tail;
+  const gptMatch = /^gpt-([0-9][a-z0-9.]*)(?:-(.+))?$/i.exec(tail);
+  if (gptMatch) {
+    const rest = gptMatch[2]
+      ? " " +
+        gptMatch[2]
+          .split("-")
+          .filter(Boolean)
+          .map((p) => MODEL_WORD_CAPS[p.toLowerCase()] ?? p)
+          .join(" ")
+      : "";
+    return `GPT-${gptMatch[1]}${rest}`;
+  }
+  const parts = tail.split("-").filter(Boolean);
+  if (parts.length >= 2 && MODEL_WORD_CAPS[parts[0]!.toLowerCase()]) {
+    const out: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const cur = parts[i]!;
+      const next = parts[i + 1];
+      if (/^\d{1,2}$/.test(cur) && next && /^\d{1,2}$/.test(next)) {
+        out.push(`${cur}.${next}`);
+        i++;
+        continue;
+      }
+      if (i === parts.length - 1 && /^\d{8}$/.test(cur) && out.length >= 2) {
+        continue;
+      }
+      out.push(MODEL_WORD_CAPS[cur.toLowerCase()] ?? cur);
+    }
+    return out.join(" ");
+  }
+  return tail;
+}
+
 export const SUBAGENT_TOOL_NAMES = [
   "invoke_subagent",
   "send_message",

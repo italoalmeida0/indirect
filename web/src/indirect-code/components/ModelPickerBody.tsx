@@ -204,6 +204,7 @@ export function ModelPickerBody(props: {
   onRefresh: () => void | Promise<void>;
   onBackToEffort?: () => void;
   autoFocus?: boolean;
+  listMaxHeightClass?: string;
 }) {
   const [selectedProvider, setSelectedProvider] = createSignal<string>("all");
   const [highlightedId, setHighlightedId] = createSignal<string | null>(null);
@@ -659,7 +660,7 @@ export function ModelPickerBody(props: {
         </div>
       </Show>
 
-      <div ref={listRef} class="max-h-60 overflow-y-auto overflow-x-hidden overscroll-contain pt-1 pb-0.5">
+      <div ref={listRef} class={`${props.listMaxHeightClass || "max-h-60"} overflow-y-auto overflow-x-hidden overscroll-contain pt-1 pb-0.5`}>
         <div class="flex flex-col space-y-0.5">
           <For
             each={groups()}

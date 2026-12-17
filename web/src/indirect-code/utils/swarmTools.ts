@@ -5,6 +5,7 @@ import type {
   SwarmStateSnapshot,
   SwarmWorkspaceMode,
 } from "../types";
+import { formatModelDisplayName, type ModelCatalogRef } from "./subagentTools";
 
 function toFiniteInt(v: unknown, fallback = 0): number {
   const n = Number(v);
@@ -130,6 +131,75 @@ export function classifyBoardMessage(msg: SwarmBoardMessage): ClassifiedBoardKin
   return "post";
 }
 
+export interface ParsedBoardScreenshot {
+  path: string;
+  caption: string;
+}
+
+export interface ParsedBoardBody {
+  text: string;
+  screenshots: ParsedBoardScreenshot[];
+}
+
+const SCREENSHOT_DIRECTIVE_RE = /(?:^|\s)Screenshot:\s*([^\r\n|]+?)(?:\s*\|\s*([^\r\n]+?))?\s*$/i;
+
+/**
+ * Parses and strips `Screenshot: <path> | <caption>` directives plus promoted
+ * `[done]` / `[stall]` protocol prefixes so Swarm Board cards and Graph replay
+ * footers display clean prose with interactive attachment chips.
+ */
+export function parseBoardMessageBody(
+  rawText: string,
+  kind: ClassifiedBoardKind,
+): ParsedBoardBody {
+  const screenshots: ParsedBoardScreenshot[] = [];
+  const keptLines: string[] = [];
+
+  for (const rawLine of (rawText || "").split(/\r?\n/)) {
+    const match = SCREENSHOT_DIRECTIVE_RE.exec(rawLine);
+    if (match) {
+      const shotPath = (match[1] || "").trim();
+      const shotCaption = (match[2] || "").trim();
+      if (shotPath) {
+        screenshots.push({ path: shotPath, caption: shotCaption });
+      }
+      const before = rawLine.slice(0, match.index).trimEnd();
+      if (before.trim()) {
+        keptLines.push(before);
+      }
+    } else {
+      keptLines.push(rawLine);
+    }
+  }
+
+  let cleaned = keptLines.join("\n");
+  if (kind === "done") {
+    cleaned = cleaned.replace(/(^|\s)\[done\](?=\s|$|[.,:;!?)])/i, "$1");
+  } else if (kind === "stall") {
+    cleaned = cleaned.replace(/(^|\s)\[stall\](?=\s|$|[.,:;!?)])/i, "$1");
+  }
+
+  cleaned = cleaned
+    .split("\n")
+    .map((ln) => ln.replace(/[ \t]{2,}/g, " ").trim())
+    .filter((ln, idx, arr) => ln.length > 0 || (idx > 0 && idx < arr.length - 1))
+    .join("\n")
+    .trim();
+
+  return { text: cleaned, screenshots };
+}
+
+/** Computes crisp 2-letter word-initial avatars (`ui-author` -> `UA`, `legacy-migrator` -> `LM`). */
+export function memberInitials(name: string): string {
+  const clean = (name || "").trim();
+  if (!clean) return "??";
+  const parts = clean.split(/[-_\s]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]![0]!}${parts[1]![0]!}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
 export function formatBoardTimestamp(iso: string): string {
   if (!iso) return "";
   const parsed = Date.parse(iso);
@@ -207,11 +277,13 @@ export function swarmWorkspaceMeta(mode: SwarmWorkspaceMode | undefined): {
   return { label: "inherit", icon: "lucide:folder", tipPrefix: "Shared workspace" };
 }
 
-export function shortModelLabel(model: string, displayName?: string): string {
-  if (displayName && displayName.trim()) return displayName.trim();
-  const clean = (model || "").trim();
-  if (!clean) return "Default model";
-  return clean.split("/").pop() || clean;
+export function shortModelLabel(
+  model: string,
+  displayName?: string,
+  catalog?: readonly ModelCatalogRef[],
+): string {
+  const formatted = formatModelDisplayName(model, displayName, catalog);
+  return formatted || "Default model";
 }
 
 export function memberDeliveredDone(
@@ -228,7 +300,7 @@ export function memberDeliveredDone(
   return false;
 }
 
-export type DerivedWorkstreamStatus = "active" | "review" | "blocked" | "done" | "stopped";
+export type DerivedWorkstreamStatus = "active" | "waiting" | "review" | "blocked" | "done" | "stopped";
 
 export interface DerivedWorkerOutcome {
   name: string;
@@ -246,6 +318,7 @@ export interface DerivedSwarmThread {
   workers: DerivedWorkerOutcome[];
   doneCount: number;
   stoppedCount: number;
+  blockedCount: number;
   totalCount: number;
   latestSeq?: number;
 }
@@ -378,6 +451,7 @@ export function deriveSwarmProgress(swarm: SwarmStateSnapshot): DerivedSwarmProg
       }
       const doneCount = thWorkers.filter((w) => w.outcome === "done").length;
       const stoppedCount = thWorkers.filter((w) => w.outcome === "stopped").length;
+      const blockedCount = thWorkers.filter((w) => w.outcome === "blocked").length;
       const latestSeq = thWorkers.reduce<number | undefined>(
         (max, w) => (w.latestSeq && (!max || w.latestSeq > max) ? w.latestSeq : max),
         undefined,
@@ -390,6 +464,7 @@ export function deriveSwarmProgress(swarm: SwarmStateSnapshot): DerivedSwarmProg
         workers: thWorkers,
         doneCount,
         stoppedCount,
+        blockedCount,
         totalCount: thWorkers.length,
         ...(latestSeq ? { latestSeq } : {}),
       });
@@ -402,6 +477,7 @@ export function deriveSwarmProgress(swarm: SwarmStateSnapshot): DerivedSwarmProg
     if (unassigned.length > 0) {
       const doneCount = unassigned.filter((w) => w.outcome === "done").length;
       const stoppedCount = unassigned.filter((w) => w.outcome === "stopped").length;
+      const blockedCount = unassigned.filter((w) => w.outcome === "blocked").length;
       const latestSeq = unassigned.reduce<number | undefined>(
         (max, w) => (w.latestSeq && (!max || w.latestSeq > max) ? w.latestSeq : max),
         undefined,
@@ -413,6 +489,7 @@ export function deriveSwarmProgress(swarm: SwarmStateSnapshot): DerivedSwarmProg
         workers: unassigned,
         doneCount,
         stoppedCount,
+        blockedCount,
         totalCount: unassigned.length,
         ...(latestSeq ? { latestSeq } : {}),
       });
@@ -437,6 +514,7 @@ export function deriveSwarmProgress(swarm: SwarmStateSnapshot): DerivedSwarmProg
       const outcomes = family.map((m) => ensureWorkerOutcome(m.name));
       const doneCount = outcomes.filter((w) => w.outcome === "done").length;
       const stoppedCount = outcomes.filter((w) => w.outcome === "stopped").length;
+      const blockedCount = outcomes.filter((w) => w.outcome === "blocked").length;
       const latestSeq = outcomes.reduce<number | undefined>(
         (max, w) => (w.latestSeq && (!max || w.latestSeq > max) ? w.latestSeq : max),
         undefined,
@@ -449,6 +527,7 @@ export function deriveSwarmProgress(swarm: SwarmStateSnapshot): DerivedSwarmProg
         workers: outcomes,
         doneCount,
         stoppedCount,
+        blockedCount,
         totalCount: outcomes.length,
         ...(latestSeq ? { latestSeq } : {}),
       });
@@ -560,6 +639,7 @@ export interface HiveCellNode {
   completionRatio: number;
   doneCount: number;
   stoppedCount: number;
+  blockedCount: number;
   totalCount: number;
   workers: HiveCellWorkerMarker[];
   latestSeq?: number;
@@ -776,15 +856,19 @@ export function buildGraphSnapshotAtSeq(
   const workerToCellId = new Map<string, string>();
   workerToCellId.set("coordinator", "coordinator");
 
-  const coordMember = memberByLower.get("coordinator");
+  const slicedCoord = slicedSnapshot.members.find((m) => m.name.toLowerCase() === "coordinator");
+  const coordActiveAtReplay =
+    !isLive &&
+    (latestMsg?.agent.toLowerCase() === "coordinator" ||
+      latestTargets.some((t) => t.toLowerCase() === "coordinator"));
   const coordStatus: DerivedWorkstreamStatus =
-    swarm.phase === "closed" && isLive
+    isLive && swarm.phase === "closed"
       ? "done"
-      : isLive && swarm.stallBanner && !swarm.stallBanner.resolved
+      : slicedSnapshot.stallBanner && !slicedSnapshot.stallBanner.resolved
         ? "blocked"
-        : coordMember?.runState === "working"
+        : slicedCoord?.runState === "working" || coordActiveAtReplay
           ? "active"
-          : "review";
+          : "waiting";
 
   hiveCells.push({
     id: "coordinator",
@@ -799,6 +883,7 @@ export function buildGraphSnapshotAtSeq(
     completionRatio: progress.totalCount > 0 ? progress.doneCount / progress.totalCount : progress.percent / 100,
     doneCount: progress.doneCount,
     stoppedCount: progress.stoppedCount,
+    blockedCount: progress.blockedCount,
     totalCount: progress.totalCount,
     workers: [
       {
@@ -840,6 +925,7 @@ export function buildGraphSnapshotAtSeq(
       completionRatio: ratio,
       doneCount: th.doneCount,
       stoppedCount: th.stoppedCount,
+      blockedCount: th.blockedCount,
       totalCount: th.totalCount,
       workers: cellWorkers,
       ...(th.latestSeq ? { latestSeq: th.latestSeq } : {}),
@@ -895,7 +981,7 @@ export function buildGraphSnapshotAtSeq(
     isLatestTarget: latestTargetsLower.has("coordinator"),
   });
 
-  const ringRadius = workerNodeNames.length <= 4 ? 118 : workerNodeNames.length <= 7 ? 136 : 154;
+  const ringRadius = workerNodeNames.length <= 4 ? 124 : workerNodeNames.length <= 7 ? 142 : 160;
   for (let i = 0; i < workerNodeNames.length; i++) {
     const name = workerNodeNames[i]!;
     const lower = name.toLowerCase();
@@ -926,15 +1012,23 @@ export function buildGraphSnapshotAtSeq(
     mentionNodes,
     mentionEdges: Array.from(edgeMap.values()).sort((a, b) => b.weight - a.weight || b.lastSeq - a.lastSeq),
     ...(latestMsg
-      ? {
-          latestMessage: {
-            seq: latestMsg.seq,
-            agent: latestMsg.agent,
-            kind: classifyBoardMessage(latestMsg),
-            preview: latestMsg.text.replace(/\s+/g, " ").trim().slice(0, 110),
-            targets: latestTargets,
-          },
-        }
+      ? (() => {
+          const latestKind = classifyBoardMessage(latestMsg);
+          const parsed = parseBoardMessageBody(latestMsg.text, latestKind);
+          const cleanPreview =
+            parsed.text.replace(/\s+/g, " ").trim() ||
+            parsed.screenshots[0]?.caption ||
+            "Shared screenshot";
+          return {
+            latestMessage: {
+              seq: latestMsg.seq,
+              agent: latestMsg.agent,
+              kind: latestKind,
+              preview: cleanPreview.slice(0, 110),
+              targets: latestTargets,
+            },
+          };
+        })()
       : {}),
   };
 }

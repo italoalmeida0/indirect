@@ -4,9 +4,10 @@ import { Badge } from "../../../ds/components/controls";
 import { ConfirmButton, Drawer } from "../../../ds/components/overlay";
 import { Tabs } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
-import { HostCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
+import { ComposerCtx, HostCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { SwarmMember, SwarmTab } from "../../types";
-import { shortModelLabel, swarmMemberStatusMeta, swarmWorkspaceMeta } from "../../utils/swarmTools";
+import { formatModelDisplayName } from "../../utils/subagentTools";
+import { swarmMemberStatusMeta, swarmWorkspaceMeta } from "../../utils/swarmTools";
 import { ChildInspectorTranscriptBody } from "../agents/ChildTranscriptInspector";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 import { SwarmBoardTab } from "./SwarmBoardTab";
@@ -57,10 +58,13 @@ function createMediaFlag(query: string, fallback = false): () => boolean {
 
 function SwarmMemberDrilldown(props: {
   member: SwarmMember;
+  isOverlay: boolean;
   onBack: () => void;
+  onClosePane: () => void;
 }) {
   const swarm = useContext(SwarmCtx);
   const sub = useContext(SubagentsCtx);
+  const composer = useContext(ComposerCtx);
   const host = useContext(HostCtx);
   const ui = useContext(UICtx);
   const [steerText, setSteerText] = createSignal("");
@@ -78,6 +82,29 @@ function SwarmMemberDrilldown(props: {
     statusMeta().effectiveState === "working" || statusMeta().effectiveState === "waiting";
   const canKill = () =>
     props.member.role === "worker" && !props.member.killed;
+
+  const formattedModel = () =>
+    formatModelDisplayName(
+      props.member.model,
+      props.member.modelDisplayName,
+      composer?.models?.(),
+    );
+
+  const pendingApprovalForMember = createMemo(() => {
+    if (!sub) return undefined;
+    const cid = props.member.conversationId;
+    const lower = props.member.name.toLowerCase();
+    return sub
+      .pendingChildApprovals()
+      .find(
+        (p) =>
+          (cid && p.sessionId === cid) ||
+          (p.agentName && p.agentName.toLowerCase() === lower),
+      );
+  });
+
+  const needsApproval = () =>
+    Boolean(pendingApprovalForMember() || (!props.member.killed && props.member.hasPendingApproval));
 
   const submitSteer = async (e: Event) => {
     e.preventDefault();
@@ -146,6 +173,17 @@ function SwarmMemberDrilldown(props: {
               onConfirm={() => swarm?.killMember(props.member.name)}
             />
           </Show>
+          <button
+            type="button"
+            ref={press}
+            data-swarm-pane-close
+            data-rc-tip="Close Swarm panel"
+            aria-label="Close Swarm panel"
+            onClick={() => props.onClosePane()}
+            class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
+          >
+            <Iconify icon={props.isOverlay ? "lucide:x" : "lucide:panel-right-close"} size={14} />
+          </button>
         </div>
 
         {/* Metadata chips */}
@@ -161,9 +199,26 @@ function SwarmMemberDrilldown(props: {
             </Show>
             <span>{statusMeta().label}</span>
           </span>
-          <Show when={props.member.model}>
-            <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-0.5 font-mono text-fg-muted truncate max-w-44">
-              {shortModelLabel(props.member.model, props.member.modelDisplayName)}
+          <Show when={needsApproval()}>
+            <span
+              data-swarm-drill-approval-badge
+              class="inline-flex items-center gap-1 rounded-inner border border-warning/35 bg-warning-subtle/70 px-1.5 py-0.5 font-medium text-warning shrink-0"
+            >
+              <UnreadDot size="sm" tone="warning" />
+              <span>Approval</span>
+            </span>
+          </Show>
+          <Show when={formattedModel()}>
+            <span
+              data-swarm-drill-model
+              data-rc-tip={
+                props.member.model && formattedModel() !== props.member.model
+                  ? props.member.model
+                  : undefined
+              }
+              class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-0.5 text-fg-secondary truncate max-w-44"
+            >
+              {formattedModel()}
             </span>
           </Show>
           <span
@@ -179,6 +234,45 @@ function SwarmMemberDrilldown(props: {
           </span>
         </div>
       </div>
+
+      {/* Pending approval alert for this worker (matches ChildTranscriptInspector) */}
+      <Show when={needsApproval()}>
+        <div
+          data-swarm-drill-approval-banner
+          class="shrink-0 border-b border-border-subtle bg-surface px-3.5 py-2 flex items-center gap-2 text-xs"
+        >
+          <UnreadDot size="sm" tone="warning" />
+          <span class="text-fg-secondary min-w-0 flex-1 truncate">
+            <Show
+              when={pendingApprovalForMember()}
+              fallback={<span>Waiting for your permission approval</span>}
+            >
+              {(pa) => (
+                <>
+                  Waiting for approval on <span class="font-mono text-fg">{pa().tool}</span>
+                </>
+              )}
+            </Show>
+          </span>
+          <button
+            type="button"
+            ref={press}
+            data-swarm-drill-approval-review
+            data-rc-tip="Review permission prompt in chat"
+            onClick={() => {
+              if (props.isOverlay) {
+                props.onClosePane();
+              } else {
+                const card = document.querySelector<HTMLElement>("[data-approval-card]");
+                card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              }
+            }}
+            class="ui-button ui-button-secondary ui-button-xs shrink-0"
+          >
+            <span class="ui-button-label">Review</span>
+          </button>
+        </div>
+      </Show>
 
       {/* Embedded live read-only ChildTranscriptInspector body */}
       <Show
@@ -453,7 +547,9 @@ export function SwarmPane() {
         {(member) => (
           <SwarmMemberDrilldown
             member={member()}
+            isOverlay={isOverlay}
             onBack={() => swarm.closeMemberInspector()}
+            onClosePane={() => swarm.closePane()}
           />
         )}
       </Show>

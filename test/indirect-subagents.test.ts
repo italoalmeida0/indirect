@@ -19,6 +19,7 @@ const { DAEMON_BUILTIN_TOOLS, isDaemonBuiltinTool, toolCatOf } = await import(
 );
 const {
   extractSubagentSessionId,
+  formatModelDisplayName,
   isSubagentToolName,
   parseAwaitSubagentsView,
   parseInvokeSubagentView,
@@ -431,6 +432,17 @@ describe("subagentTools, DAEMON_BUILTIN_TOOLS, toolSummary, and specialTitle", (
     );
     expect(manageV.action).toBe("list");
     expect(manageV.matched).toHaveLength(1);
+
+    expect(formatModelDisplayName("claude-sonnet-4-6")).toBe("Claude Sonnet 4.6");
+    expect(formatModelDisplayName("anthropic/claude-opus-4-6")).toBe("Claude Opus 4.6");
+    expect(formatModelDisplayName("claude-haiku-4-5")).toBe("Claude Haiku 4.5");
+    expect(formatModelDisplayName("openai/gpt-5.4")).toBe("GPT-5.4");
+    expect(formatModelDisplayName("google/gemini-2.5-pro")).toBe("Gemini 2.5 Pro");
+    expect(
+      formatModelDisplayName("claude-sonnet-4-6", undefined, [
+        { id: "anthropic/claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+      ]),
+    ).toBe("Claude Sonnet 4.6");
   });
 });
 

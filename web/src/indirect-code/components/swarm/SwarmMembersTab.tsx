@@ -279,7 +279,7 @@ function MemberRow(props: {
                 : props.member.model || "Model locked"
             }
             onClick={() => props.onToggleModelMenu(!props.isModelMenuOpen)}
-            class={`inline-flex h-6 max-w-full items-center gap-1 rounded-lg border px-2 font-mono text-2xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 ${
+            class={`inline-flex h-6 max-w-full items-center gap-1 rounded-lg border px-2 text-2xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 ${
               props.member.lastErrorKind === "quota" && canSwitchModel()
                 ? "border-warning/60 bg-warning-subtle/50 text-fg font-medium hover:bg-warning-subtle"
                 : "border-border bg-surface-subtle text-fg-secondary hover:border-border-strong hover:text-fg"
@@ -289,7 +289,7 @@ function MemberRow(props: {
             <span class="truncate max-w-40">
               {switchingModel()
                 ? "Switching…"
-                : shortModelLabel(props.member.model, props.member.modelDisplayName)}
+                : shortModelLabel(props.member.model, props.member.modelDisplayName, models())}
             </span>
             <Show when={canSwitchModel()}>
               <Iconify icon="lucide:chevron-down" size={10} class="text-fg-muted shrink-0" />
@@ -319,6 +319,7 @@ function MemberRow(props: {
                 setFilter={setModelFilter}
                 activeModelId={() => props.member.model}
                 autoFocus={!(ui?.isMobile?.() ?? false)}
+                listMaxHeightClass="max-h-80 rc-swarm-model-list"
                 onPick={(id) => void handleModelPick(id)}
                 onRefresh={() => {}}
               />

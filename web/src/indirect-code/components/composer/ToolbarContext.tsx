@@ -616,7 +616,7 @@ export function ToolbarContext() {
               data-mode-caption=""
               data-mode-caption-for={spec().name}
               data-mode-caption-group={baseMode(spec().mode)}
-              class="rc-mode-caption px-1.5 pt-1 text-2xs leading-snug text-fg-muted line-clamp-2 [overflow-wrap:anywhere]"
+              class="rc-mode-caption px-1.5 pt-1 text-2xs leading-snug text-fg-muted [overflow-wrap:anywhere]"
             >
               <span class="font-medium text-fg-secondary">{previewLabel()}</span>
               <span class="mx-1 text-fg-muted/60" aria-hidden="true">—</span>
@@ -884,7 +884,7 @@ export function ToolbarContext() {
                         aria-label={`Change activation policy for ${name}: ${usableLabel()}`}
                         data-rc-tip={formatUsableTip(shownUsable(name), true)}
                         onClick={(e) => { e.stopPropagation(); cycleSkillUsable(name, skill()?.usable); }}
-                        class={`inline-flex h-5 items-center justify-end gap-0.5 shrink-0 rounded-md border px-1.5 text-2xs font-medium transition-colors cursor-pointer ${
+                        class={`rc-skill-usable-pill inline-flex h-5 items-center justify-end gap-0.5 shrink-0 rounded-md border px-1.5 text-2xs font-medium transition-colors cursor-pointer ${
                           shownUsable(name) === "yolo"
                             ? "border-[color-mix(in_oklab,var(--warning)_32%,var(--border))] bg-warning-subtle text-warning hover:bg-warning-subtle"
                             : shownUsable(name) === "deny"

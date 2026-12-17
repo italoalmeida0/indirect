@@ -131,9 +131,65 @@
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent);
 }
 
-/* Compact Swarm Needs-You inline ApprovalCard spacing */
-.rc-swarm-needs-approval [data-approval-card] {
-  max-width: 100%;
+/* Subtle accent action button for compact Swarm approval allow (avoids competing solid primary CTAs) */
+.rc-swarm-accent-btn {
+  border-color: color-mix(in oklab, var(--accent) 42%, var(--border));
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.rc-swarm-accent-btn:hover {
+  border-color: color-mix(in oklab, var(--accent) 62%, var(--border));
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+}
+
+/* Hover/focus-only Compare trigger inside Lightbox unselected filmstrip pills */
+.rc-lightbox-compare-hover {
+  display: inline-flex;
+  align-items: center;
+  max-width: 0;
+  padding-inline: 0;
+  padding-block: 1px;
+  margin-right: 0;
+  opacity: 0;
+  overflow: hidden;
+  border-width: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  transition:
+    max-width var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard),
+    padding-inline var(--duration-fast) var(--ease-standard),
+    margin-right var(--duration-fast) var(--ease-standard);
+}
+
+.group\/pill:hover .rc-lightbox-compare-hover,
+.group\/pill:focus-within .rc-lightbox-compare-hover {
+  max-width: 4.5rem;
+  padding-inline: 0.375rem;
+  margin-right: 0.375rem;
+  border-width: 1px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Clean thin scrollbar for Swarm Members Model Switcher when list overflows */
+.rc-swarm-model-list {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--border-strong) 70%, transparent) transparent;
+}
+
+.rc-swarm-model-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.rc-swarm-model-list::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, var(--border-strong) 70%, transparent);
+}
+
+.rc-swarm-model-list::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 /* Screenshot timeline horizontal reel */
@@ -197,11 +253,10 @@
 
 .rc-swarm-hex-group:hover .rc-swarm-hex-poly,
 .rc-swarm-hex-group:focus-visible .rc-swarm-hex-poly {
-  stroke: var(--border-strong);
+  stroke-width: 2;
 }
 
 .rc-swarm-hex-group[data-selected="true"] .rc-swarm-hex-poly {
-  stroke: var(--accent);
   stroke-width: 2.25;
 }
 
@@ -278,10 +333,6 @@
   .rc-swarm-tabs .ui-tab {
     padding-inline: 0.45rem;
   }
-  .rc-swarm-goal-grid {
-    flex-direction: column;
-    align-items: flex-start;
-  }
 }
 
 /* Safe area padding on bottom bars inside mobile drawer */
@@ -301,19 +352,33 @@
     inset: -8px -6px;
   }
 
-  .rc-swarm-pane-inner :is(.ui-icon-button, .ui-button, .ui-tab, [data-swarm-filter-chip], [data-swarm-mention-pill], [data-swarm-seq-jump], [data-swarm-worker-chip]) {
+  .rc-inspector .rc-swarm-pane-inner :is(.ui-icon-button, .ui-button, .ui-tab, [data-swarm-filter-chip], [data-swarm-worker-chip]),
+  .rc-swarm-pane-inner :is(.ui-icon-button, .ui-button, .ui-tab, [data-swarm-filter-chip], [data-swarm-worker-chip]) {
     position: relative;
-    min-height: 32px;
+    min-height: 30px;
   }
 
-  .rc-swarm-pane-inner :is(.ui-icon-button, .ui-button, .ui-tab, [data-swarm-filter-chip], [data-swarm-mention-pill], [data-swarm-seq-jump], [data-swarm-worker-chip])::after {
+  .rc-inspector .rc-swarm-pane-inner :is(.ui-icon-button, .ui-button, .ui-tab, [data-swarm-filter-chip], [data-swarm-worker-chip])::after,
+  .rc-swarm-pane-inner :is(.ui-icon-button, .ui-button, .ui-tab, [data-swarm-filter-chip], [data-swarm-worker-chip])::after {
     content: "";
     position: absolute;
-    inset: -6px -4px;
+    inset: -7px -4px;
   }
 
+  .rc-swarm-board-msg :is([data-swarm-mention-pill], [data-swarm-seq-jump]) {
+    position: relative;
+    min-height: 20px;
+  }
+
+  .rc-swarm-board-msg :is([data-swarm-mention-pill], [data-swarm-seq-jump])::after {
+    content: "";
+    position: absolute;
+    inset: -10px -4px;
+  }
+
+  .rc-inspector .rc-swarm-pane-inner .ui-icon-button,
   .rc-swarm-pane-inner .ui-icon-button {
-    min-width: 32px;
+    min-width: 30px;
   }
 
   .rc-swarm-pane-inner :is(input[type="text"], input[type="search"], input[type="number"], select) {
