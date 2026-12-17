@@ -41,6 +41,7 @@ type wsServer struct {
 	sessions  *sessionSupervisor
 	bg        *bgSupervisor
 	subagents *subagentSupervisor
+	swarms    *swarmSupervisor
 	projects  *projectsActor
 	plugins  *pluginsActor
 	mcpSup   *mcpSupervisor
@@ -54,6 +55,8 @@ type wsServer struct {
 	// mcpOpSem bounds concurrent off-lane MCP OAuth/refresh operations so
 	// 15-60s network handshakes never starve hostLane.
 	mcpOpSem chan struct{}
+	// swarmShotSem bounds concurrent off-lane get_swarm_screenshot reads.
+	swarmShotSem chan struct{}
 	// resyncFlush single-flights the V2-002 gap-recovery flusher.
 	resyncFlush atomic.Bool
 	// lanes dispatch per-session command lanes + the host lane (V2-006).
@@ -108,6 +111,7 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 		installSem:   make(chan struct{}, pluginInstallMaxConcurrent),
 		skillValSem:  make(chan struct{}, skillValidateMaxConcurrent),
 		mcpOpSem:     make(chan struct{}, 8),
+		swarmShotSem: make(chan struct{}, 4),
 	}
 	if sessions != nil && sessions.onPurge == nil {
 		sessions.onPurge = s.deleteLane
@@ -416,6 +420,16 @@ func (s *wsServer) dispatch(raw []byte) {
 		}()
 		return
 	}
+	if isSwarmClientCommand(base.Type) {
+		rawCopy := append([]byte(nil), raw...)
+		cmdType := base.Type
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			s.onSwarmCommand(cmdType, rawCopy)
+		}()
+		return
+	}
 	// Off-hostLane cancellable BM25F search: supersedes any previous in-flight
 	// search immediately and runs on a bounded worker pool so search never
 	// stalls or queues behind hostLane/session lanes.
@@ -720,6 +734,16 @@ func (s *wsServer) handleRaw(raw []byte) {
 		go func() {
 			defer s.bgWg.Done()
 			s.onSubagentCommand(cmdType, rawCopy)
+		}()
+		return
+	}
+	if isSwarmClientCommand(base.Type) {
+		rawCopy := append([]byte(nil), raw...)
+		cmdType := base.Type
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			s.onSwarmCommand(cmdType, rawCopy)
 		}()
 		return
 	}
@@ -2906,5 +2930,234 @@ func (s *wsServer) onSubagentCommand(cmdType string, raw []byte) {
 			return
 		}
 		reply(req.RequestID, req.SessionID, req.ChildSessionID, true, "")
+	}
+}
+
+func isSwarmClientCommand(t string) bool {
+	switch t {
+	case "get_swarm", "get_swarm_board", "get_swarm_screenshot",
+		"swarm_kill_member", "swarm_switch_model", "swarm_steer_member", "swarm_nudge_coordinator":
+		return true
+	}
+	return false
+}
+
+func (s *wsServer) onSwarmCommand(cmdType string, raw []byte) {
+	actionReply := func(reqID string, ok bool, errMsg string) {
+		ev := map[string]any{
+			"type":   "swarm_action_result",
+			"hostId": s.host(),
+			"ok":     ok,
+		}
+		if reqID != "" {
+			ev["requestId"] = reqID
+		}
+		if errMsg != "" {
+			ev["error"] = errMsg
+		}
+		s.emit(ev)
+	}
+
+	switch cmdType {
+	case "get_swarm":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Tail      int    `json:"tail"`
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		var snap *SwarmStateSnapshot
+		if s.swarms != nil && validSessionID(req.SessionID) {
+			snap = s.swarms.GetSwarm(req.SessionID, req.Tail)
+		}
+		ev := map[string]any{
+			"type":      "swarm_state",
+			"hostId":    s.host(),
+			"sessionId": req.SessionID,
+			"swarm":     snap,
+		}
+		if req.RequestID != "" {
+			ev["requestId"] = req.RequestID
+		}
+		s.emit(ev)
+
+	case "get_swarm_board":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			BeforeSeq int    `json:"beforeSeq"`
+			Since     int    `json:"since"`
+			FromSeq   int    `json:"fromSeq"`
+			Limit     int    `json:"limit"`
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.swarms == nil {
+			s.emit(map[string]any{
+				"type":        "swarm_board_page",
+				"hostId":      s.host(),
+				"requestId":   req.RequestID,
+				"sessionId":   req.SessionID,
+				"swarmId":     req.SessionID,
+				"messages":    []SwarmBoardMessage{},
+				"hasMore":     false,
+				"earliestSeq": 0,
+				"headSeq":     0,
+			})
+			return
+		}
+		page, swarmID, err := s.swarms.GetSwarmBoard(req.SessionID, req.BeforeSeq, req.Since, req.FromSeq, req.Limit)
+		if err != nil {
+			s.emit(map[string]any{
+				"type":        "swarm_board_page",
+				"hostId":      s.host(),
+				"requestId":   req.RequestID,
+				"sessionId":   req.SessionID,
+				"swarmId":     swarmID,
+				"messages":    []SwarmBoardMessage{},
+				"hasMore":     false,
+				"earliestSeq": 0,
+				"headSeq":     0,
+			})
+			return
+		}
+		s.emit(map[string]any{
+			"type":        "swarm_board_page",
+			"hostId":      s.host(),
+			"requestId":   req.RequestID,
+			"sessionId":   req.SessionID,
+			"swarmId":     swarmID,
+			"messages":    page.Messages,
+			"hasMore":     page.HasMore,
+			"earliestSeq": page.EarliestSeq,
+			"headSeq":     page.HeadSeq,
+		})
+
+	case "get_swarm_screenshot":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Path      string `json:"path"`
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		sendShotErr := func(swarmID, errMsg string) {
+			s.emit(map[string]any{
+				"type":      "swarm_screenshot_data",
+				"hostId":    s.host(),
+				"requestId": req.RequestID,
+				"sessionId": req.SessionID,
+				"swarmId":   swarmID,
+				"path":      req.Path,
+				"ok":        false,
+				"error":     errMsg,
+			})
+		}
+		if s.swarms == nil {
+			sendShotErr("", "Swarm supervisor unavailable")
+			return
+		}
+		if s.swarmShotSem != nil {
+			select {
+			case s.swarmShotSem <- struct{}{}:
+				defer func() { <-s.swarmShotSem }()
+			default:
+				sendShotErr(req.SessionID, "Host busy")
+				return
+			}
+		}
+		swarmID, mediaType, data, sumHex, err := s.swarms.GetSwarmScreenshot(req.SessionID, req.Path)
+		if err != nil {
+			sendShotErr(swarmID, err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":      "swarm_screenshot_data",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"sessionId": req.SessionID,
+			"swarmId":   swarmID,
+			"path":      req.Path,
+			"ok":        true,
+			"mediaType": mediaType,
+			"data":      data,
+			"sha256":    sumHex,
+		})
+
+	case "swarm_kill_member":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Name      string `json:"name"`
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.swarms == nil {
+			actionReply(req.RequestID, false, "Swarm supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.swarms.KillMemberFromClient(ctx, req.SessionID, req.Name); err != nil {
+			actionReply(req.RequestID, false, err.Error())
+			return
+		}
+		actionReply(req.RequestID, true, "")
+
+	case "swarm_switch_model":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Name      string `json:"name"`
+			Model     string `json:"model"`
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.swarms == nil {
+			actionReply(req.RequestID, false, "Swarm supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.swarms.SwitchModelFromClient(ctx, req.SessionID, req.Name, req.Model); err != nil {
+			actionReply(req.RequestID, false, err.Error())
+			return
+		}
+		actionReply(req.RequestID, true, "")
+
+	case "swarm_steer_member":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Name      string `json:"name"`
+			Message   string `json:"message"`
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.swarms == nil {
+			actionReply(req.RequestID, false, "Swarm supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.swarms.SteerMemberFromClient(ctx, req.SessionID, req.Name, req.Message); err != nil {
+			actionReply(req.RequestID, false, err.Error())
+			return
+		}
+		actionReply(req.RequestID, true, "")
+
+	case "swarm_nudge_coordinator":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Text      string `json:"text"`
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.swarms == nil {
+			actionReply(req.RequestID, false, "Swarm supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.swarms.NudgeCoordinatorFromClient(ctx, req.SessionID, req.Text); err != nil {
+			actionReply(req.RequestID, false, err.Error())
+			return
+		}
+		actionReply(req.RequestID, true, "")
 	}
 }

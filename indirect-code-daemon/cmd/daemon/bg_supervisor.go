@@ -271,6 +271,24 @@ func (b *bgSupervisor) handle(env Envelope) {
 			}
 		}
 		m.Reply <- ids
+	case bgActiveJobsOfMsg:
+		var jobs []bgActiveJobInfo
+		for _, j := range b.jobs {
+			if j.SessionID == m.SessionID && j.Status == BgStatusRunning {
+				label := strings.TrimSpace(j.Label)
+				if label == "" {
+					label = strings.TrimSpace(j.Command)
+				}
+				jobs = append(jobs, bgActiveJobInfo{
+					ID:        j.ID,
+					Kind:      j.Kind,
+					Label:     label,
+					Command:   j.Command,
+					StartedAt: j.StartedAt,
+				})
+			}
+		}
+		m.Reply <- jobs
 	case bgLogPathMsg:
 		if j, ok := b.jobs[m.JobID]; ok && j.Status == BgStatusRunning {
 			j.LogPath = m.LogPath
@@ -556,6 +574,19 @@ func (b *bgSupervisor) subscribeFinish(sessionID string, done <-chan struct{}) <
 // (purge path).
 
 type bgJobsOfMsg struct {
+	SessionID string
+	Reply     chan any
+}
+
+type bgActiveJobInfo struct {
+	ID        string
+	Kind      string
+	Label     string
+	Command   string
+	StartedAt int64
+}
+
+type bgActiveJobsOfMsg struct {
 	SessionID string
 	Reply     chan any
 }

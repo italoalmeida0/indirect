@@ -9,7 +9,8 @@ import { isBlockedAddress, isIPv4Literal } from "../safe-fetch";
 import { closeDaemonSocket, disconnectDaemonSocket, isHostOnline, isHostUpdating } from "./relay";
 import { publicModelEntry, routerSnapshot } from "../models";
 import { allowedModels, modelAllowed } from "../model-policy";
-import { financialPolicyFor } from "../financial-policy";
+import { financialPolicyFor, usedPercent } from "../financial-policy";
+import { billingStatus, keySpend } from "../billing";
 import { requireKeyProject } from "../projects";
 
 /**
@@ -17,6 +18,7 @@ import { requireKeyProject } from "../projects";
  *  - GET    /api/indirect-code/mcp/oauth/callback             -> stateless MCP OAuth popup callback (public)
  *  - GET    /api/indirect-code/mcp/oauth/client-metadata.json -> stateless MCP OAuth CIMD metadata (public HTTPS only)
  *  - GET    /api/indirect-code/models                         -> gateway model metadata (daemon token)
+ *  - GET    /api/indirect-code/quota                          -> sanitized allowance quota status (daemon token)
  *  - POST   /api/indirect-code/pair                           -> generate a temporary pairing token + connect URL
  *  - POST   /api/indirect-code/connect/:token                 -> daemon handshake (exchanges pairing token for persistent host credentials + API key)
  *  - GET    /api/indirect-code/hosts                          -> list user's registered indirect-code hosts
@@ -292,6 +294,108 @@ export async function handleIndirectCodeRestRoute(
       .filter((m) => m.enabled && modelAllowed(allowed, m.id))
       .map((m) => publicModelEntry(m, "gateway", { includePricing: showModelPrices }));
     return json({ success: true, models }, { req });
+  }
+
+  // GET /api/indirect-code/quota -> sanitized quota status for swarm model
+  // checks & proactive low-quota warnings (daemon token). Never exposes USD
+  // amounts or secrets; strictly honors financialPolicyFor(user).
+  if (path === "/api/indirect-code/quota" && req.method === "GET") {
+    const token = req.headers.get("authorization")?.replace(/^Bearer /, "") || "";
+    const row = db.prepare<UserRow & { host_id: string; api_key_id: string | null }, [string]>(
+      `SELECT u.*, h.id AS host_id, h.api_key_id FROM remote_hosts h JOIN users u ON u.id = h.user_id
+       WHERE h.daemon_token_hash = ? AND u.status = 'active'`,
+    ).get(sha256Hex(token));
+    if (!row) return err(401, "unauthorized daemon token", req);
+
+    const policy = financialPolicyFor(row);
+    const hidePercent = policy.budgetPresentation === "hidden";
+    const now = Date.now();
+    const billing = billingStatus(row.id, now);
+
+    type QuotaWindow = {
+      kind: string;
+      resetsAt: string | null;
+      limitConfigured: boolean;
+      exhausted: boolean;
+      remainingPercent?: number | null;
+    };
+
+    const windows: QuotaWindow[] = [];
+    let exhausted = false;
+    let minRemainingPct: number | null = null;
+    let earliestResetMs: number | null = null;
+
+    const recordWindow = (
+      kind: string,
+      resetsAtMs: number | null,
+      limitUsd: number | null,
+      spentUsd: number,
+      reservedUsd: number,
+      remainingUsd: number | null,
+    ) => {
+      const configured = limitUsd !== null && limitUsd > 0;
+      const isExhausted = configured && remainingUsd !== null && remainingUsd <= 0;
+      if (isExhausted) exhausted = true;
+      const resetsAt = resetsAtMs && Number.isFinite(resetsAtMs) ? new Date(resetsAtMs).toISOString() : null;
+      if (configured && resetsAtMs && Number.isFinite(resetsAtMs)) {
+        if (earliestResetMs === null || resetsAtMs < earliestResetMs) {
+          earliestResetMs = resetsAtMs;
+        }
+      }
+      const entry: QuotaWindow = {
+        kind,
+        resetsAt,
+        limitConfigured: configured,
+        exhausted: isExhausted,
+      };
+      if (!hidePercent) {
+        const used = configured ? usedPercent(spentUsd + reservedUsd, limitUsd) : null;
+        const rem = used === null ? null : Math.max(0, Math.min(100, Math.round((100 - used) * 10) / 10));
+        entry.remainingPercent = rem;
+        if (rem !== null && (minRemainingPct === null || rem < minRemainingPct)) {
+          minRemainingPct = rem;
+        }
+      }
+      windows.push(entry);
+    };
+
+    for (const w of billing.windows) {
+      recordWindow(w.kind, w.resetsAt, w.limitUsd, w.spentUsd, w.reservedUsd ?? 0, w.remainingUsd);
+    }
+
+    if (row.api_key_id) {
+      const keyRow = db
+        .prepare<Pick<ApiKeyRow, "id" | "user_id" | "status" | "daily_usd_nanos" | "total_usd_nanos">, [string]>(
+          "SELECT id, user_id, status, daily_usd_nanos, total_usd_nanos FROM api_keys WHERE id = ?",
+        )
+        .get(row.api_key_id);
+      if (keyRow && keyRow.user_id === row.id && keyRow.status === "active") {
+        const spend = keySpend(keyRow.id, now);
+        const dayReset = (Math.floor(now / 86_400_000) + 1) * 86_400_000;
+        if (keyRow.daily_usd_nanos != null) {
+          const limit = keyRow.daily_usd_nanos / 1_000_000_000;
+          const rem = Math.max(0, limit - spend.today - spend.reservedToday);
+          recordWindow("key_daily", dayReset, limit, spend.today, spend.reservedToday, rem);
+        }
+        if (keyRow.total_usd_nanos != null) {
+          const limit = keyRow.total_usd_nanos / 1_000_000_000;
+          const rem = Math.max(0, limit - spend.total - spend.reservedTotal);
+          recordWindow("key_lifetime", null, limit, spend.total, spend.reservedTotal, rem);
+        }
+      }
+    }
+
+    const body: Record<string, unknown> = {
+      success: true,
+      presentation: policy.budgetPresentation,
+      exhausted,
+      resetsAt: earliestResetMs !== null ? new Date(earliestResetMs).toISOString() : null,
+      windows,
+    };
+    if (!hidePercent) {
+      body.remainingPercent = minRemainingPct;
+    }
+    return json(body, { req });
   }
 
   // GET /api/indirect-code/versions -> local versions.json (instant,

@@ -79,12 +79,16 @@ type workerSnapshot struct {
 	// discard&resend/fork&resend). The worker runs Continue — no duplicate
 	// user row, and the row survives even if this turn never starts.
 	seeded bool
-	// Multi-agent / subagent metadata copied from SessionRecord at turn start.
+	// Multi-agent / subagent / swarm metadata copied from SessionRecord at turn start.
 	sessionKind     string
 	parentSessionID string
 	rootSessionID   string
+	swarmID         string
+	agentName       string
 	agentRole       string
 	agentProfile    string
+	addedBy         string
+	swarmLeaseEpoch int64
 	depth           int
 	forceReadOnly   bool
 }
@@ -100,6 +104,7 @@ type workerEnv struct {
 	actorID   string
 	bg        *bgSupervisor
 	subagents *subagentSupervisor
+	swarms    *swarmSupervisor
 	plugins   *pluginsActor
 	mcpSup    *mcpSupervisor
 	rootDir   string
@@ -136,8 +141,12 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		sessionKind:     act.rec.SessionKind,
 		parentSessionID: act.rec.ParentSessionID,
 		rootSessionID:   act.rec.RootSessionID,
+		swarmID:         act.rec.SwarmID,
+		agentName:       act.rec.AgentName,
 		agentRole:       act.rec.AgentRole,
 		agentProfile:    act.rec.AgentProfile,
+		addedBy:         act.rec.AddedBy,
+		swarmLeaseEpoch: parseSwarmLeaseEpoch(meta),
 		depth:           act.rec.Depth,
 		forceReadOnly:   isReadOnlySubagent(act.rec),
 	}
@@ -147,7 +156,7 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 	}
 	env := workerEnv{
 		cfg: act.cfgRef(), store: act.store, emit: act.emit, inbox: act.inbox,
-		actorID: act.id, bg: act.bg, subagents: act.subagents, plugins: act.plugins, mcpSup: act.mcpSup,
+		actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup,
 		rootDir:  rootDir,
 		done:     act.done,
 		hostID:   func() string { return act.cfgRef().load().HostID },
@@ -177,7 +186,7 @@ func determineFinishMode(snap workerSnapshot) string {
 	}
 	var activeModes []modeSkill
 	for name, s := range snap.skills {
-		if s.Active && (name == "plan" || name == "learning" || name == "build") {
+		if s.Active && (name == "plan" || name == "learning" || name == "build" || name == "swarm") {
 			activeModes = append(activeModes, modeSkill{name: name, priority: s.Priority})
 		}
 	}
@@ -187,7 +196,7 @@ func determineFinishMode(snap workerSnapshot) string {
 		}
 		return activeModes[i].name < activeModes[j].name
 	})
-	if len(activeModes) > 0 && (activeModes[0].name == "plan" || activeModes[0].name == "learning") {
+	if len(activeModes) > 0 && (activeModes[0].name == "plan" || activeModes[0].name == "learning" || activeModes[0].name == "swarm") {
 		return activeModes[0].name
 	}
 	return finishMode
@@ -196,27 +205,31 @@ func determineFinishMode(snap workerSnapshot) string {
 // runTurnWorker executes the agent loop. Terminal: exactly one
 // workerFinishedMsg to env.inbox.
 func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
-	finished := func(cancelled bool, errStr string) {
+	finished := func(cancelled bool, errStr, errKind string) {
 		select {
-		case env.inbox <- Envelope{Payload: workerFinishedMsg{gen: snap.gen, cancelled: cancelled, err: errStr}, Epoch: snap.epoch}:
+		case env.inbox <- Envelope{Payload: workerFinishedMsg{gen: snap.gen, cancelled: cancelled, err: errStr, errKind: errKind}, Epoch: snap.epoch}:
 		case <-env.done:
 		}
 	}
 	cfg := env.cfg.load()
 	if cfg == nil {
-		finished(false, "no config")
+		finished(false, "no config", "error")
 		return
 	}
 	w := &turnBridge{env: env, snap: snap, cfg: *cfg, ctx: ctx, lastFoldSig: foldSigOf(snap.compaction)}
 	if err := w.run(); err != nil {
 		if ctx.Err() != nil {
-			finished(true, "")
+			finished(true, "", "")
 			return
 		}
-		finished(false, err.Error())
+		kind := "error"
+		if core.ClassifyQuotaOrCapacityError(err) != nil || isSwarmQuotaErrorString(err.Error()) {
+			kind = "quota"
+		}
+		finished(false, err.Error(), kind)
 		return
 	}
-	finished(ctx.Err() != nil, "")
+	finished(ctx.Err() != nil, "", "")
 }
 
 // turnBridge holds per-turn execution state: agent, hooks, tracker.
@@ -418,7 +431,12 @@ func (w *turnBridge) run() error {
 	sendMessageTool := &tools.SendMessageTool{Host: w.env.subagents, SessionID: w.env.actorID}
 	awaitSubagentsTool := &tools.AwaitSubagentsTool{Host: w.env.subagents, SessionID: w.env.actorID}
 	manageSubagentsTool := &tools.ManageSubagentsTool{Host: w.env.subagents, SessionID: w.env.actorID}
-	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool)...)
+	swarmTool := &tools.SwarmTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
+	postMessageTool := &tools.PostMessageTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
+	readBoardTool := &tools.ReadBoardTool{Host: w.env.swarms, SessionID: w.env.actorID}
+	swarmWaitTool := &tools.SwarmWaitTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
+	swarmPlanTool := &tools.SwarmPlanTool{Host: w.env.swarms, SessionID: w.env.actorID}
+	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)...)
 
 	if w.env.store != nil {
 		header, err := w.env.store.readWALHeader(w.env.actorID)
@@ -435,7 +453,7 @@ func (w *turnBridge) run() error {
 
 	initTools := w.effectiveRegistry()
 
-	initSystem := systemPromptWithCustomizations(cfg, w.sessionCWD, w.snap.options, brainDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
+	initSystem := w.buildSystemPrompt(cfg, w.snap.options, brainDir)
 	w.agent = core.NewAgent(w.client, w.modelToUse, initSystem, initTools)
 	w.agent.SessionID = w.env.actorID
 	w.agent.TurnIndex = w.snap.turnIndex
@@ -446,6 +464,18 @@ func (w *turnBridge) run() error {
 		w.agent.MaxRateLimitRetries = 3
 	} else {
 		w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+	}
+	if w.env.swarms != nil {
+		swarmID := w.snap.swarmID
+		if swarmID == "" && w.snap.sessionKind != SessionKindSubagent {
+			swarmID = w.env.actorID
+		}
+		if w.snap.sessionKind == SessionKindSwarmWorker || w.snap.skills["swarm"].Active || w.env.swarms.getActor(swarmID) != nil {
+			leaseEpoch := w.snap.swarmLeaseEpoch
+			w.agent.OnNaturalStop = func(ctx context.Context, _ provider.Message) (string, bool) {
+				return w.env.swarms.OnTurnNaturalStop(ctx, swarmID, w.env.actorID, leaseEpoch)
+			}
+		}
 	}
 	if w.env.subagents != nil {
 		w.agent.CompactionExtraContext = func() string {
@@ -743,7 +773,7 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		brainDir = w.env.brainDir(w.env.actorID)
 	}
 	effReg := w.effectiveRegistry()
-	system := systemPromptWithCustomizations(cfg, w.sessionCWD, rf.options, brainDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
+	system := w.buildSystemPrompt(cfg, rf.options, brainDir)
 	w.agent.SetSystem(system)
 	w.agent.SetTools(effReg)
 	if isChildSessionKind(w.snap.sessionKind) {
@@ -753,6 +783,40 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
 	}
 	return nil
+}
+
+func (w *turnBridge) buildSystemPrompt(cfg DaemonConfig, opts SessionOptions, brainDir string) string {
+	base := systemPromptWithCustomizations(cfg, w.sessionCWD, opts, brainDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
+	if w.snap.sessionKind != SessionKindSwarmWorker {
+		return base
+	}
+	memberName := w.snap.agentName
+	owner := w.snap.addedBy
+	title := ""
+	if w.env.swarms != nil {
+		if ref, ok := w.env.swarms.MemberIdentity(w.env.actorID); ok {
+			if ref.MemberName != "" {
+				memberName = ref.MemberName
+			}
+			if ref.AddedBy != "" {
+				owner = ref.AddedBy
+			}
+			title = ref.Title
+		}
+	}
+	if memberName == "" {
+		memberName = "worker"
+	}
+	if owner == "" {
+		owner = swarmRoleCoordinator
+	}
+	var hdr strings.Builder
+	fmt.Fprintf(&hdr, "\n### Swarm Worker Identity\nYou are %s, one agent in a swarm working together on one task.", memberName)
+	if title != "" {
+		fmt.Fprintf(&hdr, " Swarm: %q.", title)
+	}
+	fmt.Fprintf(&hdr, " Your owner is @%s.\n", owner)
+	return base + hdr.String()
 }
 
 func (w *turnBridge) effectivePermissionRules() []tools.PermissionRule {

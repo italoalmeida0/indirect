@@ -907,6 +907,157 @@ describe("Indirect Code Relay and Pairing", () => {
     }
   }, 60000);
 
+  test("GET /api/indirect-code/quota enforces daemon token auth and financialPolicyFor without USD leakage", async () => {
+    // 1. Missing or wrong token rejected.
+    const unauth = await fetch(`${GW}/api/indirect-code/quota`);
+    expect(unauth.status).toBe(401);
+    const bad = await fetch(`${GW}/api/indirect-code/quota`, {
+      headers: { Authorization: "Bearer dmt_invalid_token" },
+    });
+    expect(bad.status).toBe(401);
+
+    // 2. Valid admin daemon token returns sanitized quota payload with zero USD keys.
+    const okRes = await fetch(`${GW}/api/indirect-code/quota`, {
+      headers: { Authorization: `Bearer ${daemonToken}` },
+    });
+    expect(okRes.status).toBe(200);
+    const okBody = (await okRes.json()) as any;
+    expect(okBody.success).toBe(true);
+    expect(typeof okBody.exhausted).toBe("boolean");
+    expect(Array.isArray(okBody.windows)).toBe(true);
+    const serialized = JSON.stringify(okBody);
+    expect(serialized).not.toMatch(/limitUsd|spentUsd|remainingUsd|reservedUsd|billedUsd|nanos/i);
+
+    // 3. Create a non-admin user with a USD-capped plan and verify both "percent" and
+    //    "hidden" financial policies: never leak USD/nanos, and omit remainingPercent on "hidden".
+    const createUserRes = await fetch(`${GW}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        email: "quota-hidden@example.com",
+        name: "Quota Hidden User",
+        role: "user",
+        sendInvite: true,
+      }),
+    });
+    expect(createUserRes.status).toBe(200);
+    const createdUser = (await createUserRes.json()) as any;
+    const memberId = createdUser.user?.id as string;
+    expect(typeof memberId).toBe("string");
+    const inviteToken = decodeURIComponent((createdUser.invite?.link as string).split("token=")[1]!);
+    const confirmRes = await fetch(`${GW}/api/auth/password-reset/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: inviteToken, password: "quota-hidden-pass-123" }),
+    });
+    expect(confirmRes.status).toBe(200);
+
+    // Assign a USD-capped plan so quota windows are populated.
+    const planRes = await fetch(`${GW}/api/admin/plans`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: "Swarm Quota Plan", monthlyUsd: 50 }),
+    });
+    expect(planRes.status).toBe(200);
+    const planJson = (await planRes.json()) as any;
+    const planId = (planJson.plans as any[]).find((p) => p.name === "Swarm Quota Plan")?.id as string;
+    expect(typeof planId).toBe("string");
+    const assignPlanRes = await fetch(`${GW}/api/admin/users/${memberId}/billing`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ planId }),
+    });
+    expect(assignPlanRes.status).toBe(200);
+
+    const loginMemberRes = await fetch(`${GW}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "quota-hidden@example.com", password: "quota-hidden-pass-123" }),
+    });
+    expect(loginMemberRes.status).toBe(200);
+    const memberJwt = ((await loginMemberRes.json()) as any).accessToken as string;
+
+    const pairRes = await fetch(`${GW}/api/indirect-code/pair`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${memberJwt}` },
+    });
+    expect(pairRes.status).toBe(200);
+    const pairJson = (await pairRes.json()) as any;
+
+    const connRes = await fetch(pairJson.connectUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Hidden Policy Host", hostname: "hidden.local", os: "linux", arch: "amd64" }),
+    });
+    expect(connRes.status).toBe(200);
+    const connJson = (await connRes.json()) as any;
+
+    // 3a. With "percent" policy: remainingPercent is exposed, USD/nanos are never leaked.
+    const pctPolicyRes = await fetch(`${GW}/api/admin/users/${memberId}/financial-policy`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ showModelPrices: false, budgetPresentation: "percent" }),
+    });
+    expect(pctPolicyRes.status).toBe(200);
+
+    const pctQuotaRes = await fetch(`${GW}/api/indirect-code/quota`, {
+      headers: { Authorization: `Bearer ${connJson.daemonToken}` },
+    });
+    expect(pctQuotaRes.status).toBe(200);
+    const pctBody = (await pctQuotaRes.json()) as any;
+    expect(pctBody.success).toBe(true);
+    expect(pctBody.presentation).toBe("percent");
+    expect(pctBody.exhausted).toBe(false);
+    expect(pctBody.remainingPercent).toBe(100);
+    expect(pctBody.windows.length).toBeGreaterThan(0);
+    expect(pctBody.windows[0].remainingPercent).toBe(100);
+    expect(JSON.stringify(pctBody)).not.toMatch(/limitUsd|spentUsd|remainingUsd|reservedUsd|billedUsd|nanos/i);
+
+    // 3b. With "hidden" policy: remainingPercent is omitted everywhere, USD/nanos never leaked.
+    const hiddenPolicyRes = await fetch(`${GW}/api/admin/users/${memberId}/financial-policy`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ showModelPrices: false, budgetPresentation: "hidden" }),
+    });
+    expect(hiddenPolicyRes.status).toBe(200);
+
+    const hiddenQuotaRes = await fetch(`${GW}/api/indirect-code/quota`, {
+      headers: { Authorization: `Bearer ${connJson.daemonToken}` },
+    });
+    expect(hiddenQuotaRes.status).toBe(200);
+    const hiddenBody = (await hiddenQuotaRes.json()) as any;
+    expect(hiddenBody.success).toBe(true);
+    expect(hiddenBody.presentation).toBe("hidden");
+    expect(hiddenBody.exhausted).toBe(false);
+    expect(hiddenBody.remainingPercent).toBeUndefined();
+    expect(hiddenBody.windows.length).toBeGreaterThan(0);
+    for (const w of hiddenBody.windows ?? []) {
+      expect(w.remainingPercent).toBeUndefined();
+    }
+    expect(JSON.stringify(hiddenBody)).not.toMatch(/limitUsd|spentUsd|remainingUsd|reservedUsd|billedUsd|nanos/i);
+
+    // Cleanup temporary host.
+    await fetch(`${GW}/api/indirect-code/hosts/${connJson.hostId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${memberJwt}` },
+    });
+  });
+
   test("DELETE /api/indirect-code/hosts/:id removes host", async () => {
     const res = await fetch(`${GW}/api/indirect-code/hosts/${hostId}`, {
       method: "DELETE",

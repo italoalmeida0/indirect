@@ -882,6 +882,12 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			}
 			_ = hadError
 			if endTurn {
+				if a.OnNaturalStop != nil && ctx.Err() == nil {
+					if nudge, done := a.OnNaturalStop(ctx, assistantMsg); !done && strings.TrimSpace(nudge) != "" {
+						a.appendNudge(nudge, sink)
+						continue
+					}
+				}
 				sink(EvDone{})
 				return nil
 			}

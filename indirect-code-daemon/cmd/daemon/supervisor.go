@@ -121,6 +121,7 @@ type sessionSupervisor struct {
 	plugins         *pluginsActor
 	mcpSup          *mcpSupervisor
 	subagents       *subagentSupervisor
+	swarms          *swarmSupervisor
 	testStartWorker func(snap workerSnapshot, env workerEnv, ctx context.Context)
 }
 
@@ -348,6 +349,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	act.supCfg = s.cfg
 	act.ws = s.ws
 	act.subagents = s.subagents
+	act.swarms = s.swarms
 	act.plugins = s.plugins
 	act.mcpSup = s.mcpSup
 	act.convertServer = func(msg map[string]any) {
@@ -896,8 +898,11 @@ func newResumeSnapshot(rec *SessionRecord, header *walHeader) *workerSnapshot {
 		sessionKind:     rec.SessionKind,
 		parentSessionID: rec.ParentSessionID,
 		rootSessionID:   rec.RootSessionID,
+		swarmID:         rec.SwarmID,
+		agentName:       rec.AgentName,
 		agentRole:       rec.AgentRole,
 		agentProfile:    rec.AgentProfile,
+		addedBy:         rec.AddedBy,
 		depth:           rec.Depth,
 		forceReadOnly:   isReadOnlySubagent(rec),
 	}
@@ -1018,6 +1023,11 @@ func (s *sessionSupervisor) mirrorSummaries() ([]map[string]any, error) {
 		if s.subagents != nil {
 			if rollup := s.subagents.RollupForParent(id); rollup != nil {
 				item["subagentCount"] = rollup
+			}
+		}
+		if s.swarms != nil {
+			if rollup := s.swarms.RollupForCoordinator(id); rollup != nil {
+				item["swarmSummary"] = rollup
 			}
 		}
 		out = append(out, item)

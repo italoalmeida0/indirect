@@ -881,6 +881,9 @@ func (r *root) shutdown(reason string) {
 	if r.subagents != nil {
 		r.subagents.control <- shutdownMsg{}
 	}
+	if r.swarms != nil {
+		r.swarms.control <- shutdownMsg{}
+	}
 	r.bgSup.control <- shutdownMsg{}
 	r.sessionSup.control <- shutdownMsg{}
 	waitActors("sessions", 45*time.Second, r.sessionSupDone())

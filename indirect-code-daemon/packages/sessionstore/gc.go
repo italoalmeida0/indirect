@@ -105,6 +105,7 @@ func PurgeSessionDisk(rootDir, slotDir, sessionID string) error {
 		}
 		recordErr(os.RemoveAll(filepath.Join(rootDir, "brain", sessionID)))
 		recordErr(os.RemoveAll(filepath.Join(rootDir, "executions", sessionID)))
+		recordErr(os.RemoveAll(filepath.Join(rootDir, "swarms", sessionID)))
 
 		outDir := filepath.Join(rootDir, "runners", "out")
 		if entries, err := os.ReadDir(outDir); err == nil {
