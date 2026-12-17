@@ -384,7 +384,8 @@ describe("composer ToolbarContext (adaptive base selector & zero hardcoding)", (
     expect(src).toContain("rc-mode-locked");
     expect(src).not.toContain("rc-mode-preview");
     expect(src).toContain("rc-mode-tile");
-    expect(src).not.toContain("col-span-2");
+    expect(src).toContain("col-span-2");
+    expect(src).not.toContain("{baseSkills().length}");
     expect(src).toContain('talkBases().length === 1 ? "grid-cols-1" : "grid-cols-2"');
     expect(src).toContain("formatSkillDescription,");
     expect(src).not.toContain("function formatSkillDescription(");

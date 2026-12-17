@@ -686,7 +686,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
             {/* Suggested prompts inside Overview (tactile arrow reveal on hover) */}
             <Show when={suggestedPrompts().length > 0}>
               <div class="space-y-2">
-                <h4 class="text-xs font-medium text-fg-secondary">Suggested prompts</h4>
+                <h4 class="rc-section-strip-title">Suggested prompts</h4>
                 <div class="flex flex-wrap gap-1.5">
                   <For each={suggestedPrompts()}>
                     {(prompt) => (
@@ -715,7 +715,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
             <Show when={detail()?.readme}>
               {(md) => (
                 <div class="border-t border-border pt-4">
-                  <h5 class="mb-2 text-xs font-medium text-fg-secondary">README</h5>
+                  <h5 class="rc-section-strip-title mb-2">README</h5>
                   <TarnavMarkdown embedded mode="compact" class="rc-inspector-prose">
                     {md()}
                   </TarnavMarkdown>

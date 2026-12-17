@@ -551,7 +551,12 @@ export function ToolbarContext() {
     const talkBases = () => baseSkills().filter((sk) => baseMode(sk.mode) === "talk");
     const groupDraftModes = () => s.draftMode() && agenticBases().length > 0 && talkBases().length > 0;
 
-    const renderGridTile = (mode: SkillConfig) => {
+    const isOddTail = (len: () => number, idx: () => number) => () => {
+      const n = len();
+      return n > 1 && n % 2 === 1 && idx() === n - 1;
+    };
+
+    const renderGridTile = (mode: SkillConfig, spanFull?: () => boolean) => {
       const active = () => activeBaseSkillName() === mode.name;
       const label = () => formatSkillLabel(mode.name, mode, true);
       return (
@@ -564,7 +569,7 @@ export function ToolbarContext() {
           onFocus={() => setHoveredMode(mode.name)}
           onBlur={() => setHoveredMode((cur) => (cur === mode.name ? null : cur))}
           onClick={() => chooseBaseSkill(mode.name)}
-          class="rc-mode-tile flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs cursor-pointer"
+          class={`rc-mode-tile flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs cursor-pointer${spanFull?.() ? " col-span-2" : ""}`}
         >
           <span class="rc-mode-medallion shrink-0" aria-hidden="true">
             <SkillIcon
@@ -621,11 +626,6 @@ export function ToolbarContext() {
           <div class="px-2.5 pt-2 pb-1.5">
             <div class="flex items-center justify-between px-0.5 pb-1">
               <span class="text-2xs font-medium text-fg-muted">Mode</span>
-              <Show when={isGridLayout()}>
-                <span class="text-2xs text-fg-muted/80 tabular-nums">
-                  {baseSkills().length}
-                </span>
-              </Show>
             </div>
 
             <Show when={unavailablePrimary()}>
@@ -706,7 +706,7 @@ export function ToolbarContext() {
                         <>
                           <div class="grid grid-cols-2 gap-1.5">
                             <For each={baseSkills()}>
-                              {(mode) => renderGridTile(mode)}
+                              {(mode, idx) => renderGridTile(mode, isOddTail(() => baseSkills().length, idx))}
                             </For>
                           </div>
                           {renderModeCaption()}
@@ -718,7 +718,7 @@ export function ToolbarContext() {
                         class={`grid gap-1.5 ${agenticBases().length === 1 ? "grid-cols-1" : "grid-cols-2"}`}
                       >
                         <For each={agenticBases()}>
-                          {(mode) => renderGridTile(mode)}
+                          {(mode, idx) => renderGridTile(mode, isOddTail(() => agenticBases().length, idx))}
                         </For>
                       </div>
                       <Show when={captionSpec() && baseMode(captionSpec()!.mode) === "agentic"}>
@@ -733,7 +733,7 @@ export function ToolbarContext() {
                         class={`grid gap-1.5 ${talkBases().length === 1 ? "grid-cols-1" : "grid-cols-2"}`}
                       >
                         <For each={talkBases()}>
-                          {(mode) => renderGridTile(mode)}
+                          {(mode, idx) => renderGridTile(mode, isOddTail(() => talkBases().length, idx))}
                         </For>
                       </div>
                       <Show when={captionSpec() && baseMode(captionSpec()!.mode) === "talk"}>

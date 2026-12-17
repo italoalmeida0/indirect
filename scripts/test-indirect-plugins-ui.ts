@@ -165,6 +165,33 @@ try {
     assert.equal(await iconTrigger.getAttribute("data-selected-icon"), "lucide:rocket");
     assert.equal((await iconTrigger.innerText()).trim(), "Rocket");
     assert(!(await iconTrigger.innerText()).includes("lucide:"));
+    if (width === 1184) {
+      await skillModal.locator('[aria-label="Skill type"] button').filter({ hasText: "Base skill" }).click();
+      const rowGeom = await skillModal.evaluate((dlg: HTMLElement) => {
+        const tpl = dlg.querySelector<HTMLElement>('button[aria-haspopup="menu"]');
+        const approval = dlg.querySelector<HTMLElement>('[aria-label="Base skill approval mode"]');
+        const skillType = dlg.querySelector<HTMLElement>('[aria-label="Skill type"]');
+        const skillMode = dlg.querySelector<HTMLElement>('[aria-label="Skill mode"]');
+        if (!tpl || !approval || !skillType || !skillMode) return null;
+        const r = (el: HTMLElement) => {
+          const b = el.getBoundingClientRect();
+          return { top: Math.round(b.top * 10) / 10, bottom: Math.round(b.bottom * 10) / 10, height: Math.round(b.height * 10) / 10 };
+        };
+        return { tpl: r(tpl), approval: r(approval), skillType: r(skillType), skillMode: r(skillMode) };
+      });
+      assert(rowGeom, "must locate Extend template trigger and Approval mode / Skill type / Skill mode segmented controls");
+      assert(
+        Math.abs(rowGeom.tpl.height - rowGeom.approval.height) <= 1 &&
+          Math.abs(rowGeom.tpl.top - rowGeom.approval.top) <= 1 &&
+          Math.abs(rowGeom.tpl.bottom - rowGeom.approval.bottom) <= 1,
+        `Extend template and Approval mode must match height & baselines, got ${JSON.stringify(rowGeom)}`,
+      );
+      assert(
+        Math.abs(rowGeom.skillType.height - rowGeom.tpl.height) <= 1 &&
+          Math.abs(rowGeom.skillMode.height - rowGeom.tpl.height) <= 1,
+        `Skill type & Mode segmented controls must match form control height, got ${JSON.stringify(rowGeom)}`,
+      );
+    }
     // Verify pinned sub-header stays outside scroll body & Code (.js) mode soft-wraps without horizontal overflow
     assert(await skillModal.locator(".rc-skill-editor-subheader").isVisible());
     await skillModal.getByRole("button", { name: "Code (.js)", exact: true }).click();

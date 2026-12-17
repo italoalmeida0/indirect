@@ -99,11 +99,15 @@ try {
   const agenticCaptionAudit = await page.evaluate(() => {
     const caption = document.querySelector<HTMLElement>("[data-mode-caption]");
     const divider = document.querySelector<HTMLElement>("[data-conversation-divider]");
+    const agenticGroup = document.querySelector<HTMLElement>('[data-mode-group="agentic"]');
     const agenticTiles = Array.from(document.querySelectorAll<HTMLElement>('[data-mode-group="agentic"] [role="menuitemradio"]'));
     const talkGroup = document.querySelector<HTMLElement>('[data-mode-group="talk"]');
     const talkTiles = Array.from(document.querySelectorAll<HTMLElement>('[data-mode-group="talk"] [role="menuitemradio"]'));
     const tiles = [...agenticTiles, ...talkTiles];
     const agenticWidths = agenticTiles.map((el) => Math.round(el.getBoundingClientRect().width * 10) / 10);
+    const agenticGroupWidth = agenticGroup ? Math.round(agenticGroup.getBoundingClientRect().width * 10) / 10 : 0;
+    const pairedWidths = agenticWidths.length % 2 === 1 ? agenticWidths.slice(0, -1) : agenticWidths;
+    const oddTailWidth = agenticWidths.length % 2 === 1 ? (agenticWidths[agenticWidths.length - 1] ?? 0) : 0;
     const talkWidth = talkTiles[0] ? Math.round(talkTiles[0].getBoundingClientRect().width * 10) / 10 : 0;
     const talkGroupWidth = talkGroup ? Math.round(talkGroup.getBoundingClientRect().width * 10) / 10 : 0;
     const inactiveStyles = tiles
@@ -123,7 +127,9 @@ try {
       captionBottom: caption.getBoundingClientRect().bottom,
       dividerTop: divider.getBoundingClientRect().top,
       agenticWidths,
-      maxAgenticWidthDiff: Math.max(...agenticWidths) - Math.min(...agenticWidths),
+      agenticGroupWidth,
+      maxPairedWidthDiff: Math.max(...pairedWidths) - Math.min(...pairedWidths),
+      oddTailWidth,
       talkWidth,
       talkGroupWidth,
       inactiveStyles,
@@ -143,8 +149,13 @@ try {
     `workspace mode caption must render ABOVE Conversation divider, got ${JSON.stringify(agenticCaptionAudit)}`,
   );
   assert(
-    agenticCaptionAudit.maxAgenticWidthDiff <= 1.5,
-    `all 2-col agentic mode tiles (including 5th odd mode) must share uniform 1-col width, got ${JSON.stringify(agenticCaptionAudit.agenticWidths)}`,
+    agenticCaptionAudit.maxPairedWidthDiff <= 1.5,
+    `paired 2-col agentic mode tiles must share uniform 1-col width, got ${JSON.stringify(agenticCaptionAudit.agenticWidths)}`,
+  );
+  assert(
+    Math.abs(agenticCaptionAudit.oddTailWidth - agenticCaptionAudit.agenticGroupWidth) <= 1.5 &&
+      agenticCaptionAudit.oddTailWidth > (agenticCaptionAudit.agenticWidths[0] ?? 0) * 1.5,
+    `odd final agentic tile must span full 2-col width, got tail=${agenticCaptionAudit.oddTailWidth} group=${agenticCaptionAudit.agenticGroupWidth} first=${agenticCaptionAudit.agenticWidths[0]}`,
   );
   assert(
     Math.abs(agenticCaptionAudit.talkWidth - agenticCaptionAudit.talkGroupWidth) <= 1.5 &&

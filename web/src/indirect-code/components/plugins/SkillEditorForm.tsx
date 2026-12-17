@@ -756,7 +756,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 aria-expanded={templateMenuOpen()}
                 disabled={!props.hostOnline() || submitting()}
                 onClick={() => setTemplateMenuOpen((v) => !v)}
-                class="inline-flex h-8 w-full items-center justify-between gap-2 rounded-control border border-border-strong bg-surface px-2.5 text-left text-xs text-fg hover:bg-surface-subtle transition-colors cursor-pointer disabled:opacity-50"
+                class="inline-flex h-8 box-border w-full items-center justify-between gap-2 rounded-control border border-border-strong bg-surface px-2.5 text-left text-xs text-fg hover:bg-surface-subtle transition-colors cursor-pointer disabled:opacity-50"
               >
                 <span class="min-w-0 flex-1 truncate">{selectedTemplateLabel()}</span>
                 <Iconify
