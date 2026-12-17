@@ -202,6 +202,9 @@ export interface ProfileSource {
    *  here (a model that defies its own API's rules) — the API family from
    *  `via` + base URLs owns every rule. */
   upstreamModel?: string;
+  /** Advertised reasoning effort tiers for the routed model (from gateway
+   *  models.reasoning_efforts), used to clamp unsupported tiers cleanly. */
+  supportedEfforts?: readonly string[] | null;
 }
 
 /** Derive a target profile: the API family (from `via` + base URLs) owns
@@ -328,6 +331,80 @@ export function applyBlockFilter(body: Record<string, unknown>, dropTypes: strin
   return { ...body };
 }
 
+const REASONING_EFFORT_ORDER = ["minimum", "low", "medium", "high", "xhigh", "max"] as const;
+
+/** Canonicalize a client reasoning-effort value. Known aliases map to
+ *  the shared tier names; unknown provider-specific strings pass
+ *  through trimmed. Empty/non-string input stays undefined. */
+export function normalizeReasoningEffortValue(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  switch (trimmed.toLowerCase()) {
+    case "off":
+    case "none":
+    case "disabled":
+      return "none";
+    case "min":
+    case "minimal":
+    case "minimum":
+      return "minimum";
+    case "low":
+    case "medium":
+    case "high":
+    case "xhigh":
+    case "max":
+      return trimmed.toLowerCase();
+    case "maximum":
+      return "xhigh";
+    default:
+      return trimmed;
+  }
+}
+
+/** Clamp a reasoning effort tier to the nearest tier supported by the model.
+ *  Ties prefer the higher tier (matching daemon ClampReasoningForModel) so
+ *  requesting "medium" on a model advertising ["low","high","xhigh","max"]
+ *  maps cleanly to "high" instead of downgrading to "low" or forwarding an
+ *  unsupported tier. Explicit off ("none") is preserved verbatim. Unknown or
+ *  empty supportedEfforts leaves effort unchanged. */
+export function clampReasoningEffort(
+  effort: string | undefined,
+  supportedEfforts?: readonly string[] | null,
+): string | undefined {
+  const normalized = normalizeReasoningEffortValue(effort);
+  if (normalized === undefined || normalized === "none") return normalized;
+  if (!supportedEfforts || supportedEfforts.length === 0) return normalized;
+
+  const available = new Set<string>();
+  let sawAnyEntry = false;
+  for (const raw of supportedEfforts) {
+    const n = normalizeReasoningEffortValue(raw);
+    if (n === undefined) continue;
+    sawAnyEntry = true;
+    if (n !== "none") available.add(n);
+  }
+  if (!sawAnyEntry) return normalized;
+  if (available.size === 0) return "none";
+  if (available.has(normalized)) return normalized;
+
+  const reqRank = REASONING_EFFORT_ORDER.indexOf(normalized as (typeof REASONING_EFFORT_ORDER)[number]);
+  if (reqRank < 0) return normalized;
+
+  let best: string | undefined;
+  let bestDist = Infinity;
+  for (let i = 0; i < REASONING_EFFORT_ORDER.length; i++) {
+    const candidate = REASONING_EFFORT_ORDER[i]!;
+    if (!available.has(candidate)) continue;
+    const dist = Math.abs(i - reqRank);
+    if (dist <= bestDist) {
+      best = candidate;
+      bestDist = dist;
+    }
+  }
+  return best ?? normalized;
+}
+
 /** True for an explicit reasoning-off value in any client dialect. */
 function effortIsOff(v: unknown): boolean {
   return typeof v === "string" && ["off", "none", "disabled"].includes(v.trim().toLowerCase());
@@ -339,7 +416,8 @@ function effortIsOff(v: unknown): boolean {
  * attempt flows through:
  *   1. output-limit key rename (max_tokens <-> max_completion_tokens),
  *   2. over-long tool-id compaction (see compactToolIds),
- *   3. non-portable block filtering for narrow targets.
+ *   3. non-portable block filtering for narrow targets,
+ *   4. clamping of reasoning effort to the model's supported tiers.
  * Bodies already compliant are returned untouched (same reference).
  */
 export function normalizeForTarget(
@@ -347,6 +425,7 @@ export function normalizeForTarget(
   profile: TargetProfile,
   upstreamModel?: string,
   via: WireProto = "openai",
+  supportedEfforts?: readonly string[] | null,
 ): Record<string, unknown> {
   let out = via === "openai" ? applyOutputLimitKey(body, profile.outputLimitKey) : body;
   // Explicit reasoning-off is represented by ABSENCE on chat/responses
@@ -370,6 +449,37 @@ export function normalizeForTarget(
       // gateway's translated egresses and must not ride along.
       const { output_config: _dropCfg, ...rest } = out;
       out = rest;
+    }
+  }
+  if (supportedEfforts && supportedEfforts.length > 0) {
+    if (via === "openai" && typeof out.reasoning_effort === "string") {
+      const clamped = clampReasoningEffort(out.reasoning_effort, supportedEfforts);
+      if (clamped === "none") {
+        const { reasoning_effort: _dropUnsupported, ...rest } = out;
+        out = rest;
+      } else if (clamped && clamped !== out.reasoning_effort) {
+        out = { ...out, reasoning_effort: clamped };
+      }
+    }
+    if (via === "responses" && typeof asRecord(out.reasoning).effort === "string") {
+      const reasoningObj = asRecord(out.reasoning);
+      const clamped = clampReasoningEffort(reasoningObj.effort as string, supportedEfforts);
+      if (clamped === "none") {
+        const { reasoning: _dropUnsupportedReasoning, ...rest } = out;
+        out = rest;
+      } else if (clamped && clamped !== reasoningObj.effort) {
+        out = { ...out, reasoning: { ...reasoningObj, effort: clamped } };
+      }
+    }
+    if (via === "anthropic" && typeof asRecord(out.output_config).effort === "string") {
+      const cfg = asRecord(out.output_config);
+      const clamped = clampReasoningEffort(cfg.effort as string, supportedEfforts);
+      if (clamped === "none") {
+        const { output_config: _dropCfg, ...rest } = out;
+        out = "thinking" in rest ? rest : { ...rest, thinking: { type: "disabled" } };
+      } else if (clamped && clamped !== cfg.effort) {
+        out = { ...out, output_config: { ...cfg, effort: clamped } };
+      }
     }
   }
   if (!profile.forwardReasoningEffort && "reasoning_effort" in out) {
@@ -404,7 +514,7 @@ export function normalizeForTarget(
 
 /** Convenience: derive the profile and normalize in one call. */
 export function normalizeAttemptBody(body: Record<string, unknown>, src: ProfileSource): Record<string, unknown> {
-  return normalizeForTarget(body, profileForTarget(src), src.upstreamModel ?? undefined, src.via);
+  return normalizeForTarget(body, profileForTarget(src), src.upstreamModel ?? undefined, src.via, src.supportedEfforts);
 }
 
 /** Which upstream API family serves this attempt, derived from the

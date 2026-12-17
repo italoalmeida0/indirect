@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { decodeToIR, encodeIR, decodeResponseToIR, encodeResponseFromIR, IRStreamTranslator, type Proto } from "../server/proxy/gateway-ir";
+import { clampReasoningEffort, decodeToIR, encodeIR, decodeResponseToIR, encodeResponseFromIR, IRStreamTranslator, type Proto } from "../server/proxy/gateway-ir";
 import { compactToolIds, applyOutputLimitKey, normalizeAttemptBody } from "../server/proxy/target-profile";
 import { StreamText } from "../server/proxy/stream-text";
 
@@ -274,5 +274,111 @@ describe("IR request and target regressions", () => {
       t.dispose();
     }
     expect(new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("llmgw-stream-")))).toEqual(before);
+  });
+  test("effort clamping maps medium cleanly to high on models without medium and preserves explicit off", async () => {
+    const supported = ["low", "high", "xhigh", "max"];
+    expect(clampReasoningEffort("medium", supported)).toBe("high");
+    expect(clampReasoningEffort("low", supported)).toBe("low");
+    expect(clampReasoningEffort("high", supported)).toBe("high");
+    expect(clampReasoningEffort("xhigh", supported)).toBe("xhigh");
+    expect(clampReasoningEffort("max", supported)).toBe("max");
+    expect(clampReasoningEffort("minimum", supported)).toBe("low");
+    expect(clampReasoningEffort("none", supported)).toBe("none");
+    expect(clampReasoningEffort("high", ["off"])).toBe("none");
+
+    const medIR = await decodeToIR("anthropic", {
+      model: "deepseek-flash",
+      max_tokens: 64000,
+      thinking: { type: "enabled", budget_tokens: 8192 },
+      output_config: { effort: "medium" },
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(medIR.params.reasoningEffort).toBe("medium");
+    expect((encodeIR("openai", medIR, "deepseek-flash", { supportedEfforts: supported }) as any).reasoning_effort).toBe("high");
+    expect((encodeIR("responses", medIR, "deepseek-flash", { supportedEfforts: supported }) as any).reasoning).toEqual({ effort: "high" });
+
+    // Direct chat/responses passthrough normalization also clamps against supportedEfforts.
+    const directChat: any = normalizeAttemptBody(
+      { model: "deepseek-flash", reasoning_effort: "medium", messages: [] },
+      { via: "openai", upstreamModel: "deepseek-flash", supportedEfforts: supported },
+    );
+    expect(directChat.reasoning_effort).toBe("high");
+    const directResp: any = normalizeAttemptBody(
+      { model: "deepseek-flash", reasoning: { effort: "medium" }, input: "hi" },
+      { via: "responses", upstreamModel: "deepseek-flash", supportedEfforts: supported },
+    );
+    expect(directResp.reasoning).toEqual({ effort: "high" });
+
+    // Explicit off stays off (never replaced by a supported tier or default).
+    const offIR = await decodeToIR("anthropic", {
+      model: "deepseek-flash",
+      max_tokens: 1536,
+      thinking: { type: "disabled" },
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect((encodeIR("openai", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).reasoning_effort).toBeUndefined();
+    expect((encodeIR("responses", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).reasoning).toBeUndefined();
+  });
+  test("SSE error frames preserve attached usage and set terminalErrorUsage on OpenAI and Anthropic streams", () => {
+    const chatErrWire = frame("", {
+      error: { type: "server_error", message: "Upstream 502" },
+      usage: { prompt_tokens: 138021, prompt_tokens_details: { cached_tokens: 137216 }, completion_tokens: 0 },
+    });
+    const tChat = new IRStreamTranslator("openai", "anthropic", "deepseek-flash");
+    try {
+      tChat.feed(enc.encode(chatErrWire));
+      tChat.flush();
+      expect(tChat.failed).toBe(true);
+      expect(tChat.terminalErrorUsage).toBe(true);
+      expect(tChat.result()).toMatchObject({ inTok: 805, cacheTok: 137216, outTok: 0, reportedUsage: true });
+    } finally {
+      tChat.dispose();
+    }
+
+    const anthErrWire = frame("error", {
+      type: "error",
+      error: {
+        type: "overloaded_error",
+        message: "Overloaded",
+        usage: { input_tokens: 805, cache_read_input_tokens: 137216, output_tokens: 0 },
+      },
+    });
+    const tAnth = new IRStreamTranslator("anthropic", "anthropic", "claude-sonnet-4-6");
+    try {
+      tAnth.feed(enc.encode(anthErrWire));
+      tAnth.flush();
+      expect(tAnth.failed).toBe(true);
+      expect(tAnth.terminalErrorUsage).toBe(true);
+      expect(tAnth.result()).toMatchObject({ inTok: 805, cacheTok: 137216, outTok: 0, reportedUsage: true });
+    } finally {
+      tAnth.dispose();
+    }
+  });
+  test("buffered response decoders extract nested error.usage across protocols", () => {
+    const chat = decodeResponseToIR(
+      "openai",
+      JSON.stringify({
+        error: {
+          message: "upstream 502",
+          usage: { prompt_tokens: 138021, prompt_tokens_details: { cached_tokens: 137216 }, completion_tokens: 0 },
+        },
+      }),
+      "m",
+    );
+    expect(chat).toMatchObject({ inTok: 805, cacheTok: 137216, outTok: 0, reportedUsage: true });
+
+    const anth = decodeResponseToIR(
+      "anthropic",
+      JSON.stringify({
+        type: "error",
+        error: {
+          type: "api_error",
+          message: "upstream 502",
+          usage: { input_tokens: 805, cache_read_input_tokens: 137216, output_tokens: 0 },
+        },
+      }),
+      "m",
+    );
+    expect(anth).toMatchObject({ inTok: 805, cacheTok: 137216, outTok: 0, reportedUsage: true });
   });
 });

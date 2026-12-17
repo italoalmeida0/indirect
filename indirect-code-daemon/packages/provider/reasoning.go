@@ -4,9 +4,29 @@ import "strings"
 
 var reasoningLevelOrder = []string{"", "minimum", "low", "medium", "high", "xhigh", "max"}
 
+// isExplicitReasoningAllowlist reports whether levelMap enumerates an explicit
+// catalog of supported reasoning tiers (every entry maps a non-empty canonical
+// level to itself, as populated from gateway reasoning_parameters.efforts).
+// Maps containing remaps (e.g. "minimum":"low") or explicit removals (e.g.
+// "high":"") act as delta overrides over defaultReasoningLevels instead.
+func isExplicitReasoningAllowlist(levelMap map[string]string) bool {
+	if len(levelMap) == 0 {
+		return false
+	}
+	for k, v := range levelMap {
+		nk := NormalizeReasoning(k)
+		nv := NormalizeReasoning(v)
+		if nk == "" || nv == "" || nk != nv {
+			return false
+		}
+	}
+	return true
+}
+
 // AvailableReasoningLevels returns the distinct reasoning levels supported by
 // a model. Optional per-model overrides can remove, remap, or extend protocol
-// defaults. The empty string represents off.
+// defaults; identity allowlists enumerate the model's exact supported tiers.
+// The empty string represents off.
 func AvailableReasoningLevels(model Model) []string {
 	defaults := defaultReasoningLevels(model)
 	if !model.Reasoning || len(model.ReasoningLevelMap) == 0 {
@@ -14,18 +34,26 @@ func AvailableReasoningLevels(model Model) []string {
 	}
 
 	available := map[string]bool{"": true}
-	for _, level := range reasoningLevelOrder[1:] {
-		if !containsReasoningLevel(defaults, level) {
-			if _, overridden := model.ReasoningLevelMap[level]; !overridden {
-				continue
+	if isExplicitReasoningAllowlist(model.ReasoningLevelMap) {
+		for _, mapped := range model.ReasoningLevelMap {
+			if effective := NormalizeReasoning(mapped); reasoningLevelRank(effective) > 0 {
+				available[effective] = true
 			}
 		}
-		effective := level
-		if mapped, overridden := model.ReasoningLevelMap[level]; overridden {
-			effective = NormalizeReasoning(mapped)
-		}
-		if reasoningLevelRank(effective) > 0 {
-			available[effective] = true
+	} else {
+		for _, level := range reasoningLevelOrder[1:] {
+			if !containsReasoningLevel(defaults, level) {
+				if _, overridden := model.ReasoningLevelMap[level]; !overridden {
+					continue
+				}
+			}
+			effective := level
+			if mapped, overridden := model.ReasoningLevelMap[level]; overridden {
+				effective = NormalizeReasoning(mapped)
+			}
+			if reasoningLevelRank(effective) > 0 {
+				available[effective] = true
+			}
 		}
 	}
 
@@ -55,9 +83,14 @@ func containsReasoningLevel(levels []string, target string) bool {
 }
 
 // ClampReasoningForModel maps a configured level to the nearest level exposed
-// for the active model. Ties prefer the higher level.
+// for the active model. Ties prefer the higher level (e.g. "medium" on a model
+// advertising ["low","high","xhigh","max"] maps cleanly to "high" rather than
+// downgrading to "low" or forwarding an unsupported "medium" tier).
 func ClampReasoningForModel(model Model, level string) string {
 	normalized := NormalizeReasoning(level)
+	if normalized == "" {
+		return ""
+	}
 	available := AvailableReasoningLevels(model)
 	if mapped, overridden := model.ReasoningLevelMap[normalized]; overridden {
 		target := NormalizeReasoning(mapped)

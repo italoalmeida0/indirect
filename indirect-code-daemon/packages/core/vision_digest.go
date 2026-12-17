@@ -35,10 +35,13 @@ const (
 	MaxImageDigestChars = 2400
 
 	// VisionTranscriberMaxTokens bounds output tokens per single-image transcription call.
-	VisionTranscriberMaxTokens = 500
+	// Sized generously above the 1200-char Markdown target so reasoning-capable models
+	// that still emit hidden thinking when thinking:disabled is translated never
+	// exhaust max_tokens before writing a complete visible digest.
+	VisionTranscriberMaxTokens = 1536
 
 	// VisionTranscriberTimeout bounds latency of a single-image transcription call.
-	VisionTranscriberTimeout = 15 * time.Second
+	VisionTranscriberTimeout = 30 * time.Second
 
 	visionDigestWorkers = 2
 )
@@ -275,20 +278,65 @@ func BuildDeterministicImageDigest(history []provider.Message, msgIdx int, img p
 	fmt.Fprintf(&sb, "- Image metadata: `%s` (%s, %s, %d bytes, sha256:%s)",
 		label, mime, formatImageDimsFull(img), imageRawByteLen(img), shortHash)
 
-	if obs := extractNearbyAssistantObservations(history, msgIdx, 600); obs != "" {
+	if obs := extractNearbyAssistantObservations(history, msgIdx, img, 600); obs != "" {
 		sb.WriteString("\n- Prior assistant observations: ")
 		sb.WriteString(obs)
 	}
 	return truncateRunes(sb.String(), MaxImageDigestChars)
 }
 
-func extractNearbyAssistantObservations(history []provider.Message, msgIdx int, maxChars int) string {
+func imageSourceHints(sourcePath string) (base, stem string) {
+	p := strings.TrimSpace(sourcePath)
+	if p == "" {
+		return "", ""
+	}
+	if idx := strings.LastIndexAny(p, `/\`); idx >= 0 {
+		p = p[idx+1:]
+	}
+	base = strings.ToLower(strings.TrimSpace(p))
+	if dot := strings.LastIndexByte(base, '.'); dot > 0 {
+		stem = base[:dot]
+	} else {
+		stem = base
+	}
+	return base, stem
+}
+
+func textMentionsImage(text string, sourcePath string) bool {
+	base, stem := imageSourceHints(sourcePath)
+	if base == "" {
+		return false
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, base) {
+		return true
+	}
+	return len(stem) >= 3 && strings.Contains(lower, stem)
+}
+
+func extractNearbyAssistantObservations(history []provider.Message, msgIdx int, img provider.ImageBlock, maxChars int) string {
 	if msgIdx < 0 || msgIdx+1 >= len(history) || maxChars <= 0 {
 		return ""
 	}
+	originRole := history[msgIdx].Role
+	multiToolBatch := false
+	if originRole == provider.RoleTool {
+		trCount := 0
+		for _, c := range history[msgIdx].Content {
+			if _, ok := c.(provider.ToolResultBlock); ok {
+				trCount++
+			}
+		}
+		if trCount > 1 {
+			multiToolBatch = true
+		}
+		if msgIdx > 0 && history[msgIdx-1].Role == provider.RoleTool {
+			multiToolBatch = true
+		}
+	}
+
 	var parts []string
-	assistantSeen := 0
-	for i := msgIdx + 1; i < len(history) && assistantSeen < 3; i++ {
+	for i := msgIdx + 1; i < len(history); i++ {
 		m := history[i]
 		if m.Meta != nil && m.Meta["compaction"] == "true" {
 			continue
@@ -299,33 +347,60 @@ func extractNearbyAssistantObservations(history []provider.Message, msgIdx int, 
 			}
 			break
 		}
+		if m.Role == provider.RoleTool {
+			if originRole == provider.RoleTool {
+				// Sibling tool result in the same parallel tool batch before the
+				// assistant responds; mark the batch ambiguous so unrelated file
+				// commentary is not attributed to this image.
+				multiToolBatch = true
+				continue
+			}
+			break
+		}
 		if m.Role != provider.RoleAssistant {
 			continue
 		}
-		assistantSeen++
+		// Inspect ONLY the single immediate assistant response to msgIdx, never
+		// walking across subsequent tool turns, and NEVER scrape ReasoningBlock
+		// chain-of-thought summaries (which often plan unrelated next tool calls).
+		hasActionToolCalls := false
+		for _, c := range m.Content {
+			if tc, ok := c.(provider.ToolCallBlock); ok {
+				if tc.Name != summaryToolName && tc.Name != "finish_entire_request" && tc.Name != messageUserToolName {
+					hasActionToolCalls = true
+					break
+				}
+			}
+		}
+		addPart := func(raw string) {
+			t := strings.TrimSpace(raw)
+			if t == "" {
+				return
+			}
+			normalized := strings.Join(strings.Fields(t), " ")
+			if multiToolBatch && !textMentionsImage(normalized, img.SourcePath) {
+				return
+			}
+			parts = append(parts, normalized)
+		}
 		for _, c := range m.Content {
 			switch b := c.(type) {
 			case provider.TextBlock:
-				if t := strings.TrimSpace(b.Text); t != "" {
-					parts = append(parts, strings.Join(strings.Fields(t), " "))
-				}
-			case provider.ReasoningBlock:
-				if t := strings.TrimSpace(b.Summary); t != "" {
-					parts = append(parts, strings.Join(strings.Fields(t), " "))
-				}
+				addPart(b.Text)
 			case provider.ToolCallBlock:
-				if b.Name == summaryToolName || b.Name == "finish_entire_request" || b.Name == messageUserToolName {
+				if !hasActionToolCalls && (b.Name == summaryToolName || b.Name == "finish_entire_request" || b.Name == messageUserToolName) {
 					var payload map[string]any
 					if json.Unmarshal(b.Arguments, &payload) == nil {
 						for _, field := range []string{"for_user", "for_me", "message", "summary"} {
-							if s, ok := payload[field].(string); ok && strings.TrimSpace(s) != "" {
-								parts = append(parts, strings.Join(strings.Fields(s), " "))
+							if s, ok := payload[field].(string); ok {
+								addPart(s)
 							}
 						}
 					}
 				}
 			}
 		}
+		break
 	}
 	if len(parts) == 0 {
 		return ""
@@ -841,7 +916,7 @@ func (a *Agent) transcribeImageViaLLM(ctx context.Context, img provider.ImageBlo
 		System:    VisionTranscriberSystemPrompt,
 		MaxTokens: VisionTranscriberMaxTokens,
 		Tools:     nil,
-		Reasoning: "",
+		Reasoning: "", // explicitly disables thinking (provider emits thinking:{type:"disabled"})
 		SessionID: sessionID,
 		Messages: []provider.Message{
 			{

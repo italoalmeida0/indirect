@@ -31,6 +31,16 @@ func TestAvailableReasoningLevels(t *testing.T) {
 			},
 			want: []string{"", "high", "xhigh", "max"},
 		},
+		{
+			name: "explicit catalog without medium (deepseek-flash)",
+			model: Model{
+				Reasoning: true,
+				ReasoningLevelMap: map[string]string{
+					"low": "low", "high": "high", "xhigh": "xhigh", "max": "max",
+				},
+			},
+			want: []string{"", "low", "high", "xhigh", "max"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,6 +71,39 @@ func TestClampReasoningForModel(t *testing.T) {
 			model: Model{Reasoning: true, ReasoningLevelMap: map[string]string{"max": "max"}},
 			level: "max",
 			want:  "max",
+		},
+		{
+			name: "medium clamps cleanly to high when model advertises low/high/xhigh/max",
+			model: Model{
+				Reasoning: true,
+				ReasoningLevelMap: map[string]string{
+					"low": "low", "high": "high", "xhigh": "xhigh", "max": "max",
+				},
+			},
+			level: "medium",
+			want:  "high",
+		},
+		{
+			name: "explicit off stays off on catalog model",
+			model: Model{
+				Reasoning: true,
+				ReasoningLevelMap: map[string]string{
+					"low": "low", "high": "high", "xhigh": "xhigh", "max": "max",
+				},
+			},
+			level: "none",
+			want:  "",
+		},
+		{
+			name: "minimum clamps to low when model advertises low/high/xhigh/max",
+			model: Model{
+				Reasoning: true,
+				ReasoningLevelMap: map[string]string{
+					"low": "low", "high": "high", "xhigh": "xhigh", "max": "max",
+				},
+			},
+			level: "minimum",
+			want:  "low",
 		},
 	}
 	for _, tt := range tests {

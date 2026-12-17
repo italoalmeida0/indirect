@@ -121,6 +121,32 @@ func TestAnthropicBuildRequestReasoningEffort(t *testing.T) {
 	if small.OutputConfig == nil || small.OutputConfig.Effort != "low" {
 		t.Fatalf("low effort not on wire: %+v", small.OutputConfig)
 	}
+
+	// Model advertising ["low","high","xhigh","max"] (no "medium") maps
+	// "medium" cleanly to "high" (never sending unsupported "medium" or
+	// downgrading to "low"), while "" disables thinking cleanly.
+	deepseek := Model{
+		ID:                "deepseek-flash",
+		Reasoning:         true,
+		ReasoningLevelMap: map[string]string{"low": "low", "high": "high", "xhigh": "xhigh", "max": "max"},
+		ContextWindow:     524288,
+		MaxOutput:         65536,
+	}
+	dc := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", deepseek).(*anthropicClient)
+	med := build(dc, "medium", 64000)
+	if med.OutputConfig == nil || med.OutputConfig.Effort != "high" {
+		t.Fatalf("deepseek-flash medium effort = %+v, want high", med.OutputConfig)
+	}
+	if med.Thinking == nil || med.Thinking.Type != "enabled" || med.Thinking.BudgetTokens != 16384 {
+		t.Fatalf("deepseek-flash medium thinking = %+v, want enabled/16384", med.Thinking)
+	}
+	disabled := build(dc, "", 1536)
+	if disabled.OutputConfig != nil {
+		t.Fatalf("deepseek-flash empty effort must omit output_config: %+v", disabled.OutputConfig)
+	}
+	if disabled.Thinking == nil || disabled.Thinking.Type != "disabled" {
+		t.Fatalf("deepseek-flash empty effort must disable thinking: %+v", disabled.Thinking)
+	}
 }
 
 func TestAnthropicHeadersAndPath(t *testing.T) {

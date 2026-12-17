@@ -18,11 +18,13 @@
  */
 
 import { StreamText } from "./stream-text";
-import { isReasoningTarget } from "./target-profile";
+import { clampReasoningEffort, isReasoningTarget, normalizeReasoningEffortValue } from "./target-profile";
 import { countTextTokens, estimateThinkingTokens } from "../tokens";
 import { dsmlRecoverer, type DsmlToolHint } from "./dsml";
 import type { StreamEmit, StreamRecoverer } from "./recovery";
 import { safeExternalFetch } from "../safe-fetch";
+
+export { clampReasoningEffort };
 
 export interface IRTextBlock {
   type: "text";
@@ -122,35 +124,6 @@ const asRecord = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
 const asArr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-
-/** Canonicalize a client reasoning-effort value. Known aliases map to
- *  the shared tier names; unknown provider-specific strings pass
- *  through trimmed. Empty/non-string input stays undefined. */
-function normalizeReasoningEffortValue(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  switch (trimmed.toLowerCase()) {
-    case "off":
-    case "none":
-    case "disabled":
-      return "none";
-    case "min":
-    case "minimal":
-    case "minimum":
-      return "minimum";
-    case "low":
-    case "medium":
-    case "high":
-    case "xhigh":
-    case "max":
-      return trimmed.toLowerCase();
-    case "maximum":
-      return "xhigh";
-    default:
-      return trimmed;
-  }
-}
 
 function isReasoningOff(effort: string | undefined): boolean {
   return normalizeReasoningEffortValue(effort) === "none";
@@ -947,7 +920,11 @@ function irToolChoiceToChat(c: IRToolChoice): string | Record<string, unknown> {
 }
 
 /** Encode the gateway IR as an OpenAI chat-completions request body. */
-export function encodeIRToChat(ir: GatewayRequest, model: string): Record<string, unknown> {
+export function encodeIRToChat(
+  ir: GatewayRequest,
+  model: string,
+  supportedEfforts?: readonly string[] | null,
+): Record<string, unknown> {
   const out: Record<string, unknown> = { model, stream: ir.params.stream === true };
   // Classic `max_tokens` is the portable chat output-limit name: strict
   // upstreams (luna class) are renamed to `max_completion_tokens` by the
@@ -1116,12 +1093,15 @@ export function encodeIRToChat(ir: GatewayRequest, model: string): Record<string
   // (live 2026-09-26: anthropic->chat translation to gpt-4o-mini failed
   // with "Unrecognized request argument supplied: reasoning_effort").
   // normalizeForTarget strips any remainder for non-reasoning targets.
-  if (ir.params.reasoningEffort !== undefined) {
-    // Explicit off wins over the reasoning-family default below: omit
-    // the hint entirely instead of replacing "none" with that default.
-    if (!isReasoningOff(ir.params.reasoningEffort)) out.reasoning_effort = ir.params.reasoningEffort;
-  } else if (isReasoningTarget(model)) {
-    out.reasoning_effort = "high";
+  const rawEffort =
+    ir.params.reasoningEffort !== undefined
+      ? ir.params.reasoningEffort
+      : isReasoningTarget(model)
+        ? "high"
+        : undefined;
+  const effectiveEffort = clampReasoningEffort(rawEffort, supportedEfforts);
+  if (effectiveEffort !== undefined && !isReasoningOff(effectiveEffort)) {
+    out.reasoning_effort = effectiveEffort;
   }
   if (out.stream === true) out.stream_options = { include_usage: true };
   return out;
@@ -1163,7 +1143,11 @@ function dataUrlToAnthropicImage(url: string, mediaType?: string): Record<string
 }
 
 /** Encode the gateway IR as an Anthropic messages request body. */
-export function encodeIRToAnthropic(ir: GatewayRequest, model: string): Record<string, unknown> {
+export function encodeIRToAnthropic(
+  ir: GatewayRequest,
+  model: string,
+  supportedEfforts?: readonly string[] | null,
+): Record<string, unknown> {
   const out: Record<string, unknown> = { model, stream: ir.params.stream === true };
   out.max_tokens = ir.params.maxTokens ?? 4096;
   // Pending user fragments accumulate until a tool_result (or the message
@@ -1278,7 +1262,7 @@ export function encodeIRToAnthropic(ir: GatewayRequest, model: string): Record<s
   // Manual thinking needs at least 1024 tokens, strictly below max_tokens.
   // Only enable it for known capable Claude families; small output budgets
   // and forced tool choice cannot support manual thinking.
-  const effort = ir.params.reasoningEffort;
+  const effort = clampReasoningEffort(ir.params.reasoningEffort, supportedEfforts);
   const supportsThinking = /claude.*(?:3[.-]7|(?:sonnet|opus|haiku)[.-]4|4[.-](?:sonnet|opus))/.test(model.toLowerCase());
   const budget = Math.min(({ minimum: 1024, low: 1024, medium: 4096, high: 8192, xhigh: 10000, max: 10000 } as Record<string, number>)[effort ?? ""] ?? 1024, Number(out.max_tokens) - 1);
   if (supportsThinking && isReasoningOff(effort)) {
@@ -1296,7 +1280,11 @@ export function encodeIRToAnthropic(ir: GatewayRequest, model: string): Record<s
 // ---------------------------------------------------------------------------
 
 /** Encode the gateway IR as an OpenAI Responses request body. */
-export function encodeIRToResponses(ir: GatewayRequest, model: string): Record<string, unknown> {
+export function encodeIRToResponses(
+  ir: GatewayRequest,
+  model: string,
+  supportedEfforts?: readonly string[] | null,
+): Record<string, unknown> {
   const out: Record<string, unknown> = { model, stream: ir.params.stream === true };
   if (ir.params.maxTokens !== undefined) out.max_output_tokens = ir.params.maxTokens;
   if (ir.system) out.instructions = ir.system;
@@ -1370,19 +1358,26 @@ export function encodeIRToResponses(ir: GatewayRequest, model: string): Record<s
   }
   if (ir.params.temperature !== undefined) out.temperature = ir.params.temperature;
   if (ir.params.topP !== undefined) out.top_p = ir.params.topP;
-  if (ir.params.reasoningEffort !== undefined && !isReasoningOff(ir.params.reasoningEffort)) out.reasoning = { effort: ir.params.reasoningEffort };
+  const effectiveEffort = clampReasoningEffort(ir.params.reasoningEffort, supportedEfforts);
+  if (effectiveEffort !== undefined && !isReasoningOff(effectiveEffort)) out.reasoning = { effort: effectiveEffort };
   return out;
 }
 
 /** Encode the gateway IR to any egress protocol body. */
-export function encodeIR(proto: Proto, ir: GatewayRequest, model: string): Record<string, unknown> {
+export function encodeIR(
+  proto: Proto,
+  ir: GatewayRequest,
+  model: string,
+  opts?: { supportedEfforts?: readonly string[] | null },
+): Record<string, unknown> {
   // Empty model = keep the ingress model id (the loop only passes "" when
   // the target has no model override); the legacy bridges preserved it too.
   const m = model || ir.model;
-  if (proto === "anthropic") return encodeIRToAnthropic(ir, m);
-  if (proto === "responses") return encodeIRToResponses(ir, m);
+  const supportedEfforts = opts?.supportedEfforts;
+  if (proto === "anthropic") return encodeIRToAnthropic(ir, m, supportedEfforts);
+  if (proto === "responses") return encodeIRToResponses(ir, m, supportedEfforts);
   const effectiveIR = isGeminiModel(m) ? demoteUnsignedToolCalls(ir) : ir;
-  return encodeIRToChat(effectiveIR, m);
+  return encodeIRToChat(effectiveIR, m, supportedEfforts);
 }
 
 /** Gemini chat models hard-require thought_signature on functionCall parts. */
@@ -1598,7 +1593,7 @@ function decodeChatResponseToIR(text: string, fallbackModel: string): IRResponse
       thinking.push({ type: "thinking", format: "text", data: (message as any)[key] });
     }
   }
-  const u = asRecord(j.usage);
+  const u = asRecord(j.usage ?? asRecord(j.error).usage);
   const prompt = Number(u.prompt_tokens ?? 0) || 0;
   // Same dialect split as the stream parser: `prompt_cache_hit_tokens`
   // is the DeepSeek-native cache field, top-level `reasoning_tokens`
@@ -1665,7 +1660,7 @@ function decodeAnthropicResponseToIR(text: string, fallbackModel: string): IRRes
       if (!isResponses) thinking.push({ type: "thinking", format: "google", data: block.data });
     }
   }
-  const u = asRecord(j.usage);
+  const u = asRecord(j.usage ?? asRecord(j.error).usage);
   const input = Number(u.input_tokens ?? 0) || 0;
   const cacheRead = Number(u.cache_read_input_tokens ?? 0) || 0;
   const cacheCreation = Number(u.cache_creation_input_tokens ?? 0) || 0;
@@ -1735,7 +1730,7 @@ function decodeResponsesResponseToIR(text: string, fallbackModel: string): IRRes
   }
   // Fallback: some providers echo output_text at the top level.
   if (!outText && !toolUses.length && typeof j.output_text === "string") outText = j.output_text;
-  const u = asRecord(j.usage);
+  const u = asRecord(j.usage ?? asRecord(j.response).usage ?? asRecord(j.error).usage);
   const input = Number(u.input_tokens ?? 0) || 0;
   const cached = Number(asRecord(u.input_tokens_details).cached_tokens ?? 0) || 0;
   const output = Number(u.output_tokens ?? 0) || 0;
@@ -2526,6 +2521,86 @@ class ResponsesStreamWriter implements IRStreamWriter {
  * Usage accumulates from IR usage deltas (with the same estimation rules
  * as the buffered path when upstream omits usage).
  */
+/** Extract authoritative usage attached to an upstream SSE error frame
+ *  (top-level `usage`, `error.usage`, or `response.usage`) across OpenAI Chat,
+ *  Anthropic, and Responses dialects. Returns undefined if absent or all-zero. */
+function extractStreamErrorUsage(
+  upstream: Proto,
+  eventBody: Record<string, unknown>,
+): IRStreamDelta["usage"] | undefined {
+  const raw = eventBody.usage ?? asRecord(eventBody.error).usage ?? asRecord(eventBody.response).usage;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const u = raw as Record<string, unknown>;
+  const hasChatFields = u.prompt_tokens !== undefined || u.completion_tokens !== undefined;
+  const hasAnthropicOrResponsesFields =
+    u.input_tokens !== undefined ||
+    u.output_tokens !== undefined ||
+    u.cache_read_input_tokens !== undefined ||
+    u.cache_creation_input_tokens !== undefined;
+
+  if (
+    upstream === "anthropic" ||
+    (!hasChatFields && (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined))
+  ) {
+    const inTok = Number(u.input_tokens ?? 0) || 0;
+    const cacheRead = Number(u.cache_read_input_tokens ?? 0) || 0;
+    const cacheCreation = Number(u.cache_creation_input_tokens ?? 0) || 0;
+    const cacheTok = cacheRead + cacheCreation;
+    const outReported = Number(u.output_tokens ?? 0) || 0;
+    const details = asRecord(u.output_tokens_details);
+    const reasonTok = Math.max(
+      0,
+      Number(details.thinking_tokens ?? details.reasoning_tokens ?? u.reasoning_tokens ?? 0) || 0,
+    );
+    if (inTok > 0 || cacheTok > 0 || outReported > 0 || reasonTok > 0) {
+      return {
+        inTok,
+        cacheTok,
+        cacheCreation,
+        outTok: Math.max(0, outReported - reasonTok),
+        reasonTok,
+        billableOutTok: outReported,
+      };
+    }
+    return undefined;
+  }
+
+  if (upstream === "responses" || (!hasChatFields && hasAnthropicOrResponsesFields)) {
+    const input = Number(u.input_tokens ?? 0) || 0;
+    const cached = Number(asRecord(u.input_tokens_details).cached_tokens ?? 0) || 0;
+    const output = Number(u.output_tokens ?? 0) || 0;
+    const reasonTok = Math.max(0, Number(asRecord(u.output_tokens_details).reasoning_tokens ?? 0) || 0);
+    if (input > 0 || cached > 0 || output > 0 || reasonTok > 0) {
+      return {
+        inTok: Math.max(0, input - cached),
+        cacheTok: Math.max(0, cached),
+        outTok: Math.max(0, output - reasonTok),
+        reasonTok,
+        billableOutTok: output,
+      };
+    }
+    return undefined;
+  }
+
+  const prompt = Number(u.prompt_tokens ?? 0) || 0;
+  const cached = Number(asRecord(u.prompt_tokens_details).cached_tokens ?? u.prompt_cache_hit_tokens ?? 0) || 0;
+  const completion = Number(u.completion_tokens ?? 0) || 0;
+  const reasonTok = Math.min(
+    completion,
+    Math.max(0, Number(asRecord(u.completion_tokens_details).reasoning_tokens ?? u.reasoning_tokens ?? 0) || 0),
+  );
+  if (prompt > 0 || cached > 0 || completion > 0 || reasonTok > 0) {
+    return {
+      inTok: Math.max(0, prompt - cached),
+      cacheTok: Math.max(0, cached),
+      outTok: Math.max(0, completion - reasonTok),
+      reasonTok,
+      billableOutTok: completion,
+    };
+  }
+  return undefined;
+}
+
 export class IRStreamTranslator {
   private pending = "";
   private decoder = new TextDecoder();
@@ -2702,9 +2777,18 @@ export class IRStreamTranslator {
         // terminal — the client saw an empty broken stream.
         const eventName =
           (typeof eventBody.type === "string" && eventBody.type) || this.currentEvent;
-        deltas = eventBody.error || eventName === "error"
-          ? [{ error: { type: String(eventBody.error?.type ?? eventBody.error?.code ?? eventBody.code ?? "api_error"), message: String(eventBody.error?.message ?? eventBody.message ?? "Upstream stream failed") } }]
-          : this.parser(eventName, data);
+        if (eventBody.error || eventName === "error") {
+          const errUsage = extractStreamErrorUsage(this.upstream, asRecord(eventBody));
+          deltas = [{
+            error: {
+              type: String(eventBody.error?.type ?? eventBody.error?.code ?? eventBody.code ?? "api_error"),
+              message: String(eventBody.error?.message ?? eventBody.message ?? "Upstream stream failed"),
+            },
+            ...(errUsage ? { usage: errUsage } : {}),
+          }];
+        } else {
+          deltas = this.parser(eventName, data);
+        }
       } catch {
         deltas = [];
       }

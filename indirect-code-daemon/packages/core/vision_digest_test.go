@@ -70,6 +70,7 @@ type scriptedVisionClient struct {
 	mu              sync.Mutex
 	mainRequests    []provider.Request
 	visionCalls     []string
+	visionRequests  []provider.Request
 	nextReadPath    string
 	failVision      bool
 	onVisionStream  func(ctx context.Context, src string) (string, error)
@@ -89,6 +90,9 @@ func (c *scriptedVisionClient) Stream(ctx context.Context, req provider.Request)
 			src = paths[0]
 		}
 		c.visionCalls = append(c.visionCalls, src)
+		reqCopy := req
+		reqCopy.Messages = append([]provider.Message(nil), req.Messages...)
+		c.visionRequests = append(c.visionRequests, reqCopy)
 		fail := c.failVision
 		hook := c.onVisionStream
 		c.mu.Unlock()
@@ -677,6 +681,176 @@ func TestOpaque400InvalidRequestShedsImagesBoundedAndRecovers(t *testing.T) {
 		}
 		if st := ag.CompactionChain(); st != nil && len(st.EvictedImages) > 0 {
 			t.Fatalf("explicit tool_use_id 400 must not evict live images: %+v", st)
+		}
+	})
+}
+
+func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
+	client := &scriptedVisionClient{}
+	ag := NewAgent(client, "deepseek-flash", "sys", NewRegistry(fakeImageReadTool{}))
+	ag.Reasoning = "high"
+	ag.MaxWireImages = 2
+	ag.KeepWireImages = 1
+
+	var seeded []provider.Message
+	for i := 1; i <= 3; i++ {
+		img := provider.ImageBlock{
+			MimeType:   "image/png",
+			Data:       []byte(fmt.Sprintf("png-%d", i)),
+			SourcePath: fmt.Sprintf("screen-%d.png", i),
+			Width:      1280,
+			Height:     720,
+		}
+		seeded = append(seeded,
+			provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("img %d", i)}, img}},
+			provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("ok %d", i)}}},
+		)
+	}
+	ag.SetMessages(seeded)
+
+	if err := ag.Prompt(context.Background(), "inspect", nil, nil); err != nil {
+		t.Fatalf("Prompt failed: %v", err)
+	}
+	client.mu.Lock()
+	vReqs := append([]provider.Request(nil), client.visionRequests...)
+	client.mu.Unlock()
+	if len(vReqs) == 0 {
+		t.Fatalf("expected vision digest requests, got 0")
+	}
+	for i, vr := range vReqs {
+		if vr.Reasoning != "" {
+			t.Fatalf("vision request %d must explicitly disable reasoning (got %q)", i, vr.Reasoning)
+		}
+		if vr.MaxTokens < 1024 || vr.MaxTokens != VisionTranscriberMaxTokens {
+			t.Fatalf("vision request %d MaxTokens = %d, want %d (>= 1024)", i, vr.MaxTokens, VisionTranscriberMaxTokens)
+		}
+		// Verify wire serialization through GatewayAnthropic for a reasoning model
+		// emits thinking:{type:"disabled"} and no output_config.
+		anth := provider.NewGatewayAnthropic("gw_k", "http://gw/anthropic/v1", provider.Model{
+			ID:                "deepseek-flash",
+			Reasoning:         true,
+			ReasoningLevelMap: map[string]string{"low": "low", "high": "high", "xhigh": "xhigh", "max": "max"},
+			ContextWindow:     524288,
+			MaxOutput:         65536,
+		})
+		_, body, err := provider.BuildWireRequest(anth, vr)
+		if err != nil {
+			t.Fatalf("BuildWireRequest failed: %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal(body, &wire); err != nil {
+			t.Fatalf("unmarshal wire: %v", err)
+		}
+		thinking, _ := wire["thinking"].(map[string]any)
+		if thinking == nil || thinking["type"] != "disabled" {
+			t.Fatalf("wire thinking = %#v, want {type: disabled}; raw=%s", thinking, string(body))
+		}
+		if _, hasOutCfg := wire["output_config"]; hasOutCfg {
+			t.Fatalf("vision wire request must omit output_config: %s", string(body))
+		}
+		if int(wire["max_tokens"].(float64)) != VisionTranscriberMaxTokens {
+			t.Fatalf("wire max_tokens = %v, want %d", wire["max_tokens"], VisionTranscriberMaxTokens)
+		}
+	}
+}
+
+func TestBuildDeterministicImageDigestNeverScrapesReasoningOrUnrelatedTurns(t *testing.T) {
+	cardImg := provider.ImageBlock{
+		MimeType:   "image/png",
+		Data:       []byte("card-png-bytes"),
+		SourcePath: "mockups/08. MighT Card.png",
+		Width:      1440,
+		Height:     900,
+	}
+
+	t.Run("ignores_reasoning_blocks_and_later_tool_turns", func(t *testing.T) {
+		history := []provider.Message{
+			{Role: provider.RoleAssistant, Content: []provider.Content{
+				provider.ToolCallBlock{ID: "tc1", Name: "read", Arguments: json.RawMessage(`{"path":"mockups/08. MighT Card.png"}`)},
+			}},
+			{Role: provider.RoleTool, Content: []provider.Content{
+				provider.ToolResultBlock{CallID: "tc1", Content: []provider.Content{
+					provider.TextBlock{Text: "Read image"},
+					cardImg,
+				}},
+			}},
+			{Role: provider.RoleAssistant, Content: []provider.Content{
+				provider.ReasoningBlock{Summary: "Now let's parse the .numbers Apple IWA protobuf archive next."},
+				provider.ToolCallBlock{ID: "tc2", Name: "bash", Arguments: json.RawMessage(`{"command":"python parse.py","summary":"parse numbers"}`)},
+			}},
+			{Role: provider.RoleTool, Content: []provider.Content{
+				provider.ToolResultBlock{CallID: "tc2", Content: []provider.Content{
+					provider.TextBlock{Text: "IWA protobuf stream decoded"},
+				}},
+			}},
+			{Role: provider.RoleAssistant, Content: []provider.Content{
+				provider.TextBlock{Text: "The .numbers file uses Snappy-compressed IWA protobuf streams."},
+			}},
+		}
+		got := BuildDeterministicImageDigest(history, 1, cardImg)
+		if !strings.Contains(got, "mockups/08. MighT Card.png") {
+			t.Fatalf("expected factual image metadata, got:\n%s", got)
+		}
+		for _, forbidden := range []string{"protobuf", ".numbers", "IWA", "Snappy", "Prior assistant observations"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("deterministic digest leaked %q from unrelated thinking/later turns:\n%s", forbidden, got)
+			}
+		}
+	})
+
+	t.Run("parallel_tool_batch_excludes_unrelated_file_text_but_keeps_named_image_observation", func(t *testing.T) {
+		historyUnrelated := []provider.Message{
+			{Role: provider.RoleTool, Content: []provider.Content{
+				provider.ToolResultBlock{CallID: "tc1", Content: []provider.Content{cardImg}},
+			}},
+			{Role: provider.RoleTool, Content: []provider.Content{
+				provider.ToolResultBlock{CallID: "tc2", Content: []provider.Content{provider.TextBlock{Text: "budget.numbers bytes"}}},
+			}},
+			{Role: provider.RoleAssistant, Content: []provider.Content{
+				provider.ReasoningBlock{Summary: "secret thinking about protobuf"},
+				provider.TextBlock{Text: "The budget.numbers spreadsheet has 4 sheets of pricing tables."},
+			}},
+		}
+		gotUnrelated := BuildDeterministicImageDigest(historyUnrelated, 0, cardImg)
+		if strings.Contains(gotUnrelated, "budget.numbers") || strings.Contains(gotUnrelated, "protobuf") {
+			t.Fatalf("multi-tool batch attributed unrelated file commentary to image:\n%s", gotUnrelated)
+		}
+
+		historyNamed := []provider.Message{
+			{Role: provider.RoleTool, Content: []provider.Content{
+				provider.ToolResultBlock{CallID: "tc1", Content: []provider.Content{cardImg}},
+			}},
+			{Role: provider.RoleTool, Content: []provider.Content{
+				provider.ToolResultBlock{CallID: "tc2", Content: []provider.Content{provider.TextBlock{Text: "other.txt"}}},
+			}},
+			{Role: provider.RoleAssistant, Content: []provider.Content{
+				provider.ReasoningBlock{Summary: "internal scratchpad should never leak"},
+				provider.TextBlock{Text: "In 08. MighT Card.png, the card uses a purple gradient with white title."},
+			}},
+		}
+		gotNamed := BuildDeterministicImageDigest(historyNamed, 0, cardImg)
+		if !strings.Contains(gotNamed, "purple gradient") {
+			t.Fatalf("expected named image observation to be retained, got:\n%s", gotNamed)
+		}
+		if strings.Contains(gotNamed, "internal scratchpad") {
+			t.Fatalf("ReasoningBlock leaked into deterministic digest:\n%s", gotNamed)
+		}
+	})
+
+	t.Run("user_attachment_keeps_immediate_visible_text_and_drops_reasoning", func(t *testing.T) {
+		history := []provider.Message{
+			{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "Check this"}, cardImg}},
+			{Role: provider.RoleAssistant, Content: []provider.Content{
+				provider.ReasoningBlock{Summary: "private chain of thought about unrelated file"},
+				provider.TextBlock{Text: "Visible error banner says HTTP 500 Internal Server Error."},
+			}},
+		}
+		got := BuildDeterministicImageDigest(history, 0, cardImg)
+		if !strings.Contains(got, "HTTP 500 Internal Server Error") {
+			t.Fatalf("expected immediate assistant visible observation, got:\n%s", got)
+		}
+		if strings.Contains(got, "private chain of thought") {
+			t.Fatalf("ReasoningBlock leaked into user-image deterministic digest:\n%s", got)
 		}
 	})
 }

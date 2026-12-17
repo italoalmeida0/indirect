@@ -366,6 +366,18 @@ const MAX_BUFFERED_UPSTREAM_BYTES = 16 * 1024 * 1024;
 /** SSE comment: ignored by every event-stream client dialect. */
 const SSE_KEEPALIVE = new TextEncoder().encode(": ping\n\n");
 
+function parseModelReasoningEfforts(raw: string | null | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+    const list = parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+    return list.length ? list : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Drop the provider's blocked top-level body params, if any configured. */
 function stripBlockedParams(attemptBody: string, provider: { strip_params?: unknown }): string {
   const blocked = parseStripParams(provider.strip_params);
@@ -1322,7 +1334,7 @@ async function executeProxyForKey(
       }
       u.inTok = inTok; u.cacheTok = cacheTok; u.estimated = estimated;
       const noCharge = status >= 400 && inTok <= 0 && cacheTok <= 0 && u.outTok <= 0 && (u.reasonTok ?? 0) <= 0;
-      const uncertain = incomplete || (status === 499 || status === 502) && noCharge;
+      const uncertain = incomplete || (status === 499 || status >= 500) && noCharge;
       const event: Omit<UsageEvent, "charge"> = {
         keyId: keyRow.id,
         userId: keyRow.user_id,
@@ -1349,10 +1361,20 @@ async function executeProxyForKey(
         // quote the header and an operator can find this exact row.
         requestId,
       };
+      const usagePayload = { inTok, cacheTok, outTok: u.billableOutTok ?? u.outTok + (u.reasonTok ?? 0), cacheCreation: u.cacheCreation };
       if (budgetId) {
-        if (uncertain) finalizeBudget(budgetId, { kind: "uncertain", event });
-        else if (noCharge) finalizeBudget(budgetId, { kind: "cancel", event });
-        else finalizeBudget(budgetId, { kind: "exact", usage: { inTok, cacheTok, outTok: u.billableOutTok ?? u.outTok + (u.reasonTok ?? 0), cacheCreation: u.cacheCreation }, event });
+        if (uncertain) {
+          const upstreamFailure = status >= 500;
+          finalizeBudget(budgetId, {
+            kind: "uncertain",
+            event,
+            ...(upstreamFailure ? { usage: usagePayload, upstreamFailure: true } : {}),
+          });
+        } else if (noCharge) {
+          finalizeBudget(budgetId, { kind: "cancel", event });
+        } else {
+          finalizeBudget(budgetId, { kind: "exact", usage: usagePayload, event });
+        }
         wakeUsageOutbox();
       } else recordUsage({ ...event, charge: { input: 0n, cache: 0n, output: 0n } });
       recorded = true;
@@ -1366,7 +1388,9 @@ async function executeProxyForKey(
     // (in, cache, out) split with reasoning excluded. No legacy parsers:
     // protocol N+1 only needs its decoder in decodeResponseToIR.
     const parseBufferedUsage = (contentType: string, text: string, _translated: boolean, via: Proto): UsageResult => {
-      if (!contentType.includes("application/json")) return { inTok: 0, cacheTok: 0, outTok: 0, model: "", estimated: false, reportedUsage: false, contentCrossed: false };
+      const trimmed = text.trim();
+      const looksJson = contentType.includes("application/json") || trimmed.startsWith("{") || trimmed.startsWith("[");
+      if (!looksJson) return { inTok: 0, cacheTok: 0, outTok: 0, model: "", estimated: false, reportedUsage: false, contentCrossed: false };
       try {
         const irr = decodeResponseToIR(via as IRProto, text, "");
         const embeddingData = route.upstreamPath === "/embeddings" ? (JSON.parse(text) as { data?: unknown }).data : undefined;
@@ -1429,9 +1453,9 @@ async function executeProxyForKey(
       // recover markup calls at the response edge (see
       // server/proxy/markup-tools.ts). The registry row wins; unregistered
       // targets fall back to passive 'fallback'.
-      const toolCallMode = resolveToolCallMode(
-        snap.models.get(routedPublicModel ?? String((bodyJson as any)?.model ?? ""))?.tool_call_mode,
-      );
+      const routedModelRow = snap.models.get(routedPublicModel ?? String((bodyJson as any)?.model ?? ""));
+      const toolCallMode = resolveToolCallMode(routedModelRow?.tool_call_mode);
+      const supportedEfforts = parseModelReasoningEfforts(routedModelRow?.reasoning_efforts);
       // Trailing "/" would produce "//chat/completions" — new rows are
       // stripped at write time, this covers legacy rows still carrying one.
       const base = (
@@ -1503,7 +1527,7 @@ async function executeProxyForKey(
         // by the cross-protocol IR. Every attempt still gets target profiling.
         try {
           requestIR ??= await decodeToIR(proto as IRProto, bodyJson, { signal: req.signal });
-          attemptBody = JSON.stringify(encodeIR(via as IRProto, requestIR, cand.upstreamModel));
+          attemptBody = JSON.stringify(encodeIR(via as IRProto, requestIR, cand.upstreamModel, { supportedEfforts }));
         } catch (e) {
           if (req.signal.aborted) {
             return envelopeError(proto, 499, "client disconnected", "api_error", req);
@@ -1549,6 +1573,7 @@ async function executeProxyForKey(
               strip_params: cand.provider.row.strip_params,
               via,
               upstreamModel: cand.upstreamModel || (parsed as any).model,
+              supportedEfforts,
             });
             if (normalized !== parsed) attemptBody = JSON.stringify(normalized);
           }
@@ -1938,6 +1963,7 @@ async function executeProxyForKey(
         }
       } catch {
         if (req.signal.aborted) return envelopeError(proto, 499, "client disconnected", "api_error", req);
+        record({ inTok: 0, cacheTok: 0, outTok: 0, model: "", estimated: false }, 502, Math.round(performance.now() - started), false, cand);
         return envelopeError(proto, 502, "upstream response failed", "api_error", req);
       } finally {
         clearTimeout(bodyTimeout);
@@ -2047,16 +2073,21 @@ async function executeProxyForKey(
       return new Response(outBody, { status: f.status, headers: failHeaders });
     }
     if (lastFailure?.kind === "network") {
+      const status = req.signal.aborted ? 499 : lastFailure.status;
       const event: Omit<UsageEvent, "charge"> = {
         keyId: keyRow.id, userId: keyRow.user_id, projectId, costCenterId, ts: requestAt, requestId, proto, model: routedPublicModel ?? "",
         inTok: 0, cacheTok: 0, outTok: 0, latencyMs: finalLatency,
-        status: req.signal.aborted ? 499 : lastFailure.status, stream: wantsStream, estimated: false,
+        status, stream: wantsStream, estimated: false,
         providerId: lastAttempted?.provider.row.id ?? "",
         providerKeyId: lastAttempted?.key.id ?? "",
         upstreamModel: lastAttempted?.upstreamModel ?? "",
       };
       if (budgetId) {
-        finalizeBudget(budgetId, { kind: "uncertain", event });
+        finalizeBudget(budgetId, {
+          kind: "uncertain",
+          event,
+          ...(status >= 500 ? { usage: { inTok: 0, cacheTok: 0, outTok: 0 }, upstreamFailure: true } : {}),
+        });
         wakeUsageOutbox();
       } else recordUsage({ ...event, charge: { input: 0n, cache: 0n, output: 0n } });
       recorded = true;

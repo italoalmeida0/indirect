@@ -345,10 +345,46 @@ function uncertainEvent(row: Hold, charge: Charge, status: number): UsageEvent |
     status, stream: !!row.request_stream, estimated: true, requestId: row.request_id ?? undefined, charge };
 }
 
-function finish(id: string, charge: Charge, recovered = false, event?: Omit<UsageEvent, "charge">): Charge {
+/** True when any finite USD ceiling applied at admission OR currently applies
+ *  to this reservation's key, account plan, or frozen/current financial scopes.
+ *  Must be called inside a billing transaction. */
+function hasFiniteBudgetNow(row: Hold): boolean {
+  const originalPricing = JSON.parse(row.pricing) as Pricing;
+  if (originalPricing.boundedAtAdmission) return true;
+  const frozen = JSON.parse(row.periods) as Period[];
+  if (frozen.some((p) => p.limit !== null)) return true;
+
+  const key = freshKey.get(row.key_id) ?? null;
+  if (key && (key.daily_usd_nanos !== null || key.total_usd_nanos !== null)) return true;
+
+  const account = getAccount.get(row.user_id);
+  if (account?.plan_id) {
+    const plan = getPlan.get(account.plan_id);
+    if (plan && plan.monthly_nanos !== null) return true;
+  }
+
+  const hasScopeLimit = (scopeId: string | null | undefined): boolean => {
+    if (!scopeId) return false;
+    const scope = db.query<{ monthly_nanos: number | null; total_nanos: number | null }, [string]>(
+      "SELECT monthly_nanos, total_nanos FROM financial_projects WHERE id = ?",
+    ).get(scopeId);
+    return !!scope && (scope.monthly_nanos !== null || scope.total_nanos !== null);
+  };
+  if (hasScopeLimit(row.project_id) || hasScopeLimit(row.cost_center_id)) return true;
+  if (key?.project_id && key.project_id !== row.project_id) {
+    if (hasScopeLimit(key.project_id)) return true;
+    const proj = db.query<{ cost_center_id: string | null }, [string]>(
+      "SELECT cost_center_id FROM financial_projects WHERE id = ?",
+    ).get(key.project_id);
+    if (hasScopeLimit(proj?.cost_center_id)) return true;
+  }
+  return false;
+}
+
+function finish(id: string, charge: Charge, recovered = false, event?: Omit<UsageEvent, "charge">, opts?: { ignorePriorUncertain?: boolean }): Charge {
   const row = getHold.get(id);
   if (!row || row.state !== "pending") return { input: 0n, cache: 0n, output: 0n };
-  const prior = BigInt(row.uncertain_nanos);
+  const prior = opts?.ignorePriorUncertain ? 0n : BigInt(row.uncertain_nanos);
   charge = { ...charge, input: charge.input + prior };
   if (charge.input + charge.cache + charge.output > 9_000_000_000_000_000n) {
     charge = { input: BigInt(row.amount_nanos), cache: 0n, output: 0n };
@@ -377,16 +413,45 @@ export function settleBudget(id: string, usage: { inTok: number; cacheTok: numbe
       audit("billing.usage.cost_out_of_range", { target: id });
       return finish(id, { input: BigInt(row.amount_nanos) - BigInt(row.uncertain_nanos), cache: 0n, output: 0n }, false, event ? { ...event, estimated: true } : undefined);
     }
-    return finish(id, charge, false, event);
+    return finish(id, charge, false, event, { ignorePriorUncertain: !hasFiniteBudgetNow(row) });
   }).immediate();
 }
 export function cancelBudget(id: string, event?: Omit<UsageEvent, "charge">): void {
   db.transaction(() => finish(id, { input: 0n, cache: 0n, output: 0n }, false, event)).immediate();
 }
-export function settleUncertainBudget(id: string, event?: Omit<UsageEvent, "charge">): Charge {
+export function settleUncertainBudget(
+  id: string,
+  event?: Omit<UsageEvent, "charge">,
+  opts?: { usage?: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number }; upstreamFailure?: boolean },
+): Charge {
   return db.transaction(() => {
     const row = getHold.get(id);
     if (!row || row.state !== "pending") return { input: 0n, cache: 0n, output: 0n };
+    // Preserve conservative bound whenever any finite USD budget applies (at
+    // admission or added mid-flight) and for client-cancel/crash paths. When
+    // NO finite budget applies at admission OR settlement and the failure is an
+    // upstream 5xx / upstream-interrupted stream, settle observed actual usage
+    // (or $0 if no tokens were consumed) instead of a phantom max_tokens hold.
+    if (opts?.upstreamFailure && !hasFiniteBudgetNow(row)) {
+      const u = opts.usage;
+      const hasTokens = !!u && (u.inTok !== 0 || u.cacheTok !== 0 || u.outTok !== 0 || (u.cacheCreation ?? 0) !== 0);
+      if (!hasTokens) {
+        return finish(id, { input: 0n, cache: 0n, output: 0n }, false, event, { ignorePriorUncertain: true });
+      }
+      const counts = [u.inTok, u.cacheTok, u.outTok, u.cacheCreation ?? 0];
+      if (!counts.some((count) => !Number.isSafeInteger(count) || count < 0 || count > 1_000_000_000)) {
+        const p = JSON.parse(row.pricing) as Pricing;
+        const writes = Math.max(0, Math.min(u.cacheTok, u.cacheCreation ?? 0));
+        const charge = {
+          input: priceTokens(u.inTok, p.input) + priceTokens(1, p.request),
+          cache: priceTokens(u.cacheTok - writes, p.cache) + priceTokens(writes, p.write),
+          output: priceTokens(u.outTok, p.output),
+        };
+        if (charge.input + charge.cache + charge.output <= 9_000_000_000_000_000n) {
+          return finish(id, charge, false, event, { ignorePriorUncertain: true });
+        }
+      }
+    }
     const bounded = { input: BigInt(row.amount_nanos) - BigInt(row.uncertain_nanos), cache: 0n, output: 0n };
     const synthetic = event ? { ...event, estimated: true } : uncertainEvent(row, bounded, 499);
     const charge = finish(id, bounded, false, synthetic);
@@ -398,7 +463,7 @@ export function settleUncertainBudget(id: string, event?: Omit<UsageEvent, "char
 type Finalization =
   | { kind: "exact"; event: Omit<UsageEvent, "charge">; usage: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number } }
   | { kind: "cancel"; event?: Omit<UsageEvent, "charge"> }
-  | { kind: "uncertain"; event?: Omit<UsageEvent, "charge"> };
+  | { kind: "uncertain"; event?: Omit<UsageEvent, "charge">; usage?: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number }; upstreamFailure?: boolean };
 interface FinalizationRetry { job: Finalization; failures: number; timer?: ReturnType<typeof setTimeout> }
 const finalizationRetries = new Map<string, FinalizationRetry>();
 // Requests already admitted or queued after this threshold retain a reserved
@@ -410,7 +475,7 @@ export function canAcceptSettlement(): boolean { return finalizationRetries.size
 function applyFinalization(id: string, job: Finalization): void {
   if (job.kind === "exact") settleBudget(id, job.usage, job.event);
   else if (job.kind === "cancel") cancelBudget(id, job.event);
-  else settleUncertainBudget(id, job.event);
+  else settleUncertainBudget(id, job.event, { usage: job.usage, upstreamFailure: job.upstreamFailure });
 }
 
 function scheduleFinalizationRetry(id: string, entry: FinalizationRetry): void {
