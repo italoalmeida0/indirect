@@ -81,7 +81,7 @@ func ensureLayout(root string) ([]string, error) {
 	if err := os.MkdirAll(slotsDir, 0o700); err != nil {
 		return notes, err
 	}
-	for _, d := range []string{"logs", "brain", "external", "plugins", "plugin_data", "mcp", "mcp_pids", "rules"} {
+	for _, d := range []string{"logs", "brain", "external", "plugins", "plugin_data", "mcp", "mcp_pids", "rules", "swarms"} {
 		_ = os.MkdirAll(filepath.Join(root, d), 0o700)
 	}
 

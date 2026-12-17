@@ -1,0 +1,2190 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	swarmActorInboxCap   = 128
+	swarmActorControlCap = 32
+	swarmOutboxRetryEvery = 2 * time.Second
+)
+
+// swarmActor owns one swarm's state, board.jsonl, state.json, plan.json,
+// mention routing, Stop hook arbitration, wake outbox, and stall monitor.
+// Single goroutine, zero cross-actor locks (Daemon Actor Invariants #1-#6).
+type swarmActor struct {
+	sup     *swarmSupervisor
+	rootDir string
+	swarmID string
+
+	inbox   chan Envelope
+	control chan any
+	done    chan struct{}
+
+	// Actor-owned mutable state (never touched outside run()).
+	state       *swarmDiskState
+	board       []SwarmBoardMessage
+	plan        *SwarmPlan
+	screenshots []SwarmScreenshotRef
+	reserved    map[string]bool // in-flight `add` reservations before workspace/session finish
+	closing     bool
+}
+
+// ---- swarmActor mailbox payloads ----
+
+type swarmPingMsg struct{ Reply chan any }
+
+type swarmGetSnapshotMsg struct {
+	Tail  int
+	Reply chan SwarmStateSnapshot
+}
+
+type swarmGetBoardPageMsg struct {
+	BeforeSeq int
+	Since     int
+	FromSeq   int
+	Limit     int
+	Reply     chan swarmBoardPageResult
+}
+
+type swarmBoardPageResult struct {
+	Messages    []SwarmBoardMessage
+	HasMore     bool
+	EarliestSeq int
+	HeadSeq     int
+}
+
+type swarmSetTitleMsg struct {
+	CallerConvID string
+	Title        string
+	Reply        chan swarmCmdResult
+}
+
+type swarmReserveAddMsg struct {
+	CallerConvID string
+	Names        []string
+	Channels     []string
+	ForkSource   string
+	Reply        chan swarmReserveAddResult
+}
+
+type swarmReserveAddResult struct {
+	Err              string
+	CallerName       string
+	CallerRole       string
+	CallerChannels   []string
+	ForkSourceConvID string
+	ForkSourceName   string
+	TargetChannels   []string
+	CoordinatorID    string
+	Title            string
+	FirstWorker      bool
+}
+
+type swarmReleaseAddMsg struct {
+	Names []string
+}
+
+type swarmCommitAddEntry struct {
+	Name             string
+	ConversationID   string
+	Role             string
+	AddedBy          string
+	Model            string
+	ModelDisplayName string
+	WorkspaceMode    string
+	WorkspacePath    string
+	SourceCWD        string
+	BaseRevision     string
+	Brief            string
+	ForkSource       string
+}
+
+type swarmCommitAddMsg struct {
+	CallerName     string
+	Entries        []swarmCommitAddEntry
+	TargetChannels []string
+	Reply          chan swarmCommitAddResult
+}
+
+type swarmCommitAddResult struct {
+	Err        string
+	BriefSeqs  map[string]int
+	LeaseByMem map[string]int64
+	HeadSeq    int
+}
+
+type swarmStatusMsg struct {
+	CallerConvID string
+	Reply        chan swarmCmdResult
+}
+
+type swarmPostMsg struct {
+	CallerConvID string
+	LeaseEpoch   int64
+	Text         string
+	Channel      string
+	RequestID    string
+	Reply        chan swarmCmdResult
+}
+
+type swarmReadMsg struct {
+	CallerConvID string
+	Since        int
+	HasSince     bool
+	Limit        int
+	Seqs         []int
+	Status       bool
+	Channel      string
+	Reply        chan swarmCmdResult
+}
+
+type swarmWaitMsg struct {
+	CallerConvID string
+	LeaseEpoch   int64
+	Since        int
+	MentionsOnly bool
+	Reply        chan swarmWaitOutcome
+}
+
+type swarmWaitOutcome struct {
+	Err            string
+	EffectiveSince int
+	WakeMode       string
+	Text           string
+}
+
+type swarmTryParkMsg struct {
+	MemberConvID string
+	LeaseEpoch   int64
+	Reply        chan swarmTryParkOutcome
+}
+
+type swarmTryParkOutcome struct {
+	Blocked    bool
+	Nudge      string
+	BlockedSeq int
+}
+
+type swarmPlanUpdateMsg struct {
+	CallerConvID string
+	Plan         *SwarmPlan
+	Reply        chan swarmCmdResult
+}
+
+type swarmChannelOpMsg struct {
+	CallerConvID string
+	Op           string
+	Channel      string
+	Topic        string
+	MemberName   string
+	Reply        chan swarmCmdResult
+}
+
+type swarmKillReqMsg struct {
+	CallerConvID string
+	FromClient   bool
+	Name         string
+	Reply        chan swarmKillOutcome
+}
+
+type swarmKillTarget struct {
+	Name           string
+	ConversationID string
+	WorkspaceMode  string
+	WorkspacePath  string
+	SourceCWD      string
+}
+
+type swarmKillOutcome struct {
+	Err     string
+	Targets []swarmKillTarget
+}
+
+type swarmModelSwitchReqMsg struct {
+	CallerConvID     string
+	FromClient       bool
+	TargetName       string
+	Model            string
+	ModelDisplayName string
+	Reply            chan swarmModelSwitchOutcome
+}
+
+type swarmModelSwitchOutcome struct {
+	Err              string
+	TargetName       string
+	TargetConvID     string
+	SelfSwitch       bool
+	Model            string
+	ModelDisplayName string
+	LeaseEpoch       int64
+}
+
+type swarmSteerReqMsg struct {
+	TargetName string
+	Message    string
+	Reply      chan swarmSteerOutcome
+}
+
+type swarmSteerOutcome struct {
+	Err          string
+	TargetName   string
+	TargetConvID string
+	LeaseEpoch   int64
+}
+
+type swarmMemberTurnStartMsg struct {
+	ConvID     string
+	LeaseEpoch int64
+}
+
+type swarmMemberTurnFinishMsg struct {
+	ConvID       string
+	LeaseEpoch   int64
+	OK           bool
+	CancelReason string
+	Err          string
+	ErrKind      string
+	FinalReply   string
+}
+
+type swarmMemberApprovalMsg struct {
+	ConvID  string
+	Pending bool
+}
+
+type swarmWakeAckMsg struct {
+	Member string
+	WakeID string
+}
+
+type swarmRunStallCheckMsg struct {
+	Now   time.Time
+	Reply chan struct{}
+}
+
+type swarmRecoverLeasesMsg struct {
+	Now   time.Time
+	Reply chan bool
+}
+
+type swarmScreenshotInfoMsg struct {
+	Reply chan swarmScreenshotInfo
+}
+
+type swarmScreenshotInfo struct {
+	Screenshots  []SwarmScreenshotRef
+	AllowedRoots []string
+	Coordinator  string
+}
+
+type swarmPurgePrepareMsg struct {
+	Reply chan []swarmKillTarget
+}
+
+type swarmCmdResult struct {
+	Err     string
+	Text    string
+	Details map[string]any
+}
+
+func newSwarmActor(sup *swarmSupervisor, rootDir string, st *swarmDiskState, board []SwarmBoardMessage, plan *SwarmPlan) *swarmActor {
+	if st.Members == nil {
+		st.Members = map[string]*swarmMemberState{}
+	}
+	if st.Phase == "" {
+		st.Phase = swarmPhaseOpen
+	}
+	// Rebuild channel cache and screenshots deterministically from board.jsonl.
+	chState := rebuildChannelStateAt(board, 0)
+	for name, m := range st.Members {
+		if m == nil {
+			continue
+		}
+		if subs, ok := chState.MemberChans[name]; ok {
+			m.Channels = subs
+		}
+	}
+	maxSeq := 0
+	for _, p := range board {
+		if p.Seq > maxSeq {
+			maxSeq = p.Seq
+		}
+	}
+	if st.NextSeq <= maxSeq {
+		st.NextSeq = maxSeq + 1
+	}
+	if st.NextSeq <= 0 {
+		st.NextSeq = 1
+	}
+	a := &swarmActor{
+		sup:         sup,
+		rootDir:     rootDir,
+		swarmID:     st.SwarmID,
+		inbox:       make(chan Envelope, swarmActorInboxCap),
+		control:     make(chan any, swarmActorControlCap),
+		done:        make(chan struct{}),
+		state:       st,
+		board:       board,
+		plan:        plan,
+		screenshots: rebuildScreenshots(board, st.Members),
+		reserved:    map[string]bool{},
+	}
+	return a
+}
+
+func (a *swarmActor) run() {
+	defer close(a.done)
+	stallInterval := swarmStallTickInterval
+	if stallInterval <= 0 {
+		stallInterval = 60 * time.Second
+	}
+	stallTick := time.NewTicker(stallInterval)
+	defer stallTick.Stop()
+	retryTick := time.NewTicker(swarmOutboxRetryEvery)
+	defer retryTick.Stop()
+
+	for {
+		// Priority drain control lane first (Daemon Actor Invariant #4).
+		select {
+		case msg := <-a.control:
+			if a.handleControl(msg) {
+				return
+			}
+			continue
+		default:
+		}
+		select {
+		case msg := <-a.control:
+			if a.handleControl(msg) {
+				return
+			}
+		case env := <-a.inbox:
+			a.handle(env)
+		case <-retryTick.C:
+			a.flushPendingWakesLocked()
+		case now := <-stallTick.C:
+			a.runStallCheck(now)
+		}
+	}
+}
+
+func (a *swarmActor) handleControl(msg any) bool {
+	switch m := msg.(type) {
+	case swarmPingMsg:
+		m.Reply <- infraHealth{Alive: true, QueueDepth: len(a.inbox), Jobs: len(a.state.Members)}
+	case swarmPurgePrepareMsg:
+		a.closing = true
+		var targets []swarmKillTarget
+		for _, mem := range a.state.Members {
+			if mem == nil || mem.Role == swarmRoleCoordinator {
+				continue
+			}
+			targets = append(targets, swarmKillTarget{
+				Name:           mem.Name,
+				ConversationID: mem.ConversationID,
+				WorkspaceMode:  mem.WorkspaceMode,
+				WorkspacePath:  mem.WorkspacePath,
+				SourceCWD:      mem.SourceCWD,
+			})
+			mem.Killed = true
+			mem.RunState = swarmRunKilled
+		}
+		a.state.PendingWakes = nil
+		m.Reply <- targets
+		return true
+	case shutdownMsg:
+		a.closing = true
+		a.persistStateLocked()
+		return true
+	}
+	return false
+}
+
+func (a *swarmActor) handle(env Envelope) {
+	if a.closing {
+		return
+	}
+	switch m := env.Payload.(type) {
+	case swarmGetSnapshotMsg:
+		a.refreshActiveBgLocked()
+		m.Reply <- a.buildSnapshotLocked(m.Tail)
+	case swarmGetBoardPageMsg:
+		m.Reply <- a.buildBoardPageLocked(m.BeforeSeq, m.Since, m.FromSeq, m.Limit)
+	case swarmSetTitleMsg:
+		m.Reply <- a.onSetTitle(m)
+	case swarmReserveAddMsg:
+		m.Reply <- a.onReserveAdd(m)
+	case swarmReleaseAddMsg:
+		for _, n := range m.Names {
+			delete(a.reserved, n)
+		}
+	case swarmCommitAddMsg:
+		m.Reply <- a.onCommitAdd(m)
+	case swarmStatusMsg:
+		a.refreshActiveBgLocked()
+		m.Reply <- a.onStatus(m)
+	case swarmPostMsg:
+		m.Reply <- a.onPost(m)
+	case swarmReadMsg:
+		a.refreshActiveBgLocked()
+		m.Reply <- a.onRead(m)
+	case swarmWaitMsg:
+		m.Reply <- a.onWait(m)
+	case swarmTryParkMsg:
+		m.Reply <- a.onTryPark(m)
+	case swarmPlanUpdateMsg:
+		m.Reply <- a.onPlanUpdate(m)
+	case swarmChannelOpMsg:
+		m.Reply <- a.onChannelOp(m)
+	case swarmKillReqMsg:
+		m.Reply <- a.onKillReq(m)
+	case swarmModelSwitchReqMsg:
+		m.Reply <- a.onModelSwitchReq(m)
+	case swarmSteerReqMsg:
+		m.Reply <- a.onSteerReq(m)
+	case swarmMemberTurnStartMsg:
+		a.onMemberTurnStart(m)
+	case swarmMemberTurnFinishMsg:
+		a.onMemberTurnFinish(m)
+	case swarmMemberApprovalMsg:
+		a.onMemberApproval(m)
+	case swarmWakeAckMsg:
+		a.onWakeAck(m)
+	case swarmRunStallCheckMsg:
+		now := m.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		a.runStallCheck(now)
+		close(m.Reply)
+	case swarmRecoverLeasesMsg:
+		now := m.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		m.Reply <- a.recoverExpiredLeasesLocked(now)
+	case swarmScreenshotInfoMsg:
+		m.Reply <- a.screenshotInfoLocked()
+	case swarmConsumeRestartMsg:
+		if a.state.RestartNoticePending {
+			a.state.RestartNoticePending = false
+			a.persistStateLocked()
+			m.Reply <- "[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed."
+		} else {
+			m.Reply <- ""
+		}
+	}
+}
+
+func (a *swarmActor) emit(ev any) {
+	if a.sup != nil && a.sup.emit != nil {
+		a.sup.emit(ev)
+	}
+}
+
+func (a *swarmActor) headSeqLocked() int {
+	if len(a.board) == 0 {
+		return 0
+	}
+	return a.board[len(a.board)-1].Seq
+}
+
+func (a *swarmActor) memberByConvIDLocked(convID string) *swarmMemberState {
+	for _, m := range a.state.Members {
+		if m != nil && m.ConversationID == convID {
+			return m
+		}
+	}
+	return nil
+}
+
+func (a *swarmActor) persistStateLocked() {
+	a.state.UpdatedAt = time.Now().UnixMilli()
+	p := swarmStatePath(a.rootDir, a.swarmID)
+	if p != "" {
+		_ = saveSwarmDiskState(p, a.state)
+	}
+}
+
+func (a *swarmActor) sortedMembersLocked() []SwarmMember {
+	out := make([]SwarmMember, 0, len(a.state.Members))
+	for _, m := range a.state.Members {
+		if m != nil {
+			out = append(out, cloneSwarmMember(m.SwarmMember))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Role == swarmRoleCoordinator && out[j].Role != swarmRoleCoordinator {
+			return true
+		}
+		if out[j].Role == swarmRoleCoordinator && out[i].Role != swarmRoleCoordinator {
+			return false
+		}
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+func (a *swarmActor) computeRollupLocked() *SwarmRollup {
+	working := 0
+	total := 0
+	needsYou := 0
+	for _, m := range a.state.Members {
+		if m == nil {
+			continue
+		}
+		if m.Role == swarmRoleCoordinator {
+			if m.LastError != "" || strings.TrimSpace(a.state.ReplyAsk) != "" {
+				needsYou++
+			}
+			continue
+		}
+		if isSwarmObserverRoleOrName(m.Role, m.Name) {
+			continue
+		}
+		if !m.Killed {
+			total++
+			if m.RunState == swarmRunWorking || m.ActiveBgCount > 0 {
+				working++
+			}
+			if m.HasPendingApproval || m.LastErrorKind == "quota" {
+				needsYou++
+			}
+		}
+	}
+	stalled := a.state.StallBanner != nil && !a.state.StallBanner.Resolved
+	return &SwarmRollup{
+		Active:   a.state.Phase == swarmPhaseOpen && total > 0,
+		Working:  working,
+		Total:    total,
+		NeedsYou: needsYou,
+		Stalled:  stalled,
+	}
+}
+
+func (a *swarmActor) publishRollup() {
+	if a.sup == nil {
+		return
+	}
+	rollup := a.computeRollupLocked()
+	activeWorkers := rollup.Total > 0
+	memberRefs := make(map[string]swarmMemberIndexRef, len(a.state.Members))
+	for _, m := range a.state.Members {
+		if m != nil {
+			memberRefs[m.ConversationID] = swarmMemberIndexRef{
+				SwarmID:    a.swarmID,
+				MemberName: m.Name,
+				Role:       m.Role,
+				AddedBy:    m.AddedBy,
+				Title:      a.state.Title,
+				Killed:     m.Killed,
+			}
+		}
+	}
+	a.sup.updateActorIndex(a.swarmID, a.state.CoordinatorSessionID, rollup, activeWorkers, memberRefs)
+}
+
+func (a *swarmActor) emitRosterUpdateLocked() {
+	a.publishRollup()
+	ev := map[string]any{
+		"type":      "swarm_roster_update",
+		"hostId":    a.sup.host(),
+		"sessionId": a.state.CoordinatorSessionID,
+		"swarmId":   a.state.SwarmID,
+		"title":     a.state.Title,
+		"phase":     a.state.Phase,
+		"members":   a.sortedMembersLocked(),
+	}
+	if chs := channelListSorted(a.board); len(chs) > 0 {
+		ev["channels"] = chs
+	}
+	if a.state.ReplyAsk != "" {
+		ev["replyAsk"] = a.state.ReplyAsk
+	}
+	a.emit(ev)
+}
+
+func (a *swarmActor) refreshActiveBgLocked() bool {
+	if a.sup == nil || a.sup.bg == nil {
+		return false
+	}
+	changed := false
+	for _, m := range a.state.Members {
+		if m == nil || m.Killed {
+			continue
+		}
+		jobs := a.sup.queryActiveBgJobs(m.ConversationID)
+		cnt := len(jobs)
+		label := ""
+		if cnt > 0 {
+			label = jobs[0].Label
+		}
+		if m.ActiveBgCount != cnt || m.ActiveBgLabel != label {
+			m.ActiveBgCount = cnt
+			m.ActiveBgLabel = label
+			changed = true
+		}
+	}
+	return changed
+}
+
+// appendBoardLocked appends one entry to board.jsonl + RAM, resolves mentions,
+// records durable wake outbox entries, extracts worker screenshots, and emits
+// swarm_board_message. Handles request_id idempotency.
+func (a *swarmActor) appendBoardLocked(agent, channel, kind, text, requestID string, ctrl *SwarmControlPayload) (SwarmBoardMessage, error) {
+	ch := normalizeBoardChannel(channel)
+	if requestID != "" {
+		for _, existing := range a.board {
+			if existing.RequestID == requestID {
+				if existing.Agent == agent && normalizeBoardChannel(existing.Channel) == ch && existing.Text == text && existing.Kind == kind {
+					return existing, nil
+				}
+				return SwarmBoardMessage{}, fmt.Errorf("request_id %q already used with a different payload", requestID)
+			}
+		}
+	}
+
+	seq := a.state.NextSeq
+	if seq <= a.headSeqLocked() {
+		seq = a.headSeqLocked() + 1
+	}
+	var refs []int
+	if kind != swarmMsgKindControl {
+		refs = extractBoardRefs(text, seq-1)
+	}
+	msg := SwarmBoardMessage{
+		Seq:       seq,
+		Agent:     agent,
+		Text:      text,
+		Time:      swarmNowISO(),
+		RequestID: requestID,
+		Kind:      kind,
+		Refs:      refs,
+		Control:   ctrl,
+	}
+	if ch != "main" {
+		msg.Channel = ch
+	}
+
+	if err := appendSwarmBoardLine(swarmBoardPath(a.rootDir, a.swarmID), msg); err != nil {
+		return SwarmBoardMessage{}, fmt.Errorf("persist board message: %w", err)
+	}
+	a.board = append(a.board, msg)
+	a.state.NextSeq = seq + 1
+
+	// Update author post metadata & turn ownPostSeq.
+	authorRole := ""
+	if author := a.state.Members[agent]; author != nil {
+		authorRole = author.Role
+		if kind != swarmMsgKindControl {
+			author.LastPostSeq = seq
+			author.LastPostTime = msg.Time
+			if seq > author.TurnOwnPostSeq {
+				author.TurnOwnPostSeq = seq
+			}
+		}
+	}
+
+	// Extract cross-platform worker screenshots (workers ONLY!).
+	var newShots []SwarmScreenshotRef
+	if kind != swarmMsgKindControl && authorRole == swarmRoleWorker {
+		seen := map[string]bool{}
+		for _, s := range a.screenshots {
+			seen[screenshotDedupKey(s.Path)] = true
+		}
+		for _, ref := range extractScreenshotsFromPost(msg, authorRole) {
+			if len(a.screenshots) >= swarmMaxScreenshots {
+				break
+			}
+			k := screenshotDedupKey(ref.Path)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			a.screenshots = append(a.screenshots, ref)
+			newShots = append(newShots, ref)
+		}
+	}
+
+	// Phase transitions & stall banner resolution.
+	if kind != swarmMsgKindControl {
+		if isCoordinatorDonePost(msg, a.state.Members) {
+			a.state.Phase = swarmPhaseClosed
+			a.state.StallMonitor = swarmStallMonitorState{LastBoardHead: seq}
+			a.resolveStallBannerLocked()
+		} else if agent != swarmRoleMonitor {
+			if a.state.Phase == swarmPhaseClosed {
+				a.state.Phase = swarmPhaseOpen
+				a.state.StallMonitor = swarmStallMonitorState{LastBoardHead: seq}
+			}
+			// Any new non-monitor team post clears active stall banner.
+			a.resolveStallBannerLocked()
+		}
+	}
+
+	// Enqueue durable wakes for eligible non-author, non-killed members.
+	if kind != swarmMsgKindControl {
+		a.enqueueBoardWakesLocked(msg)
+	}
+
+	a.persistStateLocked()
+	a.publishRollup()
+
+	ev := map[string]any{
+		"type":      "swarm_board_message",
+		"hostId":    a.sup.host(),
+		"sessionId": a.state.CoordinatorSessionID,
+		"swarmId":   a.state.SwarmID,
+		"message":   cloneSwarmBoardMessage(msg),
+		"headSeq":   seq,
+	}
+	if len(newShots) > 0 {
+		ev["screenshots"] = newShots
+	}
+	a.emit(ev)
+	return msg, nil
+}
+
+func (a *swarmActor) enqueueBoardWakesLocked(post SwarmBoardMessage) {
+	now := time.Now().UnixMilli()
+	for _, m := range a.state.Members {
+		if m == nil || m.Killed || strings.EqualFold(m.Name, post.Agent) {
+			continue
+		}
+		// Never wake a monitor via board mentions unless explicitly revived.
+		if m.Role == swarmRoleMonitor {
+			continue
+		}
+		// Evaluate wake eligibility:
+		//   - Direct @name / @prefix / @all / @#channel wakes members in waiting/stopped/working (coalesced!).
+		//   - Non-mention posts wake only members parked with wakeMode == "anything" who see the channel.
+		direct := postDirectlyTargetsMember(a.board, post, m, a.state.Members)
+		anyMode := m.WakeMode == swarmWakeAnything && postWakesMember(a.board, post, m, swarmWakeAnything, a.state.Members)
+		if !direct && !anyMode {
+			continue
+		}
+		// Skip if already covered by wait_since when member is parked (waiting/stopped).
+		if (m.RunState == swarmRunWaiting || m.RunState == swarmRunStopped) && post.Seq <= m.WaitSince {
+			continue
+		}
+		a.upsertPendingWakeLocked(swarmWakeOutboxEntry{
+			ID:         fmt.Sprintf("sw_%s_%d", m.Name, post.Seq),
+			Member:     m.Name,
+			TriggerSeq: post.Seq,
+			Kind:       "board",
+			CreatedAt:  now,
+		})
+	}
+}
+
+// upsertPendingWakeLocked coalesces multiple board wakes for the same member
+// into a single highest-seq board wake so a working member wakes ONCE with
+// the newest seq after finishing its turn.
+func (a *swarmActor) upsertPendingWakeLocked(entry swarmWakeOutboxEntry) {
+	if entry.Kind == "board" {
+		for i := range a.state.PendingWakes {
+			if a.state.PendingWakes[i].Member == entry.Member && a.state.PendingWakes[i].Kind == "board" {
+				if entry.TriggerSeq > a.state.PendingWakes[i].TriggerSeq {
+					a.state.PendingWakes[i].TriggerSeq = entry.TriggerSeq
+					a.state.PendingWakes[i].ID = entry.ID
+				}
+				return
+			}
+		}
+	}
+	a.state.PendingWakes = append(a.state.PendingWakes, entry)
+}
+
+func (a *swarmActor) flushPendingWakesLocked() {
+	if a.closing || a.sup == nil || a.sup.sessions == nil || len(a.state.PendingWakes) == 0 {
+		return
+	}
+	now := time.Now()
+	head := a.headSeqLocked()
+	dispatched := false
+	for i := range a.state.PendingWakes {
+		w := &a.state.PendingWakes[i]
+		m := a.state.Members[w.Member]
+		if m == nil || m.Killed {
+			continue
+		}
+		// Max 1 active turn per conversationId: never dispatch while working!
+		if m.RunState == swarmRunWorking {
+			continue
+		}
+		if w.Kind == "board" && w.TriggerSeq <= m.LastNudgedSeq && w.TriggerSeq <= m.LastReadSeq {
+			continue
+		}
+		// Claim lease before dispatching to sessionActor.
+		m.LeaseEpoch++
+		m.LeaseUntil = now.Add(swarmLeaseTTL).UnixMilli()
+		m.RunState = swarmRunWorking
+		m.WakeMode = swarmWakeWorking
+		m.TurnOwnPostSeq = 0
+		m.TurnWaitRequested = false
+		if w.TriggerSeq > m.LastNudgedSeq {
+			m.LastNudgedSeq = w.TriggerSeq
+		}
+		w.Attempts++
+		dispatched = true
+
+		text := a.formatWakePromptLocked(m, *w, head)
+		cpWake := *w
+		convID := m.ConversationID
+		leaseEpoch := m.LeaseEpoch
+		memberModel := m.Model
+		swarmID := a.swarmID
+		go a.sup.deliverSwarmWake(swarmID, convID, cpWake, leaseEpoch, memberModel, text)
+	}
+	if dispatched {
+		a.persistStateLocked()
+		a.emitRosterUpdateLocked()
+	}
+}
+
+func (a *swarmActor) formatWakePromptLocked(m *swarmMemberState, w swarmWakeOutboxEntry, head int) string {
+	var parts []string
+	switch w.Kind {
+	case "board":
+		parts = append(parts, fmt.Sprintf("[swarm] new board message #%d", w.TriggerSeq))
+		if head > m.LastReadSeq {
+			parts = append(parts, fmt.Sprintf("[board] the latest message is #%d (you have read up to #%d). Read anything you have missed, and wait for messages when you have nothing left to do.", head, m.LastReadSeq))
+		}
+	case "member_error":
+		parts = append(parts, w.Text)
+	case "restart":
+		parts = append(parts, w.Text)
+	case "steer":
+		parts = append(parts, w.Text)
+	default:
+		if w.Text != "" {
+			parts = append(parts, w.Text)
+		}
+	}
+	if a.sup != nil && m.Model != "" {
+		if qWarn := a.sup.models.lowQuotaWarning(context.Background(), a.sup.cfg.load(), m.Model); qWarn != "" {
+			parts = append(parts, qWarn)
+		}
+	}
+	return "<system-reminder>\n" + strings.Join(parts, "\n\n") + "\n</system-reminder>"
+}
+
+// ---- Command Handlers ----
+
+func (a *swarmActor) onSetTitle(m swarmSetTitleMsg) swarmCmdResult {
+	caller := a.memberByConvIDLocked(m.CallerConvID)
+	if caller == nil || caller.Role != swarmRoleCoordinator {
+		return swarmCmdResult{Err: "only the coordinator can set the swarm title"}
+	}
+	title := strings.TrimSpace(m.Title)
+	if title == "" {
+		return swarmCmdResult{Err: "title is required"}
+	}
+	a.state.Title = truncateRunes(title, 120)
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+	out, _ := json.Marshal(map[string]any{"status": "titled", "title": a.state.Title})
+	return swarmCmdResult{
+		Text:    string(out),
+		Details: map[string]any{"action": "title", "title": a.state.Title},
+	}
+}
+
+func (a *swarmActor) onReserveAdd(m swarmReserveAddMsg) swarmReserveAddResult {
+	caller := a.memberByConvIDLocked(m.CallerConvID)
+	if caller == nil || caller.Killed {
+		return swarmReserveAddResult{Err: "caller is not an active member of this swarm"}
+	}
+	if caller.Role == swarmRoleMonitor {
+		return swarmReserveAddResult{Err: "monitor cannot add swarm workers"}
+	}
+	for _, name := range m.Names {
+		if err := validateSwarmMemberName(name); err != nil {
+			return swarmReserveAddResult{Err: err.Error()}
+		}
+		if _, exists := a.state.Members[name]; exists {
+			return swarmReserveAddResult{Err: fmt.Sprintf("the swarm already has a member named %q", name)}
+		}
+		if a.reserved[name] {
+			return swarmReserveAddResult{Err: fmt.Sprintf("a worker named %q is already being created", name)}
+		}
+	}
+	// Resolve fork source if requested.
+	var forkConvID, forkName string
+	if fs := strings.TrimSpace(m.ForkSource); fs != "" {
+		target := a.state.Members[fs]
+		if target == nil && strings.EqualFold(fs, swarmRoleCoordinator) {
+			target = a.state.Members[swarmRoleCoordinator]
+		}
+		if target == nil {
+			return swarmReserveAddResult{Err: fmt.Sprintf("fork source %q not found in swarm roster", fs)}
+		}
+		forkConvID = target.ConversationID
+		forkName = target.Name
+	}
+
+	// Validate target channels (helpers inherit creator channels when omitted).
+	targetChannels := dedupeChannelList(m.Channels)
+	if len(targetChannels) == 0 && caller.Role != swarmRoleCoordinator {
+		targetChannels = cloneStringSlice(caller.Channels)
+	}
+	chState := rebuildChannelStateAt(a.board, 0)
+	for _, ch := range targetChannels {
+		if err := validateSwarmChannelName(ch); err != nil {
+			return swarmReserveAddResult{Err: err.Error()}
+		}
+		if info, exists := chState.Channels[ch]; exists && info.ArchivedSeq > 0 {
+			return swarmReserveAddResult{Err: fmt.Sprintf("channel %q is archived and cannot accept new workers", ch)}
+		}
+	}
+
+	// Reserve names atomically.
+	for _, name := range m.Names {
+		a.reserved[name] = true
+	}
+	workerCount := 0
+	for _, mem := range a.state.Members {
+		if mem != nil && mem.Role != swarmRoleCoordinator {
+			workerCount++
+		}
+	}
+	return swarmReserveAddResult{
+		CallerName:       caller.Name,
+		CallerRole:       caller.Role,
+		CallerChannels:   cloneStringSlice(caller.Channels),
+		ForkSourceConvID: forkConvID,
+		ForkSourceName:   forkName,
+		TargetChannels:   targetChannels,
+		CoordinatorID:    a.state.CoordinatorSessionID,
+		Title:            a.state.Title,
+		FirstWorker:      workerCount == 0,
+	}
+}
+
+func (a *swarmActor) onCommitAdd(m swarmCommitAddMsg) swarmCommitAddResult {
+	defer func() {
+		for _, ent := range m.Entries {
+			delete(a.reserved, ent.Name)
+		}
+	}()
+	now := time.Now()
+	nowMs := now.UnixMilli()
+
+	// Ensure any requested non-main channels exist and subscribe newly added members via control rows.
+	chState := rebuildChannelStateAt(a.board, 0)
+	for _, ch := range m.TargetChannels {
+		if _, exists := chState.Channels[ch]; !exists {
+			ctrl := &SwarmControlPayload{Op: "create", Channel: ch}
+			_, _ = a.appendBoardLocked(m.CallerName, "main", swarmMsgKindControl, fmt.Sprintf("created channel #%s", ch), "", ctrl)
+			chState = rebuildChannelStateAt(a.board, 0)
+		}
+	}
+	if len(m.TargetChannels) > 0 {
+		for _, ch := range m.TargetChannels {
+			prev := map[string][]string{}
+			next := map[string][]string{}
+			var addedNames []string
+			for _, ent := range m.Entries {
+				prev[ent.Name] = nil
+				next[ent.Name] = cloneStringSlice(m.TargetChannels)
+				addedNames = append(addedNames, ent.Name)
+			}
+			ctrl := &SwarmControlPayload{
+				Op:      "subscribe",
+				Channel: ch,
+				Members: addedNames,
+				Prev:    prev,
+				Next:    next,
+			}
+			_, _ = a.appendBoardLocked(m.CallerName, "main", swarmMsgKindControl, fmt.Sprintf("subscribed %s to #%s", strings.Join(addedNames, ", "), ch), "", ctrl)
+		}
+	}
+
+	briefChannel := "main"
+	if len(m.TargetChannels) > 0 {
+		briefChannel = m.TargetChannels[0]
+	}
+
+	briefSeqs := make(map[string]int, len(m.Entries))
+	leaseByMem := make(map[string]int64, len(m.Entries))
+	for _, ent := range m.Entries {
+		role := ent.Role
+		if role == "" {
+			if isSwarmObserverRoleOrName("", ent.Name) {
+				role = swarmRoleMonitor
+			} else {
+				role = swarmRoleWorker
+			}
+		}
+		mem := &swarmMemberState{
+			SwarmMember: SwarmMember{
+				Name:             ent.Name,
+				ConversationID:   ent.ConversationID,
+				Role:             role,
+				AddedBy:          ent.AddedBy,
+				RunState:         swarmRunWorking,
+				WakeMode:         swarmWakeWorking,
+				WaitSince:        0,
+				LastReadSeq:      0,
+				Model:            ent.Model,
+				ModelDisplayName: ent.ModelDisplayName,
+				WorkspaceMode:    ent.WorkspaceMode,
+				WorkspacePath:    ent.WorkspacePath,
+				BaseRevision:     ent.BaseRevision,
+				Channels:         cloneStringSlice(m.TargetChannels),
+				CreatedAt:        nowMs,
+			},
+			SourceCWD:    ent.SourceCWD,
+			DesiredModel: ent.Model,
+			AppliedModel: ent.Model,
+			LeaseEpoch:   1,
+			LeaseUntil:   now.Add(swarmLeaseTTL).UnixMilli(),
+			ForkSource:   ent.ForkSource,
+		}
+		a.state.Members[ent.Name] = mem
+
+		briefText := fmt.Sprintf("@%s %s", ent.Name, strings.TrimSpace(ent.Brief))
+		post, err := a.appendBoardLocked(m.CallerName, briefChannel, swarmMsgKindBrief, briefText, "", nil)
+		if err != nil {
+			delete(a.state.Members, ent.Name)
+			return swarmCommitAddResult{Err: err.Error()}
+		}
+		// Fresh worker starts with cursor positioned at its startup brief (receives brief directly).
+		// Monitor starts at 0 so it reads the entire board.
+		if role == swarmRoleMonitor {
+			mem.LastReadSeq = 0
+			mem.WaitSince = 0
+		} else {
+			mem.LastReadSeq = post.Seq
+			mem.WaitSince = post.Seq
+		}
+		mem.LastNudgedSeq = post.Seq
+		mem.InitialBriefSeq = post.Seq
+		briefSeqs[ent.Name] = post.Seq
+		leaseByMem[ent.Name] = mem.LeaseEpoch
+		// Remove redundant self-brief board wake from pending wakes (startup prompt delivers brief directly).
+		a.dropPendingBoardWakeLocked(ent.Name, post.Seq)
+	}
+	a.state.Phase = swarmPhaseOpen
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+	a.flushPendingWakesLocked()
+
+	return swarmCommitAddResult{
+		BriefSeqs:  briefSeqs,
+		LeaseByMem: leaseByMem,
+		HeadSeq:    a.headSeqLocked(),
+	}
+}
+
+func (a *swarmActor) dropPendingBoardWakeLocked(member string, maxSeq int) {
+	kept := a.state.PendingWakes[:0]
+	for _, w := range a.state.PendingWakes {
+		if w.Member == member && w.Kind == "board" && w.TriggerSeq <= maxSeq {
+			continue
+		}
+		kept = append(kept, w)
+	}
+	a.state.PendingWakes = kept
+}
+
+func (a *swarmActor) onStatus(_ swarmStatusMsg) swarmCmdResult {
+	head := a.headSeqLocked()
+	tailFrom := 1
+	if head > swarmDefaultTailLimit {
+		tailFrom = head - swarmDefaultTailLimit + 1
+	}
+	members := a.sortedMembersLocked()
+	wireMembers := make([]map[string]any, 0, len(members))
+	for _, m := range members {
+		state := m.RunState
+		if !m.Killed && m.ActiveBgCount > 0 && state == swarmRunWaiting {
+			state = swarmRunWorking
+		}
+		row := map[string]any{
+			"name":          m.Name,
+			"role":          m.Role,
+			"model":         m.Model,
+			"state":         state,
+			"wake_mode":     m.WakeMode,
+			"killed":        m.Killed,
+			"last_read_seq": m.LastReadSeq,
+		}
+		if m.ModelDisplayName != "" {
+			row["model_display_name"] = m.ModelDisplayName
+		}
+		if m.AddedBy != "" {
+			row["added_by"] = m.AddedBy
+		}
+		if m.LastPostSeq > 0 {
+			row["last_post_seq"] = m.LastPostSeq
+		}
+		if m.LastPostTime != "" {
+			row["last_post_time"] = m.LastPostTime
+		}
+		if m.WorkspaceMode != "" && m.WorkspaceMode != WorkspaceModeInherit {
+			row["workspace_mode"] = m.WorkspaceMode
+			row["workspace"] = m.WorkspacePath
+		}
+		if len(m.Channels) > 0 {
+			row["channels"] = m.Channels
+		}
+		if m.ActiveBgCount > 0 {
+			row["active_bg_count"] = m.ActiveBgCount
+			row["active_bg_label"] = m.ActiveBgLabel
+		}
+		if m.LastError != "" {
+			row["last_error"] = m.LastError
+			row["last_error_kind"] = m.LastErrorKind
+		}
+		wireMembers = append(wireMembers, row)
+	}
+	payload := map[string]any{
+		"title":         a.state.Title,
+		"phase":         a.state.Phase,
+		"head":          head,
+		"tail_from_seq": tailFrom,
+		"open_board":    "[Open Swarm Board](swarm:board)",
+		"members":       wireMembers,
+	}
+	raw, _ := json.Marshal(payload)
+	return swarmCmdResult{Text: string(raw), Details: payload}
+}
+
+func (a *swarmActor) onPost(m swarmPostMsg) swarmCmdResult {
+	caller := a.memberByConvIDLocked(m.CallerConvID)
+	if caller == nil {
+		return swarmCmdResult{Err: "caller is not a member of this swarm"}
+	}
+	if caller.Killed {
+		return swarmCmdResult{Err: fmt.Sprintf("member %q has been killed and cannot post", caller.Name)}
+	}
+	// Lease fencing: reject posts from stale/expired executors!
+	if m.LeaseEpoch > 0 && caller.LeaseEpoch > 0 && m.LeaseEpoch != caller.LeaseEpoch {
+		return swarmCmdResult{Err: fmt.Sprintf("stale lease epoch (%d != %d): turn lost ownership", m.LeaseEpoch, caller.LeaseEpoch)}
+	}
+
+	// Determine target channel (default: member's first subscribed channel, or "main").
+	ch := strings.TrimSpace(m.Channel)
+	if ch == "" {
+		if len(caller.Channels) > 0 && caller.Role == swarmRoleWorker {
+			ch = caller.Channels[0]
+		} else {
+			ch = "main"
+		}
+	}
+	ch = normalizeBoardChannel(ch)
+	chState := rebuildChannelStateAt(a.board, 0)
+	if ch != "main" {
+		info, exists := chState.Channels[ch]
+		if !exists {
+			return swarmCmdResult{Err: fmt.Sprintf("channel %q does not exist", ch)}
+		}
+		if info.ArchivedSeq > 0 {
+			return swarmCmdResult{Err: fmt.Sprintf("channel %q is archived and cannot accept new posts", ch)}
+		}
+	}
+
+	// Reject @#main and @#<archived> pings cleanly!
+	pm := parseBoardMentions(m.Text, a.state.Members)
+	if pm.InvalidMainPing {
+		return swarmCmdResult{Err: "@#main is not allowed; use @all to address the whole swarm"}
+	}
+	for _, pingedCh := range pm.Channels {
+		info, exists := chState.Channels[pingedCh]
+		if exists && info.ArchivedSeq > 0 {
+			return swarmCmdResult{Err: fmt.Sprintf("channel %q is archived and cannot be pinged with @#%s", pingedCh, pingedCh)}
+		}
+	}
+
+	post, err := a.appendBoardLocked(caller.Name, ch, swarmMsgKindPost, m.Text, m.RequestID, nil)
+	if err != nil {
+		return swarmCmdResult{Err: err.Error()}
+	}
+	// Dispatch newly enqueued wakes immediately.
+	a.flushPendingWakesLocked()
+
+	resp := map[string]any{"status": "posted", "seq": post.Seq}
+	if post.Channel != "" {
+		resp["channel"] = post.Channel
+	}
+	raw, _ := json.Marshal(resp)
+	return swarmCmdResult{Text: string(raw), Details: resp}
+}
+
+func (a *swarmActor) onRead(m swarmReadMsg) swarmCmdResult {
+	caller := a.memberByConvIDLocked(m.CallerConvID)
+	if caller == nil {
+		return swarmCmdResult{Err: "caller is not a member of this swarm"}
+	}
+	head := a.headSeqLocked()
+
+	// Compact live-roster status table (never advances last_read_seq).
+	if m.Status {
+		return a.formatReadStatusTableLocked(head)
+	}
+
+	// Point read by exact seqs: NEVER advances caller.LastReadSeq!
+	if len(m.Seqs) > 0 {
+		bySeq := make(map[int]SwarmBoardMessage, len(a.board))
+		for _, p := range a.board {
+			bySeq[p.Seq] = p
+		}
+		var matched []SwarmBoardMessage
+		for _, seq := range m.Seqs {
+			if p, ok := bySeq[seq]; ok {
+				matched = append(matched, cloneSwarmBoardMessage(p))
+			}
+		}
+		resp := map[string]any{"messages": matched, "head": head}
+		raw, _ := json.Marshal(resp)
+		return swarmCmdResult{Text: string(raw), Details: map[string]any{"head": head, "count": len(matched), "pointRead": true}}
+	}
+
+	limit := m.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > swarmDefaultTailLimit {
+		limit = swarmDefaultTailLimit
+	}
+
+	chFilter := strings.ToLower(strings.TrimSpace(m.Channel))
+	var eligible []SwarmBoardMessage
+	for _, p := range a.board {
+		if p.Kind == swarmMsgKindControl {
+			continue
+		}
+		if m.HasSince && p.Seq <= m.Since {
+			continue
+		}
+		if chFilter == "*" {
+			eligible = append(eligible, p)
+		} else if chFilter != "" {
+			if normalizeBoardChannel(p.Channel) == chFilter {
+				eligible = append(eligible, p)
+			}
+		} else {
+			if postVisibleInDefaultFeed(a.board, p, caller, a.state.Members) {
+				eligible = append(eligible, p)
+			}
+		}
+	}
+
+	hasMore := false
+	var page []SwarmBoardMessage
+	if !m.HasSince {
+		// Without since: return the most recent `limit` messages (oldest first).
+		if len(eligible) > limit {
+			page = eligible[len(eligible)-limit:]
+		} else {
+			page = eligible
+		}
+	} else {
+		// With since: return the oldest `limit` messages after since.
+		if len(eligible) > limit {
+			page = eligible[:limit]
+			hasMore = true
+		} else {
+			page = eligible
+		}
+	}
+
+	// Advance caller.LastReadSeq monotonically on feed reads (NOT point reads).
+	nextCursor := caller.LastReadSeq
+	if len(page) > 0 {
+		lastSeq := page[len(page)-1].Seq
+		if lastSeq > nextCursor {
+			nextCursor = lastSeq
+		}
+	}
+	if nextCursor > caller.LastReadSeq {
+		caller.LastReadSeq = nextCursor
+		a.persistStateLocked()
+		a.emitRosterUpdateLocked()
+	}
+
+	outMsgs := make([]SwarmBoardMessage, len(page))
+	for i, p := range page {
+		outMsgs[i] = cloneSwarmBoardMessage(p)
+	}
+	resp := map[string]any{
+		"messages":    outMsgs,
+		"head":        head,
+		"next_cursor": nextCursor,
+		"has_more":    hasMore,
+	}
+	raw, _ := json.Marshal(resp)
+	return swarmCmdResult{
+		Text:    string(raw),
+		Details: map[string]any{"head": head, "count": len(outMsgs), "nextCursor": nextCursor, "hasMore": hasMore},
+	}
+}
+
+func (a *swarmActor) formatReadStatusTableLocked(head int) swarmCmdResult {
+	killedCount := 0
+	var live []*swarmMemberState
+	for _, m := range a.state.Members {
+		if m == nil {
+			continue
+		}
+		if m.Killed {
+			killedCount++
+			continue
+		}
+		live = append(live, m)
+	}
+	sort.Slice(live, func(i, j int) bool {
+		if live[i].Role == swarmRoleCoordinator && live[j].Role != swarmRoleCoordinator {
+			return true
+		}
+		if live[j].Role == swarmRoleCoordinator && live[i].Role != swarmRoleCoordinator {
+			return false
+		}
+		return live[i].Name < live[j].Name
+	})
+	var b strings.Builder
+	fmt.Fprintf(&b, "Swarm: %s (phase: %s, head: #%d, live: %d, killed: %d)\n", a.state.Title, a.state.Phase, head, len(live), killedCount)
+	b.WriteString("| member | role | state | parked on | read | last post |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+	for _, m := range live {
+		st := m.RunState
+		if m.ActiveBgCount > 0 && st == swarmRunWaiting {
+			st = fmt.Sprintf("working (bg:%d)", m.ActiveBgCount)
+		}
+		parked := "—"
+		if m.RunState == swarmRunWaiting || m.RunState == swarmRunStopped {
+			parked = fmt.Sprintf("%s >#%d", m.WakeMode, m.WaitSince)
+		}
+		lastPost := "—"
+		if m.LastPostSeq > 0 {
+			lastPost = fmt.Sprintf("#%d", m.LastPostSeq)
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | #%d | %s |\n", m.Name, m.Role, st, parked, m.LastReadSeq, lastPost)
+	}
+	return swarmCmdResult{
+		Text:    b.String(),
+		Details: map[string]any{"status": true, "head": head, "live": len(live), "killed": killedCount},
+	}
+}
+
+func (a *swarmActor) onWait(m swarmWaitMsg) swarmWaitOutcome {
+	caller := a.memberByConvIDLocked(m.CallerConvID)
+	if caller == nil {
+		return swarmWaitOutcome{Err: "caller is not a member of this swarm"}
+	}
+	if caller.Killed {
+		return swarmWaitOutcome{Err: fmt.Sprintf("member %q has been killed", caller.Name)}
+	}
+	if m.LeaseEpoch > 0 && caller.LeaseEpoch > 0 && m.LeaseEpoch != caller.LeaseEpoch {
+		return swarmWaitOutcome{Err: fmt.Sprintf("stale lease epoch (%d != %d): turn lost ownership", m.LeaseEpoch, caller.LeaseEpoch)}
+	}
+	// Promote effective_since over caller's own post_message in this same turn!
+	effectiveSince := m.Since
+	if caller.TurnOwnPostSeq > effectiveSince {
+		effectiveSince = caller.TurnOwnPostSeq
+	}
+	wakeMode := swarmWakeMentions
+	if !m.MentionsOnly {
+		wakeMode = swarmWakeAnything
+	}
+	caller.TurnWaitRequested = true
+	caller.TurnWaitSince = effectiveSince
+	caller.TurnWaitMode = wakeMode
+	caller.WaitSince = effectiveSince
+	caller.WakeMode = wakeMode
+	a.persistStateLocked()
+
+	var text string
+	if m.MentionsOnly {
+		text = fmt.Sprintf("Waiting for a message that calls on you by name, or on @all posted after #%d.", effectiveSince)
+	} else {
+		text = fmt.Sprintf("Waiting for any message posted after #%d.", effectiveSince)
+	}
+	return swarmWaitOutcome{
+		EffectiveSince: effectiveSince,
+		WakeMode:       wakeMode,
+		Text:           text,
+	}
+}
+
+// onTryPark is the synchronous Stop hook (invoked right before closing a turn).
+// Runs serialized on the swarmActor goroutine — the exact same serialization as
+// append — guaranteeing zero missed messages in BOTH park-before-append and
+// append-before-park orderings!
+func (a *swarmActor) onTryPark(m swarmTryParkMsg) swarmTryParkOutcome {
+	member := a.memberByConvIDLocked(m.MemberConvID)
+	if member == nil || member.Killed {
+		return swarmTryParkOutcome{Blocked: false}
+	}
+	// Lease fencing: a stale executor cannot park or close the current turn.
+	if m.LeaseEpoch > 0 && member.LeaseEpoch > 0 && m.LeaseEpoch != member.LeaseEpoch {
+		return swarmTryParkOutcome{Blocked: false}
+	}
+
+	wakeMode := swarmWakeMentions
+	effectiveSince := member.WaitSince
+	if member.TurnWaitRequested {
+		wakeMode = member.TurnWaitMode
+		effectiveSince = member.TurnWaitSince
+	} else {
+		if member.LastReadSeq > effectiveSince {
+			effectiveSince = member.LastReadSeq
+		}
+	}
+	// Always promote over any own post_message in this turn (even if tool batch ran swarm_wait before post_message!).
+	if member.TurnOwnPostSeq > effectiveSince {
+		effectiveSince = member.TurnOwnPostSeq
+	}
+	member.WaitSince = effectiveSince
+	member.WakeMode = wakeMode
+
+	// Check if any eligible non-control post with seq > effectiveSince already exists!
+	for _, post := range a.board {
+		if post.Seq <= effectiveSince {
+			continue
+		}
+		if postWakesMember(a.board, post, member, wakeMode, a.state.Members) {
+			member.LastParkBlockedSeq = post.Seq
+			member.TurnWaitRequested = false
+			member.RunState = swarmRunWorking
+			a.dropPendingBoardWakeLocked(member.Name, post.Seq)
+			a.persistStateLocked()
+			a.emitRosterUpdateLocked()
+
+			head := a.headSeqLocked()
+			nudge := fmt.Sprintf(
+				"<system-warn>Stop hook blocked termination: [board] new messages arrived; read_board before waiting again\n[board] the latest message is #%d (you have read up to #%d). Read anything you have missed, and wait for messages when you have nothing left to do.</system-warn>",
+				head, member.LastReadSeq,
+			)
+			return swarmTryParkOutcome{
+				Blocked:    true,
+				Nudge:      nudge,
+				BlockedSeq: post.Seq,
+			}
+		}
+	}
+
+	// No eligible post exists yet: atomically transition member to waiting!
+	// Any append arriving AFTER this point sees RunState == "waiting" and queues a wake.
+	member.RunState = swarmRunWaiting
+	member.TurnWaitRequested = false
+	member.TurnOwnPostSeq = 0
+	member.LeaseUntil = 0
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+	return swarmTryParkOutcome{Blocked: false}
+}
+
+func (a *swarmActor) onPlanUpdate(m swarmPlanUpdateMsg) swarmCmdResult {
+	caller := a.memberByConvIDLocked(m.CallerConvID)
+	if caller == nil || caller.Role != swarmRoleCoordinator {
+		return swarmCmdResult{Err: "only the coordinator can update swarm_plan"}
+	}
+	if err := saveSwarmPlan(swarmPlanPath(a.rootDir, a.swarmID), m.Plan); err != nil {
+		return swarmCmdResult{Err: err.Error()}
+	}
+	a.plan = cloneSwarmPlan(m.Plan)
+	a.state.UpdatedAt = time.Now().UnixMilli()
+	a.persistStateLocked()
+	a.emit(map[string]any{
+		"type":      "swarm_plan_update",
+		"hostId":    a.sup.host(),
+		"sessionId": a.state.CoordinatorSessionID,
+		"swarmId":   a.state.SwarmID,
+		"plan":      cloneSwarmPlan(a.plan),
+	})
+	raw, _ := json.Marshal(map[string]any{"status": "updated", "plan": a.plan})
+	return swarmCmdResult{Text: string(raw), Details: map[string]any{"status": "updated"}}
+}
+
+func (a *swarmActor) onChannelOp(m swarmChannelOpMsg) swarmCmdResult {
+	caller := a.memberByConvIDLocked(m.CallerConvID)
+	if caller == nil || caller.Killed {
+		return swarmCmdResult{Err: "caller is not an active member of this swarm"}
+	}
+	op := strings.ToLower(strings.TrimSpace(m.Op))
+	chState := rebuildChannelStateAt(a.board, 0)
+
+	if op == "list" {
+		chs := channelListSorted(a.board)
+		if chs == nil {
+			chs = []SwarmChannelInfo{}
+		}
+		raw, _ := json.Marshal(map[string]any{"channels": chs})
+		return swarmCmdResult{Text: string(raw), Details: map[string]any{"op": "list", "channels": chs}}
+	}
+
+	chName := strings.ToLower(strings.TrimSpace(m.Channel))
+	if err := validateSwarmChannelName(chName); err != nil {
+		return swarmCmdResult{Err: err.Error()}
+	}
+
+	switch op {
+	case "create":
+		if _, exists := chState.Channels[chName]; exists {
+			return swarmCmdResult{Err: fmt.Sprintf("channel %q already exists", chName)}
+		}
+		topic := truncateRunes(strings.TrimSpace(m.Topic), 140)
+		ctrl := &SwarmControlPayload{Op: "create", Channel: chName, Topic: topic}
+		post, err := a.appendBoardLocked(caller.Name, "main", swarmMsgKindControl, fmt.Sprintf("created channel #%s", chName), "", ctrl)
+		if err != nil {
+			return swarmCmdResult{Err: err.Error()}
+		}
+		a.emitRosterUpdateLocked()
+		raw, _ := json.Marshal(map[string]any{"status": "created", "channel": chName, "seq": post.Seq})
+		return swarmCmdResult{Text: string(raw), Details: map[string]any{"op": "create", "channel": chName, "seq": post.Seq}}
+
+	case "subscribe", "unsubscribe":
+		info, exists := chState.Channels[chName]
+		if !exists {
+			return swarmCmdResult{Err: fmt.Sprintf("channel %q does not exist", chName)}
+		}
+		if op == "subscribe" && info.ArchivedSeq > 0 {
+			return swarmCmdResult{Err: fmt.Sprintf("channel %q is archived", chName)}
+		}
+		targetName := strings.TrimSpace(m.MemberName)
+		if targetName == "" {
+			targetName = caller.Name
+		}
+		target := a.state.Members[targetName]
+		if target == nil || target.Killed {
+			return swarmCmdResult{Err: fmt.Sprintf("member %q not found or killed", targetName)}
+		}
+		if caller.Role != swarmRoleCoordinator && target.Name != caller.Name && target.AddedBy != caller.Name {
+			return swarmCmdResult{Err: fmt.Sprintf("member %q can only manage channels for itself or its own helpers", caller.Name)}
+		}
+		prevList := cloneStringSlice(chState.MemberChans[target.Name])
+		var nextList []string
+		if op == "subscribe" {
+			nextList = dedupeChannelList(append(cloneStringSlice(prevList), chName))
+		} else {
+			for _, c := range prevList {
+				if c != chName {
+					nextList = append(nextList, c)
+				}
+			}
+		}
+		ctrl := &SwarmControlPayload{
+			Op:      op,
+			Channel: chName,
+			Members: []string{target.Name},
+			Prev:    map[string][]string{target.Name: prevList},
+			Next:    map[string][]string{target.Name: nextList},
+		}
+		post, err := a.appendBoardLocked(caller.Name, "main", swarmMsgKindControl, fmt.Sprintf("%sd %s on #%s", op, target.Name, chName), "", ctrl)
+		if err != nil {
+			return swarmCmdResult{Err: err.Error()}
+		}
+		target.Channels = nextList
+		a.persistStateLocked()
+		a.emitRosterUpdateLocked()
+		raw, _ := json.Marshal(map[string]any{"status": op + "d", "channel": chName, "member": target.Name, "channels": nextList, "seq": post.Seq})
+		return swarmCmdResult{Text: string(raw), Details: map[string]any{"op": op, "channel": chName, "member": target.Name}}
+
+	case "archive":
+		info, exists := chState.Channels[chName]
+		if !exists {
+			return swarmCmdResult{Err: fmt.Sprintf("channel %q does not exist", chName)}
+		}
+		if info.ArchivedSeq > 0 {
+			return swarmCmdResult{Err: fmt.Sprintf("channel %q is already archived", chName)}
+		}
+		if caller.Role != swarmRoleCoordinator && info.CreatedBy != caller.Name {
+			return swarmCmdResult{Err: "only the coordinator or channel creator can archive a channel"}
+		}
+		ctrl := &SwarmControlPayload{Op: "archive", Channel: chName}
+		post, err := a.appendBoardLocked(caller.Name, "main", swarmMsgKindControl, fmt.Sprintf("archived channel #%s", chName), "", ctrl)
+		if err != nil {
+			return swarmCmdResult{Err: err.Error()}
+		}
+		a.emitRosterUpdateLocked()
+		raw, _ := json.Marshal(map[string]any{"status": "archived", "channel": chName, "seq": post.Seq})
+		return swarmCmdResult{Text: string(raw), Details: map[string]any{"op": "archive", "channel": chName, "seq": post.Seq}}
+
+	default:
+		return swarmCmdResult{Err: fmt.Sprintf("unknown channel op %q (expected create, list, subscribe, unsubscribe, archive)", op)}
+	}
+}
+
+func (a *swarmActor) onKillReq(m swarmKillReqMsg) swarmKillOutcome {
+	var caller *swarmMemberState
+	if !m.FromClient {
+		caller = a.memberByConvIDLocked(m.CallerConvID)
+		if caller == nil || caller.Killed {
+			return swarmKillOutcome{Err: "caller is not an active member of this swarm"}
+		}
+	}
+	name := strings.TrimSpace(m.Name)
+	if name == "" {
+		return swarmKillOutcome{Err: "member name is required"}
+	}
+	if name == swarmRoleCoordinator {
+		return swarmKillOutcome{Err: "cannot kill coordinator"}
+	}
+
+	var matched []*swarmMemberState
+	if exact := a.state.Members[name]; exact != nil {
+		matched = append(matched, exact)
+	} else {
+		// Group prefix kill: matches non-killed <name>-<digits> shards.
+		prefix := strings.ToLower(name)
+		for _, mem := range a.state.Members {
+			if mem == nil || mem.Killed || mem.Role == swarmRoleCoordinator {
+				continue
+			}
+			if sm := swarmShardNameRe.FindStringSubmatch(strings.ToLower(mem.Name)); len(sm) == 2 && sm[1] == prefix {
+				matched = append(matched, mem)
+			}
+		}
+		sort.Slice(matched, func(i, j int) bool { return matched[i].Name < matched[j].Name })
+	}
+	if len(matched) == 0 {
+		return swarmKillOutcome{Err: fmt.Sprintf("no member named %q in swarm", name)}
+	}
+
+	// Enforce added_by permission boundary before mutating anything!
+	for _, target := range matched {
+		if target.Role == swarmRoleCoordinator {
+			return swarmKillOutcome{Err: "cannot kill coordinator"}
+		}
+		if target.Killed {
+			return swarmKillOutcome{Err: fmt.Sprintf("member %q is already killed", target.Name)}
+		}
+		if !m.FromClient && caller.Role != swarmRoleCoordinator && target.AddedBy != caller.Name {
+			return swarmKillOutcome{Err: fmt.Sprintf("worker %q can only kill helpers it added (not %q)", caller.Name, target.Name)}
+		}
+	}
+
+	// Mark killed (NEVER kills helpers whose AddedBy == target.Name!).
+	targets := make([]swarmKillTarget, 0, len(matched))
+	killedSet := map[string]bool{}
+	for _, target := range matched {
+		target.Killed = true
+		target.RunState = swarmRunKilled
+		target.LeaseEpoch++
+		target.LeaseUntil = 0
+		target.HasPendingApproval = false
+		target.ActiveBgCount = 0
+		target.ActiveBgLabel = ""
+		killedSet[target.Name] = true
+		targets = append(targets, swarmKillTarget{
+			Name:           target.Name,
+			ConversationID: target.ConversationID,
+			WorkspaceMode:  target.WorkspaceMode,
+			WorkspacePath:  target.WorkspacePath,
+			SourceCWD:      target.SourceCWD,
+		})
+	}
+	// Drop pending wakes for killed members.
+	kept := a.state.PendingWakes[:0]
+	for _, w := range a.state.PendingWakes {
+		if !killedSet[w.Member] {
+			kept = append(kept, w)
+		}
+	}
+	a.state.PendingWakes = kept
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+	return swarmKillOutcome{Targets: targets}
+}
+
+func (a *swarmActor) onModelSwitchReq(m swarmModelSwitchReqMsg) swarmModelSwitchOutcome {
+	var caller *swarmMemberState
+	if !m.FromClient {
+		caller = a.memberByConvIDLocked(m.CallerConvID)
+		if caller == nil || caller.Killed {
+			return swarmModelSwitchOutcome{Err: "caller is not an active member of this swarm"}
+		}
+	}
+	targetName := strings.TrimSpace(m.TargetName)
+	if targetName == "" {
+		if caller == nil {
+			return swarmModelSwitchOutcome{Err: "member name is required"}
+		}
+		targetName = caller.Name
+	}
+	target := a.state.Members[targetName]
+	if target == nil {
+		return swarmModelSwitchOutcome{Err: fmt.Sprintf("member %q not found in swarm", targetName)}
+	}
+	if target.Killed {
+		return swarmModelSwitchOutcome{Err: fmt.Sprintf("member %q is killed and cannot switch models", targetName)}
+	}
+	selfSwitch := caller != nil && caller.Name == target.Name
+	if !m.FromClient && !selfSwitch && caller.Role != swarmRoleCoordinator && target.AddedBy != caller.Name {
+		return swarmModelSwitchOutcome{Err: fmt.Sprintf("worker %q can only switch models for itself or helpers it added (not %q)", caller.Name, target.Name)}
+	}
+	if !selfSwitch && target.RunState == swarmRunWorking {
+		return swarmModelSwitchOutcome{Err: fmt.Sprintf("member %q is currently working; wait until it is waiting before switching its model", target.Name)}
+	}
+
+	modelID := strings.TrimSpace(m.Model)
+	if modelID == "" && caller != nil && !selfSwitch {
+		modelID = caller.Model
+	}
+	if modelID == "" {
+		return swarmModelSwitchOutcome{Err: "model is required"}
+	}
+
+	target.Model = modelID
+	target.DesiredModel = modelID
+	target.AppliedModel = modelID
+	if m.ModelDisplayName != "" {
+		target.ModelDisplayName = m.ModelDisplayName
+	} else {
+		target.ModelDisplayName = modelID
+	}
+	target.LastError = ""
+	target.LastErrorKind = ""
+
+	var nextLease int64
+	if !selfSwitch {
+		target.LeaseEpoch++
+		target.LeaseUntil = time.Now().Add(swarmLeaseTTL).UnixMilli()
+		target.RunState = swarmRunWorking
+		target.WakeMode = swarmWakeWorking
+		target.TurnOwnPostSeq = 0
+		target.TurnWaitRequested = false
+		nextLease = target.LeaseEpoch
+	}
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+	return swarmModelSwitchOutcome{
+		TargetName:       target.Name,
+		TargetConvID:     target.ConversationID,
+		SelfSwitch:       selfSwitch,
+		Model:            modelID,
+		ModelDisplayName: target.ModelDisplayName,
+		LeaseEpoch:       nextLease,
+	}
+}
+
+func (a *swarmActor) onSteerReq(m swarmSteerReqMsg) swarmSteerOutcome {
+	target := a.state.Members[strings.TrimSpace(m.TargetName)]
+	if target == nil || target.Killed {
+		return swarmSteerOutcome{Err: fmt.Sprintf("member %q not found or killed", m.TargetName)}
+	}
+	if strings.TrimSpace(m.Message) == "" {
+		return swarmSteerOutcome{Err: "message is required"}
+	}
+	if target.RunState != swarmRunWorking {
+		target.LeaseEpoch++
+		target.LeaseUntil = time.Now().Add(swarmLeaseTTL).UnixMilli()
+		target.RunState = swarmRunWorking
+		target.WakeMode = swarmWakeWorking
+		target.TurnOwnPostSeq = 0
+		target.TurnWaitRequested = false
+	}
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+	return swarmSteerOutcome{
+		TargetName:   target.Name,
+		TargetConvID: target.ConversationID,
+		LeaseEpoch:   target.LeaseEpoch,
+	}
+}
+
+func (a *swarmActor) onMemberTurnStart(m swarmMemberTurnStartMsg) {
+	mem := a.memberByConvIDLocked(m.ConvID)
+	if mem == nil || mem.Killed {
+		return
+	}
+	if m.LeaseEpoch > mem.LeaseEpoch {
+		mem.LeaseEpoch = m.LeaseEpoch
+	}
+	mem.RunState = swarmRunWorking
+	mem.WakeMode = swarmWakeWorking
+	mem.LeaseUntil = time.Now().Add(swarmLeaseTTL).UnixMilli()
+	mem.TurnOwnPostSeq = 0
+	mem.TurnWaitRequested = false
+	if mem.Role == swarmRoleCoordinator {
+		a.state.ReplyAsk = ""
+	}
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+}
+
+func (a *swarmActor) onMemberTurnFinish(m swarmMemberTurnFinishMsg) {
+	mem := a.memberByConvIDLocked(m.ConvID)
+	if mem == nil || mem.Killed {
+		return
+	}
+	if m.LeaseEpoch > 0 && mem.LeaseEpoch > 0 && m.LeaseEpoch != mem.LeaseEpoch {
+		return
+	}
+	mem.LeaseUntil = 0
+	mem.TurnOwnPostSeq = 0
+	mem.TurnWaitRequested = false
+	mem.HasPendingApproval = false
+
+	if m.Err != "" {
+		mem.RunState = swarmRunWaiting
+		if mem.WakeMode == swarmWakeWorking {
+			mem.WakeMode = swarmWakeMentions
+		}
+		mem.LastError = strings.TrimSpace(m.Err)
+		kind := m.ErrKind
+		if kind == "" {
+			if isSwarmQuotaErrorString(mem.LastError) {
+				kind = "quota"
+			} else {
+				kind = "error"
+			}
+		}
+		mem.LastErrorKind = kind
+		// Notify coordinator on worker failure/429 (template #8).
+		if mem.Role != swarmRoleCoordinator {
+			notice := fmt.Sprintf(
+				`The subagent Swarm Worker (%s) (%s) with id %q encountered an error and has either stopped or failed to start execution: %s`,
+				mem.Name, mem.Role, mem.ConversationID, mem.LastError,
+			)
+			a.upsertPendingWakeLocked(swarmWakeOutboxEntry{
+				ID:         fmt.Sprintf("err_%s_%d", mem.Name, time.Now().UnixNano()),
+				Member:     swarmRoleCoordinator,
+				TriggerSeq: a.headSeqLocked(),
+				Kind:       "member_error",
+				Text:       notice,
+				CreatedAt:  time.Now().UnixMilli(),
+			})
+		}
+	} else if !m.OK {
+		// Cancelled turn.
+		mem.RunState = swarmRunStopped
+		if mem.WakeMode == swarmWakeWorking {
+			mem.WakeMode = swarmWakeMentions
+		}
+	} else {
+		mem.LastError = ""
+		mem.LastErrorKind = ""
+		mem.RunState = swarmRunWaiting
+		if mem.WakeMode == swarmWakeWorking {
+			mem.WakeMode = swarmWakeMentions
+		}
+		if mem.Role == swarmRoleCoordinator {
+			if strings.TrimSpace(m.FinalReply) != "" {
+				a.state.ReplyAsk = extractReplyAsk(m.FinalReply)
+				a.resolveStallBannerLocked()
+			} else {
+				a.state.ReplyAsk = ""
+			}
+			// Advance coordinator wait_since past read cursor so it only wakes on newer posts.
+			if mem.LastReadSeq > mem.WaitSince {
+				mem.WaitSince = mem.LastReadSeq
+			}
+		}
+	}
+
+	a.refreshActiveBgLocked()
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+	// Flush any wakes that arrived while this member was working (or right after TryPark!).
+	a.flushPendingWakesLocked()
+}
+
+func (a *swarmActor) onMemberApproval(m swarmMemberApprovalMsg) {
+	mem := a.memberByConvIDLocked(m.ConvID)
+	if mem == nil || mem.Killed {
+		return
+	}
+	if mem.HasPendingApproval == m.Pending {
+		return
+	}
+	mem.HasPendingApproval = m.Pending
+	a.persistStateLocked()
+	a.emitRosterUpdateLocked()
+}
+
+func (a *swarmActor) onWakeAck(m swarmWakeAckMsg) {
+	kept := a.state.PendingWakes[:0]
+	for _, w := range a.state.PendingWakes {
+		if w.ID == m.WakeID && w.Member == m.Member {
+			continue
+		}
+		kept = append(kept, w)
+	}
+	if len(kept) != len(a.state.PendingWakes) {
+		a.state.PendingWakes = kept
+		a.persistStateLocked()
+	}
+}
+
+func (a *swarmActor) screenshotInfoLocked() swarmScreenshotInfo {
+	st := newDiskStore(a.sup.dataDir)
+	seen := map[string]bool{}
+	var roots []string
+	addRoot := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		roots = append(roots, p)
+	}
+	for _, m := range a.state.Members {
+		if m == nil {
+			continue
+		}
+		if b := st.brainDir(m.ConversationID); b != "" {
+			addRoot(b)
+		}
+		if m.WorkspacePath != "" {
+			addRoot(m.WorkspacePath)
+		}
+		if m.SourceCWD != "" {
+			addRoot(m.SourceCWD)
+		}
+	}
+	if b := st.brainDir(a.state.CoordinatorSessionID); b != "" {
+		addRoot(b)
+	}
+	shots := append([]SwarmScreenshotRef(nil), a.screenshots...)
+	return swarmScreenshotInfo{
+		Screenshots:  shots,
+		AllowedRoots: roots,
+		Coordinator:  a.state.CoordinatorSessionID,
+	}
+}
+
+// ---- Snapshot & Pagination Builders ----
+
+func (a *swarmActor) buildSnapshotLocked(tail int) SwarmStateSnapshot {
+	if tail <= 0 {
+		tail = swarmDefaultTailLimit
+	}
+	if tail > swarmMaxBoardPage {
+		tail = swarmMaxBoardPage
+	}
+	head := a.headSeqLocked()
+	total := len(a.board)
+
+	startIdx := 0
+	if total > tail {
+		startIdx = total - tail
+	}
+	msgs := make([]SwarmBoardMessage, 0, total-startIdx)
+	for _, p := range a.board[startIdx:] {
+		msgs = append(msgs, cloneSwarmBoardMessage(p))
+	}
+	tailFrom := 1
+	if len(msgs) > 0 {
+		tailFrom = msgs[0].Seq
+	}
+
+	var pinned []SwarmBoardMessage
+	if startIdx > 0 {
+		pinned = a.buildPinnedPrefixLocked(startIdx)
+	}
+
+	var stallCopy *SwarmStallAlert
+	if a.state.StallBanner != nil && !a.state.StallBanner.Resolved {
+		cp := *a.state.StallBanner
+		stallCopy = &cp
+	}
+	shots := append([]SwarmScreenshotRef(nil), a.screenshots...)
+
+	return SwarmStateSnapshot{
+		SwarmID:              a.state.SwarmID,
+		CoordinatorSessionID: a.state.CoordinatorSessionID,
+		Title:                a.state.Title,
+		Phase:                a.state.Phase,
+		HeadSeq:              head,
+		TailFromSeq:          tailFrom,
+		TotalMessages:        total,
+		Members:              a.sortedMembersLocked(),
+		Messages:             msgs,
+		PinnedMessages:       pinned,
+		Channels:             channelListSorted(a.board),
+		Plan:                 cloneSwarmPlan(a.plan),
+		Screenshots:          shots,
+		StallBanner:          stallCopy,
+		ReplyAsk:             a.state.ReplyAsk,
+		CreatedAt:            a.state.CreatedAt,
+		UpdatedAt:            a.state.UpdatedAt,
+	}
+}
+
+func (a *swarmActor) buildPinnedPrefixLocked(startIdx int) []SwarmBoardMessage {
+	prefix := a.board[:startIdx]
+	keepIdx := map[int]bool{}
+
+	// 1. First non-control team post.
+	for i, p := range prefix {
+		if p.Kind != swarmMsgKindControl {
+			keepIdx[i] = true
+			break
+		}
+	}
+	// 2. Last [stall] post from monitor.
+	for i := len(prefix) - 1; i >= 0; i-- {
+		p := prefix[i]
+		if p.Agent == swarmRoleMonitor && strings.Contains(strings.ToLower(p.Text), "[stall]") {
+			keepIdx[i] = true
+			break
+		}
+	}
+	// 3. First brief per target & last post per member.
+	firstBrief := map[string]bool{}
+	lastByAgent := map[string]int{}
+	for i, p := range prefix {
+		if p.Kind == swarmMsgKindControl {
+			continue
+		}
+		lastByAgent[p.Agent] = i
+		if p.Kind == swarmMsgKindBrief {
+			pm := parseBoardMentions(p.Text, a.state.Members)
+			for _, t := range pm.Members {
+				if !firstBrief[t] {
+					firstBrief[t] = true
+					keepIdx[i] = true
+				}
+			}
+		}
+	}
+	for _, idx := range lastByAgent {
+		keepIdx[idx] = true
+	}
+	// 4. Posts referenced by worker screenshots.
+	shotSeqs := map[int]bool{}
+	for _, s := range a.screenshots {
+		shotSeqs[s.Seq] = true
+	}
+	for i, p := range prefix {
+		if shotSeqs[p.Seq] {
+			keepIdx[i] = true
+		}
+	}
+
+	idxs := make([]int, 0, len(keepIdx))
+	for idx := range keepIdx {
+		idxs = append(idxs, idx)
+	}
+	sort.Ints(idxs)
+	out := make([]SwarmBoardMessage, 0, len(idxs))
+	for _, idx := range idxs {
+		cp := cloneSwarmBoardMessage(prefix[idx])
+		if !(cp.Agent == swarmRoleMonitor && strings.Contains(strings.ToLower(cp.Text), "[stall]")) {
+			cp.Text = truncateRunes(cp.Text, swarmPinnedTextCap)
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func (a *swarmActor) buildBoardPageLocked(beforeSeq, since, fromSeq, limit int) swarmBoardPageResult {
+	if limit <= 0 {
+		limit = swarmDefaultTailLimit
+	}
+	if limit > swarmMaxBoardPage {
+		limit = swarmMaxBoardPage
+	}
+	head := a.headSeqLocked()
+	if len(a.board) == 0 {
+		return swarmBoardPageResult{Messages: []SwarmBoardMessage{}, HasMore: false, EarliestSeq: 0, HeadSeq: 0}
+	}
+
+	var slice []SwarmBoardMessage
+	var hasMore bool
+
+	switch {
+	case beforeSeq > 0 && fromSeq > 0 && fromSeq < beforeSeq:
+		for _, p := range a.board {
+			if p.Seq >= fromSeq && p.Seq < beforeSeq {
+				slice = append(slice, cloneSwarmBoardMessage(p))
+			}
+		}
+		if len(slice) > limit {
+			slice = slice[:limit]
+		}
+		hasMore = len(slice) > 0 && slice[0].Seq > a.board[0].Seq
+
+	case beforeSeq > 0:
+		var older []SwarmBoardMessage
+		for _, p := range a.board {
+			if p.Seq < beforeSeq {
+				older = append(older, p)
+			}
+		}
+		if len(older) > limit {
+			older = older[len(older)-limit:]
+			hasMore = true
+		} else {
+			hasMore = false
+		}
+		slice = make([]SwarmBoardMessage, len(older))
+		for i, p := range older {
+			slice[i] = cloneSwarmBoardMessage(p)
+		}
+
+	case fromSeq > 0:
+		for _, p := range a.board {
+			if p.Seq >= fromSeq {
+				slice = append(slice, cloneSwarmBoardMessage(p))
+				if len(slice) >= limit {
+					break
+				}
+			}
+		}
+		hasMore = len(slice) > 0 && slice[0].Seq > a.board[0].Seq
+
+	case since > 0:
+		for _, p := range a.board {
+			if p.Seq > since {
+				slice = append(slice, cloneSwarmBoardMessage(p))
+				if len(slice) >= limit {
+					break
+				}
+			}
+		}
+		hasMore = len(slice) > 0 && slice[len(slice)-1].Seq < head
+
+	default:
+		start := 0
+		if len(a.board) > limit {
+			start = len(a.board) - limit
+			hasMore = true
+		}
+		slice = make([]SwarmBoardMessage, 0, len(a.board)-start)
+		for _, p := range a.board[start:] {
+			slice = append(slice, cloneSwarmBoardMessage(p))
+		}
+	}
+
+	earliest := 0
+	if len(slice) > 0 {
+		earliest = slice[0].Seq
+	}
+	if slice == nil {
+		slice = []SwarmBoardMessage{}
+	}
+	return swarmBoardPageResult{
+		Messages:    slice,
+		HasMore:     hasMore,
+		EarliestSeq: earliest,
+		HeadSeq:     head,
+	}
+}
+
+func isSwarmQuotaErrorString(msg string) bool {
+	low := strings.ToLower(msg)
+	for _, needle := range []string{
+		"resource_exhausted", "quota", "429", "rate_limit", "rate limit",
+		"exhausted your capacity", "insufficient_quota", "billing", "budget",
+		"too many requests", "overloaded", "http 402", "payment required",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}

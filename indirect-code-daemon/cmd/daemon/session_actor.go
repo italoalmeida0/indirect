@@ -75,6 +75,7 @@ type sessionActor struct {
 	ws         *wsActor
 	bg         *bgSupervisor
 	subagents  *subagentSupervisor
+	swarms     *swarmSupervisor
 	plugins    *pluginsActor
 	mcpSup     *mcpSupervisor
 	supCfg     *configCell             // supervisor-owned config; worker reads via load()
@@ -131,9 +132,11 @@ type sessionActor struct {
 	bgDirty bool
 	// cancelRounds counts consecutive watchdog cancels without worker exit
 	// (F3 escalation → quarantine).
-	cancelRounds int
-	cancelReason string
-	lastTurnErr  string
+	cancelRounds     int
+	cancelReason     string
+	lastTurnErr      string
+	lastTurnErrKind  string
+	activeSwarmLease int64
 
 	// epoch is this incarnation's spawn number (supervisor assigns;
 	// worker mail carrying another epoch is dropped — see handleData).
@@ -411,6 +414,10 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.onBgNotice(m)
 	case subagentNoticeMsg:
 		a.onSubagentNotice(m)
+	case swarmWakeMsg:
+		a.onSwarmWake(m)
+	case swarmModelSwitchMsg:
+		a.onSwarmModelSwitch(m)
 	case sessionGrantAddMsg:
 		a.onSessionGrantAdd(m)
 	case bgTaskRegisterMsg:
@@ -697,6 +704,9 @@ func (a *sessionActor) emit(ev any) {
 				if a.rec.SessionKind == SessionKindSwarmWorker {
 					source = "swarm"
 				}
+				if a.rec.SwarmID != "" {
+					m["swarmId"] = a.rec.SwarmID
+				}
 				m["agentName"] = agentName
 				m["agentRole"] = agentRole
 				m["source"] = source
@@ -706,6 +716,9 @@ func (a *sessionActor) emit(ev any) {
 				m["parentSessionId"] = a.rec.ParentSessionID
 				m["rootSessionId"] = rootSID
 				m["sessionKind"] = a.rec.SessionKind
+				if a.rec.SwarmID != "" {
+					m["swarmId"] = a.rec.SwarmID
+				}
 				a.wsSend(ev)
 				return
 			default:
@@ -881,7 +894,13 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 	}
 	prevSeen, prevKind := a.rec.SeenSeq, a.rec.AttentionKind
 	a.markUserSeen()
-	if err := a.startTurn(m.Text, m.AttachmentIDs, m.Model, m.YOLO, m.Options); err != nil {
+	promptText := m.Text
+	if a.swarms != nil && !isChildSession(a.rec) {
+		if notice := a.swarms.ConsumeRestartNotice(a.id); notice != "" {
+			promptText = "<system-reminder>\n" + notice + "\n</system-reminder>\n\n" + promptText
+		}
+	}
+	if err := a.startTurn(promptText, m.AttachmentIDs, m.Model, m.YOLO, m.Options); err != nil {
 		a.rec.SeenSeq, a.rec.AttentionKind = prevSeen, prevKind
 		m.Reply <- promptResult{Error: err.Error()}
 		return
@@ -1123,8 +1142,16 @@ func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []stri
 	if emitQueue {
 		a.emit(map[string]any{"type": "session_queue", "hostId": hostID, "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
 	}
-	if isChildSession(a.rec) && a.subagents != nil {
+	a.activeSwarmLease = parseSwarmLeaseEpoch(meta)
+	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent {
 		a.subagents.OnChildTurnStarted(a.id)
+	}
+	if a.swarms != nil {
+		if a.rec.SessionKind == SessionKindSwarmWorker {
+			a.swarms.OnMemberTurnStarted(a.rec.SwarmID, a.id, a.activeSwarmLease)
+		} else if a.swarms.getActor(a.id) != nil {
+			a.swarms.OnMemberTurnStarted(a.id, a.id, a.activeSwarmLease)
+		}
 	}
 	startFn := a.startWorker
 	workerDone := a.workerDone
@@ -1178,6 +1205,7 @@ type workerFinishedMsg struct {
 	gen       int
 	cancelled bool
 	err       string
+	errKind   string
 }
 
 func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
@@ -1189,6 +1217,7 @@ func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
 	}
 	a.cancelRounds = 0
 	a.lastTurnErr = m.err
+	a.lastTurnErrKind = m.errKind
 	if a.rec.Turn != nil {
 		switch {
 		case m.cancelled:
@@ -1284,8 +1313,12 @@ func (a *sessionActor) finishTurn(ok bool) {
 	a.trimHotWindow()
 	cancelReason := a.cancelReason
 	turnErr := a.lastTurnErr
+	turnErrKind := a.lastTurnErrKind
+	swarmLease := a.activeSwarmLease
 	a.cancelReason = ""
 	a.lastTurnErr = ""
+	a.lastTurnErrKind = ""
+	a.activeSwarmLease = 0
 	a.persistErr = nil
 	a.wal = nil
 	a.setState(stateIdle)
@@ -1340,7 +1373,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 			a.emit(map[string]any{"type": "session_queue", "hostId": hostID, "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
 		}
 	}
-	if isChildSession(a.rec) && a.subagents != nil && a.state == stateIdle {
+	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent && a.state == stateIdle {
 		childStatus := "done"
 		if !ok {
 			if (a.rec.Turn != nil && a.rec.Turn.Status == "failed") || turnErr != "" {
@@ -1352,6 +1385,17 @@ func (a *sessionActor) finishTurn(ok bool) {
 		summary := extractSubagentTurnSummary(a.rec)
 		suppress := cancelReason == "parent_purged" || cancelReason == "subagent_killed" || cancelReason == "subagent_cancelled"
 		a.subagents.OnChildTurnFinished(a.id, childStatus, summary, turnErr, suppress)
+	}
+	if a.swarms != nil && a.state == stateIdle {
+		if a.rec.SessionKind == SessionKindSwarmWorker {
+			a.swarms.OnMemberTurnFinished(a.rec.SwarmID, a.id, swarmLease, ok, cancelReason, turnErr, turnErrKind, "")
+		} else if a.swarms.getActor(a.id) != nil {
+			finalReply := ""
+			if ok {
+				finalReply = extractCoordinatorFinalReply(a.rec)
+			}
+			a.swarms.OnMemberTurnFinished(a.id, a.id, swarmLease, ok, cancelReason, turnErr, turnErrKind, finalReply)
+		}
 	}
 }
 
@@ -1511,8 +1555,11 @@ func (a *sessionActor) clearPending() {
 			a.saveOrAppend(walEvent{Type: walTypeMeta, ClearApprovalDeadline: true})
 		}
 	}
-	if hadApproval && isChildSession(a.rec) && a.subagents != nil {
+	if hadApproval && isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent {
 		a.subagents.OnChildApprovalState(a.id, false)
+	}
+	if hadApproval && a.swarms != nil && a.rec.SessionKind == SessionKindSwarmWorker {
+		a.swarms.OnMemberApprovalState(a.rec.SwarmID, a.id, false)
 	}
 }
 
@@ -1663,8 +1710,11 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 			a.onEvent("config")
 		}
 		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
-		if decision == "session" && grantedRule != nil && isChildSession(a.rec) && a.subagents != nil && a.rec.ParentSessionID != "" {
+		if decision == "session" && grantedRule != nil && isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent && a.rec.ParentSessionID != "" {
 			a.subagents.OnChildSessionGrant(a.id, a.rec.ParentSessionID, *grantedRule)
+		}
+		if decision == "session" && grantedRule != nil && a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.rec.SwarmID != "" {
+			a.swarms.OnWorkerSessionGrant(a.rec.SwarmID, a.id, *grantedRule)
 		}
 	}
 	var callGrants []tools.PermissionRule
@@ -3194,8 +3244,11 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 	a.pending.meta = reqMeta
 	a.pending.mcpBinding = m.mcpBinding
 	a.pending.midExec = m.midExec
-	if isChildSession(a.rec) && a.subagents != nil {
+	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent {
 		a.subagents.OnChildApprovalState(a.id, true)
+	}
+	if a.swarms != nil && a.rec.SessionKind == SessionKindSwarmWorker {
+		a.swarms.OnMemberApprovalState(a.rec.SwarmID, a.id, true)
 	}
 	a.emit(approvalEventPayload(a.hostID(), a.id, m.id, m.tool, m.args, reqMeta))
 }
@@ -3724,6 +3777,91 @@ func (a *sessionActor) onSubagentNotice(m subagentNoticeMsg) {
 	if err := a.startTurnWithMeta(m.Text, nil, "", meta); err == nil {
 		a.ackSubagentNotice(m.NoticeID)
 	}
+}
+
+func (a *sessionActor) swarmWakeDelivered(wakeID string) bool {
+	if wakeID == "" || a.rec == nil {
+		return false
+	}
+	for _, msg := range a.rec.Messages {
+		if msg.Meta["swarm_delivery"] != "" && msg.Meta["swarm_wake_id"] == wakeID {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *sessionActor) onSwarmWake(m swarmWakeMsg) {
+	ack := func(ok bool) {
+		if m.Ack != nil {
+			select {
+			case m.Ack <- ok:
+			default:
+			}
+		}
+	}
+	if a.closing || a.rec == nil {
+		ack(false)
+		return
+	}
+	if a.swarmWakeDelivered(m.WakeID) {
+		ack(true)
+		return
+	}
+	if a.state != stateIdle {
+		ack(false)
+		return
+	}
+	a.touch()
+	meta := map[string]string{
+		"swarm_delivery":    "true",
+		"swarm_id":          m.SwarmID,
+		"swarm_wake_id":     m.WakeID,
+		"swarm_lease_epoch": fmt.Sprintf("%d", m.LeaseEpoch),
+	}
+	if err := a.startTurnWithMeta(m.Text, nil, m.Model, meta); err != nil {
+		ack(false)
+		return
+	}
+	ack(true)
+}
+
+func (a *sessionActor) onSwarmModelSwitch(m swarmModelSwitchMsg) {
+	reply := func(errStr string) {
+		if m.Reply != nil {
+			select {
+			case m.Reply <- errStr:
+			default:
+			}
+		}
+	}
+	if a.closing || a.persistErr != nil || a.rec == nil {
+		reply("session storage unavailable")
+		return
+	}
+	a.touch()
+	if m.Model != "" {
+		a.rec.Model = m.Model
+		a.rec.UpdatedAt = time.Now().UnixMilli()
+		if err := a.saveOrAppend(walEvent{Type: walTypeModel, Model: m.Model}); err != nil {
+			reply(err.Error())
+			return
+		}
+		a.pingChange()
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+	}
+	if m.ResumeTurn && a.state == stateIdle && strings.TrimSpace(m.ResumeText) != "" {
+		meta := map[string]string{
+			"swarm_delivery":    "true",
+			"swarm_id":          m.SwarmID,
+			"swarm_lease_epoch": fmt.Sprintf("%d", m.LeaseEpoch),
+		}
+		if err := a.startTurnWithMeta(m.ResumeText, nil, m.Model, meta); err != nil {
+			reply(err.Error())
+			return
+		}
+	}
+	reply("")
 }
 
 func (a *sessionActor) onSessionGrantAdd(m sessionGrantAddMsg) {

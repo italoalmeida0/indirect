@@ -18,8 +18,8 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 23 {
-		t.Fatalf("embedded builtin files = %d, want 23", len(entries))
+	if len(entries) != 26 {
+		t.Fatalf("embedded builtin files = %d, want 26", len(entries))
 	}
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".js") {
@@ -31,16 +31,17 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("builtin parse errors: %v", errs)
 	}
-	if len(list) != 23 {
-		t.Fatalf("parsed builtins = %d, want 23: %v", len(list), list)
+	if len(list) != 26 {
+		t.Fatalf("parsed builtins = %d, want 26: %v", len(list), list)
 	}
 	for _, name := range []string{
-		"agentic_base", "talk_base", "talk", "build", "plan", "learning",
+		"agentic_base", "talk_base", "talk", "build", "plan", "learning", "swarm",
 		"generative_ui", "generative_ui_agentic", "generative_ui_talk",
 		"genui_games", "genui_visualizers", "genui_dashboards", "genui_engineering",
 		"genui_ai_apps", "genui_forms", "genui_science", "genui_spatial",
 		"genui_business", "genui_education", "genui_creative",
 		"subagents", "subagent_general", "subagent_explore",
+		"swarm_worker", "swarm_monitor",
 	} {
 		if _, ok := list[name]; !ok {
 			t.Fatalf("builtin %q missing from the embedded set", name)
@@ -175,6 +176,29 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	saExp := list["subagent_explore"]
 	if saExp.Usable != "never" || saExp.Mode != "agentic" || saExp.Permissions["write"].Policy != skills.PolicyDeny || saExp.Permissions["edit"].Policy != skills.PolicyDeny || saExp.Permissions["question"].Policy != skills.PolicyDeny || saExp.Permissions["invoke_subagent"].Policy != skills.PolicyDeny || saExp.Permissions["read"].Policy != skills.PolicyAsk {
 		t.Fatalf("subagent_explore builtin drifted: %+v", saExp)
+	}
+	sw := list["swarm"]
+	if !sw.Base || sw.Order != 35 || sw.Mode != "agentic" || sw.Usable != "deny" || sw.DisplayName != "Swarm" || sw.Icon != "lucide:network" || !containsStr(sw.Provides, "swarm") {
+		t.Fatalf("swarm builtin drifted: %+v", sw)
+	}
+	for _, toolName := range []string{"swarm", "post_message", "read_board", "swarm_wait", "swarm_plan"} {
+		if sw.Permissions[toolName].Policy != skills.PolicyYolo {
+			t.Fatalf("swarm must grant %s yolo, got %+v", toolName, sw.Permissions[toolName])
+		}
+	}
+	if sw.Permissions["invoke_subagent"].Policy != skills.PolicyDeny {
+		t.Fatalf("swarm must deny invoke_subagent so coordinator never mixes Phase 1 & Phase 2 tools: %+v", sw.Permissions["invoke_subagent"])
+	}
+	swW := list["swarm_worker"]
+	if swW.Usable != "never" || swW.Mode != "agentic" || swW.Permissions["question"].Policy != skills.PolicyDeny || swW.Permissions["invoke_subagent"].Policy != skills.PolicyDeny || swW.Permissions["post_message"].Policy != skills.PolicyYolo || swW.Permissions["swarm_wait"].Policy != skills.PolicyYolo {
+		t.Fatalf("swarm_worker builtin drifted: %+v", swW)
+	}
+	swM := list["swarm_monitor"]
+	if swM.Usable != "never" || swM.Mode != "agentic" || swM.Permissions["read_board"].Policy != skills.PolicyYolo || swM.Permissions["post_message"].Policy != skills.PolicyYolo || swM.Permissions["swarm_wait"].Policy != skills.PolicyYolo {
+		t.Fatalf("swarm_monitor builtin drifted: %+v", swM)
+	}
+	if swM.Permissions["write"].Policy != "" || swM.Permissions["bash"].Policy != "" {
+		t.Fatalf("swarm_monitor must remain read-only: %+v", swM.Permissions)
 	}
 }
 

@@ -26,6 +26,7 @@ type root struct {
 	sessionSup *sessionSupervisor
 	bgSup      *bgSupervisor
 	subagents  *subagentSupervisor
+	swarms     *swarmSupervisor
 	ws         *wsActor
 	projects   *projectsActor
 	plugins    *pluginsActor
@@ -89,9 +90,11 @@ func (r *root) bootActors() {
 	r.plugins = newPluginsActor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg)
 	r.sessionSup = newSessionSupervisor(r.dataDir, &r.cfg, r.ws, r.bgSup)
 	r.subagents = newSubagentSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
+	r.swarms = newSwarmSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
 	r.sessionSup.plugins = r.plugins
 	r.sessionSup.mcpSup = r.mcpSup
 	r.sessionSup.subagents = r.subagents
+	r.sessionSup.swarms = r.swarms
 
 	hostOf := func() string {
 		if cfg := r.cfg.load(); cfg != nil {
@@ -129,6 +132,10 @@ func (r *root) bootActors() {
 	r.subagents.emit = emitTo
 	r.subagents.notify = notifyTo
 	r.subagents.hostID = hostOf
+	r.swarms.plugins = r.plugins
+	r.swarms.emit = emitTo
+	r.swarms.notify = notifyTo
+	r.swarms.hostID = hostOf
 
 	// BG supervisor callbacks.
 	r.bgSup.hostID = hostOf
@@ -150,6 +157,7 @@ func (r *root) bootActors() {
 		onEvent:   notifyTo,
 		bg:        r.bgSup,
 		subagents: r.subagents,
+		swarms:    r.swarms,
 		search:    r.sessionSup.searchRef(),
 	}
 	r.admin.purge = r.sessionSup.purge
@@ -165,6 +173,7 @@ func (r *root) bootActors() {
 	r.server.plugins = r.plugins
 	r.server.mcpSup = r.mcpSup
 	r.server.subagents = r.subagents
+	r.server.swarms = r.swarms
 	r.server.onRemoteKill = r.shutdown
 	r.sessionSup.onPurge = r.server.deleteLane
 
@@ -172,7 +181,7 @@ func (r *root) bootActors() {
 	go r.watchdogLoop()
 
 	for _, child := range []interface{ run(*sync.WaitGroup) }{
-		r.projects, r.ws, r.bgSup, r.subagents, r.mcpSup, r.plugins, r.sessionSup,
+		r.projects, r.ws, r.bgSup, r.subagents, r.swarms, r.mcpSup, r.plugins, r.sessionSup,
 	} {
 		r.wg.Add(1)
 		go child.run(&r.wg)
@@ -323,6 +332,28 @@ func (r *root) watchdogLoop() {
 				}
 			}()
 			round["subagents"] = saH
+		}
+		if r.swarms != nil {
+			swH := infraHealth{}
+			func() {
+				defer func() { _ = recover() }()
+				reply := make(chan any, 1)
+				select {
+				case r.swarms.control <- swarmPingMsg{Reply: reply}:
+				case <-time.After(5 * time.Second):
+					return
+				}
+				select {
+				case resp := <-reply:
+					if h, ok := resp.(infraHealth); ok {
+						swH = h
+					} else {
+						swH = infraHealth{Alive: true}
+					}
+				case <-time.After(5 * time.Second):
+				}
+			}()
+			round["swarms"] = swH
 		}
 		healthy := r.sessionSup.watchdogHealthy()
 		for _, h := range round {

@@ -247,6 +247,28 @@ type sessionGrantAddMsg struct {
 	SourceChildID string
 }
 
+// swarmWakeMsg delivers a swarm assignment, board wake, error notification, or
+// restart notice to a swarm member's sessionActor (idempotent by WakeID).
+type swarmWakeMsg struct {
+	SwarmID    string
+	WakeID     string
+	LeaseEpoch int64
+	Model      string
+	Text       string
+	Ack        chan bool
+}
+
+// swarmModelSwitchMsg hot-swaps a swarm member's model in place while
+// preserving conversationId, transcript, compaction, and workspace.
+type swarmModelSwitchMsg struct {
+	SwarmID    string
+	Model      string
+	LeaseEpoch int64
+	ResumeTurn bool
+	ResumeText string
+	Reply      chan string
+}
+
 // ---- control lane (control, priority: senders wait or answer busy,
 // cancellations are never silently dropped) ----
 

@@ -1,0 +1,1896 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/provider"
+	"indirect/indirect-code-daemon/packages/skills"
+)
+
+// ---- Shared Swarm Test Harness ----
+
+type swarmTestHarness struct {
+	t       *testing.T
+	dataDir string
+	workDir string
+	cfg     configCell
+	ws      *wsActor
+	bg      *bgSupervisor
+	sup     *sessionSupervisor
+	swarms  *swarmSupervisor
+	admin   *sessionAdmin
+	server  *wsServer
+	wg      sync.WaitGroup
+
+	evMu   sync.Mutex
+	events []map[string]any
+	evSig  chan struct{}
+}
+
+func newSwarmTestHarness(t *testing.T, workDir string, workerFn func(snap workerSnapshot, env workerEnv, ctx context.Context)) *swarmTestHarness {
+	t.Helper()
+	dataDir := t.TempDir()
+	return newSwarmTestHarnessAt(t, dataDir, workDir, workerFn)
+}
+
+func newSwarmTestHarnessAt(t *testing.T, dataDir, workDir string, workerFn func(snap workerSnapshot, env workerEnv, ctx context.Context)) *swarmTestHarness {
+	t.Helper()
+	builtins, errs := builtinSkills()
+	if len(errs) > 0 {
+		t.Fatalf("builtin skills: %v", errs)
+	}
+	prevReg := skillRegistry()
+	t.Cleanup(func() { swapSkillRegistry(prevReg) })
+	swapSkillRegistry(&skillStore{list: builtins})
+
+	h := &swarmTestHarness{
+		t:       t,
+		dataDir: dataDir,
+		workDir: workDir,
+		evSig:   make(chan struct{}, 1),
+	}
+	dcfg := defaultConfig()
+	dcfg.HostID = "host_swarm_test"
+	h.cfg.store(dcfg)
+
+	h.ws = newWSActor()
+	h.ws.send = func(ev any) error {
+		if m, ok := ev.(map[string]any); ok {
+			h.evMu.Lock()
+			h.events = append(h.events, m)
+			h.evMu.Unlock()
+			select {
+			case h.evSig <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	}
+	h.bg = newBGSupervisor(dataDir)
+	h.sup = newSessionSupervisor(dataDir, &h.cfg, h.ws, h.bg)
+	h.sup.testStartWorker = workerFn
+	h.swarms = newSwarmSupervisor(dataDir, &h.cfg, h.sup, h.bg)
+	h.sup.swarms = h.swarms
+
+	emitTo := func(ev any) { h.ws.emit(ev) }
+	notifyTo := func(string) {}
+	hostOf := func() string { return "host_swarm_test" }
+
+	h.sup.emitFn = emitTo
+	h.sup.notifyFn = notifyTo
+	h.bg.hostID = hostOf
+	h.bg.emit = emitTo
+	h.bg.session = func(id string) (chan Envelope, chan any, bool) {
+		res := h.sup.route(id, false)
+		if res.Error != "" {
+			return nil, nil, false
+		}
+		return res.Inbox, res.Control, true
+	}
+	h.swarms.emit = emitTo
+	h.swarms.notify = notifyTo
+	h.swarms.hostID = hostOf
+	h.swarms.models.testModelsFn = func(context.Context) ([]swarmModelEntry, error) {
+		return []swarmModelEntry{
+			{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6"},
+			{ID: "claude-opus-4-6", DisplayName: "Claude Opus 4.6"},
+			{ID: "empty-quota-model", DisplayName: "Empty Quota Model"},
+		}, nil
+	}
+
+	h.admin = &sessionAdmin{
+		dataDir: dataDir,
+		route:   h.sup.route,
+		purge:   h.sup.purge,
+		bg:      h.bg,
+		swarms:  h.swarms,
+		cfg:     &h.cfg,
+		emit:    emitTo,
+		onEvent: notifyTo,
+		search:  h.sup.searchRef(),
+	}
+	h.server = newWSServer(dataDir, &h.cfg, h.sup, h.bg, nil, h.admin, h.ws)
+	h.server.swarms = h.swarms
+	h.sup.onPurge = h.server.deleteLane
+
+	for _, child := range []interface{ run(*sync.WaitGroup) }{h.ws, h.bg, h.swarms, h.sup} {
+		h.wg.Add(1)
+		go child.run(&h.wg)
+	}
+	t.Cleanup(func() {
+		h.shutdown()
+	})
+	return h
+}
+
+func (h *swarmTestHarness) shutdown() {
+	if h == nil || h.swarms == nil {
+		return
+	}
+	h.server.waitForLanes()
+	select {
+	case <-h.swarms.done:
+		return
+	default:
+	}
+	h.swarms.control <- shutdownMsg{}
+	h.bg.control <- shutdownMsg{}
+	h.sup.control <- shutdownMsg{}
+	h.ws.control <- shutdownMsg{}
+	h.wg.Wait()
+}
+
+func (h *swarmTestHarness) createCoordinator(id string) *SessionRecord {
+	h.t.Helper()
+	now := time.Now().UnixMilli()
+	rec := &SessionRecord{
+		ID:          id,
+		CWD:         h.workDir,
+		Title:       "Swarm Coord",
+		TitleSource: "manual",
+		Model:       "claude-sonnet-4-6",
+		Status:      "idle",
+		Jailed:      true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		Options: SessionOptions{
+			Mode:   "agentic",
+			Effort: "medium",
+			Access: "auto",
+		},
+		Skills: map[string]skills.SessionSkill{
+			"swarm": {Priority: 1, Active: true},
+		},
+	}
+	if err := newDiskStore(h.dataDir).writeMetaV2(rec.ID, recordMeta(rec)); err != nil {
+		h.t.Fatalf("create coordinator meta: %v", err)
+	}
+	return rec
+}
+
+func (h *swarmTestHarness) waitEvent(timeout time.Duration, pred func(map[string]any) bool) map[string]any {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		h.evMu.Lock()
+		for _, ev := range h.events {
+			if pred(ev) {
+				h.evMu.Unlock()
+				return ev
+			}
+		}
+		h.evMu.Unlock()
+		if time.Now().After(deadline) {
+			h.t.Fatalf("timed out waiting for WS event")
+		}
+		select {
+		case <-h.evSig:
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func (h *swarmTestHarness) waitFor(timeout time.Duration, desc string, pred func() bool) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if pred() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	h.t.Fatalf("timed out waiting for %s", desc)
+}
+
+func finishWorkerMsg(env workerEnv, snap workerSnapshot, errStr, errKind string) {
+	env.inbox <- Envelope{
+		Payload: workerFinishedMsg{gen: snap.gen, err: errStr, errKind: errKind},
+		Epoch:   snap.epoch,
+	}
+}
+
+// scriptedProvider drives a real core.Agent step-by-step in tests.
+type scriptedProvider struct {
+	mu    sync.Mutex
+	calls int
+	steps []func(req provider.Request) ([]provider.Event, error)
+}
+
+func (p *scriptedProvider) Name() string { return "scripted-swarm-test" }
+
+func (p *scriptedProvider) Stream(_ context.Context, req provider.Request) (<-chan provider.Event, error) {
+	p.mu.Lock()
+	idx := p.calls
+	p.calls++
+	var fn func(provider.Request) ([]provider.Event, error)
+	if idx < len(p.steps) {
+		fn = p.steps[idx]
+	}
+	p.mu.Unlock()
+	if fn == nil {
+		return nil, errors.New("unexpected extra LLM call")
+	}
+	evs, err := fn(req)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan provider.Event, len(evs))
+	for _, ev := range evs {
+		ch <- ev
+	}
+	close(ch)
+	return ch, nil
+}
+
+func makeSwarmGitRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	ctx := context.Background()
+	if _, err := runGitCommand(ctx, repo, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if _, err := runGitCommand(ctx, repo, "config", "user.email", "test@example.com"); err != nil {
+		t.Fatalf("git config email: %v", err)
+	}
+	if _, err := runGitCommand(ctx, repo, "config", "user.name", "Swarm Test"); err != nil {
+		t.Fatalf("git config name: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello swarm\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGitCommand(ctx, repo, "add", "."); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if _, err := runGitCommand(ctx, repo, "commit", "-m", "init"); err != nil {
+		t.Fatalf("git commit: %v", err)
+	}
+	return repo
+}
+
+// ============================================================================
+// Case 1: Stop hook in BOTH orderings (append-before-park & park-before-append)
+// ============================================================================
+
+func TestSwarmCase1_StopHookBothOrderings(t *testing.T) {
+	workDir := t.TempDir()
+	var wakePrompts sync.Map // convID -> []string
+
+	workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		v, _ := wakePrompts.LoadOrStore(env.actorID, &[]string{})
+		list := v.(*[]string)
+		*list = append(*list, snap.prompt)
+		finishWorkerMsg(env, snap, "", "")
+	}
+	h := newSwarmTestHarness(t, workDir, workerFn)
+	coord := h.createCoordinator("sess_coord_c1")
+	ctx := context.Background()
+
+	// Add worker "alice".
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add",
+		Name:   "alice",
+		Brief:  "Handle parser",
+	})
+	if err != nil {
+		t.Fatalf("add alice: %v", err)
+	}
+	aliceConv := addOut.Details["conversation_id"].(string)
+	h.waitFor(3*time.Second, "alice initial turn finishes", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "alice" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Ordering A: append(#S) BEFORE alice parks via core.Agent + swarm_wait(briefSeq).
+	// Set alice working again with a real core.Agent calling swarm_wait(1) after #2 already landed!
+	postOut, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "@alice urgent update #2",
+	})
+	if err != nil {
+		t.Fatalf("post #2: %v", err)
+	}
+	seq2 := postOut.Details["seq"].(int)
+
+	// Run a real core.Agent for alice calling swarm_wait(since: seq2-1) -> Stop hook MUST block in-turn!
+	var sawStopNudge bool
+	sp := &scriptedProvider{
+		steps: []func(provider.Request) ([]provider.Event, error){
+			func(_ provider.Request) ([]provider.Event, error) {
+				return []provider.Event{
+					provider.EventDone{
+						Stop: provider.StopToolUse,
+						Message: provider.Message{
+							Role: provider.RoleAssistant,
+							Content: []provider.Content{
+								provider.ToolCallBlock{
+									ID:        "tc_wait_1",
+									Name:      "swarm_wait",
+									Arguments: json.RawMessage(fmt.Sprintf(`{"since":%d,"mentions_only":true}`, seq2-1)),
+								},
+							},
+						},
+					},
+				}, nil
+			},
+			func(req provider.Request) ([]provider.Event, error) {
+				last := req.Messages[len(req.Messages)-1]
+				for _, blk := range last.Content {
+					if tb, ok := blk.(provider.TextBlock); ok && strings.Contains(tb.Text, "Stop hook blocked termination") {
+						sawStopNudge = true
+					}
+				}
+				return []provider.Event{
+					provider.EventDone{
+						Stop: provider.StopToolUse,
+						Message: provider.Message{
+							Role: provider.RoleAssistant,
+							Content: []provider.Content{
+								provider.ToolCallBlock{
+									ID:        "tc_read_2",
+									Name:      "read_board",
+									Arguments: json.RawMessage(fmt.Sprintf(`{"since":%d}`, seq2-1)),
+								},
+								provider.ToolCallBlock{
+									ID:        "tc_wait_2",
+									Name:      "swarm_wait",
+									Arguments: json.RawMessage(fmt.Sprintf(`{"since":%d,"mentions_only":true}`, seq2)),
+								},
+							},
+						},
+					},
+				}, nil
+			},
+		},
+	}
+
+	reg := core.NewRegistry(
+		&tools.ReadBoardTool{Host: h.swarms, SessionID: aliceConv},
+		&tools.SwarmWaitTool{Host: h.swarms, SessionID: aliceConv, LeaseEpoch: 0},
+	)
+	agent := core.NewAgent(sp, "claude-sonnet-4-6", "sys", reg)
+	agent.CompletionTool = ""
+	agent.OnNaturalStop = func(ctx context.Context, _ provider.Message) (string, bool) {
+		return h.swarms.OnTurnNaturalStop(ctx, coord.ID, aliceConv, 0)
+	}
+	if err := agent.Prompt(ctx, "continue", nil, nil); err != nil {
+		t.Fatalf("alice agent prompt: %v", err)
+	}
+	if !sawStopNudge {
+		t.Fatal("expected synchronous Stop hook nudge blocking swarm_wait when newer eligible post existed")
+	}
+	if sp.calls != 2 {
+		t.Fatalf("expected exactly 2 LLM calls (blocked wait -> read + clean wait), got %d", sp.calls)
+	}
+	// Verify last_park_blocked_seq persisted on disk!
+	diskState, err := loadSwarmDiskState(swarmStatePath(h.swarms.rootDir(), coord.ID))
+	if err != nil {
+		t.Fatalf("load disk state: %v", err)
+	}
+	if diskState.Members["alice"].LastParkBlockedSeq != seq2 {
+		t.Fatalf("last_park_blocked_seq = %d, want %d", diskState.Members["alice"].LastParkBlockedSeq, seq2)
+	}
+
+	// Ordering B: alice is now cleanly parked at wait_since=seq2; NOW append #3 mentioning @alice!
+	// Alice must wake automatically in a new turn with [swarm] new board message #3!
+	postOut3, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "@alice follow-up #3 after park",
+	})
+	if err != nil {
+		t.Fatalf("post #3: %v", err)
+	}
+	seq3 := postOut3.Details["seq"].(int)
+	h.waitFor(3*time.Second, "alice woken by post #3", func() bool {
+		v, ok := wakePrompts.Load(aliceConv)
+		if !ok {
+			return false
+		}
+		for _, p := range *(v.(*[]string)) {
+			if strings.Contains(p, fmt.Sprintf("[swarm] new board message #%d", seq3)) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// ============================================================================
+// Case 2: Same-turn post_message(#N) + swarm_wait(N-1) auto-advances cursor
+// ============================================================================
+
+func TestSwarmCase2_SameTurnPostAndWaitAutoAdvance(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c2")
+	ctx := context.Background()
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add",
+		Name:   "bob",
+		Brief:  "Build module",
+	})
+	if err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+	bobConv := addOut.Details["conversation_id"].(string)
+	briefSeq := addOut.Details["brief_seq"].(int)
+	h.waitFor(3*time.Second, "bob idle", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range snap.Members {
+			if m.Name == "bob" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Run bob's turn with post_message AND swarm_wait(since: briefSeq) in ONE batch!
+	h.swarms.OnMemberTurnStarted(coord.ID, bobConv, 0)
+	sp := &scriptedProvider{
+		steps: []func(provider.Request) ([]provider.Event, error){
+			func(_ provider.Request) ([]provider.Event, error) {
+				return []provider.Event{
+					provider.EventDone{
+						Stop: provider.StopToolUse,
+						Message: provider.Message{
+							Role: provider.RoleAssistant,
+							Content: []provider.Content{
+								provider.ToolCallBlock{
+									ID:        "tc_post",
+									Name:      "post_message",
+									Arguments: json.RawMessage(`{"text":"@coordinator [done] Built module cleanly"}`),
+								},
+								provider.ToolCallBlock{
+									ID:        "tc_wait",
+									Name:      "swarm_wait",
+									Arguments: json.RawMessage(fmt.Sprintf(`{"since":%d,"mentions_only":false}`, briefSeq)),
+								},
+							},
+						},
+					},
+				}, nil
+			},
+		},
+	}
+	reg := core.NewRegistry(
+		&tools.PostMessageTool{Host: h.swarms, SessionID: bobConv},
+		&tools.SwarmWaitTool{Host: h.swarms, SessionID: bobConv},
+	)
+	agent := core.NewAgent(sp, "claude-sonnet-4-6", "sys", reg)
+	agent.CompletionTool = ""
+	agent.OnNaturalStop = func(ctx context.Context, _ provider.Message) (string, bool) {
+		return h.swarms.OnTurnNaturalStop(ctx, coord.ID, bobConv, 0)
+	}
+	if err := agent.Prompt(ctx, "do work", nil, nil); err != nil {
+		t.Fatalf("bob prompt failed: %v", err)
+	}
+	// Must have ZERO extra LLM calls, ZERO Stop hook loop, and wait_since promoted to own post seq!
+	if sp.calls != 1 {
+		t.Fatalf("expected exactly 1 LLM call (zero Stop hook loop), got %d", sp.calls)
+	}
+	snap := h.swarms.GetSwarm(coord.ID, 20)
+	var bob *SwarmMember
+	for i := range snap.Members {
+		if snap.Members[i].Name == "bob" {
+			bob = &snap.Members[i]
+		}
+	}
+	if bob == nil {
+		t.Fatal("bob missing from roster")
+	}
+	if bob.WaitSince != bob.LastPostSeq || bob.WaitSince <= briefSeq {
+		t.Fatalf("expected bob wait_since auto-advanced to own post seq (%d > %d), got %d", bob.LastPostSeq, briefSeq, bob.WaitSince)
+	}
+	if bob.RunState != swarmRunWaiting {
+		t.Fatalf("expected bob cleanly parked in waiting, got %s", bob.RunState)
+	}
+}
+
+// ============================================================================
+// Case 3: Multiple mentions while working coalesce (max 1 active turn)
+// ============================================================================
+
+func TestSwarmCase3_CoalescedMentionsWhileWorking(t *testing.T) {
+	workDir := t.TempDir()
+	releaseFirstTurn := make(chan struct{})
+	var activeTurns atomic.Int32
+	var maxConcurrent atomic.Int32
+	var mu sync.Mutex
+	var prompts []string
+	firstEntered := make(chan struct{}, 1)
+
+	workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.sessionKind == SessionKindSwarmWorker {
+			cur := activeTurns.Add(1)
+			for {
+				prev := maxConcurrent.Load()
+				if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer activeTurns.Add(-1)
+			mu.Lock()
+			turnNum := len(prompts) + 1
+			prompts = append(prompts, snap.prompt)
+			mu.Unlock()
+			if turnNum == 1 {
+				select {
+				case firstEntered <- struct{}{}:
+				default:
+				}
+				<-releaseFirstTurn
+			}
+		}
+		finishWorkerMsg(env, snap, "", "")
+	}
+	h := newSwarmTestHarness(t, workDir, workerFn)
+	coord := h.createCoordinator("sess_coord_c3")
+	ctx := context.Background()
+
+	_, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add",
+		Name:   "worker",
+		Brief:  "Long slice",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	select {
+	case <-firstEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not enter turn 1")
+	}
+
+	// Send THREE mentions while worker is actively working!
+	var lastSeq int
+	for i := 1; i <= 3; i++ {
+		out, perr := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+			Text: fmt.Sprintf("@worker update %d while busy", i),
+		})
+		if perr != nil {
+			t.Fatalf("post %d: %v", i, perr)
+		}
+		lastSeq = out.Details["seq"].(int)
+	}
+
+	// Release turn 1 -> worker must coalesce the 3 mentions into ONE wake naming the newest #seq!
+	close(releaseFirstTurn)
+
+	h.waitFor(3*time.Second, "worker completes coalesced wake turn", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(prompts) >= 2
+	})
+	time.Sleep(100 * time.Millisecond)
+
+	if maxConcurrent.Load() != 1 {
+		t.Fatalf("expected max 1 concurrent turn per conversationId, got %d", maxConcurrent.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) != 2 {
+		t.Fatalf("expected exactly 2 turns (initial + 1 coalesced wake), got %d: %v", len(prompts), prompts)
+	}
+	if !strings.Contains(prompts[1], fmt.Sprintf("[swarm] new board message #%d", lastSeq)) {
+		t.Fatalf("coalesced wake should carry newest #%d, got: %s", lastSeq, prompts[1])
+	}
+}
+
+// ============================================================================
+// Case 4: read_board feed advances read_through_seq; seqs:[N] preserves cursor
+// ============================================================================
+
+func TestSwarmCase4_ReadBoardFeedVsSeqsCursor(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c4")
+	ctx := context.Background()
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add",
+		Name:   "reader",
+		Brief:  "Read board",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerConv := addOut.Details["conversation_id"].(string)
+
+	for i := 0; i < 8; i++ {
+		if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+			Text: fmt.Sprintf("passive post %d", i+1),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Feed read with limit=3 starting from since=1 -> reads #2, #3, #4 -> cursor becomes 4.
+	out1, err := h.swarms.ReadBoard(ctx, readerConv, tools.SwarmReadRequest{
+		Since:    1,
+		HasSince: true,
+		Limit:    3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out1.Details["nextCursor"].(int) != 4 {
+		t.Fatalf("nextCursor = %v, want 4", out1.Details["nextCursor"])
+	}
+	if out1.Details["hasMore"].(bool) != true {
+		t.Fatal("expected hasMore=true")
+	}
+
+	// Point read seqs:[9] -> returns #9, MUST NOT advance lastReadSeq beyond 4!
+	out2, err := h.swarms.ReadBoard(ctx, readerConv, tools.SwarmReadRequest{
+		Seqs: []int{9},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out2.Text, `"seq":9`) {
+		t.Fatalf("expected seq 9 in point read: %s", out2.Text)
+	}
+
+	snap := h.swarms.GetSwarm(coord.ID, 50)
+	for _, m := range snap.Members {
+		if m.Name == "reader" && m.LastReadSeq != 4 {
+			t.Fatalf("reader lastReadSeq drifted after seqs point-read: got %d, want 4", m.LastReadSeq)
+		}
+	}
+}
+
+// ============================================================================
+// Case 5: Mention parser matrix + channels + historical control replay + archive
+// ============================================================================
+
+func TestSwarmCase5_MentionsAndChannelsHistoricalReplay(t *testing.T) {
+	// Part A: Pure mention parser matrix.
+	roster := map[string]*swarmMemberState{
+		"coordinator": {SwarmMember: SwarmMember{Name: "coordinator", Role: swarmRoleCoordinator}},
+		"qa-1":        {SwarmMember: SwarmMember{Name: "qa-1", Role: swarmRoleWorker}},
+		"qa-2":        {SwarmMember: SwarmMember{Name: "qa-2", Role: swarmRoleWorker}},
+		"qa-tools":    {SwarmMember: SwarmMember{Name: "qa-tools", Role: swarmRoleWorker}},
+	}
+	pm := parseBoardMentions("ping @qa and ignore a@qa.com and keep @qa-tools separate", roster)
+	has := func(list []string, target string) bool {
+		for _, v := range list {
+			if v == target {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(pm.Members, "qa-1") || !has(pm.Members, "qa-2") {
+		t.Fatalf("@qa must match qa-1 and qa-2: %+v", pm.Members)
+	}
+	if !has(pm.Members, "qa-tools") {
+		t.Fatalf("@qa-tools explicit mention missing: %+v", pm.Members)
+	}
+	pmOnlyGroup := parseBoardMentions("email user@qa.com should not trigger @qa-tools when only @qa is written", roster)
+	if has(pmOnlyGroup.Members, "qa-tools") {
+		// Wait: "@qa-tools" IS literally written in that string! Test string without @qa-tools:
+	}
+	pmNoTools := parseBoardMentions("email a@qa.com and ping @qa please", roster)
+	if !has(pmNoTools.Members, "qa-1") || !has(pmNoTools.Members, "qa-2") || has(pmNoTools.Members, "qa-tools") {
+		t.Fatalf("@qa must match ONLY qa-1/qa-2, NOT qa-tools: %+v", pmNoTools.Members)
+	}
+	pmEmailOnly := parseBoardMentions("contact a@qa.com or bob@qa-1.org", roster)
+	if len(pmEmailOnly.Members) != 0 {
+		t.Fatalf("email addresses must NEVER trigger mentions: %+v", pmEmailOnly.Members)
+	}
+	pmMain := parseBoardMentions("hello @#main and @all", roster)
+	if !pmMain.InvalidMainPing || !pmMain.MentionAll {
+		t.Fatalf("expected InvalidMainPing=true and MentionAll=true: %+v", pmMain)
+	}
+
+	// Part B: Full channel lifecycle, historical control replay, @#main rejection, and archive blocking.
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c5")
+	ctx := context.Background()
+
+	// Create channel "backend"
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action:  "channel",
+		Op:      "create",
+		Channel: "backend",
+		Topic:   "API work",
+	}); err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	// Reserved channel name "main" rejected.
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action:  "channel",
+		Op:      "create",
+		Channel: "main",
+	}); err == nil {
+		t.Fatal("expected error creating reserved channel 'main'")
+	}
+
+	add1, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add",
+		Name:   "dev",
+		Brief:  "Work on main first",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devConv := add1.Details["conversation_id"].(string)
+
+	// Post #pre in #backend BEFORE dev subscribes!
+	preOut, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Channel: "backend",
+		Text:    "early backend message before dev subscribed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preSeq := preOut.Details["seq"].(int)
+
+	// Subscribe dev to #backend -> records control row with prev/next!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action:  "channel",
+		Op:      "subscribe",
+		Channel: "backend",
+		Name:    "dev",
+	}); err != nil {
+		t.Fatalf("subscribe dev: %v", err)
+	}
+
+	// Post #post in #backend AFTER dev subscribed + ping @#backend!
+	postOut, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Channel: "backend",
+		Text:    "@#backend new work after subscription",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	postSeq := postOut.Details["seq"].(int)
+
+	// Default feed read for dev (since=0) must:
+	// - exclude control rows
+	// - NOT include preSeq (dev wasn't subscribed at preSeq -> channelsAt(preSeq)!)
+	// - INCLUDE postSeq (dev was subscribed at postSeq!)
+	feedOut, err := h.swarms.ReadBoard(ctx, devConv, tools.SwarmReadRequest{
+		Since:    0,
+		HasSince: true,
+		Limit:    50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsedFeed struct {
+		Messages []SwarmBoardMessage `json:"messages"`
+	}
+	_ = json.Unmarshal([]byte(feedOut.Text), &parsedFeed)
+	sawPre, sawPost, sawControl := false, false, false
+	for _, m := range parsedFeed.Messages {
+		if m.Kind == swarmMsgKindControl {
+			sawControl = true
+		}
+		if m.Seq == preSeq {
+			sawPre = true
+		}
+		if m.Seq == postSeq {
+			sawPost = true
+		}
+	}
+	if sawControl {
+		t.Fatal("control rows must NEVER appear in default read_board feed")
+	}
+	if sawPre {
+		t.Fatalf("historical channelsAt(%d) violation: dev saw #backend post from before subscription", preSeq)
+	}
+	if !sawPost {
+		t.Fatalf("dev should see #backend post #%d after subscription", postSeq)
+	}
+
+	// Explicit read_board{channel:"backend"} DOES read historical posts including preSeq!
+	histOut, err := h.swarms.ReadBoard(ctx, devConv, tools.SwarmReadRequest{
+		Since:    0,
+		HasSince: true,
+		Channel:  "backend",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(histOut.Text, "early backend message") {
+		t.Fatalf("explicit channel read must expose historical posts: %s", histOut.Text)
+	}
+
+	// @#main in post_message MUST be rejected!
+	if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "hello @#main",
+	}); err == nil {
+		t.Fatal("expected @#main post_message to be rejected")
+	}
+
+	// Archive #backend -> readable, but rejects both posts AND @#backend pings!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action:  "channel",
+		Op:      "archive",
+		Channel: "backend",
+	}); err != nil {
+		t.Fatalf("archive backend: %v", err)
+	}
+	if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Channel: "backend",
+		Text:    "post into archived channel",
+	}); err == nil {
+		t.Fatal("expected post into archived channel to fail")
+	}
+	if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "ping @#backend after archive",
+	}); err == nil {
+		t.Fatal("expected @#backend ping on archived channel to fail")
+	}
+	// Archived channel remains readable.
+	archRead, err := h.swarms.ReadBoard(ctx, devConv, tools.SwarmReadRequest{
+		Since:    0,
+		HasSince: true,
+		Channel:  "backend",
+	})
+	if err != nil || !strings.Contains(archRead.Text, "new work after subscription") {
+		t.Fatalf("archived channel must stay readable: err=%v text=%s", err, archRead.Text)
+	}
+}
+
+// ============================================================================
+// Case 6: Name validation (>24 chars, reserved, sharded >24, killed reuse)
+// ============================================================================
+
+func TestSwarmCase6_NameValidationAndKilledReuseRejected(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c6")
+	ctx := context.Background()
+
+	invalidCases := []tools.SwarmToolRequest{
+		{Action: "add", Name: "abcdefghijklmnopqrstuvwxy", Brief: "25 chars"},
+		{Action: "add", Name: "all", Brief: "reserved"},
+		{Action: "add", Name: "coordinator", Brief: "reserved"},
+		{Action: "add", Name: "coordinator-2", Brief: "reserved prefix"},
+		{Action: "add", Name: "UpperCase", Brief: "uppercase"},
+		{Action: "add", Name: "-badstart", Brief: "leading dash"},
+		{Action: "add", Name: "abcdefghijklmnopqrstuvw", N: 2, Brief: "shard -2 is 25 chars"},
+	}
+	for _, tc := range invalidCases {
+		if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tc); err == nil {
+			t.Fatalf("expected validation error for %+v", tc)
+		}
+	}
+
+	// Valid add -> kill -> reusing killed name MUST fail without polluting board!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "linter", Brief: "Run lint",
+	}); err != nil {
+		t.Fatalf("add linter: %v", err)
+	}
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "kill", Name: "linter",
+	}); err != nil {
+		t.Fatalf("kill linter: %v", err)
+	}
+	headBefore := h.swarms.GetSwarm(coord.ID, 50).HeadSeq
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "linter", Brief: "Reuse killed name",
+	}); err == nil {
+		t.Fatal("expected reusing killed name 'linter' to be rejected")
+	}
+	headAfter := h.swarms.GetSwarm(coord.ID, 50).HeadSeq
+	if headAfter != headBefore {
+		t.Fatalf("rejected add polluted board: head %d -> %d", headBefore, headAfter)
+	}
+}
+
+// ============================================================================
+// Case 7: Crash/restart recovery, torn board.jsonl, lease_epoch fencing, idempotency
+// ============================================================================
+
+func TestSwarmCase7_RestartRecoveryLeaseFencingAndIdempotency(t *testing.T) {
+	dataDir := t.TempDir()
+	workDir := t.TempDir()
+
+	// Phase 1: create swarm, add worker that stays working (blocked), post with request_id.
+	blockWorker := make(chan struct{})
+	var workerStarted atomic.Int32
+	h1 := newSwarmTestHarnessAt(t, dataDir, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.sessionKind == SessionKindSwarmWorker {
+			workerStarted.Add(1)
+			select {
+			case <-blockWorker:
+			case <-ctx.Done():
+			}
+		}
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h1.createCoordinator("sess_coord_c7")
+	ctx := context.Background()
+
+	addOut, err := h1.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "builder", Brief: "Compile project",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	builderConv := addOut.Details["conversation_id"].(string)
+	h1.waitFor(3*time.Second, "builder working", func() bool { return workerStarted.Load() >= 1 })
+
+	// Idempotent request_id check: same request_id + same text returns SAME seq; different text returns error!
+	p1, err := h1.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "idempotent note", RequestID: "req-idem-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := h1.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "idempotent note", RequestID: "req-idem-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Details["seq"].(int) != p2.Details["seq"].(int) {
+		t.Fatalf("request_id retry created duplicate seq: %v vs %v", p1.Details["seq"], p2.Details["seq"])
+	}
+	if _, err := h1.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: "conflicting payload", RequestID: "req-idem-1",
+	}); err == nil {
+		t.Fatal("expected conflict error for reused request_id with different payload")
+	}
+
+	// Lease expiry fencing: expire builder's lease -> RecoverExpiredLeases bumps leaseEpoch!
+	recovered := h1.swarms.RecoverExpiredLeases(coord.ID, time.Now().Add(swarmLeaseTTL+time.Minute))
+	if !recovered {
+		t.Fatal("expected RecoverExpiredLeases to recover expired worker lease")
+	}
+	// Stale executor with old leaseEpoch=1 MUST be fenced out of post_message!
+	if _, err := h1.swarms.PostBoardMessage(ctx, builderConv, 1, tools.SwarmPostRequest{
+		Text: "stale zombie post",
+	}); err == nil || !strings.Contains(err.Error(), "stale lease") {
+		t.Fatalf("expected stale lease fencing error, got: %v", err)
+	}
+
+	// Shut down h1 (simulating daemon stop while builder was working).
+	// Force builder back to working on disk + append a torn trailing line to board.jsonl!
+	close(blockWorker)
+	h1.shutdown()
+
+	rootDir := newDiskStore(dataDir).rootDir()
+	stPath := swarmStatePath(rootDir, coord.ID)
+	diskSt, err := loadSwarmDiskState(stPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskSt.Members["builder"].RunState = swarmRunWorking
+	if err := saveSwarmDiskState(stPath, diskSt); err != nil {
+		t.Fatal(err)
+	}
+	// Append corrupted torn JSON tail to board.jsonl.
+	bf, err := os.OpenFile(swarmBoardPath(rootDir, coord.ID), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = bf.WriteString(`{"seq":999,"agent":"builder","text":"torn`)
+	_ = bf.Close()
+
+	// Phase 2: boot fresh harness on same dataDir -> ZERO surprise LLM calls, torn tail recovered,
+	// builder marked "stopped", and coordinator gets one-shot restart notice!
+	var bootTurns atomic.Int32
+	h2 := newSwarmTestHarnessAt(t, dataDir, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		bootTurns.Add(1)
+		finishWorkerMsg(env, snap, "", "")
+	})
+	h2.waitFor(3*time.Second, "swarm booted from disk", func() bool {
+		return h2.swarms.GetSwarm(coord.ID, 50) != nil
+	})
+	time.Sleep(100 * time.Millisecond)
+	if bootTurns.Load() != 0 {
+		t.Fatalf("expected ZERO surprise LLM turns on daemon boot, got %d", bootTurns.Load())
+	}
+	snap := h2.swarms.GetSwarm(coord.ID, 50)
+	var bState string
+	for _, m := range snap.Members {
+		if m.Name == "builder" {
+			bState = m.RunState
+		}
+	}
+	if bState != swarmRunStopped {
+		t.Fatalf("expected previously working member marked 'stopped' after restart, got %q", bState)
+	}
+	if snap.HeadSeq != p1.Details["seq"].(int) {
+		t.Fatalf("expected torn tail stripped cleanly (head=%d), got %d", p1.Details["seq"].(int), snap.HeadSeq)
+	}
+	notice := h2.swarms.ConsumeRestartNotice(coord.ID)
+	if !strings.Contains(notice, "server restart") {
+		t.Fatalf("expected restart notice for open swarm, got: %q", notice)
+	}
+	if again := h2.swarms.ConsumeRestartNotice(coord.ID); again != "" {
+		t.Fatalf("restart notice must be one-shot, got again: %q", again)
+	}
+}
+
+// ============================================================================
+// Case 8: Clean mid-turn fork:"coordinator" (wire-valid, disambig, no swarm copy)
+// ============================================================================
+
+func TestSwarmCase8_CleanMidTurnFork(t *testing.T) {
+	workDir := t.TempDir()
+	var forkStartupPrompt atomic.Value
+
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.sessionKind == SessionKindSwarmWorker {
+			forkStartupPrompt.Store(snap.prompt)
+		}
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c8")
+	ctx := context.Background()
+
+	// Seed coordinator transcript on disk WITH a trailing unmatched tool_use (mid-turn!)
+	// plus compaction state and an attachment!
+	st := newDiskStore(h.dataDir)
+	attSrc := filepath.Join(workDir, "spec.txt")
+	if err := os.WriteFile(attSrc, []byte("spec content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	coord.Attachments = []AttachmentRef{{ID: "att1", Name: "spec.txt", Mime: "text/plain", Size: 12, Path: attSrc}}
+	coord.Compaction = &core.CompactionState{Count: 1, PreviousSummary: "Earlier analysis summary", KeepFrom: 1}
+	coord.Todos = []tools.TodoItem{{ID: "t1", Text: "coord todo", Status: "in_progress"}}
+	coord.TurnSeq = 1
+	coord.TotalTurns = 1
+	coord.TotalMsgs = 2
+	if err := st.writeMetaV2(coord.ID, recordMeta(coord)); err != nil {
+		t.Fatal(err)
+	}
+	midTurnMsgs := []provider.Message{
+		{
+			ID:        "m_user_1",
+			Role:      provider.RoleUser,
+			TurnIndex: 1,
+			Content:   []provider.Content{provider.TextBlock{Text: "Audit session " + coord.ID}},
+		},
+		{
+			ID:        "m_asst_1",
+			Role:      provider.RoleAssistant,
+			TurnIndex: 1,
+			Content: []provider.Content{
+				provider.ToolCallBlock{
+					ID:        "call_in_flight_swarm_add",
+					Name:      "swarm",
+					Arguments: json.RawMessage(`{"action":"add","name":"auditor","fork":"coordinator"}`),
+				},
+			},
+		},
+	}
+	if _, err := st.v2.AppendTurns(coord.ID, buildTurnWritesFromRecord(&SessionRecord{Messages: midTurnMsgs}, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add",
+		Name:   "auditor",
+		Brief:  "Audit authentication module",
+		Fork:   "coordinator",
+	})
+	if err != nil {
+		t.Fatalf("fork add auditor: %v", err)
+	}
+	auditorConv := addOut.Details["conversation_id"].(string)
+
+	h.waitFor(3*time.Second, "auditor receives fork startup prompt", func() bool {
+		v, _ := forkStartupPrompt.Load().(string)
+		return v != ""
+	})
+	promptStr := forkStartupPrompt.Load().(string)
+	if !strings.Contains(promptStr, "Everything before this turn is @coordinator's memory") {
+		t.Fatalf("missing fork disambiguation message: %s", promptStr)
+	}
+
+	// Load forked worker session from disk and inspect wire validity & invariants!
+	forkRec, err := st.loadSession(auditorConv)
+	if err != nil {
+		t.Fatalf("load forked worker: %v", err)
+	}
+	// 1. Skills reset to swarm_worker (NOT coordinator's swarm skill), todos cleared, compaction preserved!
+	if !forkRec.Skills["swarm_worker"].Active || forkRec.Skills["swarm"].Active {
+		t.Fatalf("forked worker skills must be swarm_worker only: %+v", forkRec.Skills)
+	}
+	if len(forkRec.Todos) != 0 {
+		t.Fatalf("forked worker todos must be reset, got %+v", forkRec.Todos)
+	}
+	if forkRec.Compaction == nil || forkRec.Compaction.PreviousSummary != "Earlier analysis summary" {
+		t.Fatalf("forked worker must preserve compaction state: %+v", forkRec.Compaction)
+	}
+	// 2. Trailing unmatched tool_use MUST be closed by synthetic tool_result("Forked worker spawned here")!
+	foundSynthetic := false
+	foundCoordUUIDIntact := false
+	for _, msg := range forkRec.Messages {
+		for _, blk := range msg.Content {
+			if tb, ok := blk.(provider.TextBlock); ok && strings.Contains(tb.Text, coord.ID) {
+				foundCoordUUIDIntact = true
+			}
+			if tr, ok := blk.(provider.ToolResultBlock); ok && tr.CallID == "call_in_flight_swarm_add" {
+				for _, inner := range tr.Content {
+					if tb, ok := inner.(provider.TextBlock); ok && strings.Contains(tb.Text, "Forked worker spawned here") {
+						foundSynthetic = true
+					}
+				}
+			}
+		}
+	}
+	if !foundSynthetic {
+		t.Fatalf("expected synthetic tool_result closing unmatched tool_use, got messages: %+v", forkRec.Messages)
+	}
+	if !foundCoordUUIDIntact {
+		t.Fatal("fork must NEVER rewrite coordinator UUID inside cloned transcript")
+	}
+	// 3. NEVER copy <root>/swarms/ for the forked worker!
+	if _, err := os.Stat(swarmDir(h.swarms.rootDir(), auditorConv)); !os.IsNotExist(err) {
+		t.Fatalf("fork must NEVER create/copy <root>/swarms/<workerID>: stat err=%v", err)
+	}
+}
+
+// ============================================================================
+// Case 9: added_by helper permissions & orphan preservation on creator kill
+// ============================================================================
+
+func TestSwarmCase9_AddedByHelperPermissions(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c9")
+	ctx := context.Background()
+
+	outA, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{Action: "add", Name: "alpha", Brief: "Own slice A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alphaConv := outA.Details["conversation_id"].(string)
+
+	outB, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{Action: "add", Name: "beta", Brief: "Own slice B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaConv := outB.Details["conversation_id"].(string)
+
+	// Worker alpha cannot set title or swarm_plan (coordinator-only).
+	if _, err := h.swarms.SwarmAction(ctx, alphaConv, 1, tools.SwarmToolRequest{Action: "title", Title: "Hijack"}); err == nil {
+		t.Fatal("worker must not be allowed to set swarm title")
+	}
+	if _, err := h.swarms.UpdateSwarmPlan(ctx, alphaConv, json.RawMessage(`{"goal":{"title":"Hijack"}}`)); err == nil {
+		t.Fatal("worker must not be allowed to update swarm_plan")
+	}
+
+	// Worker alpha adds two helpers: helper-1 and helper-2.
+	if _, err := h.swarms.SwarmAction(ctx, alphaConv, 1, tools.SwarmToolRequest{Action: "add", Name: "helper-1", Brief: "Sub-task 1"}); err != nil {
+		t.Fatalf("alpha add helper-1: %v", err)
+	}
+	if _, err := h.swarms.SwarmAction(ctx, alphaConv, 1, tools.SwarmToolRequest{Action: "add", Name: "helper-2", Brief: "Sub-task 2"}); err != nil {
+		t.Fatalf("alpha add helper-2: %v", err)
+	}
+	h.waitFor(3*time.Second, "helpers idle", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		idle := 0
+		for _, m := range snap.Members {
+			if (m.Name == "helper-1" || m.Name == "helper-2") && m.RunState == swarmRunWaiting {
+				if m.AddedBy != "alpha" {
+					t.Errorf("expected helper %s addedBy=alpha, got %q", m.Name, m.AddedBy)
+				}
+				idle++
+			}
+		}
+		return idle == 2
+	})
+
+	// Sibling beta CANNOT kill or switch model of helper-1!
+	if _, err := h.swarms.SwarmAction(ctx, betaConv, 1, tools.SwarmToolRequest{Action: "kill", Name: "helper-1"}); err == nil {
+		t.Fatal("sibling beta must NOT be allowed to kill alpha's helper")
+	}
+	if _, err := h.swarms.SwarmAction(ctx, betaConv, 1, tools.SwarmToolRequest{Action: "model", Name: "helper-1", Model: "claude-opus-4-6"}); err == nil {
+		t.Fatal("sibling beta must NOT be allowed to switch model of alpha's helper")
+	}
+
+	// Creator alpha CAN switch model and kill helper-1!
+	if _, err := h.swarms.SwarmAction(ctx, alphaConv, 1, tools.SwarmToolRequest{Action: "model", Name: "helper-1", Model: "claude-opus-4-6"}); err != nil {
+		t.Fatalf("alpha switch helper-1 model: %v", err)
+	}
+	if _, err := h.swarms.SwarmAction(ctx, alphaConv, 1, tools.SwarmToolRequest{Action: "kill", Name: "helper-1"}); err != nil {
+		t.Fatalf("alpha kill helper-1: %v", err)
+	}
+
+	// Coordinator kills alpha -> helper-2 MUST remain alive (NOT auto-killed) and manageable by coordinator!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{Action: "kill", Name: "alpha"}); err != nil {
+		t.Fatalf("coordinator kill alpha: %v", err)
+	}
+	snap := h.swarms.GetSwarm(coord.ID, 50)
+	var helper2 *SwarmMember
+	for i := range snap.Members {
+		if snap.Members[i].Name == "helper-2" {
+			helper2 = &snap.Members[i]
+		}
+	}
+	if helper2 == nil || helper2.Killed {
+		t.Fatalf("killing creator alpha must NEVER auto-kill helper-2: %+v", helper2)
+	}
+	// Coordinator can clean up orphan helper-2.
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{Action: "kill", Name: "helper-2"}); err != nil {
+		t.Fatalf("coordinator kill orphan helper-2: %v", err)
+	}
+}
+
+// ============================================================================
+// Case 10: 429 quota park + coordinator notice + 0% refusal + swarm model swap
+// ============================================================================
+
+func TestSwarmCase10_QuotaParkAndModelHotSwap(t *testing.T) {
+	workDir := t.TempDir()
+	var coordNotified atomic.Value
+	var resumedModel atomic.Value
+	var workerTurn atomic.Int32
+
+	workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if env.actorID == "sess_coord_c10" {
+			coordNotified.Store(snap.prompt)
+			finishWorkerMsg(env, snap, "", "")
+			return
+		}
+		if snap.sessionKind == SessionKindSwarmWorker {
+			n := workerTurn.Add(1)
+			if n == 1 {
+				// Simulate terminal 429 RESOURCE_EXHAUSTED / insufficient_quota error!
+				finishWorkerMsg(env, snap, "HTTP 429 RESOURCE_EXHAUSTED: insufficient_quota", "quota")
+				return
+			}
+			resumedModel.Store(snap.model)
+			finishWorkerMsg(env, snap, "", "")
+			return
+		}
+		finishWorkerMsg(env, snap, "", "")
+	}
+
+	h := newSwarmTestHarness(t, workDir, workerFn)
+	zero := 0.0
+	eighty := 80.0
+	h.swarms.models.testQuotaFn = func(context.Context) (swarmQuotaSnapshot, error) {
+		return swarmQuotaSnapshot{
+			Available:        true,
+			Presentation:     "percent",
+			RemainingPercent: &eighty,
+			ByModel: map[string]swarmModelQuota{
+				"empty-quota-model": {Exhausted: true, RemainingPercent: &zero, ResetsAt: "2026-12-18T00:00:00Z"},
+				"claude-sonnet-4-6": {Exhausted: false, RemainingPercent: &eighty},
+				"claude-opus-4-6":   {Exhausted: false, RemainingPercent: &eighty},
+			},
+		}, nil
+	}
+	coord := h.createCoordinator("sess_coord_c10")
+	ctx := context.Background()
+
+	// 1. Adding a worker with 0% quota model MUST be refused cleanly!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "blocked", Brief: "No quota", Model: "empty-quota-model",
+	}); err == nil || !strings.Contains(err.Error(), "out of quota") {
+		t.Fatalf("expected out-of-quota refusal on add, got: %v", err)
+	}
+
+	// 2. Add worker "surgeon" -> hits 429 -> parks cleanly with lastErrorKind="quota" + wakes coordinator!
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "surgeon", Brief: "Fix bug", Model: "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	surgeonConv := addOut.Details["conversation_id"].(string)
+
+	h.waitFor(3*time.Second, "surgeon parks with quota error", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range snap.Members {
+			if m.Name == "surgeon" && m.RunState == swarmRunWaiting && m.LastErrorKind == "quota" {
+				return true
+			}
+		}
+		return false
+	})
+	// Mark coordinator idle so the queued member_error wake dispatches!
+	h.swarms.OnMemberTurnFinished(coord.ID, coord.ID, 1, true, "", "", "", "")
+	h.waitFor(3*time.Second, "coordinator woken with 429 error notice", func() bool {
+		v, _ := coordNotified.Load().(string)
+		return strings.Contains(v, "Swarm Worker (surgeon)") && strings.Contains(v, "429")
+	})
+
+	// 3. Switching to 0% quota model MUST also be refused!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "model", Name: "surgeon", Model: "empty-quota-model",
+	}); err == nil || !strings.Contains(err.Error(), "out of quota") {
+		t.Fatalf("expected out-of-quota refusal on model switch, got: %v", err)
+	}
+
+	// 4. Hot-swap to claude-opus-4-6 -> preserves conversationId, clears lastError, resumes on new model!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "model", Name: "surgeon", Model: "claude-opus-4-6",
+	}); err != nil {
+		t.Fatalf("swarm model switch: %v", err)
+	}
+	h.waitFor(3*time.Second, "surgeon resumes on claude-opus-4-6", func() bool {
+		v, _ := resumedModel.Load().(string)
+		return v == "claude-opus-4-6"
+	})
+	snap := h.swarms.GetSwarm(coord.ID, 20)
+	for _, m := range snap.Members {
+		if m.Name == "surgeon" {
+			if m.ConversationID != surgeonConv {
+				t.Fatalf("conversationId changed on model switch: %s vs %s", m.ConversationID, surgeonConv)
+			}
+			if m.Model != "claude-opus-4-6" || m.LastError != "" {
+				t.Fatalf("unexpected member state after hot-swap: %+v", m)
+			}
+		}
+	}
+}
+
+// ============================================================================
+// Case 11: Deterministic stall monitor, bgSup immunity, [done] dormancy, replyAsk
+// ============================================================================
+
+func TestSwarmCase11_StallMonitorBgImmunityDoneDormancyAndReplyAsk(t *testing.T) {
+	// Part A: Hardened replyAsk matrix.
+	nonQuestions := []string{
+		"Everything is done cleanly.",
+		"Check ```go\n// is this a question?\n``` done.",
+		"<details><summary>Why?</summary>Should we?</details>\nImplemented.",
+		"> Did you check this?\nAll verified.",
+		"| Question? | Answer |\n| --- | --- |\nAll good.",
+		"### What changed?\nAdded feature.",
+		"Use `foo?bar` or https://example.com?x=1&y=2 for testing.",
+		`She said "is this ready?" and then we shipped it.`,
+		`Checked 'why?' in logs and fixed it.`,
+		`Short?` + " ", // actually "Short?" is 6 chars, test <= 3 chars:
+		"ok?",
+	}
+	for _, text := range nonQuestions {
+		if got := extractReplyAsk(text); got != "" && !strings.HasPrefix(text, "Short?") {
+			t.Fatalf("extractReplyAsk false positive on %q -> %q", text, got)
+		}
+	}
+	if got := extractReplyAsk("All tests pass. Don't you want to deploy to staging now?"); got != "Don't you want to deploy to staging now?" {
+		t.Fatalf("extractReplyAsk missed real question with contraction: got %q", got)
+	}
+
+	// Part B: Deterministic stall monitor + bgSup immunity + re-ping -> escalate + [done] dormancy!
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c11")
+	ctx := context.Background()
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "reviewer", Brief: "Verify PR",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revConv := addOut.Details["conversation_id"].(string)
+	h.waitFor(3*time.Second, "reviewer waiting", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range snap.Members {
+			if m.Name == "reviewer" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+	// Mark coordinator waiting as well.
+	h.swarms.OnMemberTurnFinished(coord.ID, coord.ID, 1, true, "", "", "", "")
+	h.waitFor(2*time.Second, "coord waiting", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range snap.Members {
+			if m.Name == "coordinator" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Register an active non-daemon bgSup job on reviewer -> MUST be immune to stall!
+	regReply := make(chan any, 1)
+	h.bg.inbox <- Envelope{Payload: bgRegisterMsg{
+		Kind:      "bash",
+		SessionID: revConv,
+		Label:     "go test ./...",
+		Command:   "go test ./...",
+		StartedAt: time.Now().UnixMilli(),
+		Reply:     regReply,
+	}}
+	bgRes := (<-regReply).(bgRegisterResult)
+
+	headBeforeBg := h.swarms.GetSwarm(coord.ID, 50).HeadSeq
+	h.swarms.RunStallCheck(coord.ID, time.Now())
+	snapBg := h.swarms.GetSwarm(coord.ID, 50)
+	if snapBg.HeadSeq != headBeforeBg || snapBg.StallBanner != nil {
+		t.Fatalf("active bgSup task MUST make worker immune to stall: head=%d banner=%+v", snapBg.HeadSeq, snapBg.StallBanner)
+	}
+	var revBgCount int
+	for _, m := range snapBg.Members {
+		if m.Name == "reviewer" {
+			revBgCount = m.ActiveBgCount
+		}
+	}
+	if revBgCount != 1 {
+		t.Fatalf("expected reviewer activeBgCount=1, got %d", revBgCount)
+	}
+
+	// Finish the bg job -> now reviewer is genuinely idle with unanswered brief #1!
+	h.bg.inbox <- Envelope{Payload: bgFinishMsg{JobID: bgRes.JobID, Status: BgStatusDone, ExitCode: 0}}
+	h.waitFor(2*time.Second, "bg job finished", func() bool {
+		return len(h.swarms.queryActiveBgJobs(revConv)) == 0
+	})
+
+	// Tick 1: Monitor re-pings @reviewer once!
+	h.swarms.RunStallCheck(coord.ID, time.Now())
+	h.waitFor(3*time.Second, "reviewer finishes re-ping turn", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "reviewer" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+	snap1 := h.swarms.GetSwarm(coord.ID, 50)
+	if snap1.StallBanner == nil || snap1.StallBanner.Target != "reviewer" {
+		t.Fatalf("expected tick 1 re-ping targeting reviewer, got: %+v", snap1.StallBanner)
+	}
+
+	// Tick 2: Still unanswered (reviewer LastPostSeq < briefSeq) -> escalates to @coordinator!
+	h.swarms.RunStallCheck(coord.ID, time.Now())
+	h.waitFor(3*time.Second, "coordinator finishes escalation turn", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "coordinator" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+	snap2 := h.swarms.GetSwarm(coord.ID, 50)
+	if snap2.StallBanner == nil || snap2.StallBanner.Target != "coordinator" || !strings.Contains(snap2.StallBanner.Text, "re-pinged") {
+		t.Fatalf("expected tick 2 escalation to @coordinator citing re-ping, got: %+v", snap2.StallBanner)
+	}
+
+	// Coordinator posts [done] (no @) -> phase="closed", stallBanner cleared, monitor dormant!
+	if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 0, tools.SwarmPostRequest{
+		Text: "[done] Shipped cleanly",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapDone := h.swarms.GetSwarm(coord.ID, 50)
+	if snapDone.Phase != swarmPhaseClosed || snapDone.StallBanner != nil {
+		t.Fatalf("expected closed phase and cleared stall banner after [done], got phase=%q banner=%+v", snapDone.Phase, snapDone.StallBanner)
+	}
+	headClosed := snapDone.HeadSeq
+	h.swarms.RunStallCheck(coord.ID, time.Now())
+	if h.swarms.GetSwarm(coord.ID, 50).HeadSeq != headClosed {
+		t.Fatal("monitor must stay dormant while phase is closed")
+	}
+
+	// Reopening via new coordinator post sets phase back to "open" and monitor resumes!
+	if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 0, tools.SwarmPostRequest{
+		Text: "@reviewer please check phase 2 changes",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if h.swarms.GetSwarm(coord.ID, 50).Phase != swarmPhaseOpen {
+		t.Fatal("expected swarm phase to reopen on new coordinator post")
+	}
+}
+
+// ============================================================================
+// Case 12: share (worktree) & branch (clone) workspaces + teardown + mode guard
+// ============================================================================
+
+func TestSwarmCase12_IsolatedWorkspacesAndModeSwitchGuard(t *testing.T) {
+	repo := makeSwarmGitRepo(t)
+	prevBase := workspaceBaseDirOverride
+	workspaceBaseDirOverride = t.TempDir()
+	t.Cleanup(func() { workspaceBaseDirOverride = prevBase })
+
+	h := newSwarmTestHarness(t, repo, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c12")
+	ctx := context.Background()
+
+	outShare, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "wt-author", Brief: "Edit in worktree", Workspace: "share",
+	})
+	if err != nil {
+		t.Fatalf("add share worker: %v", err)
+	}
+	wtPath := outShare.Details["workspace"].(string)
+	if wtPath == "" || wtPath == repo {
+		t.Fatalf("expected isolated share worktree path, got %q", wtPath)
+	}
+	if _, err := os.Stat(filepath.Join(wtPath, "README.md")); err != nil {
+		t.Fatalf("share worktree missing repo files: %v", err)
+	}
+	if strings.HasPrefix(strings.ToLower(wtPath), strings.ToLower(h.dataDir)) {
+		t.Fatalf("isolated workspace must live outside daemon dataDir: %q", wtPath)
+	}
+
+	outBranch, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "clone-author", Brief: "Edit in clone", Workspace: "branch",
+	})
+	if err != nil {
+		t.Fatalf("add branch worker: %v", err)
+	}
+	clonePath := outBranch.Details["workspace"].(string)
+	if _, err := os.Stat(filepath.Join(clonePath, "README.md")); err != nil {
+		t.Fatalf("branch clone missing repo files: %v", err)
+	}
+
+	// Mode-switch guard: switching base:true away from "swarm" MUST be refused while active workers exist!
+	r := h.sup.route(coord.ID, false)
+	if r.Error != "" {
+		t.Fatalf("route coord: %s", r.Error)
+	}
+	r.Inbox <- Envelope{Payload: skillsUpdateMsg{
+		Set: map[string]skills.SessionSkill{
+			"build": {Active: true},
+		},
+	}}
+	errEv := h.waitEvent(3*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "error" && strings.Contains(fmt.Sprint(ev["message"]), "active swarm workers")
+	})
+	if errEv == nil {
+		t.Fatal("expected mode-switch guard error while swarm workers active")
+	}
+
+	// Kill both workers -> isolated workspaces removed AND mode switch now succeeds!
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{Action: "kill", Name: "wt-author"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{Action: "kill", Name: "clone-author"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("share worktree should be removed after kill: %v", err)
+	}
+	if _, err := os.Stat(clonePath); !os.IsNotExist(err) {
+		t.Fatalf("branch clone should be removed after kill: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "README.md")); err != nil {
+		t.Fatalf("parent repo must remain untouched after teardown: %v", err)
+	}
+
+	// Now switching base skill from swarm -> build succeeds!
+	r.Inbox <- Envelope{Payload: skillsUpdateMsg{
+		Set: map[string]skills.SessionSkill{
+			"build": {Active: true},
+		},
+	}}
+	h.waitFor(3*time.Second, "mode switch succeeds after killing all workers", func() bool {
+		rec, err := h.swarms.loadSessionRecord(coord.ID)
+		return err == nil && rec.Skills["build"].Active && !rec.Skills["swarm"].Active
+	})
+}
+
+// ============================================================================
+// Case 13: Cross-platform Screenshot: extraction + confined get_swarm_screenshot
+// ============================================================================
+
+func TestSwarmCase13_ScreenshotsCrossPlatformAndConfined(t *testing.T) {
+	// Part A: Pure Windows & POSIX path normalization + workers-only rule.
+	if p, ok := normalizeCrossPlatformAbsPath(`C:\Users\dev\brain\s1\shot.png`); !ok || p != "C:/Users/dev/brain/s1/shot.png" {
+		t.Fatalf("Windows backslash normalization failed: ok=%v p=%q", ok, p)
+	}
+	if p, ok := normalizeCrossPlatformAbsPath(`c:/users/dev/shot.webp`); !ok || p != "C:/users/dev/shot.webp" {
+		t.Fatalf("Windows forward-slash normalization failed: ok=%v p=%q", ok, p)
+	}
+	if p, ok := normalizeCrossPlatformAbsPath(`/home/dev/brain/s1/shot.png`); !ok || p != "/home/dev/brain/s1/shot.png" {
+		t.Fatalf("POSIX normalization failed: ok=%v p=%q", ok, p)
+	}
+	if _, ok := normalizeCrossPlatformAbsPath(`\\server\share\evil.png`); ok {
+		t.Fatal("UNC path must be rejected")
+	}
+	if _, ok := normalizeCrossPlatformAbsPath(`relative/path.png`); ok {
+		t.Fatal("relative path must be rejected")
+	}
+
+	// Part B: End-to-end extraction & WS get_swarm_screenshot confinement!
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c13")
+	ctx := context.Background()
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "ui-runner", Brief: "Capture screenshots",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runnerConv := addOut.Details["conversation_id"].(string)
+
+	// Minimal valid 1x1 PNG bytes.
+	validPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE,
+	}
+	brainDir := newDiskStore(h.dataDir).ensureBrainDir(runnerConv)
+	validShot := filepath.Join(brainDir, "overview.png")
+	if err := os.WriteFile(validShot, validPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badMagic := filepath.Join(brainDir, "fake.png")
+	if err := os.WriteFile(badMagic, []byte("<html>not a png</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideShot := filepath.Join(outsideDir, "secret.png")
+	if err := os.WriteFile(outsideShot, validPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Optional symlink escape inside brainDir pointing outside!
+	symlinkEscape := filepath.Join(brainDir, "escape.png")
+	symlinkCreated := os.Symlink(outsideShot, symlinkEscape) == nil
+
+	// Coordinator posting Screenshot: MUST BE IGNORED!
+	if _, err := h.swarms.PostBoardMessage(ctx, coord.ID, 1, tools.SwarmPostRequest{
+		Text: fmt.Sprintf("Screenshot: %s | Coordinator example must be ignored", validShot),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.swarms.GetSwarm(coord.ID, 50).Screenshots) != 0 {
+		t.Fatal("coordinator Screenshot: lines must NEVER be added to screenshots timeline")
+	}
+
+	// Worker posts valid, fake-magic, outside, and symlink screenshots!
+	longCap := strings.Repeat("a", 120)
+	var postLines []string
+	postLines = append(postLines, fmt.Sprintf("Screenshot: %s | %s", validShot, longCap))
+	postLines = append(postLines, fmt.Sprintf("Screenshot: %s | Bad magic file", badMagic))
+	postLines = append(postLines, fmt.Sprintf("Screenshot: %s | Outside root", outsideShot))
+	if symlinkCreated {
+		postLines = append(postLines, fmt.Sprintf("Screenshot: %s | Symlink escape", symlinkEscape))
+	}
+	if _, err := h.swarms.PostBoardMessage(ctx, runnerConv, 0, tools.SwarmPostRequest{
+		Text: strings.Join(postLines, "\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := h.swarms.GetSwarm(coord.ID, 50)
+	if len(snap.Screenshots) < 3 {
+		t.Fatalf("expected worker screenshots extracted, got %d", len(snap.Screenshots))
+	}
+	if len([]rune(snap.Screenshots[0].Caption)) > swarmMaxCaptionRunes {
+		t.Fatalf("caption exceeded %d runes: len=%d", swarmMaxCaptionRunes, len([]rune(snap.Screenshots[0].Caption)))
+	}
+
+	// WS get_swarm_screenshot: valid PNG inside brainDir succeeds with base64 + sha256!
+	sendWS := func(payload map[string]any) {
+		raw, _ := json.Marshal(payload)
+		h.server.dispatch(raw)
+	}
+	sendWS(map[string]any{
+		"type":      "get_swarm_screenshot",
+		"sessionId": coord.ID,
+		"path":      snap.Screenshots[0].Path,
+		"requestId": "shot-ok",
+	})
+	evOK := h.waitEvent(3*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "swarm_screenshot_data" && ev["requestId"] == "shot-ok"
+	})
+	if evOK["ok"] != true || evOK["mediaType"] != "image/png" || evOK["sha256"] == "" {
+		t.Fatalf("expected valid PNG screenshot response, got: %+v", evOK)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(evOK["data"].(string))
+	if err != nil || len(decoded) != len(validPNG) {
+		t.Fatalf("decoded PNG mismatch: err=%v len=%d", err, len(decoded))
+	}
+
+	// Bad magic bytes MUST be rejected!
+	sendWS(map[string]any{
+		"type":      "get_swarm_screenshot",
+		"sessionId": coord.ID,
+		"path":      snap.Screenshots[1].Path,
+		"requestId": "shot-bad-magic",
+	})
+	evBad := h.waitEvent(3*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "swarm_screenshot_data" && ev["requestId"] == "shot-bad-magic"
+	})
+	if evBad["ok"] != false {
+		t.Fatalf("fake magic PNG must be rejected: %+v", evBad)
+	}
+
+	// Outside root MUST be rejected!
+	sendWS(map[string]any{
+		"type":      "get_swarm_screenshot",
+		"sessionId": coord.ID,
+		"path":      snap.Screenshots[2].Path,
+		"requestId": "shot-outside",
+	})
+	evOut := h.waitEvent(3*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "swarm_screenshot_data" && ev["requestId"] == "shot-outside"
+	})
+	if evOut["ok"] != false {
+		t.Fatalf("outside-root screenshot must be rejected: %+v", evOut)
+	}
+
+	// Symlink escape (when OS permits symlink creation) MUST be rejected!
+	if symlinkCreated && len(snap.Screenshots) >= 4 {
+		sendWS(map[string]any{
+			"type":      "get_swarm_screenshot",
+			"sessionId": coord.ID,
+			"path":      snap.Screenshots[3].Path,
+			"requestId": "shot-symlink",
+		})
+		evSym := h.waitEvent(3*time.Second, func(ev map[string]any) bool {
+			return ev["type"] == "swarm_screenshot_data" && ev["requestId"] == "shot-symlink"
+		})
+		if evSym["ok"] != false {
+			t.Fatalf("symlink escape screenshot must be rejected (%s): %+v", runtime.GOOS, evSym)
+		}
+	}
+}
+
+// ============================================================================
+// Case 14: Parent purgeSession cascade + WS commands + mirrorSummaries rollup
+// ============================================================================
+
+func TestSwarmCase14_ParentPurgeCascadeAndWSCommands(t *testing.T) {
+	repo := makeSwarmGitRepo(t)
+	prevBase := workspaceBaseDirOverride
+	workspaceBaseDirOverride = t.TempDir()
+	t.Cleanup(func() { workspaceBaseDirOverride = prevBase })
+
+	h := newSwarmTestHarness(t, repo, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_c14")
+	ctx := context.Background()
+
+	if _, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "title", Title: "Release Swarm",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out1, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "author", Brief: "Implement feature", Workspace: "share",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorConv := out1.Details["conversation_id"].(string)
+	authorWT := out1.Details["workspace"].(string)
+
+	// Author creates a helper too!
+	outH, err := h.swarms.SwarmAction(ctx, authorConv, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "sub-helper", Brief: "Help author",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	helperConv := outH.Details["conversation_id"].(string)
+
+	// Update swarm_plan.
+	if _, err := h.swarms.UpdateSwarmPlan(ctx, coord.ID, json.RawMessage(`{
+		"goal": {"title": "Ship Phase 2", "line": "Full swarm support"},
+		"tasks": {"author": "Implement feature", "sub-helper": "Help author"},
+		"threads": [{"id": "t-main", "title": "Core", "tasks": ["author", "sub-helper"]}]
+	}`)); err != nil {
+		t.Fatalf("swarm_plan: %v", err)
+	}
+
+	// Verify mirrorSummaries exposes swarmSummary on coordinator and hides worker sessions!
+	summaries, err := h.sup.mirrorSummaries()
+	if err != nil {
+		t.Fatalf("mirrorSummaries: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0]["id"] != coord.ID {
+		t.Fatalf("expected only coordinator in sidebar mirrorSummaries, got: %+v", summaries)
+	}
+	if summaries[0]["swarmSummary"] == nil {
+		t.Fatalf("expected swarmSummary rollup on coordinator summary: %+v", summaries[0])
+	}
+
+	// Test WS commands: get_swarm, get_swarm_board, swarm_steer_member, swarm_nudge_coordinator!
+	sendWS := func(payload map[string]any) {
+		raw, _ := json.Marshal(payload)
+		h.server.dispatch(raw)
+	}
+	sendWS(map[string]any{"type": "get_swarm", "sessionId": coord.ID, "tail": 50, "requestId": "ws-gs"})
+	evGS := h.waitEvent(3*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "swarm_state" && ev["requestId"] == "ws-gs"
+	})
+	if evGS["swarm"] == nil {
+		t.Fatalf("expected non-null swarm_state: %+v", evGS)
+	}
+
+	sendWS(map[string]any{"type": "get_swarm_board", "sessionId": coord.ID, "since": 0, "limit": 10, "requestId": "ws-gb"})
+	evGB := h.waitEvent(3*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "swarm_board_page" && ev["requestId"] == "ws-gb"
+	})
+	if evGB["headSeq"].(int) < 2 {
+		t.Fatalf("expected headSeq >= 2 in swarm_board_page: %+v", evGB)
+	}
+
+	sendWS(map[string]any{"type": "swarm_nudge_coordinator", "sessionId": coord.ID, "text": "check board", "requestId": "ws-nudge"})
+	evNudge := h.waitEvent(3*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "swarm_action_result" && ev["requestId"] == "ws-nudge"
+	})
+	if evNudge["ok"] != true {
+		t.Fatalf("swarm_nudge_coordinator failed: %+v", evNudge)
+	}
+
+	// Purge parent coordinator session -> cascades kill, removes worktree, purges worker & helper sessions, removes <root>/swarms/<coordID>/!
+	if err := h.admin.purgeSession(coord.ID); err != nil {
+		t.Fatalf("purgeSession(coord): %v", err)
+	}
+	if _, err := os.Stat(authorWT); !os.IsNotExist(err) {
+		t.Fatalf("expected author share worktree removed on parent purge: %v", err)
+	}
+	if _, err := os.Stat(swarmDir(h.swarms.rootDir(), coord.ID)); !os.IsNotExist(err) {
+		t.Fatalf("expected <root>/swarms/<coordID> removed on parent purge: %v", err)
+	}
+	st := newDiskStore(h.dataDir)
+	for _, sid := range []string{coord.ID, authorConv, helperConv} {
+		if st.v2.HasV2Session(sid) {
+			t.Fatalf("expected session %s purged from disk", sid)
+		}
+	}
+	if h.swarms.GetSwarm(coord.ID, 50) != nil {
+		t.Fatal("expected swarm actor removed after parent purge")
+	}
+}

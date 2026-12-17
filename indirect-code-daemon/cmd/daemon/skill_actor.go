@@ -92,6 +92,38 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 		}
 		return false
 	}
+	// Mode-switch guard: refuse switching base:true away from "swarm" while
+	// non-killed swarm workers exist on this coordinator session.
+	if a.swarms != nil && a.swarms.HasActiveWorkers(a.id) && a.rec.Skills["swarm"].Active {
+		leavingSwarm := false
+		if upd, ok := m.Set["swarm"]; ok && !upd.Active {
+			leavingSwarm = true
+		}
+		for _, u := range m.Unset {
+			if u == "swarm" {
+				leavingSwarm = true
+				break
+			}
+		}
+		if !leavingSwarm {
+			for name, upd := range m.Set {
+				if name != "swarm" && upd.Active && isBaseSkill(name) {
+					leavingSwarm = true
+					break
+				}
+			}
+		}
+		if leavingSwarm {
+			a.emit(map[string]any{
+				"type":      "error",
+				"hostId":    a.hostID(),
+				"sessionId": a.id,
+				"message":   "Cannot switch away from Swarm mode while active swarm workers exist; finish or kill all workers first.",
+			})
+			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+			return
+		}
+	}
 	setNames := make([]string, 0, len(m.Set))
 	for name := range m.Set {
 		setNames = append(setNames, name)

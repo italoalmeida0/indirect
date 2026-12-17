@@ -108,6 +108,7 @@ type sessionAdmin struct {
 	purge     func(id string) error
 	bg        *bgSupervisor
 	subagents *subagentSupervisor
+	swarms    *swarmSupervisor
 	cfg       *configCell
 	emit      func(any)
 	onEvent   func(string)
@@ -159,6 +160,10 @@ func (a *sessionAdmin) purgeSession(id string) error {
 	if a.subagents != nil {
 		descendants = a.subagents.BeginParentPurge(id)
 	}
+	var swarmTargets []swarmKillTarget
+	if a.swarms != nil {
+		swarmTargets = a.swarms.BeginParentPurge(id)
+	}
 	// Best-effort: cancel running jobs of this session via bg supervisor.
 	if a.bg != nil {
 		reply := make(chan any, 1)
@@ -207,6 +212,9 @@ func (a *sessionAdmin) purgeSession(id string) error {
 	// purge + isolated worktree/clone cleanup across all descendants.
 	if a.subagents != nil {
 		a.subagents.CascadePurgeDescendants(id, descendants, a.purge)
+	}
+	if a.swarms != nil {
+		a.swarms.CascadePurgeSwarm(id, swarmTargets, a.purge)
 	}
 	return nil
 }
