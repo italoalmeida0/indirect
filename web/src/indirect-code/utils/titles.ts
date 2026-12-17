@@ -49,6 +49,10 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const finishes = count("finish_entire_request");
   const historyLookups = count("session_history");
   const explorations = count("explore");
+  const subagentSpawns = count("invoke_subagent");
+  const subagentMessages = count("send_message");
+  const subagentWaits = count("await_subagents");
+  const subagentManages = count("manage_subagents");
   const mcp = names.filter((n) => isMcpToolName(n)).length;
 
   const accounted =
@@ -73,6 +77,10 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
     finishes +
     historyLookups +
     explorations +
+    subagentSpawns +
+    subagentMessages +
+    subagentWaits +
+    subagentManages +
     mcp;
   const others = Math.max(0, units.length - accounted);
 
@@ -101,6 +109,10 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   if (finishes > 0) parts.push("Completed response");
   if (historyLookups > 0) parts.push(`Checked history${historyLookups > 1 ? ` (${historyLookups})` : ""}`);
   if (explorations > 0) parts.push(`Investigated ${plural(explorations, "area")}`);
+  if (subagentSpawns > 0) parts.push(`Delegated ${plural(subagentSpawns, "subagent")}`);
+  if (subagentMessages > 0) parts.push(`Messaged ${plural(subagentMessages, "subagent")}`);
+  if (subagentWaits > 0) parts.push("Awaited subagents");
+  if (subagentManages > 0) parts.push("Managed subagents");
   if (mcp > 0) parts.push(`Used ${plural(mcp, "MCP tool")}`);
   if (others > 0) parts.push(plural(others, "call"));
   if ((extra?.texts || 0) > 0) parts.push(plural(extra!.texts!, "note"));

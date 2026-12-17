@@ -8,6 +8,7 @@ import { latestExploreProgress } from "../../utils/contextTools";
 import { isMcpToolName } from "../../utils/mcpTools";
 import { ShellCmd } from "../CodeBlock";
 import { FileIcon } from "../../presentation";
+import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 import type { ToolPartProps } from "./toolUnitModel";
 
 export function ToolUnitHeader(props: ToolPartProps) {
@@ -60,7 +61,8 @@ export function ToolUnitHeader(props: ToolPartProps) {
     );
   };
 
-  const verbActive = () => Boolean(props.running && props.active && !props.u.result);
+  const verbActive = () =>
+    Boolean((props.running && props.active && !props.u.result) || props.m.subagentRunning());
   const verbShimmerStyle = createShimmerStyle(verbActive);
 
   const isCommandTool = () => {
@@ -113,11 +115,18 @@ export function ToolUnitHeader(props: ToolPartProps) {
   const rowChildren = () => (
     <>
       <span class="inline-flex w-3.5 shrink-0 items-center justify-center">
-        <Iconify
-          icon={rowIcon()}
-          size={13}
-          class="shrink-0 text-fg-muted group-hover/tool:text-fg-secondary transition-colors"
-        />
+        <Show
+          when={props.m.subagentRunning()}
+          fallback={
+            <Iconify
+              icon={rowIcon()}
+              size={13}
+              class="shrink-0 text-fg-muted group-hover/tool:text-fg-secondary transition-colors"
+            />
+          }
+        >
+          <NeuralMatrixLoader size={12} class="text-accent" />
+        </Show>
       </span>
       <span class={`shrink-0 ${verbActive() ? "ui-shimmer font-medium text-fg-secondary" : "text-fg-muted"}`} style={verbShimmerStyle()}>{props.m.sum().verb}</span>
       <span class="flex items-center gap-1.5 min-w-0 flex-1">
@@ -156,6 +165,17 @@ export function ToolUnitHeader(props: ToolPartProps) {
       </Show>
       <Show when={props.m.sum().stat && props.m.sum().statAdd == null}>
         <span class="text-2xs text-fg-muted shrink-0 tabular-nums">{props.m.sum().stat}</span>
+      </Show>
+      <Show when={props.m.name() === "invoke_subagent" && props.m.subagent()?.hasPendingApproval}>
+        <span class="inline-flex items-center gap-1 shrink-0 text-2xs text-warning font-medium">
+          <UnreadDot size="sm" tone="warning" />
+          <span class="hidden sm:inline">Approval</span>
+        </span>
+      </Show>
+      <Show when={props.m.name() === "invoke_subagent" && props.m.subagentRunning() && props.m.subagent()?.currentTool}>
+        <span data-subagent-current-tool class="font-mono text-2xs text-fg-muted truncate max-w-[35%] sm:max-w-[10rem]">
+          {props.m.subagent()!.currentTool}
+        </span>
       </Show>
       <Show when={props.m.name() === "explore" && props.running && props.active && !props.u.result && latestExploreProgress(props.m.prog())}>
         <span data-explore-step class="font-mono text-2xs text-accent truncate max-w-[40%] sm:max-w-[14rem]">{latestExploreProgress(props.m.prog())}</span>

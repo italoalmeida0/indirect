@@ -59,6 +59,34 @@ function areSessionSkillsEqual(
   return true;
 }
 
+function isMainSession(s: SessionSummary): boolean {
+  return s.kind !== "subagent" && s.kind !== "swarm_worker";
+}
+
+function areSubagentCountsEqual(
+  a: SessionSummary["subagentCount"],
+  b: SessionSummary["subagentCount"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.running === b.running && a.total === b.total && a.needsYou === b.needsYou;
+}
+
+function areSwarmSummariesEqual(
+  a: SessionSummary["swarmSummary"],
+  b: SessionSummary["swarmSummary"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.active === b.active &&
+    a.working === b.working &&
+    a.total === b.total &&
+    a.needsYou === b.needsYou &&
+    a.stalled === b.stalled
+  );
+}
+
 export function areSessionsEqual(a: SessionSummary, b: SessionSummary): boolean {
   if (a === b) return true;
   return (
@@ -71,6 +99,8 @@ export function areSessionsEqual(a: SessionSummary, b: SessionSummary): boolean 
     a.pinned === b.pinned &&
     a.createdAt === b.createdAt &&
     a.updatedAt === b.updatedAt &&
+    a.kind === b.kind &&
+    a.parentSessionId === b.parentSessionId &&
     a.lastTurnStartedAt === b.lastTurnStartedAt &&
     a.lastTurnEndedAt === b.lastTurnEndedAt &&
     a.attentionSeq === b.attentionSeq &&
@@ -78,6 +108,8 @@ export function areSessionsEqual(a: SessionSummary, b: SessionSummary): boolean 
     a.attentionKind === b.attentionKind &&
     a.todosOpen === b.todosOpen &&
     a.approvalMode === b.approvalMode &&
+    areSubagentCountsEqual(a.subagentCount, b.subagentCount) &&
+    areSwarmSummariesEqual(a.swarmSummary, b.swarmSummary) &&
     areSessionOptionsEqual(a.options, b.options) &&
     areSessionSkillsEqual(a.skills, b.skills) &&
     arePermissionRulesEqual(a.sessionGrants, b.sessionGrants)
@@ -241,8 +273,13 @@ export function createMirror(opts: {
   // options, pin/status updates).
   const sessions = createMemo<SessionSummary[]>(() => {
     const st = store();
-    return st ? st.sessions.find({ hostId: opts.getHostId() }).fetch().slice()
-      .sort(compareSessions) : [];
+    return st
+      ? st.sessions
+          .find({ hostId: opts.getHostId() })
+          .fetch()
+          .filter(isMainSession)
+          .sort(compareSessions)
+      : [];
   }, [], { equals: areSessionListsEqual });
   const projects = createMemo<Project[]>(() => {
     const st = store();
@@ -274,7 +311,7 @@ export function createMirror(opts: {
 
   function sessionsForHost(hostId: string): SessionSummary[] {
     if (!hostId) return [];
-    return dataLayer.storeFor(hostId).sessions.find({ hostId }).fetch();
+    return dataLayer.storeFor(hostId).sessions.find({ hostId }).fetch().filter(isMainSession);
   }
 
   function configForHost(hostId: string) {

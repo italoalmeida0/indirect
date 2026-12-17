@@ -42,6 +42,7 @@ export interface NavProjectionState {
   renamingId: string | null;
   editingMsgIdx: number | null;
   editingQueueId: string | null;
+  childInspectorOpen?: boolean;
   fullscreenWidget: boolean;
   showConfigModal: boolean;
   showNewProjectModal: boolean;
@@ -89,6 +90,7 @@ export interface NavLayerActions {
   cancelRename: () => void;
   cancelEditMsg: () => void;
   cancelEditQueue: () => void;
+  closeChildInspector?: () => void;
   closeFullscreenWidget: () => void;
   closeSettingsModal: () => boolean;
   openSettingsModal: () => boolean;
@@ -250,6 +252,12 @@ export function projectNavLayers(
     stack.push({
       key: "mode:edit-queue",
       pop: () => actions.cancelEditQueue(),
+    });
+  }
+  if (state.childInspectorOpen && actions.closeChildInspector) {
+    stack.push({
+      key: "child-inspector",
+      pop: () => actions.closeChildInspector!(),
     });
   }
 

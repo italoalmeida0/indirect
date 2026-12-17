@@ -1,5 +1,5 @@
 import { MentionMenu } from "./MentionMenu";
-import { batch, createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, useContext, type JSX } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
 import { reducedMotion } from "../../ds/motion/reduced";
@@ -15,7 +15,7 @@ import { QuestionPanel } from "./QuestionModal";
 import { QueueCard } from "./QueueCard";
 import { BackgroundCard } from "./BackgroundCard";
 import { AssistantMsgActions, UserMsgActions } from "./MsgActions";
-import { useComposerCtx, useHost, useSession, useTranscriptCtx, useModal, useUI, useTurnChanges, useBackground } from "../ctx";
+import { useComposerCtx, useHost, useSession, useTranscriptCtx, useModal, useUI, useTurnChanges, useBackground, SubagentsCtx } from "../ctx";
 import { Btn } from "../../ui";
 import { TurnChangesBalloon } from "./TurnChangesBalloon";
 import { blockTurnDuration, mapBalloonsToBlocks } from "../transcript";
@@ -153,6 +153,7 @@ export function TranscriptView() {
   const ui = useUI();
   const tc = useTurnChanges();
   const bg = useBackground();
+  const sub = useContext(SubagentsCtx);
   // Persistent balloons anchored to the last block of their turn.
   // When a new turn starts, the previous turn's balloon stays anchored above
   // the new turn's initiating message, never jumping to the tail.
@@ -319,6 +320,14 @@ export function TranscriptView() {
     backgroundJobs: bg.sessionJobs,
     bgOutput: bg.output,
     bgClock: bg.clock,
+    ...(sub
+      ? {
+          subagents: sub.activeSubagents,
+          subagentClock: sub.clock,
+          inspectSubagent: (childSid: string) => sub.inspector.inspect(childSid),
+          cancelSubagent: (childSid: string, opts?: { kill?: boolean }) => sub.cancelSubagent(childSid, opts),
+        }
+      : {}),
     send: h.send,
   });
   let lastEditInputCaret: number | null = null;
@@ -742,6 +751,20 @@ export function TranscriptView() {
     respondApproval={t.respondApproval}
     accessMode={c.accessMode}
   />
+  <Show when={sub && s.activeSessionId() && sub.pendingChildApprovals().length > 0}>
+    <ApprovalCard
+      pendingApproval={() => sub!.pendingChildApprovals()[0] ?? null}
+      convWidthClass={ui.convWidthClass}
+      respondApproval={(decision, always, ruleScope, feedback) => {
+        const head = sub!.pendingChildApprovals()[0];
+        if (head) sub!.respondChildApproval(head, decision, always, ruleScope, feedback);
+      }}
+      accessMode={c.accessMode}
+      queueIndex={() => 1}
+      queueTotal={() => sub!.pendingChildApprovals().length}
+      onInspectSession={(childSid) => sub!.inspector.inspect(childSid)}
+    />
+  </Show>
   <BackgroundCard contextKey={`${h.activeHostId()}:${s.activeSessionId()}`} />
   <QueueCard />
   <Show when={t.historyHasNewer()}>

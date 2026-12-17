@@ -7,6 +7,7 @@ import { ToolSearchBodies } from "./ToolSearchBodies";
 import { ToolQuestionBodies } from "./ToolQuestionBodies";
 import { ToolWidgetBodies } from "./ToolWidgetBodies";
 import { ToolMcpBodies } from "./ToolMcpBodies";
+import { ToolSubagentBodies } from "./ToolSubagentBodies";
 import type { ToolPartProps } from "./toolUnitModel";
 
 /** Tools whose body is wrapped prose/cards rather than unwrapped horizontal code/terminal output. */
@@ -22,6 +23,10 @@ const WRAPPED_TOOL_BODIES: ReadonlySet<string> = new Set([
   "use_skill",
   "bg_cancel",
   "fetch_url",
+  "invoke_subagent",
+  "send_message",
+  "await_subagents",
+  "manage_subagents",
 ]);
 
 /**
@@ -53,6 +58,7 @@ export function ToolBody(props: ToolPartProps) {
         <ToolQuestionBodies {...props} />
         <ToolWidgetBodies {...props} />
         <ToolMcpBodies {...props} />
+        <ToolSubagentBodies {...props} />
         <ToolFooter facts={props.m.footer()} />
       </div>
     </div>

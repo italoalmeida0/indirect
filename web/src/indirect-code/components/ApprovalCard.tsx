@@ -26,8 +26,15 @@ export interface ApprovalCardProps {
     decision: ApprovalDecision,
     always?: boolean,
     ruleScope?: ApprovalRuleScope,
+    feedback?: string,
   ) => void;
   accessMode?: () => AccessMode;
+  /** 1-based position in a FIFO child approval queue (shown when queueTotal > 1). */
+  queueIndex?: () => number;
+  /** Total pending approvals in the FIFO child queue. */
+  queueTotal?: () => number;
+  /** Optional handler to inspect the child session that raised this approval. */
+  onInspectSession?: (sessionId: string) => void;
 }
 
 interface ApprovalEditHunk {
@@ -99,6 +106,10 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   bg_await: "Wait",
   bg_cancel: "Stop task",
   use_skill: "Load skill",
+  invoke_subagent: "Subagent",
+  send_message: "Message subagent",
+  await_subagents: "Await subagents",
+  manage_subagents: "Manage subagents",
   call_mcp_tool: "MCP tool",
   list_resources: "MCP resources",
   read_resource: "MCP resource",
@@ -206,6 +217,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
         const [editsExpanded, setEditsExpanded] = createSignal(false);
         const [mcpArgsExpanded, setMcpArgsExpanded] = createSignal(false);
         const [selectedRuleScope, setSelectedRuleScope] = createSignal<ApprovalRuleScope>("tool");
+        const [noteOpen, setNoteOpen] = createSignal(false);
+        const [denyNote, setDenyNote] = createSignal("");
+        const isChildApproval = Boolean(pa.source || pa.agentName || pa.parentSessionId);
+        const childSourceLabel = pa.source === "swarm" ? "Swarm" : "Subagent";
+        const childAgentLabel = pa.agentName || pa.agentRole || "Agent";
         const rawArgs = (tryParseArgs(pa.args) ?? {}) as Record<string, unknown>;
         const name = pa.tool || "tool";
         const isMcpCall = isMcpToolName(name) || pa.capability === "mcp";
@@ -385,10 +401,53 @@ export function ApprovalCard(props: ApprovalCardProps) {
           <section
             aria-label="Tool approval request"
             data-approval-card
+            data-approval-source={pa.source || undefined}
+            data-approval-session={pa.sessionId || undefined}
             data-approval-risk={pa.risk || "default"}
             class={`w-full ${props.convWidthClass()} mx-auto py-1`}
           >
             <div class="rounded-panel border border-border bg-surface overflow-hidden">
+              <Show when={isChildApproval}>
+                <div
+                  data-approval-provenance
+                  class="px-3 sm:px-3.5 py-1.5 border-b border-border-subtle bg-surface flex items-center gap-2 min-w-0"
+                >
+                  <span class="inline-flex items-center gap-1.5 min-w-0 text-2xs font-medium text-fg-secondary">
+                    <Iconify
+                      icon={pa.source === "swarm" ? "lucide:network" : "lucide:git-fork"}
+                      size={12}
+                      class="text-accent shrink-0"
+                    />
+                    <span class="truncate">
+                      {childSourceLabel} · {childAgentLabel}
+                    </span>
+                  </span>
+                  <div class="ml-auto flex items-center gap-1.5 shrink-0">
+                    <Show when={(props.queueTotal?.() ?? 0) > 1}>
+                      <span
+                        data-approval-queue
+                        class="inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-muted tabular-nums"
+                      >
+                        {props.queueIndex?.() ?? 1} of {props.queueTotal?.()}
+                      </span>
+                    </Show>
+                    <Show when={pa.sessionId && props.onInspectSession}>
+                      <button
+                        type="button"
+                        ref={press}
+                        data-action="approval-inspect"
+                        data-rc-tip="Inspect subagent transcript"
+                        aria-label={`Inspect ${childAgentLabel}`}
+                        onClick={() => props.onInspectSession?.(pa.sessionId!)}
+                        class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-2 py-0.5 text-2xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
+                      >
+                        <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
+                        <span>Inspect</span>
+                      </button>
+                    </Show>
+                  </div>
+                </div>
+              </Show>
               <div
                 data-approval-header
                 class="px-3 sm:px-3.5 py-2 sm:py-2.5 border-b border-border-subtle bg-surface-subtle flex flex-nowrap items-center gap-1.5 sm:gap-2 min-w-0"
@@ -981,6 +1040,58 @@ export function ApprovalCard(props: ApprovalCardProps) {
                 </details>
               </Show>
 
+              <Show when={isChildApproval}>
+                <div class="px-3.5 py-1.5 border-t border-border-subtle bg-surface flex items-center gap-2 min-w-0">
+                  <Show
+                    when={noteOpen()}
+                    fallback={
+                      <button
+                        type="button"
+                        data-action="approval-toggle-note"
+                        onClick={() => setNoteOpen(true)}
+                        class="inline-flex items-center gap-1.5 text-2xs text-fg-muted hover:text-fg transition-colors cursor-pointer"
+                      >
+                        <Iconify icon="lucide:message-circle" size={12} class="shrink-0" />
+                        <span>Add feedback note if denying</span>
+                      </button>
+                    }
+                  >
+                    <input
+                      type="text"
+                      data-approval-feedback
+                      aria-label="Feedback note for denial"
+                      placeholder="Optional note to guide the subagent if you deny…"
+                      value={denyNote()}
+                      onInput={(e) => setDenyNote(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.isComposing) {
+                          e.preventDefault();
+                          props.respondApproval("deny", false, undefined, denyNote());
+                        } else if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setNoteOpen(false);
+                          setDenyNote("");
+                        }
+                      }}
+                      ref={(el) => requestAnimationFrame(() => el.focus())}
+                      class="flex-1 min-w-0 h-7 rounded-lg border border-border bg-surface-subtle px-2.5 text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-accent"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Clear feedback note"
+                      data-rc-tip="Close note"
+                      onClick={() => {
+                        setNoteOpen(false);
+                        setDenyNote("");
+                      }}
+                      class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg shrink-0"
+                    >
+                      <Iconify icon="lucide:x" size={12} />
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+
               <div
                 class={
                   showScopedButtons
@@ -992,7 +1103,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   type="button"
                   ref={press}
                   data-action="approval-deny"
-                  onClick={() => props.respondApproval("deny")}
+                  onClick={() => props.respondApproval("deny", false, undefined, denyNote())}
                   class={`inline-flex items-center justify-center rounded-lg border border-border bg-surface px-3 py-1 min-h-7 text-xs font-medium text-fg-secondary hover:border-danger/35 hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer ${
                     showScopedButtons ? "sm:mr-auto" : ""
                   }`}

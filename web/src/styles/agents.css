@@ -1,0 +1,122 @@
+/* Native Multi-Agent Subagents & Child Transcript Inspector styles.
+ * 100% semantic design tokens (zero raw hex, zero Tailwind color palettes,
+ * max font-weight 500, zero uppercase utilities, 44px coarse touch targets). */
+
+.rc-agent-pane {
+  max-width: min(42.5rem, calc(100% - 26.25rem));
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.rc-agent-pane[data-resizing="true"] {
+  user-select: none;
+}
+
+/* Slim draggable left resize handle for the desktop docked split pane. */
+.rc-agent-resize-handle {
+  position: absolute;
+  inset-block: 0;
+  left: -4px;
+  width: 8px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.rc-agent-resize-handle::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.rc-agent-resize-handle:hover::after,
+.rc-agent-pane[data-resizing="true"] .rc-agent-resize-handle::after {
+  background: color-mix(in oklab, var(--accent) 55%, transparent);
+}
+
+/* Subtle top-edge tonal definition matching inventory.css cards on dark & light themes. */
+.rc-agent-inspector-inner {
+  background: color-mix(in oklab, var(--surface-subtle) 88%, var(--background));
+}
+
+:root[data-theme="dark"] .rc-agent-inspector-inner {
+  background: var(--surface-subtle);
+}
+
+.rc-agent-steer {
+  padding-bottom: max(0.5rem, var(--sab, 0px));
+}
+
+/* Header Subagents Pill subtle hover & active elevation. */
+.rc-header-agent-pill {
+  min-height: 1.625rem;
+}
+
+/* Subagent tool card inside transcript: keep ConfirmButton morph bounded inside card width. */
+.rc-subagent-card [data-confirm-phase="confirm"],
+.rc-agent-header [data-confirm-phase="confirm"] {
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+/* Quiet danger styling for inline Stop/Kill triggers inside cards & inspector header. */
+:is(.rc-subagent-card, .rc-agent-header, .rc-agent-inspector-inner) .ui-button-danger:not(:hover) {
+  color: var(--text-secondary);
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+/* Compact container query adjustments when docked pane is narrow (< 26rem). */
+@container (max-width: 26rem) {
+  .rc-agent-header {
+    padding-inline: 0.75rem;
+  }
+  .rc-agent-steer {
+    padding-inline: 0.75rem;
+  }
+}
+
+/* 44px touch targets on coarse-pointer mobile/tablet devices (compact header
+ * pills & inline chips stay visually sleek while ::after preserves full 44px hit areas). */
+@media (pointer: coarse) {
+  .rc-agent-steer :is([data-child-steer-input], [data-child-steer-submit]),
+  [data-approval-feedback] {
+    min-height: 44px;
+  }
+
+  .rc-header-agent-pill {
+    position: relative;
+    min-height: 28px;
+  }
+
+  .rc-header-agent-pill::after {
+    content: "";
+    position: absolute;
+    inset: -8px -6px;
+  }
+
+  .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab]),
+  .rc-subagent-card :is(.ui-button, .ui-icon-button),
+  [data-action="approval-inspect"],
+  [data-action="approval-toggle-note"] {
+    position: relative;
+    min-height: 32px;
+  }
+
+  .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab])::after,
+  .rc-subagent-card :is(.ui-button, .ui-icon-button)::after,
+  [data-action="approval-inspect"]::after,
+  [data-action="approval-toggle-note"]::after {
+    content: "";
+    position: absolute;
+    inset: -6px -4px;
+  }
+
+  .rc-agent-inspector-inner .ui-icon-button {
+    min-width: 32px;
+  }
+}

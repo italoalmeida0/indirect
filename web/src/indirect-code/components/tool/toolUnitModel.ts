@@ -11,6 +11,7 @@ import { toolRowKey } from "../../utils/titles";
 import { formatDurationSecs } from "../../utils/format";
 import { extractArrivalSpillInfo, parseHumanDurationMs } from "../../utils/contextTools";
 import { isMcpToolName } from "../../utils/mcpTools";
+import { extractSubagentSessionId, isSubagentToolName } from "../../utils/subagentTools";
 import { bodyWithoutFooter, stripToolEnvelopeDetailed, type FooterFact } from "../../utils/envelope";
 import type { ToolUnit } from "../../types";
 import type { TranscriptRenderCtx } from "../TranscriptBlocks";
@@ -98,6 +99,21 @@ const imageReadDetails = createMemo<ImageReadDetails | undefined>(() => {
     isError: Boolean(u.result?.isError),
   });
 });
+/** Subagent helpers declared strictly ABOVE hasContent & createDisclosure so
+ * eager Solid createMemo evaluation never hits TDZ. */
+const subagentId = () =>
+  isSubagentToolName(name())
+    ? extractSubagentSessionId(args(), rawOutput(), u.result?.toolDetails)
+    : "";
+const subagent = () => {
+  const id = subagentId();
+  return id ? ctx.subagents?.().find((s) => s.sessionId === id) : undefined;
+};
+const subagentRunning = () => {
+  if (name() !== "invoke_subagent") return false;
+  const sub = subagent();
+  return Boolean(sub && (sub.status === "running" || sub.status === "waiting"));
+};
 /** Anything worth showing: result output, image metadata, streamed args/progress.
  * Rows with nothing (pre-created card, empty call) stay shut until content
  * lands — the chevron still opens them manually. */
@@ -105,13 +121,18 @@ const hasContent = createMemo(() => {
   // bg_await never renders a body, finished or not.
   if (!expandable()) return false;
   if (imageReadDetails() !== undefined) return true;
+  if (subagent() !== undefined) return true;
   if (mergedEnv()?.media?.startsWith("image/")) return true;
   if (((u.result?.toolDetails?.display ?? u.result?.toolResult) || "").trim() !== "") return true;
   if ((prog() || "").trim() !== "") return true;
   return Object.keys(args()).length > 0;
 });
-const { open, toggle } = createDisclosure(() => `${running()}:${active()}`,
-  () => running() && active() && !u.result && u.call?.toolName !== "question" && hasContent());
+const { open, toggle } = createDisclosure(
+  () => `${running()}:${active()}:${subagentRunning()}`,
+  () =>
+    (running() && active() && !u.result && u.call?.toolName !== "question" && hasContent()) ||
+    subagentRunning(),
+);
 /** Header-only rows stay clickable but never reveal a body. */
 const openBody = () => open() && expandable();
 /** Human-readable task summary supplied on bash / exec_script calls. */
@@ -175,7 +196,13 @@ const footer = (): FooterFact[] => {
   const showsDurationInHeader =
     Boolean(elapsed()) &&
     !isDetachedBg() &&
-    (n === "bash" || n === "exec_script" || n === "python" || n === "explore" || isMcpToolName(n));
+    (n === "bash" ||
+      n === "exec_script" ||
+      n === "python" ||
+      n === "explore" ||
+      n === "invoke_subagent" ||
+      n === "await_subagents" ||
+      isMcpToolName(n));
   const showsSpillBanner =
     spill().spilled &&
     !bgRunning() &&
@@ -279,13 +306,37 @@ const sleepLabel = () => {
   return when ? `${when} · ${summary}` : summary;
 };
 const elapsed = () => {
-  if (name() !== "bash" && name() !== "exec_script" && name() !== "python" && name() !== "explore" && !isMcpToolName(name())) return "";
+  const n = name();
+  const fmtElapsed = (ms: number) => (typeof ctx.elapsedLabel === "function" ? ctx.elapsedLabel(ms) : "");
+  if (n === "invoke_subagent") {
+    const sub = subagent();
+    if (sub && sub.startedAt > 0) {
+      if (sub.status === "running" || sub.status === "waiting") {
+        const now = ctx.subagentClock ? ctx.subagentClock() : ctx.turnClock();
+        return fmtElapsed(Math.max(0, now - sub.startedAt));
+      }
+      const end = sub.finishedAt || sub.updatedAt;
+      if (end && end >= sub.startedAt) return fmtElapsed(Math.max(0, end - sub.startedAt));
+    }
+    const start = ctx.toolStarts?.()?.[u.call?.toolId || ""];
+    if (start && active()) return fmtElapsed(Math.max(0, ctx.turnClock() - start));
+    return "";
+  }
+  if (
+    n !== "bash" &&
+    n !== "exec_script" &&
+    n !== "python" &&
+    n !== "explore" &&
+    n !== "await_subagents" &&
+    !isMcpToolName(n)
+  ) {
+    return "";
+  }
   const details = u.result?.toolDetails as any;
   const duration =
     u.result?.toolDurationMs ??
     terminal().durationMs ??
     (typeof details?.duration_ms === "number" && Number.isFinite(details.duration_ms) ? details.duration_ms : undefined);
-  const fmtElapsed = (ms: number) => (typeof ctx.elapsedLabel === "function" ? ctx.elapsedLabel(ms) : "");
   if (duration !== undefined) return fmtElapsed(duration);
   const envDuration = typeof mergedEnv()?.duration === "string" ? mergedEnv()!.duration.trim() : "";
   if (envDuration) {
@@ -346,7 +397,7 @@ const bgDisplayOutput = () => {
 const isDetachedBg = () => bgJobId() !== "";
 /** True while this tool unit is currently executing (no result yet and turn is running). */
 const runningTool = () => !u.result && running();
-  return { key, open, openBody, expandable, hasContent, toggle, sum, prog, args, name, taskSummary, sleepLabel, bashHeaderCmd, mergedEnv, terminal, rawOutput, spill, output, footer, exitCode, webDetails, fetchDetails, imageReadDetails, elapsed, sleepRemaining, bgJobId, bgJob, bgRunning, bgStream, bgDisplayOutput, isDetachedBg, running: runningTool };
+  return { key, open, openBody, expandable, hasContent, toggle, sum, prog, args, name, taskSummary, sleepLabel, bashHeaderCmd, mergedEnv, terminal, rawOutput, spill, output, footer, exitCode, webDetails, fetchDetails, imageReadDetails, elapsed, sleepRemaining, bgJobId, bgJob, bgRunning, bgStream, bgDisplayOutput, isDetachedBg, subagentId, subagent, subagentRunning, running: runningTool };
 }
 
 export type ToolModel = ReturnType<typeof useToolUnitModel>;

@@ -114,7 +114,12 @@ export type DaemonCommand = CommandBase &
   | { type: "check_workspace"; requestId: string; sessionId: string; projectId?: string }
   | { type: "question_response"; sessionId: string; questionId: string; answers: string[][] }
   | { type: "convert_response"; sessionId: string; requestId: string; text?: string; error?: string }
-  | { type: "tool_approval_response"; sessionId: string; callId: string; approved: boolean; always: boolean; decision: ApprovalDecision; ruleScope?: ApprovalRuleScope }
+  | { type: "tool_approval_response"; sessionId: string; callId: string; approved: boolean; always: boolean; decision: ApprovalDecision; ruleScope?: ApprovalRuleScope; feedback?: string }
+  | { type: "subscribe_session"; sessionId: string }
+  | { type: "unsubscribe_session"; sessionId: string }
+  | { type: "cancel_subagent"; sessionId: string; childSessionId: string; kill?: boolean; requestId?: string }
+  | { type: "cancel_subagents"; sessionId: string; requestId?: string }
+  | { type: "steer_subagent"; sessionId: string; childSessionId: string; message: string; requestId?: string }
   | { type: "set_todos_open"; sessionId: string; open: boolean }
   | { type: "set_project_collapsed"; projectId: string; collapsed: boolean }
   | { type: "get_turn_changes"; sessionId: string; requestId?: string }
@@ -366,21 +371,39 @@ export type DaemonEvent = EventBase &
     | { type: "attachment_data"; requestId?: string; sessionId: string; attachment?: WireRecord }
     | { type: "blob_data"; requestId?: string; sessionId?: string; sha256?: string; mediaType?: string; mimeType?: string; data?: string; error?: string }
     | { type: "widget_data"; requestId?: string; sessionId?: string; widgetId?: string; widget?: WireRecord }
-    | { type: "session_data"; requestId?: string; sessionId?: string; session?: WireRecord }
+    | { type: "session_data"; requestId?: string; sessionId?: string; session?: WireRecord; subagents?: WireRecord[] }
     | { type: "session_truncated"; sessionId?: string; keepIndex?: number }
     | { type: "session_content"; sessionId?: string; requestId?: string; page?: boolean; direction?: "older" | "newer" | "around"; history?: HistoryWire; fileBalloons?: WireRecord[]; messages?: unknown[]; compaction?: unknown }
-    | { type: "session_status"; sessionId?: string; status?: string; turn?: WireRecord }
+    | { type: "session_status"; sessionId?: string; status?: string; turn?: WireRecord; parentSessionId?: string; sessionKind?: string }
+    | { type: "subagent_registered"; sessionId?: string; subagent?: WireRecord }
+    | { type: "subagent_update"; sessionId?: string; subagent?: WireRecord }
+    | { type: "subagent_finished"; sessionId?: string; subagent?: WireRecord }
+    | { type: "subagent_action_result"; requestId?: string; sessionId?: string; childSessionId?: string; ok?: boolean; error?: string }
     | { type: "daemon_update"; current?: string; available?: string; staged?: string; checkedAt?: number; autoUpdate?: boolean; mismatchWant?: string; mismatchGot?: string; mismatchAt?: number; error?: string }
     | { type: "update_failed"; reason?: string }
     | { type: "update_done"; version?: string }
     | { type: "session_compacted"; sessionId?: string; context?: SessionContext; messages?: unknown[]; auto?: boolean; compaction?: unknown; usage?: unknown }
     | { type: "workspace_status"; requestId?: string; workspace?: WireRecord }
-    | { type: "question_request"; sessionId?: string; question?: WireRecord }
+    | {
+        type: "question_request";
+        sessionId?: string;
+        parentSessionId?: string;
+        rootSessionId?: string;
+        agentName?: string;
+        agentRole?: string;
+        source?: "subagent" | "swarm";
+        question?: WireRecord;
+      }
     | { type: "question_resolved"; sessionId?: string; questionId: string }
     | { type: "question_error"; sessionId?: string; questionId: string; message?: string }
     | {
         type: "tool_approval_request";
         sessionId?: string;
+        parentSessionId?: string;
+        rootSessionId?: string;
+        agentName?: string;
+        agentRole?: string;
+        source?: "subagent" | "swarm";
         callId: string;
         tool: string;
         args: unknown;
@@ -406,7 +429,7 @@ export type DaemonEvent = EventBase &
     | { type: "convert_request"; sessionId?: string; requestId: string; filename: string; data: string }
     | { type: "convert_resolved"; sessionId?: string; requestId: string }
     | { type: "session_queue"; sessionId?: string; queue: QueuedMessage[] }
-    | { type: "agent_event"; sessionId?: string; event?: AgentEvent }
+    | { type: "agent_event"; sessionId?: string; event?: AgentEvent; parentSessionId?: string; sessionKind?: string }
     | { type: "bg_output"; jobId?: string; sessionId?: string; text?: string; from?: number; fromByte?: number; total?: number; totalBytes?: number; seq?: number }
     | { type: "discard_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; error?: string; queued?: boolean }
     | { type: "fork_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; error?: string; newSessionId?: string }

@@ -8,6 +8,12 @@ import { motionTokens } from "../../ds/motion/tokens";
 
 export interface PendingQuestion {
   id: string;
+  sessionId?: string;
+  parentSessionId?: string;
+  rootSessionId?: string;
+  agentName?: string;
+  agentRole?: string;
+  source?: "subagent" | "swarm";
   questions: {header:string; question:string; options:{label:string; description?:string}[]; multiple?:boolean; custom?:boolean; recommend?:string; decide_later?:boolean}[];
 }
 

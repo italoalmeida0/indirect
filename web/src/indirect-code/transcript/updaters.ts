@@ -43,6 +43,11 @@ export function normalizeSessionMessages(rawMsgs: any[], previous: ChatMessage[]
     if (typeof m.meta?.background_delivery === "string" && m.meta.background_delivery) {
       return;
     }
+    // Subagent and Swarm delivery/wake notices are model-facing runtime folds:
+    // never rendered, and must not become a carrier for later tool results.
+    if (m.meta?.subagent_delivery || m.meta?.swarm_delivery) {
+      return;
+    }
     // Skill-deactivation notices are model-facing runtime context: they
     // never render, and must not become a carrier for later tool results.
     if (typeof m.meta?.skill_notice === "string" && m.meta.skill_notice) {

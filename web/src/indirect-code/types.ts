@@ -162,10 +162,53 @@ export interface ChatMessage {
   turnIndex?: number;
 }
 
+export type SubagentStatus = "running" | "waiting" | "done" | "error" | "cancelled";
+
+export type SubagentWorkspaceMode = "inherit" | "share" | "branch";
+
+export interface SubagentStep {
+  tool: string;
+  summary: string;
+  status: "running" | "done" | "error";
+}
+
+export interface SubagentInfo {
+  sessionId: string;
+  parentSessionId: string;
+  rootSessionId: string;
+  role: string;
+  agent: string;
+  model?: string;
+  workspaceMode?: SubagentWorkspaceMode;
+  workspacePath?: string;
+  status: SubagentStatus;
+  currentTool?: string;
+  recentSteps?: SubagentStep[];
+  startedAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+  summary?: string;
+  error?: string;
+  depth?: number;
+  hasPendingApproval?: boolean;
+}
+
 export interface PendingApproval {
   callId: string;
   tool: string;
   args: string;
+  /** Target session owning this approval (parent or child sessionId). */
+  sessionId?: string;
+  /** Immediate parent session id when raised by a child subagent or swarm worker. */
+  parentSessionId?: string;
+  /** Root conversation session id when raised by a nested descendant. */
+  rootSessionId?: string;
+  /** Human role / name of the child agent requesting approval. */
+  agentName?: string;
+  /** Agent profile/template (e.g. "general", "explore", "worker"). */
+  agentRole?: string;
+  /** Origin of a delegated approval request. */
+  source?: "subagent" | "swarm";
   deadline?: number;
   capability?: PermissionCapability;
   target?: string;

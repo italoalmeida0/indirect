@@ -47,7 +47,7 @@ import { createAttachmentDraft } from "./useAttachmentDraft";
 import { createMentions } from "./useMentions";
 import type { StoredAttachment, TodoItem, TurnActivity } from "../viewTypes";
 
-function normalizePendingApproval(raw: any): PendingApproval | null {
+export function normalizePendingApproval(raw: any): PendingApproval | null {
   if (!raw || typeof raw !== "object") return null;
   const callId = String(raw.callId ?? raw.call_id ?? "").trim();
   const tool = String(raw.tool ?? "").trim();
@@ -83,10 +83,39 @@ function normalizePendingApproval(raw: any): PendingApproval | null {
     normalizePermissionRule(raw.alternateRule ?? raw.alternate_rule) ?? undefined;
   const rawAllowSession = raw.canAllowSession ?? raw.can_allow_session;
   const rawAllowAlways = raw.canAllowAlways ?? raw.can_allow_always;
+  const sessionId =
+    typeof (raw.sessionId ?? raw.session_id) === "string" && String(raw.sessionId ?? raw.session_id).trim()
+      ? String(raw.sessionId ?? raw.session_id).trim()
+      : undefined;
+  const parentSessionId =
+    typeof (raw.parentSessionId ?? raw.parent_session_id) === "string" && String(raw.parentSessionId ?? raw.parent_session_id).trim()
+      ? String(raw.parentSessionId ?? raw.parent_session_id).trim()
+      : undefined;
+  const rootSessionId =
+    typeof (raw.rootSessionId ?? raw.root_session_id) === "string" && String(raw.rootSessionId ?? raw.root_session_id).trim()
+      ? String(raw.rootSessionId ?? raw.root_session_id).trim()
+      : undefined;
+  const agentName =
+    typeof (raw.agentName ?? raw.agent_name) === "string" && String(raw.agentName ?? raw.agent_name).trim()
+      ? String(raw.agentName ?? raw.agent_name).trim()
+      : undefined;
+  const agentRole =
+    typeof (raw.agentRole ?? raw.agent_role) === "string" && String(raw.agentRole ?? raw.agent_role).trim()
+      ? String(raw.agentRole ?? raw.agent_role).trim()
+      : undefined;
+  const rawSource = String(raw.source ?? "").trim().toLowerCase();
+  const source: "subagent" | "swarm" | undefined =
+    rawSource === "subagent" || rawSource === "swarm" ? rawSource : undefined;
   return {
     callId,
     tool,
     args,
+    ...(sessionId ? { sessionId } : {}),
+    ...(parentSessionId ? { parentSessionId } : {}),
+    ...(rootSessionId ? { rootSessionId } : {}),
+    ...(agentName ? { agentName } : {}),
+    ...(agentRole ? { agentRole } : {}),
+    ...(source ? { source } : {}),
     ...(typeof raw.deadline === "number" ? { deadline: raw.deadline } : {}),
     ...(capability ? { capability } : {}),
     ...(typeof raw.target === "string" && raw.target ? { target: raw.target } : {}),
@@ -238,10 +267,11 @@ export function createTranscript(opts: {
   }
   function answerQuestion(answers: string[][]) {
     const question = pendingQuestion();
-    if (!question || !opts.isOpen() || questionSubmitting()) return;
+    const targetSessionId = question?.sessionId || opts.getSessionId();
+    if (!question || !targetSessionId || !opts.isOpen() || questionSubmitting()) return;
     setQuestionSubmitting(true);
     setQuestionError("");
-    opts.send({ type: "question_response", sessionId: opts.getSessionId(), questionId: question.id, answers });
+    opts.send({ type: "question_response", sessionId: targetSessionId, questionId: question.id, answers });
   }
   // Live usage per session (from daemon usage/turn_end events).
   const [sessionUsage, setSessionUsage] = createSignal<Record<string, SessionUsage>>({});
@@ -1402,9 +1432,11 @@ export function createTranscript(opts: {
     decision: ApprovalDecision | boolean,
     always = false,
     ruleScope?: ApprovalRuleScope,
+    feedback?: string,
   ) {
     const p = pendingApproval();
-    if (!p || !opts.getSessionId()) return;
+    const targetSessionId = p?.sessionId || opts.getSessionId();
+    if (!p || !targetSessionId) return;
     const resolvedDecision: ApprovalDecision =
       typeof decision === "string"
         ? decision
@@ -1417,14 +1449,18 @@ export function createTranscript(opts: {
       ruleScope && (resolvedDecision === "session" || resolvedDecision === "always")
         ? { ruleScope }
         : {};
+    const trimmedFeedback = typeof feedback === "string" ? feedback.trim() : "";
+    const includeFeedback =
+      resolvedDecision === "deny" && trimmedFeedback ? { feedback: trimmedFeedback } : {};
     opts.send({
       type: "tool_approval_response",
-      sessionId: opts.getSessionId(),
+      sessionId: targetSessionId,
       callId: p.callId,
       approved: resolvedDecision !== "deny",
       always: resolvedDecision === "always",
       decision: resolvedDecision,
       ...includeScope,
+      ...includeFeedback,
     });
     setPendingApproval(null);
   }
@@ -2036,9 +2072,15 @@ export function createTranscript(opts: {
     }
     scrollToBottom();
   }
-  /** tool_approval_request event (with session guard). */
+  /** tool_approval_request event (with session/parent guard). */
   function noteApprovalRequest(msg: ToolApprovalRequestEvent) {
-    if (msg.sessionId === opts.getSessionId()) {
+    const activeSid = opts.getSessionId();
+    if (
+      activeSid &&
+      (msg.sessionId === activeSid ||
+        msg.parentSessionId === activeSid ||
+        msg.rootSessionId === activeSid)
+    ) {
       if (askResolved("a:", msg.callId)) return; // late replay: already resolved
       const normalized = normalizePendingApproval(msg);
       if (normalized) setPendingApproval(normalized);
@@ -2046,8 +2088,10 @@ export function createTranscript(opts: {
   }
   function noteApprovalResolved(sessionId: string | undefined, callId: string, error?: string) {
     rememberResolvedAsk("a:", callId);
-    if (sessionId === opts.getSessionId()) {
-      if (pendingApproval()?.callId === callId) {
+    const cur = pendingApproval();
+    const matchesPending = cur?.callId === callId && (!sessionId || !cur.sessionId || cur.sessionId === sessionId);
+    if (sessionId === opts.getSessionId() || matchesPending) {
+      if (cur?.callId === callId) {
         setPendingApproval(null);
       }
       if (error) {

@@ -135,6 +135,8 @@ export interface NotifySession {
   id: string;
   title: string;
   hostId?: string;
+  kind?: "main" | "subagent" | "swarm_worker";
+  parentSessionId?: string;
   options?: { mode?: string };
   skills?: Record<string, { priority?: number; active?: boolean }>;
 }
@@ -205,6 +207,8 @@ export function createTurnNotify(opts: {
   activePresence?: ActivePresence;
   /** Full active-viewing predicate for a target host+session (overrides simpler checks). */
   isActivelyViewingSession?: (hostId: string, sessionId: string) => boolean;
+  /** Optional predicate identifying child/worker sessions so turn-end noise stays silent. */
+  isChildSession?: (hostId: string, sessionId: string) => boolean;
   /** Injectable sound player for deterministic testing (default: Web Audio chime). */
   playSound?: () => void;
 }) {
@@ -376,12 +380,34 @@ export function createTurnNotify(opts: {
     if (soundOn()) triggerSound();
   }
 
+  function isChildEnvelope(hostId: string, msg: Record<string, unknown>, sessionId: string): boolean {
+    const kind = msg.sessionKind ?? msg.session_kind;
+    if (kind === "subagent" || kind === "swarm_worker") return true;
+    const parentId = msg.parentSessionId ?? msg.parent_session_id;
+    if (typeof parentId === "string" && parentId.trim() !== "") return true;
+    if (opts.isChildSession?.(hostId, sessionId)) return true;
+    const found = findSession(hostId, sessionId);
+    if (found && (found.kind === "subagent" || found.kind === "swarm_worker" || Boolean(found.parentSessionId))) {
+      return true;
+    }
+    return false;
+  }
+
+  function resolveWaitParentSessionId(msg: Record<string, unknown>, fallbackSessionId: string): string {
+    const rootId = msg.rootSessionId ?? msg.root_session_id;
+    if (typeof rootId === "string" && rootId.trim()) return rootId.trim();
+    const parentId = msg.parentSessionId ?? msg.parent_session_id;
+    if (typeof parentId === "string" && parentId.trim()) return parentId.trim();
+    return fallbackSessionId;
+  }
+
   function notifyWait(
     hostId: string,
     sessionId: string,
     waitId: string,
     disposition: "approval" | "question",
     detail: string,
+    agentName?: string,
   ): boolean {
     const key = `${hostId}:${sessionId}:${waitId}`;
     if (notifiedWaits.has(key)) return false;
@@ -391,10 +417,11 @@ export function createTurnNotify(opts: {
       if (!first.done) notifiedWaits.delete(first.value);
     }
     const { hostName, title } = resolveNames(hostId, sessionId);
+    const displayTitle = agentName ? `${agentName} · ${title}` : title;
     showNotification({
       hostId,
       sessionId,
-      title,
+      title: displayTitle,
       hostName,
       disposition,
     });
@@ -411,27 +438,33 @@ export function createTurnNotify(opts: {
     if (!msg || typeof msg !== "object" || !("type" in msg)) return false;
     const hostId = (msg as { hostId?: unknown }).hostId;
     if (typeof hostId !== "string" || !hostId) return false;
-    // Turn pauses waiting for the user: tool approval.
+    // Turn pauses waiting for the user: tool approval (child requests route under parent session).
     if (msg.type === "tool_approval_request") {
-      const m = msg as { sessionId?: unknown; callId?: unknown; tool?: unknown };
+      const m = msg as unknown as Record<string, unknown>;
       if (typeof m.sessionId !== "string" || !m.sessionId) return false;
       const callId = typeof m.callId === "string" && m.callId ? m.callId : "approval";
-      return notifyWait(hostId, m.sessionId, callId, "approval", typeof m.tool === "string" ? m.tool : "");
+      const targetSid = resolveWaitParentSessionId(m, m.sessionId);
+      const agentName = typeof m.agentName === "string" && m.agentName.trim() ? m.agentName.trim() : undefined;
+      return notifyWait(hostId, targetSid, callId, "approval", typeof m.tool === "string" ? m.tool : "", agentName);
     }
-    // Turn pauses waiting for the user: question answers.
+    // Turn pauses waiting for the user: question answers (child requests route under parent session).
     if (msg.type === "question_request") {
-      const m = msg as { sessionId?: unknown; question?: unknown };
+      const m = msg as unknown as Record<string, unknown>;
       if (typeof m.sessionId !== "string" || !m.sessionId) return false;
       const q = m.question as { id?: unknown } | undefined;
       const qid = q && typeof q.id === "string" && q.id ? q.id : "question";
-      return notifyWait(hostId, m.sessionId, qid, "question", "");
+      const targetSid = resolveWaitParentSessionId(m, m.sessionId);
+      const agentName = typeof m.agentName === "string" && m.agentName.trim() ? m.agentName.trim() : undefined;
+      return notifyWait(hostId, targetSid, qid, "question", "", agentName);
     }
     if (msg.type === "agent_event") {
-      const ev = (msg as { sessionId?: unknown; event?: unknown }).event as
+      const m = msg as unknown as Record<string, unknown>;
+      const ev = m.event as
         | { type?: unknown; cancelled?: unknown; error?: unknown }
         | undefined;
-      const sessionId = (msg as { sessionId?: unknown }).sessionId;
+      const sessionId = m.sessionId;
       if (typeof sessionId !== "string" || !sessionId || !ev || typeof ev !== "object") return false;
+      if (isChildEnvelope(hostId, m, sessionId)) return false;
       const key = `${hostId}:${sessionId}`;
       if (ev.type === "turn_start") {
         running.set(key, "done");
@@ -473,8 +506,9 @@ export function createTurnNotify(opts: {
       return false;
     }
     if (msg.type === "session_status") {
-      const m = msg as { sessionId?: unknown; status?: unknown };
+      const m = msg as unknown as Record<string, unknown>;
       if (typeof m.sessionId !== "string" || !m.sessionId) return false;
+      if (isChildEnvelope(hostId, m, m.sessionId)) return false;
       const key = `${hostId}:${m.sessionId}`;
       if (m.status === "running") {
         running.set(key, running.get(key) ?? "done");

@@ -96,6 +96,8 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   const isTalk = () => (s.options?.mode || "").toLowerCase() === "talk";
   const isRunning = () =>
     s.status === "running" || (s.id === ctx.activeSessionId() && ctx.sessionStatus() === "running");
+  const subagentRunningCount = () => s.subagentCount?.running ?? 0;
+  const subagentNeedsYou = () => (s.subagentCount?.needsYou ?? 0) > 0;
   const tooltipText = () => {
     if (isRenaming() || menuOpen()) return undefined;
     if (isTalk() || !s.cwd) return s.title;
@@ -277,6 +279,24 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
             <span class={`truncate flex-1 min-w-0 select-none ${isUnread() ? "font-medium text-fg" : ""}`}>
               {s.title}
             </span>
+            <Show when={subagentRunningCount() > 0 && !ctx.selectionMode()}>
+              <span
+                data-session-subagents={s.id}
+                data-rc-tip={
+                  subagentNeedsYou()
+                    ? `${subagentRunningCount()} subagent${subagentRunningCount() === 1 ? "" : "s"} running · approval needed`
+                    : `${subagentRunningCount()} subagent${subagentRunningCount() === 1 ? "" : "s"} running`
+                }
+                class={`inline-flex items-center gap-0.5 rounded-inner border px-1 py-px text-2xs tabular-nums shrink-0 ${
+                  subagentNeedsYou()
+                    ? "border-border-strong bg-surface-subtle text-warning"
+                    : "border-border-subtle bg-surface-subtle text-fg-muted"
+                }`}
+              >
+                <Iconify icon="lucide:git-fork" size={10} class="shrink-0" />
+                <span>{subagentRunningCount()}</span>
+              </span>
+            </Show>
             <Show
               when={isUnread()}
               fallback={

@@ -11,6 +11,8 @@ import { partitionToolSegs } from "../utils/toolSegs";
 import type { ToolSeg } from "../utils/toolSegs";
 import { groupTitle, specialTitle } from "../utils/titles";
 import { isBlockRunning, groupToolRuns } from "../utils/blockRuns";
+import { extractSubagentSessionId } from "../utils/subagentTools";
+import { tryParseArgs } from "../utils/tools";
 import { formatDurationSecs } from "../utils/format";
 import { useToolUnitModel } from "./tool/toolUnitModel";
 import { ToolUnitHeader } from "./tool/ToolUnitHeader";
@@ -46,6 +48,14 @@ export interface TranscriptRenderCtx {
   bgOutput: () => Record<string, string>;
   /** 1s ticker while any job runs, for elapsed labels. */
   bgClock: () => number;
+  /** Live child subagents of the active session (Phase 1 multi-agent harness). */
+  subagents?: () => import("../types").SubagentInfo[];
+  /** Shared 1Hz clock while any subagent runs. */
+  subagentClock?: () => number;
+  /** Opens the Child Transcript Inspector for a specific child session. */
+  inspectSubagent?: (childSessionId: string) => void;
+  /** Stops (or kills) a running subagent from its transcript card. */
+  cancelSubagent?: (childSessionId: string, opts?: { kill?: boolean }) => Promise<boolean> | void;
   /** Optional daemon command sender for lazy CAS blob resolution (`get_blob`). */
   send?: (payload: import("../daemon-protocol").DaemonCommand) => void;
 }
@@ -117,6 +127,22 @@ function renderTurnAggregate(
   // tail; the <For> in TranscriptView slices by seal); the running turn
   // is always the newest block, which always renders.
   const running = createMemo(() => isBlockRunning(ctx.renderBlocks(), series(), ctx.sessionStatus()));
+  const hasRunningSubagent = createMemo(() => {
+    const subs = ctx.subagents?.();
+    if (!subs || subs.length === 0) return false;
+    for (const u of series().units) {
+      if (u.call?.toolName !== "invoke_subagent") continue;
+      const sid = extractSubagentSessionId(
+        tryParseArgs(u.call.toolArgs),
+        u.result?.toolResult,
+        u.result?.toolDetails,
+      );
+      if (!sid) continue;
+      const match = subs.find((s) => s.sessionId === sid);
+      if (match && (match.status === "running" || match.status === "waiting")) return true;
+    }
+    return false;
+  });
   const onlyThinking = createMemo(() => series().entries.every((e) => e.kind === "thinking") && series().units.length === 0);
   const singleThinking = createMemo(() => onlyThinking() && series().entries.length === 1);
   // Tool aggregates always auto-collapse when finished or superseded (even if
@@ -126,7 +152,11 @@ function renderTurnAggregate(
   const summary = createMemo(() => specialTitle(series().units, {
     thoughts: series().entries.filter((e) => e.kind === "thinking").length,
   }));
-  const { open, toggle } = createDisclosure(() => String(running()), running, allowAutoCollapse);
+  const { open, toggle } = createDisclosure(
+    () => `${running()}:${hasRunningSubagent()}`,
+    () => running() || hasRunningSubagent(),
+    allowAutoCollapse,
+  );
   const lastTurnId = () => series().extras.at(-1)?.id ?? series().msg.id;
   /** Live tail: the turn's latest call, or any call with live progress
    * (parallel in-flight). Only the tail spins/auto-opens; when a new

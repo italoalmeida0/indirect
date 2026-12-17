@@ -11,11 +11,13 @@ import {
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
-import { useUI, useHost, useSession, TranscriptCtx, PluginsCtx } from "./ctx";
+import { useUI, useHost, useSession, TranscriptCtx, PluginsCtx, SubagentsCtx } from "./ctx";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { Icon as Iconify } from "../components/icon";
 import { IndirectBrand } from "./components/IndirectBrand";
 import { HostCard } from "./components/HostCard";
+import { UnreadDot } from "./components/LiveIndicators";
+import { ChildTranscriptInspector } from "./components/agents/ChildTranscriptInspector";
 import { projectForDirectory } from "./paths";
 import { createMobileFlag } from "./utils/mobileFlag";
 import { useIndirectCodeDocumentScope } from "./utils/documentScope";
@@ -43,7 +45,7 @@ import { EditSkillModal } from "./modals/EditSkillModal";
 import {
   RemoteCodeProvider,
   type ComposerCtxValue, type HostCtxValue, type ModalCtxValue,
-  type SessionCtxValue, type TranscriptCtxValue, type UICtxValue,
+  type SessionCtxValue, type SubagentsCtxValue, type TranscriptCtxValue, type UICtxValue,
 } from "./ctx";
 import type { PluginScope, PluginsRouteState } from "./types";
 import { parseDaemonMessage, type DaemonMessage } from "./daemon-protocol";
@@ -53,6 +55,8 @@ import { createPushSubscription } from "./hooks/usePushSubscription";
 import { createConvert } from "./hooks/useConvert";
 import { createQueue } from "./hooks/useQueue";
 import { createBackground } from "./hooks/useBackground";
+import { createSubagents } from "./hooks/useSubagents";
+import { createChildInspector } from "./hooks/useChildInspector";
 import { createDaemonUpdate } from "./hooks/useDaemonUpdate";
 import { createModals } from "./hooks/useModals";
 import { createRelay } from "./hooks/useRelay";
@@ -109,6 +113,7 @@ function WorkspaceHeader() {
   const session = useSession();
   const transcript = useContext(TranscriptCtx);
   const plugins = useContext(PluginsCtx);
+  const subagents = useContext(SubagentsCtx);
   const shortcutLabel = isApplePlatform() ? "⌘K" : "Ctrl+K";
   const isHistory = () => Boolean(ui.historyView?.());
   const isPlugins = () => Boolean(ui.pluginsView?.());
@@ -122,6 +127,26 @@ function WorkspaceHeader() {
     : session.draftMode() ? "New conversation" : session.activeSession()?.title || "Conversation";
   const project = () => (!isHistory() && !isPlugins() ? session.currentProject?.() : null);
   const running = () => !isHistory() && !isPlugins() && !session.draftMode() && transcript?.sessionStatus?.() === "running";
+  const activeSubs = () =>
+    !isHistory() && !isPlugins() && !session.draftMode() && subagents
+      ? subagents.activeSubagents()
+      : [];
+  const subRunningCount = () =>
+    activeSubs().filter((s) => s.status === "running" || s.status === "waiting").length;
+  const subNeedsYou = () => (subagents ? subagents.needsYouCount() : 0);
+  const toggleSubagentInspector = () => {
+    if (!subagents) return;
+    if (subagents.inspector.open()) {
+      subagents.inspector.close();
+      return;
+    }
+    const list = activeSubs();
+    const target =
+      list.find((s) => s.hasPendingApproval) ??
+      list.find((s) => s.status === "running" || s.status === "waiting") ??
+      list[list.length - 1];
+    if (target) subagents.inspector.inspect(target.sessionId);
+  };
   return (
     <header class="rc-workspace-header rc-window-header shrink-0 border-b border-border bg-background">
       <div class="rc-window-content flex h-full min-w-0 items-center gap-2">
@@ -154,6 +179,43 @@ function WorkspaceHeader() {
             </span>
           </Show>
         </div>
+        <Show when={activeSubs().length > 0}>
+          <button
+            type="button"
+            data-subagents-header-pill
+            aria-expanded={subagents?.inspector.open() ?? false}
+            aria-label={
+              subRunningCount() > 0
+                ? `Subagents (${subRunningCount()} running)`
+                : `Subagents (${activeSubs().length})`
+            }
+            data-rc-tip={
+              subNeedsYou() > 0
+                ? `${subNeedsYou()} subagent permission ${subNeedsYou() === 1 ? "request" : "requests"} pending`
+                : subagents?.inspector.open()
+                  ? "Hide subagent inspector"
+                  : "Inspect subagents"
+            }
+            data-rc-tip-placement="bottom"
+            onClick={toggleSubagentInspector}
+            class={`rc-header-agent-pill inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
+              subagents?.inspector.open()
+                ? "border-border-strong bg-surface-muted text-fg"
+                : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
+            }`}
+          >
+            <Iconify icon="lucide:git-fork" size={12} class="text-accent shrink-0" />
+            <span class="tabular-nums">
+              {subRunningCount() > 0 ? subRunningCount() : activeSubs().length}
+            </span>
+            <span class="hidden sm:inline text-fg-muted font-normal">
+              {subRunningCount() > 0 ? "running" : activeSubs().length === 1 ? "subagent" : "subagents"}
+            </span>
+            <Show when={subNeedsYou() > 0}>
+              <UnreadDot size="sm" tone="warning" />
+            </Show>
+          </button>
+        </Show>
         <Show when={!ui.sidebarOpen()}>
           <div class="ml-auto flex shrink-0 items-center gap-0.5">
             <button
@@ -215,7 +277,7 @@ export function WorkspaceShell(props: { children: JSX.Element }) {
 }
 
 /** One layout in browser and installed modes; WCO only changes header insets. */
-export function WorkspaceLayout(props: { sidebar: JSX.Element; children: JSX.Element }) {
+export function WorkspaceLayout(props: { sidebar: JSX.Element; children: JSX.Element; rightPane?: JSX.Element }) {
   const ui = useUI();
   const narrowViewport = createNarrowViewportFlag();
   const overlaySidebar = () => ui.isMobile() || narrowViewport();
@@ -228,7 +290,12 @@ export function WorkspaceLayout(props: { sidebar: JSX.Element; children: JSX.Ele
         class="rc-wco-main flex-1 flex flex-col min-w-0 min-h-0 bg-background relative"
       >
         <WorkspaceHeader />
-        {props.children}
+        <div class="flex-1 flex min-h-0 min-w-0 relative">
+          <div class="flex-1 flex flex-col min-w-0 min-h-0 relative">
+            {props.children}
+          </div>
+          {props.rightPane}
+        </div>
       </main>
     </div>
   );
@@ -500,6 +567,19 @@ export default function IndirectCodePage() {
     isOpen: () => relay.wsOpen(),
     getSessionId: () => activeSessionId(),
     toast: notice.toast,
+  });
+
+  const subagents = createSubagents({
+    send: (payload) => relay.send(payload),
+    isOpen: () => relay.wsOpen(),
+    getSessionId: () => activeSessionId(),
+    toast: notice.toast,
+  });
+
+  const childInspector = createChildInspector({
+    send: (payload) => relay.send(payload),
+    isOpen: () => relay.wsOpen(),
+    getActiveSessionId: () => activeSessionId(),
   });
 
   const queue = createQueue({
@@ -825,6 +905,8 @@ export default function IndirectCodePage() {
         activeSessionId,
         isViewBlocked: isSessionViewBlocked,
       }),
+    isChildSession: (_hostId, sessionId) =>
+      subagents.isKnownChildSession(sessionId) || childInspector.inspectedSessionId() === sessionId,
     onOpenSession: (hostId, sessionId) => {
       try { window.focus(); } catch {}
       if (hostId !== hosts.activeHostId()) hosts.setActiveHostId(hostId);
@@ -1041,6 +1123,7 @@ export default function IndirectCodePage() {
     const prevSessionId = untrack(activeSessionId);
     if (prevSessionId !== id) {
       setLiveSessionAttention(null);
+      childInspector.close();
     }
     closeMenus();
     options.resetPending();
@@ -1080,6 +1163,7 @@ export default function IndirectCodePage() {
     if (voice.isActive()) voice.cancel();
     else voice.clearReveal();
     closeMenus();
+    childInspector.close();
     options.resetPendingChoice();
     options.setEffortPreviewing(false);
     transcript.resetForSession();
@@ -1159,6 +1243,11 @@ export default function IndirectCodePage() {
   function purgeSessionTrace(id: string) {
     transcript.purgeSession(id);
     background.purgeSession(id);
+    const inspected = childInspector.inspectedSessionId();
+    if (inspected && (id === activeSessionId() || subagents.subagentsOf(id).some((s) => s.sessionId === inspected))) {
+      childInspector.close();
+    }
+    subagents.purgeSession(id);
     review.purgeSessionFiles(id);
     queue.purgeQueue(id);
     invalidateWidgetSources(id);
@@ -1221,6 +1310,9 @@ export default function IndirectCodePage() {
     }
     if (settings.handleSettingsMessage(msg)) return;
     if (plugins.handleMessage(msg)) return;
+    // Intercept inspected-child session_data/session_content/agent_event/session_status
+    // BEFORE transcript.noteSessionDataRequestGuard so parent transcript never touches them.
+    if (childInspector.handleMessage(msg)) return;
     if ((msg as { type?: string }).type === "system_notice") {
       const sn = msg as { text?: unknown; message?: unknown; level?: unknown };
       const text =
@@ -1253,6 +1345,7 @@ export default function IndirectCodePage() {
             mirror.dataLayer.storeFor(msg.hostId).syncAll().catch((e) => console.warn("[rc-sync] syncAll:", e));
             if (msg.hostId === hosts.activeHostId() && activeSessionId()) {
               transcript.fetchSession(activeSessionId());
+              childInspector.resubscribe();
             }
           } else {
             syncedOnlineHosts.delete(msg.hostId);
@@ -1387,6 +1480,8 @@ export default function IndirectCodePage() {
           review.noteSessionFiles(sid, atts);
           queue.noteQueue(sid, r.queue);
           if (r.bgTasks) background.noteSessionTasks(r.bgTasks, sid);
+          const rawSubagents = (msg as any).subagents ?? (r as any).subagents;
+          if (Array.isArray(rawSubagents)) subagents.noteSessionSubagents(sid, rawSubagents);
         }
         if (sid && sid === activeSessionId()) {
           const rawAttSeq = (r as any).attentionSeq ?? (r as any).attention_seq;
@@ -1452,6 +1547,18 @@ export default function IndirectCodePage() {
       case "bg_task_registered":
       case "bg_task_finished": {
         background.noteSessionTaskEvent(msg);
+        break;
+      }
+
+      case "subagent_registered":
+      case "subagent_update":
+      case "subagent_finished": {
+        subagents.noteSubagentEvent(msg);
+        break;
+      }
+
+      case "subagent_action_result": {
+        subagents.noteActionResult(msg);
         break;
       }
 
@@ -1555,10 +1662,13 @@ export default function IndirectCodePage() {
         break;
       }
       case "tool_approval_request": {
-        transcript.noteApprovalRequest(msg);
+        if (!subagents.noteChildApprovalRequest(msg)) {
+          transcript.noteApprovalRequest(msg);
+        }
         break;
       }
       case "approval_resolved": {
+        subagents.noteApprovalResolved(msg.sessionId, msg.callId, msg.error);
         transcript.noteApprovalResolved(msg.sessionId, msg.callId, msg.error);
         break;
       }
@@ -1854,6 +1964,11 @@ export default function IndirectCodePage() {
           review.setPreviewFile(null);
           return;
         }
+        if (childInspector.open()) {
+          e.preventDefault();
+          childInspector.close();
+          return;
+        }
         if (historyView()) {
           e.preventDefault();
           setHistoryView(false);
@@ -1911,6 +2026,8 @@ export default function IndirectCodePage() {
         transcript.resetForSession();
         transcript.resetCaches();
         background.reset();
+        childInspector.close();
+        subagents.reset();
         if (switchingHosts) {
           plugins.reset();
           closePluginsDetail();
@@ -2114,6 +2231,7 @@ export default function IndirectCodePage() {
       renamingId: projects.renamingId(),
       editingMsgIdx: transcript.editingMsgIdx(),
       editingQueueId: queue.editingQueueId(),
+      childInspectorOpen: childInspector.open(),
       fullscreenWidget: hasFullscreenWidget(),
       showConfigModal: settings.showConfigModal(),
       showNewProjectModal: projects.showNewProjectModal(),
@@ -2166,6 +2284,7 @@ export default function IndirectCodePage() {
         queue.setEditingQueueId(null);
         queue.editDraft.clearAttachments();
       },
+      closeChildInspector: () => childInspector.close(),
       closeFullscreenWidget: () => {
         closeTopFullscreenWidget();
       },
@@ -2317,6 +2436,10 @@ export default function IndirectCodePage() {
       });
     },
   };
+  const subagentsValue: SubagentsCtxValue = {
+    ...subagents,
+    inspector: childInspector,
+  };
   const uiValue: UICtxValue = {
     ...notice,
     daemonUpdate,
@@ -2366,6 +2489,7 @@ export default function IndirectCodePage() {
       composer={composerValue}
       queue={queue}
       background={background}
+      subagents={subagentsValue}
       plugins={plugins}
       modal={modalValue}
       ui={uiValue}
@@ -2376,7 +2500,7 @@ export default function IndirectCodePage() {
         when={hosts.hosts().length > 0}
         fallback={<Onboarding />}
       >
-        <WorkspaceLayout sidebar={<WorkspaceSidebar />}>
+        <WorkspaceLayout sidebar={<WorkspaceSidebar />} rightPane={<ChildTranscriptInspector />}>
           <TranscriptView />
           <Composer />
         </WorkspaceLayout>

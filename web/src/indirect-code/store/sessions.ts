@@ -28,6 +28,22 @@ import {
 
 export type SessionAttentionKind = "approval" | "question" | "completed" | "error" | "cancelled" | "";
 
+export type SessionKind = "main" | "subagent" | "swarm_worker";
+
+export interface SessionSubagentCount {
+  running: number;
+  total: number;
+  needsYou: number;
+}
+
+export interface SessionSwarmSummary {
+  active: boolean;
+  working: number;
+  total: number;
+  needsYou: number;
+  stalled?: boolean;
+}
+
 /** One mirrored conversation summary (SessionSummary shape from the daemon). */
 export interface RcSession {
   id: string;
@@ -39,6 +55,14 @@ export interface RcSession {
   pinned: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Session hierarchy kind (omitted or "main" for top-level user sessions). */
+  kind?: SessionKind;
+  /** Parent session id for child/worker sessions (defensively filtered out of main list). */
+  parentSessionId?: string;
+  /** Live rollup of child subagents on a parent session. */
+  subagentCount?: SessionSubagentCount;
+  /** Live rollup of an active swarm on a coordinator session. */
+  swarmSummary?: SessionSwarmSummary;
   /** Start time of the most recent turn (live-session ordering); 0/absent
    * on sessions that never ran a turn — callers fall back to updatedAt. */
   lastTurnStartedAt?: number;
@@ -271,6 +295,48 @@ interface RawSessionRow {
   approvalMode?: string;
   sessionGrants?: unknown;
   session_grants?: unknown;
+  kind?: string;
+  sessionKind?: string;
+  session_kind?: string;
+  parentSessionId?: string;
+  parent_session_id?: string;
+  subagentCount?: unknown;
+  subagent_count?: unknown;
+  swarmSummary?: unknown;
+  swarm_summary?: unknown;
+}
+
+function normalizeSessionKind(raw: unknown): SessionKind | undefined {
+  if (raw === "main" || raw === "subagent" || raw === "swarm_worker") return raw;
+  return undefined;
+}
+
+function normalizeSubagentCount(raw: unknown): SessionSubagentCount | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const running = typeof r.running === "number" && Number.isFinite(r.running) ? Math.max(0, Math.floor(r.running)) : 0;
+  const total = typeof r.total === "number" && Number.isFinite(r.total) ? Math.max(0, Math.floor(r.total)) : running;
+  const rawNeeds = r.needsYou ?? r.needs_you;
+  const needsYou = typeof rawNeeds === "number" && Number.isFinite(rawNeeds) ? Math.max(0, Math.floor(rawNeeds)) : 0;
+  return { running, total, needsYou };
+}
+
+function normalizeSwarmSummary(raw: unknown): SessionSwarmSummary | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const active = Boolean(r.active);
+  const working = typeof r.working === "number" && Number.isFinite(r.working) ? Math.max(0, Math.floor(r.working)) : 0;
+  const total = typeof r.total === "number" && Number.isFinite(r.total) ? Math.max(0, Math.floor(r.total)) : working;
+  const rawNeeds = r.needsYou ?? r.needs_you;
+  const needsYou = typeof rawNeeds === "number" && Number.isFinite(rawNeeds) ? Math.max(0, Math.floor(rawNeeds)) : 0;
+  const stalled = typeof r.stalled === "boolean" ? r.stalled : undefined;
+  return {
+    active,
+    working,
+    total,
+    needsYou,
+    ...(stalled !== undefined ? { stalled } : {}),
+  };
 }
 
 export function normalizeAttentionKind(k: unknown): Exclude<SessionAttentionKind, ""> | undefined {
@@ -316,6 +382,21 @@ export function normalizeSession(r: RawSessionRow, hostId: string): RcSession {
     } : undefined,
     skills: normalizeSessionSkills(r.skills),
     approvalMode: r.approvalMode === "yolo" ? "yolo" : r.approvalMode === "ask" ? "ask" : undefined,
+    ...(() => {
+      const kind = normalizeSessionKind(r.kind ?? r.sessionKind ?? r.session_kind);
+      const parentSessionId =
+        typeof (r.parentSessionId ?? r.parent_session_id) === "string" && (r.parentSessionId ?? r.parent_session_id)!.trim()
+          ? String(r.parentSessionId ?? r.parent_session_id).trim()
+          : undefined;
+      const subagentCount = normalizeSubagentCount(r.subagentCount ?? r.subagent_count);
+      const swarmSummary = normalizeSwarmSummary(r.swarmSummary ?? r.swarm_summary);
+      return {
+        ...(kind ? { kind } : {}),
+        ...(parentSessionId ? { parentSessionId } : {}),
+        ...(subagentCount ? { subagentCount } : {}),
+        ...(swarmSummary ? { swarmSummary } : {}),
+      };
+    })(),
     ...(() => {
       const rawGrants = r.sessionGrants ?? r.session_grants;
       return Array.isArray(rawGrants) ? { sessionGrants: normalizePermissionRules(rawGrants) } : {};

@@ -1443,6 +1443,65 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         ...(stat ? { stat } : {}),
       };
     }
+    case "invoke_subagent": {
+      const role = String(args.role || details?.role || "").replace(/\s+/g, " ").trim();
+      const agent = String(args.agent || details?.agent || "").replace(/\s+/g, " ").trim();
+      const target = role || agent || "subagent";
+      const stat =
+        u.result?.isError
+          ? "Failed"
+          : agent && agent.toLowerCase() !== target.toLowerCase()
+            ? agent
+            : undefined;
+      return {
+        icon: "lucide:git-fork",
+        verb: u.result ? "Delegated" : "Delegating",
+        target: target.length > 80 ? target.slice(0, 80) + "…" : target,
+        ...(stat ? { stat } : {}),
+      };
+    }
+    case "send_message": {
+      const target = String(
+        details?.role || args.role || args.sessionId || args.session_id || "subagent",
+      ).replace(/\s+/g, " ").trim();
+      return {
+        icon: "lucide:send",
+        verb: u.result ? "Messaged" : "Messaging",
+        target: target.length > 80 ? target.slice(0, 80) + "…" : target,
+        ...(u.result?.isError ? { stat: "Failed" } : {}),
+      };
+    }
+    case "await_subagents": {
+      const ids = Array.isArray(args.sessionIds)
+        ? args.sessionIds
+        : Array.isArray(args.session_ids)
+          ? args.session_ids
+          : [];
+      const waitFor = String(args.waitFor || args.wait_for || "all").toLowerCase();
+      const target =
+        ids.length === 1
+          ? "1 subagent"
+          : ids.length > 1
+            ? `${ids.length} subagents (${waitFor})`
+            : waitFor === "any"
+              ? "any subagent"
+              : "all subagents";
+      return {
+        icon: "lucide:clock",
+        verb: u.result ? "Awaited" : "Awaiting",
+        target,
+        ...(u.result?.isError ? { stat: "Failed" } : {}),
+      };
+    }
+    case "manage_subagents": {
+      const action = String(args.action || details?.action || "status").replace(/_/g, " ").trim();
+      return {
+        icon: "lucide:waypoints",
+        verb: u.result ? "Managed" : "Managing",
+        target: action ? `subagents · ${action}` : "subagents",
+        ...(u.result?.isError ? { stat: "Failed" } : {}),
+      };
+    }
     default: {
       // Result without its call (a late or replayed tool_result): label it as
       // a result and let the body carry the text. The target repeats the

@@ -18,6 +18,8 @@ import type { Notice } from "./hooks/useNotice";
 import type { TurnNotify } from "./hooks/useTurnNotify";
 import type { PushSubscription } from "./hooks/usePushSubscription";
 import type { PluginsDomain } from "./hooks/usePlugins";
+import type { Subagents } from "./hooks/useSubagents";
+import type { ChildInspector } from "./hooks/useChildInspector";
 import { contextDisplay, type GatewayModel } from "./context";
 
 /** Solid contexts for Remote Code — replace the god-object
@@ -152,6 +154,10 @@ function defineCtx<T>() {
   return [Ctx, use] as const;
 }
 
+export interface SubagentsCtxValue extends Subagents {
+  inspector: ChildInspector;
+}
+
 export const [HostCtx, useHost] = defineCtx<HostCtxValue>();
 export const [SessionCtx, useSession] = defineCtx<SessionCtxValue>();
 export const [TranscriptCtx, useTranscriptCtx] = defineCtx<TranscriptCtxValue>();
@@ -159,6 +165,7 @@ export const [TurnChangesCtx, useTurnChanges] = defineCtx<ReturnType<typeof impo
 export const [ComposerCtx, useComposerCtx] = defineCtx<ComposerCtxValue>();
 export const [QueueCtx, useQueue] = defineCtx<Queue>();
 export const [BackgroundCtx, useBackground] = defineCtx<Background>();
+export const [SubagentsCtx, useSubagents] = defineCtx<SubagentsCtxValue>();
 export const [PluginsCtx, usePluginsCtx] = defineCtx<PluginsDomain>();
 export const [ModalCtx, useModal] = defineCtx<ModalCtxValue>();
 export const [UICtx, useUI] = defineCtx<UICtxValue>();
@@ -171,6 +178,7 @@ export interface RemoteCodeProviderValue {
   composer: ComposerCtxValue;
   queue: Queue;
   background: Background;
+  subagents?: SubagentsCtxValue;
   plugins?: PluginsDomain;
   modal: ModalCtxValue;
   ui: UICtxValue;
@@ -186,11 +194,13 @@ export function RemoteCodeProvider(props: RemoteCodeProviderValue & { children: 
             <ComposerCtx.Provider value={props.composer}>
               <QueueCtx.Provider value={props.queue}>
                 <BackgroundCtx.Provider value={props.background}>
-                  <PluginsCtx.Provider value={props.plugins as PluginsDomain}>
-                    <ModalCtx.Provider value={props.modal}>
-                      <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
-                    </ModalCtx.Provider>
-                  </PluginsCtx.Provider>
+                  <SubagentsCtx.Provider value={props.subagents as SubagentsCtxValue}>
+                    <PluginsCtx.Provider value={props.plugins as PluginsDomain}>
+                      <ModalCtx.Provider value={props.modal}>
+                        <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
+                      </ModalCtx.Provider>
+                    </PluginsCtx.Provider>
+                  </SubagentsCtx.Provider>
                 </BackgroundCtx.Provider>
               </QueueCtx.Provider>
             </ComposerCtx.Provider>
