@@ -87,6 +87,10 @@ export interface SkillEditTarget {
   stem?: string;
 }
 
+export type McpModalTarget =
+  | { mode: "create" }
+  | { mode: "edit"; server: McpServerSummary };
+
 export interface SkillActionOutcome {
   ok: boolean;
   name?: string;
@@ -733,8 +737,14 @@ export function createPlugins(opts: {
   const logoFailed = new Set<string>();
   const logoReqMap = new Map<string, string>();
 
-  // Edit existing standalone MCP server modal state
-  const [editingMcpServer, setEditingMcpServer] = createSignal<McpServerSummary | null>(null);
+  // Install plugin modal state
+  const [showInstallPluginModal, setShowInstallPluginModal] = createSignal(false);
+  // Create / edit standalone MCP server modal state
+  const [mcpModal, setMcpModal] = createSignal<McpModalTarget | null>(null);
+  const editingMcpServer = (): McpServerSummary | null => {
+    const target = mcpModal();
+    return target?.mode === "edit" ? target.server : null;
+  };
   // Create / edit / duplicate / fix custom skill modal state
   const [editingSkill, setEditingSkill] = createSignal<SkillEditTarget | null>(null);
 
@@ -2293,7 +2303,8 @@ export function createPlugins(opts: {
       setSkillDetailLoading({});
       setSkillDetailErrors({});
       setLogoDataUrls({});
-      setEditingMcpServer(null);
+      setShowInstallPluginModal(false);
+      setMcpModal(null);
       setEditingSkill(null);
     });
   }
@@ -2450,9 +2461,14 @@ export function createPlugins(opts: {
     startMcpOAuth,
     cancelMcpOAuth: clearOAuthState,
     signOutMcpOAuth,
+    showInstallPluginModal,
+    openInstallPluginModal: () => setShowInstallPluginModal(true),
+    closeInstallPluginModal: () => setShowInstallPluginModal(false),
+    mcpModal,
     editingMcpServer,
-    openEditMcpModal: (srv: McpServerSummary) => setEditingMcpServer(srv),
-    closeEditMcpModal: () => setEditingMcpServer(null),
+    openAddMcpModal: () => setMcpModal({ mode: "create" }),
+    openEditMcpModal: (srv: McpServerSummary) => setMcpModal({ mode: "edit", server: srv }),
+    closeEditMcpModal: () => setMcpModal(null),
     editingSkill,
     openEditSkillModal: (target: SkillEditTarget) => setEditingSkill(target),
     closeEditSkillModal: () => setEditingSkill(null),

@@ -1,10 +1,15 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { InventorySearch, InventoryStatus } from "./Inventory";
-import { Alert, EmptyState, Switch } from "../../../ds/components/controls";
+import {
+  ActiveFilterChip,
+  FilterMenuButton,
+  InventorySearch,
+  InventoryStatus,
+  RowConfirmDelete,
+} from "./Inventory";
+import { EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
-import { ConfirmButton } from "../../../ds/components/overlay";
-import { SegmentedControl } from "../../../ds/components/segmented";
+import { MenuItem, MenuLabel } from "../../../ds/components/menu";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession, useUI } from "../../ctx";
 import { RadialSpokeSpinner } from "../LiveIndicators";
@@ -12,6 +17,7 @@ import type { McpServerSummary, PluginScope, Project } from "../../types";
 import {
   findParentPlugin,
   findProjectForWorkspace,
+  formatCompactError,
   mcpStatusMeta,
   normalizeWorkspacePath,
   workspaceDisplayName,
@@ -27,6 +33,17 @@ interface UntrustedMcpWorkspace {
   label: string;
   needsReapproval: boolean;
   serverCount: number;
+}
+
+const STATUS_FILTER_OPTIONS: ReadonlyArray<{ value: McpStatusFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "connected", label: "Connected" },
+  { value: "needs_action", label: "Needs action" },
+  { value: "disabled", label: "Disabled" },
+];
+
+function statusFilterLabel(status: McpStatusFilter): string {
+  return STATUS_FILTER_OPTIONS.find((o) => o.value === status)?.label ?? "All";
 }
 
 function isNeedsAction(m: McpServerSummary): boolean {
@@ -59,6 +76,12 @@ function McpServerRow(props: {
     props.server.scope === "workspace" && props.server.workspacePath
       ? workspaceDisplayName(s.projects?.() ?? [], props.server.workspacePath, props.server.projectId)
       : "";
+  const parentDisplayName = () =>
+    parentPlugin()?.displayName || props.server.pluginName || props.server.pluginDir || "";
+  const compactError = () =>
+    props.server.status === "error" && props.server.lastError
+      ? formatCompactError(props.server.lastError)
+      : "";
   const toggleBlockedReason = () => {
     if (parentDisabled()) return "Enable parent plugin first";
     if (props.server.status === "trust_required") return "Trust workspace first";
@@ -66,103 +89,131 @@ function McpServerRow(props: {
     if (props.server.status === "setup_needed") return "Configure required variables first";
     return "";
   };
+  const detailTip = () => {
+    if (props.server.transport === "streamable-http") {
+      return props.server.urlHost || undefined;
+    }
+    return props.server.commandSummary || undefined;
+  };
+  const subtitleParts = createMemo(() => {
+    const parts: string[] = [];
+    parts.push(props.server.transport === "streamable-http" ? "HTTP" : "stdio");
+    if (props.server.transport === "streamable-http" && props.server.urlHost) {
+      parts.push(props.server.urlHost);
+    }
+    if (props.server.status === "connected" || props.server.toolCount > 0) {
+      parts.push(`${props.server.toolCount} ${props.server.toolCount === 1 ? "tool" : "tools"}`);
+    }
+    if (props.server.resourceCount > 0) {
+      parts.push(
+        `${props.server.resourceCount} ${props.server.resourceCount === 1 ? "resource" : "resources"}`,
+      );
+    }
+    return parts.join(" · ");
+  });
 
   return (
     <div
       data-mcp-row={props.server.id}
-      class="rc-inventory-row flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3.5 hover:bg-surface-subtle transition-colors"
+      class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
     >
       {/* Main clickable metadata area */}
-      <div class="relative min-w-0 flex-[1_1_19rem] space-y-1.5">
-        <div class="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0">
-          <button
-            type="button"
-            role="button"
-            onClick={props.onInspect}
-            class="font-mono text-xs font-medium text-fg [overflow-wrap:anywhere] text-left cursor-pointer after:absolute after:inset-0"
-          >
-            {props.server.name}
-          </button>
+      <div class="relative flex min-w-0 flex-1 items-start gap-3">
+        <span class="mt-0.5 shrink-0 text-fg-muted" aria-hidden="true">
           <Show
-            when={props.server.status !== "initializing"}
-            fallback={
-              <span class="inline-flex items-center text-2xs text-info">
-                <RadialSpokeSpinner size={10} class="text-info mr-1" />
-                <span>Connecting</span>
-              </span>
-            }
+            when={props.server.transport === "streamable-http"}
+            fallback={<Iconify icon="lucide:terminal" size={15} />}
           >
-            <span class="inline-flex" data-rc-tip={badge().tip}>
-              <InventoryStatus tone={badge().tone}>
-                {badge().label}
-              </InventoryStatus>
-            </span>
+            <Iconify icon="lucide:globe" size={15} />
           </Show>
-          <span class="inline-flex items-center gap-1 text-2xs text-fg-muted">
-            <Show
-              when={props.server.transport === "streamable-http"}
-              fallback={<Iconify icon="lucide:terminal" size={10} class="shrink-0" />}
-            >
-              <Iconify icon="lucide:globe" size={10} class="shrink-0" />
-            </Show>
-            <span>{props.server.transport === "streamable-http" ? "HTTP" : "stdio"}</span>
-          </span>
-          <Show when={props.server.scope === "workspace"}>
-            <span class="min-w-0 text-2xs text-fg-muted [overflow-wrap:anywhere]">
-              {wsLabel() ? `Workspace · ${wsLabel()}` : "Workspace"}
-            </span>
-          </Show>
-          <Show when={props.server.scope === "plugin" && (props.server.pluginName || props.server.pluginDir)}>
+        </span>
+
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                props.onOpenParentPlugin?.();
-              }}
-              class="relative inline-flex items-center gap-1 text-2xs text-fg-secondary hover:text-accent transition-colors cursor-pointer"
-              data-rc-tip="Open parent plugin"
+              onClick={props.onInspect}
+              class="font-mono text-xs font-medium text-fg truncate text-left cursor-pointer after:absolute after:inset-0"
             >
-              <Iconify icon="lucide:puzzle" size={10} class="shrink-0 text-fg-muted" />
-              <span class="truncate max-w-36">
-                {parentPlugin()?.displayName || props.server.pluginName || props.server.pluginDir}
-              </span>
+              {props.server.name}
             </button>
-          </Show>
-        </div>
-
-        <div class="flex items-center gap-2 flex-wrap text-2xs text-fg-muted min-w-0">
-          <Show when={props.server.urlHost || props.server.commandSummary}>
-            <span class="font-mono truncate max-w-full sm:max-w-md" data-rc-tip={props.server.urlHost || props.server.commandSummary}>
-              {props.server.urlHost || props.server.commandSummary}
-            </span>
-          </Show>
-          <Show when={props.server.status === "connected" || props.server.toolCount > 0}>
-            <span class="text-fg-secondary tabular-nums shrink-0">
-              {props.server.toolCount} {props.server.toolCount === 1 ? "tool" : "tools"}
-              <Show when={props.server.toolCount > 0}>
-                <span class="text-fg-muted">
-                  {" "}({props.server.eagerToolCount} eager · {props.server.lazyToolCount} lazy)
+            <Show
+              when={props.server.status !== "initializing"}
+              fallback={
+                <span class="inline-flex items-center text-2xs text-info">
+                  <RadialSpokeSpinner size={10} class="text-info mr-1" />
+                  <span>Connecting</span>
                 </span>
-              </Show>
-            </span>
-          </Show>
-          <Show when={props.server.resourceCount > 0}>
-            <span class="text-fg-muted tabular-nums shrink-0">
-              · {props.server.resourceCount}{" "}
-              {props.server.resourceCount === 1 ? "resource" : "resources"}
-            </span>
+              }
+            >
+              <span class="relative z-[1] inline-flex" data-rc-tip={badge().tip}>
+                <InventoryStatus tone={badge().tone}>{badge().label}</InventoryStatus>
+              </span>
+            </Show>
+            <Show when={props.server.scope === "workspace"}>
+              <span
+                class="relative z-[1] text-2xs text-fg-muted"
+                data-rc-tip={props.server.workspacePath || wsLabel() || undefined}
+              >
+                Workspace
+              </span>
+            </Show>
+          </div>
+
+          <Show
+            when={compactError()}
+            fallback={
+              <div class="mt-0.5 flex items-center gap-1.5 min-w-0 text-2xs text-fg-muted">
+                <span class="truncate tabular-nums" data-rc-tip={detailTip()}>
+                  {subtitleParts()}
+                </span>
+                <Show when={props.server.scope === "plugin" && parentDisplayName()}>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onOpenParentPlugin?.();
+                    }}
+                    class="relative z-[1] truncate text-fg-secondary hover:text-accent transition-colors cursor-pointer"
+                    data-rc-tip="Open parent plugin"
+                  >
+                    {parentDisplayName()}
+                  </button>
+                </Show>
+              </div>
+            }
+          >
+            {(errMsg) => (
+              <div class="mt-0.5 flex items-center gap-1.5 min-w-0">
+                <Show when={props.server.scope === "plugin" && parentDisplayName()}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onOpenParentPlugin?.();
+                    }}
+                    class="relative z-[1] shrink-0 text-2xs text-fg-secondary hover:text-accent transition-colors cursor-pointer"
+                    data-rc-tip="Open parent plugin"
+                  >
+                    {parentDisplayName()}
+                  </button>
+                  <span class="text-2xs text-fg-muted shrink-0" aria-hidden="true">·</span>
+                </Show>
+                <p
+                  class="relative z-[1] min-w-0 truncate text-xs text-danger"
+                  data-rc-tip={props.server.lastError}
+                >
+                  {errMsg()}
+                </p>
+              </div>
+            )}
           </Show>
         </div>
-
-        <Show when={props.server.status === "error" && props.server.lastError}>
-          <p class="text-xs text-danger [overflow-wrap:anywhere] font-mono">
-            {props.server.lastError}
-          </p>
-        </Show>
       </div>
 
-      {/* Inline quick actions */}
-      <div class="rc-inventory-actions ml-auto flex min-w-0 items-center justify-end gap-1 flex-wrap">
+      {/* Aligned right action rail */}
+      <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
         <Show when={props.server.status === "auth_needed"}>
           <Button
             variant="primary"
@@ -174,7 +225,7 @@ function McpServerRow(props: {
               void p.startMcpOAuth(props.server.id);
             }}
           >
-            <Iconify icon="lucide:log-in" size={13} />
+            <Iconify icon="lucide:log-in" size={12} />
             <span>Authenticate</span>
           </Button>
         </Show>
@@ -192,7 +243,6 @@ function McpServerRow(props: {
               }
             }}
           >
-            <Iconify icon="lucide:sliders-horizontal" size={13} />
             <span>Configure</span>
           </Button>
         </Show>
@@ -234,16 +284,16 @@ function McpServerRow(props: {
             disabled={!props.hostOnline()}
             onClick={() => p.openEditMcpModal(props.server)}
             class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-            data-rc-tip="Edit server configuration"
+            data-rc-tip="Edit server"
             aria-label={`Edit ${props.server.name}`}
           >
             <Iconify icon="lucide:pencil" size={13} />
           </button>
-          <ConfirmButton
-            label="Remove"
+          <RowConfirmDelete
+            ariaLabel={`Remove ${props.server.name}`}
+            tip="Remove server"
             question={`Remove ${props.server.name}?`}
             confirmLabel="Remove"
-            size="xs"
             disabled={!props.hostOnline()}
             onConfirm={() =>
               p.removeMcpServer({
@@ -293,11 +343,11 @@ export function McpServersTab(props: {
   const ui = useUI();
 
   const [query, setQuery] = createSignal("");
-  const [statusFilter, setStatusFilter] = createSignal<McpStatusFilter>(props.reviewIssues ? "needs_action" : "all");
+  const [statusFilter, setStatusFilter] = createSignal<McpStatusFilter>(
+    props.reviewIssues ? "needs_action" : "all",
+  );
   const [trustBusyByKey, setTrustBusyByKey] = createSignal<Record<string, boolean>>({});
 
-  // Reachable Workspace Trust banner per untrusted/reapproval workspace whenever
-  // any workspace MCP server needs trust (even when zero workspace plugins exist).
   const untrustedWorkspaces = createMemo<UntrustedMcpWorkspace[]>(() => {
     const projs = s.projects?.() ?? [];
     const byKey = new Map<string, UntrustedMcpWorkspace>();
@@ -371,9 +421,8 @@ export function McpServersTab(props: {
   );
 
   const inspectServer = (srv: McpServerSummary) => {
-    ui.setPluginsRoute((prev) => ({
+    ui.setPluginsRoute(() => ({
       tab: "mcps",
-      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       mcpServerId: srv.id,
     }));
   };
@@ -387,7 +436,6 @@ export function McpServersTab(props: {
       resolvedScope === "workspace" ? match?.workspacePath ?? srv.workspacePath : undefined;
     ui.setPluginsRoute((prev) => ({
       tab: prev.tab,
-      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: srv.pluginDir,
       pluginScope: resolvedScope,
       pluginWorkspacePath: resolvedWorkspacePath,
@@ -395,62 +443,73 @@ export function McpServersTab(props: {
     }));
   };
 
+  const activeFilterCount = () => (statusFilter() !== "all" ? 1 : 0);
+
   return (
     <div class="space-y-4">
       <InventorySearch
-        label="Filter MCP servers"
-        placeholder="Filter MCP servers…"
-        clearLabel="Clear MCP filter"
+        label="Search MCP"
+        placeholder="Search MCP…"
+        clearLabel="Clear MCP search"
         value={query()}
         onChange={setQuery}
+        chips={
+          <Show when={statusFilter() !== "all"}>
+            <ActiveFilterChip
+              label={`Status: ${statusFilterLabel(statusFilter())}`}
+              onRemove={() => setStatusFilter("all")}
+            />
+          </Show>
+        }
       >
-        <SegmentedControl
-          size="sm"
-          label="Filter MCP servers by status"
-          value={statusFilter()}
-          onChange={setStatusFilter}
-          options={[
-            { value: "all" as const, label: "All" },
-            { value: "connected" as const, label: "Connected" },
-            { value: "needs_action" as const, label: "Needs action" },
-            { value: "disabled" as const, label: "Disabled" },
-          ]}
-        />
+        <FilterMenuButton label="Filter MCP servers" activeCount={activeFilterCount()}>
+          <MenuLabel>Status</MenuLabel>
+          <For each={STATUS_FILTER_OPTIONS}>
+            {(opt, idx) => (
+              <MenuItem
+                index={idx()}
+                checked={statusFilter() === opt.value}
+                onSelect={() => setStatusFilter(opt.value)}
+              >
+                {opt.label}
+              </MenuItem>
+            )}
+          </For>
+        </FilterMenuButton>
       </InventorySearch>
 
-      {/* Per-workspace Trust banners for restricted / re-approval MCP configs */}
+      {/* Quiet hairline notice bar for untrusted workspaces (full path in tooltip only) */}
       <Show when={untrustedWorkspaces().length > 0}>
         <div class="space-y-2">
           <For each={untrustedWorkspaces()}>
             {(ws) => (
-              <Alert
-                tone="warning"
-                title={
-                  ws.needsReapproval
-                    ? `Workspace files changed: ${ws.label}`
-                    : `Workspace MCP servers restricted: ${ws.label}`
-                }
-                action={
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    loading={Boolean(trustBusyByKey()[ws.key])}
-                    disabled={!props.hostOnline()}
-                    onClick={() => void handleTrustWorkspace(ws)}
-                  >
-                    {ws.needsReapproval ? "Re-approve" : "Trust folder"}
-                  </Button>
-                }
+              <div
+                data-untrusted-workspace={ws.workspacePath || ws.key}
+                class="rounded-xl border border-border-subtle bg-surface-subtle/50 px-3.5 py-2.5 flex items-center justify-between gap-3"
               >
-                <div class="space-y-0.5 text-xs">
-                  <p>
-                    {ws.serverCount} workspace MCP {ws.serverCount === 1 ? "server stays" : "servers stay"} disabled until you trust this folder.
-                  </p>
-                  <Show when={ws.workspacePath}>
-                      <p class="font-mono text-2xs text-fg-secondary [overflow-wrap:anywhere]">{ws.workspacePath}</p>
-                  </Show>
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                  <span
+                    class="min-w-0 truncate text-xs text-fg-secondary"
+                    data-rc-tip={ws.workspacePath || undefined}
+                  >
+                    <span class="font-medium text-fg">{ws.label}</span>
+                    {ws.needsReapproval
+                      ? ` changed — ${ws.serverCount} workspace ${ws.serverCount === 1 ? "server" : "servers"} paused`
+                      : ` isn't trusted — ${ws.serverCount} workspace ${ws.serverCount === 1 ? "server" : "servers"} paused`}
+                  </span>
                 </div>
-              </Alert>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  loading={Boolean(trustBusyByKey()[ws.key])}
+                  disabled={!props.hostOnline()}
+                  onClick={() => void handleTrustWorkspace(ws)}
+                  class="shrink-0"
+                >
+                  {ws.needsReapproval ? "Re-approve" : "Trust folder"}
+                </Button>
+              </div>
             )}
           </For>
         </div>
@@ -466,16 +525,27 @@ export function McpServersTab(props: {
                 query().trim()
                   ? `No MCP servers match '${query().trim()}'`
                   : statusFilter() !== "all"
-                    ? "No MCP servers in this status"
+                    ? `No ${statusFilterLabel(statusFilter()).toLowerCase()} servers`
                     : "No MCP servers configured"
               }
               hint={
                 query().trim() || statusFilter() !== "all"
-                  ? "Try clearing your search or selecting another status filter."
+                  ? "Try clearing your search or status filter."
                   : "Add a standalone stdio or Streamable HTTP server, or enable a plugin that provides MCP servers."
               }
               action={
-                !query().trim() && statusFilter() === "all" ? (
+                query().trim() || statusFilter() !== "all" ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setQuery("");
+                      setStatusFilter("all");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                ) : (
                   <Button
                     variant="primary"
                     size="sm"
@@ -485,23 +555,23 @@ export function McpServersTab(props: {
                     <Iconify icon="lucide:plus" size={14} />
                     <span>Add MCP server</span>
                   </Button>
-                ) : undefined
+                )
               }
             />
           </div>
         }
       >
         <div class="space-y-5">
-          {/* Group 1: Configured (Standalone) */}
+          {/* Group 1: Servers */}
           <Show when={standaloneServers().length > 0}>
             <section class="space-y-2">
               <div class="flex items-center justify-between gap-2 px-0.5">
-                <h3 class="text-xs font-medium text-fg">Configured (Standalone)</h3>
+                <h3 class="text-xs font-medium text-fg-secondary">Servers</h3>
                 <span class="text-2xs text-fg-muted tabular-nums">
                   {standaloneServers().length}
                 </span>
               </div>
-              <div class="rounded-panel border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
                 <For each={standaloneServers()}>
                   {(srv) => (
                     <McpServerRow
@@ -519,12 +589,12 @@ export function McpServersTab(props: {
           <Show when={pluginServers().length > 0}>
             <section class="space-y-2">
               <div class="flex items-center justify-between gap-2 px-0.5">
-                <h3 class="text-xs font-medium text-fg">From plugins</h3>
+                <h3 class="text-xs font-medium text-fg-secondary">From plugins</h3>
                 <span class="text-2xs text-fg-muted tabular-nums">
                   {pluginServers().length}
                 </span>
               </div>
-              <div class="rounded-panel border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
                 <For each={pluginServers()}>
                   {(srv) => (
                     <McpServerRow

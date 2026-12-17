@@ -132,3 +132,119 @@ export function findParentPlugin(
     plugins.find((pl) => pl.dir === srv.pluginDir && !pl.workspacePath)
   );
 }
+
+function extractUrlHost(raw: string): string | null {
+  const quoted = raw.match(/https?:\/\/([^/"'\s:]+(?::\d+)?)/i);
+  if (quoted?.[1]) return quoted[1];
+  return null;
+}
+
+/**
+ * Turn raw Go transport / MCP error chains into a calm, readable 1-line summary.
+ * Full raw text stays available in tooltips and the Diagnostics tab.
+ */
+export function formatCompactError(raw?: string): string {
+  const text = (raw || "").trim().replace(/\s+/g, " ");
+  if (!text) return "";
+
+  const host = extractUrlHost(text);
+
+  // DNS lookup failure
+  const dnsMatch = text.match(/lookup\s+([^\s:]+):\s*(no such host|server misbehaving|temporary failure)/i);
+  if (dnsMatch?.[1]) {
+    return `Cannot reach ${dnsMatch[1]} — host not found`;
+  }
+
+  // Connection refused
+  if (/connection refused|actively refused/i.test(text)) {
+    return host ? `Cannot connect to ${host} — connection refused` : "Connection refused";
+  }
+
+  // Timeout
+  if (/context deadline exceeded|i\/o timeout|timed?\s*out/i.test(text)) {
+    return host ? `Timed out connecting to ${host}` : "Connection timed out";
+  }
+
+  // TLS / certificate
+  if (/\bx509:|tls:|certificate/i.test(text)) {
+    return host ? `TLS error connecting to ${host}` : "TLS certificate error";
+  }
+
+  // Missing executable
+  const execMatch = text.match(/exec:\s*"([^"]+)":\s*(?:executable file not found|file does not exist)/i);
+  if (execMatch?.[1]) {
+    return `Command "${execMatch[1]}" not found`;
+  }
+
+  // HTTP status codes
+  const statusMatch = text.match(/\b(?:http|status)\s*(?:code\s*)?([45]\d{2})\b/i);
+  if (statusMatch?.[1]) {
+    const code = Number(statusMatch[1]);
+    if (code === 401) return "Authentication failed (401)";
+    if (code === 403) return "Access denied (403)";
+    if (code === 404) return host ? `Endpoint not found on ${host} (404)` : "Endpoint not found (404)";
+    if (code === 429) return "Rate limited by server (429)";
+    if (code >= 500) return `Server returned HTTP ${code}`;
+  }
+
+  // Unexpected EOF / process exit
+  if (/\bunexpected eof\b|\beof\b/i.test(text)) {
+    return "Server closed the connection unexpectedly";
+  }
+
+  // Strip repetitive Go transport prefixes
+  let cleaned = text
+    .replace(/^(?:mcp\s+(?:http|stdio)\s+[a-z_-]+:\s*)+/i, "")
+    .replace(/^(?:(?:Post|Get|Put|Delete|Head)\s+"[^"]+":\s*)+/i, "")
+    .replace(/^(?:dial\s+tcp(?:\s+[^:]+)?:\s*)+/i, "")
+    .trim();
+
+  if (!cleaned) cleaned = text;
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+/**
+ * Strip redundant file/path prefixes from QuickJS skill load errors into a crisp 1-line summary.
+ * Example: "skill broken_demo.js: skills/broken_demo.js: at skills/broken_demo.js:5:1: unexpected token"
+ * -> "Line 5:1 · unexpected token"
+ */
+export function formatCompactSkillError(raw?: string, file?: string): string {
+  const text = (raw || "").trim().replace(/\s+/g, " ");
+  if (!text) return "Failed to load skill module";
+
+  const baseName = (file || "").replace(/^.*[\\/]/, "");
+  let lineCol = "";
+  const locMatch = text.match(/(?:\.js|\.mjs):(\d+):(\d+)/i) ?? text.match(/\bline\s+(\d+)(?::(\d+))?/i);
+  if (locMatch?.[1]) {
+    lineCol = locMatch[2] ? `Line ${locMatch[1]}:${locMatch[2]}` : `Line ${locMatch[1]}`;
+  }
+
+  let cleaned = text
+    .replace(/^(?:skill\s+[^\s:]+:\s*)+/i, "")
+    .replace(/^(?:(?:at\s+)?(?:skills\/)?[^\s:]+\.m?js(?::\d+(?::\d+)?)?:?\s*)+/gi, "")
+    .replace(/\s+at\s+(?:skills\/)?[^\s)]+\.m?js(?::\d+(?::\d+)?)?/gi, "")
+    .replace(/\((?:skills\/)?[^\s)]+\.m?js(?::\d+(?::\d+)?)?\)/gi, "")
+    .replace(/^(?:SyntaxError|ReferenceError|TypeError|Error):\s*/i, "")
+    .replace(/^[:\s-]+/, "")
+    .trim();
+
+  if (baseName) {
+    const escaped = baseName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    cleaned = cleaned.replace(new RegExp(`^(?:skills\\/)?${escaped}(?::\\d+(?::\\d+)?)?:?\\s*`, "i"), "").trim();
+  }
+
+  if (!cleaned) cleaned = text;
+  if (lineCol) {
+    return `${lineCol} · ${cleaned}`;
+  }
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function formatPluginCounts(counts: PluginSummary["counts"]): string {
+  const parts: string[] = [];
+  if (counts.mcps > 0) parts.push(`${counts.mcps} MCP`);
+  if (counts.skills > 0) parts.push(`${counts.skills} ${counts.skills === 1 ? "skill" : "skills"}`);
+  if (counts.rules > 0) parts.push(`${counts.rules} ${counts.rules === 1 ? "rule" : "rules"}`);
+  if (counts.hooks > 0) parts.push(`${counts.hooks} ${counts.hooks === 1 ? "hook" : "hooks"}`);
+  return parts.join(" · ");
+}

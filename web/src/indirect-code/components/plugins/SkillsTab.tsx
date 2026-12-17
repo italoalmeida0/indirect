@@ -1,8 +1,15 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { InventorySearch, InventoryStatus } from "./Inventory";
-import { Alert, EmptyState, Switch } from "../../../ds/components/controls";
+import {
+  ActiveFilterChip,
+  FilterMenuButton,
+  InventorySearch,
+  InventoryStatus,
+  RowConfirmDelete,
+} from "./Inventory";
+import { EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
+import { MenuItem, MenuLabel, MenuSeparator } from "../../../ds/components/menu";
 import { ConfirmButton } from "../../../ds/components/overlay";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
@@ -18,8 +25,8 @@ import { SkillIcon } from "../SkillIcon";
 import {
   findParentPlugin,
   findProjectForWorkspace,
+  formatCompactSkillError,
   pluginStatusMeta,
-  workspaceDisplayName,
 } from "./pluginHelpers";
 
 type SkillTypeFilter = "all" | "base" | "addon";
@@ -37,51 +44,76 @@ interface PluginSkillGroup {
   allToggleableSkills: SkillConfig[];
 }
 
+const SOURCE_OPTIONS: ReadonlyArray<{ value: SkillSourceFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "global", label: "Custom" },
+  { value: "plugin", label: "From plugins" },
+  { value: "builtin", label: "Built-in" },
+];
+
+function sourceFilterLabel(sf: SkillSourceFilter): string {
+  return SOURCE_OPTIONS.find((o) => o.value === sf)?.label ?? "All";
+}
+
+/**
+ * Concise metadata tail for skill rows — zero repetition of "Built-in", "Manual", or canonical plugin prefixes.
+ */
+function skillRowTag(sk: SkillConfig): string {
+  const parts: string[] = [];
+  if (sk.base) {
+    parts.push(sk.mode === "talk" ? "Talk" : "Agentic");
+  } else {
+    const policy = originalUsable(sk.usable);
+    if (policy === "yolo") parts.push("Auto");
+    else if (policy === "ask") parts.push("Ask");
+    if (sk.mode === "talk") parts.push("Talk");
+    if (isGatedSkill(sk)) parts.push("Helper");
+  }
+  return parts.join(" · ");
+}
+
 function SkillSummary(props: {
   skill: SkillConfig;
   active: boolean;
-  custom?: boolean;
+  showDisabledState?: boolean;
   onInspect: () => void;
 }) {
   const label = () => formatSkillLabel(props.skill.name, props.skill, true);
-  const metadata = () => {
-    const sk = props.skill;
-    const mode = sk.mode ? (sk.mode === "talk" ? "Talk" : "Agentic") : "Any mode";
-    const policy = originalUsable(sk.usable);
-    return [
-      sk.base ? "Base" : "Add-on",
-      mode,
-      policy === "yolo" ? "Always" : policy === "ask" ? "Ask" : "Manual",
-      sk.source === "builtin" && "Built-in",
-      props.custom && (sk.source === "workspace" ? "Workspace" : "Global"),
-      isGatedSkill(sk) && "Gated",
-    ].filter(Boolean).join(" · ");
-  };
+  const tag = () => skillRowTag(props.skill);
+  const canonicalTip = () =>
+    label().toLowerCase() !== props.skill.name.toLowerCase() ? props.skill.name : undefined;
+
   return (
     <button
       type="button"
-      role="button"
       onClick={props.onInspect}
-      class="flex flex-1 items-start gap-3 min-w-0 text-left rounded-lg cursor-pointer"
+      class="flex flex-1 items-start gap-3 min-w-0 text-left cursor-pointer"
+      data-rc-tip={canonicalTip()}
     >
-      <SkillIcon icon={props.skill.icon} isBase={props.skill.base} size={16}
-        class={`mt-0.5 shrink-0 ${props.active ? "text-fg-secondary" : "text-fg-muted"}`} />
-      <span class="min-w-0 flex-1 space-y-0.5">
-        <span class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 [overflow-wrap:anywhere]">
-          <span class="font-medium text-sm text-fg">{label()}</span>
-          <Show when={label().toLowerCase() !== props.skill.name.toLowerCase()}>
-            <span class="font-mono text-2xs text-fg-muted">{props.skill.name}</span>
+      <SkillIcon
+        icon={props.skill.icon}
+        isBase={props.skill.base}
+        size={15}
+        class={`mt-0.5 shrink-0 ${props.active ? "text-fg-secondary" : "text-fg-muted"}`}
+      />
+      <span class="min-w-0 flex-1">
+        <span class="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0">
+          <span class="text-sm font-medium text-fg truncate">{label()}</span>
+          <Show when={props.skill.base}>
+            <span class="text-2xs text-accent">Base</span>
           </Show>
-          <Show when={props.custom}>
-            <InventoryStatus tone={props.active ? "success" : "neutral"}>
-              {props.active ? "Enabled" : "Disabled"}
-            </InventoryStatus>
+          <Show when={tag()}>
+            <span class="text-2xs text-fg-muted">· {tag()}</span>
+          </Show>
+          <Show when={props.showDisabledState && !props.active}>
+            <InventoryStatus tone="neutral">Disabled</InventoryStatus>
           </Show>
         </span>
         <Show when={props.skill.description}>
-          <span class="block text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere]">{props.skill.description}</span>
+          <span class="mt-0.5 block text-xs text-fg-secondary truncate">
+            {props.skill.description}
+          </span>
         </Show>
-        <span class="block text-2xs text-fg-muted">{metadata()}</span>
       </span>
     </button>
   );
@@ -102,9 +134,14 @@ export function SkillsTab(props: {
   const [trustBusyByKey, setTrustBusyByKey] = createSignal<Record<string, boolean>>({});
 
   const allSkillsList = createMemo(() => Object.values(p.skills()));
-  const gatedCount = createMemo(() => allSkillsList().filter((sk) => originalUsable(sk.usable) !== "never" && isGatedSkill(sk)).length);
+  const gatedCount = createMemo(
+    () =>
+      allSkillsList().filter(
+        (sk) => originalUsable(sk.usable) !== "never" && isGatedSkill(sk),
+      ).length,
+  );
   const [includeSearchGated, setIncludeSearchGated] = createSignal(true);
-  const effectiveShowGated = () => query().trim() ? includeSearchGated() : showGated();
+  const effectiveShowGated = () => (query().trim() ? includeSearchGated() : showGated());
 
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -145,6 +182,25 @@ export function SkillsTab(props: {
         return compareSkillsByOrder(a, b);
       }),
   );
+
+  const fileErrors = () => p.skillFileErrors();
+  const filteredFileErrors = createMemo(() => {
+    const sf = sourceFilter();
+    if (sf !== "all" && sf !== "global") return [];
+    const q = query().trim().toLowerCase();
+    if (!q) return fileErrors();
+    return fileErrors().filter(
+      (entry) =>
+        entry.stem.toLowerCase().includes(q) ||
+        entry.file.toLowerCase().includes(q) ||
+        entry.error.toLowerCase().includes(q),
+    );
+  });
+  const legacyOnlyErrors = createMemo(() => {
+    const sf = sourceFilter();
+    if (sf !== "all" && sf !== "global") return [];
+    return fileErrors().length === 0 ? p.skillErrors() : [];
+  });
 
   const pluginGroups = createMemo<PluginSkillGroup[]>(() => {
     const byKey = new Map<string, PluginSkillGroup>();
@@ -211,20 +267,31 @@ export function SkillsTab(props: {
       }),
   );
 
+  const activePopoverFilterCount = createMemo(() => {
+    let n = 0;
+    if (sourceFilter() !== "all") n++;
+    if (showGated()) n++;
+    return n;
+  });
+
   const hasActiveFilter = () =>
     query().trim().length > 0 || typeFilter() !== "all" || sourceFilter() !== "all";
 
+  const hasCustomRows = () =>
+    customSkills().length > 0 ||
+    filteredFileErrors().length > 0 ||
+    legacyOnlyErrors().length > 0;
+
   const showCustomSection = () =>
-    sourceFilter() === "all" || sourceFilter() === "global";
+    (sourceFilter() === "all" && hasCustomRows()) || sourceFilter() === "global";
   const showPluginSection = () =>
     (sourceFilter() === "all" || sourceFilter() === "plugin") && pluginGroups().length > 0;
   const showBuiltinSection = () =>
     (sourceFilter() === "all" || sourceFilter() === "builtin") && builtinSkills().length > 0;
 
   const inspectSkill = (sk: SkillConfig) => {
-    ui.setPluginsRoute((prev) => ({
+    ui.setPluginsRoute(() => ({
       tab: "skills",
-      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       skillName: sk.name,
       ...(sk.stem ? { skillStem: sk.stem } : {}),
     }));
@@ -233,7 +300,6 @@ export function SkillsTab(props: {
   const openParentPlugin = (group: PluginSkillGroup, scrollToVariables = false) => {
     ui.setPluginsRoute((prev) => ({
       tab: prev.tab,
-      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: group.pluginDir,
       pluginScope: group.scope,
       pluginWorkspacePath: group.workspacePath,
@@ -259,11 +325,10 @@ export function SkillsTab(props: {
     }
   };
 
-  const fileErrors = () => p.skillFileErrors();
-  const legacyOnlyErrors = () => (fileErrors().length === 0 ? p.skillErrors() : []);
-
   const totalMatching = () =>
     customSkills().length +
+    filteredFileErrors().length +
+    legacyOnlyErrors().length +
     pluginGroups().reduce((acc, g) => acc + g.skills.length, 0) +
     builtinSkills().length;
 
@@ -271,13 +336,29 @@ export function SkillsTab(props: {
     <div class="space-y-4">
       <InventorySearch
         label="Search skills"
-        placeholder="Search skills, modes, or plugins…"
+        placeholder="Search skills…"
         clearLabel="Clear skill search"
         value={query()}
         onChange={(value) => {
           if (!value.trim()) setIncludeSearchGated(true);
           setQuery(value);
         }}
+        chips={
+          <Show when={activePopoverFilterCount() > 0}>
+            <Show when={sourceFilter() !== "all"}>
+              <ActiveFilterChip
+                label={`Source: ${sourceFilterLabel(sourceFilter())}`}
+                onRemove={() => setSourceFilter("all")}
+              />
+            </Show>
+            <Show when={showGated()}>
+              <ActiveFilterChip
+                label="Built-in helpers"
+                onRemove={() => setShowGated(false)}
+              />
+            </Show>
+          </Show>
+        }
       >
         <SegmentedControl
           size="sm"
@@ -286,114 +367,41 @@ export function SkillsTab(props: {
           onChange={setTypeFilter}
           options={[
             { value: "all" as const, label: "All" },
-            { value: "base" as const, label: "Base" },
-            { value: "addon" as const, label: "Add-on" },
+            { value: "base" as const, label: "Modes" },
+            { value: "addon" as const, label: "Add-ons" },
           ]}
         />
-        <SegmentedControl
-          size="sm"
-          label="Filter skills by source"
-          value={sourceFilter()}
-          onChange={setSourceFilter}
-          options={[
-            { value: "all" as const, label: "All" },
-            { value: "global" as const, label: "Custom" },
-            { value: "plugin" as const, label: "From plugins" },
-            { value: "builtin" as const, label: "Built-in" },
-          ]}
-        />
-
-        <Show when={gatedCount() > 0}>
-          <button
-            type="button"
-            ref={press}
-            aria-pressed={effectiveShowGated()}
-            onClick={() => query().trim() ? setIncludeSearchGated((v) => !v) : setShowGated((v) => !v)}
-            class={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition-colors cursor-pointer ${
-              effectiveShowGated()
-                ? "bg-accent-subtle text-accent"
-                : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
-            }`}
-          >
-            <Iconify icon="lucide:layers" size={12} class="shrink-0" />
-            <span>{effectiveShowGated() ? "Hide" : "Show"} gated ({gatedCount()})</span>
-          </button>
-        </Show>
+        <FilterMenuButton label="Filter skills" activeCount={activePopoverFilterCount()}>
+          <MenuLabel>Source</MenuLabel>
+          <For each={SOURCE_OPTIONS}>
+            {(opt, idx) => (
+              <MenuItem
+                index={idx()}
+                checked={sourceFilter() === opt.value}
+                onSelect={() => setSourceFilter(opt.value)}
+              >
+                {opt.label}
+              </MenuItem>
+            )}
+          </For>
+          <Show when={gatedCount() > 0}>
+            <MenuSeparator />
+            <MenuItem
+              checked={effectiveShowGated()}
+              onSelect={() =>
+                query().trim()
+                  ? setIncludeSearchGated((v) => !v)
+                  : setShowGated((v) => !v)
+              }
+            >
+              Show built-in helpers ({gatedCount()})
+            </MenuItem>
+          </Show>
+        </FilterMenuButton>
       </InventorySearch>
 
-      {/* Broken custom skill files banner (structured) */}
-      <Show when={fileErrors().length > 0}>
-        <div role="alert" class="rounded-panel bg-danger-subtle px-4 py-3">
-          <div class="flex items-center gap-2 text-xs font-medium text-fg">
-            <Iconify icon="lucide:circle-alert" size={14} class="text-danger shrink-0" />
-            {fileErrors().length === 1 ? "1 custom skill file failed to load" : `${fileErrors().length} custom skill files failed to load`}
-          </div>
-          <div class="mt-1 divide-y divide-border-subtle">
-            <For each={fileErrors()}>
-              {(item) => (
-                <div
-                  data-skill-file-error={item.stem}
-                  class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 pt-2 pb-1 sm:pl-5.5"
-                >
-                  <div class="min-w-0 flex-1 space-y-0.5">
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      <span class="font-mono text-xs font-medium text-fg break-all">{item.file}</span>
-                    </div>
-                    <p class="font-mono text-2xs text-fg-secondary [overflow-wrap:anywhere]">{item.error}</p>
-                  </div>
-                  <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-                    <Show when={item.editable}>
-                      <Button
-                          variant="ghost"
-                        size="xs"
-                        disabled={!props.hostOnline()}
-                        onClick={() =>
-                          p.openEditSkillModal({ mode: "fix", stem: item.stem })
-                        }
-                      >
-                        <Iconify icon="lucide:wrench" size={12} />
-                        <span>Fix code</span>
-                      </Button>
-                    </Show>
-                    <Show when={item.deletable}>
-                      <ConfirmButton
-                        label="Delete"
-                        question={`Delete ${item.file}?`}
-                        confirmLabel="Delete"
-                        size="xs"
-                        disabled={!props.hostOnline()}
-                        onConfirm={() => p.deleteSkill({ stem: item.stem })}
-                      />
-                    </Show>
-                  </div>
-                </div>
-              )}
-            </For>
-          </div>
-        </div>
-      </Show>
-
-      {/* Legacy string-only load errors fallback */}
-      <Show when={legacyOnlyErrors().length > 0}>
-        <Alert
-          tone="danger"
-          title={
-            legacyOnlyErrors().length === 1
-              ? "1 skill file failed to load"
-              : `${legacyOnlyErrors().length} skill files failed to load`
-          }
-        >
-          <ul class="mt-1 space-y-1 font-mono text-2xs text-fg-secondary">
-            <For each={legacyOnlyErrors()}>
-              {(err) => <li class="break-words">{err}</li>}
-            </For>
-          </ul>
-        </Alert>
-      </Show>
-
-      {/* Empty search / filter state */}
       <Show
-        when={totalMatching() > 0 || (showCustomSection() && !hasActiveFilter())}
+        when={totalMatching() > 0 || sourceFilter() === "global"}
         fallback={
           <div class="py-10 px-4">
             <EmptyState
@@ -403,7 +411,7 @@ export function SkillsTab(props: {
                   ? `No skills match '${query().trim()}'`
                   : "No skills in this filter"
               }
-              hint="Try clearing your search or switching type and source filters."
+              hint="Try clearing your search or switching filters."
               action={
                 hasActiveFilter() ? (
                   <Button
@@ -425,87 +433,136 @@ export function SkillsTab(props: {
         }
       >
         <div class="space-y-6">
-          {/* Section 1: Custom skills */}
-          <Show when={showCustomSection() && (customSkills().length > 0 || !hasActiveFilter() || sourceFilter() === "global")}>
+          {/* Section 1: Custom skills + inline broken file rows */}
+          <Show when={showCustomSection()}>
             <section class="space-y-2" data-skills-section="custom">
               <div class="flex items-center justify-between gap-2 px-0.5">
-                <div class="flex items-center gap-2">
-                  <h3 class="text-xs font-medium text-fg">Custom skills</h3>
-                  <span class="text-2xs text-fg-muted tabular-nums">
-                    {customSkills().length}
-                  </span>
-                </div>
+                <h3 class="text-xs font-medium text-fg-secondary">Custom</h3>
+                <span class="text-2xs text-fg-muted tabular-nums">
+                  {customSkills().length + filteredFileErrors().length + legacyOnlyErrors().length}
+                </span>
               </div>
 
               <Show
-                when={customSkills().length > 0}
+                when={hasCustomRows()}
                 fallback={
-                  <Show
-                    when={sourceFilter() === "all"}
-                    fallback={
-                      <div class="py-6">
-                        <EmptyState
-                          icon="lucide:sparkles"
-                          title={
-                            hasActiveFilter()
-                              ? "No custom skills match this filter"
-                              : "No custom skills yet"
-                          }
-                          hint={
-                            hasActiveFilter()
-                              ? "Try switching type filters or create a new custom skill."
-                              : "Create your own base modes or stackable add-on skills in JavaScript."
-                          }
-                          action={
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              disabled={!props.hostOnline()}
-                              onClick={props.onGoCreate}
-                            >
-                              <Iconify icon="lucide:plus" size={14} />
-                              <span>Create skill</span>
-                            </Button>
-                          }
-                        />
-                      </div>
-                    }
-                  >
-                    <div
-                      data-skills-custom-empty="compact"
-                      class="rounded-panel bg-surface-subtle px-4 py-3 flex items-center justify-between gap-3 flex-wrap"
-                    >
-                      <div class="flex items-center gap-2.5 min-w-0">
-                        <div class="flex shrink-0 text-fg-muted">
-                          <Iconify icon="lucide:sparkles" size={14} />
-                        </div>
-                        <div class="min-w-0">
-                          <p class="text-xs font-medium text-fg">
-                            {hasActiveFilter()
-                              ? "No custom skills match this filter"
-                              : "No custom skills yet"}
-                          </p>
-                          <p class="text-2xs text-fg-muted">
-                            {hasActiveFilter()
-                              ? "Try switching type filters or create a new custom skill."
-                              : "Create your own base modes or stackable add-on skills in JavaScript."}
-                          </p>
-                        </div>
-                      </div>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        disabled={!props.hostOnline()}
-                        onClick={props.onGoCreate}
-                      >
-                        <Iconify icon="lucide:plus" size={12} />
-                        <span>Create skill</span>
-                      </Button>
-                    </div>
-                  </Show>
+                  <div class="py-8 px-4">
+                    <EmptyState
+                      icon="lucide:sparkles"
+                      title={
+                        query().trim() || typeFilter() !== "all"
+                          ? "No custom skills match this filter"
+                          : "No custom skills yet"
+                      }
+                      hint={
+                        query().trim() || typeFilter() !== "all"
+                          ? "Try clearing your search or create a new custom skill."
+                          : "Create your own modes or add-on skills in JavaScript."
+                      }
+                      action={
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={!props.hostOnline()}
+                          onClick={props.onGoCreate}
+                        >
+                          <Iconify icon="lucide:plus" size={14} />
+                          <span>New skill</span>
+                        </Button>
+                      }
+                    />
+                  </div>
                 }
               >
-                <div class="rounded-panel border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+                <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+                  {/* Broken custom skill files inline at the top of Custom */}
+                  <For each={filteredFileErrors()}>
+                    {(entry) => {
+                      const shortFile = () => entry.file.replace(/^skills\//, "");
+                      const compactErr = () => formatCompactSkillError(entry.error, entry.file);
+                      return (
+                        <div
+                          role="alert"
+                          data-skill-file-error={entry.stem}
+                          class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
+                        >
+                          <div class="flex min-w-0 flex-1 items-start gap-3">
+                            <Iconify
+                              icon="lucide:circle-alert"
+                              size={15}
+                              class="mt-0.5 shrink-0 text-danger"
+                            />
+                            <div class="min-w-0 flex-1">
+                              <div class="flex items-center gap-2 flex-wrap min-w-0">
+                                <span class="font-mono text-xs font-medium text-fg truncate">
+                                  {shortFile()}
+                                </span>
+                                <InventoryStatus tone="danger">Load error</InventoryStatus>
+                              </div>
+                              <p
+                                class="mt-0.5 truncate text-xs text-fg-secondary"
+                                data-rc-tip={entry.error}
+                              >
+                                {compactErr()}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
+                            <Show when={entry.editable}>
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                disabled={!props.hostOnline()}
+                                onClick={() =>
+                                  p.openEditSkillModal({ mode: "fix", stem: entry.stem })
+                                }
+                              >
+                                Fix
+                              </Button>
+                            </Show>
+                            <Show when={entry.deletable}>
+                              <ConfirmButton
+                                label="Delete"
+                                question={`Delete ${shortFile()}?`}
+                                confirmLabel="Delete"
+                                size="xs"
+                                disabled={!props.hostOnline()}
+                                onConfirm={() => p.deleteSkill({ stem: entry.stem })}
+                              />
+                            </Show>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+
+                  {/* Legacy string-only load errors fallback */}
+                  <For each={legacyOnlyErrors()}>
+                    {(err) => (
+                      <div
+                        role="alert"
+                        class="rc-inventory-row flex min-w-0 items-start gap-3 px-4 py-3"
+                      >
+                        <Iconify
+                          icon="lucide:circle-alert"
+                          size={15}
+                          class="mt-0.5 shrink-0 text-danger"
+                        />
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-center gap-2">
+                            <span class="text-xs font-medium text-fg">Skill file</span>
+                            <InventoryStatus tone="danger">Load error</InventoryStatus>
+                          </div>
+                          <p class="mt-0.5 truncate text-xs text-fg-secondary" data-rc-tip={err}>
+                            {formatCompactSkillError(err)}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+
+                  {/* Custom skill rows */}
                   <For each={customSkills()}>
                     {(sk) => {
                       const label = () => formatSkillLabel(sk.name, sk, true);
@@ -513,10 +570,15 @@ export function SkillsTab(props: {
                       return (
                         <div
                           data-skill-row={sk.name}
-                          class="rc-inventory-row flex items-center gap-3 px-4 py-3.5 hover:bg-surface-subtle transition-colors"
+                          class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
                         >
-                          <SkillSummary skill={sk} active={enabled()} custom onInspect={() => inspectSkill(sk)} />
-                          <div class="rc-inventory-actions flex min-w-0 items-center gap-1 flex-wrap">
+                          <SkillSummary
+                            skill={sk}
+                            active={enabled()}
+                            showDisabledState
+                            onInspect={() => inspectSkill(sk)}
+                          />
+                          <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
                             <Show when={sk.editable !== false}>
                               <button
                                 type="button"
@@ -554,11 +616,11 @@ export function SkillsTab(props: {
                               <Iconify icon="lucide:copy" size={13} />
                             </button>
                             <Show when={sk.deletable !== false}>
-                              <ConfirmButton
-                                label="Delete"
+                              <RowConfirmDelete
+                                ariaLabel={`Delete ${label()}`}
+                                tip="Delete skill"
                                 question={`Delete ${label()}?`}
                                 confirmLabel="Delete"
-                                size="xs"
                                 disabled={!props.hostOnline()}
                                 onConfirm={() =>
                                   p.deleteSkill({ name: sk.name, stem: sk.stem || sk.name })
@@ -595,11 +657,11 @@ export function SkillsTab(props: {
             </section>
           </Show>
 
-          {/* Section 2: From plugins (grouped into one dedicated card per plugin) */}
+          {/* Section 2: From plugins (one hairline panel per plugin) */}
           <Show when={showPluginSection()}>
             <section class="space-y-3" data-skills-section="plugin">
               <div class="flex items-center justify-between gap-2 px-0.5">
-                <h3 class="text-xs font-medium text-fg">From plugins</h3>
+                <h3 class="text-xs font-medium text-fg-secondary">From plugins</h3>
                 <span class="text-2xs text-fg-muted tabular-nums">
                   {pluginGroups().reduce((acc, g) => acc + g.skills.length, 0)}
                 </span>
@@ -611,42 +673,40 @@ export function SkillsTab(props: {
                     const logoUrl = createMemo(() =>
                       group.plugin ? p.getLogoDataUrl(group.plugin) : undefined,
                     );
-                    const statusBadge = () =>
-                      group.plugin
-                        ? pluginStatusMeta(group.plugin.status)
-                        : group.parentEnabled
-                          ? { tone: "success" as const, label: "Enabled" }
-                          : { tone: "neutral" as const, label: "Disabled" };
                     const activeCount = createMemo(() =>
                       group.parentEnabled
                         ? group.skills.filter((sk) => p.isSkillSavedEnabled(sk)).length
                         : 0,
                     );
-                    const wsLabel = () =>
-                      group.scope === "workspace" && group.workspacePath
-                        ? workspaceDisplayName(s.projects?.() ?? [], group.workspacePath, group.plugin?.projectId)
-                        : "";
-                    const batchBusy = () => p.isPluginSkillsBusy(group.pluginDir) ||
+                    const batchBusy = () =>
+                      p.isPluginSkillsBusy(group.pluginDir) ||
                       group.allToggleableSkills.some((sk) => p.isSkillToggling(sk.name));
                     const allEnabled = () =>
                       group.allToggleableSkills.length > 0 &&
                       group.allToggleableSkills.every((sk) => p.isSkillSavedEnabled(sk));
                     const noneEnabled = () =>
                       group.allToggleableSkills.every((sk) => !p.isSkillSavedEnabled(sk));
-                    const pluginStatus = () => group.plugin?.status ?? (group.parentEnabled ? "enabled" : "disabled");
+                    const pluginStatus = () =>
+                      group.plugin?.status ?? (group.parentEnabled ? "enabled" : "disabled");
+                    const statusLabel = () =>
+                      group.plugin ? pluginStatusMeta(group.plugin.status).label : "Disabled";
 
                     return (
                       <div
                         data-plugin-skill-group={group.pluginDir}
-                        class="rounded-panel border border-border bg-surface overflow-hidden"
+                        class="rounded-xl border border-border bg-surface overflow-hidden"
                       >
-                        {/* Plugin group header */}
-                        <div class="bg-surface-subtle px-4 py-2.5 border-b border-border-subtle flex items-center justify-between gap-x-3 gap-y-1 flex-wrap">
-                          <div class="flex items-center gap-x-2 gap-y-1 min-w-0 flex-wrap [overflow-wrap:anywhere]">
-                            <div class="flex size-4 shrink-0 items-center justify-center">
+                        {/* Clean plugin group header */}
+                        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2">
+                          <div class="flex items-center gap-2 min-w-0">
+                            <div
+                              class={`flex size-5 shrink-0 items-center justify-center overflow-hidden ${
+                                logoUrl() ? "rounded border border-border-subtle bg-surface p-0.5" : ""
+                              }`}
+                            >
                               <Show
                                 when={logoUrl()}
-                                fallback={<Iconify icon="lucide:puzzle" size={12} class="text-fg-muted" />}
+                                fallback={<Iconify icon="lucide:puzzle" size={13} class="text-fg-muted" />}
                               >
                                 {(url) => <img src={url()} alt="" class="h-full w-full object-contain" />}
                               </Show>
@@ -658,25 +718,21 @@ export function SkillsTab(props: {
                             >
                               {group.displayName}
                             </button>
-                            <span class="text-2xs text-fg-muted">
-                              {group.scope === "workspace"
-                                ? wsLabel()
-                                  ? `Workspace · ${wsLabel()}`
-                                  : "Workspace"
-                                : group.scope === "builtin"
-                                  ? "Built-in"
-                                  : "Global"}
-                            </span>
-                            <InventoryStatus tone={statusBadge().tone}>
-                              {statusBadge().label}
-                            </InventoryStatus>
-                            <span class="text-2xs text-fg-muted tabular-nums">
-                              {activeCount()} of {group.skills.length} active
+                            <span class="text-2xs text-fg-muted tabular-nums shrink-0">
+                              {group.parentEnabled
+                                ? `${activeCount()}/${group.skills.length} active`
+                                : statusLabel()}
                             </span>
                           </div>
 
-                          <div class="ml-auto flex items-center gap-1">
-                            <Show when={group.parentEnabled && group.scope !== "workspace" && group.allToggleableSkills.length >= 2}>
+                          <div class="ml-auto flex shrink-0 items-center gap-1">
+                            <Show
+                              when={
+                                group.parentEnabled &&
+                                group.scope !== "workspace" &&
+                                group.allToggleableSkills.length >= 2
+                              }
+                            >
                               <Button
                                 variant="ghost"
                                 size="xs"
@@ -707,23 +763,34 @@ export function SkillsTab(props: {
                           </div>
                         </div>
 
-                        {/* Inline parent-disabled banner */}
+                        {/* Whisper-quiet 1-line parent-disabled strip */}
                         <Show when={!group.parentEnabled}>
-                          <div class="flex items-center justify-between gap-x-3 gap-y-1 border-b border-border-subtle px-4 py-2 flex-wrap">
-                            <span class="flex items-center gap-1.5 text-2xs text-fg-secondary">
-                              <Iconify icon="lucide:info" size={13} class="text-warning shrink-0" />
-                            <span>Plugin disabled — skills are inactive</span>
+                          <div class="flex items-center justify-between gap-3 border-b border-border-subtle bg-surface-subtle/30 px-4 py-2">
+                            <span class="flex items-center gap-2 text-xs text-fg-muted min-w-0 truncate">
+                              <span
+                                class={`size-1.5 shrink-0 rounded-full ${
+                                  pluginStatus() === "disabled" ? "bg-fg-muted/50" : "bg-warning"
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span class="truncate">Plugin disabled</span>
                             </span>
                             <Show
                               when={pluginStatus() === "setup_needed"}
                               fallback={
                                 <Show
-                                  when={pluginStatus() === "trust_required" || pluginStatus() === "reapproval_required"}
+                                  when={
+                                    pluginStatus() === "trust_required" ||
+                                    pluginStatus() === "reapproval_required"
+                                  }
                                   fallback={
                                     <Button
                                       variant="secondary"
                                       size="xs"
-                                      disabled={!props.hostOnline() || Boolean(group.plugin && p.isPluginToggling(group.plugin))}
+                                      disabled={
+                                        !props.hostOnline() ||
+                                        Boolean(group.plugin && p.isPluginToggling(group.plugin))
+                                      }
                                       onClick={() => {
                                         void p.setPluginEnabled(
                                           group.pluginDir,
@@ -744,7 +811,9 @@ export function SkillsTab(props: {
                                     disabled={!props.hostOnline()}
                                     onClick={() => void handleTrustPluginWorkspace(group)}
                                   >
-                                    {pluginStatus() === "reapproval_required" ? "Re-approve" : "Trust folder"}
+                                    {pluginStatus() === "reapproval_required"
+                                      ? "Re-approve"
+                                      : "Trust folder"}
                                   </Button>
                                 </Show>
                               }
@@ -771,10 +840,14 @@ export function SkillsTab(props: {
                               return (
                                 <div
                                   data-skill-row={sk.name}
-                                  class="rc-inventory-row flex items-center gap-3 px-4 py-3.5 hover:bg-surface-subtle transition-colors"
+                                  class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
                                 >
-                                  <SkillSummary skill={sk} active={effectiveOn()} onInspect={() => inspectSkill(sk)} />
-                                  <div class="rc-inventory-actions flex min-w-0 items-center gap-1 flex-wrap">
+                                  <SkillSummary
+                                    skill={sk}
+                                    active={effectiveOn()}
+                                    onInspect={() => inspectSkill(sk)}
+                                  />
+                                  <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
                                     <button
                                       type="button"
                                       ref={press}
@@ -795,7 +868,11 @@ export function SkillsTab(props: {
                                     <Show when={group.scope !== "workspace" && sk.canDisable !== false}>
                                       <span
                                         class="inline-flex items-center pl-1"
-                                        data-rc-tip={!group.parentEnabled ? "Enable parent plugin to change" : undefined}
+                                        data-rc-tip={
+                                          !group.parentEnabled
+                                            ? "Enable parent plugin to change"
+                                            : undefined
+                                        }
                                       >
                                         <Switch
                                           checked={savedOn()}
@@ -834,30 +911,25 @@ export function SkillsTab(props: {
             </section>
           </Show>
 
-          {/* Section 3: Built-in core skills (immutable, always enabled — zero switches) */}
+          {/* Section 3: Built-in core skills (immutable, always enabled — zero switches/edit/delete) */}
           <Show when={showBuiltinSection()}>
             <section class="space-y-2" data-skills-section="builtin">
-              <div class="flex items-center justify-between gap-2 px-0.5 flex-wrap">
-                <div class="flex items-center gap-2">
-                  <h3 class="text-xs font-medium text-fg">Built-in</h3>
-                  <span class="text-2xs text-fg-muted">Core · Always enabled</span>
-                </div>
-                <span class="text-2xs text-fg-muted tabular-nums">
-                  {builtinSkills().length}
-                </span>
+              <div class="flex items-center justify-between gap-2 px-0.5">
+                <h3 class="text-xs font-medium text-fg-secondary">Built-in</h3>
+                <span class="text-2xs text-fg-muted">Always enabled</span>
               </div>
 
-              <div class="rounded-panel border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
                 <For each={builtinSkills()}>
                   {(sk) => {
                     const label = () => formatSkillLabel(sk.name, sk, true);
                     return (
                       <div
                         data-skill-row={sk.name}
-                        class="rc-inventory-row flex items-center gap-3 px-4 py-3.5 hover:bg-surface-subtle transition-colors"
+                        class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
                       >
                         <SkillSummary skill={sk} active onInspect={() => inspectSkill(sk)} />
-                        <div class="rc-inventory-actions flex min-w-0 items-center gap-1 flex-wrap">
+                        <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
                           <Button
                             variant="ghost"
                             size="xs"

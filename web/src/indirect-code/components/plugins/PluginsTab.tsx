@@ -1,14 +1,20 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { InventorySearch, InventoryStatus } from "./Inventory";
+import {
+  ActiveFilterChip,
+  FilterMenuButton,
+  InventorySearch,
+  InventoryStatus,
+} from "./Inventory";
 import { EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
-import { SegmentedControl } from "../../../ds/components/segmented";
+import { MenuItem, MenuLabel, MenuSeparator } from "../../../ds/components/menu";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession, useUI } from "../../ctx";
 import type { PluginScope, PluginSummary, Project, WorkspaceTrustState } from "../../types";
 import {
   findProjectForWorkspace,
+  formatPluginCounts,
   normalizeWorkspacePath,
   pluginStatusMeta,
   resolveWorkspaceTrustState,
@@ -40,7 +46,14 @@ function needsAttention(p: PluginSummary): boolean {
   );
 }
 
-function PluginCard(props: {
+function scopeLabel(scope: ScopeFilter): string {
+  if (scope === "global") return "Global";
+  if (scope === "workspace") return "Workspace";
+  if (scope === "builtin") return "Built-in";
+  return "All";
+}
+
+function PluginRow(props: {
   plugin: PluginSummary;
   hostOnline: () => boolean;
   onOpen: (scrollToVariables?: boolean) => void;
@@ -50,6 +63,7 @@ function PluginCard(props: {
   const toggling = () => pCtx.isPluginToggling(props.plugin);
   const logoUrl = createMemo(() => pCtx.getLogoDataUrl(props.plugin));
   const badge = () => pluginStatusMeta(props.plugin.status);
+  const countsText = createMemo(() => formatPluginCounts(props.plugin.counts));
 
   const handleToggle = (next: boolean) => {
     if (!props.hostOnline()) return;
@@ -66,112 +80,64 @@ function PluginCard(props: {
   };
 
   return (
-    <article
+    <div
       data-plugin-card={props.plugin.dir}
-      class="group relative min-w-0 rounded-panel border border-border bg-surface transition-colors hover:bg-surface-subtle focus-within:border-border-strong"
+      class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
     >
       <button
         type="button"
-        role="button"
         aria-label={`Inspect ${props.plugin.displayName || props.plugin.name}`}
         onClick={() => props.onOpen(false)}
-        class="flex w-full h-full flex-col gap-3 p-4 text-left cursor-pointer rounded-panel"
+        class="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
       >
-        <div class="flex items-center gap-3 w-full min-w-0 pr-12">
-          <div class="flex size-7 shrink-0 items-center justify-center">
-            <Show
-              when={logoUrl()}
-              fallback={
-                <Iconify icon="lucide:puzzle" size={16} class="text-fg-muted" />
-              }
-            >
-              {(url) => (
-                <img
-                  src={url()}
-                  alt=""
-                  class="h-full w-full object-contain"
-                />
-              )}
-            </Show>
-          </div>
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-1.5 min-w-0">
-              <span class="text-sm font-medium text-fg [overflow-wrap:anywhere]">
-                {props.plugin.displayName || props.plugin.name}
-              </span>
-              <Show when={props.plugin.version}>
-                <span class="min-w-0 truncate font-mono text-2xs text-fg-muted">
-                  v{props.plugin.version}
-                </span>
-              </Show>
-            </div>
-            <Show when={props.plugin.isBuiltin || props.plugin.author || props.plugin.dir !== (props.plugin.displayName || props.plugin.name)}>
-              <p class="text-2xs text-fg-muted mt-0.5 [overflow-wrap:anywhere]">
-                {props.plugin.isBuiltin ? "Built-in" : props.plugin.author ? `by ${props.plugin.author}` : props.plugin.dir}
-              </p>
-            </Show>
-          </div>
+        <div
+          class={`flex size-7 shrink-0 items-center justify-center overflow-hidden ${
+            logoUrl() ? "rounded-md border border-border-subtle bg-surface-subtle p-0.5" : ""
+          }`}
+        >
+          <Show
+            when={logoUrl()}
+            fallback={<Iconify icon="lucide:puzzle" size={16} class="text-fg-muted" />}
+          >
+            {(url) => <img src={url()} alt="" class="h-full w-full object-contain" />}
+          </Show>
         </div>
 
-        <Show when={props.plugin.description}>
-          <p class="text-xs text-fg-secondary line-clamp-2 leading-relaxed [overflow-wrap:anywhere]">
-            {props.plugin.description}
-          </p>
-        </Show>
-
-        <div class="mt-auto flex w-full items-center justify-between gap-2 flex-wrap">
-          <InventoryStatus tone={badge().tone}>
-            {props.plugin.status === "error" && props.plugin.errorCount > 0
-              ? `${props.plugin.errorCount} ${props.plugin.errorCount === 1 ? "error" : "errors"}`
-              : badge().label}
-          </InventoryStatus>
-          <div class="flex items-center gap-2 text-2xs text-fg-muted tabular-nums flex-wrap">
-            <Show when={props.plugin.counts.mcps > 0}>
-              <span class="inline-flex items-center gap-1">
-                <Iconify icon="lucide:plug" size={11} class="shrink-0" />
-                <span>{props.plugin.counts.mcps} MCP</span>
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2 flex-wrap min-w-0">
+            <span class="text-sm font-medium text-fg truncate">
+              {props.plugin.displayName || props.plugin.name}
+            </span>
+            <Show when={props.plugin.version}>
+              <span class="font-mono text-2xs text-fg-muted shrink-0">
+                v{props.plugin.version}
               </span>
             </Show>
-            <Show when={props.plugin.counts.skills > 0}>
-              <span class="inline-flex items-center gap-1">
-                <Iconify icon="lucide:sparkles" size={11} class="shrink-0" />
-                <span>
-                  {props.plugin.counts.skills}{" "}
-                  {props.plugin.counts.skills === 1 ? "skill" : "skills"}
-                </span>
-              </span>
-            </Show>
-            <Show when={props.plugin.counts.rules > 0}>
-              <span class="inline-flex items-center gap-1">
-                <Iconify icon="lucide:book-open" size={11} class="shrink-0" />
-                <span>
-                  {props.plugin.counts.rules}{" "}
-                  {props.plugin.counts.rules === 1 ? "rule" : "rules"}
-                </span>
-              </span>
-            </Show>
-            <Show when={props.plugin.counts.hooks > 0}>
-              <span class="inline-flex items-center gap-1">
-                <Iconify icon="lucide:webhook" size={11} class="shrink-0" />
-                <span>
-                  {props.plugin.counts.hooks}{" "}
-                  {props.plugin.counts.hooks === 1 ? "hook" : "hooks"}
-                </span>
-              </span>
-            </Show>
+            <InventoryStatus tone={badge().tone}>
+              {props.plugin.status === "error" && props.plugin.errorCount > 0
+                ? `${props.plugin.errorCount} ${props.plugin.errorCount === 1 ? "error" : "errors"}`
+                : badge().label}
+            </InventoryStatus>
             <Show when={props.plugin.status !== "error" && props.plugin.errorCount > 0}>
-              <span class="inline-flex items-center gap-1 text-danger">
-                <Iconify icon="lucide:circle-alert" size={11} class="shrink-0" />
-                <span>
-                  {props.plugin.errorCount}{" "}
-                  {props.plugin.errorCount === 1 ? "error" : "errors"}
-                </span>
+              <span class="text-2xs text-danger tabular-nums">
+                {props.plugin.errorCount} {props.plugin.errorCount === 1 ? "error" : "errors"}
               </span>
             </Show>
           </div>
+          <Show when={props.plugin.description || props.plugin.author}>
+            <p class="mt-0.5 text-xs text-fg-secondary truncate">
+              {props.plugin.description || `by ${props.plugin.author}`}
+            </p>
+          </Show>
         </div>
       </button>
-      <div class="absolute top-3.5 right-3">
+
+      <div class="rc-inventory-actions flex shrink-0 items-center gap-2">
+        <Show when={countsText()}>
+          <span class="hidden sm:inline text-2xs text-fg-muted tabular-nums whitespace-nowrap pr-1">
+            {countsText()}
+          </span>
+        </Show>
         <Switch
           checked={enabled()}
           disabled={
@@ -184,8 +150,18 @@ function PluginCard(props: {
           ariaLabel={`Toggle ${props.plugin.displayName || props.plugin.name}`}
           onChange={handleToggle}
         />
+        <button
+          type="button"
+          ref={press}
+          onClick={() => props.onOpen(false)}
+          class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+          aria-label={`Open ${props.plugin.displayName || props.plugin.name}`}
+          data-rc-tip="Inspect plugin"
+        >
+          <Iconify icon="lucide:chevron-right" size={14} />
+        </button>
       </div>
-    </article>
+    </div>
   );
 }
 
@@ -207,9 +183,26 @@ export function PluginsTab(props: {
   const allProjects = () => s.projects?.() ?? [];
   const hasWorkspace = () => Boolean(currentProject() && !currentProject()!.protected);
 
-  const issuesTotal = createMemo(
-    () => p.plugins().filter(needsAttention).length,
-  );
+  const issuesTotal = createMemo(() => p.plugins().filter(needsAttention).length);
+
+  const scopeOptions = createMemo(() => {
+    const base: Array<{ value: ScopeFilter; label: string }> = [
+      { value: "all", label: "All" },
+      { value: "global", label: "Global" },
+      { value: "builtin", label: "Built-in" },
+    ];
+    if (hasWorkspace() || p.plugins().some((x) => x.scope === "workspace")) {
+      base.splice(1, 0, { value: "workspace", label: "Workspace" });
+    }
+    return base;
+  });
+
+  const activeFilterCount = createMemo(() => {
+    let n = 0;
+    if (scopeFilter() !== "all") n++;
+    if (props.attentionOnly()) n++;
+    return n;
+  });
 
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -239,8 +232,6 @@ export function PluginsTab(props: {
     filtered().filter((item) => item.scope === "builtin"),
   );
 
-  // Group workspace plugins by their actual workspacePath so every workspace
-  // gets its own accurate trust badge & Trust/Re-approve/Revoke CTA.
   const workspaceGroups = createMemo<WorkspacePluginGroup[]>(() => {
     const projs = allProjects();
     const curPath = normalizeWorkspacePath(currentProject()?.path);
@@ -281,15 +272,17 @@ export function PluginsTab(props: {
     return list;
   });
 
-  // Keep workspace groups + headers visible in BOTH "all" and "workspace" filters.
-  const showWorkspaceGroups = () =>
-    (scopeFilter() === "all" || scopeFilter() === "workspace") && workspaceGroups().length > 0;
-  const showAllSections = () => scopeFilter() === "all";
+  const multipleScopes = createMemo(() => {
+    let count = 0;
+    if (workspaceGroups().length > 0) count++;
+    if (globalPlugins().length > 0) count++;
+    if (builtinPlugins().length > 0) count++;
+    return count > 1;
+  });
 
   const openDetail = (item: PluginSummary, scrollToVariables = false) => {
-    ui.setPluginsRoute((prev) => ({
+    ui.setPluginsRoute(() => ({
       tab: "plugins",
-      ...(prev.addKind ? { addKind: prev.addKind } : {}),
       pluginDir: item.dir,
       pluginScope: item.scope,
       pluginWorkspacePath: item.workspacePath,
@@ -315,18 +308,6 @@ export function PluginsTab(props: {
     }
   };
 
-  const scopeOptions = createMemo(() => {
-    const base: Array<{ value: ScopeFilter; label: string }> = [
-      { value: "all", label: "All" },
-      { value: "global", label: "Global" },
-      { value: "builtin", label: "Built-in" },
-    ];
-    if (hasWorkspace() || p.plugins().some((x) => x.scope === "workspace")) {
-      base.splice(1, 0, { value: "workspace", label: "Workspace" });
-    }
-    return base;
-  });
-
   const renderWorkspaceSections = () => (
     <For each={workspaceGroups()}>
       {(group) => {
@@ -336,16 +317,16 @@ export function PluginsTab(props: {
           !group.project?.protected && Boolean(group.project?.path || group.workspacePath);
         const busy = () => Boolean(trustBusyByKey()[group.key]);
         return (
-          <section class="space-y-2.5" data-workspace-trust-group={group.workspacePath || group.key}>
+          <section class="space-y-2" data-workspace-trust-group={group.workspacePath || group.key}>
             <div class="flex items-center justify-between gap-2 px-0.5 flex-wrap">
               <div class="flex items-center gap-2 min-w-0 flex-wrap">
-                <h3 class="text-xs font-medium text-fg">
-                  Workspace
-                  <span class="text-fg-muted font-normal"> · {group.label}</span>
-                </h3>
-                <InventoryStatus
-                  tone={isTrusted() ? "success" : "warning"}
+                <h3
+                  class="text-xs font-medium text-fg-secondary"
+                  data-rc-tip={group.workspacePath || undefined}
                 >
+                  Workspace · <span class="text-fg">{group.label}</span>
+                </h3>
+                <InventoryStatus tone={isTrusted() ? "success" : "warning"}>
                   {isTrusted()
                     ? "Trusted"
                     : needsReapproval()
@@ -369,10 +350,10 @@ export function PluginsTab(props: {
                 </Button>
               </Show>
             </div>
-            <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
+            <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
               <For each={group.items}>
                 {(item) => (
-                  <PluginCard
+                  <PluginRow
                     plugin={item}
                     hostOnline={props.hostOnline}
                     onOpen={(scroll) => openDetail(item, scroll)}
@@ -389,58 +370,88 @@ export function PluginsTab(props: {
   return (
     <div class="space-y-4">
       <InventorySearch
-        label="Search installed plugins"
-        placeholder="Search by name, description, or keyword…"
+        label="Search plugins"
+        placeholder="Search plugins…"
         clearLabel="Clear plugin search"
         value={query()}
         onChange={setQuery}
+        chips={
+          <Show when={activeFilterCount() > 0}>
+            <Show when={scopeFilter() !== "all"}>
+              <ActiveFilterChip
+                label={`Scope: ${scopeLabel(scopeFilter())}`}
+                onRemove={() => setScopeFilter("all")}
+              />
+            </Show>
+            <Show when={props.attentionOnly()}>
+              <ActiveFilterChip
+                label="Needs attention"
+                onRemove={() => props.setAttentionOnly(false)}
+              />
+            </Show>
+          </Show>
+        }
       >
-        <SegmentedControl
-          size="sm"
-          label="Filter plugins by scope"
-          value={scopeFilter()}
-          onChange={setScopeFilter}
-          options={scopeOptions()}
-        />
-        <Show when={issuesTotal() > 0}>
-          <button
-            type="button"
-            ref={press}
-            aria-pressed={props.attentionOnly()}
-            onClick={() => props.setAttentionOnly(!props.attentionOnly())}
-            class={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition-colors cursor-pointer ${
-              props.attentionOnly()
-                ? "bg-warning-subtle text-warning"
-                : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
-            }`}
-          >
-            <Iconify icon="lucide:triangle-alert" size={12} class="shrink-0" />
-            <span>Needs attention ({issuesTotal()})</span>
-          </button>
-        </Show>
+        <FilterMenuButton label="Filter plugins" activeCount={activeFilterCount()}>
+          <MenuLabel>Scope</MenuLabel>
+          <For each={scopeOptions()}>
+            {(opt, idx) => (
+              <MenuItem
+                index={idx()}
+                checked={scopeFilter() === opt.value}
+                onSelect={() => setScopeFilter(opt.value)}
+              >
+                {opt.label}
+              </MenuItem>
+            )}
+          </For>
+          <Show when={issuesTotal() > 0 || props.attentionOnly()}>
+            <MenuSeparator />
+            <MenuItem
+              checked={props.attentionOnly()}
+              hint={issuesTotal() > 0 ? String(issuesTotal()) : undefined}
+              onSelect={() => props.setAttentionOnly(!props.attentionOnly())}
+            >
+              Needs attention
+            </MenuItem>
+          </Show>
+        </FilterMenuButton>
       </InventorySearch>
 
-      {/* Empty state */}
       <Show
         when={filtered().length > 0}
         fallback={
           <div class="py-10 px-4">
             <EmptyState
-              icon={query().trim() || props.attentionOnly() ? "lucide:search-x" : "lucide:puzzle"}
+              icon={query().trim() || activeFilterCount() > 0 ? "lucide:search-x" : "lucide:puzzle"}
               title={
                 query().trim()
                   ? `No plugins match '${query().trim()}'`
                   : props.attentionOnly()
                     ? "No plugins need attention"
-                    : "No plugins installed"
+                    : scopeFilter() !== "all"
+                      ? `No ${scopeLabel(scopeFilter()).toLowerCase()} plugins`
+                      : "No plugins installed"
               }
               hint={
-                query().trim() || props.attentionOnly()
-                  ? "Try clearing your search or switching scope filters."
+                query().trim() || activeFilterCount() > 0
+                  ? "Try clearing your search or filters."
                   : "Install a plugin from a local folder, Git repository, or archive."
               }
               action={
-                !query().trim() && !props.attentionOnly() ? (
+                query().trim() || activeFilterCount() > 0 ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setQuery("");
+                      setScopeFilter("all");
+                      props.setAttentionOnly(false);
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                ) : (
                   <Button
                     variant="primary"
                     size="sm"
@@ -450,86 +461,63 @@ export function PluginsTab(props: {
                     <Iconify icon="lucide:plus" size={14} />
                     <span>Install plugin</span>
                   </Button>
-                ) : undefined
+                )
               }
             />
           </div>
         }
       >
-        <Show
-          when={showAllSections()}
-          fallback={
-            <Show
-              when={showWorkspaceGroups()}
-              fallback={
-                <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
-                  <For each={filtered()}>
-                    {(item) => (
-                      <PluginCard
-                        plugin={item}
-                        hostOnline={props.hostOnline}
-                        onOpen={(scroll) => openDetail(item, scroll)}
-                      />
-                    )}
-                  </For>
-                </div>
-              }
-            >
-              <div class="space-y-5">{renderWorkspaceSections()}</div>
-            </Show>
-          }
-        >
-          <div class="space-y-5">
-            {/* Workspace sections (per workspacePath) */}
-            <Show when={showWorkspaceGroups()}>{renderWorkspaceSections()}</Show>
+        <div class="space-y-5">
+          <Show when={workspaceGroups().length > 0}>{renderWorkspaceSections()}</Show>
 
-            {/* Global section */}
-            <Show when={globalPlugins().length > 0}>
-              <section class="space-y-2.5">
+          <Show when={globalPlugins().length > 0}>
+            <section class="space-y-2">
+              <Show when={multipleScopes()}>
                 <div class="flex items-center justify-between gap-2 px-0.5">
-                  <h3 class="text-xs font-medium text-fg">Global</h3>
+                  <h3 class="text-xs font-medium text-fg-secondary">Global</h3>
                   <span class="text-2xs text-fg-muted tabular-nums">
                     {globalPlugins().length}
                   </span>
                 </div>
-                <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
-                  <For each={globalPlugins()}>
-                    {(item) => (
-                      <PluginCard
-                        plugin={item}
-                        hostOnline={props.hostOnline}
-                        onOpen={(scroll) => openDetail(item, scroll)}
-                      />
-                    )}
-                  </For>
-                </div>
-              </section>
-            </Show>
+              </Show>
+              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+                <For each={globalPlugins()}>
+                  {(item) => (
+                    <PluginRow
+                      plugin={item}
+                      hostOnline={props.hostOnline}
+                      onOpen={(scroll) => openDetail(item, scroll)}
+                    />
+                  )}
+                </For>
+              </div>
+            </section>
+          </Show>
 
-            {/* Built-in section */}
-            <Show when={builtinPlugins().length > 0}>
-              <section class="space-y-2.5">
+          <Show when={builtinPlugins().length > 0}>
+            <section class="space-y-2">
+              <Show when={multipleScopes()}>
                 <div class="flex items-center justify-between gap-2 px-0.5">
-                  <h3 class="text-xs font-medium text-fg">Built-in</h3>
+                  <h3 class="text-xs font-medium text-fg-secondary">Built-in</h3>
                   <span class="text-2xs text-fg-muted tabular-nums">
                     {builtinPlugins().length}
                   </span>
                 </div>
-                <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3">
-                  <For each={builtinPlugins()}>
-                    {(item) => (
-                      <PluginCard
-                        plugin={item}
-                        hostOnline={props.hostOnline}
-                        onOpen={(scroll) => openDetail(item, scroll)}
-                      />
-                    )}
-                  </For>
-                </div>
-              </section>
-            </Show>
-          </div>
-        </Show>
+              </Show>
+              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+                <For each={builtinPlugins()}>
+                  {(item) => (
+                    <PluginRow
+                      plugin={item}
+                      hostOnline={props.hostOnline}
+                      onOpen={(scroll) => openDetail(item, scroll)}
+                    />
+                  )}
+                </For>
+              </div>
+            </section>
+          </Show>
+        </div>
       </Show>
     </div>
   );
