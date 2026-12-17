@@ -7,6 +7,7 @@ import { useHost, usePluginsCtx, useUI } from "../ctx";
 import type { SkillDetail } from "../types";
 import type { SkillEditTarget } from "../hooks/usePlugins";
 import { formatSkillLabel } from "../utils/modeSkills";
+import { MetaDot } from "../components/plugins/Inventory";
 import { SkillEditorForm, type SkillEditorActionState } from "../components/plugins/SkillEditorForm";
 
 const EDIT_SKILL_FORM_ID = "edit-skill-modal-form";
@@ -129,13 +130,15 @@ export function EditSkillModal() {
                   <Iconify icon="lucide:circle-check" size={13} class="shrink-0" />
                   <span class="font-medium">Valid</span>
                   <Show when={actionState().validationSummary}>
+                    <MetaDot />
                     <span class="truncate text-2xs text-fg-muted">
-                      · {actionState().validationSummary}
+                      {actionState().validationSummary}
                     </span>
                   </Show>
                   <Show when={actionState().validationWarnings.length > 0}>
+                    <MetaDot />
                     <span class="shrink-0 text-2xs text-warning">
-                      · {actionState().validationWarnings.length}{" "}
+                      {actionState().validationWarnings.length}{" "}
                       {actionState().validationWarnings.length === 1 ? "warning" : "warnings"}
                     </span>
                   </Show>

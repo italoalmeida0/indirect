@@ -302,7 +302,7 @@ export function InstallPluginModal() {
         {/* Scope & Local mode — full-width 2-column grid (zero right dead space) */}
         <Show when={hasWorkspace() || sourceType() === "local"}>
           <div
-            class={`grid grid-cols-1 gap-4 ${
+            class={`grid grid-cols-1 gap-4 items-start ${
               hasWorkspace() && sourceType() === "local" ? "sm:grid-cols-2" : ""
             }`}
           >
@@ -317,9 +317,14 @@ export function InstallPluginModal() {
                   onChange={setScope}
                   options={[
                     { value: "global" as const, label: "Global" },
-                    { value: "workspace" as const, label: `Workspace (${currentProject()!.name})` },
+                    { value: "workspace" as const, label: "Workspace" },
                   ]}
                 />
+                <p class="text-2xs text-fg-muted truncate" data-rc-tip={currentProject()!.path}>
+                  {scope() === "workspace"
+                    ? `Applies to ${currentProject()!.name}`
+                    : `Workspace: ${currentProject()!.name}`}
+                </p>
               </div>
             </Show>
 
@@ -337,6 +342,11 @@ export function InstallPluginModal() {
                     { value: "link" as const, label: "Link (dev)" },
                   ]}
                 />
+                <p class="text-2xs text-fg-muted truncate">
+                  {localMode() === "copy"
+                    ? "Copies plugin files into storage"
+                    : "Links folder directly for dev"}
+                </p>
               </div>
             </Show>
           </div>

@@ -7,6 +7,7 @@ import {
   InventoryIconTile,
   InventorySearch,
   InventoryStatusPill,
+  MetaDot,
   RowConfirmDelete,
 } from "./Inventory";
 import { EmptyState, Switch } from "../../../ds/components/controls";
@@ -62,7 +63,7 @@ function sourceFilterLabel(sf: SkillSourceFilter): string {
  * Concise metadata tail for skill rows — omits redundant "Talk" on Talk,
  * "Built-in", "Manual", and canonical plugin prefixes.
  */
-function skillRowTag(sk: SkillConfig, label: string): string {
+function skillRowTags(sk: SkillConfig, label: string): string[] {
   const parts: string[] = [];
   if (sk.base) {
     if (sk.mode === "talk" && label.toLowerCase() !== "talk") {
@@ -75,7 +76,7 @@ function skillRowTag(sk: SkillConfig, label: string): string {
     if (sk.mode === "talk") parts.push("Conversation");
     if (isGatedSkill(sk)) parts.push("Helper");
   }
-  return parts.join(" · ");
+  return parts;
 }
 
 function SkillSummary(props: {
@@ -84,7 +85,7 @@ function SkillSummary(props: {
   onInspect: () => void;
 }) {
   const label = () => formatSkillLabel(props.skill.name, props.skill, true);
-  const tag = () => skillRowTag(props.skill, label());
+  const tags = () => skillRowTags(props.skill, label());
   const desc = () => formatSkillDescription(props.skill);
   const canonicalTip = () =>
     label().toLowerCase() !== props.skill.name.toLowerCase() ? props.skill.name : undefined;
@@ -93,7 +94,7 @@ function SkillSummary(props: {
     <button
       type="button"
       onClick={props.onInspect}
-      class="flex flex-1 items-center gap-3 min-w-0 text-left cursor-pointer"
+      class="rc-row-main flex flex-1 items-center gap-3 min-w-0 text-left cursor-pointer"
       data-rc-tip={canonicalTip()}
     >
       <InventoryIconTile tone={skillIconTone(props.skill, props.active)}>
@@ -111,9 +112,14 @@ function SkillSummary(props: {
               Base
             </span>
           </Show>
-          <Show when={tag()}>
-            <span class="text-2xs text-fg-muted">· {tag()}</span>
-          </Show>
+          <For each={tags()}>
+            {(part) => (
+              <>
+                <MetaDot />
+                <span class="text-2xs text-fg-muted">{part}</span>
+              </>
+            )}
+          </For>
         </span>
         <Show when={desc()}>
           <span class="rc-row-desc mt-0.5 block text-xs text-fg-secondary">
@@ -373,7 +379,7 @@ export function SkillsTab(props: {
           onChange={setTypeFilter}
           options={[
             { value: "all" as const, label: "All" },
-            { value: "base" as const, label: "Modes" },
+            { value: "base" as const, label: "Base" },
             { value: "addon" as const, label: "Add-ons" },
           ]}
         />
@@ -490,12 +496,12 @@ export function SkillsTab(props: {
                         <div
                           role="alert"
                           data-skill-file-error={entry.stem}
-                          class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
+                          class="rc-inventory-row rc-broken-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
                         >
-                          <div class="flex min-w-0 flex-1 items-center gap-3">
+                          <div class="rc-row-main flex min-w-0 flex-1 items-center gap-3">
                             <InventoryIconTile tone="danger" icon="lucide:circle-alert" />
                             <div class="min-w-0 flex-1">
-                              <div class="flex items-center gap-2 flex-wrap min-w-0">
+                              <div class="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
                                 <span class="font-mono text-xs font-medium text-fg truncate">
                                   {shortFile()}
                                 </span>
@@ -545,17 +551,19 @@ export function SkillsTab(props: {
                     {(err) => (
                       <div
                         role="alert"
-                        class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3"
+                        class="rc-inventory-row rc-broken-row flex min-w-0 items-center gap-3 px-4 py-3"
                       >
-                        <InventoryIconTile tone="danger" icon="lucide:circle-alert" />
-                        <div class="min-w-0 flex-1">
-                          <div class="flex items-center gap-2">
-                            <span class="text-xs font-medium text-fg">Skill file</span>
-                            <InventoryStatusPill tone="danger">Load error</InventoryStatusPill>
+                        <div class="rc-row-main flex min-w-0 flex-1 items-center gap-3">
+                          <InventoryIconTile tone="danger" icon="lucide:circle-alert" />
+                          <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-2">
+                              <span class="text-xs font-medium text-fg">Skill file</span>
+                              <InventoryStatusPill tone="danger">Load error</InventoryStatusPill>
+                            </div>
+                            <p class="rc-row-desc mt-0.5 text-xs text-fg-secondary" data-rc-tip={err}>
+                              {formatCompactSkillError(err)}
+                            </p>
                           </div>
-                          <p class="rc-row-desc mt-0.5 text-xs text-fg-secondary" data-rc-tip={err}>
-                            {formatCompactSkillError(err)}
-                          </p>
                         </div>
                       </div>
                     )}
@@ -697,7 +705,7 @@ export function SkillsTab(props: {
                         class="rc-inventory-card"
                       >
                         {/* Strictly single-row plugin group header */}
-                        <div class="rc-plugin-group-header flex flex-nowrap items-center justify-between gap-2.5 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2">
+                        <div class="rc-plugin-group-header flex flex-nowrap items-center justify-between gap-2.5 border-b border-border-subtle px-4 py-2">
                           <div class="flex items-center gap-2 min-w-0">
                             <InventoryIconTile
                               size="sm"
@@ -705,25 +713,25 @@ export function SkillsTab(props: {
                               icon="lucide:puzzle"
                               tone={group.parentEnabled ? "neutral" : "muted"}
                             />
-                            <button
-                              type="button"
-                              onClick={() => openParentPlugin(group, false)}
-                              class="text-xs font-medium text-fg hover:text-accent transition-colors cursor-pointer truncate"
-                            >
-                              {group.displayName}
-                            </button>
-                            <span class="text-2xs text-fg-muted/60 shrink-0 select-none" aria-hidden="true">
-                              ·
-                            </span>
-                            <span class="text-2xs text-fg-muted tabular-nums shrink-0 whitespace-nowrap">
-                              <Show
-                                when={group.parentEnabled}
-                                fallback={statusLabel()}
+                            <div class="flex items-center gap-1.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => openParentPlugin(group, false)}
+                                class="text-xs font-medium text-fg hover:text-accent transition-colors cursor-pointer truncate"
                               >
-                                {activeCount()}/{group.skills.length}
-                                <span class="hidden sm:inline"> active</span>
-                              </Show>
-                            </span>
+                                {group.displayName}
+                              </button>
+                              <MetaDot />
+                              <span class="text-2xs text-fg-muted tabular-nums shrink-0 whitespace-nowrap">
+                                <Show
+                                  when={group.parentEnabled}
+                                  fallback={statusLabel()}
+                                >
+                                  {activeCount()}/{group.skills.length}
+                                  <span class="hidden sm:inline"> active</span>
+                                </Show>
+                              </span>
+                            </div>
                           </div>
 
                           <div class="flex shrink-0 items-center gap-1">
@@ -792,7 +800,7 @@ export function SkillsTab(props: {
                               >
                                 <Show when={!allEnabled()}>
                                   <Button
-                                    variant="ghost"
+                                    variant="secondary"
                                     size="xs"
                                     disabled={!props.hostOnline() || batchBusy()}
                                     onClick={() => void p.setPluginSkillsEnabledAll(group.pluginDir, true)}
@@ -802,7 +810,7 @@ export function SkillsTab(props: {
                                 </Show>
                                 <Show when={!noneEnabled()}>
                                   <Button
-                                    variant="ghost"
+                                    variant="secondary"
                                     size="xs"
                                     class={!allEnabled() ? "hidden sm:inline-flex" : undefined}
                                     disabled={!props.hostOnline() || batchBusy()}
@@ -821,13 +829,13 @@ export function SkillsTab(props: {
                               data-rc-tip="Open plugin details"
                               aria-label={`Open plugin ${group.displayName}`}
                             >
-                              <Iconify icon="lucide:external-link" size={13} />
+                              <Iconify icon="lucide:chevron-right" size={14} />
                             </button>
                           </div>
                         </div>
 
                         {/* Skill rows inside the plugin group */}
-                        <div class="divide-y divide-border-subtle">
+                        <div class={`divide-y divide-border-subtle ${!group.parentEnabled ? "opacity-55" : ""}`}>
                           <For each={group.skills}>
                             {(sk) => {
                               const label = () => formatSkillLabel(sk.name, sk, true);
@@ -917,7 +925,11 @@ export function SkillsTab(props: {
             <section class="space-y-2" data-skills-section="builtin">
               <div class="flex items-center justify-between gap-2 px-0.5">
                 <h3 class="text-xs font-medium text-fg-secondary">Built-in</h3>
-                <span class="text-2xs text-fg-muted">Always enabled</span>
+                <span class="inline-flex items-center gap-1.5 text-2xs text-fg-muted tabular-nums">
+                  <span>Always enabled</span>
+                  <MetaDot />
+                  <span>{builtinSkills().length}</span>
+                </span>
               </div>
 
               <div class="rc-inventory-card divide-y divide-border-subtle">

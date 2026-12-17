@@ -4,6 +4,7 @@ import {
   InventoryConfirmButton,
   InventoryIconTile,
   InventoryStatusPill,
+  MetaDot,
 } from "./Inventory";
 import { Alert, Badge, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -310,7 +311,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
               <span class="font-mono truncate max-w-52" data-rc-tip={resolvedName()}>
                 {resolvedName()}
               </span>
-              <span>·</span>
+              <MetaDot />
               <span>
                 {isBuiltin()
                   ? "Built-in · Always enabled"
@@ -332,7 +333,8 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                   !(resolvedMode() === "talk" && resolvedDisplay().toLowerCase() === "talk")
                 }
               >
-                <span>· {resolvedMode() === "talk" ? "Conversation" : "Workspace"}</span>
+                <MetaDot />
+                <span>{resolvedMode() === "talk" ? "Conversation" : "Workspace"}</span>
               </Show>
             </div>
           </div>
@@ -553,8 +555,8 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
               </p>
             </Show>
 
-            {/* Non-redundant facts only — zero header repetition or raw lucide:* leaks */}
-            <div class="rc-inspector-facts divide-y divide-border-subtle">
+            {/* Non-redundant facts anchored inside a clean hairline card */}
+            <div class="rc-inspector-facts rounded-xl border border-border bg-surface px-3.5 py-0.5 divide-y divide-border-subtle">
               <div class="flex items-center justify-between gap-3">
                 <span>Activation</span>
                 <span>
@@ -624,15 +626,12 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
             <Show when={detail()?.body}>
               {(body) => (
                 <div class="rounded-xl border border-border bg-surface overflow-hidden">
-                  <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3.5 py-2">
-                    <span class="text-xs font-medium text-fg">Prompt instructions</span>
+                  <div class="rc-section-strip flex items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2">
+                    <span class="rc-section-strip-title">Prompt instructions</span>
                     <CopyButton value={body} size="xs" label="Copy instructions" />
                   </div>
-                  <div class="rc-scroll-fade-wrap">
-                    <div class="[&>div>pre]:pb-6">
-                      <CodeBlock text={body()} plain wrap maxH="max-h-72" />
-                    </div>
-                    <div class="rc-scroll-fade-mask" aria-hidden="true" />
+                  <div class="[&>div>pre]:px-3.5 [&>div>pre]:py-3">
+                    <CodeBlock text={body()} plain wrap embedded />
                   </div>
                 </div>
               )}
@@ -699,17 +698,14 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
           >
             {(src) => (
               <div class="rounded-xl border border-border bg-surface overflow-hidden">
-                <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3.5 py-2">
+                <div class="rc-section-strip flex items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2">
                   <span class="font-mono text-2xs text-fg-muted truncate">
                     {detail()?.file || `${resolvedStem()}.js`}
                   </span>
                   <CopyButton value={src} size="xs" label="Copy skill source" />
                 </div>
-                <div class="rc-scroll-fade-wrap">
-                  <div class="[&>div>pre]:pb-6">
-                    <CodeBlock text={src()} language="javascript" wrap={false} maxH="max-h-[28rem]" />
-                  </div>
-                  <div class="rc-scroll-fade-mask" aria-hidden="true" />
+                <div class="[&>div>pre]:px-3.5 [&>div>pre]:py-3">
+                  <CodeBlock text={src()} language="javascript" wrap={false} maxH="max-h-[38rem]" />
                 </div>
               </div>
             )}

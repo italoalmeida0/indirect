@@ -22,19 +22,29 @@ try {
     assert.equal(await page.getByText("Back to chat").count(), 0);
     assert.equal(await topbar.getByRole("tab", { name: /^Add/ }).count(), 0);
     assert.equal(await topbar.getByRole("tab", { name: /MCP servers/ }).count(), 0);
-    assert((await topbar.getByRole("tab", { name: /^Plugins/ }).innerText()).includes("1/2"));
-    assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes("2/4"));
+    assert((await topbar.getByRole("tab", { name: /^Plugins/ }).innerText()).includes(width === 390 ? "1" : "1/2"));
+    assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes(width === 390 ? "2" : "2/4"));
+    if (width === 390) {
+      assert(!(await topbar.getByRole("tab", { name: /^Plugins/ }).innerText()).includes("/2"));
+      assert(await topbar.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1));
+    }
 
-    // 2. Skills tab: Built-in immutability, inline broken file inside Custom, plugin skill groups
+    // 2. Skills tab: Built-in immutability (with count), inline broken file inside Custom, plugin skill groups
     const builtin = page.locator('[data-skills-section="builtin"]');
     await builtin.waitFor();
     assert.equal(await builtin.locator('[role="switch"], [aria-label^="Edit"]').count(), 0);
     assert.equal(await builtin.getByText("Delete").count(), 0);
     assert.equal(await builtin.getByRole("button", { name: /^Duplicate / }).count(), 1);
+    assert((await builtin.innerText()).includes("Always enabled"));
+    assert(await page.getByRole("button", { name: "Base", exact: true }).isVisible());
     const customSection = page.locator('[data-skills-section="custom"]');
     const brokenRow = customSection.locator('[data-skill-file-error="broken"]');
     await brokenRow.waitFor();
     assert(await brokenRow.innerText().then((t: string) => t.includes("Line 5:1 · unexpected token in expression")));
+    if (width === 390) {
+      const brokenErrBox = await brokenRow.locator(".rc-row-desc").boundingBox();
+      assert(brokenErrBox && brokenErrBox.width >= 240, `390px broken row error text must not be crushed, got ${brokenErrBox?.width}px`);
+    }
     const alpha = page.locator('[data-plugin-skill-group="alpha"]');
     const beta = page.locator('[data-plugin-skill-group="beta"]');
 
@@ -117,18 +127,49 @@ try {
     await drawer.getByRole("button", { name: "Close plugin details" }).click();
     await alpha.getByText(countLabel(2)).waitFor();
 
-    // 3. New skill modal via header CTA + icon picker keyboard selection (clean human label, no raw lucide:* leak)
+    // Inspect Release Shipper skill detail drawer (facts card + full Prompt instructions with zero silent fade)
+    await customSection.locator('[data-skill-row="release"] button').first().click();
+    const skillDrawer = page.getByRole("dialog");
+    await skillDrawer.getByText("Prompt instructions").waitFor();
+    await settleAnimations();
+    if (width === 1184) {
+      await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+      await settleAnimations();
+      await page.screenshot({ path: join(tmpdir(), `plugins-skill-drawer-${width}.png`) });
+      await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+    }
+    await skillDrawer.getByRole("button", { name: "Close skill details" }).click();
+    await skillDrawer.waitFor({ state: "detached" });
+
+    // 3. New skill modal via header CTA + icon picker keyboard selection (clean human label "Rocket", no raw lucide:* leak)
     await topbar.getByRole("button", { name: "New skill", exact: true }).click();
     const skillModal = page.getByRole("dialog");
     const iconTrigger = skillModal.getByRole("button", { name: "Browse skill icons" });
     await iconTrigger.click();
     const icons = skillModal.getByLabel("Search bundled skill icons");
     await icons.fill("rocket");
+    if (width === 1184) {
+      await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+      await settleAnimations();
+      await page.screenshot({ path: join(tmpdir(), `plugins-skill-picker-${width}.png`) });
+    }
     await icons.press("ArrowDown");
     await page.keyboard.press("Enter");
     assert.equal(await iconTrigger.getAttribute("data-selected-icon"), "lucide:rocket");
-    assert.equal((await iconTrigger.innerText()).trim(), "Deploy");
+    assert.equal((await iconTrigger.innerText()).trim(), "Rocket");
     assert(!(await iconTrigger.innerText()).includes("lucide:"));
+    // Verify pinned sub-header stays outside scroll body & Code (.js) mode soft-wraps without horizontal overflow
+    assert(await skillModal.locator(".rc-skill-editor-subheader").isVisible());
+    await skillModal.getByRole("button", { name: "Code (.js)", exact: true }).click();
+    const codeTa = skillModal.getByLabel("Skill JavaScript source");
+    await codeTa.waitFor();
+    assert(await codeTa.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1));
+    if (width === 1184) {
+      await codeTa.fill('import base from "skill:agentic_base";\n\nexport default {\n  ...base,\n  name: "release_shipper",\n  body: "Always run build checks, inspect relevant code, and verify every single artifact before shipping a release to production.",\n};\n');
+      await settleAnimations();
+      await page.screenshot({ path: join(tmpdir(), `plugins-skill-code-${width}.png`) });
+      await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+    }
     await skillModal.getByRole("button", { name: "Cancel", exact: true }).click();
     await skillModal.waitFor({ state: "detached" });
 
@@ -143,7 +184,12 @@ try {
     await topbar.getByRole("button", { name: "Install", exact: true }).click();
     const installModal = page.getByRole("dialog");
     await installModal.getByLabel("Folder path").waitFor();
+    // Scope segment must say "Workspace" cleanly (never clipped "Workspace (demo-worksp")
+    const scopeWorkspaceBtn = installModal.getByRole("button", { name: "Workspace", exact: true });
+    await scopeWorkspaceBtn.waitFor();
+    assert(await scopeWorkspaceBtn.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1));
     await settleAnimations();
+    if (width === 1184) await page.screenshot({ path: join(tmpdir(), `plugins-install-modal-${width}.png`) });
     await installModal.getByRole("button", { name: "Cancel", exact: true }).click();
     await installModal.waitFor({ state: "detached" });
 
@@ -177,13 +223,32 @@ try {
       pillBefore && pillAfter && Math.abs(pillBefore.x - pillAfter.x) <= 1,
       `Preloaded pill must not shift horizontally on expand: before=${pillBefore?.x}, after=${pillAfter?.x}`,
     );
-    if (width === 1184) await page.screenshot({ path: join(tmpdir(), `plugins-mcp-drawer-${width}.png`) });
+    if (width === 1184) {
+      await mcpDrawer.getByRole("button", { name: "JSON schema", exact: true }).click();
+      await settleAnimations();
+      await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+      await settleAnimations();
+      await page.screenshot({ path: join(tmpdir(), `plugins-mcp-drawer-${width}.png`) });
+      // Also test Edit MCP modal with Advanced expanded
+      await mcpDrawer.getByRole("button", { name: "Edit", exact: true }).click();
+      const editMcpDialog = page.getByRole("dialog", { name: "Edit local_vault" });
+      await editMcpDialog.getByText("Advanced (timeout, tool loading, and network)").click();
+      await page.waitForTimeout(260);
+      await settleAnimations();
+      await page.screenshot({ path: join(tmpdir(), `plugins-edit-mcp-${width}.png`) });
+      await editMcpDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await editMcpDialog.waitFor({ state: "detached" });
+      await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+    }
     await mcpDrawer.getByRole("button", { name: "Close MCP server details" }).click();
     await mcpDrawer.waitFor({ state: "detached" });
 
-    // Open Add MCP server modal and test Visual <-> Raw JSON round-trip
+    // Open Add MCP server modal and test Visual <-> Raw JSON round-trip + clean Scope segment
     await topbar.getByRole("button", { name: "Add", exact: true }).click();
     const mcpModal = page.getByRole("dialog");
+    const mcpScopeWs = mcpModal.getByRole("button", { name: "Workspace", exact: true });
+    await mcpScopeWs.waitFor();
+    assert(await mcpScopeWs.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1));
     await mcpModal.getByText("Add variable", { exact: true }).click();
     const key = mcpModal.getByLabel("Environment variables key");
     await key.pressSequentially("REGION");

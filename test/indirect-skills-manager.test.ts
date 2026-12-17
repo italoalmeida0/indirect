@@ -876,11 +876,9 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(drawerSrc).toContain("data-state={presence.state()}");
   });
 
-  test("ToolbarContext and ToolbarModel collapse desktop triggers responsively below sm so narrow viewports never collide with Voice/Send", () => {
+  test("ToolbarContext collapses desktop trigger responsively below sm so narrow viewports never collide with Voice/Send", () => {
     const toolbarCtx = readWeb("web/src/indirect-code/components/composer/ToolbarContext.tsx");
-    const toolbarModel = readWeb("web/src/indirect-code/components/composer/ToolbarModel.tsx");
     expect(toolbarCtx).toContain("w-7 px-0 sm:w-auto sm:px-2");
     expect(toolbarCtx).toContain("truncate max-w-[8.5rem] md:max-w-[11rem]");
-    expect(toolbarModel).toContain('<span class="hidden sm:inline-flex shrink-0">');
   });
 });

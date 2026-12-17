@@ -5,6 +5,7 @@ import {
   InventoryIconTile,
   InventoryStatus,
   InventoryStatusPill,
+  MetaDot,
 } from "./Inventory";
 import { Alert, Badge, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -33,13 +34,13 @@ import {
 
 type InspectorTab = "overview" | "mcps" | "skills" | "rules" | "hooks";
 
-function formatDrawerSkillTag(opts: {
+function formatDrawerSkillTags(opts: {
   label?: string;
   base?: boolean;
   mode?: string;
   usable?: string;
   disableModelInvocation?: boolean;
-}): string {
+}): string[] {
   const parts: string[] = [];
   if (opts.base) {
     if (opts.mode === "talk" && (opts.label || "").toLowerCase() !== "talk") {
@@ -53,7 +54,7 @@ function formatDrawerSkillTag(opts: {
   } else if (opts.mode === "talk") {
     parts.push("Conversation");
   }
-  return parts.join(" · ");
+  return parts;
 }
 
 export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
@@ -444,17 +445,18 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                 {isBuiltin() ? "Built-in" : isWorkspace() ? "Workspace" : "Global"}
               </span>
               <Show when={detail()?.author || summary()?.author}>
-                <span>· {detail()?.author || summary()?.author}</span>
+                <MetaDot />
+                <span>{detail()?.author || summary()?.author}</span>
               </Show>
               <Show when={homepage()}>
                 {(href) => (
                   <>
-                    <span aria-hidden="true">·</span>
+                    <MetaDot />
                     <a
                       href={href()}
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="inline-flex items-center gap-0.5 text-fg-secondary hover:text-accent transition-colors"
+                      class="inline-flex items-center gap-1 text-fg-secondary hover:text-accent transition-colors"
                     >
                       <span>Homepage</span>
                       <Iconify icon="lucide:external-link" size={10} />
@@ -465,12 +467,12 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               <Show when={repository()}>
                 {(href) => (
                   <>
-                    <span aria-hidden="true">·</span>
+                    <MetaDot />
                     <a
                       href={href()}
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="inline-flex items-center gap-0.5 text-fg-secondary hover:text-accent transition-colors"
+                      class="inline-flex items-center gap-1 text-fg-secondary hover:text-accent transition-colors"
                     >
                       <span>Repository</span>
                       <Iconify icon="lucide:external-link" size={10} />
@@ -712,7 +714,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
             {/* README leads human-first ABOVE technical details */}
             <Show when={detail()?.readme}>
               {(md) => (
-                <div class="border-t border-border-subtle pt-4">
+                <div class="border-t border-border pt-4">
                   <h5 class="mb-2 text-xs font-medium text-fg-secondary">README</h5>
                   <TarnavMarkdown embedded mode="compact" class="rc-inspector-prose">
                     {md()}
@@ -829,7 +831,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         }
                       />
                       <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-2 flex-wrap">
+                        <div class="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap">
                           <span class="font-mono text-xs font-medium text-fg group-hover:text-accent transition-colors">
                             {srv.serverKey || srv.serverId}
                           </span>
@@ -859,8 +861,9 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                             </Show>
                           </Show>
                           <Show when={srv.status === "connected" || srv.toolCount > 0}>
+                            <MetaDot />
                             <span class="text-2xs text-fg-muted tabular-nums">
-                              · {srv.toolCount} {srv.toolCount === 1 ? "tool" : "tools"}
+                              {srv.toolCount} {srv.toolCount === 1 ? "tool" : "tools"}
                             </span>
                           </Show>
                         </div>
@@ -925,38 +928,40 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         p.isPluginSkillsBusy(pluginDir()) ||
                         toggleableSkills().some((sk) => p.isSkillToggling(sk.name));
                       const liveSkills = () => p.skills();
-                      const allOn = () =>
-                        toggleableSkills().every((sk) => {
+                      const enabledCount = () =>
+                        toggleableSkills().filter((sk) => {
                           const live = liveSkills()[sk.name];
                           return live ? p.isSkillSavedEnabled(live) : !sk.skillDisabled;
-                        });
-                      const noneOn = () =>
-                        toggleableSkills().every((sk) => {
-                          const live = liveSkills()[sk.name];
-                          return live ? !p.isSkillSavedEnabled(live) : Boolean(sk.skillDisabled);
-                        });
+                        }).length;
+                      const allOn = () => enabledCount() === toggleableSkills().length;
+                      const noneOn = () => enabledCount() === 0;
                       return (
-                        <div class="flex items-center justify-end gap-1">
-                          <Show when={!allOn()}>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              disabled={!props.hostOnline() || busy()}
-                              onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), true)}
-                            >
-                              Enable all
-                            </Button>
-                          </Show>
-                          <Show when={!noneOn()}>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              disabled={!props.hostOnline() || busy()}
-                              onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), false)}
-                            >
-                              Disable all
-                            </Button>
-                          </Show>
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-2xs text-fg-muted tabular-nums">
+                            {enabledCount()} of {toggleableSkills().length} enabled
+                          </span>
+                          <div class="flex items-center gap-1.5">
+                            <Show when={!allOn()}>
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                disabled={!props.hostOnline() || busy()}
+                                onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), true)}
+                              >
+                                Enable all
+                              </Button>
+                            </Show>
+                            <Show when={!noneOn()}>
+                              <Button
+                                variant="secondary"
+                                size="xs"
+                                disabled={!props.hostOnline() || busy()}
+                                onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), false)}
+                              >
+                                Disable all
+                              </Button>
+                            </Show>
+                          </div>
                         </div>
                       );
                     })()}
@@ -983,8 +988,8 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         { displayName: sk.displayName ?? liveSkill()?.displayName, base: isBase() },
                         true,
                       );
-                    const tag = () =>
-                      formatDrawerSkillTag({
+                    const tags = () =>
+                      formatDrawerSkillTags({
                         label: skillLabel(),
                         base: isBase(),
                         mode: liveSkill()?.mode,
@@ -1031,9 +1036,14 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                                     Base
                                   </span>
                                 </Show>
-                                <Show when={tag()}>
-                                  <span class="text-2xs text-fg-muted">· {tag()}</span>
-                                </Show>
+                                <For each={tags()}>
+                                  {(part) => (
+                                    <>
+                                      <MetaDot />
+                                      <span class="text-2xs text-fg-muted">{part}</span>
+                                    </>
+                                  )}
+                                </For>
                               </div>
                               <Show when={desc()}>
                                 <p class="mt-0.5 text-xs text-fg-secondary truncate">
@@ -1119,16 +1129,18 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         <div class="min-w-0 flex-1 space-y-0.5">
                           <div class="flex items-center gap-1.5 flex-wrap">
                             <span class="font-mono text-xs font-medium text-fg">{r.file}</span>
+                            <MetaDot />
                             <span class="font-mono text-2xs text-fg-muted">
-                              · {r.trigger || "always_on"}
+                              {r.trigger || "always_on"}
                             </span>
                             <Show when={kb()}>
+                              <MetaDot />
                               <span
                                 class={`font-mono text-2xs tabular-nums ${
                                   (r.bytes ?? 0) > 24_000 ? "text-warning" : "text-fg-muted"
                                 }`}
                               >
-                                · {kb()}
+                                {kb()}
                               </span>
                             </Show>
                           </div>

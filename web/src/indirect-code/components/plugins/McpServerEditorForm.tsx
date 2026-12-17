@@ -8,6 +8,7 @@ import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession } from "../../ctx";
 import type { McpServerDetail } from "../../types";
 import { revealFormResult } from "./Inventory";
+import { workspaceDisplayName } from "./pluginHelpers";
 
 interface KeyValRow {
   id: string;
@@ -169,8 +170,26 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
 
   const [submitting, setSubmitting] = createSignal(false);
   const [formError, setFormError] = createSignal("");
+  let advancedEl: HTMLDivElement | undefined;
+  let oauthEl: HTMLDivElement | undefined;
   let disposed = false;
   onCleanup(() => { disposed = true; });
+
+  createEffect(() => {
+    if (!advancedOpen()) return;
+    const timer = window.setTimeout(() => {
+      if (advancedEl?.isConnected) revealFormResult(advancedEl);
+    }, 180);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+
+  createEffect(() => {
+    if (!oauthOpen()) return;
+    const timer = window.setTimeout(() => {
+      if (oauthEl?.isConnected) revealFormResult(oauthEl);
+    }, 180);
+    onCleanup(() => window.clearTimeout(timer));
+  });
   // Keep fields that have no visual controls through a JSON → Visual → JSON trip.
   let extraConfig: Record<string, unknown> = {};
 
@@ -1072,18 +1091,18 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
   );
 
   return (
-    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="rc-inventory-form space-y-5 pb-4">
+    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="rc-inventory-form space-y-5 pb-6">
       <div
-        class={`grid grid-cols-1 gap-4 items-end ${
-          props.mode === "add" && hasWorkspace() ? "sm:grid-cols-2" : ""
+        class={`grid grid-cols-1 gap-4 items-start ${
+          props.mode === "edit" || hasWorkspace() ? "sm:grid-cols-2" : ""
         }`}
       >
         <div class="space-y-1.5 min-w-0">
-          <span class="block text-2xs font-medium text-fg-muted">Editor</span>
+          <span class="block text-xs font-medium text-fg">Editor</span>
           <SegmentedControl
             size="sm"
             label="MCP editor mode"
-            class={props.mode === "add" && hasWorkspace() ? "rc-segmented-fill" : undefined}
+            class="rc-segmented-fill"
             value={editorMode()}
             onChange={switchEditorMode}
             options={[
@@ -1094,7 +1113,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
         </div>
         <Show when={props.mode === "add" && hasWorkspace()}>
           <div class="space-y-1.5 min-w-0">
-            <span class="block text-2xs font-medium text-fg-muted">Scope</span>
+            <span class="block text-xs font-medium text-fg">Scope</span>
             <SegmentedControl
               size="sm"
               label="MCP server scope"
@@ -1103,33 +1122,72 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               onChange={setScope}
               options={[
                 { value: "global" as const, label: "Global" },
-                { value: "workspace" as const, label: `Workspace (${currentProject()!.name})` },
+                { value: "workspace" as const, label: "Workspace" },
               ]}
             />
+            <p class="text-2xs text-fg-muted truncate" data-rc-tip={currentProject()!.path}>
+              {scope() === "workspace"
+                ? `Applies to ${currentProject()!.name}`
+                : `Workspace: ${currentProject()!.name}`}
+            </p>
           </div>
         </Show>
-        <Show when={props.mode === "edit" && scope() === "workspace" && props.initial?.workspacePath}>
-          <span class="min-w-0 font-mono text-2xs text-fg-muted [overflow-wrap:anywhere]">
-            Workspace: {props.initial!.workspacePath}
-          </span>
+        <Show when={props.mode === "edit"}>
+          <div class="space-y-1.5 min-w-0">
+            <span class="block text-xs font-medium text-fg">Scope</span>
+            <div
+              class="flex h-8 w-full items-center justify-between gap-2 rounded-control border border-border bg-surface-subtle px-2.5 text-xs text-fg"
+              data-rc-tip={
+                scope() === "workspace"
+                  ? props.initial?.workspacePath || "Workspace scope cannot be changed after creation"
+                  : "Scope cannot be changed after creation"
+              }
+            >
+              <span class="truncate">
+                {scope() === "workspace"
+                  ? `Workspace (${workspaceDisplayName(s.projects?.() ?? [], props.initial?.workspacePath)})`
+                  : "Global"}
+              </span>
+              <Iconify icon="lucide:lock" size={12} class="shrink-0 text-fg-muted" />
+            </div>
+            <Show when={scope() === "workspace" && props.initial?.workspacePath}>
+              <p class="font-mono text-2xs text-fg-muted truncate" data-rc-tip={props.initial!.workspacePath}>
+                {props.initial!.workspacePath}
+              </p>
+            </Show>
+          </div>
         </Show>
       </div>
 
       {/* Server name */}
       <div class="space-y-1">
         <label for={`${fieldPrefix}-name`} class="block text-xs font-medium text-fg">Server name</label>
-        <input id={`${fieldPrefix}-name`}
-          type="text"
-          required
-          disabled={props.mode === "edit"}
-          value={serverName()}
-          onInput={(e) => {
-            setServerName(e.currentTarget.value);
-            if (formError()) setFormError("");
-          }}
-          placeholder="e.g. github or postgres-local"
-          class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-60"
-        />
+        <div class="relative">
+          <input id={`${fieldPrefix}-name`}
+            type="text"
+            required
+            disabled={props.mode === "edit"}
+            value={serverName()}
+            onInput={(e) => {
+              setServerName(e.currentTarget.value);
+              if (formError()) setFormError("");
+            }}
+            placeholder="e.g. github or postgres-local"
+            class={
+              props.mode === "edit"
+                ? "h-8 w-full rounded-control border border-border bg-surface-subtle pl-2.5 pr-8 font-mono text-xs text-fg cursor-default focus:outline-none disabled:opacity-100"
+                : "h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
+            }
+          />
+          <Show when={props.mode === "edit"}>
+            <span
+              class="pointer-events-none absolute inset-y-0 right-2.5 inline-flex items-center text-fg-muted"
+              aria-hidden="true"
+            >
+              <Iconify icon="lucide:lock" size={12} />
+            </span>
+          </Show>
+        </div>
         <Show when={nameError()}>
           <p class="text-2xs text-danger">{nameError()}</p>
         </Show>
@@ -1263,12 +1321,12 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 })}
 
                 {/* Optional manual OAuth credentials */}
-                <div class="border-t border-border-subtle pt-1">
+                <div class="rounded-xl border border-border-subtle bg-surface-subtle/30 overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setOauthOpen((v) => !v)}
                     aria-expanded={oauthOpen()}
-                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg cursor-pointer"
+                    class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-subtle/70 transition-colors cursor-pointer"
                   >
                     <span class="inline-flex items-center gap-1.5">
                       <Iconify icon="lucide:key-round" size={13} class="text-fg-muted" />
@@ -1281,12 +1339,12 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     />
                   </button>
                   <Collapse open={oauthOpen()}>
-                    <div class="border-t border-border-subtle p-3 space-y-2.5 bg-surface">
+                    <div ref={oauthEl} class="border-t border-border-subtle p-3 pb-4 space-y-3 bg-surface">
                       <p class="text-2xs text-fg-muted">
                         Leave empty to use automatic OAuth discovery (CIMD or Dynamic Client Registration).
                       </p>
                       <div class="space-y-1">
-                        <label for={`${fieldPrefix}-client`} class="block text-2xs font-medium text-fg">Client ID</label>
+                        <label for={`${fieldPrefix}-client`} class="block text-xs font-medium text-fg">Client ID</label>
                         <input id={`${fieldPrefix}-client`}
                           type="text"
                           value={oauthClientId()}
@@ -1299,7 +1357,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         />
                       </div>
                       <div class="space-y-1">
-                        <label for={`${fieldPrefix}-scopes`} class="block text-2xs font-medium text-fg">OAuth scopes (optional)</label>
+                        <label for={`${fieldPrefix}-scopes`} class="block text-xs font-medium text-fg">OAuth scopes (optional)</label>
                         <input id={`${fieldPrefix}-scopes`}
                           type="text"
                           value={oauthScopesText()}
@@ -1309,7 +1367,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         />
                       </div>
                       <div class="space-y-1">
-                        <label for={`${fieldPrefix}-secret`} class="block text-2xs font-medium text-fg">Client secret (optional)</label>
+                        <label for={`${fieldPrefix}-secret`} class="block text-xs font-medium text-fg">Client secret (optional)</label>
                         <Show
                           when={!(oauthSecretConfigured() && !oauthSecretReplacing() && !oauthSecretCleared())}
                           fallback={
@@ -1489,12 +1547,12 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
           </Show>
 
           {/* Advanced tool loading, timeout & network policy */}
-          <div class="border-t border-border-subtle pt-1">
+          <div class="rounded-xl border border-border-subtle bg-surface-subtle/30 overflow-hidden">
             <button
               type="button"
               onClick={() => setAdvancedOpen((v) => !v)}
               aria-expanded={advancedOpen()}
-              class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg cursor-pointer"
+              class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-subtle/70 transition-colors cursor-pointer"
             >
               <span class="inline-flex items-center gap-1.5">
                 <Iconify icon="lucide:sliders-horizontal" size={13} class="text-fg-muted" />
@@ -1508,14 +1566,12 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
             </button>
             <Collapse open={advancedOpen()}>
               <div
-                ref={(el) => {
-                  if (advancedOpen()) revealFormResult(el);
-                }}
-                class="border-t border-border-subtle p-3 pb-4 space-y-3.5 bg-surface"
+                ref={advancedEl}
+                class="border-t border-border-subtle p-3.5 pb-4 space-y-3.5 bg-surface"
               >
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                   <div class="space-y-1">
-                    <label for={`${fieldPrefix}-timeout`} class="block text-2xs font-medium text-fg">
+                    <label for={`${fieldPrefix}-timeout`} class="block text-xs font-medium text-fg">
                       Timeout (seconds)
                     </label>
                     <input id={`${fieldPrefix}-timeout`}
@@ -1527,7 +1583,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     />
                   </div>
                   <div class="space-y-1">
-                    <span class="block text-2xs font-medium text-fg">Tool loading</span>
+                    <span class="block text-xs font-medium text-fg">Tool loading</span>
                     <div class="flex h-8 items-center justify-between gap-2 rounded-control border border-border-subtle bg-surface-subtle/50 px-2.5">
                       <span
                         class="text-xs text-fg-secondary truncate"
@@ -1545,7 +1601,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div class="space-y-1">
-                    <label for={`${fieldPrefix}-allow`} class="block text-2xs font-medium text-fg">
+                    <label for={`${fieldPrefix}-allow`} class="block text-xs font-medium text-fg">
                       Enabled tools allowlist
                     </label>
                     <input id={`${fieldPrefix}-allow`}
@@ -1557,7 +1613,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     />
                   </div>
                   <div class="space-y-1">
-                    <label for={`${fieldPrefix}-deny`} class="block text-2xs font-medium text-fg">
+                    <label for={`${fieldPrefix}-deny`} class="block text-xs font-medium text-fg">
                       Disabled tools denylist
                     </label>
                     <input id={`${fieldPrefix}-deny`}
@@ -1573,7 +1629,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div class="flex items-center justify-between gap-2 py-1.5">
                       <div>
-                        <span class="block text-2xs font-medium text-fg">Allow loopback</span>
+                        <span class="block text-xs font-medium text-fg">Allow loopback</span>
                         <span class="block text-2xs text-fg-muted">Permit localhost / 127.0.0.1</span>
                       </div>
                       <Switch
@@ -1584,7 +1640,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     </div>
                     <div class="flex items-center justify-between gap-2 py-1.5">
                       <div>
-                        <span class="block text-2xs font-medium text-fg">Allow private LAN</span>
+                        <span class="block text-xs font-medium text-fg">Allow private LAN</span>
                         <span class="block text-2xs text-fg-muted">Permit RFC1918 / LAN hosts</span>
                       </div>
                       <Switch
