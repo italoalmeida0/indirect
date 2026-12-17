@@ -197,6 +197,9 @@ type mcpServerActor struct {
 	inbox      chan any
 	control    chan any
 	done       chan struct{}
+	stopping   chan struct{}
+	stopOnce   sync.Once
+	bgWG       sync.WaitGroup
 	specMu     sync.Mutex
 	pendingSp  *mcpDesiredServer
 	specNotify chan struct{}
@@ -241,6 +244,7 @@ func newMCPServerActor(sup *mcpSupervisor, spec mcpDesiredServer) *mcpServerActo
 		inbox:      make(chan any, 64),
 		control:    make(chan any, 16),
 		done:       make(chan struct{}),
+		stopping:   make(chan struct{}),
 		specNotify: make(chan struct{}, 1),
 		spec:       spec,
 		status:     initialServerStatus(spec),
@@ -410,11 +414,23 @@ func (a *mcpServerActor) handle(msg any) {
 }
 
 func (a *mcpServerActor) cleanupOnExit() {
+	a.stopOnce.Do(func() { close(a.stopping) })
 	a.stopRetryTimer()
 	a.stopToolsDebounce()
 	a.disconnectCurrent()
 	a.resolveWakeWaiters()
 	a.resolveRefreshWaiters(fmt.Errorf("server stopped"))
+	// Wait for any in-flight connect / stale-close / refresh goroutines to
+	// tear down stdio children and PID files before actor exit completes.
+	drained := make(chan struct{})
+	go func() {
+		a.bgWG.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(4 * time.Second):
+	}
 }
 
 func (a *mcpServerActor) stopRetryTimer() {
@@ -635,12 +651,18 @@ func (a *mcpServerActor) startConnect() {
 	spec := a.spec
 	sup := a.sup
 
+	a.bgWG.Add(1)
 	go func() {
+		defer a.bgWG.Done()
 		// Acquire bounded connect semaphore (max 4 concurrent connects).
 		select {
 		case sup.connectSem <- struct{}{}:
 			defer func() { <-sup.connectSem }()
 		case <-ctx.Done():
+			a.post(mcpActorConnectDoneMsg{Gen: gen, Err: ctx.Err()})
+			return
+		}
+		if ctx.Err() != nil {
 			a.post(mcpActorConnectDoneMsg{Gen: gen, Err: ctx.Err()})
 			return
 		}
@@ -803,7 +825,9 @@ func (a *mcpServerActor) onConnectDone(m mcpActorConnectDoneMsg) {
 	if m.Gen != a.gen {
 		// Stale connect result: close orphan client immediately.
 		if m.Client != nil {
+			a.bgWG.Add(1)
 			go func() {
+				defer a.bgWG.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				_ = m.Client.Close(ctx)
 				cancel()
@@ -891,7 +915,9 @@ func (a *mcpServerActor) refreshToolsInPlace() {
 		return
 	}
 	gen := a.gen
+	a.bgWG.Add(1)
 	go func() {
+		defer a.bgWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		toolsList, err := c.ListTools(ctx)
@@ -918,7 +944,9 @@ func (a *mcpServerActor) refreshResourcesInPlace() {
 		return
 	}
 	gen := a.gen
+	a.bgWG.Add(1)
 	go func() {
+		defer a.bgWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		resList, err := c.ListResources(ctx)
@@ -940,6 +968,8 @@ func (a *mcpServerActor) post(msg any) bool {
 	select {
 	case a.inbox <- msg:
 		return true
+	case <-a.stopping:
+		return false
 	case <-a.done:
 		return false
 	case <-supStopping:
