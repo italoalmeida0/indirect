@@ -44,22 +44,36 @@ div:has(> .rc-inspector) > .ui-dialog-scrim {
   backdrop-filter: blur(8px) brightness(0.72);
 }
 
-/* Anchor Plugins/MCP/Skills notifications consistently at bottom-center so
- * toasts never teleport or collide with topbar CTAs or open drawers. */
+/* Anchor Plugins/MCP/Skills notifications consistently at bottom-right so
+ * toasts never teleport, never collide with topbar CTAs, and stay inset
+ * cleanly inside open right-hand drawers without straddling the drawer seam. */
 body:has(.rc-inventory) .ui-toast-region,
 body:has(.rc-inspector) .ui-toast-region {
   top: auto;
-  left: 50%;
-  right: auto;
-  bottom: max(var(--space-4), calc(var(--sab, 0px) + var(--space-3)));
-  transform: translateX(-50%);
-  align-items: center;
-  width: max-content;
-  max-width: min(29rem, calc(100vw - 1.5rem));
+  left: auto;
+  right: max(1.25rem, var(--sar, 0px));
+  bottom: max(1rem, calc(var(--sab, 0px) + var(--space-3)));
+  transform: none;
+  align-items: flex-end;
+  width: auto;
+  max-width: min(26rem, calc(100vw - 2.5rem));
 }
 body:has(.rc-inventory) .ui-toast,
 body:has(.rc-inspector) .ui-toast {
-  max-width: min(29rem, calc(100vw - 1.5rem));
+  max-width: min(26rem, calc(100vw - 2.5rem));
+}
+@media (max-width: 639px) {
+  body:has(.rc-inventory) .ui-toast-region,
+  body:has(.rc-inspector) .ui-toast-region {
+    left: 0.75rem;
+    right: 0.75rem;
+    max-width: none;
+    align-items: center;
+  }
+  body:has(.rc-inventory) .ui-toast,
+  body:has(.rc-inspector) .ui-toast {
+    max-width: 100%;
+  }
 }
 /* Coalesce rapid confirmation toasts inside Plugins/MCP/Skills so opposing
  * actions (e.g. Disable all -> Enable all) never stack simultaneously. */
@@ -68,33 +82,48 @@ body:has(.rc-inspector) .ui-toast-region .ui-toast-ok:has(~ .ui-toast-ok) {
   display: none;
 }
 
-/* Unify button radii & crisp disabled primary buttons strictly inside Plugins/MCP/Skills surfaces. */
+/* Unify button radii & preserve unmistakable Primary vs Secondary disabled hierarchy
+ * strictly inside Plugins/MCP/Skills surfaces. */
 :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-button,
 .ui-dialog:has(.rc-inventory-form) .ui-button {
   border-radius: var(--radius-lg);
 }
 :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-button-primary:disabled,
 .ui-dialog:has(.rc-inventory-form) .ui-button-primary:disabled {
-  opacity: 1;
-  color: color-mix(in oklab, var(--text-muted) 88%, transparent);
-  background: color-mix(in oklab, var(--foreground) 12%, var(--surface));
-  border-color: color-mix(in oklab, var(--foreground) 10%, var(--border));
-}
-:root[data-theme="high-contrast"] :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-button-primary:disabled,
-:root[data-theme="high-contrast"] .ui-dialog:has(.rc-inventory-form) .ui-button-primary:disabled {
   opacity: 0.45;
   color: var(--background);
   background: var(--foreground);
   border-color: var(--foreground);
 }
-
-/* Keep segmented control trays clearly distinct in light mode too. */
-:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) .rc-inventory .ui-segmented {
-  background: color-mix(in oklab, var(--surface-strong) 78%, var(--surface-muted));
+:is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-button-secondary:disabled,
+.ui-dialog:has(.rc-inventory-form) .ui-button-secondary:disabled {
+  opacity: 0.72;
+  color: var(--text-muted);
+  background: transparent;
   border-color: var(--border);
 }
 
-/* Full-width segmented controls inside 2-column modal grids (zero right dead space). */
+/* Keep interactive controls, cards & segmented trays crisp in Light Mode. */
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .rc-inventory-input,
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector) .rc-filter-btn:not([data-active="true"]),
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-button-secondary,
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-segmented {
+  border-color: color-mix(in oklab, var(--foreground) 15%, transparent);
+}
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector) .rc-inventory-card {
+  border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) .rc-inventory .ui-segmented {
+  background: color-mix(in oklab, var(--surface-strong) 82%, var(--surface-muted));
+}
+
+/* Soften OFF toggle thumb in dark mode so an OFF switch never outshines an ON teal switch. */
+:root[data-theme="dark"] :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-switch[aria-checked="false"] .ui-switch-thumb,
+:root[data-theme="dark"] :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-switch-track[aria-checked="false"] .ui-switch-thumb {
+  background: color-mix(in oklab, var(--text-secondary) 84%, var(--surface));
+}
+
+/* Full-width segmented controls inside 2-column modal grids (zero right dead space & safe truncation). */
 .rc-segmented-fill {
   display: flex;
   width: 100%;
@@ -102,6 +131,9 @@ body:has(.rc-inspector) .ui-toast-region .ui-toast-ok:has(~ .ui-toast-ok) {
 .rc-segmented-fill .ui-segment {
   flex: 1 1 0%;
   min-width: 0;
+  padding-inline: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Match segmented-control height (32px) with adjacent form inputs/selects in compact modals. */
@@ -132,10 +164,10 @@ body:has(.rc-inspector) .ui-toast-region .ui-toast-ok:has(~ .ui-toast-ok) {
   bottom: 0;
 }
 
-/* Inspector drawer tabs sit flush on the header hairline. */
+/* Inspector drawer tabs sit flush on a visible full-width hairline. */
 .rc-inspector-tabs {
   padding-inline: var(--space-6);
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border);
 }
 .rc-inspector-tabs .ui-tabs-line {
   border-bottom: 0;
@@ -149,7 +181,20 @@ body:has(.rc-inspector) .ui-toast-region .ui-toast-ok:has(~ .ui-toast-ok) {
   font-size: var(--text-xs);
 }
 .rc-inspector-tabs .ui-tabs-line-indicator {
-  bottom: 0;
+  bottom: -1px;
+}
+
+/* Tinted header strips for plugin skill groups and drawer variable cards. */
+.rc-plugin-group-header,
+.rc-section-strip {
+  background: color-mix(in oklab, var(--surface-muted) 62%, var(--surface));
+}
+.rc-section-strip-title {
+  font-size: var(--text-2xs);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
 }
 
 :is(.rc-inventory, .rc-inspector) .ui-tab {
@@ -245,14 +290,14 @@ body:has(.rc-inspector) .ui-toast-region .ui-toast-ok:has(~ .ui-toast-ok) {
   display: inline-flex;
   align-items: center;
   gap: 0.3125rem;
-  padding: 0.125rem 0.4375rem;
+  padding: 0.0625rem 0.4375rem;
   border-radius: 9999px;
   border: 1px solid color-mix(in oklab, var(--pill-tone) 24%, transparent);
   background: color-mix(in oklab, var(--pill-tone) 10%, transparent);
   color: color-mix(in oklab, var(--pill-tone) 90%, var(--foreground));
   font-size: var(--text-2xs);
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1.2;
   white-space: nowrap;
 }
 .rc-status-pill[data-tone="warning"] { --pill-tone: var(--warning); }
@@ -323,8 +368,9 @@ button.rc-status-pill {
   border-color: transparent;
   background: transparent;
 }
-/* Give broken-file Delete button deliberate quiet outline hierarchy. */
-.rc-broken-actions .ui-button-danger:not(:hover) {
+/* Give broken-file Delete & Variables Clear buttons deliberate quiet destructive outline. */
+.rc-broken-actions .ui-button-danger:not(:hover),
+.rc-vars-actions .ui-button-danger:not(:hover) {
   color: var(--danger);
   border-color: color-mix(in oklab, var(--danger) 28%, var(--border));
   background: color-mix(in oklab, var(--danger) 6%, transparent);
@@ -402,31 +448,20 @@ button.rc-status-pill {
 .rc-inspector-prose code:not(pre code),
 .rc-inspector-prose [data-streamdown="inline-code"] {
   color: var(--foreground) !important;
-  background: color-mix(in oklab, var(--foreground) 6%, var(--surface)) !important;
-  border: 1px solid color-mix(in oklab, var(--foreground) 11%, transparent);
+  background: color-mix(in oklab, var(--foreground) 6%, transparent) !important;
+  border: 0 !important;
   border-radius: 0.25rem;
-  padding: 0.04rem 0.22rem !important;
+  padding: 0.06rem 0.22rem !important;
   margin: 0 !important;
   font-family: var(--font-code);
   font-size: 0.71rem !important;
   font-weight: 400;
+  vertical-align: baseline;
 }
 
-/* Subtle bottom scroll-fade mask so prompt instructions & code editors never chop mid-line. */
-.rc-scroll-fade-wrap {
-  position: relative;
-}
-.rc-scroll-fade-mask {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1.75rem;
-  pointer-events: none;
-  background: linear-gradient(to bottom, transparent, var(--surface));
-}
-
-/* Syntax-highlighted code editor overlay inside SkillEditorForm. */
+/* Soft-wrapping syntax-highlighted code editor overlay inside SkillEditorForm.
+ * A shared grid stage inside one scrollable viewport keeps highlight and textarea
+ * line-wrapping and scrolling 100% locked with zero mid-character or bottom clipping. */
 .rc-code-editor {
   position: relative;
   border: 1px solid var(--border-strong);
@@ -438,33 +473,50 @@ button.rc-status-pill {
 .rc-code-editor:focus-within {
   border-color: var(--accent);
 }
+.rc-code-editor-scroll {
+  max-height: 26rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent) transparent;
+}
+.rc-code-editor-stage {
+  display: grid;
+  min-height: 16rem;
+}
 .rc-code-editor-pre,
 .rc-code-editor-ta {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
   margin: 0;
-  padding: 0.75rem 0.75rem 1.5rem;
+  border: 0;
+  padding: 0.75rem 0.875rem 1.75rem;
   font-family: var(--font-code);
   font-size: var(--text-xs);
   line-height: 1.625;
+  letter-spacing: normal;
   tab-size: 2;
-  white-space: pre;
-  overflow-wrap: normal;
-  word-break: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 .rc-code-editor-pre {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
   pointer-events: none;
   user-select: none;
+  visibility: hidden;
+}
+.rc-code-editor[data-highlighted="true"] .rc-code-editor-pre {
+  visibility: visible;
 }
 .rc-code-editor-ta {
   position: relative;
   display: block;
-  width: 100%;
-  min-height: 16rem;
+  min-height: 100%;
   background: transparent;
-  resize: vertical;
-  overflow: auto;
+  resize: none;
+  overflow: hidden;
   outline: none;
   caret-color: var(--foreground);
 }
@@ -475,6 +527,27 @@ button.rc-status-pill {
 .rc-code-editor[data-highlighted="true"] .rc-code-editor-ta::selection {
   background: color-mix(in oklab, var(--accent) 28%, transparent);
   -webkit-text-fill-color: transparent;
+}
+
+/* Modal scroll clearance & subtle scroll-cue elevation above pinned footers. */
+.ui-dialog:has(.rc-inventory-form) .ui-dialog-body {
+  padding-bottom: var(--space-6);
+  scroll-padding-bottom: var(--space-6);
+}
+.ui-dialog:has(.rc-skill-editor-pinned) .ui-dialog-body {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ui-dialog:has(.rc-inventory-form) .ui-dialog-footer,
+.rc-inventory-footer {
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -8px 18px -12px color-mix(in oklab, var(--foreground) 18%, transparent);
+}
+:root[data-theme="dark"] .ui-dialog:has(.rc-inventory-form) .ui-dialog-footer,
+:root[data-theme="dark"] .rc-inventory-footer {
+  box-shadow: 0 -10px 22px -10px oklch(0% 0 0 / 0.48);
 }
 
 /* Row descriptions truncate cleanly on desktop and expand to 2 lines on narrow/mobile viewports. */
@@ -508,11 +581,47 @@ button.rc-status-pill {
   .rc-inventory-nav .ui-tabs-line {
     gap: 0.875rem;
   }
+  .rc-tab-denom {
+    display: none;
+  }
+  .rc-inventory-search-controls:has(.ui-segmented) {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .rc-inventory-search-controls:has(.ui-segmented) .ui-segmented {
+    flex: 1 1 auto;
+    display: flex;
+  }
+  .rc-inventory-search-controls:has(.ui-segmented) .ui-segmented .ui-segment {
+    flex: 1 1 0%;
+    min-width: 0;
+  }
   .rc-inventory-row {
     flex-wrap: nowrap;
-    align-items: center;
-    gap: 0.625rem;
+    align-items: flex-start;
+    gap: 0.5rem;
     padding-inline: 0.75rem;
+  }
+  .rc-row-main {
+    align-items: flex-start;
+    gap: 0.625rem;
+  }
+  .rc-inventory-row .rc-icon-tile {
+    margin-top: 0.125rem;
+  }
+  .rc-inventory-row .rc-inventory-actions {
+    margin-top: 0.125rem;
+  }
+  .rc-inventory-row.rc-broken-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.625rem;
+  }
+  .rc-inventory-row.rc-broken-row .rc-broken-actions {
+    width: 100%;
+    margin-top: 0;
+    padding-left: 2.625rem;
+    justify-content: flex-start;
   }
   .rc-row-secondary-actions {
     display: none;

@@ -6,6 +6,18 @@ import { animate } from "../../../ds/motion/animate";
 import { press } from "../../../ds/motion/press";
 import { motionTokens } from "../../../ds/motion/tokens";
 
+/** Uniform symmetric middle-dot separator for metadata rows (pair with gap-1.5). */
+export function MetaDot(props: { class?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      class={`shrink-0 select-none text-fg-muted/60 ${props.class ?? ""}`}
+    >
+      ·
+    </span>
+  );
+}
+
 /** Keep newly inserted diagnostics above the sticky form actions. */
 export function revealFormResult(el: HTMLElement) {
   requestAnimationFrame(() => {
@@ -30,7 +42,7 @@ export function InventorySearch(props: {
   return (
     <div class="space-y-2">
       <div class="rc-inventory-search flex flex-wrap items-center gap-2">
-        <div class="flex min-w-0 flex-[1_1_13rem] items-center gap-2 rounded-lg border border-border-subtle bg-surface px-2.5 focus-within:border-accent transition-colors">
+        <div class="rc-inventory-input flex min-w-0 flex-[1_1_13rem] items-center gap-2 rounded-lg border border-border bg-surface px-2.5 focus-within:border-accent transition-colors">
           <Icon icon="lucide:search" size={13} class="shrink-0 text-fg-muted" />
           <input
             ref={input}
@@ -60,7 +72,7 @@ export function InventorySearch(props: {
           </Show>
         </div>
         <Show when={props.children}>
-          <div class="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
+          <div class="rc-inventory-search-controls flex min-w-0 shrink-0 flex-wrap items-center gap-2">
             {props.children}
           </div>
         </Show>
@@ -93,11 +105,12 @@ export function FilterMenuButton(props: {
         aria-haspopup="menu"
         aria-expanded={open()}
         aria-label={props.label}
+        data-active={active() ? "true" : undefined}
         onClick={() => setOpen((v) => !v)}
-        class={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+        class={`rc-filter-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
           active()
             ? "border-accent/40 bg-accent-subtle text-accent"
-            : "border-border-subtle bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
+            : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
         }`}
       >
         <Icon icon="lucide:list-filter" size={13} class="shrink-0" />
@@ -237,7 +250,7 @@ export function InventoryStatusPill(props: {
 export function ConnectedBeacon(props: { label?: string; tip?: string }) {
   return (
     <span
-      class="inline-flex items-center gap-1.5 text-2xs font-medium text-success whitespace-nowrap"
+      class="inline-flex items-center gap-1.5 pl-0.5 text-2xs font-medium leading-tight text-success whitespace-nowrap"
       data-rc-tip={props.tip}
     >
       <span class="rc-status-beacon" aria-hidden="true" />

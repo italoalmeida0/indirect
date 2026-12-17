@@ -8,6 +8,7 @@ import {
   InventorySearch,
   InventoryStatus,
   InventoryStatusPill,
+  MetaDot,
   RowConfirmDelete,
 } from "./Inventory";
 import { EmptyState, Switch } from "../../../ds/components/controls";
@@ -106,21 +107,20 @@ function McpServerRow(props: {
     if (!enabled() || parentDisabled()) return "muted" as const;
     return props.server.transport === "streamable-http" ? ("sky" as const) : ("neutral" as const);
   };
-  const subtitleParts = createMemo(() => {
-    const parts: string[] = [];
-    parts.push(transportLabel());
-    if (props.server.transport === "streamable-http" && props.server.urlHost) {
-      parts.push(props.server.urlHost);
+  const subtitleItems = createMemo<Array<{ text: string; truncatable?: boolean }>>(() => {
+    const parts: Array<{ text: string; truncatable?: boolean }> = [{ text: transportLabel() }];
+    if (!compactError() && props.server.transport === "streamable-http" && props.server.urlHost) {
+      parts.push({ text: props.server.urlHost, truncatable: true });
     }
     if (props.server.status === "connected" || props.server.toolCount > 0) {
-      parts.push(`${props.server.toolCount} ${props.server.toolCount === 1 ? "tool" : "tools"}`);
+      parts.push({ text: `${props.server.toolCount} ${props.server.toolCount === 1 ? "tool" : "tools"}` });
     }
     if (props.server.resourceCount > 0) {
-      parts.push(
-        `${props.server.resourceCount} ${props.server.resourceCount === 1 ? "resource" : "resources"}`,
-      );
+      parts.push({
+        text: `${props.server.resourceCount} ${props.server.resourceCount === 1 ? "resource" : "resources"}`,
+      });
     }
-    return parts.join(" · ");
+    return parts;
   });
 
   return (
@@ -129,14 +129,14 @@ function McpServerRow(props: {
       class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
     >
       {/* Main clickable metadata area */}
-      <div class="relative flex min-w-0 flex-1 items-center gap-3">
+      <div class="rc-row-main relative flex min-w-0 flex-1 items-center gap-3">
         <InventoryIconTile
           icon={props.server.transport === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
           tone={tileTone()}
         />
 
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
+          <div class="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0">
             <button
               type="button"
               onClick={props.onInspect}
@@ -190,94 +190,64 @@ function McpServerRow(props: {
                 </span>
               </Show>
             </Show>
-            <Show when={props.server.scope === "workspace"}>
-              <span
-                class="relative z-[1] hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap text-2xs text-fg-muted"
-                data-rc-tip={props.server.workspacePath || wsLabel() || undefined}
-              >
-                <span class="text-fg-muted/60 select-none" aria-hidden="true">·</span>
-                <span>Workspace</span>
-              </span>
-            </Show>
           </div>
 
-          <Show
-            when={compactError()}
-            fallback={
-              <div class="mt-0.5 flex items-center gap-1.5 min-w-0 text-2xs text-fg-muted">
-                <Show when={props.server.scope === "workspace"}>
-                  <span
-                    class="relative z-[1] sm:hidden shrink-0 text-fg-secondary"
-                    data-rc-tip={props.server.workspacePath || wsLabel() || undefined}
-                  >
-                    Workspace
-                  </span>
-                  <span class="sm:hidden" aria-hidden="true">·</span>
-                </Show>
-                <Show when={props.server.scope === "plugin" && parentDisplayName()}>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onOpenParentPlugin?.();
-                    }}
-                    class="relative z-[1] shrink-0 text-fg-secondary hover:text-accent transition-colors cursor-pointer"
-                    data-rc-tip="Open parent plugin"
-                  >
-                    {parentDisplayName()}
-                  </button>
-                  <span aria-hidden="true">·</span>
-                </Show>
-                <span class="truncate tabular-nums" data-rc-tip={detailTip()}>
-                  {subtitleParts()}
-                </span>
-              </div>
-            }
+          <div
+            class="mt-0.5 flex items-center gap-1.5 min-w-0 overflow-hidden whitespace-nowrap text-2xs text-fg-muted tabular-nums"
+            data-rc-tip={detailTip()}
           >
+            <Show when={props.server.scope === "workspace"}>
+              <span
+                class="relative z-[1] shrink-0 text-fg-secondary"
+                data-rc-tip={props.server.workspacePath || wsLabel() || undefined}
+              >
+                Workspace
+              </span>
+              <MetaDot />
+            </Show>
+            <Show when={props.server.scope === "plugin" && parentDisplayName()}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onOpenParentPlugin?.();
+                }}
+                class="relative z-[1] shrink-0 text-fg-secondary hover:text-accent transition-colors cursor-pointer"
+                data-rc-tip="Open parent plugin"
+              >
+                {parentDisplayName()}
+              </button>
+              <MetaDot />
+            </Show>
+            <For each={subtitleItems()}>
+              {(part, idx) => (
+                <>
+                  <Show when={idx() > 0}>
+                    <MetaDot />
+                  </Show>
+                  <span class={part.truncatable ? "min-w-0 truncate" : "shrink-0"}>
+                    {part.text}
+                  </span>
+                </>
+              )}
+            </For>
+          </div>
+
+          <Show when={compactError()}>
             {(errMsg) => (
-              <div class="mt-0.5 min-w-0 space-y-0.5 sm:space-y-0 sm:flex sm:items-baseline sm:gap-1.5">
-                <Show when={props.server.scope === "workspace"}>
-                  <span
-                    class="inline-flex sm:hidden items-center gap-1.5 shrink-0 text-2xs text-fg-muted"
-                    data-rc-tip={props.server.workspacePath || wsLabel() || undefined}
-                  >
-                    <span class="text-fg-secondary">Workspace</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{transportLabel()}</span>
-                  </span>
-                </Show>
-                <Show when={props.server.scope === "plugin" && parentDisplayName()}>
-                  <span class="inline-flex items-center gap-1.5 shrink-0 text-2xs text-fg-muted">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onOpenParentPlugin?.();
-                      }}
-                      class="relative z-[1] text-fg-secondary hover:text-accent transition-colors cursor-pointer"
-                      data-rc-tip="Open parent plugin"
-                    >
-                      {parentDisplayName()}
-                    </button>
-                    <span aria-hidden="true">·</span>
-                    <span>{transportLabel()}</span>
-                    <span class="hidden sm:inline" aria-hidden="true">·</span>
-                  </span>
-                </Show>
-                <p
-                  class="rc-row-desc relative z-[1] min-w-0 text-xs text-danger"
-                  data-rc-tip={props.server.lastError}
-                >
-                  {errMsg()}
-                </p>
-              </div>
+              <p
+                class="rc-row-desc relative z-[1] mt-0.5 min-w-0 text-xs text-danger"
+                data-rc-tip={props.server.lastError}
+              >
+                {errMsg()}
+              </p>
             )}
           </Show>
         </div>
       </div>
 
       {/* Aligned right action rail: secondary actions stay whisper-quiet until row hover */}
-      <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
+      <div class="rc-inventory-actions flex shrink-0 items-center gap-0.5 sm:gap-1">
         <Show when={props.server.status === "auth_needed"}>
           <Button
             variant="primary"
@@ -373,7 +343,7 @@ function McpServerRow(props: {
         </div>
 
         <span
-          class="inline-flex items-center pl-0.5 sm:pl-1"
+          class="inline-flex items-center sm:pl-1"
           data-rc-tip={toggleBlockedReason() || undefined}
         >
           <Switch
@@ -389,7 +359,7 @@ function McpServerRow(props: {
           type="button"
           ref={press}
           onClick={props.onInspect}
-          class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+          class="ui-icon-button h-7 w-6 sm:w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
           aria-label={`Inspect ${props.server.name}`}
           data-rc-tip="Inspect tools and diagnostics"
         >

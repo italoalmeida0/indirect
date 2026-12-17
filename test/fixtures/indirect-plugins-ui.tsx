@@ -147,7 +147,7 @@ render(() => {
       name: "release",
       displayName: "Release Shipper",
       description: "Verify releases before shipping.",
-      body: "",
+      body: "Always verify build artifacts, inspect relevant code paths, and confirm clean git status before publishing.\n\nRun automated checks and summarize user-facing changes clearly so reviewers can sign off quickly.",
       source: "global",
       enabled: true,
       mode: "agentic",
@@ -289,10 +289,35 @@ render(() => {
       );
       domain.handleMessage({ type: "workspace_trust_updated", requestId, ok: true, trusted: true });
     } else if (cmd.type === "get_skill_detail") {
+      const sk = skills()[cmd.name ?? ""];
+      const longSource = [
+        'import base from "skill:agentic_base";',
+        "",
+        "export default {",
+        "  ...base,",
+        `  name: ${JSON.stringify(sk?.name || "demo")},`,
+        `  displayName: ${JSON.stringify(sk?.displayName || "Demo Skill")},`,
+        `  description: ${JSON.stringify(sk?.description || "Verify releases before shipping.")},`,
+        "  base: true,",
+        '  usable: "deny",',
+        '  mode: "agentic",',
+        '  icon: "lucide:rocket",',
+        "  permissions: {",
+        "    ...(base.permissions ?? {}),",
+        '    bash: "ask",',
+        "  },",
+        '  body: "Always run build checks, inspect relevant code, and verify every artifact before cutting a release." + "\\n\\n" + (base.body || ""),',
+        "};",
+      ].join("\n");
       domain.handleMessage({
         type: "skill_detail",
         requestId,
-        detail: { ...skills()[cmd.name ?? ""], sourceCode: "export default { name: 'demo', body: 'hi' };" },
+        detail: {
+          ...sk,
+          file: `skills/${sk?.stem || sk?.name || "demo"}.js`,
+          imports: ["agentic_base"],
+          sourceCode: longSource,
+        },
       });
     }
   }

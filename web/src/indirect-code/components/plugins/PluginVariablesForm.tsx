@@ -103,9 +103,9 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
         needsSetup() ? "border-warning/40" : "border-border"
       }`}
     >
-      <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3.5 py-2">
+      <div class="rc-section-strip flex items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2">
         <div class="flex items-center gap-2 min-w-0">
-          <h4 class="text-xs font-medium text-fg">Variables</h4>
+          <h4 class="rc-section-strip-title">Variables</h4>
           <Show when={needsSetup()}>
             <InventoryStatusPill tone="warning">Setup required</InventoryStatusPill>
           </Show>
@@ -143,34 +143,32 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                   <Show
                     when={isEditing()}
                     fallback={
-                      <div class="flex items-center gap-2.5 shrink-0 text-2xs">
-                        <span class="inline-flex items-center gap-1 text-fg-muted">
+                      <div class="rc-vars-actions flex items-center gap-1.5 shrink-0">
+                        <span class="inline-flex items-center gap-1 pr-1 text-2xs text-fg-muted">
                           <Iconify icon="lucide:lock" size={11} class="text-success shrink-0" />
                           <span>Configured</span>
                         </span>
-                        <button
-                          type="button"
-                          ref={press}
+                        <Button
+                          variant="secondary"
+                          size="xs"
                           disabled={!props.hostOnline() || saving()}
                           onClick={() =>
                             setReplacing((prev) => ({ ...prev, [v().name]: true }))
                           }
-                          class="text-accent hover:underline font-medium cursor-pointer disabled:opacity-45"
                         >
                           Replace
-                        </button>
-                        <button
-                          type="button"
-                          ref={press}
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="xs"
                           disabled={!props.hostOnline() || saving()}
                           onClick={() => {
                             setReplacing((prev) => ({ ...prev, [v().name]: true }));
                             setCleared((prev) => ({ ...prev, [v().name]: true }));
                           }}
-                          class="text-fg-muted hover:text-danger font-medium cursor-pointer disabled:opacity-45"
                         >
                           Clear
-                        </button>
+                        </Button>
                       </div>
                     }
                   >

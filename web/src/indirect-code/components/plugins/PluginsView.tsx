@@ -260,10 +260,11 @@ export function PluginsView() {
                 {
                   value: "plugins" as const,
                   label: (
-                    <span class="inline-flex items-center gap-1.5">
+                    <span class="inline-flex items-center gap-1 sm:gap-1.5">
                       <span>Plugins</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
-                        {enabledPluginCount()}/{p.plugins().length}
+                        {enabledPluginCount()}
+                        <span class="rc-tab-denom">/{p.plugins().length}</span>
                       </span>
                       <Show when={pluginAttentionCount() > 0}>
                         <span
@@ -281,10 +282,11 @@ export function PluginsView() {
                 {
                   value: "mcps" as const,
                   label: (
-                    <span class="inline-flex items-center gap-1.5">
+                    <span class="inline-flex items-center gap-1 sm:gap-1.5">
                       <span>MCP</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
-                        {connectedMcpCount()}/{p.mcps().length}
+                        {connectedMcpCount()}
+                        <span class="rc-tab-denom">/{p.mcps().length}</span>
                       </span>
                       <Show when={mcpAttentionCount() > 0}>
                         <span
@@ -302,10 +304,11 @@ export function PluginsView() {
                 {
                   value: "skills" as const,
                   label: (
-                    <span class="inline-flex items-center gap-1.5">
+                    <span class="inline-flex items-center gap-1 sm:gap-1.5">
                       <span>Skills</span>
                       <span class="text-2xs text-fg-muted tabular-nums">
-                        {enabledSkillCount()}/{visibleSkills().length}
+                        {enabledSkillCount()}
+                        <span class="rc-tab-denom">/{visibleSkills().length}</span>
                       </span>
                       <Show when={p.skillErrorCount() > 0}>
                         <span

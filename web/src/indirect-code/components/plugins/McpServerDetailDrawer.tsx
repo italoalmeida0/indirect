@@ -7,6 +7,7 @@ import {
   InventorySearch,
   InventoryStatus,
   InventoryStatusPill,
+  MetaDot,
 } from "./Inventory";
 import { Alert, Checkbox, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -276,6 +277,12 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
     if (current && names.length) void commitToolPolicy(setToolsEager(current, names, false));
   };
 
+  const setAllEager = () => {
+    const current = detail();
+    const names = tools().filter((t) => !t.appOnly && !t.eager).map((t) => t.name);
+    if (current && names.length) void commitToolPolicy(setToolsEager(current, names, true));
+  };
+
   return (
     <Drawer
       open={open()}
@@ -347,9 +354,10 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
             <div class="mt-0.5 flex items-center gap-x-1.5 gap-y-0.5 flex-wrap text-xs text-fg-muted">
               <span>{transport() === "streamable-http" ? "HTTP" : "stdio"}</span>
               <Show when={transport() === "streamable-http" && summary()?.urlHost}>
-                <span>· {summary()!.urlHost}</span>
+                <MetaDot />
+                <span>{summary()!.urlHost}</span>
               </Show>
-              <span>·</span>
+              <MetaDot />
               <span>
                 {scope() === "plugin"
                   ? parentPlugin()?.displayName ||
@@ -686,12 +694,14 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                 value={toolFilter()}
                 onChange={setToolFilter}
               >
-                <span class="text-2xs text-fg-muted tabular-nums">
-                  {eagerCount()} preloaded · {lazyCount()} on demand
+                <span class="inline-flex items-center gap-1.5 text-2xs text-fg-muted tabular-nums">
+                  <span>{eagerCount()} preloaded</span>
+                  <MetaDot />
+                  <span>{lazyCount()} on demand</span>
                 </span>
                 <Show when={hasDisabledTool()}>
                   <Button
-                    variant="ghost"
+                    variant="secondary"
                     size="xs"
                     disabled={!props.hostOnline() || policyBusy()}
                     onClick={enableAllTools}
@@ -701,12 +711,22 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                 </Show>
                 <Show when={eagerCount() > 0}>
                   <Button
-                    variant="ghost"
+                    variant="secondary"
                     size="xs"
                     disabled={!props.hostOnline() || policyBusy()}
                     onClick={setAllLazy}
                   >
                     All on demand
+                  </Button>
+                </Show>
+                <Show when={eagerCount() === 0 && lazyCount() > 0}>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={!props.hostOnline() || policyBusy()}
+                    onClick={setAllEager}
+                  >
+                    Preload all
                   </Button>
                 </Show>
               </InventorySearch>
@@ -859,11 +879,13 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                                     <p class="text-2xs text-fg-muted">No input parameters.</p>
                                   }
                                 >
-                                  <CodeBlock
-                                    text={JSON.stringify(tool.inputSchema, null, 2)}
-                                    language="json"
-                                    maxH="max-h-56"
-                                  />
+                                  <div class="rounded-lg border border-border bg-surface overflow-hidden [&>div>pre]:px-3 [&>div>pre]:py-2">
+                                    <CodeBlock
+                                      text={JSON.stringify(tool.inputSchema, null, 2)}
+                                      language="json"
+                                      maxH="max-h-56"
+                                    />
+                                  </div>
                                 </Show>
                               }
                             >
@@ -955,7 +977,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               )}
             </Show>
 
-            <div class="rc-inspector-facts divide-y divide-border-subtle">
+            <div class="rc-inspector-facts rounded-xl border border-border bg-surface px-3.5 py-0.5 divide-y divide-border-subtle">
               <div class="flex items-center justify-between gap-3">
                 <span>Status</span>
                 <span class="font-mono">{status()}</span>

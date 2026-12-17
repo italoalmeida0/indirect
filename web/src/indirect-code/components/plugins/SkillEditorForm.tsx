@@ -12,7 +12,7 @@ import type { SkillDetail, SkillValidationResult } from "../../types";
 import { CodeBlock } from "../CodeBlock";
 import { highlightCode } from "../../utils/lang";
 import { SkillIconPicker } from "./SkillIconPicker";
-import { revealFormResult } from "./Inventory";
+import { MetaDot, revealFormResult } from "./Inventory";
 import {
   createEmptyGuidedForm,
   generateSkillSource,
@@ -77,7 +77,6 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const [validation, setValidation] = createSignal<SkillValidationResult | null>(null);
   const [saveErrors, setSaveErrors] = createSignal<string[]>([]);
   let templateTriggerEl: HTMLButtonElement | undefined;
-  let codePreEl: HTMLPreElement | undefined;
   let disposed = false;
   onCleanup(() => { disposed = true; });
 
@@ -511,9 +510,19 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const lineCount = createMemo(() => effectiveSource().split("\n").length);
 
   return (
-    <form id={props.formId} onSubmit={(e) => void runSave(e)} class="rc-inventory-form space-y-5">
-      {/* Top authoring-mode toggle + filename stem */}
-      <div class="flex items-center justify-between gap-3 flex-wrap">
+    <form
+      id={props.formId}
+      onSubmit={(e) => void runSave(e)}
+      class={`rc-inventory-form ${props.hideActions ? "rc-skill-editor-pinned flex min-h-0 flex-1 flex-col" : "space-y-5"}`}
+    >
+      {/* Top authoring-mode toggle + filename stem — pinned outside scroll body in modal */}
+      <div
+        class={
+          props.hideActions
+            ? "rc-skill-editor-subheader shrink-0 flex items-center justify-between gap-3 flex-wrap border-b border-border bg-surface-subtle/70 px-4 sm:px-6 py-2.5"
+            : "flex items-center justify-between gap-3 flex-wrap"
+        }
+      >
         <SegmentedControl
           size="sm"
           label="Skill editor mode"
@@ -528,6 +537,14 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           skills/{activeStem() || "<stem>"}.js
         </span>
       </div>
+
+      <div
+        class={
+          props.hideActions
+            ? "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-5 pb-6 space-y-5"
+            : "space-y-5"
+        }
+      >
 
       <Show when={complexCodeNotice()}>
         <Alert
@@ -632,11 +649,12 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
 
           {/* Skill type & Mode */}
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="space-y-1.5">
+            <div class="space-y-1.5 min-w-0">
               <span class="block text-xs font-medium text-fg">Skill type</span>
               <SegmentedControl
                 size="sm"
                 label="Skill type"
+                class="rc-segmented-fill"
                 value={form().base ? "base" : "addon"}
                 onChange={(v) => handleSelectBaseType(v === "base")}
                 options={[
@@ -651,11 +669,12 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               </p>
             </div>
 
-            <div class="space-y-1.5">
+            <div class="space-y-1.5 min-w-0">
               <span class="block text-xs font-medium text-fg">Mode</span>
               <SegmentedControl
                 size="sm"
                 label="Skill mode"
+                class="rc-segmented-fill"
                 value={form().base ? (form().mode === "talk" ? "talk" : "agentic") : form().mode}
                 onChange={changeMode}
                 options={
@@ -844,7 +863,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 <div class="min-w-0">
                   <span class="block text-xs font-medium text-fg">Append base instructions</span>
                   <span class="block text-2xs text-fg-muted">
-                    Keep the imported template&apos;s prompt body before yours.
+                    Include the imported template&apos;s prompt instructions after yours.
                   </span>
                 </div>
                 <Switch
@@ -907,12 +926,15 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2">
             <label for={`${fieldPrefix}-source`} class="text-xs font-medium text-fg">ES module source (.js)</label>
-            <div class="flex items-center gap-1.5">
-              <span class="font-mono text-2xs text-fg-muted tabular-nums">{lineCount()} lines</span>
-              <CopyButton value={effectiveSource} size="xs" label="Copy skill source" />
+            <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1.5">
+                <span class="font-mono text-2xs text-fg-muted tabular-nums">{lineCount()} lines</span>
+                <CopyButton value={effectiveSource} size="xs" label="Copy skill source" />
+              </div>
               <Show when={props.initial?.sourceCode}>
+                <span class="h-3.5 w-px bg-border" aria-hidden="true" />
                 <Button
-                  variant="ghost"
+                  variant="secondary"
                   size="xs"
                   onClick={() => {
                     const baseSrc = props.initial!.sourceCode;
@@ -932,48 +954,48 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             </div>
           </div>
           <div
-            class="rc-code-editor rc-scroll-fade-wrap"
+            class="rc-code-editor"
             data-highlighted={highlightedHtml() !== null ? "true" : undefined}
           >
-            <Show when={highlightedHtml()}>
-              {(html) => (
-                <pre ref={codePreEl} aria-hidden="true" class="rc-code-editor-pre">
-                  {/* eslint-disable-next-line solid/no-innerhtml */}
-                  <code class="tok" innerHTML={`${html()}\n`} />
+            <div class="rc-code-editor-scroll">
+              <div class="rc-code-editor-stage">
+                <pre aria-hidden="true" class="rc-code-editor-pre">
+                  <Show
+                    when={highlightedHtml()}
+                    fallback={<code class="tok">{`${code()}\n`}</code>}
+                  >
+                    {(html) => (
+                      /* eslint-disable-next-line solid/no-innerhtml */
+                      <code class="tok" innerHTML={`${html()}\n`} />
+                    )}
+                  </Show>
                 </pre>
-              )}
-            </Show>
-            <textarea
-              id={`${fieldPrefix}-source`}
-              aria-label="Skill JavaScript source"
-              spellcheck={false}
-              rows={15}
-              disabled={!props.hostOnline() || submitting()}
-              value={code()}
-              onScroll={(e) => {
-                if (!codePreEl) return;
-                codePreEl.scrollTop = e.currentTarget.scrollTop;
-                codePreEl.scrollLeft = e.currentTarget.scrollLeft;
-              }}
-              onInput={(e) => {
-                setCode(e.currentTarget.value);
-                setCodeDirtyFromGuided(true);
-                setValidation(null);
-                setSaveErrors([]);
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
-                e.preventDefault();
-                const el = e.currentTarget;
-                el.setRangeText("  ", el.selectionStart, el.selectionEnd, "end");
-                setCode(el.value);
-                setCodeDirtyFromGuided(true);
-                setValidation(null);
-                setSaveErrors([]);
-              }}
-              class="rc-code-editor-ta text-fg disabled:opacity-50"
-            />
-            <div class="rc-scroll-fade-mask" aria-hidden="true" />
+                <textarea
+                  id={`${fieldPrefix}-source`}
+                  aria-label="Skill JavaScript source"
+                  spellcheck={false}
+                  disabled={!props.hostOnline() || submitting()}
+                  value={code()}
+                  onInput={(e) => {
+                    setCode(e.currentTarget.value);
+                    setCodeDirtyFromGuided(true);
+                    setValidation(null);
+                    setSaveErrors([]);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+                    e.preventDefault();
+                    const el = e.currentTarget;
+                    el.setRangeText("  ", el.selectionStart, el.selectionEnd, "end");
+                    setCode(el.value);
+                    setCodeDirtyFromGuided(true);
+                    setValidation(null);
+                    setSaveErrors([]);
+                  }}
+                  class="rc-code-editor-ta text-fg disabled:opacity-50"
+                />
+              </div>
+            </div>
           </div>
           <p class="text-2xs text-fg-muted">
             Shift+Tab leaves the editor. Import skills with{" "}
@@ -993,12 +1015,13 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 role="alert"
                 class="rounded-lg border border-danger/35 bg-surface-subtle/60 px-3 py-2 text-xs space-y-1 [overflow-wrap:anywhere]"
               >
-                <div class="flex items-center gap-2 text-danger">
+                <div class="flex items-center gap-1.5 text-danger">
                   <Iconify icon="lucide:circle-alert" size={14} class="shrink-0" />
                   <span class="font-medium">Validation failed</span>
                   <Show when={res().errors.length === 1}>
+                    <MetaDot />
                     <span class="min-w-0 flex-1 truncate font-mono text-2xs text-fg-secondary" data-rc-tip={res().errors[0]}>
-                      · {res().errors[0]}
+                      {res().errors[0]}
                     </span>
                   </Show>
                 </div>
@@ -1108,6 +1131,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           </Button>
         </div>
       </Show>
+      </div>
     </form>
   );
 }

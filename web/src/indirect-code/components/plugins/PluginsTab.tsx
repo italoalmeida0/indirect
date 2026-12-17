@@ -7,6 +7,7 @@ import {
   InventorySearch,
   InventoryStatus,
   InventoryStatusPill,
+  MetaDot,
 } from "./Inventory";
 import { EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -94,7 +95,7 @@ function PluginRow(props: {
       data-plugin-card={props.plugin.dir}
       class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
     >
-      <div class="relative flex min-w-0 flex-1 items-center gap-3">
+      <div class="rc-row-main relative flex min-w-0 flex-1 items-center gap-3">
         <InventoryIconTile
           logoUrl={logoUrl()}
           icon="lucide:puzzle"
@@ -165,18 +166,32 @@ function PluginRow(props: {
             {countsText()}
           </span>
         </Show>
-        <Switch
-          checked={enabled()}
-          disabled={
-            !props.hostOnline() ||
-            toggling() ||
-            props.plugin.status === "error" ||
-            props.plugin.status === "trust_required" ||
-            props.plugin.status === "reapproval_required"
+        <Show
+          when={props.plugin.status !== "setup_needed" || enabled()}
+          fallback={
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={!props.hostOnline()}
+              onClick={() => props.onOpen(true)}
+            >
+              Set up
+            </Button>
           }
-          ariaLabel={`Toggle ${props.plugin.displayName || props.plugin.name}`}
-          onChange={handleToggle}
-        />
+        >
+          <Switch
+            checked={enabled()}
+            disabled={
+              !props.hostOnline() ||
+              toggling() ||
+              props.plugin.status === "error" ||
+              props.plugin.status === "trust_required" ||
+              props.plugin.status === "reapproval_required"
+            }
+            ariaLabel={`Toggle ${props.plugin.displayName || props.plugin.name}`}
+            onChange={handleToggle}
+          />
+        </Show>
         <button
           type="button"
           ref={press}
@@ -348,10 +363,12 @@ export function PluginsTab(props: {
             <div class="flex items-center justify-between gap-2 px-0.5 flex-wrap">
               <div class="flex items-center gap-2 min-w-0 flex-wrap">
                 <h3
-                  class="text-xs font-medium text-fg-secondary"
+                  class="inline-flex items-center gap-1.5 text-xs font-medium text-fg-secondary"
                   data-rc-tip={group.workspacePath || undefined}
                 >
-                  Workspace · <span class="text-fg">{group.label}</span>
+                  <span>Workspace</span>
+                  <MetaDot />
+                  <span class="text-fg">{group.label}</span>
                 </h3>
                 <InventoryStatus tone={isTrusted() ? "success" : "warning"}>
                   {isTrusted()
