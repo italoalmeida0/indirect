@@ -147,7 +147,8 @@ func (t *EditTool) executeInternal(ctx context.Context, raw json.RawMessage, isP
 	// Change tracking: snapshot the content BEFORE the edit (first sighting
 	// only). The tmp content is compared after the edit for the live diff.
 	// Scratch-space edits are never tracked: they are not user-facing changes.
-	if t.Changes != nil && !IsBrainPath(t.BrainDir, abs) {
+	isScratch := IsBrainPath(t.BrainDir, abs) || (t.Sandbox != nil && t.Sandbox.IsScratchPath(abs))
+	if t.Changes != nil && !isScratch {
 		if capped, tooLarge := cappedSnapshot(data); tooLarge {
 			t.Changes.NoteBinaryEdit(abs, true)
 		} else {
@@ -168,7 +169,7 @@ func (t *EditTool) executeInternal(ctx context.Context, raw json.RawMessage, isP
 
 	baseContent, newContent, err := applyEditsToNormalizedContent(normalizedContent, a.Edits, path)
 	if err != nil {
-		if !IsBrainPath(t.BrainDir, abs) && t.CompactedFileAdvisory != nil && isEditTargetMatchFailure(err) {
+		if !isScratch && t.CompactedFileAdvisory != nil && isEditTargetMatchFailure(err) {
 			if adv := strings.TrimSpace(t.CompactedFileAdvisory(abs)); adv != "" {
 				err = fmt.Errorf("%w\n\nCompacted history note for %s: %s\nHint: call read(%q) to inspect the current file contents or session_history to review prior compacted changes before retrying edit.", err, path, adv, path)
 			}

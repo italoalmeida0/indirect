@@ -30,6 +30,7 @@ func (p PermissionSet) Expand(workspace, agentData string) PermissionSet {
 	expand := func(s string) string {
 		s = strings.ReplaceAll(s, "${workspace}", workspace)
 		s = strings.ReplaceAll(s, "${agent_data}", agentData)
+		s = normalizePlatformPath(s)
 		if !filepath.IsAbs(s) && s != "" {
 			s = filepath.Join(workspace, s)
 		}
@@ -131,10 +132,14 @@ func (s *Sandbox) CheckNetHost(host string) error {
 }
 
 func (s *Sandbox) CheckReadPath(path string) error {
+	path = normalizePlatformPath(path)
 	if s != nil {
 		target, tErr := canonicalOrParent(path)
 		if s.isUnderReadOnlyExtraRaw(path) && (tErr != nil || !s.isUnderReadOnlyExtra(target)) {
 			return fmt.Errorf("permission denied: path %q escapes read-only root", path)
+		}
+		if s.isUnderScratchRaw(path) && (tErr != nil || !s.isUnderScratch(target)) {
+			return fmt.Errorf("permission denied: path %q escapes scratch root", path)
 		}
 		if tErr == nil && s.isUnderReadOnlyExtra(target) && (s.isUnderReadOnlyExtraRaw(path) || !IsSensitiveDaemonPath(path)) {
 			// Respect explicit fs_read deny rules even inside read-only extra roots.
@@ -221,6 +226,7 @@ func (s *Sandbox) CheckWalkedReadEntry(path string, d os.DirEntry) error {
 	if s == nil {
 		return nil
 	}
+	path = normalizePlatformPath(path)
 	if d != nil && d.Type()&os.ModeSymlink != 0 {
 		return s.CheckReadPath(path)
 	}
@@ -270,10 +276,14 @@ func (s *Sandbox) CheckWalkedReadEntry(path string, d os.DirEntry) error {
 }
 
 func (s *Sandbox) CheckWritePath(path string) error {
+	path = normalizePlatformPath(path)
 	if s != nil {
 		target, tErr := canonicalOrParent(path)
 		if s.isUnderReadOnlyExtraRaw(path) || (tErr == nil && s.isUnderReadOnlyExtra(target)) {
 			return fmt.Errorf("permission denied: %q is inside a read-only root and cannot be modified", path)
+		}
+		if s.isUnderScratchRaw(path) && (tErr != nil || !s.isUnderScratch(target)) {
+			return fmt.Errorf("permission denied: path %q escapes scratch root", path)
 		}
 		inExtra := tErr == nil && s.isUnderExtraRoot(target) && s.isUnderExtraRootRaw(path)
 		if !inExtra && (IsSensitiveDaemonPath(path) || (tErr == nil && IsSensitiveDaemonPath(target))) {

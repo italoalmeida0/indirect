@@ -84,6 +84,7 @@ type RuntimeJailSpec struct {
 	BrainDir             string           `json:"brainDir,omitempty"`
 	TmpDir               string           `json:"tmpDir,omitempty"`
 	ExtraRoots           []string         `json:"extraRoots,omitempty"`
+	ExtraScratchRoots    []string         `json:"extraScratchRoots,omitempty"`
 	ReadOnlyRoots        []string         `json:"readOnlyRoots,omitempty"`
 	ExtraReadOnlyRoots   []string         `json:"extraReadOnlyRoots,omitempty"`
 	ProtectedDaemonRoots []string         `json:"protectedDaemonRoots,omitempty"`
@@ -133,6 +134,7 @@ type PolicyRuntime struct {
 	onceGrants           map[string]bool
 	writableRoots        []string
 	readableRoots        []string
+	extraScratchRoots    []string
 	extraReadOnlyRoots   []string
 	protectedDaemonRoots []string
 }
@@ -155,11 +157,13 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 	spec.AccessMode = mode
 
 	if spec.Workspace != "" {
+		spec.Workspace = normalizePlatformPath(spec.Workspace)
 		if abs, err := filepath.Abs(spec.Workspace); err == nil {
 			spec.Workspace = abs
 		}
 	}
 	if spec.BrainDir != "" {
+		spec.BrainDir = normalizePlatformPath(spec.BrainDir)
 		if abs, err := filepath.Abs(spec.BrainDir); err == nil {
 			spec.BrainDir = abs
 		}
@@ -168,6 +172,7 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 		spec.TmpDir = filepath.Join(spec.BrainDir, "tmp")
 	}
 	if spec.TmpDir != "" {
+		spec.TmpDir = normalizePlatformPath(spec.TmpDir)
 		if abs, err := filepath.Abs(spec.TmpDir); err == nil {
 			spec.TmpDir = abs
 		}
@@ -194,6 +199,7 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 		if runtime.GOOS == "windows" && strings.HasPrefix(p, `\\?\`) && !strings.HasPrefix(strings.ToUpper(p), `\\?\UNC\`) {
 			p = p[4:]
 		}
+		p = normalizePlatformPath(p)
 		if p == "" {
 			return
 		}
@@ -230,6 +236,13 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 		addRootAndCanon(&roots, er, false)
 		addRootAndCanon(&writableRoots, er, false)
 	}
+	var extraScratchRoots []string
+	for _, sr := range spec.ExtraScratchRoots {
+		addRootAndCanon(&roots, sr, false)
+		addRootAndCanon(&writableRoots, sr, false)
+		addRootAndCanon(&extraScratchRoots, sr, false)
+	}
+	rt.extraScratchRoots = extraScratchRoots
 	if spec.BrainDir != "" {
 		addRootAndCanon(&roots, spec.BrainDir, false)
 		addRootAndCanon(&writableRoots, spec.BrainDir, false)
@@ -562,6 +575,7 @@ func (rt *PolicyRuntime) recordOnceGrant(capKind, target string) {
 func normalizeOnceKey(capKind, target string) string {
 	switch capKind {
 	case "fs_read", "fs_write":
+		target = normalizePlatformPath(target)
 		if c, err := canonicalOrParent(target); err == nil {
 			target = c
 		}
@@ -638,6 +652,11 @@ func (rt *PolicyRuntime) isUnderReadOnlyProject(p string) bool {
 			return false
 		}
 	}
+	for _, sr := range rt.extraScratchRoots {
+		if isUnderCleanOSPath(sr, canon) {
+			return false
+		}
+	}
 	if rt.spec.Workspace != "" {
 		wsCanon, werr := canonicalOrParent(rt.spec.Workspace)
 		if werr != nil {
@@ -693,13 +712,30 @@ func (rt *PolicyRuntime) isExtraReadOnlyEscape(lexAbs, tCanon string) bool {
 	return lexIn && !canonIn
 }
 
+func (rt *PolicyRuntime) isScratchEscape(lexAbs, tCanon string) bool {
+	if len(rt.extraScratchRoots) == 0 || lexAbs == "" {
+		return false
+	}
+	lexIn := false
+	canonIn := false
+	for _, sr := range rt.extraScratchRoots {
+		if isUnderCleanOSPath(sr, lexAbs) {
+			lexIn = true
+		}
+		if tCanon != "" && isUnderCleanOSPath(sr, tCanon) {
+			canonIn = true
+		}
+	}
+	return lexIn && !canonIn
+}
+
 func (rt *PolicyRuntime) isUnderBrainOrTmp(p string) bool {
 	if strings.TrimSpace(p) == "" {
 		return false
 	}
 	canon, err := canonicalOrParent(p)
 	if err != nil {
-		canon = filepath.Clean(p)
+		canon = filepath.Clean(normalizePlatformPath(p))
 	}
 	for _, root := range []string{rt.spec.BrainDir, rt.spec.TmpDir} {
 		if strings.TrimSpace(root) == "" {
@@ -713,6 +749,11 @@ func (rt *PolicyRuntime) isUnderBrainOrTmp(p string) bool {
 			return true
 		}
 	}
+	for _, sr := range rt.extraScratchRoots {
+		if isUnderCleanOSPath(sr, canon) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -720,13 +761,15 @@ func (rt *PolicyRuntime) isLexicallyUnderBrainOrTmp(p string) bool {
 	if strings.TrimSpace(p) == "" {
 		return false
 	}
-	var roots []string
+	roots := make([]string, 0, 2+len(rt.spec.ExtraScratchRoots)+len(rt.extraScratchRoots))
 	if strings.TrimSpace(rt.spec.BrainDir) != "" {
 		roots = append(roots, rt.spec.BrainDir)
 	}
 	if strings.TrimSpace(rt.spec.TmpDir) != "" {
 		roots = append(roots, rt.spec.TmpDir)
 	}
+	roots = append(roots, rt.spec.ExtraScratchRoots...)
+	roots = append(roots, rt.extraScratchRoots...)
 	return isLexicallyUnderRoots(p, roots...)
 }
 
@@ -823,12 +866,12 @@ func (rt *PolicyRuntime) promptUser(ctx context.Context, req MidExecApprovalReq)
 }
 
 func (rt *PolicyRuntime) resolveTargetPaths(rawTarget, workDir string) (lexAbs, tCanon string, canonDiffers bool) {
-	p := strings.TrimSpace(rawTarget)
+	p := normalizePlatformPath(strings.TrimSpace(rawTarget))
 	if p == "" {
 		return "", "", false
 	}
 	if !filepath.IsAbs(p) {
-		base := nonEmptyStr(workDir, rt.spec.Workspace)
+		base := normalizePlatformPath(nonEmptyStr(workDir, rt.spec.Workspace))
 		if base != "" {
 			p = filepath.Join(base, p)
 		}
@@ -944,7 +987,7 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 	case unish.OpRead, unish.OpList, unish.OpStat, unish.OpChdir:
 		rawTarget := nonEmptyStr(req.Path, req.RawPath)
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
-		if rt.isExtraReadOnlyEscape(lexAbs, tCanon) {
+		if rt.isExtraReadOnlyEscape(lexAbs, tCanon) || rt.isScratchEscape(lexAbs, tCanon) {
 			return unish.DecisionDeny, nil
 		}
 		target := nonEmptyStr(tCanon, rawTarget)
@@ -1016,6 +1059,9 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
 		target := nonEmptyStr(tCanon, rawTarget)
 		if rt.isUnderExtraReadOnlyRoot(lexAbs) || rt.isUnderExtraReadOnlyRoot(tCanon) {
+			return unish.DecisionDeny, nil
+		}
+		if rt.isScratchEscape(lexAbs, tCanon) {
 			return unish.DecisionDeny, nil
 		}
 		if rt.isSensitiveDaemonTarget(lexAbs, tCanon) {
@@ -1179,7 +1225,7 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				}
 			}
 		}
-		ev, explicitAllow := EvaluateExecArgvWithExtraRO(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots)
+		ev, explicitAllow := EvaluateExecArgvWithRoots(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots, rt.spec.ExtraScratchRoots)
 		if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
 			toolAllowed := false
 			if req.Command != "exec_script" {
@@ -1247,6 +1293,13 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				Op:     req.Op,
 				Target: rawTarget,
 				Reason: "symlink escapes read-only root",
+			}
+		}
+		if rt.isScratchEscape(lexAbs, tCanon) {
+			return &unish.AccessDenialError{
+				Op:     req.Op,
+				Target: rawTarget,
+				Reason: "symlink escapes scratch root",
 			}
 		}
 		readAsk := false
@@ -1372,6 +1425,14 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				Op:     req.Op,
 				Target: rawTarget,
 				Reason: "write not allowed in read-only root",
+			}
+		}
+		if rt.isScratchEscape(lexAbs, tCanon) ||
+			(req.TargetPath != "" && rt.isScratchEscape(linkLex, linkCanon)) {
+			return &unish.AccessDenialError{
+				Op:     req.Op,
+				Target: rawTarget,
+				Reason: "symlink escapes scratch root",
 			}
 		}
 		if rt.isSensitiveDaemonTarget(lexAbs, tCanon) ||
@@ -1860,12 +1921,13 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 			}
 		}
 		out.JailRoots = append(out.JailRoots, rt.spec.ExtraRoots...)
+		out.JailRoots = append(out.JailRoots, rt.spec.ExtraScratchRoots...)
 	}
 	if rt.spec.ProjectReadOnly && len(out.ReadOnlyRoots) == 0 {
 		if rt.spec.Workspace != "" {
 			out.ReadOnlyRoots = append(out.ReadOnlyRoots, rt.spec.Workspace)
 		}
-		out.ReadOnlyRoots = append(out.ReadOnlyRoots, rt.spec.ExtraRoots...)
+		out.ReadOnlyRoots = append(out.ReadOnlyRoots, rt.spec.ReadOnlyRoots...)
 	}
 	if len(rt.spec.ExtraReadOnlyRoots) > 0 {
 		out.ReadOnlyRoots = append(out.ReadOnlyRoots, rt.spec.ExtraReadOnlyRoots...)
@@ -2125,6 +2187,7 @@ func isStrictlyInsideCanonicalDir(filePath, dir string) bool {
 // CheckScriptFileRead validates read permission against rt or fallback JailRoots/FSReadRoots
 // BEFORE a child --js or --js-exec-direct entrypoint reads a script file from disk.
 func CheckScriptFileRead(ctx context.Context, rt *PolicyRuntime, opts qjs.ScriptOptions, filePath string) error {
+	filePath = normalizePlatformPath(filePath)
 	absPath := filePath
 	if a, err := filepath.Abs(filePath); err == nil {
 		absPath = a
@@ -2234,8 +2297,8 @@ func nonEmptyStr(a, b string) string {
 }
 
 func sameCleanOSPath(a, b string) bool {
-	ca := filepath.Clean(a)
-	cb := filepath.Clean(b)
+	ca := filepath.Clean(normalizePlatformPath(a))
+	cb := filepath.Clean(normalizePlatformPath(b))
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(ca, cb)
 	}
@@ -2243,8 +2306,8 @@ func sameCleanOSPath(a, b string) bool {
 }
 
 func isUnderCleanOSPath(root, target string) bool {
-	r := filepath.Clean(root)
-	t := filepath.Clean(target)
+	r := filepath.Clean(normalizePlatformPath(root))
+	t := filepath.Clean(normalizePlatformPath(target))
 	if runtime.GOOS == "windows" {
 		r = strings.ToLower(r)
 		t = strings.ToLower(t)

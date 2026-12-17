@@ -27,9 +27,10 @@ type WriteTool struct {
 	CompactedFileAdvisory func(absPath string) string
 }
 
-// isBrainPath reports whether an absolute path lives in the scratch space.
+// isBrainPath reports whether an absolute path lives in the scratch space
+// (either the per-session brain directory or a shared Swarm scratch root).
 func (t *WriteTool) isBrainPath(abs string) bool {
-	return IsBrainPath(t.BrainDir, abs)
+	return IsBrainPath(t.BrainDir, abs) || (t.Sandbox != nil && t.Sandbox.IsScratchPath(abs))
 }
 
 type writeArgs struct {

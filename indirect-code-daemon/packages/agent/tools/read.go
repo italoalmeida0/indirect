@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -167,7 +168,7 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	// Change tracking: first sighting of this path in the turn snapshots
 	// the full content (not the offset/limit window). Scratch-space and
 	// extra read-only root reads are never tracked: they are not user-facing changes.
-	if t.Changes != nil && !IsBrainPath(t.BrainDir, path) && !t.Sandbox.IsUnderReadOnlyExtra(path) {
+	if t.Changes != nil && !IsBrainPath(t.BrainDir, path) && !(t.Sandbox != nil && t.Sandbox.IsScratchPath(path)) && !t.Sandbox.IsUnderReadOnlyExtra(path) {
 		t.Changes.NoteRead(path, string(data))
 	}
 
@@ -356,13 +357,66 @@ func readWholeFile(path string) ([]byte, error) {
 	return data, nil
 }
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// normalizePlatformPath converts MSYS/Git-Bash drive paths (e.g. "/c/Users/..."
+// or "/C/..." or "/cygdrive/c/...") to native Windows drive paths ("C:\Users\...")
+// when running on Windows. On non-Windows OSes and for all other paths (such as
+// "/etc/passwd", "/tmp/foo", "//server/share", or relative paths) it returns p
+// untouched.
+func normalizePlatformPath(p string) string {
+	if runtime.GOOS != "windows" {
+		return p
+	}
+	return normalizeWindowsMSYSPath(p)
+}
+
+func normalizeWindowsMSYSPath(p string) string {
+	if len(p) < 2 || p[0] != '/' {
+		return p
+	}
+	// /cygdrive/<drive>(/|$)
+	if len(p) >= len("/cygdrive/c") && strings.EqualFold(p[:len("/cygdrive/")], "/cygdrive/") {
+		rest := p[len("/cygdrive/"):]
+		if len(rest) >= 1 && isASCIIAlpha(rest[0]) && (len(rest) == 1 || rest[1] == '/' || rest[1] == '\\') {
+			drive := strings.ToUpper(rest[:1])
+			if len(rest) == 1 {
+				return drive + `:\`
+			}
+			tail := strings.TrimLeft(rest[2:], `/\`)
+			if tail == "" {
+				return drive + `:\`
+			}
+			return drive + `:\` + strings.ReplaceAll(tail, "/", `\`)
+		}
+		return p
+	}
+	// /<drive>(/|$) — single ASCII drive letter only.
+	if isASCIIAlpha(p[1]) && (len(p) == 2 || p[2] == '/' || p[2] == '\\') {
+		drive := strings.ToUpper(p[1:2])
+		if len(p) == 2 {
+			return drive + `:\`
+		}
+		tail := strings.TrimLeft(p[3:], `/\`)
+		if tail == "" {
+			return drive + `:\`
+		}
+		return drive + `:\` + strings.ReplaceAll(tail, "/", `\`)
+	}
+	return p
+}
+
 func resolvePath(cwd, p string) string {
+	p = normalizePlatformPath(p)
 	if filepath.IsAbs(p) {
 		return p
 	}
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
+	cwd = normalizePlatformPath(cwd)
 	return filepath.Join(cwd, p)
 }
 

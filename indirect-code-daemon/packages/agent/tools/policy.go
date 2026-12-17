@@ -216,7 +216,7 @@ func normalizeExecString(s string) string {
 }
 
 func normalizeRulePathPattern(p string) string {
-	p = strings.TrimSpace(p)
+	p = normalizePlatformPath(strings.TrimSpace(p))
 	if p == "" {
 		return ""
 	}
@@ -453,7 +453,8 @@ func matchPathPattern(pat, target, workspace string) bool {
 	if normPat == "" {
 		return false
 	}
-	resolved := target
+	resolved := normalizePlatformPath(target)
+	workspace = normalizePlatformPath(workspace)
 	if !filepath.IsAbs(resolved) && workspace != "" {
 		resolved = filepath.Join(workspace, resolved)
 	}
@@ -542,7 +543,8 @@ func IsProtectedWorkspacePath(workspace, target string, forWrite bool) (bool, st
 	if target == "" {
 		return false, ""
 	}
-	resolved := target
+	resolved := normalizePlatformPath(target)
+	workspace = normalizePlatformPath(workspace)
 	if !filepath.IsAbs(resolved) && workspace != "" {
 		resolved = filepath.Join(workspace, resolved)
 	}
@@ -635,7 +637,7 @@ func isBroadWorkspaceCoverPattern(rulePattern, workspace string) bool {
 	if prefix == "" {
 		return true
 	}
-	pOS := filepath.FromSlash(prefix)
+	pOS := filepath.FromSlash(normalizePlatformPath(prefix))
 	if !filepath.IsAbs(pOS) {
 		pOS = filepath.Join(wsCanon, pOS)
 	}
@@ -679,7 +681,7 @@ var (
 // so ProposePathRule never offers persistent allow rules over internal daemon
 // config, secret stores, OAuth tokens, PID files, or runner state.
 func RegisterProtectedDaemonRoot(root string) {
-	clean := strings.TrimSpace(root)
+	clean := normalizePlatformPath(strings.TrimSpace(root))
 	if clean == "" {
 		return
 	}
@@ -728,10 +730,14 @@ func IsSensitiveDaemonPathWithRoots(targetPath string, extraRoots []string) bool
 	if strings.TrimSpace(targetPath) == "" {
 		return false
 	}
-	if isSensitiveDaemonPathLexical(targetPath, extraRoots) {
+	normTarget := normalizePlatformPath(targetPath)
+	if isSensitiveDaemonPathLexical(normTarget, extraRoots) {
 		return true
 	}
-	if canon, err := canonicalOrParent(targetPath); err == nil && canon != "" {
+	if normTarget != targetPath && isSensitiveDaemonPathLexical(targetPath, extraRoots) {
+		return true
+	}
+	if canon, err := canonicalOrParent(normTarget); err == nil && canon != "" {
 		if isSensitiveDaemonPathLexical(canon, extraRoots) {
 			return true
 		}
@@ -743,6 +749,7 @@ func IsSensitiveDaemonPathWithRoots(targetPath string, extraRoots []string) bool
 // (used directly by IsSensitiveDaemonPathWithRoots and fast-path directory walks
 // on already-canonicalized non-symlink entries).
 func isSensitiveDaemonPathLexical(p string, extraRoots []string) bool {
+	p = normalizePlatformPath(p)
 	slash := filepath.ToSlash(filepath.Clean(p))
 	lower := strings.ToLower(slash)
 	base := path.Base(lower)
@@ -782,6 +789,8 @@ func ProposePathRule(kind, targetPath, workspace string, isProtected bool) (*Per
 	if targetPath == "" {
 		return nil, false
 	}
+	targetPath = normalizePlatformPath(targetPath)
+	workspace = normalizePlatformPath(workspace)
 	canon, err := canonicalOrParent(targetPath)
 	if err != nil {
 		canon = filepath.Clean(targetPath)
@@ -855,7 +864,7 @@ func ProposePathRule(kind, targetPath, workspace string, isProtected bool) (*Per
 }
 
 func isBroadSystemDir(dir string) bool {
-	clean := filepath.Clean(dir)
+	clean := filepath.Clean(normalizePlatformPath(dir))
 	if filepath.Dir(clean) == clean {
 		return true // "/" or "C:\"
 	}
@@ -885,6 +894,8 @@ func isBroadSystemDir(dir string) bool {
 }
 
 func samePathPlatform(a, b string) bool {
+	a = normalizePlatformPath(a)
+	b = normalizePlatformPath(b)
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 	}
@@ -895,6 +906,8 @@ func isUnderWorkspacePath(workspace, target string) bool {
 	if workspace == "" || target == "" {
 		return false
 	}
+	workspace = normalizePlatformPath(workspace)
+	target = normalizePlatformPath(target)
 	wsCanon, err := canonicalOrParent(workspace)
 	if err != nil {
 		wsCanon = filepath.Clean(workspace)
@@ -907,11 +920,13 @@ func isUnderWorkspacePath(workspace, target string) bool {
 }
 
 func isAllowedInRoots(target string, roots ...string) bool {
+	target = normalizePlatformPath(target)
 	tCanon, err := canonicalOrParent(target)
 	if err != nil {
 		return false
 	}
 	for _, r := range roots {
+		r = normalizePlatformPath(strings.TrimSpace(r))
 		if r == "" {
 			continue
 		}
@@ -930,19 +945,21 @@ func isLexicallyUnderRoots(target string, roots ...string) bool {
 	if strings.TrimSpace(target) == "" || len(roots) == 0 {
 		return false
 	}
-	tAbs, err := filepath.Abs(target)
+	normTarget := normalizePlatformPath(target)
+	tAbs, err := filepath.Abs(normTarget)
 	if err != nil {
-		tAbs = filepath.Clean(target)
+		tAbs = filepath.Clean(normTarget)
 	}
 	for _, r := range roots {
-		if strings.TrimSpace(r) == "" {
+		nr := normalizePlatformPath(strings.TrimSpace(r))
+		if nr == "" {
 			continue
 		}
-		rAbs, rErr := filepath.Abs(r)
+		rAbs, rErr := filepath.Abs(nr)
 		if rErr == nil && isUnder(rAbs, tAbs) {
 			return true
 		}
-		if rCanon, cErr := canonicalOrParent(r); cErr == nil && isUnder(rCanon, tAbs) {
+		if rCanon, cErr := canonicalOrParent(nr); cErr == nil && isUnder(rCanon, tAbs) {
 			return true
 		}
 	}
@@ -1331,6 +1348,23 @@ func EvaluateToolCallWithExtraRO(
 	rules []PermissionRule,
 	extraReadOnlyRoots []string,
 ) PolicyEvaluation {
+	return EvaluateToolCallWithRoots(toolName, rawArgs, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, nil)
+}
+
+// EvaluateToolCallWithRoots is EvaluateToolCall with optional strictly
+// read-only extra roots (e.g. <daemonRoot>/mcp/) and writable extra scratch
+// roots (e.g. <daemonRoot>/swarms/<swarmId>/scratch).
+func EvaluateToolCallWithRoots(
+	toolName string,
+	rawArgs json.RawMessage,
+	accessMode string,
+	workspace string,
+	brainDir string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	extraReadOnlyRoots []string,
+	extraScratchRoots []string,
+) PolicyEvaluation {
 	canonicalTool := strings.ToLower(strings.TrimSpace(toolName))
 	switch canonicalTool {
 	case "patch":
@@ -1417,7 +1451,7 @@ func EvaluateToolCallWithExtraRO(
 		if p != "" {
 			resolved = resolvePath(workspace, p)
 		}
-		return EvaluateFSCheckWithReadOnly("fs_read", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
+		return EvaluateFSCheckWithRoots("fs_read", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 
 	case "write", "edit":
 		p := strArg("path", "file", "file_path")
@@ -1427,7 +1461,7 @@ func EvaluateToolCallWithExtraRO(
 			}
 		} else {
 			resolved := resolvePath(workspace, p)
-			return EvaluateFSCheckWithReadOnly("fs_write", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
+			return EvaluateFSCheckWithRoots("fs_write", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		}
 
 	case "fetch_url":
@@ -1436,13 +1470,13 @@ func EvaluateToolCallWithExtraRO(
 
 	case "bash":
 		cmd := strArg("command", "cmd")
-		return EvaluateShellCommandWithExtraRO(cmd, workspace, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots)
+		return EvaluateShellCommandWithRoots(cmd, workspace, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 
 	case "exec_script":
 		wd := strArg("work_dir")
 		if wd != "" {
 			resolved := resolvePath(workspace, wd)
-			wdEval := EvaluateFSCheckWithReadOnly("fs_read", "exec_script", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
+			wdEval := EvaluateFSCheckWithRoots("fs_read", "exec_script", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 			if wdEval.Verdict != VerdictAllow {
 				return wdEval
 			}
@@ -1480,7 +1514,7 @@ func EvaluateToolCallWithExtraRO(
 	case "widget_set":
 		if srcFile := strArg("src_file"); srcFile != "" {
 			resolved := resolvePath(workspace, srcFile)
-			fsEval := EvaluateFSCheckWithReadOnly("fs_read", "widget_set", resolved, srcFile, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots)
+			fsEval := EvaluateFSCheckWithRoots("fs_read", "widget_set", resolved, srcFile, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 			if fsEval.Verdict != VerdictAllow {
 				return fsEval
 			}
@@ -1621,7 +1655,30 @@ func EvaluateFSCheckWithReadOnly(
 	rules []PermissionRule,
 	extraReadOnlyRoots []string,
 ) PolicyEvaluation {
+	return EvaluateFSCheckWithRoots(capKind, toolName, resolvedPath, rawPath, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, nil)
+}
+
+// EvaluateFSCheckWithRoots evaluates a filesystem read/write check while
+// enforcing extraReadOnlyRoots (strictly read-only, e.g. <daemonRoot>/mcp/)
+// and extraScratchRoots (shared writable scratch, e.g. Swarm scratch, treated
+// identically to brainDir with strict lexical+canonical symlink containment).
+func EvaluateFSCheckWithRoots(
+	capKind string, // "fs_read" | "fs_write"
+	toolName string,
+	resolvedPath string,
+	rawPath string,
+	accessMode string,
+	workspace string,
+	brainDir string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	extraReadOnlyRoots []string,
+	extraScratchRoots []string,
+) PolicyEvaluation {
 	forWrite := capKind == "fs_write"
+	resolvedPath = normalizePlatformPath(resolvedPath)
+	workspace = normalizePlatformPath(workspace)
+	brainDir = normalizePlatformPath(brainDir)
 
 	// 0. Extra strictly read-only roots (e.g. <daemonRoot>/mcp/):
 	//    - Symlink escaping out of extraReadOnlyRoots -> VerdictDeny
@@ -1686,9 +1743,23 @@ func EvaluateFSCheckWithReadOnly(
 		}
 	}
 
-	inBrain := brainDir != "" && isAllowedInRoots(resolvedPath, brainDir)
+	inExtraScratchLex := len(extraScratchRoots) > 0 && isLexicallyUnderRoots(resolvedPath, extraScratchRoots...)
+	inExtraScratchCanon := len(extraScratchRoots) > 0 && isAllowedInRoots(resolvedPath, extraScratchRoots...)
+	if inExtraScratchLex && !inExtraScratchCanon {
+		return PolicyEvaluation{
+			Verdict: VerdictDeny,
+			Meta: ToolApprovalMeta{
+				Capability: capKind,
+				Target:     resolvedPath,
+				Reason:     fmt.Sprintf("Path %q escapes scratch root via symlink", nonEmpty(rawPath, resolvedPath)),
+			},
+		}
+	}
+
+	inBrainCanon := brainDir != "" && isAllowedInRoots(resolvedPath, brainDir)
 	inBrainLex := brainDir != "" && isLexicallyUnderRoots(resolvedPath, brainDir)
-	inBrainExempt := inBrain && inBrainLex
+	inBrain := inBrainCanon || inExtraScratchCanon
+	inBrainExempt := (inBrainCanon && inBrainLex) || (inExtraScratchCanon && inExtraScratchLex)
 	inWorkspace := workspace != "" && isAllowedInRoots(resolvedPath, workspace)
 
 	// 0.5. Sensitive daemon paths (<daemonRoot> outside brain/<sid> and mcp/,

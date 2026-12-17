@@ -41,3 +41,17 @@ func IsBrainPath(brainDir, abs string) bool {
 	}
 	return isUnder(brain, target)
 }
+
+// IsAnyBrainPath reports whether abs lives under any non-empty directory in
+// dirs (e.g. per-session brainDir or a shared Swarm scratch directory).
+func IsAnyBrainPath(abs string, dirs ...string) bool {
+	if abs == "" {
+		return false
+	}
+	for _, d := range dirs {
+		if d != "" && IsBrainPath(d, abs) {
+			return true
+		}
+	}
+	return false
+}

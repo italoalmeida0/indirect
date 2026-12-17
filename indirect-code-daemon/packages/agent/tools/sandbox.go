@@ -23,9 +23,13 @@ type Sandbox struct {
 	locked       atomic.Bool
 	readOnlyRoot atomic.Bool
 	// extraRoots are additional allowed subtrees outside Root (e.g. the
-	// per-session brain scratch space). Set once via AllowExtra during
-	// setup, before Lock and before any tool runs.
+	// per-session brain scratch space or shared Swarm scratch roots).
 	extraRoots []string
+	// scratchRoots are shared writable scratch subtrees outside Root (e.g.
+	// <daemonRoot>/swarms/<swarmId>/scratch). Every scratch root is also
+	// registered in extraRoots, skips change tracking, stays writable in
+	// ProjectReadOnly mode, and rejects symlinks escaping out of the root.
+	scratchRoots []string
 	// extraReadOnlyRoots are strictly read-only subtrees outside Root (e.g.
 	// <daemonRoot>/mcp/ for lazy MCP tool schemas). Writes are ALWAYS
 	// hard-denied in every access mode, and symlinks escaping the root are
@@ -155,13 +159,15 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 	mode := s.accessMode
 	rules := append([]PermissionRule(nil), s.rules...)
 	callGrants := append([]PermissionRule(nil), s.activeCallGrants...)
+	extraRoots := append([]string(nil), s.extraRoots...)
+	scratchRoots := append([]string(nil), s.scratchRoots...)
 	extraRO := append([]string(nil), s.extraReadOnlyRoots...)
 	s.policyMu.RUnlock()
 
 	locked := s.Locked()
 	projRO := s.ProjectReadOnly()
 	protectedDaemonRoots := ProtectedDaemonRoots()
-	if !interactive && !locked && !projRO && len(extraRO) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
+	if !interactive && !locked && !projRO && len(extraRO) == 0 && len(scratchRoots) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
 		return nil
 	}
 	if !interactive {
@@ -174,7 +180,8 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 	return &RuntimeJailSpec{
 		Workspace:            s.Root,
 		BrainDir:             brainDir,
-		ExtraRoots:           append([]string(nil), s.extraRoots...),
+		ExtraRoots:           extraRoots,
+		ExtraScratchRoots:    scratchRoots,
 		ReadOnlyRoots:        s.ReadOnlyRoots(),
 		ExtraReadOnlyRoots:   extraRO,
 		ProtectedDaemonRoots: protectedDaemonRoots,
@@ -210,12 +217,25 @@ func (s *Sandbox) ReadOnlyRoots() []string {
 	return []string{s.Root}
 }
 
+func (s *Sandbox) extraRootsCopy() []string {
+	if s == nil {
+		return nil
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	if len(s.extraRoots) == 0 {
+		return nil
+	}
+	return append([]string(nil), s.extraRoots...)
+}
+
 // isUnderExtraRoot reports whether target sits under one of extraRoots.
 func (s *Sandbox) isUnderExtraRoot(target string) bool {
-	if s == nil {
+	extras := s.extraRootsCopy()
+	if len(extras) == 0 || target == "" {
 		return false
 	}
-	for _, extra := range s.extraRoots {
+	for _, extra := range extras {
 		extraAbs, err := canonicalOrParent(extra)
 		if err != nil {
 			continue
@@ -231,24 +251,141 @@ func (s *Sandbox) isUnderExtraRoot(target string) bool {
 // one of extraRoots (used to prevent symlinks at sensitive daemon paths
 // pointing into brainDir from bypassing sensitive daemon path checks).
 func (s *Sandbox) isUnderExtraRootRaw(rawPath string) bool {
-	if s == nil || len(s.extraRoots) == 0 || strings.TrimSpace(rawPath) == "" {
+	extras := s.extraRootsCopy()
+	if len(extras) == 0 || strings.TrimSpace(rawPath) == "" {
 		return false
 	}
-	absRaw, err := filepath.Abs(rawPath)
+	norm := normalizePlatformPath(rawPath)
+	absRaw, err := filepath.Abs(norm)
 	if err != nil {
-		absRaw = filepath.Clean(rawPath)
+		absRaw = filepath.Clean(norm)
 	}
-	return isLexicallyUnderRoots(absRaw, s.extraRoots...)
+	return isLexicallyUnderRoots(absRaw, extras...)
+}
+
+func containsSamePath(list []string, p string) bool {
+	for _, cur := range list {
+		if samePathPlatform(cur, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // AllowExtra permits one more subtree outside Root. Fail-closed on
 // unresolvable paths: an extra root that cannot be canonicalized is
 // ignored at check time.
 func (s *Sandbox) AllowExtra(path string) {
-	if s == nil || path == "" {
+	if s == nil {
 		return
 	}
-	s.extraRoots = append(s.extraRoots, path)
+	p := normalizePlatformPath(strings.TrimSpace(path))
+	if p == "" {
+		return
+	}
+	s.policyMu.Lock()
+	if !containsSamePath(s.extraRoots, p) {
+		s.extraRoots = append(s.extraRoots, p)
+	}
+	s.policyMu.Unlock()
+}
+
+// AllowScratch registers a writable scratch root outside Root (such as a shared
+// Swarm scratch directory under <dataDir>/swarms/<swarmId>/scratch). It adds
+// path to both extraRoots and scratchRoots in a mutex-safe manner.
+func (s *Sandbox) AllowScratch(path string) {
+	if s == nil {
+		return
+	}
+	p := normalizePlatformPath(strings.TrimSpace(path))
+	if p == "" {
+		return
+	}
+	s.policyMu.Lock()
+	if !containsSamePath(s.extraRoots, p) {
+		s.extraRoots = append(s.extraRoots, p)
+	}
+	if !containsSamePath(s.scratchRoots, p) {
+		s.scratchRoots = append(s.scratchRoots, p)
+	}
+	s.policyMu.Unlock()
+}
+
+// ScratchRoots returns a defensive copy of the configured writable scratch roots.
+func (s *Sandbox) ScratchRoots() []string {
+	if s == nil {
+		return nil
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	if len(s.scratchRoots) == 0 {
+		return nil
+	}
+	return append([]string(nil), s.scratchRoots...)
+}
+
+// IsScratchPath reports whether abs resolves canonically AND lexically under
+// any configured scratchRoots (rejecting symlink escapes).
+func (s *Sandbox) IsScratchPath(abs string) bool {
+	if s == nil || strings.TrimSpace(abs) == "" {
+		return false
+	}
+	roots := s.ScratchRoots()
+	if len(roots) == 0 {
+		return false
+	}
+	norm := normalizePlatformPath(abs)
+	if !isLexicallyUnderRoots(norm, roots...) {
+		return false
+	}
+	target, err := canonicalOrParent(norm)
+	if err != nil {
+		return false
+	}
+	for _, r := range roots {
+		rCanon, rerr := canonicalOrParent(r)
+		if rerr != nil {
+			continue
+		}
+		if isUnder(rCanon, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// isUnderScratch reports whether an already-canonicalized target sits under
+// one of scratchRoots.
+func (s *Sandbox) isUnderScratch(target string) bool {
+	roots := s.ScratchRoots()
+	if len(roots) == 0 || target == "" {
+		return false
+	}
+	for _, extra := range roots {
+		extraAbs, err := canonicalOrParent(extra)
+		if err != nil {
+			continue
+		}
+		if isUnder(extraAbs, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// isUnderScratchRaw reports whether an unresolved lexical path sits under one
+// of scratchRoots (used to detect symlinks inside scratch pointing outside).
+func (s *Sandbox) isUnderScratchRaw(rawPath string) bool {
+	roots := s.ScratchRoots()
+	if len(roots) == 0 || strings.TrimSpace(rawPath) == "" {
+		return false
+	}
+	norm := normalizePlatformPath(rawPath)
+	absRaw, err := filepath.Abs(norm)
+	if err != nil {
+		absRaw = filepath.Clean(norm)
+	}
+	return isLexicallyUnderRoots(absRaw, roots...)
 }
 
 // AllowReadOnlyExtra registers a strictly read-only subtree outside Root
@@ -256,11 +393,17 @@ func (s *Sandbox) AllowExtra(path string) {
 // root are permitted without prompting unless explicitly denied; writes are
 // hard-denied in every access mode (including "full").
 func (s *Sandbox) AllowReadOnlyExtra(path string) {
-	if s == nil || strings.TrimSpace(path) == "" {
+	if s == nil {
+		return
+	}
+	p := normalizePlatformPath(strings.TrimSpace(path))
+	if p == "" {
 		return
 	}
 	s.policyMu.Lock()
-	s.extraReadOnlyRoots = append(s.extraReadOnlyRoots, path)
+	if !containsSamePath(s.extraReadOnlyRoots, p) {
+		s.extraReadOnlyRoots = append(s.extraReadOnlyRoots, p)
+	}
 	s.policyMu.Unlock()
 }
 
@@ -318,9 +461,10 @@ func (s *Sandbox) isUnderReadOnlyExtraRaw(rawPath string) bool {
 	if len(roots) == 0 || strings.TrimSpace(rawPath) == "" {
 		return false
 	}
-	absRaw, err := filepath.Abs(rawPath)
+	norm := normalizePlatformPath(rawPath)
+	absRaw, err := filepath.Abs(norm)
 	if err != nil {
-		absRaw = filepath.Clean(rawPath)
+		absRaw = filepath.Clean(norm)
 	}
 	return isLexicallyUnderRoots(absRaw, roots...)
 }
@@ -331,7 +475,7 @@ func (s *Sandbox) isAllowed(rootAbs, target string) bool {
 	if isUnder(rootAbs, target) {
 		return true
 	}
-	for _, extra := range s.extraRoots {
+	for _, extra := range s.extraRootsCopy() {
 		extraAbs, err := canonicalOrParent(extra)
 		if err != nil {
 			continue
@@ -364,11 +508,12 @@ func (s *Sandbox) JailRoots() []string {
 	if !s.Locked() {
 		return nil
 	}
-	roots := make([]string, 0, 1+len(s.extraRoots))
+	extras := s.extraRootsCopy()
+	roots := make([]string, 0, 1+len(extras))
 	if s.Root != "" {
 		roots = append(roots, s.Root)
 	}
-	roots = append(roots, s.extraRoots...)
+	roots = append(roots, extras...)
 	return roots
 }
 
@@ -407,7 +552,14 @@ func (s *Sandbox) CheckPath(path string) error {
 	if s == nil {
 		return nil
 	}
+	path = normalizePlatformPath(path)
 	sensTarget, sensErr := canonicalOrParent(path)
+	if s.isUnderReadOnlyExtraRaw(path) && (sensErr != nil || !s.isUnderReadOnlyExtra(sensTarget)) {
+		return fmt.Errorf("permission denied: path %q escapes read-only root", path)
+	}
+	if s.isUnderScratchRaw(path) && (sensErr != nil || !s.isUnderScratch(sensTarget)) {
+		return fmt.Errorf("permission denied: path %q escapes scratch root", path)
+	}
 	inExtra := sensErr == nil && ((s.isUnderExtraRoot(sensTarget) && s.isUnderExtraRootRaw(path)) || (s.isUnderReadOnlyExtra(sensTarget) && s.isUnderReadOnlyExtraRaw(path)))
 	if !inExtra && (IsSensitiveDaemonPath(path) || (sensErr == nil && IsSensitiveDaemonPath(sensTarget))) {
 		if !s.hasActiveCallReadGrant(path, sensTarget) {
@@ -957,7 +1109,7 @@ func (s *Sandbox) checkReadOnlyBashCommandDepth(cmd string, depth int) error {
 					}
 				}
 				nonFlagArgs++
-				expanded := expandHome(arg)
+				expanded := normalizePlatformPath(expandHome(arg))
 				if !filepath.IsAbs(expanded) {
 					expanded = filepath.Join(s.Root, filepath.FromSlash(expanded))
 				}
@@ -1035,7 +1187,7 @@ func (s *Sandbox) checkReadOnlyBashCommandDepth(cmd string, depth int) error {
 				if targetTok == os.DevNull || targetTok == "/dev/null" || targetTok == "NUL" {
 					continue
 				}
-				expanded := expandHome(targetTok)
+				expanded := normalizePlatformPath(expandHome(targetTok))
 				if !filepath.IsAbs(expanded) {
 					expanded = filepath.Join(s.Root, filepath.FromSlash(expanded))
 				}
@@ -1322,7 +1474,7 @@ func (s *Sandbox) checkCommandPath(path string) error {
 	if err != nil {
 		return fmt.Errorf("sandbox root: %w", err)
 	}
-	expanded := expandHome(path)
+	expanded := normalizePlatformPath(expandHome(path))
 	if strings.HasPrefix(expanded, "/") && !filepath.IsAbs(expanded) {
 		return fmt.Errorf("Restricted to workspace: path %q is outside workspace root %q (switch to Full access to allow)", path, s.Root)
 	}
@@ -1347,7 +1499,7 @@ func (s *Sandbox) checkCDTarget(dir string) error {
 	if err != nil {
 		return fmt.Errorf("sandbox root: %w", err)
 	}
-	expanded := expandHome(dir)
+	expanded := normalizePlatformPath(expandHome(dir))
 	// A leading forward slash is an absolute POSIX path. The shell uses
 	// POSIX-style paths regardless of host OS, but on Windows
 	// filepath.IsAbs("/etc") is false and filepath.Join would fold it
@@ -1399,6 +1551,7 @@ func expandHome(p string) string {
 
 // canonical returns an absolute, symlink- and junction-resolved path. Errors on missing files.
 func canonical(p string) (string, error) {
+	p = normalizePlatformPath(p)
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
@@ -1479,6 +1632,7 @@ func canonical(p string) (string, error) {
 // subtrees (e.g. "new-file" inside a symlinked dir) and fails closed if an
 // existing component cannot be canonicalized.
 func canonicalOrParent(p string) (string, error) {
+	p = normalizePlatformPath(p)
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
@@ -1511,8 +1665,8 @@ func canonicalOrParent(p string) (string, error) {
 
 // isUnder reports whether target is equal to root or a descendant of it.
 func isUnder(root, target string) bool {
-	r := filepath.Clean(root)
-	t := filepath.Clean(target)
+	r := filepath.Clean(normalizePlatformPath(root))
+	t := filepath.Clean(normalizePlatformPath(target))
 	if runtime.GOOS == "windows" {
 		r = strings.ToLower(r)
 		t = strings.ToLower(t)
