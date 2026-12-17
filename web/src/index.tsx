@@ -17,7 +17,7 @@ import {
 import {
   clearClientStorage,
   currentSession,
-  onSessionChange,
+  onTabResume,
   setSession,
   api,
   type ApiKeyDto,
@@ -60,20 +60,82 @@ function RouteLoading(): JSX.Element {
   );
 }
 
+const STALE_RELOAD_KEY = "gw_stale_bundle_reload_at";
+const STALE_RELOAD_COOLDOWN_MS = 30_000;
+
+/** One-shot hard reload when the server has shipped a newer bundle (e.g. a
+ *  cached tab reopened days later) so old chunk hashes never get stuck. */
+function reloadStaleBundleOnce(): boolean {
+  try {
+    const now = Date.now();
+    const last = Number(sessionStorage.getItem(STALE_RELOAD_KEY) || "0");
+    if (Number.isFinite(last) && now - last < STALE_RELOAD_COOLDOWN_MS) {
+      return false;
+    }
+    sessionStorage.setItem(STALE_RELOAD_KEY, String(now));
+    location.reload();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function checkForUpdatedBundle(): Promise<void> {
+  if (typeof document === "undefined" || typeof fetch !== "function") return;
+  const loadedScript = document
+    .querySelector<HTMLScriptElement>('script[src*="/assets/boot-"]')
+    ?.getAttribute("src");
+  if (!loadedScript) return;
+  try {
+    const res = await fetch("/", { cache: "no-store", credentials: "same-origin" });
+    if (!res.ok) return;
+    const html = await res.text();
+    const match = html.match(/src="(\/assets\/boot-[^"]+)"/);
+    if (match?.[1] && match[1] !== loadedScript) {
+      reloadStaleBundleOnce();
+    }
+  } catch {}
+}
+
 function lazyRoute<T extends (props: any) => JSX.Element>(loader: () => Promise<{ default: T }>): T {
   let cached: T | undefined;
   let pending: Promise<{ default: T }> | undefined;
   return ((props: any) => {
     const [comp, setComp] = createSignal<T | undefined>(cached);
-    if (!cached) {
-      (pending ??= loader()).then((mod) => {
-        cached = mod.default;
-        setComp(() => cached);
-      });
-    }
+    const [failed, setFailed] = createSignal(false);
+    const load = () => {
+      setFailed(false);
+      (pending ??= loader())
+        .then((mod) => {
+          cached = mod.default;
+          setComp(() => cached);
+        })
+        .catch(() => {
+          pending = undefined;
+          if (!reloadStaleBundleOnce()) {
+            setFailed(true);
+          }
+        });
+    };
+    if (!cached) load();
     return createMemo(() => {
       const C = comp();
-      return C ? untrack(() => C(props)) : <RouteLoading />;
+      if (C) return untrack(() => C(props));
+      if (failed()) {
+        return (
+          <div class="route-loading flex-col gap-3 py-12 text-center" role="alert">
+            <p class="text-sm text-fg-secondary">This view could not be loaded because the app was updated or you are offline.</p>
+            <button
+              type="button"
+              onClick={() => location.reload()}
+              class="ui-button ui-button-outline ui-button-sm"
+            >
+              Reload page
+            </button>
+          </div>
+        );
+      }
+      return <RouteLoading />;
     }) as unknown as JSX.Element;
   }) as unknown as T;
 }
@@ -233,7 +295,18 @@ function RailItem(props: { item: NavItem; current: string; badge?: number }) {
 }
 
 function AppShell(props: { children: JSX.Element }) {
-  const user = () => currentSession()!.user;
+  const user = () =>
+    currentSession()?.user ?? {
+      id: "",
+      email: "",
+      name: "",
+      role: "user" as const,
+      hasPassword: false,
+      googleLinked: false,
+      totpEnabled: false,
+      status: "active" as const,
+      createdAt: 0,
+    };
   const [mobileNav, setMobileNav] = createSignal(false);
   const [userMenu, setUserMenu] = createSignal(false);
   const [nav, setNav] = createSignal<HTMLElement>();
@@ -438,19 +511,34 @@ function AppShell(props: { children: JSX.Element }) {
 }
 
 function Root() {
-  const [tick, setTick] = createSignal(0);
-  const off = onSessionChange(() => setTick((t) => t + 1));
-  onCleanup(off);
   onMount(() => watchSystemTheme());
+  const offResume = onTabResume((hiddenMs) => {
+    // Only check for a freshly deployed bundle on gateway views after a long
+    // idle gap (>= 10 min) so Indirect Code drafts/streams are never reloaded.
+    if (hiddenMs >= 10 * 60_000 && routeKind(route().path) === "gateway") {
+      void checkForUpdatedBundle();
+    }
+  });
+  onCleanup(offResume);
+
+  // Primitive memos prevent routine access-token rotation (new Session object
+  // with the same user/role) from tearing down and remounting mounted routes.
+  const isAuthenticated = createMemo(() => Boolean(currentSession()));
+  const isAdmin = createMemo(() => currentSession()?.user.role === "admin");
+  const activePath = createMemo(() => route().path);
+  const isPublicAuthRoute = createMemo(
+    () => activePath() === "/login" || activePath() === "/set-password",
+  );
+  const activeRouteKind = createMemo(() => routeKind(activePath()));
 
   // Per-page title + favicon (must live in Root: /code renders OUTSIDE
   // AppShell, so an effect there would unmount on exactly the page that
   // needs it). The init script in index.html honors window.__pageIcon.
   createEffect(() => {
-    const p = route().path;
+    const p = activePath();
     try {
-      const isAdmin = currentSession()?.user.role === "admin";
-      if ((p === "/code-dev" || p.startsWith("/code-dev") || p === "/codedev" || p.startsWith("/codedev")) && isAdmin) {
+      const admin = isAdmin();
+      if ((p === "/code-dev" || p.startsWith("/code-dev") || p === "/codedev" || p.startsWith("/codedev")) && admin) {
         document.title = "Indirect Code — Dev Mode";
         (window as any).__pageIcon = "/indirect-icon.svg";
       } else if (p.startsWith("/code") && !(p === "/code-dev" || p.startsWith("/code-dev") || p === "/codedev" || p.startsWith("/codedev"))) {
@@ -465,25 +553,17 @@ function Root() {
     } catch {}
   });
 
-  const current = () => {
-    void tick();
-    return { r: route(), s: currentSession() };
-  };
-  const activeRouteKind = createMemo(() => routeKind(route().path));
-
   return (
     <>
       <Show
-        when={
-          current().s || ["/login", "/set-password"].includes(current().r.path)
-        }
+        when={isAuthenticated() || isPublicAuthRoute()}
         fallback={<LoginPage />}
       >
         <Show
-          when={!["/login", "/set-password"].includes(current().r.path)}
+          when={!isPublicAuthRoute()}
           fallback={
-            current().r.path === "/set-password" ? (
-              <SetPasswordPage query={current().r.query} />
+            activePath() === "/set-password" ? (
+              <SetPasswordPage query={route().query} />
             ) : (
               <LoginPage />
             )
@@ -492,8 +572,7 @@ function Root() {
           {(() => {
             const kind = activeRouteKind();
             if (kind === "code-dev") {
-              const isAdmin = current().s?.user.role === "admin";
-              if (!isAdmin) {
+              if (!isAdmin()) {
                 return (
                   <AppShell>
                     <RouteChunk>
@@ -514,8 +593,8 @@ function Root() {
             return (
               <AppShell>
                 <RouteChunk>{(() => {
-                  const p = route().path;
-                  const isAdmin = currentSession()?.user.role === "admin";
+                  const p = activePath();
+                  const admin = isAdmin();
                   if (p === "/") return <DashboardPage />;
                   if (p === "/keys") return <KeysPage />;
                   if (p === "/usage") return <UsagePage />;
@@ -523,8 +602,8 @@ function Root() {
                   if (p === "/settings") return <SettingsPage />;
                   if (p === "/projects") return <ProjectsPage />;
                   if (p === "/ds") return <GalleryPage />;
-                  if (p.startsWith("/admin") && !isAdmin) return <div class="space-y-3"><h1 class="text-2xl font-medium text-fg">Administration access required</h1><p role="alert" class="text-sm text-fg-secondary">Your account does not have permission to use this page.</p><a href="#/projects" class="text-accent underline">Open your financial projects</a></div>;
-                  if (p.startsWith("/admin") && isAdmin) {
+                  if (p.startsWith("/admin") && !admin) return <div class="space-y-3"><h1 class="text-2xl font-medium text-fg">Administration access required</h1><p role="alert" class="text-sm text-fg-secondary">Your account does not have permission to use this page.</p><a href="#/projects" class="text-accent underline">Open your financial projects</a></div>;
+                  if (p.startsWith("/admin") && admin) {
                     if (p === "/admin" || p === "/admin/stats")
                       return <AdminStatsPage />;
                     if (p === "/admin/providers") return <AdminProvidersPage />;

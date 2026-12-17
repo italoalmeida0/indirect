@@ -1,8 +1,10 @@
 import {
   createMemo,
   createResource,
+  createSignal,
   ErrorBoundary,
   For,
+  onCleanup,
   Show,
   type JSX,
   type Resource,
@@ -13,6 +15,7 @@ import { AnalyticsToolbar, createAnalyticsFilters } from "../analytics-filters";
 import {
   api,
   currentFinancialPolicy,
+  onTabResume,
   policyRevision,
   type DailyPoint,
   type ProjectedApiKeyDto,
@@ -22,7 +25,7 @@ import {
 import { AnalyticsHistoryNotice } from "../analytics-history";
 import { PageTitle, navigate } from "../chrome";
 import { DailyChart } from "../charts";
-import { rangeUnit } from "../analytics-range";
+import { presetRange, rangeUnit } from "../analytics-range";
 import { RequestHeatmap } from "../RequestHeatmap";
 import { TopModelsCard } from "../OverviewInsights";
 import { AnalyticsHero, AnalyticsBucket } from "../AnalyticsSummary";
@@ -121,16 +124,50 @@ export default function DashboardPage() {
     refetchKeys();
   };
 
-  const todayStr = new Date().toLocaleDateString(undefined, {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
+  const formatToday = () =>
+    new Date().toLocaleDateString(undefined, {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+    });
+  const [todayStr, setTodayStr] = createSignal(formatToday());
+
+  // When returning to a kept-open tab after being away (e.g. hours or days),
+  // refresh the date label and relative period smoothly in place, and recover
+  // automatically from any prior failed load once connectivity returns.
+  const offResume = onTabResume((hiddenMs) => {
+    const nextToday = formatToday();
+    if (nextToday !== todayStr()) setTodayStr(nextToday);
+    if (hiddenMs >= 5 * 60_000) {
+      const preset = filters.range().preset;
+      if (preset && preset !== "custom") {
+        filters.setRange(presetRange(preset));
+      } else {
+        refetchSeries();
+        refetchPrevious();
+      }
+      refetchKeys();
+    } else if (series.latest && !series.latest.ok) {
+      retryOverview();
+    }
+  });
+  const handleOnline = () => {
+    if (series.latest && !series.latest.ok) retryOverview();
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", handleOnline);
+  }
+  onCleanup(() => {
+    offResume();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", handleOnline);
+    }
   });
 
   return (
     <div aria-busy={filters.pending() || series.loading}>
       <div class="overview-header">
-        <PageTitle title="Overview" subtitle={todayStr} />
+        <PageTitle title="Overview" subtitle={todayStr()} />
         <AnalyticsToolbar filters={filters} loading={series.loading} align="end" />
       </div>
       <ErrorBoundary

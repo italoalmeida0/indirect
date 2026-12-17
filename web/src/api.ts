@@ -91,28 +91,44 @@ export function policyRevision(): number {
   return financialPolicyRev();
 }
 
-let listeners: Array<(s: Session | null) => void> = [];
-
 export function currentSession(): Session | null {
   return session();
 }
 
 /** Another tab may have rotated the pair (or logged out) — the freshest
- *  stored copy wins, so this tab never replays an already-rotated token. */
+ *  stored copy wins, so this tab never replays an already-rotated token.
+ *  Syncing a same-user token rotation must NOT reset policy or trigger a full
+ *  page remount. */
 function latestSession(): Session | null {
+  if (typeof localStorage === "undefined" || typeof localStorage.getItem !== "function") {
+    return session();
+  }
   const stored = loadStored();
   const current = session();
-  if (stored && (!current || stored.refreshToken !== current.refreshToken)) {
+  if (stored && (!current || stored.refreshToken !== current.refreshToken || stored.accessToken !== current.accessToken)) {
+    const sameIdentity =
+      current !== null &&
+      current.user.id === stored.user.id &&
+      current.user.role === stored.user.role;
+    if (!sameIdentity) {
+      setServerPolicy(null);
+      setFinancialPolicyRev((n) => n + 1);
+    }
     setSessionSignal(stored);
   }
-  if (!stored && current) setSessionSignal(null);
+  if (!stored && current) {
+    setServerPolicy(null);
+    setFinancialPolicyRev((n) => n + 1);
+    setSessionSignal(null);
+  }
   return stored ?? null;
 }
 
 /** Bearer authorization header for authenticated fetches outside `api()`. */
-export function authHeaders(): Record<string, string> {
-  const s = latestSession();
-  return s ? { Authorization: `Bearer ${s.accessToken}` } : {};
+export function authHeaders(explicitToken?: string | null): Record<string, string> {
+  if (explicitToken === null) return {};
+  const token = explicitToken ?? latestSession()?.accessToken;
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 /** Purge user-scoped localStorage entries and SignalDB IndexedDB caches. */
@@ -153,6 +169,13 @@ export async function clearClientStorage(): Promise<void> {
 }
 
 export function setSession(s: Session | null): void {
+  const prev = session();
+  const sameIdentity =
+    prev !== null &&
+    s !== null &&
+    prev.user.id === s.user.id &&
+    prev.user.role === s.user.role;
+
   // Storage BEFORE the signal: signal updates re-render synchronously, and a
   // mounted AppShell fires its first `api()` call inside that render — whose
   // latestSession() reads localStorage. If the signal went first, that read
@@ -168,44 +191,63 @@ export function setSession(s: Session | null): void {
   } else if (!s) {
     void clearClientStorage();
   }
-  setServerPolicy(null);
-  setFinancialPolicyRev((n) => n + 1);
+  if (!sameIdentity) {
+    setServerPolicy(null);
+    setFinancialPolicyRev((n) => n + 1);
+  }
   setSessionSignal(s);
-  for (const fn of listeners) fn(session());
 }
 
-export function onSessionChange(fn: (s: Session | null) => void): () => void {
-  listeners.push(fn);
-  return () => {
-    listeners = listeners.filter((f) => f !== fn);
-  };
-}
+type RefreshOutcome = "refreshed" | "unauthorized" | "network_error";
 
-let refreshPromise: Promise<boolean> | null = null;
+let refreshPromise: Promise<RefreshOutcome> | null = null;
 
-async function refresh(): Promise<boolean> {
+async function refresh(): Promise<RefreshOutcome> {
   const s = latestSession();
-  if (!s) return false;
+  if (!s) return "unauthorized";
+  const usedRefreshToken = s.refreshToken;
   try {
     const res = await fetch("/api/auth/refresh", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken: s.refreshToken }),
+      body: JSON.stringify({ refreshToken: usedRefreshToken }),
     });
-    const j = await res.json();
-    if (!res.ok || !j.success) return false;
+    if (res.status >= 500 || res.status === 429) {
+      return "network_error";
+    }
+    let j: any = null;
+    try {
+      j = await res.json();
+    } catch {}
+    if (!res.ok || !j?.success) {
+      // Another tab may have rotated localStorage while our refresh was in flight.
+      const stored = loadStored();
+      if (stored && stored.refreshToken !== usedRefreshToken) {
+        setSession(stored);
+        return "refreshed";
+      }
+      return "unauthorized";
+    }
     setSession({
       accessToken: j.accessToken,
       refreshToken: j.refreshToken,
       user: j.user,
     });
-    return true;
+    return "refreshed";
   } catch {
-    return false;
+    return "network_error";
   }
 }
 
-async function refreshSingleFlight(): Promise<boolean> {
+async function refreshSingleFlight(failedAccessToken?: string): Promise<RefreshOutcome> {
+  // If another request or another tab already rotated past the token that failed,
+  // reuse the fresh token instead of rotating again (rotating again revokes the
+  // brand-new session jti and triggers a self-sustaining 401/remount storm).
+  if (!refreshPromise && failedAccessToken) {
+    const cur = latestSession();
+    if (!cur) return "unauthorized";
+    if (cur.accessToken !== failedAccessToken) return "refreshed";
+  }
   if (!refreshPromise) {
     refreshPromise = refresh().finally(() => {
       refreshPromise = null;
@@ -222,8 +264,14 @@ export class ApiFail extends Error {
   }
 }
 
-async function rawCall<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const headers: Record<string, string> = { ...authHeaders() };
+async function rawCall<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+  explicitToken?: string | null,
+): Promise<T> {
+  const headers: Record<string, string> = { ...authHeaders(explicitToken) };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(path, {
     method,
@@ -259,36 +307,114 @@ async function rawCall<T>(method: string, path: string, body?: unknown, signal?:
 }
 
 export async function api<T = any>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const firstToken = latestSession()?.accessToken;
   try {
-    return await rawCall<T>(method, path, body, signal);
+    return await rawCall<T>(method, path, body, signal, firstToken);
   } catch (e) {
-    if (e instanceof ApiFail && e.status === 401 && latestSession()) {
-      const ok = await refreshSingleFlight();
-      if (ok) return rawCall<T>(method, path, body, signal);
-      setSession(null);
+    if (!(e instanceof ApiFail) || e.status !== 401) throw e;
+    const cur = latestSession();
+    if (!cur) throw e;
+
+    // 1. If a concurrent request or sibling tab already rotated our access token
+    //    while this call was in flight, retry once with the fresh token directly.
+    let retryToken = cur.accessToken;
+    let didRefresh = false;
+    if (!firstToken || cur.accessToken === firstToken) {
+      const outcome = await refreshSingleFlight(firstToken);
+      if (outcome === "unauthorized") {
+        setSession(null);
+        throw e;
+      }
+      if (outcome !== "refreshed") throw e;
+      didRefresh = true;
+      retryToken = latestSession()?.accessToken ?? "";
+      if (!retryToken) throw e;
     }
-    throw e;
+
+    try {
+      return await rawCall<T>(method, path, body, signal, retryToken);
+    } catch (retryErr) {
+      if (!(retryErr instanceof ApiFail) || retryErr.status !== 401) throw retryErr;
+      const after = latestSession();
+      if (!after) throw retryErr;
+      // If we only tried a sibling-rotated token and never refreshed ourselves,
+      // allow one single-flight refresh before giving up.
+      if (!didRefresh) {
+        const outcome = await refreshSingleFlight(retryToken);
+        if (outcome === "refreshed") {
+          const fresh = latestSession()?.accessToken;
+          if (fresh) {
+            try {
+              return await rawCall<T>(method, path, body, signal, fresh);
+            } catch (finalErr) {
+              if (finalErr instanceof ApiFail && finalErr.status === 401 && latestSession()?.accessToken === fresh) {
+                setSession(null);
+              }
+              throw finalErr;
+            }
+          }
+        } else if (outcome === "unauthorized") {
+          setSession(null);
+        }
+        throw retryErr;
+      }
+      // Our freshly minted token was still rejected with 401 (and no newer token
+      // superseded it): treat as hard auth failure so the UI transitions to login.
+      if (after.accessToken === retryToken) {
+        setSession(null);
+      }
+      throw retryErr;
+    }
   }
 }
 
 /** Authenticated fetch returning the raw Response (for streaming endpoints),
- *  with single-flight token refresh + one retry on 401. */
+ *  with token-aware single-flight refresh + retry on 401. */
 export async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const run = () => {
+  const run = (token?: string) => {
     const headers = new Headers(init.headers);
-    const auth = authHeaders();
+    const auth = authHeaders(token);
     if (auth.Authorization) headers.set("Authorization", auth.Authorization);
     return fetch(path, { ...init, headers });
   };
-  let res = await run();
+  const firstToken = latestSession()?.accessToken;
+  let res = await run(firstToken);
   if (res.status === 401 && latestSession() && !init.signal?.aborted) {
     res.body?.cancel().catch(() => {});
-    const ok = await refreshSingleFlight();
-    init.signal?.throwIfAborted();
-    if (ok) {
-      res = await run();
-    } else {
-      setSession(null);
+    const cur = latestSession();
+    if (!cur) return res;
+    let nextToken = cur.accessToken;
+    let didRefresh = false;
+    if (!firstToken || cur.accessToken === firstToken) {
+      const outcome = await refreshSingleFlight(firstToken);
+      init.signal?.throwIfAborted();
+      if (outcome === "unauthorized") {
+        setSession(null);
+        return res;
+      }
+      if (outcome !== "refreshed") return res;
+      didRefresh = true;
+      nextToken = latestSession()?.accessToken ?? "";
+      if (!nextToken) return res;
+    }
+    res = await run(nextToken);
+    if (res.status === 401 && !init.signal?.aborted) {
+      if (!didRefresh && latestSession()) {
+        res.body?.cancel().catch(() => {});
+        const outcome = await refreshSingleFlight(nextToken);
+        init.signal?.throwIfAborted();
+        if (outcome === "refreshed") {
+          const fresh = latestSession()?.accessToken;
+          if (fresh) {
+            res = await run(fresh);
+            if (res.status === 401 && latestSession()?.accessToken === fresh) setSession(null);
+          }
+        } else if (outcome === "unauthorized") {
+          setSession(null);
+        }
+      } else if (latestSession()?.accessToken === nextToken) {
+        setSession(null);
+      }
     }
   }
   return res;
@@ -296,13 +422,74 @@ export async function authFetch(path: string, init: RequestInit = {}): Promise<R
 
 /** Unauthenticated calls (login, reset, 2FA step). */
 export async function publicApi<T = any>(method: string, path: string, body?: unknown): Promise<T> {
-  return rawCall<T>(method, path, body);
+  return rawCall<T>(method, path, body, undefined, null);
+}
+
+const resumeListeners = new Set<(hiddenMs: number) => void>();
+
+/** Subscribe to tab/PWA wakeups after being hidden or restored from bfcache.
+ *  Runs AFTER any wake-up session refresh settles so views never query with
+ *  an expired access token. */
+export function onTabResume(fn: (hiddenMs: number) => void): () => void {
+  resumeListeners.add(fn);
+  return () => {
+    resumeListeners.delete(fn);
+  };
+}
+
+let hiddenAt: number | null = null;
+let lastWakeProbeAt = 0;
+
+function handleTabWake(persisted = false): void {
+  const now = Date.now();
+  const hiddenMs = persisted
+    ? Math.max(hiddenAt ? now - hiddenAt : 0, 5 * 60_000)
+    : hiddenAt !== null
+      ? Math.max(0, now - hiddenAt)
+      : 0;
+  hiddenAt = null;
+
+  const s = latestSession();
+  const notify = () => {
+    for (const fn of resumeListeners) {
+      try {
+        fn(hiddenMs);
+      } catch {}
+    }
+  };
+  if (!s) {
+    notify();
+    return;
+  }
+  if (now - lastWakeProbeAt < 5_000 && !persisted) {
+    notify();
+    return;
+  }
+  lastWakeProbeAt = now;
+  void api("GET", "/api/me/financial-policy")
+    .catch(() => {})
+    .finally(() => {
+      if (latestSession()) notify();
+    });
 }
 
 if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && latestSession()) {
-      void api("GET", "/api/me/financial-policy").catch(() => {});
+    if (document.visibilityState === "hidden") {
+      hiddenAt = Date.now();
+    } else if (document.visibilityState === "visible") {
+      handleTabWake(false);
+    }
+  });
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) handleTabWake(true);
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key === LS || event.key === null) {
+      latestSession();
     }
   });
 }
