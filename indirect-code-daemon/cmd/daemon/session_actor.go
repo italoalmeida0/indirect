@@ -64,6 +64,19 @@ type pendingResendOp struct {
 	fork forkAndResendMsg
 }
 
+// deferredNotice buffers a mid-turn notice (background completion, subagent
+// completion, or skill deactivation) while a worker step or open tool batch is
+// in flight so appending RoleUser never splits a tool_use -> tool_result batch
+// or desynchronizes worker RAM vs WAL/disk message indices. Deferred bg and
+// subagent notices remain UNACKNOWLEDGED until durably persisted on refresh or
+// replayed on idle, preserving crash recovery durability.
+type deferredNotice struct {
+	kind     string // "bg" | "subagent" | "skill"
+	bg       bgNoticeMsg
+	subagent subagentNoticeMsg
+	skill    string
+}
+
 // sessionActor owns one SessionRecord. Single goroutine, no locks.
 // The turn itself runs in worker (daughter goroutine); all state changes
 // come back as mailbox messages.
@@ -93,11 +106,13 @@ type sessionActor struct {
 	cancel     context.CancelFunc // worker ctx
 	workerDone chan struct{}
 
-	persistErr     error
-	finishOK       bool
-	closing        bool
-	pendingContext []provider.Message
-	pending        *pendingAsk
+	persistErr      error
+	finishOK        bool
+	closing         bool
+	pendingContext  []provider.Message
+	deferredNotices []deferredNotice
+	workerInStep    bool
+	pending         *pendingAsk
 	// live is the worker's streaming overlay (V2-004), actor-owned so a
 	// reconnect snapshot can restore it.
 	live *liveSnapshot
@@ -319,6 +334,14 @@ func (a *sessionActor) handleData(env Envelope) {
 			}
 		} else {
 			a.touch()
+			a.flushDeferredNoticesForRefresh()
+			if a.persistErr != nil {
+				select {
+				case m.Reply <- workerRefreshResult{stale: true}:
+				default:
+				}
+				break
+			}
 			if m.allowSteer && a.state == stateRunning {
 				var steers []QueuedMessage
 				var remaining []QueuedMessage
@@ -398,6 +421,7 @@ func (a *sessionActor) handleData(env Envelope) {
 				sessionGrants: append([]tools.PermissionRule(nil), a.rec.SessionGrants...),
 			}:
 				a.pendingContext = nil
+				a.workerInStep = true
 			default:
 				// Worker stopped waiting (cancelled/timeout): drop.
 			}
@@ -1241,6 +1265,7 @@ func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []stri
 	gen := a.gen
 	snap, env := snapshotTurn(a, gen, prompt, meta)
 	a.pendingContext = nil // Already included in the new worker history.
+	a.workerInStep = false
 	snap.attachIDs = append([]string(nil), attachmentIDs...)
 	// Publish running status (and updated queue when launching a queued item)
 	// BEFORE spawning the worker goroutine so any observer synchronized on
@@ -1362,6 +1387,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 	// activation-related is durable).
 	a.endTurnSkills()
 	a.pendingContext = nil // unconsumed notices are turn-scoped: drop them
+	a.dropTurnScopedDeferredNotices()
 	a.rec.Messages = stripSkillArtifactsWithCompactionAt(a.rec.Messages, a.rec.HotBaseMsgIdx, a.rec.TurnSeq, a.rec.Compaction)
 	a.rec.TotalMsgs = a.rec.globalMsgCount()
 	a.rec.TotalTurns = max(a.rec.TotalTurns, a.rec.TurnSeq)
@@ -1443,6 +1469,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 	a.activeSwarmLease = 0
 	a.persistErr = nil
 	a.wal = nil
+	a.workerInStep = false
 	a.setState(stateIdle)
 	a.pingChange()
 	// Foreground contract (v1 parity): completion snapshot first (closing
@@ -1495,6 +1522,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 			a.emit(map[string]any{"type": "session_queue", "hostId": hostID, "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
 		}
 	}
+	a.drainDeferredNoticesOnTurnEnd(ok, killedChild)
 	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent && a.state == stateIdle {
 		childStatus := "done"
 		if !ok {
@@ -2254,6 +2282,7 @@ func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, att
 	snap, env := snapshotTurn(a, gen, "", nil)
 	snap.seeded = true
 	a.pendingContext = nil
+	a.workerInStep = false
 	a.pingChange()
 	hostID := a.hostID()
 	a.emit(map[string]any{
@@ -3124,6 +3153,9 @@ func (a *sessionActor) onWALAppend(m walAppendMsg) {
 					a.rec.TotalTurns = msg.TurnIndex
 				}
 				a.transcriptCommitted(msg)
+				if m.gen != 0 && m.gen == a.gen {
+					a.workerInStep = true
+				}
 			} else {
 				fmt.Printf("[WARN] session %s: bad WAL msg: %v\n", a.id, err)
 			}
@@ -3854,6 +3886,255 @@ func (a *sessionActor) onBgTaskList(m bgTaskListMsg) {
 	}
 }
 
+// hasOpenToolBatch reports whether msgs ends in an incomplete assistant
+// tool-call batch (one or more client ToolCallBlocks on the latest assistant
+// message lack a matching subsequent ToolResultBlock).
+func hasOpenToolBatch(msgs []provider.Message) bool {
+	satisfied := map[string]bool{}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		switch m.Role {
+		case provider.RoleTool:
+			for _, c := range m.Content {
+				if tr, ok := c.(provider.ToolResultBlock); ok && tr.CallID != "" {
+					satisfied[tr.CallID] = true
+				}
+			}
+		case provider.RoleAssistant:
+			for _, c := range m.Content {
+				if tc, ok := c.(provider.ToolCallBlock); ok && !tc.Server && tc.ID != "" {
+					if !satisfied[tc.ID] {
+						return true
+					}
+				}
+			}
+			return false
+		case provider.RoleUser:
+			// Skip already-interleaved synthetic notices (e.g. legacy transcripts)
+			// so an open tool batch behind them is still recognized.
+			if m.Meta != nil && (m.Meta["background_delivery"] != "" || m.Meta["subagent_delivery"] != "" || m.Meta[skillNoticeMetaKey] != "") {
+				continue
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// shouldDeferRunningNotice reports whether a mid-turn notice must wait for the
+// worker's next workerRefreshMsg boundary instead of appending directly to
+// a.rec.Messages/WAL right now. Deferring whenever a tool batch is open OR a
+// live worker step is in flight prevents RoleUser notices from splitting a
+// tool_use -> tool_result batch or drifting message indices between worker RAM
+// and disk/WAL (which would also invalidate EvictedImages index keys).
+func (a *sessionActor) shouldDeferRunningNotice() bool {
+	if a.rec == nil {
+		return false
+	}
+	return a.workerInStep || hasOpenToolBatch(a.rec.Messages)
+}
+
+func (a *sessionActor) enqueueDeferredNotice(n deferredNotice) {
+	for i := range a.deferredNotices {
+		cur := &a.deferredNotices[i]
+		if cur.kind != n.kind {
+			continue
+		}
+		switch n.kind {
+		case "bg":
+			if cur.bg.JobID == n.bg.JobID {
+				return
+			}
+		case "subagent":
+			if cur.subagent.NoticeID == n.subagent.NoticeID {
+				return
+			}
+		case "skill":
+			if cur.skill == n.skill {
+				return
+			}
+		}
+	}
+	a.deferredNotices = append(a.deferredNotices, n)
+}
+
+func (a *sessionActor) dropTurnScopedDeferredNotices() {
+	if len(a.deferredNotices) == 0 {
+		return
+	}
+	kept := a.deferredNotices[:0]
+	for _, item := range a.deferredNotices {
+		if item.kind == "skill" {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	if len(kept) == 0 {
+		a.deferredNotices = nil
+	} else {
+		a.deferredNotices = kept
+	}
+}
+
+// flushDeferredNoticesForRefresh atomically persists and acknowledges any
+// deferred notices at the workerRefreshMsg synchronization boundary — right
+// after every walAppendMsg for the completed step/tool batch has landed in
+// a.rec.Messages and immediately before returning context to the worker.
+func (a *sessionActor) flushDeferredNoticesForRefresh() {
+	if len(a.deferredNotices) == 0 || a.rec == nil || hasOpenToolBatch(a.rec.Messages) {
+		return
+	}
+	killed, _ := a.isKilledChild()
+	var remaining []deferredNotice
+	changed := false
+	for i, item := range a.deferredNotices {
+		switch item.kind {
+		case "bg":
+			m := item.bg
+			if killed {
+				a.ackNotice(m.JobID)
+				continue
+			}
+			if _, err := a.restoreRunnerTask(m.JobID); err != nil {
+				remaining = append(remaining, a.deferredNotices[i:]...)
+				goto done
+			}
+			if a.noticeDelivered(m.JobID) {
+				a.ackNotice(m.JobID)
+				continue
+			}
+			msg := provider.Message{
+				ID:        provider.NewMessageID(),
+				Role:      provider.RoleUser,
+				Content:   []provider.Content{provider.TextBlock{Text: m.Text}},
+				TurnIndex: a.rec.TurnSeq,
+				Meta:      map[string]string{"background_delivery": m.JobID},
+			}
+			a.rec.Messages = append(a.rec.Messages, msg)
+			a.rec.TotalMsgs = a.rec.globalMsgCount()
+			if err := a.saveOrAppend(walMsgEvent(msg)); err != nil {
+				a.rec.Messages = a.rec.Messages[:len(a.rec.Messages)-1]
+				a.rec.TotalMsgs = a.rec.globalMsgCount()
+				remaining = append(remaining, a.deferredNotices[i:]...)
+				goto done
+			}
+			a.emit(map[string]any{"type": "bg_notice", "hostId": a.hostID(), "sessionId": a.id, "jobId": m.JobID, "text": noticePreview(m.Text), "finished": m.Finished})
+			a.pendingContext = append(a.pendingContext, msg)
+			a.ackNotice(m.JobID)
+			changed = true
+
+		case "subagent":
+			m := item.subagent
+			if killed {
+				a.ackSubagentNotice(m.NoticeID)
+				continue
+			}
+			if a.subagentNoticeDelivered(m.NoticeID) {
+				a.ackSubagentNotice(m.NoticeID)
+				continue
+			}
+			meta := map[string]string{
+				"subagent_delivery":   "true",
+				"subagent_session_id": m.ChildSessionID,
+				"subagent_notice_id":  m.NoticeID,
+			}
+			msg := provider.Message{
+				ID:        provider.NewMessageID(),
+				Role:      provider.RoleUser,
+				Content:   []provider.Content{provider.TextBlock{Text: m.Text}},
+				TurnIndex: a.rec.TurnSeq,
+				Meta:      meta,
+			}
+			a.rec.Messages = append(a.rec.Messages, msg)
+			a.rec.TotalMsgs = a.rec.globalMsgCount()
+			if err := a.saveOrAppend(walMsgEvent(msg)); err != nil {
+				a.rec.Messages = a.rec.Messages[:len(a.rec.Messages)-1]
+				a.rec.TotalMsgs = a.rec.globalMsgCount()
+				remaining = append(remaining, a.deferredNotices[i:]...)
+				goto done
+			}
+			a.pendingContext = append(a.pendingContext, msg)
+			a.ackSubagentNotice(m.NoticeID)
+			changed = true
+
+		case "skill":
+			msg := skillNoticeMessage(item.skill)
+			msg.TurnIndex = a.rec.TurnSeq
+			a.rec.Messages = append(a.rec.Messages, msg)
+			a.rec.TotalMsgs = a.rec.globalMsgCount()
+			if err := a.saveOrAppend(walMsgEvent(msg)); err != nil {
+				a.rec.Messages = a.rec.Messages[:len(a.rec.Messages)-1]
+				a.rec.TotalMsgs = a.rec.globalMsgCount()
+				remaining = append(remaining, a.deferredNotices[i:]...)
+				goto done
+			}
+			a.pendingContext = append(a.pendingContext, msg)
+		}
+	}
+done:
+	a.deferredNotices = remaining
+	if changed {
+		a.pingChange()
+	}
+}
+
+// drainDeferredNoticesOnTurnEnd handles unconsumed deferred notices once a
+// turn commits and transitions to idle (or immediately promotes a queued turn).
+func (a *sessionActor) drainDeferredNoticesOnTurnEnd(ok bool, killedChild bool) {
+	if len(a.deferredNotices) == 0 {
+		return
+	}
+	if killedChild {
+		for _, item := range a.deferredNotices {
+			switch item.kind {
+			case "bg":
+				a.ackNotice(item.bg.JobID)
+			case "subagent":
+				a.ackSubagentNotice(item.subagent.NoticeID)
+			}
+		}
+		a.deferredNotices = nil
+		return
+	}
+	if a.closing {
+		// Leave unacknowledged so restart recovery redelivers them.
+		a.deferredNotices = nil
+		return
+	}
+	if a.state != stateIdle {
+		// A resend or queued prompt already launched the next turn; keep
+		// deferred bg/subagent notices so its first workerRefreshMsg flushes
+		// them cleanly after the new prompt.
+		return
+	}
+	if !ok {
+		// Turn cancelled or failed: leave unacknowledged so bgSupervisor /
+		// subagentSupervisor retains durability and retries on its schedule.
+		a.deferredNotices = nil
+		return
+	}
+	// Clean turn end while idle: wake on the first actionable deferred notice
+	// and leave any additional notices queued for the wake-up turn's
+	// workerRefreshMsg so they land in-order after the wake-up prompt.
+	for a.state == stateIdle && len(a.deferredNotices) > 0 {
+		head := a.deferredNotices[0]
+		rest := a.deferredNotices[1:]
+		if len(rest) == 0 {
+			a.deferredNotices = nil
+		} else {
+			a.deferredNotices = append([]deferredNotice(nil), rest...)
+		}
+		switch head.kind {
+		case "bg":
+			a.onBgNotice(head.bg)
+		case "subagent":
+			a.onSubagentNotice(head.subagent)
+		}
+	}
+}
+
 // onBgNotice folds a completion/cancellation notice into the stream.
 // v1 semantics: late-result into the live turn when running, otherwise a
 // wake-up turn on the idle session carrying the notice as its prompt.
@@ -3876,8 +4157,12 @@ func (a *sessionActor) onBgNotice(m bgNoticeMsg) {
 		return
 	}
 	a.touch()
-	a.emit(map[string]any{"type": "bg_notice", "hostId": a.hostID(), "sessionId": a.id, "jobId": m.JobID, "text": noticePreview(m.Text), "finished": m.Finished})
 	if a.state == stateRunning || a.state == stateAwaitAppr || a.state == stateAwaitQ {
+		if a.shouldDeferRunningNotice() {
+			a.enqueueDeferredNotice(deferredNotice{kind: "bg", bg: m})
+			return
+		}
+		a.emit(map[string]any{"type": "bg_notice", "hostId": a.hostID(), "sessionId": a.id, "jobId": m.JobID, "text": noticePreview(m.Text), "finished": m.Finished})
 		msg := provider.Message{ID: provider.NewMessageID(), Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: m.Text}}, TurnIndex: a.rec.TurnSeq, Meta: map[string]string{"background_delivery": m.JobID}}
 		a.rec.Messages = append(a.rec.Messages, msg)
 		a.rec.TotalMsgs = a.rec.globalMsgCount()
@@ -3897,6 +4182,7 @@ func (a *sessionActor) onBgNotice(m bgNoticeMsg) {
 	if a.state != stateIdle {
 		return // transient (cancelling/orphaned): keep the notice pending
 	}
+	a.emit(map[string]any{"type": "bg_notice", "hostId": a.hostID(), "sessionId": a.id, "jobId": m.JobID, "text": noticePreview(m.Text), "finished": m.Finished})
 	// Idle: wake-up turn. At most one per session: if a fresh user turn won
 	// the race between our state check and startTurn, startTurn refuses
 	// (state != idle) and the notice stays pending for the retry — the
@@ -3970,6 +4256,10 @@ func (a *sessionActor) onSubagentNotice(m subagentNoticeMsg) {
 		"subagent_notice_id":  m.NoticeID,
 	}
 	if a.state == stateRunning || a.state == stateAwaitAppr || a.state == stateAwaitQ {
+		if a.shouldDeferRunningNotice() {
+			a.enqueueDeferredNotice(deferredNotice{kind: "subagent", subagent: m})
+			return
+		}
 		msg := provider.Message{
 			ID:        provider.NewMessageID(),
 			Role:      provider.RoleUser,
@@ -4270,6 +4560,8 @@ func (a *sessionActor) quarantine() {
 	}
 	a.cancelReason = ""
 	a.wal = nil
+	a.workerInStep = false
+	a.deferredNotices = nil
 	trace("actor.quarantine", map[string]any{"sid": a.id, "gen": a.gen, "rounds": rounds})
 	a.setState(stateOrphaned)
 	a.pingChange()
@@ -4283,6 +4575,8 @@ func (a *sessionActor) doPassivate() {
 		return
 	}
 	a.persistErr, a.wal = nil, nil
+	a.workerInStep = false
+	a.deferredNotices = nil
 	clearSessionDebug(a.id)
 }
 

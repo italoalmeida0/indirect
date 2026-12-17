@@ -562,3 +562,121 @@ func TestCancelledVisionTranscriptionNeverPoisonsDigestsOrEvictsImages(t *testin
 		t.Fatalf("expected OnCompactionState to fire once on uncancelled turn, got %d", gotCallsAfterRetry)
 	}
 }
+
+func TestOpaque400InvalidRequestShedsImagesBoundedAndRecovers(t *testing.T) {
+	const opaqueErr = `anthropic: http 400: {"type":"error","error":{"type":"invalid_request_error","message":"The provider rejected this request (type: invalid_request_error)."}}`
+
+	mkImages := func(n int) []provider.Message {
+		var msgs []provider.Message
+		for i := 1; i <= n; i++ {
+			img := provider.ImageBlock{
+				MimeType:   "image/jpeg",
+				Data:       []byte(fmt.Sprintf("opaque-img-%d", i)),
+				SourcePath: fmt.Sprintf("guide-%d.jpg", i),
+				Width:      1200,
+				Height:     900,
+			}
+			msgs = append(msgs,
+				provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("img %d", i)}, img}},
+				provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("noted %d", i)}}},
+			)
+		}
+		return msgs
+	}
+
+	t.Run("recovers_from_opaque_400_with_live_images_without_latching_vision_off", func(t *testing.T) {
+		client := &scriptedVisionClient{}
+		client.mainHandler = func(callIdx int, req provider.Request) (provider.Message, error) {
+			live, _ := countRequestLiveImages(req.Messages)
+			if live > 2 {
+				return provider.Message{}, errors.New(opaqueErr)
+			}
+			return provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "recovered after opaque 400"}}}, nil
+		}
+		ag := NewAgent(client, "claude-opus-4-6", "sys", NewRegistry())
+		ag.SetMessages(mkImages(3))
+
+		if err := ag.Prompt(context.Background(), "continue analysis", nil, nil); err != nil {
+			t.Fatalf("expected opaque-400 image shedding recovery, got error: %v", err)
+		}
+		if len(client.mainRequests) != 2 {
+			t.Fatalf("expected exactly 2 main requests (1 fail + 1 retry), got %d", len(client.mainRequests))
+		}
+		liveAttempt1, _ := countRequestLiveImages(client.mainRequests[0].Messages)
+		liveAttempt2, _ := countRequestLiveImages(client.mainRequests[1].Messages)
+		if liveAttempt1 != 3 || liveAttempt2 != 0 {
+			t.Fatalf("expected live images 3 -> 0 across opaque-400 retry, got %d -> %d", liveAttempt1, liveAttempt2)
+		}
+		if !strings.Contains(SerializeConversation(client.mainRequests[1].Messages), "[Visual Digest — guide-1.jpg") {
+			t.Fatalf("expected shed retry request to include visual digest text")
+		}
+		st := ag.CompactionChain()
+		if st == nil || len(st.EvictedImages) != 3 {
+			t.Fatalf("expected 3 evicted image occurrences persisted, got %+v", st)
+		}
+		if st.LearnedMaxImages != nil {
+			t.Fatalf("opaque 400 fallback must NOT permanently latch LearnedMaxImages, got %d", *st.LearnedMaxImages)
+		}
+
+		// Turn 2 must succeed on the first try (not bricked by resurrected images).
+		if err := ag.Prompt(context.Background(), "follow-up question", nil, nil); err != nil {
+			t.Fatalf("follow-up Turn 2 failed: %v", err)
+		}
+		if len(client.mainRequests) != 3 {
+			t.Fatalf("expected Turn 2 to succeed on 1st attempt (3 total main requests), got %d", len(client.mainRequests))
+		}
+	})
+
+	t.Run("terminates_finitely_after_one_retry_when_400_unrelated_to_images", func(t *testing.T) {
+		client := &scriptedVisionClient{failVision: true}
+		client.mainHandler = func(callIdx int, req provider.Request) (provider.Message, error) {
+			return provider.Message{}, errors.New(opaqueErr)
+		}
+		ag := NewAgent(client, "claude-opus-4-6", "sys", NewRegistry())
+		ag.SetMessages(mkImages(3))
+
+		err := ag.Prompt(context.Background(), "continue", nil, nil)
+		if err == nil {
+			t.Fatal("expected error when opaque 400 persists after shedding images")
+		}
+		if len(client.mainRequests) != 2 {
+			t.Fatalf("expected exactly 2 main attempts (initial + 1 bounded shed retry, never looping), got %d", len(client.mainRequests))
+		}
+	})
+
+	t.Run("zero_live_images_fails_fast_without_retry", func(t *testing.T) {
+		client := &scriptedVisionClient{}
+		client.mainHandler = func(callIdx int, req provider.Request) (provider.Message, error) {
+			return provider.Message{}, errors.New(opaqueErr)
+		}
+		ag := NewAgent(client, "claude-opus-4-6", "sys", NewRegistry())
+
+		err := ag.Prompt(context.Background(), "text only", nil, nil)
+		if err == nil {
+			t.Fatal("expected opaque 400 error to fail")
+		}
+		if len(client.mainRequests) != 1 {
+			t.Fatalf("expected 1 main attempt with 0 live images, got %d", len(client.mainRequests))
+		}
+	})
+
+	t.Run("explicit_non_image_400_does_not_shed_images", func(t *testing.T) {
+		client := &scriptedVisionClient{}
+		client.mainHandler = func(callIdx int, req provider.Request) (provider.Message, error) {
+			return provider.Message{}, errors.New(`anthropic: http 400: {"type":"error","error":{"type":"invalid_request_error","message":"messages.2.content.0: unexpected tool_use_id found in tool_result blocks"}}`)
+		}
+		ag := NewAgent(client, "claude-opus-4-6", "sys", NewRegistry())
+		ag.SetMessages(mkImages(2))
+
+		err := ag.Prompt(context.Background(), "continue", nil, nil)
+		if err == nil {
+			t.Fatal("expected tool_use_id 400 error to fail")
+		}
+		if len(client.mainRequests) != 1 {
+			t.Fatalf("expected explicit tool_use_id 400 to fail fast without shedding images (1 attempt), got %d", len(client.mainRequests))
+		}
+		if st := ag.CompactionChain(); st != nil && len(st.EvictedImages) > 0 {
+			t.Fatalf("explicit tool_use_id 400 must not evict live images: %+v", st)
+		}
+	})
+}

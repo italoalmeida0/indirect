@@ -1923,6 +1923,26 @@ export function errorMessageFromBody(via: Proto, bodyText: string): string {
     const err = asRecord(j.error);
     if (typeof err.message === "string" && err.message) message = err.message;
     else if (typeof j.message === "string" && j.message) message = j.message;
+    // Aggregators (e.g. OpenRouter) wrap the actionable upstream 4xx reason
+    // inside `error.metadata.raw` while leaving `error.message` generic
+    // ("Provider returned error"). Preserve that detail across protocol
+    // re-enveloping so downstream classifiers (overflow/vision/quota) still see it.
+    const meta = asRecord(err.metadata);
+    if (typeof meta.raw === "string" && meta.raw.trim()) {
+      let detail = meta.raw.trim();
+      try {
+        const inner = JSON.parse(detail);
+        const ij = asRecord(Array.isArray(inner) ? inner[0] : inner);
+        const ierr = asRecord(ij.error);
+        if (typeof ierr.message === "string" && ierr.message.trim()) detail = ierr.message.trim();
+        else if (typeof ij.message === "string" && ij.message.trim()) detail = ij.message.trim();
+      } catch {
+        /* keep raw detail string */
+      }
+      if (detail && !message.includes(detail)) {
+        message = `${message}: ${detail}`.slice(0, 2000);
+      }
+    }
   } catch {
     /* keep raw text */
   }

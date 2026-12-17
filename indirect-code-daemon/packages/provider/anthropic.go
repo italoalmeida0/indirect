@@ -311,10 +311,69 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 		}
 		if len(out.Messages) > 0 && out.Messages[len(out.Messages)-1].Role == role {
 			if prevBlocks, ok := out.Messages[len(out.Messages)-1].Content.([]interface{}); ok {
+				curIdx := len(out.Messages) - 1
+				if role == "user" {
+					// Anthropic requires all tool_result blocks in a user
+					// message to appear contiguously before any text/image
+					// blocks. Legacy/corrupt transcripts that interleaved a
+					// user notice between parallel tool_results would
+					// otherwise serialize as [tool_result, text, tool_result]
+					// and trigger HTTP 400. Hoist incoming tool_result blocks
+					// immediately after any leading tool_result blocks while
+					// preserving relative order and cache_control indices.
+					hasIncomingTR := false
+					for _, b := range blocks {
+						if _, ok := b.(anthToolResultBlock); ok {
+							hasIncomingTR = true
+							break
+						}
+					}
+					insertPos := len(prevBlocks)
+					if hasIncomingTR {
+						for i, b := range prevBlocks {
+							if _, ok := b.(anthToolResultBlock); !ok {
+								insertPos = i
+								break
+							}
+						}
+					}
+					if hasIncomingTR && insertPos < len(prevBlocks) {
+						var trBlocks, otherBlocks []interface{}
+						for _, b := range blocks {
+							if _, ok := b.(anthToolResultBlock); ok {
+								trBlocks = append(trBlocks, b)
+							} else {
+								otherBlocks = append(otherBlocks, b)
+							}
+						}
+						combined := make([]interface{}, 0, len(prevBlocks)+len(blocks))
+						combined = append(combined, prevBlocks[:insertPos]...)
+						combined = append(combined, trBlocks...)
+						combined = append(combined, prevBlocks[insertPos:]...)
+						combined = append(combined, otherBlocks...)
+						out.Messages[curIdx].Content = combined
+						if lastCacheableUserMsgIdx == curIdx && lastCacheableUserBlockIdx >= insertPos {
+							lastCacheableUserBlockIdx += len(trBlocks)
+						}
+						if cacheableUser {
+							if len(otherBlocks) > 0 {
+								lastCacheableUserMsgIdx = curIdx
+								lastCacheableUserBlockIdx = len(combined) - 1
+							} else {
+								trEnd := insertPos + len(trBlocks) - 1
+								if lastCacheableUserMsgIdx != curIdx || trEnd > lastCacheableUserBlockIdx {
+									lastCacheableUserMsgIdx = curIdx
+									lastCacheableUserBlockIdx = trEnd
+								}
+							}
+						}
+						return
+					}
+				}
 				combined := append(prevBlocks, blocks...)
-				out.Messages[len(out.Messages)-1].Content = combined
+				out.Messages[curIdx].Content = combined
 				if role == "user" && cacheableUser {
-					lastCacheableUserMsgIdx = len(out.Messages) - 1
+					lastCacheableUserMsgIdx = curIdx
 					lastCacheableUserBlockIdx = len(combined) - 1
 				}
 				return

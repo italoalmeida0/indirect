@@ -482,6 +482,39 @@ describe("error protocol mapping", () => {
     expect(j.error.type).toBe("api_error");
     expect(j.error.message).toBe("upstream boom");
   });
+
+  test("preserves OpenRouter error.metadata.raw details across OpenAI->Anthropic 400 re-enveloping", async () => {
+    const lane = seedLane("anth-or400", ["a"]);
+    const openRouter400 = JSON.stringify({
+      error: {
+        message: "Provider returned error",
+        code: 400,
+        metadata: {
+          raw: JSON.stringify({
+            type: "error",
+            error: {
+              type: "invalid_request_error",
+              message: "Too many images: 7 > 5",
+            },
+          }),
+          provider_name: "Anthropic",
+        },
+      },
+    });
+    route(lane, "a", errRaw(400, openRouter400, "application/json"));
+
+    const { req, url } = anthropicMessages({
+      model: lane.model,
+      max_tokens: 32,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    const res = await handleProxy(req, url, undefined);
+    expect(res.status).toBe(400);
+    const j = await res.json();
+    expect(j.type).toBe("error");
+    expect(j.error.type).toBe("invalid_request_error");
+    expect(j.error.message).toBe("Provider returned error: Too many images: 7 > 5");
+  });
 });
 
 // --------------------------------------------------------- circuit breaker

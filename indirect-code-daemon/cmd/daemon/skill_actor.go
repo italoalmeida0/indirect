@@ -487,11 +487,17 @@ func (a *sessionActor) noticeSkillDeactivation(name string) {
 	if a.state != stateRunning && a.state != stateAwaitAppr && a.state != stateAwaitQ {
 		return // no worker to tell — the notice is turn-scoped
 	}
+	if a.shouldDeferRunningNotice() {
+		a.enqueueDeferredNotice(deferredNotice{kind: "skill", skill: name})
+		return
+	}
 	msg := skillNoticeMessage(name)
 	msg.TurnIndex = a.rec.TurnSeq
 	a.rec.Messages = append(a.rec.Messages, msg)
+	a.rec.TotalMsgs = a.rec.globalMsgCount()
 	if err := a.saveOrAppend(walMsgEvent(msg)); err != nil {
 		a.rec.Messages = a.rec.Messages[:len(a.rec.Messages)-1]
+		a.rec.TotalMsgs = a.rec.globalMsgCount()
 		return
 	}
 	a.pendingContext = append(a.pendingContext, msg)

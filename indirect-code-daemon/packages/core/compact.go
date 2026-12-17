@@ -629,7 +629,7 @@ func (a *Agent) summarizeChunkWithWarmOpt(
 			if ctx.Err() != nil {
 				return "", totalUsage, ctx.Err()
 			}
-			if err != nil && skipWarmFork != nil && (errors.Is(err, errWarmForkInsufficientHeadroom) || IsContextOverflow(err) || ClassifyVisionOrPayloadError(err) != nil) {
+			if err != nil && skipWarmFork != nil && (errors.Is(err, errWarmForkInsufficientHeadroom) || IsContextOverflow(err) || ClassifyVisionOrPayloadError(err) != nil || isOpaqueBadRequestError(err)) {
 				// Live prefix itself overflowed, lacked output headroom, or was rejected:
 				// latch skipWarmFork for all subsequent spans in this compaction pass so
 				// we never re-upload an oversized or headroom-starved prefix N times.
@@ -1320,7 +1320,7 @@ Preserve durable decisions, file paths, root causes, and unresolved items while 
 		if ctx.Err() != nil {
 			return "", totalUsage, ctx.Err()
 		}
-		if skipWarmFork != nil && (stopLen || errors.Is(err, errWarmForkInsufficientHeadroom) || IsContextOverflow(err) || ClassifyVisionOrPayloadError(err) != nil) {
+		if skipWarmFork != nil && (stopLen || errors.Is(err, errWarmForkInsufficientHeadroom) || IsContextOverflow(err) || ClassifyVisionOrPayloadError(err) != nil || isOpaqueBadRequestError(err)) {
 			*skipWarmFork = true
 		}
 	}

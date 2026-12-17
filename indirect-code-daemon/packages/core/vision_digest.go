@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,68 @@ const (
 
 	visionDigestWorkers = 2
 )
+
+var opaqueBadRequestPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bhttp 400\b`),
+	regexp.MustCompile(`(?i)\bstatus code 400\b`),
+	regexp.MustCompile(`(?i)invalid_request_error`),
+}
+
+var opaqueBadRequestExclusions = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bhttp (?:401|402|403|404|429|5\d\d)\b`),
+	regexp.MustCompile(`(?i)\bstatus code (?:401|402|403|404|429|5\d\d)\b`),
+	regexp.MustCompile(`(?i)authentication_error`),
+	regexp.MustCompile(`(?i)permission_error`),
+	regexp.MustCompile(`(?i)invalid_api_key`),
+	regexp.MustCompile(`(?i)incorrect api key`),
+	regexp.MustCompile(`(?i)model_not_found`),
+	regexp.MustCompile(`(?i)no such model`),
+	regexp.MustCompile(`(?i)unknown model`),
+	regexp.MustCompile(`(?i)model[^\n]{0,40}not found`),
+	regexp.MustCompile(`(?i)does not exist`),
+	regexp.MustCompile(`(?i)unsupported (?:parameter|value)`),
+	regexp.MustCompile(`(?i)unknown (?:parameter|field)`),
+	regexp.MustCompile(`(?i)unrecognized request argument`),
+	regexp.MustCompile(`(?i)not supported for .* in /v1/`),
+	regexp.MustCompile(`(?i)unsupported protocol scheme`),
+	regexp.MustCompile(`(?i)unsupported scheme`),
+	regexp.MustCompile(`(?i)\breasoning_effort\b`),
+	regexp.MustCompile(`(?i)\btool_(?:use|call)_id\b`),
+}
+
+// isOpaqueBadRequestError reports whether err is a 400 / invalid_request_error
+// whose message does not identify a known non-image cause (overflow, quota,
+// auth, missing model, unsupported parameter, or tool_use_id mismatch). When
+// live wire images are present, runLoop uses this to trigger a single bounded
+// reactive image-shedding retry before failing the turn.
+func isOpaqueBadRequestError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.TrimSpace(unicodeJSONUnescaper.Replace(err.Error()))
+	if msg == "" {
+		return false
+	}
+	if IsContextOverflow(err) || ClassifyVisionOrPayloadError(err) != nil || ClassifyQuotaOrCapacityError(err) != nil {
+		return false
+	}
+	for _, excl := range contextOverflowExclusions {
+		if excl.MatchString(msg) {
+			return false
+		}
+	}
+	for _, excl := range opaqueBadRequestExclusions {
+		if excl.MatchString(msg) {
+			return false
+		}
+	}
+	for _, p := range opaqueBadRequestPatterns {
+		if p.MatchString(msg) {
+			return true
+		}
+	}
+	return false
+}
 
 // VisionTranscriberSystemPrompt instructs the model to produce a dense technical
 // visual digest before an image's raw pixels leave the live wire window.

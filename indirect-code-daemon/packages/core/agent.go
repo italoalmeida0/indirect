@@ -685,12 +685,13 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		}
 
 		var (
-			stop             provider.StopReason
-			assistantMsg     provider.Message
-			discardedChars   int
-			err              error
-			overflowPasses   int
-			visionShedPasses int
+			stop                provider.StopReason
+			assistantMsg        provider.Message
+			discardedChars      int
+			err                 error
+			overflowPasses      int
+			visionShedPasses    int
+			opaque400ShedPasses int
 		)
 		for attempt := 0; ; attempt++ {
 			stop, assistantMsg, discardedChars, err = a.oneTurn(ctx, sink)
@@ -779,6 +780,29 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 					}
 					if ctx.Err() != nil {
 						break
+					}
+				}
+			}
+			// Bounded reactive fallback for opaque HTTP 400 invalid_request_error
+			// responses while live wire images are still in flight (e.g. an upstream
+			// with an undocumented image cap or strict image validator returning a
+			// generic 400 body). Sheds live wire images to visual digests without
+			// permanently latching LearnedMaxImages=0 and retries at most once.
+			if opaque400ShedPasses < 1 && isOpaqueBadRequestError(err) {
+				if currentLive := a.liveWireImageCount(); currentLive > 0 {
+					evicted, _ := a.shedWireImagesReactiveWithProgress(ctx, nil, 0, false, pulseProgress)
+					if ctx.Err() != nil {
+						err = ctx.Err()
+						stop = provider.StopAborted
+						break
+					}
+					if evicted > 0 {
+						opaque400ShedPasses++
+						sink(EvToolProgress{Text: "Request rejected with images attached — summarizing images and retrying…"})
+						if !a.PersistentTurns {
+							a.dropLastAssistantMessage()
+						}
+						continue
 					}
 				}
 			}

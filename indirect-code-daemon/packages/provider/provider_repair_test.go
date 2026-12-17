@@ -143,3 +143,104 @@ func TestAnthropicCountToolResultContentShapes(t *testing.T) {
 		t.Errorf("unknown blocks serialize to nothing: got %#v", got)
 	}
 }
+
+func TestAnthropicHoistsInterleavedToolResultsBeforeUserText(t *testing.T) {
+	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m", ContextWindow: 200000, MaxOutput: 8192}).(*anthropicClient)
+
+	req := Request{
+		Model:  "m",
+		System: "sys",
+		Messages: []Message{
+			{Role: RoleUser, Content: []Content{TextBlock{Text: "run tools"}}},
+			{Role: RoleAssistant, Content: []Content{
+				ToolCallBlock{ID: "t1", Name: "bash", Arguments: json.RawMessage(`{"command":"echo 1"}`)},
+				ToolCallBlock{ID: "t2", Name: "read", Arguments: json.RawMessage(`{"path":"a.jpg"}`)},
+			}},
+			// Legacy/corrupt transcript where background_delivery user text split [tool(t1), tool(t2)].
+			{Role: RoleTool, Content: []Content{ToolResultBlock{CallID: "t1", Content: []Content{TextBlock{Text: "bg started"}}}}},
+			{Role: RoleUser, Content: []Content{TextBlock{Text: "background job finished"}}, Meta: map[string]string{"background_delivery": "job1"}},
+			{Role: RoleTool, Content: []Content{ToolResultBlock{CallID: "t2", Content: []Content{TextBlock{Text: "read result"}}}}},
+		},
+	}
+
+	_, body, err := c.BuildWireRequest(req)
+	if err != nil {
+		t.Fatalf("BuildWireRequest: %v", err)
+	}
+	var parsed struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type         string            `json:"type"`
+				ToolUseID    string            `json:"tool_use_id"`
+				Text         string            `json:"text"`
+				CacheControl *anthCacheControl `json:"cache_control"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(parsed.Messages) != 3 {
+		t.Fatalf("want 3 Anthropic messages (user, assistant, combined user), got %d", len(parsed.Messages))
+	}
+	blocks := parsed.Messages[2].Content
+	if len(blocks) != 3 {
+		t.Fatalf("want 3 blocks in combined user message, got %d: %+v", len(blocks), blocks)
+	}
+	if blocks[0].Type != "tool_result" || blocks[0].ToolUseID != "t1" {
+		t.Fatalf("blocks[0] = %+v, want tool_result(t1)", blocks[0])
+	}
+	if blocks[1].Type != "tool_result" || blocks[1].ToolUseID != "t2" {
+		t.Fatalf("blocks[1] = %+v, want tool_result(t2)", blocks[1])
+	}
+	if blocks[2].Type != "text" || blocks[2].Text != "background job finished" {
+		t.Fatalf("blocks[2] = %+v, want text(background job finished)", blocks[2])
+	}
+	if blocks[2].CacheControl == nil || blocks[2].CacheControl.Type != "ephemeral" {
+		t.Fatalf("expected Breakpoint 4 cache_control on last cacheable user block blocks[2], got %+v", blocks)
+	}
+	if blocks[0].CacheControl != nil || blocks[1].CacheControl != nil {
+		t.Fatalf("unexpected cache_control on earlier blocks: %+v", blocks)
+	}
+
+	// Also verify a leading user notice before both tool results plus a trailing non-cacheable summarizer_fork.
+	req2 := Request{
+		Model:  "m",
+		System: "sys",
+		Messages: []Message{
+			{Role: RoleUser, Content: []Content{TextBlock{Text: "go"}}},
+			{Role: RoleAssistant, Content: []Content{
+				ToolCallBlock{ID: "t1", Name: "bash", Arguments: json.RawMessage(`{}`)},
+				ToolCallBlock{ID: "t2", Name: "read", Arguments: json.RawMessage(`{}`)},
+			}},
+			{Role: RoleUser, Content: []Content{TextBlock{Text: "early notice"}}},
+			{Role: RoleTool, Content: []Content{ToolResultBlock{CallID: "t1", Content: []Content{TextBlock{Text: "r1"}}}}},
+			{Role: RoleUser, Content: []Content{TextBlock{Text: "mid notice"}}},
+			{Role: RoleTool, Content: []Content{ToolResultBlock{CallID: "t2", Content: []Content{TextBlock{Text: "r2"}}}}},
+			{Role: RoleUser, Content: []Content{TextBlock{Text: "summarize"}}, Meta: map[string]string{"compaction": "summarizer_fork"}},
+		},
+	}
+	_, body2, err := c.BuildWireRequest(req2)
+	if err != nil {
+		t.Fatalf("BuildWireRequest(req2): %v", err)
+	}
+	parsed.Messages = nil
+	if err := json.Unmarshal(body2, &parsed); err != nil {
+		t.Fatalf("unmarshal req2: %v", err)
+	}
+	b2 := parsed.Messages[2].Content
+	if len(b2) != 5 {
+		t.Fatalf("want 5 blocks in combined user message, got %d: %+v", len(b2), b2)
+	}
+	if b2[0].Type != "tool_result" || b2[0].ToolUseID != "t1" ||
+		b2[1].Type != "tool_result" || b2[1].ToolUseID != "t2" ||
+		b2[2].Type != "text" || b2[2].Text != "early notice" ||
+		b2[3].Type != "text" || b2[3].Text != "mid notice" ||
+		b2[4].Type != "text" || b2[4].Text != "summarize" {
+		t.Fatalf("unexpected block ordering: %+v", b2)
+	}
+	if b2[3].CacheControl == nil || b2[3].CacheControl.Type != "ephemeral" || b2[4].CacheControl != nil {
+		t.Fatalf("cache_control must land on b2[3] (last cacheable block) and stay off summarizer_fork b2[4]: %+v", b2)
+	}
+}
