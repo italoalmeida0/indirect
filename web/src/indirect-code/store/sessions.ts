@@ -79,6 +79,8 @@ export interface RcSession {
   sourceCwd?: string;
   /** True when a swarm worker has been permanently killed (read-only transcript). */
   swarmKilled?: boolean;
+  /** True when a subagent has been permanently killed (read-only transcript). */
+  subagentKilled?: boolean;
   /** Nesting depth for child subagents (1 = direct child of main conversation). */
   depth?: number;
   /** Live rollup of child subagents on a parent session. */
@@ -338,6 +340,8 @@ interface RawSessionRow {
   source_cwd?: string;
   swarmKilled?: boolean;
   swarm_killed?: boolean;
+  subagentKilled?: boolean;
+  subagent_killed?: boolean;
   depth?: number;
   subagentCount?: unknown;
   subagent_count?: unknown;
@@ -445,6 +449,8 @@ export function normalizeSession(r: RawSessionRow, hostId: string): RcSession {
       const sourceCwd = nonEmptyString(r.sourceCwd ?? r.source_cwd);
       const rawSwarmKilled = r.swarmKilled ?? r.swarm_killed;
       const swarmKilled = typeof rawSwarmKilled === "boolean" ? rawSwarmKilled : undefined;
+      const rawSubagentKilled = r.subagentKilled ?? r.subagent_killed;
+      const subagentKilled = typeof rawSubagentKilled === "boolean" ? rawSubagentKilled : undefined;
       const depth =
         typeof r.depth === "number" && Number.isFinite(r.depth) && r.depth >= 0
           ? Math.floor(r.depth)
@@ -462,6 +468,7 @@ export function normalizeSession(r: RawSessionRow, hostId: string): RcSession {
         ...(workspaceMode ? { workspaceMode } : {}),
         ...(sourceCwd ? { sourceCwd } : {}),
         ...(swarmKilled !== undefined ? { swarmKilled } : {}),
+        ...(subagentKilled !== undefined ? { subagentKilled } : {}),
         ...(depth !== undefined ? { depth } : {}),
         ...(subagentCount ? { subagentCount } : {}),
         ...(swarmSummary ? { swarmSummary } : {}),

@@ -14,11 +14,13 @@ import {
   type DerivedSwarmThread,
   type DerivedWorkstreamStatus,
 } from "../../utils/swarmTools";
+import { tryParseArgs } from "../../utils/tools";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 
 function compactApprovalPreview(pa: PendingApproval): string {
   if (pa.target && pa.target.trim()) return pa.target.trim();
-  const a = (pa.args && typeof pa.args === "object" ? pa.args : {}) as Record<string, unknown>;
+  const parsed = tryParseArgs(pa.args);
+  const a = (parsed && typeof parsed === "object" ? parsed : {}) as Record<string, unknown>;
   for (const key of ["command", "path", "url", "query", "pattern", "summary", "description"]) {
     const v = a[key];
     if (typeof v === "string" && v.trim()) return v.trim();
@@ -160,6 +162,7 @@ function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) 
 function ThreadGroupCard(props: {
   thread: DerivedSwarmThread;
   defaultOpen: boolean;
+  activeSessionId?: () => string;
   onInspectWorker: (name: string) => void;
   onJumpSeq: (seq: number) => void;
 }) {
@@ -218,20 +221,33 @@ function ThreadGroupCard(props: {
           <div class="flex flex-wrap gap-1.5">
             <For each={props.thread.workers}>
               {(worker) => {
-                const canInspect = () => Boolean(worker.member && worker.member.role !== "coordinator");
+                const isViewing = () =>
+                  Boolean(
+                    worker.member?.conversationId &&
+                      props.activeSessionId?.() &&
+                      worker.member.conversationId === props.activeSessionId!(),
+                  );
+                const canInspect = () =>
+                  Boolean(worker.member && worker.member.role !== "coordinator" && !isViewing());
                 const needsApproval = () =>
                   Boolean(worker.member && !worker.member.killed && worker.member.hasPendingApproval);
                 const isWorking = () => worker.outcome === "active" && !needsApproval();
                 const chipLabel = () =>
-                  needsApproval() ? "Approval" : threadStatusBadge(worker.outcome).label;
+                  isViewing()
+                    ? "Viewing"
+                    : needsApproval()
+                      ? "Approval"
+                      : threadStatusBadge(worker.outcome).label;
                 const chipLabelClass = () =>
-                  needsApproval()
-                    ? "text-warning font-medium"
-                    : worker.outcome === "blocked"
-                      ? "text-danger"
-                      : worker.outcome === "stopped"
-                        ? "text-warning"
-                        : "text-fg-muted";
+                  isViewing()
+                    ? "text-accent font-medium"
+                    : needsApproval()
+                      ? "text-fg-secondary font-medium"
+                      : worker.outcome === "blocked"
+                        ? "text-danger"
+                        : worker.outcome === "stopped"
+                          ? "text-fg-secondary"
+                          : "text-fg-muted";
                 return (
                   <button
                     type="button"
@@ -239,17 +255,24 @@ function ThreadGroupCard(props: {
                     disabled={!canInspect()}
                     data-swarm-worker-chip={worker.name}
                     data-worker-outcome={needsApproval() ? "approval" : worker.outcome}
+                    data-worker-viewing={isViewing() ? "true" : undefined}
                     data-rc-tip={
-                      worker.taskLine
-                        ? `${worker.name}: ${worker.taskLine}`
-                        : canInspect()
-                          ? `Inspect ${worker.name}`
-                          : worker.name
+                      isViewing()
+                        ? "Already open in main view"
+                        : worker.taskLine
+                          ? `${worker.name}: ${worker.taskLine}`
+                          : canInspect()
+                            ? `Inspect ${worker.name}`
+                            : worker.name
                     }
                     onClick={() => {
                       if (canInspect()) props.onInspectWorker(worker.name);
                     }}
-                    class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-2xs text-fg hover:border-border-strong hover:bg-surface-muted transition-colors cursor-pointer disabled:cursor-default disabled:hover:bg-surface"
+                    class={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs text-fg transition-colors cursor-pointer disabled:cursor-default ${
+                      isViewing()
+                        ? "border-accent/35 bg-accent-subtle/60"
+                        : "border-border bg-surface hover:border-border-strong hover:bg-surface-muted disabled:hover:bg-surface"
+                    }`}
                   >
                     <Show
                       when={isWorking()}
@@ -378,10 +401,23 @@ export function SwarmOverviewTab() {
   };
 
   const focusCoordinatorComposer = () => {
-    const el = document.querySelector<HTMLTextAreaElement>("#rc-composer");
-    if (el) {
-      el.focus();
-      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (session?.isChildView?.()) {
+      session.returnToParentSession?.();
+    }
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      swarm.closePane();
+    }
+    const focusEl = () => {
+      const el = document.querySelector<HTMLTextAreaElement>("#rc-composer");
+      if (el) {
+        el.focus();
+        el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => focusEl());
+    } else {
+      focusEl();
     }
   };
 
@@ -421,7 +457,8 @@ export function SwarmOverviewTab() {
                 </span>
                 <Show when={progress()!.stoppedCount > 0}>
                   <span aria-hidden="true" class="text-fg-muted/60">·</span>
-                  <span data-swarm-stopped-count class="rc-swarm-roll inline-flex items-center gap-1 text-warning font-medium">
+                  <span data-swarm-stopped-count class="rc-swarm-roll inline-flex items-center gap-1 text-fg-secondary font-medium">
+                    <span class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" aria-hidden="true" />
                     <RollingNumber value={progress()!.stoppedCount} />
                     <span>stopped</span>
                   </span>
@@ -624,24 +661,38 @@ export function SwarmOverviewTab() {
                         </div>
                         <div class="flex items-center justify-end gap-1.5 flex-wrap">
                           <Show when={canInspect()}>
-                            <button
-                              type="button"
-                              ref={press}
-                              data-swarm-approval-inspect={pa.callId}
-                              data-rc-tip={`Inspect ${workerLabel()} transcript`}
-                              onClick={() => {
-                                if (pa.sessionId && swarm.inspectMemberBySessionId(pa.sessionId)) return;
-                                if (pa.agentName) {
-                                  swarm.inspectMember(pa.agentName);
-                                } else if (pa.sessionId) {
-                                  session?.openChildSession?.(pa.sessionId);
-                                }
-                              }}
-                              class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 mr-auto"
+                            <Show
+                              when={Boolean(pa.sessionId && pa.sessionId === session?.activeSessionId?.())}
+                              fallback={
+                                <button
+                                  type="button"
+                                  ref={press}
+                                  data-swarm-approval-inspect={pa.callId}
+                                  data-rc-tip={`Inspect ${workerLabel()} transcript`}
+                                  onClick={() => {
+                                    if (pa.sessionId && swarm.inspectMemberBySessionId(pa.sessionId)) return;
+                                    if (pa.agentName) {
+                                      swarm.inspectMember(pa.agentName);
+                                    } else if (pa.sessionId) {
+                                      session?.openChildSession?.(pa.sessionId);
+                                    }
+                                  }}
+                                  class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 mr-auto"
+                                >
+                                  <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
+                                  <span class="ui-button-label">Inspect</span>
+                                </button>
+                              }
                             >
-                              <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
-                              <span class="ui-button-label">Inspect</span>
-                            </button>
+                              <span
+                                data-swarm-approval-viewing={pa.callId}
+                                data-rc-tip="Already open in main view"
+                                class="inline-flex h-6 items-center gap-1 rounded-lg border border-accent/30 bg-accent-subtle px-2 text-2xs font-medium text-accent shrink-0 mr-auto select-none"
+                              >
+                                <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                                <span>Viewing</span>
+                              </span>
+                            </Show>
                           </Show>
                           <button
                             type="button"
@@ -732,6 +783,7 @@ export function SwarmOverviewTab() {
                   <ThreadGroupCard
                     thread={thread}
                     defaultOpen={thread.status !== "done" || idx() < 2}
+                    activeSessionId={session?.activeSessionId}
                     onInspectWorker={(name) => swarm.inspectMember(name)}
                     onJumpSeq={(seq) => void swarm.openAtSeq(seq)}
                   />
@@ -753,7 +805,7 @@ export function SwarmOverviewTab() {
                 {screenshots().length} frames
               </span>
             </div>
-            <div class="rc-swarm-shot-strip">
+            <div data-no-drag="" class="rc-swarm-shot-strip">
               <For each={screenshots()}>
                 {(shot, idx) => <ScreenshotReelCard shot={shot} index={idx()} />}
               </For>

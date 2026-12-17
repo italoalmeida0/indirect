@@ -381,7 +381,7 @@ export type DaemonEvent = EventBase &
     | { type: "session_data"; requestId?: string; sessionId?: string; session?: WireRecord; subagents?: WireRecord[] }
     | { type: "session_truncated"; sessionId?: string; keepIndex?: number }
     | { type: "session_content"; sessionId?: string; requestId?: string; page?: boolean; direction?: "older" | "newer" | "around"; history?: HistoryWire; fileBalloons?: WireRecord[]; messages?: unknown[]; compaction?: unknown }
-    | { type: "session_status"; sessionId?: string; status?: string; turn?: WireRecord; parentSessionId?: string; sessionKind?: string }
+    | { type: "session_status"; sessionId?: string; status?: string; turn?: WireRecord; parentSessionId?: string; rootSessionId?: string; sessionKind?: string }
     | { type: "subagent_registered"; sessionId?: string; subagent?: WireRecord }
     | { type: "subagent_update"; sessionId?: string; subagent?: WireRecord }
     | { type: "subagent_finished"; sessionId?: string; subagent?: WireRecord }
@@ -487,6 +487,11 @@ export type DaemonEvent = EventBase &
     | {
         type: "approval_resolved";
         sessionId?: string;
+        parentSessionId?: string;
+        rootSessionId?: string;
+        agentName?: string;
+        agentRole?: string;
+        source?: "subagent" | "swarm";
         callId: string;
         approved?: boolean;
         decision?: ApprovalDecision;
@@ -495,7 +500,9 @@ export type DaemonEvent = EventBase &
     | { type: "convert_request"; sessionId?: string; requestId: string; filename: string; data: string }
     | { type: "convert_resolved"; sessionId?: string; requestId: string }
     | { type: "session_queue"; sessionId?: string; queue: QueuedMessage[] }
-    | { type: "agent_event"; sessionId?: string; event?: AgentEvent; parentSessionId?: string; sessionKind?: string }
+    | { type: "agent_event"; sessionId?: string; event?: AgentEvent; parentSessionId?: string; rootSessionId?: string; sessionKind?: string }
+    | { type: "system_notice"; sessionId?: string; text?: string; message?: string; level?: string }
+    | { type: "session_deleted"; sessionId?: string }
     | { type: "bg_output"; jobId?: string; sessionId?: string; text?: string; from?: number; fromByte?: number; total?: number; totalBytes?: number; seq?: number }
     | { type: "discard_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; error?: string; queued?: boolean }
     | { type: "fork_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; error?: string; newSessionId?: string }

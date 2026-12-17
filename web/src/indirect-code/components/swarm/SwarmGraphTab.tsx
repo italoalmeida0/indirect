@@ -162,6 +162,20 @@ export function SwarmGraphTab() {
   const [playing, setPlaying] = createSignal(false);
   const [speed, setSpeed] = createSignal<(typeof SPEEDS)[number]>(1);
 
+  let prevSwarmId: string | undefined;
+  createEffect(() => {
+    const nextId = snap()?.swarmId;
+    if (nextId !== prevSwarmId) {
+      prevSwarmId = nextId;
+      setPlaying(false);
+      setScrubSeq(null);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      setSelectedCellId("coordinator");
+      setSelectedMentionNode(null);
+    }
+  });
+
   const headSeq = createMemo(() => Math.max(1, snap()?.headSeq ?? 1));
   const currentSeq = createMemo(() => {
     const s = scrubSeq();
@@ -422,6 +436,7 @@ export function SwarmGraphTab() {
         {/* Interactive SVG Canvas */}
         <div
           ref={stageRef}
+          data-no-drag=""
           data-swarm-graph-stage={mode()}
           onPointerDown={onPointerDownStage}
           onPointerMove={onPointerMoveStage}

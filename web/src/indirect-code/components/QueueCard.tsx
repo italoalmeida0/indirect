@@ -1,11 +1,25 @@
-import { For, Show } from "solid-js";
+import { For, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { shimmerPhaseStyle } from "../../ds/motion/shimmer";
 import { FileIcon } from "../presentation";
 import { MsgIconBtn } from "./MsgActions";
 import { Btn } from "../../ui";
-import { useComposerCtx, useModal, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { SubagentsCtx, SwarmCtx, useComposerCtx, useModal, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
 import type { QueuedMessage } from "../viewTypes";
+
+function useIsKilledChild(): () => boolean {
+  const s = useSession();
+  const swarm = useContext(SwarmCtx);
+  const sub = useContext(SubagentsCtx);
+  return () =>
+    Boolean(
+      s.activeSession?.()?.swarmKilled ||
+        s.activeSession?.()?.subagentKilled ||
+        swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed ||
+        (s.activeSessionId?.() &&
+          sub?.subagentById(s.activeSessionId(), s.rootSessionId?.() || "")?.killed),
+    );
+}
 
 /**
  * Transcript staging zone:
@@ -18,6 +32,7 @@ export function QueueCard() {
   const q = useQueue();
   const s = useSession();
   const ui = useUI();
+  const isKilledChild = useIsKilledChild();
 
   const sid = () => s.activeSessionId();
   const staged = () => q.stagedItems?.(sid()) ?? [];
@@ -68,35 +83,37 @@ export function QueueCard() {
                     {item.attachmentIds.length}
                   </span>
                 </Show>
-                <span class="h-3.5 w-px bg-border shrink-0 mx-0.5" aria-hidden="true" />
-                <div class="flex items-center gap-0.5 shrink-0 -mr-1">
-                  <Show when={item.delivery !== "interrupt"}>
+                <Show when={!isKilledChild()}>
+                  <span class="h-3.5 w-px bg-border shrink-0 mx-0.5" aria-hidden="true" />
+                  <div class="flex items-center gap-0.5 shrink-0 -mr-1">
+                    <Show when={item.delivery !== "interrupt"}>
+                      <button
+                        type="button"
+                        data-action="queue-interrupt-now"
+                        data-rc-tip="Interrupt and send now"
+                        aria-label="Interrupt current step and send now"
+                        onClick={() => q.interruptNow(item.id)}
+                        class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
+                      >
+                        <Iconify icon="lucide:zap" size={12} />
+                      </button>
+                    </Show>
                     <button
                       type="button"
-                      data-action="queue-interrupt-now"
-                      data-rc-tip="Interrupt and send now"
-                      aria-label="Interrupt current step and send now"
-                      onClick={() => q.interruptNow(item.id)}
+                      data-action="queue-cancel-send"
+                      data-rc-tip="Return to queue"
+                      aria-label={
+                        item.delivery === "interrupt"
+                          ? "Cancel interrupt send and return to queue"
+                          : "Cancel next-step send and return to queue"
+                      }
+                      onClick={() => q.cancelSend(item.id)}
                       class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                     >
-                      <Iconify icon="lucide:zap" size={12} />
+                      <Iconify icon="lucide:x" size={12} />
                     </button>
-                  </Show>
-                  <button
-                    type="button"
-                    data-action="queue-cancel-send"
-                    data-rc-tip="Return to queue"
-                    aria-label={
-                      item.delivery === "interrupt"
-                        ? "Cancel interrupt send and return to queue"
-                        : "Cancel next-step send and return to queue"
-                    }
-                    onClick={() => q.cancelSend(item.id)}
-                    class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
-                  >
-                    <Iconify icon="lucide:x" size={12} />
-                  </button>
-                </div>
+                  </div>
+                </Show>
               </div>
             </div>
           )}
@@ -116,6 +133,7 @@ export function ComposerQueueShelf() {
   const s = useSession();
   const t = useTranscriptCtx();
   const c = useComposerCtx();
+  const isKilledChild = useIsKilledChild();
 
   const sid = () => s.activeSessionId();
   const passive = () => q.passiveItems?.(sid()) ?? [];
@@ -179,8 +197,9 @@ export function ComposerQueueShelf() {
                     idx={idx()}
                     total={passive().length}
                     isRunning={isRunning()}
+                    readOnly={isKilledChild()}
                     currentModel={currentModel()}
-                    isEditing={q.editingQueueId() === item.id}
+                    isEditing={!isKilledChild() && q.editingQueueId() === item.id}
                     onSendNow={() => q.sendNow(item.id)}
                     onInterruptNow={() => q.interruptNow(item.id)}
                     onMoveUp={() => q.moveQueued(item.id, -1)}
@@ -203,6 +222,7 @@ function PassiveQueueLine(props: {
   idx: number;
   total: number;
   isRunning: boolean;
+  readOnly?: boolean;
   currentModel: string;
   isEditing: boolean;
   onSendNow: () => void;
@@ -246,43 +266,45 @@ function PassiveQueueLine(props: {
               </span>
             </Show>
             <div class="flex items-center gap-0.5 shrink-0 text-fg-muted transition-colors">
-              <Show
-                when={props.isRunning}
-                fallback={
+              <Show when={!props.readOnly}>
+                <Show
+                  when={props.isRunning}
+                  fallback={
+                    <button
+                      type="button"
+                      data-action="queue-send-idle"
+                      data-rc-tip="Send message now"
+                      aria-label="Send message now"
+                      onClick={props.onSendNow}
+                      class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
+                    >
+                      <Iconify icon="lucide:play" size={12} />
+                    </button>
+                  }
+                >
                   <button
                     type="button"
-                    data-action="queue-send-idle"
-                    data-rc-tip="Send message now"
-                    aria-label="Send message now"
+                    data-action="queue-send-next"
+                    data-rc-tip="Send on next step"
+                    aria-label="Send on next AI step"
                     onClick={props.onSendNow}
                     class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:play" size={12} />
+                    <Iconify icon="lucide:corner-up-right" size={12} />
                   </button>
-                }
-              >
-                <button
-                  type="button"
-                  data-action="queue-send-next"
-                  data-rc-tip="Send on next step"
-                  aria-label="Send on next AI step"
-                  onClick={props.onSendNow}
-                  class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
-                >
-                  <Iconify icon="lucide:corner-up-right" size={12} />
-                </button>
-                <button
-                  type="button"
-                  data-action="queue-interrupt-now"
-                  data-rc-tip="Interrupt and send now"
-                  aria-label="Stop current step and send now"
-                  onClick={props.onInterruptNow}
-                  class="inline-flex shrink-0 items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
-                >
-                  <Iconify icon="lucide:zap" size={12} />
-                </button>
+                  <button
+                    type="button"
+                    data-action="queue-interrupt-now"
+                    data-rc-tip="Interrupt and send now"
+                    aria-label="Stop current step and send now"
+                    onClick={props.onInterruptNow}
+                    class="inline-flex shrink-0 items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
+                  >
+                    <Iconify icon="lucide:zap" size={12} />
+                  </button>
+                </Show>
               </Show>
-              <Show when={props.total >= 2}>
+              <Show when={props.total >= 2 && !props.readOnly}>
                 <button
                   type="button"
                   data-action="queue-move-up"
@@ -306,15 +328,17 @@ function PassiveQueueLine(props: {
                   <Iconify icon="lucide:chevron-down" size={12} />
                 </button>
               </Show>
-              <button
-                type="button"
-                data-rc-tip="Edit queued message"
-                aria-label="Edit queued message"
-                onClick={props.onEdit}
-                class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
-              >
-                <Iconify icon="lucide:pencil" size={12} />
-              </button>
+              <Show when={!props.readOnly}>
+                <button
+                  type="button"
+                  data-rc-tip="Edit queued message"
+                  aria-label="Edit queued message"
+                  onClick={props.onEdit}
+                  class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
+                >
+                  <Iconify icon="lucide:pencil" size={12} />
+                </button>
+              </Show>
               <button
                 type="button"
                 data-rc-tip="Remove from queue"

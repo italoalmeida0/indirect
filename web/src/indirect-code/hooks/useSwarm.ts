@@ -146,6 +146,19 @@ export function normalizeSwarmMember(raw: unknown): SwarmMember | null {
   };
 }
 
+function toControlMapOrString(raw: unknown): Record<string, string[]> | string | undefined {
+  if (typeof raw === "string") return raw;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim();
+    if (!key) continue;
+    const list = toStringArray(v);
+    if (list) out[key] = list;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function normalizeSwarmBoardMessage(raw: unknown): SwarmBoardMessage | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
@@ -166,13 +179,15 @@ export function normalizeSwarmBoardMessage(raw: unknown): SwarmBoardMessage | nu
     const op = String(c.op ?? "").trim();
     const ch = String(c.channel ?? channel ?? "").trim();
     if (op || ch) {
+      const prev = toControlMapOrString(c.prev);
+      const next = toControlMapOrString(c.next);
       control = {
         op,
         channel: ch,
         ...(typeof c.topic === "string" ? { topic: c.topic } : {}),
         ...(Array.isArray(c.members) ? { members: toStringArray(c.members) } : {}),
-        ...(typeof c.prev === "string" ? { prev: c.prev } : {}),
-        ...(typeof c.next === "string" ? { next: c.next } : {}),
+        ...(prev !== undefined ? { prev } : {}),
+        ...(next !== undefined ? { next } : {}),
       };
     }
   }

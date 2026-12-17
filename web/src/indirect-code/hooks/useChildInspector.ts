@@ -307,10 +307,6 @@ export function createChildInspector(opts: {
       const reqId = typeof msg.requestId === "string" ? msg.requestId : "";
       const rawSession = msg.session;
       const sid = String(rawSession?.id || msg.sessionId || "").trim();
-      if (sid && sid === activeSid) {
-        if (reqId) pendingFetchIds.delete(reqId);
-        return false;
-      }
       const matchedReq = Boolean(reqId && pendingFetchIds.has(reqId));
       const matchedChild = Boolean(cur && sid && sid === cur);
       if (!matchedReq && !matchedChild) return false;
@@ -330,12 +326,15 @@ export function createChildInspector(opts: {
         setLoading(false);
         setError("");
       }
+      // If inspecting the currently active full-screen session, still mirror into
+      // childInspector (clearing loading) while returning false so transcript ALSO processes it.
+      if (sid && sid === activeSid) return false;
       return true;
     }
 
     if (msg.type === "session_content") {
       const sid = String(msg.sessionId || "").trim();
-      if (!cur || !sid || sid !== cur || sid === activeSid) return false;
+      if (!cur || !sid || sid !== cur) return false;
       const firstIndex =
         typeof msg.history?.firstIndex === "number" && msg.history.firstIndex >= 0
           ? msg.history.firstIndex
@@ -347,40 +346,37 @@ export function createChildInspector(opts: {
       );
       setMessages(firstIndex > 0 ? mergeTranscriptTail(messages(), normalized, firstIndex) : normalized);
       setLoading(false);
-      return true;
+      return sid !== activeSid;
     }
 
     if (msg.type === "agent_event") {
       const sid = String(msg.sessionId || "").trim();
-      if (!cur || !sid || sid !== cur || sid === activeSid) return false;
+      if (!cur || !sid || sid !== cur) return false;
       applyAgentEvent(msg.event);
-      return true;
+      return sid !== activeSid;
     }
 
     if (msg.type === "session_status") {
       const sid = String(msg.sessionId || "").trim();
-      if (!cur || !sid || sid !== cur || sid === activeSid) return false;
+      if (!cur || !sid || sid !== cur) return false;
       setStatus(msg.status === "running" ? "running" : "idle");
-      return true;
+      return sid !== activeSid;
     }
 
     if (msg.type === "error") {
       const reqId = typeof msg.requestId === "string" ? msg.requestId : "";
       const sid = String(msg.sessionId || "").trim();
-      if (sid && sid === activeSid) {
-        if (reqId) pendingFetchIds.delete(reqId);
-        return false;
-      }
-      if (reqId && pendingFetchIds.has(reqId)) {
+      const matchedReq = Boolean(reqId && pendingFetchIds.has(reqId));
+      if (matchedReq) {
         pendingFetchIds.delete(reqId);
         setLoading(false);
         setError(msg.message || "Could not load subagent transcript");
-        return true;
+        return sid !== activeSid;
       }
       if (cur && sid && sid === cur) {
         setLoading(false);
         setError(msg.message || "Subagent returned an error");
-        return true;
+        return sid !== activeSid;
       }
       return false;
     }

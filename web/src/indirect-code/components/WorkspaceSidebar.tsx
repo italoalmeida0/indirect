@@ -4,7 +4,7 @@ import { Icon as Iconify } from "../../components/icon";
 import { SegmentedControl } from "../../ds/components/segmented";
 import { press } from "../../ds/motion/press";
 import { copyWithToast, Kbd } from "../../ui";
-import { PluginsCtx, SubagentsCtx, useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { PluginsCtx, SubagentsCtx, SwarmCtx, useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
 import { SessionRow, type SessionRowCtx } from "./SessionSidebar";
 import { FloatMenu } from "./FloatMenu";
 import { HostCard } from "./HostCard";
@@ -50,6 +50,7 @@ export function WorkspaceSidebar() {
   const ui = useUI();
   const plugins = useContext(PluginsCtx);
   const subagents = useContext(SubagentsCtx);
+  const swarm = useContext(SwarmCtx);
   const [narrowViewport, setNarrowViewport] = createSignal(
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? Boolean(window.matchMedia("(max-width: 767.98px)")?.matches)
@@ -144,6 +145,35 @@ export function WorkspaceSidebar() {
           return {
             running: subagents.runningCount(sess.id),
             needsYou: subagents.needsYouCount(sess.id),
+          };
+        }
+      : undefined,
+    liveSwarmSummary: swarm
+      ? (sess) => {
+          const sw = swarm.swarmOf(sess.id);
+          if (!sw) return undefined;
+          const working = sw.members.filter(
+            (m) =>
+              m.role !== "monitor" &&
+              !m.killed &&
+              (m.runState === "working" || (m.activeBgCount ?? 0) > 0),
+          ).length;
+          const total = sw.members.filter((m) => m.role !== "monitor").length;
+          const stalled = sw.phase === "open" && Boolean(sw.stallBanner && !sw.stallBanner.resolved);
+          const replyAskCount = sw.replyAsk ? 1 : 0;
+          const quotaCount = sw.members.filter((m) => !m.killed && m.lastErrorKind === "quota").length;
+          const memberIds = new Set(sw.members.map((m) => m.conversationId).filter(Boolean));
+          const approvalCount = subagents
+            ? subagents
+                .pendingChildApprovals(sess.id)
+                .filter((p) => p.source === "swarm" || (p.sessionId ? memberIds.has(p.sessionId) : false)).length
+            : 0;
+          return {
+            active: sw.phase === "open",
+            working,
+            total,
+            needsYou: replyAskCount + quotaCount + approvalCount,
+            stalled,
           };
         }
       : undefined,

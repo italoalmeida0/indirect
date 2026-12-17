@@ -84,6 +84,7 @@ function MemberRow(props: {
 
   const [modelFilter, setModelFilter] = createSignal("");
   const [switchingModel, setSwitchingModel] = createSignal(false);
+  let rowRef: HTMLDivElement | undefined;
   let modelBtnRef: HTMLButtonElement | undefined;
 
   const models = createMemo(() => composer?.models?.() ?? []);
@@ -101,18 +102,27 @@ function MemberRow(props: {
   });
 
   createEffect(() => {
-    if (props.isModelMenuOpen) setModelFilter("");
+    if (props.isModelMenuOpen) {
+      setModelFilter("");
+      queueMicrotask(() => {
+        rowRef?.scrollIntoView?.({ block: "nearest" });
+      });
+    }
   });
 
   const statusMeta = () => swarmMemberStatusMeta(props.member);
   const wsMeta = () => swarmWorkspaceMeta(props.member.workspaceMode);
   const toneVar = () => authorToneVar(props.member.name);
+  const isCurrentlyViewing = () =>
+    Boolean(props.member.conversationId && props.member.conversationId === session?.activeSessionId?.());
   const canInspect = () =>
     Boolean(props.member.role !== "coordinator" && props.member.conversationId);
   const canKill = () =>
     props.member.role === "worker" && !props.member.killed;
+  const isWorkingWorker = () =>
+    props.member.role !== "coordinator" && statusMeta().effectiveState === "working";
   const canSwitchModel = () =>
-    !props.member.killed && props.member.role !== "monitor";
+    !props.member.killed && props.member.role !== "monitor" && !isWorkingWorker();
 
   const wakeLabel = () => {
     if (statusMeta().effectiveState === "working") return "working";
@@ -134,6 +144,7 @@ function MemberRow(props: {
 
   return (
     <div
+      ref={rowRef}
       data-swarm-member-row={props.member.name}
       data-member-role={props.member.role}
       data-member-state={statusMeta().effectiveState}
@@ -165,7 +176,7 @@ function MemberRow(props: {
           <Show when={props.member.hasPendingApproval}>
             <span
               data-rc-tip="Waiting for permission approval"
-              class="inline-flex items-center gap-1 text-2xs text-warning font-medium shrink-0"
+              class="inline-flex items-center gap-1 text-2xs text-fg-secondary font-medium shrink-0"
             >
               <UnreadDot size="sm" tone="warning" />
               <span>Approval</span>
@@ -271,9 +282,11 @@ function MemberRow(props: {
             data-swarm-model-switcher={props.member.name}
             aria-expanded={props.isModelMenuOpen}
             data-rc-tip={
-              canSwitchModel()
-                ? `Switch model (${props.member.model || "default"})`
-                : props.member.model || "Model locked"
+              isWorkingWorker()
+                ? "Wait until idle to switch model"
+                : canSwitchModel()
+                  ? `Switch model (${props.member.model || "default"})`
+                  : props.member.model || "Model locked"
             }
             onClick={() => props.onToggleModelMenu(!props.isModelMenuOpen)}
             class={`inline-flex h-6 max-w-full items-center gap-1 rounded-lg border px-2 text-2xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 ${
@@ -318,7 +331,7 @@ function MemberRow(props: {
                 autoFocus={!(ui?.isMobile?.() ?? false)}
                 listMaxHeightClass="max-h-80 rc-swarm-model-list"
                 onPick={(id) => void handleModelPick(id)}
-                onRefresh={() => {}}
+                onRefresh={composer?.refreshModels}
               />
             </Show>
           </FloatMenu>
@@ -327,31 +340,45 @@ function MemberRow(props: {
         {/* Preview + Open full session + inline 2-step ConfirmButton Kill */}
         <div class="flex items-center gap-1.5 shrink-0 ml-auto">
           <Show when={canInspect()}>
-            <button
-              type="button"
-              ref={press}
-              data-member-preview={props.member.name}
-              data-rc-tip={`Preview ${props.member.name} transcript`}
-              aria-label={`Preview ${props.member.name}`}
-              onClick={() => swarm?.inspectMember(props.member.name)}
-              class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+            <Show
+              when={!isCurrentlyViewing()}
+              fallback={
+                <span
+                  data-member-viewing={props.member.name}
+                  data-rc-tip="Already open in main view"
+                  class="inline-flex h-6 items-center gap-1 rounded-lg border border-accent/30 bg-accent-subtle px-2 text-2xs font-medium text-accent shrink-0 select-none"
+                >
+                  <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                  <span>Viewing</span>
+                </span>
+              }
             >
-              <Iconify icon="lucide:eye" size={11} class="shrink-0" />
-              <span class="ui-button-label">Preview</span>
-            </button>
-            <Show when={session?.openChildSession}>
               <button
                 type="button"
                 ref={press}
-                data-member-open={props.member.name}
-                data-rc-tip={`Open ${props.member.name} in full screen`}
-                aria-label={`Open ${props.member.name}`}
-                onClick={() => session!.openChildSession!(props.member.conversationId)}
+                data-member-preview={props.member.name}
+                data-rc-tip={`Preview ${props.member.name} transcript`}
+                aria-label={`Preview ${props.member.name}`}
+                onClick={() => swarm?.inspectMember(props.member.name)}
                 class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
               >
-                <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
-                <span class="ui-button-label">Open</span>
+                <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                <span class="ui-button-label">Preview</span>
               </button>
+              <Show when={session?.openChildSession}>
+                <button
+                  type="button"
+                  ref={press}
+                  data-member-open={props.member.name}
+                  data-rc-tip={`Open ${props.member.name} in full screen`}
+                  aria-label={`Open ${props.member.name}`}
+                  onClick={() => session!.openChildSession!(props.member.conversationId)}
+                  class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+                >
+                  <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                  <span class="ui-button-label">Open</span>
+                </button>
+              </Show>
             </Show>
           </Show>
           <Show when={canKill()}>

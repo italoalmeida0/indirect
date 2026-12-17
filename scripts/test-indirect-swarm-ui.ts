@@ -76,12 +76,15 @@ try {
 
     await page.goto(server.url.toString());
 
-    // Header Swarm pill & sidebar Swarm rollup visible
+    // Header Swarm pill & sidebar Swarm rollup visible AND synced live (1/6, NOT stale 2/5!)
     const swarmPill = page.locator("[data-swarm-header-pill]");
     await swarmPill.waitFor();
     assert((await swarmPill.innerText()).includes("Swarm"));
+    assert((await swarmPill.innerText()).includes("1/6"), `expected live 1/6 in header pill, got ${await swarmPill.innerText()}`);
     assert.equal(await swarmPill.locator('[data-indicator="unread-dot"][data-tone="warning"]').count(), 1);
-    assert.equal(await page.locator('[data-session-swarm="sess-swarm-coord"]').count(), 1);
+    const sidebarSwarmBadge = page.locator('[data-session-swarm="sess-swarm-coord"]');
+    assert.equal(await sidebarSwarmBadge.count(), 1);
+    assert.equal((await sidebarSwarmBadge.innerText()).trim(), "1/6", "Sidebar Swarm badge must sync live from SwarmCtx (1/6, not stale 2/5)");
 
     // Click inline markdown `swarm:board/8` link -> opens docked SwarmPane directly on Board jumped to #8!
     await page.locator('a[data-swarm-link="swarm:board/8"]').click();
@@ -91,6 +94,21 @@ try {
     await page.locator('[data-swarm-tab-panel="board"]').waitFor();
     await page.locator('[data-board-seq="8"][data-highlighted="true"]').waitFor();
 
+    // 1440px split-pane composer mode trigger must stay readable ("Swarm +1", NEVER crushed to "S... +1")
+    const modeTriggerMetrics = await page.evaluate(() => {
+      const label = document.querySelector<HTMLElement>(".rc-mode-trigger-label");
+      const nameSpan = label?.querySelector<HTMLElement>("span");
+      if (!label || !nameSpan) return null;
+      return {
+        text: (label.textContent ?? "").trim(),
+        truncated: nameSpan.scrollWidth > nameSpan.clientWidth + 1,
+        width: nameSpan.getBoundingClientRect().width,
+      };
+    });
+    assert(modeTriggerMetrics, "expected visible mode trigger label in 1440px split-pane composer");
+    assert(modeTriggerMetrics.text.includes("Swarm"), `expected Swarm mode trigger label, got ${JSON.stringify(modeTriggerMetrics)}`);
+    assert.equal(modeTriggerMetrics.truncated, false, `Swarm mode pill truncated in 1440px split pane: ${JSON.stringify(modeTriggerMetrics)}`);
+
     // Parent Composer remains 100% interactive while docked SwarmPane is open
     const composerInput = page.locator("#rc-composer");
     await composerInput.fill("Keep desktop Swarm panel resizable");
@@ -99,7 +117,7 @@ try {
 
     // Unread divider + Show earlier posts button + parsed screenshot chips & clean protocol tags in Board tab
     assert.equal(await page.locator("[data-swarm-unread-divider]").count(), 1);
-    assert.equal(await page.locator("[data-swarm-channel-all]").innerText(), "All");
+    assert.equal(await page.locator("[data-swarm-channel-all]").innerText(), "All channels");
     assert((await page.locator("[data-board-screenshot-chip]").count()) >= 3, "expected clickable inline screenshot attachment chips");
     const boardBodies = await page.locator("[data-board-msg-body]").allInnerTexts();
     for (const body of boardBodies) {
@@ -108,6 +126,17 @@ try {
     }
     await page.locator("[data-swarm-load-earlier]").click();
     await page.locator('[data-board-seq="1"]').waitFor();
+    // Filter by #design channel -> #5 (on #main) must stay hidden, then external openAtSeq(5)
+    // must clear active channel filter so #5 becomes visible and highlighted!
+    await page.locator('[data-swarm-channel-pill="design"]').click();
+    assert.equal(await page.locator('[data-board-seq="5"]').count(), 0, "#5 on #main should be hidden when filtering #design");
+    await page.evaluate(() => (window as any).__swarmFixture.swarm.openAtSeq(5));
+    await page.locator('[data-board-seq="5"][data-highlighted="true"]').waitFor();
+    // Filter by author "monitor", then click inline #5 inside #9 -> must clear authorFilter too!
+    await page.locator('[data-board-seq="9"] header button').click();
+    assert.equal(await page.locator('[data-board-seq="5"]').count(), 0, "#5 should be hidden when filtering author=monitor");
+    await page.locator('[data-board-seq="9"] [data-swarm-seq-jump="5"]').click();
+    await page.locator('[data-board-seq="5"][data-highlighted="true"]').waitFor();
     await snap(page, "01-desktop-dark-board");
 
     // Switch to Overview tab -> verify Goal ring, multi-segment bar, compact approval row (NO duplicate ApprovalCard), worker chip approval state, threads, screenshot timeline
@@ -126,6 +155,11 @@ try {
     assert.equal(await page.locator('[data-swarm-quota-error="api-author"]').count(), 1);
     assert((await page.locator('[data-swarm-worker-chip="ui-author"]').innerText()).includes("Approval"));
     await page.locator("[data-swarm-screenshot-timeline]").waitFor();
+    assert.equal(
+      await page.locator('.rc-swarm-shot-strip[data-no-drag]').count(),
+      1,
+      "screenshot strip must set data-no-drag to avoid Drawer swipe conflict",
+    );
     await page.waitForTimeout(300);
     await snap(page, "02-desktop-dark-overview");
 
@@ -177,6 +211,20 @@ try {
     await page.locator('[data-swarm-tab-panel="members"]').waitFor();
     const modelMenu = page.locator("[data-floatmenu]");
     await modelMenu.waitFor();
+    // Refresh models button must invoke real refreshModels callback
+    await modelMenu.locator('button[aria-label="Refresh models"]').click();
+    assert.equal(
+      await page.evaluate(() => (window as any).__refreshModelsCount ?? 0),
+      1,
+      "Members model picker Refresh button must invoke real refreshModels callback",
+    );
+    // Working worker (ui-author) must have model switch disabled with Wait until idle tooltip
+    const uiModelBtn = page.locator('[data-swarm-model-switcher="ui-author"]');
+    assert.equal(await uiModelBtn.isDisabled(), true, "model switcher must be disabled on Working workers");
+    assert.equal(
+      await uiModelBtn.getAttribute("data-rc-tip"),
+      "Wait until idle to switch model",
+    );
     await snap(page, "05-desktop-dark-members-model-switcher");
     // Pick Claude Sonnet 4.6 for api-author -> sends swarm_switch_model
     await modelMenu.getByText("Claude Sonnet 4.6").first().click();
@@ -226,12 +274,37 @@ try {
     // Native ApprovalCard renders inside full-screen worker TranscriptView WITHOUT redundant Open button
     await page.locator("[data-approval-card]").waitFor();
     assert.equal(await page.locator('[data-approval-card] [data-action="approval-inspect"]').count(), 0, "redundant Open button omitted inside worker view");
-    // Mode & skills shows locked Swarm worker role + interactive add-on skills
+    // Child full-screen worker must hide Fork actions and hide Subagents add-on
+    assert.equal(
+      await page.locator('[data-rc-tip="Fork conversation from here"]').count(),
+      0,
+      "Fork action must be hidden on Swarm worker full-screen transcript",
+    );
+    // Reopening Swarm panel while viewing ui-author full-screen shows Viewing badge instead of redundant Preview!
+    await swarmPill.click();
+    await docked.waitFor();
+    await docked.getByRole("tab", { name: "Members" }).click();
+    assert.equal(await page.locator('[data-member-viewing="ui-author"]').count(), 1, "expected Viewing badge for currently open full-screen worker");
+    assert.equal(await page.locator('[data-member-preview="ui-author"]').count(), 0);
+    await docked.getByRole("tab", { name: "Overview" }).click();
+    assert.equal(
+      await page.locator('[data-swarm-worker-chip="ui-author"][data-worker-viewing="true"]').count(),
+      1,
+      "expected Viewing state on Overview worker chip for currently open worker",
+    );
+    await page.keyboard.press("Escape");
+    await docked.waitFor({ state: "detached" });
+    // Mode & skills shows locked Swarm worker role + interactive add-on skills (without Subagents!)
     await page.locator('[data-rc-tip="Mode & skills"]').click();
     const workerRoleLocked = page.locator("[data-child-role-locked]");
     await workerRoleLocked.waitFor();
     assert((await workerRoleLocked.innerText()).includes("Swarm worker"));
     assert((await workerRoleLocked.innerText()).includes("Locked"));
+    assert.equal(
+      await page.locator("[data-floatmenu]").getByRole("menuitemcheckbox").filter({ hasText: "Subagents" }).count(),
+      0,
+      "Subagents add-on must stay hidden inside Swarm worker profile",
+    );
     await page.locator("[data-floatmenu]").getByText("Security Audit").click();
     await page.keyboard.press("Escape");
     await page.waitForFunction(() =>
@@ -271,6 +344,10 @@ try {
     assert((await page.locator("[data-killed-worker-banner]").innerText()).includes("killed"));
     assert.equal(await page.locator("[data-child-killed-badge]").innerText(), "Killed");
     assert.equal(await page.locator("#rc-composer").count(), 0, "killed Swarm worker must not render editable composer");
+    assert.equal(await page.locator('[data-rc-tip="Edit and resend"]').count(), 0, "killed worker must hide Edit action");
+    assert.equal(await page.locator('[data-rc-tip="Regenerate response"]').count(), 0, "killed worker must hide Regenerate action");
+    assert.equal(await page.locator('[data-rc-tip="Fork conversation from here"]').count(), 0, "killed worker must hide Fork action");
+    assert((await page.locator('[data-rc-tip="Copy"]').count()) >= 1, "killed worker must preserve Copy action");
     await snap(page, "06c-desktop-dark-worker-killed");
     // Return via banner button -> back to coordinator session, then reopen SwarmPane for Graph checks
     await page.locator("[data-killed-worker-return]").click();
@@ -281,6 +358,11 @@ try {
     // Graph Tab: Hive hex map -> Mentions directed graph -> Timeline Replay scrub
     await docked.getByRole("tab", { name: "Graph" }).click();
     await page.locator('[data-swarm-graph-stage="hive"]').waitFor();
+    assert.equal(
+      await page.locator('[data-swarm-graph-stage="hive"][data-no-drag]').count(),
+      1,
+      "Graph stage must set data-no-drag to avoid Drawer swipe conflict",
+    );
     assert((await page.locator("[data-hive-cell]").count()) >= 4, "expected Hive hex cells");
     assert((await page.locator("[data-hive-cell-counts]").innerText()).includes("2 blocked"), "expected blocked count in Coordinator inspector summary");
     const coordArcStroke = await page.locator('[data-hive-progress-arc="coordinator"]').getAttribute("stroke");
@@ -315,11 +397,16 @@ try {
     await page.locator("[data-replay-live]").click();
     assert((await page.locator("[data-replay-seq-readout]").innerText()).includes("#9/9"));
 
-    // Close SwarmPane with Escape, then open Mode & skills popover to verify Swarm base skill
+    // Close SwarmPane with Escape, then open Mode & skills popover to verify Swarm base skill hides Subagents add-on
     await page.keyboard.press("Escape");
     await docked.waitFor({ state: "detached" });
     await page.locator('[data-rc-tip="Mode & skills"]').click();
     await page.locator("[data-floatmenu]").waitFor();
+    assert.equal(
+      await page.locator("[data-floatmenu]").getByRole("menuitemcheckbox").filter({ hasText: "Subagents" }).count(),
+      0,
+      "Subagents add-on must be hidden when Swarm base mode is active",
+    );
     await page.waitForTimeout(260);
     await snap(page, "10-desktop-dark-mode-skills-swarm");
     await page.keyboard.press("Escape");
@@ -402,7 +489,38 @@ try {
     assert.equal(drawerOverflow, false, "unexpected horizontal overflow inside 390px mobile Swarm Drawer");
     await snap(page, "12-mobile-390-swarm-drawer");
 
-    // Escape closes mobile Swarm Drawer cleanly
+    // 390px mobile SwarmWorkerPreview header hides Swarm/Members breadcrumb & keeps worker name wide
+    await drawer.getByRole("tab", { name: "Members" }).click();
+    await drawer.locator('[data-member-preview="ui-author"]').click();
+    const mobileDrill = drawer.locator('[data-swarm-member-drilldown="ui-author"]');
+    await mobileDrill.waitFor();
+    const mobileDrillAudit = await mobileDrill.evaluate((el: HTMLElement) => {
+      const nav = el.querySelector<HTMLElement>('nav[aria-label="Swarm member breadcrumb"]');
+      const name = el.querySelector<HTMLElement>("[data-swarm-drill-name]");
+      const openBtn = el.querySelector<HTMLElement>("[data-swarm-open-full-session]");
+      return {
+        nameText: (name?.textContent ?? "").trim(),
+        nameWidth: name?.getBoundingClientRect().width ?? 0,
+        nameTruncated: name ? name.scrollWidth > name.clientWidth + 1 : true,
+        navWidth: nav?.getBoundingClientRect().width ?? 0,
+        openText: (openBtn?.innerText ?? "").trim(),
+      };
+    });
+    assert.equal(mobileDrillAudit.nameText, "ui-author");
+    assert.equal(mobileDrillAudit.nameTruncated, false, `mobile preview worker name truncated: ${JSON.stringify(mobileDrillAudit)}`);
+    assert(mobileDrillAudit.navWidth >= 140, `mobile preview breadcrumb nav too narrow (${mobileDrillAudit.navWidth}px): ${JSON.stringify(mobileDrillAudit)}`);
+    assert.equal(mobileDrillAudit.openText, "Open", `mobile preview Open button should use compact "Open" label, got ${JSON.stringify(mobileDrillAudit.openText)}`);
+    await mobileDrill.locator("[data-swarm-drill-back]").click();
+
+    // Reply in chat on 390px mobile Drawer must close the Drawer AND focus #rc-composer!
+    await drawer.getByRole("tab", { name: "Overview" }).click();
+    await drawer.locator("[data-swarm-reply-ask] button").click();
+    await drawer.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.id === "rc-composer");
+
+    // Reopen and verify Escape closes mobile Swarm Drawer cleanly
+    await page.locator("[data-swarm-header-pill]").click();
+    await drawer.waitFor();
     await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "detached" });
 

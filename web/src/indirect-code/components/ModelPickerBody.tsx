@@ -201,7 +201,7 @@ export function ModelPickerBody(props: {
   setFilter: (v: string) => void;
   activeModelId: () => string;
   onPick: (id: string) => void;
-  onRefresh: () => void | Promise<void>;
+  onRefresh?: () => void | Promise<void>;
   onBackToEffort?: () => void;
   autoFocus?: boolean;
   listMaxHeightClass?: string;
@@ -216,7 +216,7 @@ export function ModelPickerBody(props: {
   let providerContentRef: HTMLDivElement | undefined;
 
   const handleRefresh = async () => {
-    if (refreshing()) return;
+    if (!props.onRefresh || refreshing()) return;
     setRefreshing(true);
     try {
       await props.onRefresh();
@@ -452,19 +452,21 @@ export function ModelPickerBody(props: {
             <Iconify icon="lucide:x" size={12} />
           </button>
         </Show>
-        <span class="h-3.5 w-px bg-border-subtle shrink-0" aria-hidden="true" />
-        <button
-          type="button"
-          ref={press}
-          disabled={refreshing()}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => void handleRefresh()}
-          class="p-1 rounded-md shrink-0 -mr-1 text-fg-muted hover:text-fg hover:bg-surface-muted disabled:opacity-60 disabled:cursor-default transition-colors cursor-pointer"
-          data-rc-tip="Refresh models"
-          aria-label="Refresh models"
-        >
-          <Iconify icon="lucide:refresh-cw" size={12} class={refreshing() ? "animate-spin text-accent" : undefined} />
-        </button>
+        <Show when={props.onRefresh}>
+          <span class="h-3.5 w-px bg-border-subtle shrink-0" aria-hidden="true" />
+          <button
+            type="button"
+            ref={press}
+            disabled={refreshing()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void handleRefresh()}
+            class="p-1 rounded-md shrink-0 -mr-1 text-fg-muted hover:text-fg hover:bg-surface-muted disabled:opacity-60 disabled:cursor-default transition-colors cursor-pointer"
+            data-rc-tip="Refresh models"
+            aria-label="Refresh models"
+          >
+            <Iconify icon="lucide:refresh-cw" size={12} class={refreshing() ? "animate-spin text-accent" : undefined} />
+          </button>
+        </Show>
       </div>
 
       <Show when={hasMultipleProviders()}>

@@ -79,6 +79,7 @@ export interface SessionRowCtx {
   sessionAttentionLabel?: (session: SessionSummary) => string;
   sessionAttentionKind?: (session: SessionSummary) => string | undefined;
   liveSubagentCount?: (session: SessionSummary) => { running: number; needsYou: number } | undefined;
+  liveSwarmSummary?: (session: SessionSummary) => SessionSummary["swarmSummary"] | undefined;
   openContextMenu?: (session: SessionSummary, anchor: HTMLElement) => void;
   contextMenuSessionId?: () => string | null;
   registerLongPressCancel?: (cancel: () => void) => void;
@@ -100,7 +101,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   const liveSubagent = () => ctx.liveSubagentCount?.(s);
   const subagentRunningCount = () => liveSubagent()?.running ?? s.subagentCount?.running ?? 0;
   const subagentNeedsYou = () => (liveSubagent()?.needsYou ?? s.subagentCount?.needsYou ?? 0) > 0;
-  const swarmSummary = () => s.swarmSummary;
+  const swarmSummary = () => ctx.liveSwarmSummary?.(s) ?? s.swarmSummary;
   const hasSwarmRollup = () =>
     Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
   const swarmNeedsAttention = () =>

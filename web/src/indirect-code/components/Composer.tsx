@@ -1,7 +1,7 @@
 import { createSignal, onCleanup, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
-import { SwarmCtx, useComposerCtx, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { SubagentsCtx, SwarmCtx, useComposerCtx, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
 import { composerIsCollapsed } from "../utils/composerState";
 import { useVoice } from "../voice/VoiceContext";
 import { VoiceAmbientGlow, VoiceAuroraCanvas } from "../voice/VoiceAurora";
@@ -22,12 +22,20 @@ export function Composer() {
   const t = useTranscriptCtx();
   const ui = useUI();
   const swarm = useContext(SwarmCtx);
+  const sub = useContext(SubagentsCtx);
   const voice = useVoice();
-  const isKilledWorker = () =>
+  const isKilledSwarmWorker = () =>
     Boolean(
       s.activeSession?.()?.swarmKilled ||
         swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed,
     );
+  const isKilledSubagent = () =>
+    Boolean(
+      s.activeSession?.()?.subagentKilled ||
+        (s.activeSessionId?.() &&
+          sub?.subagentById(s.activeSessionId(), s.rootSessionId?.() || "")?.killed),
+    );
+  const isKilledChild = () => isKilledSwarmWorker() || isKilledSubagent();
   const [composerEl, setComposerEl] = createSignal<HTMLDivElement | null>(null);
   let unbindAurora: (() => void) | null = null;
   const handleBindAurora = (aurora: DotMatrixAurora | null) => {
@@ -52,14 +60,14 @@ export function Composer() {
       composerCollapsed: ui.composerCollapsed(),
       draftMode: s.draftMode(),
       activeSessionId: s.activeSessionId(),
-      workspaceBlocked: s.workspaceBlocked() || isKilledWorker(),
+      workspaceBlocked: s.workspaceBlocked() || isKilledChild(),
     });
   const canCollapse = () =>
     Boolean(
       s.activeSessionId() &&
         !s.draftMode() &&
         !s.workspaceBlocked() &&
-        !isKilledWorker() &&
+        !isKilledChild() &&
         !voice.isActive(),
     );
   const collapseLabel = () =>
@@ -87,7 +95,7 @@ export function Composer() {
   <StatusBanners />
     <Show when={!collapsed()}>
     <Show
-      when={!isKilledWorker()}
+      when={!isKilledChild()}
       fallback={
         <div
           role="status"
@@ -97,7 +105,9 @@ export function Composer() {
           <div class="flex items-center gap-2 min-w-0">
             <Iconify icon="lucide:circle-slash" size={14} class="text-fg-muted shrink-0" />
             <span class="font-medium text-fg">
-              This swarm worker was killed — transcript is read-only
+              {isKilledSwarmWorker()
+                ? "This swarm worker was killed — transcript is read-only"
+                : "This subagent was killed — transcript is read-only"}
             </span>
           </div>
           <Show when={s.returnToParentSession}>

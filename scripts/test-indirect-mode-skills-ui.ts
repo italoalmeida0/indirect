@@ -60,21 +60,24 @@ try {
 
   // 5+ base skills adapt cleanly into the sculpted 2-column grid with zero repeated
   // "Agentic" subtext, zero "Talk / Talk" duplication, a subtle Conversation divider,
-  // unmistakable Gestalt live-preview attribution, squircle medallions without double-checkbox
-  // collision, clean plugin display names (never raw slugs), and right-aligned policy rail.
+  // a single fixed-height 2-line caption slot at the bottom (0px layout shift on hover!),
+  // squircle medallions without double-checkbox collision, clean plugin display names,
+  // and right-aligned policy rail.
   await ev(`a => { a.setOfficial({
     build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
     plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
     learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
+    swarm: { name: "swarm", description: "Orchestrate specialized parallel workers on a shared board and isolated worktrees with full multi-agent oversight and replayable coordination logs.", body: "", enabled: true, base: true, order: 35, icon: "lucide:network", usable: "deny", mode: "agentic" },
     talk: { name: "talk", description: "Conversational agent with web research", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
     architect: { name: "architect", displayName: "Release Shipper", description: "Cut verified releases with zero-regression build and QA gates.", body: "", enabled: true, base: true, icon: "lucide:rocket", usable: "deny", mode: "agentic" },
     reviewer: { name: "reviewer", displayName: "Code Reviewer", description: "Read-only pull request audit", body: "", enabled: true, base: true, icon: "lucide:git-pull-request", usable: "deny", mode: "agentic" },
+    subagents: { name: "subagents", displayName: "Subagents", description: "Delegate parallel or isolated work to child subagents.", body: "", enabled: true, icon: "lucide:git-fork", usable: "ask", mode: "agentic" },
     "alpha-tools:generative_ui": { name: "alpha-tools:generative_ui", displayName: "Generative UI", description: "Interactive visual widgets and rich diagrams rendered inline for clear answers.", body: "", enabled: true, icon: "lucide:blocks", usable: "ask", pluginName: "alpha-tools", pluginDisplayName: "Alpha Tools" },
     "alpha-tools:alpha_search": { name: "alpha-tools:alpha_search", displayName: "Alpha Search", description: "Search workspace references and release metadata quickly.", body: "", enabled: true, icon: "lucide:search", usable: "yolo", pluginName: "alpha-tools" },
     manual_helper: { name: "manual_helper", displayName: "Manual Helper", description: "Manual helper skill active only when selected.", body: "", enabled: true, icon: "lucide:wrench", usable: "deny" },
   }); }`);
   assert.equal(await page.locator("[data-base-skill-grid]").count(), 1, "5+ base skills must switch to the adaptive 2-column radio grid");
-  assert.equal((await radios()).length, 6, "all 6 base skills (including custom) must render");
+  assert.equal((await radios()).length, 7, "all 7 base skills (including Swarm & custom) must render");
   const gridAudit = await page.locator("[data-base-skill-grid]").evaluate((el: HTMLElement) => {
     const visibleTileTexts = Array.from(el.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).map((btn) =>
       Array.from(btn.querySelectorAll("span"))
@@ -92,9 +95,8 @@ try {
   assert(gridAudit.visibleTileTexts.every((t) => !t.includes("Agentic")), `grid tiles must not repeat "Agentic", got ${JSON.stringify(gridAudit.visibleTileTexts)}`);
   assert(gridAudit.visibleTileTexts.every((t) => !/\bTalk\b.*\bTalk\b/.test(t)), `Talk tile must never duplicate "Talk / Talk", got ${JSON.stringify(gridAudit.visibleTileTexts)}`);
 
-  // Select Release Shipper and verify Gestalt whisper caption sits directly under
-  // the Workspace grid (ABOVE Conversation divider), has no heavy card border,
-  // and moves cleanly below Talk on hover.
+  // Select Release Shipper and verify the single fixed-height 2-line caption slot
+  // sits permanently below the Talk group (0px layout shift on hover across all modes!).
   await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: "Release Shipper" }).click();
   const agenticCaptionAudit = await page.evaluate(() => {
     const caption = document.querySelector<HTMLElement>("[data-mode-caption]");
@@ -116,7 +118,7 @@ try {
         const cs = getComputedStyle(el);
         return { bw: parseFloat(cs.borderTopWidth), bg: cs.backgroundColor };
       });
-    if (!caption || !divider) return null;
+    if (!caption || !divider || !talkGroup) return null;
     const cs = getComputedStyle(caption);
     return {
       forAttr: caption.getAttribute("data-mode-caption-for"),
@@ -124,8 +126,8 @@ try {
       text: (caption.textContent ?? "").trim(),
       borderTopWidth: parseFloat(cs.borderTopWidth),
       bg: cs.backgroundColor,
-      captionBottom: caption.getBoundingClientRect().bottom,
-      dividerTop: divider.getBoundingClientRect().top,
+      captionTop: caption.getBoundingClientRect().top,
+      talkBottom: talkGroup.getBoundingClientRect().bottom,
       agenticWidths,
       agenticGroupWidth,
       maxPairedWidthDiff: Math.max(...pairedWidths) - Math.min(...pairedWidths),
@@ -135,7 +137,7 @@ try {
       inactiveStyles,
     };
   });
-  assert(agenticCaptionAudit, "must locate borderless mode caption and Conversation divider");
+  assert(agenticCaptionAudit, "must locate borderless fixed-height mode caption and Conversation divider");
   assert.equal(agenticCaptionAudit.forAttr, "architect", `live caption must attribute active mode, got ${agenticCaptionAudit.forAttr}`);
   assert.equal(agenticCaptionAudit.groupAttr, "agentic", `active workspace mode caption must belong to agentic group, got ${agenticCaptionAudit.groupAttr}`);
   assert(
@@ -145,17 +147,12 @@ try {
   assert.equal(agenticCaptionAudit.borderTopWidth, 0, "mode whisper caption must be borderless (no card box)");
   assert.equal(agenticCaptionAudit.bg, "rgba(0, 0, 0, 0)", "mode whisper caption must have transparent background");
   assert(
-    agenticCaptionAudit.captionBottom <= agenticCaptionAudit.dividerTop + 1,
-    `workspace mode caption must render ABOVE Conversation divider, got ${JSON.stringify(agenticCaptionAudit)}`,
+    agenticCaptionAudit.captionTop >= agenticCaptionAudit.talkBottom - 1,
+    `fixed-height mode caption must render permanently BELOW Talk group, got ${JSON.stringify(agenticCaptionAudit)}`,
   );
   assert(
     agenticCaptionAudit.maxPairedWidthDiff <= 1.5,
     `paired 2-col agentic mode tiles must share uniform 1-col width, got ${JSON.stringify(agenticCaptionAudit.agenticWidths)}`,
-  );
-  assert(
-    Math.abs(agenticCaptionAudit.oddTailWidth - agenticCaptionAudit.agenticGroupWidth) <= 1.5 &&
-      agenticCaptionAudit.oddTailWidth > (agenticCaptionAudit.agenticWidths[0] ?? 0) * 1.5,
-    `odd final agentic tile must span full 2-col width, got tail=${agenticCaptionAudit.oddTailWidth} group=${agenticCaptionAudit.agenticGroupWidth} first=${agenticCaptionAudit.agenticWidths[0]}`,
   );
   assert(
     Math.abs(agenticCaptionAudit.talkWidth - agenticCaptionAudit.talkGroupWidth) <= 1.5 &&
@@ -242,7 +239,7 @@ try {
   });
   assert(skillsCraftAudit, "skills craft audit must locate open popover");
   assert(
-    skillsCraftAudit.descs.length === 3 &&
+    skillsCraftAudit.descs.length === 4 &&
       skillsCraftAudit.descs.every(
         (d) => d.clamp === "2" && (d.display === "-webkit-box" || d.display === "flow-root") && d.height <= d.lineHeight * 2.25,
       ),
@@ -267,7 +264,7 @@ try {
     skillsCraftAudit.policyMetrics.every((m) => m.bw >= 1 && m.bc !== "rgba(0, 0, 0, 0)" && m.bg !== "rgba(0, 0, 0, 0)"),
     `read-only Auto/Manual pills must share subtle bordered pill framing with Ask, got ${JSON.stringify(skillsCraftAudit.policyMetrics)}`,
   );
-  assert.equal(skillsCraftAudit.medallions, 3, "every add-on skill row must render a squircle medallion");
+  assert.equal(skillsCraftAudit.medallions, 4, "every add-on skill row must render a squircle medallion");
   assert(
     skillsCraftAudit.checks.every((c) => c.radius >= 4 && c.radius <= 6 && c.width === 16 && c.height === 16 && c.isRightOfMedallion),
     `add-on skill indicators must be 16x16 rounded-[5px] right-side checkboxes (not radio circles), got ${JSON.stringify(skillsCraftAudit.checks)}`,
@@ -282,29 +279,76 @@ try {
   await page.screenshot({ path: join(tmpdir(), "mode-skills-grid-6-light.png") });
   await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
   await page.waitForTimeout(260);
-  // Hovering Talk moves the whisper caption directly below the Conversation row; leaving restores Release Shipper above Conversation.
-  await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: "Talk" }).hover();
-  const talkCaptionAudit = await page.evaluate(() => {
-    const caption = document.querySelector<HTMLElement>("[data-mode-caption]");
-    const talkTile = document.querySelector<HTMLElement>('[data-mode-group="talk"] [role="menuitemradio"]');
-    if (!caption || !talkTile) return null;
-    return {
-      forAttr: caption.getAttribute("data-mode-caption-for"),
-      groupAttr: caption.getAttribute("data-mode-caption-group"),
-      captionTop: caption.getBoundingClientRect().top,
-      talkBottom: talkTile.getBoundingClientRect().bottom,
-    };
-  });
-  assert(talkCaptionAudit, "must locate Talk caption on hover");
-  assert.equal(talkCaptionAudit.forAttr, "talk");
-  assert.equal(talkCaptionAudit.groupAttr, "talk");
-  assert(
-    talkCaptionAudit.captionTop >= talkCaptionAudit.talkBottom - 1,
-    `Talk whisper caption must render directly below Talk tile, got ${JSON.stringify(talkCaptionAudit)}`,
-  );
+  // Hovering across Build, Plan, Learning, Swarm (3+ line description), and Talk must cause
+  // 0px layout shift across every mode tile, the Conversation divider, the caption box, and
+  // the Skills section, and must never trigger a scrollbar while caption text updates live.
+  const readHoverSnapshot = () =>
+    page.evaluate(() => {
+      const gridScroll = document.querySelector<HTMLElement>("[data-base-skill-grid]")?.parentElement;
+      const divider = document.querySelector<HTMLElement>("[data-conversation-divider]");
+      const caption = document.querySelector<HTMLElement>("[data-mode-caption]");
+      const talkTile = document.querySelector<HTMLElement>('[data-mode-group="talk"] [role="menuitemradio"]');
+      const firstTile = document.querySelector<HTMLElement>('[data-mode-group="agentic"] [role="menuitemradio"]');
+      const skillsHeading = document.querySelector<HTMLElement>('[role="group"][aria-label="Additional skills"]');
+      if (!gridScroll || !divider || !caption || !talkTile || !firstTile || !skillsHeading) return null;
+      return {
+        firstTileTop: firstTile.getBoundingClientRect().top,
+        dividerTop: divider.getBoundingClientRect().top,
+        talkTop: talkTile.getBoundingClientRect().top,
+        captionTop: caption.getBoundingClientRect().top,
+        captionHeight: caption.getBoundingClientRect().height,
+        skillsTop: skillsHeading.getBoundingClientRect().top,
+        forAttr: caption.getAttribute("data-mode-caption-for"),
+        groupAttr: caption.getAttribute("data-mode-caption-group"),
+        captionText: (caption.textContent ?? "").trim(),
+        gridHasScroll: gridScroll.scrollHeight > gridScroll.clientHeight + 1,
+      };
+    });
+  const beforeHover = await readHoverSnapshot();
+  assert(beforeHover, "must capture baseline geometry before mode hover sweep");
+  for (const modeCheck of [
+    { label: /^Build/, name: "build", group: "agentic", snippet: "Implement and validate" },
+    { label: /^Plan/, name: "plan", group: "agentic", snippet: "Explore and plan" },
+    { label: /^Learning/, name: "learning", group: "agentic", snippet: "Learn through hints" },
+    { label: /^Swarm/, name: "swarm", group: "agentic", snippet: "Orchestrate specialized" },
+    { label: /^Talk/, name: "talk", group: "talk", snippet: "Conversational agent" },
+  ]) {
+    await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: modeCheck.label }).hover();
+    const afterHover = await readHoverSnapshot();
+    assert(afterHover, `must read hover snapshot for ${modeCheck.name}`);
+    assert.equal(afterHover.forAttr, modeCheck.name);
+    assert.equal(afterHover.groupAttr, modeCheck.group);
+    assert(
+      afterHover.captionText.includes(modeCheck.snippet),
+      `caption must update live for ${modeCheck.name}, got ${JSON.stringify(afterHover.captionText)}`,
+    );
+    assert(
+      Math.abs(beforeHover.firstTileTop - afterHover.firstTileTop) < 0.5 &&
+        Math.abs(beforeHover.dividerTop - afterHover.dividerTop) < 0.5 &&
+        Math.abs(beforeHover.talkTop - afterHover.talkTop) < 0.5 &&
+        Math.abs(beforeHover.captionTop - afterHover.captionTop) < 0.5 &&
+        Math.abs(beforeHover.captionHeight - afterHover.captionHeight) < 0.5 &&
+        Math.abs(beforeHover.skillsTop - afterHover.skillsTop) < 0.5,
+      `0px layout shift violated on hover(${modeCheck.name}): before=${JSON.stringify(beforeHover)} after=${JSON.stringify(afterHover)}`,
+    );
+    assert.equal(afterHover.gridHasScroll, false, `hovering ${modeCheck.name} must never spawn a scrollbar`);
+  }
   await page.mouse.move(10, 10);
   assert.equal(await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-for"), "architect");
   assert.equal(await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-group"), "agentic");
+
+  // Switching to Swarm base mode hides the incompatible Subagents add-on and drops it from selection.
+  await page.getByRole("menuitemcheckbox").filter({ hasText: "Subagents" }).click();
+  await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: /^Swarm/ }).click();
+  assert.equal(
+    await page.getByRole("menuitemcheckbox").filter({ hasText: "Subagents" }).count(),
+    0,
+    "Subagents add-on must be hidden under Swarm base mode",
+  );
+  assert(
+    !(await ev(`a => a.options.selectedSkills()`)).includes("subagents"),
+    "switching to Swarm must drop subagents from selectedSkills",
+  );
   // Uncheck Generative UI and switch back to Build so later phases start from clean Build draft.
   await page.getByRole("menuitemcheckbox").filter({ hasText: "Generative UI" }).click();
   await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: /^Build/ }).click();

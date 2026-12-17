@@ -43,19 +43,28 @@
   }
 
   .rc-subagent-card :is(.ui-button, .ui-icon-button),
-  .rc-child-header-actions .ui-button,
   [data-action="approval-inspect"],
   [data-action="approval-toggle-note"] {
     position: relative;
     min-height: 30px;
   }
 
+  .rc-child-header-actions .ui-button {
+    position: relative;
+    min-height: 28px;
+  }
+
   .rc-subagent-card :is(.ui-button, .ui-icon-button)::after,
-  .rc-child-header-actions .ui-button::after,
   [data-action="approval-inspect"]::after,
   [data-action="approval-toggle-note"]::after {
     content: "";
     position: absolute;
     inset: -7px -4px;
+  }
+
+  .rc-child-header-actions .ui-button::after {
+    content: "";
+    position: absolute;
+    inset: -8px -4px;
   }
 }

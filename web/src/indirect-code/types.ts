@@ -191,6 +191,7 @@ export interface SubagentInfo {
   error?: string;
   depth?: number;
   hasPendingApproval?: boolean;
+  killed?: boolean;
 }
 
 export type SwarmPhase = "open" | "closed";
@@ -240,8 +241,8 @@ export interface SwarmBoardControl {
   channel: string;
   topic?: string;
   members?: string[];
-  prev?: string;
-  next?: string;
+  prev?: Record<string, string[]> | string;
+  next?: Record<string, string[]> | string;
 }
 
 export interface SwarmBoardMessage {
