@@ -6,6 +6,7 @@ import { createReview } from "../../web/src/indirect-code/hooks/useReview";
 import { createSessionOptions } from "../../web/src/indirect-code/hooks/useSessionOptions";
 import { createProjects } from "../../web/src/indirect-code/hooks/useProjects";
 import { ToolbarContext } from "../../web/src/indirect-code/components/composer/ToolbarContext";
+import { ToolbarModel } from "../../web/src/indirect-code/components/composer/ToolbarModel";
 import { ToolbarSend } from "../../web/src/indirect-code/components/composer/ToolbarSend";
 import { ComposerFooter } from "../../web/src/indirect-code/components/composer/ComposerFooter";
 import { ComposerInput } from "../../web/src/indirect-code/components/composer/ComposerInput";
@@ -15,7 +16,7 @@ import { RemoteCodeProvider } from "../../web/src/indirect-code/ctx";
 import { allBaseSkillNames, baseMode, effectiveBaseSkills } from "../../web/src/indirect-code/utils/modeSkills";
 import type { SkillConfig } from "../../web/src/indirect-code/types";
 
-const api: any = { commands: [], notices: [] };
+const api: any = { commands: [], notices: [], pluginsOpened: [] };
 (window as any).modeSkillsUI = api;
 render(() => {
   const [sid, setSid] = createSignal("");
@@ -23,6 +24,8 @@ render(() => {
   const [official, setOfficial] = createSignal<Record<string, SkillConfig>>({});
   const [loaded, setLoaded] = createSignal(false);
   const [skillErrors, setSkillErrors] = createSignal<string[]>([]);
+  const [pluginErrors, setPluginErrors] = createSignal(0);
+  const [isMobile, setMobile] = createSignal(false);
   const [lastSelection, setLastSelection] = createSignal<any>(undefined);
   const send = (command: any) => {
     api.commands.push(command);
@@ -147,7 +150,7 @@ render(() => {
     if (remembered) options.applyOptions(remembered);
     options.resetDraftSkills(remembered);
   }
-  Object.assign(api, { options, c, t, projects, setOfficial, setLoaded, setSid, setDraftMode, selectSession, draftMode, sid, setSkillErrors, setLastSelection });
+  Object.assign(api, { options, c, t, projects, setOfficial, setLoaded, setSid, setDraftMode, selectSession, draftMode, sid, setSkillErrors, setPluginErrors, setMobile, setLastSelection });
   const composerValue = {
     ...c,
     activeModel: options.activeModel,
@@ -212,15 +215,28 @@ render(() => {
     removeHost: async () => {},
   };
   const [sidebarOpen, setSidebarOpen] = createSignal(true);
+  api.setSidebarOpen = setSidebarOpen;
+  const pluginsValue = {
+    errorCount: () => pluginErrors() + skillErrors().length,
+    warningCount: () => 0,
+    activeCount: () => 0,
+    attentionTone: () => (pluginErrors() + skillErrors().length > 0 ? "danger" : "none"),
+    attentionLabel: () => {
+      const n = pluginErrors() + skillErrors().length;
+      return n === 1 ? "1 error" : `${n} errors`;
+    },
+  };
   const uiValue = {
-    isMobile: () => false,
+    isMobile,
     closeMenus: () => {},
     effortMenuOpen: () => false,
     setEffortMenuOpen: () => {},
+    modelMenuOpen: () => false,
     setModelMenuOpen: () => {},
     sidebarOpen,
     setSidebarOpen,
     setHistoryView: () => {},
+    openPluginsView: (route?: any) => api.pluginsOpened.push(route ?? {}),
     closeSidebarOnMobile: () => {},
     daemonUpdate: { info: () => null, applying: () => false, apply: () => {} },
     usageOpen: () => false,
@@ -237,12 +253,13 @@ render(() => {
       composer={composerValue as any}
       queue={{ queues: () => ({}), queueOf: () => [] } as any}
       background={{ jobs: () => [], sessionJobs: () => [], running: () => [], output: () => ({}), clock: () => 0 } as any}
+      plugins={pluginsValue as any}
       modal={modalValue as any}
       ui={uiValue as any}
     >
       <div style={{ display: "flex", height: "100vh" }}>
         <WorkspaceSidebar />
-        <div style={{ flex: "1", display: "flex", "flex-direction": "column", "justify-content": "flex-end", padding: "24px" }}>
+        <div style={{ flex: "1", "min-width": "0", display: "flex", "flex-direction": "column", "justify-content": "flex-end", padding: "24px" }}>
           <div data-confirm-probe style={{ "margin-bottom": "12px" }}>
             <ConfirmButton
               label="Delete probe"
@@ -253,8 +270,11 @@ render(() => {
               }}
             />
           </div>
-          <div style={{ display: "flex", gap: "8px" }}>
-            <ToolbarContext />
+          <div class="rc-composer-toolbar flex items-center justify-between gap-1.5 min-w-0">
+            <div class="flex items-center gap-1 min-w-0 flex-1">
+              <ToolbarContext />
+              <ToolbarModel />
+            </div>
             <ToolbarSend />
           </div>
           <ComposerInput />

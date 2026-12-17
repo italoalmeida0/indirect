@@ -51,21 +51,85 @@ try {
   assert.equal(await ev(`a => a.options.selectedSkills().join(",")`), "build", "draft must default to the first ordered base skill");
   assert.equal(await ev(`a => a.options.pendingMode()`), "agentic");
   assert.equal((await radios()).length, 4, "loaded daemon catalog must show all 4 base skills");
+  assert.equal(await page.locator('[role="dialog"][aria-label="Mode & skills"]').getByRole("button", { name: "Done", exact: true }).count(), 0, "popover must not render a noisy Done button");
+  assert.equal(await page.locator('[role="dialog"][aria-label="Mode & skills"] .ui-segmented.rc-mode-segmented').count(), 1, "2-4 base skills must render inside the gliding ui-segmented bar");
+  assert.equal(await page.locator("[data-base-skill-grid]").count(), 0, "2-4 base skills must not render the 5+ grid");
   assert.equal(await page.locator("[data-draft-project]").count(), 1, "project picker must show for an agentic draft");
   assert.equal(await page.getByRole("button", { name: "Agent permissions" }).count(), 1, "ask/yolo selector must be visible for a non-yolo primary");
   await page.screenshot({ path: join(tmpdir(), "mode-skills-loaded.png") });
 
-  // 5+ base skills adapt cleanly into the 2-column grid layout.
+  // 5+ base skills adapt cleanly into the sculpted 2-column grid with zero repeated
+  // "Agentic" subtext, zero "Talk / Talk" duplication, and a subtle Conversation divider.
   await ev(`a => { a.setOfficial({
-    build: { name: "build", description: "Implement", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
-    plan: { name: "plan", description: "Plan", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
-    learning: { name: "learning", description: "Learn", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
-    talk: { name: "talk", description: "Talk", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
+    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
+    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
+    talk: { name: "talk", description: "Conversational agent with web research", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
     architect: { name: "architect", displayName: "Release Shipper", description: "Custom system architect", body: "", enabled: true, base: true, icon: "lucide:compass", usable: "deny", mode: "agentic" },
+    reviewer: { name: "reviewer", displayName: "Code Reviewer", description: "Read-only pull request audit", body: "", enabled: true, base: true, icon: "lucide:git-pull-request", usable: "deny", mode: "agentic" },
+    shared: { name: "shared", description: "Shared helper skill", body: "", enabled: true, usable: "ask" },
+    auto_helper: { name: "auto_helper", description: "Auto-activated helper", body: "", enabled: true, usable: "yolo" },
   }); }`);
   assert.equal(await page.locator("[data-base-skill-grid]").count(), 1, "5+ base skills must switch to the adaptive 2-column radio grid");
-  assert.equal((await radios()).length, 5, "all 5 base skills (including custom) must render");
+  assert.equal((await radios()).length, 6, "all 6 base skills (including custom) must render");
+  const gridAudit = await page.locator("[data-base-skill-grid]").evaluate((el: HTMLElement) => {
+    const visibleTileTexts = Array.from(el.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).map((btn) =>
+      Array.from(btn.querySelectorAll("span"))
+        .filter((s) => !s.classList.contains("sr-only"))
+        .map((s) => (s.textContent ?? "").trim())
+        .filter(Boolean)
+        .join(" | "),
+    );
+    return {
+      text: el.textContent ?? "",
+      visibleTileTexts,
+    };
+  });
+  assert(gridAudit.text.includes("Conversation"), "mixed 5+ draft grid must separate talk modes under Conversation divider");
+  assert(gridAudit.visibleTileTexts.every((t) => !t.includes("Agentic")), `grid tiles must not repeat "Agentic", got ${JSON.stringify(gridAudit.visibleTileTexts)}`);
+  assert(gridAudit.visibleTileTexts.every((t) => !/\bTalk\b.*\bTalk\b/.test(t)), `Talk tile must never duplicate "Talk / Talk", got ${JSON.stringify(gridAudit.visibleTileTexts)}`);
+  await page.screenshot({ path: join(tmpdir(), "mode-skills-grid-6.png") });
+
+  // Sticky footer must remain visible with zero clipping at rest (6+ modes) AND under forced short scroll.
+  const footerRest = await page.evaluate(() => {
+    const pop = document.querySelector<HTMLElement>('[data-floatmenu][aria-label="Mode & skills"]');
+    const footer = pop?.querySelector<HTMLElement>(".rc-mode-picker-footer");
+    if (!pop || !footer) return null;
+    const pr = pop.getBoundingClientRect();
+    const fr = footer.getBoundingClientRect();
+    return {
+      popBottom: pr.bottom,
+      footerTop: fr.top,
+      footerBottom: fr.bottom,
+      footerHeight: fr.height,
+      horizOverflow: pop.scrollWidth - pop.clientWidth,
+    };
+  });
+  assert(footerRest && footerRest.footerHeight >= 28 && footerRest.footerBottom <= footerRest.popBottom + 1, `sticky footer clipped at rest: ${JSON.stringify(footerRest)}`);
+  assert(footerRest.horizOverflow <= 1, `popover must not overflow horizontally: ${JSON.stringify(footerRest)}`);
+  const footerShort = await page.evaluate(() => {
+    const pop = document.querySelector<HTMLElement>('[data-floatmenu][aria-label="Mode & skills"]');
+    const footer = pop?.querySelector<HTMLElement>(".rc-mode-picker-footer");
+    if (!pop || !footer) return null;
+    const prevMax = pop.style.maxHeight;
+    pop.style.maxHeight = "220px";
+    pop.scrollTop = 60;
+    const pr = pop.getBoundingClientRect();
+    const fr = footer.getBoundingClientRect();
+    pop.style.maxHeight = prevMax;
+    pop.scrollTop = 0;
+    return {
+      popBottom: pr.bottom,
+      footerTop: fr.top,
+      footerBottom: fr.bottom,
+      footerHeight: fr.height,
+    };
+  });
+  assert(footerShort && footerShort.footerHeight >= 28 && footerShort.footerBottom <= footerShort.popBottom + 1 && footerShort.footerTop >= footerShort.popBottom - footerShort.footerHeight - 2, `sticky footer clipped under forced short scroll: ${JSON.stringify(footerShort)}`);
+
   await page.setViewportSize({ width: 390, height: 844 });
+  await ev(`a => { a.setMobile(true); a.setSidebarOpen(false); }`);
+  await page.waitForTimeout(260);
   await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   const grid = page.locator("[data-base-skill-grid]");
   const release = grid.getByRole("menuitemradio").filter({ hasText: "Release Shipper" });
@@ -76,7 +140,35 @@ try {
   await page.keyboard.press("ArrowUp");
   assert(await grid.locator('[role="menuitemradio"]:focus').count(), "arrow navigation stays inside the grid");
   await page.screenshot({ path: join(tmpdir(), "mode-skills-mobile.png") });
+
+  // Mobile 390px composer trigger row alignment & zero overlap check.
+  await closeModeMenu();
+  await page.screenshot({ path: join(tmpdir(), "mode-skills-mobile-toolbar.png") });
+  const mobileBar = await page.evaluate(() => {
+    const items = [
+      document.querySelector<HTMLElement>(".rc-composer-add"),
+      document.querySelector<HTMLElement>('button[aria-label^="Agent mode and skills"]'),
+      document.querySelector<HTMLElement>("button[data-access-mode]"),
+      document.querySelector<HTMLElement>("button.rc-composer-model"),
+      document.querySelector<HTMLElement>(".rc-composer-send"),
+    ].filter(Boolean) as HTMLElement[];
+    const rects = items.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, centerY: r.top + r.height / 2, width: r.width, height: r.height };
+    });
+    let overlap = false;
+    for (let i = 1; i < rects.length; i++) {
+      if (rects[i]!.left < rects[i - 1]!.right - 0.5) overlap = true;
+    }
+    const maxDy = rects.reduce((acc, r) => Math.max(acc, Math.abs(r.centerY - rects[0]!.centerY)), 0);
+    return { count: rects.length, overlap, maxDy, rects };
+  });
+  assert.equal(mobileBar.count, 5, `expected 5 mobile composer toolbar triggers, got ${JSON.stringify(mobileBar)}`);
+  assert.equal(mobileBar.overlap, false, `mobile composer triggers must not overlap: ${JSON.stringify(mobileBar)}`);
+  assert(mobileBar.maxDy <= 2, `mobile composer triggers must align vertically (maxDy=${mobileBar.maxDy}): ${JSON.stringify(mobileBar)}`);
+  await ev(`a => { a.setMobile(false); a.setSidebarOpen(true); }`);
   await page.setViewportSize({ width: 1200, height: 800 });
+  await openModeMenu();
   // Restore 4 base skills for the remaining checks.
   await ev(`a => { a.setOfficial({
     build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
@@ -148,9 +240,9 @@ try {
   await page.getByRole("menuitemcheckbox").filter({ hasText: "shared" }).click();
   assert.equal(await ev(`a => a.options.sessionOptions().mode`), "talk", "locked session mode must not follow an additional skill");
   const badge = page.getByRole("button", { name: "Change activation policy for shared" });
-  assert.equal((await badge.textContent())?.trim(), "ask", "no override shows the file original (ask)");
-  await badge.click(); // ask (original, no override) -> always/yolo (differs: sent)
-  assert.equal((await badge.textContent())?.trim(), "always");
+  assert.equal((await badge.textContent())?.trim(), "Ask", "no override shows the file original (Ask)");
+  await badge.click(); // Ask (original, no override) -> Auto/yolo (differs: sent)
+  assert.equal((await badge.textContent())?.trim(), "Auto");
   await closeModeMenu();
   await page.waitForFunction(() => (window as any).modeSkillsUI.options.selectedSkills().includes("shared"));
   const upds = (await ev(`a => JSON.parse(JSON.stringify(a.commands))`)).filter((c: any) => c.type === "update_skills" && c.set.shared);

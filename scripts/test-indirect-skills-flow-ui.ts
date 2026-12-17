@@ -7,6 +7,8 @@
 // clicks, like a user. Run:
 //   PLAYWRIGHT_MODULE=… CHROMIUM_PATH=… bun scripts/test-indirect-skills-flow-ui.ts
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import solidPlugin from "../plugins/solid-plugin";
@@ -88,7 +90,7 @@ try {
   assert.equal(await ev(`a => a.options.selectedSkills().join(",")`), "build");
   await ev(`a => { a.commands.length = 0 }`);
   await openModeMenu();
-  await page.screenshot({ path: "/tmp/skills-flow-f1-open.png" });
+  await page.screenshot({ path: join(tmpdir(), "skills-flow-f1-open.png") });
   await ev(`a => a.options.applySessionSkills({
     build: { priority: 1, active: true, usable: "" },
     aiSkill: { priority: 9, active: true, byAI: true },
@@ -104,15 +106,15 @@ try {
   // on the file original (ask) and must omit the usable key.
   await openModeMenu();
   const badge = page.getByRole("button", { name: "Change activation policy for custom" });
-  assert.equal((await badge.textContent())?.trim(), "ask", "no override shows the file original (ask)");
+  assert.equal((await badge.textContent())?.trim(), "Ask", "no override shows the file original (Ask)");
   await badge.click();
-  await page.waitForFunction(() => document.querySelector('[aria-label^="Change activation policy for custom"]')?.textContent?.trim() === "always");
-  await page.screenshot({ path: "/tmp/skills-flow-badge-yolo.png" });
+  await page.waitForFunction(() => document.querySelector('[aria-label^="Change activation policy for custom"]')?.textContent?.trim() === "Auto");
+  await page.screenshot({ path: join(tmpdir(), "skills-flow-badge-yolo.png") });
   await badge.click();
-  await page.waitForFunction(() => document.querySelector('[aria-label^="Change activation policy for custom"]')?.textContent?.trim() === "hidden");
+  await page.waitForFunction(() => document.querySelector('[aria-label^="Change activation policy for custom"]')?.textContent?.trim() === "Manual");
   await badge.click();
-  await page.waitForFunction(() => document.querySelector('[aria-label^="Change activation policy for custom"]')?.textContent?.trim() === "ask");
-  await page.screenshot({ path: "/tmp/skills-flow-badge-ask.png" });
+  await page.waitForFunction(() => document.querySelector('[aria-label^="Change activation policy for custom"]')?.textContent?.trim() === "Ask");
+  await page.screenshot({ path: join(tmpdir(), "skills-flow-badge-ask.png") });
   await page.getByRole("menuitemcheckbox").filter({ hasText: "custom" }).click();
   await closeModeMenu();
   const edits = await updateSkills();
@@ -138,7 +140,7 @@ try {
   assert.equal(await ev(`a => JSON.stringify(a.options.selectedSkills())`), `["build"]`, "a fresh draft carries only the remembered mode skill");
   assert.equal(await ev(`a => JSON.stringify(a.options.skillUsables())`), `{}`, "a fresh draft carries no usable override");
   assert.equal(await ev(`a => a.options.approvalMode()`), "ask", "a fresh draft carries no approval mode");
-  await page.screenshot({ path: "/tmp/skills-flow-new-draft.png" });
+  await page.screenshot({ path: join(tmpdir(), "skills-flow-new-draft.png") });
 
   // --- /skills opens the picker locally; /mcp only toasts. Neither sends a
   // prompt to the daemon. ---
@@ -151,7 +153,7 @@ try {
   await page.locator('[role="menuitemcheckbox"]').first().waitFor({ state: "visible" });
   assert(await page.locator('[role="menuitemcheckbox"]').first().isVisible(), "/skills must open the Mode & Skills popup");
   assert(!(await commands()).some((c) => c.type === "prompt"), `/skills must not send a prompt, got ${JSON.stringify(await commands())}`);
-  await page.screenshot({ path: "/tmp/skills-flow-slash-skills.png" });
+  await page.screenshot({ path: join(tmpdir(), "skills-flow-slash-skills.png") });
   await closeModeMenu();
   await ev(`a => { a.commands.length = 0; a.notices.length = 0 }`);
   await composer.fill("/mcp");
@@ -161,15 +163,21 @@ try {
   assert((await ev(`a => a.notices.join("|")`)).includes("MCP"), "MCP must answer with a toast");
   assert.equal(await ev(`a => a.commands.length`), 0, `/mcp must send no command, got ${JSON.stringify(await commands())}`);
 
-  // --- Skill load errors render in the popup (amber box, relative path). ---
-  await ev(`a => a.setSkillErrors(["skill broken.js: boom"])`);
+  // --- Skill load errors render as a sleek 1-line clickable hairline strip (never raw stack dumps). ---
+  await ev(`a => { a.pluginsOpened.length = 0; a.setSkillErrors(["skill broken_demo.js: skills/broken_demo.js: at skills/broken_demo.js:5:1 SyntaxError: unexpected token"]); }`);
   await openModeMenu();
-  const status = page.locator('[role="status"]').filter({ hasText: "skill file" });
+  const status = page.locator('[role="status"]').filter({ hasText: "failed to load" });
   await status.waitFor();
-  assert((await status.textContent())?.includes("1 skill file failed to load"), `skill errors must headline the count, got ${JSON.stringify(await status.textContent())}`);
-  assert((await status.textContent())?.includes("broken.js"), `skill errors must name the file, got ${JSON.stringify(await status.textContent())}`);
-  await page.screenshot({ path: "/tmp/skills-flow-errors.png" });
-  await closeModeMenu();
+  const statusText = (await status.textContent()) ?? "";
+  assert(statusText.includes("1 skill failed to load"), `skill errors must headline the count, got ${JSON.stringify(statusText)}`);
+  assert(statusText.includes("Fix"), `skill errors strip must include Fix action, got ${JSON.stringify(statusText)}`);
+  assert(!statusText.includes("at skills/broken_demo.js:5:1"), `popover must never dump raw stack traces, got ${JSON.stringify(statusText)}`);
+  const tip = await status.locator("[data-rc-tip]").first().getAttribute("data-rc-tip");
+  assert(tip?.includes("broken_demo.js"), `full error summary must live in hover tooltip, got ${JSON.stringify(tip)}`);
+  await page.screenshot({ path: join(tmpdir(), "skills-flow-errors.png") });
+  await status.getByRole("button").click();
+  await page.waitForSelector('[role="dialog"][aria-label="Mode & skills"]', { state: "detached" });
+  assert.deepEqual(await ev(`a => JSON.parse(JSON.stringify(a.pluginsOpened))`), [{ tab: "skills" }], "clicking Fix must open PluginsView on the skills tab");
 
   assert.deepEqual(errors, [], `page errors: ${errors.join("; ")}`);
   console.log("PASS skills-flow-ui: F1 delta-only close preserves AI activation, badge ask→yolo→deny→ask omits usable, F2 clean draft from remembered mode skill, /skills + /mcp local, skillErrors box");

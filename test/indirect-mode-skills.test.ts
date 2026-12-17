@@ -337,9 +337,22 @@ describe("composer ToolbarContext (adaptive base selector & zero hardcoding)", (
   test("contains zero hardcoded base skill tables and supports adaptive 1 / 2-4 / 5+ base selector + SkillIcon", () => {
     expect(src).not.toContain("BUILTIN_SKILL_LABELS");
     expect(src).not.toContain("MODE_SKILL_NAMES");
+    expect(src).toContain("ui-segmented rc-mode-segmented");
     expect(src).toContain("data-base-skill-grid");
+    expect(src).toContain("Conversation");
     expect(src).toContain("<SkillIcon");
     expect(src).toContain('tab: "skills"');
+  });
+
+  test("omits clunky Done button, uses human activation labels, and keeps skill load errors to a 1-line Fix strip", () => {
+    expect(src).not.toMatch(/>\s*Done\s*</);
+    expect(src).toContain('if (usable === "yolo") return "Auto";');
+    expect(src).toContain('if (usable === "deny") return "Manual";');
+    expect(src).toContain('if (usable === "ask") return "Ask";');
+    expect(src).not.toContain('return "hidden"');
+    expect(src).toContain("1 skill failed to load");
+    expect(src).toContain("<span>Fix</span>");
+    expect(src).not.toContain("skill file failed to load");
   });
 });
 
