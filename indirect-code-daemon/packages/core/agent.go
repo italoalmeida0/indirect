@@ -44,7 +44,8 @@ var SummaryGateNudge = "<system-warn>Automated system notice (not from the user)
 // (never a user bubble), so it must stay in sync with
 // web/src/indirect-code/live.ts.
 const (
-	summaryToolName = "summary"
+	summaryToolName     = "summary"
+	messageUserToolName = "message_user"
 
 	// SummaryGateBlockPrefix opens the tool error returned while the summary
 	// gate holds every other tool.
@@ -616,6 +617,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 	summaryNotices := 0
 	completionNudges := 0
 	completedInTurn := false
+	lastBatchHadMessageUser := false
 	preparationAttempt := 0
 	lastSummaryAt := time.Now()
 	toolsSinceSummary := 0
@@ -909,19 +911,29 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			}
 
 			hadSummary := false
+			hadMessageUser := false
 			for _, content := range toolMsg.Content {
 				if res, ok := content.(provider.ToolResultBlock); ok {
+					isSummaryRes := false
 					for _, c := range assistantMsg.Content {
-						if tc, ok := c.(provider.ToolCallBlock); ok && tc.ID == res.CallID && tc.Name == summaryToolName && !res.IsError {
-							hadSummary = true
-							break
+						if tc, ok := c.(provider.ToolCallBlock); ok && tc.ID == res.CallID && !res.IsError {
+							if tc.Name == summaryToolName {
+								hadSummary = true
+								isSummaryRes = true
+								break
+							}
+							if tc.Name == messageUserToolName {
+								hadMessageUser = true
+								break
+							}
 						}
 					}
-					if !hadSummary {
+					if !isSummaryRes {
 						toolsSinceSummary++
 					}
 				}
 			}
+			lastBatchHadMessageUser = hadMessageUser
 			if hadSummary {
 				toolsSinceSummary = 0
 				lastSummaryAt = time.Now()
@@ -958,7 +970,11 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		// append a hidden user nudge and ask the model again, so the
 		// turn only completes on real output. Capped per turn; cancelled
 		// and aborted turns still end immediately.
-		if !hasText && !completedInTurn && nudges < maxContinueNudges {
+		// Exception: when CompletionTool is empty (e.g. a subagent) and the
+		// immediately preceding tool batch delivered a message_user reply, an
+		// empty terminal stop is a clean finish rather than an accidental drop.
+		answeredViaMessageTool := a.CompletionTool == "" && lastBatchHadMessageUser
+		if !hasText && !completedInTurn && !answeredViaMessageTool && nudges < maxContinueNudges {
 			nudges++
 			a.appendNudge(ContinueNudgeText, sink)
 			continue

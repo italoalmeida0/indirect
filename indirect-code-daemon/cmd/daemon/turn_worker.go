@@ -426,20 +426,26 @@ func (w *turnBridge) run() error {
 	widgetEditTool := &tools.WidgetEditTool{Store: widgetStore}
 	finishTool := &tools.FinishEntireRequestTool{Mode: determineFinishMode(w.snap), OnFinish: func() error { return nil }, IncompleteCheck: w.finishBlockWarning}
 	summaryTool := &tools.SummaryTool{}
+	messageUserTool := &tools.MessageUserTool{
+		Recipient: messageUserRecipient(w.snap.sessionKind),
+		OnSend:    w.onMessageUser,
+	}
 	useSkillTool := &tools.UseSkillTool{Host: w}
 	sessionHistoryTool := &tools.SessionHistoryTool{Source: w.sessionHistorySnapshot}
 	exploreTool := &tools.ExploreTool{
-		Client:         w.newSubagentClient(w.modelInfo),
-		Model:          w.modelToUse,
-		CWD:            w.sessionCWD,
-		Sandbox:        sb,
-		BrainDir:       brainDir,
-		Reasoning:      w.snap.options.Effort,
-		MaxTokens:      maxOutputTokens(w.modelInfo),
-		SessionID:      w.env.actorID,
-		SessionHistory: sessionHistoryTool,
-		OnUsage:        w.onSubagentUsage,
-		BeforeSubTool:  w.checkExploreSubTool,
+		Client:               w.newSubagentClient(w.modelInfo),
+		Model:                w.modelToUse,
+		CWD:                  w.sessionCWD,
+		Sandbox:              sb,
+		BrainDir:             brainDir,
+		Reasoning:            w.snap.options.Effort,
+		MaxTokens:            maxOutputTokens(w.modelInfo),
+		ContextWindow:        w.modelInfo.ContextWindow,
+		AutoCompactThreshold: w.cfg.Settings.AutoCompactThreshold,
+		SessionID:            w.env.actorID,
+		SessionHistory:       sessionHistoryTool,
+		OnUsage:              w.onSubagentUsage,
+		BeforeSubTool:        w.checkExploreSubTool,
 	}
 	w.exploreTool = exploreTool
 	invokeSubagentTool := &tools.InvokeSubagentTool{Host: w.env.subagents, SessionID: w.env.actorID}
@@ -451,7 +457,7 @@ func (w *turnBridge) run() error {
 	readBoardTool := &tools.ReadBoardTool{Host: w.env.swarms, SessionID: w.env.actorID}
 	swarmWaitTool := &tools.SwarmWaitTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
 	swarmPlanTool := &tools.SwarmPlanTool{Host: w.env.swarms, SessionID: w.env.actorID}
-	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)...)
+	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)...)
 
 	if w.env.store != nil {
 		header, err := w.env.store.readWALHeader(w.env.actorID)
@@ -767,12 +773,6 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	w.modelToUse = w.modelInfo.ID
 	w.agent.Client, w.agent.Model, w.agent.Reasoning = w.client, w.modelToUse, rf.options.Effort
 	w.agent.MaxTokens = maxOutputTokens(w.modelInfo)
-	if w.exploreTool != nil {
-		w.exploreTool.Client = w.newSubagentClient(requestModel)
-		w.exploreTool.Model = w.modelToUse
-		w.exploreTool.Reasoning = rf.options.Effort
-		w.exploreTool.MaxTokens = maxOutputTokens(w.modelInfo)
-	}
 	var liveCfg *DaemonConfig
 	if w.env.cfg != nil {
 		liveCfg = w.env.cfg.load()
@@ -782,6 +782,14 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		cfg = *liveCfg
 	} else {
 		cfg = w.cfg
+	}
+	if w.exploreTool != nil {
+		w.exploreTool.Client = w.newSubagentClient(requestModel)
+		w.exploreTool.Model = w.modelToUse
+		w.exploreTool.Reasoning = rf.options.Effort
+		w.exploreTool.MaxTokens = maxOutputTokens(w.modelInfo)
+		w.exploreTool.ContextWindow = w.modelInfo.ContextWindow
+		w.exploreTool.AutoCompactThreshold = cfg.Settings.AutoCompactThreshold
 	}
 	brainDir := w.brainDir
 	if w.env.brainDir != nil {
@@ -2069,6 +2077,20 @@ func (w *turnBridge) runManualCompact(progress func(string)) error {
 	keepBudget := min(core.CompactionKeepRecentTokens, max(1, unfoldedTokens*45/100))
 	_, err := w.agent.CompactToTokenBudget(w.ctx, keepBudget, progress)
 	return err
+}
+
+func messageUserRecipient(sessionKind string) string {
+	if sessionKind == SessionKindSubagent {
+		return "parent"
+	}
+	return "user"
+}
+
+func (w *turnBridge) onMessageUser(ctx context.Context, message string) error {
+	if w.snap.sessionKind == SessionKindSubagent && w.env.subagents != nil {
+		return w.env.subagents.SendChildMessageToParent(ctx, w.env.actorID, message)
+	}
+	return nil
 }
 
 func (w *turnBridge) onSubagentUsage(delta provider.Usage) {

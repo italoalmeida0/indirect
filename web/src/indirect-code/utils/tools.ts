@@ -35,6 +35,7 @@ export const DAEMON_BUILTIN_TOOLS = [
   "widget_read",
   "widget_edit",
   "summary",
+  "message_user",
   "finish_entire_request",
   "session_history",
   "explore",

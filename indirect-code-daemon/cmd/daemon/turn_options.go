@@ -388,7 +388,10 @@ func projectContextSection(cwd string, rules ...tools.PermissionRule) string {
 // completionToolName is the single turn-ending tool in every workspace mode.
 // Plan mode uses the very same name: only the tool description changes with
 // the mode, so the model never has to pick between near-synonymous tools.
-const completionToolName = "finish_entire_request"
+const (
+	completionToolName  = "finish_entire_request"
+	messageUserToolName = "message_user"
+)
 
 func modeCompletionTool(mode string) string {
 	switch canonicalSessionMode(mode) {
@@ -418,19 +421,19 @@ var modeExclusive = map[string][]string{
 		"read", "write", "edit", "bash", "exec_script", "glob", "search", "inspect", "explore",
 		"invoke_subagent", "send_message", "await_subagents", "manage_subagents",
 		"swarm", "post_message", "read_board", "swarm_wait", "swarm_plan",
-		"summary", "bg_await", "bg_check", "bg_cancel", completionToolName,
+		"summary", messageUserToolName, "bg_await", "bg_check", "bg_cancel", completionToolName,
 	},
 	"talk": {},
 }
 
 // modeAutoTools are always present in the model-facing registry of a mode
-// (summary/completion are the agentic mode's own machinery; use_skill is
-// the skill loader and exists everywhere).
+// (summary/message_user/completion are the agentic mode's own machinery;
+// use_skill is the skill loader and exists everywhere).
 func modeAutoTools(mode string) []string {
 	mode = canonicalSessionMode(mode)
 	out := []string{"use_skill"}
 	if mode == "agentic" {
-		out = append(out, "summary", completionToolName)
+		out = append(out, "summary", messageUserToolName, completionToolName)
 	}
 	return out
 }

@@ -21,6 +21,7 @@ const SWARM_ACTION_LABELS: Record<string, string> = {
   model: "Switched model",
   kill: "Removed worker",
   channel: "Updated channel",
+  transcript: "Read transcript",
 };
 
 export function ToolSwarmBodies(props: ToolPartProps) {
@@ -154,7 +155,13 @@ export function ToolSwarmBodies(props: ToolPartProps) {
               </Show>
 
               <Show when={!view().error && view().summary && !view().brief}>
-                <div class="px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap line-clamp-4 [overflow-wrap:anywhere] break-words">
+                <div
+                  class={
+                    view().action === "transcript"
+                      ? "px-3 py-2 bg-surface text-2xs font-mono leading-relaxed text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
+                      : "px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap line-clamp-4 [overflow-wrap:anywhere] break-words"
+                  }
+                >
                   {view().summary}
                 </div>
               </Show>

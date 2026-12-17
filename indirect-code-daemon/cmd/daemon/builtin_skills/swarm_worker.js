@@ -39,7 +39,7 @@ export default {
 - You may \`kill\` or switch \`model\` only for helpers you added (plus switch your own model if needed). Integrate and verify helper outputs, then \`kill\` your helpers BEFORE you finish — killing you does not kill your helpers.
 
 ### Zero-Token Parking (\`swarm_wait\`)
-- Do NOT look for \`summary\`, \`finish_entire_request\`, or \`question\` tools — they are disabled for swarm workers.
+- Do NOT look for \`summary\`, \`finish_entire_request\`, \`message_user\`, or \`question\` tools — they are disabled for swarm workers (use \`post_message\` on the board instead).
 - When you have finished your current action, call \`post_message\` and \`swarm_wait({ since: <highest_seq_you_actually_read>, mentions_only: true })\` in the SAME turn. The runtime automatically advances your wait cursor past your own post and sleeps at zero token cost until an eligible message wakes you.
 - Pass the highest \`#seq\` you have ACTUALLY read as \`since\` — never pass the raw board head. Never poll \`read_board\` in a loop.
 `,

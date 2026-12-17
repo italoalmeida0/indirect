@@ -187,7 +187,7 @@ func (a *swarmActor) diagnoseStallLocked() stallDiagnosis {
 			if tm := a.state.Members[target]; tm != nil && tm.LastErrorKind == "quota" {
 				reason = "quota/rate-limit error (switch model via swarm{action:\"model\"})"
 			} else if tm := a.state.Members[target]; tm != nil && tm.LastError != "" {
-				reason = "error: " + truncateRunes(tm.LastError, 120)
+				reason = "error: " + strings.TrimSpace(tm.LastError)
 			}
 			return stallDiagnosis{
 				key:    fmt.Sprintf("escalate:%s:%d", target, p.Seq),

@@ -219,7 +219,7 @@ func TestSubagentsSkillGatingAndModes(t *testing.T) {
 	defer swapSkillRegistry(prev)
 	swapSkillRegistry(&skillStore{list: builtins})
 
-	// 1. Default build session: subagents is discoverable (usable: "ask"), tools NOT granted yet.
+	// 1. Default build session: subagents is discoverable and auto-activatable (usable: "yolo"), tools NOT granted yet.
 	buildSel := map[string]skills.SessionSkill{"build": {Priority: 1, Active: true}}
 	effBefore, err := skillRegistry().resolveSession(buildSel, "agentic")
 	if err != nil {
@@ -227,6 +227,9 @@ func TestSubagentsSkillGatingAndModes(t *testing.T) {
 	}
 	if !effBefore.Listed["subagents"] {
 		t.Fatalf("expected 'subagents' listed in build mode: %+v", effBefore.Listed)
+	}
+	if verdict, reason := useSkillUsableGateForSessionWithStore(builtins, buildSel, "agentic", SessionKindMain, json.RawMessage(`{"name":"subagents"}`)); verdict != "approve" {
+		t.Fatalf("expected subagents to auto-activate (approve), got verdict=%q reason=%q", verdict, reason)
 	}
 	for _, hidden := range []string{"subagent_general", "subagent_explore"} {
 		if effBefore.Listed[hidden] {

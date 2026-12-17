@@ -46,6 +46,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const widgetLints = count("widget_lint");
   const widgetInspects = count("widget_read", "widget_list");
   const summaries = count("summary");
+  const userMessages = count("message_user");
   const finishes = count("finish_entire_request");
   const historyLookups = count("session_history");
   const explorations = count("explore");
@@ -79,6 +80,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
     widgetLints +
     widgetInspects +
     summaries +
+    userMessages +
     finishes +
     historyLookups +
     explorations +
@@ -116,6 +118,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   if (widgetLints > 0) parts.push(`Linted ${plural(widgetLints, "widget")}`);
   if (widgetInspects > 0) parts.push(`Inspected ${plural(widgetInspects, "widget")}`);
   if (summaries > 0) parts.push(`Recorded ${plural(summaries, "summary", "summaries")}`);
+  if (userMessages > 0) parts.push(`Sent ${plural(userMessages, "message")}`);
   if (finishes > 0) parts.push("Completed response");
   if (historyLookups > 0) parts.push(`Checked history${historyLookups > 1 ? ` (${historyLookups})` : ""}`);
   if (explorations > 0) parts.push(`Investigated ${plural(explorations, "area")}`);

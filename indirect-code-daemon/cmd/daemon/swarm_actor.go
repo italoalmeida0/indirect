@@ -200,6 +200,21 @@ type swarmChannelOpMsg struct {
 	Reply        chan swarmCmdResult
 }
 
+type swarmLookupMemberMsg struct {
+	CallerConvID string
+	Name         string
+	Reply        chan swarmLookupMemberOutcome
+}
+
+type swarmLookupMemberOutcome struct {
+	Err            string
+	Name           string
+	Role           string
+	ConversationID string
+	RunState       string
+	Killed         bool
+}
+
 type swarmKillReqMsg struct {
 	CallerConvID string
 	FromClient   bool
@@ -484,6 +499,8 @@ func (a *swarmActor) handle(env Envelope) {
 		m.Reply <- a.onPlanUpdate(m)
 	case swarmChannelOpMsg:
 		m.Reply <- a.onChannelOp(m)
+	case swarmLookupMemberMsg:
+		m.Reply <- a.onLookupMember(m)
 	case swarmKillReqMsg:
 		m.Reply <- a.onKillReq(m)
 	case swarmModelSwitchReqMsg:
@@ -2307,13 +2324,42 @@ func (a *swarmActor) buildPinnedPrefixLocked(startIdx int) []SwarmBoardMessage {
 	sort.Ints(idxs)
 	out := make([]SwarmBoardMessage, 0, len(idxs))
 	for _, idx := range idxs {
-		cp := cloneSwarmBoardMessage(prefix[idx])
-		if !(cp.Agent == swarmRoleMonitor && strings.Contains(strings.ToLower(cp.Text), "[stall]")) {
-			cp.Text = truncateRunes(cp.Text, swarmPinnedTextCap)
-		}
-		out = append(out, cp)
+		out = append(out, cloneSwarmBoardMessage(prefix[idx]))
 	}
 	return out
+}
+
+func (a *swarmActor) onLookupMember(m swarmLookupMemberMsg) swarmLookupMemberOutcome {
+	caller := a.memberByConvIDLocked(m.CallerConvID)
+	if caller == nil || caller.Killed {
+		return swarmLookupMemberOutcome{Err: "caller is not an active member of this swarm"}
+	}
+	name := strings.TrimSpace(m.Name)
+	if name == "" {
+		return swarmLookupMemberOutcome{Err: "name is required for action='transcript'"}
+	}
+	target := a.state.Members[name]
+	if target == nil {
+		for _, mem := range a.state.Members {
+			if mem != nil && strings.EqualFold(mem.Name, name) {
+				target = mem
+				break
+			}
+		}
+	}
+	if target == nil {
+		return swarmLookupMemberOutcome{Err: fmt.Sprintf("swarm member %q not found", name)}
+	}
+	if target.Role == swarmRoleCoordinator && caller.Role != swarmRoleCoordinator {
+		return swarmLookupMemberOutcome{Err: "only the coordinator can read the coordinator transcript"}
+	}
+	return swarmLookupMemberOutcome{
+		Name:           target.Name,
+		Role:           target.Role,
+		ConversationID: target.ConversationID,
+		RunState:       target.RunState,
+		Killed:         target.Killed,
+	}
 }
 
 func (a *swarmActor) buildBoardPageLocked(beforeSeq, since, fromSeq, limit int) swarmBoardPageResult {

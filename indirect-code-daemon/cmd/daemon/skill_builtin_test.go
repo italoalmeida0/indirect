@@ -161,7 +161,7 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		}
 	}
 	sub := list["subagents"]
-	if sub.Base || sub.Mode != "agentic" || sub.Usable != "ask" || sub.DisplayName != "Subagents" || sub.Icon != "lucide:git-fork" || !containsStr(sub.Provides, "subagents") {
+	if sub.Base || sub.Mode != "agentic" || sub.Usable != "yolo" || sub.DisplayName != "Subagents" || sub.Icon != "lucide:git-fork" || !containsStr(sub.Provides, "subagents") {
 		t.Fatalf("subagents builtin drifted: %+v", sub)
 	}
 	for _, toolName := range []string{"invoke_subagent", "send_message", "await_subagents", "manage_subagents"} {

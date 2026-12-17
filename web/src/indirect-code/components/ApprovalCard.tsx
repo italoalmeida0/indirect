@@ -110,6 +110,7 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   send_message: "Message subagent",
   await_subagents: "Await subagents",
   manage_subagents: "Manage subagents",
+  message_user: "Message user",
   call_mcp_tool: "MCP tool",
   list_resources: "MCP resources",
   read_resource: "MCP resource",

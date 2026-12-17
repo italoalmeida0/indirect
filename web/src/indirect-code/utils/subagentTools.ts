@@ -393,6 +393,21 @@ export function parseManageSubagentsView(
       ? a.session_ids
       : [];
   const sessionIds = rawIds.map((v) => String(v || "").trim()).filter(Boolean);
+  for (const single of [a?.sessionId, a?.session_id]) {
+    const trimmed = String(single || "").trim();
+    if (trimmed && !sessionIds.includes(trimmed)) {
+      sessionIds.push(trimmed);
+    }
+  }
+  if (sessionIds.length === 0 && Array.isArray(d?.subagents)) {
+    for (const item of d.subagents) {
+      const rec = asRecord(item);
+      const id = pickString(rec?.sessionId, rec?.session_id);
+      if (id && !sessionIds.includes(id)) {
+        sessionIds.push(id);
+      }
+    }
+  }
   const matched =
     sessionIds.length > 0
       ? allSubagents.filter((s) => sessionIds.includes(s.sessionId))

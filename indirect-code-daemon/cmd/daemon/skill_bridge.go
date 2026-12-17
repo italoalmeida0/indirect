@@ -118,6 +118,9 @@ func hardDeniedToolReason(
 		case "question", "summary", completionToolName:
 			return fmt.Sprintf("tool %q is disabled for subagents", toolName)
 		}
+		if sessionKind == SessionKindSwarmWorker && toolName == messageUserToolName {
+			return fmt.Sprintf("tool %q is disabled for swarm workers (use post_message instead)", toolName)
+		}
 		if toolName == "invoke_subagent" && depth >= maxSubagentDepth {
 			return fmt.Sprintf("subagent depth limit reached (max depth %d)", maxSubagentDepth)
 		}

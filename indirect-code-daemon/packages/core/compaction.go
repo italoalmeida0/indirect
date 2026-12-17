@@ -755,7 +755,7 @@ func serializeConversationWithBudgetAndDigests(msgs []provider.Message, digests 
 					sb.WriteString(b.Name)
 					sb.WriteString(" ")
 					argBudget := argsMaxBytes
-					if b.Name == summaryToolName {
+					if b.Name == summaryToolName || b.Name == messageUserToolName {
 						argBudget = blockMaxBytes
 					}
 					sb.WriteString(truncateHeadTail(string(b.Arguments), argBudget))

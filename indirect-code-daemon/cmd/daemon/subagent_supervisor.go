@@ -19,42 +19,46 @@ import (
 )
 
 const (
-	maxSubagentDepth         = 2
-	subagentMaxRecentSteps   = 5
-	subagentSummaryMaxRunes  = 4000
-	subagentOutboxRetryEvery = 2 * time.Second
-	subagentHeartbeatEvery   = 5 * time.Second
-	subagentCompactionMaxOld = 10
+	maxSubagentDepth               = 2
+	subagentMaxRecentSteps         = 5
+	subagentCompactionSummaryRunes = 800
+	subagentCompactionErrorRunes   = 400
+	subagentOutboxRetryEvery       = 2 * time.Second
+	subagentHeartbeatEvery         = 5 * time.Second
+	subagentCompactionMaxOld       = 10
 )
 
-// subagentOutboxEntry is a durable completion notice queued for a parent session
-// under <root>/brain/<parentID>/subagent_outbox.json until acknowledged.
+// subagentOutboxEntry is a durable completion or mid-turn message notice queued
+// for a parent session under <root>/brain/<parentID>/subagent_outbox.json until acknowledged.
 type subagentOutboxEntry struct {
-	ID              string `json:"id"`
-	ChildSessionID  string `json:"childSessionId"`
-	ParentSessionID string `json:"parentSessionId"`
-	Role            string `json:"role"`
-	Agent           string `json:"agent"`
-	WorkspaceMode   string `json:"workspaceMode,omitempty"`
-	WorkspacePath   string `json:"workspacePath,omitempty"`
-	Status          string `json:"status"` // "done" | "error" | "cancelled"
-	Summary         string `json:"summary,omitempty"`
-	Error           string `json:"error,omitempty"`
-	CreatedAt       int64  `json:"createdAt"`
-	Attempts        int    `json:"attempts,omitempty"`
+	ID               string `json:"id"`
+	Kind             string `json:"kind,omitempty"` // "" | "result" | "message"
+	ChildSessionID   string `json:"childSessionId"`
+	ParentSessionID  string `json:"parentSessionId"`
+	Role             string `json:"role"`
+	Agent            string `json:"agent"`
+	WorkspaceMode    string `json:"workspaceMode,omitempty"`
+	WorkspacePath    string `json:"workspacePath,omitempty"`
+	Status           string `json:"status"` // "running" | "done" | "error" | "cancelled"
+	Summary          string `json:"summary,omitempty"`
+	Error            string `json:"error,omitempty"`
+	AlreadyDelivered bool   `json:"alreadyDelivered,omitempty"`
+	CreatedAt        int64  `json:"createdAt"`
+	Attempts         int    `json:"attempts,omitempty"`
 }
 
 // subagentRecord is the supervisor-owned mutable entry for one child session.
 type subagentRecord struct {
-	info           SubagentInfo
-	sourceCWD      string
-	agentProfile   string
-	forceReadOnly  bool
-	killed         bool
-	pendingSummary string
-	suppressNotice bool
-	quiesceGen     int
-	quiesceStop    chan struct{}
+	info               SubagentInfo
+	sourceCWD          string
+	agentProfile       string
+	forceReadOnly      bool
+	killed             bool
+	pendingSummary     string
+	sentMessagesInTurn []string
+	suppressNotice     bool
+	quiesceGen         int
+	quiesceStop        chan struct{}
 }
 
 // subagentReadSnapshot is an immutable projection published atomically for
@@ -109,6 +113,12 @@ type subagentTurnFinishMsg struct {
 	SuppressNotice bool
 }
 
+type subagentChildMessageMsg struct {
+	ChildID string
+	Message string
+	Reply   chan error
+}
+
 type subagentQuiesceResultMsg struct {
 	ChildID      string
 	Gen          int
@@ -134,6 +144,10 @@ type subagentKillMeta struct {
 type subagentOutboxAckMsg struct {
 	ParentID string
 	NoticeID string
+}
+
+type subagentOutboxDrainDoneMsg struct {
+	ParentID string
 }
 
 type subagentParentStoppingMsg struct {
@@ -191,7 +205,9 @@ type subagentSupervisor struct {
 
 	// Actor-owned state (only accessed on run() goroutine).
 	children        map[string]*subagentRecord
-	outbox          map[string][]*subagentOutboxEntry // parentID -> pending entries
+	outbox          map[string][]*subagentOutboxEntry // parentID -> pending entries (FIFO)
+	outboxDraining  map[string]bool                   // parentID -> single sequential drainer active
+	outboxDirty     map[string]bool                   // parentID -> new entries queued while draining
 	stoppingParents map[string]bool
 	awaiters        map[chan struct{}]*subagentAwaiter
 
@@ -210,6 +226,8 @@ func newSubagentSupervisor(dataDir string, cfg *configCell, sessions *sessionSup
 		done:            make(chan struct{}),
 		children:        map[string]*subagentRecord{},
 		outbox:          map[string][]*subagentOutboxEntry{},
+		outboxDraining:  map[string]bool{},
+		outboxDirty:     map[string]bool{},
 		stoppingParents: map[string]bool{},
 		awaiters:        map[chan struct{}]*subagentAwaiter{},
 	}
@@ -442,6 +460,7 @@ func (s *subagentSupervisor) handle(env Envelope) {
 		rec.info.FinishedAt = 0
 		rec.info.Error = ""
 		rec.info.UpdatedAt = time.Now().UnixMilli()
+		rec.sentMessagesInTurn = nil
 		rec.suppressNotice = false
 		s.publishSnapshot()
 		s.emitSubagentEvent("subagent_update", rec.info)
@@ -511,6 +530,49 @@ func (s *subagentSupervisor) handle(env Envelope) {
 	case subagentTurnFinishMsg:
 		s.onTurnFinish(m)
 
+	case subagentChildMessageMsg:
+		rec := s.children[m.ChildID]
+		if rec == nil {
+			m.Reply <- nil
+			return
+		}
+		if rec.killed {
+			m.Reply <- fmt.Errorf("subagent has been killed")
+			return
+		}
+		msg := strings.TrimSpace(m.Message)
+		if msg == "" {
+			m.Reply <- nil
+			return
+		}
+		parentID := rec.info.ParentSessionID
+		if parentID == "" || s.stoppingParents[parentID] || (s.sessions != nil && s.sessions.isDeleted(parentID)) {
+			m.Reply <- nil
+			return
+		}
+		now := time.Now().UnixMilli()
+		rec.sentMessagesInTurn = append(rec.sentMessagesInTurn, msg)
+		rec.info.UpdatedAt = now
+		entry := &subagentOutboxEntry{
+			ID:              "sam_" + randomID8() + randomID8(),
+			Kind:            "message",
+			ChildSessionID:  rec.info.SessionID,
+			ParentSessionID: parentID,
+			Role:            rec.info.Role,
+			Agent:           rec.info.Agent,
+			WorkspaceMode:   rec.info.WorkspaceMode,
+			WorkspacePath:   rec.info.WorkspacePath,
+			Status:          rec.info.Status,
+			Summary:         msg,
+			CreatedAt:       now,
+		}
+		s.outbox[parentID] = append(s.outbox[parentID], entry)
+		s.persistOutbox(parentID)
+		s.publishSnapshot()
+		s.emitSubagentEvent("subagent_update", rec.info)
+		s.kickOutboxDrainLocked(parentID)
+		m.Reply <- nil
+
 	case subagentQuiesceResultMsg:
 		s.onQuiesceResult(m)
 
@@ -546,7 +608,7 @@ func (s *subagentSupervisor) handle(env Envelope) {
 			}
 			r.info.UpdatedAt = now
 			if isTarget && !m.SuppressNotice {
-				s.enqueueOutbox(r)
+				s.enqueueOutbox(r, false)
 			}
 			s.emitSubagentEvent("subagent_finished", r.info)
 		}
@@ -574,9 +636,18 @@ func (s *subagentSupervisor) handle(env Envelope) {
 		}
 		s.persistOutbox(m.ParentID)
 
+	case subagentOutboxDrainDoneMsg:
+		delete(s.outboxDraining, m.ParentID)
+		dirty := s.outboxDirty[m.ParentID]
+		delete(s.outboxDirty, m.ParentID)
+		if dirty && len(s.outbox[m.ParentID]) > 0 && !s.stoppingParents[m.ParentID] {
+			s.kickOutboxDrainLocked(m.ParentID)
+		}
+
 	case subagentParentStoppingMsg:
 		s.stoppingParents[m.ParentID] = true
 		delete(s.outbox, m.ParentID)
+		delete(s.outboxDirty, m.ParentID)
 		s.persistOutbox(m.ParentID)
 		// BFS all descendants (direct children + grandchildren).
 		var out []subagentKillMeta
@@ -590,6 +661,7 @@ func (s *subagentSupervisor) handle(env Envelope) {
 					visited[cid] = true
 					s.stoppingParents[cid] = true
 					delete(s.outbox, cid)
+					delete(s.outboxDirty, cid)
 					s.persistOutbox(cid)
 					stopQuiesceWatcher(rec)
 					rec.quiesceGen++
@@ -629,6 +701,7 @@ func (s *subagentSupervisor) handle(env Envelope) {
 		}
 		delete(s.stoppingParents, m.ChildID)
 		delete(s.outbox, m.ChildID)
+		delete(s.outboxDirty, m.ChildID)
 		s.publishSnapshot()
 		s.pingSessions()
 		s.checkAwaiters()
@@ -861,14 +934,22 @@ func (s *subagentSupervisor) watchChildBgQuiescence(childID string, gen int, sto
 
 func (s *subagentSupervisor) finalizeChild(rec *subagentRecord, status, summary, errMsg string, suppressNotice bool) {
 	now := time.Now().UnixMilli()
+	trimmedSummary := strings.TrimSpace(summary)
+	alreadyDelivered := false
+	if trimmedSummary != "" && len(rec.sentMessagesInTurn) > 0 {
+		lastSent := rec.sentMessagesInTurn[len(rec.sentMessagesInTurn)-1]
+		joinedSent := strings.Join(rec.sentMessagesInTurn, "\n\n")
+		alreadyDelivered = trimmedSummary == lastSent || trimmedSummary == joinedSent
+	}
 	rec.info.Status = status
 	rec.info.CurrentTool = ""
 	rec.info.HasPendingApproval = false
-	rec.info.Summary = truncateRunes(strings.TrimSpace(summary), subagentSummaryMaxRunes)
+	rec.info.Summary = trimmedSummary
 	rec.info.Error = strings.TrimSpace(errMsg)
 	rec.info.UpdatedAt = now
 	rec.info.FinishedAt = now
 	rec.pendingSummary = ""
+	rec.sentMessagesInTurn = nil
 
 	s.publishSnapshot()
 	s.emitSubagentEvent("subagent_finished", rec.info)
@@ -876,7 +957,7 @@ func (s *subagentSupervisor) finalizeChild(rec *subagentRecord, status, summary,
 	s.checkAwaiters()
 
 	if !suppressNotice && !s.stoppingParents[rec.info.ParentSessionID] {
-		s.enqueueOutbox(rec)
+		s.enqueueOutbox(rec, alreadyDelivered)
 	}
 
 	// If parent itself is a waiting depth-1 subagent, recheck its quiescence.
@@ -885,7 +966,7 @@ func (s *subagentSupervisor) finalizeChild(rec *subagentRecord, status, summary,
 	}
 }
 
-func (s *subagentSupervisor) enqueueOutbox(rec *subagentRecord) {
+func (s *subagentSupervisor) enqueueOutbox(rec *subagentRecord, alreadyDelivered bool) {
 	if rec == nil || rec.info.ParentSessionID == "" {
 		return
 	}
@@ -894,43 +975,87 @@ func (s *subagentSupervisor) enqueueOutbox(rec *subagentRecord) {
 		return
 	}
 	entry := &subagentOutboxEntry{
-		ID:              "san_" + randomID8() + randomID8(),
-		ChildSessionID:  rec.info.SessionID,
-		ParentSessionID: parentID,
-		Role:            rec.info.Role,
-		Agent:           rec.info.Agent,
-		WorkspaceMode:   rec.info.WorkspaceMode,
-		WorkspacePath:   rec.info.WorkspacePath,
-		Status:          rec.info.Status,
-		Summary:         rec.info.Summary,
-		Error:           rec.info.Error,
-		CreatedAt:       time.Now().UnixMilli(),
+		ID:               "san_" + randomID8() + randomID8(),
+		Kind:             "result",
+		ChildSessionID:   rec.info.SessionID,
+		ParentSessionID:  parentID,
+		Role:             rec.info.Role,
+		Agent:            rec.info.Agent,
+		WorkspaceMode:    rec.info.WorkspaceMode,
+		WorkspacePath:    rec.info.WorkspacePath,
+		Status:           rec.info.Status,
+		Summary:          rec.info.Summary,
+		Error:            rec.info.Error,
+		AlreadyDelivered: alreadyDelivered,
+		CreatedAt:        time.Now().UnixMilli(),
 	}
 	s.outbox[parentID] = append(s.outbox[parentID], entry)
 	s.persistOutbox(parentID)
-	cp := *entry
-	go s.deliverOutboxEntry(cp)
+	s.kickOutboxDrainLocked(parentID)
 }
 
 func (s *subagentSupervisor) flushAllOutboxes() {
 	for parentID, list := range s.outbox {
 		if s.stoppingParents[parentID] || (s.sessions != nil && s.sessions.isDeleted(parentID)) {
 			delete(s.outbox, parentID)
+			delete(s.outboxDirty, parentID)
 			s.persistOutbox(parentID)
+			continue
+		}
+		if len(list) == 0 {
 			continue
 		}
 		for _, e := range list {
 			e.Attempts++
-			cp := *e
-			go s.deliverOutboxEntry(cp)
 		}
+		s.kickOutboxDrainLocked(parentID)
 	}
 }
 
-func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry) {
+// kickOutboxDrainLocked ensures at most one sequential drainer goroutine runs
+// per parentID so <subagent_message> and <subagent_result> notices always reach
+// the parent sessionActor's FIFO inbox in strict enqueue order.
+func (s *subagentSupervisor) kickOutboxDrainLocked(parentID string) {
+	list := s.outbox[parentID]
+	if len(list) == 0 || s.stoppingParents[parentID] {
+		return
+	}
+	if s.outboxDraining[parentID] {
+		s.outboxDirty[parentID] = true
+		return
+	}
+	s.outboxDraining[parentID] = true
+	batch := make([]subagentOutboxEntry, len(list))
+	for i, e := range list {
+		batch[i] = *e
+	}
+	go func(pid string, items []subagentOutboxEntry) {
+		defer func() {
+			select {
+			case s.inbox <- Envelope{Payload: subagentOutboxDrainDoneMsg{ParentID: pid}}:
+			case <-s.done:
+			}
+		}()
+		for _, item := range items {
+			select {
+			case <-s.done:
+				return
+			default:
+			}
+			if !s.deliverOutboxEntry(item) {
+				// Preserve strict FIFO ordering: stop draining this parent
+				// batch on transient delivery failure and let the retry ticker
+				// re-attempt from the undelivered head entry.
+				return
+			}
+		}
+	}(parentID, batch)
+}
+
+func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry) bool {
 	if s.sessions == nil || s.sessions.isDeleted(e.ParentSessionID) {
 		s.AckOutbox(e.ParentSessionID, e.ID)
-		return
+		return true
 	}
 	res := s.sessions.route(e.ParentSessionID, false)
 	if res.Error != "" {
@@ -938,9 +1063,10 @@ func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry) {
 		if res.Error == "session unavailable" || res.Error == "deleted" || strings.Contains(res.Error, "no such file") || os.IsNotExist(fmt.Errorf("%s", res.Error)) {
 			if s.sessions.isDeleted(e.ParentSessionID) {
 				s.AckOutbox(e.ParentSessionID, e.ID)
+				return true
 			}
 		}
-		return
+		return false
 	}
 	msg := subagentNoticeMsg{
 		NoticeID:       e.ID,
@@ -952,13 +1078,30 @@ func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry) {
 	}
 	select {
 	case res.Inbox <- Envelope{SessionID: e.ParentSessionID, Payload: msg}:
+		return true
+	case <-s.done:
+		return false
 	case <-time.After(replyTimeout):
+		return false
 	}
 }
 
 func formatSubagentDeliveryText(e subagentOutboxEntry) string {
 	var b strings.Builder
 	b.WriteString("<system-reminder>\n")
+	if e.Kind == "message" {
+		fmt.Fprintf(&b, "<subagent_message sessionId=%q role=%q agent=%q status=%q",
+			e.ChildSessionID, e.Role, e.Agent, e.Status)
+		if e.WorkspaceMode != "" && e.WorkspaceMode != WorkspaceModeInherit {
+			fmt.Fprintf(&b, " workspaceMode=%q workspacePath=%q", e.WorkspaceMode, e.WorkspacePath)
+		}
+		b.WriteString(">\n")
+		b.WriteString(e.Summary)
+		b.WriteString("\n</subagent_message>\n")
+		fmt.Fprintf(&b, "This subagent sent you a message while working. Reply with send_message if needed, or inspect its full transcript with manage_subagents({ action: \"transcript\", sessionIds: [%q] }).\n", e.ChildSessionID)
+		b.WriteString("</system-reminder>")
+		return b.String()
+	}
 	fmt.Fprintf(&b, "<subagent_result sessionId=%q role=%q agent=%q status=%q",
 		e.ChildSessionID, e.Role, e.Agent, e.Status)
 	if e.WorkspaceMode != "" && e.WorkspaceMode != WorkspaceModeInherit {
@@ -968,14 +1111,16 @@ func formatSubagentDeliveryText(e subagentOutboxEntry) string {
 	if e.Error != "" {
 		fmt.Fprintf(&b, "Error: %s\n", e.Error)
 	}
-	if e.Summary != "" {
+	if e.AlreadyDelivered && e.Error == "" {
+		fmt.Fprintf(&b, "Subagent finished with status %q (its complete reply was already delivered above via <subagent_message>).\n", e.Status)
+	} else if e.Summary != "" {
 		b.WriteString(e.Summary)
 		b.WriteString("\n")
 	} else if e.Error == "" {
 		fmt.Fprintf(&b, "Subagent finished with status %q.\n", e.Status)
 	}
 	b.WriteString("</subagent_result>\n")
-	b.WriteString("Integrate this subagent's result into your work, or send a follow-up with send_message if needed.\n")
+	fmt.Fprintf(&b, "Integrate this subagent's result into your work, send a follow-up with send_message, or inspect its full transcript with manage_subagents({ action: \"transcript\", sessionIds: [%q] }) if needed.\n", e.ChildSessionID)
 	b.WriteString("</system-reminder>")
 	return b.String()
 }
@@ -1273,9 +1418,9 @@ func (s *subagentSupervisor) FormatCompactionSnapshot(parentID string) string {
 			b.WriteString(" awaiting_approval=true")
 		}
 		if c.Error != "" {
-			fmt.Fprintf(&b, " error=%q", truncateRunes(c.Error, 200))
+			fmt.Fprintf(&b, " error=%q", truncateRunes(c.Error, subagentCompactionErrorRunes))
 		} else if c.Summary != "" {
-			fmt.Fprintf(&b, " summary=%q", truncateRunes(strings.ReplaceAll(c.Summary, "\n", " "), 240))
+			fmt.Fprintf(&b, " summary=%q", truncateRunes(strings.ReplaceAll(c.Summary, "\n", " "), subagentCompactionSummaryRunes))
 		}
 		b.WriteString("\n")
 	}
@@ -1285,6 +1430,7 @@ func (s *subagentSupervisor) FormatCompactionSnapshot(parentID string) string {
 	for _, c := range idle {
 		writeEntry(c)
 	}
+	b.WriteString("Use manage_subagents({ action: \"transcript\", sessionIds: [...] }) to recall any child subagent's full untruncated transcript.\n")
 	b.WriteString("</subagents>")
 	return b.String()
 }
@@ -1350,6 +1496,36 @@ func (s *subagentSupervisor) OnChildTurnFinished(childID, status, summary, errMs
 	case <-s.done:
 	case <-time.After(replyTimeout):
 		trace("subagent.finish.dropped", map[string]any{"child": childID, "status": status})
+	}
+}
+
+func (s *subagentSupervisor) SendChildMessageToParent(ctx context.Context, childSessionID, message string) error {
+	if s == nil || childSessionID == "" {
+		return nil
+	}
+	reply := make(chan error, 1)
+	select {
+	case s.inbox <- Envelope{Payload: subagentChildMessageMsg{
+		ChildID: childSessionID,
+		Message: message,
+		Reply:   reply,
+	}}:
+	case <-s.done:
+		return fmt.Errorf("daemon shutting down")
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(replyTimeout):
+		return fmt.Errorf("subagent supervisor busy")
+	}
+	select {
+	case err := <-reply:
+		return err
+	case <-s.done:
+		return fmt.Errorf("daemon shutting down")
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(replyTimeout):
+		return fmt.Errorf("subagent supervisor busy")
 	}
 }
 
@@ -2092,6 +2268,56 @@ func (s *subagentSupervisor) ManageSubagents(
 	}
 }
 
+func (s *subagentSupervisor) ReadSubagentTranscript(
+	_ context.Context,
+	callerSessionID string,
+	sessionIDs []string,
+	offset, limit int,
+) ([]tools.SubagentStatusSnapshot, string, error) {
+	if s == nil {
+		return nil, "", fmt.Errorf("subagent supervisor unavailable")
+	}
+	if caller, err := s.loadCallerRecord(callerSessionID); err == nil && subagentToolsForbidden(caller.SessionKind, caller.AgentRole, caller.AgentProfile, caller.Skills) {
+		return nil, "", fmt.Errorf("subagent tools are disabled for this session role")
+	}
+	children := s.DirectChildren(callerSessionID)
+	byID := make(map[string]SubagentInfo, len(children))
+	for _, c := range children {
+		byID[c.SessionID] = c
+	}
+	if len(sessionIDs) == 0 {
+		return nil, "", fmt.Errorf("sessionIds is required for action \"transcript\"")
+	}
+	var snaps []tools.SubagentStatusSnapshot
+	var sections []string
+	seen := make(map[string]bool, len(sessionIDs))
+	for _, rawID := range sessionIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		c, ok := byID[id]
+		if !ok {
+			return nil, "", fmt.Errorf("subagent %q does not belong to this session", rawID)
+		}
+		msgs, _, err := loadFullSessionMessages(s.dataDir, s.sessions, c.SessionID)
+		if err != nil {
+			return nil, "", err
+		}
+		snaps = append(snaps, toToolSubagentSnapshot(c))
+		label := c.Role
+		if label == "" {
+			label = c.Agent
+		}
+		sections = append(sections, formatSessionTranscript(label, c.SessionID, c.Status, msgs, offset, limit))
+	}
+	if len(snaps) == 0 {
+		return nil, "", fmt.Errorf("sessionIds is required for action \"transcript\"")
+	}
+	return snaps, strings.Join(sections, "\n\n"), nil
+}
+
 // CancelSubagent cancels (or kills + cleans workspace when kill=true) a child
 // and its entire descendant subtree. Called by WS cancel_subagent and manage_subagents.
 func (s *subagentSupervisor) CancelSubagent(ctx context.Context, parentSessionID, childSessionID string, kill bool, suppressParentNotice bool) error {
@@ -2386,16 +2612,34 @@ func compactSubagentStepSummary(toolName string, rawArgs json.RawMessage) string
 			return "Spawn " + truncateRunes(r, 48)
 		}
 		return "Spawn subagent"
+	case "message_user":
+		return "Reply to parent"
 	default:
 		return toolName
 	}
 }
 
-// extractSubagentTurnSummary pulls the child's final assistant answer text from
-// the current turn (or most recent assistant message).
+// extractSubagentTurnSummary pulls the child's complete, untruncated final
+// assistant answer text (or successful message_user reply) from the current
+// turn (or most recent assistant message).
 func extractSubagentTurnSummary(rec *SessionRecord) string {
 	if rec == nil || len(rec.Messages) == 0 {
 		return ""
+	}
+	errCalls := make(map[string]bool)
+	for i := len(rec.Messages) - 1; i >= 0; i-- {
+		m := rec.Messages[i]
+		if rec.TurnSeq > 0 && m.TurnIndex > 0 && m.TurnIndex < rec.TurnSeq {
+			break
+		}
+		if m.Role != provider.RoleTool {
+			continue
+		}
+		for _, c := range m.Content {
+			if tr, ok := c.(provider.ToolResultBlock); ok && tr.IsError && tr.CallID != "" {
+				errCalls[tr.CallID] = true
+			}
+		}
 	}
 	for i := len(rec.Messages) - 1; i >= 0; i-- {
 		m := rec.Messages[i]
@@ -2407,12 +2651,21 @@ func extractSubagentTurnSummary(rec *SessionRecord) string {
 		}
 		var parts []string
 		for _, c := range m.Content {
-			if tb, ok := c.(provider.TextBlock); ok && strings.TrimSpace(tb.Text) != "" {
-				parts = append(parts, strings.TrimSpace(tb.Text))
+			switch blk := c.(type) {
+			case provider.TextBlock:
+				if t := strings.TrimSpace(blk.Text); t != "" {
+					parts = append(parts, t)
+				}
+			case provider.ToolCallBlock:
+				if blk.Name == messageUserToolName && !errCalls[blk.ID] {
+					if msgText := extractJSONStringArg(blk.Arguments, "message"); msgText != "" {
+						parts = append(parts, msgText)
+					}
+				}
 			}
 		}
 		if len(parts) > 0 {
-			return truncateRunes(strings.Join(parts, "\n\n"), subagentSummaryMaxRunes)
+			return strings.Join(parts, "\n\n")
 		}
 	}
 	return ""

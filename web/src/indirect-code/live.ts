@@ -29,7 +29,7 @@ export function displayToolArgs(raw?: string): Record<string, any> {
   if (values.old_text !== undefined || values.new_text !== undefined) values.edits = [{old_text:values.old_text || "", new_text:values.new_text || ""}];
   return values;
 }
-export const SIGNAL_TOOL_NAMES = new Set(["todo", "finish_entire_request", "summary"]);
+export const SIGNAL_TOOL_NAMES = new Set(["todo", "finish_entire_request", "summary", "message_user"]);
 export const COMPLETION_TOOL_NAMES = new Set(["finish_entire_request"]);
 
 /** Prefix of the daemon's summary-gate tool refusals (core.SummaryGateBlockPrefix).
@@ -224,6 +224,7 @@ export function withoutTodoActivity(messages: ChatMessage[]): ChatMessage[] {
 
     let hadCompletion = message.hasCompletion || false;
     let hadSummary = message.hasSummary || false;
+    let hadUserMessage = message.hasUserMessage || false;
     let mutated = false;
     const newBlocks: ContentBlock[] = [];
     const depCallIds: string[] = [];
@@ -282,6 +283,30 @@ export function withoutTodoActivity(messages: ChatMessage[]): ChatMessage[] {
         }
         continue;
       }
+      if (b.type === "tool_call" && b.toolName === "message_user") {
+        mutated = true;
+        const callId = b.toolId || "";
+        const resBlock = callId ? signalResults.get(callId) : undefined;
+        depCallIds.push(callId);
+        depResults.push(resBlock);
+        if (!resBlock || resBlock.isError) continue;
+        hadUserMessage = true;
+        let msgText = "";
+        try {
+          const parsed = JSON.parse(b.toolArgs || "{}");
+          msgText = typeof parsed?.message === "string" ? parsed.message : "";
+        } catch {}
+        if (msgText.trim()) {
+          const trimmed = msgText.trim();
+          if (
+            !newBlocks.some((existing) => existing.type === "text" && existing.text?.trim() === trimmed) &&
+            !message.blocks.some((existing) => existing.type === "text" && existing.text?.trim() === trimmed)
+          ) {
+            newBlocks.push({ type: "text", text: trimmed });
+          }
+        }
+        continue;
+      }
       if (b.type === "tool_call" || b.type === "tool_result") {
         const isNamedSignal = Boolean(b.toolName && SIGNAL_TOOL_NAMES.has(b.toolName));
         if (isNamedSignal) {
@@ -312,7 +337,13 @@ export function withoutTodoActivity(messages: ChatMessage[]): ChatMessage[] {
 
     let out: ChatMessage | null = null;
     if (!(newBlocks.length === 0 && message.blocks.length > 0) && !newBlocks.every((b) => b.type === "text" && !b.text?.trim())) {
-      out = { ...message, blocks: newBlocks, hasCompletion: hadCompletion, hasSummary: hadSummary };
+      out = {
+        ...message,
+        blocks: newBlocks,
+        hasCompletion: hadCompletion,
+        hasSummary: hadSummary,
+        hasUserMessage: hadUserMessage,
+      };
     }
     todoActivityCache.set(message, {
       kind: "transformed",

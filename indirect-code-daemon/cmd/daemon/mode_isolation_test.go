@@ -17,6 +17,7 @@ func registryForTest() core.Registry {
 		&tools.BashTool{}, &tools.ExecScriptTool{}, &tools.GlobTool{}, &tools.SearchTool{},
 		&tools.InspectTool{}, &tools.SearchWebTool{}, &tools.FetchURLTool{},
 		&tools.QuestionTool{}, &tools.TodoTool{}, &tools.SummaryTool{},
+		&tools.MessageUserTool{},
 		&tools.FinishEntireRequestTool{},
 		&tools.BgAwaitTool{}, &tools.BgCheckTool{}, &tools.BgCancelTool{},
 		&tools.UseSkillTool{},
@@ -40,10 +41,10 @@ func registryNames(reg core.Registry) map[string]bool {
 func TestModeRegistryAllowlistPerMode(t *testing.T) {
 	full := registryForTest()
 	for mode, want := range map[string][]string{
-		"agentic": {"use_skill", "summary", "finish_entire_request"},
+		"agentic": {"use_skill", "summary", "message_user", "finish_entire_request"},
 		"talk":    {"use_skill"},
 		// Legacy wire values normalize to the base modes.
-		"build": {"use_skill", "summary", "finish_entire_request"},
+		"build": {"use_skill", "summary", "message_user", "finish_entire_request"},
 	} {
 		got := registryNames(modeRegistry(full, mode))
 		for _, name := range want {
@@ -84,7 +85,7 @@ func TestSkillsRegistryDenyProjection(t *testing.T) {
 			t.Errorf("denied tool %q must vanish from the registry", banned)
 		}
 	}
-	for _, keep := range []string{"bash", "read", "summary", "finish_entire_request", "use_skill"} {
+	for _, keep := range []string{"bash", "read", "summary", "message_user", "finish_entire_request", "use_skill"} {
 		if !got[keep] {
 			t.Errorf("tool %q must be present", keep)
 		}
@@ -127,7 +128,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 		}}},
 	}
 	got := registryNames(skillsRegistry(full, eff))
-	for _, banned := range []string{"read", "bash", "write", "edit", "patch", "explore", "summary", "finish_entire_request"} {
+	for _, banned := range []string{"read", "bash", "write", "edit", "patch", "explore", "summary", "message_user", "finish_entire_request"} {
 		if got[banned] {
 			t.Errorf("talk must never expose %q", banned)
 		}
@@ -144,7 +145,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 func TestModeRegistryExcludesForeignModeTools(t *testing.T) {
 	full := registryForTest()
 	talk := registryNames(modeRegistry(full, "talk"))
-	for _, banned := range []string{"read", "write", "edit", "patch", "bash", "exec_script", "glob", "search", "inspect", "summary", "bg_await", "bg_check", "bg_cancel", "finish_entire_request"} {
+	for _, banned := range []string{"read", "write", "edit", "patch", "bash", "exec_script", "glob", "search", "inspect", "summary", "message_user", "bg_await", "bg_check", "bg_cancel", "finish_entire_request"} {
 		if talk[banned] {
 			t.Errorf("talk must not advertise %q", banned)
 		}
@@ -157,12 +158,13 @@ func TestModeRegistryExcludesForeignModeTools(t *testing.T) {
 	eff := skills.Effective{Mode: "agentic", HasVisible: true, Chain: []skills.Skill{
 		{Name: "x", Permissions: map[string]skills.PermSpec{
 			"summary":               {Policy: skills.PolicyDeny},
+			"message_user":          {Policy: skills.PolicyDeny},
 			"finish_entire_request": {Policy: skills.PolicyDeny},
 			"use_skill":             {Policy: skills.PolicyDeny},
 		}},
 	}}
 	got := registryNames(skillsRegistry(full, eff))
-	for _, keep := range []string{"summary", "finish_entire_request", "use_skill"} {
+	for _, keep := range []string{"summary", "message_user", "finish_entire_request", "use_skill"} {
 		if !got[keep] {
 			t.Errorf("auto tool %q must stay despite skill deny", keep)
 		}

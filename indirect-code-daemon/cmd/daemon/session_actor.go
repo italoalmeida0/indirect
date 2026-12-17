@@ -3305,7 +3305,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				return
 			}
 		}
-		if m.tool == "summary" || m.tool == completionToolName {
+		if m.tool == "summary" || m.tool == completionToolName || m.tool == messageUserToolName {
 			m.reply <- approvalOutcome{approved: true, decision: "once"}
 			return
 		}

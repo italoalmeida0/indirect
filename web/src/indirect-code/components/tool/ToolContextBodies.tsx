@@ -411,6 +411,31 @@ export function ToolContextBodies(props: ToolPartProps) {
         </Show>
       </Show>
 
+      <Show when={props.m.name() === "message_user"}>
+        <Show
+          when={!props.u.result?.isError}
+          fallback={
+            <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+              {props.m.rawOutput() || String(props.m.mergedEnv()?.error || "Failed to send message.")}
+            </div>
+          }
+        >
+          <div
+            data-tool-context="message-user"
+            class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
+          >
+            <StreamingMarkdown basic={true} noNestedScroll>
+              {String(props.m.args().message || props.m.output() || "").trim() ||
+                (!props.u.result
+                  ? props.active
+                    ? "Sending message…"
+                    : "Message did not complete."
+                  : "Message delivered.")}
+            </StreamingMarkdown>
+          </div>
+        </Show>
+      </Show>
+
       <Show when={props.m.name() === "finish_entire_request"}>
         <Show
           when={!props.u.result?.isError}

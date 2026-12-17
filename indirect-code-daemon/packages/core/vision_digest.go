@@ -251,7 +251,7 @@ func extractNearbyAssistantObservations(history []provider.Message, msgIdx int, 
 					parts = append(parts, strings.Join(strings.Fields(t), " "))
 				}
 			case provider.ToolCallBlock:
-				if b.Name == summaryToolName || b.Name == "finish_entire_request" {
+				if b.Name == summaryToolName || b.Name == "finish_entire_request" || b.Name == messageUserToolName {
 					var payload map[string]any
 					if json.Unmarshal(b.Arguments, &payload) == nil {
 						for _, field := range []string{"for_user", "for_me", "message", "summary"} {

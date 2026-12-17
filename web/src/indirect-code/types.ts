@@ -149,6 +149,8 @@ export interface ChatMessage {
   hasCompletion?: boolean;
   /** True when this message included a progress summary signal. */
   hasSummary?: boolean;
+  /** True when this message included a deliberate mid-turn message_user signal. */
+  hasUserMessage?: boolean;
   /**
    * Index of the source message in the daemon's raw transcript. Display
    * normalization merges/drops raw messages (tool results are hoisted onto

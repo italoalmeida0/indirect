@@ -335,6 +335,16 @@ func extractIndexedGroup(
 								asstMsgIdx = rawIdx
 							}
 						}
+					case "message_user":
+						if userMsg := extractMessageUserText(b.Arguments); userMsg != "" {
+							asstParts = append(asstParts, userMsg)
+							if !hasFinalReply {
+								asstMsgIdx = rawIdx
+							}
+							for _, fenceMeta := range extractGenUIFences(userMsg) {
+								toolBlocks = append(toolBlocks, fenceMeta)
+							}
+						}
 					default:
 						if tb := extractToolCallBlock(b); tb != "" {
 							toolBlocks = append(toolBlocks, tb)
@@ -479,6 +489,19 @@ func extractSummaryMessage(raw json.RawMessage) string {
 	return strings.Join(parts, "\n")
 }
 
+func extractMessageUserText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var args struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(args.Message)
+}
+
 // toolArgKeys lists structured JSON argument keys worth indexing on tool calls.
 var toolArgKeys = []string{
 	"command", "cmd", "description",
@@ -535,7 +558,7 @@ func extractToolCallBlock(tc provider.ToolCallBlock) string {
 }
 
 func extractToolResultBlock(tr provider.ToolResultBlock, toolName string) string {
-	if toolName == "finish_entire_request" || toolName == "summary" {
+	if toolName == "finish_entire_request" || toolName == "summary" || toolName == "message_user" {
 		return ""
 	}
 	var parts []string
@@ -563,9 +586,10 @@ func unwrapToolResultText(s string) string {
 	if trimmed == "" {
 		return ""
 	}
-	// Skip completion/summary receipt boilerplate.
+	// Skip completion/summary/message_user receipt boilerplate.
 	if strings.HasPrefix(trimmed, "Request finished; final_message_to_user") ||
-		strings.HasPrefix(trimmed, "Progress summary recorded.") {
+		strings.HasPrefix(trimmed, "Progress summary recorded.") ||
+		strings.HasPrefix(trimmed, "Message delivered to ") {
 		return ""
 	}
 	if strings.HasPrefix(trimmed, "<tool_result") {
@@ -590,7 +614,8 @@ func unwrapToolResultText(s string) string {
 			}
 			body = strings.TrimSpace(body)
 			if strings.HasPrefix(body, "Request finished; final_message_to_user") ||
-				strings.HasPrefix(body, "Progress summary recorded.") {
+				strings.HasPrefix(body, "Progress summary recorded.") ||
+				strings.HasPrefix(body, "Message delivered to ") {
 				return ""
 			}
 			if len(meta) > 0 && body != "" {

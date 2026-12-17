@@ -60,7 +60,7 @@ function stripEphemeralTurnText(turnMsgs: ChatMessage[]): ChatMessage[] {
   for (let mi = 0; mi < turnMsgs.length; mi++) {
     const m = turnMsgs[mi];
     const candidate =
-      m.role === "assistant" && !m.hasCompletion && !m.hasSummary;
+      m.role === "assistant" && !m.hasCompletion && !m.hasSummary && !m.hasUserMessage;
     for (let bi = 0; bi < m.blocks.length; bi++) {
       const b = m.blocks[bi];
       if (candidate && b.type === "text" && !!b.text?.trim()) {
@@ -168,7 +168,7 @@ export function latestShortTurnMessage(messages: ChatMessage[]): string {
   // rejected summary arguments must not leak through the Working hint.
   const visible = withoutTodoActivity(turnMsgs);
   for (let i = visible.length - 1; i >= 0; i--) {
-    if (!visible[i].hasSummary) continue;
+    if (!visible[i].hasSummary && !visible[i].hasUserMessage) continue;
     const text = assistantSingleLine(visible[i]);
     if (text) return text.length > TURN_HINT_MAX_CHARS ? text.slice(0, TURN_HINT_MAX_CHARS - 1) + "…" : text;
   }
@@ -1373,6 +1373,14 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         target: snippet ? (snippet.length > 80 ? snippet.slice(0, 80) + "…" : snippet) : "Progress checkpoint",
       };
     }
+    case "message_user": {
+      const snippet = typeof args.message === "string" ? args.message.replace(/\s+/g, " ").trim() : "";
+      return {
+        icon: "lucide:message-square",
+        verb: "Message",
+        target: snippet ? (snippet.length > 80 ? snippet.slice(0, 80) + "…" : snippet) : "Sent message",
+      };
+    }
     case "finish_entire_request": {
       const snippet = typeof args.final_message_to_user === "string"
         ? args.final_message_to_user.replace(/\s+/g, " ").trim()
@@ -1494,11 +1502,16 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       };
     }
     case "manage_subagents": {
-      const action = String(args.action || details?.action || "status").replace(/_/g, " ").trim();
+      const rawAction = String(args.action || details?.action || "status").trim().toLowerCase();
+      const action = rawAction.replace(/_/g, " ");
+      const verb =
+        rawAction === "transcript"
+          ? u.result ? "Read transcript" : "Reading transcript"
+          : u.result ? "Managed" : "Managing";
       return {
-        icon: "lucide:waypoints",
-        verb: u.result ? "Managed" : "Managing",
-        target: action ? `subagents · ${action}` : "subagents",
+        icon: rawAction === "transcript" ? "lucide:scroll-text" : "lucide:waypoints",
+        verb,
+        target: rawAction === "transcript" ? "subagent transcript" : action ? `subagents · ${action}` : "subagents",
         ...(u.result?.isError ? { stat: "Failed" } : {}),
       };
     }
@@ -1515,7 +1528,9 @@ export function toolSummary(u: ToolUnit): ToolSummary {
               ? u.result ? "Switched model" : "Switching model"
               : action === "title"
                 ? u.result ? "Named swarm" : "Naming swarm"
-                : u.result ? "Swarm" : "Coordinating";
+                : action === "transcript"
+                  ? u.result ? "Read transcript" : "Reading transcript"
+                  : u.result ? "Swarm" : "Coordinating";
       const target =
         action === "title" && title
           ? title

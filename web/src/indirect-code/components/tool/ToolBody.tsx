@@ -16,6 +16,7 @@ const WRAPPED_TOOL_BODIES: ReadonlySet<string> = new Set([
   "explore",
   "session_history",
   "summary",
+  "message_user",
   "finish_entire_request",
   "question",
   "todo",

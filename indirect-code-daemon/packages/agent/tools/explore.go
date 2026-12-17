@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -15,19 +16,18 @@ import (
 
 const (
 	// ExploreDefaultMaxTurns caps the in-process explore subagent loop.
-	ExploreDefaultMaxTurns = 12
-	// ExploreMaxOutputBytes strictly bounds the synthesis returned to the caller.
-	ExploreMaxOutputBytes = 12 * 1024
+	// Generous enough for deep multi-package exploration in large monorepos.
+	ExploreDefaultMaxTurns = 40
 )
 
 const exploreSystemPrompt = `You are an isolated, read-only codebase and session-history research subagent.
-Your job is to investigate the assigned task thoroughly using ONLY the provided read-only tools and return a concise, high-signal technical synthesis.
+Your job is to investigate the assigned task thoroughly using ONLY the provided read-only tools and return a complete, structured, high-signal technical synthesis.
 
 Rules:
 - You are strictly read-only: never attempt to modify files or run commands.
-- Prefer targeted search/glob/inspect first, then read specific line ranges rather than dumping entire large files.
-- Cite exact file paths, line numbers, symbol names, and key invariants discovered.
-- Keep your final synthesis concise, structured, and directly actionable (under 12KB) so the caller gets exact facts without raw search noise.`
+- Prefer targeted search/glob/inspect first, then read specific line ranges rather than dumping unrelated boilerplate.
+- Cite exact file paths, line numbers, symbol names, code snippets, and key invariants discovered.
+- Return every relevant finding completely and cleanly without omitting important details so the caller never has to repeat your investigation.`
 
 // ExploreArgs holds the input arguments for the explore tool.
 type ExploreArgs struct {
@@ -44,10 +44,12 @@ type ExploreTool struct {
 	CWD       string
 	Sandbox   *Sandbox
 	BrainDir  string
-	Reasoning string
-	MaxTokens int
-	MaxTurns  int
-	SessionID string
+	Reasoning            string
+	MaxTokens            int
+	ContextWindow        int
+	AutoCompactThreshold int
+	MaxTurns             int
+	SessionID            string
 
 	// SessionHistory or HistorySource optionally enables session_history inside
 	// the explore subagent alongside read, glob, search, and inspect.
@@ -69,7 +71,7 @@ const exploreSchema = `{"type":"object","required":["task"],"properties":{"task"
 func (t *ExploreTool) Name() string { return "explore" }
 
 func (t *ExploreTool) Description() string {
-	return "Delegate broad multi-file codebase or session-history research to an isolated read-only subagent so raw search/read noise stays out of the main context. Params: `task` (required), `focus_paths` (optional array of paths). Runs a bounded read-only subagent (`read`, `glob`, `search`, `inspect`, `session_history`) and returns a concise synthesis (<= 12KB)."
+	return "Delegate broad multi-file codebase or session-history research to an isolated read-only subagent so raw search/read noise stays out of the main context. Params: `task` (required), `focus_paths` (optional array of paths). Runs a read-only subagent (`read`, `glob`, `search`, `inspect`, `session_history`) and returns its full, untruncated technical synthesis."
 }
 
 func (t *ExploreTool) Schema() json.RawMessage {
@@ -114,6 +116,63 @@ func (t *ExploreTool) Execute(ctx context.Context, raw json.RawMessage, progress
 	turnsUsed := 0
 	toolCallsRun := 0
 	stoppedByCap := false
+
+	var usageMu sync.Mutex
+	var totalUsage provider.Usage
+	lastPing := started
+	maybeHeartbeat := func() {
+		if progress != nil && time.Since(lastPing) >= toolHeartbeatInterval {
+			lastPing = time.Now()
+			progress("")
+		}
+	}
+
+	// Track all subagent LLM usage (regular turns + proactive/reactive compaction)
+	// via cumulative OnUsage deltas so compaction token costs are never dropped
+	// and regular turns are never double-counted.
+	sub.OnUsage = func(cum provider.Usage) {
+		usageMu.Lock()
+		delta := provider.Usage{
+			InputTokens:          cum.InputTokens - totalUsage.InputTokens,
+			OutputTokens:         cum.OutputTokens - totalUsage.OutputTokens,
+			ReasoningTokens:      cum.ReasoningTokens - totalUsage.ReasoningTokens,
+			ReasoningTokensKnown: cum.ReasoningTokensKnown,
+			CacheReadTokens:      cum.CacheReadTokens - totalUsage.CacheReadTokens,
+			CacheWriteTokens:     cum.CacheWriteTokens - totalUsage.CacheWriteTokens,
+			CostUSD:              cum.CostUSD - totalUsage.CostUSD,
+			CostInputUSD:         cum.CostInputUSD - totalUsage.CostInputUSD,
+			CostCacheUSD:         cum.CostCacheUSD - totalUsage.CostCacheUSD,
+			CostOutputUSD:        cum.CostOutputUSD - totalUsage.CostOutputUSD,
+		}
+		totalUsage = cum
+		usageMu.Unlock()
+		if t.OnUsage != nil {
+			t.OnUsage(delta)
+		}
+	}
+
+	if t.ContextWindow > 0 {
+		win := t.ContextWindow
+		threshold := t.AutoCompactThreshold
+		if threshold <= 0 {
+			threshold = 80
+		}
+		sub.AutoCompact = func(cctx context.Context, _ func(core.AgentEvent)) error {
+			notified := false
+			_, err := sub.MaybeAutoCompactAt(cctx, win, threshold, func(string) {
+				if !notified {
+					notified = true
+					lastPing = time.Now()
+					if progress != nil {
+						progress(fmt.Sprintf("step %d · compacting context…", toolCallsRun))
+					}
+					return
+				}
+				maybeHeartbeat()
+			})
+			return err
+		}
+	}
 
 	sub.BeforeTurn = func(step int) (bool, string) {
 		currentStep = step
@@ -174,22 +233,10 @@ func (t *ExploreTool) Execute(ctx context.Context, raw json.RawMessage, progress
 	}
 
 	prompt := buildExplorePrompt(task, a.FocusPaths)
-	var totalUsage provider.Usage
-	lastPing := started
-	maybeHeartbeat := func() {
-		if progress != nil && time.Since(lastPing) >= toolHeartbeatInterval {
-			lastPing = time.Now()
-			progress("")
-		}
-	}
 
 	err := sub.Prompt(ctx, prompt, nil, func(ev core.AgentEvent) {
 		switch e := ev.(type) {
 		case core.EvUsage:
-			totalUsage = totalUsage.Add(e.Usage)
-			if t.OnUsage != nil {
-				t.OnUsage(e.Usage)
-			}
 			maybeHeartbeat()
 		case core.EvToolExecutionStart:
 			toolCallsRun++
@@ -205,20 +252,23 @@ func (t *ExploreTool) Execute(ctx context.Context, raw json.RawMessage, progress
 		return core.ToolResult{}, err
 	}
 
+	usageMu.Lock()
+	finalUsage := totalUsage
+	usageMu.Unlock()
+
 	elapsed := time.Since(started)
-	synthesis := extractExploreSynthesis(sub.History(), turnsUsed, toolCallsRun, stoppedByCap)
-	synthesis = capExploreOutput(synthesis, ExploreMaxOutputBytes)
+	synthesis := strings.TrimSpace(extractExploreSynthesis(sub.History(), turnsUsed, toolCallsRun, stoppedByCap))
 
 	attrs := []core.Attr{
 		{Key: "turns", Value: strconv.Itoa(turnsUsed)},
 		{Key: "tool_calls", Value: strconv.Itoa(toolCallsRun)},
 		{Key: "duration", Value: formatExploreDuration(elapsed)},
 	}
-	if totalUsage.InputTokens > 0 {
-		attrs = append(attrs, core.Attr{Key: "in_tokens", Value: strconv.Itoa(totalUsage.InputTokens)})
+	if finalUsage.InputTokens > 0 {
+		attrs = append(attrs, core.Attr{Key: "in_tokens", Value: strconv.Itoa(finalUsage.InputTokens)})
 	}
-	if totalUsage.OutputTokens > 0 {
-		attrs = append(attrs, core.Attr{Key: "out_tokens", Value: strconv.Itoa(totalUsage.OutputTokens)})
+	if finalUsage.OutputTokens > 0 {
+		attrs = append(attrs, core.Attr{Key: "out_tokens", Value: strconv.Itoa(finalUsage.OutputTokens)})
 	}
 	if stoppedByCap {
 		attrs = append(attrs, core.Attr{Key: "turn_cap_reached", Value: "true"})
@@ -231,8 +281,8 @@ func (t *ExploreTool) Execute(ctx context.Context, raw json.RawMessage, progress
 			"turns":            turnsUsed,
 			"tool_calls":       toolCallsRun,
 			"focus_paths":      a.FocusPaths,
-			"input_tokens":     totalUsage.InputTokens,
-			"output_tokens":    totalUsage.OutputTokens,
+			"input_tokens":     finalUsage.InputTokens,
+			"output_tokens":    finalUsage.OutputTokens,
 			"turn_cap_reached": stoppedByCap,
 			"duration_ms":      elapsed.Milliseconds(),
 		},
@@ -434,7 +484,7 @@ func extractExploreSynthesis(history []provider.Message, turnsUsed, toolCallsRun
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Explore subagent stopped after %d turn%s and %d read-only tool call%s without a final prose synthesis.", turnsUsed, pluralS(turnsUsed), toolCallsRun, pluralS(toolCallsRun))
 	var snippets []string
-	for i := len(history) - 1; i >= 0 && len(snippets) < 3; i-- {
+	for i := len(history) - 1; i >= 0 && len(snippets) < 10; i-- {
 		m := history[i]
 		if m.Role != provider.RoleTool {
 			continue
@@ -447,8 +497,8 @@ func extractExploreSynthesis(history []provider.Message, turnsUsed, toolCallsRun
 			body := extractToolResultBodyAndAttrs(tr)
 			body = strings.TrimSpace(body)
 			if body != "" {
-				snippets = append(snippets, snapUTF8Prefix(body, 1200))
-				if len(snippets) >= 3 {
+				snippets = append(snippets, body)
+				if len(snippets) >= 10 {
 					break
 				}
 			}
@@ -462,17 +512,4 @@ func extractExploreSynthesis(history []provider.Message, turnsUsed, toolCallsRun
 		}
 	}
 	return sb.String()
-}
-
-func capExploreOutput(s string, maxBytes int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= maxBytes {
-		return s
-	}
-	const suffix = "\n\n[... explore synthesis truncated to 12KB]"
-	budget := maxBytes - len(suffix)
-	if budget <= 0 {
-		return snapUTF8Prefix(s, maxBytes)
-	}
-	return strings.TrimRight(snapUTF8Prefix(s, budget), " \t\r\n") + suffix
 }

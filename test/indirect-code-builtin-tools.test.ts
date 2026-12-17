@@ -1126,6 +1126,8 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
         return { questions: [] };
       case "summary":
         return { for_user: "", for_me: "private" };
+      case "message_user":
+        return { message: "" };
       case "finish_entire_request":
         return { final_message_to_user: "" };
       case "session_history":
@@ -1173,6 +1175,8 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
         };
       case "summary":
         return { for_user: "UNPUBLISHED_SUMMARY_TEXT", for_me: "private" };
+      case "message_user":
+        return { message: "UNPUBLISHED_USER_MESSAGE_TEXT" };
       case "finish_entire_request":
         return { final_message_to_user: "UNPUBLISHED_FINAL_TEXT" };
       case "widget_set":

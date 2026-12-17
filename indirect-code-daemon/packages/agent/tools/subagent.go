@@ -75,6 +75,7 @@ type SubagentHost interface {
 	SendSubagentMessage(ctx context.Context, callerSessionID, childSessionID, message string) (SubagentHandle, error)
 	AwaitSubagents(ctx context.Context, callerSessionID string, sessionIDs []string, waitFor string, maxWait time.Duration, heartbeat func()) (SubagentAwaitResult, error)
 	ManageSubagents(ctx context.Context, callerSessionID, action string, sessionIDs []string) ([]SubagentStatusSnapshot, string, error)
+	ReadSubagentTranscript(ctx context.Context, callerSessionID string, sessionIDs []string, offset, limit int) ([]SubagentStatusSnapshot, string, error)
 }
 
 // ---- invoke_subagent ----
@@ -408,6 +409,8 @@ type manageSubagentsArgs struct {
 	SessionIDsAlt []string `json:"session_ids"`
 	SessionID     string   `json:"sessionId"`
 	SessionIDAlt  string   `json:"session_id"`
+	Offset        int      `json:"offset"`
+	Limit         int      `json:"limit"`
 }
 
 type ManageSubagentsTool struct {
@@ -418,10 +421,11 @@ type ManageSubagentsTool struct {
 func (*ManageSubagentsTool) Name() string { return "manage_subagents" }
 
 func (*ManageSubagentsTool) Description() string {
-	return `Inspect, cancel, or kill direct-child subagents of this session.
+	return `Inspect, read transcripts of, cancel, or kill direct-child subagents of this session.
 Actions:
-- "list": list all direct-child subagents and their current status.
-- "status": inspect detailed status/summary for specific sessionIds.
+- "list": list all direct-child subagents and their current status and full untruncated summary.
+- "status": inspect detailed status and full untruncated summary for specific sessionIds.
+- "transcript": read the complete, untruncated conversation transcript (prompts, tool calls, tool results, and assistant messages) of one or more direct-child sessionIds. Optional offset/limit slice messages when needed.
 - "cancel": cancel running turn(s) for sessionIds while keeping their session and workspace.
 - "kill": cancel turn(s), reap background processes, and remove isolated git worktree/clone workspace(s) for sessionIds.
 - "kill_all": kill all direct-child subagents and clean up their isolated workspaces.`
@@ -433,13 +437,23 @@ func (*ManageSubagentsTool) Schema() json.RawMessage {
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["list", "status", "cancel", "kill", "kill_all"],
+      "enum": ["list", "status", "transcript", "cancel", "kill", "kill_all"],
       "description": "Management action to perform. Required."
     },
     "sessionIds": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Target direct-child subagent sessionIds (required for status, cancel, and kill)."
+      "description": "Target direct-child subagent sessionIds (required for status, transcript, cancel, and kill)."
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional 0-based message offset for action='transcript'."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional maximum number of messages to return for action='transcript' (omit for the complete transcript)."
     }
   },
   "required": ["action"]
@@ -456,9 +470,9 @@ func (t *ManageSubagentsTool) Execute(ctx context.Context, raw json.RawMessage, 
 	}
 	action := strings.ToLower(strings.TrimSpace(a.Action))
 	switch action {
-	case "list", "status", "cancel", "kill", "kill_all":
+	case "list", "status", "transcript", "cancel", "kill", "kill_all":
 	default:
-		return core.ToolResult{}, fmt.Errorf("invalid action %q (expected list, status, cancel, kill, or kill_all)", a.Action)
+		return core.ToolResult{}, fmt.Errorf("invalid action %q (expected list, status, transcript, cancel, kill, or kill_all)", a.Action)
 	}
 	ids := append([]string(nil), a.SessionIDs...)
 	if len(ids) == 0 {
@@ -470,8 +484,25 @@ func (t *ManageSubagentsTool) Execute(ctx context.Context, raw json.RawMessage, 
 	if s := strings.TrimSpace(a.SessionIDAlt); s != "" {
 		ids = append(ids, s)
 	}
-	if (action == "status" || action == "cancel" || action == "kill") && len(ids) == 0 {
+	if (action == "status" || action == "transcript" || action == "cancel" || action == "kill") && len(ids) == 0 {
 		return core.ToolResult{}, fmt.Errorf("sessionIds is required for action %q", action)
+	}
+	if action == "transcript" {
+		snaps, transcript, err := t.Host.ReadSubagentTranscript(ctx, t.SessionID, ids, a.Offset, a.Limit)
+		if err != nil {
+			return core.ToolResult{}, err
+		}
+		return core.ToolResult{
+			Content: []provider.Content{provider.TextBlock{Text: strings.TrimSpace(transcript)}},
+			Attrs: []core.Attr{
+				{Key: "action", Value: action},
+				{Key: "count", Value: fmt.Sprintf("%d", len(snaps))},
+			},
+			Details: map[string]any{
+				"action":    action,
+				"subagents": snaps,
+			},
+		}, nil
 	}
 	snaps, note, err := t.Host.ManageSubagents(ctx, t.SessionID, action, ids)
 	if err != nil {

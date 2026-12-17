@@ -26,6 +26,8 @@ type SwarmToolRequest struct {
 	Op        string   `json:"op,omitempty"`
 	Channel   string   `json:"channel,omitempty"`
 	Topic     string   `json:"topic,omitempty"`
+	Offset    int      `json:"offset,omitempty"`
+	Limit     int      `json:"limit,omitempty"`
 }
 
 // SwarmPostRequest carries arguments for `post_message`.
@@ -86,7 +88,8 @@ Actions:
 - "models": list available gateway models (pass all:true for the complete catalog) and current quota status.
 - "model": hot-swap a waiting worker's model (or your own when name is omitted or matches yourself) while preserving full transcript, compaction, and workspace.
 - "kill": permanently end a worker (or sharded group by prefix) and remove its isolated share/branch workspace. Integrate work first. Does not kill helpers created by that worker.
-- "channel": manage board channels (op: "create" | "list" | "subscribe" | "unsubscribe" | "archive").`
+- "channel": manage board channels (op: "create" | "list" | "subscribe" | "unsubscribe" | "archive").
+- "transcript": read the complete, untruncated conversation transcript of a swarm worker by roster name (optional offset/limit).`
 }
 
 func (*SwarmTool) Schema() json.RawMessage {
@@ -95,7 +98,7 @@ func (*SwarmTool) Schema() json.RawMessage {
   "properties": {
     "action": {
       "type": "string",
-      "enum": ["title", "add", "status", "models", "model", "kill", "channel"],
+      "enum": ["title", "add", "status", "models", "model", "kill", "channel", "transcript"],
       "description": "Swarm management action to perform."
     },
     "title": {
@@ -104,7 +107,7 @@ func (*SwarmTool) Schema() json.RawMessage {
     },
     "name": {
       "type": "string",
-      "description": "Lowercase roster name of the worker (<= 24 chars, a-z, 0-9, -, _). Used for add, model, kill, and channel subscribe/unsubscribe."
+      "description": "Lowercase roster name of the worker (<= 24 chars, a-z, 0-9, -, _). Used for add, model, kill, transcript, and channel subscribe/unsubscribe."
     },
     "brief": {
       "type": "string",
@@ -153,6 +156,16 @@ func (*SwarmTool) Schema() json.RawMessage {
     "topic": {
       "type": "string",
       "description": "Optional short topic when creating a channel."
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional 0-based message offset for action='transcript'."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional maximum number of messages to return for action='transcript' (omit for the complete transcript)."
     }
   },
   "required": ["action"]
@@ -169,7 +182,7 @@ func (t *SwarmTool) Execute(ctx context.Context, raw json.RawMessage, _ func(str
 	}
 	req.Action = strings.ToLower(strings.TrimSpace(req.Action))
 	if req.Action == "" {
-		return swarmToolError("action is required (title, add, status, models, model, kill, or channel)"), nil
+		return swarmToolError("action is required (title, add, status, models, model, kill, channel, or transcript)"), nil
 	}
 	out, err := t.Host.SwarmAction(ctx, t.SessionID, t.LeaseEpoch, req)
 	if err != nil {

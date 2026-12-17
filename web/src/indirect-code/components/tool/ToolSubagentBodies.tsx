@@ -424,7 +424,13 @@ export function ToolSubagentBodies(props: ToolPartProps) {
               }
             >
               <Show when={view().summary}>
-                <div class="border-t border-border-subtle px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                <div
+                  class={
+                    view().action === "transcript"
+                      ? "border-t border-border-subtle px-3 py-2 bg-surface font-mono text-2xs leading-relaxed text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
+                      : "border-t border-border-subtle px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
+                  }
+                >
                   {view().summary}
                 </div>
               </Show>

@@ -609,9 +609,53 @@ func (s *swarmSupervisor) SwarmAction(ctx context.Context, callerSessionID strin
 		}
 		return tools.SwarmToolOutput{Text: res.Text, Details: res.Details}, nil
 
+	case "transcript":
+		return s.handleTranscriptAction(ctx, callerSessionID, req.Name, req.Offset, req.Limit)
+
 	default:
 		return tools.SwarmToolOutput{}, fmt.Errorf("unknown swarm action %q", req.Action)
 	}
+}
+
+func (s *swarmSupervisor) handleTranscriptAction(ctx context.Context, callerSessionID, name string, offset, limit int) (tools.SwarmToolOutput, error) {
+	act, err := s.resolveSwarmForCaller(callerSessionID, false)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
+	reply := make(chan swarmLookupMemberOutcome, 1)
+	if err := sendSwarmActor(act, swarmLookupMemberMsg{
+		CallerConvID: callerSessionID,
+		Name:         name,
+		Reply:        reply,
+	}); err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
+	res, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
+	if res.Err != "" {
+		return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
+	}
+	msgs, _, err := loadFullSessionMessages(s.dataDir, s.sessions, res.ConversationID)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
+	status := res.RunState
+	if res.Killed {
+		status = swarmRunKilled
+	}
+	text := formatSessionTranscript(res.Name, res.ConversationID, status, msgs, offset, limit)
+	return tools.SwarmToolOutput{
+		Text: strings.TrimSpace(text),
+		Details: map[string]any{
+			"action":          "transcript",
+			"name":            res.Name,
+			"conversation_id": res.ConversationID,
+			"status":          status,
+			"total_messages":  len(msgs),
+		},
+	}, nil
 }
 
 func (s *swarmSupervisor) handleModelsAction(ctx context.Context, callerSessionID string, all bool) (tools.SwarmToolOutput, error) {

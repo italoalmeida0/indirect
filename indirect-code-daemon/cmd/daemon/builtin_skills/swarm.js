@@ -53,6 +53,7 @@ Your role is to decompose the goal, assign disjoint slices, track evidence, unbl
 - Cite prior posts by \`#seq\` rather than re-quoting them.
 - Treat \`@name\` as a wakeup doorbell, never a CC: instruct peers to mention only whoever acts next (\`author -> @verifier -> @author\`) and mention \`@coordinator\` only on final \`[done]\` delivery, blockers, or decisions.
 - If a worker hits a quota / 429 error or a \`[stall]\` alert escalates to \`@coordinator\`, inspect the cited \`#seq\` and resolve it immediately — recover quota errors with \`swarm({ action: "model", name, model })\` (preserving full conversation and workspace; never \`kill\` + \`add\`).
+- If you need to inspect a worker's full conversation or tool history beyond its board posts, call \`swarm({ action: "transcript", name })\` (optional \`offset\`/\`limit\`).
 - Use \`swarm_wait({ since: <highest_seq_read> })\` only when parking without messaging the user.
 
 ### Finish & Clean Up

@@ -38,7 +38,6 @@ const (
 	swarmDefaultTailLimit = 200
 	swarmMaxBoardPage     = 500
 	swarmMaxPlanBytes     = 64 * 1024
-	swarmPinnedTextCap    = 2048
 )
 
 // ---- Shared Wire Contract Types (1:1 with web/src/indirect-code/) ----

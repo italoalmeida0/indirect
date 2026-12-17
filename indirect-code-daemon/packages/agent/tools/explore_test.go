@@ -286,13 +286,13 @@ func TestExploreToolRejectsMutatingOrRecursiveToolCalls(t *testing.T) {
 	}
 }
 
-func TestExploreToolEnforcesMaxTurns12AndOutputCap12KB(t *testing.T) {
+func TestExploreToolEnforcesMaxTurnsAndPreservesFullOutput(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Runaway tool-calling model is strictly stopped at MaxTurns=12.
+	// 1. Runaway tool-calling model is strictly stopped at ExploreDefaultMaxTurns.
 	runawayClient := &mockExploreClient{
 		handler: func(callIdx int, _ provider.Request) ([]provider.Event, error) {
 			return streamToolCallTurn(
@@ -326,13 +326,16 @@ func TestExploreToolEnforcesMaxTurns12AndOutputCap12KB(t *testing.T) {
 		t.Fatalf("expected Details turn_cap_reached=true and turns/tool_calls=%d, got %#v", ExploreDefaultMaxTurns, detCap)
 	}
 
-	// 2. Oversized >25KB multi-byte UTF-8 synthesis is cleanly capped to <= 12KB.
+	// 2. Large 10,000-line (>700KB) multi-byte UTF-8 synthesis is returned completely untruncated.
 	var overBuilder strings.Builder
 	overBuilder.WriteString("### Findings\n")
-	for i := 1; i <= 500; i++ {
-		fmt.Fprintf(&overBuilder, "- finding #%04d: 🔥日本語 symbolRef_%d defined at pkg/mod_%02d/handler.go:%d\n", i, i*7, i%23, i*3)
+	for i := 1; i <= 10000; i++ {
+		fmt.Fprintf(&overBuilder, "- finding #%05d: 🔥日本語 symbolRef_%d defined at pkg/mod_%02d/handler.go:%d\n", i, i*7, i%23, i*3)
 	}
-	oversized := overBuilder.String()
+	oversized := strings.TrimSpace(overBuilder.String())
+	if gotLines := strings.Count(oversized, "\n") + 1; gotLines < 10000 {
+		t.Fatalf("expected >= 10000 lines in test synthesis, got %d", gotLines)
+	}
 	verboseClient := &mockExploreClient{
 		handler: func(_ int, _ provider.Request) ([]provider.Event, error) {
 			return streamFinalTextTurn(oversized, provider.Usage{InputTokens: 50, OutputTokens: 500}), nil
@@ -345,20 +348,20 @@ func TestExploreToolEnforcesMaxTurns12AndOutputCap12KB(t *testing.T) {
 		Sandbox: NewSandbox(dir),
 	}
 	resVerbose, err := exploreVerbose.Execute(context.Background(), mustJSON(t, map[string]any{
-		"task": "Summarize everything verbosely",
+		"task": "Summarize everything completely",
 	}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	gotBody := envBody(t, resVerbose)
-	if len(gotBody) > ExploreMaxOutputBytes {
-		t.Fatalf("explore synthesis exceeded 12KB cap: got %d bytes (max %d)", len(gotBody), ExploreMaxOutputBytes)
-	}
 	if !utf8.ValidString(gotBody) {
-		t.Fatal("truncated explore synthesis broke UTF-8 rune boundary")
+		t.Fatal("explore synthesis produced invalid UTF-8")
 	}
-	if !strings.HasSuffix(gotBody, "[... explore synthesis truncated to 12KB]") {
-		t.Fatalf("expected clean truncation marker at end of capped synthesis")
+	if gotBody != oversized {
+		t.Fatalf("explore synthesis was truncated or altered: got %d bytes, want %d bytes", len(gotBody), len(oversized))
+	}
+	if strings.Contains(gotBody, "truncated") {
+		t.Fatalf("unexpected truncation marker in explore synthesis")
 	}
 }
 

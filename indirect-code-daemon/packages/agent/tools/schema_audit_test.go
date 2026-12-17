@@ -28,6 +28,7 @@ func TestToolSchemasAreValidJSON(t *testing.T) {
 		&ExecScriptTool{},
 		&FinishEntireRequestTool{},
 		&SummaryTool{},
+		&MessageUserTool{},
 		&TodoTool{},
 		&QuestionTool{},
 		&BgCancelTool{},
@@ -40,6 +41,15 @@ func TestToolSchemasAreValidJSON(t *testing.T) {
 		&WidgetEditTool{},
 		&SessionHistoryTool{},
 		&ExploreTool{},
+		&InvokeSubagentTool{},
+		&SendMessageTool{},
+		&AwaitSubagentsTool{},
+		&ManageSubagentsTool{},
+		&SwarmTool{},
+		&PostMessageTool{},
+		&ReadBoardTool{},
+		&SwarmWaitTool{},
+		&SwarmPlanTool{},
 	}
 	for _, tool := range tools {
 		raw := tool.Schema()

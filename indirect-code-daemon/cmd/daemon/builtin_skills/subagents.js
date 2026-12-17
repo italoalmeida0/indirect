@@ -4,7 +4,7 @@ export default {
   icon: "lucide:git-fork",
   base: false,
   mode: "agentic",
-  usable: "ask",
+  usable: "yolo",
   provides: ["subagents"],
   description:
     "Delegate parallel or isolated work to child subagents with live inspection.",
@@ -18,9 +18,9 @@ export default {
 
 You can delegate bounded work to background child subagent sessions using:
 - \`invoke_subagent({ role, prompt, agent?, model?, workspace?, sessionId? })\` — spawns a subagent (or continues an existing direct child when \`sessionId\` is passed) and returns immediately with its handle. Call multiple times in one step to fan out independent work in parallel.
-- \`await_subagents({ sessionIds?, waitFor?, timeoutSeconds? })\` — waits for direct-child subagents (\`waitFor: "all"\` or \`"any"\`, max 270s). Results also arrive automatically via \`<subagent_result>\` notices when a subagent completes.
+- \`await_subagents({ sessionIds?, waitFor?, timeoutSeconds? })\` — waits for direct-child subagents (\`waitFor: "all"\` or \`"any"\`, max 270s) and returns their full, untruncated outputs. Results also arrive automatically via \`<subagent_result>\` notices when a subagent completes (and children can send live mid-turn updates or replies via \`<subagent_message>\`).
 - \`send_message({ sessionId, message })\` — steers a running direct child or sends a follow-up turn to a finished child.
-- \`manage_subagents({ action, sessionIds? })\` — \`"list"\`, \`"status"\`, \`"cancel"\`, \`"kill"\` (cancels and removes isolated workspace), or \`"kill_all"\`.
+- \`manage_subagents({ action, sessionIds?, offset?, limit? })\` — \`"list"\`, \`"status"\`, \`"transcript"\` (read the complete, untruncated conversation history of direct-child subagents, with optional \`offset\`/\`limit\`), \`"cancel"\`, \`"kill"\` (cancels and removes isolated workspace), or \`"kill_all"\`.
 
 ### Profiles (\`agent\`)
 - \`"general"\` (default): full agentic worker (files, shell, search) without interactive user prompts.
@@ -36,6 +36,7 @@ You can delegate bounded work to background child subagent sessions using:
 ### Best practices
 - Give every subagent a clear \`role\` and self-contained \`prompt\` stating exact scope, files/paths, and expected deliverable.
 - Do not poll in a loop: call \`await_subagents\` when you need results before proceeding, or finish other independent work and let \`<subagent_result>\` deliver automatically.
+- If you need to inspect a child's exact tool calls, intermediate findings, or full conversation history, call \`manage_subagents({ action: "transcript", sessionIds: [...] })\`.
 - Clean up isolated \`"share"\`/\`"branch"\` workspaces with \`manage_subagents({ action: "kill", sessionIds: [...] })\` once you have integrated their changes.
 `,
 };
