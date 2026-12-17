@@ -942,4 +942,22 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(editorForm).toContain("Inherits permissions and defaults from this template.");
     expect(editorForm).toContain("Starts standalone without importing another skill.");
   });
+
+  test("Round 9 polish: McpServerEditorForm hoists SegmentedControl options, pairs Editor/Scope captions, and aligns Preload by default with per-tool overrides", () => {
+    const mcpEditor = readWeb("web/src/indirect-code/components/plugins/McpServerEditorForm.tsx");
+
+    expect(mcpEditor).toContain("const MCP_EDITOR_MODE_OPTIONS:");
+    expect(mcpEditor).toContain("const MCP_SCOPE_OPTIONS:");
+    expect(mcpEditor).toContain("options={MCP_EDITOR_MODE_OPTIONS}");
+    expect(mcpEditor).toContain("options={MCP_SCOPE_OPTIONS}");
+    expect(mcpEditor).toContain("Edit server configuration as JSON");
+    expect(mcpEditor).toContain("Structured fields for server settings");
+    expect(mcpEditor).toContain('<Show when={scope() !== "workspace"}>');
+
+    expect(mcpEditor).not.toContain("Preload all tools");
+    expect(mcpEditor).toContain("Preload by default");
+    expect(mcpEditor).toContain("Per-request limit (300s default, -1 disables)");
+    expect(mcpEditor).toContain("Preloads new tools; per-tool overrides apply");
+    expect(mcpEditor).toContain("On demand by default; per-tool overrides apply");
+  });
 });

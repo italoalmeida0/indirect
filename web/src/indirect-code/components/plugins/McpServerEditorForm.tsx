@@ -3,7 +3,7 @@ import { Icon as Iconify } from "../../../components/icon";
 import { Alert, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse } from "../../../ds/components/overlay";
-import { SegmentedControl } from "../../../ds/components/segmented";
+import { SegmentedControl, type SegmentOption } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession } from "../../ctx";
 import type { McpServerDetail } from "../../types";
@@ -36,6 +36,16 @@ const SERVER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const SECRET_SENTINEL = "__INDIRECT_SECRET_SAVED__";
 const SECRET_KEY_RE =
   /authorization|token|secret|api[-_]?key|apikey|password|passwd|cookie|credential|private[-_]?key/i;
+
+const MCP_EDITOR_MODE_OPTIONS: SegmentOption<"visual" | "json">[] = [
+  { value: "visual", label: "Visual form" },
+  { value: "json", label: "Raw JSON" },
+];
+
+const MCP_SCOPE_OPTIONS: SegmentOption<"global" | "workspace">[] = [
+  { value: "global", label: "Global" },
+  { value: "workspace", label: "Workspace" },
+];
 
 function makeRowId(): string {
   try {
@@ -1091,7 +1101,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
   );
 
   return (
-    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="rc-inventory-form space-y-5 pb-6">
+    <form id={props.formId} onSubmit={(e) => void handleSubmit(e)} class="rc-inventory-form space-y-4 pb-5">
       <div
         class={`grid grid-cols-1 gap-4 items-start ${
           props.mode === "edit" || hasWorkspace() ? "sm:grid-cols-2" : ""
@@ -1105,11 +1115,13 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
             class="rc-segmented-fill"
             value={editorMode()}
             onChange={switchEditorMode}
-            options={[
-              { value: "visual" as const, label: "Visual form" },
-              { value: "json" as const, label: "Raw JSON" },
-            ]}
+            options={MCP_EDITOR_MODE_OPTIONS}
           />
+          <p class="text-2xs text-fg-muted truncate">
+            {editorMode() === "json"
+              ? "Edit server configuration as JSON"
+              : "Structured fields for server settings"}
+          </p>
         </div>
         <Show when={props.mode === "add" && hasWorkspace()}>
           <div class="space-y-1.5 min-w-0">
@@ -1120,10 +1132,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               class="rc-segmented-fill"
               value={scope()}
               onChange={setScope}
-              options={[
-                { value: "global" as const, label: "Global" },
-                { value: "workspace" as const, label: "Workspace" },
-              ]}
+              options={MCP_SCOPE_OPTIONS}
             />
             <p
               class="text-2xs text-fg-muted truncate"
@@ -1153,7 +1162,14 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               </span>
               <Iconify icon="lucide:lock" size={12} class="shrink-0 text-fg-muted" />
             </div>
-            <Show when={scope() === "workspace" && props.initial?.workspacePath}>
+            <Show
+              when={scope() === "workspace" && props.initial?.workspacePath}
+              fallback={
+                <Show when={scope() !== "workspace"}>
+                  <p class="text-2xs text-fg-muted truncate">Available across all projects</p>
+                </Show>
+              }
+            >
               <p class="font-mono text-2xs text-fg-muted truncate" data-rc-tip={props.initial!.workspacePath}>
                 {props.initial!.workspacePath}
               </p>
@@ -1472,7 +1488,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               </div>
             }
           >
-            <div class="space-y-3.5">
+            <div class="space-y-3">
               <div class="space-y-1">
                 <label for={`${fieldPrefix}-command`} class="block text-xs font-medium text-fg">Command</label>
                 <input id={`${fieldPrefix}-command`}
@@ -1574,7 +1590,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
             <Collapse open={advancedOpen()}>
               <div
                 ref={advancedEl}
-                class="border-t border-border-subtle p-3.5 pb-4 space-y-3.5 bg-surface"
+                class="border-t border-border-subtle p-3 space-y-3 bg-surface"
               >
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                   <div class="space-y-1">
@@ -1588,6 +1604,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                       placeholder="300 (default; -1 disables)"
                       class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
                     />
+                    <p class="text-2xs text-fg-muted">Per-request limit (300s default, -1 disables)</p>
                   </div>
                   <div class="space-y-1">
                     <span class="block text-xs font-medium text-fg">Tool loading</span>
@@ -1596,7 +1613,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         class="text-xs text-fg-secondary truncate"
                         data-rc-tip="On demand by default to save context tokens"
                       >
-                        Preload all tools
+                        Preload by default
                       </span>
                       <Switch
                         checked={defaultEager()}
@@ -1604,6 +1621,11 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         onChange={setDefaultEager}
                       />
                     </div>
+                    <p class="text-2xs text-fg-muted">
+                      {defaultEager()
+                        ? "Preloads new tools; per-tool overrides apply"
+                        : "On demand by default; per-tool overrides apply"}
+                    </p>
                   </div>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
