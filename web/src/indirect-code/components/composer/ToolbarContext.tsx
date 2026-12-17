@@ -24,6 +24,43 @@ import {
 import type { AccessMode } from "../../utils/settingsValidation";
 import type { SkillConfig } from "../../types";
 
+const PLUGIN_ACRONYMS: Record<string, string> = {
+  ui: "UI",
+  api: "API",
+  cli: "CLI",
+  sql: "SQL",
+  css: "CSS",
+  html: "HTML",
+  json: "JSON",
+  llm: "LLM",
+  mcp: "MCP",
+  sdk: "SDK",
+  url: "URL",
+  http: "HTTP",
+  ai: "AI",
+};
+
+function formatPluginDisplayName(skill: SkillConfig | undefined, fallbackSlug: string | undefined): string {
+  const custom = skill?.pluginDisplayName?.trim();
+  if (custom) return custom;
+  const slug = (fallbackSlug || "").trim();
+  if (!slug) return "";
+  return slug
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (PLUGIN_ACRONYMS[lower]) return PLUGIN_ACRONYMS[lower];
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(" ");
+}
+
+function formatSkillDescription(raw: string | undefined): string {
+  if (!raw) return "";
+  return raw.replace(/\s+/g, " ").trim();
+}
+
 function formatUsableLabel(usable: string): string {
   if (usable === "yolo") return "Auto";
   if (usable === "deny") return "Manual";
@@ -518,7 +555,7 @@ export function ToolbarContext() {
     const talkBases = () => baseSkills().filter((sk) => baseMode(sk.mode) === "talk");
     const groupDraftModes = () => s.draftMode() && agenticBases().length > 0 && talkBases().length > 0;
 
-    const renderGridTile = (mode: SkillConfig) => {
+    const renderGridTile = (mode: SkillConfig, spanFull = false) => {
       const active = () => activeBaseSkillName() === mode.name;
       const label = () => formatSkillLabel(mode.name, mode, true);
       return (
@@ -531,22 +568,22 @@ export function ToolbarContext() {
           onFocus={() => setHoveredMode(mode.name)}
           onBlur={() => setHoveredMode((cur) => (cur === mode.name ? null : cur))}
           onClick={() => chooseBaseSkill(mode.name)}
-          class={`flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-            active()
-              ? "bg-accent-subtle/80 text-fg focus-visible:bg-accent-subtle"
-              : "text-fg-secondary hover:bg-surface-muted/70 hover:text-fg focus-visible:bg-surface-muted/70"
+          class={`rc-mode-tile flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs cursor-pointer ${
+            spanFull ? "col-span-2" : ""
           }`}
         >
-          <SkillIcon
-            icon={mode.icon}
-            isBase
-            size={14}
-            class={`shrink-0 ${active() ? "text-accent" : "text-fg-muted"}`}
-          />
+          <span class="rc-mode-medallion shrink-0" aria-hidden="true">
+            <SkillIcon
+              icon={mode.icon}
+              isBase
+              size={13}
+              class="shrink-0"
+            />
+          </span>
           <span class="flex-1 min-w-0 font-medium leading-snug [overflow-wrap:anywhere]">
             {label()}
           </span>
-          <span class="flex w-3 shrink-0 items-center justify-end" aria-hidden="true">
+          <span class="flex w-3.5 shrink-0 items-center justify-end" aria-hidden="true">
             <Show when={active()}><Iconify icon="lucide:check" size={12} class="text-accent" /></Show>
           </span>
           <Show when={mode.description}><span class="sr-only">: {mode.description}</span></Show>
@@ -599,8 +636,10 @@ export function ToolbarContext() {
               <div role="status" aria-label="Agent mode">
                 <For each={baseSkills()}>
                   {(mode) => (
-                    <div class="w-full flex items-start gap-2.5 rounded-lg bg-surface-subtle px-2.5 py-2 text-left">
-                      <SkillIcon icon={mode.icon} isBase size={14} class="mt-0.5 text-accent shrink-0" />
+                    <div class="rc-mode-preview w-full flex items-start gap-2.5 rounded-lg px-2.5 py-2 text-left">
+                      <span class="rc-mode-medallion is-active mt-0.5 shrink-0" aria-hidden="true">
+                        <SkillIcon icon={mode.icon} isBase size={13} class="shrink-0" />
+                      </span>
                       <span class="flex-1 min-w-0">
                         <span class="flex items-center justify-between gap-2">
                           <span class="text-xs font-medium text-fg truncate">{formatSkillLabel(mode.name, mode, true)}</span>
@@ -610,7 +649,7 @@ export function ToolbarContext() {
                           </span>
                         </span>
                         <Show when={mode.description}>
-                          <span class="block text-2xs text-fg-muted mt-0.5 leading-snug line-clamp-2 [overflow-wrap:anywhere]">{mode.description}</span>
+                          <span class="block text-2xs text-fg-muted mt-0.5 leading-snug line-clamp-2 [overflow-wrap:anywhere]">{formatSkillDescription(mode.description)}</span>
                         </Show>
                       </span>
                     </div>
@@ -629,7 +668,7 @@ export function ToolbarContext() {
                   />
                 }
               >
-                <div class="max-h-48 overflow-y-auto overscroll-contain">
+                <div class="max-h-52 overflow-y-auto overscroll-contain">
                   <div
                     role="menu"
                     aria-label="Agent mode"
@@ -646,32 +685,66 @@ export function ToolbarContext() {
                     <Show
                       when={groupDraftModes()}
                       fallback={
-                        <div class="grid grid-cols-2 gap-1">
-                          <For each={baseSkills()}>{(mode) => renderGridTile(mode)}</For>
+                        <div class="grid grid-cols-2 gap-1.5">
+                          <For each={baseSkills()}>
+                            {(mode, idx) =>
+                              renderGridTile(mode, baseSkills().length % 2 === 1 && idx() === baseSkills().length - 1)
+                            }
+                          </For>
                         </div>
                       }
                     >
-                      <div class="grid grid-cols-2 gap-1">
-                        <For each={agenticBases()}>{(mode) => renderGridTile(mode)}</For>
+                      <div class="grid grid-cols-2 gap-1.5">
+                        <For each={agenticBases()}>
+                          {(mode, idx) =>
+                            renderGridTile(mode, agenticBases().length % 2 === 1 && idx() === agenticBases().length - 1)
+                          }
+                        </For>
                       </div>
-                      <div class="flex items-center gap-2 px-1 pt-2 pb-1">
-                        <span class="text-2xs font-medium text-fg-muted/80">Conversation</span>
+                      <div class="flex items-center gap-2 px-0.5 pt-2.5 pb-1">
+                        <span class="text-2xs font-medium text-fg-muted/85">Conversation</span>
                         <span class="h-px flex-1 bg-border/65" aria-hidden="true" />
                       </div>
-                      <div class={talkBases().length > 1 ? "grid grid-cols-2 gap-1" : "grid grid-cols-1 gap-1"}>
-                        <For each={talkBases()}>{(mode) => renderGridTile(mode)}</For>
+                      <div class={talkBases().length > 1 ? "grid grid-cols-2 gap-1.5" : "grid grid-cols-1 gap-1.5"}>
+                        <For each={talkBases()}>
+                          {(mode, idx) =>
+                            renderGridTile(
+                              mode,
+                              talkBases().length > 1 &&
+                                talkBases().length % 2 === 1 &&
+                                idx() === talkBases().length - 1,
+                            )
+                          }
+                        </For>
                       </div>
                     </Show>
                   </div>
                 </div>
               </Show>
               <Show when={captionSpec()?.description}>
-                <p
-                  data-mode-caption=""
-                  class="mt-1.5 px-0.5 text-2xs leading-snug text-fg-muted line-clamp-2 [overflow-wrap:anywhere]"
-                >
-                  {captionSpec()?.description}
-                </p>
+                {(desc) => {
+                  const spec = () => captionSpec()!;
+                  const previewLabel = () => formatSkillLabel(spec().name, spec(), true);
+                  return (
+                    <div
+                      data-mode-caption=""
+                      data-mode-caption-for={spec().name}
+                      class="rc-mode-preview mt-2 flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-2xs leading-snug"
+                    >
+                      <SkillIcon
+                        icon={spec().icon}
+                        isBase
+                        size={12}
+                        class="mt-0.5 shrink-0 text-accent"
+                      />
+                      <p class="min-w-0 flex-1 text-fg-muted line-clamp-2 [overflow-wrap:anywhere]">
+                        <span class="font-medium text-fg">{previewLabel()}</span>
+                        <span class="mx-1 text-fg-muted/60" aria-hidden="true">—</span>
+                        <span>{formatSkillDescription(desc())}</span>
+                      </p>
+                    </div>
+                  );
+                }}
               </Show>
             </Show>
           </div>
@@ -682,21 +755,32 @@ export function ToolbarContext() {
 
   const additionalSkillList = () => (
     <div class="max-h-52 overflow-y-auto overscroll-contain -mx-1 px-1">
-      <ul role="group" aria-label="Additional skills" class="space-y-0.5" ref={(el) => attachSortable(el, { onReorder: reorderAdditional })}>
+      <ul role="group" aria-label="Additional skills" class="space-y-1" ref={(el) => attachSortable(el, { onReorder: reorderAdditional })}>
         <For each={additionalSkills()} fallback={<li class="px-1.5 py-2 text-xs text-fg-muted">No additional skills on this host.</li>}>
           {(name) => {
             const skill = () => savedCatalog()[name];
             const selected = () => effectiveSelectedSkills().includes(name);
             const { namespace } = splitPluginSkillName(name);
             const pluginNs = () => namespace || skill()?.pluginName;
+            const pluginLabel = () => formatPluginDisplayName(skill(), pluginNs());
             const label = () => formatSkillLabel(name, skill());
+            const description = () => formatSkillDescription(skill()?.description);
             const usableLabel = () => formatUsableLabel(shownUsable(name));
+            const origUsable = () => originalUsable(skill()?.usable);
             return (
-              <li data-id={name} class="group/skill flex items-center gap-1 rounded-lg px-1 py-1 hover:bg-surface-muted/70 transition-colors">
+              <li
+                data-id={name}
+                data-selected={selected() ? "true" : "false"}
+                class={`rc-skill-row group/skill flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors ${
+                  selected()
+                    ? "rc-skill-row-active"
+                    : "hover:bg-surface-muted/65"
+                }`}
+              >
                 <Show when={canReorderAdditional()}>
                   <Show
                     when={selected()}
-                    fallback={<span class="w-5 shrink-0" aria-hidden="true" />}
+                    fallback={<span class="w-4 shrink-0" aria-hidden="true" />}
                   >
                     <button
                       type="button"
@@ -717,12 +801,12 @@ export function ToolbarContext() {
                         reorderAdditional(ids);
                         handle.focus();
                       }}
-                      class={`shrink-0 p-1 rounded-inner text-fg-muted hover:text-fg cursor-grab active:cursor-grabbing transition-opacity ${
+                      class={`shrink-0 p-0.5 rounded-inner text-fg-muted hover:text-fg cursor-grab active:cursor-grabbing transition-opacity ${
                         ui.isMobile() ? "opacity-60" : "opacity-0 group-hover/skill:opacity-70 focus-visible:opacity-100"
                       }`}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <Iconify icon="lucide:grip-vertical" size={13} />
+                      <Iconify icon="lucide:grip-vertical" size={12} />
                     </button>
                   </Show>
                 </Show>
@@ -733,72 +817,103 @@ export function ToolbarContext() {
                     role="menuitemcheckbox"
                     aria-checked={selected()}
                     onClick={() => toggleAdditional(name)}
-                    class={`flex-1 min-w-0 py-0.5 pr-1.5 flex items-center gap-2 text-left cursor-pointer ${canReorderAdditional() ? "" : "pl-1"}`}
+                    class="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
                   >
                     <span
                       aria-hidden="true"
-                      class={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
-                        selected()
-                          ? "border-accent bg-accent text-accent-foreground"
-                          : "border-border-strong/80 bg-transparent group-hover/skill:border-fg-muted"
-                      }`}
+                      class={`rc-skill-medallion shrink-0 ${selected() ? "is-active" : ""}`}
                     >
-                      <Show when={selected()}>
-                        <Iconify icon="lucide:check" size={10} />
-                      </Show>
+                      <SkillIcon
+                        icon={skill()?.icon}
+                        size={13}
+                        class="shrink-0"
+                      />
                     </span>
-                    <SkillIcon
-                      icon={skill()?.icon}
-                      size={13}
-                      class={selected() ? "text-accent shrink-0" : "text-fg-muted shrink-0"}
-                    />
                     <span class="flex-1 min-w-0">
-                      <span class="flex flex-wrap items-baseline gap-x-1.5 [overflow-wrap:anywhere]">
+                      <span class="flex items-baseline gap-1.5 min-w-0">
                         <span
                           data-rc-tip={label() !== name ? name : undefined}
-                          class={`text-xs leading-snug ${selected() ? "font-medium text-fg" : "text-fg-secondary"}`}
+                          class={`truncate text-xs leading-snug ${selected() ? "font-medium text-fg" : "text-fg-secondary group-hover/skill:text-fg"}`}
                         >
                           {label()}
                         </span>
-                        <Show when={pluginNs()}>
-                          <span data-rc-tip={`Plugin: ${skill()?.pluginDisplayName || pluginNs()}`} class="text-2xs text-fg-muted/80">
-                            · {pluginNs()}
+                        <Show when={pluginLabel()}>
+                          <span
+                            data-plugin-label=""
+                            data-rc-tip={`From ${pluginLabel()}`}
+                            class="shrink-0 truncate max-w-[7.5rem] text-2xs text-fg-muted/85"
+                          >
+                            · {pluginLabel()}
                           </span>
                         </Show>
                       </span>
-                      <Show when={skill()?.description}>
-                        <span class="line-clamp-1 text-2xs leading-snug text-fg-muted mt-0.5 [overflow-wrap:anywhere]" data-rc-tip={skill()?.description}>
-                          {skill()?.description}
+                      <Show when={description()}>
+                        <span
+                          class="block truncate text-2xs leading-snug text-fg-muted mt-0.5"
+                          data-rc-tip={description()}
+                        >
+                          {description()}
                         </span>
                       </Show>
                     </span>
                   </button>
                 </div>
-                <Show when={originalUsable(skill()?.usable) === "ask"}>
-                  <button
-                    type="button"
-                    ref={press}
-                    aria-label={`Change activation policy for ${name}: ${usableLabel()}`}
-                    data-rc-tip={formatUsableTip(shownUsable(name), true)}
-                    onClick={(e) => { e.stopPropagation(); cycleSkillUsable(name, skill()?.usable); }}
-                    class={`inline-flex items-center gap-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
-                      shownUsable(name) === "yolo"
-                        ? "bg-warning-subtle text-warning hover:bg-warning-subtle"
-                        : shownUsable(name) === "deny"
-                          ? "bg-surface-muted text-fg-secondary hover:bg-surface-strong"
-                          : "text-fg-muted hover:bg-surface-muted hover:text-fg-secondary"
+                <div class="flex shrink-0 items-center gap-2">
+                  <span data-policy-rail="" class="flex min-w-[3.5rem] items-center justify-end">
+                    <Show when={origUsable() === "ask"}>
+                      <button
+                        type="button"
+                        ref={press}
+                        aria-label={`Change activation policy for ${name}: ${usableLabel()}`}
+                        data-rc-tip={formatUsableTip(shownUsable(name), true)}
+                        onClick={(e) => { e.stopPropagation(); cycleSkillUsable(name, skill()?.usable); }}
+                        class={`inline-flex h-5 items-center justify-end gap-0.5 shrink-0 rounded-md border px-1.5 text-2xs font-medium transition-colors cursor-pointer ${
+                          shownUsable(name) === "yolo"
+                            ? "border-[color-mix(in_oklab,var(--warning)_32%,var(--border))] bg-warning-subtle text-warning hover:bg-warning-subtle"
+                            : shownUsable(name) === "deny"
+                              ? "border-border bg-surface-muted text-fg-secondary hover:bg-surface-strong"
+                              : "border-border/80 bg-surface-subtle/80 text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg"
+                        }`}
+                      >
+                        <span>{usableLabel()}</span>
+                        <Iconify icon="lucide:chevrons-up-down" size={10} class="shrink-0 opacity-75" />
+                      </button>
+                    </Show>
+                    <Show when={origUsable() === "yolo"}>
+                      <span
+                        data-rc-tip={formatUsableTip("yolo", false)}
+                        class="inline-flex h-5 items-center justify-end rounded-md border border-transparent px-1.5 text-2xs text-fg-muted/85"
+                      >
+                        Auto
+                      </span>
+                    </Show>
+                    <Show when={origUsable() === "deny"}>
+                      <span
+                        data-rc-tip={formatUsableTip("deny", false)}
+                        class="inline-flex h-5 items-center justify-end rounded-md border border-transparent px-1.5 text-2xs text-fg-muted/80"
+                      >
+                        Manual
+                      </span>
+                    </Show>
+                  </span>
+                  <span
+                    role="presentation"
+                    aria-hidden="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleAdditional(name);
+                    }}
+                    class={`rc-skill-check flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-all cursor-pointer ${
+                      selected()
+                        ? "border-accent bg-accent text-accent-foreground"
+                        : "border-border-strong/80 bg-transparent group-hover/skill:border-fg-muted"
                     }`}
                   >
-                    <span>{usableLabel()}</span>
-                    <Iconify icon="lucide:chevrons-up-down" size={10} class="shrink-0 opacity-75" />
-                  </button>
-                </Show>
-                <Show when={originalUsable(skill()?.usable) === "yolo"}>
-                  <span data-rc-tip={formatUsableTip("yolo", false)} class="shrink-0 px-1.5 text-2xs text-fg-muted/80">Auto</span>
-                </Show>
-                <Show when={originalUsable(skill()?.usable) === "deny"}>
-                  <span data-rc-tip={formatUsableTip("deny", false)} class="shrink-0 px-1.5 text-2xs text-fg-muted/75">Manual</span>
-                </Show>
+                    <Show when={selected()}>
+                      <Iconify icon="lucide:check" size={10} />
+                    </Show>
+                  </span>
+                </div>
               </li>
             );
           }}
