@@ -291,6 +291,7 @@ function MemberRow(props: {
         <div class="min-w-0">
           <span
             data-swarm-model-tip={props.member.name}
+            data-tip-busy={props.isModelMenuOpen ? "true" : undefined}
             data-rc-tip={
               isWorking()
                 ? "Wait until idle to switch model"

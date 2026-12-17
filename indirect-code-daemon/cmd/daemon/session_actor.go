@@ -4010,28 +4010,28 @@ func (a *sessionActor) swarmWakeDelivered(wakeID string) bool {
 }
 
 func (a *sessionActor) onSwarmWake(m swarmWakeMsg) {
-	ack := func(ok bool) {
+	ack := func(res swarmWakeAck) {
 		if m.Ack != nil {
 			select {
-			case m.Ack <- ok:
+			case m.Ack <- res:
 			default:
 			}
 		}
 	}
 	if a.closing || a.rec == nil {
-		ack(false)
+		ack(swarmWakeAck{})
 		return
 	}
 	if killed, _ := a.isKilledChild(); killed {
-		ack(true)
+		ack(swarmWakeAck{Accepted: true, AlreadyDelivered: true})
 		return
 	}
 	if a.swarmWakeDelivered(m.WakeID) {
-		ack(true)
+		ack(swarmWakeAck{Accepted: true, AlreadyDelivered: true})
 		return
 	}
 	if a.state != stateIdle {
-		ack(false)
+		ack(swarmWakeAck{})
 		return
 	}
 	a.touch()
@@ -4042,10 +4042,10 @@ func (a *sessionActor) onSwarmWake(m swarmWakeMsg) {
 		"swarm_lease_epoch": fmt.Sprintf("%d", m.LeaseEpoch),
 	}
 	if err := a.startTurnWithMeta(m.Text, nil, m.Model, meta); err != nil {
-		ack(false)
+		ack(swarmWakeAck{})
 		return
 	}
-	ack(true)
+	ack(swarmWakeAck{Accepted: true})
 }
 
 func (a *sessionActor) onSwarmModelSwitch(m swarmModelSwitchMsg) {
@@ -4100,6 +4100,9 @@ func (a *sessionActor) onSwarmModelSwitch(m swarmModelSwitchMsg) {
 
 func (a *sessionActor) onSessionGrantAdd(m sessionGrantAddMsg) {
 	if a.closing || a.persistErr != nil || a.rec == nil {
+		return
+	}
+	if killed, _ := a.isKilledChild(); killed {
 		return
 	}
 	normRule, err := tools.ValidateAndNormalizeRule(m.Rule)

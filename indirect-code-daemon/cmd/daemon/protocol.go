@@ -249,6 +249,15 @@ type sessionGrantAddMsg struct {
 	SourceChildID string
 }
 
+// swarmWakeAck reports how sessionActor handled a swarmWakeMsg.
+// AlreadyDelivered=true tells swarmSupervisor that the wake was a duplicate (or
+// targeted a killed member) and no turn was started, so any tentative lease
+// claimed for this delivery must be released immediately.
+type swarmWakeAck struct {
+	Accepted         bool
+	AlreadyDelivered bool
+}
+
 // swarmWakeMsg delivers a swarm assignment, board wake, error notification, or
 // restart notice to a swarm member's sessionActor (idempotent by WakeID).
 type swarmWakeMsg struct {
@@ -257,7 +266,7 @@ type swarmWakeMsg struct {
 	LeaseEpoch int64
 	Model      string
 	Text       string
-	Ack        chan bool
+	Ack        chan swarmWakeAck
 }
 
 // swarmModelSwitchMsg hot-swaps a swarm member's model in place while

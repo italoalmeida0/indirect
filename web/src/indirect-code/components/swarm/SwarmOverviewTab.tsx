@@ -163,6 +163,7 @@ function ThreadGroupCard(props: {
   thread: DerivedSwarmThread;
   defaultOpen: boolean;
   activeSessionId?: () => string;
+  pendingApprovals?: () => PendingApproval[];
   onInspectWorker: (name: string) => void;
   onJumpSeq: (seq: number) => void;
 }) {
@@ -229,8 +230,23 @@ function ThreadGroupCard(props: {
                   );
                 const canInspect = () =>
                   Boolean(worker.member && worker.member.role !== "coordinator" && !isViewing());
+                const hasLiveApproval = () => {
+                  const member = worker.member;
+                  if (!member || member.killed || !props.pendingApprovals) return false;
+                  const cid = member.conversationId;
+                  const lower = member.name.toLowerCase();
+                  return props.pendingApprovals().some(
+                    (p) =>
+                      (cid && p.sessionId === cid) ||
+                      (p.agentName && p.agentName.toLowerCase() === lower),
+                  );
+                };
                 const needsApproval = () =>
-                  Boolean(worker.member && !worker.member.killed && worker.member.hasPendingApproval);
+                  Boolean(
+                    worker.member &&
+                      !worker.member.killed &&
+                      (hasLiveApproval() || worker.member.hasPendingApproval),
+                  );
                 const isWorking = () => worker.outcome === "active" && !needsApproval();
                 const chipLabel = () =>
                   isViewing()
@@ -802,6 +818,7 @@ export function SwarmOverviewTab() {
                     thread={thread}
                     defaultOpen={thread.status !== "done" || idx() < 2}
                     activeSessionId={session?.activeSessionId}
+                    pendingApprovals={swarmApprovals}
                     onInspectWorker={(name) => swarm.inspectMember(name)}
                     onJumpSeq={(seq) => void swarm.openAtSeq(seq)}
                   />

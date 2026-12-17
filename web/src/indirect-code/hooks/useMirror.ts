@@ -109,6 +109,7 @@ export function areSessionsEqual(a: SessionSummary, b: SessionSummary): boolean 
     a.workspaceMode === b.workspaceMode &&
     a.sourceCwd === b.sourceCwd &&
     a.swarmKilled === b.swarmKilled &&
+    a.subagentKilled === b.subagentKilled &&
     a.depth === b.depth &&
     a.lastTurnStartedAt === b.lastTurnStartedAt &&
     a.lastTurnEndedAt === b.lastTurnEndedAt &&

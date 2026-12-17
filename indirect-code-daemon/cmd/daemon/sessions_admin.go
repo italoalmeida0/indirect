@@ -194,6 +194,9 @@ func (a *sessionAdmin) purgeSession(id string) error {
 		}
 	}
 	if a.purge == nil {
+		if a.swarms != nil {
+			a.swarms.AbortParentPurge(id)
+		}
 		err := fmt.Errorf("session purge unavailable")
 		if a.emit != nil {
 			a.emit(map[string]any{"type": "error", "hostId": a.host(), "sessionId": id, "message": err.Error()})
@@ -201,6 +204,9 @@ func (a *sessionAdmin) purgeSession(id string) error {
 		return err
 	}
 	if err := a.purge(id); err != nil {
+		if a.swarms != nil {
+			a.swarms.AbortParentPurge(id)
+		}
 		a.emit(map[string]any{"type": "error", "hostId": a.host(), "sessionId": id, "message": err.Error()})
 		return err
 	}

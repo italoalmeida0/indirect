@@ -1970,9 +1970,6 @@ export default function IndirectCodePage() {
     turnNotify.noteMessage(msg);
     // The relay fans out every host; foreground events belong to the selected host only.
     if (msg.type !== "host_status" && msg.hostId && msg.hostId !== hosts.activeHostId()) return;
-    if (msg.type === "error" && transcript.forkAckMatches(msg)) {
-      transcript.noteForkAndResendResult({ ...msg, ok: false });
-    }
     if (settings.handleSettingsMessage(msg)) return;
     if (plugins.handleMessage(msg)) return;
     // Intercept inspected-child session_data/session_content/agent_event/session_status

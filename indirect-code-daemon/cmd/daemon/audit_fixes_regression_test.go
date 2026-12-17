@@ -1870,3 +1870,149 @@ func TestAuditFix_P13_GetSessionPendingApprovalChildProvenance(t *testing.T) {
 	}
 }
 
+func TestAuditFix_Signoff_DuplicateWakeReleasesLeaseAndKilledGuards(t *testing.T) {
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if snap.prompt != "" {
+			env.inbox <- Envelope{
+				Payload: walAppendMsg{
+					gen: snap.gen,
+					ev: walMsgEvent(provider.Message{
+						ID:        "u1",
+						Role:      provider.RoleUser,
+						TurnIndex: snap.turnIndex,
+						Meta:      snap.promptMeta,
+						Content:   []provider.Content{provider.TextBlock{Text: snap.prompt}},
+					}),
+				},
+				Epoch: snap.epoch,
+			}
+		}
+		finishWorkerMsg(env, snap, "done", "")
+	})
+	coord := h.createCoordinator("sess_coord_signoff")
+	ctx := context.Background()
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "worker-dup", Brief: "Initial",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+	h.waitFor(5*time.Second, "worker waiting after initial turn", func() bool {
+		s := h.swarms.GetSwarm(coord.ID, 20)
+		for _, m := range s.Members {
+			if m.Name == "worker-dup" && m.RunState == swarmRunWaiting {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 1. Find the already-delivered startup wake ID from the worker's session history
+	rec, err := h.swarms.loadSessionRecord(workerConv)
+	if err != nil {
+		t.Fatalf("load worker rec: %v", err)
+	}
+	dupWakeID := ""
+	for _, msg := range rec.Messages {
+		if id := msg.Meta["swarm_wake_id"]; id != "" {
+			dupWakeID = id
+			break
+		}
+	}
+	if dupWakeID == "" {
+		t.Fatalf("expected initial worker turn to record swarm_wake_id in message meta")
+	}
+
+	// Simulate an un-acked duplicate wake remaining in PendingWakes when the member is waiting:
+	// claim a fresh lease and deliver the already-delivered WakeID; onSwarmWake returns
+	// AlreadyDelivered=true and onWakeAck MUST immediately release the lease back to waiting!
+	act := h.swarms.getActor(coord.ID)
+	if act == nil {
+		t.Fatal("expected active swarmActor")
+	}
+	// First verify onSwarmWake returns AlreadyDelivered=true for dupWakeID.
+	rWorker := h.sup.route(workerConv, false)
+	if rWorker.Error != "" {
+		t.Fatalf("route worker: %s", rWorker.Error)
+	}
+	ackCh := make(chan swarmWakeAck, 1)
+	rWorker.Inbox <- Envelope{
+		SessionID: workerConv,
+		Payload: swarmWakeMsg{
+			SwarmID:    coord.ID,
+			WakeID:     dupWakeID,
+			LeaseEpoch: 99,
+			Text:       "duplicate wake",
+			Ack:        ackCh,
+		},
+	}
+	select {
+	case res := <-ackCh:
+		if !res.Accepted || !res.AlreadyDelivered {
+			t.Fatalf("expected duplicate wake ack {Accepted:true, AlreadyDelivered:true}, got %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for duplicate swarmWakeAck")
+	}
+
+	// Claim a real tentative lease on swarmActor (putting worker-dup in RunState==working
+	// with LeaseUntil > 0, identical to flushPendingWakesLocked), then call deliverSwarmWake
+	// with dupWakeID: onSwarmWake returns AlreadyDelivered=true and onWakeAck MUST transition
+	// worker-dup back from working -> waiting and clear LeaseUntil to 0!
+	steerReply := make(chan swarmSteerOutcome, 1)
+	act.inbox <- Envelope{Payload: swarmSteerReqMsg{TargetName: "worker-dup", Message: "claim lease", Reply: steerReply}}
+	var steerRes swarmSteerOutcome
+	select {
+	case steerRes = <-steerReply:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out claiming tentative lease via swarmSteerReqMsg")
+	}
+	if steerRes.Err != "" || !steerRes.ClaimedLease || steerRes.LeaseEpoch <= 0 {
+		t.Fatalf("expected claimed lease, got %+v", steerRes)
+	}
+	if dsBusy, err := loadSwarmDiskState(swarmStatePath(h.swarms.rootDir(), coord.ID)); err != nil ||
+		dsBusy.Members["worker-dup"].RunState != swarmRunWorking || dsBusy.Members["worker-dup"].LeaseUntil == 0 {
+		t.Fatalf("expected worker-dup working with nonzero LeaseUntil before duplicate wake, err=%v mem=%+v", err, dsBusy.Members["worker-dup"])
+	}
+
+	h.swarms.deliverSwarmWake(coord.ID, workerConv, swarmWakeOutboxEntry{
+		ID:     dupWakeID,
+		Member: "worker-dup",
+		Kind:   "board",
+	}, steerRes.LeaseEpoch, "", "duplicate wake")
+	h.waitFor(3*time.Second, "duplicate wake releases tentative lease back to waiting with zero LeaseUntil", func() bool {
+		st, err := loadSwarmDiskState(swarmStatePath(h.swarms.rootDir(), coord.ID))
+		if err != nil || st == nil {
+			return false
+		}
+		m := st.Members["worker-dup"]
+		return m != nil && m.RunState == swarmRunWaiting && m.LeaseUntil == 0
+	})
+
+	// 2. Verify AbortParentPurge clears purgingSwarms so a failed parent purge doesn't wedge the swarm.
+	_ = h.swarms.BeginParentPurge(coord.ID)
+	if !h.swarms.isPurgingSwarm(coord.ID) {
+		t.Fatal("expected isPurgingSwarm == true after BeginParentPurge")
+	}
+	h.swarms.AbortParentPurge(coord.ID)
+	if h.swarms.isPurgingSwarm(coord.ID) {
+		t.Fatal("expected isPurgingSwarm == false after AbortParentPurge")
+	}
+
+	// 3. Verify killed subagent is NOT WAL-resumable.
+	killedSub := &SessionRecord{
+		ID:             "sub_killed_wal",
+		SessionKind:    SessionKindSubagent,
+		SubagentKilled: true,
+		Status:         "running",
+		TurnSeq:        1,
+	}
+	hdr := &walHeader{TurnIndex: 1, Prompt: "should not auto-resume"}
+	if walIsResumable(killedSub, hdr) {
+		t.Fatal("expected walIsResumable == false for killed subagent")
+	}
+}
+
+

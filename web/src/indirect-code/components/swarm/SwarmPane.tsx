@@ -83,7 +83,7 @@ function SwarmWorkerPreview(props: {
     );
 
   const pendingApprovalForMember = createMemo(() => {
-    if (!sub) return undefined;
+    if (!sub || props.member.killed) return undefined;
     const cid = props.member.conversationId;
     const lower = props.member.name.toLowerCase();
     return sub
@@ -96,7 +96,7 @@ function SwarmWorkerPreview(props: {
   });
 
   const needsApproval = () =>
-    Boolean(pendingApprovalForMember() || (!props.member.killed && props.member.hasPendingApproval));
+    !props.member.killed && Boolean(pendingApprovalForMember() || props.member.hasPendingApproval);
 
   return (
     <div data-swarm-member-drilldown={props.member.name} class="flex flex-col flex-1 min-h-0 min-w-0">

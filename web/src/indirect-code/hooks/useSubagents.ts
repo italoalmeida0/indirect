@@ -144,6 +144,7 @@ export function createSubagents(opts: {
   const [approvalsByParent, setApprovalsByParent] = createSignal<Record<string, PendingApproval[]>>({});
   const [clock, setClock] = createSignal(Date.now());
   const resolvedCallIds = new Set<string>();
+  const knownChildCallOwners = new Map<string, { ownerSid: string; childSid: string }>();
   const pendingActions = new Map<
     string,
     { resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> }
@@ -156,6 +157,17 @@ export function createSubagents(opts: {
       for (const k of resolvedCallIds) {
         resolvedCallIds.delete(k);
         if (resolvedCallIds.size <= 128) break;
+      }
+    }
+  }
+
+  function rememberChildCallOwner(callId: string, ownerSid: string, childSid: string) {
+    if (!callId) return;
+    knownChildCallOwners.set(callId, { ownerSid, childSid });
+    if (knownChildCallOwners.size > 256) {
+      for (const k of knownChildCallOwners.keys()) {
+        knownChildCallOwners.delete(k);
+        if (knownChildCallOwners.size <= 128) break;
       }
     }
   }
@@ -377,6 +389,8 @@ export function createSubagents(opts: {
       source: normalized.source || source || "subagent",
     };
 
+    rememberChildCallOwner(enriched.callId, ownerSid, enriched.sessionId || childSid);
+
     setApprovalsByParent((prev) => {
       const existing = prev[ownerSid] || [];
       if (existing.some((item) => item.callId === enriched.callId)) return prev;
@@ -389,11 +403,12 @@ export function createSubagents(opts: {
     return true;
   }
 
-  /** Removes a resolved approval from child queues (returns true if found). */
+  /** Removes a resolved approval from child queues (returns true if handled as a child approval). */
   function noteApprovalResolved(
     sessionId: string | undefined,
     callId: string,
     error?: string,
+    optimistic = false,
   ): boolean {
     if (!callId) return false;
     rememberResolvedCall(callId);
@@ -426,10 +441,40 @@ export function createSubagents(opts: {
       if (matchedChildSid && !stillHasForChild) {
         setChildPendingFlag(matchedOwner, matchedChildSid, false);
       }
+      if (!optimistic) {
+        knownChildCallOwners.delete(callId);
+      }
       if (error) {
         opts.toast(error, "err");
       }
       return true;
+    }
+
+    // When a child approval was already removed optimistically via
+    // respondChildApproval, keep its callId -> owner mapping so a subsequent
+    // daemon `approval_resolved` carrying an error (e.g. failed grant save)
+    // still surfaces a single error toast on the active parent/child view.
+    const recorded = knownChildCallOwners.get(callId);
+    const knownChild = sessionId ? subagentById(sessionId) : undefined;
+    if (recorded || knownChild) {
+      if (!optimistic) {
+        knownChildCallOwners.delete(callId);
+      }
+      if (error) {
+        const activeSid = opts.getSessionId();
+        const belongsToActive = Boolean(
+          !activeSid ||
+            (recorded && (recorded.ownerSid === activeSid || recorded.childSid === activeSid)) ||
+            (knownChild &&
+              (knownChild.rootSessionId === activeSid ||
+                knownChild.parentSessionId === activeSid ||
+                knownChild.sessionId === activeSid)),
+        );
+        if (belongsToActive) {
+          opts.toast(error, "err");
+        }
+        return true;
+      }
     }
     return false;
   }
@@ -444,6 +489,14 @@ export function createSubagents(opts: {
   ) {
     const targetSessionId = pa.sessionId || opts.getSessionId();
     if (!targetSessionId) return;
+    const knownChild = subagentById(targetSessionId);
+    const ownerSid =
+      pa.rootSessionId ||
+      pa.parentSessionId ||
+      knownChild?.rootSessionId ||
+      knownChild?.parentSessionId ||
+      opts.getSessionId();
+    rememberChildCallOwner(pa.callId, ownerSid, targetSessionId);
     const resolvedDecision: ApprovalDecision =
       typeof decision === "string"
         ? decision
@@ -469,7 +522,7 @@ export function createSubagents(opts: {
       ...includeScope,
       ...includeFeedback,
     });
-    noteApprovalResolved(targetSessionId, pa.callId);
+    noteApprovalResolved(targetSessionId, pa.callId, undefined, true);
   }
 
   function awaitAction(requestId: string): Promise<boolean> {
@@ -571,6 +624,11 @@ export function createSubagents(opts: {
       delete copy[parentSid];
       return copy;
     });
+    for (const [callId, entry] of knownChildCallOwners) {
+      if (entry.ownerSid === parentSid || entry.childSid === parentSid) {
+        knownChildCallOwners.delete(callId);
+      }
+    }
     maybeStopClock();
   }
 
@@ -578,6 +636,7 @@ export function createSubagents(opts: {
     setByParent({});
     setApprovalsByParent({});
     resolvedCallIds.clear();
+    knownChildCallOwners.clear();
     clearPendingActions(false);
     if (timer) {
       clearInterval(timer);

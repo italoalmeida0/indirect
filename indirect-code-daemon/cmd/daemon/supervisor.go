@@ -869,11 +869,11 @@ func turnResumeCandidate(rec *SessionRecord, st *diskStore, id string) (*walHead
 	if _, err := os.Stat(filepath.Join(st.sessionsDir(), id+".wal.jsonl")); err != nil {
 		return nil, nil
 	}
-	if rec != nil && rec.SessionKind == SessionKindSwarmWorker {
-		// Swarm zero-surprise-LLM-spend invariant: previously working swarm
-		// workers are marked "stopped" at boot and revived only on demand.
-		// Persist any replayed partial rows and discard the uncommitted WAL
-		// instead of auto-resuming an unplanned LLM turn on inspect/load.
+	if rec != nil && (rec.SessionKind == SessionKindSwarmWorker || (rec.SessionKind == SessionKindSubagent && rec.SubagentKilled)) {
+		// Zero-surprise-LLM-spend & killed-child invariant: previously working
+		// swarm workers are marked "stopped" at boot and revived only on demand,
+		// and killed subagents are permanently read-only. Persist any replayed
+		// partial rows and discard the uncommitted WAL instead of auto-resuming.
 		if rec.Status == "running" {
 			rec.Status = "idle"
 			if rec.Turn != nil && (rec.Turn.Status == "running" || rec.Turn.Status == "cancelling") {
@@ -986,7 +986,7 @@ func walIsResumable(rec *SessionRecord, header *walHeader) bool {
 	if rec == nil || header == nil || header.TurnIndex <= 0 {
 		return false
 	}
-	if rec.SessionKind == SessionKindSwarmWorker {
+	if rec.SessionKind == SessionKindSwarmWorker || (rec.SessionKind == SessionKindSubagent && rec.SubagentKilled) {
 		return false
 	}
 	if rec.TurnSeq > header.TurnIndex {

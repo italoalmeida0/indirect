@@ -1710,6 +1710,15 @@ func (s *swarmSupervisor) resolveActorForConv(swarmID, convID string) *swarmActo
 
 func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, leaseEpoch int64, model, text, wakeID string) {
 	if s.sessions == nil || s.sessions.isDeleted(convID) {
+		if a := s.getActor(swarmID); a != nil {
+			_ = sendSwarmActorBounded(a, swarmWakeAckMsg{
+				Member:       memberName,
+				WakeID:       wakeID,
+				ReleaseLease: true,
+				LeaseEpoch:   leaseEpoch,
+				SkipFlush:    true,
+			}, 5*time.Second)
+		}
 		return
 	}
 	r := s.sessions.route(convID, false)
@@ -1717,7 +1726,7 @@ func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, le
 		s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", r.Error, "error", "")
 		return
 	}
-	ack := make(chan bool, 1)
+	ack := make(chan swarmWakeAck, 1)
 	select {
 	case r.Inbox <- Envelope{
 		SessionID: convID,
@@ -1735,9 +1744,18 @@ func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, le
 		return
 	}
 	select {
-	case ok := <-ack:
-		if !ok {
+	case res := <-ack:
+		if !res.Accepted {
 			s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", "worker session refused startup prompt", "error", "")
+		} else if res.AlreadyDelivered {
+			if a := s.getActor(swarmID); a != nil {
+				_ = sendSwarmActorBounded(a, swarmWakeAckMsg{
+					Member:       memberName,
+					WakeID:       wakeID,
+					ReleaseLease: true,
+					LeaseEpoch:   leaseEpoch,
+				}, 5*time.Second)
+			}
 		}
 	case <-time.After(replyTimeout):
 		s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", "timed out starting worker turn", "error", "")
@@ -1757,7 +1775,13 @@ func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWak
 	}
 	if s.sessions == nil || s.sessions.isDeleted(convID) {
 		if a := s.getActor(swarmID); a != nil {
-			_ = sendSwarmActorBounded(a, swarmWakeAckMsg{Member: wake.Member, WakeID: wake.ID}, 5*time.Second)
+			_ = sendSwarmActorBounded(a, swarmWakeAckMsg{
+				Member:       wake.Member,
+				WakeID:       wake.ID,
+				ReleaseLease: true,
+				LeaseEpoch:   leaseEpoch,
+				SkipFlush:    true,
+			}, 5*time.Second)
 		}
 		return
 	}
@@ -1772,7 +1796,7 @@ func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWak
 		deferWake()
 		return
 	}
-	ack := make(chan bool, 1)
+	ack := make(chan swarmWakeAck, 1)
 	select {
 	case r.Inbox <- Envelope{
 		SessionID: convID,
@@ -1790,10 +1814,15 @@ func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWak
 		return
 	}
 	select {
-	case accepted := <-ack:
-		if accepted {
+	case res := <-ack:
+		if res.Accepted {
 			if a := s.getActor(swarmID); a != nil {
-				_ = sendSwarmActorBounded(a, swarmWakeAckMsg{Member: wake.Member, WakeID: wake.ID}, 5*time.Second)
+				_ = sendSwarmActorBounded(a, swarmWakeAckMsg{
+					Member:       wake.Member,
+					WakeID:       wake.ID,
+					ReleaseLease: res.AlreadyDelivered,
+					LeaseEpoch:   leaseEpoch,
+				}, 5*time.Second)
 			}
 		} else {
 			// Session wasn't idle yet: release tentative lease without immediate
@@ -2069,6 +2098,18 @@ func (s *swarmSupervisor) BeginParentPurge(coordSID string) []swarmKillTarget {
 	}
 	s.markActorIndexPurging(coordSID, coordSID)
 	return targets
+}
+
+// AbortParentPurge clears the in-progress parent-purge state when the parent
+// session purge itself fails, so the swarm does not stay stuck marked purging.
+func (s *swarmSupervisor) AbortParentPurge(coordSID string) {
+	if s == nil || coordSID == "" {
+		return
+	}
+	s.removeActorIndex(coordSID, coordSID)
+	s.actorsMu.Lock()
+	delete(s.purgingSwarms, coordSID)
+	s.actorsMu.Unlock()
 }
 
 // CascadePurgeSwarm stops and purges every worker/helper session, reaps their

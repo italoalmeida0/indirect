@@ -1494,6 +1494,33 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
         expect(toasts).toEqual([{ message: "Grant failed", kind: "err" }]);
         expect(tr.pendingApproval()).toBeNull();
 
+        // Parent-answered child approval: respondChildApproval removes it optimistically,
+        // and the later daemon `approval_resolved` with `error` MUST still surface ONE toast!
+        toasts.length = 0;
+        const parentReq = {
+          type: "tool_approval_request" as const,
+          sessionId: "sub-1",
+          parentSessionId: "parent-1",
+          rootSessionId: "parent-1",
+          agentName: "Auth Auditor",
+          source: "subagent" as const,
+          callId: "call-err-parent-ans",
+          tool: "bash",
+          args: { command: "git push" },
+        };
+        subagents.noteChildApprovalRequest(parentReq);
+        expect(subagents.pendingChildApprovals("parent-1")).toHaveLength(1);
+        subagents.respondChildApproval(subagents.pendingChildApprovals("parent-1")[0]!, "always");
+        expect(subagents.pendingChildApprovals("parent-1")).toHaveLength(0);
+        // Daemon responds with grant-save failure while user is on parent-1
+        const subHandled3 = subagents.noteApprovalResolved(
+          "sub-1",
+          "call-err-parent-ans",
+          "Could not save global rule",
+        );
+        expect(subHandled3).toBe(true);
+        expect(toasts).toEqual([{ message: "Could not save global rule", kind: "err" }]);
+
         dispose();
       });
     });

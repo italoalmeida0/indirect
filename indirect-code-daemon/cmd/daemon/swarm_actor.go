@@ -280,8 +280,11 @@ type swarmMemberModelChangedMsg struct {
 }
 
 type swarmWakeAckMsg struct {
-	Member string
-	WakeID string
+	Member       string
+	WakeID       string
+	ReleaseLease bool
+	LeaseEpoch   int64
+	SkipFlush    bool
 }
 
 type swarmWakeDeferredMsg struct {
@@ -2053,6 +2056,7 @@ func (a *swarmActor) onMemberModelChanged(m swarmMemberModelChangedMsg) {
 }
 
 func (a *swarmActor) onWakeAck(m swarmWakeAckMsg) {
+	changed := false
 	kept := a.state.PendingWakes[:0]
 	for _, w := range a.state.PendingWakes {
 		if w.ID == m.WakeID && w.Member == m.Member {
@@ -2062,7 +2066,32 @@ func (a *swarmActor) onWakeAck(m swarmWakeAckMsg) {
 	}
 	if len(kept) != len(a.state.PendingWakes) {
 		a.state.PendingWakes = kept
+		changed = true
+	}
+	released := false
+	if m.ReleaseLease {
+		if mem := a.state.Members[m.Member]; mem != nil && !mem.Killed &&
+			(m.LeaseEpoch == 0 || mem.LeaseEpoch == 0 || mem.LeaseEpoch == m.LeaseEpoch) &&
+			mem.RunState == swarmRunWorking {
+			mem.RunState = swarmRunWaiting
+			if mem.WakeMode == swarmWakeWorking {
+				mem.WakeMode = swarmWakeMentions
+			}
+			mem.LeaseUntil = 0
+			mem.TurnOwnPostSeq = 0
+			mem.TurnWaitRequested = false
+			released = true
+			changed = true
+		}
+	}
+	if changed {
 		a.persistStateLocked()
+	}
+	if released {
+		a.emitRosterUpdateLocked()
+		if !m.SkipFlush {
+			a.flushPendingWakesLocked()
+		}
 	}
 }
 

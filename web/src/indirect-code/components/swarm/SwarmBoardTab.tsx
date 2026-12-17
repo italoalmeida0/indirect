@@ -725,28 +725,35 @@ export function SwarmBoardTab() {
                                         const lbIdx = () => resolveLightboxIndex(shot.path, shot.caption);
                                         const label = () => shot.caption || shotBasename(shot.path);
                                         return (
-                                          <button
-                                            type="button"
-                                            ref={press}
-                                            data-board-screenshot-chip={shot.path}
-                                            disabled={lbIdx() < 0}
-                                            data-rc-tip={
-                                              lbIdx() >= 0
-                                                ? `Open screenshot in Lightbox: ${label()}`
-                                                : shot.path
+                                          <Show
+                                            when={lbIdx() >= 0}
+                                            fallback={
+                                              <span
+                                                data-board-screenshot-chip={shot.path}
+                                                data-rc-tip={shot.path}
+                                                class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary cursor-default max-w-full"
+                                              >
+                                                <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
+                                                <span class="truncate font-medium text-fg">{label()}</span>
+                                              </span>
                                             }
-                                            onClick={() => {
-                                              const idx = lbIdx();
-                                              if (idx >= 0) swarm.openLightbox(idx);
-                                            }}
-                                            class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer disabled:cursor-default max-w-full"
                                           >
-                                            <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
-                                            <span class="truncate font-medium text-fg">{label()}</span>
-                                            <Show when={lbIdx() >= 0}>
+                                            <button
+                                              type="button"
+                                              ref={press}
+                                              data-board-screenshot-chip={shot.path}
+                                              data-rc-tip={`Open screenshot in Lightbox: ${label()}`}
+                                              onClick={() => {
+                                                const idx = lbIdx();
+                                                if (idx >= 0) swarm.openLightbox(idx);
+                                              }}
+                                              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer max-w-full"
+                                            >
+                                              <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
+                                              <span class="truncate font-medium text-fg">{label()}</span>
                                               <Iconify icon="lucide:arrow-up-right" size={11} class="text-fg-muted shrink-0" />
-                                            </Show>
-                                          </button>
+                                            </button>
+                                          </Show>
                                         );
                                       }}
                                     </For>
