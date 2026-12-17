@@ -938,7 +938,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                       return (
                         <div class="flex items-center justify-between gap-2">
                           <span class="text-2xs text-fg-muted tabular-nums">
-                            {enabledCount()} of {toggleableSkills().length} enabled
+                            {enabledCount()}/{toggleableSkills().length} active
                           </span>
                           <div class="flex items-center gap-1.5">
                             <Show when={!allOn()}>

@@ -25,7 +25,7 @@ try {
     // Partial ratios (active !== total) stay explicit on narrow mobile too so counts never contradict lists below.
     assert((await topbar.getByRole("tab", { name: /^Plugins/ }).innerText()).includes("1/2"));
     assert((await topbar.getByRole("tab", { name: /^MCP/ }).innerText()).includes("2/4"));
-    assert((await topbar.getByRole("tab", { name: /^Skills/ }).innerText()).includes("4/6"));
+    assert((await topbar.getByRole("tab", { name: /^Skills/ }).innerText()).includes("4/7"));
     if (width === 390) {
       assert(await topbar.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1));
     }

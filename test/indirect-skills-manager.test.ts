@@ -414,7 +414,8 @@ describe("usePlugins skill RPCs (validate, upsert, delete, toggle, bulk plugin t
       expect(plugins.isSkillEnabled(skills().reviewer!)).toBe(true);
       expect(toasts.some((t) => t.kind === "err" && t.msg.includes("cannot disable"))).toBe(true);
 
-      // 3. skill_set_plugin_enabled_all
+      // 3. skill_set_plugin_enabled_all (foreground bulk toggles confirm in place with no success toast)
+      const toastsBeforeBulk = toasts.length;
       const bulkPromise = plugins.setPluginSkillsEnabledAll("/plugins/acme", false);
       const bulkCmd = sent.at(-1) as Extract<DaemonCommand, { type: "skill_set_plugin_enabled_all" }>;
       expect(bulkCmd.type).toBe("skill_set_plugin_enabled_all");
@@ -429,6 +430,8 @@ describe("usePlugins skill RPCs (validate, upsert, delete, toggle, bulk plugin t
       const bulkRes = await bulkPromise;
       expect(bulkRes).toBe(true);
       expect(configRefreshed).toBeGreaterThanOrEqual(1);
+      await new Promise((r) => setTimeout(r, 250));
+      expect(toasts.slice(toastsBeforeBulk)).toEqual([]);
 
       // 4. get_skill_detail
       const detailPromise = plugins.fetchSkillDetail({ name: "reviewer" });
@@ -830,6 +833,7 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(pluginDetail).toContain("!isWorkspace() && enabled() && toggleableSkills().length >= 2");
     expect(pluginDetail).toContain("!isWorkspace() && sk.canDisable !== false");
     expect(pluginDetail).toContain("<Show when={!isWorkspace()}>");
+    expect(pluginDetail).toContain("{enabledCount()}/{toggleableSkills().length} active");
   });
 
   test("SkillEditorForm isolates hydration from background config pulls, protects Code mode on stem edits, and filters plugin templates", () => {
@@ -850,6 +854,8 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(pluginsView).toContain("New skill");
     expect(pluginsView).toContain("<SkillsTab");
     expect(pluginsView).toContain("<SkillDetailDrawer");
+    expect(pluginsView).toContain("const totalSkillCount = createMemo(() => visibleSkills().length + p.skillErrorCount());");
+    expect(pluginsView).toContain("/{totalSkillCount()}");
     expect(editModal).not.toContain("data-usal");
     expect(installModal).not.toContain("data-usal");
     expect(editMcpModal).not.toContain("data-usal");
@@ -888,7 +894,9 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(skillsTab).not.toContain("opacity-55");
     expect(skillDetail).toContain('resolvedMode() === "talk" ? "Conversation" : "Agentic"');
     expect(editorForm).toContain('sk.mode === "talk" ? "Conversation" : "Agentic"');
-    expect(editorForm).toContain("Agentic mode (runs inside a project folder).");
+    expect(editorForm).toContain("Runs inside a project folder with workspace tools.");
+    expect(editorForm).toContain("Primary preset — only one active per conversation.");
+    expect(editModal).toContain("Create a custom base skill or add-on in JavaScript.");
     expect(editorForm).toContain("Uses your default session permission mode.");
     expect(editorForm).toContain("Prompts for confirmation before running tools.");
     expect(editorForm).toContain("Automatically approves workspace-safe tool calls.");

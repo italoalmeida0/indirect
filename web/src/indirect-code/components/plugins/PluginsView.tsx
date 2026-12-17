@@ -181,6 +181,7 @@ export function PluginsView() {
   const enabledSkillCount = createMemo(
     () => visibleSkills().filter((sk) => p.isSkillEnabled(sk)).length,
   );
+  const totalSkillCount = createMemo(() => visibleSkills().length + p.skillErrorCount());
   const pluginAttentionCount = createMemo(
     () =>
       p.plugins().filter(
@@ -320,9 +321,9 @@ export function PluginsView() {
                         {enabledSkillCount()}
                         <span
                           class="rc-tab-denom"
-                          data-redundant={enabledSkillCount() === visibleSkills().length ? "true" : undefined}
+                          data-redundant={enabledSkillCount() === totalSkillCount() ? "true" : undefined}
                         >
-                          /{visibleSkills().length}
+                          /{totalSkillCount()}
                         </span>
                       </span>
                       <Show when={p.skillErrorCount() > 0}>

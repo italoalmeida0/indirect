@@ -100,7 +100,7 @@ export function EditSkillModal() {
   const dialogDescription = () => {
     const t = displayTarget();
     if (!t) return "";
-    if (t.mode === "create") return "Create a custom base mode or add-on skill in JavaScript.";
+    if (t.mode === "create") return "Create a custom base skill or add-on in JavaScript.";
     if (t.mode === "duplicate") return "Creates an independent custom skill you can edit, toggle, or delete.";
     if (t.mode === "fix") return "Fix the module and validate before saving.";
     return "Changes apply on the next turn this skill is used.";

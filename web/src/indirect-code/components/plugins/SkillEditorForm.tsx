@@ -692,8 +692,8 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               />
               <p class="text-2xs text-fg-muted">
                 {form().base
-                  ? "Mutually exclusive primary mode (1 active per conversation)."
-                  : "Stackable skill toggled alongside any base skill."}
+                  ? "Primary preset — only one active per conversation."
+                  : "Optional add-on toggled alongside any base skill."}
               </p>
             </div>
 
@@ -724,9 +724,9 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               <p class="text-2xs text-fg-muted">
                 {form().base
                   ? form().mode === "talk"
-                    ? "Conversational mode (starts in Home, no workspace edits)."
-                    : "Agentic mode (runs inside a project folder)."
-                  : "Restrict AI auto-activation to a specific session mode, or allow in any mode."}
+                    ? "Starts in Home without workspace files or tools."
+                    : "Runs inside a project folder with workspace tools."
+                  : "Limit automatic activation to one mode, or allow in any."}
               </p>
             </div>
           </div>

@@ -2063,11 +2063,6 @@ export function createPlugins(opts: {
         opts.toast(res.error || "Could not update plugin skills", "err");
         return false;
       }
-      toastCoalesced(
-        `plugin-skills-bulk:${pluginDir}`,
-        enabled ? "Enabled all plugin skills" : "Disabled all plugin skills",
-        "ok",
-      );
       void opts.refreshConfig?.();
       const cachedPlugins = untrack(pluginDetails);
       for (const detail of Object.values(cachedPlugins)) {
