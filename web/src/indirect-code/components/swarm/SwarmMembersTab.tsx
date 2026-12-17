@@ -3,7 +3,7 @@ import { Icon as Iconify } from "../../../components/icon";
 import { Badge } from "../../../ds/components/controls";
 import { ConfirmButton } from "../../../ds/components/overlay";
 import { press } from "../../../ds/motion/press";
-import { ComposerCtx, HostCtx, SessionCtx, SwarmCtx, UICtx } from "../../ctx";
+import { ComposerCtx, HostCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { SwarmMember } from "../../types";
 import {
   authorToneVar,
@@ -77,6 +77,7 @@ function MemberRow(props: {
   onToggleModelMenu: (open: boolean) => void;
 }) {
   const swarm = useContext(SwarmCtx);
+  const sub = useContext(SubagentsCtx);
   const composer = useContext(ComposerCtx);
   const host = useContext(HostCtx);
   const session = useContext(SessionCtx);
@@ -117,12 +118,27 @@ function MemberRow(props: {
     Boolean(props.member.conversationId && props.member.conversationId === session?.activeSessionId?.());
   const canInspect = () =>
     Boolean(props.member.role !== "coordinator" && props.member.conversationId);
+  const pendingApprovalForMember = createMemo(() => {
+    if (!sub || props.member.killed) return undefined;
+    const cid = props.member.conversationId;
+    const lower = props.member.name.toLowerCase();
+    return sub
+      .pendingChildApprovals()
+      .find(
+        (p) =>
+          (cid && p.sessionId === cid) ||
+          (p.agentName && p.agentName.toLowerCase() === lower),
+      );
+  });
+  const hasPendingApproval = () =>
+    !props.member.killed && Boolean(pendingApprovalForMember() || props.member.hasPendingApproval);
   const canKill = () =>
     props.member.role === "worker" && !props.member.killed;
-  const isWorkingWorker = () =>
-    props.member.role !== "coordinator" && statusMeta().effectiveState === "working";
+  const isWorking = () => statusMeta().effectiveState === "working";
   const canSwitchModel = () =>
-    !props.member.killed && props.member.role !== "monitor" && !isWorkingWorker();
+    !props.member.killed && props.member.role !== "monitor" && !isWorking();
+  const modelDisabled = () =>
+    !canSwitchModel() || switchingModel() || (host ? !host.wsOpen() : false);
 
   const wakeLabel = () => {
     if (statusMeta().effectiveState === "working") return "working";
@@ -173,8 +189,9 @@ function MemberRow(props: {
               helper · {props.member.addedBy}
             </span>
           </Show>
-          <Show when={props.member.hasPendingApproval}>
+          <Show when={hasPendingApproval()}>
             <span
+              data-member-approval-badge={props.member.name}
               data-rc-tip="Waiting for permission approval"
               class="inline-flex items-center gap-1 text-2xs text-fg-secondary font-medium shrink-0"
             >
@@ -272,39 +289,44 @@ function MemberRow(props: {
       <div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-border-subtle">
         {/* Model Switcher trigger + FloatMenu reusing ModelPickerBody */}
         <div class="min-w-0">
-          <button
-            ref={(el) => {
-              modelBtnRef = el;
-              press(el);
-            }}
-            type="button"
-            disabled={!canSwitchModel() || switchingModel() || (host ? !host.wsOpen() : false)}
-            data-swarm-model-switcher={props.member.name}
-            aria-expanded={props.isModelMenuOpen}
+          <span
+            data-swarm-model-tip={props.member.name}
             data-rc-tip={
-              isWorkingWorker()
+              isWorking()
                 ? "Wait until idle to switch model"
                 : canSwitchModel()
                   ? `Switch model (${props.member.model || "default"})`
                   : props.member.model || "Model locked"
             }
-            onClick={() => props.onToggleModelMenu(!props.isModelMenuOpen)}
-            class={`inline-flex h-6 max-w-full items-center gap-1 rounded-lg border px-2 text-2xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 ${
-              props.member.lastErrorKind === "quota" && canSwitchModel()
-                ? "border-warning/60 bg-warning-subtle/50 text-fg font-medium hover:bg-warning-subtle"
-                : "border-border bg-surface-subtle text-fg-secondary hover:border-border-strong hover:text-fg"
-            }`}
+            class={`inline-flex max-w-full ${modelDisabled() ? "cursor-default" : ""}`}
           >
-            <Iconify icon="lucide:cpu" size={11} class="text-fg-muted shrink-0" />
-            <span class="truncate max-w-40">
-              {switchingModel()
-                ? "Switching…"
-                : shortModelLabel(props.member.model, props.member.modelDisplayName, models())}
-            </span>
-            <Show when={canSwitchModel()}>
-              <Iconify icon="lucide:chevron-down" size={10} class="text-fg-muted shrink-0" />
-            </Show>
-          </button>
+            <button
+              ref={(el) => {
+                modelBtnRef = el;
+                press(el);
+              }}
+              type="button"
+              disabled={modelDisabled()}
+              data-swarm-model-switcher={props.member.name}
+              aria-expanded={props.isModelMenuOpen}
+              onClick={() => props.onToggleModelMenu(!props.isModelMenuOpen)}
+              class={`inline-flex h-6 max-w-full items-center gap-1 rounded-lg border px-2 text-2xs transition-colors cursor-pointer disabled:pointer-events-none disabled:cursor-default disabled:opacity-70 ${
+                props.member.lastErrorKind === "quota" && canSwitchModel()
+                  ? "border-warning/60 bg-warning-subtle/50 text-fg font-medium hover:bg-warning-subtle"
+                  : "border-border bg-surface-subtle text-fg-secondary hover:border-border-strong hover:text-fg"
+              }`}
+            >
+              <Iconify icon="lucide:cpu" size={11} class="text-fg-muted shrink-0" />
+              <span class="truncate max-w-40">
+                {switchingModel()
+                  ? "Switching…"
+                  : shortModelLabel(props.member.model, props.member.modelDisplayName, models())}
+              </span>
+              <Show when={canSwitchModel()}>
+                <Iconify icon="lucide:chevron-down" size={10} class="text-fg-muted shrink-0" />
+              </Show>
+            </button>
+          </span>
 
           <FloatMenu
             anchor={() => modelBtnRef}

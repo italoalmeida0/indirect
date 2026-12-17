@@ -800,17 +800,39 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(overviewSrc).toContain('data-no-drag=""');
     expect(overviewSrc).toContain("tryParseArgs(pa.args)");
     expect(overviewSrc).toContain("session.returnToParentSession?.()");
+    expect(overviewSrc).toContain("ui?.setComposerCollapsed?.(false)");
     expect(overviewSrc).toContain("swarm.closePane()");
+    expect(overviewSrc).toContain("when={canInspect()}");
 
     const graphSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmGraphTab.tsx"), "utf8");
     expect(graphSrc).toContain('data-no-drag=""');
     expect(graphSrc).toContain("prevSwarmId");
+    expect(graphSrc).toContain("useContext(SessionCtx)");
+    expect(graphSrc).toContain("data-graph-mention-viewing");
+    expect(graphSrc).toContain("data-graph-hive-viewing");
+    expect(graphSrc).toContain("Already open in main view");
 
     const membersSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmMembersTab.tsx"), "utf8");
     expect(membersSrc).toContain("Wait until idle to switch model");
     expect(membersSrc).toContain("composer?.refreshModels");
     expect(membersSrc).toContain("data-member-viewing");
     expect(membersSrc).toContain("scrollIntoView");
+    expect(membersSrc).toContain("useContext(SubagentsCtx)");
+    expect(membersSrc).toContain("data-swarm-model-tip");
+    expect(membersSrc).toContain("disabled:pointer-events-none");
+    expect(membersSrc).toContain("!props.member.killed && Boolean(pendingApprovalForMember() || props.member.hasPendingApproval)");
+    expect(membersSrc).toContain('const isWorking = () => statusMeta().effectiveState === "working"');
+    expect(membersSrc).not.toContain('props.member.role !== "coordinator" && statusMeta().effectiveState === "working"');
+
+    const paneSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmPane.tsx"), "utf8");
+    expect(paneSrc).toContain("Math.min(DEFAULT_PANE_WIDTH, Math.max(MIN_PANE_WIDTH, window.innerWidth * 0.36))");
+
+    const swarmCss = readFileSync(path.join(ROOT, "web/src/styles/swarm.css"), "utf8");
+    const coarseIdx = swarmCss.indexOf("@media (pointer: coarse)");
+    expect(coarseIdx).toBeGreaterThan(-1);
+    const coarseBlock = swarmCss.slice(coarseIdx);
+    expect(coarseBlock).toContain(".rc-lightbox-compare-hover");
+    expect(coarseBlock).toContain(".rc-lightbox-compare-hover::after");
 
     const sidebarSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/WorkspaceSidebar.tsx"), "utf8");
     expect(sidebarSrc).toContain("liveSwarmSummary:");

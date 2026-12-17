@@ -2,7 +2,7 @@ import { Index, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { createShimmerStyle } from "../../../ds/motion/shimmer";
-import { SwarmCtx, useHost, useSession, useTranscriptCtx, useUI } from "../../ctx";
+import { SubagentsCtx, SwarmCtx, useHost, useSession, useTranscriptCtx, useUI } from "../../ctx";
 import { composerIsCollapsed } from "../../utils/composerState";
 import { useVoice } from "../../voice/VoiceContext";
 import { IndirectBrand } from "../IndirectBrand";
@@ -22,6 +22,24 @@ function stripInlineMarkdown(raw: string): string {
     .trim();
 }
 
+function useIsKilledChild() {
+  const s = useSession();
+  const swarm = useContext(SwarmCtx);
+  const sub = useContext(SubagentsCtx);
+  const isKilledSwarmWorker = () =>
+    Boolean(
+      s.activeSession?.()?.swarmKilled ||
+        swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed,
+    );
+  const isKilledSubagent = () =>
+    Boolean(
+      s.activeSession?.()?.subagentKilled ||
+        (s.activeSessionId?.() &&
+          sub?.subagentById(s.activeSessionId(), s.rootSessionId?.() || "")?.killed),
+    );
+  return () => isKilledSwarmWorker() || isKilledSubagent();
+}
+
 /** Minimize/restore the composer (input, toolbar, footer) and the whole
  *  task plan (short viewports). Shown on the active turn-status row when
  *  expanded; when idle, the minimize icon lives inside `.rc-composer-toolbar`. */
@@ -29,20 +47,15 @@ function ComposerCollapseToggle(props: { withHint: boolean }) {
   const s = useSession();
   const t = useTranscriptCtx();
   const ui = useUI();
-  const swarm = useContext(SwarmCtx);
   const voice = useVoice();
-  const isKilledWorker = () =>
-    Boolean(
-      s.activeSession?.()?.swarmKilled ||
-        swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed,
-    );
+  const isKilledChild = useIsKilledChild();
   const collapsed = () => ui.composerCollapsed();
   const label = () => {
     const noun = t.todos().length > 0 ? "composer and tasks" : "composer";
     return collapsed() ? `Show ${noun}` : `Hide ${noun}`;
   };
   return (
-    <Show when={s.activeSessionId() && !s.draftMode() && !s.workspaceBlocked() && !isKilledWorker() && !voice.isActive()}>
+    <Show when={s.activeSessionId() && !s.draftMode() && !s.workspaceBlocked() && !isKilledChild() && !voice.isActive()}>
       <button
         type="button"
         ref={press}
@@ -64,13 +77,8 @@ export function StatusBanners() {
   const t = useTranscriptCtx();
   const h = useHost();
   const ui = useUI();
-  const swarm = useContext(SwarmCtx);
   const voice = useVoice();
-  const isKilledWorker = () =>
-    Boolean(
-      s.activeSession?.()?.swarmKilled ||
-        swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed,
-    );
+  const isKilledChild = useIsKilledChild();
   /** Same effective predicate as the composer box: the persisted preference
    *  only bites in an existing, available conversation outside voice dictation. */
   const collapsed = () =>
@@ -79,7 +87,7 @@ export function StatusBanners() {
       composerCollapsed: ui.composerCollapsed(),
       draftMode: s.draftMode(),
       activeSessionId: s.activeSessionId(),
-      workspaceBlocked: s.workspaceBlocked() || isKilledWorker(),
+      workspaceBlocked: s.workspaceBlocked() || isKilledChild(),
     });
   const restoreLabel = () =>
     t.todos().length > 0 ? "Show composer and tasks" : "Show composer";

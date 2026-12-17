@@ -4,7 +4,7 @@ import { Alert, Badge } from "../../../ds/components/controls";
 import { Collapse } from "../../../ds/components/overlay";
 import { RollingNumber } from "../../../ds/components/rolling-number";
 import { press } from "../../../ds/motion/press";
-import { ComposerCtx, SessionCtx, SubagentsCtx, SwarmCtx } from "../../ctx";
+import { ComposerCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { PendingApproval, SwarmMember, SwarmScreenshotRef } from "../../types";
 import {
   authorToneVar,
@@ -248,32 +248,16 @@ function ThreadGroupCard(props: {
                         : worker.outcome === "stopped"
                           ? "text-fg-secondary"
                           : "text-fg-muted";
-                return (
-                  <button
-                    type="button"
-                    ref={press}
-                    disabled={!canInspect()}
-                    data-swarm-worker-chip={worker.name}
-                    data-worker-outcome={needsApproval() ? "approval" : worker.outcome}
-                    data-worker-viewing={isViewing() ? "true" : undefined}
-                    data-rc-tip={
-                      isViewing()
-                        ? "Already open in main view"
-                        : worker.taskLine
-                          ? `${worker.name}: ${worker.taskLine}`
-                          : canInspect()
-                            ? `Inspect ${worker.name}`
-                            : worker.name
-                    }
-                    onClick={() => {
-                      if (canInspect()) props.onInspectWorker(worker.name);
-                    }}
-                    class={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs text-fg transition-colors cursor-pointer disabled:cursor-default ${
-                      isViewing()
-                        ? "border-accent/35 bg-accent-subtle/60"
-                        : "border-border bg-surface hover:border-border-strong hover:bg-surface-muted disabled:hover:bg-surface"
-                    }`}
-                  >
+                const chipTip = () =>
+                  isViewing()
+                    ? "Already open in main view"
+                    : worker.taskLine
+                      ? `${worker.name}: ${worker.taskLine}`
+                      : canInspect()
+                        ? `Inspect ${worker.name}`
+                        : worker.name;
+                const chipContent = () => (
+                  <>
                     <Show
                       when={isWorking()}
                       fallback={
@@ -304,7 +288,39 @@ function ThreadGroupCard(props: {
                     </Show>
                     <span class="font-medium text-fg">{worker.name}</span>
                     <span class={chipLabelClass()}>{chipLabel()}</span>
-                  </button>
+                  </>
+                );
+                return (
+                  <Show
+                    when={canInspect()}
+                    fallback={
+                      <span
+                        data-swarm-worker-chip={worker.name}
+                        data-worker-outcome={needsApproval() ? "approval" : worker.outcome}
+                        data-worker-viewing={isViewing() ? "true" : undefined}
+                        data-rc-tip={chipTip()}
+                        class={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs text-fg select-none cursor-default ${
+                          isViewing()
+                            ? "border-accent/35 bg-accent-subtle/60"
+                            : "border-border bg-surface"
+                        }`}
+                      >
+                        {chipContent()}
+                      </span>
+                    }
+                  >
+                    <button
+                      type="button"
+                      ref={press}
+                      data-swarm-worker-chip={worker.name}
+                      data-worker-outcome={needsApproval() ? "approval" : worker.outcome}
+                      data-rc-tip={chipTip()}
+                      onClick={() => props.onInspectWorker(worker.name)}
+                      class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-2xs text-fg hover:border-border-strong hover:bg-surface-muted transition-colors cursor-pointer"
+                    >
+                      {chipContent()}
+                    </button>
+                  </Show>
                 );
               }}
             </For>
@@ -337,6 +353,7 @@ export function SwarmOverviewTab() {
   const sub = useContext(SubagentsCtx);
   const session = useContext(SessionCtx);
   const composer = useContext(ComposerCtx);
+  const ui = useContext(UICtx);
   const [nudging, setNudging] = createSignal(false);
 
   if (!swarm) return null;
@@ -404,6 +421,7 @@ export function SwarmOverviewTab() {
     if (session?.isChildView?.()) {
       session.returnToParentSession?.();
     }
+    ui?.setComposerCollapsed?.(false);
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
       swarm.closePane();
     }

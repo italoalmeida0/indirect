@@ -127,6 +127,7 @@ function FixtureApp() {
   const [isMobile, setIsMobile] = createSignal(window.innerWidth < 768);
   const [historyView, setHistoryView] = createSignal(false);
   const [pluginsView, setPluginsView] = createSignal(false);
+  const [composerCollapsed, setComposerCollapsed] = createSignal(false);
   const [effortMenuOpen, setEffortMenuOpen] = createSignal(false);
   const [modelMenuOpen, setModelMenuOpen] = createSignal(false);
   const [modelFilter, setModelFilter] = createSignal("");
@@ -153,6 +154,20 @@ function FixtureApp() {
           build: { priority: 0, active: true, usable: "deny" },
           subagents: { priority: 1, active: true, usable: "auto" },
         },
+      },
+      hostId,
+    ),
+    normalizeSession(
+      {
+        id: "sess-bg",
+        cwd: "/workspace/indirect",
+        title: "Background session with live subagent",
+        model: "claude-sonnet-4-6",
+        status: "idle",
+        createdAt: now - 400_000,
+        updatedAt: now - 40_000,
+        kind: "main",
+        options: { effort: "medium", mode: "agentic", skills: [{ name: "build" }], access: "ask" },
       },
       hostId,
     ),
@@ -354,8 +369,9 @@ function FixtureApp() {
     }
     const isAuth = sid === "sub-auth";
     const isMig = sid === "sub-mig";
+    const isKilledSub = sid === "sub-killed";
     const profile = isMig ? "subagent_general" : "subagent_explore";
-    const role = isAuth ? "Auth Auditor" : isMig ? "Migration Writer" : "Schema Check";
+    const role = isAuth ? "Auth Auditor" : isMig ? "Migration Writer" : isKilledSub ? "Killed Auditor" : "Schema Check";
     const model = isAuth ? "claude-sonnet-4-6" : isMig ? "gpt-5.4" : "claude-haiku-4-5";
     return {
       id: sid,
@@ -371,6 +387,7 @@ function FixtureApp() {
       agentRole: isMig ? "general" : "explore",
       agentProfile: profile,
       workspaceMode: isAuth ? "share" : isMig ? "branch" : "inherit",
+      subagentKilled: isKilledSub,
       options: { effort: "medium", mode: "agentic", skills: [{ name: profile }], access: "ask" },
       skills: { [profile]: { priority: 0, active: true, usable: "never" } },
       messages: [
@@ -565,6 +582,7 @@ function FixtureApp() {
     send,
     isOpen: () => true,
     getSessionId: activeSessionId,
+    isChildView: () => isChildView(),
     getHostId: () => hostId,
     getProjectId: () => "proj-1",
     toast,
@@ -682,6 +700,7 @@ function FixtureApp() {
       agentRole: known?.agent || "general",
       agentProfile: profile,
       workspaceMode: known?.workspaceMode,
+      subagentKilled: Boolean(known?.killed) || cid === "sub-killed",
       options: { effort: "medium", mode: "agentic", skills: [{ name: profile }], access: "ask" },
       skills: { [profile]: { priority: 0, active: true, usable: "never" } },
     };
@@ -842,16 +861,18 @@ function FixtureApp() {
     isChildView,
     openChildSession,
     returnToParentSession,
+    composerCollapsed,
+    setComposerCollapsed,
     pushActiveAgentEvent(sessionId: string, event: any) {
       if (sessionId === activeSessionId()) {
         transcriptHook.handleAgentEvent(sessionId, event);
       }
     },
-    pushSubagentUpdate(sub: any) {
-      subagents.noteSubagentEvent({ type: "subagent_update", sessionId: parentId, subagent: sub });
+    pushSubagentUpdate(sub: any, ownerSessionId = parentId) {
+      subagents.noteSubagentEvent({ type: "subagent_update", sessionId: ownerSessionId, subagent: sub });
     },
-    pushSubagentFinished(sub: any) {
-      subagents.noteSubagentEvent({ type: "subagent_finished", sessionId: parentId, subagent: sub });
+    pushSubagentFinished(sub: any, ownerSessionId = parentId) {
+      subagents.noteSubagentEvent({ type: "subagent_finished", sessionId: ownerSessionId, subagent: sub });
     },
     setParentSubagentCount(running: number, total: number, needsYou: number) {
       setSessions((prev) =>
@@ -1051,9 +1072,9 @@ function FixtureApp() {
     convWidth: () => "default",
     setConvWidth: () => {},
     convWidthClass: () => "max-w-3xl",
-    composerCollapsed: () => false,
-    setComposerCollapsed: () => {},
-    toggleComposerCollapsed: () => {},
+    composerCollapsed,
+    setComposerCollapsed,
+    toggleComposerCollapsed: () => setComposerCollapsed((v) => !v),
     effortMenuOpen,
     setEffortMenuOpen,
     modelMenuOpen,

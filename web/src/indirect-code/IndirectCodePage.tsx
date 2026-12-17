@@ -397,7 +397,7 @@ function WorkspaceHeader() {
               />
             </Show>
             <Show when={canKillSubagent()}>
-              <span class="hidden sm:inline-flex">
+              <span class={childSubRunning() ? "hidden sm:inline-flex" : "inline-flex"}>
                 <ConfirmButton
                   label="Kill"
                   question="Kill subagent?"
@@ -960,6 +960,7 @@ export default function IndirectCodePage() {
     send: (payload) => relay.send(payload),
     isOpen: () => relay.wsOpen(),
     getSessionId: () => activeSessionId(),
+    isChildView: () => isChildView(),
     getHostId: () => hosts.activeHostId(),
     getProjectId: () => projects.activeProject()?.id || "",
     getOptions: () => options.sessionOptions(),
@@ -2370,8 +2371,8 @@ export default function IndirectCodePage() {
         break;
       }
       case "approval_resolved": {
-        subagents.noteApprovalResolved(msg.sessionId, msg.callId, msg.error);
-        transcript.noteApprovalResolved(msg.sessionId, msg.callId, msg.error);
+        const subHandled = subagents.noteApprovalResolved(msg.sessionId, msg.callId, msg.error);
+        transcript.noteApprovalResolved(msg.sessionId, msg.callId, subHandled ? undefined : msg.error);
         break;
       }
       case "convert_request": {
@@ -2444,6 +2445,10 @@ export default function IndirectCodePage() {
         if (projects.isProjectCreation(msg.requestId)) {
           projects.setCreatingProject(false);
           if (projects.showNewProjectModal()) { projects.setFolderError(msg.message || "Could not create project"); break; }
+        }
+        if (transcript.forkAckMatches(msg)) {
+          transcript.clearForkRequest();
+          transcript.setForking(false);
         }
         if (msg.sessionId && msg.sessionId !== activeSessionId()) break;
         if (transcript.editAttachments.failUpload(msg.requestId, msg.message || "Upload failed")) break;

@@ -138,8 +138,6 @@ export function WorkspaceSidebar() {
     sessionAttentionLabel: (sess) => s.sessionAttentionLabel?.(sess) ?? "Unread update",
     liveSubagentCount: subagents
       ? (sess) => {
-          const rootSid = s.rootSessionId?.() || s.activeSessionId();
-          if (sess.id !== rootSid) return undefined;
           const list = subagents.subagentsOf(sess.id);
           if (list.length === 0 && subagents.needsYouCount(sess.id) === 0) return undefined;
           return {

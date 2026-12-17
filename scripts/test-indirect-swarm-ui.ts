@@ -94,20 +94,31 @@ try {
     await page.locator('[data-swarm-tab-panel="board"]').waitFor();
     await page.locator('[data-board-seq="8"][data-highlighted="true"]').waitFor();
 
-    // 1440px split-pane composer mode trigger must stay readable ("Swarm +1", NEVER crushed to "S... +1")
-    const modeTriggerMetrics = await page.evaluate(() => {
+    // 1440px split-pane default width (~518px <= 520px) keeps chat wider than Swarm panel
+    // and keeps BOTH "Swarm +1" AND "Claude Opus 4.6" readable (zero "Clau..." crush!)
+    const splitMetrics = await page.evaluate(() => {
+      const aside = document.querySelector<HTMLElement>('[data-swarm-pane="docked"]');
+      const chatCol = aside?.previousElementSibling as HTMLElement | null;
       const label = document.querySelector<HTMLElement>(".rc-mode-trigger-label");
       const nameSpan = label?.querySelector<HTMLElement>("span");
-      if (!label || !nameSpan) return null;
+      const modelBtn = document.querySelector<HTMLElement>('[data-rc-tip="Effort & model"]');
+      const modelNameSpan = modelBtn?.querySelector<HTMLElement>("span.truncate");
       return {
-        text: (label.textContent ?? "").trim(),
-        truncated: nameSpan.scrollWidth > nameSpan.clientWidth + 1,
-        width: nameSpan.getBoundingClientRect().width,
+        paneWidth: aside?.getBoundingClientRect().width ?? 0,
+        chatWidth: chatCol?.getBoundingClientRect().width ?? 0,
+        modeText: (label?.textContent ?? "").trim(),
+        modeTruncated: nameSpan ? nameSpan.scrollWidth > nameSpan.clientWidth + 1 : true,
+        modelText: (modelNameSpan?.textContent ?? modelBtn?.textContent ?? "").trim(),
+        modelTruncated: modelNameSpan ? modelNameSpan.scrollWidth > modelNameSpan.clientWidth + 1 : true,
+        modelWidth: modelNameSpan?.getBoundingClientRect().width ?? 0,
       };
     });
-    assert(modeTriggerMetrics, "expected visible mode trigger label in 1440px split-pane composer");
-    assert(modeTriggerMetrics.text.includes("Swarm"), `expected Swarm mode trigger label, got ${JSON.stringify(modeTriggerMetrics)}`);
-    assert.equal(modeTriggerMetrics.truncated, false, `Swarm mode pill truncated in 1440px split pane: ${JSON.stringify(modeTriggerMetrics)}`);
+    assert(splitMetrics.paneWidth >= 400 && splitMetrics.paneWidth <= 520, `expected 1440px default docked SwarmPane width <= 520px, got ${splitMetrics.paneWidth}px`);
+    assert(splitMetrics.chatWidth > splitMetrics.paneWidth, `expected chat column (${splitMetrics.chatWidth}px) wider than SwarmPane (${splitMetrics.paneWidth}px)`);
+    assert(splitMetrics.modeText.includes("Swarm"), `expected Swarm mode trigger label, got ${JSON.stringify(splitMetrics)}`);
+    assert.equal(splitMetrics.modeTruncated, false, `Swarm mode pill truncated in 1440px split pane: ${JSON.stringify(splitMetrics)}`);
+    assert(splitMetrics.modelText.includes("Claude Opus 4.6"), `expected Claude Opus 4.6 model label, got ${JSON.stringify(splitMetrics)}`);
+    assert.equal(splitMetrics.modelTruncated, false, `Composer model label crushed in 1440px split pane: ${JSON.stringify(splitMetrics)}`);
 
     // Parent Composer remains 100% interactive while docked SwarmPane is open
     const composerInput = page.locator("#rc-composer");
@@ -218,13 +229,51 @@ try {
       1,
       "Members model picker Refresh button must invoke real refreshModels callback",
     );
-    // Working worker (ui-author) must have model switch disabled with Wait until idle tooltip
+    // Working worker (ui-author) must have model switch disabled, with data-rc-tip on its wrapper (NOT disabled button!)
     const uiModelBtn = page.locator('[data-swarm-model-switcher="ui-author"]');
+    const uiModelTip = page.locator('[data-swarm-model-tip="ui-author"]');
     assert.equal(await uiModelBtn.isDisabled(), true, "model switcher must be disabled on Working workers");
+    assert.equal(await uiModelBtn.getAttribute("data-rc-tip"), null, "data-rc-tip must not sit directly on disabled button");
     assert.equal(
-      await uiModelBtn.getAttribute("data-rc-tip"),
+      await uiModelBtn.evaluate((el: HTMLElement) => getComputedStyle(el).pointerEvents),
+      "none",
+      "disabled model button must allow pointer events to hit tooltip wrapper",
+    );
+    assert.equal(
+      await uiModelTip.getAttribute("data-rc-tip"),
       "Wait until idle to switch model",
     );
+    // Members Approval badge: present on live ui-author, NEVER shown on killed qa-verifier
+    assert.equal(await page.locator('[data-member-approval-badge="ui-author"]').count(), 1);
+    assert.equal(await page.locator('[data-member-approval-badge="qa-verifier"]').count(), 0);
+
+    // Working coordinator MUST ALSO lock model switcher (matching daemon swarm_actor.go)
+    await page.evaluate(() => {
+      const sw = (window as any).__swarmFixture.swarm;
+      const cur = sw.activeSwarm();
+      sw.handleMessage({
+        type: "swarm_roster_update",
+        sessionId: cur.coordinatorSessionId,
+        members: cur.members.map((m: any) => (m.role === "coordinator" ? { ...m, runState: "working" } : m)),
+      });
+    });
+    const coordModelBtn = page.locator('[data-swarm-model-switcher="coordinator"]');
+    assert.equal(await coordModelBtn.isDisabled(), true, "model switcher must be disabled on Working coordinator");
+    assert.equal(
+      await page.locator('[data-swarm-model-tip="coordinator"]').getAttribute("data-rc-tip"),
+      "Wait until idle to switch model",
+    );
+    // Restore coordinator back to waiting
+    await page.evaluate(() => {
+      const sw = (window as any).__swarmFixture.swarm;
+      const cur = sw.activeSwarm();
+      sw.handleMessage({
+        type: "swarm_roster_update",
+        sessionId: cur.coordinatorSessionId,
+        members: cur.members.map((m: any) => (m.role === "coordinator" ? { ...m, runState: "waiting" } : m)),
+      });
+    });
+    assert.equal(await coordModelBtn.isDisabled(), false, "idle coordinator model switcher must re-enable");
     await snap(page, "05-desktop-dark-members-model-switcher");
     // Pick Claude Sonnet 4.6 for api-author -> sends swarm_switch_model
     await modelMenu.getByText("Claude Sonnet 4.6").first().click();
@@ -287,11 +336,50 @@ try {
     assert.equal(await page.locator('[data-member-viewing="ui-author"]').count(), 1, "expected Viewing badge for currently open full-screen worker");
     assert.equal(await page.locator('[data-member-preview="ui-author"]').count(), 0);
     await docked.getByRole("tab", { name: "Overview" }).click();
+    const overviewViewingChip = page.locator('[data-swarm-worker-chip="ui-author"][data-worker-viewing="true"]');
     assert.equal(
-      await page.locator('[data-swarm-worker-chip="ui-author"][data-worker-viewing="true"]').count(),
+      await overviewViewingChip.count(),
       1,
       "expected Viewing state on Overview worker chip for currently open worker",
     );
+    assert.equal(
+      await overviewViewingChip.evaluate((el: HTMLElement) => el.tagName),
+      "SPAN",
+      "Viewing Overview worker chip must render as non-disabled <span> so data-rc-tip fires on hover",
+    );
+    assert.equal(
+      await overviewViewingChip.getAttribute("data-rc-tip"),
+      "Already open in main view",
+    );
+    // Graph tab MUST also show Viewing (instead of Preview/inspect) for currently open full-screen worker
+    await docked.getByRole("tab", { name: "Graph" }).click();
+    await page.locator('[data-swarm-graph-stage="hive"]').waitFor();
+    await page.locator('[data-hive-cell="th-ui"]').click();
+    assert.equal(
+      await page.locator('[data-graph-hive-viewing="ui-author"]').count(),
+      1,
+      "expected Hive detail Viewing chip for currently open full-screen worker",
+    );
+    assert.equal(
+      await page.locator('[data-graph-hive-viewing="ui-author"]').getAttribute("data-rc-tip"),
+      "Already open in main view",
+    );
+    assert.equal(await page.locator('[data-graph-hive-worker="ui-author"]').count(), 0);
+    await docked.getByRole("button", { name: "Mentions" }).click();
+    await page.locator('[data-swarm-graph-stage="mentions"]').waitFor();
+    await page.locator('[data-mention-node="ui-author"]').click();
+    assert.equal(
+      await page.locator('[data-graph-mention-viewing="ui-author"]').count(),
+      1,
+      "expected Mentions detail Viewing badge for currently open full-screen worker",
+    );
+    assert.equal(
+      await page.locator('[data-graph-mention-viewing="ui-author"]').getAttribute("data-rc-tip"),
+      "Already open in main view",
+    );
+    assert.equal(await page.locator('[data-graph-mention-preview="ui-author"]').count(), 0);
+    // Reset Graph back to Hive before closing
+    await docked.getByRole("button", { name: "Hive" }).click();
     await page.keyboard.press("Escape");
     await docked.waitFor({ state: "detached" });
     // Mode & skills shows locked Swarm worker role + interactive add-on skills (without Subagents!)
@@ -342,6 +430,12 @@ try {
     await docked.waitFor({ state: "detached" });
     await page.locator("[data-killed-worker-banner]").waitFor();
     assert((await page.locator("[data-killed-worker-banner]").innerText()).includes("killed"));
+    const killedBannerGap = await page.evaluate(() => {
+      const banner = document.querySelector<HTMLElement>("[data-killed-worker-banner]");
+      if (!banner) return -1;
+      return window.innerHeight - banner.getBoundingClientRect().bottom;
+    });
+    assert(killedBannerGap >= 10, `expected bottom breathing room (>= 10px) below killed worker banner, got ${killedBannerGap}px`);
     assert.equal(await page.locator("[data-child-killed-badge]").innerText(), "Killed");
     assert.equal(await page.locator("#rc-composer").count(), 0, "killed Swarm worker must not render editable composer");
     assert.equal(await page.locator('[data-rc-tip="Edit and resend"]').count(), 0, "killed worker must hide Edit action");
@@ -512,15 +606,45 @@ try {
     assert.equal(mobileDrillAudit.openText, "Open", `mobile preview Open button should use compact "Open" label, got ${JSON.stringify(mobileDrillAudit.openText)}`);
     await mobileDrill.locator("[data-swarm-drill-back]").click();
 
-    // Reply in chat on 390px mobile Drawer must close the Drawer AND focus #rc-composer!
+    // Reply in chat on 390px mobile Drawer must un-collapse a minimized composer, close Drawer, AND focus #rc-composer!
     await drawer.getByRole("tab", { name: "Overview" }).click();
+    await page.evaluate(() => {
+      (window as any).__swarmFixture.setComposerCollapsed(true);
+    });
     await drawer.locator("[data-swarm-reply-ask] button").click();
     await drawer.waitFor({ state: "detached" });
     await page.waitForFunction(() => document.activeElement?.id === "rc-composer");
+    assert.equal(
+      await page.evaluate(() => (window as any).__swarmFixture.composerCollapsed()),
+      false,
+      "Reply in chat must un-collapse minimized composer before focusing",
+    );
 
-    // Reopen and verify Escape closes mobile Swarm Drawer cleanly
+    // Coarse-pointer Lightbox Compare mode exposes visible Compare trigger to switch Before frame on touch devices
     await page.locator("[data-swarm-header-pill]").click();
     await drawer.waitFor();
+    await drawer.locator('[data-swarm-shot-card="0"]').click();
+    const mobileLightbox = page.locator("[data-swarm-lightbox]");
+    await mobileLightbox.waitFor();
+    await mobileLightbox.locator("[data-lightbox-compare-toggle]").click();
+    await mobileLightbox.locator('[data-lightbox-stage="compare"]').waitFor();
+    const compareBtn = mobileLightbox.locator("[data-lightbox-set-compare]").first();
+    const coarseMetrics = await compareBtn.evaluate((el: HTMLElement) => ({
+      coarseMatch: window.matchMedia("(pointer: coarse)").matches,
+      opacity: getComputedStyle(el).opacity,
+      pointerEvents: getComputedStyle(el).pointerEvents,
+      width: el.getBoundingClientRect().width,
+    }));
+    if (coarseMetrics.coarseMatch) {
+      assert.equal(coarseMetrics.opacity, "1", `expected visible Compare button on coarse pointer, got ${JSON.stringify(coarseMetrics)}`);
+      assert.equal(coarseMetrics.pointerEvents, "auto", `expected interactive Compare button on coarse pointer, got ${JSON.stringify(coarseMetrics)}`);
+      assert(coarseMetrics.width > 20, `expected expanded Compare button on coarse pointer, got ${JSON.stringify(coarseMetrics)}`);
+      await compareBtn.click();
+    }
+    await page.keyboard.press("Escape");
+    await mobileLightbox.waitFor({ state: "detached" });
+
+    // Verify Escape closes mobile Swarm Drawer cleanly
     await page.keyboard.press("Escape");
     await drawer.waitFor({ state: "detached" });
 
