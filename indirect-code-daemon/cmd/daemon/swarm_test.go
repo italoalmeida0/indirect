@@ -17,6 +17,7 @@ import (
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/filetrack"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/skills"
 )
@@ -2739,6 +2740,490 @@ func TestSwarmBuiltinPromptsContract(t *testing.T) {
 	} {
 		if !strings.Contains(swW.Body, needle) {
 			t.Fatalf("swarm_worker.js missing required contract rule %q", needle)
+		}
+	}
+}
+
+// ============================================================================
+// Case 21: MSYS Screenshot: path normalization & get_swarm_screenshot confinement
+// ============================================================================
+
+func toWindowsMSYSForm(absPath string, cygdrive bool) string {
+	slash := filepath.ToSlash(absPath)
+	if len(slash) >= 3 && slash[1] == ':' && slash[2] == '/' {
+		drive := strings.ToLower(slash[:1])
+		if cygdrive {
+			return "/cygdrive/" + drive + slash[2:]
+		}
+		return "/" + drive + slash[2:]
+	}
+	return slash
+}
+
+func TestSwarmScreenshotsMSYSNormalizationAndConfinement(t *testing.T) {
+	// Part A: deterministic cross-OS normalization checks (run on both Windows and Linux CI).
+	winCases := []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{raw: `/c/Users/dev/.indirect-code/swarms/s1/scratch/shot.png`, want: `C:/Users/dev/.indirect-code/swarms/s1/scratch/shot.png`, ok: true},
+		{raw: `/C/Users/dev/shot.png`, want: `C:/Users/dev/shot.png`, ok: true},
+		{raw: `/cygdrive/c/Users/dev/shot.png`, want: `C:/Users/dev/shot.png`, ok: true},
+		{raw: `/CYGDRIVE/d/work/ui/shot.webp`, want: `D:/work/ui/shot.webp`, ok: true},
+		{raw: "`/c/Users/dev/shot.png`", want: `C:/Users/dev/shot.png`, ok: true},
+		{raw: `"/cygdrive/c/Users/dev/sub/../shot.png"`, want: `C:/Users/dev/shot.png`, ok: true},
+		{raw: `C:\Users\dev\shot.png`, want: `C:/Users/dev/shot.png`, ok: true},
+		{raw: `/etc/passwd`, want: `/etc/passwd`, ok: true},
+		{raw: `/tmp/shot.png`, want: `/tmp/shot.png`, ok: true},
+		{raw: `/cygdrive/foo/bar.png`, want: `/cygdrive/foo/bar.png`, ok: true},
+		{raw: `//server/share/shot.png`, want: ``, ok: false},
+		{raw: `\\server\share\shot.png`, want: ``, ok: false},
+		{raw: `relative/shot.png`, want: ``, ok: false},
+	}
+	for _, tc := range winCases {
+		got, ok := normalizeCrossPlatformAbsPathForOS(tc.raw, true)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("normalizeCrossPlatformAbsPathForOS(%q, true) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+	// On non-Windows OSes, "/c/..." MUST remain a POSIX path and NOT become "C:/...".
+	if got, ok := normalizeCrossPlatformAbsPathForOS(`/c/Users/dev/shot.png`, false); !ok || got != `/c/Users/dev/shot.png` {
+		t.Fatalf("non-Windows normalization mutated POSIX path: got (%q, %v)", got, ok)
+	}
+	// Dedup identity parity across C:\, C:/, /c/, and /cygdrive/c/ on Windows normalization.
+	p1, _ := normalizeCrossPlatformAbsPathForOS(`C:\Users\dev\shot.png`, true)
+	p2, _ := normalizeCrossPlatformAbsPathForOS(`/c/Users/dev/shot.png`, true)
+	p3, _ := normalizeCrossPlatformAbsPathForOS(`/cygdrive/c/Users/dev/shot.png`, true)
+	if p1 != p2 || p2 != p3 || screenshotIDForPath(p1) != screenshotIDForPath(p2) || screenshotIDForPath(p2) != screenshotIDForPath(p3) {
+		t.Fatalf("MSYS and Windows screenshot forms must normalize & dedup identically: %q / %q / %q", p1, p2, p3)
+	}
+
+	// Part B: End-to-end worker post -> GetSwarm -> GetSwarmScreenshot with MSYS paths on Windows (native on Unix).
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_msys_shot")
+	ctx := context.Background()
+
+	scratchDir := h.swarms.SwarmScratchDir(coord.ID)
+	if scratchDir == "" {
+		t.Fatal("expected non-empty SwarmScratchDir")
+	}
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "qa-ui", Brief: "Verify UI screenshots",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+
+	validPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE,
+	}
+	shotPath := filepath.Join(scratchDir, "msys-ui.png")
+	if err := os.WriteFile(shotPath, validPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideShot := filepath.Join(outsideDir, "outside.png")
+	if err := os.WriteFile(outsideShot, validPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	postShot := shotPath
+	postOutside := outsideShot
+	if runtime.GOOS == "windows" {
+		msysShot := toWindowsMSYSForm(shotPath, false)
+		cygShot := toWindowsMSYSForm(shotPath, true)
+		postOutside = toWindowsMSYSForm(outsideShot, false)
+		// Post both /c/... and /cygdrive/c/... for the same file: must dedup into 1 screenshot!
+		postText := fmt.Sprintf("Screenshot: %s | MSYS unish screenshot\nScreenshot: %s | Duplicate cygdrive form\nScreenshot: %s | Outside root", msysShot, cygShot, postOutside)
+		if _, err := h.swarms.PostBoardMessage(ctx, workerConv, 0, tools.SwarmPostRequest{Text: postText}); err != nil {
+			t.Fatal(err)
+		}
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		if len(snap.Screenshots) != 2 {
+			t.Fatalf("expected 2 unique screenshots (deduped scratch + outside), got %d: %+v", len(snap.Screenshots), snap.Screenshots)
+		}
+		// Both the normalized snapshot path AND raw MSYS path must resolve cleanly via GetSwarmScreenshot.
+		for _, queryPath := range []string{snap.Screenshots[0].Path, msysShot, cygShot} {
+			_, mime, b64, sumHex, err := h.swarms.GetSwarmScreenshot(coord.ID, queryPath)
+			if err != nil || mime != "image/png" || sumHex == "" {
+				t.Fatalf("GetSwarmScreenshot(%q) failed: err=%v mime=%q sum=%q", queryPath, err, mime, sumHex)
+			}
+			decoded, err := base64.StdEncoding.DecodeString(b64)
+			if err != nil || len(decoded) != len(validPNG) {
+				t.Fatalf("decoded PNG mismatch for %q: err=%v len=%d", queryPath, err, len(decoded))
+			}
+		}
+		// Outside MSYS path MUST remain rejected.
+		if _, _, _, _, err := h.swarms.GetSwarmScreenshot(coord.ID, postOutside); err == nil {
+			t.Fatalf("outside MSYS screenshot path %q MUST be rejected", postOutside)
+		}
+	} else {
+		postText := fmt.Sprintf("Screenshot: %s | Shared scratch shot\nScreenshot: %s | Outside root", postShot, postOutside)
+		if _, err := h.swarms.PostBoardMessage(ctx, workerConv, 0, tools.SwarmPostRequest{Text: postText}); err != nil {
+			t.Fatal(err)
+		}
+		snap := h.swarms.GetSwarm(coord.ID, 50)
+		if len(snap.Screenshots) != 2 {
+			t.Fatalf("expected 2 screenshots, got %d", len(snap.Screenshots))
+		}
+		_, mime, _, sumHex, err := h.swarms.GetSwarmScreenshot(coord.ID, snap.Screenshots[0].Path)
+		if err != nil || mime != "image/png" || sumHex == "" {
+			t.Fatalf("GetSwarmScreenshot failed: err=%v mime=%q", err, mime)
+		}
+		if _, _, _, _, err := h.swarms.GetSwarmScreenshot(coord.ID, postOutside); err == nil {
+			t.Fatalf("outside screenshot path %q MUST be rejected", postOutside)
+		}
+	}
+}
+
+// ============================================================================
+// Case 22: End-to-end turn_worker + session_actor Shared Swarm Scratch wiring
+// ============================================================================
+
+func TestSwarmTurnWorkerSharedScratchWiringEndToEnd(t *testing.T) {
+	workDir := t.TempDir()
+	// Mirror the real production daemon layout: <tmp>/.indirect-code/slots/slot-a
+	// so IsSensitiveDaemonPath actively guards <root>/slots/ and sibling <root>/swarms/.
+	daemonRoot := filepath.Join(t.TempDir(), ".indirect-code")
+	dataDir := filepath.Join(daemonRoot, "slots", "slot-a")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	slotCfgPath := filepath.Join(dataDir, "config.json")
+	if err := os.WriteFile(slotCfgPath, []byte(`{"secret":"do-not-read"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	siblingScratchDir := filepath.Join(daemonRoot, "swarms", "sess_other_swarm", "scratch")
+	if err := os.MkdirAll(siblingScratchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	siblingSecret := filepath.Join(siblingScratchDir, "secret.txt")
+	if err := os.WriteFile(siblingSecret, []byte("other-swarm-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Gate real worker goroutines so our test exercises live sessionActor approval
+	// round-trips while keeping deterministic synchronous control.
+	type liveTurn struct {
+		snap workerSnapshot
+		env  workerEnv
+		ctx  context.Context
+		done chan struct{}
+	}
+	turnsMu := sync.Mutex{}
+	turnsCh := map[string]chan *liveTurn{}
+	getTurnCh := func(sid string) chan *liveTurn {
+		turnsMu.Lock()
+		defer turnsMu.Unlock()
+		ch, ok := turnsCh[sid]
+		if !ok {
+			ch = make(chan *liveTurn, 2)
+			turnsCh[sid] = ch
+		}
+		return ch
+	}
+
+	h := newSwarmTestHarnessAt(t, dataDir, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		lt := &liveTurn{snap: snap, env: env, ctx: ctx, done: make(chan struct{})}
+		getTurnCh(env.actorID) <- lt
+		select {
+		case <-lt.done:
+		case <-ctx.Done():
+		}
+		finishWorkerMsg(env, snap, "", "")
+	})
+
+	// 1. Create coordinator (auto jailed mode, swarm skill active) BEFORE spawning any worker.
+	coord := h.createCoordinator("sess_coord_wiring")
+
+	// Create a non-swarm "build" session to verify zero leakage of Swarm scratch instructions/access.
+	now := time.Now().UnixMilli()
+	nonSwarmRec := &SessionRecord{
+		ID:          "sess_plain_build",
+		CWD:         workDir,
+		Title:       "Plain Build",
+		TitleSource: "manual",
+		Model:       "claude-sonnet-4-6",
+		Status:      "idle",
+		Jailed:      true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		Options:     SessionOptions{Mode: "agentic", Access: "auto", Effort: "medium"},
+		Skills:      map[string]skills.SessionSkill{"build": {Active: true, Priority: 1}},
+	}
+	if err := newDiskStore(h.dataDir).writeMetaV2(nonSwarmRec.ID, recordMeta(nonSwarmRec)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger coordinator Turn 1 via real sessionActor so actor is in stateRunning for live approveTool round-trips!
+	coordRoute := h.sup.route(coord.ID, false)
+	if coordRoute.Error != "" {
+		t.Fatalf("route coord: %s", coordRoute.Error)
+	}
+	{
+		pReply := make(chan any, 1)
+		coordRoute.Inbox <- Envelope{SessionID: coord.ID, Payload: userPromptMsg{Text: "Coordinate wiring check", Reply: pReply}}
+		if pr := (<-pReply).(promptResult); pr.Error != "" {
+			t.Fatalf("prompt coord: %s", pr.Error)
+		}
+	}
+	coordLive := <-getTurnCh(coord.ID)
+	defer close(coordLive.done)
+
+	// Helper to initialize a real turnBridge the same way turnBridge.run() does.
+	initBridge := func(lt *liveTurn) *turnBridge {
+		t.Helper()
+		cfg := *lt.env.cfg.load()
+		w := &turnBridge{env: lt.env, snap: lt.snap, cfg: cfg, ctx: lt.ctx, sessionCWD: lt.snap.cwd}
+		sb := tools.NewSandbox(w.sessionCWD)
+		w.sandbox = sb
+		w.sessionGrants = append([]tools.PermissionRule(nil), lt.snap.sessionGrants...)
+		brainDir := lt.env.brainDir(lt.env.actorID)
+		w.brainDir = brainDir
+		if brainDir != "" {
+			_ = os.MkdirAll(brainDir, 0o700)
+			sb.AllowExtra(brainDir)
+		}
+		if effectiveSessionJailed(w.snap.options.Access, w.snap.jailed) {
+			sb.Lock()
+		}
+		if err := w.resolveSkillPolicy(); err != nil {
+			t.Fatalf("resolveSkillPolicy(%s): %v", lt.env.actorID, err)
+		}
+		scratch := w.syncSwarmScratchDir()
+		w.tfc = beginTurnTracking(w.sessionCWD, w.snap.turnIndex, brainDir, scratch)
+		w.applySandboxSkillPolicy()
+		return w
+	}
+
+	wantScratchDir := filepath.Join(daemonRoot, "swarms", coord.ID, "scratch")
+	coordW := initBridge(coordLive)
+
+	// 2. Verify coordinator gets Shared Swarm Scratch BEFORE any worker is even spawned!
+	if coordW.swarmScratchDir != wantScratchDir {
+		t.Fatalf("coordinator swarmScratchDir = %q, want %q", coordW.swarmScratchDir, wantScratchDir)
+	}
+	if info, err := os.Stat(wantScratchDir); err != nil || !info.IsDir() {
+		t.Fatalf("coordinator did not create shared swarm scratch dir: err=%v", err)
+	}
+	coordSys := coordW.buildSystemPrompt(coordW.cfg, coordW.snap.options, coordW.brainDir, coordW.swarmScratchDir)
+	if !strings.Contains(coordSys, "### Shared Swarm scratch workspace") {
+		t.Fatalf("coordinator system prompt missing Shared Swarm scratch workspace section:\n%s", coordSys)
+	}
+	if !strings.Contains(coordSys, wantScratchDir) {
+		t.Fatalf("coordinator system prompt missing canonical scratch path %q", wantScratchDir)
+	}
+	if runtime.GOOS == "windows" {
+		if slash := filepath.ToSlash(wantScratchDir); !strings.Contains(coordSys, slash) {
+			t.Fatalf("coordinator system prompt missing Windows forward-slash scratch path %q", slash)
+		}
+	}
+	if strings.Contains(coordSys, "NEVER use shell or terminal commands") {
+		t.Fatalf("brainInstructions still contains self-contradictory shell prohibition:\n%s", coordSys)
+	}
+	if !strings.Contains(coordSys, "native `read`") {
+		t.Fatalf("swarmScratchInstructions missing native read PDF/image guidance:\n%s", coordSys)
+	}
+
+	// Verify non-swarm "build" session gets NO Swarm scratch dir or prompt section,
+	// AND mid-turn skill refresh into "swarm" dynamically enables it!
+	{
+		buildRoute := h.sup.route(nonSwarmRec.ID, false)
+		pReply := make(chan any, 1)
+		buildRoute.Inbox <- Envelope{SessionID: nonSwarmRec.ID, Payload: userPromptMsg{Text: "Plain build check", Reply: pReply}}
+		if pr := (<-pReply).(promptResult); pr.Error != "" {
+			t.Fatalf("prompt build: %s", pr.Error)
+		}
+		buildLive := <-getTurnCh(nonSwarmRec.ID)
+		defer close(buildLive.done)
+
+		buildW := initBridge(buildLive)
+		if buildW.swarmScratchDir != "" {
+			t.Fatalf("non-swarm build session should have empty swarmScratchDir, got %q", buildW.swarmScratchDir)
+		}
+		buildSys := buildW.buildSystemPrompt(buildW.cfg, buildW.snap.options, buildW.brainDir, buildW.swarmScratchDir)
+		if strings.Contains(buildSys, "### Shared Swarm scratch workspace") {
+			t.Fatal("non-swarm build session must NOT include Shared Swarm scratch workspace section")
+		}
+		// Simulate mid-turn skill switch to "swarm" followed by refreshFromActor's sync path:
+		buildW.snap.skills = map[string]skills.SessionSkill{"swarm": {Active: true, Priority: 1}}
+		if err := buildW.resolveSkillPolicy(); err != nil {
+			t.Fatal(err)
+		}
+		refreshedScratch := buildW.syncSwarmScratchDir()
+		wantBuildScratch := filepath.Join(daemonRoot, "swarms", nonSwarmRec.ID, "scratch")
+		if refreshedScratch != wantBuildScratch {
+			t.Fatalf("mid-turn swarm activation scratch = %q, want %q", refreshedScratch, wantBuildScratch)
+		}
+		if len(buildW.sandbox.ScratchRoots()) == 0 {
+			t.Fatal("mid-turn swarm activation did not register AllowScratch on sandbox")
+		}
+	}
+
+	// 3. Spawn a real Swarm worker (auto jailed mode inherited) and bind its live turnBridge.
+	addOut, err := h.swarms.SwarmAction(context.Background(), coord.ID, coordLive.snap.swarmLeaseEpoch, tools.SwarmToolRequest{
+		Action: "add", Name: "extractor", Brief: "Extract and share notes in shared scratch",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+	workerLive := <-getTurnCh(workerConv)
+	defer close(workerLive.done)
+
+	workerW := initBridge(workerLive)
+	if workerW.swarmScratchDir != wantScratchDir {
+		t.Fatalf("worker swarmScratchDir = %q, want %q", workerW.swarmScratchDir, wantScratchDir)
+	}
+	workerSys := workerW.buildSystemPrompt(workerW.cfg, workerW.snap.options, workerW.brainDir, workerW.swarmScratchDir)
+	if !strings.Contains(workerSys, "### Shared Swarm scratch workspace") || !strings.Contains(workerSys, wantScratchDir) {
+		t.Fatalf("worker system prompt missing Shared Swarm scratch workspace:\n%s", workerSys)
+	}
+
+	// Helper to run tool approval through REAL sessionActor.onWorkerApprovalReq + execute tool!
+	runApproved := func(w *turnBridge, tool core.Tool, callID string, args map[string]any) (core.ToolResult, error) {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok, reason, canonArgs := w.approveTool(provider.ToolCallBlock{ID: callID, Name: tool.Name(), Arguments: raw})
+		if !ok {
+			return core.ToolResult{}, fmt.Errorf("approval denied: %s", reason)
+		}
+		return tool.Execute(context.Background(), canonArgs, nil)
+	}
+
+	coordWrite := &tools.WriteTool{CWD: coordW.sessionCWD, Sandbox: coordW.sandbox, Changes: coordW.tfc.tracker, BrainDir: coordW.brainDir}
+	coordRead := &tools.ReadTool{CWD: coordW.sessionCWD, Sandbox: coordW.sandbox, Changes: coordW.tfc.tracker, BrainDir: coordW.brainDir}
+	coordBash := &tools.BashTool{CWD: coordW.sessionCWD, Sandbox: coordW.sandbox, BrainDir: coordW.brainDir}
+
+	workerWrite := &tools.WriteTool{CWD: workerW.sessionCWD, Sandbox: workerW.sandbox, Changes: workerW.tfc.tracker, BrainDir: workerW.brainDir}
+	workerRead := &tools.ReadTool{CWD: workerW.sessionCWD, Sandbox: workerW.sandbox, Changes: workerW.tfc.tracker, BrainDir: workerW.brainDir}
+	workerBash := &tools.BashTool{CWD: workerW.sessionCWD, Sandbox: workerW.sandbox, BrainDir: workerW.brainDir}
+
+	// 4. Coordinator writes via WriteTool & BashTool (native + MSYS /c/... on Windows).
+	coordFile := filepath.Join(wantScratchDir, "from-coord.txt")
+	coordBashFile := filepath.Join(wantScratchDir, "from-coord-bash.txt")
+	if res, err := runApproved(coordW, coordWrite, "tc_cw1", map[string]any{"path": coordFile, "content": "hello from coordinator"}); err != nil || res.IsError {
+		t.Fatalf("coordinator WriteTool to shared scratch failed: err=%v res=%+v", err, res)
+	}
+	coordBashTarget := filepath.ToSlash(coordBashFile)
+	if runtime.GOOS == "windows" {
+		coordBashTarget = toWindowsMSYSForm(coordBashFile, false)
+	}
+	if res, err := runApproved(coordW, coordBash, "tc_cb1", map[string]any{
+		"command": fmt.Sprintf("printf 'coord-bash-ok' > %q && cat %q", coordBashTarget, coordBashTarget),
+		"summary": "Coordinator writes shared scratch via bash",
+	}); err != nil || res.IsError {
+		t.Fatalf("coordinator BashTool to shared scratch (%q) failed: err=%v res=%+v", coordBashTarget, err, res)
+	}
+
+	// 5. Worker reads coordinator files via ReadTool & BashTool (using MSYS /c/... on Windows),
+	//    then writes its own files via WriteTool & BashTool!
+	workerReadPath := coordFile
+	if runtime.GOOS == "windows" {
+		workerReadPath = toWindowsMSYSForm(coordFile, false)
+	}
+	if res, err := runApproved(workerW, workerRead, "tc_wr1", map[string]any{"path": workerReadPath}); err != nil || res.IsError {
+		t.Fatalf("worker ReadTool on coordinator scratch file (%q) failed: err=%v res=%+v", workerReadPath, err, res)
+	}
+	workerFile := filepath.Join(wantScratchDir, "from-worker.txt")
+	workerBashFile := filepath.Join(wantScratchDir, "from-worker-bash.txt")
+	workerWritePath := workerFile
+	workerBashTarget := filepath.ToSlash(workerBashFile)
+	if runtime.GOOS == "windows" {
+		workerWritePath = toWindowsMSYSForm(workerFile, false)
+		workerBashTarget = toWindowsMSYSForm(workerBashFile, false)
+	}
+	if res, err := runApproved(workerW, workerWrite, "tc_ww1", map[string]any{"path": workerWritePath, "content": "hello from worker"}); err != nil || res.IsError {
+		t.Fatalf("worker WriteTool to shared scratch (%q) failed: err=%v res=%+v", workerWritePath, err, res)
+	}
+	if res, err := runApproved(workerW, workerBash, "tc_wb1", map[string]any{
+		"command": fmt.Sprintf("printf 'worker-bash-ok' > %q && cat %q", workerBashTarget, coordBashTarget),
+		"summary": "Worker writes and reads shared scratch via bash",
+	}); err != nil || res.IsError {
+		t.Fatalf("worker BashTool on shared scratch failed: err=%v res=%+v", err, res)
+	}
+
+	// 6. Coordinator reads worker files back via ReadTool AND checkExploreSubTool!
+	if res, err := runApproved(coordW, coordRead, "tc_cr1", map[string]any{"path": workerFile}); err != nil || res.IsError {
+		t.Fatalf("coordinator ReadTool on worker scratch file failed: err=%v res=%+v", err, res)
+	}
+	exploreReadArgs, _ := json.Marshal(map[string]any{"path": workerBashFile})
+	if ok, reason := coordW.checkExploreSubTool("read", exploreReadArgs); !ok {
+		t.Fatalf("coordinator checkExploreSubTool denied reading shared scratch: %s", reason)
+	}
+
+	// 7. ZERO change balloons & complete turn_changes filtering for shared scratch!
+	if b := finishTurnTracking(coordW.tfc, -1); b != nil {
+		t.Fatalf("coordinator scratch writes leaked into change balloon: %+v", b)
+	}
+	if b := finishTurnTracking(workerW.tfc, -1); b != nil {
+		t.Fatalf("worker scratch writes leaked into change balloon: %+v", b)
+	}
+	wsFile := filepath.Join(workDir, "real-app.ts")
+	tracked := []filetrack.TrackedFile{
+		{Path: coordFile},
+		{Path: filepath.Join(coordW.brainDir, "notes.md")},
+		{Path: wsFile},
+	}
+	filtered := dropBrainTracked(tracked, coordW.brainDir, wantScratchDir)
+	if len(filtered) != 1 || filtered[0].Path != wsFile {
+		t.Fatalf("dropBrainTracked did not filter shared scratch cleanly: %+v", filtered)
+	}
+	balloons := []filetrack.TurnChanges{
+		{TurnIndex: 1, Files: []filetrack.ChangedFile{{Path: workerFile, Rel: "from-worker.txt", Status: "added"}}},
+		{TurnIndex: 2, Files: []filetrack.ChangedFile{{Path: coordFile, Rel: "from-coord.txt", Status: "added"}, {Path: wsFile, Rel: "real-app.ts", Status: "added"}}},
+	}
+	stripped := stripBrainBalloonFiles(balloons, coordW.brainDir, wantScratchDir)
+	if len(stripped) != 1 || len(stripped[0].Files) != 1 || stripped[0].Files[0].Path != wsFile {
+		t.Fatalf("stripBrainBalloonFiles did not strip shared scratch files cleanly: %+v", stripped)
+	}
+
+	// 8. Negative security: BOTH coordinator & worker MUST still be blocked on protected daemon paths
+	//    (slots/slot-a/config.json and sibling swarms/<other>/scratch/secret.txt) in native & MSYS forms:
+	//    - writes are HARD-DENIED immediately via sessionActor approveTool ("Protected daemon path")
+	//    - reads are never auto-approved (VerdictAsk with CanAllowSession=false, CanAllowAlways=false),
+	//      refused by checkExploreSubTool, and refused by Sandbox.CheckReadPath!
+	forbiddenPaths := []string{slotCfgPath, siblingSecret}
+	if runtime.GOOS == "windows" {
+		forbiddenPaths = append(forbiddenPaths, toWindowsMSYSForm(slotCfgPath, false), toWindowsMSYSForm(siblingSecret, false))
+	}
+	for _, role := range []struct {
+		name string
+		w    *turnBridge
+	}{{"coordinator", coordW}, {"worker", workerW}} {
+		for idx, badPath := range forbiddenPaths {
+			rawW, _ := json.Marshal(map[string]any{"path": badPath, "content": "pwn"})
+			okW, reasonW, _ := role.w.approveTool(provider.ToolCallBlock{ID: fmt.Sprintf("deny_w_%s_%d", role.name, idx), Name: "write", Arguments: rawW})
+			if okW {
+				t.Fatalf("%s MUST be hard-denied writing protected daemon path %q", role.name, badPath)
+			}
+			if !strings.Contains(strings.ToLower(reasonW), "protected daemon path") {
+				t.Fatalf("%s expected 'Protected daemon path' deny reason for write %q, got %q", role.name, badPath, reasonW)
+			}
+
+			rawR, _ := json.Marshal(map[string]any{"path": badPath})
+			evR := tools.EvaluateToolCallWithRoots("read", rawR, "auto", role.w.sessionCWD, role.w.brainDir, false, nil, nil, role.w.sandbox.ScratchRoots())
+			if evR.Verdict == tools.VerdictAllow || evR.Meta.CanAllowSession || evR.Meta.CanAllowAlways {
+				t.Fatalf("%s read of protected daemon path %q must NOT auto-allow or offer saved rules: %+v", role.name, badPath, evR)
+			}
+			if okEx, _ := role.w.checkExploreSubTool("read", rawR); okEx {
+				t.Fatalf("%s checkExploreSubTool MUST reject reading protected daemon path %q", role.name, badPath)
+			}
+			if err := role.w.sandbox.CheckReadPath(badPath); err == nil {
+				t.Fatalf("%s Sandbox.CheckReadPath MUST reject protected daemon path %q", role.name, badPath)
+			}
 		}
 	}
 }

@@ -157,10 +157,33 @@ func brainInstructions(mode, brainDir string) string {
 	}
 	var b strings.Builder
 	b.WriteString("\n### Session workspace (private)\n")
-	fmt.Fprintf(&b, "Your private per-session scratch area: %s. It survives across turns.\n", brainDir)
-	b.WriteString("USE IT for test scripts, probes, downloads and experiment output - not the user's workspace. Writable even when jailed to the working directory.\n")
-	b.WriteString("ALWAYS ACCESS DIRECTLY: You are always free to read and write in this workspace directly using file tools (read, write, edit), even when jailed. NEVER use shell or terminal commands (like bash, cat >>, echo >>) to write, append, or read files in your session memory workspace — use your file tools directly.\n")
+	fmt.Fprintf(&b, "Your private per-session scratch area: %s", brainDir)
+	if slash := filepath.ToSlash(brainDir); slash != brainDir {
+		fmt.Fprintf(&b, " (forward-slash form: %s)", slash)
+	}
+	b.WriteString(". It survives across turns and is writable even when jailed to the working directory.\n")
+	b.WriteString("Use file tools (read, write, edit) directly for reading and writing text files here, and you may also use bash/exec_script inside this scratch workspace for archive extraction (unzip/7z/tar), helper scripts, generated media, or CLI tool outputs.\n")
+	b.WriteString("NEVER create `.tmp_*`, `tmp/`, temporary scripts, or extracted archive directories inside the user's project workspace.\n")
 	b.WriteString("Do not mention this space to the user unless they ask about it.\n")
+	return b.String()
+}
+
+// swarmScratchInstructions describes the shared per-swarm scratch workspace
+// (<root>/swarms/<swarmID>/scratch). Only agentic Swarm participants attach it.
+func swarmScratchInstructions(mode, swarmScratchDir string) string {
+	if swarmScratchDir == "" || canonicalSessionMode(mode) != "agentic" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n### Shared Swarm scratch workspace\n")
+	fmt.Fprintf(&b, "Shared Swarm scratch directory: %s", swarmScratchDir)
+	if slash := filepath.ToSlash(swarmScratchDir); slash != swarmScratchDir {
+		fmt.Fprintf(&b, " (forward-slash form: %s)", slash)
+	}
+	b.WriteString("\n")
+	b.WriteString("- All Swarm members (coordinator and workers) share read/write access here, even in jailed mode.\n")
+	b.WriteString("- Put ALL unpacked archives (.zip, .tar, etc.), shared extraction notes, temporary scripts, probe outputs, and shared screenshots here — NEVER pollute the user's project workspace with `.tmp_*`, `tmp/`, or extracted archive directories.\n")
+	b.WriteString("- Use native `read` directly to inspect PDFs (with page ranges) and images — never write custom Python PDF parsers or decompress PDF streams manually.\n")
 	return b.String()
 }
 
@@ -183,6 +206,20 @@ func systemPromptWithCustomizations(
 	cwd string,
 	options SessionOptions,
 	brainDir string,
+	rootDir string,
+	pa *pluginsActor,
+	mcpSection string,
+	extraRules ...tools.PermissionRule,
+) string {
+	return systemPromptWithCustomizationsAndScratch(cfg, cwd, options, brainDir, "", rootDir, pa, mcpSection, extraRules...)
+}
+
+func systemPromptWithCustomizationsAndScratch(
+	cfg DaemonConfig,
+	cwd string,
+	options SessionOptions,
+	brainDir string,
+	swarmScratchDir string,
 	rootDir string,
 	pa *pluginsActor,
 	mcpSection string,
@@ -261,6 +298,7 @@ func systemPromptWithCustomizations(
 	}
 	if isAgentic {
 		b.WriteString(brainInstructions(options.Mode, brainDir))
+		b.WriteString(swarmScratchInstructions(options.Mode, swarmScratchDir))
 		if ruleRes.UntrustedPrompt != "" {
 			b.WriteString(ruleRes.UntrustedPrompt)
 		}

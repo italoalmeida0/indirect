@@ -16,35 +16,62 @@ type turnFileChanges struct {
 	tracker   *filetrack.TurnTracker
 	turnIndex int
 	cwd       string
-	// brainDir is the per-session private workspace: scratch-space files
-	// are never user-facing changes, so preview/finish filter them out.
-	// This is defense-in-depth on top of the tools skipping brain paths
+	// scratchDirs holds per-session private workspace (brainDir) and any
+	// shared Swarm scratch directory: scratch-space files are never
+	// user-facing changes, so preview/finish filter them out.
+	// This is defense-in-depth on top of the tools skipping scratch paths
 	// at tracking time.
-	brainDir string
+	scratchDirs []string
+}
+
+func compactScratchDirs(brainDir string, extra ...string) []string {
+	out := make([]string, 0, 1+len(extra))
+	if brainDir != "" {
+		out = append(out, brainDir)
+	}
+	for _, d := range extra {
+		if d != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (tfc *turnFileChanges) addScratchDir(dir string) {
+	if tfc == nil || dir == "" {
+		return
+	}
+	for _, existing := range tfc.scratchDirs {
+		if existing == dir {
+			return
+		}
+	}
+	tfc.scratchDirs = append(tfc.scratchDirs, dir)
 }
 
 // beginTurnTracking creates the per-turn incoming-changes area.
 // v2: no session binding — the worker owns the tfc for the turn.
-func beginTurnTracking(cwd string, turnIndex int, brainDir string) *turnFileChanges {
+func beginTurnTracking(cwd string, turnIndex int, brainDir string, extraScratchDirs ...string) *turnFileChanges {
 	return &turnFileChanges{
-		tracker:   filetrack.NewTurnTracker(),
-		turnIndex: turnIndex,
-		cwd:       cwd,
-		brainDir:  brainDir,
+		tracker:     filetrack.NewTurnTracker(),
+		turnIndex:   turnIndex,
+		cwd:         cwd,
+		scratchDirs: compactScratchDirs(brainDir, extraScratchDirs...),
 	}
 }
 
 // dropBrainTracked removes tracked paths living under the per-session
-// private workspace. Tools already skip brain paths at tracking time;
-// this is defense-in-depth for snapshots taken before the skip
-// existed (or restored from disk). Empty brainDir never matches.
-func dropBrainTracked(in []filetrack.TrackedFile, brainDir string) []filetrack.TrackedFile {
-	if brainDir == "" || len(in) == 0 {
+// private workspace or any shared Swarm scratch directory. Tools already
+// skip scratch paths at tracking time; this is defense-in-depth for
+// snapshots taken before the skip existed (or restored from disk).
+func dropBrainTracked(in []filetrack.TrackedFile, brainDir string, extraScratchDirs ...string) []filetrack.TrackedFile {
+	dirs := compactScratchDirs(brainDir, extraScratchDirs...)
+	if len(dirs) == 0 || len(in) == 0 {
 		return in
 	}
 	out := in[:0]
 	for _, tf := range in {
-		if tools.IsBrainPath(brainDir, tf.Path) {
+		if tools.IsAnyBrainPath(tf.Path, dirs...) {
 			continue
 		}
 		out = append(out, tf)
@@ -57,18 +84,19 @@ func dropBrainTracked(in []filetrack.TrackedFile, brainDir string) []filetrack.T
 }
 
 // stripBrainBalloonFiles drops balloon files living under the per-session
-// private workspace and removes balloons left empty. Old sessions may
-// persist brain files from before tools skipped them; the brain is
-// session memory, never user-facing file changes.
-func stripBrainBalloonFiles(in []filetrack.TurnChanges, brainDir string) []filetrack.TurnChanges {
-	if brainDir == "" || len(in) == 0 {
+// private workspace or any shared Swarm scratch directory and removes
+// balloons left empty. Old sessions may persist brain files from before
+// tools skipped them; scratch areas are never user-facing file changes.
+func stripBrainBalloonFiles(in []filetrack.TurnChanges, brainDir string, extraScratchDirs ...string) []filetrack.TurnChanges {
+	dirs := compactScratchDirs(brainDir, extraScratchDirs...)
+	if len(dirs) == 0 || len(in) == 0 {
 		return in
 	}
 	out := make([]filetrack.TurnChanges, 0, len(in))
 	for _, b := range in {
 		kept := make([]filetrack.ChangedFile, 0, len(b.Files))
 		for _, f := range b.Files {
-			if tools.IsBrainPath(brainDir, f.Path) {
+			if tools.IsAnyBrainPath(f.Path, dirs...) {
 				continue
 			}
 			kept = append(kept, f)
@@ -88,7 +116,7 @@ func previewIncoming(tfc *turnFileChanges) []filetrack.ChangedFile {
 	if tfc == nil {
 		return nil
 	}
-	return filetrack.PreviewChanged(dropBrainTracked(tfc.tracker.Snapshot(), tfc.brainDir), tfc.cwd)
+	return filetrack.PreviewChanged(dropBrainTracked(tfc.tracker.Snapshot(), "", tfc.scratchDirs...), tfc.cwd)
 }
 
 // finishTurnTracking builds the final changed list and resets incoming.
@@ -99,7 +127,7 @@ func finishTurnTracking(tfc *turnFileChanges, messageIndex int) *filetrack.TurnC
 	if tfc == nil {
 		return nil
 	}
-	files := filetrack.BuildChanged(dropBrainTracked(tfc.tracker.Snapshot(), tfc.brainDir), tfc.cwd)
+	files := filetrack.BuildChanged(dropBrainTracked(tfc.tracker.Snapshot(), "", tfc.scratchDirs...), tfc.cwd)
 	tfc.tracker.Reset()
 	if len(files) == 0 {
 		return nil

@@ -293,6 +293,7 @@ type turnBridge struct {
 	midExecSeq      uint64
 	sandbox          *tools.Sandbox
 	brainDir         string
+	swarmScratchDir  string
 	mcpCacheDir      string
 	mcpPromptSection string
 	exploreTool      *tools.ExploreTool
@@ -374,19 +375,20 @@ func (w *turnBridge) run() error {
 		sb.Lock()
 	}
 	sb.SetMidExecApprover(w.midExecApprove, w.onMidExecApprovalWait)
-	w.tfc = beginTurnTracking(w.sessionCWD, w.snap.turnIndex, brainDir)
-	if len(w.snap.incoming) > 0 {
-		w.tfc.tracker = filetrack.RestoreTurnTracker(dropBrainTracked(w.snap.incoming, brainDir))
-	}
-	w.live = &liveTracker{}
-	w.todos = append([]tools.TodoItem(nil), w.snap.todos...)
-	w.widgets = append([]tools.WidgetFile(nil), w.snap.widgets...)
 	// Skill policy for this turn: base mode ceiling + active skills by
 	// priority (approval mode, tool permissions, ordered bodies). The
 	// <skill> prefix is built from this and injected request-side only.
 	if err := w.resolveSkillPolicy(); err != nil {
 		return err
 	}
+	swarmScratchDir := w.syncSwarmScratchDir()
+	w.tfc = beginTurnTracking(w.sessionCWD, w.snap.turnIndex, brainDir, swarmScratchDir)
+	if len(w.snap.incoming) > 0 {
+		w.tfc.tracker = filetrack.RestoreTurnTracker(dropBrainTracked(w.snap.incoming, brainDir, swarmScratchDir))
+	}
+	w.live = &liveTracker{}
+	w.todos = append([]tools.TodoItem(nil), w.snap.todos...)
+	w.widgets = append([]tools.WidgetFile(nil), w.snap.widgets...)
 	w.applySandboxSkillPolicy()
 
 	// Every command runs through the crash-only runner (decided D6).
@@ -474,7 +476,7 @@ func (w *turnBridge) run() error {
 
 	initTools := w.effectiveRegistry()
 
-	initSystem := w.buildSystemPrompt(cfg, w.snap.options, brainDir)
+	initSystem := w.buildSystemPrompt(cfg, w.snap.options, brainDir, w.swarmScratchDir)
 	w.agent = core.NewAgent(w.client, w.modelToUse, initSystem, initTools)
 	w.agent.SessionID = w.env.actorID
 	w.agent.TurnIndex = w.snap.turnIndex
@@ -734,11 +736,15 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		rf.model, rf.options = rr.model, rr.options
 		w.snap.options = rr.options
 		w.snap.jailed = rr.jailed
+		if rr.swarmID != "" {
+			w.snap.swarmID = rr.swarmID
+		}
 		w.sessionGrants = append([]tools.PermissionRule(nil), rr.sessionGrants...)
 		w.snap.skills = rr.skills // complete skill snapshot from the actor
 		if err := w.resolveSkillPolicy(); err != nil {
 			return err
 		}
+		w.syncSwarmScratchDir()
 		w.applySandboxSkillPolicy()
 		if len(rr.context) > 0 {
 			w.agent.SetMessages(append(w.agent.History(), rr.context...))
@@ -796,7 +802,7 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		brainDir = w.env.brainDir(w.env.actorID)
 	}
 	effReg := w.effectiveRegistry()
-	system := w.buildSystemPrompt(cfg, rf.options, brainDir)
+	system := w.buildSystemPrompt(cfg, rf.options, brainDir, w.swarmScratchDir)
 	w.agent.SetSystem(system)
 	w.agent.SetTools(effReg)
 	if isChildSessionKind(w.snap.sessionKind) {
@@ -808,8 +814,101 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	return nil
 }
 
-func (w *turnBridge) buildSystemPrompt(cfg DaemonConfig, opts SessionOptions, brainDir string) string {
-	base := systemPromptWithCustomizations(cfg, w.sessionCWD, opts, brainDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
+// sessionSwarmID resolves the Swarm ID for any session participating in a
+// Swarm: workers carry swarmID directly; coordinators use their own sessionID
+// whenever the "swarm" skill is active, the effective skill policy enables
+// the swarm tool, or a swarm actor already exists for sessionID.
+func sessionSwarmID(
+	sessionID string,
+	sessionKind string,
+	swarmID string,
+	activeSkills map[string]skills.SessionSkill,
+	eff *skills.Effective,
+	swarms *swarmSupervisor,
+) string {
+	if sessionKind == SessionKindSubagent {
+		return ""
+	}
+	if id := strings.TrimSpace(swarmID); id != "" {
+		return id
+	}
+	if sessionID == "" {
+		return ""
+	}
+	isSwarmCoord := activeSkills["swarm"].Active ||
+		(eff != nil && eff.ToolDecision("swarm") != skills.PolicyDeny) ||
+		(swarms != nil && swarms.getActor(sessionID) != nil)
+	if !isSwarmCoord {
+		return ""
+	}
+	return sessionID
+}
+
+// resolveSwarmScratchDir ensures and returns the shared per-swarm scratch
+// directory for any Swarm participant, or "" for non-Swarm / purged sessions.
+func resolveSwarmScratchDir(
+	swarms *swarmSupervisor,
+	sessionID string,
+	sessionKind string,
+	swarmID string,
+	activeSkills map[string]skills.SessionSkill,
+	eff *skills.Effective,
+) string {
+	if swarms == nil {
+		return ""
+	}
+	id := sessionSwarmID(sessionID, sessionKind, swarmID, activeSkills, eff, swarms)
+	if id == "" {
+		return ""
+	}
+	return swarms.SwarmScratchDir(id)
+}
+
+// passiveSwarmScratchDir computes the shared per-swarm scratch path without
+// creating directories on disk (safe for read-only filters and debug previews).
+func passiveSwarmScratchDir(
+	rootDir string,
+	sessionID string,
+	sessionKind string,
+	swarmID string,
+	activeSkills map[string]skills.SessionSkill,
+	eff *skills.Effective,
+	swarms *swarmSupervisor,
+) string {
+	if rootDir == "" {
+		return ""
+	}
+	id := sessionSwarmID(sessionID, sessionKind, swarmID, activeSkills, eff, swarms)
+	if id == "" {
+		return ""
+	}
+	return swarmScratchDir(rootDir, id)
+}
+
+func (w *turnBridge) syncSwarmScratchDir() string {
+	dir := resolveSwarmScratchDir(
+		w.env.swarms,
+		w.env.actorID,
+		w.snap.sessionKind,
+		w.snap.swarmID,
+		w.snap.skills,
+		&w.skillEff,
+	)
+	if dir != "" {
+		_ = os.MkdirAll(dir, 0o700)
+		if w.sandbox != nil {
+			w.sandbox.AllowScratch(dir)
+		}
+		if w.tfc != nil {
+			w.tfc.addScratchDir(dir)
+		}
+	}
+	w.swarmScratchDir = dir
+	return dir
+}
+
+func (w *turnBridge) buildSystemPrompt(cfg DaemonConfig, opts SessionOptions, brainDir, swarmScratchDir string) string {
+	base := systemPromptWithCustomizationsAndScratch(cfg, w.sessionCWD, opts, brainDir, swarmScratchDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
 	if w.snap.sessionKind != SessionKindSwarmWorker {
 		return base
 	}
@@ -897,6 +996,9 @@ func (w *turnBridge) applySandboxSkillPolicy() {
 			if brainDir != "" {
 				perms.FS.Read = append(perms.FS.Read, brainDir)
 			}
+			if w.swarmScratchDir != "" {
+				perms.FS.Read = append(perms.FS.Read, w.swarmScratchDir)
+			}
 		}
 		if !ro {
 			if w.sessionCWD != "" {
@@ -905,6 +1007,9 @@ func (w *turnBridge) applySandboxSkillPolicy() {
 		}
 		if brainDir != "" {
 			perms.FS.Write = append(perms.FS.Write, brainDir)
+		}
+		if w.swarmScratchDir != "" {
+			perms.FS.Write = append(perms.FS.Write, w.swarmScratchDir)
 		}
 		if !netDenied {
 			perms.Net.Allow = []string{"*"}
@@ -1214,10 +1319,12 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 		evalAccess = "auto"
 	}
 	var extraRO []string
+	var extraScratch []string
 	if w.sandbox != nil {
 		extraRO = w.sandbox.ReadOnlyExtraRoots()
+		extraScratch = w.sandbox.ScratchRoots()
 	}
-	eval := tools.EvaluateToolCallWithExtraRO(tool, canonArgs, evalAccess, w.sessionCWD, w.brainDir, true, rules, extraRO)
+	eval := tools.EvaluateToolCallWithRoots(tool, canonArgs, evalAccess, w.sessionCWD, w.brainDir, true, rules, extraRO, extraScratch)
 	switch eval.Verdict {
 	case tools.VerdictAllow:
 		return true, ""
@@ -1840,7 +1947,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		event := map[string]any{"type": "tool_result", "id": e.ID, "content": contentStr, "isError": e.Result.IsError, "startedAt": e.Result.StartedAt, "durationMs": e.Result.DurationMs}
 		if w.tfc != nil && w.tfc.tracker.Count() > 0 {
 			broadcastLiveChanges(w.emit, w.cfg.HostID, w.env.actorID, w.tfc)
-			w.sendInbox(walAppendMsg{ev: walEvent{Type: walTypeIncoming, Incoming: w.tfc.tracker.Snapshot()}})
+			w.sendInbox(walAppendMsg{ev: walEvent{Type: walTypeIncoming, Incoming: dropBrainTracked(w.tfc.tracker.Snapshot(), "", w.tfc.scratchDirs...)}})
 		}
 		if e.Details != nil {
 			if raw, err := json.Marshal(e.Details); err == nil {

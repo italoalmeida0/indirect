@@ -380,6 +380,7 @@ type workerRefreshResult struct {
 	jailed        bool
 	context       []provider.Message
 	sessionGrants []tools.PermissionRule
+	swarmID       string
 	// skills is the CURRENT session skill map (complete snapshot): the
 	// worker re-resolves the skill policy and rebuilds the ephemeral
 	// <skill> prefix from it before every provider request.

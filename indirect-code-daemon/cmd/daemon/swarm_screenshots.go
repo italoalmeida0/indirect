@@ -28,9 +28,47 @@ var (
 )
 
 // normalizeCrossPlatformAbsPath accepts both POSIX absolute paths ("/...") and
-// Windows absolute drive paths ("C:\...", "C:/...") while rejecting relative
+// Windows absolute drive paths ("C:\...", "C:/..."), plus Windows MSYS/Git-Bash
+// drive paths ("/c/...", "/cygdrive/c/...") on Windows, while rejecting relative
 // paths, UNC paths ("\\server\share"), NUL bytes, and URL-encoded traversals.
 func normalizeCrossPlatformAbsPath(raw string) (string, bool) {
+	return normalizeCrossPlatformAbsPathForOS(raw, runtime.GOOS == "windows")
+}
+
+func isASCIIAlphaByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// convertWindowsMSYSAbsPath converts MSYS/Git-Bash drive paths ("/c/...",
+// "/C/...", "/cygdrive/c/...") into "C:/..." drive paths while leaving
+// non-drive POSIX paths ("/etc/passwd", "/tmp/foo", "/cygdrive/foo/bar")
+// untouched.
+func convertWindowsMSYSAbsPath(p string) (string, bool) {
+	if len(p) < 2 || p[0] != '/' {
+		return "", false
+	}
+	if len(p) >= len("/cygdrive/c") && strings.EqualFold(p[:len("/cygdrive/")], "/cygdrive/") {
+		rest := p[len("/cygdrive/"):]
+		if len(rest) >= 1 && isASCIIAlphaByte(rest[0]) && (len(rest) == 1 || rest[1] == '/' || rest[1] == '\\') {
+			drive := strings.ToUpper(rest[:1])
+			if len(rest) == 1 {
+				return drive + ":/", true
+			}
+			return drive + ":" + strings.ReplaceAll(rest[1:], `\`, `/`), true
+		}
+		return "", false
+	}
+	if isASCIIAlphaByte(p[1]) && (len(p) == 2 || p[2] == '/' || p[2] == '\\') {
+		drive := strings.ToUpper(p[1:2])
+		if len(p) == 2 {
+			return drive + ":/", true
+		}
+		return drive + ":" + strings.ReplaceAll(p[2:], `\`, `/`), true
+	}
+	return "", false
+}
+
+func normalizeCrossPlatformAbsPathForOS(raw string, isWindows bool) (string, bool) {
 	p := strings.TrimSpace(raw)
 	// Strip optional wrapping quotes or backticks.
 	if len(p) >= 2 && ((p[0] == '`' && p[len(p)-1] == '`') || (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'')) {
@@ -42,6 +80,11 @@ func normalizeCrossPlatformAbsPath(raw string) (string, bool) {
 	// Reject UNC / extended device paths.
 	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
 		return "", false
+	}
+	if isWindows {
+		if converted, ok := convertWindowsMSYSAbsPath(p); ok {
+			p = converted
+		}
 	}
 	if windowsAbsDriveRe.MatchString(p) {
 		// Normalize drive letter uppercase and forward slashes for portable identity.

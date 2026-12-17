@@ -577,7 +577,8 @@ func simulateSessionPromptWithRuntime(
 		}
 	}
 
-	system := systemPromptWithCustomizations(dcfg, rec.CWD, opt, brainDir, rootDir, pa, mcpSection, rec.SessionGrants...)
+	swarmScratch := passiveSwarmScratchDir(rootDir, rec.ID, rec.SessionKind, rec.SwarmID, rec.Skills, &eff, nil)
+	system := systemPromptWithCustomizationsAndScratch(dcfg, rec.CWD, opt, brainDir, swarmScratch, rootDir, pa, mcpSection, rec.SessionGrants...)
 	toolSpecs := effReg.Specs()
 
 	msgs := cloneMessages(rec.Messages)

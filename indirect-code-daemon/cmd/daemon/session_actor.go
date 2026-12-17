@@ -419,6 +419,7 @@ func (a *sessionActor) handleData(env Envelope) {
 				context:       a.pendingContext,
 				skills:        cloneSkillsMap(a.rec.Skills),
 				sessionGrants: append([]tools.PermissionRule(nil), a.rec.SessionGrants...),
+				swarmID:       a.rec.SwarmID,
 			}:
 				a.pendingContext = nil
 				a.workerInStep = true
@@ -2773,7 +2774,8 @@ func (a *sessionActor) onFork(m forkReqMsg) {
 	}
 	rec := a.newForkSkeleton(newID, title, now)
 	brainDir := a.store.brainDir(a.id)
-	for _, b := range stripBrainBalloonFiles(a.rec.FileBalloons, brainDir) {
+	swarmScratch := a.passiveSwarmScratchDir()
+	for _, b := range stripBrainBalloonFiles(a.rec.FileBalloons, brainDir, swarmScratch) {
 		if b.MessageIndex > 0 && b.MessageIndex <= end {
 			rec.FileBalloons = append(rec.FileBalloons, b)
 		}
@@ -3061,6 +3063,7 @@ func (a *sessionActor) onRead(m readReqMsg) {
 		// live half is what keeps a mid-turn refresh (get_turn_changes)
 		// from replacing the floating balloon with an empty list.
 		brainDir := a.store.brainDir(a.id)
+		swarmScratch := a.passiveSwarmScratchDir()
 		balloons := a.rec.FileBalloons
 		if a.rec.HotBaseTurn > 1 && a.store != nil && a.store.v2.HasV2Session(a.id) {
 			if _, prefixBals, err := a.store.v2.ReadTurnRange(a.id, 1, a.rec.HotBaseTurn-1); err == nil && len(prefixBals) > 0 {
@@ -3071,10 +3074,10 @@ func (a *sessionActor) onRead(m readReqMsg) {
 			}
 		}
 		out := map[string]any{
-			"balloons": fileBalloonPayloads(stripBrainBalloonFiles(balloons, brainDir)),
+			"balloons": fileBalloonPayloads(stripBrainBalloonFiles(balloons, brainDir, swarmScratch)),
 		}
 		if a.state != stateIdle && a.state != statePersist && len(a.liveIncoming) > 0 {
-			files := filetrack.PreviewChanged(dropBrainTracked(append([]filetrack.TrackedFile(nil), a.liveIncoming...), brainDir), a.rec.CWD)
+			files := filetrack.PreviewChanged(dropBrainTracked(append([]filetrack.TrackedFile(nil), a.liveIncoming...), brainDir, swarmScratch), a.rec.CWD)
 			if len(files) > 0 {
 				out["live"] = map[string]any{"turnIndex": a.rec.TurnSeq, "files": files}
 			}
@@ -3443,7 +3446,11 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				if mcpDir := a.mcpCacheDir(); mcpDir != "" {
 					extraRO = []string{mcpDir}
 				}
-				eval := tools.EvaluateToolCallWithExtraRO(m.tool, m.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, extraRO)
+				var extraScratch []string
+				if scratchDir := a.swarmScratchDirWithEff(&eff); scratchDir != "" {
+					extraScratch = []string{scratchDir}
+				}
+				eval := tools.EvaluateToolCallWithRoots(m.tool, m.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, extraRO, extraScratch)
 				switch eval.Verdict {
 				case tools.VerdictDeny:
 					reason := eval.Meta.Reason
@@ -3607,6 +3614,20 @@ func (a *sessionActor) mcpCacheDir() string {
 		return ""
 	}
 	return filepath.Join(a.store.rootDir(), "mcp")
+}
+
+func (a *sessionActor) swarmScratchDirWithEff(eff *skills.Effective) string {
+	if a == nil || a.rec == nil || a.swarms == nil {
+		return ""
+	}
+	return resolveSwarmScratchDir(a.swarms, a.id, a.rec.SessionKind, a.rec.SwarmID, a.rec.Skills, eff)
+}
+
+func (a *sessionActor) passiveSwarmScratchDir() string {
+	if a == nil || a.rec == nil || a.store == nil {
+		return ""
+	}
+	return passiveSwarmScratchDir(a.store.rootDir(), a.id, a.rec.SessionKind, a.rec.SwarmID, a.rec.Skills, nil, a.swarms)
 }
 
 // resolveMCPCallTarget resolves an MCP bridge or eager tool invocation to its
