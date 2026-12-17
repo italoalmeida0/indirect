@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -161,7 +163,11 @@ type bgSupervisor struct {
 	// dropped once the session acknowledges folding it into its
 	// transcript. Keyed by job id — redelivery is idempotent.
 	notices map[string]*pendingNotice
-	done    chan struct{}
+	// activeSnap publishes an immutable snapshot of currently running jobs
+	// keyed by sessionID so callers (e.g. swarmActor.refreshActiveBgLocked)
+	// can inspect active background jobs lock-free without actor RPCs.
+	activeSnap atomic.Pointer[map[string][]bgActiveJobInfo]
+	done       chan struct{}
 }
 
 // pendingNotice is one undelivered/unacknowledged session notice.
@@ -174,7 +180,7 @@ type pendingNotice struct {
 }
 
 func newBGSupervisor(dataDir string) *bgSupervisor {
-	return &bgSupervisor{
+	b := &bgSupervisor{
 		dataDir:     dataDir,
 		inbox:       make(chan Envelope, inboxCap),
 		control:     make(chan any, controlCap),
@@ -183,6 +189,61 @@ func newBGSupervisor(dataDir string) *bgSupervisor {
 		notices:     map[string]*pendingNotice{},
 		done:        make(chan struct{}),
 	}
+	b.publishActiveSnap()
+	return b
+}
+
+func (b *bgSupervisor) publishActiveSnap() {
+	if b == nil {
+		return
+	}
+	bySession := make(map[string][]bgActiveJobInfo)
+	for _, j := range b.jobs {
+		if j == nil || j.Status != BgStatusRunning || j.SessionID == "" {
+			continue
+		}
+		label := strings.TrimSpace(j.Label)
+		if label == "" {
+			label = strings.TrimSpace(j.Command)
+		}
+		bySession[j.SessionID] = append(bySession[j.SessionID], bgActiveJobInfo{
+			ID:        j.ID,
+			Kind:      j.Kind,
+			Label:     label,
+			Command:   j.Command,
+			StartedAt: j.StartedAt,
+		})
+	}
+	for sid := range bySession {
+		list := bySession[sid]
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].StartedAt != list[j].StartedAt {
+				return list[i].StartedAt < list[j].StartedAt
+			}
+			return list[i].ID < list[j].ID
+		})
+		bySession[sid] = list
+	}
+	b.activeSnap.Store(&bySession)
+}
+
+// ActiveJobsForSession returns a lock-free snapshot of currently running
+// background jobs for sessionID without doing an actor RPC.
+func (b *bgSupervisor) ActiveJobsForSession(sessionID string) []bgActiveJobInfo {
+	if b == nil || sessionID == "" {
+		return nil
+	}
+	m := b.activeSnap.Load()
+	if m == nil {
+		return nil
+	}
+	src := (*m)[sessionID]
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]bgActiveJobInfo, len(src))
+	copy(out, src)
+	return out
 }
 
 func (b *bgSupervisor) bgDir() string { return filepath.Join(b.dataDir, "bg") }
@@ -212,6 +273,7 @@ func (b *bgSupervisor) run(wg *sync.WaitGroup) {
 	b.readopt()
 	b.loadNotices()
 	b.adoptRunners()
+	b.publishActiveSnap()
 	retry := time.NewTicker(bgNoticeRetryEvery)
 	gc := time.NewTicker(time.Hour) // F8: hourly runner GC + boot
 	defer retry.Stop()
@@ -358,6 +420,7 @@ func (b *bgSupervisor) onRegister(m bgRegisterMsg) {
 		return
 	}
 	b.jobs[j.ID] = j
+	b.publishActiveSnap()
 	trace("bg.register", map[string]any{"job": j.ID, "sid": j.SessionID, "kind": j.Kind, "labelLen": len(j.Label)})
 	m.Reply <- bgRegisterResult{JobID: j.ID, Done: j.done}
 }
@@ -373,6 +436,7 @@ func (b *bgSupervisor) onFinish(jobID, status, result string, exitCodes ...int) 
 	j.Status = status
 	j.EndedAt = time.Now().UnixMilli()
 	j.Result = result
+	b.publishActiveSnap()
 	_ = os.Remove(b.pidPath(jobID))
 	trace("bg.finish", map[string]any{"job": j.ID, "sid": j.SessionID, "status": status, "resultLen": len(result)})
 	exitCode := 0
@@ -477,6 +541,7 @@ func (b *bgSupervisor) onCancel(jobID, by string) any {
 	}
 	j.Status = BgStatusCancelled
 	j.EndedAt = time.Now().UnixMilli()
+	b.publishActiveSnap()
 	if by != "" {
 		j.Result = fmt.Sprintf("Background task %s canceled by %s.", j.Label, by)
 		if j.LogPath != "" {

@@ -644,7 +644,7 @@ func tailContentEvent(hostID, sessionID string, typ string, rec *SessionRecord, 
 		"type":       typ,
 		"hostId":     hostID,
 		"sessionId":  sessionID,
-		"messages":   sanitizeMessagesForFrontend(rec.Options.Mode, block.Messages, rec.Attachments),
+		"messages":   sanitizeMessagesForFrontend(sanitizeModeForRecord(rec), block.Messages, rec.Attachments),
 		"compaction": compactionPayload(rec.Compaction),
 		"history":    historyCursorMap(block),
 	}

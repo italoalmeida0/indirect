@@ -566,21 +566,28 @@ func (a *Agent) Continue(ctx context.Context, sink func(AgentEvent)) error {
 	sink = a.wrapSink(sink)
 	if a.PersistentTurns {
 		var assistant provider.Message
+		turnCompleted := false
 		for _, msg := range a.History() {
 			if msg.TurnIndex != a.TurnIndex {
 				continue
 			}
-			if msg.Role == provider.RoleAssistant {
+			switch msg.Role {
+			case provider.RoleAssistant:
 				assistant = msg
-				if msg.Meta["turn_completed"] == "true" {
+				turnCompleted = msg.Meta["turn_completed"] == "true"
+			case provider.RoleUser:
+				turnCompleted = false
+			case provider.RoleTool:
+				if successfulCompletion(a.completionNames(), assistant, msg) {
 					sink(EvDone{})
 					return nil
 				}
+				turnCompleted = false
 			}
-			if msg.Role == provider.RoleTool && successfulCompletion(a.completionNames(), assistant, msg) {
-				sink(EvDone{})
-				return nil
-			}
+		}
+		if turnCompleted {
+			sink(EvDone{})
+			return nil
 		}
 	}
 	return a.runLoop(ctx, sink)
@@ -979,6 +986,22 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			if nudge, done := a.OnNaturalStop(ctx, assistantMsg); !done && strings.TrimSpace(nudge) != "" {
 				a.appendNudge(nudge, sink)
 				continue
+			}
+			// Stop hook allowed termination: now mark the final assistant row completed.
+			if a.PersistentTurns && a.CompletionTool == "" && strings.TrimSpace(extractText(assistantMsg)) != "" {
+				a.mu.Lock()
+				for i := len(a.messages) - 1; i >= 0; i-- {
+					if a.messages[i].Role == provider.RoleAssistant && a.messages[i].TurnIndex == a.TurnIndex {
+						meta := map[string]string{}
+						for k, v := range a.messages[i].Meta {
+							meta[k] = v
+						}
+						meta["turn_completed"] = "true"
+						a.messages[i].Meta = meta
+						break
+					}
+				}
+				a.mu.Unlock()
 			}
 		}
 
@@ -1470,10 +1493,12 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.St
 		keep = len(content) > 0
 	}
 	if keep && (!a.PersistentTurns || finalErr == nil || ctx.Err() != nil) {
-		// Commit text-mode completion with the response itself. Recovery must
-		// not ask for another response if the process dies before finalization.
+		// Commit text-mode completion with the response itself when no Stop hook
+		// can block termination. When OnNaturalStop is configured, defer stamping
+		// turn_completed until after OnNaturalStop approves stopping so a crash
+		// mid-continuation never causes Continue() to exit prematurely.
 		if a.PersistentTurns && finalErr == nil && ctx.Err() == nil && stop != provider.StopToolUse && strings.TrimSpace(extractText(finalMsg)) != "" {
-			if a.CompletionTool == "" {
+			if a.CompletionTool == "" && a.OnNaturalStop == nil {
 				meta := map[string]string{}
 				for key, value := range finalMsg.Meta {
 					meta[key] = value

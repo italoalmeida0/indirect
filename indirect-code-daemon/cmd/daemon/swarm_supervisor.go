@@ -384,10 +384,17 @@ func (s *swarmSupervisor) resolveSwarmForCaller(callerSessionID string, createIf
 }
 
 func (s *swarmSupervisor) ensureSwarmForCoordinator(coord *SessionRecord) (*swarmActor, error) {
+	if s.sessions != nil && s.sessions.isDeleted(coord.ID) {
+		return nil, fmt.Errorf("session %s has been deleted", coord.ID)
+	}
 	s.actorsMu.Lock()
 	if existing := s.actors[coord.ID]; existing != nil {
 		s.actorsMu.Unlock()
 		return existing, nil
+	}
+	if (s.sessions != nil && s.sessions.isDeleted(coord.ID)) || sessionPurged(s.dataDir, coord.ID) {
+		s.actorsMu.Unlock()
+		return nil, fmt.Errorf("session %s has been deleted", coord.ID)
 	}
 	now := time.Now().UnixMilli()
 	title := strings.TrimSpace(coord.Title)
@@ -472,20 +479,7 @@ func (s *swarmSupervisor) queryActiveBgJobs(sessionID string) []bgActiveJobInfo 
 	if s == nil || s.bg == nil || sessionID == "" {
 		return nil
 	}
-	reply := make(chan any, 1)
-	select {
-	case s.bg.inbox <- Envelope{Payload: bgActiveJobsOfMsg{SessionID: sessionID, Reply: reply}}:
-	case <-time.After(2 * time.Second):
-		return nil
-	}
-	select {
-	case r := <-reply:
-		if list, ok := r.([]bgActiveJobInfo); ok {
-			return list
-		}
-	case <-time.After(2 * time.Second):
-	}
-	return nil
+	return s.bg.ActiveJobsForSession(sessionID)
 }
 
 // ---- tools.SwarmHost Implementation ----
@@ -503,7 +497,10 @@ func (s *swarmSupervisor) SwarmAction(ctx context.Context, callerSessionID strin
 		if err := sendSwarmActor(act, swarmSetTitleMsg{CallerConvID: callerSessionID, Title: req.Title, Reply: reply}); err != nil {
 			return tools.SwarmToolOutput{}, err
 		}
-		res := <-reply
+		res, err := awaitSwarmReply(ctx, act, reply)
+		if err != nil {
+			return tools.SwarmToolOutput{}, err
+		}
 		if res.Err != "" {
 			return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 		}
@@ -539,7 +536,10 @@ func (s *swarmSupervisor) SwarmAction(ctx context.Context, callerSessionID strin
 		if err := sendSwarmActor(act, swarmStatusMsg{CallerConvID: callerSessionID, Reply: reply}); err != nil {
 			return tools.SwarmToolOutput{}, err
 		}
-		res := <-reply
+		res, err := awaitSwarmReply(ctx, act, reply)
+		if err != nil {
+			return tools.SwarmToolOutput{}, err
+		}
 		if res.Err != "" {
 			return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 		}
@@ -570,7 +570,10 @@ func (s *swarmSupervisor) SwarmAction(ctx context.Context, callerSessionID strin
 		}); err != nil {
 			return tools.SwarmToolOutput{}, err
 		}
-		res := <-reply
+		res, err := awaitSwarmReply(ctx, act, reply)
+		if err != nil {
+			return tools.SwarmToolOutput{}, err
+		}
 		if res.Err != "" {
 			return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 		}
@@ -711,7 +714,10 @@ func (s *swarmSupervisor) handleAddAction(ctx context.Context, callerSessionID s
 	}); err != nil {
 		return tools.SwarmToolOutput{}, err
 	}
-	res := <-resReply
+	res, err := awaitSwarmReply(ctx, act, resReply)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
 	if res.Err != "" {
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 	}
@@ -725,7 +731,7 @@ func (s *swarmSupervisor) handleAddAction(ctx context.Context, callerSessionID s
 	}
 	created := make([]createdWorker, 0, len(names))
 	rollback := func() {
-		_ = sendSwarmActorNoWait(act, swarmReleaseAddMsg{Names: names})
+		_ = sendSwarmActorBounded(act, swarmReleaseAddMsg{Names: names}, 5*time.Second)
 		for _, cw := range created {
 			if s.sessions != nil {
 				_ = s.sessions.purge(cw.entry.ConversationID)
@@ -850,7 +856,11 @@ func (s *swarmSupervisor) handleAddAction(ctx context.Context, callerSessionID s
 		rollback()
 		return tools.SwarmToolOutput{}, err
 	}
-	commitRes := <-commitReply
+	commitRes, err := awaitSwarmReply(ctx, act, commitReply)
+	if err != nil {
+		rollback()
+		return tools.SwarmToolOutput{}, err
+	}
 	if commitRes.Err != "" {
 		rollback()
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", commitRes.Err)
@@ -1153,7 +1163,10 @@ func (s *swarmSupervisor) handleKillAction(ctx context.Context, callerSessionID 
 	}); err != nil {
 		return tools.SwarmToolOutput{}, err
 	}
-	res := <-reply
+	res, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
 	if res.Err != "" {
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 	}
@@ -1173,7 +1186,11 @@ func (s *swarmSupervisor) handleKillAction(ctx context.Context, callerSessionID 
 }
 
 func (s *swarmSupervisor) stopAndTeardownWorker(ctx context.Context, tgt swarmKillTarget, reason string) {
-	// 1. Cancel running sessionActor turn.
+	s.stopAndTeardownWorkerWithPurge(ctx, tgt, reason, nil)
+}
+
+func (s *swarmSupervisor) stopAndTeardownWorkerWithPurge(ctx context.Context, tgt swarmKillTarget, reason string, purgeFn func(string) error) {
+	// 1. Cancel running sessionActor turn and wait boundedly for turn exit.
 	if s.sessions != nil && tgt.ConversationID != "" {
 		if r := s.sessions.route(tgt.ConversationID, false); r.Error == "" {
 			select {
@@ -1181,6 +1198,7 @@ func (s *swarmSupervisor) stopAndTeardownWorker(ctx context.Context, tgt swarmKi
 			case <-time.After(2 * time.Second):
 			}
 		}
+		s.sessions.waitIdleOrStopped(ctx, tgt.ConversationID, 5*time.Second)
 	}
 	// 2. Cancel & reap any running background tasks (critical on Windows to release file handles before worktree removal!).
 	if s.bg != nil && tgt.ConversationID != "" {
@@ -1191,17 +1209,26 @@ func (s *swarmSupervisor) stopAndTeardownWorker(ctx context.Context, tgt swarmKi
 			case s.bg.inbox <- Envelope{Payload: bgCancelMsg{JobID: j.ID, Reply: creply}}:
 				select {
 				case <-creply:
+				case <-s.bg.done:
 				case <-time.After(5 * time.Second):
 				}
+			case <-s.bg.done:
 			case <-time.After(2 * time.Second):
 			}
 		}
 		select {
 		case s.bg.inbox <- Envelope{Payload: bgDropNoticesMsg{SessionID: tgt.ConversationID}}:
+		case <-s.bg.done:
 		case <-time.After(2 * time.Second):
 		}
 	}
-	// 3. Remove isolated share/branch workspace (inherit is untouched).
+	// 3. Purge or passivate the worker session actor BEFORE tearing down its isolated workspace.
+	if purgeFn != nil && tgt.ConversationID != "" {
+		_ = purgeFn(tgt.ConversationID)
+	} else if s.sessions != nil && tgt.ConversationID != "" {
+		s.sessions.passivate(tgt.ConversationID)
+	}
+	// 4. Remove isolated share/branch workspace (inherit is untouched) AFTER actor & bg processes exited.
 	if tgt.WorkspaceMode != "" && tgt.WorkspaceMode != WorkspaceModeInherit && tgt.WorkspacePath != "" {
 		_ = teardownIsolatedWorkspace(ctx, tgt.WorkspaceMode, tgt.SourceCWD, tgt.WorkspacePath)
 	}
@@ -1241,7 +1268,10 @@ func (s *swarmSupervisor) handleModelSwitchAction(ctx context.Context, callerSes
 	}); err != nil {
 		return tools.SwarmToolOutput{}, err
 	}
-	res := <-reply
+	res, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
 	if res.Err != "" {
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 	}
@@ -1270,8 +1300,12 @@ func (s *swarmSupervisor) handleModelSwitchAction(ctx context.Context, callerSes
 					if errStr != "" {
 						return tools.SwarmToolOutput{}, fmt.Errorf("apply model switch: %s", errStr)
 					}
+				case <-ctx.Done():
+					return tools.SwarmToolOutput{}, ctx.Err()
 				case <-time.After(replyTimeout):
 				}
+			case <-ctx.Done():
+				return tools.SwarmToolOutput{}, ctx.Err()
 			case <-time.After(replyTimeout):
 				return tools.SwarmToolOutput{}, fmt.Errorf("target session %s busy", res.TargetName)
 			}
@@ -1304,7 +1338,10 @@ func (s *swarmSupervisor) PostBoardMessage(ctx context.Context, callerSessionID 
 	}); err != nil {
 		return tools.SwarmToolOutput{}, err
 	}
-	res := <-reply
+	res, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
 	if res.Err != "" {
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 	}
@@ -1332,7 +1369,10 @@ func (s *swarmSupervisor) ReadBoard(ctx context.Context, callerSessionID string,
 	}); err != nil {
 		return tools.SwarmToolOutput{}, err
 	}
-	res := <-reply
+	res, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
 	if res.Err != "" {
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 	}
@@ -1354,7 +1394,10 @@ func (s *swarmSupervisor) SwarmWait(ctx context.Context, callerSessionID string,
 	}); err != nil {
 		return tools.SwarmToolOutput{}, err
 	}
-	res := <-reply
+	res, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
 	if res.Err != "" {
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 	}
@@ -1382,7 +1425,10 @@ func (s *swarmSupervisor) UpdateSwarmPlan(ctx context.Context, callerSessionID s
 	}); err != nil {
 		return tools.SwarmToolOutput{}, err
 	}
-	res := <-reply
+	res, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return tools.SwarmToolOutput{}, err
+	}
 	if res.Err != "" {
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", res.Err)
 	}
@@ -1420,6 +1466,8 @@ func (s *swarmSupervisor) OnTurnNaturalStop(ctx context.Context, swarmID, convID
 			return out.Nudge, false
 		}
 		return "", true
+	case <-act.done:
+		return "", true
 	case <-ctx.Done():
 		return "", true
 	case <-time.After(replyTimeout):
@@ -1435,7 +1483,7 @@ func (s *swarmSupervisor) OnMemberTurnStarted(swarmID, convID string, leaseEpoch
 	if act == nil {
 		return
 	}
-	_ = sendSwarmActorNoWait(act, swarmMemberTurnStartMsg{ConvID: convID, LeaseEpoch: leaseEpoch})
+	_ = sendSwarmActorBounded(act, swarmMemberTurnStartMsg{ConvID: convID, LeaseEpoch: leaseEpoch}, 5*time.Second)
 }
 
 func (s *swarmSupervisor) OnMemberTurnFinished(swarmID, convID string, leaseEpoch int64, ok bool, cancelReason, errStr, errKind, finalReply string) {
@@ -1446,7 +1494,7 @@ func (s *swarmSupervisor) OnMemberTurnFinished(swarmID, convID string, leaseEpoc
 	if act == nil {
 		return
 	}
-	_ = sendSwarmActorNoWait(act, swarmMemberTurnFinishMsg{
+	_ = sendSwarmActorBounded(act, swarmMemberTurnFinishMsg{
 		ConvID:       convID,
 		LeaseEpoch:   leaseEpoch,
 		OK:           ok,
@@ -1454,7 +1502,7 @@ func (s *swarmSupervisor) OnMemberTurnFinished(swarmID, convID string, leaseEpoc
 		Err:          errStr,
 		ErrKind:      errKind,
 		FinalReply:   finalReply,
-	})
+	}, 5*time.Second)
 }
 
 func (s *swarmSupervisor) OnMemberApprovalState(swarmID, convID string, pending bool) {
@@ -1465,7 +1513,7 @@ func (s *swarmSupervisor) OnMemberApprovalState(swarmID, convID string, pending 
 	if act == nil {
 		return
 	}
-	_ = sendSwarmActorNoWait(act, swarmMemberApprovalMsg{ConvID: convID, Pending: pending})
+	_ = sendSwarmActorBounded(act, swarmMemberApprovalMsg{ConvID: convID, Pending: pending}, 5*time.Second)
 }
 
 // IsWorkerKilled reports whether convID belongs to a permanently killed Swarm
@@ -1492,18 +1540,33 @@ func (s *swarmSupervisor) IsWorkerKilled(swarmID, convID string) bool {
 // OnWorkerModelChanged syncs a direct Composer model change on a Swarm worker
 // session back into swarm state (and clears any parked 429 quota error).
 func (s *swarmSupervisor) OnWorkerModelChanged(swarmID, convID, model string) {
-	if s == nil || convID == "" || strings.TrimSpace(model) == "" {
+	model = strings.TrimSpace(model)
+	if s == nil || convID == "" || model == "" {
 		return
 	}
 	act := s.resolveActorForConv(swarmID, convID)
 	if act == nil {
 		return
 	}
-	_ = sendSwarmActorNoWait(act, swarmMemberModelChangedMsg{ConvID: convID, Model: strings.TrimSpace(model)})
+	dn := s.models.resolveDisplayNameCached(model)
+	_ = sendSwarmActorBounded(act, swarmMemberModelChangedMsg{ConvID: convID, Model: model, DisplayName: dn}, 5*time.Second)
+	if dn == "" && s.cfg != nil {
+		cfg := s.cfg.load()
+		if cfg != nil && strings.TrimSpace(cfg.GatewayURL) != "" && strings.TrimSpace(cfg.DaemonToken) != "" {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				if resolved := s.models.resolveDisplayName(ctx, cfg, model); resolved != "" && resolved != model {
+					_ = sendSwarmActorBounded(act, swarmMemberModelChangedMsg{ConvID: convID, Model: model, DisplayName: resolved}, 5*time.Second)
+				}
+			}()
+		}
+	}
 }
 
 // OnWorkerSessionGrant fans a validated "session" PermissionRule approved on a
 // swarm worker up to the coordinator and across active peer workers.
+// Uses the lock-free atomic member index so sessionActor never blocks on swarmActor.
 func (s *swarmSupervisor) OnWorkerSessionGrant(swarmID, sourceConvID string, rule tools.PermissionRule) {
 	if s == nil || s.sessions == nil {
 		return
@@ -1512,19 +1575,26 @@ func (s *swarmSupervisor) OnWorkerSessionGrant(swarmID, sourceConvID string, rul
 	if err != nil {
 		return
 	}
-	snap := s.GetSwarm(swarmID, 1)
-	if snap == nil {
+	idx := s.snap.Load()
+	if idx == nil {
+		return
+	}
+	var targets []string
+	for convID, ref := range idx.byMemberConv {
+		if ref.SwarmID != swarmID || ref.Killed || convID == "" || convID == sourceConvID {
+			continue
+		}
+		targets = append(targets, convID)
+	}
+	if len(targets) == 0 {
 		return
 	}
 	go func() {
-		for _, m := range snap.Members {
-			if m.Killed || m.ConversationID == "" || m.ConversationID == sourceConvID {
-				continue
-			}
-			if res := s.sessions.route(m.ConversationID, false); res.Error == "" {
+		for _, convID := range targets {
+			if res := s.sessions.route(convID, false); res.Error == "" {
 				select {
 				case res.Inbox <- Envelope{
-					SessionID: m.ConversationID,
+					SessionID: convID,
 					Payload:   sessionGrantAddMsg{Rule: normRule, SourceChildID: sourceConvID},
 				}:
 				case <-time.After(replyTimeout):
@@ -1549,6 +1619,8 @@ func (s *swarmSupervisor) ConsumeRestartNotice(coordSID string) string {
 	select {
 	case msg := <-reply:
 		return msg
+	case <-act.done:
+		return ""
 	case <-time.After(2 * time.Second):
 		return ""
 	}
@@ -1595,6 +1667,7 @@ func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, le
 		},
 	}:
 	case <-time.After(replyTimeout):
+		s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", "worker session inbox busy", "error", "")
 		return
 	}
 	select {
@@ -1603,20 +1676,36 @@ func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, le
 			s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", "worker session refused startup prompt", "error", "")
 		}
 	case <-time.After(replyTimeout):
+		s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", "timed out starting worker turn", "error", "")
 	}
 }
 
 func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWakeOutboxEntry, leaseEpoch int64, model, text string) {
+	deferWake := func() {
+		if a := s.getActor(swarmID); a != nil {
+			_ = sendSwarmActorBounded(a, swarmWakeDeferredMsg{
+				Member:     wake.Member,
+				ConvID:     convID,
+				LeaseEpoch: leaseEpoch,
+				RetryAfter: swarmWakeDeferredBackoff,
+			}, 5*time.Second)
+		}
+	}
 	if s.sessions == nil || s.sessions.isDeleted(convID) {
 		if a := s.getActor(swarmID); a != nil {
-			_ = sendSwarmActorNoWait(a, swarmWakeAckMsg{Member: wake.Member, WakeID: wake.ID})
+			_ = sendSwarmActorBounded(a, swarmWakeAckMsg{Member: wake.Member, WakeID: wake.ID}, 5*time.Second)
 		}
 		return
 	}
+	if model != "" && s.cfg != nil {
+		if qWarn := s.models.lowQuotaWarning(context.Background(), s.cfg.load(), model); qWarn != "" {
+			text = appendSystemReminderNote(text, qWarn)
+		}
+	}
 	r := s.sessions.route(convID, false)
 	if r.Error != "" {
-		// Session unavailable right now: revert worker from working back to waiting so retry loop retries cleanly.
-		s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "route_busy", "", "", "")
+		// Session unavailable right now: release tentative lease cleanly with bounded backoff (no 0ms spin).
+		deferWake()
 		return
 	}
 	ack := make(chan bool, 1)
@@ -1633,26 +1722,22 @@ func (s *swarmSupervisor) deliverSwarmWake(swarmID, convID string, wake swarmWak
 		},
 	}:
 	case <-time.After(replyTimeout):
+		deferWake()
 		return
 	}
 	select {
 	case accepted := <-ack:
 		if accepted {
 			if a := s.getActor(swarmID); a != nil {
-				_ = sendSwarmActorNoWait(a, swarmWakeAckMsg{Member: wake.Member, WakeID: wake.ID})
+				_ = sendSwarmActorBounded(a, swarmWakeAckMsg{Member: wake.Member, WakeID: wake.ID}, 5*time.Second)
 			}
 		} else {
-			// Session wasn't idle yet (e.g. still closing finishTurn): leave pending wake un-acked;
-			// finishTurn will trigger OnMemberTurnFinished -> flushPendingWakesLocked immediately!
-			if a := s.getActor(swarmID); a != nil {
-				_ = sendSwarmActorNoWait(a, swarmMemberTurnFinishMsg{
-					ConvID:     convID,
-					LeaseEpoch: leaseEpoch,
-					OK:         true,
-				})
-			}
+			// Session wasn't idle yet: release tentative lease without immediate
+			// 0ms re-flush; finishTurn's OnMemberTurnFinished or bounded backoff retries.
+			deferWake()
 		}
 	case <-time.After(replyTimeout):
+		deferWake()
 	}
 }
 
@@ -1670,6 +1755,8 @@ func (s *swarmSupervisor) GetSwarm(sessionID string, tail int) *SwarmStateSnapsh
 	select {
 	case snap := <-reply:
 		return &snap
+	case <-act.done:
+		return nil
 	case <-time.After(replyTimeout):
 		return nil
 	}
@@ -1693,6 +1780,8 @@ func (s *swarmSupervisor) GetSwarmBoard(sessionID string, beforeSeq, since, from
 	select {
 	case page := <-reply:
 		return page, act.swarmID, nil
+	case <-act.done:
+		return swarmBoardPageResult{}, act.swarmID, fmt.Errorf("swarm actor stopped")
 	case <-time.After(replyTimeout):
 		return swarmBoardPageResult{}, act.swarmID, fmt.Errorf("swarm busy")
 	}
@@ -1710,6 +1799,8 @@ func (s *swarmSupervisor) GetSwarmScreenshot(sessionID, rawPath string) (swarmID
 	var info swarmScreenshotInfo
 	select {
 	case info = <-reply:
+	case <-act.done:
+		return act.swarmID, "", "", "", fmt.Errorf("swarm actor stopped")
 	case <-time.After(replyTimeout):
 		return act.swarmID, "", "", "", fmt.Errorf("swarm busy")
 	}
@@ -1751,7 +1842,10 @@ func (s *swarmSupervisor) SteerMemberFromClient(ctx context.Context, sessionID, 
 	if err := sendSwarmActor(act, swarmSteerReqMsg{TargetName: name, Message: message, Reply: reply}); err != nil {
 		return err
 	}
-	res := <-reply
+	res, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return err
+	}
 	if res.Err != "" {
 		return fmt.Errorf("%s", res.Err)
 	}
@@ -1772,6 +1866,8 @@ func (s *swarmSupervisor) SteerMemberFromClient(ctx context.Context, sessionID, 
 			Reply:           pReply,
 		},
 	}:
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-time.After(replyTimeout):
 		return fmt.Errorf("worker session busy")
 	}
@@ -1780,6 +1876,8 @@ func (s *swarmSupervisor) SteerMemberFromClient(ctx context.Context, sessionID, 
 		if pr, ok := resp.(promptResult); ok && pr.Error != "" {
 			return fmt.Errorf("%s", pr.Error)
 		}
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-time.After(replyTimeout):
 		return fmt.Errorf("timed out steering worker")
 	}
@@ -1811,6 +1909,7 @@ func (s *swarmSupervisor) RunStallCheck(swarmID string, now time.Time) {
 	}
 	select {
 	case <-done:
+	case <-act.done:
 	case <-time.After(replyTimeout):
 	}
 }
@@ -1827,6 +1926,8 @@ func (s *swarmSupervisor) RecoverExpiredLeases(swarmID string, now time.Time) bo
 	select {
 	case changed := <-reply:
 		return changed
+	case <-act.done:
+		return false
 	case <-time.After(replyTimeout):
 		return false
 	}
@@ -1852,6 +1953,7 @@ func (s *swarmSupervisor) BeginParentPurge(coordSID string) []swarmKillTarget {
 		case act.control <- swarmPurgePrepareMsg{Reply: reply}:
 			select {
 			case targets = <-reply:
+			case <-act.done:
 			case <-time.After(5 * time.Second):
 			}
 		case <-act.done:
@@ -1891,17 +1993,48 @@ func (s *swarmSupervisor) CascadePurgeSwarm(coordSID string, targets []swarmKill
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, tgt := range targets {
-		s.stopAndTeardownWorker(ctx, tgt, "parent_purged")
-		if purgeFn != nil && tgt.ConversationID != "" {
-			_ = purgeFn(tgt.ConversationID)
-		}
+		s.stopAndTeardownWorkerWithPurge(ctx, tgt, "parent_purged", purgeFn)
 	}
 	if dir := swarmDir(s.rootDir(), coordSID); dir != "" {
 		_ = os.RemoveAll(dir)
 	}
 }
 
-// ---- Mailbox Send Helpers ----
+// ---- Mailbox Send & Reply Helpers ----
+
+func awaitSwarmReply[T any](ctx context.Context, act *swarmActor, reply <-chan T) (T, error) {
+	var zero T
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(replyTimeout)
+	defer timer.Stop()
+	select {
+	case res := <-reply:
+		return res, nil
+	case <-act.done:
+		return zero, fmt.Errorf("swarm actor stopped")
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	case <-timer.C:
+		return zero, fmt.Errorf("swarm actor busy")
+	}
+}
+
+func appendSystemReminderNote(prompt, note string) string {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return prompt
+	}
+	const closeTag = "\n</system-reminder>"
+	if strings.HasSuffix(prompt, closeTag) {
+		return strings.TrimSuffix(prompt, closeTag) + "\n\n" + note + closeTag
+	}
+	if prompt == "" {
+		return "<system-reminder>\n" + note + "\n</system-reminder>"
+	}
+	return prompt + "\n\n" + note
+}
 
 func sendSwarmActor(act *swarmActor, payload any) error {
 	if act == nil {
@@ -1914,6 +2047,26 @@ func sendSwarmActor(act *swarmActor, payload any) error {
 		return fmt.Errorf("swarm closed")
 	case <-time.After(replyTimeout):
 		return fmt.Errorf("swarm actor busy")
+	}
+}
+
+func sendSwarmActorBounded(act *swarmActor, payload any, timeout time.Duration) error {
+	if act == nil {
+		return fmt.Errorf("swarm actor unavailable")
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case act.inbox <- Envelope{Payload: payload}:
+		return nil
+	case <-act.done:
+		return fmt.Errorf("swarm closed")
+	case <-timer.C:
+		trace("swarm.inbox.timeout", map[string]any{"swarm": act.swarmID, "payload": fmt.Sprintf("%T", payload)})
+		return fmt.Errorf("swarm actor inbox timeout")
 	}
 }
 

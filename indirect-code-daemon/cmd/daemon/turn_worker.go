@@ -1600,6 +1600,10 @@ func (w *turnBridge) compactionView(state *core.CompactionState, usage provider.
 		Messages: hist, Compaction: state, Usage: usage, Context: ctxCopy, Attachments: w.snap.attachments,
 		HotBaseTurn: w.snap.hotBaseTurn, HotBaseMsgIdx: baseIdx,
 		TotalTurns: max(w.snap.totalTurns, w.snap.turnIndex), TotalMsgs: baseIdx + len(hist),
+		SessionKind:     w.snap.sessionKind,
+		ParentSessionID: w.snap.parentSessionID,
+		RootSessionID:   w.snap.rootSessionID,
+		SwarmID:         w.snap.swarmID,
 	}
 }
 

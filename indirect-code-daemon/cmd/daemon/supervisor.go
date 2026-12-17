@@ -387,6 +387,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 			rec.Status = "running"
 		}
 		rec.TurnSeq = max(rec.TurnSeq, resumeHeader.TurnIndex)
+		act.activeSwarmLease = parseSwarmLeaseEpoch(resumeHeader.PromptMeta)
 		act.resumeSnap = newResumeSnapshot(rec, resumeHeader)
 		// enterAwait reuses this deadline, including already-expired waits.
 		// Clearing it here would silently grant a fresh timeout on restart.
@@ -440,9 +441,14 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 			}
 		}
 		cfgRef, store := act.cfgRef(), act.store
+		rootDir := ""
+		if store != nil {
+			rootDir = store.rootDir()
+		}
 		env := workerEnv{
 			cfg: cfgRef, store: store, emit: emitFn, inbox: inbox,
-			actorID: act.id, bg: act.bg, subagents: act.subagents, plugins: act.plugins, mcpSup: act.mcpSup,
+			actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup,
+			rootDir:  rootDir,
 			done:     done,
 			hostID:   func() string { return cfgRef.load().HostID },
 			brainDir: func(sid string) string { return store.ensureBrainDir(sid) },
@@ -572,6 +578,36 @@ decided:
 	trace("sup.evict", map[string]any{"n": len(evict), "force": force})
 	for _, id := range evict {
 		s.passivate(id)
+	}
+}
+
+// waitIdleOrStopped waits up to timeout for a resident session actor to reach
+// stateIdle (or exit/become non-resident). Used before tearing down an isolated
+// worktree/clone so a cancelling turn releases directory/file handles first.
+func (s *sessionSupervisor) waitIdleOrStopped(ctx context.Context, id string, timeout time.Duration) {
+	if s == nil || id == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		rep := s.ping(id)
+		if rep == nil || rep.State == stateIdle || rep.State == stateOrphaned || rep.State == statePersist {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
 }
 
@@ -833,6 +869,21 @@ func turnResumeCandidate(rec *SessionRecord, st *diskStore, id string) (*walHead
 	if _, err := os.Stat(filepath.Join(st.sessionsDir(), id+".wal.jsonl")); err != nil {
 		return nil, nil
 	}
+	if rec != nil && rec.SessionKind == SessionKindSwarmWorker {
+		// Swarm zero-surprise-LLM-spend invariant: previously working swarm
+		// workers are marked "stopped" at boot and revived only on demand.
+		// Persist any replayed partial rows and discard the uncommitted WAL
+		// instead of auto-resuming an unplanned LLM turn on inspect/load.
+		if rec.Status == "running" {
+			rec.Status = "idle"
+			if rec.Turn != nil && (rec.Turn.Status == "running" || rec.Turn.Status == "cancelling") {
+				rec.Turn.Status = "cancelled"
+			}
+		}
+		_ = st.saveSessionSync(rec)
+		_ = os.Remove(st.walPath(id))
+		return nil, nil
+	}
 	header, herr := st.readWALHeader(id)
 	if herr != nil || header == nil || header.TurnIndex <= 0 {
 		// Unreadable/invalid WAL can never be resumed: remove it now
@@ -901,15 +952,19 @@ func newResumeSnapshot(rec *SessionRecord, header *walHeader) *workerSnapshot {
 		options:       normalizedOptionsWithJail(rec.Options, rec.Jailed),
 		sessionGrants: append([]tools.PermissionRule(nil), rec.SessionGrants...),
 		messages:      cloneMessages(rec.Messages),
-		usage:       rec.Usage,
-		compaction:  cloneJSON(rec.Compaction),
-		context:     cloneJSON(rec.Context),
-		attachments: append([]AttachmentRef(nil), rec.Attachments...),
-		cwd:         rec.CWD,
-		prompt:      header.Prompt,
-		promptMeta:  cloneJSON(header.PromptMeta),
-		compact:     header.PromptMeta["operation"] == "compact",
-		lastDate:    rec.LastDate, lastMode: rec.LastMode,
+		usage:         rec.Usage,
+		compaction:    cloneJSON(rec.Compaction),
+		context:       cloneJSON(rec.Context),
+		attachments:   append([]AttachmentRef(nil), rec.Attachments...),
+		todos:         append([]tools.TodoItem(nil), rec.Todos...),
+		widgets:       append([]tools.WidgetFile(nil), rec.Widgets...),
+		skills:        cloneSkillsMap(rec.Skills),
+		bgTasks:       runningBgTasks(rec.BgTasks),
+		cwd:           rec.CWD,
+		prompt:        header.Prompt,
+		promptMeta:    cloneJSON(header.PromptMeta),
+		compact:       header.PromptMeta["operation"] == "compact",
+		lastDate:      rec.LastDate, lastMode: rec.LastMode,
 		attachIDs:       append([]string(nil), header.AttachmentIDs...),
 		incoming:        append([]filetrack.TrackedFile(nil), header.Incoming...),
 		resume:          opened,
@@ -921,6 +976,7 @@ func newResumeSnapshot(rec *SessionRecord, header *walHeader) *workerSnapshot {
 		agentRole:       rec.AgentRole,
 		agentProfile:    rec.AgentProfile,
 		addedBy:         rec.AddedBy,
+		swarmLeaseEpoch: parseSwarmLeaseEpoch(header.PromptMeta),
 		depth:           rec.Depth,
 		forceReadOnly:   isReadOnlySubagent(rec),
 	}
@@ -928,6 +984,9 @@ func newResumeSnapshot(rec *SessionRecord, header *walHeader) *workerSnapshot {
 
 func walIsResumable(rec *SessionRecord, header *walHeader) bool {
 	if rec == nil || header == nil || header.TurnIndex <= 0 {
+		return false
+	}
+	if rec.SessionKind == SessionKindSwarmWorker {
 		return false
 	}
 	if rec.TurnSeq > header.TurnIndex {

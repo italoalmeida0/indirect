@@ -72,7 +72,14 @@ func (c *swarmModelCache) getModels(ctx context.Context, cfg *DaemonConfig) ([]s
 	c.mu.Unlock()
 
 	if testFn != nil {
-		return testFn(ctx)
+		entries, err := testFn(ctx)
+		if err == nil && len(entries) > 0 {
+			c.mu.Lock()
+			c.models = append([]swarmModelEntry(nil), entries...)
+			c.modelsAt = time.Now()
+			c.mu.Unlock()
+		}
+		return entries, err
 	}
 	if cfg == nil || strings.TrimSpace(cfg.GatewayURL) == "" || strings.TrimSpace(cfg.DaemonToken) == "" {
 		return nil, nil
@@ -209,6 +216,33 @@ func (c *swarmModelCache) resolveDisplayName(ctx context.Context, cfg *DaemonCon
 	for _, e := range entries {
 		if e.ID == modelID {
 			return e.DisplayName
+		}
+	}
+	return ""
+}
+
+// resolveDisplayNameCached resolves a model's display name from the in-memory
+// cache (or in-process test stub) without making any blocking HTTP request.
+func (c *swarmModelCache) resolveDisplayNameCached(modelID string) string {
+	if modelID == "" {
+		return ""
+	}
+	c.mu.Lock()
+	entries := append([]swarmModelEntry(nil), c.models...)
+	testFn := c.testModelsFn
+	c.mu.Unlock()
+	for _, e := range entries {
+		if e.ID == modelID {
+			return e.DisplayName
+		}
+	}
+	if testFn != nil {
+		if list, err := testFn(context.Background()); err == nil {
+			for _, e := range list {
+				if e.ID == modelID {
+					return e.DisplayName
+				}
+			}
 		}
 	}
 	return ""

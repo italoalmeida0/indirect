@@ -123,6 +123,9 @@ func pruneOrphanAttachments(rec *SessionRecord, keepExtra []string) {
 
 func (a *sessionActor) onAttachUpload(m attachUploadMsg) attachUploadResult {
 	fail := func(msg string) attachUploadResult { return attachUploadResult{Error: msg} }
+	if killed, msg := a.isKilledChild(); killed {
+		return fail(msg)
+	}
 	if strings.TrimSpace(m.Name) == "" {
 		return fail("Attachment needs a session, name and data")
 	}
@@ -222,6 +225,11 @@ func (a *sessionActor) onAttachUpload(m attachUploadMsg) attachUploadResult {
 // turn is active, it stages the item as Delivery="steer" for live injection on
 // the next BeforeRequest (or normal promotion if the turn finishes first).
 func (a *sessionActor) onQueueSendNow(m queueSendNowMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+		a.emit(map[string]any{"type": "session_queue", "hostId": a.hostID(), "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
+		return
+	}
 	a.touch()
 	idx := -1
 	for i, q := range a.rec.Queue {
@@ -306,6 +314,11 @@ func (a *sessionActor) onQueueCancelSend(m queueCancelSendMsg) {
 // it pops and starts the turn immediately; if running/awaiting, it aborts the
 // current turn ("interrupt_and_send") so finishTurn promotes it immediately.
 func (a *sessionActor) onQueueInterruptNow(m queueInterruptNowMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+		a.emit(map[string]any{"type": "session_queue", "hostId": a.hostID(), "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
+		return
+	}
 	a.touch()
 	idx := -1
 	for i, q := range a.rec.Queue {
@@ -366,6 +379,9 @@ func (a *sessionActor) onQueueInterruptNow(m queueInterruptNowMsg) {
 // onEditApply applies a saved (non-regen) edit. Runs on the actor; caller
 // guarantees idle (ws_server checks state first).
 func (a *sessionActor) onEditApply(m editApplyMsg) editApplyResult {
+	if killed, msg := a.isKilledChild(); killed {
+		return editApplyResult{Error: msg}
+	}
 	if a.state != stateIdle || a.persistErr != nil {
 		return editApplyResult{Error: "Stop the current turn before editing"}
 	}
@@ -481,6 +497,10 @@ func (a *sessionActor) onEditApply(m editApplyMsg) editApplyResult {
 
 // onCompactNow starts a compaction-only turn when idle.
 func (a *sessionActor) onCompactNow() {
+	if killed, msg := a.isKilledChild(); killed {
+		a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+		return
+	}
 	if a.state != stateIdle {
 		return
 	}
@@ -505,6 +525,16 @@ func (a *sessionActor) onCompactNow() {
 // and its canned reply) with no model call — v1 /help parity. The record
 // stays single-writer: only the actor touches a.rec.
 func (a *sessionActor) onSlashReply(m slashReplyMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+		if m.Ack != nil {
+			select {
+			case m.Ack <- struct{}{}:
+			default:
+			}
+		}
+		return
+	}
 	a.touch()
 	seenChanged := a.markUserSeen()
 	a.rec.TurnSeq++

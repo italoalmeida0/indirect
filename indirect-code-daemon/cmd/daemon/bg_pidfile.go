@@ -95,6 +95,7 @@ func (b *bgSupervisor) readopt() {
 			fmt.Printf("[INFO] finalized orphaned bg job %s\n", j.ID)
 		}
 	}
+	b.publishActiveSnap()
 }
 
 // watchReadopted polls a re-adopted pid until it exits, then finalizes the

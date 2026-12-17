@@ -357,7 +357,7 @@ func (s *subagentSupervisor) boot() {
 			},
 			sourceCWD:     meta.SourceCWD,
 			agentProfile:  meta.AgentProfile,
-			forceReadOnly: meta.AgentRole == "explore" || meta.AgentProfile == "subagent_explore",
+			forceReadOnly: isReadOnlyRoleProfile(meta.AgentRole, meta.AgentProfile, meta.Skills),
 		}
 	}
 	s.loadPersistedOutboxes()
@@ -1212,6 +1212,18 @@ func (s *subagentSupervisor) DirectChildren(parentID string) []SubagentInfo {
 	return out
 }
 
+// IsKilled reports lock-free whether childID has been permanently killed.
+func (s *subagentSupervisor) IsKilled(childID string) bool {
+	if s == nil || childID == "" {
+		return false
+	}
+	snap := s.snapshot()
+	if snap == nil {
+		return false
+	}
+	return snap.killed[childID]
+}
+
 // RollupForParent returns a copy of the parent's SubagentRollup, or nil if it has no children.
 func (s *subagentSupervisor) RollupForParent(parentID string) *SubagentRollup {
 	snap := s.snapshot()
@@ -1440,8 +1452,15 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 	if s == nil || s.sessions == nil {
 		return tools.SubagentHandle{}, fmt.Errorf("subagent supervisor unavailable")
 	}
+	caller, err := s.loadCallerRecord(callerSessionID)
+	if err != nil {
+		return tools.SubagentHandle{}, err
+	}
 	// Continuation path when sessionId is supplied.
 	if strings.TrimSpace(req.SessionID) != "" {
+		if subagentToolsForbidden(caller.SessionKind, caller.AgentRole, caller.AgentProfile, caller.Skills) {
+			return tools.SubagentHandle{}, fmt.Errorf("subagent tools are disabled for this session role")
+		}
 		h, err := s.SendSubagentMessage(ctx, callerSessionID, strings.TrimSpace(req.SessionID), req.Prompt)
 		if err != nil {
 			return tools.SubagentHandle{}, err
@@ -1450,12 +1469,11 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 		return h, nil
 	}
 
-	caller, err := s.loadCallerRecord(callerSessionID)
-	if err != nil {
-		return tools.SubagentHandle{}, err
-	}
 	if caller.Depth >= maxSubagentDepth {
 		return tools.SubagentHandle{}, fmt.Errorf("subagent depth limit reached (max depth %d); complete this task directly instead of spawning another subagent", maxSubagentDepth)
+	}
+	if subagentToolsForbidden(caller.SessionKind, caller.AgentRole, caller.AgentProfile, caller.Skills) {
+		return tools.SubagentHandle{}, fmt.Errorf("subagent tools are disabled for this session role")
 	}
 	if canonicalSessionMode(caller.Options.Mode) == "talk" {
 		return tools.SubagentHandle{}, fmt.Errorf("subagents are only available in agentic sessions")
@@ -1579,9 +1597,21 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 		_ = s.rollbackFailedSpawn(childID, prov)
 		return tools.SubagentHandle{}, fmt.Errorf("subagent supervisor busy")
 	}
-	if err := <-regReply; err != nil {
+	select {
+	case err := <-regReply:
+		if err != nil {
+			_ = s.rollbackFailedSpawn(childID, prov)
+			return tools.SubagentHandle{}, err
+		}
+	case <-s.done:
 		_ = s.rollbackFailedSpawn(childID, prov)
-		return tools.SubagentHandle{}, err
+		return tools.SubagentHandle{}, fmt.Errorf("daemon shutting down")
+	case <-ctx.Done():
+		_ = s.rollbackFailedSpawn(childID, prov)
+		return tools.SubagentHandle{}, ctx.Err()
+	case <-time.After(replyTimeout):
+		_ = s.rollbackFailedSpawn(childID, prov)
+		return tools.SubagentHandle{}, fmt.Errorf("subagent supervisor busy")
 	}
 
 	// Route initial prompt asynchronously to child sessionActor.
@@ -1600,6 +1630,12 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 			Reply: pReply,
 		},
 	}:
+	case <-s.done:
+		s.OnChildTurnFinished(childID, "error", "", "daemon shutting down", true)
+		return tools.SubagentHandle{}, fmt.Errorf("daemon shutting down")
+	case <-ctx.Done():
+		s.OnChildTurnFinished(childID, "error", "", ctx.Err().Error(), true)
+		return tools.SubagentHandle{}, ctx.Err()
 	case <-time.After(replyTimeout):
 		s.OnChildTurnFinished(childID, "error", "", "child actor inbox busy", true)
 		return tools.SubagentHandle{}, fmt.Errorf("subagent session busy")
@@ -1610,6 +1646,12 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 			s.OnChildTurnFinished(childID, "error", "", pr.Error, true)
 			return tools.SubagentHandle{}, fmt.Errorf("start subagent turn: %s", pr.Error)
 		}
+	case <-s.done:
+		s.OnChildTurnFinished(childID, "error", "", "daemon shutting down", true)
+		return tools.SubagentHandle{}, fmt.Errorf("daemon shutting down")
+	case <-ctx.Done():
+		s.OnChildTurnFinished(childID, "error", "", ctx.Err().Error(), true)
+		return tools.SubagentHandle{}, ctx.Err()
 	case <-time.After(replyTimeout):
 		s.OnChildTurnFinished(childID, "error", "", "timed out starting child turn", true)
 		return tools.SubagentHandle{}, fmt.Errorf("timed out starting subagent turn")
@@ -1714,6 +1756,9 @@ func (s *subagentSupervisor) SendSubagentMessage(ctx context.Context, callerSess
 	if s == nil || s.sessions == nil {
 		return tools.SubagentHandle{}, fmt.Errorf("subagent supervisor unavailable")
 	}
+	if caller, err := s.loadCallerRecord(callerSessionID); err == nil && subagentToolsForbidden(caller.SessionKind, caller.AgentRole, caller.AgentProfile, caller.Skills) {
+		return tools.SubagentHandle{}, fmt.Errorf("subagent tools are disabled for this session role")
+	}
 	snap := s.snapshot()
 	if snap == nil {
 		return tools.SubagentHandle{}, fmt.Errorf("subagent %q not found", childSessionID)
@@ -1809,6 +1854,9 @@ func (s *subagentSupervisor) AwaitSubagents(
 ) (tools.SubagentAwaitResult, error) {
 	if s == nil {
 		return tools.SubagentAwaitResult{}, fmt.Errorf("subagent supervisor unavailable")
+	}
+	if caller, err := s.loadCallerRecord(callerSessionID); err == nil && subagentToolsForbidden(caller.SessionKind, caller.AgentRole, caller.AgentProfile, caller.Skills) {
+		return tools.SubagentAwaitResult{}, fmt.Errorf("subagent tools are disabled for this session role")
 	}
 	if waitFor != "any" {
 		waitFor = "all"
@@ -1926,6 +1974,9 @@ func (s *subagentSupervisor) ManageSubagents(
 ) ([]tools.SubagentStatusSnapshot, string, error) {
 	if s == nil {
 		return nil, "", fmt.Errorf("subagent supervisor unavailable")
+	}
+	if caller, err := s.loadCallerRecord(callerSessionID); err == nil && subagentToolsForbidden(caller.SessionKind, caller.AgentRole, caller.AgentProfile, caller.Skills) {
+		return nil, "", fmt.Errorf("subagent tools are disabled for this session role")
 	}
 	children := s.DirectChildren(callerSessionID)
 	byID := make(map[string]SubagentInfo, len(children))
@@ -2047,7 +2098,16 @@ func (s *subagentSupervisor) CancelSubagent(ctx context.Context, parentSessionID
 		case <-time.After(replyTimeout):
 			return fmt.Errorf("subagent supervisor busy")
 		}
-		meta := <-reply
+		var meta subagentKillMeta
+		select {
+		case meta = <-reply:
+		case <-s.done:
+			return fmt.Errorf("daemon shutting down")
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(replyTimeout):
+			return fmt.Errorf("subagent supervisor busy")
+		}
 		if !meta.Found {
 			return fmt.Errorf("subagent %q not found", childSessionID)
 		}
@@ -2125,10 +2185,11 @@ func (s *subagentSupervisor) stopAndCleanSubtree(ctx context.Context, meta subag
 	for _, desc := range meta.Descendants {
 		s.stopAndCleanSubtree(ctx, desc, cleanWorkspace)
 	}
-	// 1. Cancel running turn + wait briefly for worker exit.
+	// 1. Cancel running turn + reap bgSup jobs.
 	s.cancelSessionTurnAndBg(meta.SessionID, "subagent_killed")
-	// 2. Passivate actor if resident so no file handles remain open in worktree.
+	// 2. Wait boundedly for turn exit, then passivate actor so no file handles remain open in worktree.
 	if s.sessions != nil {
+		s.sessions.waitIdleOrStopped(ctx, meta.SessionID, 5*time.Second)
 		s.sessions.passivate(meta.SessionID)
 	}
 	// 3. Remove isolated workspace (worktree/clone) AFTER actor + bg trees are gone.
@@ -2233,7 +2294,7 @@ func isReadOnlySubagent(rec *SessionRecord) bool {
 	if rec == nil {
 		return false
 	}
-	return rec.AgentRole == "explore" || rec.AgentProfile == "subagent_explore"
+	return isReadOnlyRoleProfile(rec.AgentRole, rec.AgentProfile, rec.Skills)
 }
 
 func compactSubagentStepSummary(toolName string, rawArgs json.RawMessage) string {

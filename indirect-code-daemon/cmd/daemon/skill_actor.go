@@ -30,6 +30,12 @@ func (a *sessionActor) onSkillActivate(m skillActivateMsg) {
 	if !ok || sk.Base {
 		return
 	}
+	if isSkillForbiddenForSession(m.name, a.rec.SessionKind, a.rec.Skills) {
+		return
+	}
+	if usable, err := skills.UsableValue(sk, ""); err == nil && usable == "never" {
+		return
+	}
 	if !skills.RequirementsMet(sk, skills.Satisfied(store, a.rec.Skills)) {
 		return
 	}
@@ -78,6 +84,11 @@ func nextSkillPriority(m map[string]skills.SessionSkill) int {
 // locked for the session's lifetime (the primary skill can only change
 // within the same base mode).
 func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+		return
+	}
 	a.touch()
 	if a.rec.Skills == nil {
 		a.rec.Skills = map[string]skills.SessionSkill{}
@@ -111,8 +122,10 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 			if !ok {
 				sk, ok = skillRegistry().getLoaded(name)
 			}
-			if ok && sk.Usable == "never" {
-				protectedInternal[name] = true
+			if ok {
+				if usable, err := skills.UsableValue(sk, ""); err == nil && usable == "never" {
+					protectedInternal[name] = true
+				}
 			}
 		}
 	}
@@ -153,6 +166,33 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 		setNames = append(setNames, name)
 	}
 	sort.Strings(setNames)
+	// Determine whether the "swarm" base skill will be active after this update
+	// so activating "subagents" in the same request (or while "swarm" is active)
+	// is rejected cleanly regardless of alphabetical map order.
+	targetSwarmActive := a.rec.Skills["swarm"].Active
+	if !childSession {
+		for _, u := range m.Unset {
+			if u == "swarm" {
+				targetSwarmActive = false
+			}
+		}
+		for _, name := range setNames {
+			upd := m.Set[name]
+			sk, ok := wsStore[name]
+			if !ok {
+				if name == "swarm" && !upd.Active {
+					targetSwarmActive = false
+				}
+				continue
+			}
+			if name == "swarm" && !upd.Active {
+				targetSwarmActive = false
+			}
+			if upd.Active && sk.Base && skillModeMatches(sk, a.rec.Options.Mode) {
+				targetSwarmActive = (name == "swarm")
+			}
+		}
+	}
 	activatedBase := ""
 	for _, name := range setNames {
 		upd := m.Set[name]
@@ -177,8 +217,23 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 			}
 			continue
 		}
+		if !protectedInternal[name] {
+			if usable, err := skills.UsableValue(sk, ""); err == nil && usable == "never" {
+				// Internal / base-only profiles (usable: "never") must never be
+				// activated (or inserted) by client skill updates.
+				if upd.Active {
+					continue
+				}
+				if _, exists := a.rec.Skills[name]; !exists {
+					continue
+				}
+			}
+		}
 		if childSession && upd.Active && sk.Base {
 			continue // child/worker sessions cannot switch to top-level base modes
+		}
+		if name == "subagents" && upd.Active && (childSession || targetSwarmActive) {
+			continue // child sessions and swarm coordinators cannot activate subagents add-on
 		}
 		if upd.Active && sk.Base {
 			if !skillModeMatches(sk, a.rec.Options.Mode) {
@@ -341,6 +396,20 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 			st.Priority = prio
 			a.rec.Skills[name] = st
 			prio++
+		}
+	}
+	// Enforce mutual exclusion: when "swarm" base skill is active on a
+	// coordinator (or on any child session), ensure "subagents" is deactivated.
+	if childSession || a.rec.Skills["swarm"].Active {
+		if subSt, exists := a.rec.Skills["subagents"]; exists && subSt.Active {
+			if subSt.ByAI {
+				a.noticeSkillDeactivation("subagents")
+			}
+			subSt.Active = false
+			subSt.ByAI = false
+			subSt.Once = false
+			subSt.InContext = false
+			a.rec.Skills["subagents"] = subSt
 		}
 	}
 	a.pruneUnsatisfiedGatedSkills(true)
@@ -642,6 +711,10 @@ func useSkillUsableGate(active map[string]skills.SessionSkill, mode string, args
 }
 
 func useSkillUsableGateWithStore(store map[string]skills.Skill, active map[string]skills.SessionSkill, mode string, args json.RawMessage) (verdict string, reason string) {
+	return useSkillUsableGateForSessionWithStore(store, active, mode, SessionKindMain, args)
+}
+
+func useSkillUsableGateForSessionWithStore(store map[string]skills.Skill, active map[string]skills.SessionSkill, mode string, sessionKind string, args json.RawMessage) (verdict string, reason string) {
 	canon, err := canonicalizeToolArgs(args)
 	if err != nil {
 		return "refuse", "invalid use_skill arguments: " + err.Error()
@@ -661,6 +734,9 @@ func useSkillUsableGateWithStore(store map[string]skills.Skill, active map[strin
 	}
 	if sk.DisableModelInvocation {
 		return "refuse", "skill cannot be invoked autonomously by the model"
+	}
+	if isSkillForbiddenForSession(parsed.Name, sessionKind, active) {
+		return "refuse", "skill is not available for this session role"
 	}
 	if !skillModeMatches(sk, mode) {
 		return "refuse", "skill is not available in this mode"

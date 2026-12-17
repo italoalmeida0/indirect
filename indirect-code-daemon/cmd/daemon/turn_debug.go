@@ -506,16 +506,13 @@ func simulateSessionPromptWithRuntime(
 	activeServers := ActiveServersForSession(mcpSup, pa, rec.CWD)
 	hasActiveMCP := len(activeServers) > 0
 	effReg := skillsRegistryWithMCP(masterReg, eff, hasActiveMCP)
-	if isChildSession(rec) {
-		delete(effReg, "summary")
-		delete(effReg, completionToolName)
-		delete(effReg, "question")
-		if rec.Depth >= maxSubagentDepth {
-			delete(effReg, "invoke_subagent")
+	for toolName := range effReg {
+		if hardDeniedToolReason(toolName, rec.SessionKind, rec.AgentRole, rec.AgentProfile, rec.Depth, isReadOnlySubagent(rec), rec.Skills) != "" {
+			delete(effReg, toolName)
 		}
 	}
 	_, hasRead := effReg["read"]
-	visibleSkills := skillRegistry().listVisibleSkillsWithStore(store, eff.Mode, rec.Skills)
+	visibleSkills := skillRegistry().listVisibleSkillsForSessionWithStore(store, eff.Mode, rec.Skills, rec.SessionKind)
 
 	budgetOut := ComputeCustomizationBudget(CustomizationBudgetInput{
 		Servers:     activeServers,

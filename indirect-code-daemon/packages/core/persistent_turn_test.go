@@ -215,3 +215,67 @@ func TestPersistentTextCompletionSurvivesFinalizationCrash(t *testing.T) {
 		t.Fatal("recovery made another request after committed text completion")
 	}
 }
+
+func TestPersistentNaturalStopBlockDefersTurnCompleted(t *testing.T) {
+	calls := 0
+	var persisted []provider.Message
+	c := persistentClient{stream: func(ctx context.Context, _ provider.Request) (<-chan provider.Event, error) {
+		calls++
+		if calls == 1 {
+			return terminalEvents(provider.StopEnd, provider.TextBlock{Text: "First draft"}), nil
+		}
+		return terminalEvents(provider.StopEnd, provider.TextBlock{Text: "Final answer"}), nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	a := NewAgent(c, "m", "", Registry{})
+	a.PersistentTurns = true
+	a.CompletionTool = ""
+	a.TurnIndex = 3
+	a.OnMessageAppended = func(m provider.Message) {
+		persisted = append(persisted, m)
+		// Simulate crash right after the Stop hook appends the continuation nudge!
+		if m.Role == provider.RoleUser && extractText(m) == "more work arrived" {
+			cancel()
+		}
+	}
+	stopCalls := 0
+	a.OnNaturalStop = func(context.Context, provider.Message) (string, bool) {
+		stopCalls++
+		if stopCalls == 1 {
+			return "more work arrived", false
+		}
+		return "", true
+	}
+	_ = a.Prompt(ctx, "work", nil, nil)
+	if calls != 1 {
+		t.Fatalf("expected crash before 2nd provider call, got calls=%d", calls)
+	}
+	for _, m := range persisted {
+		if m.Role == provider.RoleAssistant && m.Meta["turn_completed"] == "true" {
+			t.Fatalf("assistant row must NOT have turn_completed=true when OnNaturalStop blocked: %+v", m.Meta)
+		}
+	}
+
+	// Simulate recovery via Continue(): MUST resume and make the 2nd provider call instead of exiting prematurely!
+	restored := NewAgent(c, "m", "", Registry{})
+	restored.PersistentTurns = true
+	restored.CompletionTool = ""
+	restored.TurnIndex = 3
+	restored.SetMessages(persisted)
+	restored.OnNaturalStop = func(context.Context, provider.Message) (string, bool) {
+		return "", true
+	}
+	if err := restored.Continue(context.Background(), nil); err != nil {
+		t.Fatalf("Continue after Stop-hook crash: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected Continue() to execute 2nd provider call after blocked Stop hook, got calls=%d", calls)
+	}
+	hist := restored.History()
+	last := hist[len(hist)-1]
+	if last.Role != provider.RoleAssistant || last.Meta["turn_completed"] != "true" {
+		t.Fatalf("expected final approved assistant row marked turn_completed=true, got role=%s meta=%+v", last.Role, last.Meta)
+	}
+}

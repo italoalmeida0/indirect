@@ -570,6 +570,17 @@ func (s *skillStore) normalizeSessionSkills(in map[string]skills.SessionSkill) m
 			out[name] = st
 		}
 	}
+	// Enforce mutual exclusion: a swarm-mode session must not persist active "subagents".
+	if out["swarm"].Active {
+		if subSt, ok := out["subagents"]; ok && subSt.Active {
+			if subSt.Usable == "" {
+				delete(out, "subagents")
+			} else {
+				subSt.Active = false
+				out["subagents"] = subSt
+			}
+		}
+	}
 	return out
 }
 
@@ -600,6 +611,10 @@ func skillModeMatches(sk skills.Skill, mode string) bool {
 // skills — the tool description is the single source. Bodies ride the
 // ephemeral <skill> prefix of the turns where they are active.
 func (s *skillStore) listVisibleSkillsWithStore(store map[string]skills.Skill, mode string, active map[string]skills.SessionSkill) []skills.Skill {
+	return s.listVisibleSkillsForSessionWithStore(store, mode, active, SessionKindMain)
+}
+
+func (s *skillStore) listVisibleSkillsForSessionWithStore(store map[string]skills.Skill, mode string, active map[string]skills.SessionSkill, sessionKind string) []skills.Skill {
 	satisfied := skills.Satisfied(store, active)
 	names := make([]string, 0, len(store))
 	for name := range store {
@@ -613,6 +628,9 @@ func (s *skillStore) listVisibleSkillsWithStore(store map[string]skills.Skill, m
 			continue // base skills are user-selected only, never AI-activatable
 		}
 		if sk.DisableModelInvocation {
+			continue
+		}
+		if isSkillForbiddenForSession(name, sessionKind, active) {
 			continue
 		}
 		if !skillModeMatches(sk, mode) {
@@ -657,6 +675,10 @@ func (s *skillStore) newlyUnlockedSkills(mode string, active map[string]skills.S
 }
 
 func (s *skillStore) newlyUnlockedSkillsWithStore(store map[string]skills.Skill, mode string, active map[string]skills.SessionSkill, activating string) []skills.Skill {
+	return s.newlyUnlockedSkillsForSessionWithStore(store, mode, active, SessionKindMain, activating)
+}
+
+func (s *skillStore) newlyUnlockedSkillsForSessionWithStore(store map[string]skills.Skill, mode string, active map[string]skills.SessionSkill, sessionKind string, activating string) []skills.Skill {
 	before := skills.Satisfied(store, active)
 	afterActive := cloneSkillsMap(active)
 	if afterActive == nil {
@@ -679,6 +701,9 @@ func (s *skillStore) newlyUnlockedSkillsWithStore(store map[string]skills.Skill,
 		}
 		sk := store[name]
 		if sk.Base || sk.DisableModelInvocation || !sk.IsGated() || !skillModeMatches(sk, mode) {
+			continue
+		}
+		if isSkillForbiddenForSession(name, sessionKind, afterActive) {
 			continue
 		}
 		usable, err := skills.UsableValue(sk, active[name].Usable)

@@ -309,6 +309,8 @@ func (s *wsServer) buildSessionDataOpts(sid, requestID string, q historyQuery) (
 					if s.swarms.IsWorkerKilled(swarmID, sid) {
 						p["swarmKilled"] = true
 					}
+				} else if kind == SessionKindSubagent && s.subagents != nil && s.subagents.IsKilled(sid) {
+					p["subagentKilled"] = true
 				}
 				if s.subagents != nil {
 					if subs := s.subagents.SubagentsForSession(sid); len(subs) > 0 {
@@ -1277,6 +1279,9 @@ func (s *wsServer) handleRaw(raw []byte) {
 		qreply := make(chan any, 1)
 		select {
 		case s.bg.inbox <- Envelope{Payload: bgQueryMsg{JobID: req.JobID, Reply: qreply}}:
+		case <-s.bg.done:
+			s.error(req.SessionID, "", "bg supervisor unreachable")
+			return
 		case <-time.After(replyTimeout):
 			s.error(req.SessionID, "", "bg supervisor unreachable")
 			return
@@ -1286,6 +1291,9 @@ func (s *wsServer) handleRaw(raw []byte) {
 			if q, ok := r.(bgQueryResult); ok && q.Found {
 				owner, found = q.Owner, true
 			}
+		case <-s.bg.done:
+			s.error(req.SessionID, "", "bg supervisor unreachable")
+			return
 		case <-time.After(replyTimeout):
 			s.error(req.SessionID, "", "bg supervisor unreachable")
 			return
@@ -1297,10 +1305,16 @@ func (s *wsServer) handleRaw(raw []byte) {
 		creply := make(chan any, 1)
 		select {
 		case s.bg.inbox <- Envelope{Payload: bgCancelMsg{JobID: req.JobID, By: "user", Reply: creply}}:
+		case <-s.bg.done:
+			return
 		case <-time.After(replyTimeout):
 			return
 		}
-		<-creply
+		select {
+		case <-creply:
+		case <-s.bg.done:
+		case <-time.After(replyTimeout):
+		}
 
 	case "tool_approval_response":
 		var req struct {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -10,10 +9,19 @@ import (
 )
 
 const (
-	swarmActorInboxCap   = 128
-	swarmActorControlCap = 32
-	swarmOutboxRetryEvery = 2 * time.Second
+	swarmActorInboxCap        = 128
+	swarmActorControlCap      = 32
+	swarmOutboxRetryEvery     = 2 * time.Second
+	swarmParkingGuardTTL      = 300 * time.Millisecond
+	swarmWakeDeferredBackoff  = 300 * time.Millisecond
+	swarmWakeMinBackoff       = 250 * time.Millisecond
+	swarmWakeMaxBackoff       = 500 * time.Millisecond
 )
+
+type swarmParkingGuard struct {
+	LeaseEpoch int64
+	Until      time.Time
+}
 
 // swarmActor owns one swarm's state, board.jsonl, state.json, plan.json,
 // mention routing, Stop hook arbitration, wake outbox, and stall monitor.
@@ -28,12 +36,17 @@ type swarmActor struct {
 	done    chan struct{}
 
 	// Actor-owned mutable state (never touched outside run()).
-	state       *swarmDiskState
-	board       []SwarmBoardMessage
-	plan        *SwarmPlan
-	screenshots []SwarmScreenshotRef
-	reserved    map[string]bool // in-flight `add` reservations before workspace/session finish
-	closing     bool
+	state           *swarmDiskState
+	board           []SwarmBoardMessage
+	plan            *SwarmPlan
+	screenshots     []SwarmScreenshotRef
+	reserved        map[string]bool              // in-flight `add` reservations before workspace/session finish
+	parkingLease    map[string]swarmParkingGuard // exiting turns between onTryPark and OnMemberTurnFinished
+	wakeBackoff     map[string]time.Time         // bounded backoff after deferred wake delivery
+	deferredTimer   *time.Timer
+	deferredTimerCh <-chan time.Time
+	deferredAt      time.Time
+	closing         bool
 }
 
 // ---- swarmActor mailbox payloads ----
@@ -260,13 +273,21 @@ type swarmMemberApprovalMsg struct {
 }
 
 type swarmMemberModelChangedMsg struct {
-	ConvID string
-	Model  string
+	ConvID      string
+	Model       string
+	DisplayName string
 }
 
 type swarmWakeAckMsg struct {
 	Member string
 	WakeID string
+}
+
+type swarmWakeDeferredMsg struct {
+	Member     string
+	ConvID     string
+	LeaseEpoch int64
+	RetryAfter time.Duration
 }
 
 type swarmRunStallCheckMsg struct {
@@ -338,14 +359,21 @@ func newSwarmActor(sup *swarmSupervisor, rootDir string, st *swarmDiskState, boa
 		state:       st,
 		board:       board,
 		plan:        plan,
-		screenshots: rebuildScreenshots(board, st.Members),
-		reserved:    map[string]bool{},
+		screenshots:  rebuildScreenshots(board, st.Members),
+		reserved:     map[string]bool{},
+		parkingLease: map[string]swarmParkingGuard{},
+		wakeBackoff:  map[string]time.Time{},
 	}
 	return a
 }
 
 func (a *swarmActor) run() {
 	defer close(a.done)
+	defer func() {
+		if a.deferredTimer != nil {
+			a.deferredTimer.Stop()
+		}
+	}()
 	stallInterval := swarmStallTickInterval
 	if stallInterval <= 0 {
 		stallInterval = 60 * time.Second
@@ -372,6 +400,10 @@ func (a *swarmActor) run() {
 			}
 		case env := <-a.inbox:
 			a.handle(env)
+		case <-a.deferredTimerCh:
+			a.deferredTimerCh = nil
+			a.deferredAt = time.Time{}
+			a.flushPendingWakesLocked()
 		case <-retryTick.C:
 			a.flushPendingWakesLocked()
 		case now := <-stallTick.C:
@@ -464,6 +496,8 @@ func (a *swarmActor) handle(env Envelope) {
 		a.onMemberModelChanged(m)
 	case swarmWakeAckMsg:
 		a.onWakeAck(m)
+	case swarmWakeDeferredMsg:
+		a.onWakeDeferred(m)
 	case swarmRunStallCheckMsg:
 		now := m.Now
 		if now.IsZero() {
@@ -615,9 +649,7 @@ func (a *swarmActor) emitRosterUpdateLocked() {
 	if chs := channelListSorted(a.board); len(chs) > 0 {
 		ev["channels"] = chs
 	}
-	if a.state.ReplyAsk != "" {
-		ev["replyAsk"] = a.state.ReplyAsk
-	}
+	ev["replyAsk"] = a.state.ReplyAsk
 	a.emit(ev)
 }
 
@@ -812,6 +844,32 @@ func (a *swarmActor) upsertPendingWakeLocked(entry swarmWakeOutboxEntry) {
 	a.state.PendingWakes = append(a.state.PendingWakes, entry)
 }
 
+func (a *swarmActor) scheduleDeferredFlushLocked(at time.Time) {
+	if a.closing {
+		return
+	}
+	if a.deferredTimer != nil && !a.deferredAt.IsZero() && !at.Before(a.deferredAt) {
+		return
+	}
+	d := time.Until(at)
+	if d < 10*time.Millisecond {
+		d = 10 * time.Millisecond
+	}
+	if a.deferredTimer == nil {
+		a.deferredTimer = time.NewTimer(d)
+	} else {
+		if !a.deferredTimer.Stop() {
+			select {
+			case <-a.deferredTimer.C:
+			default:
+			}
+		}
+		a.deferredTimer.Reset(d)
+	}
+	a.deferredTimerCh = a.deferredTimer.C
+	a.deferredAt = at
+}
+
 func (a *swarmActor) flushPendingWakesLocked() {
 	if a.closing || a.sup == nil || a.sup.sessions == nil || len(a.state.PendingWakes) == 0 {
 		return
@@ -828,6 +886,23 @@ func (a *swarmActor) flushPendingWakesLocked() {
 		// Max 1 active turn per conversationId: never dispatch while working!
 		if m.RunState == swarmRunWorking {
 			continue
+		}
+		// Guard window between onTryPark (inside core.Agent.OnNaturalStop) and
+		// sessionActor.finishTurn (OnMemberTurnFinished): do not bump LeaseEpoch
+		// or dispatch a competing wake while the exiting turn is closing.
+		if pg, ok := a.parkingLease[m.Name]; ok {
+			if pg.LeaseEpoch == m.LeaseEpoch && now.Before(pg.Until) {
+				a.scheduleDeferredFlushLocked(pg.Until)
+				continue
+			}
+			delete(a.parkingLease, m.Name)
+		}
+		if until, ok := a.wakeBackoff[m.Name]; ok {
+			if now.Before(until) {
+				a.scheduleDeferredFlushLocked(until)
+				continue
+			}
+			delete(a.wakeBackoff, m.Name)
 		}
 		if w.Kind == "board" && w.TriggerSeq <= m.LastNudgedSeq && w.TriggerSeq <= m.LastReadSeq {
 			continue
@@ -876,11 +951,6 @@ func (a *swarmActor) formatWakePromptLocked(m *swarmMemberState, w swarmWakeOutb
 	default:
 		if w.Text != "" {
 			parts = append(parts, w.Text)
-		}
-	}
-	if a.sup != nil && m.Model != "" {
-		if qWarn := a.sup.models.lowQuotaWarning(context.Background(), a.sup.cfg.load(), m.Model); qWarn != "" {
-			parts = append(parts, qWarn)
 		}
 	}
 	return "<system-reminder>\n" + strings.Join(parts, "\n\n") + "\n</system-reminder>"
@@ -1024,6 +1094,7 @@ func (a *swarmActor) onCommitAdd(m swarmCommitAddMsg) swarmCommitAddResult {
 
 	briefSeqs := make(map[string]int, len(m.Entries))
 	leaseByMem := make(map[string]int64, len(m.Entries))
+	addedNames := make([]string, 0, len(m.Entries))
 	for _, ent := range m.Entries {
 		role := ent.Role
 		if role == "" {
@@ -1059,11 +1130,20 @@ func (a *swarmActor) onCommitAdd(m swarmCommitAddMsg) swarmCommitAddResult {
 			ForkSource:   ent.ForkSource,
 		}
 		a.state.Members[ent.Name] = mem
+		addedNames = append(addedNames, ent.Name)
 
 		briefText := fmt.Sprintf("@%s %s", ent.Name, strings.TrimSpace(ent.Brief))
 		post, err := a.appendBoardLocked(m.CallerName, briefChannel, swarmMsgKindBrief, briefText, "", nil)
 		if err != nil {
-			delete(a.state.Members, ent.Name)
+			// Roll back ALL shards added so far in this batch so partial failure
+			// never strands ghost members in a.state.Members after caller rollback.
+			head := a.headSeqLocked()
+			for _, added := range addedNames {
+				delete(a.state.Members, added)
+				a.dropPendingBoardWakeLocked(added, head)
+			}
+			a.persistStateLocked()
+			a.publishRollup()
 			return swarmCommitAddResult{Err: err.Error()}
 		}
 		// Fresh worker starts with cursor positioned at its startup brief (receives brief directly).
@@ -1484,10 +1564,20 @@ func (a *swarmActor) onTryPark(m swarmTryParkMsg) swarmTryParkOutcome {
 
 	// No eligible post exists yet: atomically transition member to waiting!
 	// Any append arriving AFTER this point sees RunState == "waiting" and queues a wake.
+	// Guard the brief window until sessionActor.finishTurn lands OnMemberTurnFinished
+	// so flushPendingWakesLocked does not bump LeaseEpoch or dispatch into a
+	// still-exiting turn.
 	member.RunState = swarmRunWaiting
 	member.TurnWaitRequested = false
 	member.TurnOwnPostSeq = 0
 	member.LeaseUntil = 0
+	if a.parkingLease == nil {
+		a.parkingLease = map[string]swarmParkingGuard{}
+	}
+	a.parkingLease[member.Name] = swarmParkingGuard{
+		LeaseEpoch: member.LeaseEpoch,
+		Until:      time.Now().Add(swarmParkingGuardTTL),
+	}
 	a.persistStateLocked()
 	a.emitRosterUpdateLocked()
 	return swarmTryParkOutcome{Blocked: false}
@@ -1810,6 +1900,8 @@ func (a *swarmActor) onMemberTurnStart(m swarmMemberTurnStartMsg) {
 	if m.LeaseEpoch > mem.LeaseEpoch {
 		mem.LeaseEpoch = m.LeaseEpoch
 	}
+	delete(a.parkingLease, mem.Name)
+	delete(a.wakeBackoff, mem.Name)
 	mem.RunState = swarmRunWorking
 	mem.WakeMode = swarmWakeWorking
 	mem.LeaseUntil = time.Now().Add(swarmLeaseTTL).UnixMilli()
@@ -1828,8 +1920,20 @@ func (a *swarmActor) onMemberTurnFinish(m swarmMemberTurnFinishMsg) {
 		return
 	}
 	if m.LeaseEpoch > 0 && mem.LeaseEpoch > 0 && m.LeaseEpoch != mem.LeaseEpoch {
+		// If a deferred wake previously released a newer tentative lease while
+		// this older turn was still finishing, clear backoff and flush now that
+		// the sessionActor is idle (without overwriting newer state fields).
+		if mem.RunState != swarmRunWorking {
+			delete(a.parkingLease, mem.Name)
+			if _, backedOff := a.wakeBackoff[mem.Name]; backedOff {
+				delete(a.wakeBackoff, mem.Name)
+				a.flushPendingWakesLocked()
+			}
+		}
 		return
 	}
+	delete(a.parkingLease, mem.Name)
+	delete(a.wakeBackoff, mem.Name)
 	mem.LeaseUntil = 0
 	mem.TurnOwnPostSeq = 0
 	mem.TurnWaitRequested = false
@@ -1922,11 +2026,20 @@ func (a *swarmActor) onMemberModelChanged(m swarmMemberModelChangedMsg) {
 		return
 	}
 	clearedQuota := mem.LastErrorKind == "quota"
-	if mem.Model == model && !clearedQuota {
+	dn := strings.TrimSpace(m.DisplayName)
+	if dn == "" && a.sup != nil {
+		dn = a.sup.models.resolveDisplayNameCached(model)
+	}
+	if dn == "" {
+		dn = model
+	}
+	if mem.Model == model && mem.DesiredModel == model && mem.AppliedModel == model && mem.ModelDisplayName == dn && !clearedQuota {
 		return
 	}
 	mem.Model = model
-	mem.ModelDisplayName = ""
+	mem.DesiredModel = model
+	mem.AppliedModel = model
+	mem.ModelDisplayName = dn
 	if clearedQuota {
 		mem.LastError = ""
 		mem.LastErrorKind = ""
@@ -1946,6 +2059,65 @@ func (a *swarmActor) onWakeAck(m swarmWakeAckMsg) {
 	if len(kept) != len(a.state.PendingWakes) {
 		a.state.PendingWakes = kept
 		a.persistStateLocked()
+	}
+}
+
+// onWakeDeferred releases a tentative wake lease cleanly when deliverSwarmWake
+// receives ack(false), a route error, or a send/ack timeout. It NEVER calls
+// flushPendingWakesLocked synchronously (preventing 0ms spin-storms), and
+// schedules a single bounded backoff retry only if a pending wake remains.
+func (a *swarmActor) onWakeDeferred(m swarmWakeDeferredMsg) {
+	mem := a.memberByConvIDLocked(m.ConvID)
+	if mem == nil && m.Member != "" {
+		mem = a.state.Members[m.Member]
+	}
+	if mem == nil || mem.Killed {
+		return
+	}
+	if m.LeaseEpoch > 0 && mem.LeaseEpoch > 0 && m.LeaseEpoch != mem.LeaseEpoch {
+		return
+	}
+	changed := false
+	if mem.RunState == swarmRunWorking {
+		mem.RunState = swarmRunWaiting
+		if mem.WakeMode == swarmWakeWorking {
+			mem.WakeMode = swarmWakeMentions
+		}
+		changed = true
+	}
+	if mem.LeaseUntil != 0 {
+		mem.LeaseUntil = 0
+		changed = true
+	}
+	mem.TurnOwnPostSeq = 0
+	mem.TurnWaitRequested = false
+
+	delay := m.RetryAfter
+	if delay < swarmWakeMinBackoff {
+		delay = swarmWakeMinBackoff
+	}
+	if delay > swarmWakeMaxBackoff {
+		delay = swarmWakeMaxBackoff
+	}
+	until := time.Now().Add(delay)
+	if a.wakeBackoff == nil {
+		a.wakeBackoff = map[string]time.Time{}
+	}
+	a.wakeBackoff[mem.Name] = until
+
+	hasPending := false
+	for _, w := range a.state.PendingWakes {
+		if w.Member == mem.Name {
+			hasPending = true
+			break
+		}
+	}
+	if changed {
+		a.persistStateLocked()
+		a.emitRosterUpdateLocked()
+	}
+	if hasPending && mem.RunState != swarmRunWorking {
+		a.scheduleDeferredFlushLocked(until)
 	}
 }
 

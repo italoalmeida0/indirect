@@ -492,6 +492,11 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.saveOrAppend(walEvent{Type: walTypeMeta})
 		a.pingChange()
 	case configureMsg:
+		if killed, msg := a.isKilledChild(); killed {
+			a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+			break
+		}
 		a.touch()
 		// The session MODE is the wire's mode: the frontend derives it from
 		// the primary skill when the session is created and then keeps it
@@ -542,6 +547,11 @@ func (a *sessionActor) handleData(env Envelope) {
 	case markSeenMsg:
 		a.onMarkSeen(m)
 	case jailMsg:
+		if killed, msg := a.isKilledChild(); killed {
+			a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
+			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+			break
+		}
 		a.touch()
 		targetAccess := strings.ToLower(strings.TrimSpace(m.Access))
 		switch targetAccess {
@@ -678,14 +688,42 @@ func (a *sessionActor) resolveMidTurnDelivery(raw string) string {
 	return deliveryQueue
 }
 
+func (a *sessionActor) isKilledChild() (bool, string) {
+	if a == nil || a.rec == nil {
+		return false, ""
+	}
+	if a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
+		return true, "This swarm worker has been killed and is read-only"
+	}
+	if a.rec.SessionKind == SessionKindSubagent && a.subagents != nil && a.subagents.IsKilled(a.id) {
+		return true, "This subagent has been killed and is read-only"
+	}
+	return false, ""
+}
+
 func (a *sessionActor) emit(ev any) {
 	a.prepareTranscriptEvent(ev)
 	if a.wsSend == nil {
 		return
 	}
-	if isChildSession(a.rec) {
-		if m, ok := ev.(map[string]any); ok {
-			evType, _ := m["type"].(string)
+	if m, ok := ev.(map[string]any); ok {
+		if hid, _ := m["hostId"].(string); hid == "" {
+			if h := a.hostID(); h != "" {
+				m["hostId"] = h
+			}
+		}
+		evType, _ := m["type"].(string)
+		if evType == "session_data" && isChildSession(a.rec) {
+			if sess, ok := m["session"].(map[string]any); ok && sess != nil {
+				if a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
+					sess["swarmKilled"] = true
+				}
+				if a.rec.SessionKind == SessionKindSubagent && a.subagents != nil && a.subagents.IsKilled(a.id) {
+					sess["subagentKilled"] = true
+				}
+			}
+		}
+		if isChildSession(a.rec) {
 			rootSID := a.rec.RootSessionID
 			if rootSID == "" {
 				rootSID = a.rec.ParentSessionID
@@ -829,8 +867,8 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 		m.Reply <- promptResult{Error: "Session storage is unavailable; retry after recovery"}
 		return
 	}
-	if a.rec != nil && a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
-		m.Reply <- promptResult{Error: "This swarm worker has been killed and is read-only"}
+	if killed, msg := a.isKilledChild(); killed {
+		m.Reply <- promptResult{Error: msg}
 		return
 	}
 	a.touch()
@@ -934,8 +972,8 @@ func (a *sessionActor) onQueueOp(m queueOpMsg) {
 	addedInterrupt := false
 	switch m.Op {
 	case "add":
-		if a.rec != nil && a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
-			m.Reply <- queueOpResult{Error: "This swarm worker has been killed and is read-only"}
+		if killed, msg := a.isKilledChild(); killed {
+			m.Reply <- queueOpResult{Error: msg}
 			return
 		}
 		if len(a.rec.Queue) >= maxQueueItems {
@@ -1090,6 +1128,9 @@ func (a *sessionActor) startTurnWithMeta(prompt string, attachmentIDs []string, 
 }
 
 func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []string, model string, meta map[string]string, emitQueue bool) error {
+	if killed, msg := a.isKilledChild(); killed {
+		return fmt.Errorf("%s", msg)
+	}
 	if a.state != stateIdle || a.persistErr != nil || a.closing {
 		return fmt.Errorf("session is busy or cannot persist")
 	}
@@ -1302,7 +1343,12 @@ func (a *sessionActor) finishTurn(ok bool) {
 	a.rec.Status = "idle"
 	a.rec.ApprovalDeadlineUnix = 0
 	a.finishOK = ok
-	willPromote := !a.closing && a.pendingResend == nil && len(a.rec.Queue) > 0 &&
+	killedChild, _ := a.isKilledChild()
+	if killedChild || a.cancelReason == "swarm_killed" || a.cancelReason == "subagent_killed" {
+		a.rec.Queue = nil
+		a.pendingResend = nil
+	}
+	willPromote := !a.closing && !killedChild && a.pendingResend == nil && len(a.rec.Queue) > 0 &&
 		(ok || normalizeDelivery(a.rec.Queue[0].Delivery) == deliveryInterrupt)
 	if !willPromote && demoteStagedQueueItems(a.rec.Queue) {
 		sortQueueByDelivery(a.rec.Queue)
@@ -1382,8 +1428,8 @@ func (a *sessionActor) finishTurn(ok bool) {
 	// turn promotes the head; a cancelled/aborted turn promotes ONLY when the
 	// head is explicitly staged as "interrupt". Plain user Stop demotes all
 	// staged items to "queue" so it never launches a new turn.
-	shouldPromote := ok || (len(a.rec.Queue) > 0 && normalizeDelivery(a.rec.Queue[0].Delivery) == deliveryInterrupt)
-	if !a.closing && a.state == stateIdle && len(a.rec.Queue) > 0 && shouldPromote {
+	shouldPromote := !killedChild && (ok || (len(a.rec.Queue) > 0 && normalizeDelivery(a.rec.Queue[0].Delivery) == deliveryInterrupt))
+	if !a.closing && !killedChild && a.state == stateIdle && len(a.rec.Queue) > 0 && shouldPromote {
 		head := a.rec.Queue[0]
 		a.rec.Queue = a.rec.Queue[1:]
 		if demoteInterruptToSteer(a.rec.Queue) {
@@ -1428,6 +1474,31 @@ func (a *sessionActor) finishTurn(ok bool) {
 func (a *sessionActor) doCancel(reason string) {
 	trace("actor.cancel", map[string]any{"sid": a.id, "reason": reason, "state": a.state, "gen": a.gen})
 	a.waitOp, a.waitUntil = "", 0 // cancellation ends any declared wait
+	if reason == "swarm_killed" || reason == "subagent_killed" {
+		if op := a.pendingResend; op != nil {
+			a.pendingResend = nil
+			errMsg := "This child session has been killed and is read-only"
+			if reason == "swarm_killed" {
+				errMsg = "This swarm worker has been killed and is read-only"
+			} else if reason == "subagent_killed" {
+				errMsg = "This subagent has been killed and is read-only"
+			}
+			switch op.kind {
+			case "discard_and_resend":
+				replyResend(op.msg.Reply, discardResendResult{Error: errMsg})
+			case "fork_and_resend":
+				replyForkResend(op.fork.Reply, forkResendResult{Error: errMsg})
+			}
+		}
+		if len(a.rec.Queue) > 0 {
+			a.rec.Queue = nil
+			if a.state != statePersist {
+				_ = a.saveOrAppend(walEvent{Type: walTypeQueue, Queue: nil})
+				a.pingChange()
+			}
+			a.emit(map[string]any{"type": "session_queue", "hostId": a.hostID(), "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
+		}
+	}
 	if reason == "user" && a.state != statePersist && demoteStagedQueueItems(a.rec.Queue) {
 		sortQueueByDelivery(a.rec.Queue)
 		_ = a.saveOrAppend(walEvent{Type: walTypeQueue, Queue: a.rec.Queue})
@@ -1721,13 +1792,15 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 	a.clearPending()
 	a.setState(stateRunning)
 	approved = approved && a.persistErr == nil
+	denyReason := grantErrMsg
 	if !approved {
 		decision = "deny"
 		grantedRule = nil
 		if grantErrMsg == "" && a.persistErr != nil {
 			grantErrMsg = "Session storage is unavailable: " + a.persistErr.Error()
-		} else if grantErrMsg == "" && strings.TrimSpace(m.Feedback) != "" {
-			grantErrMsg = "Permission denied by user: " + strings.TrimSpace(m.Feedback)
+			denyReason = grantErrMsg
+		} else if denyReason == "" && strings.TrimSpace(m.Feedback) != "" {
+			denyReason = "Permission denied by user: " + strings.TrimSpace(m.Feedback)
 		}
 	}
 	if persistedGrant && approved {
@@ -1748,7 +1821,7 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 		callGrants = append([]tools.PermissionRule(nil), pendingMeta.CallGrants...)
 	}
 	a.wakeApprovalOutcome(m.ID, approvalOutcome{
-		reason:         grantErrMsg,
+		reason:         denyReason,
 		approved:       approved,
 		decision:       decision,
 		meta:           pendingMeta,
@@ -1841,6 +1914,10 @@ func (a *sessionActor) onStateTimeout(m stateTimeoutMsg) {
 // single running→idle transition) applies it, so it never fights
 // "turn already in flight".
 func (a *sessionActor) onDiscardAndResend(m discardAndResendMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		replyResend(m.Reply, discardResendResult{Error: msg})
+		return
+	}
 	if a.state != stateIdle {
 		if a.state == stateRunning || a.state == stateAwaitAppr || a.state == stateAwaitQ {
 			a.pendingResend = &pendingResendOp{kind: "discard_and_resend", msg: m}
@@ -1855,6 +1932,10 @@ func (a *sessionActor) onDiscardAndResend(m discardAndResendMsg) {
 
 // applyDiscardResend runs the atomic cut+insert+start on the actor loop.
 func (a *sessionActor) applyDiscardAndResend(m discardAndResendMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		replyResend(m.Reply, discardResendResult{Error: msg})
+		return
+	}
 	if a.persistErr != nil {
 		replyResend(m.Reply, discardResendResult{Error: "session storage is failing; try again"})
 		return
@@ -1948,6 +2029,13 @@ func (a *sessionActor) applyDiscardAndResend(m discardAndResendMsg) {
 // failed start can never lose the edit text (the row is durable first).
 // Replaces the two-step editRegenerateMsg + userPromptMsg.
 func (a *sessionActor) onTruncateAndRun(m truncateAndRunMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		select {
+		case m.Reply <- truncateRunResult{Error: msg}:
+		default:
+		}
+		return
+	}
 	if a.state != stateIdle {
 		select {
 		case m.Reply <- truncateRunResult{Error: "session is busy"}:
@@ -2051,6 +2139,9 @@ func (a *sessionActor) onTruncateAndRun(m truncateAndRunMsg) {
 // record (atomic discard&resend / fork&resend). Same contract as
 // startTurnWithMeta minus the TurnSeq bump: the row carries turnSeq.
 func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, attachIDs []string, options ...*SessionOptions) error {
+	if killed, msg := a.isKilledChild(); killed {
+		return fmt.Errorf("%s", msg)
+	}
 	if a.state != stateIdle || a.persistErr != nil || a.closing {
 		return fmt.Errorf("session is busy or cannot persist")
 	}
@@ -2111,6 +2202,17 @@ func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, att
 	if model != "" && model != previous.Model {
 		a.notifyChildModelChanged(model)
 	}
+	a.activeSwarmLease = 0
+	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent {
+		a.subagents.OnChildTurnStarted(a.id)
+	}
+	if a.swarms != nil {
+		if a.rec.SessionKind == SessionKindSwarmWorker {
+			a.swarms.OnMemberTurnStarted(a.rec.SwarmID, a.id, a.activeSwarmLease)
+		} else if a.swarms.getActor(a.id) != nil {
+			a.swarms.OnMemberTurnStarted(a.id, a.id, a.activeSwarmLease)
+		}
+	}
 	startFn := a.startWorker
 	workerDone := a.workerDone
 	go func() {
@@ -2124,6 +2226,10 @@ func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, att
 // turn excluded) into a new session, inserts the new user row there and
 // starts the turn — the row is durable in the FORK before the turn starts.
 func (a *sessionActor) onForkAndResend(m forkAndResendMsg) {
+	if isChildSession(a.rec) {
+		replyForkResend(m.Reply, forkResendResult{Error: "Subagent and Swarm worker sessions cannot be forked"})
+		return
+	}
 	if a.state == stateRunning || a.state == stateAwaitAppr || a.state == stateAwaitQ {
 		a.pendingResend = &pendingResendOp{kind: "fork_and_resend", fork: m}
 		a.doCancel("fork_and_resend")
@@ -2481,6 +2587,10 @@ func truncateSessionCompaction(state *core.CompactionState, effectiveCut int) *c
 }
 
 func (a *sessionActor) onEditRegenerate(m editRegenerateMsg) {
+	if killed, msg := a.isKilledChild(); killed {
+		m.Reply <- promptResult{Error: msg}
+		return
+	}
 	if a.state != stateIdle {
 		m.Reply <- promptResult{Error: "stop the turn first"}
 		return
@@ -2529,6 +2639,10 @@ func (a *sessionActor) onEditRegenerate(m editRegenerateMsg) {
 }
 
 func (a *sessionActor) onFork(m forkReqMsg) {
+	if isChildSession(a.rec) {
+		m.Reply <- forkResult{Error: "Subagent and Swarm worker sessions cannot be forked"}
+		return
+	}
 	totalMsgs := a.rec.globalMsgCount()
 	if m.Keep < -1 || m.Keep >= totalMsgs {
 		m.Reply <- forkResult{Error: "Select a completed message to fork"}
@@ -3108,15 +3222,17 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			m.reply <- approvalOutcome{reason: "skill policy: " + err.Error()}
 			return
 		}
-		if isChildSession(a.rec) {
-			if m.tool == "question" || m.tool == "summary" || m.tool == completionToolName {
-				m.reply <- approvalOutcome{reason: fmt.Sprintf("tool %q is disabled for subagents", m.tool)}
-				return
-			}
-			if m.tool == "invoke_subagent" && a.rec.Depth >= maxSubagentDepth {
-				m.reply <- approvalOutcome{reason: fmt.Sprintf("subagent depth limit reached (max depth %d)", maxSubagentDepth)}
-				return
-			}
+		if reason := hardDeniedToolReason(
+			m.tool,
+			a.rec.SessionKind,
+			a.rec.AgentRole,
+			a.rec.AgentProfile,
+			a.rec.Depth,
+			isReadOnlySubagent(a.rec),
+			a.rec.Skills,
+		); reason != "" {
+			m.reply <- approvalOutcome{reason: reason}
+			return
 		}
 		if !skills.IsMCPTool(m.tool) {
 			if reason := skillsArgRestriction(eff, m.tool, m.args); reason != "" {
@@ -3130,7 +3246,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 		}
 		forceHuman := false
 		if m.tool == "use_skill" {
-			switch verdict, reason := useSkillUsableGateWithStore(store, a.rec.Skills, options.Mode, m.args); verdict {
+			switch verdict, reason := useSkillUsableGateForSessionWithStore(store, a.rec.Skills, options.Mode, a.rec.SessionKind, m.args); verdict {
 			case "approve":
 				m.reply <- approvalOutcome{approved: true, decision: "once"}
 				return
@@ -3680,6 +3796,10 @@ func (a *sessionActor) onBgNotice(m bgNoticeMsg) {
 	if a.closing {
 		return
 	}
+	if killed, _ := a.isKilledChild(); killed {
+		a.ackNotice(m.JobID)
+		return
+	}
 	if _, err := a.restoreRunnerTask(m.JobID); err != nil {
 		return
 	}
@@ -3770,6 +3890,10 @@ func (a *sessionActor) onSubagentNotice(m subagentNoticeMsg) {
 	if a.closing || a.rec == nil {
 		return
 	}
+	if killed, _ := a.isKilledChild(); killed {
+		a.ackSubagentNotice(m.NoticeID)
+		return
+	}
 	if a.subagentNoticeDelivered(m.NoticeID) {
 		a.ackSubagentNotice(m.NoticeID)
 		return
@@ -3833,6 +3957,10 @@ func (a *sessionActor) onSwarmWake(m swarmWakeMsg) {
 		ack(false)
 		return
 	}
+	if killed, _ := a.isKilledChild(); killed {
+		ack(true)
+		return
+	}
 	if a.swarmWakeDelivered(m.WakeID) {
 		ack(true)
 		return
@@ -3866,6 +3994,10 @@ func (a *sessionActor) onSwarmModelSwitch(m swarmModelSwitchMsg) {
 	}
 	if a.closing || a.persistErr != nil || a.rec == nil {
 		reply("session storage unavailable")
+		return
+	}
+	if killed, msg := a.isKilledChild(); killed {
+		reply(msg)
 		return
 	}
 	a.touch()

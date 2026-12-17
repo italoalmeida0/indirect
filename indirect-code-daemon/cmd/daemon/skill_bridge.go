@@ -27,6 +27,86 @@ type skillUseRecord struct {
 // rode an earlier use_skill tool_result, or the skill is active and its
 // body is in this request's <skill> prefix — the tool answers with a short
 // loaded ack instead.
+// Hard role/profile security boundaries enforced AFTER add-on skill layering
+// so higher-priority add-ons (or autonomous use_skill loads) can never bypass
+// child, read-only, or Swarm-mode restrictions.
+var subagentToolNames = map[string]bool{
+	"invoke_subagent":  true,
+	"send_message":     true,
+	"await_subagents":  true,
+	"manage_subagents": true,
+}
+
+var readOnlyDeniedTools = map[string]bool{
+	"write":       true,
+	"edit":        true,
+	"patch":       true,
+	"exec_script": true,
+}
+
+func isReadOnlyRoleProfile(agentRole, agentProfile string, active map[string]skills.SessionSkill) bool {
+	if agentRole == "explore" || agentProfile == "subagent_explore" ||
+		agentRole == swarmRoleMonitor || agentProfile == "swarm_monitor" {
+		return true
+	}
+	return active["subagent_explore"].Active || active["swarm_monitor"].Active
+}
+
+func subagentToolsForbidden(sessionKind, agentRole, agentProfile string, active map[string]skills.SessionSkill) bool {
+	if sessionKind == SessionKindSwarmWorker {
+		return true
+	}
+	if active["swarm"].Active || active["swarm_worker"].Active || active["swarm_monitor"].Active || active["subagent_explore"].Active {
+		return true
+	}
+	if agentRole == "explore" || agentProfile == "subagent_explore" ||
+		agentRole == swarmRoleMonitor || agentProfile == "swarm_monitor" ||
+		agentProfile == "swarm_worker" {
+		return true
+	}
+	return false
+}
+
+func isSkillForbiddenForSession(skillName, sessionKind string, active map[string]skills.SessionSkill) bool {
+	if skillName != "subagents" {
+		return false
+	}
+	if isChildSessionKind(sessionKind) || active["swarm"].Active {
+		return true
+	}
+	return active["subagent_general"].Active ||
+		active["subagent_explore"].Active ||
+		active["swarm_worker"].Active ||
+		active["swarm_monitor"].Active
+}
+
+func hardDeniedToolReason(
+	toolName string,
+	sessionKind string,
+	agentRole string,
+	agentProfile string,
+	depth int,
+	forceReadOnly bool,
+	active map[string]skills.SessionSkill,
+) string {
+	if isChildSessionKind(sessionKind) {
+		switch toolName {
+		case "question", "summary", completionToolName:
+			return fmt.Sprintf("tool %q is disabled for subagents", toolName)
+		}
+		if toolName == "invoke_subagent" && depth >= maxSubagentDepth {
+			return fmt.Sprintf("subagent depth limit reached (max depth %d)", maxSubagentDepth)
+		}
+	}
+	if subagentToolNames[toolName] && subagentToolsForbidden(sessionKind, agentRole, agentProfile, active) {
+		return fmt.Sprintf("tool %q is disabled for this session role", toolName)
+	}
+	if readOnlyDeniedTools[toolName] && (forceReadOnly || isReadOnlyRoleProfile(agentRole, agentProfile, active)) {
+		return fmt.Sprintf("tool %q is disabled in read-only profile", toolName)
+	}
+	return ""
+}
+
 func (w *turnBridge) sessionSkillStore() map[string]skills.Skill {
 	return skillRegistry().allWithWorkspace(w.env.plugins, w.sessionCWD)
 }
@@ -42,6 +122,9 @@ func (w *turnBridge) LoadSkill(name string) (string, error) {
 	}
 	if sk.DisableModelInvocation {
 		return "", fmt.Errorf("skill cannot be invoked autonomously by the model")
+	}
+	if isSkillForbiddenForSession(name, w.snap.sessionKind, w.snap.skills) {
+		return "", fmt.Errorf("skill is not available for this session role")
 	}
 	if !skillModeMatches(sk, w.skillEff.Mode) {
 		return "", fmt.Errorf("skill is not available in this mode")
@@ -60,7 +143,7 @@ func (w *turnBridge) LoadSkill(name string) (string, error) {
 	if !skills.RequirementsMet(sk, w.skillEff.Satisfied) {
 		return "", fmt.Errorf("skill requires an active parent skill")
 	}
-	unlockedHint := formatUnlockedSkillsHint(skillRegistry().newlyUnlockedSkillsWithStore(store, w.skillEff.Mode, w.snap.skills, name))
+	unlockedHint := formatUnlockedSkillsHint(skillRegistry().newlyUnlockedSkillsForSessionWithStore(store, w.skillEff.Mode, w.snap.skills, w.snap.sessionKind, name))
 	if w.skillBodyInContext(name) {
 		w.lastSkillDelivered = false
 		ack := skillFoldPlaceholder(name)
@@ -177,24 +260,15 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 	hasActiveMCP := len(activeServers) > 0
 
 	reg := skillsRegistryWithMCP(w.reg, w.skillEff, hasActiveMCP)
-	if isChildSessionKind(w.snap.sessionKind) {
-		delete(reg, "summary")
-		delete(reg, completionToolName)
-		delete(reg, "question")
-		if w.snap.depth >= maxSubagentDepth {
-			delete(reg, "invoke_subagent")
-		}
-		if w.snap.forceReadOnly {
-			delete(reg, "write")
-			delete(reg, "edit")
-			delete(reg, "patch")
-			delete(reg, "exec_script")
+	for toolName := range reg {
+		if hardDeniedToolReason(toolName, w.snap.sessionKind, w.snap.agentRole, w.snap.agentProfile, w.snap.depth, w.snap.forceReadOnly, w.snap.skills) != "" {
+			delete(reg, toolName)
 		}
 	}
 	_, hasRead := reg["read"]
 
 	store := w.sessionSkillStore()
-	visibleSkills := skillRegistry().listVisibleSkillsWithStore(store, w.skillEff.Mode, w.snap.skills)
+	visibleSkills := skillRegistry().listVisibleSkillsForSessionWithStore(store, w.skillEff.Mode, w.snap.skills, w.snap.sessionKind)
 
 	budgetOut := ComputeCustomizationBudget(CustomizationBudgetInput{
 		Servers:     activeServers,
