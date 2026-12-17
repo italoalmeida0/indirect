@@ -355,16 +355,29 @@ describe("composer ToolbarContext (adaptive base selector & zero hardcoding)", (
     expect(src).not.toContain("skill file failed to load");
   });
 
-  test("fixes Gestalt preview attribution, eliminates square double-checkbox collision, aligns policy rail, and formats plugin display names", () => {
+  test("fixes Gestalt whisper caption placement, balanced 2-col mode grid, right-aligned checkboxes, uniform policy pills, mobile chevron pill, symmetric dot spacing, and clean footer copy", () => {
     expect(src).toContain("data-mode-caption-for=");
-    expect(src).toContain("rc-mode-preview");
+    expect(src).toContain("data-mode-caption-group=");
+    expect(src).toContain("rc-mode-caption");
+    expect(src).toContain("rc-mode-locked");
+    expect(src).not.toContain("rc-mode-preview");
     expect(src).toContain("rc-mode-tile");
+    expect(src).not.toContain("col-span-2");
     expect(src).toContain("rc-mode-medallion");
     expect(src).toContain("rc-skill-medallion");
     expect(src).toContain("rc-skill-check");
-    expect(src).toContain("data-policy-rail=");
-    expect(src).toContain("formatPluginDisplayName(");
+    expect(src).toContain("rounded-[5px]");
     expect(src).not.toContain("rounded-[4px]");
+    expect(src).toContain("data-policy-rail=");
+    expect(src).toContain("data-policy-readonly=");
+    expect(src).toContain("formatPluginDisplayName(");
+    expect(src).not.toContain("· {pluginLabel()}");
+    expect(src).toContain("rc-mode-trigger-pill");
+    expect(src).toContain("rc-mode-trigger-chevron");
+    expect(src).toContain('width="min(27rem, calc(100vw - 1rem))"');
+    expect(src).toContain("Manage skills & plugins</span>");
+    expect(src).not.toContain("Manage skills & plugins…");
+    expect(src).not.toContain("Manage skills & plugins...");
   });
 });
 

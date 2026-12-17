@@ -92,45 +92,164 @@ try {
   assert(gridAudit.visibleTileTexts.every((t) => !t.includes("Agentic")), `grid tiles must not repeat "Agentic", got ${JSON.stringify(gridAudit.visibleTileTexts)}`);
   assert(gridAudit.visibleTileTexts.every((t) => !/\bTalk\b.*\bTalk\b/.test(t)), `Talk tile must never duplicate "Talk / Talk", got ${JSON.stringify(gridAudit.visibleTileTexts)}`);
 
-  // Select Release Shipper and verify Gestalt preview bar explicitly attributes the description
-  // to Release Shipper (never misread as Talk's description), and live-updates on hover.
+  // Select Release Shipper and verify Gestalt whisper caption sits directly under
+  // the Workspace grid (ABOVE Conversation divider), has no heavy card border,
+  // and moves cleanly below Talk on hover.
   await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: "Release Shipper" }).click();
-  const previewAttr = await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-for");
-  const previewText = ((await page.locator("[data-mode-caption]").textContent()) ?? "").trim();
-  assert.equal(previewAttr, "architect", `live preview must attribute active mode, got ${previewAttr}`);
+  const agenticCaptionAudit = await page.evaluate(() => {
+    const caption = document.querySelector<HTMLElement>("[data-mode-caption]");
+    const divider = document.querySelector<HTMLElement>("[data-conversation-divider]");
+    const tiles = Array.from(document.querySelectorAll<HTMLElement>('[data-base-skill-grid] [role="menuitemradio"]'));
+    const tileWidths = tiles.map((el) => Math.round(el.getBoundingClientRect().width * 10) / 10);
+    const inactiveStyles = tiles
+      .filter((el) => el.getAttribute("aria-checked") !== "true")
+      .map((el) => {
+        const cs = getComputedStyle(el);
+        return { bw: parseFloat(cs.borderTopWidth), bg: cs.backgroundColor };
+      });
+    if (!caption || !divider) return null;
+    const cs = getComputedStyle(caption);
+    return {
+      forAttr: caption.getAttribute("data-mode-caption-for"),
+      groupAttr: caption.getAttribute("data-mode-caption-group"),
+      text: (caption.textContent ?? "").trim(),
+      borderTopWidth: parseFloat(cs.borderTopWidth),
+      bg: cs.backgroundColor,
+      captionBottom: caption.getBoundingClientRect().bottom,
+      dividerTop: divider.getBoundingClientRect().top,
+      tileWidths,
+      maxTileWidthDiff: Math.max(...tileWidths) - Math.min(...tileWidths),
+      inactiveStyles,
+    };
+  });
+  assert(agenticCaptionAudit, "must locate borderless mode caption and Conversation divider");
+  assert.equal(agenticCaptionAudit.forAttr, "architect", `live caption must attribute active mode, got ${agenticCaptionAudit.forAttr}`);
+  assert.equal(agenticCaptionAudit.groupAttr, "agentic", `active workspace mode caption must belong to agentic group, got ${agenticCaptionAudit.groupAttr}`);
   assert(
-    previewText.includes("Release Shipper") && previewText.includes("Cut verified releases"),
-    `live preview must include active mode name + description, got ${JSON.stringify(previewText)}`,
+    agenticCaptionAudit.text.includes("Release Shipper") && agenticCaptionAudit.text.includes("Cut verified releases"),
+    `live caption must include active mode name + description, got ${JSON.stringify(agenticCaptionAudit.text)}`,
+  );
+  assert.equal(agenticCaptionAudit.borderTopWidth, 0, "mode whisper caption must be borderless (no card box)");
+  assert.equal(agenticCaptionAudit.bg, "rgba(0, 0, 0, 0)", "mode whisper caption must have transparent background");
+  assert(
+    agenticCaptionAudit.captionBottom <= agenticCaptionAudit.dividerTop + 1,
+    `workspace mode caption must render ABOVE Conversation divider, got ${JSON.stringify(agenticCaptionAudit)}`,
+  );
+  assert(
+    agenticCaptionAudit.maxTileWidthDiff <= 1.5,
+    `all 2-col mode tiles (including 5th odd mode & Talk) must share uniform 1-col width, got ${JSON.stringify(agenticCaptionAudit.tileWidths)}`,
+  );
+  assert(
+    agenticCaptionAudit.inactiveStyles.every((s) => s.bw >= 1 && s.bg !== "rgba(0, 0, 0, 0)"),
+    `inactive mode tiles must have uniform subtle surface framing, got ${JSON.stringify(agenticCaptionAudit.inactiveStyles)}`,
   );
   // Check an add-on skill so active Raycast row state is exercised & captured visually.
   await page.getByRole("menuitemcheckbox").filter({ hasText: "Generative UI" }).click();
-  // Verify clean plugin display names (zero raw "alpha-tools" slug) & aligned policy rail.
+  // Verify clean plugin display names (zero raw "alpha-tools" slug), symmetric · spacing,
+  // right-side rounded square multi-select checkboxes, uniform policy pills, 2-line descriptions,
+  // and clean footer copy without trailing ellipsis.
   const skillsCraftAudit = await page.evaluate(() => {
     const pop = document.querySelector<HTMLElement>('[data-floatmenu][aria-label="Mode & skills"]');
     if (!pop) return null;
     const pluginLabels = Array.from(pop.querySelectorAll<HTMLElement>("[data-plugin-label]")).map((el) => (el.textContent ?? "").trim());
+    const dotSymmetry = Array.from(pop.querySelectorAll<HTMLElement>("[data-plugin-label]")).map((el) => {
+      const dot = el.previousElementSibling as HTMLElement | null;
+      const title = dot?.previousElementSibling as HTMLElement | null;
+      if (!dot || !title) return null;
+      const lr = title.getBoundingClientRect();
+      const dr = dot.getBoundingClientRect();
+      const rr = el.getBoundingClientRect();
+      return {
+        dotText: (dot.textContent ?? "").trim(),
+        ariaHidden: dot.getAttribute("aria-hidden"),
+        gapLeft: Math.round((dr.left - lr.right) * 10) / 10,
+        gapRight: Math.round((rr.left - dr.right) * 10) / 10,
+      };
+    });
     const policyItems = Array.from(pop.querySelectorAll<HTMLElement>("[data-policy-rail] > *"));
-    const policyRights = policyItems.map((el) => Math.round(el.getBoundingClientRect().right * 10) / 10);
+    const policyMetrics = policyItems.map((el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return {
+        text: (el.textContent ?? "").trim(),
+        right: Math.round(r.right * 10) / 10,
+        height: Math.round(r.height * 10) / 10,
+        bw: parseFloat(cs.borderTopWidth),
+        bc: cs.borderTopColor,
+        bg: cs.backgroundColor,
+      };
+    });
+    const policyRights = policyMetrics.map((m) => m.right);
     const maxPolicyRightDrift = policyRights.length > 1 ? Math.max(...policyRights) - Math.min(...policyRights) : 0;
+    const policyHeights = policyMetrics.map((m) => m.height);
+    const maxPolicyHeightDrift = policyHeights.length > 1 ? Math.max(...policyHeights) - Math.min(...policyHeights) : 0;
     const medallions = pop.querySelectorAll(".rc-skill-medallion").length;
-    const checks = Array.from(pop.querySelectorAll<HTMLElement>(".rc-skill-check")).map((el) => getComputedStyle(el).borderRadius);
-    return { pluginLabels, policyRights, maxPolicyRightDrift, medallions, checks };
+    const checks = Array.from(pop.querySelectorAll<HTMLElement>(".rc-skill-check")).map((el) => {
+      const row = el.closest(".rc-skill-row")!;
+      const medal = row.querySelector<HTMLElement>(".rc-skill-medallion")!;
+      return {
+        radius: parseFloat(getComputedStyle(el).borderRadius),
+        width: Math.round(el.getBoundingClientRect().width),
+        height: Math.round(el.getBoundingClientRect().height),
+        isRightOfMedallion: el.getBoundingClientRect().left > medal.getBoundingClientRect().right + 40,
+      };
+    });
+    const descs = Array.from(pop.querySelectorAll<HTMLElement>("[data-skill-desc]")).map((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        display: cs.display,
+        clamp: cs.webkitLineClamp,
+        height: Math.round(el.getBoundingClientRect().height * 10) / 10,
+        lineHeight: parseFloat(cs.lineHeight),
+      };
+    });
+    const footerText = (pop.querySelector<HTMLElement>(".rc-mode-picker-footer button")?.textContent ?? "").trim();
+    return {
+      pluginLabels,
+      dotSymmetry,
+      policyMetrics,
+      policyRights,
+      maxPolicyRightDrift,
+      maxPolicyHeightDrift,
+      medallions,
+      checks,
+      descs,
+      footerText,
+    };
   });
   assert(skillsCraftAudit, "skills craft audit must locate open popover");
   assert(
-    skillsCraftAudit.pluginLabels.length === 2 &&
-      skillsCraftAudit.pluginLabels.every((t) => t.includes("Alpha Tools") && !t.includes("alpha-tools")),
-    `plugin labels must show human display name "Alpha Tools" (never raw slug), got ${JSON.stringify(skillsCraftAudit.pluginLabels)}`,
+    skillsCraftAudit.descs.length === 3 &&
+      skillsCraftAudit.descs.every(
+        (d) => d.clamp === "2" && (d.display === "-webkit-box" || d.display === "flow-root") && d.height <= d.lineHeight * 2.25,
+      ),
+    `add-on skill descriptions must clamp cleanly to <= 2 lines, got ${JSON.stringify(skillsCraftAudit.descs)}`,
   );
   assert(
-    skillsCraftAudit.maxPolicyRightDrift <= 1.5,
-    `Ask/Auto/Manual right edges must align within 1.5px, got ${JSON.stringify(skillsCraftAudit.policyRights)}`,
+    skillsCraftAudit.pluginLabels.length === 2 &&
+      skillsCraftAudit.pluginLabels.every((t) => t === "Alpha Tools"),
+    `plugin labels must show exact human display name "Alpha Tools" (no leading dot or raw slug), got ${JSON.stringify(skillsCraftAudit.pluginLabels)}`,
+  );
+  assert(
+    skillsCraftAudit.dotSymmetry.every(
+      (d) => d && d.dotText === "·" && d.ariaHidden === "true" && Math.abs(d.gapLeft - d.gapRight) <= 1.5,
+    ),
+    `middle-dot spacing between skill title and plugin name must be symmetric, got ${JSON.stringify(skillsCraftAudit.dotSymmetry)}`,
+  );
+  assert(
+    skillsCraftAudit.maxPolicyRightDrift <= 1.5 && skillsCraftAudit.maxPolicyHeightDrift <= 1,
+    `Ask/Auto/Manual right edges and heights must align identically, got ${JSON.stringify(skillsCraftAudit.policyMetrics)}`,
+  );
+  assert(
+    skillsCraftAudit.policyMetrics.every((m) => m.bw >= 1 && m.bc !== "rgba(0, 0, 0, 0)" && m.bg !== "rgba(0, 0, 0, 0)"),
+    `read-only Auto/Manual pills must share subtle bordered pill framing with Ask, got ${JSON.stringify(skillsCraftAudit.policyMetrics)}`,
   );
   assert.equal(skillsCraftAudit.medallions, 3, "every add-on skill row must render a squircle medallion");
   assert(
-    skillsCraftAudit.checks.every((r) => parseFloat(r) >= 999),
-    `add-on skill selection indicators must be circular (rounded-full), got ${JSON.stringify(skillsCraftAudit.checks)}`,
+    skillsCraftAudit.checks.every((c) => c.radius >= 4 && c.radius <= 6 && c.width === 16 && c.height === 16 && c.isRightOfMedallion),
+    `add-on skill indicators must be 16x16 rounded-[5px] right-side checkboxes (not radio circles), got ${JSON.stringify(skillsCraftAudit.checks)}`,
   );
+  assert.equal(skillsCraftAudit.footerText, "Manage skills & plugins", `footer copy must omit trailing ellipsis, got ${JSON.stringify(skillsCraftAudit.footerText)}`);
   await page.mouse.move(10, 10);
   await page.waitForTimeout(180);
   await page.screenshot({ path: join(tmpdir(), "mode-skills-grid-6.png") });
@@ -140,11 +259,29 @@ try {
   await page.screenshot({ path: join(tmpdir(), "mode-skills-grid-6-light.png") });
   await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
   await page.waitForTimeout(260);
-  // Hovering Talk live-updates preview bar cleanly; leaving restores Release Shipper.
+  // Hovering Talk moves the whisper caption directly below the Conversation row; leaving restores Release Shipper above Conversation.
   await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: "Talk" }).hover();
-  assert.equal(await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-for"), "talk");
+  const talkCaptionAudit = await page.evaluate(() => {
+    const caption = document.querySelector<HTMLElement>("[data-mode-caption]");
+    const talkTile = document.querySelector<HTMLElement>('[data-mode-group="talk"] [role="menuitemradio"]');
+    if (!caption || !talkTile) return null;
+    return {
+      forAttr: caption.getAttribute("data-mode-caption-for"),
+      groupAttr: caption.getAttribute("data-mode-caption-group"),
+      captionTop: caption.getBoundingClientRect().top,
+      talkBottom: talkTile.getBoundingClientRect().bottom,
+    };
+  });
+  assert(talkCaptionAudit, "must locate Talk caption on hover");
+  assert.equal(talkCaptionAudit.forAttr, "talk");
+  assert.equal(talkCaptionAudit.groupAttr, "talk");
+  assert(
+    talkCaptionAudit.captionTop >= talkCaptionAudit.talkBottom - 1,
+    `Talk whisper caption must render directly below Talk tile, got ${JSON.stringify(talkCaptionAudit)}`,
+  );
   await page.mouse.move(10, 10);
   assert.equal(await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-for"), "architect");
+  assert.equal(await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-group"), "agentic");
   // Uncheck Generative UI and switch back to Build so later phases start from clean Build draft.
   await page.getByRole("menuitemcheckbox").filter({ hasText: "Generative UI" }).click();
   await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: /^Build/ }).click();
@@ -200,13 +337,18 @@ try {
   assert(await grid.locator('[role="menuitemradio"]:focus').count(), "arrow navigation stays inside the grid");
   await page.screenshot({ path: join(tmpdir(), "mode-skills-mobile.png") });
 
-  // Mobile 390px composer trigger row alignment & zero overlap check.
+  // Mobile 390px composer trigger row alignment, compact mode trigger pill + micro chevron, & zero overlap check.
   await closeModeMenu();
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(220);
   await page.screenshot({ path: join(tmpdir(), "mode-skills-mobile-toolbar.png") });
   const mobileBar = await page.evaluate(() => {
+    const modeBtn = document.querySelector<HTMLElement>('button[aria-label^="Agent mode and skills"]');
+    const chevronSvg = modeBtn?.querySelector<SVGElement>(".rc-mode-trigger-chevron svg");
+    const modeCs = modeBtn ? getComputedStyle(modeBtn) : null;
     const items = [
       document.querySelector<HTMLElement>(".rc-composer-add"),
-      document.querySelector<HTMLElement>('button[aria-label^="Agent mode and skills"]'),
+      modeBtn,
       document.querySelector<HTMLElement>("button[data-access-mode]"),
       document.querySelector<HTMLElement>("button.rc-composer-model"),
       document.querySelector<HTMLElement>(".rc-composer-send"),
@@ -220,11 +362,34 @@ try {
       if (rects[i]!.left < rects[i - 1]!.right - 0.5) overlap = true;
     }
     const maxDy = rects.reduce((acc, r) => Math.max(acc, Math.abs(r.centerY - rects[0]!.centerY)), 0);
-    return { count: rects.length, overlap, maxDy, rects };
+    return {
+      count: rects.length,
+      overlap,
+      maxDy,
+      rects,
+      modeTrigger: modeBtn
+        ? {
+            width: Math.round(modeBtn.getBoundingClientRect().width),
+            height: Math.round(modeBtn.getBoundingClientRect().height),
+            borderWidth: modeCs ? parseFloat(modeCs.borderTopWidth) : 0,
+            chevronWidth: chevronSvg ? Math.round(chevronSvg.getBoundingClientRect().width) : 0,
+            chevronHeight: chevronSvg ? Math.round(chevronSvg.getBoundingClientRect().height) : 0,
+          }
+        : null,
+    };
   });
   assert.equal(mobileBar.count, 5, `expected 5 mobile composer toolbar triggers, got ${JSON.stringify(mobileBar)}`);
   assert.equal(mobileBar.overlap, false, `mobile composer triggers must not overlap: ${JSON.stringify(mobileBar)}`);
   assert(mobileBar.maxDy <= 2, `mobile composer triggers must align vertically (maxDy=${mobileBar.maxDy}): ${JSON.stringify(mobileBar)}`);
+  assert(
+    mobileBar.modeTrigger &&
+      mobileBar.modeTrigger.chevronWidth >= 9 &&
+      mobileBar.modeTrigger.chevronHeight >= 9 &&
+      mobileBar.modeTrigger.borderWidth >= 1 &&
+      mobileBar.modeTrigger.width >= 34 &&
+      mobileBar.modeTrigger.width <= 46,
+    `mobile mode trigger must show compact subtle pill with micro chevron (~38px), got ${JSON.stringify(mobileBar.modeTrigger)}`,
+  );
   await ev(`a => { a.setMobile(false); a.setSidebarOpen(true); }`);
   await page.setViewportSize({ width: 1200, height: 800 });
   await openModeMenu();

@@ -477,8 +477,8 @@ html.mobile .gu-host-toolbar { opacity: 1; }
 
 /* Tactile Control-Center Mode tiles (5+ adaptive grid), scoped to .rc-mode-picker */
 .rc-mode-picker .rc-mode-tile {
-  border: 1px solid transparent;
-  background: transparent;
+  border: 1px solid color-mix(in oklab, var(--border) 76%, transparent);
+  background: color-mix(in oklab, var(--surface-subtle) 78%, transparent);
   color: var(--text-secondary);
   transition:
     background-color var(--duration-fast) var(--ease-standard),
@@ -486,24 +486,41 @@ html.mobile .gu-host-toolbar { opacity: 1; }
     color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-fast) var(--ease-standard);
 }
-html:not(.mobile) .rc-mode-picker .rc-mode-tile:hover,
-html.mobile .rc-mode-picker .rc-mode-tile:active,
-.rc-mode-picker .rc-mode-tile:focus-visible {
-  background: color-mix(in oklab, var(--surface-muted) 72%, transparent);
+:root[data-theme="dark"] .rc-mode-picker .rc-mode-tile {
+  border-color: color-mix(in oklab, var(--border) 66%, transparent);
+  background: color-mix(in oklab, var(--surface-subtle) 55%, transparent);
+}
+html:not(.mobile) .rc-mode-picker .rc-mode-tile:not([aria-checked="true"]):hover,
+html.mobile .rc-mode-picker .rc-mode-tile:not([aria-checked="true"]):active,
+.rc-mode-picker .rc-mode-tile:not([aria-checked="true"]):focus-visible {
+  border-color: color-mix(in oklab, var(--border-strong) 55%, var(--border));
+  background: color-mix(in oklab, var(--surface-muted) 80%, transparent);
   color: var(--foreground);
+}
+html:not(.mobile):root[data-theme="dark"] .rc-mode-picker .rc-mode-tile:not([aria-checked="true"]):hover,
+html.mobile:root[data-theme="dark"] .rc-mode-picker .rc-mode-tile:not([aria-checked="true"]):active,
+:root[data-theme="dark"] .rc-mode-picker .rc-mode-tile:not([aria-checked="true"]):focus-visible {
+  border-color: color-mix(in oklab, var(--border-strong) 48%, var(--border));
+  background: color-mix(in oklab, var(--surface-muted) 75%, transparent);
 }
 .rc-mode-picker .rc-mode-tile[aria-checked="true"] {
-  border-color: color-mix(in oklab, var(--accent) 34%, var(--border));
-  background: color-mix(in oklab, var(--accent) 10%, var(--surface));
+  border-color: color-mix(in oklab, var(--accent) 44%, var(--border));
+  background: color-mix(in oklab, var(--accent) 11%, var(--surface));
   color: var(--foreground);
-  box-shadow: var(--shadow-resting);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--surface) 75%, transparent),
+    var(--shadow-resting);
 }
 :root[data-theme="dark"] .rc-mode-picker .rc-mode-tile[aria-checked="true"] {
-  border-color: color-mix(in oklab, var(--accent) 36%, var(--border));
-  background: color-mix(in oklab, var(--accent) 13%, var(--surface-muted));
+  border-color: color-mix(in oklab, var(--accent) 46%, var(--border));
+  background: color-mix(in oklab, var(--accent) 14%, var(--surface-muted));
   box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--foreground) 7%, transparent),
+    inset 0 1px 0 color-mix(in oklab, var(--foreground) 10%, transparent),
     var(--shadow-resting);
+}
+:root[data-theme="high-contrast"] .rc-mode-picker .rc-mode-tile {
+  border-color: var(--border);
+  background: var(--surface);
 }
 :root[data-theme="high-contrast"] .rc-mode-picker .rc-mode-tile[aria-checked="true"] {
   border-color: var(--accent);
@@ -563,16 +580,16 @@ html.mobile .rc-mode-picker .rc-mode-tile:active,
   box-shadow: none;
 }
 
-/* Dedicated live mode preview bar: unmistakable Gestalt ownership below Mode picker */
-.rc-mode-picker .rc-mode-preview {
+/* Locked single-mode status card (existing session with 1 available base skill) */
+.rc-mode-picker .rc-mode-locked {
   border: 1px solid color-mix(in oklab, var(--border) 72%, transparent);
   background: color-mix(in oklab, var(--surface-subtle) 88%, var(--surface-raised));
 }
-:root[data-theme="dark"] .rc-mode-picker .rc-mode-preview {
+:root[data-theme="dark"] .rc-mode-picker .rc-mode-locked {
   border-color: color-mix(in oklab, var(--border) 82%, transparent);
   background: color-mix(in oklab, var(--surface-subtle) 80%, var(--background));
 }
-:root[data-theme="high-contrast"] .rc-mode-picker .rc-mode-preview {
+:root[data-theme="high-contrast"] .rc-mode-picker .rc-mode-locked {
   border-color: var(--border);
   background: var(--surface);
 }
@@ -594,16 +611,53 @@ html.mobile .rc-mode-picker .rc-skill-row-active:active {
   background: var(--surface-muted);
 }
 
-/* Narrow split-pane composer: collapse only the mode trigger to its icon. */
+/* Compact mobile & narrow-viewport mode trigger pill: unmistakable dropdown cue */
+.rc-mode-trigger-pill {
+  border: 1px solid color-mix(in oklab, var(--accent) 24%, var(--border));
+  background: color-mix(in oklab, var(--accent) 8%, var(--surface-subtle));
+}
+html:not(.mobile) .rc-mode-trigger-pill:hover,
+html.mobile .rc-mode-trigger-pill:active,
+.rc-mode-trigger-pill[aria-expanded="true"] {
+  border-color: color-mix(in oklab, var(--accent) 36%, var(--border-strong));
+  background: color-mix(in oklab, var(--accent) 13%, var(--surface-muted));
+}
+:root[data-theme="high-contrast"] .rc-mode-trigger-pill {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+@media (min-width: 640px) {
+  .rc-mode-trigger-responsive {
+    border-color: transparent;
+    background: transparent;
+  }
+  html:not(.mobile) .rc-mode-trigger-responsive:hover,
+  html.mobile .rc-mode-trigger-responsive:active,
+  .rc-mode-trigger-responsive[aria-expanded="true"] {
+    border-color: transparent;
+    background: var(--surface-muted);
+  }
+}
+
+/* Narrow split-pane composer: collapse only the mode trigger label, keeping icon + chevron pill. */
 @container (max-width: 30rem) {
   .rc-composer-toolbar .rc-mode-trigger { flex: none; }
   .rc-composer-toolbar .rc-mode-trigger > button {
-    width: 1.75rem;
-    padding-inline: 0;
+    width: auto;
+    gap: 0.125rem;
+    padding-inline: 0.375rem;
     justify-content: center;
+    border-color: color-mix(in oklab, var(--accent) 24%, var(--border));
+    background: color-mix(in oklab, var(--accent) 8%, var(--surface-subtle));
   }
-  .rc-composer-toolbar .rc-mode-trigger > button > .hidden { display: none; }
-  .rc-composer-toolbar .rc-mode-trigger > button > .absolute { display: block; }
+  html:not(.mobile) .rc-composer-toolbar .rc-mode-trigger > button:hover,
+  html.mobile .rc-composer-toolbar .rc-mode-trigger > button:active,
+  .rc-composer-toolbar .rc-mode-trigger > button[aria-expanded="true"] {
+    border-color: color-mix(in oklab, var(--accent) 36%, var(--border-strong));
+    background: color-mix(in oklab, var(--accent) 13%, var(--surface-muted));
+  }
+  .rc-composer-toolbar .rc-mode-trigger > button > .rc-mode-trigger-label { display: none; }
+  .rc-composer-toolbar .rc-mode-trigger > button > .rc-mode-trigger-dot { display: block; }
 }
 
 /* Touch chrome targets live in @layer base so @layer components/utilities win cleanly.
