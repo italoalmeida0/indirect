@@ -835,7 +835,7 @@ export function SkillsTab(props: {
                         </div>
 
                         {/* Skill rows inside the plugin group */}
-                        <div class={`divide-y divide-border-subtle ${!group.parentEnabled ? "opacity-55" : ""}`}>
+                        <div class="divide-y divide-border-subtle">
                           <For each={group.skills}>
                             {(sk) => {
                               const label = () => formatSkillLabel(sk.name, sk, true);
@@ -850,7 +850,7 @@ export function SkillsTab(props: {
                               return (
                                 <div
                                   data-skill-row={sk.name}
-                                  class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
+                                  class={`rc-inventory-row ${!group.parentEnabled ? "rc-skill-row-paused " : ""}flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors`}
                                 >
                                   <SkillSummary
                                     skill={sk}

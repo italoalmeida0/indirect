@@ -421,6 +421,10 @@ html.mobile .gu-host-toolbar { opacity: 1; }
 .ui-menu:has(.rc-mode-picker) {
   padding: 0;
 }
+.rc-mode-picker {
+  display: flex;
+  flex-direction: column;
+}
 .rc-mode-picker-footer {
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;

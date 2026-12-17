@@ -1,5 +1,6 @@
 import type { BadgeTone } from "../../../ds/components/controls";
 import type { IconTileTone } from "./Inventory";
+import { formatSkillDescription } from "../../utils/modeSkills";
 import type {
   McpServerStatus,
   McpServerSummary,
@@ -9,6 +10,8 @@ import type {
   SkillConfig,
   WorkspaceTrustState,
 } from "../../types";
+
+export { formatSkillDescription };
 
 export function isPluginExceptionStatus(status: PluginStatus): boolean {
   return (
@@ -44,24 +47,6 @@ export function skillIconTone(
     return "sky";
   }
   return "neutral";
-}
-
-/**
- * Concise, human-facing UI description for skills: prevents raw model-prompt
- * instructions from leaking into list rows and normalizes sentence punctuation.
- */
-export function formatSkillDescription(
-  sk: Pick<SkillConfig, "name" | "description">,
-): string {
-  const raw = (sk.description || "").trim();
-  if (!raw) return "";
-  if (
-    sk.name === "generative_ui_agentic" ||
-    /^activate when an interactive visual widget\b/i.test(raw)
-  ) {
-    return "Render interactive diagrams, simulators, and visual widgets inline in agentic answers.";
-  }
-  return /[.!?…)]$/.test(raw) ? raw : `${raw}.`;
 }
 
 /** Turn internal icon tokens like `lucide:rocket` into clean human labels (`Rocket`). */

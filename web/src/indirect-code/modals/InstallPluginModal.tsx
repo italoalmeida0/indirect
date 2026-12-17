@@ -247,6 +247,7 @@ export function InstallPluginModal() {
               <Button
                 variant="secondary"
                 size="xs"
+                class="h-8 box-border shrink-0"
                 disabled={!hostOnline() || installing()}
                 onClick={() =>
                   p.openPluginFolderBrowser(sourcePath().trim(), (picked) => {
@@ -320,10 +321,13 @@ export function InstallPluginModal() {
                     { value: "workspace" as const, label: "Workspace" },
                   ]}
                 />
-                <p class="text-2xs text-fg-muted truncate" data-rc-tip={currentProject()!.path}>
+                <p
+                  class="text-2xs text-fg-muted truncate"
+                  data-rc-tip={scope() === "workspace" ? currentProject()!.path : undefined}
+                >
                   {scope() === "workspace"
-                    ? `Applies to ${currentProject()!.name}`
-                    : `Workspace: ${currentProject()!.name}`}
+                    ? `Scoped to ${currentProject()!.name}`
+                    : "Available across all projects"}
                 </p>
               </div>
             </Show>

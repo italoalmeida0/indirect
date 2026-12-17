@@ -47,6 +47,39 @@ export interface SkillEditorFormProps {
   onCancel?: () => void;
 }
 
+const EDITOR_MODE_OPTIONS = [
+  { value: "guided" as const, label: "Guided" },
+  { value: "code" as const, label: "Code (.js)" },
+];
+
+const SKILL_TYPE_OPTIONS = [
+  { value: "addon" as const, label: "Add-on" },
+  { value: "base" as const, label: "Base skill" },
+];
+
+const BASE_MODE_OPTIONS = [
+  { value: "agentic" as const, label: "Agentic" },
+  { value: "talk" as const, label: "Talk" },
+];
+
+const ADDON_MODE_OPTIONS = [
+  { value: "" as const, label: "Any" },
+  { value: "agentic" as const, label: "Agentic" },
+  { value: "talk" as const, label: "Talk" },
+];
+
+const USABLE_OPTIONS = [
+  { value: "ask" as const, label: "Ask" },
+  { value: "yolo" as const, label: "Always" },
+  { value: "deny" as const, label: "Manual only" },
+];
+
+const APPROVAL_MODE_OPTIONS = [
+  { value: "" as const, label: "Inherit" },
+  { value: "ask" as const, label: "Ask" },
+  { value: "yolo" as const, label: "Auto" },
+];
+
 function replaceExportedName(source: string, nextName: string): string {
   const replacedDouble = source.replace(
     /(\bname\s*:\s*)"(?:\\.|[^"\\])*"/,
@@ -469,7 +502,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
     const permCount = sk.permissions ? Object.keys(sk.permissions).length : 0;
     return [
       sk.base ? "Base" : "Add-on",
-      sk.mode && (sk.mode === "talk" ? "Conversation" : "Workspace"),
+      sk.mode && (sk.mode === "talk" ? "Conversation" : "Agentic"),
       permCount > 0 ? `${permCount} ${permCount === 1 ? "permission" : "permissions"}` : "",
     ]
       .filter(Boolean)
@@ -528,10 +561,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           label="Skill editor mode"
           value={editorMode()}
           onChange={handleModeSwitch}
-          options={[
-            { value: "guided" as const, label: "Guided" },
-            { value: "code" as const, label: "Code (.js)" },
-          ]}
+          options={EDITOR_MODE_OPTIONS}
         />
         <span class="font-mono text-2xs text-fg-muted [overflow-wrap:anywhere]">
           skills/{activeStem() || "<stem>"}.js
@@ -578,7 +608,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           <label for={`${fieldPrefix}-stem`} class="block text-xs font-medium text-fg">
             Identifier
           </label>
-          <div class="flex items-center rounded-control border border-border-strong bg-surface focus-within:border-accent overflow-hidden">
+          <div class="rc-input-group flex h-8 box-border items-stretch rounded-control border border-border-strong bg-surface focus-within:border-accent overflow-hidden">
             <input id={`${fieldPrefix}-stem`}
               type="text"
               aria-label="Skill identifier"
@@ -595,9 +625,9 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 });
               }}
               placeholder="code_reviewer"
-              class="h-8 min-w-0 flex-1 bg-transparent px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:outline-none disabled:opacity-50"
+              class="h-full min-w-0 flex-1 bg-transparent px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:outline-none disabled:opacity-50"
             />
-            <span class="shrink-0 border-l border-border-subtle bg-surface-subtle px-2 py-1.5 font-mono text-2xs text-fg-muted">
+            <span class="inline-flex h-full shrink-0 items-center border-l border-border-subtle bg-surface-subtle px-2 font-mono text-2xs text-fg-muted">
               .js
             </span>
           </div>
@@ -625,7 +655,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 updateForm(patch);
               }}
               placeholder="Code Reviewer"
-              class="h-8 w-full rounded-control border border-border-strong bg-surface px-2.5 text-xs text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
+              class="h-8 box-border w-full rounded-control border border-border-strong bg-surface px-2.5 text-xs text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-50"
             />
           </div>
         </Show>
@@ -657,10 +687,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 class="rc-segmented-fill"
                 value={form().base ? "base" : "addon"}
                 onChange={(v) => handleSelectBaseType(v === "base")}
-                options={[
-                  { value: "addon" as const, label: "Add-on" },
-                  { value: "base" as const, label: "Base skill" },
-                ]}
+                options={SKILL_TYPE_OPTIONS}
               />
               <p class="text-2xs text-fg-muted">
                 {form().base
@@ -671,30 +698,33 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
 
             <div class="space-y-1.5 min-w-0">
               <span class="block text-xs font-medium text-fg">Mode</span>
-              <SegmentedControl
-                size="sm"
-                label="Skill mode"
-                class="rc-segmented-fill"
-                value={form().base ? (form().mode === "talk" ? "talk" : "agentic") : form().mode}
-                onChange={changeMode}
-                options={
-                  form().base
-                    ? [
-                        { value: "agentic" as const, label: "Agentic" },
-                        { value: "talk" as const, label: "Talk" },
-                      ]
-                    : [
-                        { value: "" as const, label: "Any" },
-                        { value: "agentic" as const, label: "Agentic" },
-                        { value: "talk" as const, label: "Talk" },
-                      ]
+              <Show
+                when={form().base}
+                fallback={
+                  <SegmentedControl
+                    size="sm"
+                    label="Skill mode"
+                    class="rc-segmented-fill"
+                    value={form().mode}
+                    onChange={changeMode}
+                    options={ADDON_MODE_OPTIONS}
+                  />
                 }
-              />
+              >
+                <SegmentedControl
+                  size="sm"
+                  label="Skill mode"
+                  class="rc-segmented-fill"
+                  value={form().mode === "talk" ? "talk" : "agentic"}
+                  onChange={changeMode}
+                  options={BASE_MODE_OPTIONS}
+                />
+              </Show>
               <p class="text-2xs text-fg-muted">
                 {form().base
                   ? form().mode === "talk"
                     ? "Conversational mode (starts in Home, no workspace edits)."
-                    : "Workspace mode (runs inside a project folder)."
+                    : "Agentic mode (runs inside a project folder)."
                   : "Restrict AI auto-activation to a specific session mode, or allow in any mode."}
               </p>
             </div>
@@ -799,12 +829,15 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                     class="rc-segmented-fill"
                     value={form().usable}
                     onChange={(v) => updateForm({ usable: v })}
-                    options={[
-                      { value: "ask" as const, label: "Ask" },
-                      { value: "yolo" as const, label: "Always" },
-                      { value: "deny" as const, label: "Manual only" },
-                    ]}
+                    options={USABLE_OPTIONS}
                   />
+                  <p class="text-2xs text-fg-muted">
+                    {form().usable === "yolo"
+                      ? "AI activates this skill automatically when relevant."
+                      : form().usable === "deny"
+                        ? "Only active when you explicitly enable it."
+                        : "AI asks for confirmation before loading this skill."}
+                  </p>
                 </div>
               }
             >
@@ -816,12 +849,15 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                   class="rc-segmented-fill"
                   value={form().approvalMode}
                   onChange={(v) => updateForm({ approvalMode: v })}
-                  options={[
-                    { value: "" as const, label: "Inherit" },
-                    { value: "ask" as const, label: "Ask" },
-                    { value: "yolo" as const, label: "Auto" },
-                  ]}
+                  options={APPROVAL_MODE_OPTIONS}
                 />
+                <p class="text-2xs text-fg-muted">
+                  {form().approvalMode === "ask"
+                    ? "Prompts for confirmation before running tools."
+                    : form().approvalMode === "yolo"
+                      ? "Automatically approves workspace-safe tool calls."
+                      : "Uses your default session permission mode."}
+                </p>
               </div>
             </Show>
           </div>

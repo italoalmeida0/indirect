@@ -113,8 +113,34 @@ body:has(.rc-inspector) .ui-toast-region .ui-toast-ok:has(~ .ui-toast-ok) {
 :root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector) .rc-inventory-card {
   border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
 }
-:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) .rc-inventory .ui-segmented {
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inventory-form) .ui-segmented {
   background: color-mix(in oklab, var(--surface-strong) 82%, var(--surface-muted));
+}
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) .rc-inventory-form .ui-segmented-indicator {
+  background: var(--surface);
+  border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
+  box-shadow: var(--shadow-resting);
+}
+/* Unified recessed well + elevated filled active pill across all modal segmented controls in dark & high-contrast themes. */
+:root[data-theme="dark"] .rc-inventory-form .ui-segmented {
+  background: color-mix(in oklab, var(--background) 55%, var(--surface-subtle));
+  border-color: color-mix(in oklab, var(--border) 92%, transparent);
+}
+:root[data-theme="dark"] .rc-inventory-form .ui-segmented-indicator {
+  background: var(--surface-strong);
+  border-color: color-mix(in oklab, var(--border-strong) 58%, var(--border));
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--foreground) 8%, transparent),
+    var(--shadow-resting);
+}
+:root[data-theme="high-contrast"] .rc-inventory-form .ui-segmented {
+  background: var(--surface);
+  border-color: var(--border-strong);
+}
+:root[data-theme="high-contrast"] .rc-inventory-form .ui-segmented-indicator {
+  background: var(--surface-muted);
+  border-color: var(--accent);
+  box-shadow: none;
 }
 
 /* Soften OFF toggle thumb in dark mode so an OFF switch never outshines an ON teal switch. */
@@ -323,15 +349,52 @@ button.rc-status-pill {
   box-shadow: inset 0 1px 0 color-mix(in oklab, var(--warning) 10%, transparent);
 }
 
-/* Neutral paused switch state when parent plugin is disabled (never green/teal ON). */
+/* Disabled-plugin skill rows: calmly paused via semantic ink tokens (no heavy
+ * whole-row opacity fade that washes out text and switches on light cards). */
+.rc-skill-row-paused .rc-row-main .text-fg {
+  color: var(--text-secondary);
+}
+.rc-skill-row-paused .rc-row-desc {
+  color: var(--text-muted);
+}
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) .rc-skill-row-paused .rc-icon-tile {
+  border-color: color-mix(in oklab, var(--foreground) 12%, transparent);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
+
+/* Neutral paused switch state when parent plugin is disabled (never green/teal ON,
+ * never double-faded or washed out on white light-mode cards). */
+.rc-switch-paused:disabled {
+  opacity: 1;
+}
 .rc-switch-paused .ui-switch-track::before {
   opacity: 0 !important;
 }
 .rc-switch-paused .ui-switch-track {
-  background: var(--control-track) !important;
+  background: color-mix(in oklab, var(--control-track) 62%, var(--surface-muted)) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 18%, transparent);
 }
 .rc-switch-paused .ui-switch-thumb {
-  background: color-mix(in oklab, var(--text-muted) 65%, var(--surface)) !important;
+  background: var(--surface) !important;
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--foreground) 20%, transparent),
+    0 1px 2px color-mix(in oklab, var(--foreground) 14%, transparent) !important;
+}
+:root[data-theme="dark"] .rc-switch-paused .ui-switch-track {
+  background: var(--surface-muted) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent);
+}
+:root[data-theme="dark"] .rc-switch-paused .ui-switch-thumb {
+  background: color-mix(in oklab, var(--text-muted) 78%, var(--surface)) !important;
+  box-shadow: 0 0 0 0.5px color-mix(in oklab, var(--background) 65%, transparent) !important;
+}
+:root[data-theme="high-contrast"] .rc-switch-paused .ui-switch-track {
+  background: var(--surface-muted) !important;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+:root[data-theme="high-contrast"] .rc-switch-paused .ui-switch-thumb {
+  background: var(--text-muted) !important;
 }
 
 /* Quiet hover-reveal rhythm for secondary desktop row actions (no layout shift). */
@@ -649,6 +712,13 @@ button.rc-status-pill {
   .rc-inventory-form :is(input:not([type="checkbox"]), select, [aria-label="Browse skill icons"]),
   .rc-mode-picker button {
     min-height: 40px;
+  }
+  .rc-inventory-form .rc-input-group {
+    height: auto;
+    min-height: 40px;
+  }
+  .rc-inventory-form .rc-input-group > input {
+    min-height: 38px;
   }
   /* Keep topbar and list rows sleek on 390px touch screens while ::after preserves 44px hit areas. */
   .rc-inventory-topbar .ui-icon-button {

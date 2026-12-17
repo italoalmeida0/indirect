@@ -334,7 +334,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                 }
               >
                 <MetaDot />
-                <span>{resolvedMode() === "talk" ? "Conversation" : "Workspace"}</span>
+                <span>{resolvedMode() === "talk" ? "Conversation" : "Agentic"}</span>
               </Show>
             </div>
           </div>

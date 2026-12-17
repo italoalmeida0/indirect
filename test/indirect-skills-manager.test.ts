@@ -881,4 +881,22 @@ describe("Skills Manager UI architectural invariants", () => {
     expect(toolbarCtx).toContain("w-7 px-0 sm:w-auto sm:px-2");
     expect(toolbarCtx).toContain("truncate max-w-[8.5rem] md:max-w-[11rem]");
   });
+
+  test("Round 3 polish: paused rows avoid heavy opacity fade, Agentic terminology is consistent, Scope helper text is dynamic, and Approval mode has helper captions", () => {
+    const mcpEditor = readWeb("web/src/indirect-code/components/plugins/McpServerEditorForm.tsx");
+    expect(skillsTab).toContain("rc-skill-row-paused");
+    expect(skillsTab).not.toContain("opacity-55");
+    expect(skillDetail).toContain('resolvedMode() === "talk" ? "Conversation" : "Agentic"');
+    expect(editorForm).toContain('sk.mode === "talk" ? "Conversation" : "Agentic"');
+    expect(editorForm).toContain("Agentic mode (runs inside a project folder).");
+    expect(editorForm).toContain("Uses your default session permission mode.");
+    expect(editorForm).toContain("Prompts for confirmation before running tools.");
+    expect(editorForm).toContain("Automatically approves workspace-safe tool calls.");
+    expect(editorForm).toContain("rc-input-group flex h-8 box-border");
+    expect(installModal).toContain("Available across all projects");
+    expect(installModal).toContain("Scoped to ${currentProject()!.name}");
+    expect(installModal).toContain('class="h-8 box-border shrink-0"');
+    expect(mcpEditor).toContain("Available across all projects");
+    expect(mcpEditor).toContain("Scoped to ${currentProject()!.name}");
+  });
 });

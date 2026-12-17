@@ -12,6 +12,7 @@ import {
   allBaseSkillNames,
   baseMode,
   effectiveBaseSkills,
+  formatSkillDescription,
   formatSkillLabel,
   isBaseSkill,
   isGatedSkill,
@@ -54,15 +55,6 @@ function formatPluginDisplayName(skill: SkillConfig | undefined, fallbackSlug: s
       return lower.charAt(0).toUpperCase() + lower.slice(1);
     })
     .join(" ");
-}
-
-function formatSkillDescription(raw: string | undefined): string {
-  if (!raw) return "";
-  return raw
-    .replace(/\s+/g, " ")
-    .replace(/\s+([.,;:!?…])/g, "$1")
-    .replace(/\s+\.\.\./g, "…")
-    .trim();
 }
 
 function formatUsableLabel(usable: string): string {
@@ -594,20 +586,19 @@ export function ToolbarContext() {
     };
 
     const renderModeCaption = () => (
-      <Show when={captionSpec()?.description}>
-        {(desc) => {
-          const spec = () => captionSpec()!;
+      <Show when={captionSpec()?.description ? captionSpec() : undefined}>
+        {(spec) => {
           const previewLabel = () => formatSkillLabel(spec().name, spec(), true);
           return (
             <p
               data-mode-caption=""
               data-mode-caption-for={spec().name}
               data-mode-caption-group={baseMode(spec().mode)}
-              class="rc-mode-caption px-1.5 pt-1.5 text-2xs leading-snug text-fg-muted line-clamp-2 [overflow-wrap:anywhere]"
+              class="rc-mode-caption px-1.5 pt-1 text-2xs leading-snug text-fg-muted line-clamp-2 [overflow-wrap:anywhere]"
             >
               <span class="font-medium text-fg-secondary">{previewLabel()}</span>
               <span class="mx-1 text-fg-muted/60" aria-hidden="true">—</span>
-              <span>{formatSkillDescription(desc())}</span>
+              <span>{formatSkillDescription(spec())}</span>
             </p>
           );
         }}
@@ -627,8 +618,8 @@ export function ToolbarContext() {
         }
       >
         <Show when={baseSkills().length > 0 || Boolean(unavailablePrimary())}>
-          <div class="px-2.5 pt-2.5 pb-2">
-            <div class="flex items-center justify-between px-0.5 pb-1.5">
+          <div class="px-2.5 pt-2 pb-1.5">
+            <div class="flex items-center justify-between px-0.5 pb-1">
               <span class="text-2xs font-medium text-fg-muted">Mode</span>
               <Show when={isGridLayout()}>
                 <span class="text-2xs text-fg-muted/80 tabular-nums">
@@ -673,7 +664,7 @@ export function ToolbarContext() {
                           </span>
                         </span>
                         <Show when={mode.description}>
-                          <span class="line-clamp-2 text-2xs text-fg-muted mt-0.5 leading-snug [overflow-wrap:anywhere]">{formatSkillDescription(mode.description)}</span>
+                          <span class="line-clamp-2 text-2xs text-fg-muted mt-0.5 leading-snug [overflow-wrap:anywhere]">{formatSkillDescription(mode)}</span>
                         </Show>
                       </span>
                     </div>
@@ -695,7 +686,7 @@ export function ToolbarContext() {
                   </>
                 }
               >
-                <div class="max-h-64 overflow-y-auto overscroll-contain">
+                <div class="max-h-[min(14rem,calc(38dvh-4rem))] overflow-y-auto overscroll-contain">
                   <div
                     role="menu"
                     aria-label="Agent mode"
@@ -722,7 +713,10 @@ export function ToolbarContext() {
                         </>
                       }
                     >
-                      <div data-mode-group="agentic" class="grid grid-cols-2 gap-1.5">
+                      <div
+                        data-mode-group="agentic"
+                        class={`grid gap-1.5 ${agenticBases().length === 1 ? "grid-cols-1" : "grid-cols-2"}`}
+                      >
                         <For each={agenticBases()}>
                           {(mode) => renderGridTile(mode)}
                         </For>
@@ -730,11 +724,14 @@ export function ToolbarContext() {
                       <Show when={captionSpec() && baseMode(captionSpec()!.mode) === "agentic"}>
                         {renderModeCaption()}
                       </Show>
-                      <div data-conversation-divider="" class="flex items-center gap-2 px-0.5 pt-2.5 pb-1">
+                      <div data-conversation-divider="" class="flex items-center gap-2 px-0.5 pt-2 pb-1">
                         <span class="text-2xs font-medium text-fg-muted/85">Conversation</span>
                         <span class="h-px flex-1 bg-border/65" aria-hidden="true" />
                       </div>
-                      <div data-mode-group="talk" class="grid grid-cols-2 gap-1.5">
+                      <div
+                        data-mode-group="talk"
+                        class={`grid gap-1.5 ${talkBases().length === 1 ? "grid-cols-1" : "grid-cols-2"}`}
+                      >
                         <For each={talkBases()}>
                           {(mode) => renderGridTile(mode)}
                         </For>
@@ -754,7 +751,7 @@ export function ToolbarContext() {
   };
 
   const additionalSkillList = () => (
-    <div class="max-h-64 overflow-y-auto overscroll-contain -mx-1 px-1">
+    <div class="max-h-[min(10.5rem,calc(30dvh-3rem))] overflow-y-auto overscroll-contain -mx-1 px-1">
       <ul role="group" aria-label="Additional skills" class="space-y-1 pb-0.5" ref={(el) => attachSortable(el, { onReorder: reorderAdditional })}>
         <For each={additionalSkills()} fallback={<li class="px-1.5 py-2 text-xs text-fg-muted">No additional skills on this host.</li>}>
           {(name) => {
@@ -764,14 +761,15 @@ export function ToolbarContext() {
             const pluginNs = () => namespace || skill()?.pluginName;
             const pluginLabel = () => formatPluginDisplayName(skill(), pluginNs());
             const label = () => formatSkillLabel(name, skill());
-            const description = () => formatSkillDescription(skill()?.description);
+            const description = () =>
+              formatSkillDescription(skill() ?? { name, description: "" });
             const usableLabel = () => formatUsableLabel(shownUsable(name));
             const origUsable = () => originalUsable(skill()?.usable);
             return (
               <li
                 data-id={name}
                 data-selected={selected() ? "true" : "false"}
-                class={`rc-skill-row group/skill flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors ${
+                class={`rc-skill-row group/skill flex items-center gap-1.5 rounded-lg px-2 py-1 transition-colors ${
                   selected()
                     ? "rc-skill-row-active"
                     : "hover:bg-surface-muted/65"
@@ -1154,8 +1152,8 @@ export function ToolbarContext() {
   >
     <div class="rc-mode-picker">
       <PostureSection />
-      <div class={`${!skillsLoaded() || baseSkills().length > 0 || Boolean(unavailablePrimary()) ? "border-t border-border/65 pt-2" : "pt-2.5"} px-2.5 pb-2`}>
-        <div class="flex items-center justify-between px-0.5 pb-1.5">
+      <div class={`${!skillsLoaded() || baseSkills().length > 0 || Boolean(unavailablePrimary()) ? "border-t border-border/65 pt-1.5" : "pt-2"} px-2.5 pb-1.5`}>
+        <div class="flex items-center justify-between px-0.5 pb-1">
           <span class="text-2xs font-medium text-fg-muted">Skills</span>
           <Show when={additionalSkills().length > 0}>
             <span class={`text-2xs tabular-nums ${activeAdditionalCount() > 0 ? "text-accent" : "text-fg-muted/80"}`}>
@@ -1203,7 +1201,7 @@ export function ToolbarContext() {
         </div>
       </Show>
       <Show when={ui.openPluginsView}>
-        <div class="rc-mode-picker-footer sticky bottom-0 z-10 border-t border-border/65 bg-surface-raised px-1.5 py-1.5">
+        <div class="rc-mode-picker-footer sticky bottom-0 z-10 border-t border-border/65 bg-surface-raised px-1.5 py-1">
           <button
             type="button"
             ref={press}

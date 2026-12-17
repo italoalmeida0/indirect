@@ -1125,10 +1125,13 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 { value: "workspace" as const, label: "Workspace" },
               ]}
             />
-            <p class="text-2xs text-fg-muted truncate" data-rc-tip={currentProject()!.path}>
+            <p
+              class="text-2xs text-fg-muted truncate"
+              data-rc-tip={scope() === "workspace" ? currentProject()!.path : undefined}
+            >
               {scope() === "workspace"
-                ? `Applies to ${currentProject()!.name}`
-                : `Workspace: ${currentProject()!.name}`}
+                ? `Scoped to ${currentProject()!.name}`
+                : "Available across all projects"}
             </p>
           </div>
         </Show>

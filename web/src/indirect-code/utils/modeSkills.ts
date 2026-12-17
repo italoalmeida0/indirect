@@ -59,6 +59,30 @@ export function formatSkillLabel(
     .join(" ");
 }
 
+/**
+ * Formats a skill's human-facing description for lists, drawers, and the
+ * Composer popover: normalizes whitespace/ellipses, prevents raw LLM
+ * activation prompts from leaking into UI copy, and ensures clean terminal
+ * punctuation.
+ */
+export function formatSkillDescription(
+  sk: Pick<SkillConfig, "name" | "description"> | undefined,
+): string {
+  const cleaned = (sk?.description || "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+\.\.\./g, "…")
+    .replace(/\s+([.,;:!?…])/g, "$1")
+    .trim();
+  if (!cleaned) return "";
+  if (
+    sk?.name === "generative_ui_agentic" ||
+    /^activate when an interactive visual widget\b/i.test(cleaned)
+  ) {
+    return "Render interactive diagrams, simulators, and visual widgets inline in agentic answers.";
+  }
+  return /[.!?…)]$/.test(cleaned) ? cleaned : `${cleaned}.`;
+}
+
 /** Set of all skill names marked `base: true` in the daemon catalog (including disabled/other-mode). */
 export function allBaseSkillNames(catalog: Record<string, SkillConfig> | undefined): Set<string> {
   const out = new Set<string>();

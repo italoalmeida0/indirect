@@ -7,6 +7,7 @@ import {
   deriveSessionMode,
   effectiveBaseSkills,
   ensureBaseSkill,
+  formatSkillDescription,
   formatSkillLabel,
   isBaseSkill,
   isGatedSkill,
@@ -106,6 +107,27 @@ describe("formatSkillLabel (displayName -> formatted stem)", () => {
     expect(formatSkillLabel("myplugin:sql_helper", { base: false })).toBe("SQL helper");
     expect(formatSkillLabel("notes", { base: false })).toBe("notes");
     expect(formatSkillLabel("notes", { base: false }, true)).toBe("Notes");
+  });
+
+  test("formatSkillDescription shares concise human-facing copy for Generative UI and normalizes punctuation", () => {
+    expect(
+      formatSkillDescription({
+        name: "generative_ui_agentic",
+        description: "Activate when an interactive visual widget makes a developer or professional answer dramatically clearer.",
+      }),
+    ).toBe("Render interactive diagrams, simulators, and visual widgets inline in agentic answers.");
+    expect(
+      formatSkillDescription({
+        name: "custom",
+        description: "  Summarize   diffs ...  ",
+      }),
+    ).toBe("Summarize diffs…");
+    expect(
+      formatSkillDescription({
+        name: "talk",
+        description: "Conversational agent with web research",
+      }),
+    ).toBe("Conversational agent with web research.");
   });
 });
 
@@ -363,6 +385,9 @@ describe("composer ToolbarContext (adaptive base selector & zero hardcoding)", (
     expect(src).not.toContain("rc-mode-preview");
     expect(src).toContain("rc-mode-tile");
     expect(src).not.toContain("col-span-2");
+    expect(src).toContain('talkBases().length === 1 ? "grid-cols-1" : "grid-cols-2"');
+    expect(src).toContain("formatSkillDescription,");
+    expect(src).not.toContain("function formatSkillDescription(");
     expect(src).toContain("rc-mode-medallion");
     expect(src).toContain("rc-skill-medallion");
     expect(src).toContain("rc-skill-check");

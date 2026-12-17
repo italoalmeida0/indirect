@@ -99,8 +99,13 @@ try {
   const agenticCaptionAudit = await page.evaluate(() => {
     const caption = document.querySelector<HTMLElement>("[data-mode-caption]");
     const divider = document.querySelector<HTMLElement>("[data-conversation-divider]");
-    const tiles = Array.from(document.querySelectorAll<HTMLElement>('[data-base-skill-grid] [role="menuitemradio"]'));
-    const tileWidths = tiles.map((el) => Math.round(el.getBoundingClientRect().width * 10) / 10);
+    const agenticTiles = Array.from(document.querySelectorAll<HTMLElement>('[data-mode-group="agentic"] [role="menuitemradio"]'));
+    const talkGroup = document.querySelector<HTMLElement>('[data-mode-group="talk"]');
+    const talkTiles = Array.from(document.querySelectorAll<HTMLElement>('[data-mode-group="talk"] [role="menuitemradio"]'));
+    const tiles = [...agenticTiles, ...talkTiles];
+    const agenticWidths = agenticTiles.map((el) => Math.round(el.getBoundingClientRect().width * 10) / 10);
+    const talkWidth = talkTiles[0] ? Math.round(talkTiles[0].getBoundingClientRect().width * 10) / 10 : 0;
+    const talkGroupWidth = talkGroup ? Math.round(talkGroup.getBoundingClientRect().width * 10) / 10 : 0;
     const inactiveStyles = tiles
       .filter((el) => el.getAttribute("aria-checked") !== "true")
       .map((el) => {
@@ -117,8 +122,10 @@ try {
       bg: cs.backgroundColor,
       captionBottom: caption.getBoundingClientRect().bottom,
       dividerTop: divider.getBoundingClientRect().top,
-      tileWidths,
-      maxTileWidthDiff: Math.max(...tileWidths) - Math.min(...tileWidths),
+      agenticWidths,
+      maxAgenticWidthDiff: Math.max(...agenticWidths) - Math.min(...agenticWidths),
+      talkWidth,
+      talkGroupWidth,
       inactiveStyles,
     };
   });
@@ -136,8 +143,13 @@ try {
     `workspace mode caption must render ABOVE Conversation divider, got ${JSON.stringify(agenticCaptionAudit)}`,
   );
   assert(
-    agenticCaptionAudit.maxTileWidthDiff <= 1.5,
-    `all 2-col mode tiles (including 5th odd mode & Talk) must share uniform 1-col width, got ${JSON.stringify(agenticCaptionAudit.tileWidths)}`,
+    agenticCaptionAudit.maxAgenticWidthDiff <= 1.5,
+    `all 2-col agentic mode tiles (including 5th odd mode) must share uniform 1-col width, got ${JSON.stringify(agenticCaptionAudit.agenticWidths)}`,
+  );
+  assert(
+    Math.abs(agenticCaptionAudit.talkWidth - agenticCaptionAudit.talkGroupWidth) <= 1.5 &&
+      agenticCaptionAudit.talkWidth > (agenticCaptionAudit.agenticWidths[0] ?? 0) * 1.5,
+    `lone Talk tile under Conversation must span full width, got talk=${agenticCaptionAudit.talkWidth} group=${agenticCaptionAudit.talkGroupWidth} agentic=${agenticCaptionAudit.agenticWidths[0]}`,
   );
   assert(
     agenticCaptionAudit.inactiveStyles.every((s) => s.bw >= 1 && s.bg !== "rgba(0, 0, 0, 0)"),
