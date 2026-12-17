@@ -138,6 +138,7 @@ type subagentParentStoppingMsg struct {
 
 type subagentParentPurgedMsg struct {
 	ParentID string
+	Reply    chan struct{}
 }
 
 type subagentChildRemovedMsg struct {
@@ -598,6 +599,9 @@ func (s *subagentSupervisor) handle(env Envelope) {
 	case subagentParentPurgedMsg:
 		delete(s.stoppingParents, m.ParentID)
 		s.publishSnapshot()
+		if m.Reply != nil {
+			close(m.Reply)
+		}
 
 	case subagentChildRemovedMsg:
 		if rec := s.children[m.ChildID]; rec != nil {
@@ -2131,6 +2135,17 @@ func (s *subagentSupervisor) CascadePurgeDescendants(parentID string, descendant
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	sendReliable := func(payload any) bool {
+		select {
+		case s.inbox <- Envelope{Payload: payload}:
+			return true
+		case <-s.done:
+			return false
+		case <-time.After(replyTimeout):
+			trace("subagent.inbox.full", map[string]any{"payload": fmt.Sprintf("%T", payload)})
+			return false
+		}
+	}
 	for _, desc := range descendants {
 		// 1. Stop actor turn + reap bgSup jobs before deleting disk/worktree.
 		s.cancelSessionTurnAndBg(desc.SessionID, "parent_purged")
@@ -2142,11 +2157,20 @@ func (s *subagentSupervisor) CascadePurgeDescendants(parentID string, descendant
 		if desc.WorkspaceMode != "" && desc.WorkspaceMode != WorkspaceModeInherit && desc.WorkspacePath != "" {
 			_ = teardownIsolatedWorkspace(ctx, desc.WorkspaceMode, desc.SourceCWD, desc.WorkspacePath)
 		}
-		s.sendAsync(subagentChildRemovedMsg{ChildID: desc.SessionID})
+		sendReliable(subagentChildRemovedMsg{ChildID: desc.SessionID})
 	}
 	// If parentID itself was a child session being purged directly, remove it too.
-	s.sendAsync(subagentChildRemovedMsg{ChildID: parentID})
-	s.sendAsync(subagentParentPurgedMsg{ParentID: parentID})
+	sendReliable(subagentChildRemovedMsg{ChildID: parentID})
+	// Synchronize on the actor loop so all child removals have published their
+	// updated snapshot before purgeSession returns.
+	done := make(chan struct{})
+	if sendReliable(subagentParentPurgedMsg{ParentID: parentID, Reply: done}) {
+		select {
+		case <-done:
+		case <-s.done:
+		case <-time.After(replyTimeout):
+		}
+	}
 }
 
 func toToolSubagentSnapshot(info SubagentInfo) tools.SubagentStatusSnapshot {

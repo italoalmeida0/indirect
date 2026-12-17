@@ -287,12 +287,13 @@ func makeSwarmGitRepo(t *testing.T) string {
 
 func TestSwarmCase1_StopHookBothOrderings(t *testing.T) {
 	workDir := t.TempDir()
-	var wakePrompts sync.Map // convID -> []string
+	var wakeMu sync.Mutex
+	wakePrompts := map[string][]string{} // convID -> []string
 
 	workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
-		v, _ := wakePrompts.LoadOrStore(env.actorID, &[]string{})
-		list := v.(*[]string)
-		*list = append(*list, snap.prompt)
+		wakeMu.Lock()
+		wakePrompts[env.actorID] = append(wakePrompts[env.actorID], snap.prompt)
+		wakeMu.Unlock()
 		finishWorkerMsg(env, snap, "", "")
 	}
 	h := newSwarmTestHarness(t, workDir, workerFn)
@@ -418,11 +419,9 @@ func TestSwarmCase1_StopHookBothOrderings(t *testing.T) {
 	}
 	seq3 := postOut3.Details["seq"].(int)
 	h.waitFor(3*time.Second, "alice woken by post #3", func() bool {
-		v, ok := wakePrompts.Load(aliceConv)
-		if !ok {
-			return false
-		}
-		for _, p := range *(v.(*[]string)) {
+		wakeMu.Lock()
+		defer wakeMu.Unlock()
+		for _, p := range wakePrompts[aliceConv] {
 			if strings.Contains(p, fmt.Sprintf("[swarm] new board message #%d", seq3)) {
 				return true
 			}

@@ -154,13 +154,28 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 	if act.store != nil {
 		rootDir = act.store.rootDir()
 	}
+	inbox, done, epoch := act.inbox, act.done, act.epoch
+	emitFn := act.emit
+	if inbox != nil {
+		// Actor-backed workers must never invoke act.emit off-actor:
+		// a.emit mutates actor-owned transcript state. Funnel through inbox
+		// as workerEmitMsg so gen/orphan fencing and transcript sequencing
+		// happen strictly on the actor goroutine.
+		emitFn = func(ev any) {
+			select {
+			case inbox <- Envelope{Payload: workerEmitMsg{gen: gen, event: ev}, Epoch: epoch}:
+			case <-done:
+			}
+		}
+	}
+	cfgRef, store := act.cfgRef(), act.store
 	env := workerEnv{
-		cfg: act.cfgRef(), store: act.store, emit: act.emit, inbox: act.inbox,
+		cfg: cfgRef, store: store, emit: emitFn, inbox: inbox,
 		actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup,
 		rootDir:  rootDir,
-		done:     act.done,
-		hostID:   func() string { return act.cfgRef().load().HostID },
-		brainDir: func(sid string) string { return act.store.ensureBrainDir(sid) },
+		done:     done,
+		hostID:   func() string { return cfgRef.load().HostID },
+		brainDir: func(sid string) string { return store.ensureBrainDir(sid) },
 	}
 	return snap, env
 }

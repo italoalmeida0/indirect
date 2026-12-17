@@ -429,12 +429,23 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 		// Pre-loop single-threaded: the actor isn't running yet, so
 		// reading act.* here races nothing. The goroutine captures only
 		// values (env/snap); runTurnWorker never touches the actor.
+		inbox, done, gen, epoch := act.inbox, act.done, snap.gen, snap.epoch
+		emitFn := act.emit
+		if inbox != nil {
+			emitFn = func(ev any) {
+				select {
+				case inbox <- Envelope{Payload: workerEmitMsg{gen: gen, event: ev}, Epoch: epoch}:
+				case <-done:
+				}
+			}
+		}
+		cfgRef, store := act.cfgRef(), act.store
 		env := workerEnv{
-			cfg: act.cfgRef(), store: act.store, emit: act.emit, inbox: act.inbox,
+			cfg: cfgRef, store: store, emit: emitFn, inbox: inbox,
 			actorID: act.id, bg: act.bg, subagents: act.subagents, plugins: act.plugins, mcpSup: act.mcpSup,
-			done:     act.done,
-			hostID:   func() string { return act.cfgRef().load().HostID },
-			brainDir: func(sid string) string { return act.store.ensureBrainDir(sid) },
+			done:     done,
+			hostID:   func() string { return cfgRef.load().HostID },
+			brainDir: func(sid string) string { return store.ensureBrainDir(sid) },
 		}
 		go func() {
 			defer close(workerDone)
@@ -793,6 +804,13 @@ func (s *sessionSupervisor) shutdownAll() {
 			}
 			select {
 			case ent.handle.control <- shutdownMsg{}:
+			case <-ent.handle.done:
+				return
+			case <-time.After(5 * time.Second):
+				return
+			}
+			select {
+			case <-ent.handle.done:
 			case <-time.After(5 * time.Second):
 			}
 		}(id)
