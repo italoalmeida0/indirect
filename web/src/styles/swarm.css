@@ -389,4 +389,21 @@
     min-height: 28px;
     background: transparent;
   }
+
+  .rc-lightbox-compare-hover {
+    position: relative;
+    max-width: 4.5rem;
+    padding-inline: 0.375rem;
+    margin-right: 0.375rem;
+    border-width: 1px;
+    opacity: 1;
+    overflow: visible;
+    pointer-events: auto;
+  }
+
+  .rc-lightbox-compare-hover::after {
+    content: "";
+    position: absolute;
+    inset: -10px -6px;
+  }
 }

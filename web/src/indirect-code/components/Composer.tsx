@@ -80,11 +80,11 @@ export function Composer() {
         !s.draftMode() &&
         (q.passiveItems?.(s.activeSessionId())?.length ?? 0) > 0,
     );
-  // Minimized: the restore bar is the last thing on screen, so the wrapper
-  // needs its own bottom breathing room (nothing below it to add any).
+  // Minimized or killed child (no footer below): the banner/restore bar is the
+  // last thing on screen, so the wrapper needs its own bottom breathing room.
   const wrapperClass = () => s.draftMode()
     ? "rc-draft flex-1 min-h-0 overflow-y-auto flex flex-col px-4 sm:px-6 lg:px-8 py-10"
-    : `rc-safe-bottom shrink-0 overflow-visible px-4 sm:px-6 lg:px-8 pt-2 bg-background relative z-20${collapsed() ? " pb-2" : ""}`;
+    : `rc-safe-bottom shrink-0 overflow-visible px-4 sm:px-6 lg:px-8 pt-2 bg-background relative z-20${collapsed() || isKilledChild() ? " pb-3" : ""}`;
   return (
 <>
 

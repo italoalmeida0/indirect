@@ -31,7 +31,7 @@ function readSavedSwarmWidth(): number {
     }
   } catch {}
   if (typeof window !== "undefined" && Number.isFinite(window.innerWidth)) {
-    return Math.round(Math.min(MAX_PANE_WIDTH, Math.max(MIN_PANE_WIDTH, window.innerWidth * 0.44)));
+    return Math.round(Math.min(DEFAULT_PANE_WIDTH, Math.max(MIN_PANE_WIDTH, window.innerWidth * 0.36)));
   }
   return DEFAULT_PANE_WIDTH;
 }
@@ -264,7 +264,7 @@ function SwarmWorkerPreview(props: {
 /**
  * Native 4-Tab Swarm Orchestrator Panel (Overview · Board · Members · Graph).
  *
- * - Desktop (`>= 1024px`): docked resizable split pane (`w-[clamp(25rem,44vw,44rem)]`,
+ * - Desktop (`>= 1024px`): docked resizable split pane (default `36vw` capped at `520px`,
  *   auto-collapses left sidebar `< 1280px` so Chat + Composer stay `>= 420px`, NEVER `<Drawer>`!).
  * - Tablet / Mobile (`< 1024px`, including `390px`): `<Drawer side="right">` with zero `data-usal`.
  */

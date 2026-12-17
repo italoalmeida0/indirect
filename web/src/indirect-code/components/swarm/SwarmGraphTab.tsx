@@ -3,7 +3,7 @@ import { Icon as Iconify } from "../../../components/icon";
 import { Badge } from "../../../ds/components/controls";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
-import { SwarmCtx } from "../../ctx";
+import { SessionCtx, SwarmCtx } from "../../ctx";
 import {
   buildGraphSnapshotAtSeq,
   flatTopHexPoints,
@@ -146,9 +146,25 @@ function wrapHexTitle(title: string, maxPerLine = 13): [string, string?] {
 
 export function SwarmGraphTab() {
   const swarm = useContext(SwarmCtx);
+  const session = useContext(SessionCtx);
   if (!swarm) return null;
 
   const snap = () => swarm.activeSwarm();
+
+  const memberConvIdByLower = createMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of snap()?.members ?? []) {
+      if (m.conversationId) map.set(m.name.toLowerCase(), m.conversationId);
+    }
+    return map;
+  });
+
+  const isViewingMember = (memberName: string): boolean => {
+    const activeId = session?.activeSessionId?.();
+    if (!activeId) return false;
+    const cid = memberConvIdByLower().get(memberName.toLowerCase());
+    return Boolean(cid && cid === activeId);
+  };
 
   const [mode, setMode] = createSignal<GraphMode>("hive");
   const [zoom, setZoom] = createSignal(1);
@@ -929,15 +945,30 @@ export function SwarmGraphTab() {
                         )}
                       </Show>
                       <Show when={node().role !== "coordinator"}>
-                        <button
-                          type="button"
-                          ref={press}
-                          onClick={() => swarm.inspectMember(node().name)}
-                          class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+                        <Show
+                          when={!isViewingMember(node().name)}
+                          fallback={
+                            <span
+                              data-graph-mention-viewing={node().name}
+                              data-rc-tip="Already open in main view"
+                              class="inline-flex h-6 items-center gap-1 rounded-lg border border-accent/30 bg-accent-subtle px-2 text-2xs font-medium text-accent shrink-0 select-none"
+                            >
+                              <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                              <span>Viewing</span>
+                            </span>
+                          }
                         >
-                          <Iconify icon="lucide:eye" size={11} class="shrink-0" />
-                          <span class="ui-button-label">Preview</span>
-                        </button>
+                          <button
+                            type="button"
+                            ref={press}
+                            data-graph-mention-preview={node().name}
+                            onClick={() => swarm.inspectMember(node().name)}
+                            class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+                          >
+                            <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                            <span class="ui-button-label">Preview</span>
+                          </button>
+                        </Show>
                       </Show>
                     </div>
                   </div>
@@ -988,20 +1019,40 @@ export function SwarmGraphTab() {
                 <div class="flex flex-wrap gap-1">
                   <For each={cell().workers}>
                     {(w) => (
-                      <button
-                        type="button"
-                        ref={press}
-                        data-rc-tip={`Preview ${w.name}`}
-                        onClick={() => swarm.inspectMember(w.name)}
-                        class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg hover:bg-surface-muted transition-colors cursor-pointer"
+                      <Show
+                        when={!isViewingMember(w.name)}
+                        fallback={
+                          <span
+                            data-graph-hive-viewing={w.name}
+                            data-rc-tip="Already open in main view"
+                            class="inline-flex items-center gap-1 rounded-inner border border-accent/35 bg-accent-subtle/60 px-1.5 py-0.5 text-2xs text-fg select-none cursor-default"
+                          >
+                            <span
+                              class="h-1.5 w-1.5 rounded-full shrink-0"
+                              style={{ background: `var(${w.toneVar})` }}
+                              aria-hidden="true"
+                            />
+                            <span class="font-medium text-fg">{w.name}</span>
+                            <span class="text-accent font-medium">Viewing</span>
+                          </span>
+                        }
                       >
-                        <span
-                          class="h-1.5 w-1.5 rounded-full shrink-0"
-                          style={{ background: `var(${w.toneVar})` }}
-                          aria-hidden="true"
-                        />
-                        <span>{w.name}</span>
-                      </button>
+                        <button
+                          type="button"
+                          ref={press}
+                          data-graph-hive-worker={w.name}
+                          data-rc-tip={`Preview ${w.name}`}
+                          onClick={() => swarm.inspectMember(w.name)}
+                          class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg hover:bg-surface-muted transition-colors cursor-pointer"
+                        >
+                          <span
+                            class="h-1.5 w-1.5 rounded-full shrink-0"
+                            style={{ background: `var(${w.toneVar})` }}
+                            aria-hidden="true"
+                          />
+                          <span>{w.name}</span>
+                        </button>
+                      </Show>
                     )}
                   </For>
                 </div>

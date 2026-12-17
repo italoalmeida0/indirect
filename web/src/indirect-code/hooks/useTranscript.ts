@@ -47,7 +47,7 @@ import { createAttachmentDraft } from "./useAttachmentDraft";
 import { createMentions } from "./useMentions";
 import type { StoredAttachment, TodoItem, TurnActivity } from "../viewTypes";
 
-export function normalizePendingApproval(raw: any): PendingApproval | null {
+export function normalizePendingApproval(raw: any, sessionMeta?: any): PendingApproval | null {
   if (!raw || typeof raw !== "object") return null;
   const callId = String(raw.callId ?? raw.call_id ?? "").trim();
   const tool = String(raw.tool ?? "").trim();
@@ -83,29 +83,50 @@ export function normalizePendingApproval(raw: any): PendingApproval | null {
     normalizePermissionRule(raw.alternateRule ?? raw.alternate_rule) ?? undefined;
   const rawAllowSession = raw.canAllowSession ?? raw.can_allow_session;
   const rawAllowAlways = raw.canAllowAlways ?? raw.can_allow_always;
-  const sessionId =
-    typeof (raw.sessionId ?? raw.session_id) === "string" && String(raw.sessionId ?? raw.session_id).trim()
-      ? String(raw.sessionId ?? raw.session_id).trim()
-      : undefined;
-  const parentSessionId =
-    typeof (raw.parentSessionId ?? raw.parent_session_id) === "string" && String(raw.parentSessionId ?? raw.parent_session_id).trim()
-      ? String(raw.parentSessionId ?? raw.parent_session_id).trim()
-      : undefined;
-  const rootSessionId =
-    typeof (raw.rootSessionId ?? raw.root_session_id) === "string" && String(raw.rootSessionId ?? raw.root_session_id).trim()
-      ? String(raw.rootSessionId ?? raw.root_session_id).trim()
-      : undefined;
-  const agentName =
-    typeof (raw.agentName ?? raw.agent_name) === "string" && String(raw.agentName ?? raw.agent_name).trim()
-      ? String(raw.agentName ?? raw.agent_name).trim()
-      : undefined;
-  const agentRole =
-    typeof (raw.agentRole ?? raw.agent_role) === "string" && String(raw.agentRole ?? raw.agent_role).trim()
-      ? String(raw.agentRole ?? raw.agent_role).trim()
-      : undefined;
+  const isChildMeta =
+    sessionMeta &&
+    typeof sessionMeta === "object" &&
+    (sessionMeta.kind === "subagent" || sessionMeta.kind === "swarm_worker");
+  const strField = (...vals: unknown[]): string | undefined => {
+    for (const v of vals) {
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return undefined;
+  };
+  const sessionId = strField(
+    raw.sessionId,
+    raw.session_id,
+    isChildMeta ? sessionMeta.id : undefined,
+  );
+  const parentSessionId = strField(
+    raw.parentSessionId,
+    raw.parent_session_id,
+    isChildMeta ? (sessionMeta.parentSessionId ?? sessionMeta.parent_session_id) : undefined,
+  );
+  const rootSessionId = strField(
+    raw.rootSessionId,
+    raw.root_session_id,
+    isChildMeta ? (sessionMeta.rootSessionId ?? sessionMeta.root_session_id) : undefined,
+  );
+  const agentName = strField(
+    raw.agentName,
+    raw.agent_name,
+    isChildMeta ? (sessionMeta.agentName ?? sessionMeta.agent_name ?? sessionMeta.title) : undefined,
+  );
+  const agentRole = strField(
+    raw.agentRole,
+    raw.agent_role,
+    isChildMeta ? (sessionMeta.agentRole ?? sessionMeta.agent_role) : undefined,
+  );
   const rawSource = String(raw.source ?? "").trim().toLowerCase();
   const source: "subagent" | "swarm" | undefined =
-    rawSource === "subagent" || rawSource === "swarm" ? rawSource : undefined;
+    rawSource === "subagent" || rawSource === "swarm"
+      ? rawSource
+      : isChildMeta
+        ? sessionMeta.kind === "swarm_worker"
+          ? "swarm"
+          : "subagent"
+        : undefined;
   return {
     callId,
     tool,
@@ -136,6 +157,7 @@ export function createTranscript(opts: {
   send: (payload: DaemonCommand) => void;
   isOpen: () => boolean;
   getSessionId: () => string;
+  isChildView?: () => boolean;
   getHostId: () => string;
   getProjectId?: () => string;
   getOptions?: () => WireSessionOptions;
@@ -1334,7 +1356,7 @@ export function createTranscript(opts: {
     // snapshots): strip it at ingestion so it never renders in a body.
     setToolProgress(Object.fromEntries(Object.entries(r.toolProgress || {}).map(([k, v]) => [k, stripToolEnvelopeDetailed(String(v)).body])));
     setToolStarts(r.toolStarts || {});
-    setPendingApproval(normalizePendingApproval(r.pendingApproval));
+    setPendingApproval(normalizePendingApproval(r.pendingApproval, r));
     if (r.thinkingStartedAt && r.status === "running") startThinkingTimer(r.thinkingStartedAt);
     else stopThinkingTimer();
     if (r.usage) applyUsage(sid, r.usage, null);
@@ -1492,7 +1514,7 @@ export function createTranscript(opts: {
   function forkMessage(block: RenderBlock) {
     const sid = opts.getSessionId();
     const host = opts.getHostId();
-    if (!sid || !opts.isOpen() || forking()) return;
+    if (!sid || !opts.isOpen() || forking() || opts.isChildView?.()) return;
     const last = block.kind === "series" ? block.extras.at(-1) || block.msg : block.msg;
     if (last.srcIdx == null) return;
     forkRequestId = crypto.randomUUID();
@@ -1541,14 +1563,25 @@ export function createTranscript(opts: {
     if (!userMsg) return;
     const userText = userMsg ? messageText(userMsg) : "";
 
-    const choice = await opts.showChoice({
-      title: "Regenerate response?",
-      message: "Regenerating here replaces this reply and anything after it. Forking keeps this conversation intact and regenerates in a new copy.",
-      options: [
-        { id: "fork", label: "Fork & regenerate", hint: "Keep this conversation and retry in a copy", primary: true },
-        { id: "resend", label: "Discard & regenerate", hint: "Replace replies from this point onward" },
-      ],
-    });
+    const isChild = Boolean(opts.isChildView?.());
+    const choice = await opts.showChoice(
+      isChild
+        ? {
+            title: "Regenerate response?",
+            message: "Regenerating here replaces this reply and anything after it.",
+            options: [
+              { id: "resend", label: "Discard & regenerate", hint: "Replace replies from this point onward", primary: true },
+            ],
+          }
+        : {
+            title: "Regenerate response?",
+            message: "Regenerating here replaces this reply and anything after it. Forking keeps this conversation intact and regenerates in a new copy.",
+            options: [
+              { id: "fork", label: "Fork & regenerate", hint: "Keep this conversation and retry in a copy", primary: true },
+              { id: "resend", label: "Discard & regenerate", hint: "Replace replies from this point onward" },
+            ],
+          },
+    );
     if (!choice || opts.getHostId() !== host || opts.getSessionId() !== sid || !opts.isOpen() || sessionStatus() === "running") return;
     const turnWire = resolveTurnWireOptions(getAccessOrOptions);
     if (choice === "fork") {
@@ -1822,14 +1855,25 @@ export function createTranscript(opts: {
     let attachmentIds: string[] | undefined;
     try {
     if (regen) {
-      const choice = await opts.showChoice({
-        title: "Resend edited message?",
-        message: "Resending here replaces replies after this message. Forking keeps this conversation intact and resends in a new copy.",
-        options: [
-          { id: "fork", label: "Fork & resend", hint: "Keep this conversation and resend in a copy", primary: true },
-          { id: "resend", label: "Discard & resend", hint: "Replace replies after this message" },
-        ],
-      });
+      const isChild = Boolean(opts.isChildView?.());
+      const choice = await opts.showChoice(
+        isChild
+          ? {
+              title: "Resend edited message?",
+              message: "Resending here replaces replies after this message.",
+              options: [
+                { id: "resend", label: "Discard & resend", hint: "Replace replies after this message", primary: true },
+              ],
+            }
+          : {
+              title: "Resend edited message?",
+              message: "Resending here replaces replies after this message. Forking keeps this conversation intact and resends in a new copy.",
+              options: [
+                { id: "fork", label: "Fork & resend", hint: "Keep this conversation and resend in a copy", primary: true },
+                { id: "resend", label: "Discard & resend", hint: "Replace replies after this message" },
+              ],
+            },
+      );
       if (!choice || editFingerprint() !== initialEditFingerprint || opts.getHostId() !== host || opts.getSessionId() !== sid || editSource !== source || editingMsgIdx() !== idx || !opts.isOpen() || sessionStatus() === "running") return;
       attachmentIds = [...editingAttachments().map((a) => a.id), ...await Promise.all(editAttachments.pendingAttachments().map((a) => editAttachments.uploadOneAttachment(sid, a)))];
       if (editFingerprint() !== initialEditFingerprint || opts.getHostId() !== host || opts.getSessionId() !== sid || editSource !== source || editingMsgIdx() !== idx || !opts.isOpen() || sessionStatus() === "running") return;

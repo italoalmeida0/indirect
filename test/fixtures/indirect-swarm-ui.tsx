@@ -262,6 +262,7 @@ function FixtureApp() {
   const [isMobile, setIsMobile] = createSignal(window.innerWidth < 768);
   const [historyView, setHistoryView] = createSignal(false);
   const [pluginsView, setPluginsView] = createSignal(false);
+  const [composerCollapsed, setComposerCollapsed] = createSignal(false);
   const [toasts, setToasts] = createSignal<string[]>([]);
   const toast = (msg: string) => setToasts((prev) => [...prev, msg]);
 
@@ -924,6 +925,7 @@ function FixtureApp() {
     send,
     isOpen: () => true,
     getSessionId: activeSessionId,
+    isChildView: () => isChildView(),
     getHostId: () => hostId,
     getProjectId: () => "proj-1",
     toast,
@@ -1123,6 +1125,8 @@ function FixtureApp() {
     openChildSession,
     returnToParentSession,
     setModeMenuOpen: options.setModeMenuOpen,
+    composerCollapsed,
+    setComposerCollapsed,
   };
 
   const activeModelName = createMemo(
@@ -1267,9 +1271,9 @@ function FixtureApp() {
     convWidth: () => "default",
     setConvWidth: () => {},
     convWidthClass: () => "max-w-3xl",
-    composerCollapsed: () => false,
-    setComposerCollapsed: () => {},
-    toggleComposerCollapsed: () => {},
+    composerCollapsed,
+    setComposerCollapsed,
+    toggleComposerCollapsed: () => setComposerCollapsed((v) => !v),
     effortMenuOpen: () => false,
     setEffortMenuOpen: () => {},
     modelMenuOpen: () => false,

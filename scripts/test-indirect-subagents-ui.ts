@@ -68,6 +68,28 @@ try {
     assert.equal(await page.locator('[data-session-id="swarm-w1"]').count(), 0);
     assert.equal(await page.locator('[data-session-subagents="sess-parent"]').innerText(), "2");
 
+    // Background (non-active) sidebar session MUST immediately reflect live WS subagent updates!
+    await page.evaluate(() => {
+      (window as any).__subagentsFixture.pushSubagentUpdate(
+        {
+          sessionId: "sub-bg-1",
+          parentSessionId: "sess-bg",
+          rootSessionId: "sess-bg",
+          role: "BG Runner",
+          agent: "explore",
+          status: "running",
+          startedAt: Date.now() - 2000,
+          updatedAt: Date.now(),
+        },
+        "sess-bg",
+      );
+    });
+    assert.equal(
+      await page.locator('[data-session-subagents="sess-bg"]').innerText(),
+      "1",
+      "Background sidebar row must update immediately from live subagent WS events",
+    );
+
     // Header pill reflects 2 running + warning dot and opens FloatMenu switcher
     const headerPill = page.locator("[data-subagents-header-pill]");
     assert((await headerPill.innerText()).includes("2"));
@@ -302,6 +324,30 @@ try {
       assert.equal(overflow, false, `unexpected horizontal overflow in child view (${theme}) at 1440px`);
     }
 
+    // Killed subagent with composerCollapsed=true MUST NOT show "Composer minimized" above read-only banner
+    // AND killed banner MUST have >= 10px bottom breathing room!
+    await page.evaluate(() => {
+      const f = (window as any).__subagentsFixture;
+      f.setComposerCollapsed(true);
+      f.openChildSession("sub-killed");
+    });
+    await page.locator("[data-killed-worker-banner]").waitFor();
+    assert((await page.locator("[data-killed-worker-banner]").innerText()).includes("This subagent was killed"));
+    assert.equal(
+      await page.locator("text=Composer minimized").count(),
+      0,
+      "StatusBanners must suppress 'Composer minimized' on killed subagent",
+    );
+    const killedSubGap = await page.evaluate(() => {
+      const banner = document.querySelector<HTMLElement>("[data-killed-worker-banner]");
+      if (!banner) return -1;
+      return window.innerHeight - banner.getBoundingClientRect().bottom;
+    });
+    assert(killedSubGap >= 10, `expected bottom breathing room (>= 10px) below killed subagent banner, got ${killedSubGap}px`);
+    await page.evaluate(() => {
+      (window as any).__subagentsFixture.setComposerCollapsed(false);
+    });
+
     assert.deepEqual(consoleErrors, [], `console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join("; ")}`);
     await page.close();
@@ -367,6 +413,43 @@ try {
       "Fork action must stay hidden in mobile child view",
     );
 
+    // On 390px mobile: running share-worktree subagent shows Stop and hides Kill;
+    // once finished, Kill MUST become visible so mobile users can clean up the isolated workspace!
+    const mobileActionsRunning = await page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>(".rc-child-header-actions");
+      const btns = Array.from(box?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+      const visibleLabels = btns
+        .filter((b) => getComputedStyle(b).display !== "none" && b.getBoundingClientRect().width > 0)
+        .map((b) => b.innerText.trim());
+      return visibleLabels;
+    });
+    assert(mobileActionsRunning.includes("Stop"), `expected Stop visible on mobile running subagent, got ${JSON.stringify(mobileActionsRunning)}`);
+    assert(!mobileActionsRunning.includes("Kill"), `expected Kill hidden while Stop is shown on mobile, got ${JSON.stringify(mobileActionsRunning)}`);
+
+    await page.evaluate(() => {
+      (window as any).__subagentsFixture.pushSubagentFinished({
+        sessionId: "sub-auth",
+        parentSessionId: "sess-parent",
+        rootSessionId: "sess-parent",
+        role: "Auth Auditor",
+        agent: "explore",
+        model: "claude-sonnet-4-6",
+        workspaceMode: "share",
+        workspacePath: "/cache/ic-sw/ab12/auth-auditor",
+        status: "done",
+        startedAt: Date.now() - 20_000,
+        updatedAt: Date.now(),
+        finishedAt: Date.now(),
+      });
+    });
+    await page.waitForFunction(() => {
+      const box = document.querySelector<HTMLElement>(".rc-child-header-actions");
+      const btns = Array.from(box?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+      return btns.some(
+        (b) => b.innerText.trim() === "Kill" && getComputedStyle(b).display !== "none" && b.getBoundingClientRect().width > 0,
+      );
+    });
+
     const mobileChildOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
     );
@@ -374,7 +457,8 @@ try {
 
     // Back breadcrumb returns cleanly to parent on mobile and unsubscribes
     await page.locator("[data-child-back-to-parent]").click();
-    await page.locator('[data-tool-subagent="invoke"][data-subagent-id="sub-auth"]').waitFor();
+    await page.locator('[data-tool-subagent="invoke"][data-subagent-id="sub-mig"]').waitFor();
+    assert.equal(await page.locator("[data-child-back-to-parent]").count(), 0);
     const mobileUnsub = await page.evaluate(() =>
       ((window as any).__sent as any[]).some((c) => c.type === "unsubscribe_session" && c.sessionId === "sub-auth"),
     );

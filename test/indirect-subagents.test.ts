@@ -42,6 +42,7 @@ let clientMod: {
   normalizeSubagentInfo: typeof import("../web/src/indirect-code/hooks/useSubagents").normalizeSubagentInfo;
   createChildInspector: typeof import("../web/src/indirect-code/hooks/useChildInspector").createChildInspector;
   createTranscript: typeof import("../web/src/indirect-code/hooks/useTranscript").createTranscript;
+  normalizePendingApproval: typeof import("../web/src/indirect-code/hooks/useTranscript").normalizePendingApproval;
   createSessionOptions: typeof import("../web/src/indirect-code/hooks/useSessionOptions").createSessionOptions;
 };
 
@@ -71,7 +72,7 @@ beforeAll(async () => {
               export { createRoot, createSignal } from "solid-js";
               export { createSubagents, normalizeSubagentInfo } from "./hooks/useSubagents";
               export { createChildInspector } from "./hooks/useChildInspector";
-              export { createTranscript } from "./hooks/useTranscript";
+              export { createTranscript, normalizePendingApproval } from "./hooks/useTranscript";
               export { createSessionOptions } from "./hooks/useSessionOptions";
             `,
             loader: "ts",
@@ -1199,15 +1200,302 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
     const composerSrc = readWeb("web/src/indirect-code/components/Composer.tsx");
     expect(composerSrc).toContain("isKilledSubagent");
     expect(composerSrc).toContain("This subagent was killed — transcript is read-only");
+    expect(composerSrc).toContain('${collapsed() || isKilledChild() ? " pb-3" : ""}');
+
+    const bannersSrc = readWeb("web/src/indirect-code/components/composer/StatusBanners.tsx");
+    expect(bannersSrc).toContain("subagentKilled");
+    expect(bannersSrc).toContain("useIsKilledChild");
+    expect(bannersSrc).toContain("workspaceBlocked: s.workspaceBlocked() || isKilledChild()");
 
     const queueSrc = readWeb("web/src/indirect-code/components/QueueCard.tsx");
     expect(queueSrc).toContain("useIsKilledChild");
     expect(queueSrc).toContain("readOnly={isKilledChild()}");
+
+    const sidebarSrc = readWeb("web/src/indirect-code/components/WorkspaceSidebar.tsx");
+    expect(sidebarSrc).toContain("liveSubagentCount:");
+    expect(sidebarSrc).not.toContain("if (sess.id !== rootSid) return undefined;");
 
     const pageSrc = readWeb("web/src/indirect-code/IndirectCodePage.tsx");
     expect(pageSrc).toContain("childInspector.resubscribe();");
     expect(pageSrc).toContain('[seededProfile]: { priority: 0, active: true, usable: "inherit" }');
     expect(pageSrc).toContain("swarm.swarmOf(id)");
     expect(pageSrc).toContain('isChild() ? "hidden sm:flex" : "flex"');
+    expect(pageSrc).toContain('childSubRunning() ? "hidden sm:inline-flex" : "inline-flex"');
+    expect(pageSrc).toContain("isChildView: () => isChildView()");
+    expect(pageSrc).toContain("if (transcript.forkAckMatches(msg))");
+    expect(pageSrc).toContain("const subHandled = subagents.noteApprovalResolved(msg.sessionId, msg.callId, msg.error);");
+    expect(pageSrc).toContain("transcript.noteApprovalResolved(msg.sessionId, msg.callId, subHandled ? undefined : msg.error);");
+  });
+
+  const withMockBrowserGlobals = async <T,>(fn: () => T | Promise<T>): Promise<T> => {
+    const prevRaf = (globalThis as any).requestAnimationFrame;
+    const prevCancelRaf = (globalThis as any).cancelAnimationFrame;
+    const prevDoc = (globalThis as any).document;
+    (globalThis as any).requestAnimationFrame = () => 1;
+    (globalThis as any).cancelAnimationFrame = () => {};
+    if (prevDoc === undefined) {
+      (globalThis as any).document = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        visibilityState: "visible",
+      };
+    }
+    try {
+      return await fn();
+    } finally {
+      if (prevRaf === undefined) delete (globalThis as any).requestAnimationFrame;
+      else (globalThis as any).requestAnimationFrame = prevRaf;
+      if (prevCancelRaf === undefined) delete (globalThis as any).cancelAnimationFrame;
+      else (globalThis as any).cancelAnimationFrame = prevCancelRaf;
+      if (prevDoc === undefined) delete (globalThis as any).document;
+      else (globalThis as any).document = prevDoc;
+    }
+  };
+
+  test("createTranscript omits fork choice on live child edit/regenerate and resets forking on error", async () => {
+    await withMockBrowserGlobals(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          clientMod.createRoot((dispose) => {
+            void (async () => {
+              try {
+                const sent: DaemonCommand[] = [];
+                const choiceCalls: { title: string; options: { id: string; label: string; primary?: boolean }[] }[] = [];
+                let nextChoice: string | null = "resend";
+                const [isChild, setIsChild] = clientMod.createSignal(true);
+                const [sid, setSid] = clientMod.createSignal("sub-live-1");
+
+                const tr = clientMod.createTranscript({
+                  send: (p) => sent.push(p),
+                  isOpen: () => true,
+                  getSessionId: sid,
+                  isChildView: isChild,
+                  getHostId: () => "host-1",
+                  toast: () => {},
+                  showChoice: async (o) => {
+                    choiceCalls.push({ title: o.title, options: o.options });
+                    return nextChoice;
+                  },
+                  onTurnIdle: () => {},
+                  onUsageContext: () => {},
+                });
+
+                tr.applySnapshot("sub-live-1", {
+                  id: "sub-live-1",
+                  status: "idle",
+                  kind: "subagent",
+                  parentSessionId: "parent-1",
+                  rootSessionId: "parent-1",
+                  messages: [
+                    { id: "m0", role: "user", turnIndex: 1, content: [{ type: "text", text: "Initial task" }] },
+                    { id: "m1", role: "assistant", turnIndex: 1, content: [{ type: "text", text: "Initial reply" }] },
+                  ],
+                });
+
+                // Regenerate on live child: MUST omit "fork", make "Discard & regenerate" primary, and send discard_and_resend
+                await tr.regenerateMsg(1, () => "claude-sonnet-4-6");
+                expect(choiceCalls).toHaveLength(1);
+                expect(choiceCalls[0]!.options.map((o) => o.id)).toEqual(["resend"]);
+                expect(choiceCalls[0]!.options[0]!.primary).toBe(true);
+                expect(choiceCalls[0]!.options[0]!.label).toBe("Discard & regenerate");
+                expect(sent.some((c) => c.type === "discard_and_resend" && c.sessionId === "sub-live-1")).toBe(true);
+                expect(sent.some((c) => c.type === "fork_and_resend" || c.type === "fork_session")).toBe(false);
+
+                // Reset status to idle and test Edit on live child
+                tr.setSessionStatus("idle");
+                sent.length = 0;
+                const userMsg = tr.messages()[0]!;
+                tr.startEditMsg(0, userMsg);
+                tr.updateEditingMsgText("Updated task");
+                await tr.saveEditMsg(0, userMsg, () => "claude-sonnet-4-6");
+                expect(choiceCalls).toHaveLength(2);
+                expect(choiceCalls[1]!.options.map((o) => o.id)).toEqual(["resend"]);
+                expect(choiceCalls[1]!.options[0]!.primary).toBe(true);
+                expect(choiceCalls[1]!.options[0]!.label).toBe("Discard & resend");
+                expect(sent.some((c) => c.type === "discard_and_resend" && c.sessionId === "sub-live-1")).toBe(true);
+                expect(sent.some((c) => c.type === "fork_session")).toBe(false);
+
+                // Direct forkMessage on child view is a no-op
+                sent.length = 0;
+                tr.setSessionStatus("idle");
+                tr.forkMessage({ kind: "msg", id: "b1", msg: tr.messages()[1]! } as any);
+                expect(sent).toHaveLength(0);
+                expect(tr.forking()).toBe(false);
+
+                // Main session still offers "fork" as primary AND clearForkRequest + setForking(false) recovers from error
+                setIsChild(false);
+                setSid("parent-1");
+                tr.applySnapshot("parent-1", {
+                  id: "parent-1",
+                  status: "idle",
+                  kind: "main",
+                  messages: [
+                    { id: "pm0", role: "user", turnIndex: 1, content: [{ type: "text", text: "Parent task" }] },
+                    { id: "pm1", role: "assistant", turnIndex: 1, content: [{ type: "text", text: "Parent reply" }] },
+                  ],
+                });
+                nextChoice = "fork";
+                await tr.regenerateMsg(1, () => "claude-sonnet-4-6");
+                expect(choiceCalls).toHaveLength(3);
+                expect(choiceCalls[2]!.options.map((o) => o.id)).toEqual(["fork", "resend"]);
+                expect(choiceCalls[2]!.options[0]!.primary).toBe(true);
+                expect(tr.forking()).toBe(true);
+                const forkReqId = tr.forkRequestId();
+                expect(forkReqId).toBeTruthy();
+                expect(tr.forkAckMatches({ requestId: forkReqId, sessionId: "parent-1", hostId: "host-1" })).toBe(true);
+                tr.clearForkRequest();
+                tr.setForking(false);
+                expect(tr.forking()).toBe(false);
+                expect(tr.forkAckMatches({ requestId: forkReqId, sessionId: "parent-1", hostId: "host-1" })).toBe(false);
+
+                dispose();
+                resolve();
+              } catch (err) {
+                dispose();
+                reject(err);
+              }
+            })();
+          });
+        }),
+    );
+  });
+
+  test("session_data.pendingApproval defensively inherits child provenance for subagent and swarm_worker", async () => {
+    await withMockBrowserGlobals(() => {
+      clientMod.createRoot((dispose) => {
+        const tr = clientMod.createTranscript({
+          send: () => {},
+          isOpen: () => true,
+          getSessionId: () => "sub-1",
+          getHostId: () => "host-1",
+          toast: () => {},
+          showChoice: async () => null,
+          onTurnIdle: () => {},
+          onUsageContext: () => {},
+        });
+
+        // Bare pendingApproval on subagent snapshot -> inherits all child provenance fields
+        tr.applySnapshot("sub-1", {
+          id: "sub-1",
+          kind: "subagent",
+          parentSessionId: "parent-1",
+          rootSessionId: "parent-1",
+          title: "Auth Auditor",
+          agentRole: "explore",
+          status: "running",
+          messages: [],
+          pendingApproval: {
+            callId: "call-bare-sub",
+            tool: "bash",
+            args: { command: "git status" },
+          },
+        });
+        const subPa = tr.pendingApproval();
+        expect(subPa?.callId).toBe("call-bare-sub");
+        expect(subPa?.sessionId).toBe("sub-1");
+        expect(subPa?.parentSessionId).toBe("parent-1");
+        expect(subPa?.rootSessionId).toBe("parent-1");
+        expect(subPa?.agentName).toBe("Auth Auditor");
+        expect(subPa?.agentRole).toBe("explore");
+        expect(subPa?.source).toBe("subagent");
+
+        // Bare pendingApproval on swarm_worker snapshot -> inherits source: "swarm"
+        const swarmPa = clientMod.normalizePendingApproval(
+          { callId: "call-bare-sw", tool: "write", args: { path: "a.ts" } },
+          {
+            id: "conv-ui-author",
+            kind: "swarm_worker",
+            parentSessionId: "coord-1",
+            rootSessionId: "coord-1",
+            agentName: "ui-author",
+            agentRole: "worker",
+          },
+        );
+        expect(swarmPa?.sessionId).toBe("conv-ui-author");
+        expect(swarmPa?.parentSessionId).toBe("coord-1");
+        expect(swarmPa?.rootSessionId).toBe("coord-1");
+        expect(swarmPa?.agentName).toBe("ui-author");
+        expect(swarmPa?.agentRole).toBe("worker");
+        expect(swarmPa?.source).toBe("swarm");
+
+        // Main session snapshot MUST NOT fabricate child provenance
+        const mainPa = clientMod.normalizePendingApproval(
+          { callId: "call-main", tool: "bash", args: { command: "ls" } },
+          { id: "main-1", kind: "main", title: "Main chat" },
+        );
+        expect(mainPa?.source).toBeUndefined();
+        expect(mainPa?.parentSessionId).toBeUndefined();
+        expect(mainPa?.agentName).toBeUndefined();
+
+        dispose();
+      });
+    });
+  });
+
+  test("approval_resolved deduplicates error toast in full-screen child view while preserving single toast for untracked approvals", async () => {
+    await withMockBrowserGlobals(() => {
+      clientMod.createRoot((dispose) => {
+        const toasts: { message: string; kind?: string }[] = [];
+        const toast = (message: string, kind?: "ok" | "err") => toasts.push({ message, kind });
+
+        const subagents = clientMod.createSubagents({
+          send: () => {},
+          isOpen: () => true,
+          getSessionId: () => "parent-1",
+          toast,
+        });
+        const tr = clientMod.createTranscript({
+          send: () => {},
+          isOpen: () => true,
+          getSessionId: () => "sub-1",
+          getHostId: () => "host-1",
+          toast,
+          showChoice: async () => null,
+          onTurnIdle: () => {},
+          onUsageContext: () => {},
+        });
+
+        const req = {
+          type: "tool_approval_request" as const,
+          sessionId: "sub-1",
+          parentSessionId: "parent-1",
+          rootSessionId: "parent-1",
+          agentName: "Auth Auditor",
+          source: "subagent" as const,
+          callId: "call-err-1",
+          tool: "bash",
+          args: { command: "rm -rf /tmp/x" },
+        };
+        subagents.noteChildApprovalRequest(req);
+        tr.noteApprovalRequest(req);
+        expect(subagents.pendingChildApprovals("parent-1")).toHaveLength(1);
+        expect(tr.pendingApproval()?.callId).toBe("call-err-1");
+
+        // Exact page dispatch: subHandled suppresses duplicate error toast in transcript
+        const subHandled = subagents.noteApprovalResolved("sub-1", "call-err-1", "Could not persist permission rule");
+        expect(subHandled).toBe(true);
+        tr.noteApprovalResolved("sub-1", "call-err-1", subHandled ? undefined : "Could not persist permission rule");
+        expect(toasts).toEqual([{ message: "Could not persist permission rule", kind: "err" }]);
+        expect(subagents.pendingChildApprovals("parent-1")).toHaveLength(0);
+        expect(tr.pendingApproval()).toBeNull();
+
+        // Untracked approval (hydrated only via transcript snapshot) still fires ONE toast
+        toasts.length = 0;
+        tr.noteApprovalRequest({
+          type: "tool_approval_request",
+          sessionId: "sub-1",
+          callId: "call-err-2",
+          tool: "write",
+          args: { path: "foo.ts" },
+        });
+        const subHandled2 = subagents.noteApprovalResolved("sub-1", "call-err-2", "Grant failed");
+        expect(subHandled2).toBe(false);
+        tr.noteApprovalResolved("sub-1", "call-err-2", subHandled2 ? undefined : "Grant failed");
+        expect(toasts).toEqual([{ message: "Grant failed", kind: "err" }]);
+        expect(tr.pendingApproval()).toBeNull();
+
+        dispose();
+      });
+    });
   });
 });
