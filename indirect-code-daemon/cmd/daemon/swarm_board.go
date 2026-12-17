@@ -161,6 +161,7 @@ type swarmWakeOutboxEntry struct {
 	Member     string `json:"member"`
 	TriggerSeq int    `json:"triggerSeq"`
 	Kind       string `json:"kind"` // "board" | "member_error" | "model_switched" | "restart" | "steer"
+	DedupKey   string `json:"dedupKey,omitempty"`
 	Text       string `json:"text,omitempty"`
 	CreatedAt  int64  `json:"createdAt"`
 	Attempts   int    `json:"attempts,omitempty"`
@@ -241,6 +242,25 @@ func swarmPlanPath(rootDir, swarmID string) string {
 		return ""
 	}
 	return filepath.Join(dir, "plan.json")
+}
+
+func swarmScratchDir(rootDir, swarmID string) string {
+	dir := swarmDir(rootDir, swarmID)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "scratch")
+}
+
+func ensureSwarmScratchDir(rootDir, swarmID string) string {
+	dir := swarmScratchDir(rootDir, swarmID)
+	if dir == "" {
+		return ""
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
 }
 
 func swarmNowISO() string {
@@ -466,7 +486,29 @@ func validateAndParseSwarmPlan(raw json.RawMessage) (*SwarmPlan, error) {
 			plan.Threads[i].Tasks = []string{}
 		}
 	}
+	if err := validateSwarmPlanTasks(&plan); err != nil {
+		return nil, err
+	}
 	return &plan, nil
+}
+
+func validateSwarmPlanTasks(plan *SwarmPlan) error {
+	if plan == nil {
+		return errors.New("plan is nil")
+	}
+	for taskName := range plan.Tasks {
+		if strings.EqualFold(strings.TrimSpace(taskName), swarmRoleCoordinator) {
+			return errors.New(`swarm_plan tasks must only name workers, never "coordinator"`)
+		}
+	}
+	for _, th := range plan.Threads {
+		for _, taskName := range th.Tasks {
+			if strings.EqualFold(strings.TrimSpace(taskName), swarmRoleCoordinator) {
+				return errors.New(`swarm_plan tasks must only name workers, never "coordinator"`)
+			}
+		}
+	}
+	return nil
 }
 
 func cloneSwarmBoardMessage(m SwarmBoardMessage) SwarmBoardMessage {

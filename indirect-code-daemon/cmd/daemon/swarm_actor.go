@@ -46,6 +46,7 @@ type swarmActor struct {
 	deferredTimer   *time.Timer
 	deferredTimerCh <-chan time.Time
 	deferredAt      time.Time
+	errWakeSeq      int64
 	closing         bool
 }
 
@@ -847,9 +848,24 @@ func (a *swarmActor) enqueueBoardWakesLocked(post SwarmBoardMessage) {
 	}
 }
 
+func memberErrorDedupKey(w swarmWakeOutboxEntry) string {
+	if key := strings.TrimSpace(w.DedupKey); key != "" {
+		return strings.ToLower(key)
+	}
+	if strings.HasPrefix(w.ID, "err_") {
+		rest := strings.TrimPrefix(w.ID, "err_")
+		if idx := strings.LastIndexByte(rest, '_'); idx > 0 {
+			return strings.ToLower(rest[:idx])
+		}
+		return strings.ToLower(rest)
+	}
+	return ""
+}
+
 // upsertPendingWakeLocked coalesces multiple board wakes for the same member
-// into a single highest-seq board wake so a working member wakes ONCE with
-// the newest seq after finishing its turn.
+// into a single highest-seq board wake, and deduplicates pending member_error
+// wakes for the same (recipient, failing worker) into one fresh consolidated
+// error wake so repeated worker failures before the coordinator wakes never spam.
 func (a *swarmActor) upsertPendingWakeLocked(entry swarmWakeOutboxEntry) {
 	if entry.Kind == "board" {
 		for i := range a.state.PendingWakes {
@@ -859,6 +875,23 @@ func (a *swarmActor) upsertPendingWakeLocked(entry swarmWakeOutboxEntry) {
 					a.state.PendingWakes[i].ID = entry.ID
 				}
 				return
+			}
+		}
+	}
+	if entry.Kind == "member_error" {
+		key := memberErrorDedupKey(entry)
+		if key != "" {
+			for i := range a.state.PendingWakes {
+				cur := &a.state.PendingWakes[i]
+				if cur.Member == entry.Member && cur.Kind == "member_error" && memberErrorDedupKey(*cur) == key {
+					cur.ID = entry.ID
+					cur.TriggerSeq = entry.TriggerSeq
+					cur.DedupKey = key
+					cur.Text = entry.Text
+					cur.CreatedAt = entry.CreatedAt
+					cur.Attempts = 0
+					return
+				}
 			}
 		}
 	}
@@ -1418,6 +1451,22 @@ func (a *swarmActor) onRead(m swarmReadMsg) swarmCmdResult {
 	}
 	if nextCursor > caller.LastReadSeq {
 		caller.LastReadSeq = nextCursor
+		if chFilter == "" || chFilter == "*" {
+			a.dropPendingBoardWakeLocked(caller.Name, caller.LastReadSeq)
+		} else if len(page) > 0 {
+			seenSeq := make(map[int]bool, len(page))
+			for _, p := range page {
+				seenSeq[p.Seq] = true
+			}
+			kept := a.state.PendingWakes[:0]
+			for _, w := range a.state.PendingWakes {
+				if w.Member == caller.Name && w.Kind == "board" && seenSeq[w.TriggerSeq] {
+					continue
+				}
+				kept = append(kept, w)
+			}
+			a.state.PendingWakes = kept
+		}
 		a.persistStateLocked()
 		a.emitRosterUpdateLocked()
 	}
@@ -1592,6 +1641,7 @@ func (a *swarmActor) onTryPark(m swarmTryParkMsg) swarmTryParkOutcome {
 	member.TurnWaitRequested = false
 	member.TurnOwnPostSeq = 0
 	member.LeaseUntil = 0
+	a.dropPendingBoardWakeLocked(member.Name, effectiveSince)
 	if a.parkingLease == nil {
 		a.parkingLease = map[string]swarmParkingGuard{}
 	}
@@ -1609,9 +1659,13 @@ func (a *swarmActor) onPlanUpdate(m swarmPlanUpdateMsg) swarmCmdResult {
 	if caller == nil || caller.Role != swarmRoleCoordinator {
 		return swarmCmdResult{Err: "only the coordinator can update swarm_plan"}
 	}
+	if err := validateSwarmPlanTasks(m.Plan); err != nil {
+		return swarmCmdResult{Err: err.Error()}
+	}
 	if err := saveSwarmPlan(swarmPlanPath(a.rootDir, a.swarmID), m.Plan); err != nil {
 		return swarmCmdResult{Err: err.Error()}
 	}
+	wasFirstPlan := a.plan == nil
 	a.plan = cloneSwarmPlan(m.Plan)
 	a.state.UpdatedAt = time.Now().UnixMilli()
 	a.persistStateLocked()
@@ -1622,7 +1676,16 @@ func (a *swarmActor) onPlanUpdate(m swarmPlanUpdateMsg) swarmCmdResult {
 		"swarmId":   a.state.SwarmID,
 		"plan":      cloneSwarmPlan(a.plan),
 	})
-	raw, _ := json.Marshal(map[string]any{"status": "updated", "plan": a.plan})
+	resp := map[string]any{"status": "updated", "plan": a.plan}
+	if wasFirstPlan {
+		for _, mem := range a.state.Members {
+			if mem != nil && !mem.Killed && mem.Role != swarmRoleCoordinator {
+				resp["note"] = "Overview plan saved. Kickoff is complete — call finish_entire_request NOW with a concise kickoff summary and [Open Swarm Board](swarm:board) on its own line to park at zero tokens while workers execute (this does NOT end the swarm; you will wake automatically when workers report back). Do not keep reading files or duplicating worker work."
+				break
+			}
+		}
+	}
+	raw, _ := json.Marshal(resp)
 	return swarmCmdResult{Text: string(raw), Details: map[string]any{"status": "updated"}}
 }
 
@@ -1978,17 +2041,19 @@ func (a *swarmActor) onMemberTurnFinish(m swarmMemberTurnFinishMsg) {
 			}
 		}
 		mem.LastErrorKind = kind
-		// Notify coordinator on worker failure/429 (template #8).
+		// Notify coordinator on worker failure/429 (coalesced per failing worker).
 		if mem.Role != swarmRoleCoordinator {
+			a.errWakeSeq++
 			notice := fmt.Sprintf(
-				`The subagent Swarm Worker (%s) (%s) with id %q encountered an error and has either stopped or failed to start execution: %s`,
-				mem.Name, mem.Role, mem.ConversationID, mem.LastError,
+				"Swarm worker @%s (role: %s, session: %s) failed with an error and is now waiting: %s\nInspect its transcript with swarm({action:\"transcript\", name:%q}) or recover with swarm({action:\"model\", ...}) / post_message.",
+				mem.Name, mem.Role, mem.ConversationID, mem.LastError, mem.Name,
 			)
 			a.upsertPendingWakeLocked(swarmWakeOutboxEntry{
-				ID:         fmt.Sprintf("err_%s_%d", mem.Name, time.Now().UnixNano()),
+				ID:         fmt.Sprintf("err_%s_%d_%d", mem.Name, a.errWakeSeq, time.Now().UnixNano()),
 				Member:     swarmRoleCoordinator,
 				TriggerSeq: a.headSeqLocked(),
 				Kind:       "member_error",
+				DedupKey:   mem.Name,
 				Text:       notice,
 				CreatedAt:  time.Now().UnixMilli(),
 			})
@@ -2017,6 +2082,7 @@ func (a *swarmActor) onMemberTurnFinish(m swarmMemberTurnFinishMsg) {
 			if mem.LastReadSeq > mem.WaitSince {
 				mem.WaitSince = mem.LastReadSeq
 			}
+			a.dropPendingBoardWakeLocked(mem.Name, mem.WaitSince)
 		}
 	}
 
@@ -2199,6 +2265,13 @@ func (a *swarmActor) screenshotInfoLocked() swarmScreenshotInfo {
 	}
 	if b := st.brainDir(a.state.CoordinatorSessionID); b != "" {
 		addRoot(b)
+	}
+	rootDir := a.rootDir
+	if rootDir == "" && a.sup != nil {
+		rootDir = a.sup.rootDir()
+	}
+	if scratch := swarmScratchDir(rootDir, a.swarmID); scratch != "" {
+		addRoot(scratch)
 	}
 	shots := append([]SwarmScreenshotRef(nil), a.screenshots...)
 	return swarmScreenshotInfo{

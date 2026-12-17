@@ -1340,7 +1340,9 @@ func TestSwarmCase10_QuotaParkAndModelHotSwap(t *testing.T) {
 	h.swarms.OnMemberTurnFinished(coord.ID, coord.ID, 1, true, "", "", "", "")
 	h.waitFor(3*time.Second, "coordinator woken with 429 error notice", func() bool {
 		v, _ := coordNotified.Load().(string)
-		return strings.Contains(v, "Swarm Worker (surgeon)") && strings.Contains(v, "429")
+		return strings.Contains(v, "Swarm worker @surgeon") &&
+			strings.Contains(v, "429") &&
+			strings.Contains(v, `swarm({action:"transcript", name:"surgeon"})`)
 	})
 
 	// 3. Switching to 0% quota model MUST also be refused!
@@ -2051,5 +2053,692 @@ func TestSwarmCase15_WorkerFullScreenInteractModelSkillsAndKilledGuard(t *testin
 	})
 	if errEv == nil || !strings.Contains(strings.ToLower(fmt.Sprint(errEv["message"])), "killed") {
 		t.Fatalf("expected read-only killed worker error, got %+v", errEv)
+	}
+}
+
+// ============================================================================
+// Case 16: swarm_plan rejects "coordinator" in tasks and threads[].tasks
+// ============================================================================
+
+func TestSwarmPlanRejectsCoordinator(t *testing.T) {
+	const wantErr = `swarm_plan tasks must only name workers, never "coordinator"`
+	invalidPayloads := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "lowercase in tasks",
+			raw:  `{"goal":{"title":"Build app"},"tasks":{"coordinator":"Orchestrate","builder":"Build"}}`,
+		},
+		{
+			name: "mixed case with spaces in tasks",
+			raw:  `{"goal":{"title":"Build app"},"tasks":{"  Coordinator ":"Orchestrate"}}`,
+		},
+		{
+			name: "lowercase in threads tasks",
+			raw:  `{"goal":{"title":"Build app"},"tasks":{"builder":"Build"},"threads":[{"id":"t-1","title":"Core","tasks":["coordinator","builder"]}]}`,
+		},
+		{
+			name: "uppercase in threads tasks",
+			raw:  `{"goal":{"title":"Build app"},"tasks":{"builder":"Build"},"threads":[{"id":"t-1","title":"Core","tasks":["COORDINATOR"]}]}`,
+		},
+	}
+	for _, tc := range invalidPayloads {
+		if _, err := validateAndParseSwarmPlan(json.RawMessage(tc.raw)); err == nil || err.Error() != wantErr {
+			t.Fatalf("%s: got err=%v, want %q", tc.name, err, wantErr)
+		}
+	}
+
+	// End-to-end via swarmSupervisor.UpdateSwarmPlan must reject too!
+	workDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_plan_guard")
+	ctx := context.Background()
+
+	if _, err := h.swarms.UpdateSwarmPlan(ctx, coord.ID, json.RawMessage(`{
+		"goal": {"title": "Ship release"},
+		"tasks": {"coordinator": "Coordinate", "builder": "Build"},
+		"threads": [{"id": "t-main", "title": "Main", "tasks": ["builder"]}]
+	}`)); err == nil || err.Error() != wantErr {
+		t.Fatalf("UpdateSwarmPlan with coordinator in tasks: err=%v, want %q", err, wantErr)
+	}
+	if _, err := h.swarms.UpdateSwarmPlan(ctx, coord.ID, json.RawMessage(`{
+		"goal": {"title": "Ship release"},
+		"tasks": {"builder": "Build"},
+		"threads": [{"id": "t-main", "title": "Main", "tasks": ["Coordinator"]}]
+	}`)); err == nil || err.Error() != wantErr {
+		t.Fatalf("UpdateSwarmPlan with coordinator in threads: err=%v, want %q", err, wantErr)
+	}
+
+	// Valid worker-only plan succeeds cleanly.
+	if _, err := h.swarms.UpdateSwarmPlan(ctx, coord.ID, json.RawMessage(`{
+		"goal": {"title": "Ship release", "line": "Deliver verified build"},
+		"tasks": {"builder": "Build binary", "verifier": "Run test suite"},
+		"threads": [{"id": "t-main", "title": "Main", "tasks": ["builder", "verifier"]}]
+	}`)); err != nil {
+		t.Fatalf("expected valid worker-only plan to succeed, got: %v", err)
+	}
+}
+
+// ============================================================================
+// Case 17: Shared Swarm Scratch dir, screenshot serving & parent purge cleanup
+// ============================================================================
+
+func TestSwarmScratchDirScreenshotsAndPurge(t *testing.T) {
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_scratch")
+	ctx := context.Background()
+
+	// Invalid / traversal IDs return empty string cleanly.
+	if got := h.swarms.SwarmScratchDir(""); got != "" {
+		t.Fatalf("expected empty scratch dir for empty swarmID, got %q", got)
+	}
+	if got := h.swarms.SwarmScratchDir("../escape"); got != "" {
+		t.Fatalf("expected empty scratch dir for traversal swarmID, got %q", got)
+	}
+
+	// Valid coordinator swarmID creates <root>/swarms/<coordID>/scratch.
+	scratchDir := h.swarms.SwarmScratchDir(coord.ID)
+	wantDir := filepath.Join(h.swarms.rootDir(), "swarms", coord.ID, "scratch")
+	if scratchDir != wantDir {
+		t.Fatalf("SwarmScratchDir = %q, want %q", scratchDir, wantDir)
+	}
+	if info, err := os.Stat(scratchDir); err != nil || !info.IsDir() {
+		t.Fatalf("expected scratch dir created on disk: err=%v info=%v", err, info)
+	}
+
+	addOut, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "ui-shot", Brief: "Capture UI in shared scratch",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+
+	validPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE,
+	}
+	scratchShot := filepath.Join(scratchDir, "dashboard.png")
+	if err := os.WriteFile(scratchShot, validPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideShot := filepath.Join(outsideDir, "secret.png")
+	if err := os.WriteFile(outsideShot, validPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkShot := filepath.Join(scratchDir, "escape.png")
+	symlinkCreated := os.Symlink(outsideShot, symlinkShot) == nil
+
+	postText := fmt.Sprintf("Screenshot: %s | Dashboard from shared scratch", scratchShot)
+	if symlinkCreated {
+		postText += "\n" + fmt.Sprintf("Screenshot: %s | Symlink escape from scratch", symlinkShot)
+	}
+	if _, err := h.swarms.PostBoardMessage(ctx, workerConv, 0, tools.SwarmPostRequest{Text: postText}); err != nil {
+		t.Fatal(err)
+	}
+	snap := h.swarms.GetSwarm(coord.ID, 50)
+	if len(snap.Screenshots) == 0 {
+		t.Fatal("expected scratch screenshot registered in snapshot")
+	}
+
+	// Serving screenshot from shared Swarm scratch dir MUST succeed!
+	_, mime, b64, sumHex, err := h.swarms.GetSwarmScreenshot(coord.ID, snap.Screenshots[0].Path)
+	if err != nil || mime != "image/png" || sumHex == "" {
+		t.Fatalf("expected shared scratch screenshot to be served cleanly: err=%v mime=%q sum=%q", err, mime, sumHex)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(decoded) != len(validPNG) {
+		t.Fatalf("decoded scratch PNG mismatch: err=%v len=%d", err, len(decoded))
+	}
+
+	// Symlink escape from scratch dir MUST be rejected!
+	if symlinkCreated && len(snap.Screenshots) >= 2 {
+		if _, _, _, _, err := h.swarms.GetSwarmScreenshot(coord.ID, snap.Screenshots[1].Path); err == nil {
+			t.Fatal("expected symlink escape out of shared swarm scratch dir to be rejected")
+		}
+	}
+
+	// Purging coordinator removes <root>/swarms/<coordID>/ including scratch/, and SwarmScratchDir refuses to recreate it!
+	if err := h.admin.purgeSession(coord.ID); err != nil {
+		t.Fatalf("purgeSession: %v", err)
+	}
+	if _, err := os.Stat(scratchDir); !os.IsNotExist(err) {
+		t.Fatalf("expected shared swarm scratch dir deleted on parent purge: %v", err)
+	}
+	if got := h.swarms.SwarmScratchDir(coord.ID); got != "" {
+		t.Fatalf("SwarmScratchDir must return empty for purged session, got %q", got)
+	}
+	if _, err := os.Stat(scratchDir); !os.IsNotExist(err) {
+		t.Fatalf("SwarmScratchDir must NOT recreate deleted scratch dir: %v", err)
+	}
+}
+
+// ============================================================================
+// Case 18: member_error wake phrasing & deduplication per failing worker
+// ============================================================================
+
+func TestSwarmMemberErrorPhrasingAndDedup(t *testing.T) {
+	workDir := t.TempDir()
+	var coordMu sync.Mutex
+	var coordWakePrompts []string
+
+	workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		if env.actorID == "sess_coord_errdedup" {
+			coordMu.Lock()
+			coordWakePrompts = append(coordWakePrompts, snap.prompt)
+			coordMu.Unlock()
+		}
+		finishWorkerMsg(env, snap, "", "")
+	}
+	h := newSwarmTestHarness(t, workDir, workerFn)
+	coord := h.createCoordinator("sess_coord_errdedup")
+	ctx := context.Background()
+
+	outA, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "alpha", Brief: "Slice A",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alphaConv := outA.Details["conversation_id"].(string)
+
+	outB, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "beta", Brief: "Slice B",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaConv := outB.Details["conversation_id"].(string)
+
+	// Wait for initial worker turns to finish while coordinator is still marked working (LeaseEpoch=1).
+	h.waitFor(3*time.Second, "alpha and beta waiting", func() bool {
+		snap := h.swarms.GetSwarm(coord.ID, 20)
+		waiting := 0
+		for _, m := range snap.Members {
+			if (m.Name == "alpha" || m.Name == "beta") && m.RunState == swarmRunWaiting {
+				waiting++
+			}
+		}
+		return waiting == 2
+	})
+
+	// Simulate alpha failing TWICE while coordinator is still working (never woke yet),
+	// plus beta failing ONCE.
+	h.swarms.OnMemberTurnFinished(coord.ID, alphaConv, 0, false, "", "first alpha boom", "error", "")
+	h.swarms.OnMemberTurnFinished(coord.ID, alphaConv, 0, false, "", "second alpha boom (latest)", "error", "")
+	h.swarms.OnMemberTurnFinished(coord.ID, betaConv, 0, false, "", "beta 429 rate limit", "quota", "")
+
+	// Synchronize on actor state and verify disk PendingWakes coalesced alpha's two errors into ONE!
+	h.waitFor(3*time.Second, "consolidated error wakes persisted", func() bool {
+		st, err := loadSwarmDiskState(swarmStatePath(h.swarms.rootDir(), coord.ID))
+		if err != nil || st == nil {
+			return false
+		}
+		alphaCount, betaCount := 0, 0
+		hasLatestAlpha := false
+		for _, w := range st.PendingWakes {
+			if w.Member != swarmRoleCoordinator || w.Kind != "member_error" {
+				continue
+			}
+			if w.DedupKey == "alpha" {
+				alphaCount++
+				if strings.Contains(w.Text, "second alpha boom (latest)") {
+					hasLatestAlpha = true
+				}
+			}
+			if w.DedupKey == "beta" {
+				betaCount++
+			}
+		}
+		return alphaCount == 1 && betaCount == 1 && hasLatestAlpha
+	})
+
+	// Verify exact phrasing on disk (no confusing Phase-1 "The subagent Swarm Worker" wording).
+	st, err := loadSwarmDiskState(swarmStatePath(h.swarms.rootDir(), coord.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	errWakes := 0
+	for _, w := range st.PendingWakes {
+		if w.Kind != "member_error" {
+			continue
+		}
+		errWakes++
+		if strings.Contains(w.Text, "The subagent") {
+			t.Fatalf("member_error still contains legacy Phase-1 wording: %q", w.Text)
+		}
+		if w.DedupKey == "alpha" {
+			wantAlpha := fmt.Sprintf(
+				"Swarm worker @alpha (role: worker, session: %s) failed with an error and is now waiting: second alpha boom (latest)\nInspect its transcript with swarm({action:\"transcript\", name:\"alpha\"}) or recover with swarm({action:\"model\", ...}) / post_message.",
+				alphaConv,
+			)
+			if w.Text != wantAlpha {
+				t.Fatalf("alpha error wake mismatch:\ngot:  %q\nwant: %q", w.Text, wantAlpha)
+			}
+		}
+	}
+	if errWakes != 2 {
+		t.Fatalf("expected exactly 2 consolidated member_error wakes (1 alpha + 1 beta), got %d: %+v", errWakes, st.PendingWakes)
+	}
+
+	// Now park coordinator -> coordinator receives exactly 2 wakes (1 for alpha's latest error, 1 for beta).
+	h.swarms.OnMemberTurnFinished(coord.ID, coord.ID, 1, true, "", "", "", "")
+	h.waitFor(3*time.Second, "coordinator receives consolidated alpha and beta error wakes", func() bool {
+		coordMu.Lock()
+		defer coordMu.Unlock()
+		return len(coordWakePrompts) >= 2
+	})
+	time.Sleep(100 * time.Millisecond)
+	coordMu.Lock()
+	gotCount := len(coordWakePrompts)
+	joined := strings.Join(coordWakePrompts, "\n---\n")
+	coordMu.Unlock()
+	if gotCount != 2 {
+		t.Fatalf("expected exactly 2 coordinator error wakes (deduped alpha + beta), got %d:\n%s", gotCount, joined)
+	}
+	if strings.Contains(joined, "first alpha boom") {
+		t.Fatalf("superseded first alpha error should have been coalesced away:\n%s", joined)
+	}
+	if !strings.Contains(joined, "second alpha boom (latest)") || !strings.Contains(joined, "beta 429 rate limit") {
+		t.Fatalf("expected both latest alpha and beta error notices:\n%s", joined)
+	}
+
+	// A LATER failure of alpha after recovery must STILL wake coordinator (unique WakeID, not suppressed)!
+	h.swarms.OnMemberTurnFinished(coord.ID, alphaConv, 0, false, "", "third alpha boom after recovery", "error", "")
+	h.waitFor(3*time.Second, "coordinator wakes on subsequent alpha failure", func() bool {
+		coordMu.Lock()
+		defer coordMu.Unlock()
+		for _, p := range coordWakePrompts {
+			if strings.Contains(p, "third alpha boom after recovery") {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// ============================================================================
+// Case 19: Coordinator kickoff -> finish_entire_request parks -> worker @coordinator [done] wakes!
+// ============================================================================
+
+func TestSwarmCoordinatorKickoffFinishParksAndWakesOnWorkerDone(t *testing.T) {
+	t.Run("worker_posts_done_after_coordinator_kickoff_finish", func(t *testing.T) {
+		workDir := t.TempDir()
+		releaseBuilder := make(chan struct{})
+		builderDonePosted := make(chan int, 1)
+
+		var coordMu sync.Mutex
+		var coordTurns int
+		var coordPrompts []string
+		var h *swarmTestHarness
+
+		workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+			if env.actorID == "sess_coord_kickoff_a" {
+				coordMu.Lock()
+				coordTurns++
+				turnNum := coordTurns
+				coordPrompts = append(coordPrompts, snap.prompt)
+				coordMu.Unlock()
+
+				if turnNum == 1 {
+					// Real core.Agent running Kickoff: title -> add -> swarm_plan -> finish_entire_request!
+					sp := &scriptedProvider{
+						steps: []func(provider.Request) ([]provider.Event, error){
+							func(_ provider.Request) ([]provider.Event, error) {
+								return []provider.Event{
+									provider.EventDone{
+										Stop: provider.StopToolUse,
+										Message: provider.Message{
+											Role: provider.RoleAssistant,
+											Content: []provider.Content{
+												provider.ToolCallBlock{
+													ID:        "tc_title",
+													Name:      "swarm",
+													Arguments: json.RawMessage(`{"action":"title","title":"Kickoff Wake Test"}`),
+												},
+												provider.ToolCallBlock{
+													ID:        "tc_add",
+													Name:      "swarm",
+													Arguments: json.RawMessage(`{"action":"add","name":"builder","brief":"Implement feature X and post @coordinator [done]"}`),
+												},
+												provider.ToolCallBlock{
+													ID:        "tc_plan",
+													Name:      "swarm_plan",
+													Arguments: json.RawMessage(`{"goal":{"title":"Ship Feature X","line":"Build and verify feature X"},"tasks":{"builder":"Implement feature X"},"threads":[{"id":"t-build","title":"Build","tasks":["builder"]}]}`),
+												},
+											},
+										},
+									},
+								}, nil
+							},
+							func(_ provider.Request) ([]provider.Event, error) {
+								return []provider.Event{
+									provider.EventDone{
+										Stop: provider.StopToolUse,
+										Message: provider.Message{
+											Role: provider.RoleAssistant,
+											Content: []provider.Content{
+												provider.ToolCallBlock{
+													ID:        "tc_finish_kickoff",
+													Name:      "finish_entire_request",
+													Arguments: json.RawMessage(`{"final_message_to_user":"Started the swarm with @builder working on Feature X.\n\n[Open Swarm Board](swarm:board)"}`),
+												},
+											},
+										},
+									},
+								}, nil
+							},
+						},
+					}
+					reg := core.NewRegistry(
+						&tools.SwarmTool{Host: h.swarms, SessionID: env.actorID, LeaseEpoch: snap.swarmLeaseEpoch},
+						&tools.SwarmPlanTool{Host: h.swarms, SessionID: env.actorID},
+						&tools.FinishEntireRequestTool{Mode: "swarm", OnFinish: func() error { return nil }},
+					)
+					agent := core.NewAgent(sp, "claude-sonnet-4-6", "sys", reg)
+					agent.TurnIndex = snap.turnIndex
+					agent.PersistentTurns = true
+					agent.CompletionTool = completionToolName
+					agent.OnNaturalStop = func(ctx context.Context, _ provider.Message) (string, bool) {
+						return h.swarms.OnTurnNaturalStop(ctx, env.actorID, env.actorID, snap.swarmLeaseEpoch)
+					}
+					agent.OnMessageAppended = func(msg provider.Message) {
+						if msg.TurnIndex == 0 {
+							msg.TurnIndex = snap.turnIndex
+						}
+						env.inbox <- Envelope{
+							Payload: walAppendMsg{gen: snap.gen, ev: walMsgEvent(msg)},
+							Epoch:   snap.epoch,
+						}
+					}
+					if err := agent.Prompt(ctx, snap.prompt, nil, nil); err != nil {
+						finishWorkerMsg(env, snap, err.Error(), "error")
+						return
+					}
+					finishWorkerMsg(env, snap, "", "")
+					return
+				}
+
+				// Turn 2: woken automatically by worker's @coordinator [done]!
+				// Read board, post [done] (no @), finish cleanly via finish_entire_request.
+				if _, err := h.swarms.ReadBoard(ctx, env.actorID, tools.SwarmReadRequest{Since: 0, HasSince: true, Limit: 50}); err != nil {
+					finishWorkerMsg(env, snap, err.Error(), "error")
+					return
+				}
+				if _, err := h.swarms.PostBoardMessage(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmPostRequest{
+					Text: "[done] Verified feature X delivery",
+				}); err != nil {
+					finishWorkerMsg(env, snap, err.Error(), "error")
+					return
+				}
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+
+			// Worker "builder": wait until coordinator has cleanly parked via finish_entire_request!
+			if snap.sessionKind == SessionKindSwarmWorker && snap.agentName == "builder" {
+				select {
+				case <-releaseBuilder:
+				case <-ctx.Done():
+					finishWorkerMsg(env, snap, "", "")
+					return
+				}
+				// Passive unaddressed post first (must NOT wake coordinator).
+				if _, err := h.swarms.PostBoardMessage(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmPostRequest{
+					Text: "Starting build for feature X",
+				}); err != nil {
+					finishWorkerMsg(env, snap, err.Error(), "error")
+					return
+				}
+				// Wait briefly so any erroneous wake on passive post would be caught.
+				time.Sleep(80 * time.Millisecond)
+				coordMu.Lock()
+				turnsAfterPassive := coordTurns
+				coordMu.Unlock()
+				if turnsAfterPassive != 1 {
+					finishWorkerMsg(env, snap, fmt.Sprintf("passive post woke coordinator unexpectedly (turns=%d)", turnsAfterPassive), "error")
+					return
+				}
+
+				// Final handoff mentioning @coordinator [done]!
+				out, err := h.swarms.PostBoardMessage(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmPostRequest{
+					Text: "@coordinator [done] Feature X built and all tests pass.",
+				})
+				if err != nil {
+					finishWorkerMsg(env, snap, err.Error(), "error")
+					return
+				}
+				if _, err := h.swarms.SwarmWait(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmWaitRequest{
+					Since:        1,
+					MentionsOnly: true,
+				}); err != nil {
+					finishWorkerMsg(env, snap, err.Error(), "error")
+					return
+				}
+				builderDonePosted <- out.Details["seq"].(int)
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+			finishWorkerMsg(env, snap, "", "")
+		}
+
+		h = newSwarmTestHarness(t, workDir, workerFn)
+		coord := h.createCoordinator("sess_coord_kickoff_a")
+
+		// Kick off Turn 1 via real sessionActor userPromptMsg!
+		r := h.sup.route(coord.ID, false)
+		if r.Error != "" {
+			t.Fatalf("route coord: %s", r.Error)
+		}
+		pReply := make(chan any, 1)
+		r.Inbox <- Envelope{
+			SessionID: coord.ID,
+			Payload:   userPromptMsg{Text: "Build feature X using a swarm", Reply: pReply},
+		}
+		if pr := (<-pReply).(promptResult); pr.Error != "" {
+			t.Fatalf("prompt coord: %s", pr.Error)
+		}
+
+		// 1. Coordinator MUST cleanly park in waiting/mentions after finish_entire_request!
+		h.waitFor(5*time.Second, "coordinator parks waiting after kickoff finish_entire_request", func() bool {
+			snap := h.swarms.GetSwarm(coord.ID, 50)
+			if snap == nil {
+				return false
+			}
+			for _, m := range snap.Members {
+				if m.Name == swarmRoleCoordinator {
+					return m.RunState == swarmRunWaiting && m.WakeMode == swarmWakeMentions && snap.ReplyAsk == ""
+				}
+			}
+			return false
+		})
+
+		// 2. Release builder -> posts passive note, then @coordinator [done] -> coordinator MUST wake automatically!
+		close(releaseBuilder)
+		var doneSeq int
+		select {
+		case doneSeq = <-builderDonePosted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("builder did not post @coordinator [done]")
+		}
+
+		h.waitFor(5*time.Second, "coordinator automatically wakes for Turn 2 and closes swarm", func() bool {
+			coordMu.Lock()
+			turns := coordTurns
+			coordMu.Unlock()
+			snap := h.swarms.GetSwarm(coord.ID, 50)
+			if snap == nil || turns < 2 || snap.Phase != swarmPhaseClosed {
+				return false
+			}
+			for _, m := range snap.Members {
+				if m.Name == swarmRoleCoordinator {
+					return m.RunState == swarmRunWaiting
+				}
+			}
+			return false
+		})
+		// Ensure no spurious Turn 3 after coordinator read the board and closed!
+		time.Sleep(120 * time.Millisecond)
+		coordMu.Lock()
+		defer coordMu.Unlock()
+		if coordTurns != 2 {
+			t.Fatalf("expected exactly 2 coordinator turns (kickoff + wake on [done]), got %d: %v", coordTurns, coordPrompts)
+		}
+		wantNudge := fmt.Sprintf("[swarm] new board message #%d", doneSeq)
+		if !strings.Contains(coordPrompts[1], wantNudge) {
+			t.Fatalf("Turn 2 wake prompt missing %q:\n%s", wantNudge, coordPrompts[1])
+		}
+	})
+
+	t.Run("worker_posts_done_before_coordinator_kickoff_finish_still_wakes", func(t *testing.T) {
+		workDir := t.TempDir()
+		builderPostedWhileCoordWorking := make(chan int, 1)
+
+		var coordMu sync.Mutex
+		var coordTurns int
+		var coordPrompts []string
+		var h *swarmTestHarness
+
+		workerFn := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+			if env.actorID == "sess_coord_kickoff_b" {
+				coordMu.Lock()
+				coordTurns++
+				turnNum := coordTurns
+				coordPrompts = append(coordPrompts, snap.prompt)
+				coordMu.Unlock()
+
+				if turnNum == 1 {
+					if _, err := h.swarms.SwarmAction(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmToolRequest{
+						Action: "title", Title: "Fast Worker Race",
+					}); err != nil {
+						finishWorkerMsg(env, snap, err.Error(), "error")
+						return
+					}
+					if _, err := h.swarms.SwarmAction(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmToolRequest{
+						Action: "add", Name: "fast", Brief: "Finish immediately",
+					}); err != nil {
+						finishWorkerMsg(env, snap, err.Error(), "error")
+						return
+					}
+					// Wait until fast worker ALREADY posted @coordinator [done] BEFORE coordinator finishes Turn 1!
+					select {
+					case <-builderPostedWhileCoordWorking:
+					case <-time.After(5 * time.Second):
+						finishWorkerMsg(env, snap, "fast worker did not post before kickoff ended", "error")
+						return
+					}
+					// Now coordinator finishes Turn 1 via finish_entire_request without reading #2 yet!
+					finishWorkerMsg(env, snap, "", "")
+					return
+				}
+
+				// Turn 2: must wake immediately for the unread #2!
+				_, _ = h.swarms.ReadBoard(ctx, env.actorID, tools.SwarmReadRequest{Since: 0, HasSince: true, Limit: 50})
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+
+			if snap.sessionKind == SessionKindSwarmWorker && snap.agentName == "fast" {
+				out, err := h.swarms.PostBoardMessage(ctx, env.actorID, snap.swarmLeaseEpoch, tools.SwarmPostRequest{
+					Text: "@coordinator [done] Finished before kickoff even parked!",
+				})
+				if err != nil {
+					finishWorkerMsg(env, snap, err.Error(), "error")
+					return
+				}
+				builderPostedWhileCoordWorking <- out.Details["seq"].(int)
+				finishWorkerMsg(env, snap, "", "")
+				return
+			}
+			finishWorkerMsg(env, snap, "", "")
+		}
+
+		h = newSwarmTestHarness(t, workDir, workerFn)
+		coord := h.createCoordinator("sess_coord_kickoff_b")
+
+		r := h.sup.route(coord.ID, false)
+		if r.Error != "" {
+			t.Fatalf("route coord: %s", r.Error)
+		}
+		pReply := make(chan any, 1)
+		r.Inbox <- Envelope{
+			SessionID: coord.ID,
+			Payload:   userPromptMsg{Text: "Run fast swarm", Reply: pReply},
+		}
+		if pr := (<-pReply).(promptResult); pr.Error != "" {
+			t.Fatalf("prompt coord: %s", pr.Error)
+		}
+
+		h.waitFor(5*time.Second, "coordinator wakes immediately after kickoff finishes for in-flight @coordinator [done]", func() bool {
+			coordMu.Lock()
+			defer coordMu.Unlock()
+			return coordTurns >= 2
+		})
+		time.Sleep(100 * time.Millisecond)
+		coordMu.Lock()
+		defer coordMu.Unlock()
+		if coordTurns != 2 {
+			t.Fatalf("expected exactly 2 coordinator turns, got %d: %v", coordTurns, coordPrompts)
+		}
+		if !strings.Contains(coordPrompts[1], "[swarm] new board message #2") {
+			t.Fatalf("expected Turn 2 wake for #2, got:\n%s", coordPrompts[1])
+		}
+	})
+}
+
+// ============================================================================
+// Case 20: Builtin swarm & swarm_worker prompts contract (QuickJS load check)
+// ============================================================================
+
+func TestSwarmBuiltinPromptsContract(t *testing.T) {
+	list, errs := builtinSkills()
+	if len(errs) > 0 {
+		t.Fatalf("builtin skills parse errors: %v", errs)
+	}
+	sw, ok := list["swarm"]
+	if !ok {
+		t.Fatal("builtin swarm skill missing")
+	}
+	swW, ok := list["swarm_worker"]
+	if !ok {
+		t.Fatal("builtin swarm_worker skill missing")
+	}
+	// Critical regression guard: swarm.js must NEVER append agenticBase.body's conflicting finish rule!
+	if strings.Contains(sw.Body, "When you have finished all requested work") {
+		t.Fatal("swarm.js must NOT concatenate agenticBase.body's conflicting completion rule")
+	}
+	for _, needle := range []string{
+		"DO NOT DO THE WORK YOURSELF",
+		"KICKOFF MUST PARK IMMEDIATELY",
+		"does NOT end the swarm",
+		"NEVER ASSIGN `coordinator` IN `swarm_plan`",
+		"Shared Swarm Scratch",
+		"NATIVE TOOLS FIRST",
+		"[Open Swarm Board](swarm:board)",
+	} {
+		if !strings.Contains(sw.Body, needle) {
+			t.Fatalf("swarm.js missing required contract rule %q", needle)
+		}
+	}
+	for _, needle := range []string{
+		"Shared Swarm Scratch",
+		"NEVER",
+		"read",
+		"post_message",
+		"swarm_wait",
+	} {
+		if !strings.Contains(swW.Body, needle) {
+			t.Fatalf("swarm_worker.js missing required contract rule %q", needle)
+		}
 	}
 }

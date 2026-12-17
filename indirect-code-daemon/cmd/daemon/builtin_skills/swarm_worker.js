@@ -25,8 +25,13 @@ export default {
 - Cite earlier board messages by \`#seq\` rather than re-quoting them. Ignore your own posts.
 - Keep posts short, factual, and actionable: exact deliverable, files/commits, commands run, results, and next action. Never post greetings, ACKs, or bare "done".
 - Start your final handoff post with \`[done]\` right after the \`@mention\` (for example: \`@coordinator [done] Implemented X; tests pass.\`) so the Swarm Overview distinguishes completed work from interim updates.
-- For UI/visual changes, include one line per captured screenshot:
-  \`Screenshot: <absolute path in your brain dir or workspace> | <short caption <= 10 words>\`
+- For UI/visual changes, save screenshots in the Shared Swarm Scratch directory (or your private session workspace) and include one line per captured screenshot:
+  \`Screenshot: <absolute path in Shared Swarm Scratch or your brain dir> | <short caption <= 10 words>\`
+
+### Workspace, Tools & Delivery Discipline
+- **Shared Scratch & Zero Workspace Pollution**: Put all temporary scripts, unpacked archives, extracted notes, probe outputs, and screenshots in the **Shared Swarm Scratch directory** (provided in your system prompt — use it for anything peers or the coordinator may inspect) or your private session workspace (brain directory) for private scratch. **NEVER** create \`.tmp_*\`, \`tmp/\`, scratch scripts, or extracted archive directories inside the user's project workspace.
+- **Native Tools First**: Use the native \`read\` tool directly for PDFs (with page ranges) and images — NEVER write custom Python PDF parsers or manually decompress PDF streams.
+- **Deliverable-First Execution**: Write and verify your owned deliverables early and cleanly; keep exploration and reasoning proportional rather than looping endlessly.
 
 ### Addressing Rules
 - \`@name\` is a wakeup doorbell, never a CC. Mention ONLY the peer(s) who act next (e.g. \`@verifier\` or \`@author\`). Do not tag \`@coordinator\` on intermediate peer handoffs; tag your owner / \`@coordinator\` only for final \`[done]\` delivery, blockers, or decisions.

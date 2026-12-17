@@ -86,6 +86,24 @@ func (s *swarmSupervisor) rootDir() string {
 	return newDiskStore(s.dataDir).rootDir()
 }
 
+// SwarmScratchDir ensures and returns the shared per-swarm scratch directory
+// (<root>/swarms/<swarmID>/scratch) used by the coordinator and all swarm
+// workers for unpacked archives, extracted notes, temp scripts, and screenshots.
+// Returns "" for invalid, purging, or purged swarm IDs.
+func (s *swarmSupervisor) SwarmScratchDir(swarmID string) string {
+	if s == nil {
+		return ""
+	}
+	swarmID = strings.TrimSpace(swarmID)
+	if !validSessionID(swarmID) {
+		return ""
+	}
+	if s.isPurgingSwarm(swarmID) || (s.sessions != nil && s.sessions.isDeleted(swarmID)) || sessionPurged(s.dataDir, swarmID) {
+		return ""
+	}
+	return ensureSwarmScratchDir(s.rootDir(), swarmID)
+}
+
 func (s *swarmSupervisor) host() string {
 	if s.hostID != nil {
 		return s.hostID()
@@ -954,7 +972,7 @@ func (s *swarmSupervisor) handleAddAction(ctx context.Context, callerSessionID s
 	if res.CallerRole != swarmRoleCoordinator {
 		note = fmt.Sprintf("Helper added with added_by=%q. Have it report back to @%s (not @coordinator), integrate its results, and kill it before you finish.", res.CallerName, res.CallerName)
 	} else if res.FirstWorker {
-		note = "Share [Open Swarm Board](swarm:board) on its own line in your reply to the user. Answering the user via finish_entire_request already parks you."
+		note = "After spawning the initial workers and calling swarm_plan, immediately call finish_entire_request with a concise kickoff summary and [Open Swarm Board](swarm:board) on its own line. Answering the user via finish_entire_request parks you at zero tokens while workers execute (it does NOT end the swarm); do not also call swarm_wait or keep working."
 	}
 
 	if len(created) == 1 {
