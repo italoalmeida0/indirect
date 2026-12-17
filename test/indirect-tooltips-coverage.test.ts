@@ -136,9 +136,11 @@ describe("Indirect Code tooltip coverage & zero native HTML title attributes", (
     expect(toolbarCtx).toContain('tip: "Permissions: Ask for approval"');
     expect(toolbarCtx).toContain('tip: "Permissions: Full access"');
     expect(toolbarCtx).toContain(
-      "data-rc-tip={`Activation policy: ${usableLabel()} (click to cycle)`}",
+      "data-rc-tip={formatUsableTip(shownUsable(name), true)}",
     );
-    expect(toolbarCtx).toContain('data-rc-tip="Drag to reorder"');
+    expect(toolbarCtx).toContain(
+      'data-rc-tip="Drag or use the up and down arrow keys to reorder"',
+    );
 
     const toolbarModel = readIc("components/composer/ToolbarModel.tsx");
     expect(toolbarModel).toContain('data-rc-tip="Effort & model"');
