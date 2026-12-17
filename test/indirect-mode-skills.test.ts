@@ -405,6 +405,18 @@ describe("composer ToolbarContext (adaptive base selector & zero hardcoding)", (
     expect(src).not.toContain("Manage skills & plugins…");
     expect(src).not.toContain("Manage skills & plugins...");
   });
+
+  test("reserves fixed 2-line caption slot at bottom, keeps mode trigger shrink-0, and hides incompatible subagents/monitor add-ons", () => {
+    expect(src).toContain("h-[2.85em]");
+    expect(src).toContain("line-clamp-2");
+    expect(src).toContain('class="rc-mode-trigger flex shrink-0"');
+    expect(src).toContain('name === "subagents" && (isChildSession() || activeBaseSkillName() === "swarm")');
+    expect(src).toContain('!(name === "swarm" && n === "subagents")');
+    expect(src).toContain("MONITOR_BLOCKED_ADDONS");
+    expect(src).toContain('"generative_ui_agentic"');
+    // Caption must be rendered once at the bottom of the Mode section, never conditionally above/below Conversation divider
+    expect(src.match(/\{renderModeCaption\(\)\}/g)?.length).toBe(1);
+  });
 });
 
 describe("skillMatchesMode (unselected additional skills mode filter)", () => {

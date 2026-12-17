@@ -156,6 +156,15 @@ export function TranscriptView() {
   const bg = useBackground();
   const sub = useContext(SubagentsCtx);
   const swarm = useContext(SwarmCtx);
+  const isChildView = () => Boolean(s.isChildView?.());
+  const isKilledChild = () =>
+    Boolean(
+      s.activeSession?.()?.swarmKilled ||
+        s.activeSession?.()?.subagentKilled ||
+        swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed ||
+        (s.activeSessionId?.() &&
+          sub?.subagentById(s.activeSessionId(), s.rootSessionId?.() || "")?.killed),
+    );
   // Persistent balloons anchored to the last block of their turn.
   // When a new turn starts, the previous turn's balloon stays anchored above
   // the new turn's initiating message, never jumping to the tail.
@@ -382,7 +391,7 @@ export function TranscriptView() {
       const block = getBlock();
       return messageText(block.kind === "series" && block.textMsg ? block.textMsg : block.msg);
     };
-    const isEditing = () => t.editingMsgIdx() === rawIdx();
+    const isEditing = () => !isKilledChild() && t.editingMsgIdx() === rawIdx();
     return (
       <>
         <Show when={isFirstKeptBlock()}>
@@ -523,6 +532,8 @@ export function TranscriptView() {
               <UserMsgActions
                 forking={t.forking()}
                 canFork={(() => { const b = getBlock(); return (b.kind === "series" ? b.extras.at(-1) || b.msg : b.msg).srcIdx != null; })()}
+                showFork={!isChildView() && !isKilledChild()}
+                showEdit={!isKilledChild()}
                 showCopy={textOf().trim() !== ""}
                 copied={t.copiedMsgId() === msg().id}
                 onFork={() => t.forkMessage(getBlock())}
@@ -559,6 +570,8 @@ export function TranscriptView() {
                 duration={blockTurnDuration(getBlock()) != null ? elapsedLabel(blockTurnDuration(getBlock())!) : undefined}
                 forking={t.forking()}
                 canFork={(() => { const b = getBlock(); return (b.kind === "series" ? b.textMsg || b.extras.at(-1) || b.msg : b.msg).srcIdx != null; })()}
+                showFork={!isChildView() && !isKilledChild()}
+                showRegenerate={!isKilledChild()}
                 showCopy={textOf().trim() !== ""}
                 copied={t.copiedMsgId() === (() => { const b = getBlock(); return b.kind === "series" && b.textMsg ? b.textMsg.id : b.msg.id; })()}
                 onFork={() => t.forkMessage(getBlock())}
@@ -588,7 +601,6 @@ export function TranscriptView() {
     );
   };
 
-  const isChildView = () => Boolean(s.isChildView?.());
   const childViewApproval = () => {
     const activeId = s.activeSessionId();
     if (!activeId) return null;

@@ -210,6 +210,11 @@ export function ToolSwarmBodies(props: ToolPartProps) {
               class={`rc-swarm-tool-card overflow-visible min-w-0 max-w-full ${accentClass()}`}
             >
               <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center gap-1.5 flex-wrap min-w-0">
+                <Show when={!view().seq && !view().channel && view().mentions.length === 0}>
+                  <span class="text-xs font-medium text-fg-secondary">
+                    {props.m.running() ? "Posting to board…" : "Board post"}
+                  </span>
+                </Show>
                 <Show when={view().seq}>
                   <span class="inline-flex items-center rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-2xs font-medium text-fg tabular-nums shrink-0">
                     #{view().seq}

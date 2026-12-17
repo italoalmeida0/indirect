@@ -740,4 +740,79 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(paneSrc).not.toContain("data-swarm-drill-approval-banner");
     expect(paneSrc).toContain("data-swarm-open-full-session");
   });
+
+  test("normalizes SwarmControlPayload prev/next maps and hardens Swarm tabs, sidebar sync, and mobile drawers", () => {
+    const snap = clientMod.normalizeSwarmSnapshot({
+      swarmId: "sw-ctrl",
+      coordinatorSessionId: "sess-coord",
+      title: "Control wire check",
+      phase: "open",
+      members: [],
+      messages: [
+        {
+          seq: 1,
+          agent: "coordinator",
+          kind: "control",
+          channel: "main",
+          text: "subscribed ui-author on #design",
+          time: "2026-12-17T09:00:00Z",
+          control: {
+            op: "subscribe",
+            channel: "design",
+            members: ["ui-author"],
+            prev: { "ui-author": ["main"] },
+            next: { "ui-author": ["main", "design"] },
+          },
+        },
+        {
+          seq: 2,
+          agent: "coordinator",
+          kind: "control",
+          channel: "main",
+          text: "updated topic",
+          time: "2026-12-17T09:01:00Z",
+          control: {
+            op: "topic",
+            channel: "design",
+            prev: "Old",
+            next: "New",
+          },
+        },
+      ],
+    });
+    expect(snap?.messages[0]?.control).toEqual({
+      op: "subscribe",
+      channel: "design",
+      members: ["ui-author"],
+      prev: { "ui-author": ["main"] },
+      next: { "ui-author": ["main", "design"] },
+    });
+    expect(snap?.messages[1]?.control?.prev).toBe("Old");
+    expect(snap?.messages[1]?.control?.next).toBe("New");
+
+    const boardSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmBoardTab.tsx"), "utf8");
+    expect(boardSrc).toContain('case "subscribe":');
+    expect(boardSrc).toContain('case "unsubscribe":');
+    expect(boardSrc).toContain("All channels");
+    expect(boardSrc).toContain('ch.name.toLowerCase() !== "main"');
+
+    const overviewSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmOverviewTab.tsx"), "utf8");
+    expect(overviewSrc).toContain('data-no-drag=""');
+    expect(overviewSrc).toContain("tryParseArgs(pa.args)");
+    expect(overviewSrc).toContain("session.returnToParentSession?.()");
+    expect(overviewSrc).toContain("swarm.closePane()");
+
+    const graphSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmGraphTab.tsx"), "utf8");
+    expect(graphSrc).toContain('data-no-drag=""');
+    expect(graphSrc).toContain("prevSwarmId");
+
+    const membersSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmMembersTab.tsx"), "utf8");
+    expect(membersSrc).toContain("Wait until idle to switch model");
+    expect(membersSrc).toContain("composer?.refreshModels");
+    expect(membersSrc).toContain("data-member-viewing");
+    expect(membersSrc).toContain("scrollIntoView");
+
+    const sidebarSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/WorkspaceSidebar.tsx"), "utf8");
+    expect(sidebarSrc).toContain("liveSwarmSummary:");
+  });
 });

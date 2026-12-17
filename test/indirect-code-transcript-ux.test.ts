@@ -330,8 +330,12 @@ describe("Tool-aggregate & internal tool lifecycle auto-collapse", () => {
       "const allowAutoCollapse = () => (onlyThinking() ? (ctx.isPinned ? ctx.isPinned() : true) : true);",
     );
     expect(src).toContain(
-      "const { open, toggle } = createDisclosure(() => String(running()), running, allowAutoCollapse);",
+      "() => `${running()}:${hasRunningSubagent()}`",
     );
+    expect(src).toContain(
+      "() => running() || hasRunningSubagent()",
+    );
+    expect(src).toContain("allowAutoCollapse,");
     // Tool subgroup disclosure must not be gated by ctx.isPinned.
     expect(src).toContain(
       "const { open, toggle } = createDisclosure(() => `${running()}:${active()}`, active);",

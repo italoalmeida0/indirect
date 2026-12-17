@@ -740,25 +740,33 @@ describe("useChildInspector isolation & subscribe/unsubscribe lifecycle", () => 
       expect(sent.some((c) => c.type === "subscribe_session" && c.sessionId === "sub-2")).toBe(true);
       const sub2ReqId = (sent.at(-1) as any).requestId as string;
 
-      // If sub-2 becomes the active full-screen session, inspector MUST yield all frames for sub-2
-      // and close() MUST NOT unsubscribe the active full-screen session.
+      // If sub-2 becomes the active full-screen session, inspector MUST still mirror frames
+      // (clearing loading so preview never strands on "Loading…") while returning false
+      // so transcript ALSO processes them, and close() MUST NOT unsubscribe active full-screen.
       setActiveSid("sub-2");
       expect(
         inspector.handleMessage({
           type: "session_data",
           requestId: sub2ReqId,
           sessionId: "sub-2",
-          session: { id: "sub-2", status: "running", messages: [] },
+          session: {
+            id: "sub-2",
+            status: "running",
+            messages: [{ id: "m-fs-1", role: "assistant", content: [{ type: "text", text: "Mirrored live" }] }],
+          },
         } as DaemonMessage),
       ).toBe(false);
       expect(inspector.pendingFetchIds.has(sub2ReqId)).toBe(false);
+      expect(inspector.loading()).toBe(false);
+      expect(inspector.messages().length).toBe(1);
       expect(
         inspector.handleMessage({
           type: "agent_event",
           sessionId: "sub-2",
-          event: { type: "text_delta", delta: "Full-screen delta" },
+          event: { type: "text_delta", delta: " + delta" },
         } as DaemonMessage),
       ).toBe(false);
+      expect(inspector.messages()[0]?.blocks[0]?.text).toContain("Mirrored live + delta");
 
       const unsubCountBeforeClose = sent.filter(
         (c) => c.type === "unsubscribe_session" && c.sessionId === "sub-2",
@@ -1161,5 +1169,45 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
 
       dispose();
     });
+  });
+
+  test("normalizeSession & normalizeSubagentInfo preserve subagentKilled / killed flags and frontend guards hide mutable/fork actions", () => {
+    const killedSess = normalizeSession(
+      {
+        id: "sub-killed-1",
+        kind: "subagent",
+        parentSessionId: "parent-1",
+        subagent_killed: true,
+      },
+      "host-1",
+    );
+    expect(killedSess.subagentKilled).toBe(true);
+
+    const killedInfo = clientMod.normalizeSubagentInfo({
+      sessionId: "sub-killed-1",
+      parentSessionId: "parent-1",
+      status: "cancelled",
+      killed: true,
+    });
+    expect(killedInfo?.killed).toBe(true);
+
+    const transcriptSrc = readWeb("web/src/indirect-code/components/TranscriptView.tsx");
+    expect(transcriptSrc).toContain("showFork={!isChildView() && !isKilledChild()}");
+    expect(transcriptSrc).toContain("showEdit={!isKilledChild()}");
+    expect(transcriptSrc).toContain("showRegenerate={!isKilledChild()}");
+
+    const composerSrc = readWeb("web/src/indirect-code/components/Composer.tsx");
+    expect(composerSrc).toContain("isKilledSubagent");
+    expect(composerSrc).toContain("This subagent was killed — transcript is read-only");
+
+    const queueSrc = readWeb("web/src/indirect-code/components/QueueCard.tsx");
+    expect(queueSrc).toContain("useIsKilledChild");
+    expect(queueSrc).toContain("readOnly={isKilledChild()}");
+
+    const pageSrc = readWeb("web/src/indirect-code/IndirectCodePage.tsx");
+    expect(pageSrc).toContain("childInspector.resubscribe();");
+    expect(pageSrc).toContain('[seededProfile]: { priority: 0, active: true, usable: "inherit" }');
+    expect(pageSrc).toContain("swarm.swarmOf(id)");
+    expect(pageSrc).toContain('isChild() ? "hidden sm:flex" : "flex"');
   });
 });

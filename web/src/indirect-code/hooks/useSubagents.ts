@@ -91,6 +91,7 @@ export function normalizeSubagentInfo(
   const depth = Number.isFinite(rawDepth) && rawDepth >= 0 ? Math.floor(rawDepth) : undefined;
   const rawPendingApproval = r.hasPendingApproval ?? r.has_pending_approval;
   const hasPendingApproval = typeof rawPendingApproval === "boolean" ? rawPendingApproval : undefined;
+  const killed = typeof r.killed === "boolean" ? r.killed : undefined;
 
   return {
     sessionId,
@@ -111,6 +112,7 @@ export function normalizeSubagentInfo(
     ...(error ? { error } : {}),
     ...(depth !== undefined ? { depth } : {}),
     ...(hasPendingApproval !== undefined ? { hasPendingApproval } : {}),
+    ...(killed !== undefined ? { killed } : {}),
   };
 }
 

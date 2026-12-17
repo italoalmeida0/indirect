@@ -281,7 +281,7 @@ function FixtureApp() {
         options: {
           effort: "high",
           mode: "agentic",
-          skills: [{ name: "swarm" }, { name: "subagents" }],
+          skills: [{ name: "swarm" }, { name: "security_audit" }],
           access: "ask",
         },
       },
@@ -439,10 +439,10 @@ function FixtureApp() {
         model: "anthropic/claude-opus-4-6",
         status: "idle",
         kind: "main",
-        options: { effort: "high", mode: "agentic", skills: [{ name: "swarm" }, { name: "subagents" }], access: "ask" },
+        options: { effort: "high", mode: "agentic", skills: [{ name: "swarm" }, { name: "security_audit" }], access: "ask" },
         skills: {
           swarm: { priority: 0, active: true, usable: "deny" },
-          subagents: { priority: 1, active: true, usable: "ask" },
+          security_audit: { priority: 1, active: true, usable: "ask" },
         },
         messages: coordMessages,
       };
@@ -467,7 +467,7 @@ function FixtureApp() {
       workspaceMode: member?.workspaceMode,
       swarmKilled: Boolean(member?.killed),
       options: { effort: "medium", mode: "agentic", skills: [{ name: profile }], access: "ask" },
-      skills: { [profile]: { priority: 0, active: true, usable: "never" } },
+      skills: { [profile]: { priority: 0, active: true, usable: "inherit" } },
       messages: [
         {
           id: `${convId}-u1`,
@@ -663,12 +663,12 @@ function FixtureApp() {
   options.applyOptions({
     effort: "high",
     mode: "agentic",
-    skills: [{ name: "swarm" }, { name: "subagents" }],
+    skills: [{ name: "swarm" }, { name: "security_audit" }],
     access: "ask",
   });
   options.applySessionSkills({
     swarm: { priority: 0, active: true, usable: "deny" },
-    subagents: { priority: 1, active: true, usable: "ask" },
+    security_audit: { priority: 1, active: true, usable: "ask" },
   });
 
   // Hydrate rich Phase 2 Swarm snapshot
@@ -1043,7 +1043,7 @@ function FixtureApp() {
       workspaceMode: member?.workspaceMode,
       swarmKilled: Boolean(member?.killed),
       options: { effort: "medium", mode: "agentic", skills: [{ name: profile }], access: "ask" },
-      skills: { [profile]: { priority: 0, active: true, usable: "never" } },
+      skills: { [profile]: { priority: 0, active: true, usable: "inherit" } },
     };
     transcriptHook.resetForSession();
     transcriptHook.beginLoad(cid);
@@ -1182,6 +1182,9 @@ function FixtureApp() {
     activeModel: options.activeModel,
     activeModelName,
     models: () => GATEWAY_MODELS,
+    refreshModels: async () => {
+      (window as any).__refreshModelsCount = ((window as any).__refreshModelsCount || 0) + 1;
+    },
     effort: options.effort,
     agentMode: options.agentMode,
     setAgentMode: options.setAgentMode,

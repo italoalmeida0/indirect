@@ -118,27 +118,33 @@ function SwarmWorkerPreview(props: {
             <button
               type="button"
               onClick={() => props.onBack()}
-              class="text-fg-muted hover:text-fg transition-colors shrink-0 cursor-pointer"
+              class="hidden sm:inline text-fg-muted hover:text-fg transition-colors shrink-0 cursor-pointer"
             >
               Swarm
             </button>
-            <span class="text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
+            <span class="hidden sm:inline text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
             <button
               type="button"
               onClick={() => {
                 props.onBack();
                 swarm?.setActiveTab("members");
               }}
-              class="text-fg-muted hover:text-fg transition-colors shrink-0 cursor-pointer"
+              class="hidden sm:inline text-fg-muted hover:text-fg transition-colors shrink-0 cursor-pointer"
             >
               Members
             </button>
-            <span class="text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
+            <span class="hidden sm:inline text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
             <span data-swarm-drill-name class="font-medium text-fg truncate min-w-0">
               {props.member.name}
             </span>
           </nav>
-          <Show when={props.member.conversationId && session?.openChildSession}>
+          <Show
+            when={
+              props.member.conversationId &&
+              session?.openChildSession &&
+              props.member.conversationId !== session?.activeSessionId?.()
+            }
+          >
             <button
               type="button"
               ref={press}
@@ -149,7 +155,8 @@ function SwarmWorkerPreview(props: {
               class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
             >
               <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
-              <span class="ui-button-label">Open session</span>
+              <span class="ui-button-label sm:hidden">Open</span>
+              <span class="ui-button-label hidden sm:inline">Open session</span>
             </button>
           </Show>
           <Show when={canKill()}>
@@ -273,6 +280,22 @@ export function SwarmPane() {
 
   const [paneWidth, setPaneWidth] = createSignal(readSavedSwarmWidth());
   const [resizing, setResizing] = createSignal(false);
+  const [viewportWidth, setViewportWidth] = createSignal(
+    typeof window !== "undefined" && Number.isFinite(window.innerWidth) ? window.innerWidth : 1440,
+  );
+  let activeResizeAbort: (() => void) | null = null;
+
+  onMount(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    onCleanup(() => window.removeEventListener("resize", onResize));
+  });
+
+  onCleanup(() => {
+    activeResizeAbort?.();
+    activeResizeAbort = null;
+  });
 
   const snap = () => swarm.activeSwarm();
 
@@ -292,7 +315,7 @@ export function SwarmPane() {
   });
 
   function clampWidth(candidate: number): number {
-    const viewport = typeof window !== "undefined" ? window.innerWidth : 1440;
+    const viewport = viewportWidth();
     const sidebarPx = ui?.sidebarOpen() && !ui.isMobile() ? 256 : 0;
     const maxCap = swarm?.paneExpanded() ? EXPANDED_MAX_WIDTH : MAX_PANE_WIDTH;
     const maxByChat = Math.max(MIN_PANE_WIDTH, viewport - sidebarPx - MIN_CHAT_WIDTH);
@@ -300,7 +323,7 @@ export function SwarmPane() {
   }
 
   function effectiveDesktopWidth(): number {
-    const viewport = typeof window !== "undefined" ? window.innerWidth : 1440;
+    const viewport = viewportWidth();
     if (swarm?.paneExpanded()) {
       return clampWidth(Math.round(viewport * 0.56));
     }
@@ -310,6 +333,7 @@ export function SwarmPane() {
   function startResize(e: PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
+    activeResizeAbort?.();
     const target = e.currentTarget as HTMLElement;
     const startX = e.clientX;
     const startW = effectiveDesktopWidth();
@@ -323,15 +347,20 @@ export function SwarmPane() {
       if (swarm?.paneExpanded()) swarm.setPaneExpanded(false);
       setPaneWidth(next);
     };
-    const onEnd = () => {
+    const cleanup = () => {
       setResizing(false);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onEnd);
       window.removeEventListener("pointercancel", onEnd);
+      if (activeResizeAbort === cleanup) activeResizeAbort = null;
+    };
+    const onEnd = () => {
+      cleanup();
       try {
         localStorage.setItem(STORAGE_SWARM_WIDTH_KEY, String(paneWidth()));
       } catch {}
     };
+    activeResizeAbort = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onEnd);
     window.addEventListener("pointercancel", onEnd);

@@ -78,6 +78,8 @@ export interface ComposerCtxValue extends Composer {
   activeModelName: () => string;
   /** Allowed gateway models currently available for this session/user. */
   models?: () => GatewayModel[];
+  /** Refreshes the gateway model catalog on demand (e.g. from ModelPickerBody). */
+  refreshModels?: () => Promise<void>;
   effort: SessionOptions["effort"];
   agentMode: SessionOptions["agentMode"];
   setAgentMode: SessionOptions["setAgentMode"];

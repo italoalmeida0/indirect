@@ -238,7 +238,12 @@ function WorkspaceHeader() {
     session.activeSession()?.cwd;
   const childWsMeta = createMemo(() => workspaceBadgeMeta(childWorkspaceMode()));
   const childKilled = () =>
-    isSwarmWorkerView() && Boolean(session.activeSession()?.swarmKilled || activeSwarmMember()?.killed);
+    Boolean(
+      session.activeSession()?.swarmKilled ||
+        session.activeSession()?.subagentKilled ||
+        (isSwarmWorkerView() && activeSwarmMember()?.killed) ||
+        (!isSwarmWorkerView() && activeSubagentInfo()?.killed),
+    );
   const childSubRunning = () => {
     if (!isChild() || isSwarmWorkerView()) return false;
     const sub = activeSubagentInfo();
@@ -248,6 +253,7 @@ function WorkspaceHeader() {
   const canKillSubagent = () =>
     isChild() &&
     !isSwarmWorkerView() &&
+    !childKilled() &&
     Boolean(subagents && session.activeSessionId()) &&
     (childSubRunning() || childWorkspaceMode() === "share" || childWorkspaceMode() === "branch");
   const canKillSwarmWorker = () =>
@@ -326,12 +332,12 @@ function WorkspaceHeader() {
               data-rc-tip-placement="bottom"
               aria-label={`Return to ${parentTitle()}`}
               onClick={() => session.returnToParentSession?.()}
-              class="inline-flex max-w-24 sm:max-w-40 shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 -ml-1.5 text-[12.5px] text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer select-none"
+              class="inline-flex h-7 w-7 sm:h-auto sm:w-auto sm:max-w-40 shrink-0 items-center justify-center sm:justify-start gap-1 rounded-md px-0 sm:px-1.5 sm:py-0.5 -ml-1 sm:-ml-1.5 text-[12.5px] text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer select-none"
             >
-              <Iconify icon="lucide:arrow-left" size={12} class="shrink-0" />
-              <span class="truncate">{parentTitle()}</span>
+              <Iconify icon="lucide:arrow-left" size={13} class="shrink-0" />
+              <span class="hidden sm:inline truncate">{parentTitle()}</span>
             </button>
-            <span class="inline text-xs text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
+            <span class="hidden sm:inline text-xs text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
             <Iconify
               icon={isSwarmWorkerView() ? "lucide:network" : "lucide:git-fork"}
               size={12}
@@ -599,7 +605,7 @@ function WorkspaceHeader() {
         </Show>
 
         <Show when={!ui.sidebarOpen()}>
-          <div class="ml-auto flex shrink-0 items-center gap-0.5">
+          <div class={`ml-auto shrink-0 items-center gap-0.5 ${isChild() ? "hidden sm:flex" : "flex"}`}>
             <button
               type="button"
               onClick={() => ui.setHistoryView?.(!isHistory())}
@@ -861,6 +867,7 @@ export default function IndirectCodePage() {
       if (activeSessionId()) {
         if (isChildView()) ensureChildSubscribed(activeSessionId(), true);
         transcript.fetchSession(activeSessionId());
+        childInspector.resubscribe();
         turnChanges.requestBalloons();
         const rSid = rootSessionId();
         if (rSid) swarm.fetchSwarm(rSid);
@@ -1720,6 +1727,7 @@ export default function IndirectCodePage() {
       agentProfile: seededProfile,
       workspaceMode: isSwarmWorker ? member!.workspaceMode : knownSub?.workspaceMode,
       ...(isSwarmWorker ? { swarmKilled: Boolean(member!.killed) } : {}),
+      ...(!isSwarmWorker && knownSub?.killed ? { subagentKilled: true } : {}),
       ...(knownSub?.depth !== undefined ? { depth: knownSub.depth } : {}),
       options: {
         effort: parentRec?.options?.effort || "medium",
@@ -1728,7 +1736,7 @@ export default function IndirectCodePage() {
         access: seededAccess,
       },
       skills: {
-        [seededProfile]: { priority: 0, active: true, usable: "never" },
+        [seededProfile]: { priority: 0, active: true, usable: "inherit" },
       },
     };
 
@@ -1866,27 +1874,55 @@ export default function IndirectCodePage() {
     if (ok) relay.send({ type: "delete_session", sessionId: id });
   }
 
-  /** Removes local leftovers of a session that vanished from the mirror. */
+  /** Removes local leftovers of a session (and its child/worker descendants) that vanished from the mirror. */
   function purgeSessionTrace(id: string) {
-    transcript.purgeSession(id);
-    background.purgeSession(id);
+    const descendantIds = new Set<string>();
+    for (const child of subagents.subagentsOf(id)) {
+      if (child.sessionId) descendantIds.add(child.sessionId);
+    }
+    const sw = swarm.swarmOf(id);
+    if (sw) {
+      for (const member of sw.members) {
+        if (member.conversationId && member.conversationId !== id) {
+          descendantIds.add(member.conversationId);
+        }
+      }
+    }
     const inspected = childInspector.inspectedSessionId();
-    if (inspected && (id === activeSessionId() || subagents.subagentsOf(id).some((s) => s.sessionId === inspected))) {
+    if (
+      inspected &&
+      (id === activeSessionId() ||
+        id === rootSessionId() ||
+        inspected === id ||
+        descendantIds.has(inspected))
+    ) {
       childInspector.close();
+    }
+    const allIds = [id, ...descendantIds];
+    const hid = hosts.activeHostId();
+    for (const sid of allIds) {
+      transcript.purgeSession(sid);
+      background.purgeSession(sid);
+      review.purgeSessionFiles(sid);
+      queue.purgeQueue(sid);
+      invalidateWidgetSources(sid);
+      sharedBlobUrlCache.evictSession(sid);
     }
     subagents.purgeSession(id);
     swarm.purgeSession(id);
-    review.purgeSessionFiles(id);
-    queue.purgeQueue(id);
-    invalidateWidgetSources(id);
-    sharedBlobUrlCache.evictSession(id);
     // Local drafts (composer + inline edits) live only in this browser:
-    // drop them together with the session trace.
+    // drop them together with the session trace (including child/worker descendants).
     try {
       const keys: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && (k === `llmgw-draft:${hosts.activeHostId()}:${id}` || k.startsWith(`llmgw-edit:${hosts.activeHostId()}:${id}:`))) keys.push(k);
+        if (!k) continue;
+        for (const sid of allIds) {
+          if (k === `llmgw-draft:${hid}:${sid}` || k.startsWith(`llmgw-edit:${hid}:${sid}:`)) {
+            keys.push(k);
+            break;
+          }
+        }
       }
       for (const k of keys) localStorage.removeItem(k);
     } catch {}
@@ -2142,6 +2178,7 @@ export default function IndirectCodePage() {
               workspaceMode: normalized.workspaceMode ?? prevChild?.workspaceMode,
               sourceCwd: normalized.sourceCwd ?? prevChild?.sourceCwd,
               swarmKilled: normalized.swarmKilled ?? prevChild?.swarmKilled,
+              subagentKilled: normalized.subagentKilled ?? prevChild?.subagentKilled,
               depth: normalized.depth ?? prevChild?.depth,
             });
             if (inferredRoot && !untrack(activeChildParentId)) {
@@ -3090,6 +3127,7 @@ export default function IndirectCodePage() {
     activeModel: options.activeModel,
     activeModelName,
     models: gatewayModels,
+    refreshModels: loadGatewayModels,
     effort: options.effort,
     agentMode: options.agentMode,
     setAgentMode: options.setAgentMode,

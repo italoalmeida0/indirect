@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, useContext, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, useContext, type JSX } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { SwarmCtx } from "../../ctx";
@@ -103,17 +103,26 @@ function renderBoardText(
 function controlRowText(msg: SwarmBoardMessage): string {
   const c = msg.control;
   if (!c) return msg.text || "Channel updated";
+  const memberList = c.members && c.members.length > 0 ? c.members.join(", ") : "";
   switch (c.op) {
     case "create":
-      return `created #${c.channel}${c.topic ? ` — ${c.topic}` : ""}`;
+      return `created #${c.channel}${c.topic ? ` — ${c.topic}` : ""}${memberList ? ` (${memberList})` : ""}`;
     case "archive":
       return `archived #${c.channel}`;
+    case "subscribe":
+      return memberList
+        ? `subscribed ${memberList} to #${c.channel}`
+        : `subscribed to #${c.channel}`;
+    case "unsubscribe":
+      return memberList
+        ? `unsubscribed ${memberList} from #${c.channel}`
+        : `unsubscribed from #${c.channel}`;
     case "join":
       return `joined #${c.channel}`;
     case "leave":
       return `left #${c.channel}`;
     case "topic":
-      return `updated #${c.channel} topic${c.next ? ` to “${c.next}”` : ""}`;
+      return `updated #${c.channel} topic${typeof c.next === "string" && c.next ? ` to “${c.next}”` : ""}`;
     default:
       return msg.text || `${c.op} #${c.channel}`;
   }
@@ -138,6 +147,9 @@ export function SwarmBoardTab() {
 
   const snap = () => swarm.activeSwarm();
   const channels = createMemo(() => snap()?.channels ?? []);
+  const extraChannels = createMemo(() =>
+    channels().filter((ch) => ch.name.toLowerCase() !== "main"),
+  );
   const authors = createMemo(() => {
     const sw = snap();
     if (!sw) return [];
@@ -178,6 +190,27 @@ export function SwarmBoardTab() {
   const hasFilters = () =>
     Boolean(search().trim() || kindFilter() !== "all" || channelFilter() !== "all" || authorFilter() !== "all");
 
+  const clearAllFilters = () => {
+    setSearch("");
+    setKindFilter("all");
+    setChannelFilter("all");
+    setAuthorFilter("all");
+  };
+
+  let prevSwarmId: string | undefined;
+  createEffect(() => {
+    const nextId = snap()?.swarmId;
+    if (nextId !== prevSwarmId) {
+      prevSwarmId = nextId;
+      clearAllFilters();
+      setAuthorMenuOpen(false);
+      setJumpMenuOpen(false);
+      setJumpInput("");
+      setAtBottom(true);
+      prevMsgLen = 0;
+    }
+  });
+
   const unreadDividerSeq = () => swarm.unreadDividerSeq();
   const firstUnreadSeq = createMemo(() => {
     const base = unreadDividerSeq();
@@ -209,11 +242,27 @@ export function SwarmBoardTab() {
     prevMsgLen = len;
   });
 
-  // Scroll highlighted #seq into view whenever highlightedSeq changes or target message loads
+  // Scroll highlighted #seq into view whenever highlightedSeq changes or target message loads.
+  // Clear active filters once when a NEW jump target is hidden by filters (never wipe user's
+  // subsequent manual filtering while an earlier highlight is still fading).
+  let prevHandledHighlightSeq: number | null = null;
   createEffect(() => {
     const targetSeq = swarm.highlightedSeq();
+    if (!targetSeq) {
+      prevHandledHighlightSeq = null;
+      return;
+    }
+    const isNewJump = targetSeq !== prevHandledHighlightSeq;
+    if (isNewJump) {
+      prevHandledHighlightSeq = targetSeq;
+      const visibleNow = untrack(filteredMessages).some((m) => m.seq === targetSeq);
+      if (!visibleNow && untrack(hasFilters)) {
+        clearAllFilters();
+        return;
+      }
+    }
     void filteredMessages();
-    if (!targetSeq || !feedEl) return;
+    if (!feedEl) return;
     queueMicrotask(() => {
       const row = feedEl?.querySelector<HTMLElement>(`[data-board-seq="${targetSeq}"]`);
       if (row) {
@@ -262,16 +311,12 @@ export function SwarmBoardTab() {
     if (!Number.isSafeInteger(seq) || seq <= 0) return;
     setJumpMenuOpen(false);
     setJumpInput("");
-    setSearch("");
-    setKindFilter("all");
-    setChannelFilter("all");
-    setAuthorFilter("all");
+    clearAllFilters();
     void swarm.jumpToSeq(seq);
   };
 
   const handleJumpInline = (seq: number) => {
-    setSearch("");
-    setKindFilter("all");
+    clearAllFilters();
     void swarm.jumpToSeq(seq);
   };
 
@@ -452,12 +497,7 @@ export function SwarmBoardTab() {
                 <Show when={hasFilters()}>
                   <button
                     type="button"
-                    onClick={() => {
-                      setSearch("");
-                      setKindFilter("all");
-                      setChannelFilter("all");
-                      setAuthorFilter("all");
-                    }}
+                    onClick={clearAllFilters}
                     class="text-2xs text-accent hover:underline px-1 cursor-pointer"
                   >
                     Reset
@@ -468,22 +508,23 @@ export function SwarmBoardTab() {
               {/* Channel selector — shown ONLY when channels exist */}
               <Show when={channels().length > 0}>
                 <div class="flex items-center gap-1 overflow-x-auto" data-swarm-channel-bar>
+                  <span class="hidden sm:inline-block h-3.5 w-px bg-border-subtle shrink-0 mr-0.5" aria-hidden="true" />
                   <button
                     type="button"
                     data-swarm-channel-all
                     onClick={() => setChannelFilter("all")}
-                    class={`rounded-inner border px-1.5 py-0.5 text-2xs cursor-pointer transition-colors ${
+                    class={`rounded-inner border px-1.5 py-0.5 text-2xs cursor-pointer transition-colors shrink-0 ${
                       channelFilter() === "all"
                         ? "border-border-strong bg-surface-muted text-fg font-medium"
                         : "border-transparent text-fg-muted hover:text-fg"
                     }`}
                   >
-                    All
+                    All channels
                   </button>
                   <button
                     type="button"
                     onClick={() => setChannelFilter("main")}
-                    class={`rounded-inner border px-1.5 py-0.5 font-mono text-2xs cursor-pointer transition-colors ${
+                    class={`rounded-inner border px-1.5 py-0.5 font-mono text-2xs cursor-pointer transition-colors shrink-0 ${
                       channelFilter() === "main"
                         ? "border-border-strong bg-surface-muted text-fg font-medium"
                         : "border-transparent text-fg-muted hover:text-fg"
@@ -491,14 +532,14 @@ export function SwarmBoardTab() {
                   >
                     #main
                   </button>
-                  <For each={channels()}>
+                  <For each={extraChannels()}>
                     {(ch) => (
                       <button
                         type="button"
                         data-swarm-channel-pill={ch.name}
                         data-rc-tip={ch.topic || `#${ch.name} (${ch.members.length} members)`}
                         onClick={() => setChannelFilter(ch.name)}
-                        class={`rounded-inner border px-1.5 py-0.5 font-mono text-2xs cursor-pointer transition-colors ${
+                        class={`rounded-inner border px-1.5 py-0.5 font-mono text-2xs cursor-pointer transition-colors shrink-0 ${
                           channelFilter() === ch.name
                             ? "border-border-strong bg-surface-muted text-fg font-medium"
                             : "border-transparent text-fg-muted hover:text-fg"

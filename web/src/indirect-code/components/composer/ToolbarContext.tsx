@@ -32,6 +32,12 @@ const INTERNAL_CHILD_PROFILES = new Set([
   "swarm_monitor",
 ]);
 
+const MONITOR_BLOCKED_ADDONS = new Set([
+  "subagents",
+  "generative_ui_agentic",
+  "generative_ui_talk",
+]);
+
 const PLUGIN_ACRONYMS: Record<string, string> = {
   ui: "UI",
   api: "API",
@@ -258,6 +264,25 @@ export function ToolbarContext() {
     return false;
   };
 
+  const isMonitorSession = (): boolean => {
+    if (!isChildSession()) return false;
+    const sess = s.activeSession?.();
+    const profile = (sess?.agentProfile || activeChildProfileName()).toLowerCase();
+    const role = (sess?.agentRole || "").toLowerCase();
+    return profile === "swarm_monitor" || role === "monitor";
+  };
+
+  const isIncompatibleAdditionalSkill = (name: string): boolean => {
+    if (!name) return false;
+    if (name === "subagents" && (isChildSession() || activeBaseSkillName() === "swarm")) {
+      return true;
+    }
+    if (isMonitorSession() && MONITOR_BLOCKED_ADDONS.has(name)) {
+      return true;
+    }
+    return false;
+  };
+
   function childRoleMeta(): { title: string; shortLabel: string; icon: string } {
     const sess = s.activeSession?.();
     const profile = (sess?.agentProfile || activeChildProfileName()).toLowerCase();
@@ -348,11 +373,23 @@ export function ToolbarContext() {
     const saved = savedCatalog();
     const unavail = unavailablePrimary()?.name;
     const currentSkills = isEditing() ? draftSkills() : c.selectedSkills();
-    const rest = currentSkills.filter((n) => n !== name && !isBaseEntry(n) && n !== unavail);
-    const draft = { skills: [name, ...rest], usables: effectiveSkillUsables() };
-    const { skills: nextSkills, usables: nextUsables } = mergeSkillEdits(
+    const rest = currentSkills.filter(
+      (n) =>
+        n !== name &&
+        !isBaseEntry(n) &&
+        n !== unavail &&
+        !(name === "swarm" && n === "subagents"),
+    );
+    const draftUsableMap = { ...effectiveSkillUsables() };
+    if (name === "swarm") delete draftUsableMap.subagents;
+    const draft = { skills: [name, ...rest], usables: draftUsableMap };
+    const merged = mergeSkillEdits(
       isEditing() ? openSnapshot : liveSelection(), draft, liveSelection(), saved, name,
     );
+    const nextSkills =
+      name === "swarm" ? merged.skills.filter((n) => n !== "subagents") : merged.skills;
+    const nextUsables = { ...merged.usables };
+    if (name === "swarm") delete nextUsables.subagents;
     const alreadyCommitted =
       arraysEqual(c.selectedSkills(), nextSkills) &&
       c.agentMode() === mode &&
@@ -382,11 +419,12 @@ export function ToolbarContext() {
     const mode = effectiveAgentMode();
     const unavail = unavailablePrimary()?.name;
     const sel = effectiveSelectedSkills().filter(
-      (n) => !isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n]) && !isInternalChildProfile(n),
+      (n) => !isBaseEntry(n) && n !== unavail && !isGatedSkill(saved[n]) && !isInternalChildProfile(n) && !isIncompatibleAdditionalSkill(n),
     );
     const rest = Object.entries(saved)
       .filter(([n, skill]) =>
         !isBaseSkill(skill) && !isGatedSkill(skill) && !isInternalChildProfile(n) &&
+        !isIncompatibleAdditionalSkill(n) &&
         skill.enabled !== false &&
         originalUsable(skill.usable) !== "never" &&
         skillMatchesMode(skill, mode),
@@ -420,7 +458,7 @@ export function ToolbarContext() {
   }
 
   function toggleAdditional(name: string) {
-    if (isInternalChildProfile(name)) return;
+    if (isInternalChildProfile(name) || isIncompatibleAdditionalSkill(name)) return;
     const saved = savedCatalog();
     if (isEditing()) {
       const sel = draftSkills();
@@ -495,6 +533,7 @@ export function ToolbarContext() {
         !isBaseEntry(name) &&
         name !== unavail &&
         !isInternalChildProfile(name) &&
+        !isIncompatibleAdditionalSkill(name) &&
         !isGatedSkill(saved[name]) &&
         saved[name]?.enabled !== false,
     ).length;
@@ -509,7 +548,12 @@ export function ToolbarContext() {
     const unavail = unavailablePrimary()?.name;
     return (
       effectiveSelectedSkills().filter(
-        (n) => !isBaseEntry(n) && n !== unavail && !isInternalChildProfile(n) && !isGatedSkill(saved[n]),
+        (n) =>
+          !isBaseEntry(n) &&
+          n !== unavail &&
+          !isInternalChildProfile(n) &&
+          !isIncompatibleAdditionalSkill(n) &&
+          !isGatedSkill(saved[n]),
       ).length >= 2
     );
   }
@@ -673,25 +717,31 @@ export function ToolbarContext() {
       );
     };
 
-    const renderModeCaption = () => (
-      <Show when={captionSpec()?.description ? captionSpec() : undefined}>
-        {(spec) => {
-          const previewLabel = () => formatSkillLabel(spec().name, spec(), true);
-          return (
-            <p
-              data-mode-caption=""
-              data-mode-caption-for={spec().name}
-              data-mode-caption-group={baseMode(spec().mode)}
-              class="rc-mode-caption px-1.5 pt-1 text-2xs leading-snug text-fg-muted [overflow-wrap:anywhere]"
-            >
-              <span class="font-medium text-fg-secondary">{previewLabel()}</span>
+    const renderModeCaption = () => {
+      const spec = () => captionSpec();
+      const desc = () => {
+        const sk = spec();
+        return sk?.description ? formatSkillDescription(sk) : "";
+      };
+      return (
+        <div class="mt-1.5 px-1.5 h-[2.85em] overflow-hidden text-2xs leading-snug">
+          <p
+            data-mode-caption=""
+            data-mode-caption-for={spec()?.name || undefined}
+            data-mode-caption-group={spec() ? baseMode(spec()!.mode) : undefined}
+            class="rc-mode-caption h-full overflow-hidden line-clamp-2 text-2xs leading-snug text-fg-muted [overflow-wrap:anywhere]"
+          >
+            <Show when={spec() && desc()}>
+              <span class="font-medium text-fg-secondary">
+                {formatSkillLabel(spec()!.name, spec()!, true)}
+              </span>
               <span class="mx-1 text-fg-muted/60" aria-hidden="true">—</span>
-              <span>{formatSkillDescription(spec())}</span>
-            </p>
-          );
-        }}
-      </Show>
-    );
+              <span>{desc()}</span>
+            </Show>
+          </p>
+        </div>
+      );
+    };
 
     return (
       <Show
@@ -715,7 +765,9 @@ export function ToolbarContext() {
                     </span>
                   </span>
                   <span class="block text-2xs text-fg-muted mt-0.5 leading-snug">
-                    Role profile is fixed for this session. Toggle add-on skills below.
+                    {isMonitorSession()
+                      ? "Read-only monitor profile is fixed for this session."
+                      : "Role profile is fixed for this session. Toggle add-on skills below."}
                   </span>
                 </span>
               </div>
@@ -789,13 +841,10 @@ export function ToolbarContext() {
               <Show
                 when={isGridLayout()}
                 fallback={
-                  <>
-                    <SegmentedBasePicker
-                      onHover={setHoveredMode}
-                      onClearHover={(name) => setHoveredMode((cur) => (cur === name ? null : cur))}
-                    />
-                    {renderModeCaption()}
-                  </>
+                  <SegmentedBasePicker
+                    onHover={setHoveredMode}
+                    onClearHover={(name) => setHoveredMode((cur) => (cur === name ? null : cur))}
+                  />
                 }
               >
                 <div class="max-h-[min(14rem,calc(38dvh-4rem))] overflow-y-auto overscroll-contain">
@@ -815,14 +864,11 @@ export function ToolbarContext() {
                     <Show
                       when={groupDraftModes()}
                       fallback={
-                        <>
-                          <div class="grid grid-cols-2 gap-1.5">
-                            <For each={baseSkills()}>
-                              {(mode, idx) => renderGridTile(mode, isOddTail(() => baseSkills().length, idx))}
-                            </For>
-                          </div>
-                          {renderModeCaption()}
-                        </>
+                        <div class="grid grid-cols-2 gap-1.5">
+                          <For each={baseSkills()}>
+                            {(mode, idx) => renderGridTile(mode, isOddTail(() => baseSkills().length, idx))}
+                          </For>
+                        </div>
                       }
                     >
                       <div
@@ -833,9 +879,6 @@ export function ToolbarContext() {
                           {(mode, idx) => renderGridTile(mode, isOddTail(() => agenticBases().length, idx))}
                         </For>
                       </div>
-                      <Show when={captionSpec() && baseMode(captionSpec()!.mode) === "agentic"}>
-                        {renderModeCaption()}
-                      </Show>
                       <div data-conversation-divider="" class="flex items-center gap-2 px-0.5 pt-2 pb-1">
                         <span class="text-2xs font-medium text-fg-muted/85">Conversation</span>
                         <span class="h-px flex-1 bg-border/65" aria-hidden="true" />
@@ -848,13 +891,11 @@ export function ToolbarContext() {
                           {(mode, idx) => renderGridTile(mode, isOddTail(() => talkBases().length, idx))}
                         </For>
                       </div>
-                      <Show when={captionSpec() && baseMode(captionSpec()!.mode) === "talk"}>
-                        {renderModeCaption()}
-                      </Show>
                     </Show>
                   </div>
                 </div>
               </Show>
+              {renderModeCaption()}
             </Show>
           </div>
         </Show>
@@ -1202,7 +1243,7 @@ export function ToolbarContext() {
   </FloatMenu>
 </div>
 
-<div class={`rc-mode-trigger flex ${ui.isMobile() ? "shrink-0" : "min-w-0 shrink"}`}>
+<div class="rc-mode-trigger flex shrink-0">
   <button
     type="button"
     ref={(el) => {
@@ -1223,7 +1264,7 @@ export function ToolbarContext() {
     class={
       ui.isMobile()
         ? `rc-composer-icon-btn rc-mode-trigger-pill relative inline-flex h-7 shrink-0 items-center justify-center gap-0.5 rounded-lg px-1.5 text-fg-secondary hover:text-fg transition-colors cursor-pointer ${c.modeMenuOpen() ? "text-fg" : ""}`
-        : `rc-mode-trigger-pill rc-mode-trigger-responsive relative h-7 max-w-full min-w-0 inline-flex items-center justify-center sm:justify-start gap-0.5 sm:gap-1.5 rounded-lg px-1.5 sm:px-2 text-xs font-medium text-fg-secondary hover:text-fg transition-colors cursor-pointer ${c.modeMenuOpen() ? "text-fg" : ""}`
+        : `rc-mode-trigger-pill rc-mode-trigger-responsive relative h-7 shrink-0 inline-flex items-center justify-center sm:justify-start gap-0.5 sm:gap-1.5 rounded-lg px-1.5 sm:px-2 text-xs font-medium text-fg-secondary hover:text-fg transition-colors cursor-pointer ${c.modeMenuOpen() ? "text-fg" : ""}`
     }
   >
     <SkillIcon

@@ -221,13 +221,25 @@ try {
     assert(childCfg.cmd, "expected configure_session with model=gpt-5.4 for sub-auth");
     assert.notEqual(childCfg.lastLocal?.model, "gpt-5.4", "child model switch must not pollute draft lastLocalSelection");
 
-    // Open Mode & skills popover: shows locked child role card + interactive add-on skills
+    // Child views must hide Fork actions (backend rejects fork on child sessions)
+    assert.equal(
+      await page.locator('[data-rc-tip="Fork conversation from here"]').count(),
+      0,
+      "Fork message action must be hidden inside full-screen child views",
+    );
+
+    // Open Mode & skills popover: shows locked child role card + interactive add-on skills (and hides incompatible Subagents!)
     await page.locator('[data-rc-tip="Mode & skills"]').click();
     const roleLocked = page.locator("[data-child-role-locked]");
     await roleLocked.waitFor();
     const lockedText = await roleLocked.innerText();
     assert(lockedText.includes("Subagent · explore"), `expected Subagent · explore in locked card, got: ${lockedText}`);
     assert(lockedText.includes("Locked"), `expected Locked badge, got: ${lockedText}`);
+    assert.equal(
+      await page.locator("[data-floatmenu]").getByRole("menuitemcheckbox").filter({ hasText: "Subagents" }).count(),
+      0,
+      "Subagents add-on must stay hidden inside child subagent profiles",
+    );
 
     // Toggle Security Audit add-on skill ON and close popover -> flushes draft & sends update_skills preserving subagent_explore
     await page.locator("[data-floatmenu]").getByText("Security Audit").click();
@@ -329,6 +341,31 @@ try {
     assert.equal(await page.locator('[role="dialog"]').count(), 0, "Mobile subagent view must be full-screen, NOT a Drawer dialog");
     assert.equal(await page.locator("[data-usal]").count(), 0, "zero data-usal permitted");
     await page.getByText("Reviewed").waitFor();
+
+    // 390px mobile child header must display active subagent name clearly (never crushed to 0px)
+    // and hide the 3 global right-hand utility icons on < sm.
+    const mobileHeaderAudit = await page.evaluate(() => {
+      const title = document.querySelector<HTMLElement>("[data-child-header-title]");
+      const back = document.querySelector<HTMLElement>("[data-child-back-to-parent]");
+      const historyBtn = document.querySelector<HTMLElement>('button[aria-label="Conversation history"]');
+      const titleRect = title?.getBoundingClientRect();
+      const historyVisible = historyBtn ? getComputedStyle(historyBtn).display !== "none" && historyBtn.getBoundingClientRect().width > 0 : false;
+      return {
+        titleText: (title?.textContent ?? "").trim(),
+        titleWidth: titleRect?.width ?? 0,
+        backText: (back?.innerText ?? "").trim(),
+        historyVisible,
+      };
+    });
+    assert.equal(mobileHeaderAudit.titleText, "Auth Auditor");
+    assert(mobileHeaderAudit.titleWidth >= 60, `390px mobile child header crushed title to ${mobileHeaderAudit.titleWidth}px`);
+    assert.equal(mobileHeaderAudit.backText, "", `mobile child back button should be compact icon-only, got ${JSON.stringify(mobileHeaderAudit.backText)}`);
+    assert.equal(mobileHeaderAudit.historyVisible, false, "global utility icons must hide on 390px mobile child header");
+    assert.equal(
+      await page.locator('[data-rc-tip="Fork conversation from here"]').count(),
+      0,
+      "Fork action must stay hidden in mobile child view",
+    );
 
     const mobileChildOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
