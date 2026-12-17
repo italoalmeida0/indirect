@@ -100,9 +100,21 @@ type metaLine struct {
 	// copy once the WAL commits.
 	Skills        map[string]skills.SessionSkill `json:"skills,omitempty"`
 	SessionGrants []tools.PermissionRule         `json:"sessionGrants,omitempty"`
-	AttentionSeq  int64                          `json:"attentionSeq,omitempty"`
-	SeenSeq       int64                          `json:"seenSeq,omitempty"`
-	AttentionKind string                         `json:"attentionKind,omitempty"`
+	AttentionSeq    int64  `json:"attentionSeq,omitempty"`
+	SeenSeq         int64  `json:"seenSeq,omitempty"`
+	AttentionKind   string `json:"attentionKind,omitempty"`
+	SessionKind     string `json:"sessionKind,omitempty"`
+	ParentSessionID string `json:"parentSessionId,omitempty"`
+	RootSessionID   string `json:"rootSessionId,omitempty"`
+	SwarmID         string `json:"swarmId,omitempty"`
+	AgentName       string `json:"agentName,omitempty"`
+	AgentRole       string `json:"agentRole,omitempty"`
+	AgentProfile    string `json:"agentProfile,omitempty"`
+	WorkspaceMode   string `json:"workspaceMode,omitempty"`
+	SourceCWD       string `json:"sourceCwd,omitempty"`
+	BaseRevision    string `json:"baseRevision,omitempty"`
+	AddedBy         string `json:"addedBy,omitempty"`
+	Depth           int    `json:"depth,omitempty"`
 }
 
 // validSessionID refuses traversal.
@@ -193,6 +205,18 @@ func splitRecord(rec *SessionRecord) ([]turnLine, metaLine) {
 		AttentionSeq:         rec.AttentionSeq,
 		SeenSeq:              rec.SeenSeq,
 		AttentionKind:        rec.AttentionKind,
+		SessionKind:          rec.SessionKind,
+		ParentSessionID:      rec.ParentSessionID,
+		RootSessionID:        rec.RootSessionID,
+		SwarmID:              rec.SwarmID,
+		AgentName:            rec.AgentName,
+		AgentRole:            rec.AgentRole,
+		AgentProfile:         rec.AgentProfile,
+		WorkspaceMode:        rec.WorkspaceMode,
+		SourceCWD:            rec.SourceCWD,
+		BaseRevision:         rec.BaseRevision,
+		AddedBy:              rec.AddedBy,
+		Depth:                rec.Depth,
 	}
 	// Group message indices by turn with the shared rule (turnGroups):
 	// zero-index messages attach to the FOLLOWING turn, trailing zeros to
@@ -504,6 +528,18 @@ func assembleRecord(lines []turnLine, meta metaLine) *SessionRecord {
 		AttentionSeq:         meta.AttentionSeq,
 		SeenSeq:              meta.SeenSeq,
 		AttentionKind:        meta.AttentionKind,
+		SessionKind:          meta.SessionKind,
+		ParentSessionID:      meta.ParentSessionID,
+		RootSessionID:        meta.RootSessionID,
+		SwarmID:              meta.SwarmID,
+		AgentName:            meta.AgentName,
+		AgentRole:            meta.AgentRole,
+		AgentProfile:         meta.AgentProfile,
+		WorkspaceMode:        meta.WorkspaceMode,
+		SourceCWD:            meta.SourceCWD,
+		BaseRevision:         meta.BaseRevision,
+		AddedBy:              meta.AddedBy,
+		Depth:                meta.Depth,
 	}
 	// Merge turn lines by message identity instead of "last line wins":
 	// lines sharing a Turn merge in order, deduped by message ID (the

@@ -272,6 +272,7 @@ func (p *projectsActor) onDelete(m projDeleteMsg) {
 	// Identify sessions before replacing p.list, since projectForDirectory
 	// needs the doomed entry to resolve their owner.
 	var doomedSessions []string
+	var doomedOrphanChildren []string
 	// Cascade: purge sessions owned by this project. Purge is routed
 	// through the session supervisor callback (which passivates + deletes
 	// disk state); listed via disk scan to avoid depending on residency.
@@ -282,6 +283,24 @@ func (p *projectsActor) onDelete(m projDeleteMsg) {
 				continue
 			}
 			doomedSessions = append(doomedSessions, s.ID)
+		}
+		// Also sweep any orphaned non-main child sessions whose SourceCWD/CWD
+		// belonged to this project (children of doomed main sessions are
+		// already purged recursively by purgeSession, so we skip already-purged IDs).
+		st := newDiskStore(p.dataDir)
+		for _, id := range st.listSessionIDs() {
+			meta, err := st.readMeta(id)
+			if err != nil || !isChildSessionKind(meta.SessionKind) {
+				continue
+			}
+			checkDir := meta.SourceCWD
+			if checkDir == "" {
+				checkDir = meta.CWD
+			}
+			owner := projectForDirectory(checkDir, p.list)
+			if owner != nil && owner.ID == doomed.ID {
+				doomedOrphanChildren = append(doomedOrphanChildren, id)
+			}
 		}
 	}
 	// Check that the current project file is writable before deleting sessions.
@@ -297,6 +316,12 @@ func (p *projectsActor) onDelete(m projDeleteMsg) {
 			m.Reply <- map[string]any{"type": "error", "hostId": p.host(), "message": "Failed to purge project session: " + err.Error()}
 			return
 		}
+	}
+	for _, id := range doomedOrphanChildren {
+		if sessionPurged(p.dataDir, id) {
+			continue
+		}
+		_ = p.purgeSession(id)
 	}
 	if err := p.save(next); err != nil {
 		m.Reply <- map[string]any{"type": "error", "hostId": p.host(), "message": "Failed to save project: " + err.Error()}

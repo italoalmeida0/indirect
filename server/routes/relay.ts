@@ -606,6 +606,29 @@ export function relayFrameSessionId(parsed: unknown): string {
 }
 
 /**
+ * Returns true when a daemon frame belongs to a non-main child/worker session
+ * (subagent or swarm worker). Child frames must never populate Web Push caches
+ * or trigger turn-end browser push notifications.
+ */
+export function isChildRelayFrame(parsed: unknown): boolean {
+  if (!isRelayRecord(parsed)) return false;
+  if (typeof parsed.parentSessionId === "string" && parsed.parentSessionId.length > 0) return true;
+  if (typeof parsed.sessionKind === "string" && parsed.sessionKind.length > 0 && parsed.sessionKind !== "main") {
+    return true;
+  }
+  if (parsed.kind === "subagent" || parsed.kind === "swarm_worker") return true;
+  const session = parsed.session;
+  if (isRelayRecord(session)) {
+    if (typeof session.parentSessionId === "string" && session.parentSessionId.length > 0) return true;
+    if (typeof session.sessionKind === "string" && session.sessionKind.length > 0 && session.sessionKind !== "main") {
+      return true;
+    }
+    if (session.kind === "subagent" || session.kind === "swarm_worker") return true;
+  }
+  return false;
+}
+
+/**
  * Turn-end fan-out for closed tabs. Fires only when the user has zero
  * connected browser tabs (open tabs notify locally via Camada A) and the
  * daemon reports the real turn end: `session_status: idle` from finishTurn().
@@ -613,6 +636,7 @@ export function relayFrameSessionId(parsed: unknown): string {
  * Fire-and-forget: never blocks the relay hot path.
  */
 function maybePushTurnEnd(userId: string, hostId: string, parsed: unknown): void {
+  if (isChildRelayFrame(parsed)) return;
   const sessionId = relayFrameSessionId(parsed);
   if (!sessionId) return;
   const key = turnKey(hostId, sessionId);
@@ -683,7 +707,10 @@ export function shouldCompressRelayEvent(parsed: unknown): boolean {
     t === "pull-response" ||
     t === "plugin_detail" ||
     t === "mcp_server_detail" ||
-    t === "skill_detail"
+    t === "skill_detail" ||
+    t === "swarm_state" ||
+    t === "swarm_board_page" ||
+    t === "swarm_screenshot_data"
   );
 }
 

@@ -28,6 +28,9 @@ func listSessionSummaries(dataDir string) []SessionSummary {
 		if err != nil || meta.ID == "" || meta.ID != id {
 			continue
 		}
+		if isChildSessionKind(meta.SessionKind) {
+			continue
+		}
 		out = append(out, summaryFromMeta(meta))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
@@ -42,18 +45,24 @@ func summaryFromMeta(meta metaLine) SessionSummary {
 	}
 	opts := meta.Options
 	opts.Access = effectiveSessionAccess(opts.Access, meta.Jailed)
+	kind := ""
+	if isChildSessionKind(meta.SessionKind) {
+		kind = meta.SessionKind
+	}
 	return SessionSummary{ID: meta.ID, CWD: resolvePath(meta.CWD), Title: meta.Title,
 		Model: meta.Model, Status: meta.Status, Pinned: meta.Pinned,
 		CreatedAt: meta.CreatedAt, UpdatedAt: meta.UpdatedAt,
 		LastTurnStartedAt: lastTurnStartedAt,
 		LastTurnEndedAt:   lastTurnEndedAt,
 		TodosOpen:         meta.TodosOpen, Options: &opts,
-		Skills:        cloneSkillsMap(meta.Skills),
-		ApprovalMode:  skillsApprovalModeFor(meta.Skills, meta.Options.Mode),
-		SessionGrants: append([]tools.PermissionRule(nil), meta.SessionGrants...),
-		AttentionSeq:  meta.AttentionSeq,
-		SeenSeq:       meta.SeenSeq,
-		AttentionKind: meta.AttentionKind}
+		Skills:          cloneSkillsMap(meta.Skills),
+		ApprovalMode:    skillsApprovalModeFor(meta.Skills, meta.Options.Mode),
+		SessionGrants:   append([]tools.PermissionRule(nil), meta.SessionGrants...),
+		AttentionSeq:    meta.AttentionSeq,
+		SeenSeq:         meta.SeenSeq,
+		AttentionKind:   meta.AttentionKind,
+		Kind:            kind,
+		ParentSessionID: meta.ParentSessionID}
 }
 
 func sessionListItem(s SessionSummary) map[string]any {
@@ -76,20 +85,33 @@ func sessionListItem(s SessionSummary) map[string]any {
 	if len(s.SessionGrants) > 0 {
 		item["sessionGrants"] = s.SessionGrants
 	}
+	if s.Kind != "" && s.Kind != SessionKindMain {
+		item["kind"] = s.Kind
+	}
+	if s.ParentSessionID != "" {
+		item["parentSessionId"] = s.ParentSessionID
+	}
+	if s.SubagentCount != nil {
+		item["subagentCount"] = s.SubagentCount
+	}
+	if s.SwarmSummary != nil {
+		item["swarmSummary"] = s.SwarmSummary
+	}
 	return item
 }
 
 // sessionAdmin bundles the callbacks a WS dispatcher needs: route to the
 // session supervisor, purge, bg access, config, emit.
 type sessionAdmin struct {
-	dataDir string
-	route   func(id string, forRead bool) spawnResult
-	purge   func(id string) error
-	bg      *bgSupervisor
-	cfg     *configCell
-	emit    func(any)
-	onEvent func(string)
-	search  *searchindex.Engine
+	dataDir   string
+	route     func(id string, forRead bool) spawnResult
+	purge     func(id string) error
+	bg        *bgSupervisor
+	subagents *subagentSupervisor
+	cfg       *configCell
+	emit      func(any)
+	onEvent   func(string)
+	search    *searchindex.Engine
 }
 
 func (a *sessionAdmin) host() string {
@@ -129,6 +151,13 @@ func (a *sessionAdmin) sendBounded(env Envelope, timeout time.Duration) bool {
 func (a *sessionAdmin) purgeSession(id string) error {
 	if !validSessionID(id) {
 		return fmt.Errorf("invalid session id")
+	}
+	// Parent-first recursive purge: mark parent and all descendants stopping
+	// and drop parent/descendant outbox notices BEFORE deleting parent so no
+	// child can deliver a late completion notice or resurrect the parent.
+	var descendants []subagentKillMeta
+	if a.subagents != nil {
+		descendants = a.subagents.BeginParentPurge(id)
 	}
 	// Best-effort: cancel running jobs of this session via bg supervisor.
 	if a.bg != nil {
@@ -173,6 +202,11 @@ func (a *sessionAdmin) purgeSession(id string) error {
 	a.emit(map[string]any{"type": "session_deleted", "hostId": a.host(), "sessionId": id})
 	if a.onEvent != nil {
 		a.onEvent("sessions")
+	}
+	// Parent is now deleted and tombstoned: cascade stop + bg reap + child
+	// purge + isolated worktree/clone cleanup across all descendants.
+	if a.subagents != nil {
+		a.subagents.CascadePurgeDescendants(id, descendants, a.purge)
 	}
 	return nil
 }

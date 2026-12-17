@@ -228,6 +228,18 @@ func recordFromMeta(meta metaLine) *SessionRecord {
 		AttentionSeq:         meta.AttentionSeq,
 		SeenSeq:              meta.SeenSeq,
 		AttentionKind:        meta.AttentionKind,
+		SessionKind:          meta.SessionKind,
+		ParentSessionID:      meta.ParentSessionID,
+		RootSessionID:        meta.RootSessionID,
+		SwarmID:              meta.SwarmID,
+		AgentName:            meta.AgentName,
+		AgentRole:            meta.AgentRole,
+		AgentProfile:         meta.AgentProfile,
+		WorkspaceMode:        meta.WorkspaceMode,
+		SourceCWD:            meta.SourceCWD,
+		BaseRevision:         meta.BaseRevision,
+		AddedBy:              meta.AddedBy,
+		Depth:                meta.Depth,
 	}
 }
 

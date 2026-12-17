@@ -382,10 +382,20 @@ func compactionPayload(cs *core.CompactionState) any {
 	}
 }
 
+func sanitizeModeForRecord(rec *SessionRecord) string {
+	if isChildSession(rec) {
+		return "talk"
+	}
+	if rec == nil {
+		return ""
+	}
+	return rec.Options.Mode
+}
+
 // sessionPayloadMeta serializes only session-level metadata for the web client,
 // NEVER cloning or sanitizing full rec.Messages / rec.FileBalloons.
 func sessionPayloadMeta(rec *SessionRecord) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"id": rec.ID, "cwd": rec.CWD, "title": rec.Title, "model": rec.Model, "status": rec.Status,
 		"jailed": effectiveSessionJailed(rec.Options.Access, rec.Jailed),
 		"pinned": rec.Pinned, "usage": rec.Usage, "context": rec.Context, "options": normalizedOptionsWithJail(rec.Options, rec.Jailed),
@@ -409,12 +419,47 @@ func sessionPayloadMeta(rec *SessionRecord) map[string]any {
 		"seenSeq":       rec.SeenSeq,
 		"attentionKind": rec.AttentionKind,
 	}
+	if isChildSession(rec) {
+		out["kind"] = rec.SessionKind
+		out["sessionKind"] = rec.SessionKind
+	}
+	if rec.ParentSessionID != "" {
+		out["parentSessionId"] = rec.ParentSessionID
+	}
+	if rec.RootSessionID != "" {
+		out["rootSessionId"] = rec.RootSessionID
+	}
+	if rec.SwarmID != "" {
+		out["swarmId"] = rec.SwarmID
+	}
+	if rec.AgentName != "" {
+		out["agentName"] = rec.AgentName
+	}
+	if rec.AgentRole != "" {
+		out["agentRole"] = rec.AgentRole
+	}
+	if rec.AgentProfile != "" {
+		out["agentProfile"] = rec.AgentProfile
+	}
+	if rec.WorkspaceMode != "" {
+		out["workspaceMode"] = rec.WorkspaceMode
+	}
+	if rec.SourceCWD != "" {
+		out["sourceCwd"] = rec.SourceCWD
+	}
+	if rec.BaseRevision != "" {
+		out["baseRevision"] = rec.BaseRevision
+	}
+	if rec.Depth > 0 {
+		out["depth"] = rec.Depth
+	}
+	return out
 }
 
 // sessionPayloadWithBlock attaches a single historyBlock window to sessionPayloadMeta.
 func sessionPayloadWithBlock(rec *SessionRecord, block historyBlock) map[string]any {
 	p := sessionPayloadMeta(rec)
-	p["messages"] = sanitizeMessagesForFrontend(rec.Options.Mode, block.Messages, rec.Attachments)
+	p["messages"] = sanitizeMessagesForFrontend(sanitizeModeForRecord(rec), block.Messages, rec.Attachments)
 	p["fileBalloons"] = fileBalloonPayloads(block.Balloons)
 	p["history"] = historyCursorMap(block)
 	return p
@@ -423,7 +468,7 @@ func sessionPayloadWithBlock(rec *SessionRecord, block historyBlock) map[string]
 // sessionPayload serializes a full record for callers/tests inspecting full state.
 func sessionPayload(rec *SessionRecord) map[string]any {
 	p := sessionPayloadMeta(rec)
-	p["messages"] = sanitizeMessagesForFrontend(rec.Options.Mode, rec.Messages, rec.Attachments)
+	p["messages"] = sanitizeMessagesForFrontend(sanitizeModeForRecord(rec), rec.Messages, rec.Attachments)
 	p["fileBalloons"] = fileBalloonPayloads(rec.FileBalloons)
 	return p
 }
@@ -441,6 +486,13 @@ func sessionGrantsPayload(in []tools.PermissionRule) []tools.PermissionRule {
 // user's ask rules), so the YOLO/ASK selector is hidden. "ask" (default,
 // including no skills) shows the selector.
 func skillsApprovalMode(rec *SessionRecord) string {
+	if isChildSession(rec) {
+		eff, err := skillRegistry().resolveSessionWithOpts(rec.Skills, rec.Options.Mode, skills.ResolveOptions{AllowInternalNever: true})
+		if err == nil && eff.AskAutoApprove {
+			return "yolo"
+		}
+		return "ask"
+	}
 	return skillsApprovalModeFor(rec.Skills, rec.Options.Mode)
 }
 

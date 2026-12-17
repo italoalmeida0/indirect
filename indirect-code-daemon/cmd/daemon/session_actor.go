@@ -72,7 +72,9 @@ type sessionActor struct {
 	id         string
 	store      *diskStore
 	wsSend     func(any)
+	ws         *wsActor
 	bg         *bgSupervisor
+	subagents  *subagentSupervisor
 	plugins    *pluginsActor
 	mcpSup     *mcpSupervisor
 	supCfg     *configCell             // supervisor-owned config; worker reads via load()
@@ -131,6 +133,7 @@ type sessionActor struct {
 	// (F3 escalation → quarantine).
 	cancelRounds int
 	cancelReason string
+	lastTurnErr  string
 
 	// epoch is this incarnation's spawn number (supervisor assigns;
 	// worker mail carrying another epoch is dropped — see handleData).
@@ -406,6 +409,10 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.onConvertResponse(m)
 	case bgNoticeMsg:
 		a.onBgNotice(m)
+	case subagentNoticeMsg:
+		a.onSubagentNotice(m)
+	case sessionGrantAddMsg:
+		a.onSessionGrantAdd(m)
 	case bgTaskRegisterMsg:
 		a.onBgTaskRegister(m)
 	case bgTaskChunkMsg:
@@ -663,12 +670,61 @@ func (a *sessionActor) resolveMidTurnDelivery(raw string) string {
 
 func (a *sessionActor) emit(ev any) {
 	a.prepareTranscriptEvent(ev)
-	if a.wsSend != nil {
-		a.wsSend(ev)
+	if a.wsSend == nil {
+		return
 	}
+	if isChildSession(a.rec) {
+		if m, ok := ev.(map[string]any); ok {
+			evType, _ := m["type"].(string)
+			rootSID := a.rec.RootSessionID
+			if rootSID == "" {
+				rootSID = a.rec.ParentSessionID
+			}
+			switch evType {
+			case "tool_approval_request":
+				m["parentSessionId"] = a.rec.ParentSessionID
+				m["rootSessionId"] = rootSID
+				m["sessionKind"] = a.rec.SessionKind
+				agentName := a.rec.AgentName
+				if agentName == "" {
+					agentName = a.rec.Title
+				}
+				agentRole := a.rec.AgentRole
+				if agentRole == "" {
+					agentRole = "general"
+				}
+				source := "subagent"
+				if a.rec.SessionKind == SessionKindSwarmWorker {
+					source = "swarm"
+				}
+				m["agentName"] = agentName
+				m["agentRole"] = agentRole
+				m["source"] = source
+				a.wsSend(ev)
+				return
+			case "approval_resolved":
+				m["parentSessionId"] = a.rec.ParentSessionID
+				m["rootSessionId"] = rootSID
+				m["sessionKind"] = a.rec.SessionKind
+				a.wsSend(ev)
+				return
+			default:
+				if a.ws == nil || !a.ws.IsSubscribed(a.id) {
+					return
+				}
+				m["parentSessionId"] = a.rec.ParentSessionID
+				m["rootSessionId"] = rootSID
+				m["sessionKind"] = a.rec.SessionKind
+			}
+		}
+	}
+	a.wsSend(ev)
 }
 
 func (a *sessionActor) pingChange() {
+	if isChildSession(a.rec) {
+		return
+	}
 	if a.onEvent != nil {
 		a.onEvent("sessions")
 	}
@@ -1067,6 +1123,9 @@ func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []stri
 	if emitQueue {
 		a.emit(map[string]any{"type": "session_queue", "hostId": hostID, "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
 	}
+	if isChildSession(a.rec) && a.subagents != nil {
+		a.subagents.OnChildTurnStarted(a.id)
+	}
 	startFn := a.startWorker
 	workerDone := a.workerDone
 	go func() {
@@ -1129,6 +1188,7 @@ func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
 		return // quarantined: the stuck worker's late exit changes nothing
 	}
 	a.cancelRounds = 0
+	a.lastTurnErr = m.err
 	if a.rec.Turn != nil {
 		switch {
 		case m.cancelled:
@@ -1222,7 +1282,10 @@ func (a *sessionActor) finishTurn(ok bool) {
 		_ = a.search.UpdateSessionMeta(a.id, a.rec.Title, a.rec.CWD, a.rec.UpdatedAt)
 	}
 	a.trimHotWindow()
+	cancelReason := a.cancelReason
+	turnErr := a.lastTurnErr
 	a.cancelReason = ""
+	a.lastTurnErr = ""
 	a.persistErr = nil
 	a.wal = nil
 	a.setState(stateIdle)
@@ -1276,6 +1339,19 @@ func (a *sessionActor) finishTurn(ok bool) {
 			a.pingChange()
 			a.emit(map[string]any{"type": "session_queue", "hostId": hostID, "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
 		}
+	}
+	if isChildSession(a.rec) && a.subagents != nil && a.state == stateIdle {
+		childStatus := "done"
+		if !ok {
+			if (a.rec.Turn != nil && a.rec.Turn.Status == "failed") || turnErr != "" {
+				childStatus = "error"
+			} else {
+				childStatus = "cancelled"
+			}
+		}
+		summary := extractSubagentTurnSummary(a.rec)
+		suppress := cancelReason == "parent_purged" || cancelReason == "subagent_killed" || cancelReason == "subagent_cancelled"
+		a.subagents.OnChildTurnFinished(a.id, childStatus, summary, turnErr, suppress)
 	}
 }
 
@@ -1424,6 +1500,7 @@ func (a *sessionActor) enterAwait(kind, id string, recommended [][]string) {
 }
 
 func (a *sessionActor) clearPending() {
+	hadApproval := a.pending != nil && a.pending.kind == "approval"
 	if a.pending != nil && a.pending.timer != nil {
 		a.pending.timer.Stop()
 	}
@@ -1433,6 +1510,9 @@ func (a *sessionActor) clearPending() {
 		if a.wal != nil {
 			a.saveOrAppend(walEvent{Type: walTypeMeta, ClearApprovalDeadline: true})
 		}
+	}
+	if hadApproval && isChildSession(a.rec) && a.subagents != nil {
+		a.subagents.OnChildApprovalState(a.id, false)
 	}
 }
 
@@ -1573,6 +1653,8 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 		grantedRule = nil
 		if grantErrMsg == "" && a.persistErr != nil {
 			grantErrMsg = "Session storage is unavailable: " + a.persistErr.Error()
+		} else if grantErrMsg == "" && strings.TrimSpace(m.Feedback) != "" {
+			grantErrMsg = "Permission denied by user: " + strings.TrimSpace(m.Feedback)
 		}
 	}
 	if persistedGrant && approved {
@@ -1581,6 +1663,9 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 			a.onEvent("config")
 		}
 		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+		if decision == "session" && grantedRule != nil && isChildSession(a.rec) && a.subagents != nil && a.rec.ParentSessionID != "" {
+			a.subagents.OnChildSessionGrant(a.id, a.rec.ParentSessionID, *grantedRule)
+		}
 	}
 	var callGrants []tools.PermissionRule
 	if approved && pendingMeta != nil {
@@ -2937,10 +3022,22 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			return
 		}
 		store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
-		eff, err := skills.Resolve(store, a.rec.Skills, options.Mode)
+		eff, err := skills.ResolveWithOptions(store, a.rec.Skills, options.Mode, skills.ResolveOptions{
+			AllowInternalNever: isChildSession(a.rec),
+		})
 		if err != nil {
 			m.reply <- approvalOutcome{reason: "skill policy: " + err.Error()}
 			return
+		}
+		if isChildSession(a.rec) {
+			if m.tool == "question" || m.tool == "summary" || m.tool == completionToolName {
+				m.reply <- approvalOutcome{reason: fmt.Sprintf("tool %q is disabled for subagents", m.tool)}
+				return
+			}
+			if m.tool == "invoke_subagent" && a.rec.Depth >= maxSubagentDepth {
+				m.reply <- approvalOutcome{reason: fmt.Sprintf("subagent depth limit reached (max depth %d)", maxSubagentDepth)}
+				return
+			}
 		}
 		if !skills.IsMCPTool(m.tool) {
 			if reason := skillsArgRestriction(eff, m.tool, m.args); reason != "" {
@@ -3045,7 +3142,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 					m.reply <- approvalOutcome{approved: true, decision: "once"}
 					return
 				}
-				ro := eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny
+				ro := (eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny) || isReadOnlySubagent(a.rec)
 				evalAccess := effAccess
 				if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
 					evalAccess = "auto"
@@ -3097,6 +3194,9 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 	a.pending.meta = reqMeta
 	a.pending.mcpBinding = m.mcpBinding
 	a.pending.midExec = m.midExec
+	if isChildSession(a.rec) && a.subagents != nil {
+		a.subagents.OnChildApprovalState(a.id, true)
+	}
 	a.emit(approvalEventPayload(a.hostID(), a.id, m.id, m.tool, m.args, reqMeta))
 }
 
@@ -3562,6 +3662,109 @@ func (a *sessionActor) ackNotice(jobID string) {
 	select {
 	case a.bg.inbox <- Envelope{Payload: bgAckMsg{JobID: jobID, SessionID: a.id}}:
 	default:
+	}
+}
+
+func (a *sessionActor) subagentNoticeDelivered(noticeID string) bool {
+	if noticeID == "" || a.rec == nil {
+		return false
+	}
+	for _, msg := range a.rec.Messages {
+		if msg.Meta["subagent_delivery"] != "" && msg.Meta["subagent_notice_id"] == noticeID {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *sessionActor) ackSubagentNotice(noticeID string) {
+	if a.subagents == nil || noticeID == "" {
+		return
+	}
+	a.subagents.AckOutbox(a.id, noticeID)
+}
+
+func (a *sessionActor) onSubagentNotice(m subagentNoticeMsg) {
+	if a.closing || a.rec == nil {
+		return
+	}
+	if a.subagentNoticeDelivered(m.NoticeID) {
+		a.ackSubagentNotice(m.NoticeID)
+		return
+	}
+	a.touch()
+	meta := map[string]string{
+		"subagent_delivery":   "true",
+		"subagent_session_id": m.ChildSessionID,
+		"subagent_notice_id":  m.NoticeID,
+	}
+	if a.state == stateRunning || a.state == stateAwaitAppr || a.state == stateAwaitQ {
+		msg := provider.Message{
+			ID:        provider.NewMessageID(),
+			Role:      provider.RoleUser,
+			Content:   []provider.Content{provider.TextBlock{Text: m.Text}},
+			TurnIndex: a.rec.TurnSeq,
+			Meta:      meta,
+		}
+		a.rec.Messages = append(a.rec.Messages, msg)
+		a.rec.TotalMsgs = a.rec.globalMsgCount()
+		if err := a.saveOrAppend(walMsgEvent(msg)); err != nil {
+			a.rec.Messages = a.rec.Messages[:len(a.rec.Messages)-1]
+			a.rec.TotalMsgs = a.rec.globalMsgCount()
+			return
+		}
+		a.pendingContext = append(a.pendingContext, msg)
+		a.pingChange()
+		a.ackSubagentNotice(m.NoticeID)
+		return
+	}
+	if a.state != stateIdle {
+		return
+	}
+	if err := a.startTurnWithMeta(m.Text, nil, "", meta); err == nil {
+		a.ackSubagentNotice(m.NoticeID)
+	}
+}
+
+func (a *sessionActor) onSessionGrantAdd(m sessionGrantAddMsg) {
+	if a.closing || a.persistErr != nil || a.rec == nil {
+		return
+	}
+	normRule, err := tools.ValidateAndNormalizeRule(m.Rule)
+	if err != nil {
+		return
+	}
+	nextGrants, _ := tools.UpsertPermissionRule(a.rec.SessionGrants, normRule)
+	a.rec.SessionGrants = nextGrants
+	if err := a.saveOrAppend(walEvent{Type: walTypeSessionGrants, SessionGrants: a.rec.SessionGrants}); err != nil {
+		return
+	}
+	a.pingChange()
+	// If this session (e.g. a sibling subagent) is currently paused awaiting a
+	// matching approval, auto-resolve it immediately with the fanned-up rule.
+	if a.state == stateAwaitAppr && a.pending != nil {
+		rules := a.effectivePermissionRules()
+		matched := false
+		if a.pending.meta != nil && a.pending.meta.Capability != "" {
+			if eff, _ := tools.MatchRules(rules, a.pending.meta.Capability, a.pending.meta.Target, a.rec.CWD); eff == "allow" {
+				matched = true
+			} else if a.pending.meta.Capability == "fs_read" {
+				if eff, _ := tools.MatchRules(rules, "fs_write", a.pending.meta.Target, a.rec.CWD); eff == "allow" {
+					matched = true
+				}
+			}
+		} else if a.pending.tool != "" && !skills.IsMCPTool(a.pending.tool) {
+			if eff, _ := tools.MatchRules(rules, "tool", a.pending.tool, a.rec.CWD); eff == "allow" {
+				matched = true
+			}
+		}
+		if matched {
+			a.onApprovalResponse(approvalResponseMsg{
+				ID:       a.pending.id,
+				Approved: true,
+				Decision: "once",
+			})
+		}
 	}
 }
 

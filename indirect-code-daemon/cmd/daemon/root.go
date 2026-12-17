@@ -25,6 +25,7 @@ type root struct {
 
 	sessionSup *sessionSupervisor
 	bgSup      *bgSupervisor
+	subagents  *subagentSupervisor
 	ws         *wsActor
 	projects   *projectsActor
 	plugins    *pluginsActor
@@ -87,8 +88,10 @@ func (r *root) bootActors() {
 	r.mcpSup = newMCPSupervisor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg, r.bgSup.ActiveControlPorts)
 	r.plugins = newPluginsActor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg)
 	r.sessionSup = newSessionSupervisor(r.dataDir, &r.cfg, r.ws, r.bgSup)
+	r.subagents = newSubagentSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
 	r.sessionSup.plugins = r.plugins
 	r.sessionSup.mcpSup = r.mcpSup
+	r.sessionSup.subagents = r.subagents
 
 	hostOf := func() string {
 		if cfg := r.cfg.load(); cfg != nil {
@@ -119,9 +122,13 @@ func (r *root) bootActors() {
 	r.projects.trustOf = r.plugins.TrustOf
 	r.projects.onProjectDeleted = r.plugins.UnwatchWorkspace
 
-	// Session supervisor callbacks.
+	// Session supervisor & subagent supervisor callbacks.
 	r.sessionSup.emitFn = emitTo
 	r.sessionSup.notifyFn = notifyTo
+	r.subagents.plugins = r.plugins
+	r.subagents.emit = emitTo
+	r.subagents.notify = notifyTo
+	r.subagents.hostID = hostOf
 
 	// BG supervisor callbacks.
 	r.bgSup.hostID = hostOf
@@ -136,13 +143,14 @@ func (r *root) bootActors() {
 
 	// Admin + projects callbacks.
 	r.admin = &sessionAdmin{
-		dataDir: r.dataDir,
-		route:   r.sessionSup.route,
-		cfg:     &r.cfg,
-		emit:    emitTo,
-		onEvent: notifyTo,
-		bg:      r.bgSup,
-		search:  r.sessionSup.searchRef(),
+		dataDir:   r.dataDir,
+		route:     r.sessionSup.route,
+		cfg:       &r.cfg,
+		emit:      emitTo,
+		onEvent:   notifyTo,
+		bg:        r.bgSup,
+		subagents: r.subagents,
+		search:    r.sessionSup.searchRef(),
 	}
 	r.admin.purge = r.sessionSup.purge
 	r.projects.emit = emitTo
@@ -156,6 +164,7 @@ func (r *root) bootActors() {
 	r.server.configDir = r.configPathDir()
 	r.server.plugins = r.plugins
 	r.server.mcpSup = r.mcpSup
+	r.server.subagents = r.subagents
 	r.server.onRemoteKill = r.shutdown
 	r.sessionSup.onPurge = r.server.deleteLane
 
@@ -163,7 +172,7 @@ func (r *root) bootActors() {
 	go r.watchdogLoop()
 
 	for _, child := range []interface{ run(*sync.WaitGroup) }{
-		r.projects, r.ws, r.bgSup, r.mcpSup, r.plugins, r.sessionSup,
+		r.projects, r.ws, r.bgSup, r.subagents, r.mcpSup, r.plugins, r.sessionSup,
 	} {
 		r.wg.Add(1)
 		go child.run(&r.wg)
@@ -292,6 +301,28 @@ func (r *root) watchdogLoop() {
 				}
 			}()
 			round["mcp"] = infraHealth{Alive: mcpOK}
+		}
+		if r.subagents != nil {
+			saH := infraHealth{}
+			func() {
+				defer func() { _ = recover() }()
+				reply := make(chan any, 1)
+				select {
+				case r.subagents.control <- subagentPingMsg{Reply: reply}:
+				case <-time.After(5 * time.Second):
+					return
+				}
+				select {
+				case resp := <-reply:
+					if h, ok := resp.(infraHealth); ok {
+						saH = h
+					} else {
+						saH = infraHealth{Alive: true}
+					}
+				case <-time.After(5 * time.Second):
+				}
+			}()
+			round["subagents"] = saH
 		}
 		healthy := r.sessionSup.watchdogHealthy()
 		for _, h := range round {

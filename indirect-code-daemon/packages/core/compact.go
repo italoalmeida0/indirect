@@ -272,6 +272,13 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 
 	var totalUsage provider.Usage
 	skipWarmFork := opts.skipWarmFork
+	var extraCtx string
+	a.mu.Lock()
+	extraFn := a.CompactionExtraContext
+	a.mu.Unlock()
+	if extraFn != nil {
+		extraCtx = strings.TrimSpace(extraFn())
+	}
 	for spanIdx, sp := range spans {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -283,8 +290,12 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 		if spanIdx == 0 {
 			carry = carryOverSummary
 		}
+		spanExtra := ""
+		if isFinalSpan {
+			spanExtra = extraCtx
+		}
 
-		blockSummary, spanUsage, err := a.summarizeSpanWithWarmOpt(ctx, history, baseMsgIdx, localCStart, localCEnd, localCutIdx, isFinalSpan, carry, workingState.ImageDigests, &skipWarmFork, sink)
+		blockSummary, spanUsage, err := a.summarizeSpanWithWarmOpt(ctx, history, baseMsgIdx, localCStart, localCEnd, localCutIdx, isFinalSpan, carry, spanExtra, workingState.ImageDigests, &skipWarmFork, sink)
 		if err != nil {
 			return "", err
 		}
@@ -323,6 +334,10 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 			}
 			blk.Summary = mech
 			blk.Topic = deriveBlockTopic(chunk, mech)
+			blk.BlockTokens = estimateFoldBlockTokens(blk)
+		}
+		if spanExtra != "" && !strings.Contains(blk.Summary, spanExtra) {
+			blk.Summary = strings.TrimRight(blk.Summary, "\n") + "\n\n" + spanExtra
 			blk.BlockTokens = estimateFoldBlockTokens(blk)
 		}
 
@@ -498,6 +513,7 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 	localCStart, localCEnd, localCutIdx int,
 	isFinalSpan bool,
 	carryOverSummary string,
+	extraContext string,
 	digests map[string]string,
 	skipWarmFork *bool,
 	sink func(delta string),
@@ -513,14 +529,14 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 		if turnStart > localCStart && turnStart < localCEnd {
 			globalTurnStart := baseMsgIdx + turnStart
 			histChunk := history[localCStart:turnStart]
-			histSummary, u1, err := a.summarizeChunkWithWarmOpt(ctx, histChunk, globalCStart, globalTurnStart, false, carryOverSummary, digests, skipWarmFork, sink)
+			histSummary, u1, err := a.summarizeChunkWithWarmOpt(ctx, histChunk, globalCStart, globalTurnStart, false, carryOverSummary, "", digests, skipWarmFork, sink)
 			if err != nil {
 				return "", totalUsage, err
 			}
 			totalUsage = totalUsage.Add(u1)
 
 			prefixChunk := history[turnStart:localCEnd]
-			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, prefixChunk, globalTurnStart, globalCEnd, true, "", digests, skipWarmFork, sink)
+			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, prefixChunk, globalTurnStart, globalCEnd, true, "", extraContext, digests, skipWarmFork, sink)
 			if err != nil {
 				return "", totalUsage, err
 			}
@@ -529,7 +545,7 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 			return combined, totalUsage, nil
 		}
 		if turnStart < localCStart && carryOverSummary != "" {
-			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, true, "", digests, skipWarmFork, sink)
+			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, true, "", extraContext, digests, skipWarmFork, sink)
 			if err != nil {
 				return "", totalUsage, err
 			}
@@ -538,7 +554,7 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 			return combined, totalUsage, nil
 		}
 		if turnStart >= 0 && turnStart < localCStart {
-			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, true, "", digests, skipWarmFork, sink)
+			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, true, "", extraContext, digests, skipWarmFork, sink)
 			if err != nil {
 				return "", totalUsage, err
 			}
@@ -547,7 +563,7 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 		}
 	}
 
-	summary, u, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, false, carryOverSummary, digests, skipWarmFork, sink)
+	summary, u, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, false, carryOverSummary, extraContext, digests, skipWarmFork, sink)
 	totalUsage = totalUsage.Add(u)
 	if err != nil {
 		return "", totalUsage, err
@@ -570,6 +586,7 @@ func (a *Agent) summarizeChunkWithWarmOpt(
 	cStart, cEnd int,
 	isTurnPrefix bool,
 	carryOverSummary string,
+	extraContext string,
 	digests map[string]string,
 	skipWarmFork *bool,
 	sink func(delta string),
@@ -586,13 +603,13 @@ func (a *Agent) summarizeChunkWithWarmOpt(
 	tryStandalone := !a.hasLivePrefixState() || (skipWarmFork != nil && *skipWarmFork)
 
 	if !tryStandalone {
-		text, stopLen, u, err := a.runForkedSummarizer(ctx, chunk, cStart, cEnd, checkpoints, isTurnPrefix, false, digests, sink)
+		text, stopLen, u, err := a.runForkedSummarizer(ctx, chunk, cStart, cEnd, checkpoints, isTurnPrefix, false, extraContext, digests, sink)
 		totalUsage = totalUsage.Add(u)
 		if err == nil && stopLen {
 			if ctx.Err() != nil {
 				return "", totalUsage, ctx.Err()
 			}
-			text2, stopLen2, u2, err2 := a.runForkedSummarizer(ctx, chunk, cStart, cEnd, checkpoints, isTurnPrefix, true, digests, sink)
+			text2, stopLen2, u2, err2 := a.runForkedSummarizer(ctx, chunk, cStart, cEnd, checkpoints, isTurnPrefix, true, extraContext, digests, sink)
 			totalUsage = totalUsage.Add(u2)
 			if err2 == nil && !stopLen2 && strings.TrimSpace(text2) != "" {
 				return strings.TrimSpace(text2), totalUsage, nil
@@ -627,14 +644,14 @@ func (a *Agent) summarizeChunkWithWarmOpt(
 	}
 
 	if tryStandalone {
-		prompt := buildStandalonePrompt(chunk, checkpoints, isTurnPrefix, carryOverSummary, digests, serializeBlockBudgetBytes, serializeArgsBudgetBytes, false)
+		prompt := buildStandalonePrompt(chunk, checkpoints, isTurnPrefix, carryOverSummary, extraContext, digests, serializeBlockBudgetBytes, serializeArgsBudgetBytes, false)
 		text, stopLen, u, err := a.runSummarizer(ctx, prompt, sink)
 		totalUsage = totalUsage.Add(u)
 		if err == nil && stopLen {
 			if ctx.Err() != nil {
 				return "", totalUsage, ctx.Err()
 			}
-			concisePrompt := buildStandalonePrompt(chunk, checkpoints, isTurnPrefix, carryOverSummary, digests, serializeBlockBudgetBytes/2, serializeArgsBudgetBytes/2, true)
+			concisePrompt := buildStandalonePrompt(chunk, checkpoints, isTurnPrefix, carryOverSummary, extraContext, digests, serializeBlockBudgetBytes/2, serializeArgsBudgetBytes/2, true)
 			text2, stopLen2, u2, err2 := a.runSummarizer(ctx, concisePrompt, sink)
 			totalUsage = totalUsage.Add(u2)
 			if err2 == nil && !stopLen2 && strings.TrimSpace(text2) != "" {
@@ -656,6 +673,7 @@ func buildStandalonePrompt(
 	checkpoints []string,
 	isTurnPrefix bool,
 	carryOverSummary string,
+	extraContext string,
 	digests map[string]string,
 	blockBudget, argsBudget int,
 	conciseRetry bool,
@@ -682,6 +700,9 @@ func buildStandalonePrompt(
 		sb.WriteString("</summary_checkpoints>")
 		prompt = sb.String()
 	}
+	if strings.TrimSpace(extraContext) != "" {
+		prompt += "\n\nPreserve the following live session context (including all subagent session IDs and roles) verbatim in Critical Context:\n" + strings.TrimSpace(extraContext)
+	}
 	if conciseRetry {
 		prompt += "\n\nIMPORTANT: Keep the summary concise (under 1,000 words) so it completes without length truncation."
 	}
@@ -694,6 +715,7 @@ func buildForkSummarizerDirective(
 	checkpoints []string,
 	isTurnPrefix bool,
 	conciseRetry bool,
+	extraContext string,
 ) string {
 	endDisp := max(cStart, cEnd-1)
 	firstAnchor := previewMessageAnchor(chunk, true)
@@ -747,6 +769,11 @@ func buildForkSummarizerDirective(
 ## Critical Context
 
 Preserve exact file paths, symbol names, root causes, error diagnostics, and verified outcomes.`)
+	}
+	if strings.TrimSpace(extraContext) != "" {
+		sb.WriteString("\nPreserve the following live session context (including all subagent session IDs and roles) verbatim in Critical Context:\n")
+		sb.WriteString(strings.TrimSpace(extraContext))
+		sb.WriteString("\n")
 	}
 	if conciseRetry {
 		sb.WriteString("\nKeep total output concise (under 1,000 words) so the summary finishes cleanly within budget.")
@@ -809,10 +836,11 @@ func (a *Agent) runForkedSummarizer(
 	checkpoints []string,
 	isTurnPrefix bool,
 	conciseRetry bool,
+	extraContext string,
 	extraDigests map[string]string,
 	sink func(delta string),
 ) (string, bool, provider.Usage, error) {
-	directive := buildForkSummarizerDirective(chunk, cStart, cEnd, checkpoints, isTurnPrefix, conciseRetry)
+	directive := buildForkSummarizerDirective(chunk, cStart, cEnd, checkpoints, isTurnPrefix, conciseRetry, extraContext)
 	return a.runWarmPrefixDirective(ctx, directive, extraDigests, sink)
 }
 

@@ -1525,6 +1525,7 @@ func EvaluateToolCallWithExtraRO(
 		}
 
 	case "explore", "bg_await", "bg_check", "bg_cancel",
+		"invoke_subagent", "send_message", "await_subagents", "manage_subagents",
 		"question", "todo", "session_history", "widget_list", "widget_lint", "widget_read", "widget_edit":
 		if toolRuleEff == "allow" {
 			return PolicyEvaluation{Verdict: VerdictAllow}

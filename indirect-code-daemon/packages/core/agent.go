@@ -196,6 +196,26 @@ type Agent struct {
 	// Hosts refresh this alongside the tool registry before each request.
 	CompletionTool string
 
+	// DisableSummaryTool disables the per-turn summary gate and periodic
+	// summary progress nudges (used on child/worker agents).
+	DisableSummaryTool bool
+
+	// OnNaturalStop, if set, is invoked right before runLoop emits EvDone{}
+	// on a natural stop (no tool calls, not cancelled/aborted, after empty/
+	// completion nudges). Returning (nudge != "", done == false) appends nudge
+	// and continues the loop instead of finishing the turn.
+	OnNaturalStop func(ctx context.Context, lastMsg provider.Message) (nudge string, done bool)
+
+	// MaxRateLimitRetries, when > 0, caps consecutive retries for transient
+	// rate-limit / capacity rejections (QuotaKindCapacityRateLimit) before
+	// returning a structured *QuotaOrCapacityError instead of spinning in
+	// long backoff. Zero keeps the default unlimited retry schedule.
+	MaxRateLimitRetries int
+
+	// CompactionExtraContext, when set, supplies live host context (such as
+	// an active <subagents> snapshot) preserved across compaction summaries.
+	CompactionExtraContext func() string
+
 	// RetrySchedule overrides the backoff between upstream attempts (nil
 	// selects the default schedule). The last entry repeats forever: a
 	// retryable upstream failure never ends the turn — only success or
@@ -815,6 +835,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				sink(EvToolProgress{Text: "Repetition detected — retrying response…"})
 			}
 			if ctx.Err() != nil || !a.canRetryError(err, attempt) {
+				if qErr := ClassifyQuotaOrCapacityError(err); qErr != nil {
+					err = wrapQuotaOrCapacityError(err)
+				}
 				break
 			}
 			if !a.PersistentTurns {
@@ -845,7 +868,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				}
 			}
 			// Execute each client tool call, append a single tool-results message, continue.
-			toolMsg, hadError := a.executeTools(ctx, assistantMsg, sink)
+			toolMsg, hadError, endTurn := a.executeToolsBatch(ctx, assistantMsg, sink)
 			if !a.PersistentTurns && len(toolMsg.Content) > 0 {
 				a.appendToolMessage(toolMsg)
 			}
@@ -858,6 +881,10 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				return err
 			}
 			_ = hadError
+			if endTurn {
+				sink(EvDone{})
+				return nil
+			}
 			if a.PersistentTurns && successfulCompletion(a.completionNames(), assistantMsg, toolMsg) {
 				sink(EvDone{})
 				return nil
@@ -890,8 +917,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 
 			a.mu.Lock()
 			_, hasSummaryTool := a.Tools[summaryToolName]
+			disableSummary := a.DisableSummaryTool
 			a.mu.Unlock()
-			if hasSummaryTool && ((time.Since(lastSummaryAt) >= 60*time.Second && toolsSinceSummary >= 15) || toolsSinceSummary >= 30) {
+			if !disableSummary && hasSummaryTool && ((time.Since(lastSummaryAt) >= 60*time.Second && toolsSinceSummary >= 15) || toolsSinceSummary >= 30) {
 				toolsSinceSummary = 0
 				lastSummaryAt = time.Now()
 				summaryNotices++
@@ -941,6 +969,13 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			}
 		}
 
+		if a.OnNaturalStop != nil && ctx.Err() == nil {
+			if nudge, done := a.OnNaturalStop(ctx, assistantMsg); !done && strings.TrimSpace(nudge) != "" {
+				a.appendNudge(nudge, sink)
+				continue
+			}
+		}
+
 		sink(EvDone{})
 		return nil
 	}
@@ -979,6 +1014,11 @@ func (a *Agent) canRetryError(err error, attempt int) bool {
 	// still retry forever (transient by nature).
 	if !isRetryableUpstream(err) {
 		return false
+	}
+	if a.MaxRateLimitRetries > 0 {
+		if qErr := ClassifyQuotaOrCapacityError(err); qErr != nil && attempt >= a.MaxRateLimitRetries {
+			return false
+		}
 	}
 	// The caller checks the TURN context before retrying. An individual
 	// request deadline/cancellation is not an explicit stop of that turn.
@@ -1427,10 +1467,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.St
 		// Commit text-mode completion with the response itself. Recovery must
 		// not ask for another response if the process dies before finalization.
 		if a.PersistentTurns && finalErr == nil && ctx.Err() == nil && stop != provider.StopToolUse && strings.TrimSpace(extractText(finalMsg)) != "" {
-			a.mu.Lock()
-			_, toolOnly := a.Tools["finish_entire_request"]
-			a.mu.Unlock()
-			if !toolOnly {
+			if a.CompletionTool == "" {
 				meta := map[string]string{}
 				for key, value := range finalMsg.Meta {
 					meta[key] = value
@@ -1461,9 +1498,19 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.St
 // executeTools runs every tool call in the assistant message and returns
 // a single tool-role message carrying all results.
 func (a *Agent) executeTools(ctx context.Context, msg provider.Message, sink func(AgentEvent)) (provider.Message, bool) {
+	toolMsg, hadError, _ := a.executeToolsBatch(ctx, msg, sink)
+	return toolMsg, hadError
+}
+
+// executeToolsBatch runs every tool call in the assistant message and returns
+// a single tool-role message carrying all results, whether any call errored,
+// and whether any successful call requested ending the turn cleanly after the
+// batch completes.
+func (a *Agent) executeToolsBatch(ctx context.Context, msg provider.Message, sink func(AgentEvent)) (provider.Message, bool, bool) {
 	var results []provider.Content
 	var addedTools []string
 	hadError := false
+	endTurn := false
 
 	for _, c := range msg.Content {
 		tc, ok := c.(provider.ToolCallBlock)
@@ -1486,6 +1533,8 @@ func (a *Agent) executeTools(ctx context.Context, msg provider.Message, sink fun
 		}
 		if res.IsError {
 			hadError = true
+		} else if res.EndTurn {
+			endTurn = true
 		}
 		results = append(results, provider.ToolResultBlock{
 			StartedAt: res.StartedAt, DurationMs: res.DurationMs,
@@ -1516,7 +1565,7 @@ func (a *Agent) executeTools(ctx context.Context, msg provider.Message, sink fun
 		Content:        results,
 		Time:           time.Now(),
 		AddedToolNames: addedTools,
-	}, hadError
+	}, hadError, endTurn
 }
 
 // resetSummaryGate restarts the turn's summary availability: the tool is
@@ -1606,11 +1655,15 @@ func (a *Agent) summaryHoldActive() bool {
 	return a.summaryGate.hold
 }
 
-// hasSummaryTool reports whether the registry carries the summary tool. The
-// whole gate is a no-op without it (talk mode, stripped toolsets).
+// hasSummaryTool reports whether the registry carries the summary tool and
+// summary gating is enabled. The whole gate is a no-op without it (talk mode,
+// stripped toolsets, child/worker agents).
 func (a *Agent) hasSummaryTool() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.DisableSummaryTool {
+		return false
+	}
 	_, ok := a.Tools[summaryToolName]
 	return ok
 }
@@ -1625,10 +1678,16 @@ const (
 	toolLoopMaxInWindow = 2
 )
 
-// toolLoopExempt names polling tools whose identical repetition is
-// the intended use (reading or waiting on one background job).
+// toolLoopExempt names polling/coordination tools whose identical repetition is
+// the intended use (reading or waiting on background jobs, subagents, or swarm).
 func toolLoopExempt(name string) bool {
-	return name == "bg_check" || name == "bg_await"
+	switch name {
+	case "bg_check", "bg_await",
+		"manage_subagents", "await_subagents",
+		"read_board", "swarm_wait", "swarm":
+		return true
+	}
+	return false
 }
 
 func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, sink func(AgentEvent)) ToolResult {

@@ -18,8 +18,8 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 20 {
-		t.Fatalf("embedded builtin files = %d, want 20", len(entries))
+	if len(entries) != 23 {
+		t.Fatalf("embedded builtin files = %d, want 23", len(entries))
 	}
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".js") {
@@ -31,8 +31,8 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("builtin parse errors: %v", errs)
 	}
-	if len(list) != 20 {
-		t.Fatalf("parsed builtins = %d, want 20: %v", len(list), list)
+	if len(list) != 23 {
+		t.Fatalf("parsed builtins = %d, want 23: %v", len(list), list)
 	}
 	for _, name := range []string{
 		"agentic_base", "talk_base", "talk", "build", "plan", "learning",
@@ -40,6 +40,7 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		"genui_games", "genui_visualizers", "genui_dashboards", "genui_engineering",
 		"genui_ai_apps", "genui_forms", "genui_science", "genui_spatial",
 		"genui_business", "genui_education", "genui_creative",
+		"subagents", "subagent_general", "subagent_explore",
 	} {
 		if _, ok := list[name]; !ok {
 			t.Fatalf("builtin %q missing from the embedded set", name)
@@ -157,6 +158,23 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		if sk.Mode != "agentic" || sk.Permissions["write"].Policy != skills.PolicyDeny || sk.Permissions["edit"].Policy != skills.PolicyDeny {
 			t.Fatalf("%s conversion drifted: %+v", name, sk)
 		}
+	}
+	sub := list["subagents"]
+	if sub.Base || sub.Mode != "agentic" || sub.Usable != "ask" || sub.DisplayName != "Subagents" || sub.Icon != "lucide:git-fork" || !containsStr(sub.Provides, "subagents") {
+		t.Fatalf("subagents builtin drifted: %+v", sub)
+	}
+	for _, toolName := range []string{"invoke_subagent", "send_message", "await_subagents", "manage_subagents"} {
+		if sub.Permissions[toolName].Policy != skills.PolicyYolo {
+			t.Fatalf("subagents must grant %s yolo, got %+v", toolName, sub.Permissions[toolName])
+		}
+	}
+	saGen := list["subagent_general"]
+	if saGen.Usable != "never" || saGen.Mode != "agentic" || saGen.Permissions["question"].Policy != skills.PolicyDeny || saGen.Permissions["read"].Policy != skills.PolicyAsk || saGen.Permissions["write"].Policy != skills.PolicyAsk {
+		t.Fatalf("subagent_general builtin drifted: %+v", saGen)
+	}
+	saExp := list["subagent_explore"]
+	if saExp.Usable != "never" || saExp.Mode != "agentic" || saExp.Permissions["write"].Policy != skills.PolicyDeny || saExp.Permissions["edit"].Policy != skills.PolicyDeny || saExp.Permissions["question"].Policy != skills.PolicyDeny || saExp.Permissions["invoke_subagent"].Policy != skills.PolicyDeny || saExp.Permissions["read"].Policy != skills.PolicyAsk {
+		t.Fatalf("subagent_explore builtin drifted: %+v", saExp)
 	}
 }
 

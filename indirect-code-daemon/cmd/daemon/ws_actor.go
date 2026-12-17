@@ -27,9 +27,10 @@ type wsActor struct {
 	onWriteError func(error)         // connection invalidation hook (link owner)
 	onSpace      func()              // outbox room appeared; drives resync flushes
 
-	mu      sync.Mutex
-	resync  map[string]bool // sessions whose event stream had a gap
-	dropped atomic.Int64
+	mu         sync.Mutex
+	resync     map[string]bool // sessions whose event stream had a gap
+	subscribed map[string]bool // child/worker sessions subscribed for live agent_event streaming
+	dropped    atomic.Int64
 }
 
 type wsReplaceMsg struct {
@@ -48,11 +49,43 @@ type wsStats struct {
 
 func newWSActor() *wsActor {
 	return &wsActor{
-		outbound: make(chan any, outboxCap),
-		control:  make(chan any, controlCap),
-		send:     func(any) error { return nil },
-		resync:   map[string]bool{},
+		outbound:   make(chan any, outboxCap),
+		control:    make(chan any, controlCap),
+		send:       func(any) error { return nil },
+		resync:     map[string]bool{},
+		subscribed: map[string]bool{},
 	}
+}
+
+func (w *wsActor) SubscribeSession(sid string) {
+	if w == nil || sid == "" {
+		return
+	}
+	w.mu.Lock()
+	if w.subscribed == nil {
+		w.subscribed = map[string]bool{}
+	}
+	w.subscribed[sid] = true
+	w.mu.Unlock()
+}
+
+func (w *wsActor) UnsubscribeSession(sid string) {
+	if w == nil || sid == "" {
+		return
+	}
+	w.mu.Lock()
+	delete(w.subscribed, sid)
+	w.mu.Unlock()
+}
+
+func (w *wsActor) IsSubscribed(sid string) bool {
+	if w == nil || sid == "" {
+		return false
+	}
+	w.mu.Lock()
+	ok := w.subscribed[sid]
+	w.mu.Unlock()
+	return ok
 }
 
 // sidOf extracts the session id from a wire event (all session-scoped

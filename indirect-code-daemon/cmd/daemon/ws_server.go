@@ -38,9 +38,10 @@ type wsServer struct {
 	configDir    string
 	onRemoteKill func(reason string)
 
-	sessions *sessionSupervisor
-	bg       *bgSupervisor
-	projects *projectsActor
+	sessions  *sessionSupervisor
+	bg        *bgSupervisor
+	subagents *subagentSupervisor
+	projects  *projectsActor
 	plugins  *pluginsActor
 	mcpSup   *mcpSupervisor
 	admin    *sessionAdmin
@@ -131,6 +132,9 @@ func (s *wsServer) deleteLane(sid string) {
 	if s == nil || sid == "" {
 		return
 	}
+	if s.ws != nil {
+		s.ws.UnsubscribeSession(sid)
+	}
 	s.lanesMu.Lock()
 	delete(s.lanes, sid)
 	s.lanesMu.Unlock()
@@ -198,6 +202,11 @@ func (s *wsServer) scheduleResyncFlush() {
 					s.ws.markResync(sid)
 				}
 				continue
+			}
+			if sess, ok := ev["session"].(map[string]any); ok {
+				if kind, _ := sess["kind"].(string); isChildSessionKind(kind) && !s.ws.IsSubscribed(sid) {
+					continue
+				}
 			}
 			ev["resync"] = true
 			ev["sessionId"] = sid
@@ -290,7 +299,14 @@ func (s *wsServer) buildSessionDataOpts(sid, requestID string, q historyQuery) (
 				for k, v := range rd.Extra {
 					p[k] = v
 				}
-				return map[string]any{"type": "session_data", "requestId": requestID, "hostId": s.host(), "session": p}, ""
+				ev := map[string]any{"type": "session_data", "requestId": requestID, "hostId": s.host(), "session": p}
+				if s.subagents != nil {
+					if subs := s.subagents.SubagentsForSession(sid); len(subs) > 0 {
+						p["subagents"] = subs
+						ev["subagents"] = subs
+					}
+				}
+				return ev, ""
 			}
 		}
 		return nil, "Session busy"
@@ -372,6 +388,32 @@ func (s *wsServer) dispatch(raw []byte) {
 		RequestID string `json:"requestId"`
 	}
 	if err := json.Unmarshal(raw, &base); err != nil {
+		return
+	}
+	// Session-level live-event subscription toggles (for inspecting subagents /
+	// swarm workers without spamming raw agent_event frames for every child).
+	// Handled synchronously at admission so subscribe_session followed by
+	// get_session is strictly ordered without lane races.
+	if base.Type == "subscribe_session" {
+		if validSessionID(base.SessionID) && s.ws != nil {
+			s.ws.SubscribeSession(base.SessionID)
+		}
+		return
+	}
+	if base.Type == "unsubscribe_session" {
+		if base.SessionID != "" && s.ws != nil {
+			s.ws.UnsubscribeSession(base.SessionID)
+		}
+		return
+	}
+	if base.Type == "cancel_subagent" || base.Type == "cancel_subagents" || base.Type == "steer_subagent" {
+		rawCopy := append([]byte(nil), raw...)
+		cmdType := base.Type
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			s.onSubagentCommand(cmdType, rawCopy)
+		}()
 		return
 	}
 	// Off-hostLane cancellable BM25F search: supersedes any previous in-flight
@@ -653,6 +695,32 @@ func (s *wsServer) handleRaw(raw []byte) {
 		SessionID string `json:"sessionId"`
 	}
 	if err := json.Unmarshal(raw, &base); err != nil {
+		return
+	}
+	// Session-level live-event subscription toggles (for inspecting subagents /
+	// swarm workers without spamming raw agent_event frames for every child).
+	// Handled synchronously at admission so subscribe_session followed by
+	// get_session is strictly ordered without lane races.
+	if base.Type == "subscribe_session" {
+		if validSessionID(base.SessionID) && s.ws != nil {
+			s.ws.SubscribeSession(base.SessionID)
+		}
+		return
+	}
+	if base.Type == "unsubscribe_session" {
+		if base.SessionID != "" && s.ws != nil {
+			s.ws.UnsubscribeSession(base.SessionID)
+		}
+		return
+	}
+	if base.Type == "cancel_subagent" || base.Type == "cancel_subagents" || base.Type == "steer_subagent" {
+		rawCopy := append([]byte(nil), raw...)
+		cmdType := base.Type
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			s.onSubagentCommand(cmdType, rawCopy)
+		}()
 		return
 	}
 	trace("ws.dispatch", map[string]any{"type": base.Type, "sid": base.SessionID})
@@ -1210,9 +1278,10 @@ func (s *wsServer) handleRaw(raw []byte) {
 			Approved  bool   `json:"approved"`
 			Decision  string `json:"decision"`
 			RuleScope string `json:"ruleScope"`
+			Feedback  string `json:"feedback"`
 		}
 		_ = json.Unmarshal(raw, &req)
-		s.onApprovalResponse(req.SessionID, req.CallID, req.Approved, req.Always, req.Decision, req.RuleScope)
+		s.onApprovalResponse(req.SessionID, req.CallID, req.Approved, req.Always, req.Decision, req.RuleScope, req.Feedback)
 
 	case "question_response":
 		var req struct {
@@ -1571,15 +1640,18 @@ func (s *wsServer) onApprovalResponse(sessionID, callID string, approved, always
 	if res.Error != "" {
 		return
 	}
-	var dec, ruleScope string
+	var dec, ruleScope, feedback string
 	if len(decision) > 0 {
 		dec = decision[0]
 	}
 	if len(decision) > 1 {
 		ruleScope = decision[1]
 	}
+	if len(decision) > 2 {
+		feedback = strings.TrimSpace(decision[2])
+	}
 	select {
-	case res.Inbox <- Envelope{SessionID: sessionID, Payload: approvalResponseMsg{ID: callID, Approved: approved, Always: always, Decision: dec, RuleScope: ruleScope}}:
+	case res.Inbox <- Envelope{SessionID: sessionID, Payload: approvalResponseMsg{ID: callID, Approved: approved, Always: always, Decision: dec, RuleScope: ruleScope, Feedback: feedback}}:
 	case <-time.After(replyTimeout):
 	}
 }
@@ -2757,4 +2829,82 @@ func (s *wsServer) handlePreviewPrompt(sessionID, text, requestID string) {
 		return
 	}
 	sendResult(payload, "")
+}
+
+func (s *wsServer) onSubagentCommand(cmdType string, raw []byte) {
+	reply := func(reqID, parentSID, childSID string, ok bool, errMsg string) {
+		ev := map[string]any{
+			"type":      "subagent_action_result",
+			"hostId":    s.host(),
+			"sessionId": parentSID,
+			"ok":        ok,
+		}
+		if reqID != "" {
+			ev["requestId"] = reqID
+		}
+		if childSID != "" {
+			ev["childSessionId"] = childSID
+		}
+		if errMsg != "" {
+			ev["error"] = errMsg
+		}
+		s.emit(ev)
+	}
+
+	switch cmdType {
+	case "cancel_subagent":
+		var req struct {
+			SessionID      string `json:"sessionId"`
+			ChildSessionID string `json:"childSessionId"`
+			Kill           bool   `json:"kill"`
+			RequestID      string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.subagents == nil {
+			reply(req.RequestID, req.SessionID, req.ChildSessionID, false, "Subagent supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.subagents.CancelSubagent(ctx, req.SessionID, req.ChildSessionID, req.Kill, false); err != nil {
+			reply(req.RequestID, req.SessionID, req.ChildSessionID, false, err.Error())
+			return
+		}
+		reply(req.RequestID, req.SessionID, req.ChildSessionID, true, "")
+
+	case "cancel_subagents":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.subagents == nil {
+			reply(req.RequestID, req.SessionID, "", false, "Subagent supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = s.subagents.CancelAllSubagents(ctx, req.SessionID, false)
+		reply(req.RequestID, req.SessionID, "", true, "")
+
+	case "steer_subagent":
+		var req struct {
+			SessionID      string `json:"sessionId"`
+			ChildSessionID string `json:"childSessionId"`
+			Message        string `json:"message"`
+			RequestID      string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.subagents == nil {
+			reply(req.RequestID, req.SessionID, req.ChildSessionID, false, "Subagent supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.subagents.SteerFromClient(ctx, req.SessionID, req.ChildSessionID, req.Message); err != nil {
+			reply(req.RequestID, req.SessionID, req.ChildSessionID, false, err.Error())
+			return
+		}
+		reply(req.RequestID, req.SessionID, req.ChildSessionID, true, "")
+	}
 }

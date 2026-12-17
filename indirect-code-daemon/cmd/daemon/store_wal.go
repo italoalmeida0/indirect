@@ -983,9 +983,21 @@ func recordMeta(rec *SessionRecord) metaLine {
 		// meta line is the durable copy once the WAL commits.
 		Skills:        rec.Skills,
 		SessionGrants: append([]tools.PermissionRule(nil), rec.SessionGrants...),
-		AttentionSeq:  rec.AttentionSeq,
-		SeenSeq:       rec.SeenSeq,
-		AttentionKind: rec.AttentionKind,
+		AttentionSeq:    rec.AttentionSeq,
+		SeenSeq:         rec.SeenSeq,
+		AttentionKind:   rec.AttentionKind,
+		SessionKind:     rec.SessionKind,
+		ParentSessionID: rec.ParentSessionID,
+		RootSessionID:   rec.RootSessionID,
+		SwarmID:         rec.SwarmID,
+		AgentName:       rec.AgentName,
+		AgentRole:       rec.AgentRole,
+		AgentProfile:    rec.AgentProfile,
+		WorkspaceMode:   rec.WorkspaceMode,
+		SourceCWD:       rec.SourceCWD,
+		BaseRevision:    rec.BaseRevision,
+		AddedBy:         rec.AddedBy,
+		Depth:           rec.Depth,
 	}
 }
 

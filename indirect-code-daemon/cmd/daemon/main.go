@@ -878,6 +878,9 @@ func (r *root) shutdown(reason string) {
 	// complete BEFORE plugins/MCP servers shut down (5s deadline reaping all
 	// stdio children), and WS flushes last.
 	r.projects.control <- shutdownMsg{}
+	if r.subagents != nil {
+		r.subagents.control <- shutdownMsg{}
+	}
 	r.bgSup.control <- shutdownMsg{}
 	r.sessionSup.control <- shutdownMsg{}
 	waitActors("sessions", 45*time.Second, r.sessionSupDone())

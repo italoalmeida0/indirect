@@ -155,7 +155,12 @@ func (w *turnBridge) RecordSkillUse(name string, once bool) string {
 // drives the tool list, the approval gate and the ephemeral prefix; the
 // MODE is the session's own mode (snapshot options, frontend-derived).
 func (w *turnBridge) resolveSkillPolicy() error {
-	eff, err := skills.Resolve(w.sessionSkillStore(), w.snap.skills, w.snap.options.Mode)
+	eff, err := skills.ResolveWithOptions(
+		w.sessionSkillStore(),
+		w.snap.skills,
+		w.snap.options.Mode,
+		skills.ResolveOptions{AllowInternalNever: isChildSessionKind(w.snap.sessionKind)},
+	)
 	if err != nil {
 		return err
 	}
@@ -172,6 +177,20 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 	hasActiveMCP := len(activeServers) > 0
 
 	reg := skillsRegistryWithMCP(w.reg, w.skillEff, hasActiveMCP)
+	if isChildSessionKind(w.snap.sessionKind) {
+		delete(reg, "summary")
+		delete(reg, completionToolName)
+		delete(reg, "question")
+		if w.snap.depth >= maxSubagentDepth {
+			delete(reg, "invoke_subagent")
+		}
+		if w.snap.forceReadOnly {
+			delete(reg, "write")
+			delete(reg, "edit")
+			delete(reg, "patch")
+			delete(reg, "exec_script")
+		}
+	}
 	_, hasRead := reg["read"]
 
 	store := w.sessionSkillStore()
