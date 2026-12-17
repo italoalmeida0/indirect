@@ -15,7 +15,8 @@ import { QuestionPanel } from "./QuestionModal";
 import { QueueCard } from "./QueueCard";
 import { BackgroundCard } from "./BackgroundCard";
 import { AssistantMsgActions, UserMsgActions } from "./MsgActions";
-import { useComposerCtx, useHost, useSession, useTranscriptCtx, useModal, useUI, useTurnChanges, useBackground, SubagentsCtx } from "../ctx";
+import { useComposerCtx, useHost, useSession, useTranscriptCtx, useModal, useUI, useTurnChanges, useBackground, SubagentsCtx, SwarmCtx } from "../ctx";
+import { parseSwarmHref } from "../utils/swarmTools";
 import { Btn } from "../../ui";
 import { TurnChangesBalloon } from "./TurnChangesBalloon";
 import { blockTurnDuration, mapBalloonsToBlocks } from "../transcript";
@@ -154,6 +155,7 @@ export function TranscriptView() {
   const tc = useTurnChanges();
   const bg = useBackground();
   const sub = useContext(SubagentsCtx);
+  const swarm = useContext(SwarmCtx);
   // Persistent balloons anchored to the last block of their turn.
   // When a new turn starts, the previous turn's balloon stays anchored above
   // the new turn's initiating message, never jumping to the tail.
@@ -326,6 +328,16 @@ export function TranscriptView() {
           subagentClock: sub.clock,
           inspectSubagent: (childSid: string) => sub.inspector.inspect(childSid),
           cancelSubagent: (childSid: string, opts?: { kill?: boolean }) => sub.cancelSubagent(childSid, opts),
+        }
+      : {}),
+    ...(swarm
+      ? {
+          swarmState: swarm.activeSwarm,
+          openSwarmPane: (tab) => swarm.openPane(tab ?? "board"),
+          jumpToSwarmSeq: (seq) => {
+            void swarm.openAtSeq(seq);
+          },
+          inspectSwarmMember: (memberName) => swarm.inspectMember(memberName),
         }
       : {}),
     send: h.send,
@@ -600,6 +612,17 @@ export function TranscriptView() {
     t.onChatScroll();
     scheduleStickySync();
   }}
+  onClick={(e) => {
+    if (!swarm) return;
+    const anchor = (e.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+    if (!anchor) return;
+    const rawHref = anchor.getAttribute("href") || "";
+    const parsed = parseSwarmHref(rawHref);
+    if (!parsed) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void swarm.openAtSeq(parsed.seq);
+  }}
   onWheel={(e) => { if (e.deltaY < 0) t.transcriptScroll.detach(); }}
   onPointerDown={() => t.transcriptScroll.detach()}
   onTouchMove={() => t.transcriptScroll.detach()}
@@ -762,7 +785,10 @@ export function TranscriptView() {
       accessMode={c.accessMode}
       queueIndex={() => 1}
       queueTotal={() => sub!.pendingChildApprovals().length}
-      onInspectSession={(childSid) => sub!.inspector.inspect(childSid)}
+      onInspectSession={(childSid) => {
+        if (swarm && swarm.inspectMemberBySessionId(childSid)) return;
+        sub!.inspector.inspect(childSid);
+      }}
     />
   </Show>
   <BackgroundCard contextKey={`${h.activeHostId()}:${s.activeSessionId()}`} />

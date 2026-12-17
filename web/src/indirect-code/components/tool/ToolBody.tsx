@@ -8,6 +8,7 @@ import { ToolQuestionBodies } from "./ToolQuestionBodies";
 import { ToolWidgetBodies } from "./ToolWidgetBodies";
 import { ToolMcpBodies } from "./ToolMcpBodies";
 import { ToolSubagentBodies } from "./ToolSubagentBodies";
+import { ToolSwarmBodies } from "./ToolSwarmBodies";
 import type { ToolPartProps } from "./toolUnitModel";
 
 /** Tools whose body is wrapped prose/cards rather than unwrapped horizontal code/terminal output. */
@@ -27,6 +28,11 @@ const WRAPPED_TOOL_BODIES: ReadonlySet<string> = new Set([
   "send_message",
   "await_subagents",
   "manage_subagents",
+  "swarm",
+  "post_message",
+  "read_board",
+  "swarm_wait",
+  "swarm_plan",
 ]);
 
 /**
@@ -59,6 +65,7 @@ export function ToolBody(props: ToolPartProps) {
         <ToolWidgetBodies {...props} />
         <ToolMcpBodies {...props} />
         <ToolSubagentBodies {...props} />
+        <ToolSwarmBodies {...props} />
         <ToolFooter facts={props.m.footer()} />
       </div>
     </div>

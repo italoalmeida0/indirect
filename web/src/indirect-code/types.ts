@@ -193,6 +193,132 @@ export interface SubagentInfo {
   hasPendingApproval?: boolean;
 }
 
+export type SwarmPhase = "open" | "closed";
+
+export type SwarmMemberRole = "coordinator" | "worker" | "monitor";
+
+export type SwarmRunState = "working" | "waiting" | "stopped" | "killed";
+
+export type SwarmWakeMode = "working" | "mentions" | "anything";
+
+export type SwarmWorkspaceMode = "inherit" | "share" | "branch";
+
+export type SwarmErrorKind = "quota" | "error" | "";
+
+export type SwarmTab = "overview" | "board" | "members" | "graph";
+
+export interface SwarmMember {
+  name: string;
+  conversationId: string;
+  role: SwarmMemberRole;
+  addedBy?: string;
+  runState: SwarmRunState;
+  wakeMode: SwarmWakeMode;
+  waitSince: number;
+  lastReadSeq: number;
+  lastPostSeq?: number;
+  lastPostTime?: string;
+  model: string;
+  modelDisplayName?: string;
+  workspaceMode: SwarmWorkspaceMode;
+  workspacePath?: string;
+  baseRevision?: string;
+  channels?: string[];
+  activeBgCount?: number;
+  activeBgLabel?: string;
+  lastError?: string;
+  lastErrorKind?: SwarmErrorKind;
+  hasPendingApproval?: boolean;
+  killed: boolean;
+  createdAt: number;
+}
+
+export type SwarmBoardMessageKind = "brief" | "post" | "control";
+
+export interface SwarmBoardControl {
+  op: string;
+  channel: string;
+  topic?: string;
+  members?: string[];
+  prev?: string;
+  next?: string;
+}
+
+export interface SwarmBoardMessage {
+  seq: number;
+  agent: string;
+  text: string;
+  time: string;
+  requestId?: string;
+  kind?: SwarmBoardMessageKind;
+  channel?: string;
+  control?: SwarmBoardControl;
+  refs?: number[];
+}
+
+export interface SwarmChannelInfo {
+  name: string;
+  topic?: string;
+  createdBy: string;
+  createdSeq: number;
+  archivedSeq?: number;
+  members: string[];
+}
+
+export interface SwarmPlanThread {
+  id: string;
+  title: string;
+  goal?: string;
+  tasks: string[];
+}
+
+export interface SwarmPlan {
+  goal?: {
+    title: string;
+    line?: string;
+  };
+  tasks?: Record<string, string>;
+  threads?: SwarmPlanThread[];
+}
+
+export interface SwarmScreenshotRef {
+  id: string;
+  seq: number;
+  agent: string;
+  path: string;
+  caption: string;
+  time: string;
+}
+
+export interface SwarmStallAlert {
+  seq: number;
+  agent: string;
+  target: string;
+  text: string;
+  time: string;
+  resolved?: boolean;
+}
+
+export interface SwarmStateSnapshot {
+  swarmId: string;
+  coordinatorSessionId: string;
+  title: string;
+  phase: SwarmPhase;
+  headSeq: number;
+  tailFromSeq: number;
+  totalMessages: number;
+  members: SwarmMember[];
+  messages: SwarmBoardMessage[];
+  pinnedMessages?: SwarmBoardMessage[];
+  channels?: SwarmChannelInfo[];
+  plan?: SwarmPlan | null;
+  screenshots?: SwarmScreenshotRef[];
+  stallBanner?: SwarmStallAlert | null;
+  replyAsk?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface PendingApproval {
   callId: string;
   tool: string;

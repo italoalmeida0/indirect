@@ -9,6 +9,7 @@ import katex from "katex";
 import { registry } from "virtual:icons";
 import { commandIcon, fileIcon, hasFileIcon } from "../files";
 import { escapeHtml, highlightCodeSync, languageForPath, preloadCodeHighlight } from "../utils/lang";
+import { parseSwarmHref, safeMarkdownUrl } from "../utils/swarmTools";
 import { useDisclosureActive } from "./Disclosure";
 
 // Only trusted, build-time icon data is interpolated into SVG markup.
@@ -19,10 +20,7 @@ function iconSvg(name: string, size = 12): string {
 }
 
 function safeUrl(value: string, image: boolean): string | null {
-  try {
-    const url = new URL(value, location.href);
-    return (image ? ["http:", "https:"] : ["http:", "https:", "mailto:", "tel:"]).includes(url.protocol) ? value : null;
-  } catch { return null; }
+  return safeMarkdownUrl(value, image);
 }
 
 // Rendered gutter/highlight markup must never become parser input or copy text.
@@ -405,7 +403,14 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       el.setAttribute("data-dirty", "1");
       data.dirty.add(el);
       if ((type === Attr.Href || type === Attr.Src) && safeUrl(value, type === Attr.Src) === null) return;
-      if (type === Attr.Href && el.tagName === "A") el.setAttribute("href", value);
+      if (type === Attr.Href && el.tagName === "A") {
+        el.setAttribute("href", value);
+        if (parseSwarmHref(value)) {
+          el.removeAttribute("target");
+          el.removeAttribute("rel");
+          el.setAttribute("data-swarm-link", value.trim());
+        }
+      }
       else if (type === Attr.Src && el.tagName === "IMG") el.setAttribute("src", value);
       else if (type === Attr.Lang) {
         // thetarnav reports the fence language as `class`; keep it as

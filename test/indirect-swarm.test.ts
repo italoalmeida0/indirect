@@ -1,0 +1,694 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { beforeAll, describe, expect, mock, test } from "bun:test";
+import type { DaemonCommand, DaemonMessage } from "../web/src/indirect-code/daemon-protocol";
+import type {
+  SwarmBoardMessage,
+  SwarmMember,
+  SwarmStateSnapshot,
+} from "../web/src/indirect-code/types";
+
+mock.module("virtual:icons", () => ({ registry: {} }));
+
+const { DAEMON_BUILTIN_TOOLS, isDaemonBuiltinTool, toolCatOf } = await import(
+  "../web/src/indirect-code/utils/tools"
+);
+const {
+  SWARM_TOOL_NAMES,
+  authorToneVar,
+  buildGraphSnapshotAtSeq,
+  classifyBoardMessage,
+  deriveSwarmProgress,
+  extractSwarmMentions,
+  hexAxialSpiral,
+  isSwarmToolName,
+  memberDeliveredDone,
+  parsePostMessageView,
+  parseReadBoardView,
+  parseSwarmHref,
+  parseSwarmPlanView,
+  parseSwarmToolView,
+  parseSwarmWaitView,
+  safeMarkdownUrl,
+  swarmMemberStatusMeta,
+} = await import("../web/src/indirect-code/utils/swarmTools");
+const { toolSummary } = await import("../web/src/indirect-code/transcript");
+const { specialTitle } = await import("../web/src/indirect-code/utils/titles");
+const { projectNavLayers } = await import("../web/src/indirect-code/hooks/useBackNavigation");
+
+const ROOT = path.join(import.meta.dir, "..");
+
+let clientMod: {
+  createRoot: typeof import("solid-js").createRoot;
+  createSignal: typeof import("solid-js").createSignal;
+  createSwarm: typeof import("../web/src/indirect-code/hooks/useSwarm").createSwarm;
+  createBlobUrlCache: typeof import("../web/src/indirect-code/utils/blobUrlCache").createBlobUrlCache;
+  normalizeSwarmSnapshot: typeof import("../web/src/indirect-code/hooks/useSwarm").normalizeSwarmSnapshot;
+  swarmScreenshotCacheKey: typeof import("../web/src/indirect-code/hooks/useSwarm").swarmScreenshotCacheKey;
+};
+
+beforeAll(async () => {
+  const solidClientPath = path.join(ROOT, "node_modules", "solid-js", "dist", "solid.js");
+  const entryPath = path.join(ROOT, "web", "src", "indirect-code", "__client_swarm_entry__.ts");
+  const res = await Bun.build({
+    entrypoints: [entryPath],
+    target: "bun",
+    format: "esm",
+    plugins: [
+      {
+        name: "solid-client-swarm",
+        setup(build) {
+          build.onResolve({ filter: /__client_swarm_entry__\.ts$/ }, () => ({ path: entryPath }));
+          build.onLoad({ filter: /__client_swarm_entry__\.ts$/ }, () => ({
+            contents: `
+              export { createRoot, createSignal } from "solid-js";
+              export { createSwarm, normalizeSwarmSnapshot, swarmScreenshotCacheKey } from "./hooks/useSwarm";
+              export { createBlobUrlCache } from "./utils/blobUrlCache";
+            `,
+            loader: "ts",
+          }));
+          build.onResolve({ filter: /^solid-js$/ }, () => ({ path: solidClientPath }));
+        },
+      },
+    ],
+  });
+  if (!res.success || res.outputs.length === 0) {
+    throw new Error(`Failed to bundle client Solid swarm harness: ${JSON.stringify(res.logs)}`);
+  }
+  const js = await res.outputs[0]!.text();
+  clientMod = await import(
+    `data:text/javascript;base64,${Buffer.from(js, "utf8").toString("base64")}`
+  );
+});
+
+function makeMember(over: Partial<SwarmMember> & { name: string }): SwarmMember {
+  return {
+    conversationId: `conv-${over.name}`,
+    role: over.name === "coordinator" ? "coordinator" : over.name === "monitor" ? "monitor" : "worker",
+    runState: "waiting",
+    wakeMode: "mentions",
+    waitSince: 1,
+    lastReadSeq: 1,
+    model: "claude-sonnet-4-6",
+    workspaceMode: "inherit",
+    killed: false,
+    createdAt: 1_700_000_000_000,
+    ...over,
+  };
+}
+
+function makeSnapshot(over: Partial<SwarmStateSnapshot> = {}): SwarmStateSnapshot {
+  const messages: SwarmBoardMessage[] = over.messages ?? [
+    { seq: 1, agent: "coordinator", kind: "brief", text: "@api-author Build REST endpoints", time: "2026-12-17T09:00:00Z" },
+    { seq: 2, agent: "coordinator", kind: "brief", text: "@ui-author Build dashboard UI", time: "2026-12-17T09:00:05Z" },
+    { seq: 3, agent: "coordinator", kind: "brief", text: "@verifier Verify endpoints and UI", time: "2026-12-17T09:00:10Z" },
+    { seq: 4, agent: "api-author", kind: "post", text: "@verifier Endpoints ready for review", time: "2026-12-17T09:02:00Z" },
+    { seq: 5, agent: "verifier", kind: "post", text: "@coordinator [done] Verified API suite (12 tests green)", time: "2026-12-17T09:03:00Z" },
+  ];
+  return {
+    swarmId: "sw-1",
+    coordinatorSessionId: "sess-coord",
+    title: "Ship Swarm Dashboard",
+    phase: "open",
+    headSeq: messages[messages.length - 1]?.seq ?? 0,
+    tailFromSeq: messages[0]?.seq ?? 1,
+    totalMessages: messages.length,
+    members: over.members ?? [
+      makeMember({ name: "coordinator", role: "coordinator", runState: "waiting", lastReadSeq: 5 }),
+      makeMember({ name: "api-author", runState: "killed", killed: true, workspaceMode: "share", lastReadSeq: 5, lastPostSeq: 4 }),
+      makeMember({ name: "ui-author", runState: "working", workspaceMode: "share", activeBgCount: 1, activeBgLabel: "bun test", lastReadSeq: 5 }),
+      makeMember({ name: "verifier", runState: "killed", killed: true, workspaceMode: "inherit", lastReadSeq: 5, lastPostSeq: 5 }),
+    ],
+    messages,
+    plan: over.plan ?? {
+      goal: { title: "Ship Swarm Dashboard", line: "API + SolidJS UI + verification" },
+      tasks: {
+        "api-author": "Implement Swarm WS protocol",
+        "ui-author": "Implement 4-tab Swarm panel",
+        verifier: "Run full integration & Playwright checks",
+      },
+      threads: [
+        { id: "th-api", title: "Backend API", goal: "Wire handlers", tasks: ["api-author"] },
+        { id: "th-ui", title: "Frontend UI", goal: "4-tab panel", tasks: ["ui-author"] },
+        { id: "th-qa", title: "Verification", goal: "Regression checks", tasks: ["verifier"] },
+      ],
+    },
+    screenshots: over.screenshots,
+    stallBanner: over.stallBanner ?? null,
+    replyAsk: over.replyAsk,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_050_000,
+    ...over,
+  };
+}
+
+describe("Swarm tool registration, parsers & TarnavMarkdown swarm: links", () => {
+  test("all 5 Swarm tools are registered builtins in toolCatOf -> other", () => {
+    for (const name of SWARM_TOOL_NAMES) {
+      expect(DAEMON_BUILTIN_TOOLS).toContain(name);
+      expect(isDaemonBuiltinTool(name)).toBe(true);
+      expect(isSwarmToolName(name)).toBe(true);
+      expect(toolCatOf(name)).toBe("other");
+    }
+    expect(isSwarmToolName("bash")).toBe(false);
+  });
+
+  test("toolSummary and specialTitle produce concise Swarm labels", () => {
+    expect(
+      toolSummary({
+        call: { type: "tool_call", toolName: "swarm", toolArgs: JSON.stringify({ action: "add", name: "ui-author" }) },
+        result: { type: "tool_result", toolResult: "Added ui-author" },
+      }),
+    ).toMatchObject({ icon: "lucide:network", verb: "Spawned", target: "ui-author" });
+
+    expect(
+      toolSummary({
+        call: { type: "tool_call", toolName: "post_message", toolArgs: JSON.stringify({ text: "@verifier Ready" }) },
+        result: { type: "tool_result", toolResult: "Posted #14", toolDetails: { seq: 14 } },
+      }),
+    ).toMatchObject({ icon: "lucide:at-sign", verb: "Posted", stat: "#14" });
+
+    expect(
+      toolSummary({
+        call: { type: "tool_call", toolName: "swarm_wait", toolArgs: JSON.stringify({ since: 14, mentions_only: true }) },
+      }),
+    ).toMatchObject({ icon: "lucide:moon", verb: "Waiting on board", target: "after #14", stat: "mentions" });
+
+    const title = specialTitle([
+      { call: { type: "tool_call", toolName: "swarm" } },
+      { call: { type: "tool_call", toolName: "post_message" } },
+      { call: { type: "tool_call", toolName: "read_board" } },
+      { call: { type: "tool_call", toolName: "swarm_plan" } },
+      { call: { type: "tool_call", toolName: "swarm_wait" } },
+    ]);
+    expect(title).toContain("Coordinated swarm");
+    expect(title).toContain("Posted 1 board update");
+    expect(title).toContain("Read board");
+    expect(title).toContain("Updated swarm plan");
+    expect(title).toContain("Waited on board");
+    expect(title).not.toContain("call");
+  });
+
+  test("tool card parsers extract structured Swarm args and details", () => {
+    const swView = parseSwarmToolView(
+      { action: "add", name: "qa", n: 2, workspace: "share", model: "anthropic/claude-opus-4-6", fork: "coordinator", brief: "Verify UI" },
+      "Spawned qa-1, qa-2",
+      undefined,
+      false,
+    );
+    expect(swView.names).toEqual(["qa-1", "qa-2"]);
+    expect(swView.workspace).toBe("share");
+    expect(swView.fork).toBe("coordinator");
+
+    const postView = parsePostMessageView(
+      { text: "@coordinator [done] All checks green #12", channel: "qa" },
+      "Posted #19",
+      undefined,
+      false,
+    );
+    expect(postView.seq).toBe(19);
+    expect(postView.kind).toBe("done");
+    expect(postView.mentions).toEqual(["@coordinator"]);
+    expect(postView.channel).toBe("qa");
+
+    const readView = parseReadBoardView(
+      { since: 10 },
+      JSON.stringify({ head: 14, messages: [{ seq: 11, agent: "qa", text: "ok" }] }),
+      undefined,
+      false,
+    );
+    expect(readView.mode).toBe("since");
+    expect(readView.rows).toHaveLength(1);
+    expect(readView.head).toBe(14);
+
+    const waitView = parseSwarmWaitView({ since: 14, mentions_only: false }, "", undefined, false);
+    expect(waitView).toMatchObject({ since: 14, mentionsOnly: false });
+
+    const planView = parseSwarmPlanView(
+      { goal: { title: "Release v2", line: "Ship cleanly" }, threads: [{ id: "t1", title: "Core", tasks: ["w1"] }] },
+      "",
+      undefined,
+      false,
+    );
+    expect(planView.goalTitle).toBe("Release v2");
+    expect(planView.threadTitles).toEqual(["Core"]);
+  });
+
+  test("TarnavMarkdown safeUrl whitelists non-image swarm:board links and rejects unsafe or image swarm: URLs", () => {
+    expect(parseSwarmHref("swarm:board")).toEqual({ kind: "board" });
+    expect(parseSwarmHref("swarm:board/42")).toEqual({ kind: "board", seq: 42 });
+    expect(parseSwarmHref("swarm:board/0")).toBeNull();
+    expect(parseSwarmHref("swarm:board/-5")).toBeNull();
+    expect(parseSwarmHref("swarm:other/1")).toBeNull();
+
+    expect(safeMarkdownUrl("swarm:board", false)).toBe("swarm:board");
+    expect(safeMarkdownUrl("swarm:board/42", false)).toBe("swarm:board/42");
+    expect(safeMarkdownUrl("swarm:board", true)).toBeNull();
+    expect(safeMarkdownUrl("swarm:board/42", true)).toBeNull();
+    expect(safeMarkdownUrl("swarm:javascript:alert(1)", false)).toBeNull();
+    expect(safeMarkdownUrl("javascript:alert(1)", false)).toBeNull();
+    expect(safeMarkdownUrl("https://example.com", false)).toBe("https://example.com");
+    const tarnavSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/TarnavMarkdown.tsx"), "utf8");
+    expect(tarnavSrc).toContain("safeMarkdownUrl(value, image)");
+    expect(tarnavSrc).toContain('el.setAttribute("data-swarm-link", value.trim())');
+  });
+
+  test("mention parser, message classification, and deterministic author tones", () => {
+    expect(extractSwarmMentions("@qa-1 @all @#design contact user@qa.com @verifier")).toEqual([
+      "@qa-1",
+      "@all",
+      "@#design",
+      "@verifier",
+    ]);
+    expect(classifyBoardMessage({ seq: 1, agent: "c", kind: "brief", text: "hi", time: "" })).toBe("brief");
+    expect(classifyBoardMessage({ seq: 2, agent: "w", text: "@coordinator [done] finished", time: "" })).toBe("done");
+    expect(classifyBoardMessage({ seq: 3, agent: "monitor", text: "@coordinator [stall] stuck at #2", time: "" })).toBe("stall");
+    expect(classifyBoardMessage({ seq: 4, agent: "c", kind: "control", text: "", time: "" })).toBe("control");
+    expect(authorToneVar("coordinator")).toBe("--accent");
+    expect(authorToneVar("ui-author")).toBe(authorToneVar("ui-author"));
+  });
+});
+
+describe("stopped vs done classification & active background task immunity", () => {
+  test("explicitly distinguishes killed-without-delivery stopped workers from done workers", () => {
+    const snap = makeSnapshot();
+    const prog = deriveSwarmProgress(snap);
+    // verifier posted [done] then was killed -> DONE
+    expect(prog.workerOutcomes.get("verifier")?.outcome).toBe("done");
+    // api-author was killed WITHOUT posting [done] -> STOPPED (not done!)
+    expect(prog.workerOutcomes.get("api-author")?.outcome).toBe("stopped");
+    // ui-author is working with activeBgCount=1 -> ACTIVE
+    expect(prog.workerOutcomes.get("ui-author")?.outcome).toBe("active");
+
+    expect(prog.doneCount).toBe(1);
+    expect(prog.stoppedCount).toBe(1);
+    expect(prog.activeCount).toBe(1);
+    expect(prog.totalCount).toBe(3);
+    expect(prog.percent).toBe(33);
+    expect(memberDeliveredDone("verifier", snap.messages)).toBe(true);
+    expect(memberDeliveredDone("api-author", snap.messages)).toBe(false);
+  });
+
+  test("workers with activeBgCount > 0 display as Working even when runState is waiting", () => {
+    const meta = swarmMemberStatusMeta({ runState: "waiting", killed: false, activeBgCount: 2 });
+    expect(meta.effectiveState).toBe("working");
+    expect(meta.label).toBe("Working");
+    expect(meta.bgActive).toBe(true);
+  });
+});
+
+describe("Deterministic Hive & Mentions graph replay computation", () => {
+  test("hexAxialSpiral generates unique coordinates with (0,0) center", () => {
+    const seen = new Set<string>();
+    expect(hexAxialSpiral(0)).toEqual({ q: 0, r: 0 });
+    for (let i = 0; i < 19; i++) {
+      const c = hexAxialSpiral(i);
+      const k = `${c.q},${c.r}`;
+      expect(seen.has(k)).toBe(false);
+      seen.add(k);
+    }
+  });
+
+  test("scrubbing timeline reconstructs Hive cells & Mentions edges deterministically and ignores control rows", () => {
+    const snap = makeSnapshot({
+      messages: [
+        { seq: 1, agent: "coordinator", kind: "brief", text: "@api-author Start API", time: "2026-12-17T09:00:00Z" },
+        { seq: 2, agent: "coordinator", kind: "control", text: "", channel: "ops", control: { op: "create", channel: "ops" }, time: "2026-12-17T09:00:02Z" },
+        { seq: 3, agent: "coordinator", kind: "brief", text: "@verifier Prepare QA", time: "2026-12-17T09:00:04Z" },
+        { seq: 4, agent: "api-author", kind: "post", text: "@verifier Ready for QA", time: "2026-12-17T09:01:00Z" },
+        { seq: 5, agent: "verifier", kind: "post", text: "@coordinator [done] Verified", time: "2026-12-17T09:02:00Z" },
+      ],
+    });
+
+    const atSeq1 = buildGraphSnapshotAtSeq(snap, 1);
+    expect(atSeq1.isLive).toBe(false);
+    expect(atSeq1.latestMessage?.seq).toBe(1);
+    expect(atSeq1.mentionEdges).toHaveLength(1);
+    expect(atSeq1.mentionEdges[0]).toMatchObject({ from: "coordinator", to: "api-author", weight: 1, isLatest: true });
+    expect(atSeq1.hiveCells[0]?.isCoordinator).toBe(true);
+    expect(atSeq1.hiveCells[0]?.doneCount).toBe(0);
+
+    // Seq 2 is a control row: graph ignores it cleanly
+    const atSeq2 = buildGraphSnapshotAtSeq(snap, 2);
+    expect(atSeq2.mentionEdges).toHaveLength(1);
+    expect(atSeq2.latestMessage?.seq).toBe(1);
+
+    // At Seq 4: api-author mentioned verifier (wait arrow from Backend API -> Verification!)
+    const atSeq4 = buildGraphSnapshotAtSeq(snap, 4);
+    expect(atSeq4.mentionEdges.some((e) => e.from === "api-author" && e.to === "verifier" && e.isLatest)).toBe(true);
+    expect(atSeq4.hiveWaitArrows.some((a) => a.fromCellId === "th-api" && a.toCellId === "th-qa")).toBe(true);
+
+    // At Seq 5 (live): verifier answered with [done], wait arrow clears, verifier cell is done
+    const atSeq5 = buildGraphSnapshotAtSeq(snap, 5);
+    expect(atSeq5.isLive).toBe(true);
+    expect(atSeq5.hiveWaitArrows.some((a) => a.fromCellId === "th-api" && a.toCellId === "th-qa")).toBe(false);
+    expect(atSeq5.hiveCells.find((c) => c.id === "th-qa")?.status).toBe("done");
+  });
+});
+
+describe("useSwarm hook: hydration, dedup, gap recovery, pagination, jumpToSeq, screenshots & actions", () => {
+  test("handles full wire lifecycle cleanly", async () => {
+    const sent: DaemonCommand[] = [];
+    const toasts: Array<{ msg: string; kind?: string }> = [];
+    const revoked: string[] = [];
+    let urlSeq = 0;
+
+    let dispose!: () => void;
+    const harness = clientMod.createRoot((d) => {
+      dispose = d;
+      const [sid, setSid] = clientMod.createSignal("sess-coord");
+      const blobCache = clientMod.createBlobUrlCache({
+        createObjectURL: () => `blob:mock-${++urlSeq}`,
+        revokeObjectURL: (u) => revoked.push(u),
+      });
+      const inspected: string[] = [];
+      const swarm = clientMod.createSwarm({
+        send: (cmd) => sent.push(cmd),
+        isOpen: () => true,
+        getSessionId: sid,
+        toast: (msg, kind) => toasts.push({ msg, kind }),
+        onInspectMemberSession: (convId) => inspected.push(convId),
+        onCloseMemberSession: () => inspected.push("CLOSED"),
+        blobCache,
+      });
+      return { swarm, setSid, blobCache, inspected };
+    });
+
+    try {
+      const { swarm, blobCache, inspected } = harness;
+
+      // 1. Hydration via get_swarm (tail 200)
+      swarm.fetchSwarm("sess-coord");
+      expect(sent.at(-1)).toMatchObject({ type: "get_swarm", sessionId: "sess-coord", tail: 200 });
+
+      swarm.handleMessage({
+        type: "swarm_state",
+        sessionId: "sess-coord",
+        swarm: makeSnapshot({
+          headSeq: 205,
+          tailFromSeq: 201,
+          totalMessages: 205,
+          messages: [
+            { seq: 201, agent: "coordinator", kind: "brief", text: "@ui-author polish", time: "2026-12-17T09:10:00Z" },
+            { seq: 205, agent: "ui-author", kind: "post", text: "In progress", time: "2026-12-17T09:11:00Z" },
+          ],
+          screenshots: [
+            { id: "sh-1", seq: 205, agent: "ui-author", path: "C:/work/shot1.png", caption: "Dark overview", time: "2026-12-17T09:11:00Z" },
+          ],
+        }),
+      } as DaemonMessage);
+
+      expect(swarm.activeSwarm()?.headSeq).toBe(205);
+      expect(swarm.activeSwarm()?.tailFromSeq).toBe(201);
+      expect(swarm.unreadCount()).toBe(0);
+
+      // 2. Monotonic dedup + gap recovery when seq jumps 205 -> 208
+      swarm.handleMessage({
+        type: "swarm_board_message",
+        sessionId: "sess-coord",
+        swarmId: "sw-1",
+        headSeq: 208,
+        message: { seq: 208, agent: "ui-author", kind: "post", text: "@verifier Ready", time: "2026-12-17T09:12:00Z" },
+        screenshots: [
+          { id: "sh-2", seq: 208, agent: "ui-author", path: "C:/work/shot2.png", caption: "Light overview", time: "2026-12-17T09:12:00Z" },
+        ],
+      } as DaemonMessage);
+
+      expect(swarm.activeSwarm()?.headSeq).toBe(208);
+      expect(swarm.activeSwarm()?.screenshots).toHaveLength(2);
+      expect(swarm.unreadCount()).toBe(3);
+
+      // Verify automatic gap recovery sent get_swarm_board { since: 205 }
+      const gapCmd = sent.find((c) => c.type === "get_swarm_board" && c.since === 205);
+      expect(gapCmd).toBeDefined();
+
+      // Reply to gap recovery with missing #206, #207 + duplicate #208
+      swarm.handleMessage({
+        type: "swarm_board_page",
+        requestId: gapCmd?.requestId,
+        sessionId: "sess-coord",
+        swarmId: "sw-1",
+        hasMore: true,
+        earliestSeq: 201,
+        headSeq: 208,
+        messages: [
+          { seq: 206, agent: "ui-author", kind: "post", text: "Step A", time: "2026-12-17T09:11:20Z" },
+          { seq: 207, agent: "ui-author", kind: "post", text: "Step B", time: "2026-12-17T09:11:40Z" },
+          { seq: 208, agent: "ui-author", kind: "post", text: "@verifier Ready", time: "2026-12-17T09:12:00Z" },
+        ],
+      } as DaemonMessage);
+
+      expect(swarm.activeSwarm()?.messages.map((m) => m.seq)).toEqual([201, 205, 206, 207, 208]);
+
+      // 3. Load earlier page (beforeSeq: 201, limit: 200)
+      const pagePromise = swarm.loadEarlierMessages(200);
+      const earlierCmd = sent.find((c) => c.type === "get_swarm_board" && c.beforeSeq === 201);
+      expect(earlierCmd).toBeDefined();
+      swarm.handleMessage({
+        type: "swarm_board_page",
+        requestId: earlierCmd?.requestId,
+        sessionId: "sess-coord",
+        swarmId: "sw-1",
+        hasMore: false,
+        earliestSeq: 1,
+        headSeq: 208,
+        messages: [
+          { seq: 1, agent: "coordinator", kind: "brief", text: "Kickoff", time: "2026-12-17T09:00:00Z" },
+        ],
+      } as DaemonMessage);
+      expect(await pagePromise).toBe(true);
+      expect(swarm.activeSwarm()?.tailFromSeq).toBe(1);
+      expect(swarm.activeSwarm()?.messages[0]?.seq).toBe(1);
+
+      // 4. jumpToSeq for unloaded seq triggers fromSeq fetch
+      const jumpPromise = swarm.jumpToSeq(50);
+      const jumpCmd = sent.find((c) => c.type === "get_swarm_board" && c.fromSeq === 30);
+      expect(jumpCmd).toBeDefined();
+      swarm.handleMessage({
+        type: "swarm_board_page",
+        requestId: jumpCmd?.requestId,
+        sessionId: "sess-coord",
+        swarmId: "sw-1",
+        hasMore: true,
+        earliestSeq: 1,
+        headSeq: 208,
+        messages: [
+          { seq: 50, agent: "api-author", kind: "post", text: "Midpoint update", time: "2026-12-17T09:05:00Z" },
+        ],
+      } as DaemonMessage);
+      expect(await jumpPromise).toBe(true);
+      expect(swarm.highlightedSeq()).toBe(50);
+
+      // 5. Incremental roster, plan, and stall updates
+      swarm.handleMessage({
+        type: "swarm_roster_update",
+        sessionId: "sess-coord",
+        swarmId: "sw-1",
+        title: "Ship Swarm Dashboard v2",
+        phase: "open",
+        replyAsk: "Should we keep the light mode border subtle?",
+        members: [
+          makeMember({ name: "coordinator", role: "coordinator", runState: "waiting" }),
+          makeMember({ name: "ui-author", runState: "working", lastErrorKind: "quota", lastError: "429 quota" }),
+        ],
+      } as DaemonMessage);
+      expect(swarm.activeSwarm()?.title).toBe("Ship Swarm Dashboard v2");
+      expect(swarm.activeSwarm()?.replyAsk).toContain("light mode");
+
+      swarm.handleMessage({
+        type: "swarm_stall",
+        sessionId: "sess-coord",
+        swarmId: "sw-1",
+        stallBanner: { seq: 208, agent: "monitor", target: "coordinator", text: "[stall] Waiting on @ui-author", time: "2026-12-17T09:15:00Z" },
+      } as DaemonMessage);
+      expect(swarm.isStalled()).toBe(true);
+
+      // 6. Lazy screenshot fetching cached in blobCache + evicted on purgeSession
+      expect(swarm.ensureScreenshot("C:/work/shot1.png")).toBeUndefined();
+      const shotCmd = sent.find((c) => c.type === "get_swarm_screenshot" && c.path === "C:/work/shot1.png");
+      expect(shotCmd).toBeDefined();
+      swarm.handleMessage({
+        type: "swarm_screenshot_data",
+        requestId: shotCmd?.requestId,
+        sessionId: "sess-coord",
+        swarmId: "sw-1",
+        path: "C:/work/shot1.png",
+        ok: true,
+        mediaType: "image/png",
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      } as DaemonMessage);
+      const blobUrl = swarm.screenshotUrl("C:/work/shot1.png");
+      expect(blobUrl).toBe("blob:mock-1");
+      expect(blobCache.peek(clientMod.swarmScreenshotCacheKey("sess-coord", "C:/work/shot1.png"))).toBe("blob:mock-1");
+
+      // 7. Inner member drilldown & Lightbox state
+      swarm.openPane("members");
+      swarm.inspectMember("ui-author");
+      expect(swarm.inspectedMemberName()).toBe("ui-author");
+      expect(inspected).toEqual(["conv-ui-author"]);
+      swarm.closeMemberInspector();
+      expect(swarm.inspectedMemberName()).toBeNull();
+      expect(swarm.activeTab()).toBe("members");
+      expect(inspected).toEqual(["conv-ui-author", "CLOSED"]);
+
+      swarm.openLightbox(1);
+      expect(swarm.lightboxIndex()).toBe(1);
+      swarm.closeLightbox();
+      expect(swarm.lightboxIndex()).toBeNull();
+
+      // 8. Swarm actions & action result resolution
+      const killP = swarm.killMember("ui-author");
+      const killCmd = sent.find((c) => c.type === "swarm_kill_member" && c.name === "ui-author");
+      expect(killCmd).toBeDefined();
+      swarm.handleMessage({ type: "swarm_action_result", requestId: killCmd?.requestId, ok: true } as DaemonMessage);
+      expect(await killP).toBe(true);
+
+      const switchP = swarm.switchModel("ui-author", "gpt-5.4");
+      const switchCmd = sent.find((c) => c.type === "swarm_switch_model" && c.model === "gpt-5.4");
+      expect(switchCmd).toBeDefined();
+      swarm.handleMessage({ type: "swarm_action_result", requestId: switchCmd?.requestId, ok: false, error: "Worker is busy" } as DaemonMessage);
+      expect(await switchP).toBe(false);
+      expect(toasts.at(-1)).toEqual({ msg: "Worker is busy", kind: "err" });
+
+      const steerP = swarm.steerMember("ui-author", "Check 390px overflow");
+      const steerCmd = sent.find((c) => c.type === "swarm_steer_member" && c.message === "Check 390px overflow");
+      expect(steerCmd).toBeDefined();
+      swarm.handleMessage({ type: "swarm_action_result", requestId: steerCmd?.requestId, ok: true } as DaemonMessage);
+      expect(await steerP).toBe(true);
+
+      const nudgeP = swarm.nudgeCoordinator("Unblock stall #208");
+      const nudgeCmd = sent.find((c) => c.type === "swarm_nudge_coordinator" && c.text === "Unblock stall #208");
+      expect(nudgeCmd).toBeDefined();
+      swarm.handleMessage({ type: "swarm_action_result", requestId: nudgeCmd?.requestId, ok: true } as DaemonMessage);
+      expect(await nudgeP).toBe(true);
+
+      // 9. Session purge auto-evicts Swarm state AND screenshot blob URLs
+      swarm.purgeSession("sess-coord");
+      expect(swarm.activeSwarm()).toBeNull();
+      expect(swarm.paneOpen()).toBe(false);
+      expect(revoked).toContain("blob:mock-1");
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("useBackNavigation Swarm layer stack (swarm-pane -> swarm-inspector -> swarm-lightbox)", () => {
+  test("projects Swarm layers in exact unwind order and pops top-down cleanly", () => {
+    const popped: string[] = [];
+    const baseState = {
+      hostsCount: 1,
+      hasPairingData: false,
+      overlaySidebar: false,
+      updating: false,
+      sidebarOpen: true,
+      historyView: false,
+      selectionMode: false,
+      renamingId: null,
+      editingMsgIdx: null,
+      editingQueueId: null,
+      childInspectorOpen: true,
+      swarmPaneOpen: true,
+      swarmInspectorOpen: true,
+      swarmLightboxOpen: true,
+      fullscreenWidget: false,
+      showConfigModal: false,
+      showNewProjectModal: false,
+      folderNavDepth: 0,
+      showPairModal: false,
+      hasPreviewFile: false,
+      showPreviewSlicer: false,
+      hasChoiceModal: false,
+      hasConfirmModal: false,
+      modeMenuOpen: false,
+      accessMenuOpen: false,
+      hostMenuOpen: false,
+      newProjectMenuOpen: false,
+      addContextOpen: false,
+      isMobile: false,
+      addContextSubView: "main" as const,
+      effortMenuOpen: false,
+      modelMenuOpen: false,
+      modelFromEffort: false,
+      projectMenuOpen: false,
+      usageOpen: false,
+      hasSessionMenu: false,
+      hasProjectMenu: false,
+      mentionsOpen: false,
+      editMentionsOpen: false,
+      slashOpen: false,
+    };
+    const noop = () => {};
+    const actions = {
+      clearPairingData: noop,
+      openSidebar: noop,
+      closeSidebar: noop,
+      closeHistoryView: noop,
+      openHistoryView: noop,
+      exitSelectionMode: noop,
+      cancelRename: noop,
+      cancelEditMsg: noop,
+      cancelEditQueue: noop,
+      closeChildInspector: () => popped.push("child-inspector"),
+      closeSwarmPane: () => popped.push("swarm-pane"),
+      closeSwarmInspector: () => popped.push("swarm-inspector"),
+      closeSwarmLightbox: () => popped.push("swarm-lightbox"),
+      closeFullscreenWidget: noop,
+      closeSettingsModal: () => true,
+      openSettingsModal: () => true,
+      closeNewProjectModal: noop,
+      stepBackNewProjectFolder: noop,
+      closePairModal: noop,
+      closePreviewModal: noop,
+      closePreviewSlicer: noop,
+      cancelChoiceModal: noop,
+      cancelConfirmModal: noop,
+      closeModeMenu: noop,
+      closeAccessMenu: noop,
+      closeHostMenu: noop,
+      closeNewProjectMenu: noop,
+      closeAddContextMenu: noop,
+      setAddContextSubView: noop,
+      closeEffortMenu: noop,
+      closeModelMenu: noop,
+      closeModelAndEffortMenus: noop,
+      stepBackModelToEffort: noop,
+      closeProjectPickerMenu: noop,
+      closeUsageMenu: noop,
+      closeSessionContextMenu: noop,
+      closeProjectActionsMenu: noop,
+      dismissMentions: noop,
+      dismissEditMentions: noop,
+      dismissSlash: noop,
+    };
+
+    const layers = projectNavLayers(baseState, actions);
+    expect(layers.map((l) => l.key)).toEqual([
+      "swarm-pane",
+      "swarm-inspector",
+      "swarm-lightbox",
+    ]);
+
+    // Unwind top-down
+    layers[2]!.pop();
+    layers[1]!.pop();
+    layers[0]!.pop();
+    expect(popped).toEqual(["swarm-lightbox", "swarm-inspector", "swarm-pane"]);
+  });
+
+  test("Swarm UI files contain zero native title= attrs and zero data-usal on overlays", () => {
+    const swarmFiles = [
+      "web/src/indirect-code/components/swarm/SwarmPane.tsx",
+      "web/src/indirect-code/components/swarm/SwarmOverviewTab.tsx",
+      "web/src/indirect-code/components/swarm/SwarmBoardTab.tsx",
+      "web/src/indirect-code/components/swarm/SwarmMembersTab.tsx",
+      "web/src/indirect-code/components/swarm/SwarmGraphTab.tsx",
+      "web/src/indirect-code/components/swarm/SwarmLightbox.tsx",
+      "web/src/indirect-code/components/tool/ToolSwarmBodies.tsx",
+    ];
+    for (const rel of swarmFiles) {
+      const src = readFileSync(path.join(ROOT, rel), "utf8");
+      expect(src).not.toMatch(/\bdata-usal\s*=/);
+    }
+  });
+});

@@ -43,6 +43,9 @@ export interface NavProjectionState {
   editingMsgIdx: number | null;
   editingQueueId: string | null;
   childInspectorOpen?: boolean;
+  swarmPaneOpen?: boolean;
+  swarmInspectorOpen?: boolean;
+  swarmLightboxOpen?: boolean;
   fullscreenWidget: boolean;
   showConfigModal: boolean;
   showNewProjectModal: boolean;
@@ -91,6 +94,9 @@ export interface NavLayerActions {
   cancelEditMsg: () => void;
   cancelEditQueue: () => void;
   closeChildInspector?: () => void;
+  closeSwarmPane?: () => void;
+  closeSwarmInspector?: () => void;
+  closeSwarmLightbox?: () => void;
   closeFullscreenWidget: () => void;
   closeSettingsModal: () => boolean;
   openSettingsModal: () => boolean;
@@ -254,10 +260,27 @@ export function projectNavLayers(
       pop: () => actions.cancelEditQueue(),
     });
   }
-  if (state.childInspectorOpen && actions.closeChildInspector) {
+  if (state.swarmPaneOpen && actions.closeSwarmPane) {
+    stack.push({
+      key: "swarm-pane",
+      pop: () => actions.closeSwarmPane!(),
+    });
+    if (state.swarmInspectorOpen && actions.closeSwarmInspector) {
+      stack.push({
+        key: "swarm-inspector",
+        pop: () => actions.closeSwarmInspector!(),
+      });
+    }
+  } else if (state.childInspectorOpen && actions.closeChildInspector) {
     stack.push({
       key: "child-inspector",
       pop: () => actions.closeChildInspector!(),
+    });
+  }
+  if (state.swarmLightboxOpen && actions.closeSwarmLightbox) {
+    stack.push({
+      key: "swarm-lightbox",
+      pop: () => actions.closeSwarmLightbox!(),
     });
   }
 

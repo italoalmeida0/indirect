@@ -12,6 +12,7 @@ import { formatDurationSecs } from "../../utils/format";
 import { extractArrivalSpillInfo, parseHumanDurationMs } from "../../utils/contextTools";
 import { isMcpToolName } from "../../utils/mcpTools";
 import { extractSubagentSessionId, isSubagentToolName } from "../../utils/subagentTools";
+import { isSwarmToolName } from "../../utils/swarmTools";
 import { bodyWithoutFooter, stripToolEnvelopeDetailed, type FooterFact } from "../../utils/envelope";
 import type { ToolUnit } from "../../types";
 import type { TranscriptRenderCtx } from "../TranscriptBlocks";
@@ -114,6 +115,8 @@ const subagentRunning = () => {
   const sub = subagent();
   return Boolean(sub && (sub.status === "running" || sub.status === "waiting"));
 };
+/** Swarm tool helper declared strictly ABOVE hasContent so eager createMemo never hits TDZ. */
+const isSwarmTool = () => isSwarmToolName(name());
 /** Anything worth showing: result output, image metadata, streamed args/progress.
  * Rows with nothing (pre-created card, empty call) stay shut until content
  * lands — the chevron still opens them manually. */
@@ -122,6 +125,7 @@ const hasContent = createMemo(() => {
   if (!expandable()) return false;
   if (imageReadDetails() !== undefined) return true;
   if (subagent() !== undefined) return true;
+  if (isSwarmTool()) return true;
   if (mergedEnv()?.media?.startsWith("image/")) return true;
   if (((u.result?.toolDetails?.display ?? u.result?.toolResult) || "").trim() !== "") return true;
   if ((prog() || "").trim() !== "") return true;

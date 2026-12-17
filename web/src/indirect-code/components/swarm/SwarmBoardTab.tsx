@@ -1,0 +1,669 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, useContext, type JSX } from "solid-js";
+import { Icon as Iconify } from "../../../components/icon";
+import { press } from "../../../ds/motion/press";
+import { SwarmCtx } from "../../ctx";
+import type { SwarmBoardMessage } from "../../types";
+import {
+  authorToneVar,
+  classifyBoardMessage,
+  formatBoardTimestamp,
+  type ClassifiedBoardKind,
+} from "../../utils/swarmTools";
+import { FloatMenu } from "../FloatMenu";
+import { NeuralMatrixLoader } from "../LiveIndicators";
+
+type BoardKindFilter = "all" | "brief" | "done" | "stall";
+
+const KIND_FILTERS: readonly { id: BoardKindFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "brief", label: "Briefs" },
+  { id: "done", label: "Done" },
+  { id: "stall", label: "Stalls" },
+];
+
+/** Renders board message text with interactive `@mention` pills and `#seq` jump buttons. */
+function renderBoardText(
+  text: string,
+  onClickMention: (mention: string) => void,
+  onClickSeq: (seq: number) => void,
+): JSX.Element {
+  if (!text) return "";
+  const tokenRe = /((?:^|[^A-Za-z0-9_.-])@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|(?:^|[^A-Za-z0-9_])#\d{1,6}(?![A-Za-z0-9_]))/g;
+  const parts: JSX.Element[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(text)) !== null) {
+    const raw = match[1]!;
+    const leadChar = raw.startsWith("@") || raw.startsWith("#") ? "" : raw[0]!;
+    const token = leadChar ? raw.slice(1) : raw;
+    const tokenStart = match.index + leadChar.length;
+    if (tokenStart > last) {
+      parts.push(text.slice(last, tokenStart));
+    }
+    if (token.startsWith("@")) {
+      const target = token.slice(1);
+      parts.push(
+        <button
+          type="button"
+          data-swarm-mention-pill={token}
+          data-rc-tip={token.startsWith("@#") ? `Filter channel ${target}` : `Filter by ${target}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClickMention(token);
+          }}
+          class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1 py-px font-mono text-2xs font-medium hover:border-border-strong transition-colors cursor-pointer align-baseline"
+          style={{ color: `var(${authorToneVar(target.replace(/^#/, ""))})` }}
+        >
+          {token}
+        </button>,
+      );
+    } else if (token.startsWith("#")) {
+      const seqNum = Number(token.slice(1));
+      if (Number.isSafeInteger(seqNum) && seqNum > 0) {
+        parts.push(
+          <button
+            type="button"
+            data-swarm-seq-jump={seqNum}
+            data-rc-tip={`Jump to #${seqNum}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onClickSeq(seqNum);
+            }}
+            class="inline-flex items-center rounded-inner bg-accent-subtle px-1 py-px font-mono text-2xs font-medium text-accent hover:underline cursor-pointer tabular-nums align-baseline"
+          >
+            {token}
+          </button>,
+        );
+      } else {
+        parts.push(token);
+      }
+    }
+    last = match.index + raw.length;
+  }
+  if (parts.length === 0) return text;
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function controlRowText(msg: SwarmBoardMessage): string {
+  const c = msg.control;
+  if (!c) return msg.text || "Channel updated";
+  switch (c.op) {
+    case "create":
+      return `created #${c.channel}${c.topic ? ` — ${c.topic}` : ""}`;
+    case "archive":
+      return `archived #${c.channel}`;
+    case "join":
+      return `joined #${c.channel}`;
+    case "leave":
+      return `left #${c.channel}`;
+    case "topic":
+      return `updated #${c.channel} topic${c.next ? ` to “${c.next}”` : ""}`;
+    default:
+      return msg.text || `${c.op} #${c.channel}`;
+  }
+}
+
+export function SwarmBoardTab() {
+  const swarm = useContext(SwarmCtx);
+  if (!swarm) return null;
+
+  const [search, setSearch] = createSignal("");
+  const [kindFilter, setKindFilter] = createSignal<BoardKindFilter>("all");
+  const [channelFilter, setChannelFilter] = createSignal<string>("all");
+  const [authorFilter, setAuthorFilter] = createSignal<string>("all");
+  const [authorMenuOpen, setAuthorMenuOpen] = createSignal(false);
+  const [jumpMenuOpen, setJumpMenuOpen] = createSignal(false);
+  const [jumpInput, setJumpInput] = createSignal("");
+  const [atBottom, setAtBottom] = createSignal(true);
+
+  let authorBtnRef: HTMLButtonElement | undefined;
+  let jumpBtnRef: HTMLButtonElement | undefined;
+  let feedEl: HTMLDivElement | undefined;
+
+  const snap = () => swarm.activeSwarm();
+  const channels = createMemo(() => snap()?.channels ?? []);
+  const authors = createMemo(() => {
+    const sw = snap();
+    if (!sw) return [];
+    const set = new Set<string>();
+    for (const m of sw.members) set.add(m.name);
+    for (const msg of sw.messages) set.add(msg.agent);
+    return Array.from(set).sort((a, b) => {
+      if (a === "coordinator") return -1;
+      if (b === "coordinator") return 1;
+      return a.localeCompare(b);
+    });
+  });
+
+  const filteredMessages = createMemo(() => {
+    const sw = snap();
+    if (!sw) return [];
+    const q = search().trim().toLowerCase();
+    const kf = kindFilter();
+    const cf = channelFilter();
+    const af = authorFilter();
+
+    return sw.messages.filter((msg) => {
+      const kind: ClassifiedBoardKind = classifyBoardMessage(msg);
+      if (kf !== "all" && kind !== kf) return false;
+      if (cf !== "all") {
+        const msgCh = (msg.channel || "main").toLowerCase();
+        if (msgCh !== cf.toLowerCase()) return false;
+      }
+      if (af !== "all" && msg.agent.toLowerCase() !== af.toLowerCase()) return false;
+      if (q) {
+        const hay = `${msg.agent} #${msg.seq} ${msg.channel ?? ""} ${msg.text}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  });
+
+  const hasFilters = () =>
+    Boolean(search().trim() || kindFilter() !== "all" || channelFilter() !== "all" || authorFilter() !== "all");
+
+  const unreadDividerSeq = () => swarm.unreadDividerSeq();
+  const firstUnreadSeq = createMemo(() => {
+    const base = unreadDividerSeq();
+    if (!base) return null;
+    const hit = filteredMessages().find((m) => m.seq > base && m.kind !== "control");
+    return hit?.seq ?? null;
+  });
+
+  const scrollToBottom = (smooth = true) => {
+    if (!feedEl) return;
+    feedEl.scrollTo({
+      top: feedEl.scrollHeight,
+      behavior: smooth ? "smooth" : "auto",
+    });
+    const sw = snap();
+    if (sw) swarm.markBoardSeen(sw.headSeq, sw.coordinatorSessionId);
+  };
+
+  // Auto-follow bottom when new messages arrive if already pinned at bottom
+  let prevMsgLen = 0;
+  createEffect(() => {
+    const msgs = filteredMessages();
+    const len = msgs.length;
+    if (len > prevMsgLen && atBottom() && !swarm.highlightedSeq()) {
+      queueMicrotask(() => {
+        if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
+      });
+    }
+    prevMsgLen = len;
+  });
+
+  // Scroll highlighted #seq into view whenever highlightedSeq changes or target message loads
+  createEffect(() => {
+    const targetSeq = swarm.highlightedSeq();
+    void filteredMessages();
+    if (!targetSeq || !feedEl) return;
+    queueMicrotask(() => {
+      const row = feedEl?.querySelector<HTMLElement>(`[data-board-seq="${targetSeq}"]`);
+      if (row) {
+        row.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
+  });
+
+  // Mark board seen on unmount/mount
+  createEffect(() => {
+    const sw = snap();
+    if (sw && atBottom()) {
+      swarm.markBoardSeen(sw.headSeq, sw.coordinatorSessionId);
+    }
+  });
+  onCleanup(() => {
+    const sw = snap();
+    if (sw) swarm.markBoardSeen(sw.headSeq, sw.coordinatorSessionId);
+  });
+
+  const handleMentionClick = (token: string) => {
+    if (token.startsWith("@#")) {
+      const ch = token.slice(2);
+      if (channels().some((c) => c.name.toLowerCase() === ch.toLowerCase())) {
+        setChannelFilter(ch);
+      }
+      return;
+    }
+    const name = token.slice(1);
+    if (name.toLowerCase() === "all") {
+      setAuthorFilter("all");
+      return;
+    }
+    const matched = authors().find((a) => a.toLowerCase() === name.toLowerCase());
+    if (matched) {
+      setAuthorFilter((cur) => (cur === matched ? "all" : matched));
+    } else {
+      setSearch(token);
+    }
+  };
+
+  const handleJumpSubmit = (e: Event) => {
+    e.preventDefault();
+    const cleaned = jumpInput().replace(/^#/, "").trim();
+    const seq = Number(cleaned);
+    if (!Number.isSafeInteger(seq) || seq <= 0) return;
+    setJumpMenuOpen(false);
+    setJumpInput("");
+    setSearch("");
+    setKindFilter("all");
+    setChannelFilter("all");
+    setAuthorFilter("all");
+    void swarm.jumpToSeq(seq);
+  };
+
+  const handleJumpInline = (seq: number) => {
+    setSearch("");
+    setKindFilter("all");
+    void swarm.jumpToSeq(seq);
+  };
+
+  return (
+    <Show when={snap()}>
+      {(sw) => (
+        <div data-swarm-tab-panel="board" class="flex flex-col flex-1 min-h-0 relative">
+          {/* Sticky compact filter toolbar */}
+          <div class="shrink-0 border-b border-border-subtle bg-surface px-3.5 py-2 space-y-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <div class="relative flex-1 min-w-0">
+                <Iconify
+                  icon="lucide:search"
+                  size={12}
+                  class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-muted"
+                />
+                <input
+                  type="search"
+                  data-swarm-board-search
+                  aria-label="Search board messages"
+                  placeholder="Search board…"
+                  value={search()}
+                  onInput={(e) => setSearch(e.currentTarget.value)}
+                  class="w-full h-7 rounded-lg border border-border bg-surface-subtle pl-7 pr-2 text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-accent"
+                />
+              </div>
+
+              {/* Author filter FloatMenu */}
+              <button
+                ref={authorBtnRef}
+                type="button"
+                data-swarm-author-filter
+                aria-expanded={authorMenuOpen()}
+                data-rc-tip="Filter by author"
+                onClick={() => setAuthorMenuOpen((v) => !v)}
+                class={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-2xs font-medium shrink-0 transition-colors cursor-pointer ${
+                  authorFilter() !== "all"
+                    ? "border-accent bg-accent-subtle text-fg"
+                    : "border-border bg-surface-subtle text-fg-secondary hover:bg-surface-muted hover:text-fg"
+                }`}
+              >
+                <Iconify icon="lucide:user" size={11} class="shrink-0 text-fg-muted" />
+                <span class="truncate max-w-20">
+                  {authorFilter() === "all" ? "Author" : authorFilter()}
+                </span>
+                <Iconify icon="lucide:chevron-down" size={11} class="shrink-0 text-fg-muted" />
+              </button>
+              <FloatMenu
+                anchor={() => authorBtnRef}
+                open={authorMenuOpen()}
+                onClose={() => setAuthorMenuOpen(false)}
+                placement="bottom-end"
+                width="13rem"
+                aria-label="Filter by author"
+              >
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={authorFilter() === "all"}
+                  onClick={() => {
+                    setAuthorFilter("all");
+                    setAuthorMenuOpen(false);
+                  }}
+                  class="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-surface-muted cursor-pointer"
+                >
+                  <span class={authorFilter() === "all" ? "font-medium text-fg" : "text-fg-secondary"}>
+                    All authors
+                  </span>
+                  <Show when={authorFilter() === "all"}>
+                    <Iconify icon="lucide:check" size={12} class="text-accent shrink-0" />
+                  </Show>
+                </button>
+                <div class="my-1 border-t border-border-subtle" />
+                <div class="max-h-56 overflow-y-auto">
+                  <For each={authors()}>
+                    {(author) => (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={authorFilter() === author}
+                        onClick={() => {
+                          setAuthorFilter(author);
+                          setAuthorMenuOpen(false);
+                        }}
+                        class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-surface-muted cursor-pointer"
+                      >
+                        <span
+                          class="h-2 w-2 rounded-full shrink-0"
+                          style={{ background: `var(${authorToneVar(author)})` }}
+                          aria-hidden="true"
+                        />
+                        <span class={`truncate flex-1 ${authorFilter() === author ? "font-medium text-fg" : "text-fg-secondary"}`}>
+                          {author}
+                        </span>
+                        <Show when={authorFilter() === author}>
+                          <Iconify icon="lucide:check" size={12} class="text-accent shrink-0" />
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </FloatMenu>
+
+              {/* Jump to #seq trigger */}
+              <button
+                ref={jumpBtnRef}
+                type="button"
+                data-swarm-jump-trigger
+                aria-expanded={jumpMenuOpen()}
+                data-rc-tip="Jump to message sequence"
+                onClick={() => setJumpMenuOpen((v) => !v)}
+                class="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-surface-subtle px-2 font-mono text-2xs text-fg-secondary hover:bg-surface-muted hover:text-fg shrink-0 transition-colors cursor-pointer"
+              >
+                <Iconify icon="lucide:hash" size={11} class="shrink-0 text-fg-muted" />
+                <span>Jump</span>
+              </button>
+              <FloatMenu
+                anchor={() => jumpBtnRef}
+                open={jumpMenuOpen()}
+                onClose={() => setJumpMenuOpen(false)}
+                placement="bottom-end"
+                width="13rem"
+                role="dialog"
+                aria-label="Jump to sequence number"
+              >
+                <form onSubmit={handleJumpSubmit} class="p-1.5 space-y-2">
+                  <label class="block text-2xs font-medium text-fg-secondary">
+                    Jump to sequence (1–{sw().headSeq || 1})
+                  </label>
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, sw().headSeq)}
+                      data-swarm-jump-input
+                      placeholder="seq"
+                      value={jumpInput()}
+                      onInput={(e) => setJumpInput(e.currentTarget.value)}
+                      class="w-full h-7 rounded-lg border border-border bg-surface-subtle px-2 font-mono text-xs text-fg focus:outline-none focus:border-accent"
+                    />
+                    <button
+                      type="submit"
+                      ref={press}
+                      data-swarm-jump-submit
+                      class="ui-button ui-button-primary ui-button-xs h-7 shrink-0"
+                    >
+                      <span class="ui-button-label">Go</span>
+                    </button>
+                  </div>
+                </form>
+              </FloatMenu>
+            </div>
+
+            {/* Kind pills + optional Channel selector */}
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-1 flex-wrap">
+                <For each={KIND_FILTERS}>
+                  {(f) => {
+                    const active = () => kindFilter() === f.id;
+                    return (
+                      <button
+                        type="button"
+                        ref={press}
+                        data-swarm-filter-chip={f.id}
+                        aria-pressed={active()}
+                        onClick={() => setKindFilter(f.id)}
+                        class={`rounded-pill border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
+                          active()
+                            ? "border-border-strong bg-surface-muted text-fg"
+                            : "border-transparent bg-transparent text-fg-muted hover:bg-surface-subtle hover:text-fg-secondary"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    );
+                  }}
+                </For>
+                <Show when={hasFilters()}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch("");
+                      setKindFilter("all");
+                      setChannelFilter("all");
+                      setAuthorFilter("all");
+                    }}
+                    class="text-2xs text-accent hover:underline px-1 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </Show>
+              </div>
+
+              {/* Channel selector — shown ONLY when channels exist */}
+              <Show when={channels().length > 0}>
+                <div class="flex items-center gap-1 overflow-x-auto" data-swarm-channel-bar>
+                  <button
+                    type="button"
+                    onClick={() => setChannelFilter("all")}
+                    class={`rounded-inner border px-1.5 py-0.5 font-mono text-2xs cursor-pointer transition-colors ${
+                      channelFilter() === "all"
+                        ? "border-border-strong bg-surface-muted text-fg font-medium"
+                        : "border-transparent text-fg-muted hover:text-fg"
+                    }`}
+                  >
+                    all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChannelFilter("main")}
+                    class={`rounded-inner border px-1.5 py-0.5 font-mono text-2xs cursor-pointer transition-colors ${
+                      channelFilter() === "main"
+                        ? "border-border-strong bg-surface-muted text-fg font-medium"
+                        : "border-transparent text-fg-muted hover:text-fg"
+                    }`}
+                  >
+                    #main
+                  </button>
+                  <For each={channels()}>
+                    {(ch) => (
+                      <button
+                        type="button"
+                        data-swarm-channel-pill={ch.name}
+                        data-rc-tip={ch.topic || `#${ch.name} (${ch.members.length} members)`}
+                        onClick={() => setChannelFilter(ch.name)}
+                        class={`rounded-inner border px-1.5 py-0.5 font-mono text-2xs cursor-pointer transition-colors ${
+                          channelFilter() === ch.name
+                            ? "border-border-strong bg-surface-muted text-fg font-medium"
+                            : "border-transparent text-fg-muted hover:text-fg"
+                        }`}
+                      >
+                        #{ch.name}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          </div>
+
+          {/* Windowed incremental board feed */}
+          <div
+            ref={feedEl}
+            data-swarm-board-feed
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+              const pinned = dist <= 32;
+              setAtBottom(pinned);
+              if (pinned) {
+                swarm.markBoardSeen(sw().headSeq, sw().coordinatorSessionId);
+              }
+            }}
+            class="rc-swarm-tab-body flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 py-3 space-y-2.5 select-text"
+          >
+            {/* Show earlier posts banner when tailFromSeq > 1 */}
+            <Show when={sw().tailFromSeq > 1}>
+              <div class="flex justify-center pb-1">
+                <button
+                  type="button"
+                  ref={press}
+                  data-swarm-load-earlier
+                  disabled={swarm.loadingPage()}
+                  onClick={() => void swarm.loadEarlierMessages(200)}
+                  class="inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface px-3 py-1 text-2xs font-medium text-fg-secondary hover:border-border-strong hover:text-fg transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Show
+                    when={!swarm.loadingPage()}
+                    fallback={<NeuralMatrixLoader size={10} class="text-accent" />}
+                  >
+                    <Iconify icon="lucide:arrow-up-right" size={11} class="text-fg-muted -rotate-45" />
+                  </Show>
+                  <span class="tabular-nums">
+                    {swarm.loadingPage()
+                      ? "Loading earlier posts…"
+                      : `Show earlier posts (#1–#${sw().tailFromSeq - 1})`}
+                  </span>
+                </button>
+              </div>
+            </Show>
+
+            <Show
+              when={filteredMessages().length > 0}
+              fallback={
+                <div class="rc-swarm-card px-3.5 py-6 text-center text-xs text-fg-muted">
+                  {hasFilters()
+                    ? "No board messages match the current filters."
+                    : "No board messages posted yet."}
+                </div>
+              }
+            >
+              <For each={filteredMessages()}>
+                {(msg) => {
+                  const kind = () => classifyBoardMessage(msg);
+                  const toneVar = () => authorToneVar(msg.agent);
+                  const isHighlighted = () => swarm.highlightedSeq() === msg.seq;
+                  const showUnreadDivider = () => firstUnreadSeq() === msg.seq;
+
+                  return (
+                    <>
+                      <Show when={showUnreadDivider()}>
+                        <div
+                          data-swarm-unread-divider
+                          class="flex items-center gap-2 py-1 text-2xs font-medium text-accent"
+                        >
+                          <span class="h-px flex-1 bg-accent/35" aria-hidden="true" />
+                          <span class="tabular-nums">New since #{unreadDividerSeq()}</span>
+                          <span class="h-px flex-1 bg-accent/35" aria-hidden="true" />
+                        </div>
+                      </Show>
+
+                      <Show
+                        when={kind() !== "control"}
+                        fallback={
+                          <div
+                            data-board-seq={msg.seq}
+                            data-msg-kind="control"
+                            class="flex items-center gap-2 px-2 py-1 text-2xs text-fg-muted"
+                          >
+                            <span class="font-mono tabular-nums">#{msg.seq}</span>
+                            <span class="font-medium text-fg-secondary">{msg.agent}</span>
+                            <span class="truncate flex-1">{controlRowText(msg)}</span>
+                            <Show when={msg.time}>
+                              <span class="tabular-nums shrink-0">{formatBoardTimestamp(msg.time)}</span>
+                            </Show>
+                          </div>
+                        }
+                      >
+                        <article
+                          data-board-seq={msg.seq}
+                          data-msg-kind={kind()}
+                          data-highlighted={isHighlighted() ? "true" : undefined}
+                          class="rc-swarm-board-msg px-3 py-2.5 space-y-1.5 min-w-0"
+                        >
+                          <header class="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px font-mono text-2xs font-medium text-fg-secondary tabular-nums shrink-0">
+                              #{msg.seq}
+                            </span>
+                            <span
+                              class="h-2 w-2 rounded-full shrink-0"
+                              style={{ background: `var(${toneVar()})` }}
+                              aria-hidden="true"
+                            />
+                            <button
+                              type="button"
+                              data-rc-tip={`Filter messages by ${msg.agent}`}
+                              onClick={() => setAuthorFilter((cur) => (cur === msg.agent ? "all" : msg.agent))}
+                              class="text-xs font-medium hover:underline truncate max-w-36 cursor-pointer"
+                              style={{ color: `var(${toneVar()})` }}
+                            >
+                              {msg.agent}
+                            </button>
+                            <Show when={msg.channel && msg.channel !== "main"}>
+                              <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-px font-mono text-2xs text-fg-muted shrink-0">
+                                #{msg.channel}
+                              </span>
+                            </Show>
+                            <Show when={kind() === "brief"}>
+                              <span class="rounded-inner bg-accent-subtle px-1.5 py-px text-2xs font-medium text-accent shrink-0">
+                                Brief
+                              </span>
+                            </Show>
+                            <Show when={kind() === "done"}>
+                              <span class="rounded-inner bg-success-subtle px-1.5 py-px text-2xs font-medium text-success shrink-0">
+                                Done
+                              </span>
+                            </Show>
+                            <Show when={kind() === "stall"}>
+                              <span class="rounded-inner bg-warning-subtle px-1.5 py-px text-2xs font-medium text-warning shrink-0">
+                                Stall
+                              </span>
+                            </Show>
+                            <Show when={msg.time}>
+                              <span class="ml-auto font-mono text-2xs text-fg-muted tabular-nums shrink-0">
+                                {formatBoardTimestamp(msg.time)}
+                              </span>
+                            </Show>
+                          </header>
+                          <div class="text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                            {renderBoardText(msg.text, handleMentionClick, handleJumpInline)}
+                          </div>
+                        </article>
+                      </Show>
+                    </>
+                  );
+                }}
+              </For>
+            </Show>
+          </div>
+
+          {/* Floating Jump to latest button when scrolled up */}
+          <Show when={!atBottom()}>
+            <div class="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+              <button
+                type="button"
+                ref={press}
+                data-swarm-jump-latest
+                onClick={() => scrollToBottom(true)}
+                class="pointer-events-auto inline-flex items-center gap-1.5 rounded-pill border border-border-strong bg-surface-raised px-3 py-1 text-2xs font-medium text-fg shadow-raised hover:bg-surface-muted transition-colors cursor-pointer"
+              >
+                <Iconify icon="lucide:arrow-down" size={11} class="text-accent shrink-0" />
+                <span>Jump to latest</span>
+              </button>
+            </div>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}

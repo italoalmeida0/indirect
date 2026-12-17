@@ -1,0 +1,443 @@
+import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
+import { Icon as Iconify } from "../../../components/icon";
+import { Badge } from "../../../ds/components/controls";
+import { ConfirmButton } from "../../../ds/components/overlay";
+import { press } from "../../../ds/motion/press";
+import { ComposerCtx, HostCtx, SwarmCtx, UICtx } from "../../ctx";
+import type { SwarmMember } from "../../types";
+import {
+  authorToneVar,
+  shortModelLabel,
+  swarmMemberStatusMeta,
+  swarmWorkspaceMeta,
+} from "../../utils/swarmTools";
+import { FloatMenu } from "../FloatMenu";
+import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
+import { ModelPickerBody } from "../ModelPickerBody";
+
+interface MemberTreeEntry {
+  member: SwarmMember;
+  depth: number;
+}
+
+function buildMemberHierarchy(members: readonly SwarmMember[]): {
+  coordinator: SwarmMember | null;
+  workers: MemberTreeEntry[];
+  monitor: SwarmMember | null;
+} {
+  let coordinator: SwarmMember | null = null;
+  let monitor: SwarmMember | null = null;
+  const workerList: SwarmMember[] = [];
+
+  for (const m of members) {
+    if (m.role === "coordinator") coordinator = m;
+    else if (m.role === "monitor") monitor = m;
+    else workerList.push(m);
+  }
+
+  const byLower = new Map<string, SwarmMember>();
+  for (const w of workerList) byLower.set(w.name.toLowerCase(), w);
+
+  const childrenByParent = new Map<string, SwarmMember[]>();
+  const roots: SwarmMember[] = [];
+
+  for (const w of workerList) {
+    const parentKey = (w.addedBy || "").trim().toLowerCase();
+    if (parentKey && parentKey !== "coordinator" && byLower.has(parentKey)) {
+      const list = childrenByParent.get(parentKey) ?? [];
+      list.push(w);
+      childrenByParent.set(parentKey, list);
+    } else {
+      roots.push(w);
+    }
+  }
+
+  const ordered: MemberTreeEntry[] = [];
+  const visited = new Set<string>();
+  const walk = (member: SwarmMember, depth: number) => {
+    const key = member.name.toLowerCase();
+    if (visited.has(key)) return;
+    visited.add(key);
+    ordered.push({ member, depth });
+    const kids = childrenByParent.get(key) ?? [];
+    for (const kid of kids) walk(kid, Math.min(depth + 1, 3));
+  };
+
+  for (const r of roots) walk(r, 0);
+  // Defensive pass for any orphan cycle
+  for (const w of workerList) walk(w, 0);
+
+  return { coordinator, workers: ordered, monitor };
+}
+
+function MemberRow(props: {
+  member: SwarmMember;
+  depth: number;
+  isModelMenuOpen: boolean;
+  onToggleModelMenu: (open: boolean) => void;
+}) {
+  const swarm = useContext(SwarmCtx);
+  const composer = useContext(ComposerCtx);
+  const host = useContext(HostCtx);
+  const ui = useContext(UICtx);
+
+  const [modelFilter, setModelFilter] = createSignal("");
+  const [switchingModel, setSwitchingModel] = createSignal(false);
+  let modelBtnRef: HTMLButtonElement | undefined;
+
+  const models = createMemo(() => composer?.models?.() ?? []);
+  const filteredModels = createMemo(() => {
+    const q = modelFilter().trim().toLowerCase();
+    const all = models();
+    if (!q) return all;
+    return all.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        (m.name || "").toLowerCase().includes(q) ||
+        (m.provider || "").toLowerCase().includes(q) ||
+        (m.upstreamModel || "").toLowerCase().includes(q),
+    );
+  });
+
+  createEffect(() => {
+    if (props.isModelMenuOpen) setModelFilter("");
+  });
+
+  const statusMeta = () => swarmMemberStatusMeta(props.member);
+  const wsMeta = () => swarmWorkspaceMeta(props.member.workspaceMode);
+  const toneVar = () => authorToneVar(props.member.name);
+  const canInspect = () =>
+    Boolean(props.member.role !== "coordinator" && props.member.conversationId);
+  const canKill = () =>
+    props.member.role === "worker" && !props.member.killed;
+  const canSwitchModel = () =>
+    !props.member.killed && props.member.role !== "monitor";
+
+  const wakeLabel = () => {
+    if (statusMeta().effectiveState === "working") return "working";
+    if (props.member.wakeMode === "anything") return "any post";
+    if (props.member.wakeMode === "mentions") return "mentions";
+    return props.member.wakeMode;
+  };
+
+  const handleModelPick = async (modelId: string) => {
+    props.onToggleModelMenu(false);
+    if (!swarm || modelId === props.member.model) return;
+    setSwitchingModel(true);
+    try {
+      await swarm.switchModel(props.member.name, modelId);
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
+  return (
+    <div
+      data-swarm-member-row={props.member.name}
+      data-member-role={props.member.role}
+      data-member-state={statusMeta().effectiveState}
+      data-member-depth={props.depth}
+      class={`rc-swarm-member-row rc-swarm-card px-3 py-2.5 space-y-2 min-w-0 ${
+        props.member.killed ? "opacity-75" : ""
+      }`}
+    >
+      {/* Top row: identity + run state + actions */}
+      <div class="flex items-center gap-2 flex-wrap min-w-0">
+        <div class="flex items-center gap-1.5 min-w-0 flex-1">
+          <Show
+            when={statusMeta().effectiveState === "working"}
+            fallback={
+              <span
+                class="h-2 w-2 rounded-full shrink-0"
+                style={{ background: `var(${toneVar()})` }}
+                aria-hidden="true"
+              />
+            }
+          >
+            <NeuralMatrixLoader size={11} class="text-accent shrink-0" />
+          </Show>
+          <span class="text-xs font-medium text-fg truncate">{props.member.name}</span>
+          <Show when={props.member.role === "coordinator"}>
+            <Badge tone="accent" size="sm">Coordinator</Badge>
+          </Show>
+          <Show when={props.member.role === "monitor"}>
+            <Badge tone="neutral" size="sm">Monitor</Badge>
+          </Show>
+          <Show when={props.member.addedBy && props.member.addedBy !== "coordinator"}>
+            <span class="rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px text-2xs text-fg-muted shrink-0">
+              helper · {props.member.addedBy}
+            </span>
+          </Show>
+          <Show when={props.member.hasPendingApproval}>
+            <span
+              data-rc-tip="Waiting for permission approval"
+              class="inline-flex items-center gap-1 text-2xs text-warning font-medium shrink-0"
+            >
+              <UnreadDot size="sm" tone="warning" />
+              <span>Approval</span>
+            </span>
+          </Show>
+        </div>
+
+        {/* Status badge */}
+        <span
+          data-member-status-badge={props.member.name}
+          class={`inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-2xs font-medium shrink-0 ${statusMeta().toneClass}`}
+        >
+          <Show when={statusMeta().effectiveState !== "working"}>
+            <Iconify icon={statusMeta().icon} size={11} class="shrink-0" />
+          </Show>
+          <span>{statusMeta().label}</span>
+        </span>
+      </div>
+
+      {/* Active background task preview when activeBgCount > 0 */}
+      <Show when={statusMeta().bgActive}>
+        <div
+          data-member-bg-preview={props.member.name}
+          class="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary min-w-0"
+        >
+          <Iconify icon="lucide:terminal" size={11} class="text-accent shrink-0" />
+          <span class="font-mono truncate min-w-0 flex-1">
+            {props.member.activeBgLabel || `${props.member.activeBgCount} background task${(props.member.activeBgCount ?? 1) === 1 ? "" : "s"} running`}
+          </span>
+        </div>
+      </Show>
+
+      {/* Quota / runtime error callout */}
+      <Show when={props.member.lastError && !props.member.killed}>
+        <div
+          data-member-error={props.member.name}
+          class={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs min-w-0 ${
+            props.member.lastErrorKind === "quota"
+              ? "border-warning/35 bg-warning-subtle/60 text-warning"
+              : "border-danger/35 bg-danger-subtle/60 text-danger"
+          }`}
+        >
+          <Iconify
+            icon={props.member.lastErrorKind === "quota" ? "lucide:triangle-alert" : "lucide:circle-alert"}
+            size={11}
+            class="shrink-0"
+          />
+          <span class="min-w-0 flex-1 truncate [overflow-wrap:anywhere]">{props.member.lastError}</span>
+        </div>
+      </Show>
+
+      {/* Metadata strip: wakeMode, workspace, read/post seq cursors */}
+      <div class="flex items-center gap-1.5 flex-wrap text-2xs text-fg-muted">
+        <Show when={!props.member.killed}>
+          <span
+            data-rc-tip={`Wake trigger: ${wakeLabel()}`}
+            class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-fg-secondary shrink-0"
+          >
+            <Iconify icon="lucide:at-sign" size={10} class="text-fg-muted shrink-0" />
+            <span>{wakeLabel()}</span>
+          </span>
+        </Show>
+
+        <span
+          data-member-workspace={props.member.workspaceMode}
+          data-rc-tip={
+            props.member.workspacePath
+              ? `${wsMeta().tipPrefix}: ${props.member.workspacePath}`
+              : wsMeta().tipPrefix
+          }
+          class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-fg-secondary shrink-0"
+        >
+          <Iconify icon={wsMeta().icon} size={10} class="text-fg-muted shrink-0" />
+          <span>{wsMeta().label}</span>
+        </span>
+
+        <span
+          data-rc-tip={`Read through #${props.member.lastReadSeq}${props.member.lastPostSeq ? ` · Last post #${props.member.lastPostSeq}` : ""}`}
+          class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono tabular-nums shrink-0"
+        >
+          <span>read #{props.member.lastReadSeq}</span>
+          <Show when={props.member.lastPostSeq}>
+            <span aria-hidden="true" class="text-fg-muted/60">·</span>
+            <span>post #{props.member.lastPostSeq}</span>
+          </Show>
+        </span>
+      </div>
+
+      {/* Action bar: Model Switcher + Inspect + Kill */}
+      <div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-border-subtle">
+        {/* Model Switcher trigger + FloatMenu reusing ModelPickerBody */}
+        <div class="min-w-0">
+          <button
+            ref={(el) => {
+              modelBtnRef = el;
+              press(el);
+            }}
+            type="button"
+            disabled={!canSwitchModel() || switchingModel() || (host ? !host.wsOpen() : false)}
+            data-swarm-model-switcher={props.member.name}
+            aria-expanded={props.isModelMenuOpen}
+            data-rc-tip={
+              canSwitchModel()
+                ? `Switch model (${props.member.model || "default"})`
+                : props.member.model || "Model locked"
+            }
+            onClick={() => props.onToggleModelMenu(!props.isModelMenuOpen)}
+            class={`inline-flex h-6 max-w-full items-center gap-1 rounded-lg border px-2 font-mono text-2xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 ${
+              props.member.lastErrorKind === "quota" && canSwitchModel()
+                ? "border-warning/60 bg-warning-subtle/50 text-fg font-medium hover:bg-warning-subtle"
+                : "border-border bg-surface-subtle text-fg-secondary hover:border-border-strong hover:text-fg"
+            }`}
+          >
+            <Iconify icon="lucide:cpu" size={11} class="text-fg-muted shrink-0" />
+            <span class="truncate max-w-40">
+              {switchingModel()
+                ? "Switching…"
+                : shortModelLabel(props.member.model, props.member.modelDisplayName)}
+            </span>
+            <Show when={canSwitchModel()}>
+              <Iconify icon="lucide:chevron-down" size={10} class="text-fg-muted shrink-0" />
+            </Show>
+          </button>
+
+          <FloatMenu
+            anchor={() => modelBtnRef}
+            open={props.isModelMenuOpen && canSwitchModel()}
+            onClose={() => props.onToggleModelMenu(false)}
+            placement="bottom-start"
+            width="min(23rem, calc(100vw - 1.5rem))"
+            aria-label={`Switch model for ${props.member.name}`}
+          >
+            <Show
+              when={models().length > 0}
+              fallback={
+                <div class="px-3 py-3 text-xs text-fg-muted">
+                  No gateway models loaded yet.
+                </div>
+              }
+            >
+              <ModelPickerBody
+                models={models}
+                filtered={filteredModels}
+                filter={modelFilter}
+                setFilter={setModelFilter}
+                activeModelId={() => props.member.model}
+                autoFocus={!(ui?.isMobile?.() ?? false)}
+                onPick={(id) => void handleModelPick(id)}
+                onRefresh={() => {}}
+              />
+            </Show>
+          </FloatMenu>
+        </div>
+
+        {/* Inspect + inline 2-step ConfirmButton Kill */}
+        <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+          <Show when={canInspect()}>
+            <button
+              type="button"
+              ref={press}
+              data-swarm-member-inspect={props.member.name}
+              data-rc-tip={`Inspect ${props.member.name} transcript`}
+              aria-label={`Inspect ${props.member.name}`}
+              onClick={() => swarm?.inspectMember(props.member.name)}
+              class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+            >
+              <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
+              <span class="ui-button-label">Inspect</span>
+            </button>
+          </Show>
+          <Show when={canKill()}>
+            <ConfirmButton
+              label="Kill"
+              question={`Kill ${props.member.name}?`}
+              confirmLabel="Kill"
+              size="xs"
+              disabled={host ? !host.wsOpen() : false}
+              onConfirm={() => swarm?.killMember(props.member.name)}
+            />
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SwarmMembersTab() {
+  const swarm = useContext(SwarmCtx);
+  if (!swarm) return null;
+
+  const snap = () => swarm.activeSwarm();
+  const hierarchy = createMemo(() => buildMemberHierarchy(snap()?.members ?? []));
+
+  const toggleModelMenu = (memberName: string, open: boolean) => {
+    swarm.setModelSwitcherMember(open ? memberName : null);
+  };
+
+  return (
+    <Show when={snap()}>
+      <div data-swarm-tab-panel="members" class="rc-swarm-tab-body space-y-3.5 px-3.5 py-3.5">
+        {/* Coordinator */}
+        <Show when={hierarchy().coordinator}>
+          {(coord) => (
+            <section class="space-y-1.5">
+              <h4 class="px-0.5 text-2xs font-medium text-fg-muted">Coordinator</h4>
+              <MemberRow
+                member={coord()}
+                depth={0}
+                isModelMenuOpen={swarm.modelSwitcherMember() === coord().name}
+                onToggleModelMenu={(open) => toggleModelMenu(coord().name, open)}
+              />
+            </section>
+          )}
+        </Show>
+
+        {/* Workers & nested Helpers */}
+        <section class="space-y-1.5">
+          <div class="flex items-center justify-between px-0.5">
+            <h4 class="text-2xs font-medium text-fg-muted">Workers</h4>
+            <span class="font-mono text-2xs text-fg-muted tabular-nums">
+              {hierarchy().workers.length}
+            </span>
+          </div>
+          <Show
+            when={hierarchy().workers.length > 0}
+            fallback={
+              <div class="rc-swarm-card px-3.5 py-3 text-xs text-fg-muted">
+                No workers spawned yet.
+              </div>
+            }
+          >
+            <div class="space-y-2">
+              <For each={hierarchy().workers}>
+                {(entry) => (
+                  <div
+                    class={entry.depth > 0 ? "pl-3 border-l border-border" : undefined}
+                    style={entry.depth > 1 ? { "margin-left": `${(entry.depth - 1) * 0.75}rem` } : undefined}
+                  >
+                    <MemberRow
+                      member={entry.member}
+                      depth={entry.depth}
+                      isModelMenuOpen={swarm.modelSwitcherMember() === entry.member.name}
+                      onToggleModelMenu={(open) => toggleModelMenu(entry.member.name, open)}
+                    />
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </section>
+
+        {/* Monitor (read-only watch) */}
+        <Show when={hierarchy().monitor}>
+          {(mon) => (
+            <section class="space-y-1.5">
+              <h4 class="px-0.5 text-2xs font-medium text-fg-muted">Stall monitor</h4>
+              <MemberRow
+                member={mon()}
+                depth={0}
+                isModelMenuOpen={false}
+                onToggleModelMenu={() => {}}
+              />
+            </section>
+          )}
+        </Show>
+      </div>
+    </Show>
+  );
+}

@@ -20,6 +20,7 @@ import type { PushSubscription } from "./hooks/usePushSubscription";
 import type { PluginsDomain } from "./hooks/usePlugins";
 import type { Subagents } from "./hooks/useSubagents";
 import type { ChildInspector } from "./hooks/useChildInspector";
+import type { SwarmDomain } from "./hooks/useSwarm";
 import { contextDisplay, type GatewayModel } from "./context";
 
 /** Solid contexts for Remote Code — replace the god-object
@@ -158,6 +159,8 @@ export interface SubagentsCtxValue extends Subagents {
   inspector: ChildInspector;
 }
 
+export type SwarmCtxValue = SwarmDomain;
+
 export const [HostCtx, useHost] = defineCtx<HostCtxValue>();
 export const [SessionCtx, useSession] = defineCtx<SessionCtxValue>();
 export const [TranscriptCtx, useTranscriptCtx] = defineCtx<TranscriptCtxValue>();
@@ -166,6 +169,7 @@ export const [ComposerCtx, useComposerCtx] = defineCtx<ComposerCtxValue>();
 export const [QueueCtx, useQueue] = defineCtx<Queue>();
 export const [BackgroundCtx, useBackground] = defineCtx<Background>();
 export const [SubagentsCtx, useSubagents] = defineCtx<SubagentsCtxValue>();
+export const [SwarmCtx, useSwarm] = defineCtx<SwarmCtxValue>();
 export const [PluginsCtx, usePluginsCtx] = defineCtx<PluginsDomain>();
 export const [ModalCtx, useModal] = defineCtx<ModalCtxValue>();
 export const [UICtx, useUI] = defineCtx<UICtxValue>();
@@ -179,6 +183,7 @@ export interface RemoteCodeProviderValue {
   queue: Queue;
   background: Background;
   subagents?: SubagentsCtxValue;
+  swarm?: SwarmCtxValue;
   plugins?: PluginsDomain;
   modal: ModalCtxValue;
   ui: UICtxValue;
@@ -195,11 +200,13 @@ export function RemoteCodeProvider(props: RemoteCodeProviderValue & { children: 
               <QueueCtx.Provider value={props.queue}>
                 <BackgroundCtx.Provider value={props.background}>
                   <SubagentsCtx.Provider value={props.subagents as SubagentsCtxValue}>
-                    <PluginsCtx.Provider value={props.plugins as PluginsDomain}>
-                      <ModalCtx.Provider value={props.modal}>
-                        <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
-                      </ModalCtx.Provider>
-                    </PluginsCtx.Provider>
+                    <SwarmCtx.Provider value={props.swarm as SwarmCtxValue}>
+                      <PluginsCtx.Provider value={props.plugins as PluginsDomain}>
+                        <ModalCtx.Provider value={props.modal}>
+                          <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
+                        </ModalCtx.Provider>
+                      </PluginsCtx.Provider>
+                    </SwarmCtx.Provider>
                   </SubagentsCtx.Provider>
                 </BackgroundCtx.Provider>
               </QueueCtx.Provider>

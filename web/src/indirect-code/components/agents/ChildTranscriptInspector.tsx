@@ -11,7 +11,7 @@ import {
 import { Icon as Iconify } from "../../../components/icon";
 import { ConfirmButton, Drawer } from "../../../ds/components/overlay";
 import { press } from "../../../ds/motion/press";
-import { HostCtx, ModalCtx, SessionCtx, SubagentsCtx, UICtx } from "../../ctx";
+import { HostCtx, ModalCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { ChatMessage, SubagentInfo, SubagentStatus } from "../../types";
 import { elapsedLabel, messageText } from "../../utils/format";
 import { followTail } from "../../utils/scrollMemory";
@@ -67,7 +67,7 @@ function StatusGlyph(props: { status: SubagentStatus; size?: number }) {
   );
 }
 
-function ChildUserBubble(props: { msg: ChatMessage }) {
+export function ChildUserBubble(props: { msg: ChatMessage }) {
   const text = () => messageText(props.msg).trim();
   return (
     <Show when={text()}>
@@ -84,6 +84,128 @@ function ChildUserBubble(props: { msg: ChatMessage }) {
 }
 
 /**
+ * Reusable live read-only child transcript stream shared between
+ * `ChildTranscriptInspector` and `SwarmPane`'s inner worker drilldown.
+ */
+export function ChildInspectorTranscriptBody(props: {
+  isActive: () => boolean;
+  emptyTitle: () => string;
+  emptySummary?: () => string | undefined;
+  emptyGlyph?: () => import("solid-js").JSX.Element;
+  loadingLabel?: string;
+}) {
+  const subCtx = useContext(SubagentsCtx);
+  const ui = useContext(UICtx);
+  const host = useContext(HostCtx);
+  const session = useContext(SessionCtx);
+  const modal = useContext(ModalCtx);
+  const swarm = useContext(SwarmCtx);
+  if (!subCtx || !ui) return null;
+  const inspector = subCtx.inspector;
+
+  const childRenderCtx = (): TranscriptRenderCtx => ({
+    renderBlocks: inspector.renderBlocks,
+    sessionStatus: inspector.status,
+    messages: inspector.messages,
+    thinkingStart: inspector.thinkingStart,
+    thinkingElapsed: inspector.thinkingElapsed,
+    toolProgress: inspector.toolProgress,
+    elapsedLabel,
+    specialProgress: () => undefined,
+    thinkingIndex: () => 0,
+    verboseChat: ui.verboseChat,
+    hideToolMessages: () => false,
+    setPreviewFile: (file) => modal?.setPreviewFile(file),
+    turnClock: inspector.turnClock,
+    toolStarts: inspector.toolStarts,
+    activeSession: () => null,
+    activeSessionId: () => inspector.inspectedSessionId() || "",
+    pendingApproval: () => null,
+    projects: () => session?.projects?.() ?? [],
+    backgroundJobs: () => [],
+    bgOutput: () => ({}),
+    bgClock: subCtx.clock,
+    subagents: subCtx.activeSubagents,
+    subagentClock: subCtx.clock,
+    inspectSubagent: (childSid) => inspector.inspect(childSid),
+    cancelSubagent: (childSid, opts) => subCtx.cancelSubagent(childSid, opts),
+    ...(swarm
+      ? {
+          swarmState: swarm.activeSwarm,
+          openSwarmPane: (tab) => swarm.openPane(tab ?? "board"),
+          jumpToSwarmSeq: (seq) => {
+            void swarm.openAtSeq(seq);
+          },
+          inspectSwarmMember: (memberName) => swarm.inspectMember(memberName),
+        }
+      : {}),
+    send: host?.send,
+  });
+
+  return (
+    <div
+      data-child-inspector-transcript
+      ref={(el) => {
+        onCleanup(followTail(el, () => inspector.status() === "running" || props.isActive()));
+      }}
+      class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 py-4 space-y-4 select-text"
+    >
+      <Show when={inspector.error()}>
+        <div class="rounded-panel border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger [overflow-wrap:anywhere] break-words">
+          {inspector.error()}
+        </div>
+      </Show>
+
+      <Show
+        when={inspector.renderBlocks().length > 0}
+        fallback={
+          <Show
+            when={inspector.loading()}
+            fallback={
+              <div class="rounded-panel border border-border bg-surface px-3.5 py-3 text-xs text-fg-muted space-y-1.5">
+                <div class="flex items-center gap-2 text-fg-secondary font-medium">
+                  {props.emptyGlyph?.()}
+                  <span>{props.emptyTitle()}</span>
+                </div>
+                <Show when={props.emptySummary?.()}>
+                  <p class="text-fg-secondary leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                    {props.emptySummary?.()}
+                  </p>
+                </Show>
+              </div>
+            }
+          >
+            <div class="flex items-center gap-2 px-1 py-2 text-xs text-fg-muted">
+              <NeuralMatrixLoader size={12} class="text-accent" />
+              <span>{props.loadingLabel || "Loading transcript…"}</span>
+            </div>
+          </Show>
+        }
+      >
+        <For each={inspector.renderBlocks()}>
+          {(block) => (
+            <Show
+              when={block.msg.role === "user"}
+              fallback={
+                <div class="min-w-0">
+                  <AssistantTurnContent
+                    ctx={childRenderCtx()}
+                    block={block}
+                    finished={inspector.status() !== "running"}
+                  />
+                </div>
+              }
+            >
+              <ChildUserBubble msg={block.msg} />
+            </Show>
+          )}
+        </For>
+      </Show>
+    </div>
+  );
+}
+
+/**
  * Reusable Child Transcript Inspector (Phase 1 subagents & Phase 2 Swarm member drilldown).
  *
  * - Desktop (`>= 1024px`): docked resizable split pane beside Chat + Composer (auto-collapses
@@ -93,6 +215,7 @@ function ChildUserBubble(props: { msg: ChatMessage }) {
  */
 export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
   const subCtx = useContext(SubagentsCtx);
+  const swarmCtx = useContext(SwarmCtx);
   const ui = useContext(UICtx);
   const host = useContext(HostCtx);
   const session = useContext(SessionCtx);
@@ -111,6 +234,7 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
 
   const isVisible = () =>
     inspector.open() &&
+    !(swarmCtx?.paneOpen() ?? false) &&
     !ui.historyView?.() &&
     !ui.pluginsView?.() &&
     !(session?.draftMode?.() ?? false);

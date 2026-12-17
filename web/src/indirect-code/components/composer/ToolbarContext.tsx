@@ -1,4 +1,4 @@
-import { batch, createEffect, createSignal, untrack, useContext, For, Show } from "solid-js";
+import { batch, createEffect, createSignal, onCleanup, onMount, untrack, useContext, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Skeleton } from "../../../ds/components/controls";
 import { createGlide } from "../../../ds/motion/glide";
@@ -538,6 +538,22 @@ export function ToolbarContext() {
 
   const PostureSection = () => {
     const [hoveredMode, setHoveredMode] = createSignal<string | null>(null);
+    const readNarrowMode = () =>
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? Boolean(window.matchMedia("(max-width: 420px)")?.matches)
+        : false;
+    const [isNarrowMode, setIsNarrowMode] = createSignal(readNarrowMode());
+    onMount(() => {
+      if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+      const mql = window.matchMedia("(max-width: 420px)");
+      if (!mql) return;
+      setIsNarrowMode(Boolean(mql.matches));
+      const onChange = () => setIsNarrowMode(Boolean(mql.matches));
+      if (typeof mql.addEventListener === "function") {
+        mql.addEventListener("change", onChange);
+        onCleanup(() => mql.removeEventListener("change", onChange));
+      }
+    });
     const captionSpec = () => {
       const h = hoveredMode();
       if (h) {
@@ -546,7 +562,8 @@ export function ToolbarContext() {
       }
       return currentBaseSpec();
     };
-    const isGridLayout = () => baseSkills().length >= 5;
+    const isGridLayout = () =>
+      baseSkills().length >= 5 || (baseSkills().length >= 4 && isNarrowMode());
     const agenticBases = () => baseSkills().filter((sk) => baseMode(sk.mode) === "agentic");
     const talkBases = () => baseSkills().filter((sk) => baseMode(sk.mode) === "talk");
     const groupDraftModes = () => s.draftMode() && agenticBases().length > 0 && talkBases().length > 0;

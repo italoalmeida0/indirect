@@ -1,0 +1,1213 @@
+import type {
+  SwarmBoardMessage,
+  SwarmMember,
+  SwarmRunState,
+  SwarmStateSnapshot,
+  SwarmWorkspaceMode,
+} from "../types";
+
+function toFiniteInt(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.floor(n) : fallback;
+}
+
+export const SWARM_TOOL_NAMES = [
+  "swarm",
+  "post_message",
+  "read_board",
+  "swarm_wait",
+  "swarm_plan",
+] as const;
+
+const SWARM_TOOL_SET: ReadonlySet<string> = new Set<string>(SWARM_TOOL_NAMES);
+
+export function isSwarmToolName(name?: string): boolean {
+  return Boolean(name && SWARM_TOOL_SET.has(name));
+}
+
+export interface ParsedSwarmHref {
+  kind: "board";
+  seq?: number;
+}
+
+/**
+ * Parses safe internal `swarm:` markdown links (`swarm:board` or `swarm:board/<seq>`).
+ * Returns null for any other scheme, malformed path, or non-positive seq.
+ */
+export function parseSwarmHref(raw: string): ParsedSwarmHref | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  const match = /^swarm:board(?:\/(\d+))?$/i.exec(trimmed);
+  if (!match) return null;
+  if (match[1] !== undefined) {
+    const seq = Number(match[1]);
+    if (!Number.isSafeInteger(seq) || seq <= 0) return null;
+    return { kind: "board", seq };
+  }
+  return { kind: "board" };
+}
+
+/**
+ * URL allowlist used by `TarnavMarkdown.tsx:safeUrl()`.
+ * Permits non-image `swarm:board` / `swarm:board/<seq>` links alongside standard
+ * `http:`, `https:`, `mailto:`, and `tel:` links; images remain strictly `http:`/`https:`.
+ */
+export function safeMarkdownUrl(value: string, image: boolean): string | null {
+  if (!image) {
+    const swarmRef = parseSwarmHref(value);
+    if (swarmRef) return value.trim();
+  }
+  try {
+    const base =
+      typeof location !== "undefined" && location?.href ? location.href : "http://localhost/";
+    const url = new URL(value, base);
+    return (image ? ["http:", "https:"] : ["http:", "https:", "mailto:", "tel:"]).includes(
+      url.protocol,
+    )
+      ? value
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export const SWARM_AUTHOR_TONE_VARS = [
+  "--tone-teal",
+  "--tone-sky",
+  "--tone-orchid",
+  "--tone-violet",
+  "--tone-rose",
+  "--tone-amber",
+  "--tone-green",
+] as const;
+
+export type SwarmAuthorToneVar = (typeof SWARM_AUTHOR_TONE_VARS)[number] | "--accent";
+
+/** Deterministic categorical CSS variable for a Swarm author name. */
+export function authorToneVar(agent: string): SwarmAuthorToneVar {
+  const clean = (agent || "").trim().toLowerCase();
+  if (!clean || clean === "coordinator") return "--accent";
+  if (clean === "monitor") return "--tone-amber";
+  let hash = 2166136261;
+  for (let i = 0; i < clean.length; i++) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return SWARM_AUTHOR_TONE_VARS[(hash >>> 0) % SWARM_AUTHOR_TONE_VARS.length]!;
+}
+
+/**
+ * Extracts `@mention`, `@all`, and `@#channel` tokens from board text while
+ * respecting boundaries (ignoring emails like `user@qa.com`).
+ */
+export function extractSwarmMentions(text: string): string[] {
+  if (!text) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const re = /(?:^|[^A-Za-z0-9_.-])(@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const token = m[1]!;
+    const key = token.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+export type ClassifiedBoardKind = "brief" | "done" | "stall" | "control" | "post";
+
+const DONE_TAG_RE = /(?:^|\s)\[done\](?=\s|$|[.,:;!?)])/i;
+const STALL_TAG_RE = /(?:^|\s)\[stall\](?=\s|$|[.,:;!?)])/i;
+
+export function classifyBoardMessage(msg: SwarmBoardMessage): ClassifiedBoardKind {
+  if (msg.kind === "control") return "control";
+  if (msg.kind === "brief") return "brief";
+  if (STALL_TAG_RE.test(msg.text || "")) return "stall";
+  if (DONE_TAG_RE.test(msg.text || "")) return "done";
+  return "post";
+}
+
+export function formatBoardTimestamp(iso: string): string {
+  if (!iso) return "";
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) {
+    const timeMatch = /(\d{2}:\d{2})/.exec(iso);
+    return timeMatch ? timeMatch[1]! : iso;
+  }
+  const d = new Date(parsed);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+export interface SwarmMemberStatusMeta {
+  effectiveState: SwarmRunState;
+  label: string;
+  icon: string;
+  toneClass: string;
+  bgActive: boolean;
+}
+
+/**
+ * Resolves a member's displayed run state: workers with active non-daemon
+ * background jobs (`activeBgCount > 0`) stay visually `Working`!
+ */
+export function swarmMemberStatusMeta(member: Pick<SwarmMember, "runState" | "killed" | "activeBgCount">): SwarmMemberStatusMeta {
+  const bgActive = !member.killed && (member.activeBgCount ?? 0) > 0;
+  if (bgActive || (!member.killed && member.runState === "working")) {
+    return {
+      effectiveState: "working",
+      label: "Working",
+      icon: "lucide:activity",
+      toneClass: "text-accent",
+      bgActive,
+    };
+  }
+  if (member.killed || member.runState === "killed") {
+    return {
+      effectiveState: "killed",
+      label: "Killed",
+      icon: "lucide:circle-slash",
+      toneClass: "text-fg-muted",
+      bgActive: false,
+    };
+  }
+  if (member.runState === "stopped") {
+    return {
+      effectiveState: "stopped",
+      label: "Stopped",
+      icon: "lucide:circle-pause",
+      toneClass: "text-warning",
+      bgActive: false,
+    };
+  }
+  return {
+    effectiveState: "waiting",
+    label: "Waiting",
+    icon: "lucide:clock",
+    toneClass: "text-fg-secondary",
+    bgActive: false,
+  };
+}
+
+export function swarmWorkspaceMeta(mode: SwarmWorkspaceMode | undefined): {
+  label: string;
+  icon: string;
+  tipPrefix: string;
+} {
+  if (mode === "share") {
+    return { label: "worktree", icon: "lucide:folder-git-2", tipPrefix: "Isolated git worktree" };
+  }
+  if (mode === "branch") {
+    return { label: "clone", icon: "lucide:git-branch", tipPrefix: "Isolated git clone" };
+  }
+  return { label: "inherit", icon: "lucide:folder", tipPrefix: "Shared workspace" };
+}
+
+export function shortModelLabel(model: string, displayName?: string): string {
+  if (displayName && displayName.trim()) return displayName.trim();
+  const clean = (model || "").trim();
+  if (!clean) return "Default model";
+  return clean.split("/").pop() || clean;
+}
+
+export function memberDeliveredDone(
+  memberName: string,
+  messages: readonly SwarmBoardMessage[],
+): boolean {
+  const target = memberName.trim().toLowerCase();
+  if (!target) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!;
+    if (msg.agent.trim().toLowerCase() !== target) continue;
+    if (classifyBoardMessage(msg) === "done") return true;
+  }
+  return false;
+}
+
+export type DerivedWorkstreamStatus = "active" | "review" | "blocked" | "done" | "stopped";
+
+export interface DerivedWorkerOutcome {
+  name: string;
+  outcome: DerivedWorkstreamStatus;
+  member?: SwarmMember;
+  latestSeq?: number;
+  taskLine?: string;
+}
+
+export interface DerivedSwarmThread {
+  id: string;
+  title: string;
+  goal?: string;
+  status: DerivedWorkstreamStatus;
+  workers: DerivedWorkerOutcome[];
+  doneCount: number;
+  stoppedCount: number;
+  totalCount: number;
+  latestSeq?: number;
+}
+
+export interface DerivedSwarmProgress {
+  goalTitle: string;
+  goalLine?: string;
+  doneCount: number;
+  stoppedCount: number;
+  activeCount: number;
+  blockedCount: number;
+  totalCount: number;
+  percent: number;
+  threads: DerivedSwarmThread[];
+  workerOutcomes: Map<string, DerivedWorkerOutcome>;
+}
+
+function classifySingleWorkerOutcome(
+  name: string,
+  member: SwarmMember | undefined,
+  messages: readonly SwarmBoardMessage[],
+  stalledTarget: string,
+  phase: SwarmStateSnapshot["phase"],
+): DerivedWorkstreamStatus {
+  const delivered = memberDeliveredDone(name, messages);
+  if (delivered) return "done";
+
+  const hasActiveBg = Boolean(member && !member.killed && (member.activeBgCount ?? 0) > 0);
+  if (member?.hasPendingApproval || member?.lastError || (stalledTarget && stalledTarget === name.toLowerCase())) {
+    if (!member?.killed) return "blocked";
+  }
+  if (hasActiveBg || (member && !member.killed && member.runState === "working")) {
+    return "active";
+  }
+  // Explicitly distinguish stopped (killed/stopped WITHOUT delivering [done]) from done!
+  if (member?.killed || member?.runState === "killed" || member?.runState === "stopped") {
+    return "stopped";
+  }
+  // Waiting worker: if it already posted non-brief content (e.g. handoff to reviewer/verifier), classify as review.
+  const lower = name.toLowerCase();
+  const hasPosted = messages.some((m) => m.agent.toLowerCase() === lower && m.kind !== "brief" && m.kind !== "control");
+  if (hasPosted) return "review";
+  if (phase === "closed") return "stopped";
+  return "active";
+}
+
+function aggregateThreadStatus(outcomes: readonly DerivedWorkstreamStatus[]): DerivedWorkstreamStatus {
+  if (outcomes.length === 0) return "active";
+  if (outcomes.every((s) => s === "done")) return "done";
+  if (outcomes.some((s) => s === "blocked")) return "blocked";
+  if (outcomes.some((s) => s === "active")) return "active";
+  if (outcomes.some((s) => s === "review")) return "review";
+  if (outcomes.some((s) => s === "stopped")) return "stopped";
+  return "done";
+}
+
+/**
+ * Computes deterministic Goal progress and grouped Threads/Workstreams from
+ * `plan.json` + live roster + board log, explicitly keeping `stopped`
+ * (killed or stopped without `[done]`) separate from `done`.
+ */
+export function deriveSwarmProgress(swarm: SwarmStateSnapshot): DerivedSwarmProgress {
+  const goalTitle = swarm.plan?.goal?.title?.trim() || swarm.title || "Swarm";
+  const goalLine = swarm.plan?.goal?.line?.trim() || undefined;
+  const memberByName = new Map<string, SwarmMember>();
+  for (const m of swarm.members) {
+    memberByName.set(m.name.toLowerCase(), m);
+  }
+  const activeStallTarget =
+    swarm.phase === "open" && swarm.stallBanner && !swarm.stallBanner.resolved
+      ? (swarm.stallBanner.target || "").replace(/^@/, "").trim().toLowerCase()
+      : "";
+
+  // Latest seq per worker (either authored by or mentioning them)
+  const latestSeqByWorker = new Map<string, number>();
+  for (const msg of swarm.messages) {
+    if (msg.kind === "control") continue;
+    const author = msg.agent.toLowerCase();
+    latestSeqByWorker.set(author, Math.max(latestSeqByWorker.get(author) ?? 0, msg.seq));
+    for (const mention of extractSwarmMentions(msg.text)) {
+      const target = mention.slice(1).toLowerCase();
+      latestSeqByWorker.set(target, Math.max(latestSeqByWorker.get(target) ?? 0, msg.seq));
+    }
+  }
+
+  const workerOutcomes = new Map<string, DerivedWorkerOutcome>();
+  const ensureWorkerOutcome = (rawName: string): DerivedWorkerOutcome => {
+    const clean = rawName.trim();
+    const key = clean.toLowerCase();
+    const existing = workerOutcomes.get(key);
+    if (existing) return existing;
+    const member = memberByName.get(key);
+    const displayName = member?.name ?? clean;
+    const outcome = classifySingleWorkerOutcome(
+      displayName,
+      member,
+      swarm.messages,
+      activeStallTarget,
+      swarm.phase,
+    );
+    const taskLine = swarm.plan?.tasks?.[displayName] ?? swarm.plan?.tasks?.[clean];
+    const latestSeq = latestSeqByWorker.get(key);
+    const entry: DerivedWorkerOutcome = {
+      name: displayName,
+      outcome,
+      member,
+      ...(latestSeq ? { latestSeq } : {}),
+      ...(taskLine ? { taskLine } : {}),
+    };
+    workerOutcomes.set(key, entry);
+    return entry;
+  };
+
+  // Seed all non-coordinator, non-monitor members
+  const workerMembers = swarm.members.filter((m) => m.role !== "coordinator" && m.role !== "monitor");
+  for (const m of workerMembers) {
+    ensureWorkerOutcome(m.name);
+  }
+
+  const threads: DerivedSwarmThread[] = [];
+  const assignedKeys = new Set<string>();
+
+  if (swarm.plan?.threads && swarm.plan.threads.length > 0) {
+    for (const th of swarm.plan.threads) {
+      const thWorkers: DerivedWorkerOutcome[] = [];
+      for (const taskKey of th.tasks) {
+        const w = ensureWorkerOutcome(taskKey);
+        assignedKeys.add(w.name.toLowerCase());
+        thWorkers.push(w);
+      }
+      const doneCount = thWorkers.filter((w) => w.outcome === "done").length;
+      const stoppedCount = thWorkers.filter((w) => w.outcome === "stopped").length;
+      const latestSeq = thWorkers.reduce<number | undefined>(
+        (max, w) => (w.latestSeq && (!max || w.latestSeq > max) ? w.latestSeq : max),
+        undefined,
+      );
+      threads.push({
+        id: th.id,
+        title: th.title,
+        ...(th.goal ? { goal: th.goal } : {}),
+        status: aggregateThreadStatus(thWorkers.map((w) => w.outcome)),
+        workers: thWorkers,
+        doneCount,
+        stoppedCount,
+        totalCount: thWorkers.length,
+        ...(latestSeq ? { latestSeq } : {}),
+      });
+    }
+
+    // Any live workers not listed in plan.threads still appear in a clean ungrouped workstream
+    const unassigned = workerMembers
+      .filter((m) => !assignedKeys.has(m.name.toLowerCase()))
+      .map((m) => ensureWorkerOutcome(m.name));
+    if (unassigned.length > 0) {
+      const doneCount = unassigned.filter((w) => w.outcome === "done").length;
+      const stoppedCount = unassigned.filter((w) => w.outcome === "stopped").length;
+      const latestSeq = unassigned.reduce<number | undefined>(
+        (max, w) => (w.latestSeq && (!max || w.latestSeq > max) ? w.latestSeq : max),
+        undefined,
+      );
+      threads.push({
+        id: "other-workstreams",
+        title: "Additional workers",
+        status: aggregateThreadStatus(unassigned.map((w) => w.outcome)),
+        workers: unassigned,
+        doneCount,
+        stoppedCount,
+        totalCount: unassigned.length,
+        ...(latestSeq ? { latestSeq } : {}),
+      });
+    }
+  } else {
+    // No plan.threads: group top-level workers with their addedBy helpers
+    const topWorkers = workerMembers.filter(
+      (m) => !m.addedBy || m.addedBy === "coordinator",
+    );
+    const helpersByParent = new Map<string, SwarmMember[]>();
+    for (const m of workerMembers) {
+      if (m.addedBy && m.addedBy !== "coordinator") {
+        const key = m.addedBy.toLowerCase();
+        const arr = helpersByParent.get(key) ?? [];
+        arr.push(m);
+        helpersByParent.set(key, arr);
+      }
+    }
+    const grouped = topWorkers.length > 0 ? topWorkers : workerMembers;
+    for (const root of grouped) {
+      const family = [root, ...(helpersByParent.get(root.name.toLowerCase()) ?? [])];
+      const outcomes = family.map((m) => ensureWorkerOutcome(m.name));
+      const doneCount = outcomes.filter((w) => w.outcome === "done").length;
+      const stoppedCount = outcomes.filter((w) => w.outcome === "stopped").length;
+      const latestSeq = outcomes.reduce<number | undefined>(
+        (max, w) => (w.latestSeq && (!max || w.latestSeq > max) ? w.latestSeq : max),
+        undefined,
+      );
+      threads.push({
+        id: `worker-${root.name}`,
+        title: root.name,
+        ...(swarm.plan?.tasks?.[root.name] ? { goal: swarm.plan.tasks[root.name] } : {}),
+        status: aggregateThreadStatus(outcomes.map((w) => w.outcome)),
+        workers: outcomes,
+        doneCount,
+        stoppedCount,
+        totalCount: outcomes.length,
+        ...(latestSeq ? { latestSeq } : {}),
+      });
+    }
+  }
+
+  const allOutcomes = Array.from(workerOutcomes.values());
+  const doneCount = allOutcomes.filter((w) => w.outcome === "done").length;
+  const stoppedCount = allOutcomes.filter((w) => w.outcome === "stopped").length;
+  const activeCount = allOutcomes.filter((w) => w.outcome === "active" || w.outcome === "review").length;
+  const blockedCount = allOutcomes.filter((w) => w.outcome === "blocked").length;
+  const totalCount = allOutcomes.length;
+  const percent =
+    totalCount > 0
+      ? Math.round((doneCount / totalCount) * 100)
+      : swarm.phase === "closed"
+        ? 100
+        : 0;
+
+  return {
+    goalTitle,
+    goalLine,
+    doneCount,
+    stoppedCount,
+    activeCount,
+    blockedCount,
+    totalCount,
+    percent,
+    threads,
+    workerOutcomes,
+  };
+}
+
+// =========================================================================
+// Deterministic Hive & Mentions Graph Computation (supports Timeline Replay)
+// =========================================================================
+
+export interface AxialCoord {
+  q: number;
+  r: number;
+}
+
+const AXIAL_DIRS: readonly AxialCoord[] = [
+  { q: 1, r: 0 },
+  { q: 0, r: 1 },
+  { q: -1, r: 1 },
+  { q: -1, r: 0 },
+  { q: 0, r: -1 },
+  { q: 1, r: -1 },
+];
+
+/** Deterministic axial-spiral hex coordinate generator (`index = 0` is center `(0, 0)`). */
+export function hexAxialSpiral(index: number): AxialCoord {
+  if (index <= 0) return { q: 0, r: 0 };
+  let ring = 1;
+  let remaining = index - 1;
+  while (remaining >= ring * 6) {
+    remaining -= ring * 6;
+    ring++;
+  }
+  // Start at top-left corner of ring and walk 6 edges
+  let q = ring * AXIAL_DIRS[4]!.q;
+  let r = ring * AXIAL_DIRS[4]!.r;
+  let stepsLeft = remaining;
+  for (let side = 0; side < 6 && stepsLeft > 0; side++) {
+    const stepCount = Math.min(ring, stepsLeft);
+    q += AXIAL_DIRS[side]!.q * stepCount;
+    r += AXIAL_DIRS[side]!.r * stepCount;
+    stepsLeft -= stepCount;
+  }
+  return { q, r };
+}
+
+/** Flat-top axial hex to Cartesian pixel coordinates. */
+export function axialToPixel(coord: AxialCoord, hexRadius: number): { x: number; y: number } {
+  const x = hexRadius * (1.5 * coord.q);
+  const y = hexRadius * ((Math.sqrt(3) / 2) * coord.q + Math.sqrt(3) * coord.r);
+  return { x, y };
+}
+
+export function flatTopHexPoints(cx: number, cy: number, radius: number): string {
+  const pts: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const angle = (Math.PI / 180) * (60 * i);
+    const px = cx + radius * Math.cos(angle);
+    const py = cy + radius * Math.sin(angle);
+    pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+  }
+  return pts.join(" ");
+}
+
+export interface HiveCellWorkerMarker {
+  name: string;
+  state: DerivedWorkstreamStatus;
+  toneVar: SwarmAuthorToneVar;
+  bgActive: boolean;
+}
+
+export interface HiveCellNode {
+  id: string;
+  title: string;
+  goal?: string;
+  isCoordinator: boolean;
+  q: number;
+  r: number;
+  x: number;
+  y: number;
+  status: DerivedWorkstreamStatus;
+  completionRatio: number;
+  doneCount: number;
+  stoppedCount: number;
+  totalCount: number;
+  workers: HiveCellWorkerMarker[];
+  latestSeq?: number;
+  toneVar: SwarmAuthorToneVar;
+}
+
+export interface HiveWaitArrow {
+  fromCellId: string;
+  toCellId: string;
+  fromAgent: string;
+  toAgent: string;
+  seq: number;
+}
+
+export interface MentionGraphNode {
+  name: string;
+  role: SwarmMember["role"];
+  x: number;
+  y: number;
+  toneVar: SwarmAuthorToneVar;
+  status: DerivedWorkstreamStatus;
+  sentCount: number;
+  receivedCount: number;
+  postCount: number;
+  lastSeq?: number;
+  isLatestAuthor: boolean;
+  isLatestTarget: boolean;
+}
+
+export interface MentionGraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  weight: number;
+  lastSeq: number;
+  isLatest: boolean;
+}
+
+export interface SwarmGraphSnapshot {
+  upToSeq: number;
+  isLive: boolean;
+  hiveCells: HiveCellNode[];
+  hiveWaitArrows: HiveWaitArrow[];
+  mentionNodes: MentionGraphNode[];
+  mentionEdges: MentionGraphEdge[];
+  latestMessage?: {
+    seq: number;
+    agent: string;
+    kind: ClassifiedBoardKind;
+    preview: string;
+    targets: string[];
+  };
+}
+
+function resolveMentionTargets(
+  mention: string,
+  sender: string,
+  allNames: readonly string[],
+): string[] {
+  const clean = mention.replace(/^@/, "").trim().toLowerCase();
+  if (!clean || clean.startsWith("#")) return [];
+  if (clean === "all") {
+    return allNames.filter((n) => n.toLowerCase() !== sender.toLowerCase() && n.toLowerCase() !== "monitor");
+  }
+  const exact = allNames.find((n) => n.toLowerCase() === clean);
+  if (exact) return [exact];
+  // Group prefix mention: `@qa` matches `qa-1`, `qa-2` (NOT `qa-tools`)
+  const prefixRe = new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+$`, "i");
+  return allNames.filter((n) => prefixRe.test(n));
+}
+
+/**
+ * Reconstructs Hive hex cells & Mentions directed graph deterministically from
+ * the Swarm board log at any sequence number `upToSeq`.
+ */
+export function buildGraphSnapshotAtSeq(
+  swarm: SwarmStateSnapshot,
+  upToSeq: number,
+  hexRadius = 52,
+): SwarmGraphSnapshot {
+  const effectiveSeq = Math.max(0, Math.min(swarm.headSeq, Math.floor(upToSeq)));
+  const isLive = effectiveSeq >= swarm.headSeq;
+  const visibleMsgs = swarm.messages.filter(
+    (m) => m.seq <= effectiveSeq && m.kind !== "control",
+  );
+
+  // Determine member universe
+  const memberByLower = new Map<string, SwarmMember>();
+  for (const m of swarm.members) {
+    memberByLower.set(m.name.toLowerCase(), m);
+  }
+  const allNamesSet = new Set<string>(["coordinator"]);
+  for (const m of swarm.members) {
+    if (m.role !== "monitor") allNamesSet.add(m.name);
+  }
+  for (const msg of visibleMsgs) {
+    if (msg.agent.toLowerCase() !== "monitor") allNamesSet.add(msg.agent);
+  }
+  const allNames = Array.from(allNamesSet);
+
+  // Track per-agent historical state up to effectiveSeq
+  const seenAgents = new Set<string>(["coordinator"]);
+  const lastPostSeqByAgent = new Map<string, number>();
+  const postCountByAgent = new Map<string, number>();
+  const lastMentionedSeqByAgent = new Map<string, number>();
+  const doneAtSeqByAgent = new Map<string, number>();
+  const stallTargetSeq = new Map<string, number>();
+  const lastOutgoingMentionByAgent = new Map<string, { target: string; seq: number }>();
+
+  const edgeMap = new Map<string, MentionGraphEdge>();
+  const sentCounts = new Map<string, number>();
+  const recvCounts = new Map<string, number>();
+
+  let latestMsg: SwarmBoardMessage | undefined;
+  let latestTargets: string[] = [];
+
+  for (const msg of visibleMsgs) {
+    latestMsg = msg;
+    const senderLower = msg.agent.toLowerCase();
+    seenAgents.add(msg.agent);
+    lastPostSeqByAgent.set(senderLower, msg.seq);
+    postCountByAgent.set(senderLower, (postCountByAgent.get(senderLower) ?? 0) + 1);
+
+    const kind = classifyBoardMessage(msg);
+    if (kind === "done") {
+      doneAtSeqByAgent.set(senderLower, msg.seq);
+    }
+
+    const rawMentions = extractSwarmMentions(msg.text);
+    const resolvedTargets: string[] = [];
+    for (const rawM of rawMentions) {
+      for (const target of resolveMentionTargets(rawM, msg.agent, allNames)) {
+        if (!resolvedTargets.includes(target)) resolvedTargets.push(target);
+      }
+    }
+    latestTargets = resolvedTargets;
+
+    for (const target of resolvedTargets) {
+      const targetLower = target.toLowerCase();
+      seenAgents.add(target);
+      lastMentionedSeqByAgent.set(targetLower, msg.seq);
+      if (kind === "stall") {
+        stallTargetSeq.set(targetLower, msg.seq);
+      }
+      if (senderLower !== targetLower) {
+        lastOutgoingMentionByAgent.set(senderLower, { target, seq: msg.seq });
+        const edgeId = `${senderLower}->${targetLower}`;
+        const prev = edgeMap.get(edgeId);
+        if (prev) {
+          prev.weight += 1;
+          prev.lastSeq = msg.seq;
+        } else {
+          edgeMap.set(edgeId, {
+            id: edgeId,
+            from: memberByLower.get(senderLower)?.name ?? msg.agent,
+            to: memberByLower.get(targetLower)?.name ?? target,
+            weight: 1,
+            lastSeq: msg.seq,
+            isLatest: false,
+          });
+        }
+        sentCounts.set(senderLower, (sentCounts.get(senderLower) ?? 0) + 1);
+        recvCounts.set(targetLower, (recvCounts.get(targetLower) ?? 0) + 1);
+      }
+    }
+  }
+
+  // Mark edges from latestMsg as latest for subtle live pulse
+  if (latestMsg) {
+    const latestFromLower = latestMsg.agent.toLowerCase();
+    for (const edge of edgeMap.values()) {
+      if (edge.lastSeq === latestMsg.seq && edge.from.toLowerCase() === latestFromLower) {
+        edge.isLatest = true;
+      }
+    }
+  }
+
+  // Build synthetic snapshot sliced at effectiveSeq to derive progress/threads cleanly
+  const slicedSnapshot: SwarmStateSnapshot = isLive
+    ? swarm
+    : {
+        ...swarm,
+        headSeq: effectiveSeq,
+        messages: visibleMsgs,
+        phase: "open",
+        stallBanner:
+          swarm.stallBanner && swarm.stallBanner.seq <= effectiveSeq
+            ? swarm.stallBanner
+            : null,
+        members: swarm.members.map((m) => {
+          const lower = m.name.toLowerCase();
+          if (doneAtSeqByAgent.has(lower)) {
+            return { ...m, runState: "waiting", killed: false, activeBgCount: 0, lastError: undefined, hasPendingApproval: false };
+          }
+          const lastM = lastMentionedSeqByAgent.get(lower) ?? 0;
+          const lastP = lastPostSeqByAgent.get(lower) ?? 0;
+          const inferredState: SwarmRunState =
+            lastM > lastP ? "working" : seenAgents.has(m.name) ? "waiting" : "waiting";
+          return {
+            ...m,
+            runState: inferredState,
+            killed: false,
+            activeBgCount: 0,
+            lastError: undefined,
+            hasPendingApproval: false,
+          };
+        }),
+      };
+
+  const progress = deriveSwarmProgress(slicedSnapshot);
+
+  // Build Hive cells: Coordinator at (0,0), followed by threads on axial spiral
+  const hiveCells: HiveCellNode[] = [];
+  const workerToCellId = new Map<string, string>();
+  workerToCellId.set("coordinator", "coordinator");
+
+  const coordMember = memberByLower.get("coordinator");
+  const coordStatus: DerivedWorkstreamStatus =
+    swarm.phase === "closed" && isLive
+      ? "done"
+      : isLive && swarm.stallBanner && !swarm.stallBanner.resolved
+        ? "blocked"
+        : coordMember?.runState === "working"
+          ? "active"
+          : "review";
+
+  hiveCells.push({
+    id: "coordinator",
+    title: "Coordinator",
+    goal: progress.goalTitle,
+    isCoordinator: true,
+    q: 0,
+    r: 0,
+    x: 0,
+    y: 0,
+    status: coordStatus,
+    completionRatio: progress.totalCount > 0 ? progress.doneCount / progress.totalCount : progress.percent / 100,
+    doneCount: progress.doneCount,
+    stoppedCount: progress.stoppedCount,
+    totalCount: progress.totalCount,
+    workers: [
+      {
+        name: "coordinator",
+        state: coordStatus,
+        toneVar: "--accent",
+        bgActive: false,
+      },
+    ],
+    latestSeq: lastPostSeqByAgent.get("coordinator"),
+    toneVar: "--accent",
+  });
+
+  for (let i = 0; i < progress.threads.length; i++) {
+    const th = progress.threads[i]!;
+    const coord = hexAxialSpiral(i + 1);
+    const pos = axialToPixel(coord, hexRadius * 1.18);
+    const cellWorkers: HiveCellWorkerMarker[] = th.workers.map((w) => {
+      workerToCellId.set(w.name.toLowerCase(), th.id);
+      return {
+        name: w.name,
+        state: w.outcome,
+        toneVar: authorToneVar(w.name),
+        bgActive: Boolean(isLive && w.member && !w.member.killed && (w.member.activeBgCount ?? 0) > 0),
+      };
+    });
+    const ratio = th.totalCount > 0 ? th.doneCount / th.totalCount : 0;
+    const primaryTone = cellWorkers[0]?.toneVar ?? authorToneVar(th.title);
+    hiveCells.push({
+      id: th.id,
+      title: th.title,
+      ...(th.goal ? { goal: th.goal } : {}),
+      isCoordinator: false,
+      q: coord.q,
+      r: coord.r,
+      x: pos.x,
+      y: pos.y,
+      status: th.status,
+      completionRatio: ratio,
+      doneCount: th.doneCount,
+      stoppedCount: th.stoppedCount,
+      totalCount: th.totalCount,
+      workers: cellWorkers,
+      ...(th.latestSeq ? { latestSeq: th.latestSeq } : {}),
+      toneVar: primaryTone,
+    });
+  }
+
+  // Wait dashed arrows: workers waiting on another cell's worker after mentioning them
+  const hiveWaitArrows: HiveWaitArrow[] = [];
+  const seenArrows = new Set<string>();
+  for (const [senderLower, out] of lastOutgoingMentionByAgent.entries()) {
+    const senderOutcome = progress.workerOutcomes.get(senderLower);
+    const senderDone = senderOutcome?.outcome === "done";
+    if (senderDone && senderLower !== "coordinator") continue;
+    const targetLower = out.target.toLowerCase();
+    const targetPost = lastPostSeqByAgent.get(targetLower) ?? 0;
+    if (targetPost > out.seq) continue; // already answered!
+    const fromCell = workerToCellId.get(senderLower);
+    const toCell = workerToCellId.get(targetLower);
+    if (!fromCell || !toCell || fromCell === toCell) continue;
+    const arrowKey = `${fromCell}->${toCell}`;
+    if (seenArrows.has(arrowKey)) continue;
+    seenArrows.add(arrowKey);
+    hiveWaitArrows.push({
+      fromCellId: fromCell,
+      toCellId: toCell,
+      fromAgent: memberByLower.get(senderLower)?.name ?? senderLower,
+      toAgent: out.target,
+      seq: out.seq,
+    });
+  }
+
+  // Build Mentions Graph Nodes (Coordinator at center, non-monitor workers on a clean ring)
+  const mentionNodes: MentionGraphNode[] = [];
+  const workerNodeNames = allNames.filter(
+    (n) => n.toLowerCase() !== "coordinator" && n.toLowerCase() !== "monitor",
+  );
+  const latestAuthorLower = latestMsg?.agent.toLowerCase() ?? "";
+  const latestTargetsLower = new Set(latestTargets.map((t) => t.toLowerCase()));
+
+  mentionNodes.push({
+    name: "coordinator",
+    role: "coordinator",
+    x: 0,
+    y: 0,
+    toneVar: "--accent",
+    status: coordStatus,
+    sentCount: sentCounts.get("coordinator") ?? 0,
+    receivedCount: recvCounts.get("coordinator") ?? 0,
+    postCount: postCountByAgent.get("coordinator") ?? 0,
+    lastSeq: lastPostSeqByAgent.get("coordinator"),
+    isLatestAuthor: latestAuthorLower === "coordinator",
+    isLatestTarget: latestTargetsLower.has("coordinator"),
+  });
+
+  const ringRadius = workerNodeNames.length <= 4 ? 118 : workerNodeNames.length <= 7 ? 136 : 154;
+  for (let i = 0; i < workerNodeNames.length; i++) {
+    const name = workerNodeNames[i]!;
+    const lower = name.toLowerCase();
+    const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(1, workerNodeNames.length);
+    const member = memberByLower.get(lower);
+    const outcome = progress.workerOutcomes.get(lower)?.outcome ?? "active";
+    mentionNodes.push({
+      name: member?.name ?? name,
+      role: member?.role ?? "worker",
+      x: Math.cos(angle) * ringRadius,
+      y: Math.sin(angle) * ringRadius,
+      toneVar: authorToneVar(name),
+      status: outcome,
+      sentCount: sentCounts.get(lower) ?? 0,
+      receivedCount: recvCounts.get(lower) ?? 0,
+      postCount: postCountByAgent.get(lower) ?? 0,
+      lastSeq: lastPostSeqByAgent.get(lower),
+      isLatestAuthor: latestAuthorLower === lower,
+      isLatestTarget: latestTargetsLower.has(lower),
+    });
+  }
+
+  return {
+    upToSeq: effectiveSeq,
+    isLive,
+    hiveCells,
+    hiveWaitArrows,
+    mentionNodes,
+    mentionEdges: Array.from(edgeMap.values()).sort((a, b) => b.weight - a.weight || b.lastSeq - a.lastSeq),
+    ...(latestMsg
+      ? {
+          latestMessage: {
+            seq: latestMsg.seq,
+            agent: latestMsg.agent,
+            kind: classifyBoardMessage(latestMsg),
+            preview: latestMsg.text.replace(/\s+/g, " ").trim().slice(0, 110),
+            targets: latestTargets,
+          },
+        }
+      : {}),
+  };
+}
+
+// =========================================================================
+// Swarm Tool Card Parsers (Transcript ToolSwarmBodies)
+// =========================================================================
+
+function scalarStr(val: unknown): string {
+  if (typeof val === "string") return val.trim();
+  if (typeof val === "number" && Number.isFinite(val)) return String(val);
+  return "";
+}
+
+function tryJson(raw: string): Record<string, unknown> | null {
+  const t = (raw || "").trim();
+  if (!t.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(t);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SwarmToolCardView {
+  action: string;
+  title?: string;
+  name?: string;
+  names: string[];
+  model?: string;
+  workspace?: SwarmWorkspaceMode;
+  fork?: string;
+  brief?: string;
+  summary?: string;
+  error?: string;
+}
+
+export function parseSwarmToolView(
+  args: Record<string, unknown>,
+  rawOutput: string,
+  details: unknown,
+  isError: boolean,
+): SwarmToolCardView {
+  const det = (details && typeof details === "object" ? details : tryJson(rawOutput)) as
+    | Record<string, unknown>
+    | null;
+  const action = scalarStr(args.action ?? det?.action) || "status";
+  const title = scalarStr(args.title ?? det?.title) || undefined;
+  const name = scalarStr(args.name ?? det?.name) || undefined;
+  const names: string[] = [];
+  if (Array.isArray(det?.names)) {
+    for (const n of det.names) {
+      const s = scalarStr(n);
+      if (s) names.push(s);
+    }
+  } else if (name) {
+    const count = Number(args.n);
+    const tasks = Array.isArray(args.tasks) ? args.tasks : [];
+    const total = tasks.length > 0 ? tasks.length : Number.isFinite(count) && count > 1 ? Math.floor(count) : 1;
+    if (action === "add" && total > 1) {
+      for (let i = 1; i <= total; i++) names.push(`${name}-${i}`);
+    } else {
+      names.push(name);
+    }
+  }
+  const model = scalarStr(args.model ?? det?.model) || undefined;
+  const rawWs = scalarStr(args.workspace ?? det?.workspace).toLowerCase();
+  const workspace: SwarmWorkspaceMode | undefined =
+    rawWs === "share" || rawWs === "branch" || rawWs === "inherit" ? rawWs : undefined;
+  const fork = scalarStr(args.fork ?? det?.fork) || undefined;
+  const brief = scalarStr(args.brief) || undefined;
+  const cleanOut = (rawOutput || "").trim();
+  const error = isError ? cleanOut || "Swarm action failed" : undefined;
+  const summary = !error && cleanOut && !cleanOut.startsWith("{") ? cleanOut : undefined;
+  return {
+    action,
+    ...(title ? { title } : {}),
+    ...(name ? { name } : {}),
+    names,
+    ...(model ? { model } : {}),
+    ...(workspace ? { workspace } : {}),
+    ...(fork ? { fork } : {}),
+    ...(brief ? { brief } : {}),
+    ...(summary ? { summary } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
+export interface PostMessageToolCardView {
+  seq?: number;
+  channel?: string;
+  text: string;
+  mentions: string[];
+  kind: ClassifiedBoardKind;
+  error?: string;
+}
+
+export function parsePostMessageView(
+  args: Record<string, unknown>,
+  rawOutput: string,
+  details: unknown,
+  isError: boolean,
+): PostMessageToolCardView {
+  const det = (details && typeof details === "object" ? details : tryJson(rawOutput)) as
+    | Record<string, unknown>
+    | null;
+  const text = scalarStr(args.text ?? det?.text);
+  const channel = scalarStr(args.channel ?? det?.channel) || undefined;
+  let seq = toFiniteInt(det?.seq, 0);
+  if (!seq && rawOutput) {
+    const m = /#(\d+)/.exec(rawOutput);
+    if (m) seq = Number(m[1]);
+  }
+  const mentions = extractSwarmMentions(text);
+  const kind: ClassifiedBoardKind = STALL_TAG_RE.test(text)
+    ? "stall"
+    : DONE_TAG_RE.test(text)
+      ? "done"
+      : "post";
+  const error = isError ? (rawOutput || "").trim() || "Could not post message" : undefined;
+  return {
+    ...(seq > 0 ? { seq } : {}),
+    ...(channel ? { channel } : {}),
+    text,
+    mentions,
+    kind,
+    ...(error ? { error } : {}),
+  };
+}
+
+export interface ReadBoardPreviewRow {
+  seq: number;
+  agent: string;
+  text: string;
+}
+
+export interface ReadBoardToolCardView {
+  mode: "status" | "seqs" | "since" | "recent";
+  since?: number;
+  seqs?: number[];
+  head?: number;
+  count: number;
+  rows: ReadBoardPreviewRow[];
+  rawSummary?: string;
+  error?: string;
+}
+
+export function parseReadBoardView(
+  args: Record<string, unknown>,
+  rawOutput: string,
+  details: unknown,
+  isError: boolean,
+): ReadBoardToolCardView {
+  const det = (details && typeof details === "object" ? details : tryJson(rawOutput)) as
+    | Record<string, unknown>
+    | null;
+  const isStatus = Boolean(args.status);
+  const seqs = Array.isArray(args.seqs)
+    ? args.seqs.map((n) => toFiniteInt(n, 0)).filter((n) => n > 0)
+    : undefined;
+  const since = args.since !== undefined ? Math.max(0, toFiniteInt(args.since, 0)) : undefined;
+  const mode: ReadBoardToolCardView["mode"] = isStatus
+    ? "status"
+    : seqs && seqs.length > 0
+      ? "seqs"
+      : since !== undefined
+        ? "since"
+        : "recent";
+
+  const rows: ReadBoardPreviewRow[] = [];
+  if (Array.isArray(det?.messages)) {
+    for (const item of det.messages.slice(-5)) {
+      if (!item || typeof item !== "object") continue;
+      const m = item as Record<string, unknown>;
+      const s = toFiniteInt(m.seq, 0);
+      if (s > 0) {
+        rows.push({
+          seq: s,
+          agent: scalarStr(m.agent) || "agent",
+          text: scalarStr(m.text),
+        });
+      }
+    }
+  }
+  const head = toFiniteInt(det?.head ?? det?.headSeq, 0) || undefined;
+  const count = Array.isArray(det?.messages) ? det.messages.length : rows.length;
+  const cleanOut = (rawOutput || "").trim();
+  const error = isError ? cleanOut || "Could not read board" : undefined;
+  const rawSummary = !error && rows.length === 0 && cleanOut && !cleanOut.startsWith("{") ? cleanOut : undefined;
+  return {
+    mode,
+    ...(since !== undefined ? { since } : {}),
+    ...(seqs && seqs.length > 0 ? { seqs } : {}),
+    ...(head ? { head } : {}),
+    count,
+    rows,
+    ...(rawSummary ? { rawSummary } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
+export interface SwarmWaitToolCardView {
+  since: number;
+  mentionsOnly: boolean;
+  note?: string;
+  error?: string;
+}
+
+export function parseSwarmWaitView(
+  args: Record<string, unknown>,
+  rawOutput: string,
+  details: unknown,
+  isError: boolean,
+): SwarmWaitToolCardView {
+  const det = (details && typeof details === "object" ? details : tryJson(rawOutput)) as
+    | Record<string, unknown>
+    | null;
+  const since = Math.max(0, toFiniteInt(args.since ?? det?.since, 0));
+  const mentionsOnly = args.mentions_only === false || args.mentionsOnly === false ? false : true;
+  const cleanOut = (rawOutput || "").trim();
+  const error = isError ? cleanOut || "Wait failed" : undefined;
+  const note = !error && cleanOut && !cleanOut.startsWith("{") ? cleanOut : undefined;
+  return {
+    since,
+    mentionsOnly,
+    ...(note ? { note } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
+export interface SwarmPlanToolCardView {
+  goalTitle?: string;
+  goalLine?: string;
+  threadTitles: string[];
+  taskCount: number;
+  error?: string;
+}
+
+export function parseSwarmPlanView(
+  args: Record<string, unknown>,
+  rawOutput: string,
+  details: unknown,
+  isError: boolean,
+): SwarmPlanToolCardView {
+  const det = (details && typeof details === "object" ? details : tryJson(rawOutput)) as
+    | Record<string, unknown>
+    | null;
+  const src = (det?.plan && typeof det.plan === "object" ? det.plan : args) as Record<string, unknown>;
+  const goalObj = src.goal && typeof src.goal === "object" ? (src.goal as Record<string, unknown>) : null;
+  const goalTitle = scalarStr(goalObj?.title ?? src.title) || undefined;
+  const goalLine = scalarStr(goalObj?.line ?? src.line) || undefined;
+  const threadTitles: string[] = [];
+  if (Array.isArray(src.threads)) {
+    for (const item of src.threads) {
+      if (item && typeof item === "object") {
+        const t = scalarStr((item as Record<string, unknown>).title ?? (item as Record<string, unknown>).id);
+        if (t) threadTitles.push(t);
+      }
+    }
+  }
+  const taskCount =
+    src.tasks && typeof src.tasks === "object" && !Array.isArray(src.tasks)
+      ? Object.keys(src.tasks as Record<string, unknown>).length
+      : 0;
+  const error = isError ? (rawOutput || "").trim() || "Could not update Swarm plan" : undefined;
+  return {
+    ...(goalTitle ? { goalTitle } : {}),
+    ...(goalLine ? { goalLine } : {}),
+    threadTitles,
+    taskCount,
+    ...(error ? { error } : {}),
+  };
+}

@@ -120,6 +120,13 @@ export type DaemonCommand = CommandBase &
   | { type: "cancel_subagent"; sessionId: string; childSessionId: string; kill?: boolean; requestId?: string }
   | { type: "cancel_subagents"; sessionId: string; requestId?: string }
   | { type: "steer_subagent"; sessionId: string; childSessionId: string; message: string; requestId?: string }
+  | { type: "get_swarm"; sessionId: string; tail?: number; requestId?: string }
+  | { type: "get_swarm_board"; sessionId: string; beforeSeq?: number; since?: number; fromSeq?: number; limit?: number; requestId?: string }
+  | { type: "get_swarm_screenshot"; sessionId: string; path: string; requestId?: string }
+  | { type: "swarm_kill_member"; sessionId: string; name: string; requestId?: string }
+  | { type: "swarm_switch_model"; sessionId: string; name: string; model: string; requestId?: string }
+  | { type: "swarm_steer_member"; sessionId: string; name: string; message: string; requestId?: string }
+  | { type: "swarm_nudge_coordinator"; sessionId: string; text?: string; requestId?: string }
   | { type: "set_todos_open"; sessionId: string; open: boolean }
   | { type: "set_project_collapsed"; projectId: string; collapsed: boolean }
   | { type: "get_turn_changes"; sessionId: string; requestId?: string }
@@ -379,6 +386,65 @@ export type DaemonEvent = EventBase &
     | { type: "subagent_update"; sessionId?: string; subagent?: WireRecord }
     | { type: "subagent_finished"; sessionId?: string; subagent?: WireRecord }
     | { type: "subagent_action_result"; requestId?: string; sessionId?: string; childSessionId?: string; ok?: boolean; error?: string }
+    | { type: "swarm_state"; requestId?: string; sessionId?: string; swarm?: WireRecord | null }
+    | {
+        type: "swarm_board_page";
+        requestId?: string;
+        sessionId?: string;
+        swarmId?: string;
+        messages?: WireRecord[];
+        hasMore?: boolean;
+        earliestSeq?: number;
+        headSeq?: number;
+      }
+    | {
+        type: "swarm_board_message";
+        sessionId?: string;
+        swarmId?: string;
+        message?: WireRecord;
+        headSeq?: number;
+        screenshots?: WireRecord[];
+      }
+    | {
+        type: "swarm_roster_update";
+        sessionId?: string;
+        swarmId?: string;
+        title?: string;
+        phase?: string;
+        members?: WireRecord[];
+        channels?: WireRecord[];
+        replyAsk?: string;
+      }
+    | {
+        type: "swarm_plan_update";
+        sessionId?: string;
+        swarmId?: string;
+        plan?: WireRecord | null;
+      }
+    | {
+        type: "swarm_stall";
+        sessionId?: string;
+        swarmId?: string;
+        stallBanner?: WireRecord | null;
+      }
+    | {
+        type: "swarm_screenshot_data";
+        requestId?: string;
+        sessionId?: string;
+        swarmId?: string;
+        path?: string;
+        ok?: boolean;
+        mediaType?: string;
+        data?: string;
+        sha256?: string;
+        error?: string;
+      }
+    | {
+        type: "swarm_action_result";
+        requestId?: string;
+        ok?: boolean;
+        error?: string;
+      }
     | { type: "daemon_update"; current?: string; available?: string; staged?: string; checkedAt?: number; autoUpdate?: boolean; mismatchWant?: string; mismatchGot?: string; mismatchAt?: number; error?: string }
     | { type: "update_failed"; reason?: string }
     | { type: "update_done"; version?: string }

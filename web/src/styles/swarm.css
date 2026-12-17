@@ -1,0 +1,327 @@
+/* Native Antigravity-Style Swarm Mode UI styles.
+ * 100% semantic design tokens (zero raw hex, zero Tailwind color palettes,
+ * weights 400 & 500 only, zero uppercase utilities, 44px coarse touch targets). */
+
+.rc-swarm-pane {
+  container-type: inline-size;
+  max-width: min(56rem, calc(100% - 26.25rem));
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.rc-swarm-pane[data-resizing="true"] {
+  user-select: none;
+}
+
+.rc-swarm-pane-inner {
+  container-type: inline-size;
+  background: color-mix(in oklab, var(--surface-subtle) 88%, var(--background));
+}
+
+:root[data-theme="dark"] .rc-swarm-pane-inner {
+  background: var(--surface-subtle);
+}
+
+/* Draggable left resize handle for the desktop docked Swarm split pane. */
+.rc-swarm-resize-handle {
+  position: absolute;
+  inset-block: 0;
+  left: -4px;
+  width: 8px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.rc-swarm-resize-handle::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.rc-swarm-resize-handle:hover::after,
+.rc-swarm-pane[data-resizing="true"] .rc-swarm-resize-handle::after {
+  background: color-mix(in oklab, var(--accent) 55%, transparent);
+}
+
+/* Tactile WorkspaceHeader Swarm pill */
+.rc-header-swarm-pill {
+  min-height: 1.625rem;
+}
+
+/* Keep RollingNumber digits vertically centered on metadata rows */
+.rc-swarm-roll .ui-roll {
+  align-items: center;
+  line-height: 1;
+}
+
+/* Swarm surface cards: calm border + subtle top sheen matching inventory cards. */
+.rc-swarm-card {
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-resting);
+}
+
+:root[data-theme="dark"] .rc-swarm-card {
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--foreground) 5%, transparent), var(--shadow-resting);
+}
+
+:root[data-theme="high-contrast"] .rc-swarm-card {
+  box-shadow: none;
+}
+
+/* Hairline tab bar inside SwarmPane header */
+.rc-swarm-tabs {
+  width: 100%;
+  border-bottom: 0;
+  gap: 0.25rem;
+}
+
+.rc-swarm-tabs .ui-tab {
+  min-height: 2.125rem;
+  padding: 0 0.625rem;
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+/* Quiet danger styling for inline Kill ConfirmButtons in Swarm Members & Drilldown */
+:is(.rc-swarm-pane-inner, .rc-swarm-member-row) .ui-button-danger:not(:hover) {
+  color: var(--text-secondary);
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.rc-swarm-member-row [data-confirm-phase="confirm"],
+.rc-swarm-drill-header [data-confirm-phase="confirm"] {
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+/* Board feed message rows & left accent markers */
+.rc-swarm-board-msg {
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.rc-swarm-board-msg[data-msg-kind="done"] {
+  border-left: 2px solid var(--success);
+}
+
+.rc-swarm-board-msg[data-msg-kind="stall"] {
+  border-left: 2px solid var(--warning);
+  background: color-mix(in oklab, var(--warning-subtle) 55%, var(--surface));
+}
+
+.rc-swarm-board-msg[data-msg-kind="brief"] {
+  border-left: 2px solid var(--accent);
+}
+
+.rc-swarm-board-msg[data-highlighted="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent);
+}
+
+/* Compact Swarm Needs-You inline ApprovalCard spacing */
+.rc-swarm-needs-approval [data-approval-card] {
+  max-width: 100%;
+}
+
+/* Screenshot timeline horizontal reel */
+.rc-swarm-shot-strip {
+  display: flex;
+  gap: 0.625rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  padding-bottom: 0.25rem;
+}
+
+.rc-swarm-shot-thumb {
+  scroll-snap-align: start;
+  width: 10.5rem;
+  flex: 0 0 auto;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.rc-swarm-shot-thumb:hover,
+.rc-swarm-shot-thumb:focus-visible {
+  border-color: var(--border-strong);
+}
+
+/* Interactive SVG Graph Canvas (Hive & Mentions) */
+.rc-swarm-graph-stage {
+  position: relative;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--border);
+  background:
+    radial-gradient(
+      circle at 50% 42%,
+      color-mix(in oklab, var(--accent) 5%, transparent),
+      transparent 70%
+    ),
+    var(--surface);
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+:root[data-theme="high-contrast"] .rc-swarm-graph-stage {
+  background: var(--surface);
+}
+
+.rc-swarm-hex-group {
+  cursor: pointer;
+  outline: none;
+}
+
+.rc-swarm-hex-poly {
+  transition:
+    stroke var(--duration-fast) var(--ease-standard),
+    fill var(--duration-fast) var(--ease-standard),
+    stroke-width var(--duration-fast) var(--ease-standard);
+}
+
+.rc-swarm-hex-group:hover .rc-swarm-hex-poly,
+.rc-swarm-hex-group:focus-visible .rc-swarm-hex-poly {
+  stroke: var(--border-strong);
+}
+
+.rc-swarm-hex-group[data-selected="true"] .rc-swarm-hex-poly {
+  stroke: var(--accent);
+  stroke-width: 2.25;
+}
+
+@keyframes rc-swarm-pulse {
+  0%, 100% {
+    opacity: 0.82;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.22;
+    transform: scale(1.12);
+  }
+}
+
+.rc-swarm-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rc-swarm-pulse 2.2s var(--ease-in-out) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rc-swarm-pulse-ring {
+    animation: none;
+    opacity: 0.45;
+  }
+}
+
+/* Timeline Replay Scrub Bar slider styled strictly with semantic tokens */
+.rc-swarm-scrub-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--control-track);
+  outline: none;
+  cursor: pointer;
+}
+
+.rc-swarm-scrub-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--control-thumb);
+  border: 2px solid var(--accent);
+  box-shadow: var(--control-thumb-shadow);
+  cursor: pointer;
+}
+
+.rc-swarm-scrub-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--control-thumb);
+  border: 2px solid var(--accent);
+  box-shadow: var(--control-thumb-shadow);
+  cursor: pointer;
+}
+
+.rc-swarm-scrub-range:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+/* Container queries for compact split-pane widths (< 27rem) */
+@container (max-width: 27rem) {
+  .rc-swarm-header {
+    padding-inline: 0.75rem;
+  }
+  .rc-swarm-tab-body {
+    padding-inline: 0.75rem;
+  }
+  .rc-swarm-tabs .ui-tab {
+    padding-inline: 0.45rem;
+  }
+  .rc-swarm-goal-grid {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* Safe area padding on bottom bars inside mobile drawer */
+.rc-swarm-bottom-bar {
+  padding-bottom: max(0.5rem, var(--sab, 0px));
+}
+
+/* 44px touch targets on coarse-pointer mobile/tablet devices */
+@media (pointer: coarse) {
+  .rc-header-swarm-pill {
+    position: relative;
+    min-height: 28px;
+  }
+  .rc-header-swarm-pill::after {
+    content: "";
+    position: absolute;
+    inset: -8px -6px;
+  }
+
+  .rc-swarm-pane-inner :is(.ui-icon-button, .ui-button, .ui-tab, [data-swarm-filter-chip], [data-swarm-mention-pill], [data-swarm-seq-jump], [data-swarm-worker-chip]) {
+    position: relative;
+    min-height: 32px;
+  }
+
+  .rc-swarm-pane-inner :is(.ui-icon-button, .ui-button, .ui-tab, [data-swarm-filter-chip], [data-swarm-mention-pill], [data-swarm-seq-jump], [data-swarm-worker-chip])::after {
+    content: "";
+    position: absolute;
+    inset: -6px -4px;
+  }
+
+  .rc-swarm-pane-inner .ui-icon-button {
+    min-width: 32px;
+  }
+
+  .rc-swarm-pane-inner :is(input[type="text"], input[type="search"], input[type="number"], select) {
+    min-height: 44px;
+  }
+
+  .rc-swarm-scrub-range {
+    min-height: 28px;
+    background: transparent;
+  }
+}

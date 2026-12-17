@@ -1,0 +1,419 @@
+import { For, Show, createMemo } from "solid-js";
+import { Icon as Iconify } from "../../../components/icon";
+import { press } from "../../../ds/motion/press";
+import {
+  authorToneVar,
+  parsePostMessageView,
+  parseReadBoardView,
+  parseSwarmPlanView,
+  parseSwarmToolView,
+  parseSwarmWaitView,
+  shortModelLabel,
+  swarmWorkspaceMeta,
+} from "../../utils/swarmTools";
+import type { ToolPartProps } from "./toolUnitModel";
+
+const SWARM_ACTION_LABELS: Record<string, string> = {
+  title: "Set title",
+  add: "Spawned worker",
+  status: "Checked roster",
+  models: "Listed models",
+  model: "Switched model",
+  kill: "Removed worker",
+  channel: "Updated channel",
+};
+
+export function ToolSwarmBodies(props: ToolPartProps) {
+  const swarmView = createMemo(() => {
+    if (props.m.name() !== "swarm") return null;
+    return parseSwarmToolView(
+      props.m.args(),
+      props.m.rawOutput(),
+      props.u.result?.toolDetails,
+      Boolean(props.u.result?.isError),
+    );
+  });
+
+  const postView = createMemo(() => {
+    if (props.m.name() !== "post_message") return null;
+    return parsePostMessageView(
+      props.m.args(),
+      props.m.rawOutput(),
+      props.u.result?.toolDetails,
+      Boolean(props.u.result?.isError),
+    );
+  });
+
+  const readView = createMemo(() => {
+    if (props.m.name() !== "read_board") return null;
+    return parseReadBoardView(
+      props.m.args(),
+      props.m.rawOutput(),
+      props.u.result?.toolDetails,
+      Boolean(props.u.result?.isError),
+    );
+  });
+
+  const waitView = createMemo(() => {
+    if (props.m.name() !== "swarm_wait") return null;
+    return parseSwarmWaitView(
+      props.m.args(),
+      props.m.rawOutput(),
+      props.u.result?.toolDetails,
+      Boolean(props.u.result?.isError),
+    );
+  });
+
+  const planView = createMemo(() => {
+    if (props.m.name() !== "swarm_plan") return null;
+    return parseSwarmPlanView(
+      props.m.args(),
+      props.m.rawOutput(),
+      props.u.result?.toolDetails,
+      Boolean(props.u.result?.isError),
+    );
+  });
+
+  const canInspectName = (name: string) => {
+    if (!props.ctx.inspectSwarmMember) return false;
+    const sw = props.ctx.swarmState?.();
+    if (!sw) return false;
+    return sw.members.some((m) => m.name === name && m.role !== "coordinator");
+  };
+
+  return (
+    <>
+      {/* swarm management tool */}
+      <Show when={props.m.name() === "swarm" && swarmView()}>
+        {(view) => {
+          const actionLabel = () => SWARM_ACTION_LABELS[view().action] ?? `Swarm · ${view().action}`;
+          const wsMeta = () => (view().workspace ? swarmWorkspaceMeta(view().workspace) : null);
+          const primaryTarget = () => view().names[0];
+          return (
+            <div
+              data-tool-swarm="swarm"
+              data-swarm-action={view().action}
+              class="rc-swarm-tool-card overflow-visible min-w-0 max-w-full"
+            >
+              <div class="bg-surface-subtle border-b border-border-subtle px-3 py-2 flex items-center gap-1.5 flex-wrap min-w-0">
+                <Iconify icon="lucide:network" size={12} class="text-accent shrink-0" />
+                <span class="text-xs font-medium text-fg shrink-0">{actionLabel()}</span>
+                <Show when={view().title}>
+                  <span class="text-xs text-fg-secondary truncate min-w-0">“{view().title}”</span>
+                </Show>
+                <For each={view().names}>
+                  {(workerName) => (
+                    <span
+                      class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg shrink-0"
+                    >
+                      <span
+                        class="h-1.5 w-1.5 rounded-full shrink-0"
+                        style={{ background: `var(${authorToneVar(workerName)})` }}
+                        aria-hidden="true"
+                      />
+                      <span>{workerName}</span>
+                    </span>
+                  )}
+                </For>
+                <Show when={wsMeta()}>
+                  {(ws) => (
+                    <span
+                      data-rc-tip={ws().tipPrefix}
+                      class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary shrink-0"
+                    >
+                      <Iconify icon={ws().icon} size={11} class="text-fg-muted shrink-0" />
+                      <span>{ws().label}</span>
+                    </span>
+                  )}
+                </Show>
+                <Show when={view().model}>
+                  <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-px font-mono text-2xs text-fg-muted truncate max-w-44">
+                    {shortModelLabel(view().model!)}
+                  </span>
+                </Show>
+                <Show when={view().fork}>
+                  <span class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface px-1.5 py-px text-2xs text-fg-muted shrink-0">
+                    <Iconify icon="lucide:git-fork" size={10} class="shrink-0" />
+                    <span>fork: {view().fork}</span>
+                  </span>
+                </Show>
+              </div>
+
+              <Show when={view().brief}>
+                <div class="border-b border-border-subtle bg-surface px-3 py-2 min-w-0">
+                  <p class="text-xs text-fg-secondary leading-snug line-clamp-3 [overflow-wrap:anywhere] break-words">
+                    {view().brief}
+                  </p>
+                </div>
+              </Show>
+
+              <Show when={view().error}>
+                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                  {view().error}
+                </div>
+              </Show>
+
+              <Show when={!view().error && view().summary && !view().brief}>
+                <div class="px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap line-clamp-4 [overflow-wrap:anywhere] break-words">
+                  {view().summary}
+                </div>
+              </Show>
+
+              <Show when={props.ctx.openSwarmPane || (primaryTarget() && canInspectName(primaryTarget()!))}>
+                <div class="border-t border-border-subtle bg-surface-subtle px-3 py-1.5 flex items-center justify-end gap-1.5 flex-wrap">
+                  <Show when={primaryTarget() && canInspectName(primaryTarget()!)}>
+                    <button
+                      type="button"
+                      ref={press}
+                      data-swarm-tool-inspect={primaryTarget()}
+                      data-rc-tip={`Inspect ${primaryTarget()} transcript`}
+                      onClick={() => props.ctx.inspectSwarmMember?.(primaryTarget()!)}
+                      class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
+                    >
+                      <Iconify icon="lucide:panel-right-open" size={12} class="shrink-0" />
+                      <span class="ui-button-label">Inspect {primaryTarget()}</span>
+                    </button>
+                  </Show>
+                  <Show when={props.ctx.openSwarmPane}>
+                    <button
+                      type="button"
+                      ref={press}
+                      data-swarm-tool-open-board
+                      data-rc-tip="Open Swarm Board"
+                      onClick={() => props.ctx.openSwarmPane?.("board")}
+                      class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
+                    >
+                      <Iconify icon="lucide:network" size={12} class="text-accent shrink-0" />
+                      <span class="ui-button-label">Open Swarm Board</span>
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          );
+        }}
+      </Show>
+
+      {/* post_message tool */}
+      <Show when={props.m.name() === "post_message" && postView()}>
+        {(view) => {
+          const accentClass = () =>
+            view().kind === "done"
+              ? "border-l-2 border-l-success"
+              : view().kind === "stall"
+                ? "border-l-2 border-l-warning"
+                : "";
+          return (
+            <div
+              data-tool-swarm="post_message"
+              data-swarm-seq={view().seq ?? undefined}
+              class={`rc-swarm-tool-card overflow-visible min-w-0 max-w-full ${accentClass()}`}
+            >
+              <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center gap-1.5 flex-wrap min-w-0">
+                <Show when={view().seq}>
+                  <span class="inline-flex items-center rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-2xs font-medium text-fg tabular-nums shrink-0">
+                    #{view().seq}
+                  </span>
+                </Show>
+                <Show when={view().channel}>
+                  <span class="inline-flex items-center gap-0.5 rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-px font-mono text-2xs text-fg-secondary shrink-0">
+                    <Iconify icon="lucide:hash" size={10} class="text-fg-muted shrink-0" />
+                    <span>{view().channel}</span>
+                  </span>
+                </Show>
+                <For each={view().mentions.slice(0, 4)}>
+                  {(mention) => (
+                    <span
+                      class="inline-flex items-center rounded-inner border border-border-subtle bg-surface px-1.5 py-px font-mono text-2xs font-medium shrink-0"
+                      style={{ color: `var(${authorToneVar(mention.slice(1))})` }}
+                    >
+                      {mention}
+                    </span>
+                  )}
+                </For>
+                <Show when={view().seq && props.ctx.jumpToSwarmSeq}>
+                  <button
+                    type="button"
+                    ref={press}
+                    data-swarm-jump-seq={view().seq}
+                    data-rc-tip={`Jump to #${view().seq} on Swarm Board`}
+                    onClick={() => props.ctx.jumpToSwarmSeq?.(view().seq!)}
+                    class="ml-auto ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
+                  >
+                    <span class="ui-button-label font-mono tabular-nums">Jump to #{view().seq}</span>
+                    <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                  </button>
+                </Show>
+              </div>
+              <Show when={view().text}>
+                <div class="px-3 py-2 bg-surface text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap line-clamp-4 [overflow-wrap:anywhere] break-words">
+                  {view().text}
+                </div>
+              </Show>
+              <Show when={view().error}>
+                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                  {view().error}
+                </div>
+              </Show>
+            </div>
+          );
+        }}
+      </Show>
+
+      {/* read_board tool */}
+      <Show when={props.m.name() === "read_board" && readView()}>
+        {(view) => (
+          <div data-tool-swarm="read_board" class="rc-swarm-tool-card overflow-visible min-w-0 max-w-full">
+            <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center gap-1.5 flex-wrap min-w-0">
+              <Iconify icon="lucide:messages-square" size={12} class="text-fg-muted shrink-0" />
+              <span class="text-xs font-medium text-fg-secondary">
+                {view().mode === "status"
+                  ? "Board roster status"
+                  : view().mode === "seqs"
+                    ? `Board messages (${view().seqs!.map((s) => `#${s}`).join(", ")})`
+                    : view().mode === "since"
+                      ? `Board since #${view().since}`
+                      : "Recent board messages"}
+              </span>
+              <Show when={view().count > 0}>
+                <span class="rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-muted tabular-nums">
+                  {view().count}
+                </span>
+              </Show>
+              <Show when={props.ctx.openSwarmPane}>
+                <button
+                  type="button"
+                  ref={press}
+                  data-swarm-tool-open-board
+                  data-rc-tip="Open Swarm Board"
+                  onClick={() => props.ctx.openSwarmPane?.("board")}
+                  class="ml-auto ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
+                >
+                  <span class="ui-button-label">Open Board</span>
+                </button>
+              </Show>
+            </div>
+            <Show when={view().rows.length > 0}>
+              <div class="divide-y divide-border-subtle bg-surface">
+                <For each={view().rows}>
+                  {(row) => (
+                    <div class="px-3 py-1.5 flex items-center gap-2 min-w-0 text-xs">
+                      <button
+                        type="button"
+                        ref={press}
+                        disabled={!props.ctx.jumpToSwarmSeq}
+                        onClick={() => props.ctx.jumpToSwarmSeq?.(row.seq)}
+                        data-rc-tip={`Jump to #${row.seq}`}
+                        class="font-mono text-2xs text-accent hover:underline shrink-0 tabular-nums cursor-pointer disabled:cursor-default"
+                      >
+                        #{row.seq}
+                      </button>
+                      <span
+                        class="font-medium text-2xs shrink-0"
+                        style={{ color: `var(${authorToneVar(row.agent)})` }}
+                      >
+                        {row.agent}
+                      </span>
+                      <span class="text-fg-secondary truncate min-w-0 flex-1">{row.text}</span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={view().error}>
+              <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                {view().error}
+              </div>
+            </Show>
+            <Show when={!view().error && view().rawSummary}>
+              <div class="px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap line-clamp-3 [overflow-wrap:anywhere] break-words">
+                {view().rawSummary}
+              </div>
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      {/* swarm_wait quiet sleep row */}
+      <Show when={props.m.name() === "swarm_wait" && waitView()}>
+        {(view) => (
+          <div
+            data-tool-swarm="swarm_wait"
+            class="px-3 py-1.5 bg-surface flex items-center gap-2 flex-wrap text-xs text-fg-muted min-w-0"
+          >
+            <Iconify icon="lucide:moon" size={12} class="text-fg-muted shrink-0" />
+            <span>
+              Parked on board after{" "}
+              <span class="font-mono text-fg-secondary tabular-nums">#{view().since}</span>
+            </span>
+            <span class="rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px text-2xs text-fg-muted shrink-0">
+              {view().mentionsOnly ? "Mentions only" : "Any post"}
+            </span>
+            <Show when={view().note}>
+              <span class="text-2xs text-fg-secondary truncate min-w-0">· {view().note}</span>
+            </Show>
+            <Show when={view().error}>
+              <span class="text-danger font-mono text-2xs">{view().error}</span>
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      {/* swarm_plan compact update badge */}
+      <Show when={props.m.name() === "swarm_plan" && planView()}>
+        {(view) => (
+          <div data-tool-swarm="swarm_plan" class="rc-swarm-tool-card overflow-visible min-w-0 max-w-full">
+            <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center gap-2 flex-wrap min-w-0">
+              <Iconify icon="lucide:target" size={12} class="text-accent shrink-0" />
+              <span class="text-xs font-medium text-fg truncate min-w-0">
+                {view().goalTitle || "Updated Swarm plan"}
+              </span>
+              <Show when={view().threadTitles.length > 0}>
+                <span class="rounded-inner border border-border bg-surface px-1.5 py-px text-2xs text-fg-muted tabular-nums shrink-0">
+                  {view().threadTitles.length} {view().threadTitles.length === 1 ? "thread" : "threads"}
+                </span>
+              </Show>
+              <Show when={props.ctx.openSwarmPane}>
+                <button
+                  type="button"
+                  ref={press}
+                  data-swarm-tool-open-overview
+                  data-rc-tip="Open Swarm Overview"
+                  onClick={() => props.ctx.openSwarmPane?.("overview")}
+                  class="ml-auto ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
+                >
+                  <span class="ui-button-label">Overview</span>
+                </button>
+              </Show>
+            </div>
+            <Show when={view().goalLine || view().threadTitles.length > 0}>
+              <div class="px-3 py-2 bg-surface space-y-1.5 min-w-0">
+                <Show when={view().goalLine}>
+                  <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
+                    {view().goalLine}
+                  </p>
+                </Show>
+                <Show when={view().threadTitles.length > 0}>
+                  <div class="flex flex-wrap gap-1">
+                    <For each={view().threadTitles}>
+                      {(title) => (
+                        <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-2 py-0.5 text-2xs text-fg-secondary">
+                          {title}
+                        </span>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+            <Show when={view().error}>
+              <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                {view().error}
+              </div>
+            </Show>
+          </div>
+        )}
+      </Show>
+    </>
+  );
+}

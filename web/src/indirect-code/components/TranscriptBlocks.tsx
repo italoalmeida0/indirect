@@ -56,6 +56,14 @@ export interface TranscriptRenderCtx {
   inspectSubagent?: (childSessionId: string) => void;
   /** Stops (or kills) a running subagent from its transcript card. */
   cancelSubagent?: (childSessionId: string, opts?: { kill?: boolean }) => Promise<boolean> | void;
+  /** Live Swarm snapshot of the active session (Phase 2 Swarm mode). */
+  swarmState?: () => import("../types").SwarmStateSnapshot | null;
+  /** Opens the Swarm panel on the requested tab. */
+  openSwarmPane?: (tab?: import("../types").SwarmTab) => void;
+  /** Opens the Swarm Board jumped & highlighted at `#seq`. */
+  jumpToSwarmSeq?: (seq: number) => void;
+  /** Drills into a Swarm worker's live transcript inside SwarmPane. */
+  inspectSwarmMember?: (memberName: string) => void;
   /** Optional daemon command sender for lazy CAS blob resolution (`get_blob`). */
   send?: (payload: import("../daemon-protocol").DaemonCommand) => void;
 }

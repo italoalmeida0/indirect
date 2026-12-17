@@ -11,13 +11,14 @@ import {
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
-import { useUI, useHost, useSession, TranscriptCtx, PluginsCtx, SubagentsCtx } from "./ctx";
+import { useUI, useHost, useSession, TranscriptCtx, PluginsCtx, SubagentsCtx, SwarmCtx } from "./ctx";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { Icon as Iconify } from "../components/icon";
 import { IndirectBrand } from "./components/IndirectBrand";
 import { HostCard } from "./components/HostCard";
 import { UnreadDot } from "./components/LiveIndicators";
 import { ChildTranscriptInspector } from "./components/agents/ChildTranscriptInspector";
+import { SwarmPane } from "./components/swarm/SwarmPane";
 import { projectForDirectory } from "./paths";
 import { createMobileFlag } from "./utils/mobileFlag";
 import { useIndirectCodeDocumentScope } from "./utils/documentScope";
@@ -57,6 +58,7 @@ import { createQueue } from "./hooks/useQueue";
 import { createBackground } from "./hooks/useBackground";
 import { createSubagents } from "./hooks/useSubagents";
 import { createChildInspector } from "./hooks/useChildInspector";
+import { createSwarm } from "./hooks/useSwarm";
 import { createDaemonUpdate } from "./hooks/useDaemonUpdate";
 import { createModals } from "./hooks/useModals";
 import { createRelay } from "./hooks/useRelay";
@@ -114,6 +116,7 @@ function WorkspaceHeader() {
   const transcript = useContext(TranscriptCtx);
   const plugins = useContext(PluginsCtx);
   const subagents = useContext(SubagentsCtx);
+  const swarm = useContext(SwarmCtx);
   const shortcutLabel = isApplePlatform() ? "⌘K" : "Ctrl+K";
   const isHistory = () => Boolean(ui.historyView?.());
   const isPlugins = () => Boolean(ui.pluginsView?.());
@@ -147,6 +150,43 @@ function WorkspaceHeader() {
       list[list.length - 1];
     if (target) subagents.inspector.inspect(target.sessionId);
   };
+  const activeSwarm = () =>
+    !isHistory() && !isPlugins() && !session.draftMode() && swarm
+      ? swarm.activeSwarm()
+      : null;
+  const sessionSwarmSummary = () =>
+    !isHistory() && !isPlugins() && !session.draftMode()
+      ? session.activeSession()?.swarmSummary
+      : undefined;
+  const hasSwarm = () =>
+    Boolean(activeSwarm() || (sessionSwarmSummary() && (sessionSwarmSummary()!.active || sessionSwarmSummary()!.total > 0)));
+  const swarmWorking = () =>
+    activeSwarm() ? (swarm?.workingCount() ?? 0) : (sessionSwarmSummary()?.working ?? 0);
+  const swarmTotal = () =>
+    activeSwarm() ? (swarm?.totalMemberCount() ?? 0) : (sessionSwarmSummary()?.total ?? 0);
+  const swarmStalled = () =>
+    Boolean(activeSwarm() ? swarm?.isStalled() : sessionSwarmSummary()?.stalled);
+  const swarmNeedsYou = () => {
+    const sw = activeSwarm();
+    const sumNeeds = sessionSwarmSummary()?.needsYou ?? 0;
+    if (!sw) return sumNeeds;
+    const replyAskCount = sw.replyAsk ? 1 : 0;
+    const quotaCount = sw.members.filter((m) => !m.killed && m.lastErrorKind === "quota").length;
+    const memberIds = new Set(sw.members.map((m) => m.conversationId).filter(Boolean));
+    const approvalCount = subagents
+      ? subagents
+          .pendingChildApprovals()
+          .filter((p) => p.source === "swarm" || (p.sessionId ? memberIds.has(p.sessionId) : false)).length
+      : 0;
+    return Math.max(sumNeeds, replyAskCount + quotaCount + approvalCount);
+  };
+  const toggleSwarmPane = () => {
+    if (!swarm) return;
+    if (!swarm.activeSwarm() && session.activeSessionId()) {
+      swarm.fetchSwarm(session.activeSessionId());
+    }
+    swarm.togglePane();
+  };
   return (
     <header class="rc-workspace-header rc-window-header shrink-0 border-b border-border bg-background">
       <div class="rc-window-content flex h-full min-w-0 items-center gap-2">
@@ -179,6 +219,39 @@ function WorkspaceHeader() {
             </span>
           </Show>
         </div>
+        <Show when={hasSwarm()}>
+          <button
+            type="button"
+            data-swarm-header-pill
+            aria-expanded={swarm?.paneOpen() ?? false}
+            aria-label={`Swarm (${swarmWorking()}/${swarmTotal()})`}
+            data-rc-tip={
+              swarmStalled()
+                ? "Swarm stalled — click to inspect"
+                : swarmNeedsYou() > 0
+                  ? `Swarm needs your attention (${swarmNeedsYou()})`
+                  : swarm?.paneOpen()
+                    ? "Hide Swarm panel"
+                    : "Open Swarm panel"
+            }
+            data-rc-tip-placement="bottom"
+            onClick={toggleSwarmPane}
+            class={`rc-header-swarm-pill inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
+              swarm?.paneOpen()
+                ? "border-border-strong bg-surface-muted text-fg"
+                : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
+            }`}
+          >
+            <Iconify icon="lucide:network" size={12} class="text-accent shrink-0" />
+            <span class="hidden sm:inline">Swarm</span>
+            <span class="tabular-nums font-mono text-fg">
+              {swarmWorking()}/{swarmTotal()}
+            </span>
+            <Show when={swarmStalled() || swarmNeedsYou() > 0}>
+              <UnreadDot size="sm" tone="warning" />
+            </Show>
+          </button>
+        </Show>
         <Show when={activeSubs().length > 0}>
           <button
             type="button"
@@ -473,7 +546,7 @@ export default function IndirectCodePage() {
           mirror.dataLayer.storeFor(h.id).syncAll().catch((e) => console.warn("[rc-sync] syncAll:", e));
         }
       }
-      if (activeSessionId()) { transcript.fetchSession(activeSessionId()); turnChanges.requestBalloons(); }
+      if (activeSessionId()) { transcript.fetchSession(activeSessionId()); turnChanges.requestBalloons(); swarm.fetchSwarm(activeSessionId()); }
     },
     onClose: () => {
       inFlightPullClocks.clear();
@@ -580,6 +653,15 @@ export default function IndirectCodePage() {
     send: (payload) => relay.send(payload),
     isOpen: () => relay.wsOpen(),
     getActiveSessionId: () => activeSessionId(),
+  });
+
+  const swarm = createSwarm({
+    send: (payload) => relay.send(payload),
+    isOpen: () => relay.wsOpen(),
+    getSessionId: () => activeSessionId(),
+    toast: notice.toast,
+    onInspectMemberSession: (convId) => childInspector.inspect(convId),
+    onCloseMemberSession: () => childInspector.close(),
   });
 
   const queue = createQueue({
@@ -906,7 +988,9 @@ export default function IndirectCodePage() {
         isViewBlocked: isSessionViewBlocked,
       }),
     isChildSession: (_hostId, sessionId) =>
-      subagents.isKnownChildSession(sessionId) || childInspector.inspectedSessionId() === sessionId,
+      subagents.isKnownChildSession(sessionId) ||
+      swarm.isKnownSwarmWorkerSession(sessionId) ||
+      childInspector.inspectedSessionId() === sessionId,
     onOpenSession: (hostId, sessionId) => {
       try { window.focus(); } catch {}
       if (hostId !== hosts.activeHostId()) hosts.setActiveHostId(hostId);
@@ -1124,6 +1208,7 @@ export default function IndirectCodePage() {
     if (prevSessionId !== id) {
       setLiveSessionAttention(null);
       childInspector.close();
+      swarm.closePane();
     }
     closeMenus();
     options.resetPending();
@@ -1154,6 +1239,7 @@ export default function IndirectCodePage() {
     }
     transcript.fetchSession(id, typeof messageIdx === "number" ? { aroundMsgIdx: messageIdx } : undefined);
     turnChanges.requestBalloons();
+    swarm.fetchSwarm(id);
   }
 
   // Open a centered draft without creating a conversation on the host.
@@ -1164,6 +1250,7 @@ export default function IndirectCodePage() {
     else voice.clearReveal();
     closeMenus();
     childInspector.close();
+    swarm.closePane();
     options.resetPendingChoice();
     options.setEffortPreviewing(false);
     transcript.resetForSession();
@@ -1248,6 +1335,7 @@ export default function IndirectCodePage() {
       childInspector.close();
     }
     subagents.purgeSession(id);
+    swarm.purgeSession(id);
     review.purgeSessionFiles(id);
     queue.purgeQueue(id);
     invalidateWidgetSources(id);
@@ -1313,6 +1401,7 @@ export default function IndirectCodePage() {
     // Intercept inspected-child session_data/session_content/agent_event/session_status
     // BEFORE transcript.noteSessionDataRequestGuard so parent transcript never touches them.
     if (childInspector.handleMessage(msg)) return;
+    if (swarm.handleMessage(msg)) return;
     if ((msg as { type?: string }).type === "system_notice") {
       const sn = msg as { text?: unknown; message?: unknown; level?: unknown };
       const text =
@@ -1346,6 +1435,7 @@ export default function IndirectCodePage() {
             if (msg.hostId === hosts.activeHostId() && activeSessionId()) {
               transcript.fetchSession(activeSessionId());
               childInspector.resubscribe();
+              swarm.fetchSwarm(activeSessionId());
             }
           } else {
             syncedOnlineHosts.delete(msg.hostId);
@@ -1964,6 +2054,21 @@ export default function IndirectCodePage() {
           review.setPreviewFile(null);
           return;
         }
+        if (swarm.lightboxIndex() !== null) {
+          e.preventDefault();
+          swarm.closeLightbox();
+          return;
+        }
+        if (swarm.inspectedMemberName() !== null) {
+          e.preventDefault();
+          swarm.closeMemberInspector();
+          return;
+        }
+        if (swarm.paneOpen()) {
+          e.preventDefault();
+          swarm.closePane();
+          return;
+        }
         if (childInspector.open()) {
           e.preventDefault();
           childInspector.close();
@@ -2028,6 +2133,7 @@ export default function IndirectCodePage() {
         background.reset();
         childInspector.close();
         subagents.reset();
+        swarm.reset();
         if (switchingHosts) {
           plugins.reset();
           closePluginsDetail();
@@ -2232,6 +2338,9 @@ export default function IndirectCodePage() {
       editingMsgIdx: transcript.editingMsgIdx(),
       editingQueueId: queue.editingQueueId(),
       childInspectorOpen: childInspector.open(),
+      swarmPaneOpen: swarm.paneOpen(),
+      swarmInspectorOpen: swarm.inspectedMemberName() !== null,
+      swarmLightboxOpen: swarm.lightboxIndex() !== null,
       fullscreenWidget: hasFullscreenWidget(),
       showConfigModal: settings.showConfigModal(),
       showNewProjectModal: projects.showNewProjectModal(),
@@ -2285,6 +2394,9 @@ export default function IndirectCodePage() {
         queue.editDraft.clearAttachments();
       },
       closeChildInspector: () => childInspector.close(),
+      closeSwarmPane: () => swarm.closePane(),
+      closeSwarmInspector: () => swarm.closeMemberInspector(),
+      closeSwarmLightbox: () => swarm.closeLightbox(),
       closeFullscreenWidget: () => {
         closeTopFullscreenWidget();
       },
@@ -2490,6 +2602,7 @@ export default function IndirectCodePage() {
       queue={queue}
       background={background}
       subagents={subagentsValue}
+      swarm={swarm}
       plugins={plugins}
       modal={modalValue}
       ui={uiValue}
@@ -2500,7 +2613,15 @@ export default function IndirectCodePage() {
         when={hosts.hosts().length > 0}
         fallback={<Onboarding />}
       >
-        <WorkspaceLayout sidebar={<WorkspaceSidebar />} rightPane={<ChildTranscriptInspector />}>
+        <WorkspaceLayout
+          sidebar={<WorkspaceSidebar />}
+          rightPane={
+            <>
+              <SwarmPane />
+              <ChildTranscriptInspector />
+            </>
+          }
+        >
           <TranscriptView />
           <Composer />
         </WorkspaceLayout>

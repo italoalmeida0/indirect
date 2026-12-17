@@ -98,6 +98,11 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
     s.status === "running" || (s.id === ctx.activeSessionId() && ctx.sessionStatus() === "running");
   const subagentRunningCount = () => s.subagentCount?.running ?? 0;
   const subagentNeedsYou = () => (s.subagentCount?.needsYou ?? 0) > 0;
+  const swarmSummary = () => s.swarmSummary;
+  const hasSwarmRollup = () =>
+    Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
+  const swarmNeedsAttention = () =>
+    Boolean(swarmSummary()?.stalled || (swarmSummary()?.needsYou ?? 0) > 0);
   const tooltipText = () => {
     if (isRenaming() || menuOpen()) return undefined;
     if (isTalk() || !s.cwd) return s.title;
@@ -279,6 +284,34 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
             <span class={`truncate flex-1 min-w-0 select-none ${isUnread() ? "font-medium text-fg" : ""}`}>
               {s.title}
             </span>
+            <Show when={hasSwarmRollup() && !ctx.selectionMode()}>
+              <span
+                data-session-swarm={s.id}
+                data-rc-tip={
+                  swarmSummary()?.stalled
+                    ? `Swarm stalled · ${swarmSummary()!.working}/${swarmSummary()!.total} working`
+                    : (swarmSummary()?.needsYou ?? 0) > 0
+                      ? `Swarm · ${swarmSummary()!.working}/${swarmSummary()!.total} working · needs attention`
+                      : swarmSummary()?.active
+                        ? `Swarm active · ${swarmSummary()!.working}/${swarmSummary()!.total} working`
+                        : `Swarm finished · ${swarmSummary()!.total} members`
+                }
+                class={`inline-flex items-center gap-0.5 rounded-inner border px-1 py-px text-2xs tabular-nums shrink-0 ${
+                  swarmNeedsAttention()
+                    ? "border-border-strong bg-surface-subtle text-warning"
+                    : swarmSummary()?.active
+                      ? "border-border-subtle bg-surface-subtle text-accent"
+                      : "border-border-subtle bg-surface-subtle text-fg-muted"
+                }`}
+              >
+                <Iconify icon="lucide:network" size={10} class="shrink-0" />
+                <span>
+                  {swarmSummary()!.active
+                    ? `${swarmSummary()!.working}/${swarmSummary()!.total}`
+                    : `${swarmSummary()!.total}`}
+                </span>
+              </span>
+            </Show>
             <Show when={subagentRunningCount() > 0 && !ctx.selectionMode()}>
               <span
                 data-session-subagents={s.id}

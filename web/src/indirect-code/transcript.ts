@@ -1502,6 +1502,82 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         ...(u.result?.isError ? { stat: "Failed" } : {}),
       };
     }
+    case "swarm": {
+      const action = String(args.action || details?.action || "status").trim();
+      const name = String(args.name || details?.name || "").trim();
+      const title = String(args.title || details?.title || "").trim();
+      const verb =
+        action === "add"
+          ? u.result ? "Spawned" : "Spawning"
+          : action === "kill"
+            ? u.result ? "Killed" : "Killing"
+            : action === "model"
+              ? u.result ? "Switched model" : "Switching model"
+              : action === "title"
+                ? u.result ? "Named swarm" : "Naming swarm"
+                : u.result ? "Swarm" : "Coordinating";
+      const target =
+        action === "title" && title
+          ? title
+          : name
+            ? name
+            : action;
+      return {
+        icon: "lucide:network",
+        verb,
+        target: target.length > 80 ? target.slice(0, 80) + "…" : target,
+        ...(u.result?.isError ? { stat: "Failed" } : {}),
+      };
+    }
+    case "post_message": {
+      const text = String(args.text || details?.text || "").replace(/\s+/g, " ").trim();
+      const seqNum = Number(details?.seq);
+      const stat = u.result?.isError
+        ? "Failed"
+        : Number.isFinite(seqNum) && seqNum > 0
+          ? `#${Math.floor(seqNum)}`
+          : undefined;
+      return {
+        icon: "lucide:at-sign",
+        verb: u.result ? "Posted" : "Posting",
+        target: text ? (text.length > 80 ? text.slice(0, 80) + "…" : text) : "board message",
+        ...(stat ? { stat } : {}),
+      };
+    }
+    case "read_board": {
+      const target = args.status
+        ? "roster status"
+        : Array.isArray(args.seqs) && args.seqs.length > 0
+          ? args.seqs.map((s: unknown) => `#${s}`).join(", ")
+          : args.since !== undefined
+            ? `since #${args.since}`
+            : "recent messages";
+      return {
+        icon: "lucide:messages-square",
+        verb: u.result ? "Read board" : "Reading board",
+        target,
+        ...(u.result?.isError ? { stat: "Failed" } : {}),
+      };
+    }
+    case "swarm_wait": {
+      const since = Number(args.since ?? details?.since ?? 0);
+      const mentionsOnly = args.mentions_only === false || args.mentionsOnly === false ? false : true;
+      return {
+        icon: "lucide:moon",
+        verb: "Waiting on board",
+        target: Number.isFinite(since) && since > 0 ? `after #${Math.floor(since)}` : "for updates",
+        stat: mentionsOnly ? "mentions" : "any post",
+      };
+    }
+    case "swarm_plan": {
+      const goalTitle = String(args.goal?.title || details?.plan?.goal?.title || "").replace(/\s+/g, " ").trim();
+      return {
+        icon: "lucide:target",
+        verb: u.result ? "Updated plan" : "Updating plan",
+        target: goalTitle ? (goalTitle.length > 80 ? goalTitle.slice(0, 80) + "…" : goalTitle) : "swarm overview",
+        ...(u.result?.isError ? { stat: "Failed" } : {}),
+      };
+    }
     default: {
       // Result without its call (a late or replayed tool_result): label it as
       // a result and let the body carry the text. The target repeats the

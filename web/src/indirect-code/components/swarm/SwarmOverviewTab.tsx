@@ -1,0 +1,629 @@
+import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
+import { Icon as Iconify } from "../../../components/icon";
+import { Alert, Badge, Progress } from "../../../ds/components/controls";
+import { Collapse } from "../../../ds/components/overlay";
+import { RollingNumber } from "../../../ds/components/rolling-number";
+import { press } from "../../../ds/motion/press";
+import { ComposerCtx, SubagentsCtx, SwarmCtx } from "../../ctx";
+import type { PendingApproval, SwarmMember, SwarmScreenshotRef } from "../../types";
+import {
+  authorToneVar,
+  deriveSwarmProgress,
+  formatBoardTimestamp,
+  shortModelLabel,
+  type DerivedSwarmThread,
+  type DerivedWorkstreamStatus,
+} from "../../utils/swarmTools";
+import { ApprovalCard } from "../ApprovalCard";
+import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
+
+function threadStatusBadge(status: DerivedWorkstreamStatus): {
+  label: string;
+  tone: "accent" | "success" | "warning" | "danger" | "info" | "neutral";
+} {
+  switch (status) {
+    case "done":
+      return { label: "Done", tone: "success" };
+    case "stopped":
+      return { label: "Stopped", tone: "warning" };
+    case "blocked":
+      return { label: "Blocked", tone: "danger" };
+    case "review":
+      return { label: "In review", tone: "info" };
+    default:
+      return { label: "Active", tone: "accent" };
+  }
+}
+
+function GoalProgressRing(props: { percent: number; stoppedCount: number; done: boolean }) {
+  const radius = 21;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = () => Math.max(0, Math.min(100, props.percent));
+  const dashOffset = () => circumference * (1 - clamped() / 100);
+  const strokeColor = () =>
+    props.done ? "var(--success)" : props.stoppedCount > 0 && clamped() === 0 ? "var(--warning)" : "var(--accent)";
+
+  return (
+    <div class="relative flex h-13 w-13 shrink-0 items-center justify-center" aria-hidden="true">
+      <svg width="52" height="52" viewBox="0 0 52 52" class="-rotate-90">
+        <circle
+          cx="26"
+          cy="26"
+          r={radius}
+          fill="none"
+          stroke="var(--border)"
+          stroke-width="3.5"
+        />
+        <circle
+          cx="26"
+          cy="26"
+          r={radius}
+          fill="none"
+          stroke={strokeColor()}
+          stroke-width="3.5"
+          stroke-linecap="round"
+          stroke-dasharray={`${circumference.toFixed(2)}`}
+          stroke-dashoffset={`${dashOffset().toFixed(2)}`}
+          style={{ transition: "stroke-dashoffset 320ms var(--ease-standard)" }}
+        />
+      </svg>
+      <span class="absolute text-2xs font-medium text-fg tabular-nums">{clamped()}%</span>
+    </div>
+  );
+}
+
+function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) {
+  const swarm = useContext(SwarmCtx);
+  const url = () => swarm?.screenshotUrl(props.shot.path);
+  const loading = () => swarm?.screenshotLoading(props.shot.path) ?? false;
+  const error = () => swarm?.screenshotError(props.shot.path) || "";
+
+  createEffect(() => {
+    if (props.shot.path && swarm) {
+      swarm.ensureScreenshot(props.shot.path);
+    }
+  });
+
+  return (
+    <button
+      type="button"
+      ref={press}
+      data-swarm-shot-card={props.index}
+      onClick={() => swarm?.openLightbox(props.index)}
+      data-rc-tip={props.shot.caption || `Open screenshot #${props.shot.seq}`}
+      class="rc-swarm-shot-thumb text-left flex flex-col cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
+      <div class="relative aspect-[16/10] w-full bg-surface-subtle flex items-center justify-center overflow-hidden border-b border-border-subtle">
+        <Show
+          when={url()}
+          fallback={
+            <Show
+              when={error()}
+              fallback={
+                <div class="flex items-center gap-1.5 text-2xs text-fg-muted">
+                  <NeuralMatrixLoader size={11} class="text-accent" />
+                  <span>{loading() ? "Loading…" : "Preview"}</span>
+                </div>
+              }
+            >
+              <Iconify icon="lucide:image" size={16} class="text-fg-muted" />
+            </Show>
+          }
+        >
+          {(src) => (
+            <img
+              src={src()}
+              alt={props.shot.caption || `Screenshot by ${props.shot.agent}`}
+              class="h-full w-full object-cover"
+              loading="lazy"
+            />
+          )}
+        </Show>
+        <span class="absolute top-1.5 right-1.5 rounded-inner border border-border bg-surface/90 px-1.5 py-px font-mono text-2xs text-fg tabular-nums">
+          #{props.shot.seq}
+        </span>
+      </div>
+      <div class="px-2 py-1.5 space-y-0.5 min-w-0">
+        <p class="text-2xs font-medium text-fg truncate">
+          {props.shot.caption || "Captured view"}
+        </p>
+        <div class="flex items-center justify-between gap-1 text-2xs text-fg-muted">
+          <span class="inline-flex items-center gap-1 min-w-0 truncate">
+            <span
+              class="h-1.5 w-1.5 rounded-full shrink-0"
+              style={{ background: `var(${authorToneVar(props.shot.agent)})` }}
+              aria-hidden="true"
+            />
+            <span class="truncate">{props.shot.agent}</span>
+          </span>
+          <Show when={props.shot.time}>
+            <span class="tabular-nums shrink-0">{formatBoardTimestamp(props.shot.time)}</span>
+          </Show>
+        </div>
+      </div>
+    </button>
+  );
+}
+
+function ThreadGroupCard(props: {
+  thread: DerivedSwarmThread;
+  defaultOpen: boolean;
+  onInspectWorker: (name: string) => void;
+  onJumpSeq: (seq: number) => void;
+}) {
+  const [open, setOpen] = createSignal(props.defaultOpen);
+  const badge = () => threadStatusBadge(props.thread.status);
+
+  return (
+    <div data-swarm-thread={props.thread.id} data-thread-status={props.thread.status} class="rc-swarm-card overflow-hidden">
+      <div class="flex items-center gap-2 px-3 py-2.5 min-w-0">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open()}
+          class="flex flex-1 min-w-0 items-center gap-2 text-left cursor-pointer"
+        >
+          <Iconify
+            icon="lucide:chevron-right"
+            size={13}
+            class={`shrink-0 text-fg-muted transition-transform duration-150 ${open() ? "rotate-90 text-fg" : ""}`}
+          />
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-xs font-medium text-fg truncate">{props.thread.title}</span>
+              <Badge tone={badge().tone} size="sm" dot>
+                {badge().label}
+              </Badge>
+            </div>
+            <Show when={props.thread.goal}>
+              <p class="mt-0.5 text-2xs text-fg-muted truncate">{props.thread.goal}</p>
+            </Show>
+          </div>
+        </button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span class="font-mono text-2xs text-fg-muted tabular-nums">
+            {props.thread.doneCount}/{props.thread.totalCount}
+          </span>
+          <Show when={props.thread.latestSeq}>
+            {(seq) => (
+              <button
+                type="button"
+                ref={press}
+                data-swarm-seq-jump={seq()}
+                data-rc-tip={`Jump to #${seq()} on Swarm Board`}
+                onClick={() => props.onJumpSeq(seq())}
+                class="inline-flex items-center gap-0.5 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary hover:border-border-strong hover:text-fg transition-colors tabular-nums cursor-pointer"
+              >
+                <span>#{seq()}</span>
+              </button>
+            )}
+          </Show>
+        </div>
+      </div>
+
+      <Collapse open={open()}>
+        <div class="border-t border-border-subtle bg-surface-subtle/60 px-3 py-2 space-y-2">
+          <div class="flex flex-wrap gap-1.5">
+            <For each={props.thread.workers}>
+              {(worker) => {
+                const canInspect = () => Boolean(worker.member && worker.member.role !== "coordinator");
+                const isWorking = () =>
+                  worker.outcome === "active" ||
+                  Boolean(worker.member && !worker.member.killed && (worker.member.activeBgCount ?? 0) > 0);
+                return (
+                  <button
+                    type="button"
+                    ref={press}
+                    disabled={!canInspect()}
+                    data-swarm-worker-chip={worker.name}
+                    data-worker-outcome={worker.outcome}
+                    data-rc-tip={
+                      worker.taskLine
+                        ? `${worker.name}: ${worker.taskLine}`
+                        : canInspect()
+                          ? `Inspect ${worker.name}`
+                          : worker.name
+                    }
+                    onClick={() => {
+                      if (canInspect()) props.onInspectWorker(worker.name);
+                    }}
+                    class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-2xs text-fg hover:border-border-strong hover:bg-surface-muted transition-colors cursor-pointer disabled:cursor-default disabled:hover:bg-surface"
+                  >
+                    <Show
+                      when={isWorking()}
+                      fallback={
+                        <span
+                          class="h-1.5 w-1.5 rounded-full shrink-0"
+                          style={{
+                            background:
+                              worker.outcome === "done"
+                                ? "var(--success)"
+                                : worker.outcome === "stopped"
+                                  ? "var(--warning)"
+                                  : worker.outcome === "blocked"
+                                    ? "var(--danger)"
+                                    : `var(${authorToneVar(worker.name)})`,
+                          }}
+                          aria-hidden="true"
+                        />
+                      }
+                    >
+                      <NeuralMatrixLoader size={10} class="text-accent shrink-0" />
+                    </Show>
+                    <span class="font-medium text-fg">{worker.name}</span>
+                    <span class="text-fg-muted">{threadStatusBadge(worker.outcome).label}</span>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+          <Show when={props.thread.workers.some((w) => w.taskLine)}>
+            <div class="space-y-1">
+              <For each={props.thread.workers.filter((w) => w.taskLine)}>
+                {(worker) => (
+                  <div class="flex items-baseline gap-1.5 text-2xs text-fg-secondary leading-snug">
+                    <span
+                      class="font-mono text-2xs shrink-0"
+                      style={{ color: `var(${authorToneVar(worker.name)})` }}
+                    >
+                      {worker.name}
+                    </span>
+                    <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{worker.taskLine}</span>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </Collapse>
+    </div>
+  );
+}
+
+export function SwarmOverviewTab() {
+  const swarm = useContext(SwarmCtx);
+  const sub = useContext(SubagentsCtx);
+  const composer = useContext(ComposerCtx);
+  const [nudging, setNudging] = createSignal(false);
+
+  if (!swarm) return null;
+
+  const snap = () => swarm.activeSwarm();
+
+  const progress = createMemo(() => {
+    const sw = snap();
+    return sw ? deriveSwarmProgress(sw) : null;
+  });
+
+  const memberConvIds = createMemo(() => {
+    const set = new Set<string>();
+    const sw = snap();
+    if (!sw) return set;
+    for (const m of sw.members) {
+      if (m.conversationId) set.add(m.conversationId);
+    }
+    return set;
+  });
+
+  const swarmApprovals = createMemo<PendingApproval[]>(() => {
+    if (!sub) return [];
+    const ids = memberConvIds();
+    return sub
+      .pendingChildApprovals()
+      .filter((p) => p.source === "swarm" || (p.sessionId ? ids.has(p.sessionId) : false));
+  });
+
+  const quotaMembers = createMemo<SwarmMember[]>(() => {
+    const sw = snap();
+    if (!sw) return [];
+    return sw.members.filter((m) => !m.killed && m.lastErrorKind === "quota");
+  });
+
+  const needsYouPresent = createMemo(() => {
+    const sw = snap();
+    return Boolean(
+      sw?.replyAsk || swarmApprovals().length > 0 || quotaMembers().length > 0,
+    );
+  });
+
+  const activeStall = createMemo(() => {
+    const sw = snap();
+    if (!sw || sw.phase !== "open" || !sw.stallBanner || sw.stallBanner.resolved) return null;
+    return sw.stallBanner;
+  });
+
+  const screenshots = createMemo(() => snap()?.screenshots ?? []);
+
+  const handleNudge = async () => {
+    if (nudging()) return;
+    setNudging(true);
+    try {
+      const stall = activeStall();
+      await swarm.nudgeCoordinator(
+        stall?.seq ? `Check stall alert #${stall.seq} and unblock the swarm.` : undefined,
+      );
+    } finally {
+      setNudging(false);
+    }
+  };
+
+  const focusCoordinatorComposer = () => {
+    const el = document.querySelector<HTMLTextAreaElement>("#rc-composer");
+    if (el) {
+      el.focus();
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  };
+
+  const openSwitchModelFor = (memberName: string) => {
+    swarm.setModelSwitcherMember(memberName);
+    swarm.setActiveTab("members");
+  };
+
+  return (
+    <Show when={snap() && progress()}>
+      <div data-swarm-tab-panel="overview" class="rc-swarm-tab-body space-y-3.5 px-3.5 py-3.5">
+        {/* 1. Goal & Progress Card */}
+        <section data-swarm-goal-card class="rc-swarm-card p-3.5 space-y-3">
+          <div class="rc-swarm-goal-grid flex items-center gap-3.5">
+            <GoalProgressRing
+              percent={progress()!.percent}
+              stoppedCount={progress()!.stoppedCount}
+              done={snap()!.phase === "closed" && progress()!.stoppedCount === 0}
+            />
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex items-center gap-2 min-w-0">
+                <h3 class="text-sm font-medium text-fg leading-snug truncate">
+                  {progress()!.goalTitle}
+                </h3>
+              </div>
+              <Show when={progress()!.goalLine}>
+                <p class="text-xs text-fg-secondary leading-snug line-clamp-2 [overflow-wrap:anywhere]">
+                  {progress()!.goalLine}
+                </p>
+              </Show>
+              <div class="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-2xs text-fg-muted tabular-nums pt-0.5">
+                <span data-swarm-progress-summary class="rc-swarm-roll inline-flex items-center gap-1 text-fg-secondary font-medium">
+                  <RollingNumber value={progress()!.doneCount} />
+                  <span>of</span>
+                  <RollingNumber value={progress()!.totalCount} />
+                  <span>done</span>
+                </span>
+                <Show when={progress()!.stoppedCount > 0}>
+                  <span aria-hidden="true" class="text-fg-muted/60">·</span>
+                  <span data-swarm-stopped-count class="rc-swarm-roll inline-flex items-center gap-1 text-warning font-medium">
+                    <RollingNumber value={progress()!.stoppedCount} />
+                    <span>stopped</span>
+                  </span>
+                </Show>
+                <Show when={progress()!.activeCount > 0}>
+                  <span aria-hidden="true" class="text-fg-muted/60">·</span>
+                  <span>{progress()!.activeCount} active</span>
+                </Show>
+                <Show when={progress()!.blockedCount > 0}>
+                  <span aria-hidden="true" class="text-fg-muted/60">·</span>
+                  <span class="text-danger">{progress()!.blockedCount} blocked</span>
+                </Show>
+              </div>
+            </div>
+          </div>
+          <Progress
+            value={progress()!.percent}
+            max={100}
+            tone={progress()!.stoppedCount > 0 && progress()!.doneCount === 0 ? "warning" : "default"}
+            label="Swarm completion progress"
+          />
+        </section>
+
+        {/* 2. [stall] Monitor Banner */}
+        <Show when={activeStall()}>
+          {(stall) => (
+            <div data-swarm-stall-banner>
+              <Alert
+                tone="warning"
+                title={
+                  <span class="flex items-center gap-1.5 flex-wrap">
+                    <span>Swarm appears stalled</span>
+                    <Show when={stall().seq > 0}>
+                      <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                        @{stall().agent} #{stall().seq}
+                      </span>
+                    </Show>
+                  </span>
+                }
+              >
+                <div class="space-y-2 mt-0.5">
+                  <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere]">
+                    {stall().text}
+                  </p>
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <Show when={stall().seq > 0}>
+                      <button
+                        type="button"
+                        ref={press}
+                        data-stall-jump-seq={stall().seq}
+                        data-rc-tip={`Jump to #${stall().seq} on Swarm Board`}
+                        onClick={() => void swarm.openAtSeq(stall().seq)}
+                        class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+                      >
+                        <span class="ui-button-label font-mono tabular-nums">Jump to #{stall().seq}</span>
+                        <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      ref={press}
+                      data-stall-nudge
+                      disabled={nudging()}
+                      data-rc-tip="Wake the coordinator to review the stall"
+                      onClick={() => void handleNudge()}
+                      class="ui-button ui-button-primary ui-button-xs inline-flex items-center gap-1"
+                    >
+                      <Iconify icon="lucide:radio" size={11} class="shrink-0" />
+                      <span class="ui-button-label">{nudging() ? "Nudging…" : "Nudge coordinator"}</span>
+                    </button>
+                  </div>
+                </div>
+              </Alert>
+            </div>
+          )}
+        </Show>
+
+        {/* 3. "Needs you" Card */}
+        <Show when={needsYouPresent()}>
+          <section data-swarm-needs-you class="rc-swarm-card p-3 space-y-2.5 border-warning/40">
+            <div class="flex items-center gap-2">
+              <UnreadDot size="sm" tone="warning" />
+              <h4 class="text-xs font-medium text-fg">Needs you</h4>
+              <span class="ml-auto font-mono text-2xs text-fg-muted tabular-nums">
+                {(snap()!.replyAsk ? 1 : 0) + swarmApprovals().length + quotaMembers().length}
+              </span>
+            </div>
+
+            {/* Coordinator replyAsk */}
+            <Show when={snap()!.replyAsk}>
+              {(ask) => (
+                <div
+                  data-swarm-reply-ask
+                  class="rounded-control border border-border bg-surface-subtle px-3 py-2.5 space-y-2"
+                >
+                  <div class="flex items-start gap-2">
+                    <Iconify icon="lucide:message-square" size={13} class="text-accent mt-0.5 shrink-0" />
+                    <p class="text-xs text-fg leading-snug [overflow-wrap:anywhere] flex-1">
+                      {ask()}
+                    </p>
+                  </div>
+                  <div class="flex justify-end">
+                    <button
+                      type="button"
+                      ref={press}
+                      data-rc-tip="Focus the coordinator chat input"
+                      onClick={focusCoordinatorComposer}
+                      class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+                    >
+                      <Iconify icon="lucide:send" size={11} class="shrink-0" />
+                      <span class="ui-button-label">Reply in chat</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </Show>
+
+            {/* Inline Swarm pending approvals */}
+            <Show when={swarmApprovals().length > 0 && sub}>
+              <div class="rc-swarm-needs-approval space-y-2">
+                <For each={swarmApprovals()}>
+                  {(pa, idx) => (
+                    <ApprovalCard
+                      pendingApproval={() => pa}
+                      convWidthClass={() => "w-full"}
+                      respondApproval={(decision, always, ruleScope, feedback) => {
+                        sub!.respondChildApproval(pa, decision, always, ruleScope, feedback);
+                      }}
+                      accessMode={composer?.accessMode}
+                      queueIndex={() => idx() + 1}
+                      queueTotal={() => swarmApprovals().length}
+                      onInspectSession={(childSid) => {
+                        if (!swarm.inspectMemberBySessionId(childSid)) {
+                          sub!.inspector.inspect(childSid);
+                        }
+                      }}
+                    />
+                  )}
+                </For>
+              </div>
+            </Show>
+
+            {/* Worker quota errors with 1-click Switch model */}
+            <Show when={quotaMembers().length > 0}>
+              <div class="space-y-1.5">
+                <For each={quotaMembers()}>
+                  {(member) => (
+                    <div
+                      data-swarm-quota-error={member.name}
+                      class="rounded-control border border-warning/35 bg-warning-subtle/50 px-3 py-2 flex items-center gap-2.5 flex-wrap"
+                    >
+                      <Iconify icon="lucide:triangle-alert" size={13} class="text-warning shrink-0" />
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5 text-xs">
+                          <span class="font-medium text-fg">{member.name}</span>
+                          <span class="font-mono text-2xs text-fg-muted truncate">
+                            {shortModelLabel(member.model, member.modelDisplayName)}
+                          </span>
+                        </div>
+                        <p class="text-2xs text-fg-secondary leading-snug [overflow-wrap:anywhere]">
+                          {member.lastError || "Model quota exhausted — switch model to resume."}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        ref={press}
+                        data-swarm-quota-switch={member.name}
+                        data-rc-tip={`Switch model for ${member.name}`}
+                        onClick={() => openSwitchModelFor(member.name)}
+                        class="ui-button ui-button-primary ui-button-xs shrink-0"
+                      >
+                        <span class="ui-button-label">Switch model</span>
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </section>
+        </Show>
+
+        {/* 4. Grouped Threads / Workstreams */}
+        <section class="space-y-2">
+          <div class="flex items-center justify-between px-0.5">
+            <h4 class="text-xs font-medium text-fg-secondary">Workstreams</h4>
+            <span class="font-mono text-2xs text-fg-muted tabular-nums">
+              {progress()!.threads.length}
+            </span>
+          </div>
+          <Show
+            when={progress()!.threads.length > 0}
+            fallback={
+              <div class="rc-swarm-card px-3.5 py-3 text-xs text-fg-muted">
+                No workstreams yet. Workers spawned by the coordinator will appear here.
+              </div>
+            }
+          >
+            <div class="space-y-2">
+              <For each={progress()!.threads}>
+                {(thread, idx) => (
+                  <ThreadGroupCard
+                    thread={thread}
+                    defaultOpen={thread.status !== "done" || idx() < 2}
+                    onInspectWorker={(name) => swarm.inspectMember(name)}
+                    onJumpSeq={(seq) => void swarm.openAtSeq(seq)}
+                  />
+                )}
+              </For>
+            </div>
+          </Show>
+        </section>
+
+        {/* 5. Screenshot Timeline (renders when >= 2 worker screenshots exist) */}
+        <Show when={screenshots().length >= 2}>
+          <section data-swarm-screenshot-timeline class="space-y-2">
+            <div class="flex items-center justify-between px-0.5">
+              <div class="flex items-center gap-1.5">
+                <Iconify icon="lucide:images" size={13} class="text-fg-muted shrink-0" />
+                <h4 class="text-xs font-medium text-fg-secondary">Screenshots</h4>
+              </div>
+              <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                {screenshots().length} frames
+              </span>
+            </div>
+            <div class="rc-swarm-shot-strip">
+              <For each={screenshots()}>
+                {(shot, idx) => <ScreenshotReelCard shot={shot} index={idx()} />}
+              </For>
+            </div>
+          </section>
+        </Show>
+      </div>
+    </Show>
+  );
+}
