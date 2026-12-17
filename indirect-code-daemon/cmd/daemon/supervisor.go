@@ -120,6 +120,7 @@ type sessionSupervisor struct {
 	search          *searchindex.Engine
 	plugins         *pluginsActor
 	mcpSup          *mcpSupervisor
+	pdfIngest       *pdfIngestService
 	subagents       *subagentSupervisor
 	swarms          *swarmSupervisor
 	testStartWorker func(snap workerSnapshot, env workerEnv, ctx context.Context)
@@ -352,6 +353,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	act.swarms = s.swarms
 	act.plugins = s.plugins
 	act.mcpSup = s.mcpSup
+	act.pdfIngest = s.pdfIngest
 	act.convertServer = func(msg map[string]any) {
 		if host := s.cfg.load(); host != nil {
 			msg["hostId"] = host.HostID
@@ -447,7 +449,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 		}
 		env := workerEnv{
 			cfg: cfgRef, store: store, emit: emitFn, inbox: inbox,
-			actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup,
+			actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup, pdfIngest: act.pdfIngest,
 			rootDir:  rootDir,
 			done:     done,
 			hostID:   func() string { return cfgRef.load().HostID },

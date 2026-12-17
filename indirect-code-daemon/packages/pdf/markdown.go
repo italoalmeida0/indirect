@@ -32,13 +32,13 @@ func FormatNativeTextMarkdown(pageNum int, rawText string, pageImages []string, 
 	if hasAssets {
 		b.WriteByte('\n')
 		for idx, imgPath := range pageImages {
-			p := filepath.ToSlash(strings.TrimSpace(imgPath))
+			p := strings.ReplaceAll(filepath.ToSlash(strings.TrimSpace(imgPath)), "\\", "/")
 			if p == "" {
 				continue
 			}
 			fmt.Fprintf(&b, "> [Visual: Embedded image %d on page %d — `%s`]\n", idx+1, pageNum, p)
 		}
-		if p := filepath.ToSlash(strings.TrimSpace(pagePNG)); p != "" {
+		if p := strings.ReplaceAll(filepath.ToSlash(strings.TrimSpace(pagePNG)), "\\", "/"); p != "" {
 			fmt.Fprintf(&b, "> [Page Render: Full page %d PNG — `%s`]\n", pageNum, p)
 		}
 	}

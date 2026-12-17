@@ -46,7 +46,8 @@ func gatewayModel(ctx context.Context, gatewayURL, daemonToken, id string) provi
 			Reasoning       struct {
 				Efforts []string `json:"efforts"`
 			} `json:"reasoning_parameters"`
-			Features []string `json:"supported_features"`
+			Features        []string `json:"supported_features"`
+			InputModalities []string `json:"input_modalities"`
 		} `json:"models"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&catalog) != nil {
@@ -76,6 +77,9 @@ func gatewayModel(ctx context.Context, gatewayURL, daemonToken, id string) provi
 		applyGatewayPricing(&model, entry.Pricing)
 		model.ContextWindow = max(0, entry.Limit.Context, entry.ContextLength)
 		model.MaxOutput = max(0, entry.Limit.Output, entry.MaxOutputLength)
+		if len(entry.InputModalities) > 0 {
+			model.InputModalities = append([]string(nil), entry.InputModalities...)
+		}
 		hasReasoningEfforts := false
 		levelMap := map[string]string{}
 		for _, effort := range entry.Reasoning.Efforts {

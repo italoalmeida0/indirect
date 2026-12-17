@@ -897,6 +897,7 @@ func (r *root) shutdown(reason string) {
 		pluginMCPDones = append(pluginMCPDones, r.mcpSup.done)
 	}
 	waitActors("plugins/mcp", 5*time.Second, pluginMCPDones)
+	r.closePDFIngest()
 	// WS last: completion snapshots must still flush to the socket.
 	r.ws.control <- shutdownMsg{}
 	r.waitWG(5 * time.Second)

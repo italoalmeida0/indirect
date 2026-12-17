@@ -185,7 +185,7 @@ func swarmScratchInstructions(mode, swarmScratchDir string) string {
 	b.WriteString("- The `SWARM_SCRATCH` environment variable is exported in both `bash` and `exec_script` (`process.env.SWARM_SCRATCH`) — ALWAYS use `\"$SWARM_SCRATCH\"` in shell commands instead of re-typing the long hex path (typos in the swarm ID hit cross-swarm security blocks).\n")
 	b.WriteString("- All Swarm members (coordinator and workers) share read/write access here, even in jailed mode.\n")
 	b.WriteString("- Put ALL unpacked archives (.zip, .tar, etc.), shared extraction notes, temporary scripts, probe outputs, and shared screenshots inside `\"$SWARM_SCRATCH\"` — NEVER pollute the user's project workspace with `.tmp_*`, `tmp/`, or extracted archive directories.\n")
-	b.WriteString("- Use native `read` directly to inspect images and PDFs (with page ranges; PDF conversion works when a client is connected). If `read` reports a PDF as binary/unavailable in headless mode, extract its text inside `\"$SWARM_SCRATCH\"` — never inside the user's project workspace.\n")
+	b.WriteString("- Use native `read` directly to inspect images and PDFs: `read` ingests PDFs natively offline (even headless, with no browser required) into a shared read-only cache of Markdown (`index.md`, `content.md` / `sections/`), extracted images, and rendered page PNGs — no custom Python PDF parsers needed.\n")
 	return b.String()
 }
 

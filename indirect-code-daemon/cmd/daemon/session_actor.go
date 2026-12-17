@@ -109,6 +109,7 @@ type sessionActor struct {
 	swarms     *swarmSupervisor
 	plugins    *pluginsActor
 	mcpSup     *mcpSupervisor
+	pdfIngest  *pdfIngestService
 	supCfg     *configCell             // supervisor-owned config; worker reads via load()
 	onEvent    func(collection string) // change ping fan-out (notifyChange)
 
@@ -3523,7 +3524,10 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				}
 				var extraRO []string
 				if mcpDir := a.mcpCacheDir(); mcpDir != "" {
-					extraRO = []string{mcpDir}
+					extraRO = append(extraRO, mcpDir)
+				}
+				if pdfDir := a.pdfCacheDir(); pdfDir != "" {
+					extraRO = append(extraRO, pdfDir)
 				}
 				var extraScratch []string
 				if scratchDir := a.swarmScratchDirWithEff(&eff); scratchDir != "" {
@@ -3693,6 +3697,13 @@ func (a *sessionActor) mcpCacheDir() string {
 		return ""
 	}
 	return filepath.Join(a.store.rootDir(), "mcp")
+}
+
+func (a *sessionActor) pdfCacheDir() string {
+	if a == nil || a.store == nil {
+		return ""
+	}
+	return filepath.Join(a.store.rootDir(), "pdf_cache")
 }
 
 func (a *sessionActor) swarmScratchDirWithEff(eff *skills.Effective) string {

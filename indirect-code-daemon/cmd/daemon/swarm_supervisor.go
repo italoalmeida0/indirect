@@ -61,6 +61,7 @@ type swarmSupervisor struct {
 	snap          atomic.Pointer[swarmSupIndex]
 
 	models swarmModelCache
+	bgWG   sync.WaitGroup
 }
 
 func newSwarmSupervisor(dataDir string, cfg *configCell, sessions *sessionSupervisor, bg *bgSupervisor) *swarmSupervisor {
@@ -178,6 +179,15 @@ func (s *swarmSupervisor) shutdownActors() {
 		case <-a.done:
 		case <-time.After(3 * time.Second):
 		}
+	}
+	bgDone := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(bgDone)
+	}()
+	select {
+	case <-bgDone:
+	case <-time.After(2 * time.Second):
 	}
 }
 
@@ -964,7 +974,11 @@ func (s *swarmSupervisor) handleAddAction(ctx context.Context, callerSessionID s
 		bSeq := commitRes.BriefSeqs[cw.entry.Name]
 		lease := commitRes.LeaseByMem[cw.entry.Name]
 		startupText := formatSwarmStartupPrompt(cw.entry.Name, bSeq, cw.entry.Brief, cw.forkSource, qWarn)
-		go s.startWorkerTurn(act.swarmID, cw.entry.ConversationID, cw.entry.Name, lease, targetModel, startupText, fmt.Sprintf("init_%s_%d", cw.entry.Name, bSeq))
+		s.bgWG.Add(1)
+		go func(swarmID, convID, name string, lease int64, model, text, wakeID string) {
+			defer s.bgWG.Done()
+			s.startWorkerTurn(swarmID, convID, name, lease, model, text, wakeID)
+		}(act.swarmID, cw.entry.ConversationID, cw.entry.Name, lease, targetModel, startupText, fmt.Sprintf("init_%s_%d", cw.entry.Name, bSeq))
 	}
 
 	// Build response matching Antigravity's contract.
@@ -1810,7 +1824,9 @@ func (s *swarmSupervisor) OnWorkerSessionGrant(swarmID, sourceConvID string, rul
 	if len(targets) == 0 {
 		return
 	}
+	s.bgWG.Add(1)
 	go func() {
+		defer s.bgWG.Done()
 		for _, convID := range targets {
 			if res := s.sessions.route(convID, false); res.Error == "" {
 				select {

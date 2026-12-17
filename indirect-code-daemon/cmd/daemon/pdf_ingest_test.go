@@ -17,7 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/provider"
+	"indirect/indirect-code-daemon/packages/sessionstore"
+	"indirect/indirect-code-daemon/packages/skills"
 )
 
 func makeValidTestPNG(t testing.TB, w, h int, seed byte) []byte {
@@ -858,5 +862,582 @@ func TestPDFIngestVisionUnsupportedFallbackAndMonotonicUpgrade(t *testing.T) {
 	resFinal, err := svc.Ingest(context.Background(), pdfPath, optsB)
 	if err != nil || resFinal.Mode != "vision" || resFinal.CacheStatus != "hit" || explicitTextClient.callCount() != 0 {
 		t.Fatalf("text-only model should hit upgraded vision cache: res=%+v err=%v", resFinal, err)
+	}
+}
+
+// buildSyntheticPTPTTestPDF creates a real 2-page PDF 1.4 document with valid
+// xref offsets, Portuguese (PT-PT) WinAnsi text, and a 96x80 RGB raster image.
+func buildSyntheticPTPTTestPDF() []byte {
+	encodeWinAnsiHex := func(s string) string {
+		var b strings.Builder
+		b.WriteByte('<')
+		for _, r := range s {
+			if r <= 0xFF {
+				fmt.Fprintf(&b, "%02X", byte(r))
+			} else {
+				b.WriteString("3F")
+			}
+		}
+		b.WriteByte('>')
+		return b.String()
+	}
+
+	makeRGB := func(w, h int) string {
+		buf := make([]byte, w*h*3)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				off := (y*w + x) * 3
+				buf[off+0] = byte((x * 255) / max(w-1, 1))
+				buf[off+1] = byte((y * 255) / max(h-1, 1))
+				buf[off+2] = byte((x ^ y) & 0xff)
+			}
+		}
+		return string(buf)
+	}
+
+	var objs []string
+	addObj := func(body string) int {
+		objs = append(objs, body)
+		return len(objs)
+	}
+
+	// 1: Catalog, 2: Pages, 3: Font (Helvetica WinAnsi),
+	// 4: Page 1, 5: Page 1 content, 6: Image 96x80,
+	// 7: Page 2, 8: Page 2 content
+	rootObj := addObj("<< /Type /Catalog /Pages 2 0 R >>")
+	_ = addObj("<< /Type /Pages /Kids [4 0 R 7 0 R] /Count 2 >>")
+	_ = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+
+	_ = addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] " +
+		"/Resources << /Font << /F1 3 0 R >> /XObject << /Im1 6 0 R >> >> " +
+		"/Contents 5 0 R >>")
+	p1Line1 := encodeWinAnsiHex("Atenção: solução rápida e função de organização")
+	p1Line2 := encodeWinAnsiHex("Acentos PT-PT: ç ã é õ à â ê í ó ô ú")
+	p1Stream := fmt.Sprintf(
+		"BT\n/F1 18 Tf\n50 760 Td\n%s Tj\n0 -28 Td\n%s Tj\nET\n"+
+			"q 192 0 0 160 50 520 cm /Im1 Do Q\n",
+		p1Line1, p1Line2,
+	)
+	_ = addObj(fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(p1Stream), p1Stream))
+
+	rgb := makeRGB(96, 80)
+	_ = addObj(fmt.Sprintf(
+		"<< /Type /XObject /Subtype /Image /Width 96 /Height 80 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %d >>\nstream\n%s\nendstream",
+		len(rgb), rgb,
+	))
+
+	_ = addObj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] " +
+		"/Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>")
+	p2Line := encodeWinAnsiHex("Página 2: verificação de gráficos e informação")
+	p2Stream := fmt.Sprintf("BT\n/F1 16 Tf\n50 740 Td\n%s Tj\nET\n", p2Line)
+	_ = addObj(fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(p2Stream), p2Stream))
+
+	var out bytes.Buffer
+	out.WriteString("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")
+	offsets := make([]int, len(objs)+1)
+	for i, body := range objs {
+		offsets[i+1] = out.Len()
+		fmt.Fprintf(&out, "%d 0 obj\n%s\nendobj\n", i+1, body)
+	}
+	xrefPos := out.Len()
+	fmt.Fprintf(&out, "xref\n0 %d\n", len(objs)+1)
+	out.WriteString("0000000000 65535 f \n")
+	for i := 1; i <= len(objs); i++ {
+		fmt.Fprintf(&out, "%010d 00000 n \n", offsets[i])
+	}
+	fmt.Fprintf(&out, "trailer\n<<\n/Size %d\n/Root %d 0 R\n>>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, rootObj, xrefPos)
+	return out.Bytes()
+}
+
+type countingPDFBackend struct {
+	inner pdfEngineBackend
+	opens atomic.Int32
+}
+
+func (c *countingPDFBackend) Open(ctx context.Context, data []byte, password string) (pdfDocBackend, error) {
+	c.opens.Add(1)
+	return c.inner.Open(ctx, data, password)
+}
+
+func (c *countingPDFBackend) Close(ctx context.Context) error {
+	if closer, ok := c.inner.(interface{ Close(context.Context) error }); ok {
+		return closer.Close(ctx)
+	}
+	return nil
+}
+
+func TestPDFIngestEndToEndRealWASMAndSandbox(t *testing.T) {
+	rootDir := t.TempDir()
+	wsDir := t.TempDir()
+	brainDir := filepath.Join(rootDir, "brain", "sess_pdf_e2e")
+	mcpDir := filepath.Join(rootDir, "mcp")
+	pdfCacheDir := filepath.Join(rootDir, "pdf_cache")
+	wazeroCacheDir := filepath.Join(rootDir, "cache", "wazero-pdf")
+	for _, d := range []string{brainDir, mcpDir, pdfCacheDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools.RegisterProtectedDaemonRoot(rootDir)
+
+	// Write a genuine 2-page PT-PT PDF with an embedded 96x80 raster image.
+	pdfPath := filepath.Join(wsDir, "briefing-pt.pdf")
+	if err := os.WriteFile(pdfPath, buildSyntheticPTPTTestPDF(), 0o600); err != nil {
+		t.Fatalf("write synthetic pdf: %v", err)
+	}
+
+	backend := &countingPDFBackend{inner: newWazeroPDFBackend(wazeroCacheDir)}
+	svc := newPDFIngestService(rootDir, backend)
+	defer func() {
+		if err := svc.Close(context.Background()); err != nil {
+			t.Errorf("svc.Close failed: %v", err)
+		}
+	}()
+
+	var sawEffort string
+	var sawImageBlocks int
+	var sawP1Text, sawP2Text bool
+	var sawImgRef bool
+	visionClient := &stubVisionClient{
+		handler: func(_ context.Context, _ int, req provider.Request) (string, provider.Usage, error) {
+			sawEffort = req.Reasoning
+			for _, msg := range req.Messages {
+				for _, blk := range msg.Content {
+					switch b := blk.(type) {
+					case provider.ImageBlock:
+						if b.MimeType == "image/png" && len(b.Data) > 0 {
+							sawImageBlocks++
+						}
+					case provider.TextBlock:
+						if strings.Contains(b.Text, "Atenção") {
+							sawP1Text = true
+						}
+						if strings.Contains(b.Text, "Página 2") {
+							sawP2Text = true
+						}
+						if strings.Contains(b.Text, "images/p001-img01.png") {
+							sawImgRef = true
+						}
+					}
+				}
+			}
+			md := "<!-- page 1 -->\n# Briefing PT-PT\n\nAtenção: solução rápida e função de organização.\nAcentos PT-PT: ç ã é õ à â ê í ó ô ú.\n\n" +
+				"> **[Visual — Graphic: Gradient Sample]** (`images/p001-img01.png`, full page: `pages/page-001.png`)\n" +
+				"> Embedded 96x80 color gradient figure on page 1.\n\n" +
+				"<!-- page 2 -->\n## Página 2\n\nVerificação de gráficos e informação."
+			return md, provider.Usage{InputTokens: 320, OutputTokens: 110}, nil
+		},
+	}
+
+	var totalUsage provider.Usage
+	var usageMu sync.Mutex
+	onUsage := func(u provider.Usage) {
+		usageMu.Lock()
+		totalUsage = totalUsage.Add(u)
+		usageMu.Unlock()
+	}
+
+	newToolsForAccess := func(access string) (*tools.Sandbox, *turnFileChanges, *tools.ReadTool, *tools.WriteTool, *tools.EditTool, *tools.BashTool) {
+		sb := tools.NewSandbox(wsDir)
+		sb.AllowExtra(brainDir)
+		sb.AllowReadOnlyExtra(mcpDir)
+		sb.AllowReadOnlyExtra(pdfCacheDir)
+		sb.SetInteractivePolicy(access, nil)
+		if access != "full" {
+			sb.Lock()
+		}
+		tfc := beginTurnTracking(wsDir, 1, brainDir)
+		pdfFn := func(ctx context.Context, absPath string, progress func(string)) (tools.PDFIngestResult, error) {
+			return svc.Ingest(ctx, absPath, PDFIngestCallOpts{
+				Client:    visionClient,
+				Model:     provider.Model{ID: "claude-opus-e2e", Reasoning: true, InputModalities: []string{"text", "image"}},
+				ModelID:   "claude-opus-e2e",
+				SessionID: "sess_pdf_e2e",
+				OnUsage:   onUsage,
+				Progress:  progress,
+			})
+		}
+		rt := &tools.ReadTool{CWD: wsDir, Sandbox: sb, Changes: tfc.tracker, BrainDir: brainDir, PDFIngest: pdfFn}
+		wt := &tools.WriteTool{CWD: wsDir, Sandbox: sb, Changes: tfc.tracker, BrainDir: brainDir}
+		et := &tools.EditTool{CWD: wsDir, Sandbox: sb, Changes: tfc.tracker, BrainDir: brainDir}
+		bt := &tools.BashTool{CWD: wsDir, Sandbox: sb, BrainDir: brainDir}
+		return sb, tfc, rt, wt, et, bt
+	}
+
+	// 1. First read(briefing-pt.pdf) -> real PDFium WASM render + image extraction + vision batch subagent.
+	_, tfc1, readToolAuto, _, _, _ := newToolsForAccess("auto")
+	var progMu sync.Mutex
+	var progressMsgs []string
+	args1, _ := json.Marshal(map[string]any{"path": "briefing-pt.pdf"})
+	res1, err := readToolAuto.Execute(context.Background(), args1, func(s string) {
+		if s == "" {
+			return
+		}
+		progMu.Lock()
+		progressMsgs = append(progressMsgs, s)
+		progMu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("first read(briefing-pt.pdf) failed: %v", err)
+	}
+	if backend.opens.Load() != 1 {
+		t.Fatalf("expected 1 real WASM Open call, got %d", backend.opens.Load())
+	}
+	if visionClient.callCount() != 1 {
+		t.Fatalf("expected 1 vision LLM call, got %d", visionClient.callCount())
+	}
+	if sawEffort != "medium" {
+		t.Fatalf("vision subagent effort = %q, want medium", sawEffort)
+	}
+	if sawImageBlocks != 2 {
+		t.Fatalf("expected 2 real rendered page PNG ImageBlocks in vision batch, got %d", sawImageBlocks)
+	}
+	if !sawP1Text || !sawP2Text {
+		t.Fatalf("vision batch missing real PDFium-extracted Portuguese native text grounding (p1=%v p2=%v)", sawP1Text, sawP2Text)
+	}
+	if !sawImgRef {
+		t.Fatalf("vision batch missing real extracted raster image reference images/p001-img01.png")
+	}
+	if tfc1.tracker.Count() != 0 {
+		t.Fatalf("reading PDF must not create change tracking entries, got %d", tfc1.tracker.Count())
+	}
+	usageMu.Lock()
+	gotTokens := totalUsage.InputTokens + totalUsage.OutputTokens
+	usageMu.Unlock()
+	if gotTokens != 430 {
+		t.Fatalf("expected subagent usage forwarded (430 tokens), got %d", gotTokens)
+	}
+
+	det1, ok := res1.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map details from PDF read, got %T", res1.Details)
+	}
+	cacheDir, _ := det1["cache_dir"].(string)
+	shaHex, _ := det1["sha256"].(string)
+	if det1["kind"] != "pdf_ingest" || det1["mode"] != "vision" || det1["cache"] != "miss" || cacheDir == "" || shaHex == "" {
+		t.Fatalf("unexpected PDF read details: %+v", det1)
+	}
+	if !strings.HasPrefix(filepath.Clean(cacheDir), filepath.Clean(pdfCacheDir)) {
+		t.Fatalf("cacheDir %q not under pdfCacheDir %q", cacheDir, pdfCacheDir)
+	}
+
+	// Verify progress lines emitted.
+	joinedProg := strings.Join(progressMsgs, "\n")
+	for _, want := range []string{"PDF · rendering 1/2", "PDF · rendering 2/2", "PDF · transcribing 1-2/2"} {
+		if !strings.Contains(joinedProg, want) {
+			t.Fatalf("missing progress %q in %q", want, joinedProg)
+		}
+	}
+
+	// Verify all expected cache files + integrity.json + wazero compilation cache location.
+	for _, rel := range []string{
+		"integrity.json",
+		"index.md",
+		"content.md",
+		"images/p001-img01.png",
+		"pages/page-001.png",
+		"pages/page-002.png",
+	} {
+		st, statErr := os.Stat(filepath.Join(cacheDir, filepath.FromSlash(rel)))
+		if statErr != nil || st.Size() == 0 {
+			t.Fatalf("expected non-empty cached file %s: err=%v", rel, statErr)
+		}
+	}
+	if _, err := verifyPDFCacheDir(cacheDir, shaHex); err != nil {
+		t.Fatalf("verifyPDFCacheDir failed on real WASM cache: %v", err)
+	}
+	if entries, err := os.ReadDir(wazeroCacheDir); err != nil || len(entries) == 0 {
+		t.Fatalf("expected wazero compilation cache populated at %s: entries=%d err=%v", wazeroCacheDir, len(entries), err)
+	}
+
+	indexPath := filepath.Join(cacheDir, "index.md")
+	contentPath := filepath.Join(cacheDir, "content.md")
+	imgPath := filepath.Join(cacheDir, "images", "p001-img01.png")
+
+	// 2. Normal read(index.md), read(content.md), and read(images/...) succeed in
+	//    BOTH jailed "auto" AND "full" mode with ZERO approval prompts and ZERO change balloons.
+	for _, access := range []string{"auto", "full"} {
+		_, tfc, rt, _, _, _ := newToolsForAccess(access)
+		for _, target := range []string{indexPath, contentPath, imgPath} {
+			rawArgs, _ := json.Marshal(map[string]any{"path": target})
+			ev := tools.EvaluateToolCallWithRoots("read", rawArgs, access, wsDir, brainDir, false, nil, []string{mcpDir, pdfCacheDir}, nil)
+			if ev.Verdict != tools.VerdictAllow {
+				t.Fatalf("mode=%s read(%s) verdict=%v, want VerdictAllow (zero approval prompt); meta=%+v", access, target, ev.Verdict, ev.Meta)
+			}
+			out, execErr := rt.Execute(context.Background(), rawArgs, nil)
+			if execErr != nil {
+				t.Fatalf("mode=%s ReadTool(%s) failed: %v", access, target, execErr)
+			}
+			if target == imgPath {
+				hasImg := false
+				for _, blk := range out.Content {
+					if ib, ok := blk.(provider.ImageBlock); ok && len(ib.Data) > 0 {
+						hasImg = true
+					}
+				}
+				if !hasImg {
+					t.Fatalf("mode=%s ReadTool(%s) did not return ImageBlock", access, target)
+				}
+			} else if target == contentPath {
+				var txt strings.Builder
+				for _, blk := range out.Content {
+					if tb, ok := blk.(provider.TextBlock); ok {
+						txt.WriteString(tb.Text)
+					}
+				}
+				if !strings.Contains(txt.String(), "Atenção: solução rápida") || !strings.Contains(txt.String(), "images/p001-img01.png") {
+					t.Fatalf("mode=%s content.md missing expected PT-PT transcription:\n%s", access, txt.String())
+				}
+			}
+		}
+		if tfc.tracker.Count() != 0 {
+			t.Fatalf("mode=%s reading pdf_cache files must produce 0 change balloons, got %d", access, tfc.tracker.Count())
+		}
+	}
+
+	// 3. Attempting write / edit / bash rm inside <rootDir>/pdf_cache/... is HARD-DENIED in ALL modes (including "full")!
+	for _, access := range []string{"ask", "auto", "full"} {
+		_, _, _, wt, et, bt := newToolsForAccess(access)
+
+		writeArgs, _ := json.Marshal(map[string]any{"path": indexPath, "content": "tampered"})
+		if ev := tools.EvaluateToolCallWithRoots("write", writeArgs, access, wsDir, brainDir, false, nil, []string{mcpDir, pdfCacheDir}, nil); ev.Verdict != tools.VerdictDeny {
+			t.Fatalf("mode=%s write policy inside pdf_cache = %v, want VerdictDeny", access, ev.Verdict)
+		}
+		if _, werr := wt.Execute(context.Background(), writeArgs, nil); werr == nil {
+			t.Fatalf("mode=%s WriteTool inside pdf_cache MUST be hard-denied", access)
+		}
+
+		editArgs, _ := json.Marshal(map[string]any{"path": indexPath, "old_string": "Briefing", "new_string": "Tampered"})
+		if ev := tools.EvaluateToolCallWithRoots("edit", editArgs, access, wsDir, brainDir, false, nil, []string{mcpDir, pdfCacheDir}, nil); ev.Verdict != tools.VerdictDeny {
+			t.Fatalf("mode=%s edit policy inside pdf_cache = %v, want VerdictDeny", access, ev.Verdict)
+		}
+		if _, eerr := et.Execute(context.Background(), editArgs, nil); eerr == nil {
+			t.Fatalf("mode=%s EditTool inside pdf_cache MUST be hard-denied", access)
+		}
+
+		rmCmd := fmt.Sprintf("rm -f %q", filepath.ToSlash(indexPath))
+		bashArgs, _ := json.Marshal(map[string]any{"command": rmCmd, "summary": "Delete cached PDF index"})
+		if ev := tools.EvaluateToolCallWithRoots("bash", bashArgs, access, wsDir, brainDir, false, nil, []string{mcpDir, pdfCacheDir}, nil); ev.Verdict != tools.VerdictDeny {
+			t.Fatalf("mode=%s bash rm policy inside pdf_cache = %v, want VerdictDeny (meta=%+v)", access, ev.Verdict, ev.Meta)
+		}
+		resBash, berr := bt.Execute(context.Background(), bashArgs, nil)
+		// BashTool either errors directly (CheckCommand/jail) or returns a non-zero exit with index.md intact.
+		if berr == nil {
+			if _, statErr := os.Stat(indexPath); statErr != nil {
+				t.Fatalf("mode=%s bash rm deleted protected pdf_cache file! res=%+v", access, resBash)
+			}
+		}
+	}
+	if _, err := verifyPDFCacheDir(cacheDir, shaHex); err != nil {
+		t.Fatalf("pdf_cache integrity damaged after write/edit/bash-rm attempts: %v", err)
+	}
+
+	// 4. Second read(briefing-pt.pdf) -> instant cache HIT (0 additional WASM renders, 0 additional LLM calls).
+	res2, err := readToolAuto.Execute(context.Background(), args1, nil)
+	if err != nil {
+		t.Fatalf("second read(briefing-pt.pdf) failed: %v", err)
+	}
+	det2, _ := res2.Details.(map[string]any)
+	if det2["cache"] != "hit" || det2["mode"] != "vision" {
+		t.Fatalf("expected instant vision cache hit on second read, got %+v", det2)
+	}
+	if backend.opens.Load() != 1 {
+		t.Fatalf("expected 0 additional WASM opens on cache hit (total=1), got %d", backend.opens.Load())
+	}
+	if visionClient.callCount() != 1 {
+		t.Fatalf("expected 0 additional LLM calls on cache hit (total=1), got %d", visionClient.callCount())
+	}
+
+	// 5. RunDiskGC sweeps orphaned pdf_tmp staging dirs while preserving <rootDir>/cache/wazero-pdf and fresh pdf_cache.
+	orphanTmp := filepath.Join(svc.TmpRoot(), "orphan-stage-dir")
+	if err := os.MkdirAll(orphanTmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-3 * time.Hour)
+	_ = os.Chtimes(orphanTmp, oldTime, oldTime)
+
+	gcStats, err := sessionstore.RunDiskGC(context.Background(), rootDir, rootDir, sessionstore.GCPolicy{
+		PDFCacheDir:     svc.CacheRoot(),
+		PDFTmpDir:       svc.TmpRoot(),
+		ActivePDFHashes: svc.ActiveHashes,
+	})
+	if err != nil {
+		t.Fatalf("RunDiskGC failed: %v", err)
+	}
+	if gcStats.DeletedPDFTmps != 1 {
+		t.Fatalf("expected 1 orphaned pdf_tmp deleted, got %+v", gcStats)
+	}
+	if entries, err := os.ReadDir(wazeroCacheDir); err != nil || len(entries) == 0 {
+		t.Fatalf("RunDiskGC must NEVER delete <rootDir>/cache/wazero-pdf: entries=%d err=%v", len(entries), err)
+	}
+	if _, err := verifyPDFCacheDir(cacheDir, shaHex); err != nil {
+		t.Fatalf("fresh pdf_cache entry damaged by RunDiskGC: %v", err)
+	}
+}
+
+func TestPDFDaemonWiringSkillPolicyActorApprovalAndWatchdog(t *testing.T) {
+	skillRegistry().initFrom(t.TempDir())
+	rootDir := t.TempDir()
+	wsDir := t.TempDir()
+	brainDir := filepath.Join(rootDir, "brain", "sess_pdf_wiring")
+	mcpDir := filepath.Join(rootDir, "mcp")
+	pdfCacheDir := filepath.Join(rootDir, "pdf_cache")
+	for _, d := range []string{brainDir, mcpDir, pdfCacheDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools.RegisterProtectedDaemonRoot(rootDir)
+
+	mcpFile := filepath.Join(mcpDir, "srv", "tool.json")
+	pdfFile := filepath.Join(pdfCacheDir, strings.Repeat("a", 64), "index.md")
+	for p, body := range map[string]string{mcpFile: `{"name":"t"}`, pdfFile: "# Index\n"} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Latent bug fix: applySandboxSkillPolicy with netDenied=true and readDenied=false
+	//    MUST keep BOTH mcpCacheDir and pdfCacheDir readable while hard-denying writes.
+	sb := tools.NewSandbox(wsDir)
+	sb.AllowExtra(brainDir)
+	sb.AllowReadOnlyExtra(mcpDir)
+	sb.AllowReadOnlyExtra(pdfCacheDir)
+	w := &turnBridge{
+		env: workerEnv{
+			actorID:  "sess_pdf_wiring",
+			rootDir:  rootDir,
+			brainDir: func(string) string { return brainDir },
+		},
+		sessionCWD:  wsDir,
+		brainDir:    brainDir,
+		mcpCacheDir: mcpDir,
+		pdfCacheDir: pdfCacheDir,
+		sandbox:     sb,
+		skillEff: skills.Effective{
+			Mode: "agentic",
+			Chain: []skills.Skill{
+				{
+					Name: "offline_reader",
+					Permissions: map[string]skills.PermSpec{
+						"read":       {Policy: skills.PolicyYolo},
+						"fetch_url":  {Policy: skills.PolicyDeny},
+						"search_web": {Policy: skills.PolicyDeny},
+					},
+				},
+			},
+		},
+		snap: workerSnapshot{
+			options: SessionOptions{Mode: "agentic", Access: "auto"},
+		},
+	}
+	w.applySandboxSkillPolicy()
+
+	if err := sb.CheckReadPath(mcpFile); err != nil {
+		t.Fatalf("net-denied skill must still allow reading mcpCacheDir: %v", err)
+	}
+	if err := sb.CheckReadPath(pdfFile); err != nil {
+		t.Fatalf("net-denied skill must still allow reading pdfCacheDir: %v", err)
+	}
+	if err := sb.CheckWritePath(mcpFile); err == nil {
+		t.Fatalf("mcpCacheDir must remain write-denied under net-denied skill")
+	}
+	if err := sb.CheckWritePath(pdfFile); err == nil {
+		t.Fatalf("pdfCacheDir must remain write-denied under net-denied skill")
+	}
+
+	// 2. sessionActor.pdfCacheDir() + onWorkerApprovalReq pre-tool evaluation.
+	st := newDiskStore(rootDir)
+	rec := &SessionRecord{
+		ID:      "sess_pdf_actor",
+		CWD:     wsDir,
+		Options: SessionOptions{Mode: "agentic", Access: "auto"},
+		Skills:  map[string]skills.SessionSkill{"build": {Active: true, Priority: 1}},
+	}
+	act := newSessionActor(rec.ID, rec, st, func(any) {}, nil, nil)
+	act.state = stateRunning
+	act.gen = 1
+	act.supCfg = &configCell{}
+	act.supCfg.store(defaultConfig())
+	if act.pdfCacheDir() != pdfCacheDir {
+		t.Fatalf("sessionActor.pdfCacheDir() = %q, want %q", act.pdfCacheDir(), pdfCacheDir)
+	}
+
+	readReply := make(chan approvalOutcome, 1)
+	readArgs, _ := json.Marshal(map[string]any{"path": pdfFile})
+	act.onWorkerApprovalReq(workerApprovalReqMsg{
+		gen:   1,
+		id:    "req-read-pdf-cache",
+		tool:  "read",
+		args:  readArgs,
+		reply: readReply,
+	})
+	if out := <-readReply; !out.approved {
+		t.Fatalf("sessionActor must auto-approve read inside pdf_cache without human prompt: %+v", out)
+	}
+
+	for _, access := range []string{"auto", "full"} {
+		act.rec.Options.Access = access
+		writeReply := make(chan approvalOutcome, 1)
+		writeArgs, _ := json.Marshal(map[string]any{"path": pdfFile, "content": "nope"})
+		act.onWorkerApprovalReq(workerApprovalReqMsg{
+			gen:   1,
+			id:    "req-write-pdf-cache-" + access,
+			tool:  "write",
+			args:  writeArgs,
+			reply: writeReply,
+		})
+		if out := <-writeReply; out.approved || out.decision != "deny" {
+			t.Fatalf("sessionActor mode=%s must hard-deny write inside pdf_cache: %+v", access, out)
+		}
+	}
+
+	// 3. turnBridge.handleEvent extends watchdog wait to >= tuneWaitProvider on read
+	//    start + progress, emits tool_progress for non-empty status, and suppresses "" heartbeats.
+	inbox := make(chan Envelope, 64)
+	wb := &turnBridge{
+		env: workerEnv{
+			actorID: "sess_pdf_wd",
+			inbox:   inbox,
+			done:    make(chan struct{}),
+		},
+		live: &liveTracker{},
+		snap: workerSnapshot{gen: 1, epoch: 1, turnIndex: 1},
+	}
+
+	beforeStart := time.Now()
+	wb.handleEvent(core.EvToolExecutionStart{ID: "tc_pdf", Name: "read", StartedAt: beforeStart.UnixMilli()})
+	wb.handleEvent(core.EvToolProgress{ID: "tc_pdf", Text: "PDF · rendering 1/2"})
+	wb.handleEvent(core.EvToolProgress{ID: "tc_pdf", Text: ""})
+
+	// Check emitted workerEmitMsg events AND workerWaitMsg deadlines on inbox.
+	var sawProgress string
+	progressCount := 0
+	var maxWaitUntil int64
+	for len(inbox) > 0 {
+		env := <-inbox
+		switch msg := env.Payload.(type) {
+		case workerWaitMsg:
+			if msg.op == "tool" && msg.until > maxWaitUntil {
+				maxWaitUntil = msg.until
+			}
+		case workerEmitMsg:
+			if m, ok := msg.event.(map[string]any); ok {
+				if inner, _ := m["event"].(map[string]any); inner != nil && inner["type"] == "tool_progress" {
+					progressCount++
+					sawProgress, _ = inner["text"].(string)
+				}
+			}
+		}
+	}
+	if progressCount != 1 || sawProgress != "PDF · rendering 1/2" {
+		t.Fatalf("expected exactly 1 non-empty tool_progress event 'PDF · rendering 1/2', got count=%d text=%q", progressCount, sawProgress)
+	}
+	minExpected := beforeStart.Add(tuneWaitProvider - 2*time.Second).UnixMilli()
+	if maxWaitUntil < minExpected {
+		t.Fatalf("expected read PDF progress wait deadline >= %d (tuneWaitProvider=%s), got %d", minExpected, tuneWaitProvider, maxWaitUntil)
 	}
 }

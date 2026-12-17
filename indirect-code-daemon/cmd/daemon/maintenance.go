@@ -253,10 +253,11 @@ func indexColdSessionIntoSearchFenced(st *diskStore, eng *searchindex.Engine, id
 }
 
 type maintenanceWorker struct {
-	rootDir string
-	dataDir string
-	sup     *sessionSupervisor
-	search  *searchindex.Engine
+	rootDir   string
+	dataDir   string
+	sup       *sessionSupervisor
+	search    *searchindex.Engine
+	pdfIngest *pdfIngestService
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -272,16 +273,17 @@ func defaultMaintenanceGCPolicy() sessionstore.GCPolicy {
 	}
 }
 
-func startMaintenanceWorker(rootDir, dataDir string, sup *sessionSupervisor, search *searchindex.Engine) *maintenanceWorker {
+func startMaintenanceWorker(rootDir, dataDir string, sup *sessionSupervisor, search *searchindex.Engine, pdfIngest *pdfIngestService) *maintenanceWorker {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &maintenanceWorker{
-		rootDir: rootDir,
-		dataDir: dataDir,
-		sup:     sup,
-		search:  search,
-		ctx:     ctx,
-		cancel:  cancel,
-		done:    make(chan struct{}),
+		rootDir:   rootDir,
+		dataDir:   dataDir,
+		sup:       sup,
+		search:    search,
+		pdfIngest: pdfIngest,
+		ctx:       ctx,
+		cancel:    cancel,
+		done:      make(chan struct{}),
 	}
 	go m.loop()
 	return m
@@ -408,7 +410,17 @@ func (m *maintenanceWorker) runOnce(ctx context.Context) {
 	if !m.yieldWhileBusy(ctx) {
 		return
 	}
-	_, _ = sessionstore.RunDiskGC(ctx, m.rootDir, m.dataDir, defaultMaintenanceGCPolicy())
+	gcPol := defaultMaintenanceGCPolicy()
+	if m.rootDir != "" {
+		gcPol.PDFCacheDir = filepath.Join(m.rootDir, "pdf_cache")
+		gcPol.PDFTmpDir = filepath.Join(m.rootDir, "pdf_tmp")
+	}
+	if m.pdfIngest != nil {
+		gcPol.PDFCacheDir = m.pdfIngest.CacheRoot()
+		gcPol.PDFTmpDir = m.pdfIngest.TmpRoot()
+		gcPol.ActivePDFHashes = m.pdfIngest.ActiveHashes
+	}
+	_, _ = sessionstore.RunDiskGC(ctx, m.rootDir, m.dataDir, gcPol)
 }
 
 func (m *maintenanceWorker) loop() {

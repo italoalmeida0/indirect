@@ -23,6 +23,7 @@ import (
 	"indirect/indirect-code-daemon/internal/durable"
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/pdf"
 	"indirect/indirect-code-daemon/packages/provider"
 )
 
@@ -83,6 +84,121 @@ type pdfDocBackend interface {
 
 type pdfEngineBackend interface {
 	Open(ctx context.Context, data []byte, password string) (pdfDocBackend, error)
+}
+
+type wazeroPDFDoc struct {
+	doc pdf.Document
+}
+
+func (d *wazeroPDFDoc) PageCount() int {
+	return d.doc.PageCount()
+}
+
+func (d *wazeroPDFDoc) RenderPagePNG(ctx context.Context, pageIdx int, maxDim int) (pdfRenderedPage, error) {
+	rp, err := d.doc.RenderPagePNG(ctx, pageIdx, maxDim)
+	if err != nil {
+		return pdfRenderedPage{}, err
+	}
+	return pdfRenderedPage{
+		PageIndex: rp.PageIndex,
+		Width:     rp.Width,
+		Height:    rp.Height,
+		PNG:       rp.PNG,
+	}, nil
+}
+
+func (d *wazeroPDFDoc) ExtractPageImages(ctx context.Context, pageIdx int, minDim int) ([]pdfExtractedImage, error) {
+	imgs, err := d.doc.ExtractPageImages(ctx, pageIdx, minDim)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]pdfExtractedImage, 0, len(imgs))
+	for _, img := range imgs {
+		out = append(out, pdfExtractedImage{
+			PageIndex: img.PageIndex,
+			Index:     img.Index,
+			Width:     img.Width,
+			Height:    img.Height,
+			SHA256:    img.SHA256,
+			PNG:       img.PNG,
+		})
+	}
+	return out, nil
+}
+
+func (d *wazeroPDFDoc) ExtractPageText(ctx context.Context, pageIdx int) (string, error) {
+	return d.doc.ExtractPageText(ctx, pageIdx)
+}
+
+func (d *wazeroPDFDoc) Close(ctx context.Context) error {
+	return d.doc.Close(ctx)
+}
+
+// wazeroPDFBackend adapts packages/pdf.Engine to pdfEngineBackend with lazy
+// initialization and clean shutdown. Compilation cache is stored separately
+// from pdf_tmp (e.g. <rootDir>/cache/wazero-pdf) so pdf_tmp GC never touches it.
+type wazeroPDFBackend struct {
+	cacheDir string
+
+	mu     sync.Mutex
+	closed bool
+	engine *pdf.Engine
+}
+
+func newWazeroPDFBackend(cacheDir string) *wazeroPDFBackend {
+	return &wazeroPDFBackend{cacheDir: cacheDir}
+}
+
+func (b *wazeroPDFBackend) ensureEngine() (*pdf.Engine, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, errors.New("pdf engine is closed")
+	}
+	if b.engine != nil {
+		return b.engine, nil
+	}
+	eng, err := pdf.NewEngine(pdf.EngineOptions{CacheDir: b.cacheDir})
+	if err != nil && b.cacheDir != "" {
+		// Fall back to in-memory compilation cache if cacheDir is unwritable.
+		eng, err = pdf.NewEngine(pdf.EngineOptions{})
+	}
+	if err != nil {
+		return nil, err
+	}
+	b.engine = eng
+	return eng, nil
+}
+
+func (b *wazeroPDFBackend) Open(ctx context.Context, data []byte, password string) (pdfDocBackend, error) {
+	eng, err := b.ensureEngine()
+	if err != nil {
+		return nil, err
+	}
+	doc, err := eng.Open(ctx, data, password)
+	if err != nil {
+		return nil, err
+	}
+	return &wazeroPDFDoc{doc: doc}, nil
+}
+
+func (b *wazeroPDFBackend) Close(ctx context.Context) error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.closed = true
+	eng := b.engine
+	b.engine = nil
+	b.mu.Unlock()
+	if eng != nil {
+		return eng.Close(ctx)
+	}
+	return nil
 }
 
 // PDFIngestCallOpts supplies the caller's model configuration and hooks for
@@ -240,6 +356,42 @@ func (s *pdfIngestService) CacheRoot() string {
 
 func (s *pdfIngestService) TmpRoot() string {
 	return filepath.Join(s.rootDir, "pdf_tmp")
+}
+
+// Close cancels active PDF ingestion flights and shuts down the PDF engine backend.
+func (s *pdfIngestService) Close(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	flights := make([]*pdfFlight, 0, len(s.flights))
+	for _, f := range s.flights {
+		flights = append(flights, f)
+	}
+	s.mu.Unlock()
+
+	for _, f := range flights {
+		f.mu.Lock()
+		f.cancelled = true
+		cancel := f.flightCancel
+		f.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+	for _, f := range flights {
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+		}
+	}
+	if closer, ok := s.engine.(interface{ Close(context.Context) error }); ok {
+		return closer.Close(ctx)
+	}
+	return nil
 }
 
 // ActiveHashes returns a snapshot of SHA-256 keys currently in flight so

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -31,6 +33,7 @@ type root struct {
 	projects   *projectsActor
 	plugins    *pluginsActor
 	mcpSup     *mcpSupervisor
+	pdfIngest  *pdfIngestService
 	server     *wsServer
 	admin      *sessionAdmin
 	maint      *maintenanceWorker
@@ -75,6 +78,14 @@ func (r *root) stopMaintenance() {
 	}
 }
 
+func (r *root) closePDFIngest() {
+	if r != nil && r.pdfIngest != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = r.pdfIngest.Close(ctx)
+		cancel()
+	}
+}
+
 // bootActors starts the infra and session actors (called by main after pairing/config).
 func (r *root) bootActors() {
 	r.cfg.configDir = r.configPathDir()
@@ -88,11 +99,13 @@ func (r *root) bootActors() {
 	r.projects = newProjectsActor(r.dataDir)
 	r.mcpSup = newMCPSupervisor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg, r.bgSup.ActiveControlPorts)
 	r.plugins = newPluginsActor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg)
+	r.pdfIngest = newPDFIngestService(r.rootDir(), newWazeroPDFBackend(filepath.Join(r.rootDir(), "cache", "wazero-pdf")))
 	r.sessionSup = newSessionSupervisor(r.dataDir, &r.cfg, r.ws, r.bgSup)
 	r.subagents = newSubagentSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
 	r.swarms = newSwarmSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
 	r.sessionSup.plugins = r.plugins
 	r.sessionSup.mcpSup = r.mcpSup
+	r.sessionSup.pdfIngest = r.pdfIngest
 	r.sessionSup.subagents = r.subagents
 	r.sessionSup.swarms = r.swarms
 
@@ -187,7 +200,7 @@ func (r *root) bootActors() {
 		go child.run(&r.wg)
 	}
 
-	r.maint = startMaintenanceWorker(r.rootDir(), r.dataDir, r.sessionSup, r.sessionSup.searchRef())
+	r.maint = startMaintenanceWorker(r.rootDir(), r.dataDir, r.sessionSup, r.sessionSup.searchRef(), r.pdfIngest)
 }
 
 func defaultConfig() *DaemonConfig {

@@ -107,6 +107,7 @@ type workerEnv struct {
 	swarms    *swarmSupervisor
 	plugins   *pluginsActor
 	mcpSup    *mcpSupervisor
+	pdfIngest *pdfIngestService
 	rootDir   string
 	hostID    func() string
 	brainDir  func(sessionID string) string
@@ -171,7 +172,7 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 	cfgRef, store := act.cfgRef(), act.store
 	env := workerEnv{
 		cfg: cfgRef, store: store, emit: emitFn, inbox: inbox,
-		actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup,
+		actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup, pdfIngest: act.pdfIngest,
 		rootDir:  rootDir,
 		done:     done,
 		hostID:   func() string { return cfgRef.load().HostID },
@@ -295,11 +296,14 @@ type turnBridge struct {
 	brainDir         string
 	swarmScratchDir  string
 	mcpCacheDir      string
+	pdfCacheDir      string
 	mcpPromptSection string
 	exploreTool      *tools.ExploreTool
 	agent           *core.Agent
 	client          provider.Client
+	modelMu         sync.RWMutex
 	modelInfo       provider.Model
+	eventMu         sync.Mutex
 	reg             core.Registry
 	tfc             *turnFileChanges
 	live            *liveTracker
@@ -340,12 +344,15 @@ func (w *turnBridge) run() error {
 		return fmt.Errorf("workspace unavailable")
 	}
 	apiBase := gatewayAPIBase(cfg.GatewayURL)
-	w.modelInfo = gatewayModel(w.ctx, cfg.GatewayURL, cfg.DaemonToken, w.snap.model)
+	initialModel := gatewayModel(w.ctx, cfg.GatewayURL, cfg.DaemonToken, w.snap.model)
 	if effort := canonicalReasoning(w.snap.options.Effort); effort != "" && effort != "none" {
-		w.modelInfo.Reasoning = true
+		initialModel.Reasoning = true
 	}
-	w.client = w.wrapClient(provider.NewGatewayAnthropic(cfg.APIKey, apiBase, w.modelInfo))
-	w.modelToUse = w.modelInfo.ID
+	w.modelMu.Lock()
+	w.modelInfo = initialModel
+	w.modelToUse = initialModel.ID
+	w.modelMu.Unlock()
+	w.client = w.wrapClient(provider.NewGatewayAnthropic(cfg.APIKey, apiBase, initialModel))
 
 	sb := tools.NewSandbox(w.sessionCWD)
 	w.sandbox = sb
@@ -357,11 +364,22 @@ func (w *turnBridge) run() error {
 		sb.AllowExtra(brainDir)
 	}
 	// Grant strictly READ-ONLY jail access to <root>/mcp/ for lazy MCP tool
-	// schema files — NEVER AllowExtra (which grants read-write).
+	// schema files and <root>/pdf_cache/ for ingested PDF Markdown/visuals —
+	// NEVER AllowExtra (which grants read-write).
 	if w.env.rootDir != "" {
 		mcpDir := filepath.Join(w.env.rootDir, "mcp")
 		w.mcpCacheDir = mcpDir
 		sb.AllowReadOnlyExtra(mcpDir)
+
+		pdfCacheDir := filepath.Join(w.env.rootDir, "pdf_cache")
+		_ = os.MkdirAll(pdfCacheDir, 0o700)
+		w.pdfCacheDir = pdfCacheDir
+		sb.AllowReadOnlyExtra(pdfCacheDir)
+	} else if w.env.pdfIngest != nil && w.env.pdfIngest.CacheRoot() != "" {
+		pdfCacheDir := w.env.pdfIngest.CacheRoot()
+		_ = os.MkdirAll(pdfCacheDir, 0o700)
+		w.pdfCacheDir = pdfCacheDir
+		sb.AllowReadOnlyExtra(pdfCacheDir)
 	}
 	// Refresh workspace .indirect/ customizations and wake any lazy-connect
 	// trusted workspace MCP servers before resolving tools and system prompt.
@@ -402,8 +420,12 @@ func (w *turnBridge) run() error {
 	if canonicalSessionMode(w.snap.options.Mode) == "agentic" {
 		fetchBrainDir = brainDir
 	}
+	var pdfIngestFn tools.PDFIngestFunc
+	if w.env.pdfIngest != nil {
+		pdfIngestFn = w.ingestPDF
+	}
 	baseTools := []core.Tool{
-		&tools.ReadTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, Convert: w.requestConvert},
+		&tools.ReadTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, PDFIngest: pdfIngestFn, Convert: w.requestConvert},
 		&tools.WriteTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, CompactedFileAdvisory: w.compactedFileAdvisory},
 		&tools.EditTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, CompactedFileAdvisory: w.compactedFileAdvisory},
 		&tools.BashTool{CWD: w.sessionCWD, Sandbox: sb, Slow: w.slowHook(), LogDir: brainDir, BrainDir: brainDir, Starter: runnerStart},
@@ -446,6 +468,7 @@ func (w *turnBridge) run() error {
 		AutoCompactThreshold: w.cfg.Settings.AutoCompactThreshold,
 		SessionID:            w.env.actorID,
 		SessionHistory:       sessionHistoryTool,
+		PDFIngest:            pdfIngestFn,
 		OnUsage:              w.onSubagentUsage,
 		BeforeSubTool:        w.checkExploreSubTool,
 	}
@@ -765,20 +788,24 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	case <-workerDone:
 		return context.Canceled
 	}
-	if rf.model != "" && rf.model != w.modelInfo.ID {
-		w.modelInfo = gatewayModel(requestCtx, w.cfg.GatewayURL, w.cfg.DaemonToken, rf.model)
+	curInfo, _ := w.curModel()
+	if rf.model != "" && rf.model != curInfo.ID {
+		curInfo = gatewayModel(requestCtx, w.cfg.GatewayURL, w.cfg.DaemonToken, rf.model)
 	}
-	requestModel := w.modelInfo
+	requestModel := curInfo
 	if rf.options.Effort != "none" {
 		requestModel.Reasoning = true
 	}
+	w.modelMu.Lock()
+	w.modelInfo = curInfo
+	w.modelToUse = curInfo.ID
+	w.modelMu.Unlock()
 	if strings.TrimSpace(w.cfg.GatewayURL) != "" || w.client == nil {
 		apiBase := gatewayAPIBase(w.cfg.GatewayURL)
 		w.client = w.wrapClient(provider.NewGatewayAnthropic(w.cfg.APIKey, apiBase, requestModel))
 	}
-	w.modelToUse = w.modelInfo.ID
-	w.agent.Client, w.agent.Model, w.agent.Reasoning = w.client, w.modelToUse, rf.options.Effort
-	w.agent.MaxTokens = maxOutputTokens(w.modelInfo)
+	w.agent.Client, w.agent.Model, w.agent.Reasoning = w.client, curInfo.ID, rf.options.Effort
+	w.agent.MaxTokens = maxOutputTokens(curInfo)
 	var liveCfg *DaemonConfig
 	if w.env.cfg != nil {
 		liveCfg = w.env.cfg.load()
@@ -988,7 +1015,10 @@ func (w *turnBridge) applySandboxSkillPolicy() {
 		w.skillEff.ToolDecision("search_web") == skills.PolicyDeny
 	if readDenied || netDenied {
 		var perms tools.PermissionSet
-		brainDir := w.env.brainDir(w.env.actorID)
+		brainDir := w.brainDir
+		if w.env.brainDir != nil {
+			brainDir = w.env.brainDir(w.env.actorID)
+		}
 		if !readDenied {
 			if w.sessionCWD != "" {
 				perms.FS.Read = append(perms.FS.Read, w.sessionCWD)
@@ -998,6 +1028,12 @@ func (w *turnBridge) applySandboxSkillPolicy() {
 			}
 			if w.swarmScratchDir != "" {
 				perms.FS.Read = append(perms.FS.Read, w.swarmScratchDir)
+			}
+			if w.mcpCacheDir != "" {
+				perms.FS.Read = append(perms.FS.Read, w.mcpCacheDir)
+			}
+			if w.pdfCacheDir != "" {
+				perms.FS.Read = append(perms.FS.Read, w.pdfCacheDir)
 			}
 		}
 		if !ro {
@@ -1828,6 +1864,8 @@ func (w *turnBridge) autoCompact(cctx context.Context, esink func(core.AgentEven
 // ---- event streaming ----
 
 func (w *turnBridge) handleEvent(ev core.AgentEvent) {
+	w.eventMu.Lock()
+	defer w.eventMu.Unlock()
 	if w.live != nil {
 		w.live.track(ev)
 		// V2-004: ship the compact live overlay to the actor when it changes
@@ -1889,7 +1927,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		} else {
 			wait := tuneWaitTool
 			tname := w.toolNames[e.ID]
-			if tname == "explore" {
+			if tname == "explore" || tname == "read" {
 				wait = max(wait, tuneWaitProvider)
 			}
 			if tname == "await_subagents" {
@@ -1979,7 +2017,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 			// the detach deadline, not just the tool poll interval.
 			wait = max(wait, tools.AutoBackgroundAfter+2*tuneWatchEvery)
 		}
-		if e.Name == "explore" {
+		if e.Name == "explore" || e.Name == "read" {
 			wait = max(wait, tuneWaitProvider)
 		}
 		if e.Name == "await_subagents" {
@@ -2000,7 +2038,8 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		var ctxUsage *SessionContext
 		func() {
 			defer func() { _ = recover() }()
-			if counted := estimateContext(w.agent, w.modelInfo); counted != nil {
+			curModelInfo, _ := w.curModel()
+			if counted := estimateContext(w.agent, curModelInfo); counted != nil {
 				ctxUsage = counted
 			}
 		}()
@@ -2149,6 +2188,32 @@ func buildTurnPrompt(attachments []AttachmentRef, promptText string, attachmentI
 // built from disk + WAL replay, agent.Continue picks up the pending loop.
 func runResumeWorker(env workerEnv, ctx context.Context, snap *workerSnapshot) {
 	runTurnWorker(ctx, env, *snap)
+}
+
+func (w *turnBridge) curModel() (provider.Model, string) {
+	w.modelMu.RLock()
+	defer w.modelMu.RUnlock()
+	m := w.modelInfo
+	id := w.modelToUse
+	if id == "" {
+		id = m.ID
+	}
+	return m, id
+}
+
+func (w *turnBridge) ingestPDF(ctx context.Context, absPath string, progress func(string)) (tools.PDFIngestResult, error) {
+	if w.env.pdfIngest == nil {
+		return tools.PDFIngestResult{}, fmt.Errorf("pdf ingestion service unavailable")
+	}
+	modelInfo, modelID := w.curModel()
+	return w.env.pdfIngest.Ingest(ctx, absPath, PDFIngestCallOpts{
+		Client:    w.newSubagentClient(modelInfo),
+		Model:     modelInfo,
+		ModelID:   modelID,
+		SessionID: w.env.actorID,
+		OnUsage:   w.onSubagentUsage,
+		Progress:  progress,
+	})
 }
 
 func (w *turnBridge) newSubagentClient(model provider.Model) provider.Client {
