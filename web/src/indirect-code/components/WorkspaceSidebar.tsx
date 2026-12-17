@@ -4,7 +4,7 @@ import { Icon as Iconify } from "../../components/icon";
 import { SegmentedControl } from "../../ds/components/segmented";
 import { press } from "../../ds/motion/press";
 import { copyWithToast, Kbd } from "../../ui";
-import { PluginsCtx, useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { PluginsCtx, SubagentsCtx, useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
 import { SessionRow, type SessionRowCtx } from "./SessionSidebar";
 import { FloatMenu } from "./FloatMenu";
 import { HostCard } from "./HostCard";
@@ -49,6 +49,7 @@ export function WorkspaceSidebar() {
   const m = useModal();
   const ui = useUI();
   const plugins = useContext(PluginsCtx);
+  const subagents = useContext(SubagentsCtx);
   const [narrowViewport, setNarrowViewport] = createSignal(
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? Boolean(window.matchMedia("(max-width: 767.98px)")?.matches)
@@ -128,6 +129,17 @@ export function WorkspaceSidebar() {
     cancelTurnForSession: t.cancelTurnForSession,
     isSessionUnread: (sess) => Boolean(s.isSessionUnread?.(sess)),
     sessionAttentionLabel: (sess) => s.sessionAttentionLabel?.(sess) ?? "Unread update",
+    liveSubagentCount: subagents
+      ? (sess) => {
+          if (sess.id !== s.activeSessionId()) return undefined;
+          const list = subagents.subagentsOf(sess.id);
+          if (list.length === 0 && subagents.needsYouCount(sess.id) === 0) return undefined;
+          return {
+            running: subagents.runningCount(sess.id),
+            needsYou: subagents.needsYouCount(sess.id),
+          };
+        }
+      : undefined,
     openContextMenu: openSessionMenu,
     contextMenuSessionId: () => sessionMenu()?.sessionId ?? null,
     registerLongPressCancel: (cancel) => {

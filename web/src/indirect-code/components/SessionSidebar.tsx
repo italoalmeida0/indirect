@@ -78,6 +78,7 @@ export interface SessionRowCtx {
   isSessionUnread?: (session: SessionSummary) => boolean;
   sessionAttentionLabel?: (session: SessionSummary) => string;
   sessionAttentionKind?: (session: SessionSummary) => string | undefined;
+  liveSubagentCount?: (session: SessionSummary) => { running: number; needsYou: number } | undefined;
   openContextMenu?: (session: SessionSummary, anchor: HTMLElement) => void;
   contextMenuSessionId?: () => string | null;
   registerLongPressCancel?: (cancel: () => void) => void;
@@ -96,8 +97,9 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   const isTalk = () => (s.options?.mode || "").toLowerCase() === "talk";
   const isRunning = () =>
     s.status === "running" || (s.id === ctx.activeSessionId() && ctx.sessionStatus() === "running");
-  const subagentRunningCount = () => s.subagentCount?.running ?? 0;
-  const subagentNeedsYou = () => (s.subagentCount?.needsYou ?? 0) > 0;
+  const liveSubagent = () => ctx.liveSubagentCount?.(s);
+  const subagentRunningCount = () => liveSubagent()?.running ?? s.subagentCount?.running ?? 0;
+  const subagentNeedsYou = () => (liveSubagent()?.needsYou ?? s.subagentCount?.needsYou ?? 0) > 0;
   const swarmSummary = () => s.swarmSummary;
   const hasSwarmRollup = () =>
     Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
@@ -323,7 +325,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
                 class={`inline-flex items-center gap-0.5 rounded-inner border px-1 py-px text-2xs tabular-nums shrink-0 ${
                   subagentNeedsYou()
                     ? "border-border-strong bg-surface-subtle text-warning"
-                    : "border-border-subtle bg-surface-subtle text-fg-muted"
+                    : "border-border-subtle bg-surface-subtle text-accent"
                 }`}
               >
                 <Iconify icon="lucide:git-fork" size={10} class="shrink-0" />

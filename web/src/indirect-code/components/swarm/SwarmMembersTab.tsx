@@ -144,18 +144,11 @@ function MemberRow(props: {
       {/* Top row: identity + run state + actions */}
       <div class="flex items-center gap-2 flex-wrap min-w-0">
         <div class="flex items-center gap-1.5 min-w-0 flex-1">
-          <Show
-            when={statusMeta().effectiveState === "working"}
-            fallback={
-              <span
-                class="h-2 w-2 rounded-full shrink-0"
-                style={{ background: `var(${toneVar()})` }}
-                aria-hidden="true"
-              />
-            }
-          >
-            <NeuralMatrixLoader size={11} class="text-accent shrink-0" />
-          </Show>
+          <span
+            class="h-2 w-2 rounded-full shrink-0"
+            style={{ background: `var(${toneVar()})` }}
+            aria-hidden="true"
+          />
           <span class="text-xs font-medium text-fg truncate">{props.member.name}</span>
           <Show when={props.member.role === "coordinator"}>
             <Badge tone="accent" size="sm">Coordinator</Badge>
@@ -184,7 +177,10 @@ function MemberRow(props: {
           data-member-status-badge={props.member.name}
           class={`inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-2xs font-medium shrink-0 ${statusMeta().toneClass}`}
         >
-          <Show when={statusMeta().effectiveState !== "working"}>
+          <Show
+            when={statusMeta().effectiveState !== "working"}
+            fallback={<NeuralMatrixLoader size={10} class="shrink-0" />}
+          >
             <Iconify icon={statusMeta().icon} size={11} class="shrink-0" />
           </Show>
           <span>{statusMeta().label}</span>

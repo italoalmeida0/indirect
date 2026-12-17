@@ -708,10 +708,10 @@ export function ChildTranscriptInspector(props: { parentBreadcrumb?: string }) {
             disabled={!steerText().trim() || steering() || (host ? !host.wsOpen() : false)}
             data-rc-tip="Send follow-up to subagent"
             aria-label="Send message to subagent"
-            class="ui-button ui-button-primary ui-button-xs h-8 px-2.5 inline-flex items-center gap-1.5 shrink-0"
+            class="rc-child-steer-send h-8 px-2.5 rounded-lg border border-transparent bg-fg text-background hover:opacity-90 active:opacity-80 disabled:border-border disabled:bg-surface-muted disabled:text-fg-muted disabled:opacity-100 disabled:cursor-not-allowed inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer shrink-0"
           >
             <Iconify icon="lucide:send" size={12} class="shrink-0" />
-            <span class="ui-button-label">Send</span>
+            <span>Send</span>
           </button>
         </form>
       </div>
