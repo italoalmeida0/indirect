@@ -42,7 +42,7 @@ export interface NavProjectionState {
   renamingId: string | null;
   editingMsgIdx: number | null;
   editingQueueId: string | null;
-  childInspectorOpen?: boolean;
+  childSessionOpen?: boolean;
   swarmPaneOpen?: boolean;
   swarmInspectorOpen?: boolean;
   swarmLightboxOpen?: boolean;
@@ -93,7 +93,7 @@ export interface NavLayerActions {
   cancelRename: () => void;
   cancelEditMsg: () => void;
   cancelEditQueue: () => void;
-  closeChildInspector?: () => void;
+  returnToParentSession?: () => void;
   closeSwarmPane?: () => void;
   closeSwarmInspector?: () => void;
   closeSwarmLightbox?: () => void;
@@ -208,6 +208,14 @@ export function projectNavLayers(
     });
   }
 
+  // 1b. Full-screen child/worker session view (Back returns to parent conversation).
+  if (state.childSessionOpen && actions.returnToParentSession) {
+    stack.push({
+      key: "child-session",
+      pop: () => actions.returnToParentSession!(),
+    });
+  }
+
   // 2. Full-pane Conversation History or Plugins view.
   if (state.historyView) {
     stack.push({
@@ -271,11 +279,6 @@ export function projectNavLayers(
         pop: () => actions.closeSwarmInspector!(),
       });
     }
-  } else if (state.childInspectorOpen && actions.closeChildInspector) {
-    stack.push({
-      key: "child-inspector",
-      pop: () => actions.closeChildInspector!(),
-    });
   }
   if (state.swarmLightboxOpen && actions.closeSwarmLightbox) {
     stack.push({

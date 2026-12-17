@@ -920,8 +920,8 @@ export function SwarmGraphTab() {
                           onClick={() => swarm.inspectMember(node().name)}
                           class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
                         >
-                          <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
-                          <span class="ui-button-label">Inspect</span>
+                          <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                          <span class="ui-button-label">Preview</span>
                         </button>
                       </Show>
                     </div>
@@ -976,7 +976,7 @@ export function SwarmGraphTab() {
                       <button
                         type="button"
                         ref={press}
-                        data-rc-tip={`Inspect ${w.name}`}
+                        data-rc-tip={`Preview ${w.name}`}
                         onClick={() => swarm.inspectMember(w.name)}
                         class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                       >

@@ -3,7 +3,7 @@ import { Icon as Iconify } from "../../../components/icon";
 import { Badge } from "../../../ds/components/controls";
 import { ConfirmButton } from "../../../ds/components/overlay";
 import { press } from "../../../ds/motion/press";
-import { ComposerCtx, HostCtx, SwarmCtx, UICtx } from "../../ctx";
+import { ComposerCtx, HostCtx, SessionCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { SwarmMember } from "../../types";
 import {
   authorToneVar,
@@ -79,6 +79,7 @@ function MemberRow(props: {
   const swarm = useContext(SwarmCtx);
   const composer = useContext(ComposerCtx);
   const host = useContext(HostCtx);
+  const session = useContext(SessionCtx);
   const ui = useContext(UICtx);
 
   const [modelFilter, setModelFilter] = createSignal("");
@@ -323,21 +324,35 @@ function MemberRow(props: {
           </FloatMenu>
         </div>
 
-        {/* Inspect + inline 2-step ConfirmButton Kill */}
+        {/* Preview + Open full session + inline 2-step ConfirmButton Kill */}
         <div class="flex items-center gap-1.5 shrink-0 ml-auto">
           <Show when={canInspect()}>
             <button
               type="button"
               ref={press}
-              data-swarm-member-inspect={props.member.name}
-              data-rc-tip={`Inspect ${props.member.name} transcript`}
-              aria-label={`Inspect ${props.member.name}`}
+              data-member-preview={props.member.name}
+              data-rc-tip={`Preview ${props.member.name} transcript`}
+              aria-label={`Preview ${props.member.name}`}
               onClick={() => swarm?.inspectMember(props.member.name)}
               class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
             >
-              <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
-              <span class="ui-button-label">Inspect</span>
+              <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+              <span class="ui-button-label">Preview</span>
             </button>
+            <Show when={session?.openChildSession}>
+              <button
+                type="button"
+                ref={press}
+                data-member-open={props.member.name}
+                data-rc-tip={`Open ${props.member.name} in full screen`}
+                aria-label={`Open ${props.member.name}`}
+                onClick={() => session!.openChildSession!(props.member.conversationId)}
+                class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+              >
+                <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                <span class="ui-button-label">Open</span>
+              </button>
+            </Show>
           </Show>
           <Show when={canKill()}>
             <ConfirmButton

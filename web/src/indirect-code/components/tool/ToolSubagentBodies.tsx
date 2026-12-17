@@ -92,8 +92,6 @@ export function ToolSubagentBodies(props: ToolPartProps) {
       <Show when={props.m.name() === "invoke_subagent" && invokeView()}>
         {(view) => {
           const isActive = () => view().status === "running" || view().status === "waiting";
-          const isInspecting = () =>
-            Boolean(view().sessionId && props.ctx.inspectedSubagentId?.() === view().sessionId);
           const wsMeta = () => workspaceBadgeMeta(view().workspaceMode);
           const statusMeta = () => subagentStatusMeta(view().status);
           const formattedModel = () =>
@@ -105,7 +103,6 @@ export function ToolSubagentBodies(props: ToolPartProps) {
               data-tool-subagent="invoke"
               data-subagent-id={view().sessionId || undefined}
               data-subagent-status={view().status}
-              data-subagent-inspecting={isInspecting() ? "true" : undefined}
               class="rc-subagent-card overflow-visible min-w-0 max-w-full"
             >
               <div class="rc-subagent-card-header bg-surface-subtle border-b border-border-subtle px-3 py-2 flex items-center gap-1.5 flex-wrap min-w-0">
@@ -250,18 +247,15 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                       <button
                         type="button"
                         ref={press}
+                        data-subagent-open={view().sessionId}
                         data-subagent-inspect={view().sessionId}
-                        data-subagent-inspect-active={isInspecting() ? "true" : undefined}
-                        aria-pressed={isInspecting()}
-                        data-rc-tip={isInspecting() ? "Currently inspecting transcript" : "Inspect subagent transcript"}
-                        aria-label={isInspecting() ? `Inspecting ${view().role}` : `Inspect ${view().role}`}
+                        data-rc-tip="Open subagent session"
+                        aria-label={`Open ${view().role}`}
                         onClick={() => props.ctx.inspectSubagent?.(view().sessionId)}
-                        class={`ui-button ui-button-xs inline-flex items-center gap-1.5 ${
-                          isInspecting() ? "rc-subagent-inspect-active" : "ui-button-secondary"
-                        }`}
+                        class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
                       >
-                        <Iconify icon="lucide:panel-right-open" size={12} class="shrink-0" />
-                        <span class="ui-button-label">{isInspecting() ? "Inspecting" : "Inspect"}</span>
+                        <Iconify icon="lucide:arrow-up-right" size={12} class="shrink-0" />
+                        <span class="ui-button-label">Open</span>
                       </button>
                     </Show>
                   </div>
@@ -273,10 +267,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
       </Show>
 
       <Show when={props.m.name() === "send_message" && sendView()}>
-        {(view) => {
-          const isInspecting = () =>
-            Boolean(view().sessionId && props.ctx.inspectedSubagentId?.() === view().sessionId);
-          return (
+        {(view) => (
           <div
             data-tool-subagent="send-message"
             data-subagent-id={view().sessionId || undefined}
@@ -296,17 +287,15 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                 <button
                   type="button"
                   ref={press}
+                  data-subagent-open={view().sessionId}
                   data-subagent-inspect={view().sessionId}
-                  aria-pressed={isInspecting()}
-                  data-rc-tip={isInspecting() ? "Currently inspecting transcript" : "Inspect subagent transcript"}
-                  aria-label={isInspecting() ? `Inspecting ${view().role}` : `Inspect ${view().role}`}
+                  data-rc-tip="Open subagent session"
+                  aria-label={`Open ${view().role}`}
                   onClick={() => props.ctx.inspectSubagent?.(view().sessionId)}
-                  class={`ui-button ui-button-xs inline-flex items-center gap-1.5 shrink-0 ${
-                    isInspecting() ? "rc-subagent-inspect-active" : "ui-button-secondary"
-                  }`}
+                  class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5 shrink-0"
                 >
-                  <Iconify icon="lucide:panel-right-open" size={12} class="shrink-0" />
-                  <span class="ui-button-label">{isInspecting() ? "Inspecting" : "Inspect"}</span>
+                  <Iconify icon="lucide:arrow-up-right" size={12} class="shrink-0" />
+                  <span class="ui-button-label">Open</span>
                 </button>
               </Show>
             </div>
@@ -326,8 +315,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
               </div>
             </Show>
           </div>
-          );
-        }}
+        )}
       </Show>
 
       <Show when={props.m.name() === "await_subagents" && awaitView()}>
@@ -355,7 +343,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                       ref={press}
                       disabled={!props.ctx.inspectSubagent}
                       onClick={() => props.ctx.inspectSubagent?.(sub.sessionId)}
-                      data-rc-tip={`Inspect ${sub.role}`}
+                      data-rc-tip={`Open ${sub.role}`}
                       class="inline-flex items-center gap-1.5 rounded-inner border border-border bg-surface-subtle px-2 py-0.5 text-2xs text-fg hover:bg-surface-muted transition-colors cursor-pointer disabled:cursor-default"
                     >
                       <SubagentStatusGlyph status={sub.status} size={11} />
@@ -415,11 +403,11 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                           type="button"
                           ref={press}
                           onClick={() => props.ctx.inspectSubagent?.(sub.sessionId)}
-                          data-rc-tip={`Inspect ${sub.role}`}
-                          aria-label={`Inspect ${sub.role}`}
+                          data-rc-tip={`Open ${sub.role}`}
+                          aria-label={`Open ${sub.role}`}
                           class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
                         >
-                          <Iconify icon="lucide:panel-right-open" size={12} />
+                          <Iconify icon="lucide:arrow-up-right" size={12} />
                         </button>
                       </Show>
                     </div>

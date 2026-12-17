@@ -42,6 +42,14 @@ export interface SessionCtxValue extends Projects {
   activeSession: () => SessionSummary | null;
   currentProject: () => Project | null | undefined;
   activeSessionId: () => string;
+  isChildView?: () => boolean;
+  rootSessionId?: () => string;
+  parentSession?: () => SessionSummary | null;
+  openChildSession?: (
+    childSessionId: string,
+    opts?: { parentSessionId?: string; closeSwarmPane?: boolean },
+  ) => void;
+  returnToParentSession?: () => void;
   draftMode: () => boolean;
   creatingSession: () => boolean;
   selectSession: (id: string, messageIdx?: number) => void;

@@ -381,7 +381,7 @@
     min-width: 30px;
   }
 
-  .rc-swarm-pane-inner :is(input[type="text"], input[type="search"], input[type="number"], select, [data-swarm-steer-submit]) {
+  .rc-swarm-pane-inner :is(input[type="text"], input[type="search"], input[type="number"], select) {
     min-height: 44px;
   }
 

@@ -109,7 +109,7 @@ export function WorkspaceSidebar() {
   const rowCtx = (): SessionRowCtx => ({
     isMobile: ui.isMobile,
     isOverlay: overlaySidebar,
-    activeSessionId: s.activeSessionId,
+    activeSessionId: () => s.rootSessionId?.() || s.activeSessionId(),
     selectedSessions: s.selectedSessions,
     selectionMode: s.selectionMode,
     renamingId: s.renamingId,
@@ -118,20 +118,27 @@ export function WorkspaceSidebar() {
     setRenamingId: s.setRenamingId,
     submitRename: s.submitRename,
     toggleSessionSelect: s.toggleSessionSelect,
-    selectSession: s.selectSession,
+    selectSession: (id) => {
+      if (s.isChildView?.() && id === (s.rootSessionId?.() || "")) {
+        s.returnToParentSession?.();
+        return;
+      }
+      s.selectSession(id);
+    },
     setHistoryView: ui.setHistoryView,
     setPluginsView: ui.setPluginsView,
     closeSidebarOnMobile: ui.closeSidebarOnMobile,
     togglePin: s.togglePin,
     deleteSession: (id, e) => void s.deleteSession(id, e),
-    sessionStatus: t.sessionStatus,
-    turnActivity: t.turnActivity,
+    sessionStatus: () => (s.isChildView?.() ? (s.parentSession?.()?.status ?? "idle") : t.sessionStatus()),
+    turnActivity: () => (s.isChildView?.() ? null : t.turnActivity()),
     cancelTurnForSession: t.cancelTurnForSession,
     isSessionUnread: (sess) => Boolean(s.isSessionUnread?.(sess)),
     sessionAttentionLabel: (sess) => s.sessionAttentionLabel?.(sess) ?? "Unread update",
     liveSubagentCount: subagents
       ? (sess) => {
-          if (sess.id !== s.activeSessionId()) return undefined;
+          const rootSid = s.rootSessionId?.() || s.activeSessionId();
+          if (sess.id !== rootSid) return undefined;
           const list = subagents.subagentsOf(sess.id);
           if (list.length === 0 && subagents.needsYouCount(sess.id) === 0) return undefined;
           return {
@@ -494,7 +501,7 @@ export function WorkspaceSidebar() {
                   list().some(
                     (sess) =>
                       sess.status === "running" ||
-                      (sess.id === s.activeSessionId() && t.sessionStatus() === "running"),
+                      (!s.isChildView?.() && sess.id === s.activeSessionId() && t.sessionStatus() === "running"),
                   );
                 return (
                   <div data-project-id={p.id}>

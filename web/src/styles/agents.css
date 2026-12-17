@@ -1,162 +1,61 @@
-/* Native Multi-Agent Subagents & Child Transcript Inspector styles.
+/* Native Multi-Agent Subagents styles.
  * 100% semantic design tokens (zero raw hex, zero Tailwind color palettes,
  * max font-weight 500, zero uppercase utilities, 44px coarse touch targets). */
 
-.rc-agent-pane {
-  max-width: min(42.5rem, calc(100% - 26.25rem));
-  transition: border-color var(--duration-fast) var(--ease-standard);
-}
-
-.rc-agent-pane[data-resizing="true"] {
-  user-select: none;
-}
-
-/* Slim draggable left resize handle for the desktop docked split pane. */
-.rc-agent-resize-handle {
-  position: absolute;
-  inset-block: 0;
-  left: -4px;
-  width: 8px;
-  z-index: 5;
-  cursor: col-resize;
-  touch-action: none;
-}
-
-.rc-agent-resize-handle::after {
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  left: 3px;
-  width: 2px;
-  background: transparent;
-  transition: background-color var(--duration-fast) var(--ease-standard);
-}
-
-.rc-agent-resize-handle:hover::after,
-.rc-agent-pane[data-resizing="true"] .rc-agent-resize-handle::after {
-  background: color-mix(in oklab, var(--accent) 55%, transparent);
-}
-
-/* Subtle top-edge tonal definition matching inventory.css cards on dark & light themes. */
-.rc-agent-inspector-inner {
-  background: color-mix(in oklab, var(--surface-subtle) 88%, var(--background));
-}
-
-:root[data-theme="dark"] .rc-agent-inspector-inner {
-  background: var(--surface-subtle);
-}
-
-.rc-agent-steer {
-  padding-bottom: max(0.5rem, var(--sab, 0px));
-}
-
-/* Header Subagents Pill subtle hover & active elevation. */
+/* Header Subagents Pill subtle height alignment. */
 .rc-header-agent-pill {
   min-height: 1.625rem;
 }
 
-/* Active inspecting state on the subagent card currently open in ChildTranscriptInspector. */
-[data-tool-body="invoke_subagent"]:has([data-subagent-inspecting="true"]) {
-  border-color: color-mix(in oklab, var(--accent) 48%, var(--border));
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent) 18%, transparent);
-}
-
-.rc-subagent-card[data-subagent-inspecting="true"] > .rc-subagent-card-header {
-  background: color-mix(in oklab, var(--accent) 7%, var(--surface-subtle));
-}
-
-.rc-subagent-inspect-active {
-  border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
-  background: var(--accent-subtle);
-  color: var(--accent);
-}
-
-.rc-subagent-inspect-active:hover {
-  border-color: color-mix(in oklab, var(--accent) 65%, var(--border));
-  background: color-mix(in oklab, var(--accent) 16%, transparent);
-}
-
-/* Smooth edge fade masks on the horizontally scrollable sibling switcher strip. */
-.rc-agent-switcher-scroll[data-fade-right="true"]:not([data-fade-left="true"]) {
-  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
-  mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
-}
-
-.rc-agent-switcher-scroll[data-fade-left="true"]:not([data-fade-right="true"]) {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, black 22px, black 100%);
-  mask-image: linear-gradient(to right, transparent 0, black 22px, black 100%);
-}
-
-.rc-agent-switcher-scroll[data-fade-left="true"][data-fade-right="true"] {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, black 20px, black calc(100% - 28px), transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0, black 20px, black calc(100% - 28px), transparent 100%);
-}
-
 /* Subagent tool card inside transcript: keep ConfirmButton morph bounded inside card width. */
 .rc-subagent-card [data-confirm-phase="confirm"],
-.rc-agent-header [data-confirm-phase="confirm"] {
+.rc-child-header-actions [data-confirm-phase="confirm"] {
   max-width: 100%;
   flex-wrap: wrap;
   white-space: normal;
 }
 
-/* Quiet danger styling for inline Stop/Kill triggers inside cards & inspector header. */
-:is(.rc-subagent-card, .rc-agent-header, .rc-agent-inspector-inner) .ui-button-danger:not(:hover) {
+/* Quiet danger styling for inline Stop/Kill triggers inside cards & child header actions. */
+:is(.rc-subagent-card, .rc-child-header-actions) .ui-button-danger:not(:hover) {
   color: var(--text-secondary);
   border-color: var(--border);
   background: var(--surface);
 }
 
-/* Compact container query adjustments when docked pane is narrow (< 26rem). */
-@container (max-width: 26rem) {
-  .rc-agent-header {
-    padding-inline: 0.75rem;
-  }
-  .rc-agent-steer {
-    padding-inline: 0.75rem;
-  }
-}
-
 /* 44px touch targets on coarse-pointer mobile/tablet devices (compact header
  * pills & inline chips stay visually sleek while ::after preserves full 44px hit areas). */
 @media (pointer: coarse) {
-  .rc-agent-steer :is([data-child-steer-input], [data-child-steer-submit]),
   [data-approval-feedback] {
     min-height: 44px;
   }
 
-  .rc-header-agent-pill {
+  .rc-header-agent-pill,
+  [data-child-back-to-parent] {
     position: relative;
     min-height: 28px;
   }
 
-  .rc-header-agent-pill::after {
+  .rc-header-agent-pill::after,
+  [data-child-back-to-parent]::after {
     content: "";
     position: absolute;
     inset: -8px -6px;
   }
 
-  .rc-inspector .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab]),
-  .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab]),
   .rc-subagent-card :is(.ui-button, .ui-icon-button),
+  .rc-child-header-actions .ui-button,
   [data-action="approval-inspect"],
   [data-action="approval-toggle-note"] {
     position: relative;
     min-height: 30px;
   }
 
-  .rc-inspector .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab])::after,
-  .rc-agent-inspector-inner :is(.ui-icon-button, .ui-button, [data-subagent-tab])::after,
   .rc-subagent-card :is(.ui-button, .ui-icon-button)::after,
+  .rc-child-header-actions .ui-button::after,
   [data-action="approval-inspect"]::after,
   [data-action="approval-toggle-note"]::after {
     content: "";
     position: absolute;
     inset: -7px -4px;
-  }
-
-  .rc-inspector .rc-agent-inspector-inner .ui-icon-button,
-  .rc-agent-inspector-inner .ui-icon-button {
-    min-width: 30px;
   }
 }

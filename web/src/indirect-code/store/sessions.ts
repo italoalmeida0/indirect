@@ -17,7 +17,7 @@ import solidReactivityAdapter from "@signaldb/solid";
 import createIndexedDBAdapter from "@signaldb/indexeddb";
 import { SyncManager } from "@signaldb/sync";
 import type { DaemonCommand, DaemonMessage, PullCommand, PullWireMessage } from "../daemon-protocol";
-import type { SkillFileErrorEntry, SkillTemplateEntry, WorkspaceTrustState } from "../types";
+import type { SkillFileErrorEntry, SkillTemplateEntry, SubagentWorkspaceMode, WorkspaceTrustState } from "../types";
 import {
   normalizeAccessMode,
   normalizePermissionRules,
@@ -29,6 +29,10 @@ import {
 export type SessionAttentionKind = "approval" | "question" | "completed" | "error" | "cancelled" | "";
 
 export type SessionKind = "main" | "subagent" | "swarm_worker";
+
+export function isChildSessionKind(kind: unknown): boolean {
+  return kind === "subagent" || kind === "swarm_worker";
+}
 
 export interface SessionSubagentCount {
   running: number;
@@ -59,6 +63,24 @@ export interface RcSession {
   kind?: SessionKind;
   /** Parent session id for child/worker sessions (defensively filtered out of main list). */
   parentSessionId?: string;
+  /** Root user conversation id for nested child/worker sessions. */
+  rootSessionId?: string;
+  /** Owning swarm id when this session is a swarm worker. */
+  swarmId?: string;
+  /** Display name / role label of a child subagent or swarm worker. */
+  agentName?: string;
+  /** Agent role / template ("explore", "general", "worker", "monitor", ...). */
+  agentRole?: string;
+  /** Internal profile skill pinned to this child/worker session. */
+  agentProfile?: string;
+  /** Isolated workspace mode for a child/worker session. */
+  workspaceMode?: SubagentWorkspaceMode;
+  /** Original parent repository cwd when running in an isolated worktree/clone. */
+  sourceCwd?: string;
+  /** True when a swarm worker has been permanently killed (read-only transcript). */
+  swarmKilled?: boolean;
+  /** Nesting depth for child subagents (1 = direct child of main conversation). */
+  depth?: number;
   /** Live rollup of child subagents on a parent session. */
   subagentCount?: SessionSubagentCount;
   /** Live rollup of an active swarm on a coordinator session. */
@@ -300,6 +322,23 @@ interface RawSessionRow {
   session_kind?: string;
   parentSessionId?: string;
   parent_session_id?: string;
+  rootSessionId?: string;
+  root_session_id?: string;
+  swarmId?: string;
+  swarm_id?: string;
+  agentName?: string;
+  agent_name?: string;
+  agentRole?: string;
+  agent_role?: string;
+  agentProfile?: string;
+  agent_profile?: string;
+  workspaceMode?: string;
+  workspace_mode?: string;
+  sourceCwd?: string;
+  source_cwd?: string;
+  swarmKilled?: boolean;
+  swarm_killed?: boolean;
+  depth?: number;
   subagentCount?: unknown;
   subagent_count?: unknown;
   swarmSummary?: unknown;
@@ -309,6 +348,18 @@ interface RawSessionRow {
 function normalizeSessionKind(raw: unknown): SessionKind | undefined {
   if (raw === "main" || raw === "subagent" || raw === "swarm_worker") return raw;
   return undefined;
+}
+
+function normalizeWorkspaceMode(raw: unknown): SubagentWorkspaceMode | undefined {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "inherit" || s === "share" || s === "branch") return s;
+  return undefined;
+}
+
+function nonEmptyString(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 function normalizeSubagentCount(raw: unknown): SessionSubagentCount | undefined {
@@ -384,15 +435,34 @@ export function normalizeSession(r: RawSessionRow, hostId: string): RcSession {
     approvalMode: r.approvalMode === "yolo" ? "yolo" : r.approvalMode === "ask" ? "ask" : undefined,
     ...(() => {
       const kind = normalizeSessionKind(r.kind ?? r.sessionKind ?? r.session_kind);
-      const parentSessionId =
-        typeof (r.parentSessionId ?? r.parent_session_id) === "string" && (r.parentSessionId ?? r.parent_session_id)!.trim()
-          ? String(r.parentSessionId ?? r.parent_session_id).trim()
+      const parentSessionId = nonEmptyString(r.parentSessionId ?? r.parent_session_id);
+      const rootSessionId = nonEmptyString(r.rootSessionId ?? r.root_session_id);
+      const swarmId = nonEmptyString(r.swarmId ?? r.swarm_id);
+      const agentName = nonEmptyString(r.agentName ?? r.agent_name);
+      const agentRole = nonEmptyString(r.agentRole ?? r.agent_role);
+      const agentProfile = nonEmptyString(r.agentProfile ?? r.agent_profile);
+      const workspaceMode = normalizeWorkspaceMode(r.workspaceMode ?? r.workspace_mode);
+      const sourceCwd = nonEmptyString(r.sourceCwd ?? r.source_cwd);
+      const rawSwarmKilled = r.swarmKilled ?? r.swarm_killed;
+      const swarmKilled = typeof rawSwarmKilled === "boolean" ? rawSwarmKilled : undefined;
+      const depth =
+        typeof r.depth === "number" && Number.isFinite(r.depth) && r.depth >= 0
+          ? Math.floor(r.depth)
           : undefined;
       const subagentCount = normalizeSubagentCount(r.subagentCount ?? r.subagent_count);
       const swarmSummary = normalizeSwarmSummary(r.swarmSummary ?? r.swarm_summary);
       return {
         ...(kind ? { kind } : {}),
         ...(parentSessionId ? { parentSessionId } : {}),
+        ...(rootSessionId ? { rootSessionId } : {}),
+        ...(swarmId ? { swarmId } : {}),
+        ...(agentName ? { agentName } : {}),
+        ...(agentRole ? { agentRole } : {}),
+        ...(agentProfile ? { agentProfile } : {}),
+        ...(workspaceMode ? { workspaceMode } : {}),
+        ...(sourceCwd ? { sourceCwd } : {}),
+        ...(swarmKilled !== undefined ? { swarmKilled } : {}),
+        ...(depth !== undefined ? { depth } : {}),
         ...(subagentCount ? { subagentCount } : {}),
         ...(swarmSummary ? { swarmSummary } : {}),
       };

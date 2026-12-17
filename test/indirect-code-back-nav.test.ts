@@ -245,6 +245,7 @@ function defaultNavState(overrides: Partial<NavProjectionState> = {}): NavProjec
     renamingId: null,
     editingMsgIdx: null,
     editingQueueId: null,
+    childSessionOpen: false,
     fullscreenWidget: false,
     showConfigModal: false,
     showNewProjectModal: false,
@@ -312,6 +313,7 @@ function createHarness(
       cancelRename: () => patchState({ renamingId: null }),
       cancelEditMsg: () => patchState({ editingMsgIdx: null }),
       cancelEditQueue: () => patchState({ editingQueueId: null }),
+      returnToParentSession: () => patchState({ childSessionOpen: false }),
       closeFullscreenWidget: () => patchState({ fullscreenWidget: false }),
       closeSettingsModal: () => {
         if (opts.savingSettings?.()) return false;
@@ -821,5 +823,42 @@ describe("Indirect Code Back-Navigation & History Stack Reconciler", () => {
     expect(histDirect.getHash()).toBe("#/");
     expect(histDirect.replaceLocationCalls).toEqual(["#/"]);
     h2.dispose();
+  });
+
+  test("full-screen child session unwinds cleanly on hardware Back before mobile sidebar", async () => {
+    const h = createHarness({
+      overlaySidebar: true,
+      isMobile: true,
+      sidebarOpen: false,
+      childSessionOpen: true,
+      modeMenuOpen: true,
+    });
+    // Stack: [0: root, 1: mobile-workspace, 2: child-session, 3: menu:mode]
+    expect(h.hist.index).toBe(3);
+    expect((h.hist.entries[1]?.state as any).key).toBe("mobile-workspace");
+    expect((h.hist.entries[2]?.state as any).key).toBe("child-session");
+    expect((h.hist.entries[3]?.state as any).key).toBe("menu:mode");
+
+    // 1st Back closes mode menu
+    h.hist.userBack();
+    await flushAsync();
+    expect(h.state().modeMenuOpen).toBe(false);
+    expect(h.state().childSessionOpen).toBe(true);
+    expect(h.hist.index).toBe(2);
+
+    // 2nd Back returns from full-screen child session to parent session
+    h.hist.userBack();
+    await flushAsync();
+    expect(h.state().childSessionOpen).toBe(false);
+    expect(h.state().sidebarOpen).toBe(false);
+    expect(h.hist.index).toBe(1);
+
+    // 3rd Back opens mobile sidebar
+    h.hist.userBack();
+    await flushAsync();
+    expect(h.state().sidebarOpen).toBe(true);
+    expect(h.hist.index).toBe(0);
+
+    h.dispose();
   });
 });

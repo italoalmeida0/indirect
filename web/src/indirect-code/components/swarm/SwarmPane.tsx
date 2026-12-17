@@ -8,7 +8,7 @@ import { ComposerCtx, HostCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from 
 import type { SwarmMember, SwarmTab } from "../../types";
 import { formatModelDisplayName } from "../../utils/subagentTools";
 import { swarmMemberStatusMeta, swarmWorkspaceMeta } from "../../utils/swarmTools";
-import { ChildInspectorTranscriptBody } from "../agents/ChildTranscriptInspector";
+import { SwarmWorkerTranscriptBody } from "./SwarmWorkerPreview";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 import { SwarmBoardTab } from "./SwarmBoardTab";
 import { SwarmGraphTab } from "./SwarmGraphTab";
@@ -56,7 +56,7 @@ function createMediaFlag(query: string, fallback = false): () => boolean {
   return matches;
 }
 
-function SwarmMemberDrilldown(props: {
+function SwarmWorkerPreview(props: {
   member: SwarmMember;
   isOverlay: boolean;
   onBack: () => void;
@@ -66,15 +66,7 @@ function SwarmMemberDrilldown(props: {
   const sub = useContext(SubagentsCtx);
   const composer = useContext(ComposerCtx);
   const host = useContext(HostCtx);
-  const ui = useContext(UICtx);
-  const [steerText, setSteerText] = createSignal("");
-  const [steering, setSteering] = createSignal(false);
-
-  createEffect(() => {
-    void props.member.name;
-    setSteerText("");
-    setSteering(false);
-  });
+  const session = useContext(SessionCtx);
 
   const statusMeta = () => swarmMemberStatusMeta(props.member);
   const wsMeta = () => swarmWorkspaceMeta(props.member.workspaceMode);
@@ -106,28 +98,11 @@ function SwarmMemberDrilldown(props: {
   const needsApproval = () =>
     Boolean(pendingApprovalForMember() || (!props.member.killed && props.member.hasPendingApproval));
 
-  const submitSteer = async (e: Event) => {
-    e.preventDefault();
-    const text = steerText().trim();
-    if (!text || steering() || !swarm) return;
-    if (host && !host.wsOpen()) {
-      ui?.toast("Host is offline", "err");
-      return;
-    }
-    setSteering(true);
-    try {
-      const ok = await swarm.steerMember(props.member.name, text);
-      if (ok) setSteerText("");
-    } finally {
-      setSteering(false);
-    }
-  };
-
   return (
     <div data-swarm-member-drilldown={props.member.name} class="flex flex-col flex-1 min-h-0 min-w-0">
-      {/* Drilldown Header with Breadcrumb: Swarm / Members / <name> */}
+      {/* Simplified Read-Only Preview Header: Swarm / Members / <name> + Open session + Kill + close */}
       <div class="rc-swarm-drill-header shrink-0 border-b border-border bg-surface px-3.5 py-2.5 space-y-2">
-        <div class="flex items-center gap-2 min-w-0">
+        <div class="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             ref={press}
@@ -163,6 +138,20 @@ function SwarmMemberDrilldown(props: {
               {props.member.name}
             </span>
           </nav>
+          <Show when={props.member.conversationId && session?.openChildSession}>
+            <button
+              type="button"
+              ref={press}
+              data-swarm-open-full-session={props.member.conversationId}
+              data-rc-tip={`Open ${props.member.name} in full screen`}
+              aria-label={`Open ${props.member.name} session`}
+              onClick={() => session!.openChildSession!(props.member.conversationId)}
+              class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
+            >
+              <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+              <span class="ui-button-label">Open session</span>
+            </button>
+          </Show>
           <Show when={canKill()}>
             <ConfirmButton
               label="Kill"
@@ -235,55 +224,16 @@ function SwarmMemberDrilldown(props: {
         </div>
       </div>
 
-      {/* Pending approval alert for this worker (matches ChildTranscriptInspector) */}
-      <Show when={needsApproval()}>
-        <div
-          data-swarm-drill-approval-banner
-          class="shrink-0 border-b border-border-subtle bg-surface px-3.5 py-2 flex items-center gap-2 text-xs"
-        >
-          <UnreadDot size="sm" tone="warning" />
-          <span class="text-fg-secondary min-w-0 flex-1 truncate">
-            <Show
-              when={pendingApprovalForMember()}
-              fallback={<span>Waiting for your permission approval</span>}
-            >
-              {(pa) => (
-                <>
-                  Waiting for approval on <span class="font-mono text-fg">{pa().tool}</span>
-                </>
-              )}
-            </Show>
-          </span>
-          <button
-            type="button"
-            ref={press}
-            data-swarm-drill-approval-review
-            data-rc-tip="Review permission prompt in chat"
-            onClick={() => {
-              if (props.isOverlay) {
-                props.onClosePane();
-              } else {
-                const card = document.querySelector<HTMLElement>("[data-approval-card]");
-                card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-              }
-            }}
-            class="ui-button ui-button-secondary ui-button-xs shrink-0"
-          >
-            <span class="ui-button-label">Review</span>
-          </button>
-        </div>
-      </Show>
-
-      {/* Embedded live read-only ChildTranscriptInspector body */}
+      {/* Simplified live read-only transcript preview */}
       <Show
         when={sub}
         fallback={
           <div class="flex-1 p-4 text-xs text-fg-muted">
-            Inspector unavailable.
+            Preview unavailable.
           </div>
         }
       >
-        <ChildInspectorTranscriptBody
+        <SwarmWorkerTranscriptBody
           isActive={isActive}
           emptyTitle={() =>
             statusMeta().effectiveState === "working"
@@ -299,38 +249,6 @@ function SwarmMemberDrilldown(props: {
           }
           loadingLabel={`Loading ${props.member.name} transcript…`}
         />
-      </Show>
-
-      {/* Bottom Steer bar (routes through swarm_steer_member) */}
-      <Show when={!props.member.killed && props.member.role !== "monitor"}>
-        <form
-          data-swarm-steer-form
-          onSubmit={(e) => void submitSteer(e)}
-          class="rc-swarm-bottom-bar shrink-0 border-t border-border bg-surface px-3 py-2 flex items-center gap-2"
-        >
-          <input
-            type="text"
-            data-swarm-steer-input
-            aria-label={`Steer ${props.member.name}`}
-            placeholder={`Steer or message ${props.member.name}…`}
-            value={steerText()}
-            onInput={(e) => setSteerText(e.currentTarget.value)}
-            disabled={steering()}
-            class="flex-1 min-w-0 h-8 rounded-lg border border-border bg-surface-subtle px-2.5 text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-accent disabled:opacity-60"
-          />
-          <button
-            type="submit"
-            ref={press}
-            data-swarm-steer-submit
-            disabled={!steerText().trim() || steering() || (host ? !host.wsOpen() : false)}
-            data-rc-tip={`Send guidance to ${props.member.name}`}
-            aria-label={`Send guidance to ${props.member.name}`}
-            class="rc-child-steer-send h-8 px-2.5 rounded-lg border border-transparent bg-fg text-background hover:opacity-90 active:opacity-80 disabled:border-border disabled:bg-surface-muted disabled:text-fg-muted disabled:opacity-100 disabled:cursor-not-allowed inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer shrink-0"
-          >
-            <Iconify icon="lucide:send" size={12} class="shrink-0" />
-            <span>Send</span>
-          </button>
-        </form>
       </Show>
     </div>
   );
@@ -545,7 +463,7 @@ export function SwarmPane() {
         }
       >
         {(member) => (
-          <SwarmMemberDrilldown
+          <SwarmWorkerPreview
             member={member()}
             isOverlay={isOverlay}
             onBack={() => swarm.closeMemberInspector()}

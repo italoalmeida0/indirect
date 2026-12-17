@@ -326,8 +326,7 @@ export function TranscriptView() {
       ? {
           subagents: sub.activeSubagents,
           subagentClock: sub.clock,
-          inspectSubagent: (childSid: string) => sub.inspector.inspect(childSid),
-          inspectedSubagentId: () => (swarm?.paneOpen() ? null : sub.inspector.inspectedSessionId()),
+          inspectSubagent: (childSid: string) => s.openChildSession?.(childSid),
           cancelSubagent: (childSid: string, opts?: { kill?: boolean }) => sub.cancelSubagent(childSid, opts),
         }
       : {}),
@@ -589,6 +588,36 @@ export function TranscriptView() {
     );
   };
 
+  const isChildView = () => Boolean(s.isChildView?.());
+  const childViewApproval = () => {
+    const activeId = s.activeSessionId();
+    if (!activeId) return null;
+    const direct = t.pendingApproval();
+    if (direct && (!direct.sessionId || direct.sessionId === activeId)) {
+      return direct;
+    }
+    if (!sub) return null;
+    const rootId = s.rootSessionId?.() || "";
+    return sub.pendingChildApprovals(rootId).find((p) => p.sessionId === activeId) ?? null;
+  };
+  const respondChildViewApproval = (
+    decision: import("../types").ApprovalDecision,
+    always?: boolean,
+    ruleScope?: import("../types").ApprovalRuleScope,
+    feedback?: string,
+  ) => {
+    const pa = childViewApproval();
+    if (!pa) return;
+    const direct = t.pendingApproval();
+    if (direct && direct.callId === pa.callId) {
+      t.respondApproval(decision, always, ruleScope, feedback);
+      sub?.noteApprovalResolved(pa.sessionId, pa.callId);
+    } else if (sub) {
+      sub.respondChildApproval(pa, decision, always, ruleScope, feedback);
+      t.noteApprovalResolved(pa.sessionId, pa.callId);
+    }
+  };
+
   return (
 <>
 
@@ -770,27 +799,38 @@ export function TranscriptView() {
       />
     </div>
   }</Show>
-  <ApprovalCard
-    pendingApproval={t.pendingApproval}
-    convWidthClass={ui.convWidthClass}
-    respondApproval={t.respondApproval}
-    accessMode={c.accessMode}
-  />
-  <Show when={sub && s.activeSessionId() && sub.pendingChildApprovals().length > 0}>
+  <Show
+    when={isChildView()}
+    fallback={
+      <>
+        <ApprovalCard
+          pendingApproval={t.pendingApproval}
+          convWidthClass={ui.convWidthClass}
+          respondApproval={t.respondApproval}
+          accessMode={c.accessMode}
+        />
+        <Show when={sub && s.activeSessionId() && sub.pendingChildApprovals().length > 0}>
+          <ApprovalCard
+            pendingApproval={() => sub!.pendingChildApprovals()[0] ?? null}
+            convWidthClass={ui.convWidthClass}
+            respondApproval={(decision, always, ruleScope, feedback) => {
+              const head = sub!.pendingChildApprovals()[0];
+              if (head) sub!.respondChildApproval(head, decision, always, ruleScope, feedback);
+            }}
+            accessMode={c.accessMode}
+            queueIndex={() => 1}
+            queueTotal={() => sub!.pendingChildApprovals().length}
+            onInspectSession={(childSid) => s.openChildSession?.(childSid)}
+          />
+        </Show>
+      </>
+    }
+  >
     <ApprovalCard
-      pendingApproval={() => sub!.pendingChildApprovals()[0] ?? null}
+      pendingApproval={childViewApproval}
       convWidthClass={ui.convWidthClass}
-      respondApproval={(decision, always, ruleScope, feedback) => {
-        const head = sub!.pendingChildApprovals()[0];
-        if (head) sub!.respondChildApproval(head, decision, always, ruleScope, feedback);
-      }}
+      respondApproval={respondChildViewApproval}
       accessMode={c.accessMode}
-      queueIndex={() => 1}
-      queueTotal={() => sub!.pendingChildApprovals().length}
-      onInspectSession={(childSid) => {
-        if (swarm && swarm.inspectMemberBySessionId(childSid)) return;
-        sub!.inspector.inspect(childSid);
-      }}
     />
   </Show>
   <BackgroundCard contextKey={`${h.activeHostId()}:${s.activeSessionId()}`} />

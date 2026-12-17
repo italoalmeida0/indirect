@@ -1,8 +1,8 @@
-import { Index, Show } from "solid-js";
+import { Index, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { createShimmerStyle } from "../../../ds/motion/shimmer";
-import { useHost, useSession, useTranscriptCtx, useUI } from "../../ctx";
+import { SwarmCtx, useHost, useSession, useTranscriptCtx, useUI } from "../../ctx";
 import { composerIsCollapsed } from "../../utils/composerState";
 import { useVoice } from "../../voice/VoiceContext";
 import { IndirectBrand } from "../IndirectBrand";
@@ -29,14 +29,20 @@ function ComposerCollapseToggle(props: { withHint: boolean }) {
   const s = useSession();
   const t = useTranscriptCtx();
   const ui = useUI();
+  const swarm = useContext(SwarmCtx);
   const voice = useVoice();
+  const isKilledWorker = () =>
+    Boolean(
+      s.activeSession?.()?.swarmKilled ||
+        swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed,
+    );
   const collapsed = () => ui.composerCollapsed();
   const label = () => {
     const noun = t.todos().length > 0 ? "composer and tasks" : "composer";
     return collapsed() ? `Show ${noun}` : `Hide ${noun}`;
   };
   return (
-    <Show when={s.activeSessionId() && !s.draftMode() && !s.workspaceBlocked() && !voice.isActive()}>
+    <Show when={s.activeSessionId() && !s.draftMode() && !s.workspaceBlocked() && !isKilledWorker() && !voice.isActive()}>
       <button
         type="button"
         ref={press}
@@ -58,7 +64,13 @@ export function StatusBanners() {
   const t = useTranscriptCtx();
   const h = useHost();
   const ui = useUI();
+  const swarm = useContext(SwarmCtx);
   const voice = useVoice();
+  const isKilledWorker = () =>
+    Boolean(
+      s.activeSession?.()?.swarmKilled ||
+        swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed,
+    );
   /** Same effective predicate as the composer box: the persisted preference
    *  only bites in an existing, available conversation outside voice dictation. */
   const collapsed = () =>
@@ -67,7 +79,7 @@ export function StatusBanners() {
       composerCollapsed: ui.composerCollapsed(),
       draftMode: s.draftMode(),
       activeSessionId: s.activeSessionId(),
-      workspaceBlocked: s.workspaceBlocked(),
+      workspaceBlocked: s.workspaceBlocked() || isKilledWorker(),
     });
   const restoreLabel = () =>
     t.todos().length > 0 ? "Show composer and tasks" : "Show composer";

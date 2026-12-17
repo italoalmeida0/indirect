@@ -1,7 +1,7 @@
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, onCleanup, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
-import { useComposerCtx, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { SwarmCtx, useComposerCtx, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
 import { composerIsCollapsed } from "../utils/composerState";
 import { useVoice } from "../voice/VoiceContext";
 import { VoiceAmbientGlow, VoiceAuroraCanvas } from "../voice/VoiceAurora";
@@ -21,7 +21,13 @@ export function Composer() {
   const s = useSession();
   const t = useTranscriptCtx();
   const ui = useUI();
+  const swarm = useContext(SwarmCtx);
   const voice = useVoice();
+  const isKilledWorker = () =>
+    Boolean(
+      s.activeSession?.()?.swarmKilled ||
+        swarm?.activeSwarm()?.members.find((m) => m.conversationId === s.activeSessionId?.())?.killed,
+    );
   const [composerEl, setComposerEl] = createSignal<HTMLDivElement | null>(null);
   let unbindAurora: (() => void) | null = null;
   const handleBindAurora = (aurora: DotMatrixAurora | null) => {
@@ -46,13 +52,14 @@ export function Composer() {
       composerCollapsed: ui.composerCollapsed(),
       draftMode: s.draftMode(),
       activeSessionId: s.activeSessionId(),
-      workspaceBlocked: s.workspaceBlocked(),
+      workspaceBlocked: s.workspaceBlocked() || isKilledWorker(),
     });
   const canCollapse = () =>
     Boolean(
       s.activeSessionId() &&
         !s.draftMode() &&
         !s.workspaceBlocked() &&
+        !isKilledWorker() &&
         !voice.isActive(),
     );
   const collapseLabel = () =>
@@ -79,6 +86,35 @@ export function Composer() {
   <div class={`w-full ${ui.convWidthClass?.() ?? "max-w-3xl"} mx-auto my-auto shrink-0`}>
   <StatusBanners />
     <Show when={!collapsed()}>
+    <Show
+      when={!isKilledWorker()}
+      fallback={
+        <div
+          role="status"
+          data-killed-worker-banner
+          class="rounded-panel border border-border bg-surface-subtle px-3.5 py-2.5 text-xs text-fg-secondary flex flex-wrap items-center justify-between gap-2.5"
+        >
+          <div class="flex items-center gap-2 min-w-0">
+            <Iconify icon="lucide:circle-slash" size={14} class="text-fg-muted shrink-0" />
+            <span class="font-medium text-fg">
+              This swarm worker was killed — transcript is read-only
+            </span>
+          </div>
+          <Show when={s.returnToParentSession}>
+            <button
+              type="button"
+              ref={press}
+              data-killed-worker-return
+              onClick={() => s.returnToParentSession?.()}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-surface-muted transition-colors cursor-pointer shrink-0"
+            >
+              <Iconify icon="lucide:arrow-left" size={12} class="shrink-0 text-fg-muted" />
+              <span>Return to conversation</span>
+            </button>
+          </Show>
+        </div>
+      }
+    >
     <Show when={!s.workspaceBlocked()} fallback={
       <div role="status" class="rounded-panel border border-[color-mix(in_oklab,var(--warning)_26%,var(--border))] bg-warning-subtle px-3.5 py-2.5 text-xs text-fg-secondary" data-workspace-unavailable>
         <div class="flex items-center gap-2 font-medium text-fg text-[13px]">
@@ -157,6 +193,7 @@ export function Composer() {
     </div>
     </Show>
     <ComposerFooter />
+    </Show>
     </Show>
   </div>
 </div>

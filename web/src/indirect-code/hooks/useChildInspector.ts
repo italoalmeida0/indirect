@@ -105,6 +105,7 @@ export function createChildInspector(opts: {
 
   function sendUnsubscribe(sid: string | null) {
     if (!sid || !opts.isOpen()) return;
+    if (sid === opts.getActiveSessionId()) return;
     opts.send({ type: "unsubscribe_session", sessionId: sid });
   }
 
@@ -306,8 +307,12 @@ export function createChildInspector(opts: {
       const reqId = typeof msg.requestId === "string" ? msg.requestId : "";
       const rawSession = msg.session;
       const sid = String(rawSession?.id || msg.sessionId || "").trim();
+      if (sid && sid === activeSid) {
+        if (reqId) pendingFetchIds.delete(reqId);
+        return false;
+      }
       const matchedReq = Boolean(reqId && pendingFetchIds.has(reqId));
-      const matchedChild = Boolean(cur && sid && sid === cur && sid !== activeSid);
+      const matchedChild = Boolean(cur && sid && sid === cur);
       if (!matchedReq && !matchedChild) return false;
       if (matchedReq) pendingFetchIds.delete(reqId);
       if (cur && sid === cur && rawSession) {
@@ -361,14 +366,18 @@ export function createChildInspector(opts: {
 
     if (msg.type === "error") {
       const reqId = typeof msg.requestId === "string" ? msg.requestId : "";
+      const sid = String(msg.sessionId || "").trim();
+      if (sid && sid === activeSid) {
+        if (reqId) pendingFetchIds.delete(reqId);
+        return false;
+      }
       if (reqId && pendingFetchIds.has(reqId)) {
         pendingFetchIds.delete(reqId);
         setLoading(false);
         setError(msg.message || "Could not load subagent transcript");
         return true;
       }
-      const sid = String(msg.sessionId || "").trim();
-      if (cur && sid && sid === cur && sid !== activeSid) {
+      if (cur && sid && sid === cur) {
         setLoading(false);
         setError(msg.message || "Subagent returned an error");
         return true;

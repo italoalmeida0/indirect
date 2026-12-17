@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import { render } from "solid-js/web";
 import {
   RemoteCodeProvider,
@@ -15,10 +15,10 @@ import { WorkspaceLayout, WorkspaceShell } from "../../web/src/indirect-code/Ind
 import { WorkspaceSidebar } from "../../web/src/indirect-code/components/WorkspaceSidebar";
 import { TranscriptView } from "../../web/src/indirect-code/components/TranscriptView";
 import { Composer } from "../../web/src/indirect-code/components/Composer";
-import { ChildTranscriptInspector } from "../../web/src/indirect-code/components/agents/ChildTranscriptInspector";
 import { SwarmPane } from "../../web/src/indirect-code/components/swarm/SwarmPane";
 import { createSubagents } from "../../web/src/indirect-code/hooks/useSubagents";
 import { createChildInspector } from "../../web/src/indirect-code/hooks/useChildInspector";
+import { createSessionOptions } from "../../web/src/indirect-code/hooks/useSessionOptions";
 import { createSwarm } from "../../web/src/indirect-code/hooks/useSwarm";
 import { createBackground } from "../../web/src/indirect-code/hooks/useBackground";
 import { createProjects } from "../../web/src/indirect-code/hooks/useProjects";
@@ -155,6 +155,29 @@ const SAVED_SKILLS: Record<string, SkillConfig> = {
     usable: "ask",
     source: "builtin",
   },
+  security_audit: {
+    name: "security_audit",
+    displayName: "Security Audit",
+    description: "Audit authentication, permissions, and boundary enforcement.",
+    body: "",
+    enabled: true,
+    base: false,
+    mode: "agentic",
+    icon: "lucide:shield",
+    usable: "ask",
+    source: "global",
+  },
+  swarm_worker: {
+    name: "swarm_worker",
+    displayName: "Swarm worker",
+    description: "Built-in profile for Swarm worker sessions.",
+    body: "",
+    enabled: true,
+    base: false,
+    mode: "agentic",
+    usable: "never",
+    source: "builtin",
+  },
 };
 
 const EARLIER_MESSAGES: SwarmBoardMessage[] = [
@@ -239,9 +262,6 @@ function FixtureApp() {
   const [isMobile, setIsMobile] = createSignal(window.innerWidth < 768);
   const [historyView, setHistoryView] = createSignal(false);
   const [pluginsView, setPluginsView] = createSignal(false);
-  const [modeMenuOpen, setModeMenuOpen] = createSignal(false);
-  const [accessMenuOpen, setAccessMenuOpen] = createSignal(false);
-  const [selectedSkills, setSelectedSkills] = createSignal<string[]>(["swarm", "subagents"]);
   const [toasts, setToasts] = createSignal<string[]>([]);
   const toast = (msg: string) => setToasts((prev) => [...prev, msg]);
 
@@ -302,6 +322,181 @@ function FixtureApp() {
     },
   ]);
 
+  const [activeSessionId, setActiveSessionId] = createSignal(coordId);
+  const [activeChildSession, setActiveChildSession] = createSignal<SessionSummary | null>(null);
+  const [activeChildParentId, setActiveChildParentId] = createSignal("");
+
+  const activeSession = createMemo<SessionSummary | null>(() => {
+    const sid = activeSessionId();
+    const mirrored = sessions().find((s) => s.id === sid);
+    if (mirrored) return mirrored;
+    const child = activeChildSession();
+    return child && child.id === sid ? child : null;
+  });
+  const rootSessionId = createMemo(() => {
+    const s = activeSession();
+    return s?.rootSessionId || s?.parentSessionId || activeChildParentId() || activeSessionId();
+  });
+  const parentSession = createMemo<SessionSummary | null>(() => {
+    const rid = rootSessionId();
+    if (!rid || rid === activeSessionId()) return null;
+    return sessions().find((s) => s.id === rid) ?? null;
+  });
+
+  const coordMessages = [
+    {
+      id: "m-u1",
+      role: "user",
+      content: [{ type: "text", text: "Orchestrate Phase 2 Swarm Mode UI with parallel workers and verify dark, light, and mobile layouts." }],
+    },
+    {
+      id: "m-a1",
+      role: "assistant",
+      content: [
+        {
+          type: "tool_use",
+          id: "tc-sw-add",
+          name: "swarm",
+          input: {
+            action: "add",
+            name: "ui-author",
+            workspace: "share",
+            model: "anthropic/claude-sonnet-4-6",
+            brief: "Build the 4-tab Swarm Panel, Lightbox, and Hive/Mentions replay graph.",
+          },
+        },
+        {
+          type: "tool_use",
+          id: "tc-sw-plan",
+          name: "swarm_plan",
+          input: {
+            goal: { title: "Ship Native Swarm Mode UI", line: "4-tab panel + Lightbox + Hive/Mentions replay" },
+            threads: [
+              { id: "th-ui", title: "Swarm Panel UI", tasks: ["ui-author", "ui-helper"] },
+              { id: "th-api", title: "Daemon Protocol", tasks: ["api-author"] },
+            ],
+          },
+        },
+        {
+          type: "tool_use",
+          id: "tc-sw-post",
+          name: "post_message",
+          input: { text: "@ui-author @qa-verifier Kickoff complete — track updates on #design." },
+        },
+        {
+          type: "tool_use",
+          id: "tc-sw-read",
+          name: "read_board",
+          input: { since: 4 },
+        },
+        {
+          type: "tool_use",
+          id: "tc-sw-wait",
+          name: "swarm_wait",
+          input: { since: 8, mentions_only: true },
+        },
+      ],
+    },
+    {
+      id: "m-tr1",
+      role: "tool",
+      content: [
+        { type: "tool_result", tool_use_id: "tc-sw-add", content: "Spawned ui-author in share worktree." },
+        { type: "tool_result", tool_use_id: "tc-sw-plan", content: "Updated plan.json." },
+        { type: "tool_result", tool_use_id: "tc-sw-post", content: "Posted #4", details: { seq: 4 } },
+        {
+          type: "tool_result",
+          tool_use_id: "tc-sw-read",
+          content: JSON.stringify({
+            head: 8,
+            messages: [
+              { seq: 6, agent: "ui-author", text: "Captured dark overview baseline." },
+              { seq: 8, agent: "qa-verifier", text: "[done] Verified Overview light/dark tokens." },
+            ],
+          }),
+        },
+        { type: "tool_result", tool_use_id: "tc-sw-wait", content: "Woken on #9" },
+      ],
+    },
+    {
+      id: "m-a2",
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "Swarm is underway across **ui-author**, **api-author**, and **qa-verifier**. Follow progress in the [Open Swarm Board](swarm:board) or jump directly to [QA verification #8](swarm:board/8).",
+        },
+      ],
+    },
+  ];
+
+  function buildWorkerPayload(convId: string) {
+    if (convId === coordId) {
+      return {
+        id: coordId,
+        cwd: "/workspace/indirect",
+        title: "Ship Native Swarm Mode UI",
+        model: "anthropic/claude-opus-4-6",
+        status: "idle",
+        kind: "main",
+        options: { effort: "high", mode: "agentic", skills: [{ name: "swarm" }, { name: "subagents" }], access: "ask" },
+        skills: {
+          swarm: { priority: 0, active: true, usable: "deny" },
+          subagents: { priority: 1, active: true, usable: "ask" },
+        },
+        messages: coordMessages,
+      };
+    }
+    const member = swarm.activeSwarm()?.members.find((m) => m.conversationId === convId);
+    const isQa = convId === "conv-qa-verifier";
+    const profile = member?.role === "monitor" ? "swarm_monitor" : "swarm_worker";
+    return {
+      id: convId,
+      cwd: member?.workspacePath || "/workspace/indirect",
+      sourceCwd: "/workspace/indirect",
+      title: member?.name || convId,
+      model: member?.model || "anthropic/claude-sonnet-4-6",
+      status: convId === "conv-ui-author" ? "running" : "idle",
+      kind: "swarm_worker",
+      parentSessionId: coordId,
+      rootSessionId: coordId,
+      swarmId: "sw-phase2",
+      agentName: member?.name || convId,
+      agentRole: member?.role || "worker",
+      agentProfile: profile,
+      workspaceMode: member?.workspaceMode,
+      swarmKilled: Boolean(member?.killed),
+      options: { effort: "medium", mode: "agentic", skills: [{ name: profile }], access: "ask" },
+      skills: { [profile]: { priority: 0, active: true, usable: "never" } },
+      messages: [
+        {
+          id: `${convId}-u1`,
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: isQa
+                ? "Run Playwright checks across 1440px dark/light and 390px mobile."
+                : "Build the 4-tab Swarm panel with Hive & Mentions graph and verify zero overflow at 390px.",
+            },
+          ],
+        },
+        {
+          id: `${convId}-a1`,
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: isQa
+                ? "Verified Overview light/dark tokens and zero overflow at 390px."
+                : "Implemented `SwarmPane`, `SwarmOverviewTab`, `SwarmBoardTab`, `SwarmMembersTab`, and `SwarmGraphTab` with 100% semantic design tokens. Running `bun run build:web` now.",
+            },
+          ],
+        },
+      ],
+    };
+  }
+
   const send = (payload: DaemonCommand) => {
     sent.push(payload);
     if (payload.type === "get_swarm_screenshot") {
@@ -330,34 +525,35 @@ function FixtureApp() {
           headSeq: 9,
         } as DaemonMessage);
       });
-    } else if (payload.type === "get_session" && payload.sessionId !== coordId) {
+    } else if (payload.type === "get_session") {
       queueMicrotask(() => {
-        childInspector.handleMessage({
+        const snap = buildWorkerPayload(payload.sessionId);
+        const msg = {
           type: "session_data",
           requestId: payload.requestId,
           sessionId: payload.sessionId,
-          session: {
-            id: payload.sessionId,
-            status: payload.sessionId === "conv-ui-author" ? "running" : "idle",
-            messages: [
-              {
-                id: `${payload.sessionId}-u1`,
-                role: "user",
-                content: [{ type: "text", text: "Build the 4-tab Swarm panel with Hive & Mentions graph and verify zero overflow at 390px." }],
-              },
-              {
-                id: `${payload.sessionId}-a1`,
-                role: "assistant",
-                content: [
-                  {
-                    type: "text",
-                    text: "Implemented `SwarmPane`, `SwarmOverviewTab`, `SwarmBoardTab`, `SwarmMembersTab`, and `SwarmGraphTab` with 100% semantic design tokens. Running `bun run build:web` now.",
-                  },
-                ],
-              },
-            ],
-          },
-        } as DaemonMessage);
+          session: snap,
+        } as DaemonMessage;
+        if (childInspector.handleMessage(msg)) return;
+        if (payload.sessionId === activeSessionId()) {
+          if (snap.kind === "swarm_worker") {
+            const norm = normalizeSession(snap as any, hostId);
+            setActiveChildSession((prev) => ({
+              ...norm,
+              parentSessionId: norm.parentSessionId || prev?.parentSessionId || coordId,
+              rootSessionId: norm.rootSessionId || prev?.rootSessionId || coordId,
+              swarmKilled: norm.swarmKilled ?? prev?.swarmKilled,
+            }));
+          }
+          transcriptHook.applySnapshot(payload.sessionId, snap as any);
+          if (snap.model) options.setActiveModel(snap.model);
+          if (snap.options) options.applyOptions(snap.options as any);
+          if (snap.skills) options.applySessionSkills(snap.skills as any);
+        }
+      });
+    } else if (payload.type === "prompt") {
+      queueMicrotask(() => {
+        composerHook.notePromptReply(payload.requestId);
       });
     } else if (
       payload.type === "swarm_kill_member" ||
@@ -378,30 +574,101 @@ function FixtureApp() {
   const bg = createBackground({
     send,
     isOpen: () => true,
-    getSessionId: () => coordId,
+    getSessionId: activeSessionId,
     toast,
   });
 
   const subagents = createSubagents({
     send,
     isOpen: () => true,
-    getSessionId: () => coordId,
+    getSessionId: () => rootSessionId(),
     toast,
   });
 
   const childInspector = createChildInspector({
     send,
     isOpen: () => true,
-    getActiveSessionId: () => coordId,
+    getActiveSessionId: activeSessionId,
   });
 
   const swarm = createSwarm({
     send,
     isOpen: () => true,
-    getSessionId: () => coordId,
+    getSessionId: () => rootSessionId(),
     toast,
     onInspectMemberSession: (convId) => childInspector.inspect(convId),
     onCloseMemberSession: () => childInspector.close(),
+  });
+
+  const isChildView = createMemo(() => {
+    const sid = activeSessionId();
+    if (!sid) return false;
+    if (sessions().some((s) => s.id === sid)) return false;
+    return (
+      activeChildSession()?.id === sid ||
+      Boolean(activeChildParentId()) ||
+      subagents.isKnownChildSession(sid) ||
+      swarm.isKnownSwarmWorkerSession(sid)
+    );
+  });
+
+  // Reactive subscribe_session / unsubscribe_session for full-screen worker view
+  let subscribedChildId = "";
+  const ensureChildSubscribed = (sid: string) => {
+    if (!sid || subscribedChildId === sid) return;
+    if (subscribedChildId) {
+      send({ type: "unsubscribe_session", sessionId: subscribedChildId });
+    }
+    subscribedChildId = sid;
+    send({ type: "subscribe_session", sessionId: sid });
+  };
+  createEffect(() => {
+    const sid = isChildView() ? activeSessionId() : "";
+    if (sid) {
+      ensureChildSubscribed(sid);
+    } else if (subscribedChildId) {
+      const prev = subscribedChildId;
+      subscribedChildId = "";
+      send({ type: "unsubscribe_session", sessionId: prev });
+    }
+  });
+  onCleanup(() => {
+    if (subscribedChildId) {
+      const prev = subscribedChildId;
+      subscribedChildId = "";
+      send({ type: "unsubscribe_session", sessionId: prev });
+    }
+  });
+
+  const options = createSessionOptions({
+    send,
+    getSessionId: activeSessionId,
+    isChildSession: () => isChildView(),
+    getDefaultAccess: () => "ask",
+    getSkill: (name) => SAVED_SKILLS[name],
+    getSkillCatalog: () => SAVED_SKILLS,
+    isSkillsLoaded: () => true,
+    listBaseSkills: () =>
+      Object.values(SAVED_SKILLS)
+        .filter((s) => s.base && s.enabled !== false)
+        .map((s) => s.name),
+    getAllBaseSkills: () =>
+      new Set(
+        Object.values(SAVED_SKILLS)
+          .filter((s) => s.base)
+          .map((s) => s.name),
+      ),
+  });
+  options.setActiveModel("anthropic/claude-opus-4-6");
+  options.applyOptions({
+    effort: "high",
+    mode: "agentic",
+    skills: [{ name: "swarm" }, { name: "subagents" }],
+    access: "ask",
+  });
+  options.applySessionSkills({
+    swarm: { priority: 0, active: true, usable: "deny" },
+    subagents: { priority: 1, active: true, usable: "ask" },
   });
 
   // Hydrate rich Phase 2 Swarm snapshot
@@ -656,7 +923,7 @@ function FixtureApp() {
   const transcriptHook = createTranscript({
     send,
     isOpen: () => true,
-    getSessionId: () => coordId,
+    getSessionId: activeSessionId,
     getHostId: () => hostId,
     getProjectId: () => "proj-1",
     toast,
@@ -667,10 +934,10 @@ function FixtureApp() {
 
   const queueHook = createQueue({
     send,
-    getSessionId: () => coordId,
+    getSessionId: activeSessionId,
     isOpen: () => true,
     isHostOnline: () => true,
-    isSessionRunning: () => false,
+    isSessionRunning: () => transcriptHook.sessionStatus() === "running",
     toast,
   });
 
@@ -678,8 +945,8 @@ function FixtureApp() {
     getHostId: () => hostId,
     send,
     isOpen: () => true,
-    getSessionId: () => coordId,
-    isSessionRunning: () => false,
+    getSessionId: activeSessionId,
+    isSessionRunning: () => transcriptHook.sessionStatus() === "running",
     toast,
     showConfirm: async () => true,
     isHostOnline: () => true,
@@ -687,131 +954,126 @@ function FixtureApp() {
 
   const turnChangesHook = createTurnChanges({
     send,
-    getSessionId: () => coordId,
+    getSessionId: activeSessionId,
   });
 
   const composerHook = createComposer({
     send,
     isOpen: () => true,
     isDisposed: () => false,
-    getSessionId: () => coordId,
+    getSessionId: activeSessionId,
     getHostId: () => hostId,
     getProjectId: () => "proj-1",
-    getModel: () => "anthropic/claude-opus-4-6",
-    getOptions: () => ({
-      effort: "high",
-      mode: "agentic",
-      skills: selectedSkills().map((name) => ({ name })),
-      access: "ask",
-    }),
-    isSessionRunning: () => false,
+    getModel: options.activeModel,
+    getOptions: options.sessionOptions,
+    isSessionRunning: () => transcriptHook.sessionStatus() === "running",
     isWorkspaceBlocked: () => false,
     checkWorkspace: () => {},
     isHostOnline: () => true,
     toast,
     t: transcriptHook,
     o: {
-      configureSession: () => {},
-      setActiveModel: () => {},
-      setEffort: () => {},
-      setModeMenuOpen,
+      configureSession: options.configureSession,
+      setActiveModel: options.setActiveModel,
+      setEffort: options.setEffort,
+      setModeMenuOpen: options.setModeMenuOpen,
     },
     onClearConversation: () => {},
     onBeginConversation: () => {},
     isCreatingSession: () => false,
   });
 
+  function selectSession(id: string) {
+    if (activeSessionId() === id && !isChildView()) return;
+    options.setModeMenuOpen(false);
+    options.setAccessMenuOpen(false);
+    childInspector.close();
+    batch(() => {
+      setActiveChildSession(null);
+      setActiveChildParentId("");
+    });
+    transcriptHook.resetForSession();
+    transcriptHook.beginLoad(id);
+    setActiveSessionId(id);
+    const s = sessions().find((x) => x.id === id);
+    if (s) {
+      transcriptHook.setSessionStatus(s.status);
+      if (s.model) options.setActiveModel(s.model);
+      if (s.options) options.applyOptions(s.options);
+      options.applySessionSkills(s.skills);
+    }
+    transcriptHook.fetchSession(id);
+  }
+
+  function openChildSession(
+    childId: string,
+    opts?: { parentSessionId?: string; closeSwarmPane?: boolean },
+  ) {
+    const cid = (childId || "").trim();
+    if (!cid) return;
+    options.setModeMenuOpen(false);
+    options.setAccessMenuOpen(false);
+    childInspector.close();
+    if (opts?.closeSwarmPane !== false) {
+      swarm.closePane();
+    }
+    if (activeSessionId() === cid) return;
+    const sw = swarm.activeSwarm();
+    const member = sw?.members.find((m) => m.conversationId === cid && m.role !== "coordinator");
+    const pid = opts?.parentSessionId || rootSessionId() || coordId;
+    const profile = member?.role === "monitor" ? "swarm_monitor" : "swarm_worker";
+    const optimistic: SessionSummary = {
+      id: cid,
+      hostId,
+      cwd: member?.workspacePath || "/workspace/indirect",
+      sourceCwd: "/workspace/indirect",
+      title: member?.name || cid,
+      model: member?.model || "anthropic/claude-sonnet-4-6",
+      status: member?.runState === "working" ? "running" : "idle",
+      pinned: false,
+      createdAt: member?.createdAt || now,
+      updatedAt: now,
+      kind: "swarm_worker",
+      parentSessionId: pid,
+      rootSessionId: pid,
+      swarmId: sw?.swarmId,
+      agentName: member?.name || cid,
+      agentRole: member?.role || "worker",
+      agentProfile: profile,
+      workspaceMode: member?.workspaceMode,
+      swarmKilled: Boolean(member?.killed),
+      options: { effort: "medium", mode: "agentic", skills: [{ name: profile }], access: "ask" },
+      skills: { [profile]: { priority: 0, active: true, usable: "never" } },
+    };
+    transcriptHook.resetForSession();
+    transcriptHook.beginLoad(cid);
+    batch(() => {
+      setActiveChildParentId(pid);
+      setActiveChildSession(optimistic);
+      setActiveSessionId(cid);
+    });
+    transcriptHook.setSessionStatus(optimistic.status);
+    if (optimistic.model) options.setActiveModel(optimistic.model);
+    if (optimistic.options) options.applyOptions(optimistic.options);
+    options.applySessionSkills(optimistic.skills);
+    ensureChildSubscribed(cid);
+    transcriptHook.fetchSession(cid);
+  }
+
+  function returnToParentSession() {
+    const pid = untrack(rootSessionId);
+    if (!pid || pid === untrack(activeSessionId)) {
+      batch(() => {
+        setActiveChildSession(null);
+        setActiveChildParentId("");
+      });
+      return;
+    }
+    selectSession(pid);
+  }
+
   // Coordinator transcript showcasing all 5 Swarm tools + clickable swarm:board & swarm:board/8 links
-  transcriptHook.applySnapshot(coordId, {
-    id: coordId,
-    status: "idle",
-    messages: [
-      {
-        id: "m-u1",
-        role: "user",
-        content: [{ type: "text", text: "Orchestrate Phase 2 Swarm Mode UI with parallel workers and verify dark, light, and mobile layouts." }],
-      },
-      {
-        id: "m-a1",
-        role: "assistant",
-        content: [
-          {
-            type: "tool_use",
-            id: "tc-sw-add",
-            name: "swarm",
-            input: {
-              action: "add",
-              name: "ui-author",
-              workspace: "share",
-              model: "anthropic/claude-sonnet-4-6",
-              brief: "Build the 4-tab Swarm Panel, Lightbox, and Hive/Mentions replay graph.",
-            },
-          },
-          {
-            type: "tool_use",
-            id: "tc-sw-plan",
-            name: "swarm_plan",
-            input: {
-              goal: { title: "Ship Native Swarm Mode UI", line: "4-tab panel + Lightbox + Hive/Mentions replay" },
-              threads: [
-                { id: "th-ui", title: "Swarm Panel UI", tasks: ["ui-author", "ui-helper"] },
-                { id: "th-api", title: "Daemon Protocol", tasks: ["api-author"] },
-              ],
-            },
-          },
-          {
-            type: "tool_use",
-            id: "tc-sw-post",
-            name: "post_message",
-            input: { text: "@ui-author @qa-verifier Kickoff complete — track updates on #design." },
-          },
-          {
-            type: "tool_use",
-            id: "tc-sw-read",
-            name: "read_board",
-            input: { since: 4 },
-          },
-          {
-            type: "tool_use",
-            id: "tc-sw-wait",
-            name: "swarm_wait",
-            input: { since: 8, mentions_only: true },
-          },
-        ],
-      },
-      {
-        id: "m-tr1",
-        role: "tool",
-        content: [
-          { type: "tool_result", tool_use_id: "tc-sw-add", content: "Spawned ui-author in share worktree." },
-          { type: "tool_result", tool_use_id: "tc-sw-plan", content: "Updated plan.json." },
-          { type: "tool_result", tool_use_id: "tc-sw-post", content: "Posted #4", details: { seq: 4 } },
-          {
-            type: "tool_result",
-            tool_use_id: "tc-sw-read",
-            content: JSON.stringify({
-              head: 8,
-              messages: [
-                { seq: 6, agent: "ui-author", text: "Captured dark overview baseline." },
-                { seq: 8, agent: "qa-verifier", text: "[done] Verified Overview light/dark tokens." },
-              ],
-            }),
-          },
-          { type: "tool_result", tool_use_id: "tc-sw-wait", content: "Woken on #9" },
-        ],
-      },
-      {
-        id: "m-a2",
-        role: "assistant",
-        content: [
-          {
-            type: "text",
-            text: "Swarm is underway across **ui-author**, **api-author**, and **qa-verifier**. Follow progress in the [Open Swarm Board](swarm:board) or jump directly to [QA verification #8](swarm:board/8).",
-          },
-        ],
-      },
-    ],
-  });
+  transcriptHook.applySnapshot(coordId, buildWorkerPayload(coordId) as any);
 
   // Escape handler mirroring IndirectCodePage cascade
   onMount(() => {
@@ -820,8 +1082,8 @@ function FixtureApp() {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (document.querySelector('[role="dialog"]:not([data-state="closing"]):not([data-floatmenu])')) return;
       if (document.querySelector("[data-floatmenu]")) {
-        setModeMenuOpen(false);
-        setAccessMenuOpen(false);
+        options.setModeMenuOpen(false);
+        options.setAccessMenuOpen(false);
         swarm.setModelSwitcherMember(null);
         return;
       }
@@ -840,10 +1102,6 @@ function FixtureApp() {
         swarm.closePane();
         return;
       }
-      if (childInspector.open()) {
-        e.preventDefault();
-        childInspector.close();
-      }
     };
     window.addEventListener("resize", onResize);
     window.addEventListener("keydown", onKey);
@@ -859,8 +1117,17 @@ function FixtureApp() {
     swarm,
     subagents,
     childInspector,
-    setModeMenuOpen,
+    options,
+    activeSessionId,
+    isChildView,
+    openChildSession,
+    returnToParentSession,
+    setModeMenuOpen: options.setModeMenuOpen,
   };
+
+  const activeModelName = createMemo(
+    () => GATEWAY_MODELS.find((m) => m.id === options.activeModel())?.name || options.activeModel() || "Model",
+  );
 
   const hostValue: HostCtxValue = {
     hosts: () => [{ id: hostId, name: "Local Dev", hostname: "localhost", status: "online" } as any],
@@ -882,12 +1149,17 @@ function FixtureApp() {
     ...projectsHook,
     sessions,
     projects,
-    activeSession: () => sessions()[0] ?? null,
+    activeSession,
     currentProject: () => projects()[0],
-    activeSessionId: () => coordId,
+    activeSessionId,
+    isChildView,
+    rootSessionId,
+    parentSession,
+    openChildSession,
+    returnToParentSession,
     draftMode: () => false,
     creatingSession: () => false,
-    selectSession: () => {},
+    selectSession,
     startNewConversation: () => {},
     deleteSession: () => {},
     workspace: () => null,
@@ -907,31 +1179,35 @@ function FixtureApp() {
 
   const composerValue: ComposerCtxValue = {
     ...composerHook,
-    activeModel: () => "anthropic/claude-opus-4-6",
-    activeModelName: () => "Claude Opus 4.6",
+    activeModel: options.activeModel,
+    activeModelName,
     models: () => GATEWAY_MODELS,
-    effort: () => "high",
-    agentMode: () => "agentic",
-    setAgentMode: () => {},
-    selectedSkills,
-    setSelectedSkills,
-    syncSkills: (skills) => setSelectedSkills(skills),
-    pendingMode: () => "agentic",
-    skillUsables: () => ({}),
-    approvalMode: () => "ask",
-    accessMode: () => "ask",
-    setAccessMode: () => {},
-    isFullAccess: () => false,
-    modeMenuOpen,
-    setModeMenuOpen,
-    accessMenuOpen,
-    setAccessMenuOpen,
-    modeBtn: undefined,
-    accessBtn: undefined,
-    configureSession: () => {},
+    effort: options.effort,
+    agentMode: options.agentMode,
+    setAgentMode: options.setAgentMode,
+    selectedSkills: options.selectedSkills,
+    setSelectedSkills: options.setSelectedSkills,
+    syncSkills: options.syncSkills,
+    pendingMode: options.pendingMode,
+    skillUsables: options.skillUsables,
+    approvalMode: options.approvalMode,
+    accessMode: options.accessMode,
+    setAccessMode: options.setAccessMode,
+    isFullAccess: options.isFullAccess,
+    modeMenuOpen: options.modeMenuOpen,
+    setModeMenuOpen: options.setModeMenuOpen,
+    accessMenuOpen: options.accessMenuOpen,
+    setAccessMenuOpen: options.setAccessMenuOpen,
+    modeBtn: options.modeBtn,
+    accessBtn: options.accessBtn,
+    configureSession: options.configureSession,
     effortPickerBody: () => null,
     modelPickerBody: () => null,
-    activeContext: () => contextDisplay(null, GATEWAY_MODELS[0]!),
+    activeContext: () =>
+      contextDisplay(
+        null,
+        GATEWAY_MODELS.find((m) => m.id === options.activeModel()) || GATEWAY_MODELS[0]!,
+      ),
     addBtn: undefined,
     modelBtn: undefined,
   };
@@ -978,8 +1254,8 @@ function FixtureApp() {
       if (isMobile()) setSidebarOpen(false);
     },
     closeMenus: () => {
-      setModeMenuOpen(false);
-      setAccessMenuOpen(false);
+      options.setModeMenuOpen(false);
+      options.setAccessMenuOpen(false);
     },
     verboseChat: () => true,
     setVerboseChat: () => {},
@@ -1017,12 +1293,7 @@ function FixtureApp() {
       <WorkspaceShell>
         <WorkspaceLayout
           sidebar={<WorkspaceSidebar />}
-          rightPane={
-            <>
-              <SwarmPane />
-              <ChildTranscriptInspector />
-            </>
-          }
+          rightPane={<SwarmPane />}
         >
           <TranscriptView />
           <Composer />
