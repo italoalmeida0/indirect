@@ -1,6 +1,11 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
-import { InventoryStatus } from "./Inventory";
+import {
+  ConnectedBeacon,
+  InventoryIconTile,
+  InventoryStatus,
+  InventoryStatusPill,
+} from "./Inventory";
 import { Alert, Badge, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse, Drawer } from "../../../ds/components/overlay";
@@ -18,13 +23,18 @@ import { PluginVariablesForm } from "./PluginVariablesForm";
 import {
   findProjectForWorkspace,
   formatCompactError,
+  formatSkillDescription,
+  isMcpExceptionStatus,
+  isPluginExceptionStatus,
   mcpStatusMeta,
   pluginStatusMeta,
+  skillIconTone,
 } from "./pluginHelpers";
 
 type InspectorTab = "overview" | "mcps" | "skills" | "rules" | "hooks";
 
 function formatDrawerSkillTag(opts: {
+  label?: string;
   base?: boolean;
   mode?: string;
   usable?: string;
@@ -32,14 +42,16 @@ function formatDrawerSkillTag(opts: {
 }): string {
   const parts: string[] = [];
   if (opts.base) {
-    parts.push(opts.mode === "talk" ? "Talk" : "Agentic");
+    if (opts.mode === "talk" && (opts.label || "").toLowerCase() !== "talk") {
+      parts.push("Conversation");
+    }
   } else if (!opts.disableModelInvocation) {
     const u = originalUsable(opts.usable);
     if (u === "yolo") parts.push("Auto");
     else if (u === "ask") parts.push("Ask");
-    if (opts.mode === "talk") parts.push("Talk");
+    if (opts.mode === "talk") parts.push("Conversation");
   } else if (opts.mode === "talk") {
-    parts.push("Talk");
+    parts.push("Conversation");
   }
   return parts.join(" · ");
 }
@@ -56,6 +68,8 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const [uninstalling, setUninstalling] = createSignal(false);
   const [trustingWorkspace, setTrustingWorkspace] = createSignal(false);
   const [expandedItems, setExpandedItems] = createSignal<Record<string, boolean>>({});
+  const [detailsOpen, setDetailsOpen] = createSignal(false);
+  const [lastDisplayName, setLastDisplayName] = createSignal("");
   let varsEl: HTMLDivElement | undefined;
 
   const route = () => ui.pluginsRoute();
@@ -118,6 +132,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
     void workspacePath();
     setInnerTab(route().scrollToVariables ? "overview" : (route().pluginTab ?? "overview"));
     setExpandedItems({});
+    setDetailsOpen(false);
   });
 
   createEffect(() => {
@@ -158,6 +173,12 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
     summary()?.workspacePath ?? detail()?.workspacePath ?? workspacePath();
   const displayName = () =>
     detail()?.displayName || summary()?.displayName || summary()?.name || dir();
+  createEffect(() => {
+    if (open()) {
+      const name = displayName();
+      if (name) setLastDisplayName(name);
+    }
+  });
   const version = () => detail()?.version || summary()?.version || "";
   const status = (): PluginStatus =>
     summary()?.status ?? detail()?.status ?? (enabled() ? "enabled" : "disabled");
@@ -213,6 +234,45 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const skills = () => detail()?.skills ?? [];
   const rules = () => detail()?.rules ?? [];
   const hooks = () => detail()?.hooks ?? [];
+
+  const mcpCount = () => (detail() ? mcpServers().length : summary()?.counts.mcps ?? 0);
+  const skillsCount = () => (detail() ? skills().length : summary()?.counts.skills ?? 0);
+  const rulesCount = () => (detail() ? rules().length : summary()?.counts.rules ?? 0);
+  const hooksCount = () => (detail() ? hooks().length : summary()?.counts.hooks ?? 0);
+
+  const visibleTabs = createMemo(() => {
+    const items: Array<{ value: InspectorTab; label: any }> = [
+      {
+        value: "overview",
+        label: (
+          <span class="inline-flex items-center gap-1.5">
+            <span>Overview</span>
+            <Show when={overviewAttentionTone()}>
+              {(tone) => (
+                <span
+                  aria-hidden="true"
+                  class={`size-1.5 rounded-full ${tone() === "danger" ? "bg-danger" : "bg-warning"}`}
+                />
+              )}
+            </Show>
+          </span>
+        ),
+      },
+    ];
+    if (mcpCount() > 0 || innerTab() === "mcps") {
+      items.push({ value: "mcps", label: `MCP (${mcpCount()})` });
+    }
+    if (skillsCount() > 0 || innerTab() === "skills") {
+      items.push({ value: "skills", label: `Skills (${skillsCount()})` });
+    }
+    if (rulesCount() > 0 || innerTab() === "rules") {
+      items.push({ value: "rules", label: `Rules (${rulesCount()})` });
+    }
+    if (hooksCount() > 0 || innerTab() === "hooks") {
+      items.push({ value: "hooks", label: `Hooks (${hooksCount()})` });
+    }
+    return items;
+  });
 
   const matchedWorkspaceProject = createMemo(() =>
     findProjectForWorkspace(
@@ -357,31 +417,27 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
       open={open()}
       onClose={closeDrawer}
       side="right"
-      label={`Plugin details: ${displayName()}`}
+      label={`Plugin details: ${displayName() || lastDisplayName() || "Plugin"}`}
       class="rc-inspector !w-full sm:!w-[36rem] lg:!w-[42rem]"
     >
-      {/* Compact serene header */}
+      {/* Compact 2-band serene header */}
       <div class="rc-inspector-heading space-y-2.5">
         <div class="flex items-start gap-3 min-w-0">
-          <div
-            class={`flex size-7 mt-0.5 shrink-0 items-center justify-center overflow-hidden ${
-              logoUrl() ? "rounded-md border border-border-subtle bg-surface-subtle p-0.5" : ""
-            }`}
-          >
-            <Show
-              when={logoUrl()}
-              fallback={<Iconify icon="lucide:puzzle" size={18} class="text-fg-muted" />}
-            >
-              {(url) => <img src={url()} alt="" class="h-full w-full object-contain" />}
-            </Show>
-          </div>
+          <InventoryIconTile
+            logoUrl={logoUrl()}
+            icon="lucide:puzzle"
+            tone={status() === "error" ? "danger" : enabled() ? "neutral" : "muted"}
+            class="mt-0.5"
+          />
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2 flex-wrap">
               <h3 class="text-base font-medium text-fg [overflow-wrap:anywhere]">{displayName()}</h3>
               <Show when={version()}>
                 <span class="font-mono text-2xs text-fg-muted">v{version()}</span>
               </Show>
-              <InventoryStatus tone={badge().tone}>{badge().label}</InventoryStatus>
+              <Show when={isPluginExceptionStatus(status())}>
+                <InventoryStatusPill tone={badge().tone}>{badge().label}</InventoryStatusPill>
+              </Show>
             </div>
             <div class="mt-0.5 flex items-center gap-x-1.5 gap-y-0.5 flex-wrap text-xs text-fg-muted">
               <span>
@@ -441,8 +497,9 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
             <button
               type="button"
               onClick={closeDrawer}
-              class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+              class="ui-dialog-close"
               aria-label="Close plugin details"
+              data-rc-tip="Close"
             >
               <Iconify icon="lucide:x" size={15} />
             </button>
@@ -450,9 +507,9 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
         </div>
 
         <div class="flex items-center justify-between gap-2 flex-wrap">
-          <div class="flex items-center gap-1">
+          <div class="flex items-center gap-1.5">
             <Button
-              variant="ghost"
+              variant="secondary"
               size="xs"
               loading={validating()}
               disabled={!props.hostOnline()}
@@ -488,7 +545,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
         </div>
       </div>
 
-      {/* Tabs pinned directly under header */}
+      {/* Tabs pinned directly under header — hide empty (0) tabs */}
       <div class="rc-inspector-tabs shrink-0" data-no-drag>
         <Tabs
           id="rc-plugin-detail-tabs"
@@ -496,28 +553,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
           label="Plugin inspector sections"
           value={innerTab()}
           onChange={setInnerTab}
-          items={[
-            {
-              value: "overview" as const,
-              label: (
-                <span class="inline-flex items-center gap-1.5">
-                  <span>Overview</span>
-                  <Show when={overviewAttentionTone()}>
-                    {(tone) => (
-                      <span
-                        aria-hidden="true"
-                        class={`size-1.5 rounded-full ${tone() === "danger" ? "bg-danger" : "bg-warning"}`}
-                      />
-                    )}
-                  </Show>
-                </span>
-              ),
-            },
-            { value: "mcps" as const, label: `MCP (${mcpServers().length})` },
-            { value: "skills" as const, label: `Skills (${skills().length})` },
-            { value: "rules" as const, label: `Rules (${rules().length})` },
-            { value: "hooks" as const, label: `Hooks (${hooks().length})` },
-          ]}
+          items={visibleTabs()}
         />
       </div>
 
@@ -536,11 +572,11 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
 
         <TabPanel id="rc-plugin-detail-tabs" value="overview" active={innerTab()}>
           <div class="space-y-4">
-            {/* Quiet workspace trust strip */}
+            {/* Warm amber-rimmed workspace trust callout */}
             <Show when={status() === "trust_required" || status() === "reapproval_required"}>
-              <div class="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-surface-subtle/50 px-3.5 py-2.5">
+              <div class="rc-trust-callout flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                  <Iconify icon="lucide:shield-alert" size={15} class="shrink-0 text-warning" />
                   <span class="text-xs text-fg-secondary">
                     {status() === "reapproval_required"
                       ? "Workspace files changed since last approval."
@@ -645,7 +681,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               </div>
             </Show>
 
-            {/* Suggested prompts inside Overview */}
+            {/* Suggested prompts inside Overview (tactile arrow reveal on hover) */}
             <Show when={suggestedPrompts().length > 0}>
               <div class="space-y-2">
                 <h4 class="text-xs font-medium text-fg-secondary">Suggested prompts</h4>
@@ -657,10 +693,15 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         ref={press}
                         onClick={() => handleUseSuggestedPrompt(prompt)}
                         data-rc-tip="Fill prompt in chat"
-                        class="inline-flex items-center gap-1.5 rounded-control border border-border bg-surface-subtle hover:bg-surface-muted hover:border-border-strong px-2.5 py-1.5 text-left text-xs text-fg-secondary hover:text-fg transition-colors cursor-pointer"
+                        class="group inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle hover:bg-surface-muted hover:border-border-strong px-2.5 py-1.5 text-left text-xs text-fg-secondary hover:text-fg transition-colors cursor-pointer"
                       >
                         <Iconify icon="lucide:sparkles" size={12} class="text-accent shrink-0" />
                         <span class="line-clamp-1">{prompt}</span>
+                        <Iconify
+                          icon="lucide:arrow-right"
+                          size={11}
+                          class="text-fg-muted opacity-0 -translate-x-0.5 group-hover:opacity-100 group-hover:translate-x-0 transition-all shrink-0"
+                        />
                       </button>
                     )}
                   </For>
@@ -668,74 +709,92 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               </div>
             </Show>
 
-            {/* Single-line truncated metadata facts */}
-            <div class="rc-inspector-facts divide-y divide-border-subtle text-xs">
-              <div class="flex items-center justify-between gap-3 min-w-0">
-                <span class="text-fg-muted">Identifier</span>
-                <span class="font-mono text-fg truncate">
-                  {detail()?.name || summary()?.name || dir()}
-                </span>
-              </div>
-              <Show when={detail()?.license || summary()?.license}>
-                <div class="flex items-center justify-between gap-3 min-w-0">
-                  <span class="text-fg-muted">License</span>
-                  <span class="font-mono text-fg truncate">
-                    {detail()?.license || summary()?.license}
-                  </span>
-                </div>
-              </Show>
-              <Show when={detail()?.installPath}>
-                {(path) => (
-                  <div class="flex items-center justify-between gap-3 min-w-0">
-                    <span class="text-fg-muted">Install path</span>
-                    <div class="flex min-w-0 flex-1 items-center justify-end gap-1">
-                      <span
-                        class="min-w-0 truncate font-mono text-2xs text-fg-secondary"
-                        data-rc-tip={path()}
-                      >
-                        {path()}
-                      </span>
-                      <CopyButton value={path()} size="xs" label="Copy install path" />
-                    </div>
-                  </div>
-                )}
-              </Show>
-              <Show when={detail()?.dataPath}>
-                {(path) => (
-                  <div class="flex items-center justify-between gap-3 min-w-0">
-                    <span class="text-fg-muted">Plugin data</span>
-                    <div class="flex min-w-0 flex-1 items-center justify-end gap-1">
-                      <span
-                        class="min-w-0 truncate font-mono text-2xs text-fg-secondary"
-                        data-rc-tip={path()}
-                      >
-                        {path()}
-                      </span>
-                      <CopyButton value={path()} size="xs" label="Copy plugin data path" />
-                    </div>
-                  </div>
-                )}
-              </Show>
-              <Show when={keywords().length > 0}>
-                <div class="flex items-center justify-between gap-3 min-w-0">
-                  <span class="text-fg-muted">Keywords</span>
-                  <span class="min-w-0 truncate text-fg-secondary">
-                    {keywords().join(", ")}
-                  </span>
-                </div>
-              </Show>
-            </div>
-
+            {/* README leads human-first ABOVE technical details */}
             <Show when={detail()?.readme}>
               {(md) => (
-                <div class="border-t border-border-subtle pt-4 text-xs">
+                <div class="border-t border-border-subtle pt-4">
                   <h5 class="mb-2 text-xs font-medium text-fg-secondary">README</h5>
-                  <TarnavMarkdown embedded mode="compact" class="text-xs leading-relaxed">
+                  <TarnavMarkdown embedded mode="compact" class="rc-inspector-prose">
                     {md()}
                   </TarnavMarkdown>
                 </div>
               )}
             </Show>
+
+            {/* Collapsible technical details below README */}
+            <div class="rounded-xl border border-border-subtle bg-surface-subtle/40 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setDetailsOpen((v) => !v)}
+                aria-expanded={detailsOpen()}
+                class="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-subtle transition-colors cursor-pointer"
+              >
+                <span>Technical details</span>
+                <Iconify
+                  icon="lucide:chevron-right"
+                  size={13}
+                  class={`text-fg-muted transition-transform ${detailsOpen() ? "rotate-90" : ""}`}
+                />
+              </button>
+              <Collapse open={detailsOpen()}>
+                <div class="rc-inspector-facts border-t border-border-subtle px-3.5 py-1 divide-y divide-border-subtle">
+                  <div class="flex items-center justify-between gap-3 min-w-0">
+                    <span>Identifier</span>
+                    <span class="font-mono truncate">
+                      {detail()?.name || summary()?.name || dir()}
+                    </span>
+                  </div>
+                  <Show when={detail()?.license || summary()?.license}>
+                    <div class="flex items-center justify-between gap-3 min-w-0">
+                      <span>License</span>
+                      <span class="font-mono truncate">
+                        {detail()?.license || summary()?.license}
+                      </span>
+                    </div>
+                  </Show>
+                  <Show when={detail()?.installPath}>
+                    {(path) => (
+                      <div class="flex items-center justify-between gap-3 min-w-0">
+                        <span>Install path</span>
+                        <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+                          <span
+                            class="min-w-0 truncate font-mono"
+                            data-rc-tip={path()}
+                          >
+                            {path()}
+                          </span>
+                          <CopyButton value={path()} size="xs" label="Copy install path" />
+                        </div>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={detail()?.dataPath}>
+                    {(path) => (
+                      <div class="flex items-center justify-between gap-3 min-w-0">
+                        <span>Plugin data</span>
+                        <div class="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+                          <span
+                            class="min-w-0 truncate font-mono"
+                            data-rc-tip={path()}
+                          >
+                            {path()}
+                          </span>
+                          <CopyButton value={path()} size="xs" label="Copy plugin data path" />
+                        </div>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={keywords().length > 0}>
+                    <div class="flex items-center justify-between gap-3 min-w-0">
+                      <span>Keywords</span>
+                      <span class="min-w-0 truncate">
+                        {keywords().join(", ")}
+                      </span>
+                    </div>
+                  </Show>
+                </div>
+              </Collapse>
+            </div>
           </div>
         </TabPanel>
 
@@ -755,41 +814,65 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                     <button
                       type="button"
                       onClick={() => drillIntoMcpServer(srv.serverId)}
-                      class="min-w-0 flex-1 text-left cursor-pointer group"
+                      class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
                     >
-                      <div class="flex items-center gap-2 flex-wrap">
-                        <span class="font-mono text-xs font-medium text-fg group-hover:text-accent transition-colors">
-                          {srv.serverKey || srv.serverId}
-                        </span>
-                        <Show
-                          when={srv.status !== "initializing"}
-                          fallback={
-                            <span class="inline-flex items-center text-2xs text-info">
-                              <RadialSpokeSpinner size={10} class="text-info mr-1" />
-                              <span>Connecting</span>
+                      <InventoryIconTile
+                        icon={srv.transport === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
+                        tone={
+                          srv.status === "error"
+                            ? "danger"
+                            : !srv.enabled
+                              ? "muted"
+                              : srv.transport === "streamable-http"
+                                ? "sky"
+                                : "neutral"
+                        }
+                      />
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <span class="font-mono text-xs font-medium text-fg group-hover:text-accent transition-colors">
+                            {srv.serverKey || srv.serverId}
+                          </span>
+                          <Show
+                            when={srv.status !== "initializing"}
+                            fallback={
+                              <span class="inline-flex items-center text-2xs text-info">
+                                <RadialSpokeSpinner size={10} class="text-info mr-1" />
+                                <span>Connecting</span>
+                              </span>
+                            }
+                          >
+                            <Show when={srv.status === "connected"}>
+                              <ConnectedBeacon />
+                            </Show>
+                            <Show when={isMcpExceptionStatus(srv.status)}>
+                              <InventoryStatusPill tone={mcpStatusMeta(srv.status).tone}>
+                                {mcpStatusMeta(srv.status).label}
+                              </InventoryStatusPill>
+                            </Show>
+                            <Show when={srv.status === "idle"}>
+                              <span class="inline-flex" data-rc-tip={mcpStatusMeta(srv.status).tip}>
+                                <InventoryStatus tone={mcpStatusMeta(srv.status).tone}>
+                                  {mcpStatusMeta(srv.status).label}
+                                </InventoryStatus>
+                              </span>
+                            </Show>
+                          </Show>
+                          <Show when={srv.status === "connected" || srv.toolCount > 0}>
+                            <span class="text-2xs text-fg-muted tabular-nums">
+                              · {srv.toolCount} {srv.toolCount === 1 ? "tool" : "tools"}
                             </span>
-                          }
-                        >
-                          <span class="inline-flex" data-rc-tip={mcpStatusMeta(srv.status).tip}>
-                            <InventoryStatus tone={mcpStatusMeta(srv.status).tone}>
-                              {mcpStatusMeta(srv.status).label}
-                            </InventoryStatus>
-                          </span>
-                        </Show>
-                        <Show when={srv.status === "connected" || srv.toolCount > 0}>
-                          <span class="text-2xs text-fg-muted tabular-nums">
-                            {srv.toolCount} {srv.toolCount === 1 ? "tool" : "tools"}
-                          </span>
+                          </Show>
+                        </div>
+                        <Show when={srv.lastError}>
+                          <p
+                            class="mt-0.5 truncate text-xs text-danger"
+                            data-rc-tip={srv.lastError}
+                          >
+                            {formatCompactError(srv.lastError)}
+                          </p>
                         </Show>
                       </div>
-                      <Show when={srv.lastError}>
-                        <p
-                          class="mt-0.5 truncate text-xs text-danger"
-                          data-rc-tip={srv.lastError}
-                        >
-                          {formatCompactError(srv.lastError)}
-                        </p>
-                      </Show>
                     </button>
                     <div class="flex items-center gap-1 shrink-0">
                       <Show when={srv.status === "auth_needed"}>
@@ -854,22 +937,26 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         });
                       return (
                         <div class="flex items-center justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={!props.hostOnline() || busy() || allOn()}
-                            onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), true)}
-                          >
-                            Enable all
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={!props.hostOnline() || busy() || noneOn()}
-                            onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), false)}
-                          >
-                            Disable all
-                          </Button>
+                          <Show when={!allOn()}>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!props.hostOnline() || busy()}
+                              onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), true)}
+                            >
+                              Enable all
+                            </Button>
+                          </Show>
+                          <Show when={!noneOn()}>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={!props.hostOnline() || busy()}
+                              onClick={() => void p.setPluginSkillsEnabledAll(pluginDir(), false)}
+                            >
+                              Disable all
+                            </Button>
+                          </Show>
                         </div>
                       );
                     })()}
@@ -898,11 +985,20 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                       );
                     const tag = () =>
                       formatDrawerSkillTag({
+                        label: skillLabel(),
                         base: isBase(),
                         mode: liveSkill()?.mode,
                         usable: sk.usable ?? liveSkill()?.usable,
                         disableModelInvocation: sk.disableModelInvocation,
                       });
+                    const desc = () =>
+                      formatSkillDescription({ name: sk.name, description: sk.description || "" });
+                    const pausedTip = () =>
+                      !enabled()
+                        ? savedOn()
+                          ? "Paused while plugin is disabled — saved as enabled"
+                          : "Enable parent plugin to change"
+                        : undefined;
                     return (
                       <div>
                         <div class="flex items-center justify-between gap-3 px-3.5 py-3 hover:bg-surface-subtle/70 transition-colors">
@@ -911,29 +1007,37 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                             onClick={() => toggleExpand(key)}
                             aria-expanded={isOpen()}
                             data-rc-tip={sk.name}
-                            class="flex min-w-0 flex-1 items-start gap-2.5 text-left cursor-pointer"
+                            class="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
                           >
-                            <SkillIcon
-                              icon={sk.icon ?? liveSkill()?.icon}
-                              isBase={isBase()}
-                              size={15}
-                              class={`mt-0.5 shrink-0 ${effectiveOn() ? "text-fg-secondary" : "text-fg-muted"}`}
-                            />
+                            <InventoryIconTile
+                              tone={skillIconTone(
+                                { name: sk.name, base: isBase(), mode: liveSkill()?.mode },
+                                effectiveOn(),
+                              )}
+                            >
+                              <SkillIcon
+                                icon={sk.icon ?? liveSkill()?.icon}
+                                isBase={isBase()}
+                                size={15}
+                              />
+                            </InventoryIconTile>
                             <div class="min-w-0 flex-1">
                               <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                                 <span class="text-sm font-medium text-fg truncate">
                                   {skillLabel()}
                                 </span>
                                 <Show when={isBase()}>
-                                  <span class="text-2xs text-accent">Base</span>
+                                  <span class="inline-flex items-center rounded-md bg-accent-subtle px-1.5 py-0.5 text-2xs font-medium leading-none text-accent">
+                                    Base
+                                  </span>
                                 </Show>
                                 <Show when={tag()}>
                                   <span class="text-2xs text-fg-muted">· {tag()}</span>
                                 </Show>
                               </div>
-                              <Show when={sk.description}>
+                              <Show when={desc()}>
                                 <p class="mt-0.5 text-xs text-fg-secondary truncate">
-                                  {sk.description}
+                                  {desc()}
                                 </p>
                               </Show>
                             </div>
@@ -942,16 +1046,17 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                             <Show when={!isWorkspace() && sk.canDisable !== false}>
                               <span
                                 class="inline-flex items-center pl-1"
-                                data-rc-tip={!enabled() ? "Enable parent plugin to change" : undefined}
+                                data-rc-tip={pausedTip()}
                               >
                                 <Switch
-                                  checked={savedOn()}
+                                  checked={effectiveOn()}
                                   disabled={
                                     !props.hostOnline() ||
                                     !enabled() ||
                                     p.isPluginSkillsBusy(summary()?.dir ?? dir()) ||
                                     p.isSkillToggling(sk.name)
                                   }
+                                  class={!enabled() ? "rc-switch-paused" : undefined}
                                   ariaLabel={`Toggle plugin skill ${skillLabel()}`}
                                   onChange={(next) => void p.setSkillEnabled(sk.name, next)}
                                 />
@@ -1043,8 +1148,10 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                       </button>
                       <Show when={r.content}>
                         <Collapse open={isOpen()}>
-                          <div class="border-t border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-xs">
-                            <TarnavMarkdown embedded mode="compact">{r.content!}</TarnavMarkdown>
+                          <div class="border-t border-border-subtle bg-surface-subtle px-3.5 py-2.5">
+                            <TarnavMarkdown embedded mode="compact" class="rc-inspector-prose">
+                              {r.content!}
+                            </TarnavMarkdown>
                           </div>
                         </Collapse>
                       </Show>

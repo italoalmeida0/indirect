@@ -195,6 +195,7 @@ export function InstallPluginModal() {
           <SegmentedControl
             size="sm"
             label="Plugin install source"
+            class="rc-segmented-fill"
             value={sourceType()}
             onChange={(next) => {
               setSourceType(next);
@@ -298,40 +299,48 @@ export function InstallPluginModal() {
           </div>
         </Show>
 
-        {/* Scope & Local mode */}
-        <div class="flex items-center gap-4 flex-wrap">
-          <Show when={hasWorkspace()}>
-            <div class="space-y-1.5">
-              <span class="block text-xs font-medium text-fg">Scope</span>
-              <SegmentedControl
-                size="sm"
-                label="Plugin install scope"
-                value={scope()}
-                onChange={setScope}
-                options={[
-                  { value: "global" as const, label: "Global" },
-                  { value: "workspace" as const, label: `Workspace (${currentProject()!.name})` },
-                ]}
-              />
-            </div>
-          </Show>
+        {/* Scope & Local mode — full-width 2-column grid (zero right dead space) */}
+        <Show when={hasWorkspace() || sourceType() === "local"}>
+          <div
+            class={`grid grid-cols-1 gap-4 ${
+              hasWorkspace() && sourceType() === "local" ? "sm:grid-cols-2" : ""
+            }`}
+          >
+            <Show when={hasWorkspace()}>
+              <div class="space-y-1.5 min-w-0">
+                <span class="block text-xs font-medium text-fg">Scope</span>
+                <SegmentedControl
+                  size="sm"
+                  label="Plugin install scope"
+                  class="rc-segmented-fill"
+                  value={scope()}
+                  onChange={setScope}
+                  options={[
+                    { value: "global" as const, label: "Global" },
+                    { value: "workspace" as const, label: `Workspace (${currentProject()!.name})` },
+                  ]}
+                />
+              </div>
+            </Show>
 
-          <Show when={sourceType() === "local"}>
-            <div class="space-y-1.5">
-              <span class="block text-xs font-medium text-fg">Install mode</span>
-              <SegmentedControl
-                size="sm"
-                label="Local plugin install mode"
-                value={localMode()}
-                onChange={setLocalMode}
-                options={[
-                  { value: "copy" as const, label: "Copy" },
-                  { value: "link" as const, label: "Link (dev)" },
-                ]}
-              />
-            </div>
-          </Show>
-        </div>
+            <Show when={sourceType() === "local"}>
+              <div class="space-y-1.5 min-w-0">
+                <span class="block text-xs font-medium text-fg">Install mode</span>
+                <SegmentedControl
+                  size="sm"
+                  label="Local plugin install mode"
+                  class="rc-segmented-fill"
+                  value={localMode()}
+                  onChange={setLocalMode}
+                  options={[
+                    { value: "copy" as const, label: "Copy" },
+                    { value: "link" as const, label: "Link (dev)" },
+                  ]}
+                />
+              </div>
+            </Show>
+          </div>
+        </Show>
 
         {/* Clean toggle row */}
         <div class="rounded-xl border border-border-subtle bg-surface-subtle/40 px-3.5 py-2.5 flex items-center justify-between gap-3">

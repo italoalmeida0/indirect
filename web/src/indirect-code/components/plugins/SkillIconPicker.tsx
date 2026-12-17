@@ -12,6 +12,7 @@ import {
   SKILL_ICON_CATEGORIES,
   type SkillIconCategory,
 } from "../../utils/skillIcons";
+import { formatIconLabel } from "./pluginHelpers";
 
 export interface SkillIconPickerProps {
   value: string;
@@ -77,27 +78,29 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
     });
   });
 
-  const defaultHint = () =>
-    props.isBase ? DEFAULT_BASE_SKILL_ICON : DEFAULT_ADDON_SKILL_ICON;
+  const defaultLabel = () =>
+    formatIconLabel(props.isBase ? DEFAULT_BASE_SKILL_ICON : DEFAULT_ADDON_SKILL_ICON);
+
+  const triggerLabel = () =>
+    selectedOption()?.label ?? (props.value.trim() ? formatIconLabel(props.value) || props.value.trim() : "Default");
 
   return (
     <div class="space-y-1.5">
-      <div class="flex items-center gap-2 flex-wrap">
+      <div class="flex items-center gap-2">
         <button
           type="button"
           ref={(el) => { trigger = el; press(el); }}
           disabled={props.disabled}
           aria-expanded={open()}
           aria-label="Browse skill icons"
+          data-selected-icon={inspected().normalized || ""}
           onClick={() => setOpen((v) => !v)}
           class="inline-flex h-8 items-center gap-2 rounded-control border border-border-strong bg-surface px-2.5 text-xs text-fg hover:bg-surface-subtle transition-colors cursor-pointer disabled:opacity-45 shrink-0"
         >
           <span class="inline-flex items-center justify-center text-accent shrink-0">
-            <SkillIcon icon={props.value} isBase={props.isBase} size={13} />
+            <SkillIcon icon={props.value} isBase={props.isBase} size={14} />
           </span>
-          <span class="truncate max-w-28 font-medium">
-            {selectedOption()?.label ?? (props.value.trim() ? props.value.trim() : "Default icon")}
-          </span>
+          <span class="truncate max-w-36 font-medium">{triggerLabel()}</span>
           <Iconify
             icon="lucide:chevron-down"
             size={12}
@@ -105,27 +108,17 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
           />
         </button>
 
-        <input
-          type="text"
-          aria-label="Custom icon identifier"
-          disabled={props.disabled}
-          value={props.value}
-          onInput={(e) => props.onChange(e.currentTarget.value)}
-          placeholder={`Optional (default: ${defaultHint()})`}
-          class="h-8 min-w-[11rem] flex-1 rounded-control border border-border-strong bg-surface px-2.5 font-mono text-xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-45"
-        />
-
         <Show when={props.value.trim().length > 0}>
           <button
             type="button"
             ref={press}
             disabled={props.disabled}
             onClick={() => props.onChange("")}
-            class="ui-icon-button h-8 w-8 text-fg-muted hover:text-fg"
+            class="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer disabled:opacity-45"
             aria-label="Clear custom icon"
             data-rc-tip="Reset to default icon"
           >
-            <Iconify icon="lucide:x" size={13} />
+            <span>Clear</span>
           </button>
         </Show>
       </div>
@@ -139,8 +132,8 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
           <Iconify icon="lucide:circle-alert" size={12} class="shrink-0" />
           <span>
             {inspected().normalized
-              ? `“${inspected().normalized}” is unavailable offline. Using ${defaultHint()}.`
-              : "Invalid icon name. Use lowercase Lucide format such as lucide:rocket or rocket."}
+              ? `“${formatIconLabel(inspected().normalized) || inspected().normalized}” is unavailable offline. Using ${defaultLabel()}.`
+              : "Invalid icon name. Enter a lowercase icon name such as rocket or shield-check."}
           </span>
         </p>
       </Show>
@@ -149,7 +142,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
         <div
           data-skill-icon-picker
           ref={panel}
-          class="rounded-panel bg-surface-subtle p-3 space-y-2"
+          class="rounded-panel border border-border bg-surface-subtle p-2.5 space-y-2"
         >
           <div class="flex items-center gap-2 rounded-control border border-border bg-surface px-2.5 py-1.5 focus-within:border-accent transition-colors">
             <Iconify icon="lucide:search" size={13} class="shrink-0 text-fg-muted" />
@@ -165,7 +158,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
                   panel?.querySelector<HTMLButtonElement>("[data-icon-option]")?.focus();
                 }
               }}
-              placeholder="Search icons (hammer, shield, bug, database…)"
+              placeholder="Search icons (hammer, shield, rocket, bug…)"
               class="min-w-0 flex-1 bg-transparent text-xs text-fg placeholder:text-fg-muted focus:outline-none"
             />
             <Show when={query().length > 0}>
@@ -191,7 +184,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
                     aria-pressed={active()}
                     onClick={() => setCategory(cat.id)}
                     disabled={props.disabled}
-                    class={`rounded-lg px-2 py-1 text-2xs font-medium transition-colors cursor-pointer ${
+                    class={`rounded-md px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
                       active() ? "bg-accent-subtle text-accent" : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
                     }`}
                   >
@@ -205,13 +198,13 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
           <Show
             when={filteredIcons().length > 0}
             fallback={
-              <p class="py-4 text-center text-2xs text-fg-muted">
+              <p class="py-2.5 text-center text-2xs text-fg-muted">
                 No bundled icons match &ldquo;{query().trim()}&rdquo;.
               </p>
             }
           >
             <div
-              class="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1 max-h-48 overflow-y-auto overscroll-contain"
+              class="grid grid-cols-[repeat(auto-fill,minmax(2.35rem,1fr))] gap-1 max-h-40 min-h-0 overflow-y-auto overscroll-contain"
               onKeyDown={(e) => {
                 if (!["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
                 const options = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>("[data-icon-option]"));
@@ -236,22 +229,36 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
                       tabIndex={opt === filteredIcons()[0] ? 0 : -1}
                       aria-pressed={active()}
                       aria-label={opt.label}
-                      data-rc-tip={`${opt.label} (${opt.id})`}
+                      data-rc-tip={opt.label}
                       onClick={() => {
                         props.onChange(opt.id);
                         close();
                       }}
-                      class={`flex h-11 w-full items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                      class={`flex h-9 w-full items-center justify-center rounded-lg transition-colors cursor-pointer ${
                         active() ? "bg-accent-subtle text-accent" : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
                       }`}
                     >
-                      <Iconify icon={opt.id} size={17} />
+                      <Iconify icon={opt.id} size={16} />
                     </button>
                   );
                 }}
               </For>
             </div>
           </Show>
+
+          {/* Compact manual icon name entry tucked cleanly inside the picker footer */}
+          <div class="flex items-center gap-2 border-t border-border-subtle pt-2">
+            <span class="shrink-0 text-2xs text-fg-muted">Custom</span>
+            <input
+              type="text"
+              aria-label="Custom icon identifier"
+              disabled={props.disabled}
+              value={props.value}
+              onInput={(e) => props.onChange(e.currentTarget.value)}
+              placeholder={`Icon name (default: ${defaultLabel().toLowerCase()})`}
+              class="h-7 min-w-0 flex-1 rounded-control border border-border bg-surface px-2 font-mono text-2xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none disabled:opacity-45"
+            />
+          </div>
         </div>
       </Collapse>
     </div>

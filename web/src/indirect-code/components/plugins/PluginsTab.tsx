@@ -3,8 +3,10 @@ import { Icon as Iconify } from "../../../components/icon";
 import {
   ActiveFilterChip,
   FilterMenuButton,
+  InventoryIconTile,
   InventorySearch,
   InventoryStatus,
+  InventoryStatusPill,
 } from "./Inventory";
 import { EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
@@ -15,6 +17,7 @@ import type { PluginScope, PluginSummary, Project, WorkspaceTrustState } from ".
 import {
   findProjectForWorkspace,
   formatPluginCounts,
+  isPluginExceptionStatus,
   normalizeWorkspacePath,
   pluginStatusMeta,
   resolveWorkspaceTrustState,
@@ -79,45 +82,64 @@ function PluginRow(props: {
     );
   };
 
+  const showExceptionPill = () => isPluginExceptionStatus(props.plugin.status);
+  const tileTone = () => {
+    if (props.plugin.status === "error") return "danger" as const;
+    if (!enabled()) return "muted" as const;
+    return "neutral" as const;
+  };
+
   return (
     <div
       data-plugin-card={props.plugin.dir}
       class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
     >
-      <button
-        type="button"
-        aria-label={`Inspect ${props.plugin.displayName || props.plugin.name}`}
-        onClick={() => props.onOpen(false)}
-        class="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
-      >
-        <div
-          class={`flex size-7 shrink-0 items-center justify-center overflow-hidden ${
-            logoUrl() ? "rounded-md border border-border-subtle bg-surface-subtle p-0.5" : ""
-          }`}
-        >
-          <Show
-            when={logoUrl()}
-            fallback={<Iconify icon="lucide:puzzle" size={16} class="text-fg-muted" />}
-          >
-            {(url) => <img src={url()} alt="" class="h-full w-full object-contain" />}
-          </Show>
-        </div>
+      <div class="relative flex min-w-0 flex-1 items-center gap-3">
+        <InventoryIconTile
+          logoUrl={logoUrl()}
+          icon="lucide:puzzle"
+          tone={tileTone()}
+        />
 
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2 flex-wrap min-w-0">
-            <span class="text-sm font-medium text-fg truncate">
+          <div class="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
+            <button
+              type="button"
+              aria-label={`Inspect ${props.plugin.displayName || props.plugin.name}`}
+              onClick={() => props.onOpen(false)}
+              class="text-sm font-medium text-fg truncate text-left cursor-pointer after:absolute after:inset-0"
+            >
               {props.plugin.displayName || props.plugin.name}
-            </span>
+            </button>
             <Show when={props.plugin.version}>
               <span class="font-mono text-2xs text-fg-muted shrink-0">
                 v{props.plugin.version}
               </span>
             </Show>
-            <InventoryStatus tone={badge().tone}>
-              {props.plugin.status === "error" && props.plugin.errorCount > 0
-                ? `${props.plugin.errorCount} ${props.plugin.errorCount === 1 ? "error" : "errors"}`
-                : badge().label}
-            </InventoryStatus>
+            <Show when={showExceptionPill()}>
+              <span class="relative z-[1] inline-flex">
+                <InventoryStatusPill
+                  tone={badge().tone}
+                  tip={
+                    props.plugin.status === "setup_needed"
+                      ? "Configure required variables"
+                      : undefined
+                  }
+                  onClick={
+                    props.plugin.status === "setup_needed"
+                      ? (e) => {
+                          e.stopPropagation();
+                          props.onOpen(true);
+                        }
+                      : undefined
+                  }
+                >
+                  {props.plugin.status === "error" && props.plugin.errorCount > 0
+                    ? `${props.plugin.errorCount} ${props.plugin.errorCount === 1 ? "error" : "errors"}`
+                    : badge().label}
+                </InventoryStatusPill>
+              </span>
+            </Show>
             <Show when={props.plugin.status !== "error" && props.plugin.errorCount > 0}>
               <span class="text-2xs text-danger tabular-nums">
                 {props.plugin.errorCount} {props.plugin.errorCount === 1 ? "error" : "errors"}
@@ -125,14 +147,19 @@ function PluginRow(props: {
             </Show>
           </div>
           <Show when={props.plugin.description || props.plugin.author}>
-            <p class="mt-0.5 text-xs text-fg-secondary truncate">
+            <p class="rc-row-desc mt-0.5 text-xs text-fg-secondary">
               {props.plugin.description || `by ${props.plugin.author}`}
             </p>
           </Show>
+          <Show when={countsText()}>
+            <p class="sm:hidden mt-1 text-2xs text-fg-muted tabular-nums truncate">
+              {countsText()}
+            </p>
+          </Show>
         </div>
-      </button>
+      </div>
 
-      <div class="rc-inventory-actions flex shrink-0 items-center gap-2">
+      <div class="rc-inventory-actions flex shrink-0 items-center gap-1.5 sm:gap-2">
         <Show when={countsText()}>
           <span class="hidden sm:inline text-2xs text-fg-muted tabular-nums whitespace-nowrap pr-1">
             {countsText()}
@@ -350,7 +377,7 @@ export function PluginsTab(props: {
                 </Button>
               </Show>
             </div>
-            <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+            <div class="rc-inventory-card divide-y divide-border-subtle">
               <For each={group.items}>
                 {(item) => (
                   <PluginRow
@@ -480,7 +507,7 @@ export function PluginsTab(props: {
                   </span>
                 </div>
               </Show>
-              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+              <div class="rc-inventory-card divide-y divide-border-subtle">
                 <For each={globalPlugins()}>
                   {(item) => (
                     <PluginRow
@@ -504,7 +531,7 @@ export function PluginsTab(props: {
                   </span>
                 </div>
               </Show>
-              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+              <div class="rc-inventory-card divide-y divide-border-subtle">
                 <For each={builtinPlugins()}>
                   {(item) => (
                     <PluginRow

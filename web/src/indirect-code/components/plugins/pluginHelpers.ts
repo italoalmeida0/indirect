@@ -1,12 +1,81 @@
 import type { BadgeTone } from "../../../ds/components/controls";
+import type { IconTileTone } from "./Inventory";
 import type {
   McpServerStatus,
   McpServerSummary,
   PluginStatus,
   PluginSummary,
   Project,
+  SkillConfig,
   WorkspaceTrustState,
 } from "../../types";
+
+export function isPluginExceptionStatus(status: PluginStatus): boolean {
+  return (
+    status === "setup_needed" ||
+    status === "auth_needed" ||
+    status === "trust_required" ||
+    status === "reapproval_required" ||
+    status === "error" ||
+    status === "warning"
+  );
+}
+
+export function isMcpExceptionStatus(status: McpServerStatus): boolean {
+  return (
+    status === "auth_needed" ||
+    status === "setup_needed" ||
+    status === "trust_required" ||
+    status === "reapproval_required" ||
+    status === "error"
+  );
+}
+
+export function skillIconTone(
+  sk: Pick<SkillConfig, "name" | "base" | "mode">,
+  active = true,
+): IconTileTone {
+  if (!active) return "muted";
+  if (sk.base) {
+    if (sk.name === "build") return "accent";
+    if (sk.name === "plan") return "violet";
+    if (sk.name === "learning") return "amber";
+    if (sk.name === "talk" || sk.mode === "talk") return "green";
+    return "sky";
+  }
+  return "neutral";
+}
+
+/**
+ * Concise, human-facing UI description for skills: prevents raw model-prompt
+ * instructions from leaking into list rows and normalizes sentence punctuation.
+ */
+export function formatSkillDescription(
+  sk: Pick<SkillConfig, "name" | "description">,
+): string {
+  const raw = (sk.description || "").trim();
+  if (!raw) return "";
+  if (
+    sk.name === "generative_ui_agentic" ||
+    /^activate when an interactive visual widget\b/i.test(raw)
+  ) {
+    return "Render interactive diagrams, simulators, and visual widgets inline in agentic answers.";
+  }
+  return /[.!?…)]$/.test(raw) ? raw : `${raw}.`;
+}
+
+/** Turn internal icon tokens like `lucide:rocket` into clean human labels (`Rocket`). */
+export function formatIconLabel(raw?: string | null): string {
+  const cleaned = (raw || "").trim().replace(/^(?:lucide|mdi):/i, "");
+  if (!cleaned) return "";
+  const words = cleaned.split(/[-_]+/).filter(Boolean);
+  if (words.length === 0) return "";
+  return words
+    .map((word, idx) =>
+      idx === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word.toLowerCase(),
+    )
+    .join(" ");
+}
 
 export function pluginStatusMeta(status: PluginStatus): { tone: BadgeTone; label: string } {
   switch (status) {

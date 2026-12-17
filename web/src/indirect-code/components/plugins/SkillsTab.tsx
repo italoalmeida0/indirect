@@ -3,14 +3,15 @@ import { Icon as Iconify } from "../../../components/icon";
 import {
   ActiveFilterChip,
   FilterMenuButton,
+  InventoryConfirmButton,
+  InventoryIconTile,
   InventorySearch,
-  InventoryStatus,
+  InventoryStatusPill,
   RowConfirmDelete,
 } from "./Inventory";
 import { EmptyState, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { MenuItem, MenuLabel, MenuSeparator } from "../../../ds/components/menu";
-import { ConfirmButton } from "../../../ds/components/overlay";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession, useUI } from "../../ctx";
@@ -26,7 +27,9 @@ import {
   findParentPlugin,
   findProjectForWorkspace,
   formatCompactSkillError,
+  formatSkillDescription,
   pluginStatusMeta,
+  skillIconTone,
 } from "./pluginHelpers";
 
 type SkillTypeFilter = "all" | "base" | "addon";
@@ -56,17 +59,20 @@ function sourceFilterLabel(sf: SkillSourceFilter): string {
 }
 
 /**
- * Concise metadata tail for skill rows — zero repetition of "Built-in", "Manual", or canonical plugin prefixes.
+ * Concise metadata tail for skill rows — omits redundant "Talk" on Talk,
+ * "Built-in", "Manual", and canonical plugin prefixes.
  */
-function skillRowTag(sk: SkillConfig): string {
+function skillRowTag(sk: SkillConfig, label: string): string {
   const parts: string[] = [];
   if (sk.base) {
-    parts.push(sk.mode === "talk" ? "Talk" : "Agentic");
+    if (sk.mode === "talk" && label.toLowerCase() !== "talk") {
+      parts.push("Conversation");
+    }
   } else {
     const policy = originalUsable(sk.usable);
     if (policy === "yolo") parts.push("Auto");
     else if (policy === "ask") parts.push("Ask");
-    if (sk.mode === "talk") parts.push("Talk");
+    if (sk.mode === "talk") parts.push("Conversation");
     if (isGatedSkill(sk)) parts.push("Helper");
   }
   return parts.join(" · ");
@@ -75,11 +81,11 @@ function skillRowTag(sk: SkillConfig): string {
 function SkillSummary(props: {
   skill: SkillConfig;
   active: boolean;
-  showDisabledState?: boolean;
   onInspect: () => void;
 }) {
   const label = () => formatSkillLabel(props.skill.name, props.skill, true);
-  const tag = () => skillRowTag(props.skill);
+  const tag = () => skillRowTag(props.skill, label());
+  const desc = () => formatSkillDescription(props.skill);
   const canonicalTip = () =>
     label().toLowerCase() !== props.skill.name.toLowerCase() ? props.skill.name : undefined;
 
@@ -87,31 +93,31 @@ function SkillSummary(props: {
     <button
       type="button"
       onClick={props.onInspect}
-      class="flex flex-1 items-start gap-3 min-w-0 text-left cursor-pointer"
+      class="flex flex-1 items-center gap-3 min-w-0 text-left cursor-pointer"
       data-rc-tip={canonicalTip()}
     >
-      <SkillIcon
-        icon={props.skill.icon}
-        isBase={props.skill.base}
-        size={15}
-        class={`mt-0.5 shrink-0 ${props.active ? "text-fg-secondary" : "text-fg-muted"}`}
-      />
+      <InventoryIconTile tone={skillIconTone(props.skill, props.active)}>
+        <SkillIcon
+          icon={props.skill.icon}
+          isBase={props.skill.base}
+          size={15}
+        />
+      </InventoryIconTile>
       <span class="min-w-0 flex-1">
         <span class="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0">
           <span class="text-sm font-medium text-fg truncate">{label()}</span>
           <Show when={props.skill.base}>
-            <span class="text-2xs text-accent">Base</span>
+            <span class="inline-flex items-center rounded-md bg-accent-subtle px-1.5 py-0.5 text-2xs font-medium leading-none text-accent">
+              Base
+            </span>
           </Show>
           <Show when={tag()}>
             <span class="text-2xs text-fg-muted">· {tag()}</span>
           </Show>
-          <Show when={props.showDisabledState && !props.active}>
-            <InventoryStatus tone="neutral">Disabled</InventoryStatus>
-          </Show>
         </span>
-        <Show when={props.skill.description}>
-          <span class="mt-0.5 block text-xs text-fg-secondary truncate">
-            {props.skill.description}
+        <Show when={desc()}>
+          <span class="rc-row-desc mt-0.5 block text-xs text-fg-secondary">
+            {desc()}
           </span>
         </Show>
       </span>
@@ -474,7 +480,7 @@ export function SkillsTab(props: {
                   </div>
                 }
               >
-                <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+                <div class="rc-inventory-card divide-y divide-border-subtle">
                   {/* Broken custom skill files inline at the top of Custom */}
                   <For each={filteredFileErrors()}>
                     {(entry) => {
@@ -486,21 +492,17 @@ export function SkillsTab(props: {
                           data-skill-file-error={entry.stem}
                           class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
                         >
-                          <div class="flex min-w-0 flex-1 items-start gap-3">
-                            <Iconify
-                              icon="lucide:circle-alert"
-                              size={15}
-                              class="mt-0.5 shrink-0 text-danger"
-                            />
+                          <div class="flex min-w-0 flex-1 items-center gap-3">
+                            <InventoryIconTile tone="danger" icon="lucide:circle-alert" />
                             <div class="min-w-0 flex-1">
                               <div class="flex items-center gap-2 flex-wrap min-w-0">
                                 <span class="font-mono text-xs font-medium text-fg truncate">
                                   {shortFile()}
                                 </span>
-                                <InventoryStatus tone="danger">Load error</InventoryStatus>
+                                <InventoryStatusPill tone="danger">Load error</InventoryStatusPill>
                               </div>
                               <p
-                                class="mt-0.5 truncate text-xs text-fg-secondary"
+                                class="rc-row-desc mt-0.5 text-xs text-fg-secondary"
                                 data-rc-tip={entry.error}
                               >
                                 {compactErr()}
@@ -508,10 +510,10 @@ export function SkillsTab(props: {
                             </div>
                           </div>
 
-                          <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
+                          <div class="rc-inventory-actions rc-broken-actions flex shrink-0 items-center gap-1.5">
                             <Show when={entry.editable}>
                               <Button
-                                variant="ghost"
+                                variant="secondary"
                                 size="xs"
                                 disabled={!props.hostOnline()}
                                 onClick={() =>
@@ -522,7 +524,8 @@ export function SkillsTab(props: {
                               </Button>
                             </Show>
                             <Show when={entry.deletable}>
-                              <ConfirmButton
+                              <InventoryConfirmButton
+                                icon="lucide:trash-2"
                                 label="Delete"
                                 question={`Delete ${shortFile()}?`}
                                 confirmLabel="Delete"
@@ -542,19 +545,15 @@ export function SkillsTab(props: {
                     {(err) => (
                       <div
                         role="alert"
-                        class="rc-inventory-row flex min-w-0 items-start gap-3 px-4 py-3"
+                        class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3"
                       >
-                        <Iconify
-                          icon="lucide:circle-alert"
-                          size={15}
-                          class="mt-0.5 shrink-0 text-danger"
-                        />
+                        <InventoryIconTile tone="danger" icon="lucide:circle-alert" />
                         <div class="min-w-0 flex-1">
                           <div class="flex items-center gap-2">
                             <span class="text-xs font-medium text-fg">Skill file</span>
-                            <InventoryStatus tone="danger">Load error</InventoryStatus>
+                            <InventoryStatusPill tone="danger">Load error</InventoryStatusPill>
                           </div>
-                          <p class="mt-0.5 truncate text-xs text-fg-secondary" data-rc-tip={err}>
+                          <p class="rc-row-desc mt-0.5 text-xs text-fg-secondary" data-rc-tip={err}>
                             {formatCompactSkillError(err)}
                           </p>
                         </div>
@@ -575,60 +574,61 @@ export function SkillsTab(props: {
                           <SkillSummary
                             skill={sk}
                             active={enabled()}
-                            showDisabledState
                             onInspect={() => inspectSkill(sk)}
                           />
                           <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
-                            <Show when={sk.editable !== false}>
+                            <div class="rc-row-secondary-actions flex items-center gap-0.5">
+                              <Show when={sk.editable !== false}>
+                                <button
+                                  type="button"
+                                  ref={press}
+                                  disabled={!props.hostOnline()}
+                                  onClick={() =>
+                                    p.openEditSkillModal({
+                                      mode: "edit",
+                                      name: sk.name,
+                                      stem: sk.stem || sk.name,
+                                    })
+                                  }
+                                  class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
+                                  data-rc-tip="Edit skill"
+                                  aria-label={`Edit ${label()}`}
+                                >
+                                  <Iconify icon="lucide:pencil" size={13} />
+                                </button>
+                              </Show>
                               <button
                                 type="button"
                                 ref={press}
                                 disabled={!props.hostOnline()}
                                 onClick={() =>
                                   p.openEditSkillModal({
-                                    mode: "edit",
+                                    mode: "duplicate",
                                     name: sk.name,
                                     stem: sk.stem || sk.name,
                                   })
                                 }
                                 class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-                                data-rc-tip="Edit skill"
-                                aria-label={`Edit ${label()}`}
+                                data-rc-tip="Duplicate as custom skill"
+                                aria-label={`Duplicate ${label()}`}
                               >
-                                <Iconify icon="lucide:pencil" size={13} />
+                                <Iconify icon="lucide:copy" size={13} />
                               </button>
-                            </Show>
-                            <button
-                              type="button"
-                              ref={press}
-                              disabled={!props.hostOnline()}
-                              onClick={() =>
-                                p.openEditSkillModal({
-                                  mode: "duplicate",
-                                  name: sk.name,
-                                  stem: sk.stem || sk.name,
-                                })
-                              }
-                              class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-                              data-rc-tip="Duplicate skill"
-                              aria-label={`Duplicate ${label()}`}
-                            >
-                              <Iconify icon="lucide:copy" size={13} />
-                            </button>
-                            <Show when={sk.deletable !== false}>
-                              <RowConfirmDelete
-                                ariaLabel={`Delete ${label()}`}
-                                tip="Delete skill"
-                                question={`Delete ${label()}?`}
-                                confirmLabel="Delete"
-                                disabled={!props.hostOnline()}
-                                onConfirm={() =>
-                                  p.deleteSkill({ name: sk.name, stem: sk.stem || sk.name })
-                                }
-                              />
-                            </Show>
+                              <Show when={sk.deletable !== false}>
+                                <RowConfirmDelete
+                                  ariaLabel={`Delete ${label()}`}
+                                  tip="Delete skill"
+                                  question={`Delete ${label()}?`}
+                                  confirmLabel="Delete"
+                                  disabled={!props.hostOnline()}
+                                  onConfirm={() =>
+                                    p.deleteSkill({ name: sk.name, stem: sk.stem || sk.name })
+                                  }
+                                />
+                              </Show>
+                            </div>
                             <Show when={sk.canDisable !== false}>
-                              <span class="inline-flex items-center pl-1">
+                              <span class="inline-flex items-center pl-0.5 sm:pl-1">
                                 <Switch
                                   checked={enabled()}
                                   disabled={!props.hostOnline() || p.isSkillToggling(sk.name)}
@@ -694,23 +694,17 @@ export function SkillsTab(props: {
                     return (
                       <div
                         data-plugin-skill-group={group.pluginDir}
-                        class="rounded-xl border border-border bg-surface overflow-hidden"
+                        class="rc-inventory-card"
                       >
-                        {/* Clean plugin group header */}
-                        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2">
+                        {/* Strictly single-row plugin group header */}
+                        <div class="rc-plugin-group-header flex flex-nowrap items-center justify-between gap-2.5 border-b border-border-subtle bg-surface-subtle/60 px-4 py-2">
                           <div class="flex items-center gap-2 min-w-0">
-                            <div
-                              class={`flex size-5 shrink-0 items-center justify-center overflow-hidden ${
-                                logoUrl() ? "rounded border border-border-subtle bg-surface p-0.5" : ""
-                              }`}
-                            >
-                              <Show
-                                when={logoUrl()}
-                                fallback={<Iconify icon="lucide:puzzle" size={13} class="text-fg-muted" />}
-                              >
-                                {(url) => <img src={url()} alt="" class="h-full w-full object-contain" />}
-                              </Show>
-                            </div>
+                            <InventoryIconTile
+                              size="sm"
+                              logoUrl={logoUrl()}
+                              icon="lucide:puzzle"
+                              tone={group.parentEnabled ? "neutral" : "muted"}
+                            />
                             <button
                               type="button"
                               onClick={() => openParentPlugin(group, false)}
@@ -718,37 +712,106 @@ export function SkillsTab(props: {
                             >
                               {group.displayName}
                             </button>
-                            <span class="text-2xs text-fg-muted tabular-nums shrink-0">
-                              {group.parentEnabled
-                                ? `${activeCount()}/${group.skills.length} active`
-                                : statusLabel()}
+                            <span class="text-2xs text-fg-muted/60 shrink-0 select-none" aria-hidden="true">
+                              ·
+                            </span>
+                            <span class="text-2xs text-fg-muted tabular-nums shrink-0 whitespace-nowrap">
+                              <Show
+                                when={group.parentEnabled}
+                                fallback={statusLabel()}
+                              >
+                                {activeCount()}/{group.skills.length}
+                                <span class="hidden sm:inline"> active</span>
+                              </Show>
                             </span>
                           </div>
 
-                          <div class="ml-auto flex shrink-0 items-center gap-1">
+                          <div class="flex shrink-0 items-center gap-1">
                             <Show
-                              when={
-                                group.parentEnabled &&
-                                group.scope !== "workspace" &&
-                                group.allToggleableSkills.length >= 2
+                              when={group.parentEnabled}
+                              fallback={
+                                <Show
+                                  when={pluginStatus() === "setup_needed"}
+                                  fallback={
+                                    <Show
+                                      when={
+                                        pluginStatus() === "trust_required" ||
+                                        pluginStatus() === "reapproval_required"
+                                      }
+                                      fallback={
+                                        <Button
+                                          variant="secondary"
+                                          size="xs"
+                                          disabled={
+                                            !props.hostOnline() ||
+                                            Boolean(group.plugin && p.isPluginToggling(group.plugin))
+                                          }
+                                          onClick={() => {
+                                            void p.setPluginEnabled(
+                                              group.pluginDir,
+                                              group.scope,
+                                              true,
+                                              group.workspacePath,
+                                            );
+                                          }}
+                                        >
+                                          Enable plugin
+                                        </Button>
+                                      }
+                                    >
+                                      <Button
+                                        variant="secondary"
+                                        size="xs"
+                                        loading={Boolean(trustBusyByKey()[group.key])}
+                                        disabled={!props.hostOnline()}
+                                        onClick={() => void handleTrustPluginWorkspace(group)}
+                                      >
+                                        {pluginStatus() === "reapproval_required"
+                                          ? "Re-approve"
+                                          : "Trust folder"}
+                                      </Button>
+                                    </Show>
+                                  }
+                                >
+                                  <Button
+                                    variant="secondary"
+                                    size="xs"
+                                    disabled={!props.hostOnline()}
+                                    onClick={() => openParentPlugin(group, true)}
+                                  >
+                                    Configure
+                                  </Button>
+                                </Show>
                               }
                             >
-                              <Button
-                                variant="ghost"
-                                size="xs"
-                                disabled={!props.hostOnline() || batchBusy() || allEnabled()}
-                                onClick={() => void p.setPluginSkillsEnabledAll(group.pluginDir, true)}
+                              <Show
+                                when={
+                                  group.scope !== "workspace" &&
+                                  group.allToggleableSkills.length >= 2
+                                }
                               >
-                                Enable all
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="xs"
-                                disabled={!props.hostOnline() || batchBusy() || noneEnabled()}
-                                onClick={() => void p.setPluginSkillsEnabledAll(group.pluginDir, false)}
-                              >
-                                Disable all
-                              </Button>
+                                <Show when={!allEnabled()}>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={!props.hostOnline() || batchBusy()}
+                                    onClick={() => void p.setPluginSkillsEnabledAll(group.pluginDir, true)}
+                                  >
+                                    Enable all
+                                  </Button>
+                                </Show>
+                                <Show when={!noneEnabled()}>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    class={!allEnabled() ? "hidden sm:inline-flex" : undefined}
+                                    disabled={!props.hostOnline() || batchBusy()}
+                                    onClick={() => void p.setPluginSkillsEnabledAll(group.pluginDir, false)}
+                                  >
+                                    Disable all
+                                  </Button>
+                                </Show>
+                              </Show>
                             </Show>
                             <button
                               type="button"
@@ -763,73 +826,6 @@ export function SkillsTab(props: {
                           </div>
                         </div>
 
-                        {/* Whisper-quiet 1-line parent-disabled strip */}
-                        <Show when={!group.parentEnabled}>
-                          <div class="flex items-center justify-between gap-3 border-b border-border-subtle bg-surface-subtle/30 px-4 py-2">
-                            <span class="flex items-center gap-2 text-xs text-fg-muted min-w-0 truncate">
-                              <span
-                                class={`size-1.5 shrink-0 rounded-full ${
-                                  pluginStatus() === "disabled" ? "bg-fg-muted/50" : "bg-warning"
-                                }`}
-                                aria-hidden="true"
-                              />
-                              <span class="truncate">Plugin disabled</span>
-                            </span>
-                            <Show
-                              when={pluginStatus() === "setup_needed"}
-                              fallback={
-                                <Show
-                                  when={
-                                    pluginStatus() === "trust_required" ||
-                                    pluginStatus() === "reapproval_required"
-                                  }
-                                  fallback={
-                                    <Button
-                                      variant="secondary"
-                                      size="xs"
-                                      disabled={
-                                        !props.hostOnline() ||
-                                        Boolean(group.plugin && p.isPluginToggling(group.plugin))
-                                      }
-                                      onClick={() => {
-                                        void p.setPluginEnabled(
-                                          group.pluginDir,
-                                          group.scope,
-                                          true,
-                                          group.workspacePath,
-                                        );
-                                      }}
-                                    >
-                                      Enable plugin
-                                    </Button>
-                                  }
-                                >
-                                  <Button
-                                    variant="secondary"
-                                    size="xs"
-                                    loading={Boolean(trustBusyByKey()[group.key])}
-                                    disabled={!props.hostOnline()}
-                                    onClick={() => void handleTrustPluginWorkspace(group)}
-                                  >
-                                    {pluginStatus() === "reapproval_required"
-                                      ? "Re-approve"
-                                      : "Trust folder"}
-                                  </Button>
-                                </Show>
-                              }
-                            >
-                              <Button
-                                variant="secondary"
-                                size="xs"
-                                disabled={!props.hostOnline()}
-                                onClick={() => openParentPlugin(group, true)}
-                              >
-                                Configure
-                              </Button>
-                            </Show>
-                          </div>
-                        </Show>
-
                         {/* Skill rows inside the plugin group */}
                         <div class="divide-y divide-border-subtle">
                           <For each={group.skills}>
@@ -837,6 +833,12 @@ export function SkillsTab(props: {
                               const label = () => formatSkillLabel(sk.name, sk, true);
                               const savedOn = () => p.isSkillSavedEnabled(sk);
                               const effectiveOn = () => group.parentEnabled && savedOn();
+                              const pausedTip = () =>
+                                !group.parentEnabled
+                                  ? savedOn()
+                                    ? "Paused while plugin is disabled — saved as enabled"
+                                    : "Enable parent plugin to change"
+                                  : undefined;
                               return (
                                 <div
                                   data-skill-row={sk.name}
@@ -848,40 +850,39 @@ export function SkillsTab(props: {
                                     onInspect={() => inspectSkill(sk)}
                                   />
                                   <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
-                                    <button
-                                      type="button"
-                                      ref={press}
-                                      disabled={!props.hostOnline()}
-                                      onClick={() =>
-                                        p.openEditSkillModal({
-                                          mode: "duplicate",
-                                          name: sk.name,
-                                          stem: sk.stem || sk.name,
-                                        })
-                                      }
-                                      class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-                                      data-rc-tip="Customize copy"
-                                      aria-label={`Customize copy of ${label()}`}
-                                    >
-                                      <Iconify icon="lucide:copy" size={13} />
-                                    </button>
+                                    <div class="rc-row-secondary-actions flex items-center gap-0.5">
+                                      <button
+                                        type="button"
+                                        ref={press}
+                                        disabled={!props.hostOnline()}
+                                        onClick={() =>
+                                          p.openEditSkillModal({
+                                            mode: "duplicate",
+                                            name: sk.name,
+                                            stem: sk.stem || sk.name,
+                                          })
+                                        }
+                                        class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
+                                        data-rc-tip="Duplicate as custom skill"
+                                        aria-label={`Duplicate ${label()}`}
+                                      >
+                                        <Iconify icon="lucide:copy" size={13} />
+                                      </button>
+                                    </div>
                                     <Show when={group.scope !== "workspace" && sk.canDisable !== false}>
                                       <span
-                                        class="inline-flex items-center pl-1"
-                                        data-rc-tip={
-                                          !group.parentEnabled
-                                            ? "Enable parent plugin to change"
-                                            : undefined
-                                        }
+                                        class="inline-flex items-center pl-0.5 sm:pl-1"
+                                        data-rc-tip={pausedTip()}
                                       >
                                         <Switch
-                                          checked={savedOn()}
+                                          checked={effectiveOn()}
                                           disabled={
                                             !props.hostOnline() ||
                                             !group.parentEnabled ||
                                             p.isPluginSkillsBusy(group.pluginDir) ||
                                             p.isSkillToggling(sk.name)
                                           }
+                                          class={!group.parentEnabled ? "rc-switch-paused" : undefined}
                                           ariaLabel={`Toggle plugin skill ${label()}`}
                                           onChange={(next) => void p.setSkillEnabled(sk.name, next)}
                                         />
@@ -919,7 +920,7 @@ export function SkillsTab(props: {
                 <span class="text-2xs text-fg-muted">Always enabled</span>
               </div>
 
-              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+              <div class="rc-inventory-card divide-y divide-border-subtle">
                 <For each={builtinSkills()}>
                   {(sk) => {
                     const label = () => formatSkillLabel(sk.name, sk, true);
@@ -930,21 +931,25 @@ export function SkillsTab(props: {
                       >
                         <SkillSummary skill={sk} active onInspect={() => inspectSkill(sk)} />
                         <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={!props.hostOnline()}
-                            onClick={() =>
-                              p.openEditSkillModal({
-                                mode: "duplicate",
-                                name: sk.name,
-                                stem: sk.stem || sk.name,
-                              })
-                            }
-                          >
-                            <Iconify icon="lucide:copy" size={12} />
-                            <span>Duplicate</span>
-                          </Button>
+                          <div class="rc-row-secondary-actions-keep-mobile flex items-center">
+                            <button
+                              type="button"
+                              ref={press}
+                              disabled={!props.hostOnline()}
+                              onClick={() =>
+                                p.openEditSkillModal({
+                                  mode: "duplicate",
+                                  name: sk.name,
+                                  stem: sk.stem || sk.name,
+                                })
+                              }
+                              class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
+                              data-rc-tip="Duplicate as custom skill"
+                              aria-label={`Duplicate ${label()}`}
+                            >
+                              <Iconify icon="lucide:copy" size={13} />
+                            </button>
+                          </div>
                           <button
                             type="button"
                             ref={press}

@@ -6,6 +6,7 @@ import { Dialog } from "../../ds/components/dialog";
 import { useHost, usePluginsCtx, useUI } from "../ctx";
 import type { SkillDetail } from "../types";
 import type { SkillEditTarget } from "../hooks/usePlugins";
+import { formatSkillLabel } from "../utils/modeSkills";
 import { SkillEditorForm, type SkillEditorActionState } from "../components/plugins/SkillEditorForm";
 
 const EDIT_SKILL_FORM_ID = "edit-skill-modal-form";
@@ -24,6 +25,9 @@ export function EditSkillModal() {
     validating: false,
     saveDisabled: true,
     validateDisabled: true,
+    validationStatus: "idle",
+    validationSummary: "",
+    validationWarnings: [],
     onValidate: () => {},
   });
   const [lastTarget, setLastTarget] = createSignal<SkillEditTarget | null>(null);
@@ -85,9 +89,11 @@ export function EditSkillModal() {
     const t = displayTarget();
     if (!t) return "Skill";
     if (t.mode === "create") return "New skill";
-    if (t.mode === "duplicate") return `Duplicate ${t.name || t.stem || "skill"}`;
+    const meta = loadedDetail() ?? (t.name ? p.skills()[t.name] : undefined);
+    const label = formatSkillLabel(t.name || t.stem || "skill", meta, true);
+    if (t.mode === "duplicate") return `Duplicate ${label}`;
     if (t.mode === "fix") return `Fix ${t.stem || t.name || "skill"}`;
-    return `Edit ${t.name || t.stem || "skill"}`;
+    return `Edit ${label}`;
   };
 
   const dialogDescription = () => {
@@ -95,7 +101,7 @@ export function EditSkillModal() {
     if (!t) return "";
     if (t.mode === "create") return "Create a custom base mode or add-on skill in JavaScript.";
     if (t.mode === "duplicate") return "Creates an independent custom skill you can edit, toggle, or delete.";
-    if (t.mode === "fix") return "Fix the module and validate in QuickJS before saving.";
+    if (t.mode === "fix") return "Fix the module and validate before saving.";
     return "Changes apply on the next turn this skill is used.";
   };
 
@@ -108,36 +114,71 @@ export function EditSkillModal() {
       width="max-w-3xl"
       footer={
         fetchState() === "ready" ? (
-          <div class="flex flex-wrap items-center justify-end gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={actionState().submitting}
-              onClick={p.closeEditSkillModal}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={actionState().validating}
-              disabled={actionState().validateDisabled}
-              onClick={() => actionState().onValidate()}
-            >
-              Validate
-            </Button>
-            <Button
-              type="submit"
-              form={EDIT_SKILL_FORM_ID}
-              variant="primary"
-              size="sm"
-              loading={actionState().submitting}
-              disabled={actionState().saveDisabled}
-            >
-              {displayTarget()?.mode === "create" || displayTarget()?.mode === "duplicate"
-                ? "Create skill"
-                : "Save skill"}
-            </Button>
+          <div class="flex w-full flex-wrap items-center justify-between gap-2">
+            <div class="flex min-w-0 items-center gap-2">
+              <Show when={actionState().validationStatus === "valid"}>
+                <span
+                  role="status"
+                  class="inline-flex min-w-0 items-center gap-1.5 text-xs text-success tabular-nums"
+                  data-rc-tip={
+                    actionState().validationWarnings.length > 0
+                      ? actionState().validationWarnings.join("\n")
+                      : undefined
+                  }
+                >
+                  <Iconify icon="lucide:circle-check" size={13} class="shrink-0" />
+                  <span class="font-medium">Valid</span>
+                  <Show when={actionState().validationSummary}>
+                    <span class="truncate text-2xs text-fg-muted">
+                      · {actionState().validationSummary}
+                    </span>
+                  </Show>
+                  <Show when={actionState().validationWarnings.length > 0}>
+                    <span class="shrink-0 text-2xs text-warning">
+                      · {actionState().validationWarnings.length}{" "}
+                      {actionState().validationWarnings.length === 1 ? "warning" : "warnings"}
+                    </span>
+                  </Show>
+                </span>
+              </Show>
+              <Show when={actionState().validationStatus === "invalid"}>
+                <span class="inline-flex items-center gap-1.5 text-xs text-danger">
+                  <Iconify icon="lucide:circle-alert" size={13} class="shrink-0" />
+                  <span>Validation failed</span>
+                </span>
+              </Show>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={actionState().submitting}
+                onClick={p.closeEditSkillModal}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant={actionState().validationStatus === "valid" ? "ghost" : "secondary"}
+                size="sm"
+                loading={actionState().validating}
+                disabled={actionState().validateDisabled}
+                onClick={() => actionState().onValidate()}
+              >
+                Validate
+              </Button>
+              <Button
+                type="submit"
+                form={EDIT_SKILL_FORM_ID}
+                variant="primary"
+                size="sm"
+                loading={actionState().submitting}
+                disabled={actionState().saveDisabled}
+              >
+                {displayTarget()?.mode === "create" || displayTarget()?.mode === "duplicate"
+                  ? "Create skill"
+                  : "Save skill"}
+              </Button>
+            </div>
           </div>
         ) : undefined
       }

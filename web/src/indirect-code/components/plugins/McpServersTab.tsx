@@ -2,9 +2,12 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import {
   ActiveFilterChip,
+  ConnectedBeacon,
   FilterMenuButton,
+  InventoryIconTile,
   InventorySearch,
   InventoryStatus,
+  InventoryStatusPill,
   RowConfirmDelete,
 } from "./Inventory";
 import { EmptyState, Switch } from "../../../ds/components/controls";
@@ -18,6 +21,7 @@ import {
   findParentPlugin,
   findProjectForWorkspace,
   formatCompactError,
+  isMcpExceptionStatus,
   mcpStatusMeta,
   normalizeWorkspacePath,
   workspaceDisplayName,
@@ -95,9 +99,16 @@ function McpServerRow(props: {
     }
     return props.server.commandSummary || undefined;
   };
+  const transportLabel = () =>
+    props.server.transport === "streamable-http" ? "HTTP" : "stdio";
+  const tileTone = () => {
+    if (props.server.status === "error") return "danger" as const;
+    if (!enabled() || parentDisabled()) return "muted" as const;
+    return props.server.transport === "streamable-http" ? ("sky" as const) : ("neutral" as const);
+  };
   const subtitleParts = createMemo(() => {
     const parts: string[] = [];
-    parts.push(props.server.transport === "streamable-http" ? "HTTP" : "stdio");
+    parts.push(transportLabel());
     if (props.server.transport === "streamable-http" && props.server.urlHost) {
       parts.push(props.server.urlHost);
     }
@@ -118,15 +129,11 @@ function McpServerRow(props: {
       class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
     >
       {/* Main clickable metadata area */}
-      <div class="relative flex min-w-0 flex-1 items-start gap-3">
-        <span class="mt-0.5 shrink-0 text-fg-muted" aria-hidden="true">
-          <Show
-            when={props.server.transport === "streamable-http"}
-            fallback={<Iconify icon="lucide:terminal" size={15} />}
-          >
-            <Iconify icon="lucide:globe" size={15} />
-          </Show>
-        </span>
+      <div class="relative flex min-w-0 flex-1 items-center gap-3">
+        <InventoryIconTile
+          icon={props.server.transport === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
+          tone={tileTone()}
+        />
 
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
@@ -146,16 +153,50 @@ function McpServerRow(props: {
                 </span>
               }
             >
-              <span class="relative z-[1] inline-flex" data-rc-tip={badge().tip}>
-                <InventoryStatus tone={badge().tone}>{badge().label}</InventoryStatus>
-              </span>
+              <Show when={props.server.status === "connected"}>
+                <span class="relative z-[1] inline-flex">
+                  <ConnectedBeacon />
+                </span>
+              </Show>
+              <Show when={isMcpExceptionStatus(props.server.status)}>
+                <span class="relative z-[1] inline-flex">
+                  <InventoryStatusPill
+                    tone={badge().tone}
+                    tip={
+                      props.server.status === "setup_needed"
+                        ? "Configure required variables"
+                        : badge().tip
+                    }
+                    onClick={
+                      props.server.status === "setup_needed"
+                        ? (e) => {
+                            e.stopPropagation();
+                            if (props.server.scope === "plugin" && props.onOpenParentPlugin) {
+                              props.onOpenParentPlugin();
+                            } else {
+                              props.onInspect();
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    {badge().label}
+                  </InventoryStatusPill>
+                </span>
+              </Show>
+              <Show when={props.server.status === "idle"}>
+                <span class="relative z-[1] inline-flex" data-rc-tip={badge().tip}>
+                  <InventoryStatus tone={badge().tone}>{badge().label}</InventoryStatus>
+                </span>
+              </Show>
             </Show>
             <Show when={props.server.scope === "workspace"}>
               <span
-                class="relative z-[1] text-2xs text-fg-muted"
+                class="relative z-[1] hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap text-2xs text-fg-muted"
                 data-rc-tip={props.server.workspacePath || wsLabel() || undefined}
               >
-                Workspace
+                <span class="text-fg-muted/60 select-none" aria-hidden="true">·</span>
+                <span>Workspace</span>
               </span>
             </Show>
           </div>
@@ -164,44 +205,67 @@ function McpServerRow(props: {
             when={compactError()}
             fallback={
               <div class="mt-0.5 flex items-center gap-1.5 min-w-0 text-2xs text-fg-muted">
-                <span class="truncate tabular-nums" data-rc-tip={detailTip()}>
-                  {subtitleParts()}
-                </span>
+                <Show when={props.server.scope === "workspace"}>
+                  <span
+                    class="relative z-[1] sm:hidden shrink-0 text-fg-secondary"
+                    data-rc-tip={props.server.workspacePath || wsLabel() || undefined}
+                  >
+                    Workspace
+                  </span>
+                  <span class="sm:hidden" aria-hidden="true">·</span>
+                </Show>
                 <Show when={props.server.scope === "plugin" && parentDisplayName()}>
-                  <span aria-hidden="true">·</span>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       props.onOpenParentPlugin?.();
                     }}
-                    class="relative z-[1] truncate text-fg-secondary hover:text-accent transition-colors cursor-pointer"
+                    class="relative z-[1] shrink-0 text-fg-secondary hover:text-accent transition-colors cursor-pointer"
                     data-rc-tip="Open parent plugin"
                   >
                     {parentDisplayName()}
                   </button>
+                  <span aria-hidden="true">·</span>
                 </Show>
+                <span class="truncate tabular-nums" data-rc-tip={detailTip()}>
+                  {subtitleParts()}
+                </span>
               </div>
             }
           >
             {(errMsg) => (
-              <div class="mt-0.5 flex items-center gap-1.5 min-w-0">
-                <Show when={props.server.scope === "plugin" && parentDisplayName()}>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onOpenParentPlugin?.();
-                    }}
-                    class="relative z-[1] shrink-0 text-2xs text-fg-secondary hover:text-accent transition-colors cursor-pointer"
-                    data-rc-tip="Open parent plugin"
+              <div class="mt-0.5 min-w-0 space-y-0.5 sm:space-y-0 sm:flex sm:items-baseline sm:gap-1.5">
+                <Show when={props.server.scope === "workspace"}>
+                  <span
+                    class="inline-flex sm:hidden items-center gap-1.5 shrink-0 text-2xs text-fg-muted"
+                    data-rc-tip={props.server.workspacePath || wsLabel() || undefined}
                   >
-                    {parentDisplayName()}
-                  </button>
-                  <span class="text-2xs text-fg-muted shrink-0" aria-hidden="true">·</span>
+                    <span class="text-fg-secondary">Workspace</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{transportLabel()}</span>
+                  </span>
+                </Show>
+                <Show when={props.server.scope === "plugin" && parentDisplayName()}>
+                  <span class="inline-flex items-center gap-1.5 shrink-0 text-2xs text-fg-muted">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onOpenParentPlugin?.();
+                      }}
+                      class="relative z-[1] text-fg-secondary hover:text-accent transition-colors cursor-pointer"
+                      data-rc-tip="Open parent plugin"
+                    >
+                      {parentDisplayName()}
+                    </button>
+                    <span aria-hidden="true">·</span>
+                    <span>{transportLabel()}</span>
+                    <span class="hidden sm:inline" aria-hidden="true">·</span>
+                  </span>
                 </Show>
                 <p
-                  class="relative z-[1] min-w-0 truncate text-xs text-danger"
+                  class="rc-row-desc relative z-[1] min-w-0 text-xs text-danger"
                   data-rc-tip={props.server.lastError}
                 >
                   {errMsg()}
@@ -212,7 +276,7 @@ function McpServerRow(props: {
         </div>
       </div>
 
-      {/* Aligned right action rail */}
+      {/* Aligned right action rail: secondary actions stay whisper-quiet until row hover */}
       <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
         <Show when={props.server.status === "auth_needed"}>
           <Button
@@ -232,7 +296,7 @@ function McpServerRow(props: {
 
         <Show when={props.server.status === "setup_needed"}>
           <Button
-            variant="primary"
+            variant="secondary"
             size="xs"
             disabled={!props.hostOnline()}
             onClick={() => {
@@ -247,72 +311,75 @@ function McpServerRow(props: {
           </Button>
         </Show>
 
-        <Show when={props.server.authStatus === "authed"}>
+        <div class="rc-row-secondary-actions flex items-center gap-0.5">
+          <Show when={props.server.authStatus === "authed"}>
+            <button
+              type="button"
+              ref={press}
+              disabled={!props.hostOnline()}
+              onClick={() => void p.signOutMcpOAuth(props.server.id)}
+              class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
+              data-rc-tip="Sign out"
+              aria-label={`Sign out of ${props.server.name}`}
+            >
+              <Iconify icon="lucide:log-out" size={13} />
+            </button>
+          </Show>
+
           <button
             type="button"
             ref={press}
-            disabled={!props.hostOnline()}
-            onClick={() => void p.signOutMcpOAuth(props.server.id)}
+            disabled={!props.hostOnline() || !enabled() || refreshing() || Boolean(toggleBlockedReason())}
+            onClick={() => void p.refreshMcpServer(props.server.id)}
             class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-            data-rc-tip="Sign out"
-            aria-label={`Sign out of ${props.server.name}`}
+            data-rc-tip="Restart and refresh tools"
+            aria-label={`Restart ${props.server.name}`}
           >
-            <Iconify icon="lucide:log-out" size={13} />
+            <Iconify
+              icon="lucide:refresh-cw"
+              size={13}
+              class={refreshing() ? "animate-spin" : ""}
+            />
           </button>
-        </Show>
 
-        <button
-          type="button"
-          ref={press}
-          disabled={!props.hostOnline() || !enabled() || refreshing() || Boolean(toggleBlockedReason())}
-          onClick={() => void p.refreshMcpServer(props.server.id)}
-          class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-          data-rc-tip="Restart and refresh tools"
-          aria-label={`Restart ${props.server.name}`}
-        >
-          <Iconify
-            icon="lucide:refresh-cw"
-            size={13}
-            class={refreshing() ? "animate-spin" : ""}
-          />
-        </button>
-
-        <Show when={isStandalone()}>
-          <button
-            type="button"
-            ref={press}
-            disabled={!props.hostOnline()}
-            onClick={() => p.openEditMcpModal(props.server)}
-            class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-            data-rc-tip="Edit server"
-            aria-label={`Edit ${props.server.name}`}
-          >
-            <Iconify icon="lucide:pencil" size={13} />
-          </button>
-          <RowConfirmDelete
-            ariaLabel={`Remove ${props.server.name}`}
-            tip="Remove server"
-            question={`Remove ${props.server.name}?`}
-            confirmLabel="Remove"
-            disabled={!props.hostOnline()}
-            onConfirm={() =>
-              p.removeMcpServer({
-                scope: props.server.scope === "workspace" ? "workspace" : "global",
-                workspacePath: props.server.workspacePath,
-                serverName: props.server.name,
-                serverId: props.server.id,
-              })
-            }
-          />
-        </Show>
+          <Show when={isStandalone()}>
+            <button
+              type="button"
+              ref={press}
+              disabled={!props.hostOnline()}
+              onClick={() => p.openEditMcpModal(props.server)}
+              class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
+              data-rc-tip="Edit server"
+              aria-label={`Edit ${props.server.name}`}
+            >
+              <Iconify icon="lucide:pencil" size={13} />
+            </button>
+            <RowConfirmDelete
+              ariaLabel={`Remove ${props.server.name}`}
+              tip="Remove server"
+              question={`Remove ${props.server.name}?`}
+              confirmLabel="Remove"
+              disabled={!props.hostOnline()}
+              onConfirm={() =>
+                p.removeMcpServer({
+                  scope: props.server.scope === "workspace" ? "workspace" : "global",
+                  workspacePath: props.server.workspacePath,
+                  serverName: props.server.name,
+                  serverId: props.server.id,
+                })
+              }
+            />
+          </Show>
+        </div>
 
         <span
-          class="inline-flex items-center pl-1"
+          class="inline-flex items-center pl-0.5 sm:pl-1"
           data-rc-tip={toggleBlockedReason() || undefined}
         >
           <Switch
             checked={enabled() && !parentDisabled()}
             disabled={!props.hostOnline() || toggling() || Boolean(toggleBlockedReason())}
+            class={parentDisabled() ? "rc-switch-paused" : undefined}
             ariaLabel={`Toggle MCP server ${props.server.name}`}
             onChange={(next) => void p.setMcpEnabled(props.server.id, next)}
           />
@@ -478,19 +545,19 @@ export function McpServersTab(props: {
         </FilterMenuButton>
       </InventorySearch>
 
-      {/* Quiet hairline notice bar for untrusted workspaces (full path in tooltip only) */}
+      {/* Warm amber-rimmed shield callout for untrusted workspaces */}
       <Show when={untrustedWorkspaces().length > 0}>
         <div class="space-y-2">
           <For each={untrustedWorkspaces()}>
             {(ws) => (
               <div
                 data-untrusted-workspace={ws.workspacePath || ws.key}
-                class="rounded-xl border border-border-subtle bg-surface-subtle/50 px-3.5 py-2.5 flex items-center justify-between gap-3"
+                class="rc-trust-callout rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3"
               >
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                  <Iconify icon="lucide:shield-alert" size={15} class="shrink-0 text-warning" />
                   <span
-                    class="min-w-0 truncate text-xs text-fg-secondary"
+                    class="min-w-0 text-xs leading-snug text-fg-secondary"
                     data-rc-tip={ws.workspacePath || undefined}
                   >
                     <span class="font-medium text-fg">{ws.label}</span>
@@ -571,7 +638,7 @@ export function McpServersTab(props: {
                   {standaloneServers().length}
                 </span>
               </div>
-              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+              <div class="rc-inventory-card divide-y divide-border-subtle">
                 <For each={standaloneServers()}>
                   {(srv) => (
                     <McpServerRow
@@ -594,7 +661,7 @@ export function McpServersTab(props: {
                   {pluginServers().length}
                 </span>
               </div>
-              <div class="rounded-xl border border-border bg-surface overflow-hidden divide-y divide-border-subtle">
+              <div class="rc-inventory-card divide-y divide-border-subtle">
                 <For each={pluginServers()}>
                   {(srv) => (
                     <McpServerRow
