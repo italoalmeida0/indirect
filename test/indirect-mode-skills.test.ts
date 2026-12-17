@@ -354,6 +354,18 @@ describe("composer ToolbarContext (adaptive base selector & zero hardcoding)", (
     expect(src).toContain("<span>Fix</span>");
     expect(src).not.toContain("skill file failed to load");
   });
+
+  test("fixes Gestalt preview attribution, eliminates square double-checkbox collision, aligns policy rail, and formats plugin display names", () => {
+    expect(src).toContain("data-mode-caption-for=");
+    expect(src).toContain("rc-mode-preview");
+    expect(src).toContain("rc-mode-tile");
+    expect(src).toContain("rc-mode-medallion");
+    expect(src).toContain("rc-skill-medallion");
+    expect(src).toContain("rc-skill-check");
+    expect(src).toContain("data-policy-rail=");
+    expect(src).toContain("formatPluginDisplayName(");
+    expect(src).not.toContain("rounded-[4px]");
+  });
 });
 
 describe("skillMatchesMode (unselected additional skills mode filter)", () => {

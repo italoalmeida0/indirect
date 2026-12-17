@@ -59,16 +59,19 @@ try {
   await page.screenshot({ path: join(tmpdir(), "mode-skills-loaded.png") });
 
   // 5+ base skills adapt cleanly into the sculpted 2-column grid with zero repeated
-  // "Agentic" subtext, zero "Talk / Talk" duplication, and a subtle Conversation divider.
+  // "Agentic" subtext, zero "Talk / Talk" duplication, a subtle Conversation divider,
+  // unmistakable Gestalt live-preview attribution, squircle medallions without double-checkbox
+  // collision, clean plugin display names (never raw slugs), and right-aligned policy rail.
   await ev(`a => { a.setOfficial({
     build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
     plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
     learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
     talk: { name: "talk", description: "Conversational agent with web research", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
-    architect: { name: "architect", displayName: "Release Shipper", description: "Custom system architect", body: "", enabled: true, base: true, icon: "lucide:compass", usable: "deny", mode: "agentic" },
+    architect: { name: "architect", displayName: "Release Shipper", description: "Cut verified releases with zero-regression build and QA gates.", body: "", enabled: true, base: true, icon: "lucide:rocket", usable: "deny", mode: "agentic" },
     reviewer: { name: "reviewer", displayName: "Code Reviewer", description: "Read-only pull request audit", body: "", enabled: true, base: true, icon: "lucide:git-pull-request", usable: "deny", mode: "agentic" },
-    shared: { name: "shared", description: "Shared helper skill", body: "", enabled: true, usable: "ask" },
-    auto_helper: { name: "auto_helper", description: "Auto-activated helper", body: "", enabled: true, usable: "yolo" },
+    "alpha-tools:generative_ui": { name: "alpha-tools:generative_ui", displayName: "Generative UI", description: "Interactive visual widgets and rich diagrams rendered inline for clear answers.", body: "", enabled: true, icon: "lucide:blocks", usable: "ask", pluginName: "alpha-tools", pluginDisplayName: "Alpha Tools" },
+    "alpha-tools:alpha_search": { name: "alpha-tools:alpha_search", displayName: "Alpha Search", description: "Search workspace references and release metadata quickly.", body: "", enabled: true, icon: "lucide:search", usable: "yolo", pluginName: "alpha-tools" },
+    manual_helper: { name: "manual_helper", displayName: "Manual Helper", description: "Manual helper skill active only when selected.", body: "", enabled: true, icon: "lucide:wrench", usable: "deny" },
   }); }`);
   assert.equal(await page.locator("[data-base-skill-grid]").count(), 1, "5+ base skills must switch to the adaptive 2-column radio grid");
   assert.equal((await radios()).length, 6, "all 6 base skills (including custom) must render");
@@ -88,7 +91,63 @@ try {
   assert(gridAudit.text.includes("Conversation"), "mixed 5+ draft grid must separate talk modes under Conversation divider");
   assert(gridAudit.visibleTileTexts.every((t) => !t.includes("Agentic")), `grid tiles must not repeat "Agentic", got ${JSON.stringify(gridAudit.visibleTileTexts)}`);
   assert(gridAudit.visibleTileTexts.every((t) => !/\bTalk\b.*\bTalk\b/.test(t)), `Talk tile must never duplicate "Talk / Talk", got ${JSON.stringify(gridAudit.visibleTileTexts)}`);
+
+  // Select Release Shipper and verify Gestalt preview bar explicitly attributes the description
+  // to Release Shipper (never misread as Talk's description), and live-updates on hover.
+  await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: "Release Shipper" }).click();
+  const previewAttr = await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-for");
+  const previewText = ((await page.locator("[data-mode-caption]").textContent()) ?? "").trim();
+  assert.equal(previewAttr, "architect", `live preview must attribute active mode, got ${previewAttr}`);
+  assert(
+    previewText.includes("Release Shipper") && previewText.includes("Cut verified releases"),
+    `live preview must include active mode name + description, got ${JSON.stringify(previewText)}`,
+  );
+  // Check an add-on skill so active Raycast row state is exercised & captured visually.
+  await page.getByRole("menuitemcheckbox").filter({ hasText: "Generative UI" }).click();
+  // Verify clean plugin display names (zero raw "alpha-tools" slug) & aligned policy rail.
+  const skillsCraftAudit = await page.evaluate(() => {
+    const pop = document.querySelector<HTMLElement>('[data-floatmenu][aria-label="Mode & skills"]');
+    if (!pop) return null;
+    const pluginLabels = Array.from(pop.querySelectorAll<HTMLElement>("[data-plugin-label]")).map((el) => (el.textContent ?? "").trim());
+    const policyItems = Array.from(pop.querySelectorAll<HTMLElement>("[data-policy-rail] > *"));
+    const policyRights = policyItems.map((el) => Math.round(el.getBoundingClientRect().right * 10) / 10);
+    const maxPolicyRightDrift = policyRights.length > 1 ? Math.max(...policyRights) - Math.min(...policyRights) : 0;
+    const medallions = pop.querySelectorAll(".rc-skill-medallion").length;
+    const checks = Array.from(pop.querySelectorAll<HTMLElement>(".rc-skill-check")).map((el) => getComputedStyle(el).borderRadius);
+    return { pluginLabels, policyRights, maxPolicyRightDrift, medallions, checks };
+  });
+  assert(skillsCraftAudit, "skills craft audit must locate open popover");
+  assert(
+    skillsCraftAudit.pluginLabels.length === 2 &&
+      skillsCraftAudit.pluginLabels.every((t) => t.includes("Alpha Tools") && !t.includes("alpha-tools")),
+    `plugin labels must show human display name "Alpha Tools" (never raw slug), got ${JSON.stringify(skillsCraftAudit.pluginLabels)}`,
+  );
+  assert(
+    skillsCraftAudit.maxPolicyRightDrift <= 1.5,
+    `Ask/Auto/Manual right edges must align within 1.5px, got ${JSON.stringify(skillsCraftAudit.policyRights)}`,
+  );
+  assert.equal(skillsCraftAudit.medallions, 3, "every add-on skill row must render a squircle medallion");
+  assert(
+    skillsCraftAudit.checks.every((r) => parseFloat(r) >= 999),
+    `add-on skill selection indicators must be circular (rounded-full), got ${JSON.stringify(skillsCraftAudit.checks)}`,
+  );
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(180);
   await page.screenshot({ path: join(tmpdir(), "mode-skills-grid-6.png") });
+  // Also capture light mode visual check (after color transitions settle), then restore dark mode.
+  await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  await page.waitForTimeout(260);
+  await page.screenshot({ path: join(tmpdir(), "mode-skills-grid-6-light.png") });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await page.waitForTimeout(260);
+  // Hovering Talk live-updates preview bar cleanly; leaving restores Release Shipper.
+  await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: "Talk" }).hover();
+  assert.equal(await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-for"), "talk");
+  await page.mouse.move(10, 10);
+  assert.equal(await page.locator("[data-mode-caption]").getAttribute("data-mode-caption-for"), "architect");
+  // Uncheck Generative UI and switch back to Build so later phases start from clean Build draft.
+  await page.getByRole("menuitemcheckbox").filter({ hasText: "Generative UI" }).click();
+  await page.locator("[data-base-skill-grid]").getByRole("menuitemradio").filter({ hasText: /^Build/ }).click();
 
   // Sticky footer must remain visible with zero clipping at rest (6+ modes) AND under forced short scroll.
   const footerRest = await page.evaluate(() => {

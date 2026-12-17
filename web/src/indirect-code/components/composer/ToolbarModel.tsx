@@ -55,14 +55,12 @@ export function ToolbarModel() {
     data-rc-tip="Effort & model" aria-label={`Switch model: ${c.activeModelName()}${formatEffort(c.effort()) ? ` ${formatEffort(c.effort())}` : ""}`}
   >
     <Show when={!ui.isMobile()}>
-      <span class="hidden sm:inline-flex shrink-0">
-        <Iconify icon="lucide:cpu" size={13} class="shrink-0 text-fg-muted" />
-      </span>
+      <Iconify icon="lucide:cpu" size={13} class="shrink-0 text-fg-muted hidden sm:inline-flex" />
     </Show>
     <span class="min-w-0 truncate text-fg @[500px]:max-w-[200px]">{c.activeModelName()}</span>
     <Show when={formatEffort(c.effort())}>
       <span
-        class={`rc-model-effort inline-flex items-center rounded border px-1 py-0.5 font-mono text-2xs font-medium shrink-0 leading-none transition-colors ${
+        class={`inline-flex items-center rounded border px-1 py-0.5 font-mono text-2xs font-medium shrink-0 leading-none transition-colors ${
           isMaxEffort()
             ? "border-accent/35 bg-accent-subtle text-accent"
             : "border-border bg-surface-subtle text-fg-muted"
@@ -72,9 +70,7 @@ export function ToolbarModel() {
         <span class="hidden sm:inline">{formatEffort(c.effort())}</span>
       </span>
     </Show>
-    <span class="hidden sm:inline-flex shrink-0">
-      <Iconify icon="lucide:chevron-down" size={11} class={`shrink-0 text-fg-muted transition-transform duration-150 ${anyMenuOpen() ? "rotate-180" : ""}`} />
-    </span>
+    <Iconify icon="lucide:chevron-down" size={11} class={`hidden sm:inline-flex shrink-0 text-fg-muted transition-transform duration-150 ${anyMenuOpen() ? "rotate-180" : ""}`} />
   </button>
   <FloatMenu
     anchor={() => c.modelBtn}
