@@ -12,14 +12,14 @@
       "windows-arm64": "indirect-code-windows-arm64.exe"
     },
     "sums": {
-      "indirect-code-darwin-amd64": "ef6b98262d68bed595e11dd17f5536bedfedd0ad358d493f1f2bd2ad6a7c5a34",
-      "indirect-code-darwin-arm64": "74166ac700bf62f7be6099bc1d4d00275e8bf9b434189fa80b70f1ac8f8b4c93",
+      "indirect-code-darwin-amd64": "ea7a9678ca9ccff09d414b9bc1535b5b87df14e12794e5173b500ffc9e8aac79",
+      "indirect-code-darwin-arm64": "f74fe6710a22349138e27d8d4328efb096563922d69cb72300bcca82fd99dece",
       "indirect-code-install.ps1": "b74310511d7a8882b921fe263dc6a3837882309861b7339afe3e77b5edd4f53e",
       "indirect-code-install.sh": "6efcb4f10c6f1ae68d9b31a7f05c5b95ed1538f72a1df1296196a0c0c82b02a4",
-      "indirect-code-linux-amd64": "7c8c9be7d9dcab91ae1b3e9de5621ce31abd63dacf78ec64d6695a02f3645535",
-      "indirect-code-linux-arm64": "1bca6df905652bd469c47724fb0acf63d80cd04f7a27b3c0c2cb71814377cc77",
-      "indirect-code-windows-amd64.exe": "f0237e5509def0330aea1ede3d9858d7137e85d679570ef35ac9a7bc9c7d9897",
-      "indirect-code-windows-arm64.exe": "1751a85440bca6d0319aa5b2c64d0821f9c13c585630cf620c56a7e2b873df8b"
+      "indirect-code-linux-amd64": "7687d87f3a497a0b76f2849344bf13677e2d48533f8458ab35fd1b017f4e6f16",
+      "indirect-code-linux-arm64": "e8fb85a553cad6108b936eabd14d9cb0f5142e33a55a731e67471e5ab5d7e0ff",
+      "indirect-code-windows-amd64.exe": "c36044c5e75851ffde3ce0fbcea92a1572117ee7486295e414736762db5fca8a",
+      "indirect-code-windows-arm64.exe": "edf7397eebb3651e40df81d02c1eaef62fac3a0761ae3991d83dafc80c01204f"
     }
   }
 }
