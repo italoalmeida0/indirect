@@ -37,6 +37,8 @@ func createDirLinkOrJunction(t *testing.T, linkPath, targetDir string) {
 // Regression for Defect #1: Windows NTFS directory junction (and POSIX dir symlink)
 // inside workspace pointing outside workspace MUST NOT auto-allow read or write in unish.
 func TestJailRegression_DirectoryJunctionEscapeBlockedInUnishAndPlan(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	tmpDir := t.TempDir()
 	outside := t.TempDir()
@@ -115,6 +117,8 @@ func TestJailRegression_DirectoryJunctionEscapeBlockedInUnishAndPlan(t *testing.
 // Regression for Defect #2: Outside-workspace .env.example must NOT auto-allow in
 // unish or qjs, and symlinked <ws>/.env.example -> <ws>/.env must NOT auto-allow.
 func TestJailRegression_EnvTemplateConfinedToWorkspaceAndNotSymlinkedSecret(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	tmpDir := t.TempDir()
 	outside := t.TempDir()
@@ -218,6 +222,8 @@ func TestJailRegression_EnvTemplateConfinedToWorkspaceAndNotSymlinkedSecret(t *t
 // on BOTH read and write across EvaluateToolCall, unish, and qjs, while `ls -la` in
 // workspace root and normal files succeed with 0 prompts.
 func TestJailRegression_ProtectedWorkspaceSubpathsInUnishQJSAndPolicy(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	tmpDir := t.TempDir()
 
@@ -336,6 +342,8 @@ func TestJailRegression_ProtectedWorkspaceSubpathsInUnishQJSAndPolicy(t *testing
 // targeting Runner ControlPort in unish MUST be hard-denied (0 prompts, 0 TCP hits),
 // and QuickJS UDP `dgram` MUST re-check resolved IP+port against ControlPort.
 func TestJailRegression_ControlPortHardBlockedInUnishExecAndQJSUDP(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	tmpDir := t.TempDir()
 
@@ -549,6 +557,8 @@ func TestJailRegression_FetchURLSSRFMetadataLocalhostSubdomainAndPrivateIPs(t *t
 // stripped by PrepareEnv & QJSOptions in jailed modes so external binary lookup
 // never triggers spurious fs_read/OpStat approval prompts, while PATH="" stays "".
 func TestJailRegression_NonExistentPathEntriesStrippedZeroPrompts(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	tmpDir := t.TempDir()
 	missingDirA := filepath.Join(t.TempDir(), "nonexistent-sshpass")
@@ -619,6 +629,8 @@ func TestJailRegression_NonExistentPathEntriesStrippedZeroPrompts(t *testing.T) 
 // `0x7f000001`) MUST NOT bypass ControlPort isolation in unish external binaries
 // or QuickJS network APIs across any access mode.
 func TestJailRegression_LeadingZeroAndEncodedControlPortBlocked(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	tmpDir := t.TempDir()
 
@@ -703,11 +715,11 @@ func TestJailRegression_LeadingZeroAndEncodedControlPortBlocked(t *testing.T) {
 }
 
 // Regression for Defect R2-3: External curl/wget SSRF parity with fetch_url & QuickJS:
-//   1) Cloud metadata URLs (including IPv4-mapped IPv6, decimal/hex inet_aton, and --resolve)
-//      are VerdictDeny (0 prompts) in ALL modes ("auto", "ask", "full"), even with allow exec curl.
-//   2) Private LAN, *.localhost, and non-canonical IP encodings (`127.1`, `2130706433`, `0x7f000001`)
-//      are VerdictDeny (0 prompts) in jailed modes ("auto", "ask"), even with allow exec curl.
-//   3) Benign canonical loopback (`http://127.0.0.1:<port>/`) stays VerdictAllow in "auto" mode.
+//  1. Cloud metadata URLs (including IPv4-mapped IPv6, decimal/hex inet_aton, and --resolve)
+//     are VerdictDeny (0 prompts) in ALL modes ("auto", "ask", "full"), even with allow exec curl.
+//  2. Private LAN, *.localhost, and non-canonical IP encodings (`127.1`, `2130706433`, `0x7f000001`)
+//     are VerdictDeny (0 prompts) in jailed modes ("auto", "ask"), even with allow exec curl.
+//  3. Benign canonical loopback (`http://127.0.0.1:<port>/`) stays VerdictAllow in "auto" mode.
 func TestJailRegression_CurlWgetSSRFParityAcrossAutoAskAndFull(t *testing.T) {
 	ws := t.TempDir()
 	allowCurlRule := []PermissionRule{

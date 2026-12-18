@@ -27,6 +27,8 @@ func bgCheck(t *testing.T, tool *BgCheckTool, args string) core.ToolResult {
 }
 
 func TestBgCheckTailDefault(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgCheckTool{Host: fakeBgCheckHost{res: BgCheckResult{
 		Found: true, Kind: "bash", Label: "sleep 15", Status: "running",
 		Text: "out1\nout2", From: 91, To: 92, Total: 92,
@@ -47,6 +49,8 @@ func TestBgCheckTailDefault(t *testing.T) {
 }
 
 func TestBgCheckTruncationAndTerminal(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgCheckTool{Host: fakeBgCheckHost{res: BgCheckResult{
 		Found: true, Kind: "exec_script", Label: "console.log('train')", Status: "done", ExitCode: 0,
 		Text: "last", From: 1000, To: 1000, Total: 1000, Dropped: 999, Truncated: true,
@@ -67,6 +71,8 @@ func TestBgCheckTruncationAndTerminal(t *testing.T) {
 }
 
 func TestBgCheckNoOutputYet(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgCheckTool{Host: fakeBgCheckHost{res: BgCheckResult{
 		Found: true, Kind: "bash", Label: "sleep 5", Status: "running",
 	}}, SessionID: "s"}
@@ -80,6 +86,8 @@ func TestBgCheckNoOutputYet(t *testing.T) {
 }
 
 func TestBgCheckRequiresJobID(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgCheckTool{Host: fakeBgCheckHost{}, SessionID: "s"}
 	if _, err := tool.Execute(context.Background(), json.RawMessage(`{}`), nil); err == nil {
 		t.Fatal("empty job_id must fail")
@@ -95,6 +103,8 @@ func TestBgCheckRequiresJobID(t *testing.T) {
 }
 
 func TestBgCheckSummaryAttrDistinctFromCommand(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgCheckTool{Host: fakeBgCheckHost{res: BgCheckResult{
 		Found: true, Kind: "bash", Label: "Unit test execution", Command: "bun test ./test/indirect-code-ui.test.ts",
 		Status: "running", Text: "pass", From: 1, To: 1, Total: 1,
@@ -128,6 +138,8 @@ func (h fakeBgCancelHost) CancelBackgroundJob(callerSessionID, jobID string) (Bg
 }
 
 func TestBgCancelEmitsSummaryAttrAndDetail(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgCancelTool{
 		Host: fakeBgCancelHost{out: BgCancelOutcome{
 			OK:     true,
@@ -175,7 +187,7 @@ func TestBgCancelEmitsSummaryAttrAndDetail(t *testing.T) {
 
 	// Empty label omits summary from both Attrs and Details.
 	noLabelTool := &BgCancelTool{
-		Host: fakeBgCancelHost{out: BgCancelOutcome{OK: true, Status: "cancelled", Kind: "bash"}},
+		Host:      fakeBgCancelHost{out: BgCancelOutcome{OK: true, Status: "cancelled", Kind: "bash"}},
 		SessionID: "s",
 	}
 	noLabelRes, err := noLabelTool.Execute(context.Background(), json.RawMessage(`{"job_id":"bg_3"}`), nil)

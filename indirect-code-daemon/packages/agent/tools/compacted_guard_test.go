@@ -9,6 +9,8 @@ import (
 )
 
 func TestWriteToolCompactedFileAdvisory(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	brainDir := t.TempDir()
 	sb := NewSandbox(dir)
@@ -86,6 +88,8 @@ func TestWriteToolCompactedFileAdvisory(t *testing.T) {
 }
 
 func TestEditToolCompactedFileAdvisoryNeverBlocksValidEditsAndEnrichesFailedMatch(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	target := filepath.Join(dir, "service.go")
 	initial := "package service\n\nfunc Handle() string {\n\treturn \"v2-token-format\"\n}\n"

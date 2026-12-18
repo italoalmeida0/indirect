@@ -13,6 +13,7 @@ import (
 // fields don't produce "invalid args" errors (regression test for the
 // inspect depth: 2.0 failure).
 func TestUnmarshalArgsWholeFloats(t *testing.T) {
+	t.Parallel()
 	var ia InspectArgs
 	if err := unmarshalArgs(json.RawMessage(`{"path":".","depth":2.0,"max_entries":200.0}`), &ia); err != nil {
 		t.Fatalf("unmarshalArgs inspect: %v", err)
@@ -34,6 +35,7 @@ func TestUnmarshalArgsWholeFloats(t *testing.T) {
 }
 
 func TestUnmarshalArgsFractionalRejected(t *testing.T) {
+	t.Parallel()
 	var ia InspectArgs
 	if err := unmarshalArgs(json.RawMessage(`{"depth":2.5}`), &ia); err == nil {
 		t.Fatal("expected error for fractional depth 2.5, got nil")
@@ -41,6 +43,7 @@ func TestUnmarshalArgsFractionalRejected(t *testing.T) {
 }
 
 func TestUnmarshalArgsBasics(t *testing.T) {
+	t.Parallel()
 	// ints, strings, bools, nulls and unknown fields behave like encoding/json.
 	var ia InspectArgs
 	if err := unmarshalArgs(json.RawMessage(`{"path":".","depth":2,"show_hidden":true,"unknownField":123}`), &ia); err != nil {
@@ -110,6 +113,8 @@ func TestUnmarshalArgsBasics(t *testing.T) {
 // TestInspectToolFloatDepth is the end-to-end regression test: the exact
 // payload shape that failed before the fix (depth 2.0) must execute.
 func TestInspectToolFloatDepth(t *testing.T) {
+	t.Parallel()
+
 	tool := &InspectTool{CWD: t.TempDir()}
 	res, err := tool.Execute(context.Background(), json.RawMessage(`{"path":".","depth":2.0}`), nil)
 	if err != nil {
@@ -121,6 +126,8 @@ func TestInspectToolFloatDepth(t *testing.T) {
 }
 
 func TestCrossHarnessAliasesPolicyConsistencyCollisionsAndSchemaHints(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	brain := t.TempDir()
 	sub := filepath.Join(ws, "pkg")

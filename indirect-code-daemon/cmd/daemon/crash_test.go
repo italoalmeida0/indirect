@@ -16,6 +16,7 @@ import (
 // offer the turn for resume. No in-process fakery: real process, real
 // SIGKILL, real disk files.
 func TestCrashKill9MidTurnResume(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("ICD_CRASH_HELPER") == "1" {
 		crashHelperHoldWAL()
 		return // unreachable: parent kills us
@@ -125,6 +126,7 @@ func crashHelperHoldWAL() {
 // survives kill -9 with byte-identical content (commit fsyncs before WAL
 // delete, so a crash in the commit window replays idempotently).
 func TestKill9LosesNothingCommitted(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 	rec := &SessionRecord{ID: "kc1", CWD: "/tmp", Title: "t", Model: "m", Status: "idle", CreatedAt: 1, UpdatedAt: 1}

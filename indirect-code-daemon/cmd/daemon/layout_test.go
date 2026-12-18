@@ -12,6 +12,7 @@ import (
 // A normal boot clears them; slot-local ack markers travel with their
 // slot and are never touched.
 func TestEnsureLayoutClearsStaleUpdateSignals(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	slots := filepath.Join(root, "slots")
 	mustMkdirAll(filepath.Join(slots, "slot-a"))

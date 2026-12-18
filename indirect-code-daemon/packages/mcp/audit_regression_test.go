@@ -74,6 +74,7 @@ func (tr *reinitStormTransport) Send(_ context.Context, reqID uint64, method str
 }
 
 func TestClientConcurrent404ReinitSingleFlight(t *testing.T) {
+	t.Parallel()
 	const workers = 6
 	tr := &reinitStormTransport{
 		blockOnce:    make(chan struct{}),
@@ -111,6 +112,7 @@ func TestClientConcurrent404ReinitSingleFlight(t *testing.T) {
 }
 
 func TestHTTP401PreservesBodyDetailWhenRefreshFails(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="test"`)
 		w.WriteHeader(http.StatusUnauthorized)
@@ -144,6 +146,7 @@ func TestHTTP401PreservesBodyDetailWhenRefreshFails(t *testing.T) {
 }
 
 func TestPrepareStdioLaunchPreExpandedPreventsDoubleExpansion(t *testing.T) {
+	t.Parallel()
 	_, args, _, env, err := prepareStdioLaunch(StdioConfig{
 		Command:     "echo",
 		Args:        []string{"literal-${SECRET_B}-${PLUGIN_ROOT}"},

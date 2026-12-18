@@ -53,9 +53,10 @@ func withTrace(t *testing.T) string {
 		globalTrace.w, globalTrace.f = nil, nil
 	}
 	globalTrace.mu.Unlock()
-	oldEnabled := traceEnabled
-	traceEnabled = true
+	oldEnabled := traceEnabled.Load()
+	traceEnabled.Store(true)
 	t.Cleanup(func() {
+		traceEnabled.Store(oldEnabled)
 		globalTrace.mu.Lock()
 		globalTrace.dir = oldDir
 		if globalTrace.f != nil {
@@ -64,7 +65,6 @@ func withTrace(t *testing.T) string {
 			globalTrace.w, globalTrace.f = nil, nil
 		}
 		globalTrace.mu.Unlock()
-		traceEnabled = oldEnabled
 	})
 	return dir
 }

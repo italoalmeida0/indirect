@@ -18,6 +18,7 @@ func mustWriteFile(t *testing.T, p, body string) {
 }
 
 func TestLoadTrustedAndUntrustedSeparation(t *testing.T) {
+	t.Parallel()
 	globalRoot := t.TempDir()
 	wsDir := t.TempDir()
 	pluginRoot := filepath.Join(globalRoot, "plugins", "my-plugin")
@@ -77,6 +78,7 @@ func TestLoadTrustedAndUntrustedSeparation(t *testing.T) {
 }
 
 func TestLoadTalkModeExcludesWorkspaceRules(t *testing.T) {
+	t.Parallel()
 	globalRoot := t.TempDir()
 	wsDir := t.TempDir()
 	mustWriteFile(t, filepath.Join(globalRoot, "rules", "AGENTS.md"), "Global rule")
@@ -96,6 +98,7 @@ func TestLoadTalkModeExcludesWorkspaceRules(t *testing.T) {
 }
 
 func TestPerFileByteCapLineBoundary(t *testing.T) {
+	t.Parallel()
 	globalRoot := t.TempDir()
 	line := strings.Repeat("a", 99) + "\n" // 100 bytes per line
 	// 300 lines = 30,000 bytes > 24,000 byte cap
@@ -122,6 +125,7 @@ func TestPerFileByteCapLineBoundary(t *testing.T) {
 }
 
 func TestTokenBudgetDemotesLargestNonBuiltinExemptsBuiltin(t *testing.T) {
+	t.Parallel()
 	globalRoot := t.TempDir()
 	builtinRoot := filepath.Join(globalRoot, "builtin", "core")
 	pluginSmall := filepath.Join(globalRoot, "plugins", "small")
@@ -168,6 +172,7 @@ func TestTokenBudgetDemotesLargestNonBuiltinExemptsBuiltin(t *testing.T) {
 }
 
 func TestCanonicalDeduplicationAndAllowReadFilter(t *testing.T) {
+	t.Parallel()
 	globalRoot := t.TempDir()
 	ruleFile := filepath.Join(globalRoot, "rules", "AGENTS.md")
 	mustWriteFile(t, ruleFile, "# Shared\nOnly once.")
@@ -194,6 +199,7 @@ func TestCanonicalDeduplicationAndAllowReadFilter(t *testing.T) {
 }
 
 func TestEscapingSymlinkRejected(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "AGENTS.md")
 	mustWriteFile(t, secret, "SECRET OUTSIDE FILE")
@@ -213,6 +219,7 @@ func TestEscapingSymlinkRejected(t *testing.T) {
 }
 
 func TestPathScopedFrontmatterRulesAndMatcher(t *testing.T) {
+	t.Parallel()
 	globalRoot := t.TempDir()
 	wsDir := t.TempDir()
 

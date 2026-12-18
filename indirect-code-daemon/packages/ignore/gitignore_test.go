@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseAndMatch(t *testing.T) {
+	t.Parallel()
 	g := Parse(lines("# comment", "", ".terraform/", ".terragrunt-cache/", "node_modules/", "*.log", "/build", "!keep.log"))
 
 	cases := []struct {
@@ -38,6 +39,7 @@ func TestParseAndMatch(t *testing.T) {
 }
 
 func TestEmptyIgnoresNothing(t *testing.T) {
+	t.Parallel()
 	g := Parse("")
 	if g.Match("anything", false) || g.Match("dir", true) {
 		t.Fatal("empty matcher should ignore nothing")
@@ -50,6 +52,7 @@ func TestEmptyIgnoresNothing(t *testing.T) {
 // must prune that subdirectory's node_modules even though the root
 // .gitignore says nothing about it.
 func TestStackHonorsNestedGitignore(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	// Root .gitignore: only build/ at root, nothing about node_modules.
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("build/\n"), 0o644); err != nil {
@@ -95,6 +98,7 @@ func TestStackHonorsNestedGitignore(t *testing.T) {
 // TestStackNestedNegationReincludes verifies a nested !pattern can
 // re-include a path a parent .gitignore excluded.
 func TestStackNestedNegationReincludes(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.log\n"), 0o644); err != nil {
 		t.Fatal(err)

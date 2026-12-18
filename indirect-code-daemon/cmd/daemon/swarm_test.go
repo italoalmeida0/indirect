@@ -48,15 +48,42 @@ func newSwarmTestHarness(t *testing.T, workDir string, workerFn func(snap worker
 	return newSwarmTestHarnessAt(t, dataDir, workDir, workerFn)
 }
 
-func newSwarmTestHarnessAt(t *testing.T, dataDir, workDir string, workerFn func(snap workerSnapshot, env workerEnv, ctx context.Context)) *swarmTestHarness {
+var (
+	builtinRegMu   sync.Mutex
+	builtinRegRefs int
+	builtinRegPrev *skillStore
+)
+
+// useBuiltinSkillRegistry installs the read-only builtin skill store using a
+// refcounted guard so parallel tests that rely on immutable builtin skills can
+// run concurrently without clobbering each other's swapSkillRegistry cleanup.
+func useBuiltinSkillRegistry(t *testing.T) map[string]skills.Skill {
 	t.Helper()
 	builtins, errs := builtinSkills()
 	if len(errs) > 0 {
 		t.Fatalf("builtin skills: %v", errs)
 	}
-	prevReg := skillRegistry()
-	t.Cleanup(func() { swapSkillRegistry(prevReg) })
-	swapSkillRegistry(&skillStore{list: builtins})
+	builtinRegMu.Lock()
+	if builtinRegRefs == 0 {
+		builtinRegPrev = swapSkillRegistry(&skillStore{list: builtins})
+	}
+	builtinRegRefs++
+	builtinRegMu.Unlock()
+	t.Cleanup(func() {
+		builtinRegMu.Lock()
+		builtinRegRefs--
+		if builtinRegRefs == 0 {
+			swapSkillRegistry(builtinRegPrev)
+			builtinRegPrev = nil
+		}
+		builtinRegMu.Unlock()
+	})
+	return builtins
+}
+
+func newSwarmTestHarnessAt(t *testing.T, dataDir, workDir string, workerFn func(snap workerSnapshot, env workerEnv, ctx context.Context)) *swarmTestHarness {
+	t.Helper()
+	useBuiltinSkillRegistry(t)
 
 	h := &swarmTestHarness{
 		t:       t,
@@ -287,6 +314,7 @@ func makeSwarmGitRepo(t *testing.T) string {
 // ============================================================================
 
 func TestSwarmCase1_StopHookBothOrderings(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var wakeMu sync.Mutex
 	wakePrompts := map[string][]string{} // convID -> []string
@@ -436,6 +464,7 @@ func TestSwarmCase1_StopHookBothOrderings(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase2_SameTurnPostAndWaitAutoAdvance(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -530,6 +559,7 @@ func TestSwarmCase2_SameTurnPostAndWaitAutoAdvance(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase3_CoalescedMentionsWhileWorking(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	releaseFirstTurn := make(chan struct{})
 	var activeTurns atomic.Int32
@@ -620,6 +650,7 @@ func TestSwarmCase3_CoalescedMentionsWhileWorking(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase4_ReadBoardFeedVsSeqsCursor(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -685,6 +716,7 @@ func TestSwarmCase4_ReadBoardFeedVsSeqsCursor(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase5_MentionsAndChannelsHistoricalReplay(t *testing.T) {
+	t.Parallel()
 	// Part A: Pure mention parser matrix.
 	roster := map[string]*swarmMemberState{
 		"coordinator": {SwarmMember: SwarmMember{Name: "coordinator", Role: swarmRoleCoordinator}},
@@ -883,6 +915,7 @@ func TestSwarmCase5_MentionsAndChannelsHistoricalReplay(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase6_NameValidationAndKilledReuseRejected(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -933,6 +966,7 @@ func TestSwarmCase6_NameValidationAndKilledReuseRejected(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase7_RestartRecoveryLeaseFencingAndIdempotency(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	workDir := t.TempDir()
 
@@ -996,8 +1030,17 @@ func TestSwarmCase7_RestartRecoveryLeaseFencingAndIdempotency(t *testing.T) {
 	// OnMemberTurnFinished (swarm still thinks builder is working at epoch 1 while
 	// sessionActor is idle). RecoverExpiredLeases MUST recover & fence epoch 1!
 	close(blockWorker)
-	h1.waitFor(3*time.Second, "builder sessionActor returns to idle", func() bool {
-		return !h1.swarms.IsSessionTurnRunning(builderConv)
+	h1.waitFor(3*time.Second, "builder sessionActor returns to idle and swarmActor finishes turn", func() bool {
+		if h1.swarms.IsSessionTurnRunning(builderConv) {
+			return false
+		}
+		snap := h1.swarms.GetSwarm(coord.ID, 50)
+		for _, m := range snap.Members {
+			if m.Name == "builder" {
+				return m.RunState != swarmRunWorking
+			}
+		}
+		return false
 	})
 	h1.swarms.OnMemberTurnStarted(coord.ID, builderConv, 1)
 	h1.waitFor(2*time.Second, "builder marked working again on swarmActor", func() bool {
@@ -1083,6 +1126,7 @@ func TestSwarmCase7_RestartRecoveryLeaseFencingAndIdempotency(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase8_CleanMidTurnFork(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var forkStartupPrompt atomic.Value
 
@@ -1204,6 +1248,7 @@ func TestSwarmCase8_CleanMidTurnFork(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase9_AddedByHelperPermissions(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -1293,6 +1338,7 @@ func TestSwarmCase9_AddedByHelperPermissions(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase10_QuotaParkAndModelHotSwap(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var coordNotified atomic.Value
 	var resumedModel atomic.Value
@@ -1405,6 +1451,7 @@ func TestSwarmCase10_QuotaParkAndModelHotSwap(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase11_StallMonitorBgImmunityDoneDormancyAndReplyAsk(t *testing.T) {
+	t.Parallel()
 	// Part A: Hardened replyAsk matrix.
 	nonQuestions := []string{
 		"Everything is done cleanly.",
@@ -1677,6 +1724,7 @@ func TestSwarmCase12_IsolatedWorkspacesAndModeSwitchGuard(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase13_ScreenshotsCrossPlatformAndConfined(t *testing.T) {
+	t.Parallel()
 	// Part A: Pure Windows & POSIX path normalization + workers-only rule.
 	if p, ok := normalizeCrossPlatformAbsPath(`C:\Users\dev\brain\s1\shot.png`); !ok || p != "C:/Users/dev/brain/s1/shot.png" {
 		t.Fatalf("Windows backslash normalization failed: ok=%v p=%q", ok, p)
@@ -1951,6 +1999,7 @@ func TestSwarmCase14_ParentPurgeCascadeAndWSCommands(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCase15_WorkerFullScreenInteractModelSkillsAndKilledGuard(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var turnMu sync.Mutex
 	var prompts []string
@@ -2086,6 +2135,7 @@ func TestSwarmCase15_WorkerFullScreenInteractModelSkillsAndKilledGuard(t *testin
 // ============================================================================
 
 func TestSwarmPlanRejectsCoordinator(t *testing.T) {
+	t.Parallel()
 	const wantErr = `swarm_plan tasks must only name workers, never "coordinator"`
 	invalidPayloads := []struct {
 		name string
@@ -2152,6 +2202,7 @@ func TestSwarmPlanRejectsCoordinator(t *testing.T) {
 // ============================================================================
 
 func TestSwarmScratchDirScreenshotsAndPurge(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	outsideDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
@@ -2253,6 +2304,7 @@ func TestSwarmScratchDirScreenshotsAndPurge(t *testing.T) {
 // ============================================================================
 
 func TestSwarmMemberErrorPhrasingAndDedup(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var coordMu sync.Mutex
 	var coordWakePrompts []string
@@ -2397,6 +2449,7 @@ func TestSwarmMemberErrorPhrasingAndDedup(t *testing.T) {
 // ============================================================================
 
 func TestSwarmCoordinatorKickoffFinishParksAndWakesOnWorkerDone(t *testing.T) {
+	t.Parallel()
 	t.Run("worker_posts_done_after_coordinator_kickoff_finish", func(t *testing.T) {
 		workDir := t.TempDir()
 		releaseBuilder := make(chan struct{})
@@ -2726,6 +2779,7 @@ func TestSwarmCoordinatorKickoffFinishParksAndWakesOnWorkerDone(t *testing.T) {
 // ============================================================================
 
 func TestSwarmBuiltinPromptsContract(t *testing.T) {
+	t.Parallel()
 	list, errs := builtinSkills()
 	if len(errs) > 0 {
 		t.Fatalf("builtin skills parse errors: %v", errs)
@@ -2795,6 +2849,7 @@ func toWindowsMSYSForm(absPath string, cygdrive bool) string {
 }
 
 func TestSwarmScreenshotsMSYSNormalizationAndConfinement(t *testing.T) {
+	t.Parallel()
 	// Part A: deterministic cross-OS normalization checks (run on both Windows and Linux CI).
 	winCases := []struct {
 		raw  string
@@ -2924,6 +2979,7 @@ func TestSwarmScreenshotsMSYSNormalizationAndConfinement(t *testing.T) {
 // ============================================================================
 
 func TestSwarmTurnWorkerSharedScratchWiringEndToEnd(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	// Mirror the real production daemon layout: <tmp>/.indirect-code/slots/slot-a
 	// so IsSensitiveDaemonPath actively guards <root>/slots/ and sibling <root>/swarms/.
@@ -3810,6 +3866,7 @@ func TestSwarmBusySessionDeferredWakeNoSpinStorm(t *testing.T) {
 // ============================================================================
 
 func TestSwarmMidTurnMentionCoordinatorAndChannelAndAll(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	coordInTurn := make(chan struct{})
 	coordDoRefresh := make(chan struct{})
@@ -4054,6 +4111,7 @@ func TestSwarmMidTurnMentionCoordinatorAndChannelAndAll(t *testing.T) {
 // ============================================================================
 
 func TestSwarmBriefProseMentionsDoNotWakeThirdParties(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	backendInTurn := make(chan struct{})
 	backendCheckRefresh := make(chan struct{})
@@ -4200,6 +4258,7 @@ func TestSwarmBriefProseMentionsDoNotWakeThirdParties(t *testing.T) {
 // ============================================================================
 
 func TestSwarmOwnPostAdvancesLastReadSeqWhenContiguous(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -4461,6 +4520,7 @@ func TestSwarmActiveBgCountSyncedInStateJSONOnRegisterAndFinish(t *testing.T) {
 // ============================================================================
 
 func TestSwarmScreenshotsSlidingWindowPrunesDeletedAndReloads(t *testing.T) {
+	t.Parallel()
 	if swarmMaxScreenshots != 48 {
 		t.Fatalf("swarmMaxScreenshots = %d, want 48", swarmMaxScreenshots)
 	}
@@ -4644,6 +4704,7 @@ func TestSwarmScreenshotsSlidingWindowPrunesDeletedAndReloads(t *testing.T) {
 }
 
 func TestSwarmScreenshotsRepostDeduplicatesRefreshesAndKeepsConfinement(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	workDir := t.TempDir()
 	outsideDir := t.TempDir()

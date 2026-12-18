@@ -11,6 +11,7 @@ import (
 )
 
 func TestMaterializeServerAndStaleCleanup(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	tools := []Tool{
 		{
@@ -108,6 +109,7 @@ func TestMaterializeServerAndStaleCleanup(t *testing.T) {
 }
 
 func TestMaterializeServerSizeCapsAndSymlinkRejection(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 
 	// > 64 KiB tool JSON rejected.

@@ -29,6 +29,7 @@ func stubExec(t *testing.T, fn func(daemonPath, dataDir string, daemonArgs []str
 // Bug 14: exit classification. A clean exit without an explicit stop is a
 // crash; stop.req / update handoff are the only intentional stops.
 func TestBootNextActionCleanExitWithoutStopIsCrash(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if got := bootNextAction(0, nil, dir); got != "restart" {
 		t.Fatalf("unrequested clean exit: got %q, want \"restart\"", got)

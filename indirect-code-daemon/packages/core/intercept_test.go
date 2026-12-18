@@ -29,6 +29,7 @@ func (r *recordingTool) Execute(_ context.Context, args json.RawMessage, _ func(
 // modifiedArgs returned from BeforeToolExecute is what the tool
 // actually sees.
 func TestBeforeToolExecuteModifiesArgs(t *testing.T) {
+	t.Parallel()
 	rec := &recordingTool{}
 	reg := Registry{"echo": rec}
 	a := NewAgent(nil, "test", "", reg)
@@ -56,6 +57,7 @@ func TestBeforeToolExecuteModifiesArgs(t *testing.T) {
 // malformed JSON as modifiedArgs leaves the original args intact
 // (safety: a buggy interceptor can't corrupt the call).
 func TestBeforeToolExecuteInvalidJSONIgnored(t *testing.T) {
+	t.Parallel()
 	rec := &recordingTool{}
 	reg := Registry{"echo": rec}
 	a := NewAgent(nil, "test", "", reg)
@@ -77,6 +79,7 @@ func TestBeforeToolExecuteInvalidJSONIgnored(t *testing.T) {
 }
 
 func TestExecuteToolsSkipsServerToolCalls(t *testing.T) {
+	t.Parallel()
 	rec := &recordingTool{}
 	a := NewAgent(nil, "test", "", Registry{"echo": rec})
 	msg, hadError := a.executeTools(context.Background(), provider.Message{
@@ -99,6 +102,7 @@ func TestExecuteToolsSkipsServerToolCalls(t *testing.T) {
 // TestBeforeToolExecuteBlockSurfacesReason verifies a refusal from
 // the interceptor returns an error ToolResult with the reason text.
 func TestBeforeToolExecuteBlockSurfacesReason(t *testing.T) {
+	t.Parallel()
 	rec := &recordingTool{}
 	reg := Registry{"echo": rec}
 	a := NewAgent(nil, "test", "", reg)

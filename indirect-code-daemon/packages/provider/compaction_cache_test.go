@@ -9,6 +9,7 @@ import (
 )
 
 func TestContextTokensOmitsBareReasoningSummary(t *testing.T) {
+	t.Parallel()
 	base := []Message{
 		{Role: RoleUser, Content: []Content{TextBlock{Text: "solve this"}}},
 		{Role: RoleAssistant, Content: []Content{TextBlock{Text: "done"}}},
@@ -73,6 +74,7 @@ func TestContextTokensOmitsBareReasoningSummary(t *testing.T) {
 }
 
 func TestAnthropicFourthCacheControlOnCompactionLastBlock(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m", ContextWindow: 200000, MaxOutput: 8192}).(*anthropicClient)
 
 	req := Request{
@@ -164,6 +166,7 @@ func TestAnthropicFourthCacheControlOnCompactionLastBlock(t *testing.T) {
 }
 
 func TestAnthropicCompactionCacheControlDeduplicatesAndNeverExceedsFour(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m", ContextWindow: 200000, MaxOutput: 8192}).(*anthropicClient)
 
 	// Case 1: compaction_last_block IS the final block of the last user message -> deduplicated (3 total).
@@ -225,6 +228,7 @@ func TestAnthropicCompactionCacheControlDeduplicatesAndNeverExceedsFour(t *testi
 }
 
 func TestAnthropicSummarizerForkPreservesPrevLastUserCacheControl(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "claude-sonnet-4-5", ContextWindow: 200000, MaxOutput: 8192}).(*anthropicClient)
 	tools := []Tool{{Name: "read", Description: "read file", Schema: json.RawMessage(`{"type":"object"}`)}}
 

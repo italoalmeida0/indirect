@@ -18,6 +18,7 @@ import (
 )
 
 func TestCrashContractCopyFailureIsNotSuccess(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "copy-failure", "echo result")
 	if err := os.MkdirAll(spec.BrainPath, 0o700); err != nil {
@@ -50,6 +51,7 @@ func TestCrashContractRunHelper(t *testing.T) {
 }
 
 func TestCrashContractHardKillBeforeReleaseCannotRunPayload(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"bootstrap-created", "ownership-published"} {
 		t.Run(stage, func(t *testing.T) {
 			root := t.TempDir()
@@ -115,6 +117,7 @@ func TestCrashContractHardKillBeforeReleaseCannotRunPayload(t *testing.T) {
 }
 
 func TestCrashContractTerminalPublicationRetriesSameOutcome(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "retry", "echo executed; exit 7")
 	failed := 0
@@ -139,6 +142,7 @@ func TestCrashContractTerminalPublicationRetriesSameOutcome(t *testing.T) {
 }
 
 func TestCrashContractPermanentPublicationFailureIsUnacknowledged(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "permanent", "echo executed")
 	code := runWith(spec, runOptions{attempts: 2, retryDelay: time.Millisecond, writeState: func(root string, st *State) error {
@@ -161,6 +165,7 @@ func TestCrashContractPermanentPublicationFailureIsUnacknowledged(t *testing.T) 
 }
 
 func TestCrashContractIdentityFailureNeverReleasesPayload(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "identity-write", "echo MUST_NOT_EXECUTE")
 	code := runWith(spec, runOptions{writeState: func(root string, st *State) error {
@@ -179,6 +184,7 @@ func TestCrashContractIdentityFailureNeverReleasesPayload(t *testing.T) {
 }
 
 func TestCrashContractCorruptStateRemainsVisible(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := WriteState(root, &State{JobID: "valid", Status: StatusRunning}); err != nil {
 		t.Fatal(err)
@@ -197,6 +203,7 @@ func TestCrashContractCorruptStateRemainsVisible(t *testing.T) {
 }
 
 func TestCrashContractHardKillAfterCommitRetainsOutcome(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "committed", "echo exactly-once; exit 7")
 	exe, err := os.Executable()
@@ -245,6 +252,7 @@ func TestCrashContractHardKillAfterCommitRetainsOutcome(t *testing.T) {
 // the output file handles so ReadAt never races with os.File.Close (which can
 // deadlock inside Go 1.26 internal/poll.(*FD).Close on Windows).
 func TestBroadcasterStopJoinsBeforeClose(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.log")
 	if err := os.WriteFile(path, []byte("initial output\n"), 0o600); err != nil {

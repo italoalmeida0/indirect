@@ -7,6 +7,7 @@ import (
 )
 
 func TestLogSelectSkipsShortLogs(t *testing.T) {
+	t.Parallel()
 	var lines []string
 	for i := 0; i < 49; i++ {
 		lines = append(lines, fmt.Sprintf("step %d: ok", i))
@@ -19,6 +20,7 @@ func TestLogSelectSkipsShortLogs(t *testing.T) {
 }
 
 func TestLogSelectPreservesErrorsContextAndAppFramesAcrossLanguages(t *testing.T) {
+	t.Parallel()
 	var lines []string
 	lines = append(lines, "$ go test ./... && bun test && pytest")
 	for i := 1; i <= 40; i++ {
@@ -125,6 +127,7 @@ func TestLogSelectPreservesErrorsContextAndAppFramesAcrossLanguages(t *testing.T
 }
 
 func TestLogSelectErrorLinesSurviveInvariantFailsOpen(t *testing.T) {
+	t.Parallel()
 	var lines []string
 	for i := 0; i < 120; i++ {
 		lines = append(lines, fmt.Sprintf("ERROR: fatal failure #%03d in subsystem", i))
@@ -139,6 +142,7 @@ func TestLogSelectErrorLinesSurviveInvariantFailsOpen(t *testing.T) {
 }
 
 func TestLogSelectJavaAndDotNetStackFrames(t *testing.T) {
+	t.Parallel()
 	var lines []string
 	lines = append(lines, "Starting integration suite...")
 	for i := 0; i < 40; i++ {

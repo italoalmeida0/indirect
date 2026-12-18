@@ -13,6 +13,7 @@ import (
 // runners/ and <sid>/attachments/) — and must NEVER remove real data
 // (logs in runners/out, committed att-* attachments, jsonl sessions).
 func TestRegressionTmpSweepCoversAllWriters(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	old := time.Now().Add(-2 * time.Hour)
 
@@ -26,9 +27,9 @@ func TestRegressionTmpSweepCoversAllWriters(t *testing.T) {
 	// Files that must SURVIVE (real data).
 	keep := []string{
 		"sess_live.jsonl", "sess_live.json", "config.json",
-		"att-12345",                      // committed attachment (kept name!)
-		"out.log",                        // GC-exempt runner log
-		"indirect-code-runner-v1",        // published runner binary
+		"att-12345",               // committed attachment (kept name!)
+		"out.log",                 // GC-exempt runner log
+		"indirect-code-runner-v1", // published runner binary
 	}
 	// Scatter the debris in subdirectories (the real layout).
 	places := []string{dir, filepath.Join(dir, "sessions"), filepath.Join(dir, "sessions", "s1", "attachments"),

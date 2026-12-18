@@ -42,6 +42,7 @@ func (c *emptyThenDoneFakeClient) Stream(ctx context.Context, req provider.Reque
 }
 
 func TestEmptyTerminalResponseNudgesInsteadOfEndingTurn(t *testing.T) {
+	t.Parallel()
 	client := &emptyThenDoneFakeClient{}
 	a := NewAgent(client, "fake-model", "system", Registry{})
 
@@ -128,6 +129,7 @@ func (c *resetFakeClient) Stream(ctx context.Context, req provider.Request) (<-c
 // maxContinueNudges empties, then work, then maxContinueNudges empties
 // again must all be tolerated before the cap ends the turn.
 func TestNudgeBudgetResetsOnToolUse(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		toolOp byte // 't' = client tool, 's' = provider-executed server tool
@@ -153,6 +155,7 @@ func TestNudgeBudgetResetsOnToolUse(t *testing.T) {
 }
 
 func TestSanitizeUserText(t *testing.T) {
+	t.Parallel()
 	wantContinue := "Automated system notice (not from the user): Your previous response was empty or interrupted. Continue your work silently using tools."
 	if got := SanitizeUserText(ContinueNudgeText); got != wantContinue {
 		t.Fatalf("continue nudge = %q; want tags stripped", got)
@@ -208,6 +211,7 @@ func (c *alwaysEmptyFakeClient) Stream(ctx context.Context, req provider.Request
 }
 
 func TestEmptyTerminalResponseNudgeCap(t *testing.T) {
+	t.Parallel()
 	client := &alwaysEmptyFakeClient{}
 	a := NewAgent(client, "fake-model", "system", Registry{})
 

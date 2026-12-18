@@ -47,6 +47,10 @@ type DaemonServer struct {
 	// emitLive routes sendWS through the serving daemon's gateway link.
 	// Nil in the naive updater / --update-end paths, which own wsConn.
 	emitLive func(any)
+
+	// updateRelayRetryBackoff optionally overrides the initial 1s retry backoff
+	// in updateStartServeLoop (zero selects the 1s production default).
+	updateRelayRetryBackoff time.Duration
 }
 
 // newUpdateHost builds a standalone update host (the --update-start naive

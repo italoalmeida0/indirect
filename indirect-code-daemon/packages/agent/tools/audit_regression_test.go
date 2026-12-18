@@ -49,6 +49,8 @@ func (s *stubMCPHost) ToolSchema(_, toolName string) (MCPToolInfo, error) {
 }
 
 func TestMCPBackgroundAlwaysWireKeysAndEmptyJobIDGuard(t *testing.T) {
+	t.Parallel()
+
 	host := &stubMCPHost{
 		serverID:   "plugin:my-plug:srv",
 		serverName: "my-plug_srv",
@@ -99,6 +101,8 @@ func TestMCPBackgroundAlwaysWireKeysAndEmptyJobIDGuard(t *testing.T) {
 }
 
 func TestMCPSpillSetsSpilledBoolean(t *testing.T) {
+	t.Parallel()
+
 	brainDir := t.TempDir()
 	host := &stubMCPHost{
 		serverID:   "srv1",
@@ -125,6 +129,7 @@ func TestMCPSpillSetsSpilledBoolean(t *testing.T) {
 }
 
 func TestExploreCloneSandboxPreservesExtraReadOnlyRoots(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	mcpDir := t.TempDir()
 	schemaFile := filepath.Join(mcpDir, "srv", "tool.json")

@@ -24,6 +24,7 @@ func (r rwOnly) Write(p []byte) (int, error) { return len(p), nil }
 // ---- identity naming (D8) ----
 
 func TestOutNameRoundtripAndIdentity(t *testing.T) {
+	t.Parallel()
 	name := OutName("sess/1", "job:2", 1760000000123)
 	sid, jid, ms, ok := ParseOutName(name)
 	if !ok || sid != "sess_1" || jid != "job:2" || ms != 1760000000123 {
@@ -37,6 +38,7 @@ func TestOutNameRoundtripAndIdentity(t *testing.T) {
 // ---- state file (the contract) ----
 
 func TestStateWriteReadIgnoresUnknownFields(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	code := 7
 	end := int64(99)
@@ -71,6 +73,7 @@ func TestStateWriteReadIgnoresUnknownFields(t *testing.T) {
 // ---- protocol v1 framing + tolerance ----
 
 func TestProtocolRoundtripAllVerbs(t *testing.T) {
+	t.Parallel()
 	var sb strings.Builder
 	msgs := []any{
 		Hello{Type: VerbHello, Proto: ProtoVersion, Token: "tok", LogCursor: 5},
@@ -101,6 +104,7 @@ func TestProtocolRoundtripAllVerbs(t *testing.T) {
 }
 
 func TestProtocolToleratesUnknownAndGarbage(t *testing.T) {
+	t.Parallel()
 	input := "not json at all\n{\"type\":\"from_the_future\",\"x\":1}\n{\"type\":\"ping\"}\n{\"type\":"
 	conn := NewConn(rwOnly{Reader: strings.NewReader(input)})
 	sawPing := false
@@ -148,6 +152,7 @@ func runSpec(t *testing.T, root, jobID, command string) Spec {
 }
 
 func TestRunHappyPathStateCopyAndExitCode(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "j1", "printf 'hello\\nworld\\n'; exit 3")
 	code := Run(spec)
@@ -176,6 +181,7 @@ func TestRunHappyPathStateCopyAndExitCode(t *testing.T) {
 }
 
 func TestRunImmediateStartNeverWaitsForAParent(t *testing.T) {
+	t.Parallel()
 	// D1: nobody connects at all — the command must still run to
 	// completion and land its outcome in files.
 	root := t.TempDir()
@@ -192,6 +198,7 @@ func TestRunImmediateStartNeverWaitsForAParent(t *testing.T) {
 }
 
 func TestRunKillVerbKillsAndRecordsKilled(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "j3", "printf 'start\\n'; sleep 30")
 	done := make(chan int, 1)
@@ -237,6 +244,7 @@ func TestRunKillVerbKillsAndRecordsKilled(t *testing.T) {
 }
 
 func TestRunProtoMismatchFallsBackToFileOnly(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "j4", "printf 'file mode\\n'")
 	done := make(chan int, 1)
@@ -275,6 +283,7 @@ func TestRunProtoMismatchFallsBackToFileOnly(t *testing.T) {
 }
 
 func TestMaybeSelfCleanRemovesOnlyDeadGenerations(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	// My generation binary + a newer one.
 	mine := BinaryPath(root, "v1")
@@ -308,6 +317,7 @@ func TestMaybeSelfCleanRemovesOnlyDeadGenerations(t *testing.T) {
 // generic path behind exec_script's payload. Uses `cat` so it runs wherever
 // a POSIX shell exists.
 func TestRunFeedsStdin(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	started := NowMs()
 	shell, shellArgs := testShell(t)

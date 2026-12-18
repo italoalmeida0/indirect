@@ -7,6 +7,7 @@ import (
 )
 
 func TestPermissionSetEmptyScopesDenyAccess(t *testing.T) {
+	t.Parallel()
 	s := NewSandbox(t.TempDir())
 	s.SetPermissions(&PermissionSet{})
 	if err := s.CheckReadPath(filepath.Join(s.Root, "a")); err == nil {
@@ -18,6 +19,7 @@ func TestPermissionSetEmptyScopesDenyAccess(t *testing.T) {
 }
 
 func TestPermissionSetScopedAccess(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	var p PermissionSet
 	p.FS.Read = []string{"${workspace}/src"}
@@ -37,6 +39,7 @@ func TestPermissionSetScopedAccess(t *testing.T) {
 }
 
 func TestPermissionExpandDoesNotMutateManifest(t *testing.T) {
+	t.Parallel()
 	var p PermissionSet
 	p.FS.Read = []string{"${workspace}"}
 	_ = p.Expand("/first", "/data")
@@ -46,6 +49,7 @@ func TestPermissionExpandDoesNotMutateManifest(t *testing.T) {
 }
 
 func TestBashAllowlistRejectsShellEscapes(t *testing.T) {
+	t.Parallel()
 	var p PermissionSet
 	p.Bash.Mode = "allowlist"
 	p.Bash.Allow = []string{"echo"}
@@ -65,6 +69,7 @@ func TestBashAllowlistRejectsShellEscapes(t *testing.T) {
 }
 
 func TestBashModeNoneDenies(t *testing.T) {
+	t.Parallel()
 	var p PermissionSet
 	p.Bash.Mode = "none"
 	s := NewSandbox(t.TempDir())
@@ -75,6 +80,7 @@ func TestBashModeNoneDenies(t *testing.T) {
 }
 
 func TestBashModeAskAllows(t *testing.T) {
+	t.Parallel()
 	var p PermissionSet
 	p.Bash.Mode = "ask"
 	s := NewSandbox(t.TempDir())

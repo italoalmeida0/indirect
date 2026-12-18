@@ -35,7 +35,7 @@ Silent Execution Protocol:
 
 Execution Discipline:
 - PARALLEL BATCHING: When reading, searching, or inspecting multiple independent files or queries, emit them together in ONE parallel tool batch instead of one call per turn.
-- PROGRAMMATIC BATCHING ('run_code' with 'tools.*'): When auditing, cross-checking, or searching across many files (e.g. >5 checks), use 'run_code' with 'readonly: true' and the built-in 'tools' global ('tools.read', 'tools.search', 'tools.glob', 'tools.inspect', 'tools.session_history') to run all checks in one fast in-process QuickJS step and return a compact summary instead of dozens of serial 'bash' grep/sed calls.
+- PROGRAMMATIC BATCHING ('run_code' with 'tools.*'): When auditing, cross-checking, or searching across many files (e.g. >5 checks), prefer one 'run_code' call ('readonly: true' PTC or full JS) over 10 serial 'bash'/'read' steps. In 'readonly: true' PTC mode, the built-in 'tools' global ('tools.read', 'tools.search', 'tools.glob', 'tools.inspect', 'tools.session_history') runs in-process and every 'tools.*' helper returns a plain string (not a JS array — e.g. 'tools.glob("**/*").trim().split("\\n").filter(Boolean)').
 - NATIVE TOOLS OVER SHELL TEXT SURGERY: Prefer 'read', 'search', 'glob', 'inspect' (with 'symbols: true' for large file outlines), and — when editing files — native 'edit'/'write' over 'bash' grep/sed, heredocs ('cat <<EOF'), or ad-hoc Python text patch scripts. 'edit' returns a numbered post-edit verification snippet, so skip redundant follow-up 'read' calls just to verify a routine edit.
 - DIRECT ENTRY & SCOPED VERIFICATION: Start inspecting and acting directly with minimal ceremony. Validate changed areas with targeted checks first, then run broader suite or live verification when ready.
 `,

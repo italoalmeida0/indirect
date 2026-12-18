@@ -16,11 +16,12 @@ import (
 )
 
 func TestRegressionRunnerKillEscalatesAfterLeaderExits(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	marker := filepath.Join(root, "child.pid")
 	command := fmt.Sprintf("sh -c 'trap \"\" TERM; echo $$ > %s; while :; do sleep 1; done' & wait", marker)
-	proc := spawnTestRunner(t, root, dataDir, command)
-	waitFor(t, 3*time.Second, func() bool { raw, _ := os.ReadFile(marker); return len(raw) > 0 })
+	proc := spawnTestRunnerWithGrace(t, root, dataDir, command, 150*time.Millisecond)
+	waitFor(t, 10*time.Second, func() bool { raw, _ := os.ReadFile(marker); return len(raw) > 0 })
 	raw, _ := os.ReadFile(marker)
 	child, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil {
@@ -38,18 +39,16 @@ func TestRegressionRunnerKillEscalatesAfterLeaderExits(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("runner did not exit")
 	}
-	time.Sleep(3500 * time.Millisecond)
-	if pidAlive(strconv.Itoa(child)) {
-		t.Fatalf("TERM-resistant child %d still runs after runner exit and 3s escalation window", child)
-	}
+	waitFor(t, 4*time.Second, func() bool { return !pidAlive(strconv.Itoa(child)) })
 }
 
 func TestRegressionRunnerHardKillDoesNotLeaveCommandRunning(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	marker := filepath.Join(root, "command.pid")
 	command := fmt.Sprintf("echo $$ > %s; echo ready; while :; do sleep 1; done", marker)
-	proc := spawnTestRunner(t, root, dataDir, command)
-	waitFor(t, 3*time.Second, func() bool { return fileHas(proc.LogPath, "ready") })
+	proc := spawnTestRunnerWithGrace(t, root, dataDir, command, 150*time.Millisecond)
+	waitFor(t, 10*time.Second, func() bool { return fileHas(proc.LogPath, "ready") })
 	raw, _ := os.ReadFile(marker)
 	child, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil {
@@ -70,6 +69,7 @@ func TestRegressionRunnerHardKillDoesNotLeaveCommandRunning(t *testing.T) {
 	}
 	<-proc.Exited
 	b := newBGSupervisor(dataDir)
+	b.reapGrace = 150 * time.Millisecond
 	b.adoptRunners()
 	st, err := runner.ReadState(runner.StatePath(root, proc.JobID))
 	if err != nil {

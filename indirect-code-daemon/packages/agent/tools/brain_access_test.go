@@ -11,6 +11,8 @@ import (
 )
 
 func TestBrainAccessAllowedInJail(t *testing.T) {
+	t.Parallel()
+
 	root := t.TempDir()
 	brain := t.TempDir()
 

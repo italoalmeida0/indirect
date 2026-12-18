@@ -31,6 +31,7 @@ export default {
 `
 
 func TestParseValidSkill(t *testing.T) {
+	t.Parallel()
 	s, err := Parse("revisor-estrito.js", []byte(validSkill))
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +54,7 @@ func TestParseValidSkill(t *testing.T) {
 }
 
 func TestParseToolsAliasAndDefaults(t *testing.T) {
+	t.Parallel()
 	s, err := Parse("alias.js", []byte(`
 export default {
   name: "alias",
@@ -82,6 +84,7 @@ export default {
 }
 
 func TestParseRejectsUnknownKeysAndBadValues(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"unknown key":          `export default { name: "x", description: "d", banana: 1, body: "b" };`,
 		"bad usable":           `export default { name: "x", description: "d", usable: "sometimes", body: "b" };`,
@@ -108,6 +111,7 @@ func TestParseRejectsUnknownKeysAndBadValues(t *testing.T) {
 }
 
 func TestParseValuedEntries(t *testing.T) {
+	t.Parallel()
 	sk, err := Parse("x.js", []byte(`
 export default {
   name: "x",
@@ -148,6 +152,7 @@ export default {
 }
 
 func TestParseArgKeyOverridesOnly(t *testing.T) {
+	t.Parallel()
 	src := `
 export default {
   name: "x",
@@ -207,6 +212,7 @@ export default {
 // skills -> DENY (the universal base). A base is composed in JavaScript, so
 // there is no dependency list to walk.
 func TestResolveChainFallbackToDeny(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"base": {
 			Name: "base", Usable: "never",
@@ -258,6 +264,7 @@ func TestResolveChainFallbackToDeny(t *testing.T) {
 // An arg override inside a scope beats that scope's tool policy; the chain
 // walks on down to lower-priority skills and then deny.
 func TestResolveArgOverridesWalkChain(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"low": {
 			Name: "low",
@@ -304,6 +311,7 @@ func TestResolveArgOverridesWalkChain(t *testing.T) {
 // Two active skills: the LAST by priority is the highest scope; earlier
 // skills (lower index) are its fallback.
 func TestResolvePriorityScopeOrder(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"first": {
 			Name: "first",
@@ -342,6 +350,7 @@ func TestResolvePriorityScopeOrder(t *testing.T) {
 // approvalMode still comes from the primary skill: "yolo" auto-approves
 // resolved "ask" policies, "ask" (default) shows human approval.
 func TestResolveModeIsCallerSupplied(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"p": {Name: "p", Mode: "agentic", ApprovalMode: "yolo"},
 		"q": {Name: "q", Mode: "talk"},
@@ -383,6 +392,7 @@ func TestResolveModeIsCallerSupplied(t *testing.T) {
 // usable:never skills are base-only: a stale selection entry is ignored,
 // because they only contribute when another module imports them.
 func TestResolveSkipsNeverSkillsAsDirectSelection(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"base": {Name: "base", Body: "b", Usable: "never"},
 		"main": {Name: "main", Body: "m", Usable: "ask"},
@@ -409,6 +419,7 @@ func TestResolveSkipsNeverSkillsAsDirectSelection(t *testing.T) {
 // final body and permissions, so Resolve sees exactly one skill and lists
 // only the skills the session actually selected.
 func TestResolveImportedBaseIsOneScope(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"base": {Name: "base", Body: "base body", Usable: "never",
 			Permissions: map[string]PermSpec{"widget_set": {Policy: PolicyYolo}}},
@@ -440,6 +451,7 @@ func TestResolveImportedBaseIsOneScope(t *testing.T) {
 }
 
 func TestResolveNoVisibleSkill(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"base": {Name: "base", Usable: "never"},
 	}
@@ -453,6 +465,7 @@ func TestResolveNoVisibleSkill(t *testing.T) {
 }
 
 func TestUsableValueLocks(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		def, override, want string
 		wantErr             bool
@@ -485,6 +498,7 @@ func TestUsableValueLocks(t *testing.T) {
 }
 
 func TestLoadSkipsInvalidFilesAndIgnoresOtherExtensions(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "good.js"), []byte(validSkill), 0o644); err != nil {
 		t.Fatal(err)
@@ -508,6 +522,7 @@ func TestLoadSkipsInvalidFilesAndIgnoresOtherExtensions(t *testing.T) {
 }
 
 func TestLoadDuplicateNamesFirstFileWins(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	first := `export default { name: "dup", description: "first", body: "first body" };`
 	second := `export default { name: "dup", description: "second", body: "second body" };`
@@ -527,6 +542,7 @@ func TestLoadDuplicateNamesFirstFileWins(t *testing.T) {
 }
 
 func TestParseConditionalSubskillFields(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	baseSrc := `
 export default {
@@ -607,14 +623,14 @@ export default {
 
 	// Reject malformed gating / provides values and non-plain QuickJS data.
 	bad := map[string]string{
-		"requires string":      `export default { name: "x", description: "d", requires: "p", body: "b" };`,
-		"requiresAny object":   `export default { name: "x", description: "d", requiresAny: { a: true }, body: "b" };`,
-		"provides number":      `export default { name: "x", description: "d", provides: 1, body: "b" };`,
-		"requires non-string":  `export default { name: "x", description: "d", requires: [42], body: "b" };`,
-		"requires empty elem":  `export default { name: "x", description: "d", requires: ["   "], body: "b" };`,
-		"requiresAny func":     `export default { name: "x", description: "d", requiresAny: [() => "a"], body: "b" };`,
-		"provides sparse":      `const a = []; a[1] = "x"; export default { name: "x", description: "d", provides: a, body: "b" };`,
-		"requires cyclic":      `const a = []; a.push(a); export default { name: "x", description: "d", requires: a, body: "b" };`,
+		"requires string":     `export default { name: "x", description: "d", requires: "p", body: "b" };`,
+		"requiresAny object":  `export default { name: "x", description: "d", requiresAny: { a: true }, body: "b" };`,
+		"provides number":     `export default { name: "x", description: "d", provides: 1, body: "b" };`,
+		"requires non-string": `export default { name: "x", description: "d", requires: [42], body: "b" };`,
+		"requires empty elem": `export default { name: "x", description: "d", requires: ["   "], body: "b" };`,
+		"requiresAny func":    `export default { name: "x", description: "d", requiresAny: [() => "a"], body: "b" };`,
+		"provides sparse":     `const a = []; a[1] = "x"; export default { name: "x", description: "d", provides: a, body: "b" };`,
+		"requires cyclic":     `const a = []; a.push(a); export default { name: "x", description: "d", requires: a, body: "b" };`,
 	}
 	for label, src := range bad {
 		if _, err := Parse("bad.js", []byte(src)); err == nil {
@@ -624,6 +640,7 @@ export default {
 }
 
 func TestResolveConditionalSubskillGating(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"talk": {
 			Name:     "talk",
@@ -762,6 +779,7 @@ func TestResolveConditionalSubskillGating(t *testing.T) {
 }
 
 func TestParseBaseIconDisplayNameOrderAndSilentNotify(t *testing.T) {
+	t.Parallel()
 	// Valid base skill with bare icon normalization, displayName, order, silentNotify.
 	sk, err := Parse("architect.js", []byte(`
 		export default {
@@ -854,6 +872,7 @@ func TestParseBaseIconDisplayNameOrderAndSilentNotify(t *testing.T) {
 }
 
 func TestValidateSourceAndImports(t *testing.T) {
+	t.Parallel()
 	existing := map[string]string{
 		"agentic_base": `export default { name: "agentic_base", description: "base", usable: "never", mode: "agentic", permissions: { read: "yolo" }, body: "BASE" };`,
 		"helper":       `export default { name: "helper", description: "helper", usable: "never", body: "HELP" };`,
@@ -906,6 +925,7 @@ func TestValidateSourceAndImports(t *testing.T) {
 }
 
 func TestResolveBaseSkillExclusivityAndOrdering(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"build": {
 			Name:        "build",

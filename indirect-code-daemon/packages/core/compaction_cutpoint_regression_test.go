@@ -11,6 +11,7 @@ import (
 // Regression (audit bug 6): keepRecent <= 0 left idx at len(msgs) and the
 // tool-pair loop indexed msgs[len(msgs)] — panic on the exported API.
 func TestFindCutPointMsgsKeepRecentNonPositiveDoesNotPanic(t *testing.T) {
+	t.Parallel()
 	asst, tool := toolTurn("read", `{"path":"a"}`, "out")
 	msgs := []provider.Message{asst, tool}
 	_, perMsg := provider.ContextTokensByMessage("", nil, msgs)
@@ -28,6 +29,7 @@ func TestFindCutPointMsgsKeepRecentNonPositiveDoesNotPanic(t *testing.T) {
 // back past the keep-floor walk-back (the oldest tool group start) so a
 // summary happens.
 func TestFindCutPointMsgsBoundarylessToolResultsFallBackToGroupStart(t *testing.T) {
+	t.Parallel()
 	var msgs []provider.Message
 	for i := range 10 {
 		msgs = append(msgs, provider.Message{

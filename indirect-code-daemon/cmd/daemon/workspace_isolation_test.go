@@ -38,6 +38,7 @@ func initTestGitRepo(t *testing.T) (repoDir string, headSHA string) {
 }
 
 func TestWorkspaceIsolationBaseDirOutsideDaemonRoot(t *testing.T) {
+	t.Parallel()
 	base := workspaceBaseDir()
 	if base == "" {
 		t.Fatal("workspaceBaseDir returned empty path")

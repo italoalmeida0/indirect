@@ -16,6 +16,7 @@ func collectSSE(input string) []sseEvent {
 }
 
 func TestReadSSEKeepAliveSkippedButUsageCommentSurfaces(t *testing.T) {
+	t.Parallel()
 	out := collectSSE(": keep-alive\n\n" +
 		"event: delta\ndata: hi\n\n" +
 		": x-gateway-usage in=1,cache=2,out=3\n\n")
@@ -31,6 +32,7 @@ func TestReadSSEKeepAliveSkippedButUsageCommentSurfaces(t *testing.T) {
 }
 
 func TestReadSSEUsageCommentPrefixIsCaseInsensitiveAndPayloadOptional(t *testing.T) {
+	t.Parallel()
 	out := collectSSE(": X-Gateway-Usage in=9\n\n: x-gateway-usage\n\n")
 	if len(out) != 2 {
 		t.Fatalf("want 2 usage events, got %d: %+v", len(out), out)
@@ -44,6 +46,7 @@ func TestReadSSEUsageCommentPrefixIsCaseInsensitiveAndPayloadOptional(t *testing
 }
 
 func TestReadSSEUnknownFieldsIgnoredAndColonsPreserved(t *testing.T) {
+	t.Parallel()
 	out := collectSSE("event: msg\nid: 7\nretry: 100\ndata: a:b:c\n\n")
 	if len(out) != 1 {
 		t.Fatalf("want 1 event, got %d: %+v", len(out), out)
@@ -54,6 +57,7 @@ func TestReadSSEUnknownFieldsIgnoredAndColonsPreserved(t *testing.T) {
 }
 
 func TestReadSSETrimsExactlyOneSpaceAfterColon(t *testing.T) {
+	t.Parallel()
 	out := collectSSE("data:  double\n\n")
 	if len(out) != 1 || out[0].Data != " double" {
 		t.Errorf("want exactly one space trimmed: %+v", out)
@@ -61,6 +65,7 @@ func TestReadSSETrimsExactlyOneSpaceAfterColon(t *testing.T) {
 }
 
 func TestReadSSETornTailStillFlushed(t *testing.T) {
+	t.Parallel()
 	// Crash mid-append: stream ends without the final blank line. The
 	// event must still surface — the last words of a truncated stream
 	// are never silently dropped.
@@ -71,6 +76,7 @@ func TestReadSSETornTailStillFlushed(t *testing.T) {
 }
 
 func TestReadSSEMultiLineDataKeepsNewlineBetweenLines(t *testing.T) {
+	t.Parallel()
 	out := collectSSE("data: one\ndata: two\ndata: three\n\n")
 	if len(out) != 1 || out[0].Data != "one\ntwo\nthree" {
 		t.Errorf("data lines concatenate with \\n: %+v", out)

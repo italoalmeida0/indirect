@@ -598,6 +598,7 @@ func TestStdioTransportEndToEnd(t *testing.T) {
 }
 
 func TestStdioRejectsDuplicateCaseCollidingTools(t *testing.T) {
+	t.Parallel()
 	tr := NewStdioTransport(StdioConfig{
 		ServerID: "dup-test",
 		Command:  os.Args[0],
@@ -620,6 +621,7 @@ func TestStdioRejectsDuplicateCaseCollidingTools(t *testing.T) {
 }
 
 func TestStdioReapsGrandchildTreeAndSweepsOrphans(t *testing.T) {
+	t.Parallel()
 	pidDir := t.TempDir()
 	tr := NewStdioTransport(StdioConfig{
 		ServerID: "tree-reap-test",

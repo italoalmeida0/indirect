@@ -54,6 +54,7 @@ func (t *classifiedTestTool) Execute(ctx context.Context, args json.RawMessage, 
 }
 
 func TestParallelReadWaveConcurrencyAndDeterministicOrder(t *testing.T) {
+	t.Parallel()
 	var inFlight int32
 	var maxInFlight int32
 	startedCh := make(chan string, 4)
@@ -62,9 +63,9 @@ func TestParallelReadWaveConcurrencyAndDeterministicOrder(t *testing.T) {
 		name:  "read",
 		class: ToolConcurrencyRead,
 		delayByID: map[string]time.Duration{
-			"c0": 80 * time.Millisecond, // finishes LAST
-			"c1": 40 * time.Millisecond,
-			"c2": 10 * time.Millisecond, // finishes FIRST
+			"c0": 30 * time.Millisecond, // finishes LAST
+			"c1": 15 * time.Millisecond,
+			"c2": 0, // finishes FIRST
 		},
 		onRun: func(ctx context.Context, callID string, args json.RawMessage) (ToolResult, error) {
 			cur := atomic.AddInt32(&inFlight, 1)
@@ -75,7 +76,7 @@ func TestParallelReadWaveConcurrencyAndDeterministicOrder(t *testing.T) {
 				}
 			}
 			startedCh <- callID
-			time.Sleep(35 * time.Millisecond)
+			time.Sleep(60 * time.Millisecond)
 			atomic.AddInt32(&inFlight, -1)
 			return ToolResult{Content: []provider.Content{provider.TextBlock{Text: "res-" + callID}}}, nil
 		},
@@ -138,6 +139,7 @@ func TestParallelReadWaveConcurrencyAndDeterministicOrder(t *testing.T) {
 }
 
 func TestParallelWritePathDisjointConcurrentSamePathSerialized(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var events []string
 	var activeDisjoint int32
@@ -234,6 +236,7 @@ func TestParallelWritePathDisjointConcurrentSamePathSerialized(t *testing.T) {
 }
 
 func TestParallelExclusiveBarrierAndSemaphoreCap(t *testing.T) {
+	t.Parallel()
 	var inFlight int32
 	var maxInFlight int32
 	var barrierOverlap int32
@@ -307,6 +310,7 @@ func TestParallelExclusiveBarrierAndSemaphoreCap(t *testing.T) {
 }
 
 func TestParallelWaveCancelsSiblingsCleanly(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

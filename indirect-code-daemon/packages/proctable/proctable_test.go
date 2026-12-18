@@ -17,6 +17,7 @@ import (
 // process-group kills cannot reach: a setsid'd grandchild.
 
 func TestListFindsSelfAndParent(t *testing.T) {
+	t.Parallel()
 	procs, err := List()
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +44,7 @@ func TestListFindsSelfAndParent(t *testing.T) {
 // fail: a child that calls setsid escapes the group, but never the
 // ppid tree.
 func TestKillTreeReachesSetsidGrandchild(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("setsid scenario is POSIX")
 	}
@@ -92,6 +94,7 @@ func TestKillTreeReachesSetsidGrandchild(t *testing.T) {
 }
 
 func TestDescendantsLeavesFirst(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX scenario")
 	}

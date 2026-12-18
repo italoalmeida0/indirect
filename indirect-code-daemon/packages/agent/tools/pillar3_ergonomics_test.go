@@ -12,6 +12,8 @@ import (
 )
 
 func TestEditMixedLineEndingsPostEditSnippetAndSyntaxCheck(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 
 	// 1. Mixed CRLF/LF preservation: untouched lines keep exact original endings.
@@ -99,6 +101,8 @@ func TestEditMixedLineEndingsPostEditSnippetAndSyntaxCheck(t *testing.T) {
 }
 
 func TestEditNotFoundHintAlreadyAppliedAndTwelveLineContext(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	var lines []string
 	for i := 1; i <= 20; i++ {
@@ -139,6 +143,8 @@ func TestEditNotFoundHintAlreadyAppliedAndTwelveLineContext(t *testing.T) {
 }
 
 func TestWriteOverwriteGuardWithFileTracker(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	brain := t.TempDir()
 	sb := NewSandbox(dir)
@@ -210,6 +216,7 @@ func TestWriteOverwriteGuardWithFileTracker(t *testing.T) {
 }
 
 func TestTruncateTailBlankLineBugFix(t *testing.T) {
+	t.Parallel()
 	// Giant >maxBytes single line followed by a trailing blank line used to
 	// return completely empty content because len(outputLinesArr) == 1.
 	huge := strings.Repeat("A", 100) + "TAIL_MARKER"
@@ -227,6 +234,8 @@ func TestTruncateTailBlankLineBugFix(t *testing.T) {
 }
 
 func TestReadLevenshteinSuggestionsAndNestedAgentsDiscovery(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "pkg", "auth")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
@@ -287,6 +296,8 @@ func TestReadLevenshteinSuggestionsAndNestedAgentsDiscovery(t *testing.T) {
 }
 
 func TestInspectSymbolsOutlineAllLanguages(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	samples := map[string]string{
 		"srv.go": `package srv
@@ -422,6 +433,8 @@ func (h *bgAwaitPreviewHost) ReadBackgroundTask(_, _ string, offset, limit int) 
 }
 
 func TestShellAndBackgroundErgonomics(t *testing.T) {
+	t.Parallel()
+
 	// 1. Default AutoBackgroundAfter is 45s (when env var is unset).
 	if os.Getenv("ICD_AUTOBG_AFTER") == "" && AutoBackgroundAfter != 45*time.Second {
 		t.Fatalf("default AutoBackgroundAfter = %s, want 45s", AutoBackgroundAfter)

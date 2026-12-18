@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -53,34 +51,16 @@ func seedSession(t *testing.T, dataDir, sessionID, jobID string) {
 	}
 }
 
-// buildRealApp compiles the REAL multi-call binary once per test run:
-// the go test binary cannot take the --runner role.
-var buildRealApp = sync.OnceValues(func() (string, error) {
-	dir, err := os.MkdirTemp("", "runner-app-*")
-	if err != nil {
-		return "", err
-	}
-	out := filepath.Join(dir, "indirect-code")
-	// -buildvcs=false: test builds must not depend on git metadata
-	// (the musl container's git ownership makes the stamp step fail).
-	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", out, ".")
-	if outb, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("build app: %v: %s", err, outb)
-	}
-	return out, nil
-})
-
 // spawnTestRunner starts a real runner-backed command through the same
-// factory the daemon injects into the tools.
+// factory the daemon injects into the tools. The test binary itself
+// dispatches --runner, --runner-command, --js, and --sh via TestMain.
 func spawnTestRunner(t *testing.T, root, dataDir, command string) *tools.Proc {
 	t.Helper()
-	app, err := buildRealApp()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := runnerSourceOverride
-	runnerSourceOverride = app
-	t.Cleanup(func() { runnerSourceOverride = old })
+	return spawnTestRunnerWithGrace(t, root, dataDir, command, 0)
+}
+
+func spawnTestRunnerWithGrace(t *testing.T, root, dataDir, command string, killGrace time.Duration) *tools.Proc {
+	t.Helper()
 	bin, err := ensureRunnerBinary(root)
 	if err != nil {
 		t.Fatal(err)
@@ -95,8 +75,9 @@ func spawnTestRunner(t *testing.T, root, dataDir, command string) *tools.Proc {
 	}
 	proc, err := startRunnerWithContext(context.Background(), root, "sess1", filepath.Join(dataDir, "brain", "sess1"), tools.ExecSpec{
 		Kind: "bash", Command: command,
-		Argv: []string{shell, flag, command},
-		Env:  os.Environ(),
+		Argv:      []string{shell, flag, command},
+		Env:       os.Environ(),
+		KillGrace: killGrace,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +110,7 @@ func spawnTestRunner(t *testing.T, root, dataDir, command string) *tools.Proc {
 // live runner, the output is complete and the completion is delivered
 // exactly once (idempotent through the transcript identity).
 func TestRunnerSurvivesParentDeathAndIsAdopted(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	proc := spawnTestRunner(t, root, dataDir, "echo one; sleep 2; echo two")
 	if err := runner.WriteDisposition(root, proc.JobID, runner.DispBackground); err != nil {
@@ -157,7 +139,11 @@ func TestRunnerSurvivesParentDeathAndIsAdopted(t *testing.T) {
 
 	// Parent #2 boots on the same root: adoption resumes the task.
 	inbox2 := make(chan Envelope, 8)
-	b2 := startBG(t, dataDir, func(string) (chan Envelope, chan any, bool) { return inbox2, nil, true })
+	const retryEvery = 20 * time.Millisecond
+	b2 := startBGWith(t, dataDir, func(string) (chan Envelope, chan any, bool) { return inbox2, nil, true }, func(b *bgSupervisor) {
+		b.noticeRetryEvery = retryEvery
+		b.adoptedPollEvery = 25 * time.Millisecond
+	})
 	t.Cleanup(proc.Stop)
 
 	// Adoption: the live job shows up again.
@@ -186,11 +172,11 @@ func TestRunnerSurvivesParentDeathAndIsAdopted(t *testing.T) {
 	// In-flight copies queued BEFORE the ack are by design (delivery is
 	// retried until acknowledged; the transcript dedupes). After the ack
 	// settles, nothing new may arrive.
-	time.Sleep(3 * bgNoticeRetryEvery)
+	time.Sleep(3 * retryEvery)
 	for len(inbox2) > 0 {
 		<-inbox2 // drain whatever was already in flight
 	}
-	time.Sleep(3 * bgNoticeRetryEvery)
+	time.Sleep(3 * retryEvery)
 	select {
 	case env := <-inbox2:
 		if n, ok := env.Payload.(bgNoticeMsg); ok && n.JobID == proc.JobID {
@@ -204,6 +190,7 @@ func TestRunnerSurvivesParentDeathAndIsAdopted(t *testing.T) {
 // silent hang. (v2: output lives in the session BgTask; the out file is
 // transient and may be cleaned at terminal.)
 func TestRunnerDeathIsAnExplicitFailure(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	proc := spawnTestRunner(t, root, dataDir, "echo partial; sleep 30")
 	seedSession(t, dataDir, "sess1", proc.JobID)
@@ -223,7 +210,11 @@ func TestRunnerDeathIsAnExplicitFailure(t *testing.T) {
 	if err := killed.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-proc.Exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("killed runner did not exit")
+	}
 
 	inbox := make(chan Envelope, 8)
 	startBG(t, dataDir, func(string) (chan Envelope, chan any, bool) { return inbox, nil, true })
@@ -237,6 +228,7 @@ func TestRunnerDeathIsAnExplicitFailure(t *testing.T) {
 
 // T5: kill takes the whole tree down (grandchildren included).
 func TestRunnerKillTakesTheTreeDown(t *testing.T) {
+	t.Parallel()
 	posixOnly(t)
 	root, dataDir := runnerTestRoot(t)
 	marker := filepath.Join(t.TempDir(), "grandchild.pid")
@@ -275,6 +267,7 @@ func TestRunnerKillTakesTheTreeDown(t *testing.T) {
 // T7: done with no parent around — the state carries the outcome and a
 // later boot delivers it exactly once (transcript identity dedupes).
 func TestRunnerDoneWithoutParentIsRecoveredFromState(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	proc := spawnTestRunner(t, root, dataDir, "echo quick")
 	seedSession(t, dataDir, "sess1", proc.JobID)
@@ -290,8 +283,14 @@ func TestRunnerDoneWithoutParentIsRecoveredFromState(t *testing.T) {
 		return err == nil && st.Terminal()
 	})
 	// The terminal COPY follows the state write (the state is the durable
-	// outcome, the copy is its companion) — wait for it.
+	// outcome, the copy is its companion) — wait for it and for the runner
+	// process to finish its final OutputReady state write and exit.
 	waitFor(t, 5*time.Second, func() bool { return fileHas(proc.BrainLog, "quick") })
+	select {
+	case <-proc.Exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("runner did not exit after terminal copy")
+	}
 
 	// A later parent folds it into the notice chain.
 	inbox := make(chan Envelope, 8)
@@ -366,9 +365,17 @@ func posixOnly(t *testing.T) {
 // startBG runs a supervisor for the test and wires cleanup.
 func startBG(t *testing.T, dataDir string, session func(string) (chan Envelope, chan any, bool)) *bgSupervisor {
 	t.Helper()
+	return startBGWith(t, dataDir, session, nil)
+}
+
+func startBGWith(t *testing.T, dataDir string, session func(string) (chan Envelope, chan any, bool), configure func(*bgSupervisor)) *bgSupervisor {
+	t.Helper()
 	b := newBGSupervisor(dataDir)
 	if session != nil {
 		b.session = session
+	}
+	if configure != nil {
+		configure(b)
 	}
 	var wg sync.WaitGroup
 	wg.Add(1)

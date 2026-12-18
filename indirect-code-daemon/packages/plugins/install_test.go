@@ -14,6 +14,7 @@ import (
 )
 
 func TestInstallLocalCopyDryRunAndOverwrite(t *testing.T) {
+	t.Parallel()
 	src := t.TempDir()
 	createSamplePlugin(t, src, "local-demo")
 	// Add a .git directory to ensure it is stripped during copy.
@@ -86,6 +87,7 @@ func TestInstallLocalCopyDryRunAndOverwrite(t *testing.T) {
 }
 
 func TestInstallLocalRejectsEscapingSymlink(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir()
 	secretFile := filepath.Join(outside, "secret.txt")
 	if err := os.WriteFile(secretFile, []byte("top-secret"), 0o644); err != nil {
@@ -106,6 +108,7 @@ func TestInstallLocalRejectsEscapingSymlink(t *testing.T) {
 }
 
 func TestInstallArchiveZipAndTarGz(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 
 	// Build a valid .zip with a single top-level directory (auto-unwrapped).
@@ -139,6 +142,7 @@ func TestInstallArchiveZipAndTarGz(t *testing.T) {
 }
 
 func TestInstallArchiveSecurityRejections(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dest := t.TempDir()
 
@@ -188,6 +192,7 @@ func TestInstallArchiveSecurityRejections(t *testing.T) {
 }
 
 func TestValidateGitURLAndRef(t *testing.T) {
+	t.Parallel()
 	validURLs := []string{
 		"https://github.com/org/plugin.git",
 		"https://gitlab.com/org/plugin",
@@ -246,6 +251,7 @@ func TestValidateGitURLAndRef(t *testing.T) {
 }
 
 func TestSweepStagingOrphans(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	oldStage := filepath.Join(dir, ".staging-old")
 	keepDir := filepath.Join(dir, "real-plugin")

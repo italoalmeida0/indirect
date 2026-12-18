@@ -78,6 +78,7 @@ func (c *loopFakeClient) Stream(ctx context.Context, req provider.Request) (<-ch
 }
 
 func TestAgentStreamTextRepetitionLoopRecovery(t *testing.T) {
+	t.Parallel()
 	client := &loopFakeClient{loopKind: "text"}
 	a := NewAgent(client, "test-model", "test-system", NewRegistry())
 	a.RetrySchedule = []time.Duration{time.Millisecond}
@@ -109,6 +110,7 @@ func TestAgentStreamTextRepetitionLoopRecovery(t *testing.T) {
 }
 
 func TestAgentStreamReasoningRepetitionLoopRecovery(t *testing.T) {
+	t.Parallel()
 	client := &loopFakeClient{loopKind: "reasoning"}
 	a := NewAgent(client, "test-model", "test-system", NewRegistry())
 	a.RetrySchedule = []time.Duration{time.Millisecond}
@@ -150,6 +152,7 @@ func (d *loopDummyTool) Execute(ctx context.Context, raw json.RawMessage, p func
 }
 
 func TestAgentToolCallLoopPrevention(t *testing.T) {
+	t.Parallel()
 	registry := Registry{"dummy": &loopDummyTool{}}
 
 	a := NewAgent(nil, "m", "s", registry)
@@ -192,6 +195,7 @@ func TestAgentToolCallLoopPrevention(t *testing.T) {
 // no three calls are consecutive. Polling tools (bg_check/bg_await)
 // are exempt. Keys leave the window after enough other calls.
 func TestAgentToolCallWindowLoopPrevention(t *testing.T) {
+	t.Parallel()
 	registry := NewRegistry(&dummyTool{name: "bash"}, &dummyTool{name: "bg_check"})
 	a := NewAgent(nil, "m", "s", registry)
 	call := func(name, args string) ToolResult {
@@ -254,6 +258,7 @@ func (c *alwaysLoopFakeClient) Stream(ctx context.Context, req provider.Request)
 }
 
 func TestAgentRepetitionLoopCapsRetriesWithBackoff(t *testing.T) {
+	t.Parallel()
 	client := &alwaysLoopFakeClient{}
 	a := NewAgent(client, "test-model", "test-system", NewRegistry())
 	a.PersistentTurns = true

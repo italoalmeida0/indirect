@@ -14,6 +14,7 @@ import (
 // the agent waits for an approval must not clear the approval card — the turn
 // would stay blocked with no UI to answer it.
 func TestSkillsUpdateSnapshotKeepsPendingApproval(t *testing.T) {
+
 	prev := skillRegistry()
 	defer func() { swapSkillRegistry(prev) }()
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{

@@ -9,6 +9,7 @@ import (
 )
 
 func TestIsContextOverflow(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		msg  string
 		want bool
@@ -56,6 +57,7 @@ func TestIsContextOverflow(t *testing.T) {
 }
 
 func TestIsRetryableUpstream(t *testing.T) {
+	t.Parallel()
 	retryable := []string{
 		"gateway-anthropic: http 429: rate limited",
 		"gateway-anthropic: http 500: internal error",
@@ -85,6 +87,7 @@ func TestIsRetryableUpstream(t *testing.T) {
 }
 
 func TestContextOverflowRecoveryOnShortTranscript(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	c := &scriptableFakeClient{
 		summaries: []string{"Compacted summary."},

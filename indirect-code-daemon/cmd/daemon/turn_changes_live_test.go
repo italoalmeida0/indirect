@@ -19,6 +19,8 @@ import (
 )
 
 func TestTurnChangesServesLiveBalloonMidTurn(t *testing.T) {
+	t.Parallel()
+
 	a, _ := darActor(t, &SessionRecord{ID: "sess-live", CWD: t.TempDir(), TurnSeq: 3})
 	// A running turn with one tracked file that differs on disk.
 	changed := filepath.Join(a.rec.CWD, "main.go")
@@ -71,6 +73,8 @@ func TestTurnChangesServesLiveBalloonMidTurn(t *testing.T) {
 
 // A refresh with no tracked files never fabricates a live balloon.
 func TestTurnChangesNoLiveWithoutTracking(t *testing.T) {
+	t.Parallel()
+
 	a, _ := darActor(t, &SessionRecord{ID: "sess-nolive", CWD: t.TempDir(), TurnSeq: 1})
 	a.state = stateRunning
 	reply := make(chan any, 1)
@@ -82,6 +86,7 @@ func TestTurnChangesNoLiveWithoutTracking(t *testing.T) {
 }
 
 func TestBinaryFileTrackedWithoutSnapshotPayload(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	binPath := filepath.Join(dir, "image.png")
 	origBytes := []byte{0x89, 'P', 'N', 'G', 0x00, 0x01, 0x02}
@@ -111,6 +116,7 @@ func TestBinaryFileTrackedWithoutSnapshotPayload(t *testing.T) {
 }
 
 func TestLegacyUndoneSessionLoadsCleanly(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 	sessID := "sess-legacy-undone"

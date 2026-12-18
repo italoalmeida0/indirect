@@ -46,6 +46,7 @@ func mirrorSessionItem(t *testing.T, h *wsHarness, id string) map[string]any {
 // during a turn, while an action was pending or while idle all re-pulled the
 // list and wiped the selection).
 func TestSessionMirrorSummaryCarriesSkillsAndApprovalMode(t *testing.T) {
+
 	prev := skillRegistry()
 	defer func() { swapSkillRegistry(prev) }()
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{
@@ -96,6 +97,7 @@ func TestSessionMirrorSummaryCarriesSkillsAndApprovalMode(t *testing.T) {
 // be visible in the next mirror pull immediately (the frontend applies that
 // pull, so a stale summary would undo the user's change).
 func TestSessionMirrorSummaryTracksLiveSkillUpdates(t *testing.T) {
+
 	prev := skillRegistry()
 	defer func() { swapSkillRegistry(prev) }()
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{

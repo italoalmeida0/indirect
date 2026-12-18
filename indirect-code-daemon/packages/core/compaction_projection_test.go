@@ -73,6 +73,7 @@ func bigHistory(n int) []provider.Message {
 
 // Active projection: history untouched, context = [summary]+tail.
 func TestProjectionActiveHidesSummarizedPrefix(t *testing.T) {
+	t.Parallel()
 	history := bigHistory(6) // 12 messages
 	a := NewAgent(nil, "m", "", nil)
 	a.SetMessages(history)
@@ -108,6 +109,7 @@ func TestProjectionActiveHidesSummarizedPrefix(t *testing.T) {
 
 // Corrupted anchors fail open: never hide user messages from the model.
 func TestProjectionCorruptAnchorFailsOpen(t *testing.T) {
+	t.Parallel()
 	history := bigHistory(4)
 	a := NewAgent(nil, "m", "", nil)
 	a.SetMessages(history)
@@ -123,6 +125,7 @@ func TestProjectionCorruptAnchorFailsOpen(t *testing.T) {
 
 // Compact end-to-end: non-destructive, chain advances, hooks fire.
 func TestCompactNonDestructiveEndToEnd(t *testing.T) {
+	t.Parallel()
 	client := &scriptableFakeClient{summaries: []string{"summary one"}}
 	a := NewAgent(client, "m", "", nil)
 	history := bigHistory(8) // 16 messages, well above the minimum
@@ -171,6 +174,7 @@ func bigTokenHistory(pairs int) []provider.Message {
 
 // MaybeAutoCompact: no-op when the next request fits, compacts past reserve.
 func TestMaybeAutoCompactTriggerAndNoop(t *testing.T) {
+	t.Parallel()
 	newSeeded := func() *Agent {
 		client := &scriptableFakeClient{summaries: []string{"auto summary"}}
 		a := NewAgent(client, "m", "", nil)
@@ -216,6 +220,7 @@ func TestMaybeAutoCompactTriggerAndNoop(t *testing.T) {
 // model request, so a mid-run tool batch that blows the window still
 // compacts before the next response.
 func TestRunLoopAutoCompactBeforeNextResponse(t *testing.T) {
+	t.Parallel()
 	client := &scriptableFakeClient{summaries: []string{"run summary"}}
 	a := NewAgent(client, "m", "", nil)
 	a.SetMessages(bigTokenHistory(8)) // ~18k counted tokens
@@ -242,6 +247,7 @@ func TestRunLoopAutoCompactBeforeNextResponse(t *testing.T) {
 
 // Split-turn compaction: summarizes prior history and turn prefix separately.
 func TestCompactSplitTurn(t *testing.T) {
+	t.Parallel()
 	client := &scriptableFakeClient{summaries: []string{"prior history summary", "turn prefix summary"}}
 	a := NewAgent(client, "m", "", nil)
 	var msgs []provider.Message
@@ -276,6 +282,7 @@ func TestCompactSplitTurn(t *testing.T) {
 // context must compact at 80% — the legacy fixed reserve (~92%) would
 // let the turn run past the configured limit.
 func TestMaybeAutoCompactAtHonorsThreshold(t *testing.T) {
+	t.Parallel()
 	newSeeded := func() *Agent {
 		client := &scriptableFakeClient{summaries: []string{"auto summary"}}
 		a := NewAgent(client, "m", "", nil)
@@ -344,6 +351,7 @@ func TestMaybeAutoCompactAtHonorsThreshold(t *testing.T) {
 // over the target; the hook must compact again (bounded) instead of
 // leaving the turn over the limit until the next model request.
 func TestMaybeAutoCompactAtRepeatsUntilFit(t *testing.T) {
+	t.Parallel()
 	// ~340k counted tokens on a 200k window with 80% (160k target):
 	// one pass keeping 40k + summary still exceeds 160k only if the
 	// summarizer emits something huge — instead assert the loop
@@ -374,6 +382,7 @@ func TestMaybeAutoCompactAtRepeatsUntilFit(t *testing.T) {
 // Keep-floor cap: a 500k transcript must not keep ~150k verbatim; the
 // landing stays near small-session landings.
 func TestHybridKeepFloorCapsLargeTranscripts(t *testing.T) {
+	t.Parallel()
 	var msgs []provider.Message
 	for i := 0; i < 48; i++ {
 		msgs = append(msgs, textMsg(provider.RoleUser, "user message "+strings.Repeat("x", 30000)))

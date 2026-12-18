@@ -13,6 +13,7 @@ import (
 )
 
 func TestUnishExternalChild(t *testing.T) {
+	t.Parallel()
 	if marker := os.Getenv("UNISH_CHILD_MARKER"); marker != "" {
 		if err := os.WriteFile(marker, []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 			os.Exit(2)

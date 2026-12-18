@@ -23,6 +23,8 @@ func (s *spyChangeTracker) NoteBinaryNew(absPath string)                     {}
 func (s *spyChangeTracker) NoteBinaryEdit(absPath string, tooLarge bool)     {}
 
 func TestAllowReadOnlyExtraAcrossSandboxPolicyJailAndReadTool(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	mcpDir := t.TempDir()
 
@@ -144,6 +146,7 @@ func TestAllowReadOnlyExtraAcrossSandboxPolicyJailAndReadTool(t *testing.T) {
 }
 
 func TestAllowReadOnlyExtraRejectsEscapingSymlink(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	mcpDir := t.TempDir()
 	outside := t.TempDir()
@@ -175,6 +178,7 @@ func TestAllowReadOnlyExtraRejectsEscapingSymlink(t *testing.T) {
 }
 
 func TestBashEvaluateToolCallWithExtraReadOnlyRoots(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	mcpDir := t.TempDir()
 	schemaFile := filepath.Join(mcpDir, "github", "list_issues.json")
@@ -233,6 +237,8 @@ func TestBashEvaluateToolCallWithExtraReadOnlyRoots(t *testing.T) {
 }
 
 func TestProposePathRuleBlocksSensitiveDaemonFiles(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	customRoot := t.TempDir()
 	RegisterProtectedDaemonRoot(customRoot)
@@ -266,6 +272,8 @@ func TestProposePathRuleBlocksSensitiveDaemonFiles(t *testing.T) {
 }
 
 func TestSensitiveDaemonPathEnforcementAcrossPolicySandboxAndJail(t *testing.T) {
+	t.Parallel()
+
 	// Simulate a Home ($HOME) session where the daemon root lives INSIDE workspace!
 	fakeHome := t.TempDir()
 	daemonRoot := filepath.Join(fakeHome, "daemon-data")
@@ -485,6 +493,8 @@ func TestSensitiveDaemonPathEnforcementAcrossPolicySandboxAndJail(t *testing.T) 
 }
 
 func TestSensitiveDaemonPathAuditRegressions(t *testing.T) {
+	t.Parallel()
+
 	fakeHome := t.TempDir()
 	daemonRoot := filepath.Join(fakeHome, "daemon-audit")
 	RegisterProtectedDaemonRoot(daemonRoot)
@@ -662,6 +672,8 @@ func TestSensitiveDaemonPathAuditRegressions(t *testing.T) {
 }
 
 func TestArgvMentionsSensitiveDaemonPathMixedBrainAndDaemonPath(t *testing.T) {
+	t.Parallel()
+
 	fakeHome := t.TempDir()
 	daemonRoot := filepath.Join(fakeHome, "daemon-mixed")
 	RegisterProtectedDaemonRoot(daemonRoot)
@@ -760,6 +772,7 @@ func TestArgvMentionsSensitiveDaemonPathMixedBrainAndDaemonPath(t *testing.T) {
 }
 
 func TestMCPPermissionRulesPrecedenceAndEvaluation(t *testing.T) {
+	t.Parallel()
 	// Pattern normalization
 	normCases := map[string]string{
 		"mcp(github/create_issue)":   "github/create_issue",
@@ -871,6 +884,7 @@ func TestMCPPermissionRulesPrecedenceAndEvaluation(t *testing.T) {
 }
 
 func TestMaybeSpillOutputAtMCP10KiB(t *testing.T) {
+	t.Parallel()
 	if MCPMaxOutputBytes != 10*1024 {
 		t.Fatalf("MCPMaxOutputBytes = %d, want 10240", MCPMaxOutputBytes)
 	}

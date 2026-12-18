@@ -27,7 +27,7 @@ func installGrantingTestSkills(t *testing.T) map[string]skills.SessionSkill {
 			"glob": ask, "search": ask, "inspect": ask,
 			"search_web": ask, "fetch_url": ask,
 			"bg_await": ask, "bg_check": ask, "bg_cancel": ask,
-			"explore": ask,
+			"explore":  ask,
 			"question": yolo, "todo": yolo, "session_history": yolo,
 		}},
 	}})
@@ -41,6 +41,7 @@ func installGrantingTestSkills(t *testing.T) map[string]skills.SessionSkill {
 // back to deny. At session level, a missing usable or explicit "inherit"
 // means "use the skill file original" (no override).
 func TestUseSkillUsableGate(t *testing.T) {
+
 	prev := skillRegistry()
 	defer func() { swapSkillRegistry(prev) }()
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{
@@ -93,6 +94,7 @@ func TestUseSkillUsableGate(t *testing.T) {
 // the ephemeral user-deactivated-skill notices may join the persisted
 // transcript; ordinary messages of the turn (and older turns) survive.
 func TestStripSkillArtifactsDropsNoticesAndUseSkill(t *testing.T) {
+	t.Parallel()
 	notice := skillNoticeMessage("foo")
 	notice.TurnIndex = 7
 	msgs := []provider.Message{
@@ -132,6 +134,7 @@ func TestStripSkillArtifactsDropsNoticesAndUseSkill(t *testing.T) {
 // Steps that never called use_skill, or still show text/image/other calls,
 // stay.
 func TestStripSkillArtifactsDropsReasoningOnlyUseSkillStep(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{ID: "plain-thinking", Role: provider.RoleAssistant, TurnIndex: 4, Content: []provider.Content{
 			provider.ReasoningBlock{Summary: "no skill here"},
@@ -181,6 +184,8 @@ func TestStripSkillArtifactsDropsReasoningOnlyUseSkillStep(t *testing.T) {
 // finishTurn's strip removes use_skill rows/notices below that anchor, so
 // the persisted anchor must shift left by exactly those removals.
 func TestFinishTurnShiftsCompactionKeepFromAfterStrip(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{
 		ID:      "skill-keepfrom",
 		TurnSeq: 2,
@@ -232,6 +237,7 @@ func TestFinishTurnShiftsCompactionKeepFromAfterStrip(t *testing.T) {
 // the strip; it must clamp to the new end (projectionAnchor fails open on an
 // out-of-range index and silently drops the summary).
 func TestStripSkillArtifactsClampsAnchorAtNewEnd(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{ID: "u", Role: provider.RoleUser, TurnIndex: 2, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{ID: "a", Role: provider.RoleAssistant, TurnIndex: 2, Content: []provider.Content{

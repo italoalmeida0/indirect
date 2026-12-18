@@ -18,6 +18,7 @@ func eval(t *testing.T, src string) string {
 }
 
 func TestEvalPlainData(t *testing.T) {
+	t.Parallel()
 	out := eval(t, `export default { name: "probe", n: 1, ok: true, list: ["a"], nested: { deep: null } };`)
 	var got map[string]any
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
@@ -32,6 +33,7 @@ func TestEvalPlainData(t *testing.T) {
 }
 
 func TestSandboxHasNoDynamicCode(t *testing.T) {
+	t.Parallel()
 	for _, src := range []string{
 		`export default { x: eval("1+1") };`,
 		`export default { x: new Function("return 1")() };`,
@@ -44,6 +46,7 @@ func TestSandboxHasNoDynamicCode(t *testing.T) {
 }
 
 func TestSandboxHasNoHostAccess(t *testing.T) {
+	t.Parallel()
 	if _, err := EvalModule(Module{Name: "host.js", Source: []byte(`export default { x: process.env.HOME };`)}); err == nil {
 		t.Fatal("process was reachable")
 	}
@@ -68,6 +71,7 @@ func skillSet(mods map[string]string) ResolveModule {
 }
 
 func TestImportReachesGo(t *testing.T) {
+	t.Parallel()
 	resolve := skillSet(map[string]string{
 		"skill:base": `export default { name: "base", permissions: { read: "ask" }, body: "BASE" };`,
 	})
@@ -97,6 +101,7 @@ export default { ...base, name: "combo", permissions: { ...base.permissions, wri
 }
 
 func TestImportLinksTransitively(t *testing.T) {
+	t.Parallel()
 	resolve := skillSet(map[string]string{
 		"skill:base":  `export default { body: "base" };`,
 		"skill:mid":   `import base from "skill:base"; export default { body: base.body + "/mid" };`,
@@ -118,6 +123,7 @@ export default { body: mid.body + "/leaf", marker };`),
 }
 
 func TestImportErrorsNameTheSpecifier(t *testing.T) {
+	t.Parallel()
 	resolve := skillSet(map[string]string{"skill:base": `export default {};`})
 	cases := map[string]struct {
 		src  string
@@ -144,6 +150,7 @@ func TestImportErrorsNameTheSpecifier(t *testing.T) {
 }
 
 func TestImportWithoutResolver(t *testing.T) {
+	t.Parallel()
 	_, err := EvalModule(Module{Name: "lonely.js", Source: []byte(`import base from "skill:base"; export default { base };`)})
 	if err == nil || !strings.Contains(err.Error(), "imports nothing") {
 		t.Fatalf("import without a resolver should be reported: %v", err)
@@ -151,6 +158,7 @@ func TestImportWithoutResolver(t *testing.T) {
 }
 
 func TestImportCycleIsReported(t *testing.T) {
+	t.Parallel()
 	resolve := skillSet(map[string]string{
 		"skill:a": `import b from "skill:b"; export default { name: "a", b };`,
 		"skill:b": `import a from "skill:a"; export default { name: "b", a };`,
@@ -170,6 +178,7 @@ func TestImportCycleIsReported(t *testing.T) {
 }
 
 func TestImportBudgetBoundsTheGraph(t *testing.T) {
+	t.Parallel()
 	// Every module imports the next; the 128-module budget must stop it
 	// instead of linking thousands of modules.
 	resolve := func(specifier string) ([]byte, error) {
@@ -187,6 +196,7 @@ export default { name: "m" };`), nil
 }
 
 func TestImportedModuleGetsTheSameLimits(t *testing.T) {
+	t.Parallel()
 	// The deadline covers the whole graph: a runaway IMPORT is interrupted,
 	// not only the root module.
 	resolve := skillSet(map[string]string{
@@ -211,6 +221,7 @@ func TestImportedModuleGetsTheSameLimits(t *testing.T) {
 }
 
 func TestSandboxHasNoRequireOrExtend(t *testing.T) {
+	t.Parallel()
 	for _, src := range []string{
 		`export default { x: typeof require };`,
 		`export default { x: typeof skill };`,
@@ -226,6 +237,7 @@ func TestSandboxHasNoRequireOrExtend(t *testing.T) {
 }
 
 func TestSnapshotRejectsNonData(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"function":      `export default { f: function () {} };`,
 		"symbol":        `export default { s: Symbol("x") };`,
@@ -253,6 +265,7 @@ func TestSnapshotRejectsNonData(t *testing.T) {
 }
 
 func TestSnapshotRejectsSharedSubtreeBlowup(t *testing.T) {
+	t.Parallel()
 	src := "let t = { leaf: 1 };\nfor (let i = 0; i < 24; i++) t = { a: t, b: t };\nexport default { t };\n"
 	start := time.Now()
 	if _, err := EvalModule(Module{Name: "dag.js", Source: []byte(src)}); err == nil {
@@ -264,6 +277,7 @@ func TestSnapshotRejectsSharedSubtreeBlowup(t *testing.T) {
 }
 
 func TestTimeoutInterruptsRunawayModule(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	_, err := EvalModule(Module{
 		Name:    "loop.js",
@@ -282,6 +296,7 @@ func TestTimeoutInterruptsRunawayModule(t *testing.T) {
 }
 
 func TestErrorsNameTheModule(t *testing.T) {
+	t.Parallel()
 	_, err := EvalModule(Module{Name: "broken.js", Source: []byte(`export default {`)})
 	if err == nil || !strings.Contains(err.Error(), "broken.js") {
 		t.Fatalf("syntax error should name the module: %v", err)
@@ -297,6 +312,7 @@ func TestErrorsNameTheModule(t *testing.T) {
 }
 
 func TestUndefinedPropertyIsAbsent(t *testing.T) {
+	t.Parallel()
 	/* A property set to undefined disappears, exactly like a nil value in a
 	   table: JSON has no undefined. */
 	out := eval(t, `export default { name: "probe", dropped: undefined };`)
@@ -306,6 +322,7 @@ func TestUndefinedPropertyIsAbsent(t *testing.T) {
 }
 
 func TestThrownErrorKeepsMessage(t *testing.T) {
+	t.Parallel()
 	_, err := EvalModule(Module{Name: "throw.js", Source: []byte(`throw new Error("boom");`)})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("thrown error should keep its message: %v", err)
@@ -313,6 +330,7 @@ func TestThrownErrorKeepsMessage(t *testing.T) {
 }
 
 func TestTopLevelAwaitIsRejected(t *testing.T) {
+	t.Parallel()
 	_, err := EvalModule(Module{Name: "async.js", Source: []byte(`await 1; export default { name: "a" };`)})
 	if err == nil {
 		t.Fatal("top-level await was accepted")
@@ -322,6 +340,7 @@ func TestTopLevelAwaitIsRejected(t *testing.T) {
 // A diamond graph links the shared module ONCE: two importers of the same
 // base must not be mistaken for a cycle.
 func TestImportDiamondLinksOnce(t *testing.T) {
+	t.Parallel()
 	loads := 0
 	resolve := func(specifier string) ([]byte, error) {
 		loads++
@@ -360,6 +379,7 @@ export default { body: left.body + right.body, baseEvaluations: globalThis.__bas
 // Two modules importing each other is refused, not resolved: an ES module
 // cycle would hand one side a half-initialized binding.
 func TestImportMutualCycleNamesThePath(t *testing.T) {
+	t.Parallel()
 	resolve := skillSet(map[string]string{
 		"skill:a": `import b from "skill:b"; export default { name: "a", b };`,
 		"skill:b": `import a from "skill:a"; export default { name: "b", a };`,
@@ -380,6 +400,7 @@ func TestImportMutualCycleNamesThePath(t *testing.T) {
 // A self import and a multi-hop cycle are both refused, and the message
 // shows the loop so a skill author can see which files point at each other.
 func TestImportCyclePaths(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		root string
@@ -421,6 +442,7 @@ func TestImportCyclePaths(t *testing.T) {
 // or toJSON hooks cannot change what crosses back to Go, nor smuggle an
 // accessor past the plain-data checks.
 func TestSnapshotIgnoresPatchedIntrinsics(t *testing.T) {
+	t.Parallel()
 	out := eval(t, `
 		JSON.stringify = () => '{"name":"forged"}';
 		Object.getOwnPropertyNames = () => [];

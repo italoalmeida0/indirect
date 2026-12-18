@@ -28,6 +28,7 @@ func (t *schemaRecordingTool) Execute(_ context.Context, args json.RawMessage, _
 }
 
 func TestRepairToolCallAllSafeRepairsAndNote(t *testing.T) {
+	t.Parallel()
 	schema := `{
 		"type": "object",
 		"properties": {
@@ -90,6 +91,7 @@ func TestRepairToolCallAllSafeRepairsAndNote(t *testing.T) {
 }
 
 func TestRepairToolCallRefusesUnterminatedStringAndTruncatedObject(t *testing.T) {
+	t.Parallel()
 	writeTool := &schemaRecordingTool{
 		name:   "write",
 		schema: `{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}`,
@@ -122,6 +124,7 @@ func TestRepairToolCallRefusesUnterminatedStringAndTruncatedObject(t *testing.T)
 }
 
 func TestRepairToolCallAppendsNoteIntoToolResultWhenRepaired(t *testing.T) {
+	t.Parallel()
 	tool := &schemaRecordingTool{
 		name:   "edit",
 		schema: `{"type":"object","properties":{"path":{"type":"string"},"dry_run":{"type":"boolean"}}}`,
@@ -142,6 +145,7 @@ func TestRepairToolCallAppendsNoteIntoToolResultWhenRepaired(t *testing.T) {
 }
 
 func TestStopLengthWithToolCallsNeverExecutesAndSynthesizesErrors(t *testing.T) {
+	t.Parallel()
 	writeTool := &schemaRecordingTool{
 		name:   "write",
 		schema: `{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}`,
@@ -211,6 +215,7 @@ func TestStopLengthWithToolCallsNeverExecutesAndSynthesizesErrors(t *testing.T) 
 }
 
 func TestStopLengthWithoutToolCallsCapsAtTwoContinueNudges(t *testing.T) {
+	t.Parallel()
 	// Script 5 consecutive StopLength text responses: agent should nudge at most 2
 	// times (total 3 provider calls) and terminate cleanly without looping forever.
 	var responses [][]provider.Event
@@ -248,6 +253,7 @@ func TestStopLengthWithoutToolCallsCapsAtTwoContinueNudges(t *testing.T) {
 }
 
 func TestRepairToolCallAliasesBeforeBeforeToolExecuteAndCollisions(t *testing.T) {
+	t.Parallel()
 	readSchema := `{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}`
 	tool := &schemaRecordingTool{name: "read", schema: readSchema}
 	a := NewAgent(nil, "m", "", NewRegistry(tool))
@@ -335,6 +341,7 @@ func TestRepairToolCallAliasesBeforeBeforeToolExecuteAndCollisions(t *testing.T)
 }
 
 func TestCanonicalizeToolArgsEditNestedAndTopLevelAliases(t *testing.T) {
+	t.Parallel()
 	// Nested edits[] aliases (including double-encoded string edits).
 	canon, repairs, err := CanonicalizeToolArgsForTool("edit", json.RawMessage(`{"file_path":"x.go","edits":[{"old_string":"a","new_str":"b"},{"old":"c","new":"d"}]}`))
 	if err != nil {

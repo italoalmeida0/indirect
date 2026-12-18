@@ -36,6 +36,7 @@ func queueOp(t *testing.T, a *sessionActor, m queueOpMsg) queueOpResult {
 // BUG-QUEUE-01 regression: the steering message must announce a date change
 // exactly like seededUserMessage does for a normal opening prompt.
 func TestQueuedSteeringCarriesDateDirective(t *testing.T) {
+	t.Parallel()
 	rec := &SessionRecord{
 		ID:       "sess-q-date",
 		LastDate: "2026-10-09", // yesterday: a date change is due
@@ -75,6 +76,7 @@ func TestQueuedSteeringCarriesDateDirective(t *testing.T) {
 
 // BUG-QUEUE-02 regression: queue add/update reject unknown attachment ids.
 func TestQueueOpsValidateAttachments(t *testing.T) {
+	t.Parallel()
 	a := queueTestActor(t)
 	res := queueOp(t, a, queueOpMsg{Op: "add", Text: "later", AttachmentIDs: []string{"nope"}})
 	if res.Error == "" {
@@ -93,6 +95,7 @@ func TestQueueOpsValidateAttachments(t *testing.T) {
 
 // BUG-QUEUE-03 regression: update with empty text clears the item even in a partial update.
 func TestQueueUpdateCanClearText(t *testing.T) {
+	t.Parallel()
 	a := queueTestActor(t)
 	res := queueOp(t, a, queueOpMsg{Op: "add", Text: "original"})
 	if res.Error != "" {

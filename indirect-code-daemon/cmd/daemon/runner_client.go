@@ -209,6 +209,7 @@ func startRunnerWithContext(ctx context.Context, root, sessionID, brainDir strin
 		NetAllow:      spec.NetAllow,
 		Root:          root, RunnerVersion: daemonVersion,
 		OutPath: outPath, BrainPath: brainPath,
+		KillGrace: spec.KillGrace,
 	}
 	raw, err := json.Marshal(rs)
 	if err != nil {

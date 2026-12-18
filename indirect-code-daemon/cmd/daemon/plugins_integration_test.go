@@ -22,6 +22,7 @@ import (
 // addition to sessions, blobs, projects.json, config.json, storage_version.json)
 // and that ensureLayout creates all root-shared plugin/MCP/rules directories.
 func TestCopyToSlotPreservesSkillsSecretsAndOAuth(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if _, err := ensureLayout(root); err != nil {
 		t.Fatalf("ensureLayout: %v", err)
@@ -73,6 +74,7 @@ func TestCopyToSlotPreservesSkillsSecretsAndOAuth(t *testing.T) {
 // built-in disableable / non-uninstallable, workspace non-uninstallable,
 // get_plugin_detail, get_plugin_logo, and configRevision isolation.
 func TestPluginsActorLifecycleAndOps(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -315,6 +317,7 @@ func TestPluginsActorLifecycleAndOps(t *testing.T) {
 //   - SHA-256 hash-pinning transitions to reapproval_required on .indirect/ edit
 //   - projectsActor.projectPayload exposes trustState / trusted / trustReason
 func TestWorkspaceTrustCanonicalWorktreeAndHashPinning(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -422,6 +425,7 @@ func TestWorkspaceTrustCanonicalWorktreeAndHashPinning(t *testing.T) {
 //  2. Largest Lazy MCP server tool list -> index.json pointer
 //  3. Largest non-builtin skill description -> name-only (preserving builtins)
 func TestComputeCustomizationBudgetEvictionOrder(t *testing.T) {
+	t.Parallel()
 	bigSchema := json.RawMessage(`{"type":"object","properties":{"payload":{"type":"string","description":"` + strings.Repeat("x", 1600) + `"}}}`)
 	smallSchema := json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}}}`)
 
@@ -725,6 +729,7 @@ func writeTestPluginZip(t *testing.T, zipPath, topDir, manifestJSON string) {
 //   - Rule files > 24 KiB render a valid UTF-8 truncated preview instead of empty string
 //   - Scoped OnlyKey digest refresh refuses to rubber-stamp concurrent tampering of unrelated .indirect/ files
 func TestSecurityWave2_SymlinkConfinementAndScopedDigestRefresh(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -896,6 +901,7 @@ func TestSecurityWave2_SymlinkConfinementAndScopedDigestRefresh(t *testing.T) {
 //   - A real linked worktree (even with no .indirect/ of its own) transitions to reapproval_required
 //     when the main repository's .indirect/ files are mutated
 func TestSecurityWave2_GitWorktreeSpoofAndMainReapproval(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 

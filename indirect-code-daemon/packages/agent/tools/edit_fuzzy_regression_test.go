@@ -15,6 +15,7 @@ import (
 // F1-1: a fuzzy-only match must rewrite ONLY the matched bytes — every
 // other character on the touched line keeps its original form.
 func TestEditFuzzyMatchPreservesUnmatchedBytes(t *testing.T) {
+	t.Parallel()
 	content := "start ‘q’ fuzzy–target end ‘r’  \n"
 	edits := []textEdit{{OldText: "fuzzy-target", NewText: "X"}}
 	_, newContent, err := applyEditsToNormalizedContent(content, edits, "f.txt")
@@ -30,6 +31,7 @@ func TestEditFuzzyMatchPreservesUnmatchedBytes(t *testing.T) {
 // F1-1 (cross-line): a fuzzy edit must not touch other lines at all,
 // whatever characters they hold (NBSP, emoji, trailing spaces).
 func TestEditFuzzyMatchLeavesOtherLinesIntact(t *testing.T) {
+	t.Parallel()
 	content := "a b\ntrail   \n😀\ntarget ‘x’ line\n"
 	edits := []textEdit{{OldText: "target 'x' line", NewText: "X"}}
 	_, newContent, err := applyEditsToNormalizedContent(content, edits, "f.txt")
@@ -45,6 +47,7 @@ func TestEditFuzzyMatchLeavesOtherLinesIntact(t *testing.T) {
 // F1-2: a whitespace-only old_text that does not exist in the file must be
 // reported as not found — never matched as an empty span at offset 0.
 func TestEditWhitespaceOnlyOldTextNeverMatchesEmptySpan(t *testing.T) {
+	t.Parallel()
 	content := "abc\ndef\n"
 	edits := []textEdit{{OldText: "  ", NewText: "X"}}
 	_, newContent, err := applyEditsToNormalizedContent(content, edits, "f.txt")
@@ -58,6 +61,7 @@ func TestEditWhitespaceOnlyOldTextNeverMatchesEmptySpan(t *testing.T) {
 
 // F1-2 (variant): whitespace-only old_text ending in a newline.
 func TestEditWhitespaceOnlyOldTextWithNewlineNeverMatches(t *testing.T) {
+	t.Parallel()
 	content := "abc\ndef\n"
 	edits := []textEdit{{OldText: "  \n", NewText: "X"}}
 	if _, _, err := applyEditsToNormalizedContent(content, edits, "f.txt"); err == nil {
@@ -68,6 +72,7 @@ func TestEditWhitespaceOnlyOldTextWithNewlineNeverMatches(t *testing.T) {
 // F1-3: text that exists exactly once must be accepted even when a fuzzy
 // twin (smart quote / dash / trailing-space variant) exists elsewhere.
 func TestEditUniqueExactTextNotBlockedByFuzzyTwin(t *testing.T) {
+	t.Parallel()
 	_, out, err := applyEditsToNormalizedContent("x  \nx\n", []textEdit{{OldText: "x  ", NewText: "y"}}, "f.txt")
 	if err != nil || out != "y\nx\n" {
 		t.Fatalf("trailing-space twin: err=%v out=%q", err, out)
@@ -91,6 +96,7 @@ func TestEditUniqueExactTextNotBlockedByFuzzyTwin(t *testing.T) {
 // folds to the pattern — and genuinely ambiguous fuzzy text (two regions
 // fold to the same pattern) is still rejected.
 func TestEditFuzzyUniqueMatchLands(t *testing.T) {
+	t.Parallel()
 	// Neither line matches exactly, but BOTH fold to "alpha-beta" ->
 	// genuinely ambiguous in the space the match was found in.
 	ambiguous := "alpha—beta\nalpha‐beta\n"
@@ -107,6 +113,7 @@ func TestEditFuzzyUniqueMatchLands(t *testing.T) {
 // A fuzzy match must span exactly the original bytes of the match —
 // including multi-byte runes inside it.
 func TestEditFuzzyMatchSpansOriginalBytes(t *testing.T) {
+	t.Parallel()
 	content := "pre ‘quoted–text’ post\n"
 	// old_text differs in quote AND dash style -> fuzzy; the match must
 	// cover exactly "‘quoted–text’".
@@ -123,6 +130,7 @@ func TestEditFuzzyMatchSpansOriginalBytes(t *testing.T) {
 
 // Indent-tolerant fallback combined with fuzzy characters.
 func TestEditIndentTolerantWithFuzzyCharacters(t *testing.T) {
+	t.Parallel()
 	content := "func f() {\n\t\treturn ‘1’\n}\n"
 	edits := []textEdit{{OldText: "  return '1'", NewText: "  return '2'"}}
 	_, newContent, err := applyEditsToNormalizedContent(content, edits, "f.txt")
@@ -137,6 +145,7 @@ func TestEditIndentTolerantWithFuzzyCharacters(t *testing.T) {
 
 // The whole batch applies when one edit is a no-op (old == new).
 func TestEditBatchWithNoOpEditStillApplies(t *testing.T) {
+	t.Parallel()
 	content := "aaa\nbbb\n"
 	edits := []textEdit{
 		{OldText: "aaa", NewText: "aaa"},
@@ -150,6 +159,7 @@ func TestEditBatchWithNoOpEditStillApplies(t *testing.T) {
 
 // CRLF files: fuzzy matching preserves CRLF endings and untouched bytes.
 func TestEditFuzzyPreservesCRLF(t *testing.T) {
+	t.Parallel()
 	content := "start ‘q’ fuzzy–target end\r\nkeep\r\n"
 	edits := []textEdit{{OldText: "fuzzy-target", NewText: "X"}}
 	_, newContent, err := applyEditsToNormalizedContent(content, edits, "f.txt")

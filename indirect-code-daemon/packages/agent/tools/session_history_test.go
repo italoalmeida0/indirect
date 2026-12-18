@@ -13,6 +13,7 @@ import (
 )
 
 func TestCodeAwareTokenizeSplitsSymbolsPathsAndAvoidsFuzzyNgrams(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		input      string
@@ -86,6 +87,8 @@ func TestCodeAwareTokenizeSplitsSymbolsPathsAndAvoidsFuzzyNgrams(t *testing.T) {
 }
 
 func TestSessionHistoryBM25ExactIdentifierAndPathBoost(t *testing.T) {
+	t.Parallel()
+
 	msgs := []provider.Message{
 		{
 			Role: provider.RoleAssistant,
@@ -169,6 +172,7 @@ func TestSessionHistoryBM25ExactIdentifierAndPathBoost(t *testing.T) {
 }
 
 func TestSessionHistoryRoleWeights(t *testing.T) {
+	t.Parallel()
 	// Identical token count and TF=1 for "quorumtoken" across user, assistant, tool, and block.
 	msgs := []provider.Message{
 		{
@@ -222,6 +226,8 @@ func TestSessionHistoryRoleWeights(t *testing.T) {
 }
 
 func TestSessionHistoryKeepFromLiveTailAndRetiredT1Indexing(t *testing.T) {
+	t.Parallel()
+
 	msgs := []provider.Message{
 		{
 			Role:    provider.RoleUser,
@@ -332,6 +338,8 @@ func TestSessionHistoryKeepFromLiveTailAndRetiredT1Indexing(t *testing.T) {
 }
 
 func TestSessionHistoryRecallVerbatimPaginationAndUTF8Safety(t *testing.T) {
+	t.Parallel()
+
 	unprunedToolOutput := "HEADER-LINE\n" + strings.Repeat("🔥日本語-verbatim-log-entry-0123456789\n", 120) + "FOOTER-SENTINEL"
 	wrappedContent := core.WrapToolResultContent(core.ToolResult{
 		Content: []provider.Content{provider.TextBlock{Text: unprunedToolOutput}},
@@ -472,6 +480,8 @@ func TestSessionHistoryRecallVerbatimPaginationAndUTF8Safety(t *testing.T) {
 }
 
 func TestSessionHistorySearchAndRecallStructuredAttrsAndDetailsContract(t *testing.T) {
+	t.Parallel()
+
 	// 1. Empty compacted history branch (KeepFrom=0, Blocks=nil, 2 live messages).
 	emptyTool := &SessionHistoryTool{
 		Source: func() SessionHistorySnapshot {

@@ -47,6 +47,7 @@ func bashJSON(t *testing.T, command string) json.RawMessage {
 // completion under the newer world and its binary is cleaned afterwards
 // (no rollback copies, decided D3), while the new binary survives.
 func TestRunnerUpdateCrossingCleansOldGeneration(t *testing.T) {
+	t.Parallel()
 	root, _ := runnerTestRoot(t)
 	// Stage a NEWER generation binary (as an update would leave behind).
 	newer := runner.BinaryPath(root, "v2")
@@ -92,6 +93,7 @@ func TestRunnerUpdateCrossingCleansOldGeneration(t *testing.T) {
 // the socket is an optimization; the log is the buffer. The command
 // completes in time and the out log is byte-complete.
 func TestRunnerSlowParentNeverBlocksTheTask(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	// Hold output until the slow reader has completed its handshake. The
 	// original small command could finish before the test ever connected.
@@ -168,13 +170,6 @@ func TestRunnerSlowParentNeverBlocksTheTask(t *testing.T) {
 // command returns inline (no background notice); a long one detaches at
 // AutoBackgroundAfter with a placeholder naming the log.
 func TestRunnerForegroundWindowThroughBashTool(t *testing.T) {
-	app, err := buildRealApp()
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldOverride := runnerSourceOverride
-	runnerSourceOverride = app
-	defer func() { runnerSourceOverride = oldOverride }()
 	root, dataDir := runnerTestRoot(t)
 	brainDir := filepath.Join(dataDir, "brain", "sess1")
 
@@ -280,6 +275,7 @@ func TestRunnerForegroundWindowThroughBashTool(t *testing.T) {
 // exactly one notice per outcome (v2: no brain copies; the session
 // BgTask is the durable record).
 func TestRunnerTerminalCopyHealedAfterCrashWindows(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	code := 0
 

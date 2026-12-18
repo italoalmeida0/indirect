@@ -10,6 +10,7 @@ import (
 )
 
 func TestV5SeedsSkillsAndCollapsesModes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sessions := filepath.Join(dir, "sessions")
 	if err := os.MkdirAll(sessions, 0o755); err != nil {
@@ -168,6 +169,7 @@ func TestV5MovesTalkSessionsHome(t *testing.T) {
 }
 
 func TestV5WritesAtomic0600Permissions(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sessions := filepath.Join(dir, "sessions")
 	if err := os.MkdirAll(sessions, 0o755); err != nil {

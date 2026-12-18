@@ -7,6 +7,7 @@ import (
 )
 
 func TestSSEParse(t *testing.T) {
+	t.Parallel()
 	r := strings.NewReader("event: foo\ndata: {\"a\":1}\n\ndata: hello\ndata: world\n\n")
 	ch := make(chan sseEvent, 4)
 	go readSSEUntil(nil, r, ch)
@@ -30,6 +31,7 @@ func totalCost(m Model, u Usage) float64 {
 }
 
 func TestComputeCost(t *testing.T) {
+	t.Parallel()
 	m := Model{PriceInput: 3, PriceOutput: 15}
 	cost := totalCost(m, Usage{InputTokens: 1_000_000, OutputTokens: 1_000_000})
 	want := m.PriceInput + m.PriceOutput
@@ -39,6 +41,7 @@ func TestComputeCost(t *testing.T) {
 }
 
 func TestComputeCostInputTier(t *testing.T) {
+	t.Parallel()
 	m := Model{
 		PriceInput: 1, PriceOutput: 2, PriceCacheRead: 0.1,
 		PriceTierInputTokens: 100,
@@ -58,12 +61,13 @@ func TestComputeCostInputTier(t *testing.T) {
 }
 
 func TestComputeCostBreakdownSplitsBuckets(t *testing.T) {
+	t.Parallel()
 	m := Model{PriceInput: 3, PriceOutput: 15, PriceCacheRead: 0.3, PriceCacheWrite: 0.6}
 	u := Usage{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000, CacheWriteTokens: 1_000_000}
 	in, cache, out := ComputeCostBreakdown(m, u)
 	for _, tc := range []struct {
 		got, want float64
-	}{ {in, 3}, {cache, 0.9}, {out, 15} } {
+	}{{in, 3}, {cache, 0.9}, {out, 15}} {
 		if math.Abs(tc.got-tc.want) > 1e-9 {
 			t.Fatalf("breakdown=%v,%v,%v", in, cache, out)
 		}
@@ -78,4 +82,3 @@ func TestComputeCostBreakdownSplitsBuckets(t *testing.T) {
 		t.Fatalf("add=%+v", added)
 	}
 }
-

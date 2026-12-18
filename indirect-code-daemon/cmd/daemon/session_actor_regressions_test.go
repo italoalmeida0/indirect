@@ -28,6 +28,8 @@ func makeTinyTestPNG(t *testing.T) []byte {
 }
 
 func TestSeededResendReloadsExactRowsAndHonorsAttachmentReplacement(t *testing.T) {
+	t.Parallel()
+
 	path := filepath.Join(t.TempDir(), "photo.png")
 	if err := os.WriteFile(path, []byte("image-bytes"), 0o600); err != nil {
 		t.Fatal(err)
@@ -59,6 +61,8 @@ func TestSeededResendReloadsExactRowsAndHonorsAttachmentReplacement(t *testing.T
 }
 
 func TestSeededAttachmentOnlyEditDoesNotReuseOldText(t *testing.T) {
+	t.Parallel()
+
 	path := filepath.Join(t.TempDir(), "notes.txt")
 	if err := os.WriteFile(path, []byte("attached text"), 0o600); err != nil {
 		t.Fatal(err)
@@ -81,6 +85,8 @@ func TestSeededAttachmentOnlyEditDoesNotReuseOldText(t *testing.T) {
 }
 
 func TestSeededResendCarriesSelectedImageIntoModelRow(t *testing.T) {
+	t.Parallel()
+
 	pngBytes := makeTinyTestPNG(t)
 	path := filepath.Join(t.TempDir(), "photo.png")
 	if err := os.WriteFile(path, pngBytes, 0o600); err != nil {
@@ -123,6 +129,8 @@ func TestSeededResendCarriesSelectedImageIntoModelRow(t *testing.T) {
 }
 
 func TestSeededResendClearsStaleCompactionAndAlwaysDirectives(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(6), TurnSeq: 3,
 		Options:  SessionOptions{Mode: "plan", Access: "full"},
 		LastDate: "2099-01-01", LastMode: "plan",
@@ -149,6 +157,8 @@ func TestSeededResendClearsStaleCompactionAndAlwaysDirectives(t *testing.T) {
 }
 
 func TestForkResendFirstAndToolEndedBoundaryPreservesJail(t *testing.T) {
+	t.Parallel()
+
 	msgs := darMsgs(4)
 	msgs = append(msgs[:2], append([]provider.Message{{Role: provider.RoleTool, TurnIndex: 1}}, msgs[2:]...)...)
 	a, st := darActor(t, &SessionRecord{ID: "sess1", Messages: msgs, TurnSeq: 2, Jailed: true})
@@ -173,6 +183,8 @@ func TestForkResendFirstAndToolEndedBoundaryPreservesJail(t *testing.T) {
 }
 
 func TestForkResendCleansPartialForkOnAttachmentFailure(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(4), TurnSeq: 2,
 		Attachments: []AttachmentRef{{ID: "missing", Name: "missing.txt", Mime: "text/plain", Path: filepath.Join(t.TempDir(), "missing")}}}
 	rec.Messages[2].Meta = attachmentMessageMeta("old", []string{"missing"}, rec.Attachments)
@@ -194,6 +206,7 @@ func TestForkResendCleansPartialForkOnAttachmentFailure(t *testing.T) {
 }
 
 func TestApprovalAlwaysAllowPersistsBeforeWake(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
 	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
@@ -226,6 +239,7 @@ func TestApprovalAlwaysAllowPersistsBeforeWake(t *testing.T) {
 }
 
 func TestStaleAlwaysAllowCannotGrantAccess(t *testing.T) {
+
 	a := reviewActor(t)
 	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
 	a.onApprovalResponse(approvalResponseMsg{ID: "expired", Approved: true, Always: true})
@@ -238,6 +252,7 @@ func TestStaleAlwaysAllowCannotGrantAccess(t *testing.T) {
 }
 
 func TestApprovalAlwaysAllowWriteFailureDenies(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
 	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
@@ -268,6 +283,8 @@ func TestApprovalAlwaysAllowWriteFailureDenies(t *testing.T) {
 }
 
 func TestSeededResendAndSummaryWireAccessAlignment(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{
 		ID:       "sess-align",
 		Messages: darMsgs(4),

@@ -12,6 +12,7 @@ import (
 )
 
 func TestParseUpstreamContextLimit(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		err  string
 		want int
@@ -64,6 +65,7 @@ func TestParseUpstreamContextLimit(t *testing.T) {
 }
 
 func TestParseUpstreamContextLimitRejectsBytePixelImageAndRateLimits(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		err          string
 		wantOverflow bool
@@ -164,6 +166,7 @@ func (c *deepseekCeilingClient) Stream(_ context.Context, req provider.Request) 
 // ("infinite:small:vision") while the concrete DeepSeek target enforces 131,072
 // tokens and the transcript has grown well past 131,072 tokens.
 func TestOverflowRecoverySkipsWarmForkAndLearnsRealModelCeiling(t *testing.T) {
+	t.Parallel()
 	client := &deepseekCeilingClient{ceilingToks: 32000}
 	ag := NewAgent(client, "infinite:small:vision", "You are an autonomous agent.", NewRegistry())
 	ag.PersistentTurns = true

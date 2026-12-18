@@ -9,6 +9,7 @@ import (
 )
 
 func TestLivenessChild(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("PROCESSUTIL_CHILD") == "1" {
 		if code := os.Getenv("PROCESSUTIL_EXIT"); code != "" {
 			n, _ := strconv.Atoi(code)

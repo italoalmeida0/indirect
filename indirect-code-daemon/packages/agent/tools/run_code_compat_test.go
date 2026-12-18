@@ -10,6 +10,8 @@ import (
 )
 
 func TestRunCodeNameAndPlanReadOnlyPTCEnforcement(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	helloPath := filepath.Join(ws, "hello.txt")
 	if err := os.WriteFile(helloPath, []byte("hello from plan mode\n"), 0o600); err != nil {
@@ -84,6 +86,7 @@ func TestRunCodeNameAndPlanReadOnlyPTCEnforcement(t *testing.T) {
 }
 
 func TestLegacyExecScriptAliasInPermissionRulesAndPolicy(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	codeArgs, _ := json.Marshal(map[string]any{"code": "import fs from 'node:fs'; console.log(fs.existsSync('.'));"})
 

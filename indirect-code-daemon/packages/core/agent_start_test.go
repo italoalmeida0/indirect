@@ -45,6 +45,7 @@ func (c *startFakeClient) Stream(ctx context.Context, req provider.Request) (<-c
 }
 
 func TestBeforeStartLifecycle(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(&startFakeClient{}, "model", "base", Registry{})
 	calls, turns := 0, 0
 	a.BeforeStart = func(ctx context.Context, system string) string {
@@ -96,6 +97,7 @@ func TestBeforeStartLifecycle(t *testing.T) {
 }
 
 func TestBeforeStartCancellationRetriesPreparation(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "model", "base", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.BeforeStart = func(context.Context, string) string { cancel(); return "modified" }

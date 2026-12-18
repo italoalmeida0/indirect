@@ -60,6 +60,7 @@ func (e *pluginsTestEnv) pullConfigItem(t *testing.T) map[string]any {
 }
 
 func TestSkillsRPCsValidateUpsertDeleteEnableAndDetail(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -105,9 +106,9 @@ export default {
 		wantSub string
 	}{
 		{
-			name: "spread-trap addon extending build",
-			stem: "my_addon",
-			source: `import build from "skill:build"; export default { ...build, name: "my_addon", description: "d", usable: "ask" };`,
+			name:    "spread-trap addon extending build",
+			stem:    "my_addon",
+			source:  `import build from "skill:build"; export default { ...build, name: "my_addon", description: "d", usable: "ask" };`,
 			wantSub: "base: false",
 		},
 		{
@@ -417,6 +418,7 @@ export default {
 }
 
 func TestPluginSkillsVisibilityBatchToggleUninstallAndWorkspaceBaseRejection(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -690,6 +692,7 @@ export default {
 }
 
 func TestSessionBaseSkillMutualExclusionImmutableModeAndTalkHomeCWD(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -910,6 +913,7 @@ disRefusedChecked:
 }
 
 func TestSkillsAuditRegressionsFindings4To7(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -1096,6 +1100,7 @@ export default {
 }
 
 func TestCreateSessionModeAndCwdInference(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 

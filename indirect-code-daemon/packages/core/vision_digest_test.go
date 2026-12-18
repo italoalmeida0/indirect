@@ -209,6 +209,7 @@ func singleMessageStream(model, text string, usage provider.Usage) <-chan provid
 }
 
 func TestHysteresisWireImageWindow6To3AndRereadCacheHit(t *testing.T) {
+	t.Parallel()
 	client := &scriptedVisionClient{}
 	reg := NewRegistry(fakeImageReadTool{})
 	ag := NewAgent(client, "claude-sonnet-4-6", "sys", reg)
@@ -356,6 +357,7 @@ func TestVisionDigestDeterministicFallbackAndWarmPrefix400FallbackToSummarizer(t
 }
 
 func TestReactiveVisionSheddingAndFiniteOverflowTermination(t *testing.T) {
+	t.Parallel()
 	mkImages := func(n int) []provider.Message {
 		var msgs []provider.Message
 		for i := 1; i <= n; i++ {
@@ -468,6 +470,7 @@ func TestReactiveVisionSheddingAndFiniteOverflowTermination(t *testing.T) {
 }
 
 func TestCancelledVisionTranscriptionNeverPoisonsDigestsOrEvictsImages(t *testing.T) {
+	t.Parallel()
 	var seeded []provider.Message
 	var imgKeys []string
 	for i := 1; i <= 7; i++ {
@@ -582,6 +585,7 @@ func TestCancelledVisionTranscriptionNeverPoisonsDigestsOrEvictsImages(t *testin
 }
 
 func TestOpaque400InvalidRequestShedsImagesBoundedAndRecovers(t *testing.T) {
+	t.Parallel()
 	const opaqueErr = `anthropic: http 400: {"type":"error","error":{"type":"invalid_request_error","message":"The provider rejected this request (type: invalid_request_error)."}}`
 
 	mkImages := func(n int) []provider.Message {
@@ -700,6 +704,7 @@ func TestOpaque400InvalidRequestShedsImagesBoundedAndRecovers(t *testing.T) {
 }
 
 func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
+	t.Parallel()
 	seedImages := func() []provider.Message {
 		var seeded []provider.Message
 		for i := 1; i <= 3; i++ {
@@ -906,6 +911,7 @@ func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
 }
 
 func TestBuildDeterministicImageDigestNeverScrapesReasoningOrUnrelatedTurns(t *testing.T) {
+	t.Parallel()
 	cardImg := provider.ImageBlock{
 		MimeType:   "image/png",
 		Data:       []byte("card-png-bytes"),
@@ -1007,6 +1013,7 @@ func TestBuildDeterministicImageDigestNeverScrapesReasoningOrUnrelatedTurns(t *t
 }
 
 func TestDefaultWireImageHysteresis16To10(t *testing.T) {
+	t.Parallel()
 	if DefaultMaxWireImages != 16 || DefaultKeepWireImages != 10 || DefaultMaxWireImageBytes != 24<<20 {
 		t.Fatalf("unexpected default wire image limits: max=%d keep=%d bytes=%d",
 			DefaultMaxWireImages, DefaultKeepWireImages, DefaultMaxWireImageBytes)
@@ -1065,6 +1072,7 @@ func TestDefaultWireImageHysteresis16To10(t *testing.T) {
 }
 
 func TestVisionDigestPreservesUpToMaxImageDigestCharsAndTruncatesCleanly(t *testing.T) {
+	t.Parallel()
 	if MaxImageDigestChars != 2400 {
 		t.Fatalf("MaxImageDigestChars = %d, want 2400", MaxImageDigestChars)
 	}

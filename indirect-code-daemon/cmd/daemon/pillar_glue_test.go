@@ -41,6 +41,7 @@ func (c *captureTitleClient) Stream(_ context.Context, req provider.Request) (<-
 }
 
 func TestAutoTitleSetsNoCache(t *testing.T) {
+	t.Parallel()
 	client := &captureTitleClient{}
 	title := autoTitleForModel(context.Background(), "Please fix the login bug", client, provider.Model{ID: "claude-sonnet-4-6", MaxOutput: 4096}, "claude-sonnet-4-6", "sess_1")
 	if title != "Fix Login Bug" {
@@ -52,6 +53,7 @@ func TestAutoTitleSetsNoCache(t *testing.T) {
 }
 
 func TestTurnBridgePathRulesNestedAgentsAndFileTrackerGlue(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	globalRoot := t.TempDir()
 
@@ -180,6 +182,7 @@ func TestTurnBridgePathRulesNestedAgentsAndFileTrackerGlue(t *testing.T) {
 }
 
 func TestSwarmWorkerIdentityLivesInSystemDynamicNotStatic(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	coord := &turnBridge{sessionCWD: ws, snap: workerSnapshot{options: SessionOptions{Mode: "agentic"}}}
 	worker := &turnBridge{
@@ -202,6 +205,7 @@ func TestSwarmWorkerIdentityLivesInSystemDynamicNotStatic(t *testing.T) {
 }
 
 func TestIsPlanModeSnapshotSwitchesCleanlyWithSkills(t *testing.T) {
+	t.Parallel()
 	snapPlan := workerSnapshot{
 		options: SessionOptions{Mode: "agentic"},
 		skills:  map[string]skills.SessionSkill{"plan": {Active: true, Priority: 1}},

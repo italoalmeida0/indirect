@@ -567,6 +567,7 @@ func TestOneYearOpenSessionScaleAndLatency(t *testing.T) {
 }
 
 func TestBM25FWSSearchColdAgenticDiacriticsAndCancel(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	st := newDiskStore(h.dir)
 	oldTs := time.Now().Add(-20 * 24 * time.Hour).Unix()
@@ -721,6 +722,7 @@ func TestBM25FWSSearchColdAgenticDiacriticsAndCancel(t *testing.T) {
 }
 
 func TestPurgeAndDebugMemoryBounds(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	st := newDiskStore(h.dir)
 
@@ -892,6 +894,7 @@ func TestPurgeAndDebugMemoryBounds(t *testing.T) {
 }
 
 func TestConcurrentPurgeVsSearchBackfillAndWSSearchNeverResurrects(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	st := newDiskStore(h.dir)
 	eng := h.sup.searchRef()
@@ -1005,6 +1008,7 @@ func TestConcurrentPurgeVsSearchBackfillAndWSSearchNeverResurrects(t *testing.T)
 }
 
 func TestEditMidTurnSteeredMessagePreservesBM25MsgIdx(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	st := newDiskStore(h.dir)
 	sid := "sess_edit_steered_bm25"

@@ -36,6 +36,7 @@ func (s *scriptedClient) Stream(ctx context.Context, req provider.Request) (<-ch
 }
 
 func TestNoCompletionToolNoNudge(t *testing.T) {
+	t.Parallel()
 	// In talk mode or when no completion tool is registered, text ends turn immediately.
 	client := &scriptedClient{
 		responses: [][]provider.Event{
@@ -67,6 +68,7 @@ func TestNoCompletionToolNoNudge(t *testing.T) {
 }
 
 func TestMaxCompletionNudgesCap(t *testing.T) {
+	t.Parallel()
 	// Model returns text 4 times without ever calling tool.
 	// Cap is maxCompletionNudges (3), so after 3 nudges (total 4 model calls), it terminates.
 	makeMsg := func(txt string) []provider.Event {

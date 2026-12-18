@@ -20,6 +20,7 @@ func mustJSONContext(t *testing.T, msgs []provider.Message) string {
 }
 
 func TestViewLatchPreservesBytesAcrossQuietTurnsAndToolSteps(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "claude-sonnet-4-6", "system prompt", nil)
 
 	// Turn 1 includes a large (>ToolOutputMaxChars) tool output.
@@ -63,6 +64,7 @@ func TestViewLatchPreservesBytesAcrossQuietTurnsAndToolSteps(t *testing.T) {
 }
 
 func TestViewLatchMonotonicWatermarkAdvancesOnlyAtCompaction(t *testing.T) {
+	t.Parallel()
 	client := &scriptableFakeClient{summaries: []string{"folded era one"}}
 	a := NewAgent(client, "m", "", nil)
 
@@ -134,6 +136,7 @@ func TestViewLatchMonotonicWatermarkAdvancesOnlyAtCompaction(t *testing.T) {
 }
 
 func TestContextSnapshotMeasuresPostLatchPostFilterPostSkillPrefix(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "m", "sys", nil)
 
 	heavy := strings.Repeat("X", 24000)

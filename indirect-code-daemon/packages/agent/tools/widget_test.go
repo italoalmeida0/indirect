@@ -65,6 +65,8 @@ func runSet(t *testing.T, tool *WidgetSetTool, args map[string]any) core.ToolRes
 }
 
 func TestWidgetSetStoresSourceAndLints(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	tool := &WidgetSetTool{Store: store, Lint: lintOK, AllowSrcFile: true}
 	res := runSet(t, tool, map[string]any{
@@ -92,6 +94,8 @@ func TestWidgetSetStoresSourceAndLints(t *testing.T) {
 }
 
 func TestWidgetSetRejectsBadID(t *testing.T) {
+	t.Parallel()
+
 	tool := &WidgetSetTool{Store: newFakeWidgetStore(), Lint: lintOK}
 	for _, id := range []string{"", "with space", "slash/evil", strings.Repeat("x", 65)} {
 		if _, err := tool.Execute(context.Background(), json.RawMessage(`{"id":"`+id+`","content":"x"}`), nil); err == nil {
@@ -101,6 +105,8 @@ func TestWidgetSetRejectsBadID(t *testing.T) {
 }
 
 func TestWidgetSetRequiresContentXorSrcFile(t *testing.T) {
+	t.Parallel()
+
 	tool := &WidgetSetTool{Store: newFakeWidgetStore(), Lint: lintOK, AllowSrcFile: true, Sandbox: &Sandbox{}, CWD: t.TempDir()}
 	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"id":"w"}`), nil); err == nil {
 		t.Fatal("empty content should fail")
@@ -111,6 +117,8 @@ func TestWidgetSetRequiresContentXorSrcFile(t *testing.T) {
 }
 
 func TestWidgetSetSrcFileRejectedInTalk(t *testing.T) {
+	t.Parallel()
+
 	tool := &WidgetSetTool{Store: newFakeWidgetStore(), Lint: lintOK, AllowSrcFile: false, Sandbox: &Sandbox{}, CWD: t.TempDir()}
 	_, err := tool.Execute(context.Background(), json.RawMessage(`{"id":"w","src_file":"a.tsx"}`), nil)
 	if err == nil || !strings.Contains(err.Error(), "src_file") {
@@ -119,6 +127,8 @@ func TestWidgetSetSrcFileRejectedInTalk(t *testing.T) {
 }
 
 func TestWidgetSetStripsPastedFence(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	tool := &WidgetSetTool{Store: store, Lint: lintOK}
 	runSet(t, tool, map[string]any{
@@ -135,6 +145,7 @@ func TestWidgetSetStripsPastedFence(t *testing.T) {
 }
 
 func TestWidgetSetAgenticDescriptionOmitsWidgetEdit(t *testing.T) {
+	t.Parallel()
 	agentic := &WidgetSetTool{AllowSrcFile: true}
 	if strings.Contains(agentic.Description(), "widget_edit") {
 		t.Fatalf("agentic widget_set description must not suggest denied widget_edit: %q", agentic.Description())
@@ -146,6 +157,8 @@ func TestWidgetSetAgenticDescriptionOmitsWidgetEdit(t *testing.T) {
 }
 
 func TestWidgetSetLintsBeforeStoring(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	tool := &WidgetSetTool{Store: store, Lint: lintFail}
 	res := runSet(t, tool, map[string]any{"id": "w", "content": "export default function App() { return null; }"})
@@ -165,6 +178,8 @@ func TestWidgetSetLintsBeforeStoring(t *testing.T) {
 }
 
 func TestWidgetSetDelete(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	tool := &WidgetSetTool{Store: store, Lint: lintOK}
 	runSet(t, tool, map[string]any{"id": "w", "content": "x"})
@@ -178,6 +193,8 @@ func TestWidgetSetDelete(t *testing.T) {
 }
 
 func TestWidgetListRendersTree(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	set := &WidgetSetTool{Store: store, Lint: lintOK}
 	runSet(t, set, map[string]any{"id": "beta", "content": "export default function App() { return null; }"})
@@ -196,6 +213,8 @@ func TestWidgetListRendersTree(t *testing.T) {
 }
 
 func TestWidgetReadPagination(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	var sb strings.Builder
 	for i := 1; i <= 5; i++ {
@@ -234,6 +253,8 @@ func TestWidgetReadPagination(t *testing.T) {
 }
 
 func TestWidgetEditReplacesAndReportsDiff(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	store.SetWidget(WidgetFile{ID: "w", Source: "const a = 1;\nconst b = 2;\n"})
 	tool := &WidgetEditTool{Store: store}
@@ -257,6 +278,8 @@ func TestWidgetEditReplacesAndReportsDiff(t *testing.T) {
 }
 
 func TestWidgetLintToolUsesStore(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	store.SetWidget(WidgetFile{ID: "w", Source: "export default function App() { return null; }"})
 	ok, err := (&WidgetLintTool{Store: store, Lint: lintOK}).Execute(context.Background(), json.RawMessage(`{"id":"w","test":"import \"widget\";"}`), nil)
@@ -273,6 +296,8 @@ func TestWidgetLintToolUsesStore(t *testing.T) {
 }
 
 func TestWidgetLintSkippedWithoutGateway(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	store.SetWidget(WidgetFile{ID: "w", Source: "x"})
 	res, err := (&WidgetLintTool{Store: store}).Execute(context.Background(), json.RawMessage(`{"id":"w"}`), nil)
@@ -310,6 +335,7 @@ func attrMap(res core.ToolResult) map[string]string {
 }
 
 func TestRenderWidgetLintTextIncludes3DNotes(t *testing.T) {
+	t.Parallel()
 	res := WidgetLintResult{
 		OK:         true,
 		DurationMs: 12,
@@ -328,6 +354,8 @@ func TestRenderWidgetLintTextIncludes3DNotes(t *testing.T) {
 }
 
 func TestWidgetSetAndLintAcceptObjectOrStringState(t *testing.T) {
+	t.Parallel()
+
 	store := newFakeWidgetStore()
 	var gotStates []string
 	captureLint := func(_ context.Context, _, _, _, state string) (WidgetLintResult, error) {

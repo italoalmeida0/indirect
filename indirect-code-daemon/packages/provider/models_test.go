@@ -6,6 +6,7 @@ import (
 )
 
 func TestModelSupportsVision(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		modalities    []string
@@ -69,6 +70,7 @@ func TestModelSupportsVision(t *testing.T) {
 }
 
 func TestModelInputModalitiesJSONRoundTrip(t *testing.T) {
+	t.Parallel()
 	raw := `{"provider":"anthropic","id":"claude-sonnet","input_modalities":["text","image"]}`
 	var m Model
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {

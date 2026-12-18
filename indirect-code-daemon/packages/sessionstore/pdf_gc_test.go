@@ -11,6 +11,7 @@ import (
 )
 
 func TestSweepPDFCacheAgeLRUActiveGraceAndOrphanTmp(t *testing.T) {
+	t.Parallel()
 	rootDir := t.TempDir()
 	slotDir := filepath.Join(rootDir, "slots", "a")
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
@@ -150,6 +151,7 @@ func TestSweepPDFCacheAgeLRUActiveGraceAndOrphanTmp(t *testing.T) {
 }
 
 func TestSweepPDFCacheSkipsSymlinks(t *testing.T) {
+	t.Parallel()
 	rootDir := t.TempDir()
 	outside := t.TempDir()
 	now := time.Now().Add(45 * 24 * time.Hour)

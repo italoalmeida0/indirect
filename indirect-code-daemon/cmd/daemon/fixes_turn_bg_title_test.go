@@ -12,6 +12,7 @@ import (
 
 // BUG-01: browseFolders with non-existent directory returns empty entries and nil error
 func TestBrowseFoldersNonExistent(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	nonExistent := filepath.Join(tempDir, "brand-new-project-dir")
 
@@ -43,6 +44,8 @@ func TestBrowseFoldersNonExistent(t *testing.T) {
 
 // BUG-06: onBgTaskRegister preserves StartedAt and emits it in bg_task_registered
 func TestBgTaskRegisterPreservesStartedAt(t *testing.T) {
+	t.Parallel()
+
 	a, _ := darActor(t, &SessionRecord{ID: "sess-bg-start", CWD: t.TempDir()})
 
 	var emitted []map[string]any
@@ -86,6 +89,7 @@ func TestBgTaskRegisterPreservesStartedAt(t *testing.T) {
 
 // BUG-12: builtin_skills/build.js does not instruct to use widget_set
 func TestBuildSkillPromptNoWidgetSet(t *testing.T) {
+	t.Parallel()
 	code, err := os.ReadFile("builtin_skills/build.js")
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +101,8 @@ func TestBuildSkillPromptNoWidgetSet(t *testing.T) {
 
 // BUG-14: isTitleRefusal catches refusal messages and fallback uses user prompt
 func TestTitleRefusalFilter(t *testing.T) {
+	t.Parallel()
+
 	refusals := []string{
 		"I can't invoke the todo or finish_entire_request tools in this mode",
 		"I cannot invoke tools directly",

@@ -152,20 +152,44 @@ func assertNoSplitToolPairs(t *testing.T, label string, msgs []provider.Message)
 }
 
 func TestLongThinkingNudgeDefaults(t *testing.T) {
-	if DefaultLongThinkingNudgeAfter != 4*time.Minute {
-		t.Fatalf("DefaultLongThinkingNudgeAfter = %v, want 4m0s", DefaultLongThinkingNudgeAfter)
+	t.Parallel()
+	if DefaultLongThinkingNudgeAfter != 2*time.Minute {
+		t.Fatalf("DefaultLongThinkingNudgeAfter = %v, want 2m0s", DefaultLongThinkingNudgeAfter)
+	}
+	if DefaultCumulativeThinkingNudgeAfter != 5*time.Minute {
+		t.Fatalf("DefaultCumulativeThinkingNudgeAfter = %v, want 5m0s", DefaultCumulativeThinkingNudgeAfter)
 	}
 	wantText := "<system-reminder>\nMinimize thinking tokens. Reason only as much as necessary. Do not loop, re-evaluate correct ideas, or generate long theoretical discussions. Prefer action and verification over endless deliberation. Be concise in both thinking and final response.\n</system-reminder>"
 	if LongThinkingNudgeText != wantText {
 		t.Fatalf("LongThinkingNudgeText mismatch:\ngot:  %q\nwant: %q", LongThinkingNudgeText, wantText)
 	}
+	wantCumText := "<system-reminder>\nMinimize thinking tokens. You have accumulated substantial thinking time in this turn. Reason only as much as necessary — do not re-plan settled work or over-deliberate trivial commands. Prefer decisive action, writing deliverables, and concrete verification.\n</system-reminder>"
+	if CumulativeThinkingNudgeText != wantCumText {
+		t.Fatalf("CumulativeThinkingNudgeText mismatch:\ngot:  %q\nwant: %q", CumulativeThinkingNudgeText, wantCumText)
+	}
 	a := NewAgent(nil, "m", "sys", Registry{})
-	if got := a.longThinkingThreshold(); got != 4*time.Minute {
-		t.Fatalf("zero LongThinkingNudgeAfter resolved to %v, want 4m0s", got)
+	if got := a.longThinkingThreshold(); got != 2*time.Minute {
+		t.Fatalf("zero LongThinkingNudgeAfter resolved to %v, want 2m0s", got)
+	}
+	if got := a.cumulativeThinkingThreshold(); got != 5*time.Minute {
+		t.Fatalf("zero CumulativeThinkingNudgeAfter resolved to %v, want 5m0s", got)
+	}
+	a.LongThinkingNudgeAfter = 90 * time.Second
+	a.CumulativeThinkingNudgeAfter = 3 * time.Minute
+	if got := a.longThinkingThreshold(); got != 90*time.Second {
+		t.Fatalf("custom LongThinkingNudgeAfter resolved to %v, want 1m30s", got)
+	}
+	if got := a.cumulativeThinkingThreshold(); got != 3*time.Minute {
+		t.Fatalf("custom CumulativeThinkingNudgeAfter resolved to %v, want 3m0s", got)
+	}
+	a.CumulativeThinkingNudgeAfter = -1
+	if got := a.cumulativeThinkingThreshold(); got >= 0 {
+		t.Fatalf("negative CumulativeThinkingNudgeAfter resolved to %v, want < 0", got)
 	}
 }
 
 func TestLongThinkingNudgeToolLoop(t *testing.T) {
+	t.Parallel()
 	client := &thinkingStubClient{
 		steps: []thinkingScriptStep{
 			// Step 1: slow thinking (>= 35ms) -> tool call c1
@@ -277,6 +301,7 @@ func TestLongThinkingNudgeToolLoop(t *testing.T) {
 }
 
 func TestLongThinkingNudgeNotTriggeredWhenFast(t *testing.T) {
+	t.Parallel()
 	client := &thinkingStubClient{
 		steps: []thinkingScriptStep{
 			{
@@ -342,6 +367,7 @@ func TestLongThinkingNudgeIgnoresNonThinkingDelay(t *testing.T) {
 }
 
 func TestLongThinkingNudgeDisabledWhenNegative(t *testing.T) {
+	t.Parallel()
 	client := &thinkingStubClient{
 		steps: []thinkingScriptStep{
 			{
@@ -370,6 +396,7 @@ func TestLongThinkingNudgeDisabledWhenNegative(t *testing.T) {
 }
 
 func TestLongThinkingNudgePersistentTurnsNoSplitPairs(t *testing.T) {
+	t.Parallel()
 	// PersistentTurns commits one RoleTool row per executed tool call. With
 	// multiple parallel tool calls, the thinking nudge must appear AFTER ALL
 	// committed RoleTool rows so no tool_use -> tool_result pair is ever split.
@@ -419,6 +446,7 @@ func TestLongThinkingNudgePersistentTurnsNoSplitPairs(t *testing.T) {
 }
 
 func TestLongThinkingNudgeOnEmptyStopContinue(t *testing.T) {
+	t.Parallel()
 	// If a model thinks past the threshold and hits a thinking-only early stop,
 	// the loop continues via ContinueNudgeText and must also carry LongThinkingNudgeText.
 	client := &thinkingStubClient{
@@ -459,6 +487,7 @@ func TestLongThinkingNudgeOnEmptyStopContinue(t *testing.T) {
 }
 
 func TestLongThinkingNudgeNotDanglingOnCleanTurnEnd(t *testing.T) {
+	t.Parallel()
 	// When a slow-thinking step cleanly finishes the turn (no tools, real text),
 	// the loop must NOT append an orphaned RoleUser message at the end of the turn.
 	client := &thinkingStubClient{
@@ -487,6 +516,7 @@ func TestLongThinkingNudgeNotDanglingOnCleanTurnEnd(t *testing.T) {
 }
 
 func TestLongThinkingNudgeContextAndUIContract(t *testing.T) {
+	t.Parallel()
 	// Verify two critical invariants simultaneously:
 	// 1) Provider wire contract: the nudge survives BuildContext() AND serializes
 	//    into an Anthropic wire request AFTER tool_result without splitting pairs.

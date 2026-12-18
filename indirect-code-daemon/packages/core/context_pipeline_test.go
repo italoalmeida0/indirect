@@ -30,6 +30,7 @@ func testToolTurn(id string) (provider.Message, provider.Message) {
 }
 
 func TestBuildContextKeepsTranscriptUntouched(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "m", "", nil)
 	call, res := testToolTurn("c1")
 	a.messages = []provider.Message{
@@ -49,6 +50,7 @@ func TestBuildContextKeepsTranscriptUntouched(t *testing.T) {
 }
 
 func TestBuildContextFiltersHidden(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "m", "", nil)
 	hidden := testMsg(provider.RoleUser, "internal status")
 	hidden.Meta = map[string]string{MetaHidden: "true"}
@@ -63,6 +65,7 @@ func TestBuildContextFiltersHidden(t *testing.T) {
 }
 
 func TestSnapCutToUserBoundary(t *testing.T) {
+	t.Parallel()
 	call, res := testToolTurn("c9")
 	msgs := []provider.Message{
 		testMsg(provider.RoleUser, "old"),
@@ -81,6 +84,7 @@ func TestSnapCutToUserBoundary(t *testing.T) {
 }
 
 func TestCompactionCheckpointIsAppendOnly(t *testing.T) {
+	t.Parallel()
 	var msgs []provider.Message
 	for i := 0; i < 5; i++ {
 		msgs = append(msgs, testMsg(provider.RoleUser, "old"))

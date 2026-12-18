@@ -8,6 +8,8 @@ import (
 )
 
 func TestQuestionReturnsOrderedLabelsAndDefaultCustomAnswer(t *testing.T) {
+	t.Parallel()
+
 	want := [][]string{{"First (Recommended)"}, {"A", "B", "My preference"}, {"Free text"}}
 	tool := &QuestionTool{Ask: func(_ context.Context, req QuestionRequest) ([][]string, error) {
 		if req.Questions[0].Multiple || !req.Questions[1].Multiple {
@@ -28,6 +30,8 @@ func TestQuestionReturnsOrderedLabelsAndDefaultCustomAnswer(t *testing.T) {
 }
 
 func TestQuestionRejectsInvalidRequestsAndAnswers(t *testing.T) {
+	t.Parallel()
+
 	called := false
 	tool := &QuestionTool{Ask: func(context.Context, QuestionRequest) ([][]string, error) { called = true; return nil, nil }}
 	for _, raw := range []string{`{}`, `{"questions":[]}`, `{"questions":[{"header":"Q","question":"Q?","options":[{"label":"Same"},{"label":"same"}]}]}`} {

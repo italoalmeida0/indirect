@@ -36,6 +36,7 @@ func makeLargeTestImage(name string, rawBytes int) provider.ImageBlock {
 // MaxTokens headroom (clamped to Agent.MaxTokens if smaller), and runs 1
 // concise retry on StopLength before falling back mechanically.
 func TestTier2RollupNeverWarmForksRetriesConciselyAndUsesHighEffortHeadroom(t *testing.T) {
+	t.Parallel()
 	var (
 		mu             sync.Mutex
 		warmReqs       []provider.Request
@@ -170,6 +171,7 @@ func TestTier2RollupNeverWarmForksRetriesConciselyAndUsesHighEffortHeadroom(t *t
 // Fix #2a: Warm-fork preserves 4..6 live wire images byte-identically without
 // mid-prefix eviction down to KeepWireImages=3 (which previously busted 78% of KV cache).
 func TestWarmForkPreservesFourToSixLiveImagesByteIdentically(t *testing.T) {
+	t.Parallel()
 	rec := &recordingWarmClient{
 		forkReplies: []string{"## Goal\n- Compacted without busting 5-image KV cache."},
 	}
@@ -225,6 +227,7 @@ func TestWarmForkPreservesFourToSixLiveImagesByteIdentically(t *testing.T) {
 // Fix #2b: Warm-fork latches *skipWarmFork = true on HTTP 504, timeout/deadline,
 // and errSummarizerToolCall so subsequent chunks/spans go straight to standalone.
 func TestWarmForkLatchesSkipOn504TimeoutAndToolCall(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		warmErr      error
@@ -368,6 +371,7 @@ func (c *slowHeartbeatTestClient) Stream(ctx context.Context, req provider.Reque
 // cleanly (valid on reload, zero double-counted usage, and resumed immutably!).
 // Also verifies bulk multi-span (>=3 spans) compaction routes to fast standalone.
 func TestIncrementalCommitPreservesCompletedSpansAndDigestsOnCancel(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -517,6 +521,7 @@ func TestIncrementalCommitPreservesCompletedSpansAndDigestsOnCancel(t *testing.T
 // Span 1, Span 2 MUST still send the exact frozen pre-compaction prefix (including
 // all 4 live screenshots) so Span 2 hits Span 1's KV cache instead of busting it!
 func TestTwoSpanWarmForkIncrementalCommitKeepsFrozenPrefixIdentical(t *testing.T) {
+	t.Parallel()
 	rec := &recordingWarmClient{
 		forkReplies: []string{
 			"## Goal\n- Span 1 summary.",
@@ -581,6 +586,7 @@ func TestTwoSpanWarmForkIncrementalCommitKeepsFrozenPrefixIdentical(t *testing.T
 // so a burst of 6–10 screenshots dehydrates older images first, reclaiming tokens
 // before autoCompact evaluates ShouldCompactAt!
 func TestRunLoopPreparesWireImagesBeforeAutoCompact(t *testing.T) {
+	t.Parallel()
 	client := &scriptedVisionClient{}
 	reg := NewRegistry(fakeImageReadTool{})
 	a := NewAgent(client, "deepseek-flash", "sys", reg)
@@ -652,6 +658,7 @@ func TestRunLoopPreparesWireImagesBeforeAutoCompact(t *testing.T) {
 // Fix #4: FindCutPointMsgs and sliceFoldSpansWithState project already-evicted
 // images to their compact digest tokens instead of counting phantom raw image bytes.
 func TestFindCutPointAndSliceFoldSpansUseEvictedImageDigests(t *testing.T) {
+	t.Parallel()
 	var msgs []provider.Message
 	evicted := make(map[string]bool)
 	digests := make(map[string]string)
@@ -713,6 +720,7 @@ func TestFindCutPointAndSliceFoldSpansUseEvictedImageDigests(t *testing.T) {
 }
 
 func TestStandaloneSummarizerReasoningHighWhenEnabledAndOffWhenDisabled(t *testing.T) {
+	t.Parallel()
 	modelMeta := provider.Model{
 		ID:                "deepseek-flash",
 		Reasoning:         true,

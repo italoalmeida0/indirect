@@ -12,6 +12,7 @@ import (
 )
 
 func TestEffectiveRootSessionIDForSubagentsAndSwarmWorkers(t *testing.T) {
+	t.Parallel()
 	// 1. Regular root session uses its own actorID.
 	if got := effectiveRootSessionID(workerSnapshot{}, "sess_main_1"); got != "sess_main_1" {
 		t.Fatalf("main session CacheKey = %q, want sess_main_1", got)
@@ -41,6 +42,7 @@ func TestEffectiveRootSessionIDForSubagentsAndSwarmWorkers(t *testing.T) {
 }
 
 func TestInvokeSubagentForkClonesHistoryAndClosesInFlightToolCall(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 
@@ -160,6 +162,7 @@ func TestInvokeSubagentForkClonesHistoryAndClosesInFlightToolCall(t *testing.T) 
 }
 
 func TestInvokeSubagentToolSchemaAndForkValidation(t *testing.T) {
+	t.Parallel()
 	tool := &tools.InvokeSubagentTool{Host: &stubSubagentHost{}, SessionID: "sess_p"}
 	if !strings.Contains(string(tool.Schema()), `"fork"`) {
 		t.Fatalf("expected invoke_subagent schema to expose fork property")

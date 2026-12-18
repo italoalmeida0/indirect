@@ -15,6 +15,7 @@ type testEnterAwaitMsg struct {
 }
 
 func TestApprovalTimeoutCancelsTurn(t *testing.T) {
+	t.Parallel()
 	rec := newTestRecord("s4")
 	dir := t.TempDir()
 	store := newDiskStore(dir)
@@ -93,4 +94,3 @@ func TestApprovalTimeoutCancelsTurn(t *testing.T) {
 type testHookMsg struct {
 	fn func()
 }
-

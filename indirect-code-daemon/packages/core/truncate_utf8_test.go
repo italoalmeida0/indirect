@@ -9,10 +9,11 @@ import (
 // Byte cuts split multibyte runes and inject invalid UTF-8 into prompts and
 // persisted text. Every truncation helper must cut on a rune boundary.
 func TestTruncateRunesKeepsValidUTF8(t *testing.T) {
+	t.Parallel()
 	cases := []string{
-		strings.Repeat("ã", 10),   // 2-byte runes
+		strings.Repeat("ã", 10),  // 2-byte runes
 		strings.Repeat("项目", 20), // 3-byte runes
-		strings.Repeat("🙂", 10),   // 4-byte runes
+		strings.Repeat("🙂", 10),  // 4-byte runes
 		"mixed 中文 text with emoji 🙂 and accents ãõ",
 	}
 	for _, s := range cases {
@@ -32,6 +33,7 @@ func TestTruncateRunesKeepsValidUTF8(t *testing.T) {
 }
 
 func TestTruncateForSummaryKeepsValidUTF8(t *testing.T) {
+	t.Parallel()
 	s := strings.Repeat("ã", 10)
 	out := truncateForSummary(s, 5)
 	if !utf8.ValidString(out) {
@@ -47,6 +49,7 @@ func TestTruncateForSummaryKeepsValidUTF8(t *testing.T) {
 }
 
 func TestTruncateRunesSnapsToCleanWordAndLineBoundaries(t *testing.T) {
+	t.Parallel()
 	if got := truncateRunes("hello world", 0); got != "" {
 		t.Fatalf("limit 0: got %q, want empty", got)
 	}

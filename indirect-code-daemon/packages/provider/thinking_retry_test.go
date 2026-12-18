@@ -12,6 +12,7 @@ import (
 )
 
 func TestAnthropicInterleavedThinkingSignatureCaptureAndReplay(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -142,6 +143,7 @@ func TestAnthropicInterleavedThinkingSignatureCaptureAndReplay(t *testing.T) {
 }
 
 func TestAnthropicUnsignedThinkingReplayOnlyForSupportedModels(t *testing.T) {
+	t.Parallel()
 	msgWithUnsigned := []Message{
 		{Role: RoleUser, Content: []Content{TextBlock{Text: "check"}}},
 		{Role: RoleAssistant, Content: []Content{
@@ -185,6 +187,7 @@ func TestAnthropicUnsignedThinkingReplayOnlyForSupportedModels(t *testing.T) {
 }
 
 func TestAnthropicAdaptiveEffortWithoutConflictingBudgetTokens(t *testing.T) {
+	t.Parallel()
 	adaptiveModel := Model{
 		ID:            "claude-sonnet-4-6",
 		Reasoning:     true,
@@ -236,6 +239,7 @@ func TestAnthropicAdaptiveEffortWithoutConflictingBudgetTokens(t *testing.T) {
 }
 
 func TestAnthropicNoCacheCacheKeyAndSystemDynamic(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("k", "http://gw/anthropic/v1", Model{ID: "claude-sonnet-4-6", ContextWindow: 200000, MaxOutput: 8192}).(*anthropicClient)
 	baseMsgs := []Message{
 		{
@@ -315,6 +319,7 @@ func TestAnthropicNoCacheCacheKeyAndSystemDynamic(t *testing.T) {
 }
 
 func TestAnthropicStripsImagesFromIsErrorToolResults(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("k", "http://gw/anthropic/v1", Model{ID: "claude-sonnet-4-6", ContextWindow: 200000, MaxOutput: 8192}).(*anthropicClient)
 	wire, body, err := c.BuildWireRequest(Request{
 		Model: "claude-sonnet-4-6",

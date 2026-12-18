@@ -15,6 +15,7 @@ import (
 // Builtin skills live ONLY in the binary: builtin_skills/*.js is embedded
 // and parsed from RAM, never written to the machine's skills directory.
 func TestBuiltinSkillsParseFromBinary(t *testing.T) {
+	t.Parallel()
 	entries, err := fs.ReadDir(builtinSkillsFS, "builtin_skills")
 	if err != nil {
 		t.Fatal(err)
@@ -222,13 +223,8 @@ func containsStr(list []string, target string) bool {
 // Agentic modes discover generative_ui_agentic while hiding all subskills
 // until generative_ui_agentic activates (and Plan/Learning stay read-only).
 func TestBuiltinGenUISubskillGatingEndToEnd(t *testing.T) {
-	builtins, errs := builtinSkills()
-	if len(errs) > 0 {
-		t.Fatalf("builtin parse errors: %v", errs)
-	}
-	prev := skillRegistry()
-	defer swapSkillRegistry(prev)
-	swapSkillRegistry(&skillStore{list: builtins})
+	t.Parallel()
+	useBuiltinSkillRegistry(t)
 
 	// Talk: talk active -> genui_games + all shared subskills unlocked immediately.
 	sharedSubskills := []string{
@@ -307,6 +303,7 @@ func TestBuiltinGenUISubskillGatingEndToEnd(t *testing.T) {
 // is ignored entirely — builtins cannot be overridden from the skills
 // directory. Distinct names merge.
 func TestSkillStoreBuiltinsShadowDisk(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "skills"), 0o755); err != nil {
 		t.Fatal(err)
@@ -364,6 +361,7 @@ func TestSkillStoreBuiltinsShadowDisk(t *testing.T) {
 // Disk skills compose ON TOP of builtins: a disk file imports an embedded
 // module by its stem, even though the builtin name stays reserved.
 func TestSkillStoreDiskSkillImportsBuiltin(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "skills"), 0o755); err != nil {
 		t.Fatal(err)
@@ -401,6 +399,7 @@ export default {
 // The embedded set must parse with the same module loader as disk skills
 // (a syntax change in packages/skills breaks the builtins loudly).
 func TestBuiltinSkillsFollowDiskParser(t *testing.T) {
+	t.Parallel()
 	list, errs := builtinSkills()
 	if len(errs) > 0 {
 		t.Fatalf("builtin parse errors: %v", errs)
@@ -418,6 +417,7 @@ func TestBuiltinSkillsFollowDiskParser(t *testing.T) {
 // Verifies Pillar 4 execution-discipline, run_code PTC guidance, staged
 // swarm spawning, anti-polling, and non-paralyzing plan/completion contracts.
 func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
+	t.Parallel()
 	list, errs := builtinSkills()
 	if len(errs) > 0 {
 		t.Fatalf("builtin parse errors: %v", errs)
@@ -448,6 +448,7 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 		"run_code",
 		"readonly: true",
 		"tools.read",
+		"plain string",
 		"symbols: true",
 		"verification snippet",
 	} {
@@ -482,8 +483,15 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 
 	// Swarm coordinator enforces staged waves, faithful scope calibration, and high-impact verification.
 	swarmBody := list["swarm"].Body
+	if strings.Contains(swarmBody, "intake/scouting/architecture") {
+		t.Fatal("swarm.js must not include 'architecture' in Wave 1 intake/scouting slices")
+	}
 	for _, needle := range []string{
 		"STAGED / PHASED SPAWNING",
+		"KICKOFF <= 45 SECONDS",
+		".pdf",
+		"2 parallel Wave 1 scouts",
+		"NO MULTI-DOC SPECIFICATION WATERFALLS",
 		"Wave 1",
 		"Wave 2",
 		"Wave 3",
@@ -505,8 +513,13 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 		"tools.read",
 		"symbols: true",
 		"Never Duplicate Upstream Scouting",
+		"Reuse Pre-Installed Environment Tools",
+		"PLAYWRIGHT_MODULE",
+		"CHROMIUM_PATH",
+		"Proportional Exploration & Clean Source First",
 		"NEVER Poll",
 		"sleep",
+		"ls`/`test`/`find`",
 		"swarm_wait",
 	} {
 		if !strings.Contains(workerBody, needle) {

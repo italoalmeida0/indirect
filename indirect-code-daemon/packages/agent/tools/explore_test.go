@@ -81,6 +81,8 @@ func streamFinalTextTurn(text string, usage provider.Usage) []provider.Event {
 }
 
 func TestExploreToolReadOnlyToolsetUsageForwardingAndSandboxIsolation(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o755); err != nil {
 		t.Fatal(err)
@@ -234,6 +236,8 @@ func TestExploreToolReadOnlyToolsetUsageForwardingAndSandboxIsolation(t *testing
 }
 
 func TestExploreToolRejectsMutatingOrRecursiveToolCalls(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	forbidden := []string{"write", "edit", "bash", "run_code", "explore"}
 
@@ -287,6 +291,8 @@ func TestExploreToolRejectsMutatingOrRecursiveToolCalls(t *testing.T) {
 }
 
 func TestExploreToolEnforcesMaxTurnsAndPreservesFullOutput(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -366,6 +372,8 @@ func TestExploreToolEnforcesMaxTurnsAndPreservesFullOutput(t *testing.T) {
 }
 
 func TestExploreProgressHintUTF8BoundsAndDurationFormatting(t *testing.T) {
+	t.Parallel()
+
 	// 1. Progress formatting: target extraction, no-hint fallback, newline/whitespace collapse, and <=72-rune UTF-8 cap.
 	if got := formatExploreStepProgress(1, "inspect", json.RawMessage(`{}`)); got != "step 1 · inspect" {
 		t.Fatalf("no-hint progress = %q, want %q", got, "step 1 · inspect")

@@ -18,6 +18,7 @@ import (
 )
 
 func TestCrossServerEagerWireCollisionDisambiguation(t *testing.T) {
+	t.Parallel()
 	mkSrv := func(id, name, toolName string) *mcpServerSnapshot {
 		wire := mcp.SanitizeMCPName(name, toolName)
 		rt := mcpResolvedTool{
@@ -73,6 +74,7 @@ func TestCrossServerEagerWireCollisionDisambiguation(t *testing.T) {
 }
 
 func TestMidCallUnauthorizedSentinelAndMCPRedaction(t *testing.T) {
+	t.Parallel()
 	red := plugins.NewSecretRedactor()
 	red.Update([]string{"sk-topsecret-token-987654"})
 	sup := &mcpSupervisor{redactor: red}
@@ -129,6 +131,7 @@ func TestMidCallUnauthorizedSentinelAndMCPRedaction(t *testing.T) {
 }
 
 func TestStandaloneMCPEditPreservesFieldsSecretsAndRefusesCorruptFile(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -344,6 +347,7 @@ func TestStandaloneMCPEditPreservesFieldsSecretsAndRefusesCorruptFile(t *testing
 }
 
 func TestWALRedactsSecretsPreservingValidJSON(t *testing.T) {
+
 	prev := globalSecretRedactor.Load()
 	red := plugins.NewSecretRedactor()
 	red.Update([]string{`sk-wal-"quoted"-secret-12345`})
@@ -392,6 +396,7 @@ func TestWALRedactsSecretsPreservingValidJSON(t *testing.T) {
 }
 
 func TestCacheNameCollisionFreeAcrossScopesAndCase(t *testing.T) {
+	t.Parallel()
 	c1 := makeMCPCacheName("plugin:foo:bar", "foo_bar")
 	c2 := makeMCPCacheName("foo_bar", "foo_bar")
 	if strings.EqualFold(c1, c2) {
@@ -409,6 +414,7 @@ func TestCacheNameCollisionFreeAcrossScopesAndCase(t *testing.T) {
 }
 
 func TestDeletedProjectUnloadsWorkspacePlugins(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -418,7 +424,9 @@ func TestDeletedProjectUnloadsWorkspacePlugins(t *testing.T) {
 
 	activeProjects := []ProjectEntry{{ID: "p1", Name: "proj", Path: wsDir}}
 	env.plugins.projects = func() []ProjectEntry { return activeProjects }
-	_, _ = env.server.sendPluginsCall(pluginsRefreshMsg{Notify: true}, replyTimeout)
+	if _, err := env.server.sendPluginsCall(pluginsRefreshMsg{Notify: true}, 15*time.Second); err != nil {
+		t.Fatalf("plugins refresh before delete: %v", err)
+	}
 
 	found := false
 	for _, rp := range env.plugins.Snapshot().Plugins {
@@ -432,7 +440,9 @@ func TestDeletedProjectUnloadsWorkspacePlugins(t *testing.T) {
 
 	// Simulate project deletion: remove from projects() and rescan.
 	activeProjects = nil
-	_, _ = env.server.sendPluginsCall(pluginsRefreshMsg{Notify: true}, replyTimeout)
+	if _, err := env.server.sendPluginsCall(pluginsRefreshMsg{Notify: true}, 15*time.Second); err != nil {
+		t.Fatalf("plugins refresh after delete: %v", err)
+	}
 	for _, rp := range env.plugins.Snapshot().Plugins {
 		if rp.Plugin.Scope == plugins.ScopeWorkspace && rp.Plugin.Dir == "ws-kit" {
 			t.Fatalf("workspace plugin ws-kit stayed loaded after project deletion")
@@ -441,6 +451,7 @@ func TestDeletedProjectUnloadsWorkspacePlugins(t *testing.T) {
 }
 
 func TestCustomizationBudgetRuneSafeAndTalkIndexOnlyCollapse(t *testing.T) {
+	t.Parallel()
 	longUTF8 := strings.Repeat("界", 1200)
 	var toolsList []mcpResolvedTool
 	toolsByName := map[string]mcpResolvedTool{}
@@ -555,6 +566,7 @@ func TestIsPublicHTTPSGatewayRootPathAndSignatures(t *testing.T) {
 //  3. change("mcps") is emitted cleanly (never starved by debounce resets), and
 //     wsServer.notifyChange respects its 1s max-delay ceiling under continuous traffic.
 func TestFastFailPluginMCPRespectsBackoffAndEmitsChangePing(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -662,6 +674,7 @@ func TestFastFailPluginMCPRespectsBackoffAndEmitsChangePing(t *testing.T) {
 //  2. Explicitly trusting an untrusted workspace via set_workspace_trust
 //     immediately wakes and connects its enabled workspace MCP servers live.
 func TestWorkspaceMCPIdleStatusAndImmediateConnectOnTrust(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 

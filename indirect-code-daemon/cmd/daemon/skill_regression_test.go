@@ -53,6 +53,7 @@ func runSkillTurn(t *testing.T, rec *SessionRecord, activations ...skillActivate
 // once=true use_skill must not deactivate the user's persistent activation
 // at turn end, nor mark it as an AI activation.
 func TestUseSkillOnceKeepsUserActivation(t *testing.T) {
+
 	prev := skillRegistry()
 	defer swapSkillRegistry(prev)
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{
@@ -78,6 +79,7 @@ func TestUseSkillOnceKeepsUserActivation(t *testing.T) {
 // A new AI activation lands after every stored priority, even when
 // deletions left gaps (the map size would collide with a survivor).
 func TestUseSkillPriorityNeverCollides(t *testing.T) {
+
 	prev := skillRegistry()
 	defer swapSkillRegistry(prev)
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{
@@ -96,6 +98,7 @@ func TestUseSkillPriorityNeverCollides(t *testing.T) {
 // still leave with the stripped call (matched by call id), never as an
 // orphan tool_result.
 func TestStripSkillArtifactsDropsFailedUseSkillResult(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, TurnIndex: 3, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, TurnIndex: 3, Content: []provider.Content{
@@ -124,6 +127,7 @@ func TestStripSkillArtifactsDropsFailedUseSkillResult(t *testing.T) {
 // The "patch" alias follows edit's skill grant instead of being denied as
 // an unlisted tool.
 func TestSkillPolicyPatchAliasFollowsEdit(t *testing.T) {
+	t.Parallel()
 	eff := skills.Effective{Mode: "agentic", Chain: []skills.Skill{{Name: "b", Permissions: map[string]skills.PermSpec{
 		"edit": {Policy: skills.PolicyYolo, Args: map[string]skills.Policy{"secret": skills.PolicyDeny}},
 	}}}}
@@ -139,6 +143,7 @@ func TestSkillPolicyPatchAliasFollowsEdit(t *testing.T) {
 // skill rides the <skill> prefix, and a second load in the same response
 // gets the ack — and only a delivered body marks the skill in-context.
 func TestLoadSkillSendsBodyOncePerTurn(t *testing.T) {
+
 	prev := skillRegistry()
 	defer swapSkillRegistry(prev)
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{

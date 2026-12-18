@@ -6,6 +6,7 @@ import (
 )
 
 func TestRepairOrphanedToolResultsDropsUnmatchedResults(t *testing.T) {
+	t.Parallel()
 	msgs := []Message{
 		{Role: RoleAssistant, Content: []Content{
 			ToolCallBlock{ID: "t1", Name: "read", Arguments: json.RawMessage(`{}`)},
@@ -34,6 +35,7 @@ func TestRepairOrphanedToolResultsDropsUnmatchedResults(t *testing.T) {
 }
 
 func TestRepairOrphanedToolResultsDropsDuplicateResults(t *testing.T) {
+	t.Parallel()
 	msgs := []Message{
 		{Role: RoleAssistant, Content: []Content{
 			ToolCallBlock{ID: "t1", Name: "write", Arguments: json.RawMessage(`{}`)},
@@ -57,6 +59,7 @@ func TestRepairOrphanedToolResultsDropsDuplicateResults(t *testing.T) {
 }
 
 func TestRepairOrphanedToolResultsKeepsValidPairsUntouched(t *testing.T) {
+	t.Parallel()
 	msgs := []Message{
 		{Role: RoleUser, Content: []Content{TextBlock{Text: "hi"}}},
 		{Role: RoleAssistant, Content: []Content{
@@ -75,6 +78,7 @@ func TestRepairOrphanedToolResultsKeepsValidPairsUntouched(t *testing.T) {
 }
 
 func TestUsageAddSumsBucketsAndCosts(t *testing.T) {
+	t.Parallel()
 	a := Usage{
 		InputTokens: 10, OutputTokens: 20, ReasoningTokens: 5, ReasoningTokensKnown: true,
 		CacheReadTokens: 3, CacheWriteTokens: 4,
@@ -105,6 +109,7 @@ func TestUsageAddSumsBucketsAndCosts(t *testing.T) {
 }
 
 func TestAnthropicCountToolResultContentShapes(t *testing.T) {
+	t.Parallel()
 	// Empty result serializes to nothing.
 	if got := anthropicCountToolResultContent(nil); got != "" {
 		t.Errorf("empty: got %#v want \"\"", got)
@@ -145,6 +150,7 @@ func TestAnthropicCountToolResultContentShapes(t *testing.T) {
 }
 
 func TestAnthropicHoistsInterleavedToolResultsBeforeUserText(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m", ContextWindow: 200000, MaxOutput: 8192}).(*anthropicClient)
 
 	req := Request{

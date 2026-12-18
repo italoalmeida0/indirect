@@ -54,6 +54,7 @@ func readActorSummary(t *testing.T, act *sessionActor) map[string]any {
 }
 
 func TestAttentionLegacyZeroMigrationAndOmitEmpty(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeV1Session(t, dir, "legacy1", "idle", 1, 1)
 	st := newDiskStore(dir)
@@ -89,6 +90,7 @@ func TestAttentionLegacyZeroMigrationAndOmitEmpty(t *testing.T) {
 }
 
 func TestAttentionTurnOutcomes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	var pings atomic.Int64
@@ -247,6 +249,7 @@ func TestAttentionTurnOutcomes(t *testing.T) {
 }
 
 func TestAttentionMidTurnApprovalQuestionAndTimeouts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	var pings atomic.Int64
@@ -624,6 +627,7 @@ func TestAttentionMarkSessionSeenClampingIdempotencyAndWS(t *testing.T) {
 }
 
 func TestAttentionQueuePromoteInterruptAndBgNotice(t *testing.T) {
+	t.Parallel()
 	// Part A: Queue promotion (shouldPromote) must NOT bump "completed" on intermediate turn boundaries.
 	turn1Hold := make(chan struct{})
 	turn2Hold := make(chan struct{})
@@ -795,6 +799,8 @@ func TestAttentionQueuePromoteInterruptAndBgNotice(t *testing.T) {
 }
 
 func TestAttentionUserInteractionsForkAndBootRecovery(t *testing.T) {
+	t.Parallel()
+
 	// 1. Explicit user interactions (queue_add, /help, /compact, discard_and_resend, onFork)
 	rec := &SessionRecord{
 		ID:            "ux1",

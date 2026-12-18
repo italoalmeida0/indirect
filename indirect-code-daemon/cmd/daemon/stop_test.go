@@ -10,6 +10,7 @@ import (
 )
 
 func TestStopDaemonNoPid(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := stopDaemon(dir); err != nil {
 		t.Fatalf("expected nil when no pidfile exists, got: %v", err)
@@ -17,6 +18,7 @@ func TestStopDaemonNoPid(t *testing.T) {
 }
 
 func TestStopDaemonDeadPid(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "daemon.pid")
 	// Use an impossible or dead pid
@@ -30,6 +32,7 @@ func TestStopDaemonDeadPid(t *testing.T) {
 }
 
 func TestStopDaemonLiveProcess(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// Spawn a long-running sleep command to simulate a running daemon
 	cmd := exec.Command("sleep", "30")

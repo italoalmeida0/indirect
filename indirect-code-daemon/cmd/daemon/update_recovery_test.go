@@ -15,12 +15,14 @@ import (
 )
 
 func TestUpdaterRelayStopsBeforeRebirth(t *testing.T) {
+	t.Parallel()
 	for _, disconnect := range []bool{false, true} {
 		name := "connected"
 		if disconnect {
 			name = "backoff"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var connects atomic.Int32
 			connected := make(chan struct{}, 1)
 			upgrader := websocket.Upgrader{}
@@ -53,6 +55,7 @@ func TestUpdaterRelayStopsBeforeRebirth(t *testing.T) {
 			}))
 			defer gw.Close()
 			d := testDaemon(t)
+			d.updateRelayRetryBackoff = 25 * time.Millisecond
 			d.configNow().GatewayURL = gw.URL
 			stop := d.startUpdateRelay(func(string, ...any) {})
 			defer stop()
@@ -69,8 +72,8 @@ func TestUpdaterRelayStopsBeforeRebirth(t *testing.T) {
 				t.Fatal("updater stop did not cancel dial/read/backoff")
 			}
 			before := connects.Load()
-			// Past the first retry: the parent remains alive like on Windows.
-			time.Sleep(1200 * time.Millisecond)
+			// Past the first retry (25ms test backoff; 1s in prod): the parent remains alive like on Windows.
+			time.Sleep(100 * time.Millisecond)
 			if connects.Load() != before {
 				t.Fatal("updater reclaimed the host after rollback")
 			}
@@ -85,6 +88,7 @@ func TestUpdaterRelayStopsBeforeRebirth(t *testing.T) {
 }
 
 func TestUpdaterRelayCancelsPendingHandshake(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{}, 1)
 	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -113,6 +117,7 @@ func TestUpdaterRelayCancelsPendingHandshake(t *testing.T) {
 }
 
 func TestPromotionCommitsBeforeRemovingRecoveryData(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	root := t.TempDir()
 	old := testSlot(t, root, "a")

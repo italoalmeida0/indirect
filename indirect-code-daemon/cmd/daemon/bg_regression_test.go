@@ -30,6 +30,7 @@ import (
 // --- 1. line counting across chunk splits -------------------------------
 
 func TestBgChunkSplitMidLineKeepsNumbering(t *testing.T) {
+	t.Parallel()
 	rec := &SessionRecord{ID: "sess1"}
 	upsertBgTask(rec, &BgTask{ID: "bg_1", Kind: "bash", Label: "x", Status: BgStatusRunning, StartedAt: 1})
 	// The pump hands us byte windows; a window can cut a line in half.
@@ -50,6 +51,7 @@ func TestBgChunkSplitMidLineKeepsNumbering(t *testing.T) {
 }
 
 func TestBgOutputFromMatchesChunkLines(t *testing.T) {
+	t.Parallel()
 	var events []map[string]any
 	a := &sessionActor{rec: &SessionRecord{ID: "sess1"}, id: "sess1", store: newDiskStore(t.TempDir()),
 		wsSend: func(ev any) { events = append(events, ev.(map[string]any)) }}
@@ -157,6 +159,7 @@ func TestBgStreamIncludesPreDetachOutputExecScript(t *testing.T) {
 // --- 3. no temp paths in the model-visible result ------------------------
 
 func TestBgInlineResultNeverLeaksPaths(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	bt := &tools.BashTool{CWD: dir, LogDir: dir}
 	args, _ := json.Marshal(map[string]any{"command": "for i in $(seq 1 20000); do echo line-$i; done", "summary": "Large output line sequence"})
@@ -210,6 +213,7 @@ func TestBgInlineResultNeverLeaksPaths(t *testing.T) {
 // --- 4. chunks survive a crash while idle (no WAL yet) -------------------
 
 func TestBgChunksDurableWhileIdle(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	rec := &SessionRecord{ID: "sess1"}
 	a := newSessionActor("sess1", rec, newDiskStore(dir), nil, nil, nil)
@@ -233,6 +237,7 @@ func TestBgChunksDurableWhileIdle(t *testing.T) {
 // --- 5. watchAdopted survives an identity race ---------------------------
 
 func TestBgWatchAdoptedSurvivesIdentityRace(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	state := &runner.State{
 		JobID: "bg_1", SessionID: "sess1", Kind: "bash", Label: "x",
@@ -246,8 +251,10 @@ func TestBgWatchAdoptedSurvivesIdentityRace(t *testing.T) {
 	b := &bgSupervisor{
 		jobs: map[string]*bgJob{}, notices: map[string]*pendingNotice{},
 		dataDir: root, done: make(chan struct{}),
-		inbox: make(chan Envelope, 8),
+		inbox:            make(chan Envelope, 8),
+		adoptedPollEvery: 50 * time.Millisecond,
 	}
+	defer close(b.done)
 	go func() {
 		for env := range b.inbox {
 			if m, ok := env.Payload.(bgFinishMsg); ok {
@@ -256,8 +263,8 @@ func TestBgWatchAdoptedSurvivesIdentityRace(t *testing.T) {
 		}
 	}()
 	go b.watchAdopted("bg_1", state)
-	// Let the first ticks observe the identity race (2s cadence).
-	time.Sleep(2500 * time.Millisecond)
+	// Let 1-2 ticks observe the transient identity race (below the 5-tick recycled-PID cutoff).
+	time.Sleep(80 * time.Millisecond)
 	// The race resolves: identity becomes verifiable and the state goes
 	// terminal. The watcher must STILL be observing and deliver the finish.
 	ident, _ := processutil.Identity(os.Getpid())
@@ -281,6 +288,7 @@ func TestBgWatchAdoptedSurvivesIdentityRace(t *testing.T) {
 // --- 6. no chunk is ever dropped under mailbox pressure ------------------
 
 func TestBgChunkDeliverySurvivesMailboxPressure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	rec := &SessionRecord{ID: "sess1"}
 	a := newSessionActor("sess1", rec, newDiskStore(dir), nil, nil, nil)

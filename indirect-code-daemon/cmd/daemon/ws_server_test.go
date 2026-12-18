@@ -137,6 +137,7 @@ func TestPullConfigReturnsSkills(t *testing.T) {
 }
 
 func TestWSCreatePromptCancel(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.send(map[string]any{"type": "create_session", "requestId": "r1", "cwd": "/tmp", "title": "s", "model": "m", "options": map[string]any{}})
 	created := h.lastType("session_created")
@@ -161,6 +162,7 @@ func TestWSCreatePromptCancel(t *testing.T) {
 }
 
 func TestWSRenamePinTodos(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.mkSession(t, "s1")
 	h.send(map[string]any{"type": "rename_session", "sessionId": "s1", "title": "New Title"})
@@ -181,6 +183,7 @@ func TestWSRenamePinTodos(t *testing.T) {
 }
 
 func TestWSQueueOps(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.mkSession(t, "s1")
 	h.send(map[string]any{"type": "queue_add", "sessionId": "s1", "text": "hello"})
@@ -192,6 +195,7 @@ func TestWSQueueOps(t *testing.T) {
 }
 
 func TestWSProjects(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	sub, _ := os.MkdirTemp("", "proj")
 	defer os.RemoveAll(sub)
@@ -207,6 +211,7 @@ func TestWSProjects(t *testing.T) {
 }
 
 func TestWSSearchRemoved(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.send(map[string]any{"type": "search", "query": "foo", "limit": 5})
 	m := h.lastType("search_results")
@@ -219,6 +224,7 @@ func TestWSSearchRemoved(t *testing.T) {
 }
 
 func TestWSPullSessions(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.mkSession(t, "s9")
 	h.send(map[string]any{"type": "pull", "collection": "sessions", "id": 3})
@@ -233,6 +239,7 @@ func TestWSPullSessions(t *testing.T) {
 }
 
 func TestHealthDispatch(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	r := &root{}
 	r.cfg.store(&DaemonConfig{HostID: "h"})
@@ -260,6 +267,7 @@ func TestHealthDispatch(t *testing.T) {
 }
 
 func TestWSGetSessionDebug(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.mkSession(t, "s_dbg")
 	recordSessionDebugPayload("s_dbg", SessionDebugPayload{
@@ -335,6 +343,7 @@ func TestWSGetSessionDebug(t *testing.T) {
 }
 
 func TestWSPreviewPrompt(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.mkSession(t, "s_smoke")
 

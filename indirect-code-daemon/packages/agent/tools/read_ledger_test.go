@@ -40,6 +40,8 @@ func readResultHasAttr(res core.ToolResult, key, val string) bool {
 }
 
 func TestReadLedgerSuppressionRetryAndRangeMerging(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	var sb strings.Builder
 	for i := 1; i <= 30; i++ {
@@ -131,6 +133,8 @@ func TestReadLedgerSuppressionRetryAndRangeMerging(t *testing.T) {
 }
 
 func TestReadLedgerExternalChangeAlertAndEditWriteInvalidation(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "app.go")
 	if err := os.WriteFile(filePath, []byte("package app\nconst v = 1\n"), 0o600); err != nil {
@@ -231,6 +235,8 @@ func TestReadLedgerExternalChangeAlertAndEditWriteInvalidation(t *testing.T) {
 }
 
 func TestReadLedgerSkipsImagesPDFsAndPTCReads(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	ft := NewFileTracker()
 	rt := &ReadTool{CWD: dir, Sandbox: NewSandbox(dir), FileTracker: ft}
@@ -278,6 +284,8 @@ func TestReadLedgerSkipsImagesPDFsAndPTCReads(t *testing.T) {
 }
 
 func TestReadLedgerConcurrentWavesRaceFree(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	var sb strings.Builder
 	for i := 1; i <= 100; i++ {

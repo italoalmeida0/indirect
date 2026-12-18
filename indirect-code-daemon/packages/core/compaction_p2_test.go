@@ -13,6 +13,7 @@ import (
 )
 
 func TestStage1SupersededReadsBatchCommitsAt64KiBAndEditInvalidation(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "m", "", nil)
 
 	// Two reads of the exact same (path, offset, limit) below 64 KiB: MUST NOT
@@ -78,6 +79,7 @@ func TestStage1SupersededReadsBatchCommitsAt64KiBAndEditInvalidation(t *testing.
 }
 
 func TestStage1CollapsesOldOversizedWriteEditArgsBelowPrunedBefore(t *testing.T) {
+	t.Parallel()
 	bigContent := strings.Repeat("code line\n", 700) // > 4 KiB
 	oldWriteArgs, _ := json.Marshal(map[string]string{"path": "old.go", "content": bigContent})
 	recentWriteArgs, _ := json.Marshal(map[string]string{"path": "recent.go", "content": bigContent})
@@ -117,6 +119,7 @@ func TestStage1CollapsesOldOversizedWriteEditArgsBelowPrunedBefore(t *testing.T)
 }
 
 func TestCalibratedContextTokensAndRecoveryBandHysteresis(t *testing.T) {
+	t.Parallel()
 	// 1. Calibration factor clamps to [1.0, 3.0] and anchors to lastReportedInput + delta*factor.
 	got := CalibratedContextTokensEstimate(12000, 20000, 10000, 2.0, true)
 	if got != 24000 {
@@ -147,6 +150,7 @@ func TestCalibratedContextTokensAndRecoveryBandHysteresis(t *testing.T) {
 }
 
 func TestPinnedInitialGoalPreservedInTier2Rollups(t *testing.T) {
+	t.Parallel()
 	origGoal := "Build a lock-free LSM compaction engine with zero KV-cache regressions."
 	client := &recordingWarmClient{
 		forkReplies: []string{
@@ -223,6 +227,7 @@ func TestPinnedInitialGoalPreservedInTier2Rollups(t *testing.T) {
 }
 
 func TestSpeculativePrepareFoldBlockCommitsO1AndDiscardsOnDivergence(t *testing.T) {
+	t.Parallel()
 	client := &recordingWarmClient{
 		forkReplies: []string{
 			"## Goal\n- Speculative prepared summary\n## Progress\n- Done in background",
@@ -321,6 +326,7 @@ func TestSpeculativePrepareFoldBlockCommitsO1AndDiscardsOnDivergence(t *testing.
 }
 
 func TestAgentCacheKeyPropagatesToRequestsAndSummarizer(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var gotSessionIDs []string
 	client := &recordingWarmClient{mainReply: "ok"}

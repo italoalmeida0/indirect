@@ -56,6 +56,8 @@ func seedMultiEraCompaction() *core.CompactionState {
 //  4. onEditApply (fixing immediate message-swallow at m.Index == KeepFrom-1)
 //  5. onEditRegenerate (fixing delayed KeepFrom time-bomb + Tier-2 un-retire)
 func TestLSMActorFiveTruncationPaths(t *testing.T) {
+	t.Parallel()
+
 	t.Run("1_discard_and_resend_preserves_b1_drops_b2", func(t *testing.T) {
 		// 6 messages: Turn 1=[0,2), Turn 2=[2,4), Turn 3=[4,6).
 		// Discarding Turn 2 cuts at idx=2 -> drops b2 ([2,4)), keeps b1 ([0,2))!
@@ -248,6 +250,8 @@ func TestLSMActorFiveTruncationPaths(t *testing.T) {
 }
 
 func TestFinishTurnShiftsMultiBlockCompactionIndicesOnSkillStrip(t *testing.T) {
+	t.Parallel()
+
 	// Pre-strip transcript (9 messages, Turn 2 starts at idx 2):
 	// 0: u1 (Turn 1)
 	// 1: a1 (Turn 1)
@@ -340,6 +344,7 @@ func (c *noopStreamClient) Stream(_ context.Context, _ provider.Request) (<-chan
 }
 
 func TestAutoCompactThresholdOffSkipsProactiveCompaction(t *testing.T) {
+	t.Parallel()
 	client := &noopStreamClient{}
 	ag := core.NewAgent(client, "m", "sys", core.NewRegistry())
 	var msgs []provider.Message
@@ -378,6 +383,7 @@ func TestAutoCompactThresholdOffSkipsProactiveCompaction(t *testing.T) {
 }
 
 func TestSessionHistorySnapshotAndCompactedFileAdvisoryWiring(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	brainDir := t.TempDir()
 	alphaPath := filepath.Join(cwd, "pkg", "alpha.go")
@@ -452,6 +458,8 @@ func TestSessionHistorySnapshotAndCompactedFileAdvisoryWiring(t *testing.T) {
 }
 
 func TestSubagentUsageAccumulatesIntoAgentCostAndWAL(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sub-usage", Messages: darMsgs(2), TurnSeq: 1}
 	a, _ := darActor(t, rec)
 	a.gen = 1
@@ -502,6 +510,8 @@ func TestSubagentUsageAccumulatesIntoAgentCostAndWAL(t *testing.T) {
 }
 
 func TestLegacySingleSummaryOnForkClearsBelowKeepFromAndPreservesAtOrAbove(t *testing.T) {
+	t.Parallel()
+
 	legacyComp := &core.CompactionState{
 		PreviousSummary: "LEGACY_SUMMARY_TURNS_1_AND_2_SECRET_FUTURE",
 		ReadFiles:       []string{"pkg/legacy.go"},
@@ -562,6 +572,7 @@ func TestLegacySingleSummaryOnForkClearsBelowKeepFromAndPreservesAtOrAbove(t *te
 }
 
 func TestCompactedFileAdvisoryMultibyteUTF8TopicTruncation(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	// Topic with multibyte UTF-8 arrows (" → "), CJK runes, and emojis exceeding 48 runes
 	// right across the old 48-byte boundary!
@@ -597,6 +608,8 @@ func TestCompactedFileAdvisoryMultibyteUTF8TopicTruncation(t *testing.T) {
 }
 
 func TestAutoCompactRefreshesFromActorAndCompactionDeclaresProviderWait(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{
 		ID:       "sess-refresh-wait",
 		Messages: darMsgs(8),

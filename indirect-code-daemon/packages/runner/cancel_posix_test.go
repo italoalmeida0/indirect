@@ -13,6 +13,7 @@ import (
 // Exercise the runner alone: the daemon's fallback must not hide a broken
 // escalation path when the command leader ignores TERM.
 func TestKillVerbEscalatesBeforeCommandWaitReturns(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	spec := runSpec(t, root, "resistant", "trap '' TERM; echo ready; while :; do sleep 1; done")
 	done := make(chan int, 1)

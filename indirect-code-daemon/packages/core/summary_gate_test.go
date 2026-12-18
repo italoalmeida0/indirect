@@ -54,6 +54,7 @@ func gateText(res ToolResult) string {
 
 // The summary tool cannot be used before a progress notice arms it.
 func TestSummaryGateBlocksSummaryBeforeNotice(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "test", "", NewRegistry(&gateTool{name: summaryToolName}, &gateTool{name: "bash"}))
 
 	res := gateCall(a, summaryToolName)
@@ -72,6 +73,7 @@ func TestSummaryGateBlocksSummaryBeforeNotice(t *testing.T) {
 // Each notice grants exactly one summary use; after it the tool is blocked
 // again until the next notice.
 func TestSummaryGateOneUsePerNotice(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "test", "", NewRegistry(&gateTool{name: summaryToolName}, &gateTool{name: "bash"}))
 
 	if nudge := a.grantSummaryUse(); nudge != SummaryWarnNudge {
@@ -99,6 +101,7 @@ func TestSummaryGateOneUsePerNotice(t *testing.T) {
 // A second notice while the previous use is still unspent blocks every tool
 // except summary; recording the summary lifts the hold.
 func TestSummaryGateHoldBlocksAllButSummary(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "test", "", NewRegistry(&gateTool{name: summaryToolName}, &gateTool{name: "bash"}, &gateTool{name: "question"}))
 
 	if nudge := a.grantSummaryUse(); nudge != SummaryWarnNudge {
@@ -134,6 +137,7 @@ func TestSummaryGateHoldBlocksAllButSummary(t *testing.T) {
 
 // A summary call that fails validation must not waste the notice's single use.
 func TestSummaryGateFailedSummaryKeepsCredit(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "test", "", NewRegistry(&gateTool{name: summaryToolName, fail: true}, &gateTool{name: "bash"}))
 
 	if nudge := a.grantSummaryUse(); nudge != SummaryWarnNudge {
@@ -152,6 +156,7 @@ func TestSummaryGateFailedSummaryKeepsCredit(t *testing.T) {
 // Without a summary tool in the registry the gate is a no-op (talk mode and
 // stripped toolsets keep working).
 func TestSummaryGateNoopWithoutSummaryTool(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "test", "", NewRegistry(&gateTool{name: "bash"}))
 
 	a.grantSummaryUse()
@@ -164,6 +169,7 @@ func TestSummaryGateNoopWithoutSummaryTool(t *testing.T) {
 // Every turn restarts the state machine clean: a hold carried over from a
 // previous runLoop is gone once a new turn starts.
 func TestSummaryGateResetsAtTurnStart(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(&scriptedClient{
 		responses: [][]provider.Event{
 			{

@@ -45,6 +45,7 @@ func TestBackgroundCrashHelper(t *testing.T) {
 }
 
 func TestBackgroundSurvivesDaemonExitAndCanBeStopped(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX crash fixture")
 	}
@@ -127,6 +128,7 @@ func TestBackgroundSurvivesDaemonExitAndCanBeStopped(t *testing.T) {
 }
 
 func TestPendingApprovalRechecksModeAndQuestionValidatesAnswers(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
 	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
@@ -150,6 +152,7 @@ func TestPendingApprovalRechecksModeAndQuestionValidatesAnswers(t *testing.T) {
 }
 
 func TestFailedCommitRecoversWithoutLosingTranscript(t *testing.T) {
+
 	a := reviewActor(t)
 	base, _ := os.ReadFile(a.store.sessionFile(a.id))
 	a.gen, a.rec.TurnSeq, a.state = 1, 1, stateRunning
@@ -180,6 +183,7 @@ func TestFailedCommitRecoversWithoutLosingTranscript(t *testing.T) {
 }
 
 func TestShutdownDrainsCancelledWorkerTranscript(t *testing.T) {
+
 	a := reviewActor(t)
 	a.startWorker = func(s workerSnapshot, env workerEnv, ctx context.Context) {
 		<-ctx.Done()
@@ -200,6 +204,7 @@ func TestShutdownDrainsCancelledWorkerTranscript(t *testing.T) {
 }
 
 func TestReadSnapshotDoesNotShareMutableState(t *testing.T) {
+
 	a := reviewActor(t)
 	a.rec.Turn = &TurnActivity{Status: "running"}
 	a.rec.Messages = []provider.Message{{Meta: map[string]string{"x": "original"}, Content: []provider.Content{provider.ToolCallBlock{Arguments: json.RawMessage(`{"x":1}`)}}}}
@@ -215,6 +220,7 @@ func TestReadSnapshotDoesNotShareMutableState(t *testing.T) {
 }
 
 func TestHeaderOnlyRecoveryKeepsOpeningPromptAndMetadata(t *testing.T) {
+	t.Parallel()
 	rec := newTestRecord("resume")
 	rec.Messages = []provider.Message{{TurnIndex: 1, Role: provider.RoleUser}}
 	header := &walHeader{TurnIndex: 2, Prompt: "new prompt", PromptMeta: map[string]string{"background_delivery": "job"}, AttachmentIDs: []string{"attachment"}}
@@ -229,6 +235,7 @@ func TestHeaderOnlyRecoveryKeepsOpeningPromptAndMetadata(t *testing.T) {
 }
 
 func TestBackgroundCompletionOutlivesOriginatingTurn(t *testing.T) {
+	t.Parallel()
 	b := testBG(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &turnBridge{ctx: ctx, env: workerEnv{bg: b, actorID: "origin"}}
@@ -241,6 +248,7 @@ func TestBackgroundCompletionOutlivesOriginatingTurn(t *testing.T) {
 }
 
 func TestResolvedApprovalDeadlineDoesNotSurviveReplay(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
 	a.rec.Options.Access = "ask"
@@ -259,6 +267,8 @@ func TestResolvedApprovalDeadlineDoesNotSurviveReplay(t *testing.T) {
 }
 
 func TestPurgeColdSessionNeverResumesAndRejectsFutureRoutes(t *testing.T) {
+	t.Parallel()
+
 	cfg := &configCell{}
 	cfg.store(&DaemonConfig{})
 	s := newSessionSupervisor(t.TempDir(), cfg, nil, nil)

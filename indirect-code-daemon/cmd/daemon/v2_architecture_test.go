@@ -78,12 +78,13 @@ func TestV2WatchdogSparesHealthyDelayedProvider(t *testing.T) {
 // quarantine for a worker that ignores cancellation (indefinite stalls
 // remain detectable).
 func TestV2WatchdogHonorsDeclaredWaitDeadline(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state = stateRunning
 	a.workerDone = make(chan struct{}) // worker deliberately ignores cancellation
 	a.lastProgress = time.Now().Add(-time.Hour).UnixMilli()
 	a.cancel = func() {}
-	a.waitOp, a.waitUntil = "provider", time.Now().Add(300*time.Millisecond).UnixMilli()
+	a.waitOp, a.waitUntil = "provider", time.Now().Add(80*time.Millisecond).UnixMilli()
 	s := newSessionSupervisor(a.store.dataDir, a.supCfg, nil, nil)
 	s.resident[a.id] = &residentEntry{handle: &sessionHandle{inbox: a.inbox, control: a.control, done: a.done}}
 	go a.run()
@@ -101,7 +102,7 @@ func TestV2WatchdogHonorsDeclaredWaitDeadline(t *testing.T) {
 
 	// Past the deadline the stale rule is active again: escalation
 	// reaches quarantine (the worker ignores cancellation).
-	time.Sleep(350 * time.Millisecond)
+	time.Sleep(110 * time.Millisecond)
 	for i := 0; i < maxCancelRounds+2; i++ {
 		s.watchdogRound()
 	}
@@ -115,6 +116,7 @@ func TestV2WatchdogHonorsDeclaredWaitDeadline(t *testing.T) {
 // it (this is what keeps a permitted `sleep` alive across watchdog
 // intervals while staying user-cancellable).
 func TestV2ToolEventsDeclareAndClearWait(t *testing.T) {
+	t.Parallel()
 	inbox := make(chan Envelope, 8)
 	w := &turnBridge{
 		env:  workerEnv{cfg: &configCell{}, inbox: inbox},
@@ -189,6 +191,7 @@ func v2SnapshotWorld(t *testing.T, a *sessionActor) (<-chan any, func() map[stri
 // ORIGINAL request (correlation id, tool, args, deadline) so answering it
 // resumes the worker exactly once.
 func TestV2SnapshotRestoresPendingApproval(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.Status = stateRunning, 1, "running"
 	a.rec.Options = SessionOptions{Access: "ask", Mode: "build"}
@@ -243,6 +246,7 @@ func TestV2SnapshotRestoresPendingApproval(t *testing.T) {
 
 // V2-004 (question equivalent of the approval probe).
 func TestV2SnapshotRestoresPendingQuestion(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.Status = stateRunning, 1, "running"
 	a.rec.Options = SessionOptions{Access: "ask", Mode: "build"}
@@ -275,6 +279,7 @@ func TestV2SnapshotRestoresPendingQuestion(t *testing.T) {
 // V2-004: the live turn overlay (tool starts/progress, thinking) survives
 // snapshot restoration so the reconnected UI does not lose live state.
 func TestV2SnapshotRestoresLiveOverlay(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.Status = stateRunning, 1, "running"
 	_, snapshot := v2SnapshotWorld(t, a)
@@ -302,6 +307,7 @@ func TestV2SnapshotRestoresLiveOverlay(t *testing.T) {
 // carries the outstanding decision (the promoted review probe asserts
 // the chosen contract: delivered OR restored via explicit resync).
 func TestV2BackpressureResyncRestoresDecision(t *testing.T) {
+
 	leakBase := runtime.NumGoroutine()
 	t.Cleanup(func() { assertNoLeakedGoroutines(t, leakBase) })
 	a := reviewActor(t)
@@ -376,6 +382,7 @@ func TestV2BackpressureResyncRestoresDecision(t *testing.T) {
 // V2-002: a socket write error invalidates the connection (the link
 // owner is notified) instead of writing into a half-dead socket.
 func TestV2SocketWriteErrorInvalidatesConnection(t *testing.T) {
+	t.Parallel()
 	ws := newWSActor()
 	called := make(chan error, 1)
 	ws.send = func(any) error { return errors.New("write failed") }
@@ -400,7 +407,10 @@ func TestV2SocketWriteErrorInvalidatesConnection(t *testing.T) {
 // finish time can never lose it (the promoted review probe asserted the
 // failure: "permanently discarded when the session inbox is full").
 func TestV2BGCompletionRetriedUntilAck(t *testing.T) {
+	t.Parallel()
+	const retryEvery = 20 * time.Millisecond
 	b := newBGSupervisor(t.TempDir())
+	b.noticeRetryEvery = retryEvery
 	inbox := make(chan Envelope, 1)
 	b.session = func(string) (chan Envelope, chan any, bool) { return inbox, nil, true }
 	var wg sync.WaitGroup
@@ -415,8 +425,8 @@ func TestV2BGCompletionRetriedUntilAck(t *testing.T) {
 	// The destination inbox is FULL when the job finishes.
 	inbox <- Envelope{Payload: workerHeartbeatMsg{gen: 1}}
 	b.inbox <- Envelope{Payload: bgFinishMsg{JobID: jobID, Status: BgStatusDone, Result: "done"}}
-	// Let the finish be processed, then drain the filler.
-	time.Sleep(50 * time.Millisecond)
+	// Barrier through FIFO inbox so bgFinishMsg is processed before draining the filler.
+	_ = listJobs(b)
 	<-inbox
 
 	// The retry ticker redelivers the retained notice.
@@ -440,9 +450,9 @@ delivered:
 
 	// After the session acks, the notice is retired — no further retries.
 	b.inbox <- Envelope{Payload: bgAckMsg{JobID: jobID}}
-	time.Sleep(50 * time.Millisecond)
+	_ = listJobs(b)
 	inbox <- Envelope{Payload: workerHeartbeatMsg{gen: 1}} // fill again
-	time.Sleep(3 * bgNoticeRetryEvery)
+	time.Sleep(3 * retryEvery)
 	<-inbox
 	select {
 	case env := <-inbox:
@@ -457,6 +467,7 @@ delivered:
 // second wake-up turn — the background_delivery transcript identity is
 // the idempotency key.
 func TestV2BGNoticeFoldedExactlyOnce(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.Status = stateRunning, 1, "running"
 	go a.run()
@@ -488,6 +499,7 @@ func TestV2BGNoticeFoldedExactlyOnce(t *testing.T) {
 // terminal metadata (never the already-deleted pidfile) and is retried —
 // the original process is not re-run.
 func TestV2BGNoticeRecoveredAfterRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	b1 := newBGSupervisor(dir)
 	b1.retainNotice("job9", "session", "task done", true)
@@ -515,6 +527,7 @@ func TestV2BGNoticeRecoveredAfterRestart(t *testing.T) {
 // still be answered promptly (the promoted review probe asserted the
 // sequential dispatch head-of-line block).
 func TestV2BusySessionDoesNotBlockHostCommands(t *testing.T) {
+
 	a := reviewActor(t)
 	stalled, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -567,6 +580,7 @@ func TestV2BusySessionDoesNotBlockHostCommands(t *testing.T) {
 
 // V2-006: dependent commands to one session keep their order.
 func TestV2SessionLanePreservesOrder(t *testing.T) {
+
 	leakBase := runtime.NumGoroutine()
 	t.Cleanup(func() { assertNoLeakedGoroutines(t, leakBase) })
 	a := reviewActor(t)
@@ -602,6 +616,7 @@ func TestV2SessionLanePreservesOrder(t *testing.T) {
 // V2-006: dispatch saturation refuses with an explicit busy error
 // instead of queueing unboundedly or blocking the socket reader.
 func TestV2DispatchSaturationAnswersBusy(t *testing.T) {
+
 	a := reviewActor(t)
 	stalled, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -645,6 +660,7 @@ func TestV2DispatchSaturationAnswersBusy(t *testing.T) {
 // V2-003: explicit session deletion terminates pending delivery — a late
 // notice must never resurrect the session.
 func TestV2BGNoticeDroppedOnSessionDeletion(t *testing.T) {
+	t.Parallel()
 	b := newBGSupervisor(t.TempDir())
 	inbox := make(chan Envelope, 1)
 	b.session = func(string) (chan Envelope, chan any, bool) { return inbox, nil, true }

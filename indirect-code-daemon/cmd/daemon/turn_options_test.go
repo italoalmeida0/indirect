@@ -8,6 +8,7 @@ import (
 )
 
 func TestBrainAndSwarmScratchInstructionsDocumentEnvVars(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	brainDir := filepath.Join(root, ".indirect-code", "brain", "sess_test_123")
 	scratchDir := filepath.Join(root, ".indirect-code", "swarms", "swarm_0123456789abcdef792f4", "scratch")

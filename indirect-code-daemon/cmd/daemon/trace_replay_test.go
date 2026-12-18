@@ -77,6 +77,7 @@ func assertSubsequence(t *testing.T, got, want []string) {
 // golden fails first — that is the point: change the golden deliberately,
 // with a reason, not by accident.
 func TestTraceGoldenTurn(t *testing.T) {
+	t.Parallel()
 	recs := replayTrace(t, "testdata/trace/turn.jsonl")
 	got := traceTypes(recs)
 	assertSubsequence(t, got, []string{
@@ -103,6 +104,7 @@ func TestTraceGoldenTurn(t *testing.T) {
 
 // TestTraceGoldenApproval replays prompt → wait → approval → resume.
 func TestTraceGoldenApproval(t *testing.T) {
+	t.Parallel()
 	recs := replayTrace(t, "testdata/trace/approval.jsonl")
 	got := traceTypes(recs)
 	assertSubsequence(t, got, []string{
@@ -114,6 +116,7 @@ func TestTraceGoldenApproval(t *testing.T) {
 
 // TestTraceGoldenTimeout replays an approval that times out.
 func TestTraceGoldenTimeout(t *testing.T) {
+	t.Parallel()
 	recs := replayTrace(t, "testdata/trace/timeout.jsonl")
 	got := traceTypes(recs)
 	assertSubsequence(t, got, []string{
@@ -245,9 +248,9 @@ func TestTraceLiveSink(t *testing.T) {
 		}
 		globalTrace.mu.Unlock()
 	}()
-	oldTrace := traceEnabled
-	traceEnabled = true
-	defer func() { traceEnabled = oldTrace }()
+	oldTrace := traceEnabled.Load()
+	traceEnabled.Store(true)
+	defer func() { traceEnabled.Store(oldTrace) }()
 
 	rec := newTestRecord("trs1")
 	store := newDiskStore(dir + "/data")

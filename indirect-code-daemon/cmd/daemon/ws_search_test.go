@@ -8,6 +8,7 @@ import (
 )
 
 func TestWSSearch(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 

@@ -41,6 +41,8 @@ func awaitResult(t *testing.T, tool *BgAwaitTool, args string) (core.ToolResult,
 // Pinned task already terminal: bg_await returns immediately (no dead-wait,
 // never fails) with a pointer to bg_check.
 func TestBgAwaitReturnsImmediatelyWhenPinnedDone(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgAwaitTool{Host: pinHost{status: "done", label: "bun test"}, SessionID: "s"}
 	res, elapsed := awaitResult(t, tool, `{"max_wait_seconds":300,"waiting_for":"bg_1","summary":"Waiting for build"}`)
 	if elapsed > 10*time.Second {
@@ -57,6 +59,8 @@ func TestBgAwaitReturnsImmediatelyWhenPinnedDone(t *testing.T) {
 
 // Legacy reason alias remains accepted for backward compatibility.
 func TestBgAwaitAcceptsLegacyReasonAlias(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgAwaitTool{Host: pinHost{status: "done", label: "bun test"}, SessionID: "s"}
 	res, _ := awaitResult(t, tool, `{"max_wait_seconds":60,"waiting_for":"bg_1","reason":"legacy wait reason"}`)
 	if got := envAttr(res, "summary"); got != "legacy wait reason" {
@@ -66,6 +70,8 @@ func TestBgAwaitAcceptsLegacyReasonAlias(t *testing.T) {
 
 // Unknown pinned id: warn, never fail.
 func TestBgAwaitWarnsOnUnknownPinnedID(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgAwaitTool{Host: pinHost{}, SessionID: "s"}
 	res, _ := awaitResult(t, tool, `{"max_wait_seconds":5,"waiting_for":"bg_nope","summary":"Waiting for task"}`)
 	if !strings.Contains(envAttr(res, "info"), "unknown") {
@@ -78,6 +84,8 @@ func TestBgAwaitWarnsOnUnknownPinnedID(t *testing.T) {
 
 // waiting_for/summary are required; summary trims and caps at 100.
 func TestBgAwaitRequiresWaitingForAndReason(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgAwaitTool{Host: pinHost{status: "running", label: "x"}, SessionID: "s"}
 	for _, args := range []string{
 		`{"max_wait_seconds":5,"summary":"Waiting for build"}`,
@@ -94,6 +102,8 @@ func TestBgAwaitRequiresWaitingForAndReason(t *testing.T) {
 
 // Running pinned task: a short await runs its course with the summary up front.
 func TestBgAwaitRunsFullWhenPinnedRunning(t *testing.T) {
+	t.Parallel()
+
 	tool := &BgAwaitTool{Host: pinHost{status: "running", label: "bun test"}, SessionID: "s"}
 	res, elapsed := awaitResult(t, tool, `{"max_wait_seconds":1,"waiting_for":"bg_1","summary":"Waiting for build"}`)
 	if elapsed < time.Second {
@@ -139,6 +149,8 @@ func (h *orderedHost) BgTaskStatus(string, string) (string, string, bool) {
 }
 
 func TestBgAwaitSubscribesBeforeStatusCheck(t *testing.T) {
+	t.Parallel()
+
 	host := &orderedHost{wake: make(chan struct{})}
 	tool := &BgAwaitTool{Host: host, SessionID: "s"}
 	res, elapsed := awaitResult(t, tool, `{"max_wait_seconds":5,"waiting_for":"bg_1","reason":"waiting for build"}`)

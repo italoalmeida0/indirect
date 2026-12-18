@@ -281,6 +281,7 @@ func makeMessagesOfApproxTokens(targetTokens int) []provider.Message {
 }
 
 func TestAutoCompactSkipsBelowThresholdOnReasoningModel(t *testing.T) {
+	t.Parallel()
 	// 100k reasoning model (DefaultReasoningOutputTokenMax = 64k): old bug
 	// computed usable = 100000 - 64000 - 20000 = 16000 (16%), causing banner
 	// flicker and duplicate btdby4 work on every step from 16%..79%.
@@ -300,9 +301,9 @@ func TestAutoCompactSkipsBelowThresholdOnReasoningModel(t *testing.T) {
 		var progressEvents []core.EvToolProgress
 		var emitted []map[string]any
 		w := &turnBridge{
-			ctx:       context.Background(),
-			cfg:       *cfgCell.load(),
-			env:       workerEnv{cfg: &cfgCell, actorID: "s1", emit: func(v any) {
+			ctx: context.Background(),
+			cfg: *cfgCell.load(),
+			env: workerEnv{cfg: &cfgCell, actorID: "s1", emit: func(v any) {
 				if m, ok := v.(map[string]any); ok {
 					emitted = append(emitted, m)
 				}
@@ -363,6 +364,7 @@ func TestAutoCompactSkipsBelowThresholdOnReasoningModel(t *testing.T) {
 }
 
 func TestAutoCompactRespectsEffectiveContextWindow(t *testing.T) {
+	t.Parallel()
 	client := &noopStreamClient{}
 	ag := core.NewAgent(client, "aliased-model", "sys", core.NewRegistry())
 	ag.SetMessages(makeMessagesOfApproxTokens(36000))
@@ -390,6 +392,7 @@ func TestAutoCompactRespectsEffectiveContextWindow(t *testing.T) {
 }
 
 func TestAutoCompactClearsBannerWhenNothingCompacted(t *testing.T) {
+	t.Parallel()
 	client := &noopStreamClient{}
 	ag := core.NewAgent(client, "m", "sys", core.NewRegistry())
 	// Single huge message > 80% of 8k window: ShouldCompactAt is true, but
@@ -539,8 +542,8 @@ func TestAutoCompactPropagatesCtxErrAndMaintainsWatchdogLiveness(t *testing.T) {
 	t.Run("slow compaction keeps watchdog alive during and immediately after clear", func(t *testing.T) {
 		prevWatch := tuneWatchEvery
 		prevWaitProvider := tuneWaitProvider
-		tuneWatchEvery = 30 * time.Millisecond
-		tuneWaitProvider = 90 * time.Millisecond
+		tuneWatchEvery = 50 * time.Millisecond
+		tuneWaitProvider = 150 * time.Millisecond
 		defer func() {
 			tuneWatchEvery = prevWatch
 			tuneWaitProvider = prevWaitProvider
@@ -559,8 +562,8 @@ func TestAutoCompactPropagatesCtxErrAndMaintainsWatchdogLiveness(t *testing.T) {
 		go a.run()
 		defer func() { a.control <- shutdownMsg{}; <-a.done }()
 
-		// 8 * 30ms = 240ms (> 2.5x tuneWaitProvider and > 8x tuneWatchEvery).
-		client := &slowPulsingSummaryClient{delay: 30 * time.Millisecond, ticks: 8}
+		// 8 * 50ms = 400ms (> 2.5x tuneWaitProvider and 8x tuneWatchEvery).
+		client := &slowPulsingSummaryClient{delay: 50 * time.Millisecond, ticks: 8}
 		ag := core.NewAgent(client, "m", "sys", core.NewRegistry())
 		ag.SetMessages(makeMessagesOfApproxTokens(36000))
 		w := &turnBridge{
@@ -580,7 +583,7 @@ func TestAutoCompactPropagatesCtxErrAndMaintainsWatchdogLiveness(t *testing.T) {
 			errCh <- w.autoCompact(context.Background(), func(ev core.AgentEvent) { w.handleEvent(ev) })
 		}()
 
-		ticker := time.NewTicker(25 * time.Millisecond)
+		ticker := time.NewTicker(40 * time.Millisecond)
 		defer ticker.Stop()
 		var compactErr error
 	waitLoop:
@@ -607,6 +610,7 @@ func TestAutoCompactPropagatesCtxErrAndMaintainsWatchdogLiveness(t *testing.T) {
 }
 
 func TestOnUsageDeduplicatesImmediateEvUsageWithoutBreakingStandalone(t *testing.T) {
+	t.Parallel()
 	inbox := make(chan Envelope, 16)
 	ag := core.NewAgent(nil, "m", "sys", core.NewRegistry())
 	w := &turnBridge{
@@ -651,6 +655,7 @@ func TestOnUsageDeduplicatesImmediateEvUsageWithoutBreakingStandalone(t *testing
 }
 
 func TestDefaultConfigAutoCompactThresholdAligned(t *testing.T) {
+	t.Parallel()
 	if got := defaultConfig().Settings.AutoCompactThreshold; got != 80 {
 		t.Fatalf("defaultConfig().Settings.AutoCompactThreshold = %d, want 80", got)
 	}

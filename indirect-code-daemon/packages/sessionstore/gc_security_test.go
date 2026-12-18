@@ -9,6 +9,7 @@ import (
 )
 
 func TestRunDiskGCSkipsSymlinksInLogsAndBrain(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 

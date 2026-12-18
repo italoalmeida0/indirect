@@ -75,6 +75,7 @@ func TestIsURLArgAndParseFileURLArg(t *testing.T) {
 }
 
 func TestCurlURLNoSymlinkFalsePositive_AndSSRFAndFileURLBlocked(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}
@@ -360,6 +361,7 @@ func TestCurlURLNoSymlinkFalsePositive_AndSSRFAndFileURLBlocked(t *testing.T) {
 }
 
 func TestBashAndExecScriptDescriptionAliasForSummary(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}
@@ -512,6 +514,7 @@ func TestBashAndExecScriptDescriptionAliasForSummary(t *testing.T) {
 }
 
 func TestBashAndExecScriptDescriptionsDocumentKillTreeAndAutoBg(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		desc string
@@ -528,6 +531,7 @@ func TestBashAndExecScriptDescriptionsDocumentKillTreeAndAutoBg(t *testing.T) {
 }
 
 func TestNodeEvalApprovalConsistencyUnderFullAccess(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}

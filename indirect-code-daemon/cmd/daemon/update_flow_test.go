@@ -15,6 +15,7 @@ import (
 // boot stubborn test + the handoff E2E script).
 
 func TestCompareVersions(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		a, b string
 		want int
@@ -36,6 +37,7 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestIsVersionNewer(t *testing.T) {
+	t.Parallel()
 	if !isVersionNewer("1.0.28", "1.0.27") {
 		t.Fatal("1.0.28 > 1.0.27")
 	}
@@ -65,6 +67,7 @@ func TestSlotProcessHelper(t *testing.T) {
 }
 
 func TestKillSlotProcesses(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	slot := filepath.Join(root, "slot with spaces")
 	exe, err := os.Executable()
@@ -119,6 +122,7 @@ func TestKillSlotProcesses(t *testing.T) {
 }
 
 func TestUpdateSignals(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fail := filepath.Join(dir, "slots", "update.fail")
 	done := filepath.Join(dir, "slots", "update.done")
@@ -137,6 +141,7 @@ func TestUpdateSignals(t *testing.T) {
 }
 
 func TestCleanInactiveSlotRefusesOwn(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	own := filepath.Join(root, "slots", "slot-a")
 	if err := os.MkdirAll(own, 0o700); err != nil {

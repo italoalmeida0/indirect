@@ -12,6 +12,7 @@ import (
 // Legacy saved transcripts still need display filtering. New responses are
 // already text-free when core sends them to persistence and live events.
 func TestSanitizeMessagesForFrontendSilencesAssistantText(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{ID: "u1", Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{ID: "a1", Role: provider.RoleAssistant, Content: []provider.Content{
@@ -46,6 +47,7 @@ func TestSanitizeMessagesForFrontendSilencesAssistantText(t *testing.T) {
 // Message count and ordering must be stable: srcIdx bookkeeping on the
 // client maps 1:1 to the raw daemon transcript.
 func TestSanitizeMessagesForFrontendKeepsIndices(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{ID: "a1", Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "x"}}},
 		{ID: "a2", Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "y"}}},
@@ -57,6 +59,7 @@ func TestSanitizeMessagesForFrontendKeepsIndices(t *testing.T) {
 }
 
 func TestStripAssistantTextPreservesStructure(t *testing.T) {
+	t.Parallel()
 	m := provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{
 		provider.TextBlock{Text: "a"},
 		provider.ToolCallBlock{ID: "c1", Name: "bash"},
@@ -77,6 +80,7 @@ func TestStripAssistantTextPreservesStructure(t *testing.T) {
 
 // finish_entire_request is the ONE turn closer in every workspace mode.
 func TestModeToolRestrictionLearningCompletes(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"build", "plan", "learning"} {
 		if reason := modeToolRestriction(mode, "finish_entire_request"); reason != "" {
 			t.Fatalf("mode %q must allow finish_entire_request, got %q", mode, reason)
@@ -131,6 +135,7 @@ func extractTestText(m provider.Message) string {
 }
 
 func TestModeCompletionTool(t *testing.T) {
+	t.Parallel()
 	// The completion tool exists only in agentic sessions. Legacy mode
 	// names canonicalize to agentic; empty/invalid modes fall back to
 	// talk (the daemon's mode contract), which has no completion tool.
@@ -146,6 +151,7 @@ func TestModeCompletionTool(t *testing.T) {
 }
 
 func TestDiscardedTextMaintainsLivenessWithoutFrontendEvent(t *testing.T) {
+	t.Parallel()
 	inbox := make(chan Envelope, 8)
 	w := &turnBridge{
 		env: workerEnv{inbox: inbox}, snap: workerSnapshot{gen: 7},

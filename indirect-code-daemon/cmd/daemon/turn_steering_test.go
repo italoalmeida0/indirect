@@ -9,6 +9,7 @@ import (
 )
 
 func TestQueueSendNowSteeringDuringTurn(t *testing.T) {
+	t.Parallel()
 	workerStarted := make(chan struct{}, 2)
 	release := make(chan struct{})
 	worker := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
@@ -148,6 +149,7 @@ func TestQueueSendNowSteeringDuringTurn(t *testing.T) {
 }
 
 func TestQueueSendNowFallthroughWhenNoRefresh(t *testing.T) {
+	t.Parallel()
 	turnStarted := make(chan int, 4)
 	finishWorker := make(chan struct{}, 4)
 	worker := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
@@ -212,6 +214,7 @@ func TestQueueSendNowFallthroughWhenNoRefresh(t *testing.T) {
 }
 
 func TestQueueSendNowWhenIdleStartsTurn(t *testing.T) {
+	t.Parallel()
 	workerStarted := make(chan int, 2)
 	worker := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		workerStarted <- snap.gen

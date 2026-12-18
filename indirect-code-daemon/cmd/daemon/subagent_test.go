@@ -37,13 +37,7 @@ type subagentTestHarness struct {
 func newSubagentTestHarness(t *testing.T, workDir string, workerFn func(snap workerSnapshot, env workerEnv, ctx context.Context)) *subagentTestHarness {
 	t.Helper()
 	dataDir := t.TempDir()
-	builtins, errs := builtinSkills()
-	if len(errs) > 0 {
-		t.Fatalf("builtin skills: %v", errs)
-	}
-	prevReg := skillRegistry()
-	t.Cleanup(func() { swapSkillRegistry(prevReg) })
-	swapSkillRegistry(&skillStore{list: builtins})
+	useBuiltinSkillRegistry(t)
 
 	h := &subagentTestHarness{
 		t:       t,
@@ -211,13 +205,8 @@ func (h *subagentTestHarness) readSessionRecord(sid string) *SessionRecord {
 }
 
 func TestSubagentsSkillGatingAndModes(t *testing.T) {
-	builtins, errs := builtinSkills()
-	if len(errs) > 0 {
-		t.Fatalf("builtin parse errors: %v", errs)
-	}
-	prev := skillRegistry()
-	defer swapSkillRegistry(prev)
-	swapSkillRegistry(&skillStore{list: builtins})
+	t.Parallel()
+	builtins := useBuiltinSkillRegistry(t)
 
 	// 1. Default build session: subagents is discoverable and auto-activatable (usable: "yolo"), tools NOT granted yet.
 	buildSel := map[string]skills.SessionSkill{"build": {Priority: 1, Active: true}}
@@ -291,6 +280,7 @@ func TestSubagentsSkillGatingAndModes(t *testing.T) {
 }
 
 func TestSubagentAsyncSpawnAwaitContinuationAndDepthCap(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var mu sync.Mutex
 	gates := map[string]chan string{}
@@ -515,6 +505,7 @@ func TestSubagentAsyncSpawnAwaitContinuationAndDepthCap(t *testing.T) {
 }
 
 func TestSubagentQuiescenceHolding(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	childFinishGate := make(chan struct{})
 	childErrGate := make(chan struct{})
@@ -634,6 +625,7 @@ func TestSubagentQuiescenceHolding(t *testing.T) {
 }
 
 func TestSubagentApprovalRoutingAndSiblingGrantFanUp(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var approvedMu sync.Mutex
 	approvedByChild := map[string]bool{}
@@ -929,6 +921,7 @@ func TestSubagentParentFirstRecursivePurge(t *testing.T) {
 }
 
 func TestSubagentFullScreenDirectInteractModelAndSkills(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var turnMu sync.Mutex
 	var prompts []string

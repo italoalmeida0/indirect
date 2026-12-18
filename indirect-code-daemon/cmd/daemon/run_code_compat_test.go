@@ -16,17 +16,13 @@ import (
 )
 
 func TestPlanModeRunCodePTCWorksAndRejectsShellWrites(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "spec.txt"), []byte("architecture plan spec\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	builtins, errs := builtinSkills()
-	if len(errs) > 0 {
-		t.Fatalf("builtin skills errors: %v", errs)
-	}
-	prevReg := swapSkillRegistry(&skillStore{list: builtins})
-	t.Cleanup(func() { swapSkillRegistry(prevReg) })
+	builtins := useBuiltinSkillRegistry(t)
 	planSkills := map[string]skills.SessionSkill{
 		"plan": {Priority: 1, Active: true},
 	}
@@ -120,6 +116,7 @@ func TestPlanModeRunCodePTCWorksAndRejectsShellWrites(t *testing.T) {
 }
 
 func TestLegacyExecScriptAliasAcrossCoreSkillsAndRules(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 
 	// 1. Model tool-call alias: legacy "exec_script" routes cleanly to "run_code" in RepairToolCall, Registry, and Agent loop.
@@ -222,12 +219,7 @@ func TestLegacyExecScriptAliasAcrossCoreSkillsAndRules(t *testing.T) {
 	}
 
 	// 3. Saved permission rules & session grants naming "exec_script" govern "run_code" via sessionActor.onWorkerApprovalReq.
-	builtins, bErrs := builtinSkills()
-	if len(bErrs) > 0 {
-		t.Fatalf("builtin skills errors: %v", bErrs)
-	}
-	prevReg := swapSkillRegistry(&skillStore{list: builtins})
-	t.Cleanup(func() { swapSkillRegistry(prevReg) })
+	useBuiltinSkillRegistry(t)
 	shellArgs := json.RawMessage(`{"code":"import fs from 'node:fs'; console.log(fs.existsSync('.'));"}`)
 	st := newDiskStore(t.TempDir())
 

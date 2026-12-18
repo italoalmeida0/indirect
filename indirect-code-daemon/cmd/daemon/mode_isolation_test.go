@@ -39,6 +39,7 @@ func registryNames(reg core.Registry) map[string]bool {
 // everywhere; summary + completion on agentic). Everything else is
 // skill-granted — nothing else is present until a skill grants it.
 func TestModeRegistryAllowlistPerMode(t *testing.T) {
+	t.Parallel()
 	full := registryForTest()
 	for mode, want := range map[string][]string{
 		"agentic": {"use_skill", "summary", "message_user", "finish_entire_request"},
@@ -62,6 +63,7 @@ func TestModeRegistryAllowlistPerMode(t *testing.T) {
 // inherit chain); the base is deny — a tool no scope lists never appears.
 // Being listed in a mode's exclusive ceiling never auto-activates a tool.
 func TestSkillsRegistryDenyProjection(t *testing.T) {
+	t.Parallel()
 	full := registryForTest()
 	eff := skills.Effective{
 		Mode:       "agentic",
@@ -100,6 +102,7 @@ func TestSkillsRegistryDenyProjection(t *testing.T) {
 
 // No visible skill (only usable:never contributing) -> no use_skill tool.
 func TestSkillsRegistryHidesUseSkillWithoutVisibleSkills(t *testing.T) {
+	t.Parallel()
 	full := registryForTest()
 	eff := skills.Effective{Mode: "agentic", HasVisible: false}
 	got := registryNames(skillsRegistry(full, eff))
@@ -114,6 +117,7 @@ func TestSkillsRegistryHidesUseSkillWithoutVisibleSkills(t *testing.T) {
 // Exclusive ceilings: workspace tools never appear in talk even when a
 // skill grants them; talk has no exclusive tools.
 func TestSkillsRegistryModeCeiling(t *testing.T) {
+	t.Parallel()
 	full := registryForTest()
 	eff := skills.Effective{
 		Mode:       "talk",
@@ -144,6 +148,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 // talk never advertises workspace tools; agentic keeps the completion
 // signal (the same tool name everywhere).
 func TestModeRegistryExcludesForeignModeTools(t *testing.T) {
+	t.Parallel()
 	full := registryForTest()
 	talk := registryNames(modeRegistry(full, "talk"))
 	for _, banned := range []string{"read", "write", "edit", "patch", "bash", "run_code", "exec_script", "glob", "search", "inspect", "summary", "message_user", "bg_await", "bg_check", "bg_cancel", "finish_entire_request"} {
@@ -175,6 +180,7 @@ func TestModeRegistryExcludesForeignModeTools(t *testing.T) {
 // The system prompt is rebuilt per mode and must be self-contained: it
 // describes the active mode and never the sibling modes.
 func TestSessionSystemPromptIsModeClean(t *testing.T) {
+	t.Parallel()
 	cfg := DaemonConfig{}
 	modeNames := map[string]string{
 		"agentic": "Build mode", "talk": "Talk mode",
@@ -238,6 +244,7 @@ func mustBuiltinSkill(t *testing.T, name string) string {
 // The completion tool description is mode-specific: the learning variant
 // carries the tutoring contract, the build variant does not mention it.
 func TestMarkTaskDescriptionPerMode(t *testing.T) {
+	t.Parallel()
 	build := (&tools.FinishEntireRequestTool{Mode: "build"}).Description()
 	learning := (&tools.FinishEntireRequestTool{Mode: "learning"}).Description()
 	if build == learning {
@@ -269,6 +276,7 @@ func TestMarkTaskDescriptionPerMode(t *testing.T) {
 // Tool descriptions must not enumerate the modes they are available in —
 // availability is expressed by the per-mode registry alone.
 func TestToolDescriptionsDoNotEnumerateModes(t *testing.T) {
+	t.Parallel()
 	all := []core.Tool{
 		&tools.ReadTool{}, &tools.WriteTool{}, &tools.EditTool{},
 		&tools.BashTool{}, &tools.GlobTool{}, &tools.SearchTool{},
@@ -289,6 +297,7 @@ func TestToolDescriptionsDoNotEnumerateModes(t *testing.T) {
 }
 
 func TestWorkerFinishToolModePreservedForPlanAndLearning(t *testing.T) {
+	t.Parallel()
 	// Plan mode via skills (canonicalized options mode was "agentic")
 	snapPlan := workerSnapshot{
 		options: SessionOptions{Mode: "agentic"},

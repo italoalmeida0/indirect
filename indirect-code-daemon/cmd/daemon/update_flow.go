@@ -567,7 +567,11 @@ func (d *DaemonServer) startUpdateRelay(logf func(string, ...any)) func() {
 }
 
 func (d *DaemonServer) updateStartServeLoop(ctx context.Context, logf func(string, ...any)) {
-	backoff := time.Second
+	initialBackoff := d.updateRelayRetryBackoff
+	if initialBackoff <= 0 {
+		initialBackoff = time.Second
+	}
+	backoff := initialBackoff
 	for ctx.Err() == nil {
 		if err := d.connectWebSocketContext(ctx, "updating=1"); err != nil {
 			if ctx.Err() != nil {
@@ -589,7 +593,7 @@ func (d *DaemonServer) updateStartServeLoop(ctx context.Context, logf func(strin
 			}
 			continue
 		}
-		backoff = time.Second
+		backoff = initialBackoff
 	}
 }
 

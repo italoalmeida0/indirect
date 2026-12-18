@@ -13,6 +13,7 @@ import (
 // a stub tool_result so the next request passes the provider's
 // validity check.
 func TestRepairToolUseResultPairsAppendsStub(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{
@@ -43,6 +44,7 @@ func TestRepairToolUseResultPairsAppendsStub(t *testing.T) {
 // the call ids. The stub must be merged into it (no new message)
 // so the ordering stays tool_use, tool_result, tool_use, tool_result.
 func TestRepairToolUseResultPairsMergesIntoExistingToolMessage(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{
@@ -76,6 +78,7 @@ func TestRepairToolUseResultPairsMergesIntoExistingToolMessage(t *testing.T) {
 // TestRepairToolUseResultPairsLeavesValidTranscriptsAlone verifies
 // the repair is a no-op when everything is already paired.
 func TestRepairToolUseResultPairsLeavesValidTranscriptsAlone(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{
@@ -99,12 +102,14 @@ func TestRepairToolUseResultPairsLeavesValidTranscriptsAlone(t *testing.T) {
 
 // TestRepairToolUseResultPairsEmpty handles the zero-value case.
 func TestRepairToolUseResultPairsEmpty(t *testing.T) {
+	t.Parallel()
 	if out := repairToolUseResultPairs(nil); len(out) != 0 {
 		t.Fatalf("expected empty, got %d", len(out))
 	}
 }
 
 func TestRepairToolUseResultPairsSkipsServerTools(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{
@@ -158,6 +163,7 @@ func countToolResultBlocks(msgs []provider.Message) int {
 // message immediately after the assistant stubs t2 even though its
 // real result is present one message later.
 func TestRepairToolUseResultPairsPerResultMessages(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{
@@ -191,6 +197,7 @@ func TestRepairToolUseResultPairsPerResultMessages(t *testing.T) {
 // interrupted execution): only the missing id gets a stub, merged
 // into the existing tool message.
 func TestRepairToolUseResultPairsPerResultMessagesPartial(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{
@@ -224,6 +231,7 @@ func TestRepairToolUseResultPairsPerResultMessagesPartial(t *testing.T) {
 // result row. The real result still pairs with the call; stubbing
 // it would shadow the real output.
 func TestRepairToolUseResultPairsResultAfterUserNotice(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{
@@ -251,6 +259,7 @@ func TestRepairToolUseResultPairsResultAfterUserNotice(t *testing.T) {
 // assistant message does not pair with the earlier call, so the
 // earlier call still gets its stub immediately after it.
 func TestRepairToolUseResultPairsStopsAtNextAssistant(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{

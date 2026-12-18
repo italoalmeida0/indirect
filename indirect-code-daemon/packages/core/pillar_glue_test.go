@@ -50,6 +50,7 @@ func (c *captureReqClient) Stream(_ context.Context, req provider.Request) (<-ch
 }
 
 func TestPillarGlueCacheKeySystemDynamicAndNoCache(t *testing.T) {
+	t.Parallel()
 	// 1. Main agent turn propagates CacheKey, System, and SystemDynamic, with NoCache=false.
 	client := &captureReqClient{reply: "done"}
 	a := NewAgent(client, "claude-sonnet-4-6", "STATIC_PROTOCOL", nil)
@@ -143,6 +144,7 @@ func TestPillarGlueCacheKeySystemDynamicAndNoCache(t *testing.T) {
 }
 
 func TestToolLoopAtomicitySignedThinkingNeverSplitByCompaction(t *testing.T) {
+	t.Parallel()
 	signedAsst := func(sig, callID string) provider.Message {
 		return provider.Message{
 			Role: provider.RoleAssistant,

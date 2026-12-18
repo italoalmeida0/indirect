@@ -158,6 +158,7 @@ func TestUpdaterSHA256VerificationFailClosed(t *testing.T) {
 
 // Plan 1.3: projectContextSection rejects symlinks, enforces fs_read rules, and wraps content in untrusted framing.
 func TestProjectContextSectionSymlinkRulesAndFraming(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	outside := t.TempDir()
 	outsideSecret := filepath.Join(outside, "outside-secret.txt")
@@ -376,6 +377,7 @@ func TestTransportWSSHeaderAuthAndPairingHardening(t *testing.T) {
 
 // Plan 2.1: JSON argument canonicalization blocks case-bypass and colliding keys in skill gates and approval actor.
 func TestCanonicalizeToolArgsAndSkillGates(t *testing.T) {
+	t.Parallel()
 	store := map[string]skills.Skill{
 		"custom": {
 			Name:         "custom",
@@ -434,6 +436,7 @@ func TestCanonicalizeToolArgsAndSkillGates(t *testing.T) {
 
 // Plan 2.2: approvalMode:"yolo" (AskAutoApprove) must NOT unlock sandbox or override SessionOptions.Access.
 func TestYoloSkillDoesNotOverrideSessionAccessOrUnlockSandbox(t *testing.T) {
+
 	ws := t.TempDir()
 	brain := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("YOLO_SANDBOX_CANARY=1"), 0o600); err != nil {
@@ -538,6 +541,7 @@ func TestYoloSkillDoesNotOverrideSessionAccessOrUnlockSandbox(t *testing.T) {
 
 // Plan 2.4: checkExploreSubTool enforces active skill denials, arg restrictions, and parent session access policy.
 func TestCheckExploreSubToolPolicyEnforcement(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	brain := t.TempDir()
 	_ = os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n"), 0o600)
@@ -656,6 +660,7 @@ func (c *exploreMockClient) Stream(ctx context.Context, req provider.Request) (<
 // Plan 2.4 integrated end-to-end test: ExploreTool wired with BeforeSubTool: w.checkExploreSubTool
 // enforces skill tool/arg denials, protected paths, and parent session Access="ask" vs "auto".
 func TestExploreToolWithBeforeSubToolEnforcesSkillAndAskPolicy(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	brain := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n// EXPLORE_ALLOWED_CANARY\n"), 0o600); err != nil {
@@ -770,6 +775,7 @@ func TestExploreToolWithBeforeSubToolEnforcesSkillAndAskPolicy(t *testing.T) {
 
 // Plan 5.4: buildTurnPrompt must NOT fall back to raw unnormalized image bytes when NormalizeImage fails.
 func TestBuildTurnPromptRejectsUnnormalizableImageWithoutRawFallback(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	badImg := filepath.Join(dir, "corrupt.png")
 	if err := os.WriteFile(badImg, []byte("not-a-valid-png-payload"), 0o600); err != nil {

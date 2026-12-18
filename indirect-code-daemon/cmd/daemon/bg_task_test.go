@@ -14,6 +14,7 @@ func registerBg(rec *SessionRecord, id, kind, label string) {
 }
 
 func TestBgChunkAppendAndCounters(t *testing.T) {
+	t.Parallel()
 	rec := testBgRec()
 	registerBg(rec, "bg_1", "bash", "echo hi")
 	applyBgChunk(rec, "bg_1", "a\nb\nc", bgLiveCap)
@@ -31,6 +32,7 @@ func TestBgChunkAppendAndCounters(t *testing.T) {
 }
 
 func TestBgChunkTrimsHeadWithStableLines(t *testing.T) {
+	t.Parallel()
 	rec := testBgRec()
 	registerBg(rec, "bg_1", "bash", "seq")
 	// 200 lines of "x\n" = 400 bytes; cap 100 keeps ~50 lines.
@@ -69,6 +71,7 @@ func TestBgChunkTrimsHeadWithStableLines(t *testing.T) {
 }
 
 func TestBgFinishTrimsToFinalCap(t *testing.T) {
+	t.Parallel()
 	rec := testBgRec()
 	registerBg(rec, "bg_1", "exec_script", "code")
 	applyBgChunk(rec, "bg_1", strings.Repeat("y\n", 50000), bgLiveCap)
@@ -86,6 +89,7 @@ func TestBgFinishTrimsToFinalCap(t *testing.T) {
 }
 
 func TestBgChunkUnknownJobIgnored(t *testing.T) {
+	t.Parallel()
 	rec := testBgRec()
 	applyBgChunk(rec, "bg_nope", "x", bgLiveCap)
 	if len(rec.BgTasks) != 0 {
@@ -98,6 +102,7 @@ func TestBgChunkUnknownJobIgnored(t *testing.T) {
 }
 
 func TestBgReadPageEmpty(t *testing.T) {
+	t.Parallel()
 	rec := testBgRec()
 	registerBg(rec, "bg_1", "bash", "quiet")
 	text, from, to, _ := bgReadPage(&rec.BgTasks[0], 0, 50)
@@ -107,6 +112,7 @@ func TestBgReadPageEmpty(t *testing.T) {
 }
 
 func TestBgWALReplayPreservesTail(t *testing.T) {
+	t.Parallel()
 	rec := testBgRec()
 	upsertBgTask(rec, &BgTask{ID: "bg_1", Kind: "bash", Label: "cmd", Status: BgStatusRunning})
 	for i := 0; i < 50; i++ {

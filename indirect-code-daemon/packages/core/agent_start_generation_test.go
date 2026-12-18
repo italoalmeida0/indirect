@@ -8,6 +8,7 @@ import (
 )
 
 func TestBeforeStartDiscardsSupersededPreparation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		reset    func(*Agent)
@@ -82,6 +83,7 @@ func TestBeforeStartDiscardsSupersededPreparation(t *testing.T) {
 }
 
 func TestBeforeStartCancellationDuringRepreparation(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "model", "base", nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

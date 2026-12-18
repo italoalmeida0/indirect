@@ -9,6 +9,7 @@ import (
 )
 
 func TestFormatRunningBgSection(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.Local)
 	tasks := []BgTask{
 		{ID: "job-done", Label: "old build", Status: BgStatusDone, StartedAt: now.Add(-time.Hour).UnixMilli()},
@@ -35,6 +36,7 @@ func TestFormatRunningBgSection(t *testing.T) {
 }
 
 func TestFormatActiveTodoSection(t *testing.T) {
+	t.Parallel()
 	items := []tools.TodoItem{
 		{ID: "1", Text: "done thing", Status: "completed"},
 		{ID: "2", Text: "current thing", Status: "in_progress"},
@@ -59,6 +61,7 @@ func TestFormatActiveTodoSection(t *testing.T) {
 }
 
 func TestFinishBlockedWarning(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.Local)
 	items := []tools.TodoItem{
 		{ID: "1", Text: "shipped", Status: "completed"},
@@ -84,6 +87,7 @@ func TestFinishBlockedWarning(t *testing.T) {
 // every new user turn — unlike the date directive, which fires once
 // per change — and each section appears only when it has content.
 func TestBuildTurnSystemDirectivesStateSections(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.Local)
 	snap := workerSnapshot{
 		options:  SessionOptions{Mode: "build"},

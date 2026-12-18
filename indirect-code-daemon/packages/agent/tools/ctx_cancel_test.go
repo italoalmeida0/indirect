@@ -11,6 +11,8 @@ import (
 // A cancelled turn must not mutate the filesystem through tools whose work
 // is otherwise synchronous.
 func TestWriteAndEditHonorCancelledContext(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	existing := filepath.Join(dir, "existing.txt")
 	if err := os.WriteFile(existing, []byte("before"), 0o644); err != nil {

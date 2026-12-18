@@ -9,6 +9,8 @@ import (
 )
 
 func TestGlobBasic(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	files := []string{
 		"main.go",
@@ -75,6 +77,8 @@ func TestGlobBasic(t *testing.T) {
 }
 
 func TestGlobBraceExpansion(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	files := []string{
 		"a.go",
@@ -102,6 +106,8 @@ func TestGlobBraceExpansion(t *testing.T) {
 }
 
 func TestGlobGitignore(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored/\n*.log\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -135,6 +141,8 @@ func TestGlobGitignore(t *testing.T) {
 }
 
 func TestGlobNestedGitignore(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	nested := filepath.Join(dir, "vendor")
 	os.MkdirAll(nested, 0o755)
@@ -166,6 +174,8 @@ func TestGlobNestedGitignore(t *testing.T) {
 }
 
 func TestGlobHiddenFiles(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	files := []string{
 		"visible.txt",
@@ -205,6 +215,8 @@ func TestGlobHiddenFiles(t *testing.T) {
 }
 
 func TestGlobSubdirectoryPath(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	files := []string{
 		"root.txt",
@@ -233,6 +245,8 @@ func TestGlobSubdirectoryPath(t *testing.T) {
 }
 
 func TestGlobSubdirectoryHonorsParentGitignore(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("sub/ignored.go\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -261,6 +275,8 @@ func TestGlobSubdirectoryHonorsParentGitignore(t *testing.T) {
 }
 
 func TestGlobSymlinkSearchRoot(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
 	if err := os.Mkdir(target, 0o755); err != nil {
@@ -284,6 +300,8 @@ func TestGlobSymlinkSearchRoot(t *testing.T) {
 }
 
 func TestGlobNoMatches(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main"), 0o644)
 
@@ -306,6 +324,8 @@ func TestGlobNoMatches(t *testing.T) {
 }
 
 func TestGlobValidationErrors(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &GlobTool{CWD: dir}
 
@@ -328,6 +348,8 @@ func TestGlobValidationErrors(t *testing.T) {
 }
 
 func TestGlobSandboxing(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	sandboxDir := filepath.Join(dir, "sandbox")
 	outsideDir := filepath.Join(dir, "outside")
@@ -368,6 +390,8 @@ func TestGlobSandboxing(t *testing.T) {
 }
 
 func TestGlobCaseInsensitiveAndType(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	files := []string{"Main.GO", "readme.md", "Pkg/Util.GO"}
 	for _, f := range files {

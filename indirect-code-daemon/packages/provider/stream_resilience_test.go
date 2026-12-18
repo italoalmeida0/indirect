@@ -10,6 +10,7 @@ import (
 )
 
 func TestAnthropicTruncatedTextStreamWithoutMessageStopErrors(t *testing.T) {
+	t.Parallel()
 	// A network drop mid-text/mid-thinking (after message_start, before
 	// message_stop) must report StopError so core.Agent drops the torn partial
 	// message and retries instead of mistaking a dropped TCP stream for end_turn.

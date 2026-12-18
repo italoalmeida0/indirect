@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,23 +20,14 @@ import (
 // resume in the new slot. Canonical layout: dataDir IS the active slot
 // (<root>/slots/slot-a), root holds brain/slots/logs.
 func TestHandoffPrimitivesE2E(t *testing.T) {
-	// The fake mirror must serve a REAL binary for the current platform:
-	// shell scripts can't exec on Windows and a fixture .exe can't run
-	// on unix (caught on windows/arm64).
-	fakeSrc := "package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"indirect-code boot vE2E.2\")}\n"
-	srcDir := t.TempDir()
-	src := filepath.Join(srcDir, "fake.go")
-	if err := os.WriteFile(src, []byte(fakeSrc), 0o600); err != nil {
+	// Serve the current test executable (which handles --version via TestMain)
+	// as a real platform binary without invoking `go build` during go test.
+	t.Setenv("INDIRECT_TEST_FAKE_VERSION", "vE2E.2")
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	fakeBin := filepath.Join(srcDir, "fakebin")
-	if runtime.GOOS == "windows" {
-		fakeBin += ".exe"
-	}
-	if out, err := exec.Command("go", "build", "-o", fakeBin, src).CombinedOutput(); err != nil {
-		t.Fatalf("build fake: %v %s", err, out)
-	}
-	fakeBytes, err := os.ReadFile(fakeBin)
+	fakeBytes, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +109,8 @@ func TestHandoffPrimitivesE2E(t *testing.T) {
 // intact, never marked cancelled (this is the crash-recovery path the
 // brutal protocol leans on: the old daemon is SIGKILLed mid-turn).
 func TestHandoffPauseResumesRunningTurn(t *testing.T) {
+	t.Parallel()
+
 	d := testDaemon(t)
 	root := t.TempDir()
 	slotA := filepath.Join(root, "slots", "slot-a")
@@ -176,6 +168,7 @@ func TestHandoffPauseResumesRunningTurn(t *testing.T) {
 // (failure before --update-start), so NOTHING was killed or frozen — the
 // daemon keeps serving untouched and the update slot is cleaned.
 func TestAbortHandoffResumesPausedTurn(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	root := t.TempDir()
 	slotA := filepath.Join(root, "slots", "slot-a")
@@ -198,6 +191,8 @@ func TestAbortHandoffResumesPausedTurn(t *testing.T) {
 }
 
 func TestCopyToSlotCopiesLiveStateAsIs(t *testing.T) {
+	t.Parallel()
+
 	// Brutal protocol: --update-start SIGKILLs the old daemon first, so a
 	// running turn's WAL is copied verbatim and the new daemon resumes it
 	// from disk (crash recovery). The copy itself never refuses.
@@ -237,6 +232,7 @@ func TestCopyToSlotCopiesLiveStateAsIs(t *testing.T) {
 // overwrite of the source asset (release publish, test mirror swap)
 // must not change bytes under a running process sharing the inode.
 func TestCopyToSlotNeverHardlinksBinaries(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	root := t.TempDir()
 	slotA := filepath.Join(root, "slots", "slot-a")

@@ -25,6 +25,7 @@ func terminalEvents(stop provider.StopReason, content ...provider.Content) <-cha
 }
 
 func TestPersistentTurnRespectsConsecutiveNudgeBudget(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{"", " \t\n", "Still working"} {
 		t.Run(text, func(t *testing.T) {
 			calls := 0
@@ -59,6 +60,7 @@ func TestPersistentTurnRespectsConsecutiveNudgeBudget(t *testing.T) {
 }
 
 func TestPersistentTurnRetriesRequestDeadlineAndCompaction(t *testing.T) {
+	t.Parallel()
 	calls, compacts := 0, 0
 	c := persistentClient{stream: func(context.Context, provider.Request) (<-chan provider.Event, error) {
 		calls++
@@ -87,6 +89,7 @@ func TestPersistentTurnRetriesRequestDeadlineAndCompaction(t *testing.T) {
 }
 
 func TestPersistentRequestFailureDoesNotCancelTheParentTurn(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			calls := 0
@@ -108,6 +111,7 @@ func TestPersistentRequestFailureDoesNotCancelTheParentTurn(t *testing.T) {
 }
 
 func TestPersistentTurnFailsFastOnNonRetryableUpstreamError(t *testing.T) {
+	t.Parallel()
 	for _, msg := range []string{
 		"anthropic: http 401: unauthorized",
 		"codex error: unsupported parameter: reasoning",
@@ -134,6 +138,7 @@ func TestPersistentTurnFailsFastOnNonRetryableUpstreamError(t *testing.T) {
 }
 
 func TestPersistentTurnRejectsTruncatedStreamsAndUncommittedOutput(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	persisted := []provider.Message{}
 	c := persistentClient{stream: func(context.Context, provider.Request) (<-chan provider.Event, error) {
@@ -161,6 +166,7 @@ func TestPersistentTurnRejectsTruncatedStreamsAndUncommittedOutput(t *testing.T)
 }
 
 func TestPersistentCompletionNeedsSuccessfulToolAndSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	c := persistentClient{stream: func(context.Context, provider.Request) (<-chan provider.Event, error) {
 		calls++
@@ -193,6 +199,7 @@ func TestPersistentCompletionNeedsSuccessfulToolAndSurvivesRestart(t *testing.T)
 }
 
 func TestPersistentTextCompletionSurvivesFinalizationCrash(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	c := persistentClient{stream: func(context.Context, provider.Request) (<-chan provider.Event, error) {
 		calls++
@@ -217,6 +224,7 @@ func TestPersistentTextCompletionSurvivesFinalizationCrash(t *testing.T) {
 }
 
 func TestPersistentNaturalStopBlockDefersTurnCompleted(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	var persisted []provider.Message
 	c := persistentClient{stream: func(ctx context.Context, _ provider.Request) (<-chan provider.Event, error) {

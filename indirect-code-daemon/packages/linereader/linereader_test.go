@@ -10,6 +10,7 @@ import (
 // The regressions that motivated this reader (extracted from unish).
 
 func TestGiantLineIsNeverDropped(t *testing.T) {
+	t.Parallel()
 	// bufio.Scanner silently dropped this shape (ErrTooLong seen as EOF).
 	big := strings.Repeat("x", 1_300_000)
 	r := New(strings.NewReader("first\n" + big + "\nlast\n"))
@@ -26,6 +27,7 @@ func TestGiantLineIsNeverDropped(t *testing.T) {
 }
 
 func TestCRLFAndUnterminatedTailAreTransparent(t *testing.T) {
+	t.Parallel()
 	r := New(strings.NewReader("a\r\nb\nend-without-newline"))
 	var got []string
 	for r.Scan() {
@@ -47,6 +49,7 @@ func TestCRLFAndUnterminatedTailAreTransparent(t *testing.T) {
 }
 
 func TestTrailingNewlineYieldsNoExtraRecord(t *testing.T) {
+	t.Parallel()
 	r := New(strings.NewReader("only\n"))
 	if !r.Scan() {
 		t.Fatal("line missing")
@@ -71,6 +74,7 @@ func (e *errReader) Read(p []byte) (int, error) {
 }
 
 func TestReadErrorsSurface(t *testing.T) {
+	t.Parallel()
 	r := New(io.Reader(&errReader{n: 3}))
 	for r.Scan() {
 	}

@@ -14,6 +14,7 @@ import (
 // lines only: the partial-line residue stays with the retained content and
 // only fully-dropped lines are counted.
 func TestBgBufferPartialLineResidueKeepsDroppedLinesHonest(t *testing.T) {
+	t.Parallel()
 	rec := testBgRec()
 	registerBg(rec, "bg_1", "bash", "probe")
 	// The 2-line input "l1\nparcialcompleta\n" arrives split mid-line.
@@ -40,6 +41,7 @@ func TestBgBufferPartialLineResidueKeepsDroppedLinesHonest(t *testing.T) {
 // could split a multibyte rune and ship invalid UTF-8 to the client. The
 // cut must realign to a rune boundary.
 func TestBgTaskPayloadsByteCutRealignsToRuneBoundary(t *testing.T) {
+	t.Parallel()
 	// 30KB single line of 3-byte runes: the 20KB cut lands mid-rune.
 	huge := strings.Repeat("世", 10*1024)
 	payloads := bgTaskPayloads([]BgTask{{
@@ -59,6 +61,7 @@ func TestBgTaskPayloadsByteCutRealignsToRuneBoundary(t *testing.T) {
 // rune when rendering the task list. The cut must be rune-aware (like
 // noticePreview).
 func TestListBgTaskIDsLabelCutIsRuneSafe(t *testing.T) {
+	t.Parallel()
 	// 59 one-byte chars + 3-byte runes: the 60-byte cut lands mid-rune.
 	rec := testBgRec()
 	registerBg(rec, "bg_1", "bash", strings.Repeat("a", 59)+"世界")
@@ -72,6 +75,7 @@ func TestListBgTaskIDsLabelCutIsRuneSafe(t *testing.T) {
 // notice files, losing the completion notice forever. A torn notice.json
 // must stay on disk (traced) for inspection/repair.
 func TestLoadNoticesKeepsTornNoticeOnDisk(t *testing.T) {
+	t.Parallel()
 	b := newBGSupervisor(t.TempDir())
 	torn := b.noticePath("bg_torn")
 	if err := os.MkdirAll(b.bgDir(), 0o700); err != nil {
@@ -94,6 +98,7 @@ func TestLoadNoticesKeepsTornNoticeOnDisk(t *testing.T) {
 // session). PurgeSessionBookkeeping removes them and leaves other
 // sessions' files alone.
 func TestPurgeSessionBookkeepingRemovesPidAndNoticeFiles(t *testing.T) {
+	t.Parallel()
 	b := newBGSupervisor(t.TempDir())
 	write := func(jobID, sessionID string) (string, string) {
 		if err := b.writePidfile(&bgJob{

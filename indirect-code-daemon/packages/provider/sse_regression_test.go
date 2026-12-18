@@ -6,6 +6,7 @@ import (
 )
 
 func TestRegressionSSELineEndings(t *testing.T) {
+	t.Parallel()
 	for _, ending := range []struct{ name, sep string }{{"LF", "\n"}, {"CRLF", "\r\n"}} {
 		t.Run(ending.name, func(t *testing.T) {
 			stream := strings.Join([]string{"event: message", "data: {\"text\":\"hello\"}", "", "data: [DONE]", "", ""}, ending.sep)

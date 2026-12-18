@@ -7,6 +7,7 @@ import (
 )
 
 func TestCostAdd(t *testing.T) {
+	t.Parallel()
 	var c CostTracker
 	c.Add(provider.Usage{InputTokens: 100, OutputTokens: 50, ReasoningTokens: 20, ReasoningTokensKnown: true, CostUSD: 0.01})
 	c.Add(provider.Usage{InputTokens: 200, OutputTokens: 25, ReasoningTokens: 10, ReasoningTokensKnown: true, CostUSD: 0.02})

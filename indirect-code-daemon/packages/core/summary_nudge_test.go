@@ -11,6 +11,7 @@ import (
 )
 
 func TestSummaryNudgeTriggerOn30Tools(t *testing.T) {
+	t.Parallel()
 	var responses [][]provider.Event
 	// Generate 30 distinct tool turns
 	for i := 0; i < 30; i++ {
@@ -81,6 +82,7 @@ func TestSummaryNudgeTriggerOn30Tools(t *testing.T) {
 // ...), inside the system-warn envelope; odd notices and empty or
 // missing extras keep the plain notice.
 func TestSummaryNoticeTextAlternatesExtra(t *testing.T) {
+	t.Parallel()
 	notice := "<system-warn>base</system-warn>"
 	calls := 0
 	extra := func() string {
@@ -112,6 +114,7 @@ func TestSummaryNoticeTextAlternatesExtra(t *testing.T) {
 // (30 more) escalates the gate — and carries the host extra, while
 // the first one did not.
 func TestSummaryNudgeExtraOnSecondNotice(t *testing.T) {
+	t.Parallel()
 	toolTurn := func(id, name string, args json.RawMessage) []provider.Event {
 		return []provider.Event{
 			provider.EventToolStart{ID: id, Name: name},

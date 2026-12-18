@@ -14,6 +14,8 @@ import (
 )
 
 func TestExecScriptCodeExecution(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &ExecScriptTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
@@ -33,6 +35,8 @@ func TestExecScriptCodeExecution(t *testing.T) {
 }
 
 func TestExecScriptStdinAndExitCode(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &ExecScriptTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
@@ -63,6 +67,8 @@ func TestExecScriptStdinAndExitCode(t *testing.T) {
 }
 
 func TestExecScriptLocalModuleImport(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	helper := filepath.Join(dir, "helper.js")
 	if err := os.WriteFile(helper, []byte("export const greet = (name) => `hi:${name}`;\n"), 0o644); err != nil {
@@ -82,6 +88,8 @@ func TestExecScriptLocalModuleImport(t *testing.T) {
 }
 
 func TestExecScriptValidation(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &ExecScriptTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	for name, args := range map[string]any{
@@ -104,6 +112,8 @@ func TestExecScriptValidation(t *testing.T) {
 }
 
 func TestExecScriptSandboxJail(t *testing.T) {
+	t.Parallel()
+
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "ws")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -162,6 +172,8 @@ func TestExecScriptSandboxJail(t *testing.T) {
 }
 
 func TestExecScriptNoTimeout(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &ExecScriptTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
@@ -214,6 +226,8 @@ console.error(s);
 }
 
 func TestExecScriptMergesStdoutStderrWithoutMarker(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &ExecScriptTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
@@ -247,6 +261,7 @@ func TestExecScriptMergesStdoutStderrWithoutMarker(t *testing.T) {
 }
 
 func TestExecScriptBackgroundDetailsInitialization(t *testing.T) {
+	t.Parallel()
 	res, err := finishExecScriptCommand(nil, nil, bytes.Buffer{}, time.Now(), nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -303,6 +318,8 @@ func TestExecScriptBackgroundDetailsInitialization(t *testing.T) {
 }
 
 func TestExecScriptReadOnlyProjectAndCheckCommand(t *testing.T) {
+	t.Parallel()
+
 	parent := t.TempDir()
 	ws := filepath.Join(parent, "ws")
 	brain := filepath.Join(parent, "brain")
@@ -378,6 +395,8 @@ func TestExecScriptReadOnlyProjectAndCheckCommand(t *testing.T) {
 }
 
 func TestExecScriptJailedAllowsDotDotLiteralsAndInterleavesOutput(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	sb := NewSandbox(dir)
 	sb.Lock()
@@ -404,6 +423,8 @@ func TestExecScriptJailedAllowsDotDotLiteralsAndInterleavesOutput(t *testing.T) 
 }
 
 func TestExecScriptRound8RouteLiteralsAndLegacyArgs(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	sb := NewSandbox(dir)
 	sb.SetProjectReadOnly(true)
@@ -413,7 +434,7 @@ func TestExecScriptRound8RouteLiteralsAndLegacyArgs(t *testing.T) {
 	// 1. URL route strings like "/v1/users" must not be rejected as host root paths in jailed exec_script.
 	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
 		"summary": "Read-only project write check",
-		"code": `const route = "/v1/users"; console.log("route:" + route);`,
+		"code":    `const route = "/v1/users"; console.log("route:" + route);`,
 	}), nil)
 	if err != nil {
 		t.Fatalf("unexpected route literal rejection: %v", err)
@@ -523,6 +544,7 @@ func TestExecScriptRound12PermissionsAndDirectEnv(t *testing.T) {
 }
 
 func TestExecScriptDescriptionAndSchemaContract(t *testing.T) {
+	t.Parallel()
 	tool := &ExecScriptTool{}
 	desc := tool.Description()
 	schemaStr := string(tool.Schema())
@@ -569,6 +591,7 @@ func TestExecScriptDescriptionAndSchemaContract(t *testing.T) {
 }
 
 func TestExecScriptNoShellFailsDollarButAllowsDirectChildProcess(t *testing.T) {
+
 	SetShellOverride("", "", false)
 	defer ClearShellOverride()
 

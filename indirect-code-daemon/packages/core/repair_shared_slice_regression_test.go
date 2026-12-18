@@ -44,6 +44,7 @@ func regressionOrphanTranscript() []provider.Message {
 // TestRegressionRepairDoesNotMutateInput: the request-only contract — the
 // transcript handed to the pipeline must come back byte-identical.
 func TestRegressionRepairDoesNotMutateInput(t *testing.T) {
+	t.Parallel()
 	msgs := regressionOrphanTranscript()
 	beforeLen := len(msgs[1].Content)
 	beforeCap := cap(msgs[1].Content)
@@ -57,6 +58,7 @@ func TestRegressionRepairDoesNotMutateInput(t *testing.T) {
 // TestRegressionRepairNoRaceOnSharedContent: two concurrent BuildContext
 // runs must not race (run with -race) over the transcript's Content arrays.
 func TestRegressionRepairNoRaceOnSharedContent(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "", "", nil)
 	a.SetMessages(regressionOrphanTranscript())
 	var wg sync.WaitGroup

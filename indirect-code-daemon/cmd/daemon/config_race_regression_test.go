@@ -26,6 +26,7 @@ import (
 // TestRegressionConfigWritersNoLostUpdate drives the real wsServer writers
 // concurrently; both the settings update and the model selection must land.
 func TestRegressionConfigWritersNoLostUpdate(t *testing.T) {
+	t.Parallel()
 	for attempt := range 25 {
 		dir := t.TempDir()
 		cell := &configCell{}
@@ -72,6 +73,7 @@ func TestRegressionConfigWritersNoLostUpdate(t *testing.T) {
 // setAutoUpdate must not publish the new value to RAM (or must surface the
 // error). The fault seam is a read-only config dir.
 func TestRegressionSetAutoUpdateNoRAMAheadOfDisk(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	yes := true
 	if err := saveDaemonConfig(dir, &DaemonConfig{HostID: "h1", AutoUpdate: &yes}); err != nil {

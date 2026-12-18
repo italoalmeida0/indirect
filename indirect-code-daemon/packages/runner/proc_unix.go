@@ -44,20 +44,27 @@ func requestTerminate(pgid int) {
 // leader exits, a surviving member is REPARENTED to init, so a ppid walk
 // from the leader finds nothing while the process is still in the group.
 func reapCommandTree(pgid int) {
+	reapCommandTreeWithGrace(pgid, EffectiveKillGrace(0))
+}
+
+func reapCommandTreeWithGrace(pgid int, grace time.Duration) {
 	if pgid <= 0 {
 		return
 	}
 	if !groupAlive(pgid) {
 		return // fast path: the whole group is already gone
 	}
+	if grace <= 0 {
+		grace = EffectiveKillGrace(0)
+	}
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	proctable.KillTree(pgid, int(syscall.SIGTERM))
-	deadline := time.Now().Add(killGrace)
+	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
 		if !groupAlive(pgid) {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
 	// Grace expired: KILL unconditionally, then sweep the tree for any
 	// setsid'd escape (outside the group, still in the ppid tree).

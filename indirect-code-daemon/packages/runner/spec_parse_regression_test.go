@@ -7,6 +7,7 @@ import "testing"
 // exactly when it mattered most (state file gone). Parse must resolve the
 // separators from the ends so a job id with "__" round-trips.
 func TestParseOutNameRoundTripsJobWithDunders(t *testing.T) {
+	t.Parallel()
 	name := OutName("sess1", "job__y", 1760000000000)
 	sid, jid, ms, ok := ParseOutName(name)
 	if !ok {
@@ -24,6 +25,7 @@ func TestParseOutNameRoundTripsJobWithDunders(t *testing.T) {
 }
 
 func TestSpecValidateRejectsEmptyExecScriptCode(t *testing.T) {
+	t.Parallel()
 	s := Spec{
 		JobID:     "j1",
 		SessionID: "s1",

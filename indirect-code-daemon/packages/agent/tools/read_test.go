@@ -16,6 +16,8 @@ import (
 )
 
 func TestReadToolRejectsOver50MBImagePreReadAndEmitsSharedWireContract(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 
 	// 1. Sparse >50 MiB PNG file (valid PNG magic header, sparse 50 MiB+ body)
@@ -119,6 +121,8 @@ func TestReadToolRejectsOver50MBImagePreReadAndEmitsSharedWireContract(t *testin
 }
 
 func TestSessionHistoryIndexesAndRecallsVisualDigests(t *testing.T) {
+	t.Parallel()
+
 	userImg := provider.ImageBlock{
 		MimeType:   "image/jpeg",
 		Data:       []byte("fake-jpeg-user"),
@@ -229,13 +233,15 @@ type recordingChangeTracker struct {
 	reads []string
 }
 
-func (r *recordingChangeTracker) NoteRead(path, _ string)      { r.reads = append(r.reads, path) }
+func (r *recordingChangeTracker) NoteRead(path, _ string)              { r.reads = append(r.reads, path) }
 func (r *recordingChangeTracker) NoteWrite(_ string, _ bool, _ string) {}
-func (r *recordingChangeTracker) NoteEditBefore(_, _ string)   {}
-func (r *recordingChangeTracker) NoteBinaryNew(_ string)       {}
-func (r *recordingChangeTracker) NoteBinaryEdit(_ string, _ bool) {}
+func (r *recordingChangeTracker) NoteEditBefore(_, _ string)           {}
+func (r *recordingChangeTracker) NoteBinaryNew(_ string)               {}
+func (r *recordingChangeTracker) NoteBinaryEdit(_ string, _ bool)      {}
 
 func TestReadToolPDFIngestMagicCapGuidanceAndExplorePassthrough(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 
 	// 1. Magic-byte %PDF- detection (even with non-.pdf extension and leading
@@ -442,6 +448,8 @@ func pad3(n int) string {
 }
 
 func TestReadToolImageRegionCropAndPDFPageZoom(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 
 	// Create 400x200 image: left half red, right half green.

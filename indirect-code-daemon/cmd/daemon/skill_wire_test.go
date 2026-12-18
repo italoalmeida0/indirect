@@ -13,6 +13,7 @@ import (
 // the active skills sorted by priority, and a usable override is stored
 // verbatim (missing usable = inherit; no lock validation at ingestion).
 func TestCreateSessionTakesModeAndSkillsFromWire(t *testing.T) {
+
 	prev := skillRegistry()
 	defer func() { swapSkillRegistry(prev) }()
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{

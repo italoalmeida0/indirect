@@ -26,6 +26,7 @@ func writeRaw(t *testing.T, path, content string) *os.File {
 }
 
 func TestReadLastLineVariants(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cases := []struct {
 		name    string
@@ -59,6 +60,7 @@ func TestReadLastLineVariants(t *testing.T) {
 }
 
 func TestReadSecondToLastLineVariants(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cases := []struct {
 		name    string
@@ -92,6 +94,7 @@ func TestReadSecondToLastLineVariants(t *testing.T) {
 }
 
 func TestScanSpansOffsetsAndCorruptLines(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	line1 := `{"kind":"turn","turn":1}`
 	line2 := `{"kind":"meta","turn":0}`
@@ -121,6 +124,7 @@ func TestScanSpansOffsetsAndCorruptLines(t *testing.T) {
 }
 
 func TestCopyPrefixAppendAndCommitRoundtrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	srcPath := filepath.Join(dir, "src.bin")
 	if err := os.WriteFile(srcPath, []byte("ABCDEF"), 0o600); err != nil {
@@ -174,6 +178,7 @@ func TestCopyPrefixAppendAndCommitRoundtrip(t *testing.T) {
 }
 
 func TestWriteSessionFileRejectsTraversalIDs(t *testing.T) {
+	t.Parallel()
 	st := newDiskStore(t.TempDir())
 	for _, id := range []string{"", ".", "..", "../evil", `..\evil`} {
 		if err := st.writeSessionFile(id, nil, metaLine{}); err == nil {
@@ -186,6 +191,7 @@ func TestWriteSessionFileRejectsTraversalIDs(t *testing.T) {
 }
 
 func TestSessionFileRoundtripAndTornTailRecovery(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 	turn := turnLine{
@@ -221,6 +227,7 @@ func TestSessionFileRoundtripAndTornTailRecovery(t *testing.T) {
 }
 
 func TestSessionFileRejectsCorruptMiddleLine(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 	if err := os.MkdirAll(st.sessionsDir(), 0o700); err != nil {
@@ -236,6 +243,7 @@ func TestSessionFileRejectsCorruptMiddleLine(t *testing.T) {
 }
 
 func TestAssembleRecordDeduplicates(t *testing.T) {
+	t.Parallel()
 	turn1 := turnLine{
 		Kind: "turn", Turn: 1,
 		Messages: []json.RawMessage{json.RawMessage(`{"id":"m1","role":"user","turn_index":1,"content":[]}`)},
@@ -262,6 +270,7 @@ func TestAssembleRecordDeduplicates(t *testing.T) {
 }
 
 func TestCommitWALReplacesTurnWithoutDuplicating(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 	sessID := "s_test_wal"
@@ -322,6 +331,7 @@ func TestCommitWALReplacesTurnWithoutDuplicating(t *testing.T) {
 // durable copy after the WAL commits and is removed. Dropping them there
 // is the "Widget not found after restart" bug (regression).
 func TestWidgetsSurviveCommitAndReload(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 	sessID := "s_widgets_persist"

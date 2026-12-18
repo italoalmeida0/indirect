@@ -16,6 +16,8 @@ import (
 )
 
 func TestRecoveredTaskRestoresDowntimeOutputAndCompletion(t *testing.T) {
+	t.Parallel()
+
 	a, store := darActor(t, &SessionRecord{ID: "recovered", BgTasks: []BgTask{{ID: "job", Status: BgStatusRunning, Content: "before\n", TotalBytes: 7, TotalLines: 1}}})
 	log := filepath.Join(t.TempDir(), "out.log")
 	output := "before\nduring downtime\nlast output\n"
@@ -61,6 +63,8 @@ func TestRecoveredTaskRestoresDowntimeOutputAndCompletion(t *testing.T) {
 }
 
 func TestRunnerNoticeRetriesFailedTaskPersistence(t *testing.T) {
+	t.Parallel()
+
 	a, store := darActor(t, &SessionRecord{ID: "retry-recovered"})
 	a.state, a.rec.Status = stateRunning, "running"
 	a.bg = newBGSupervisor(store.dataDir)
@@ -107,6 +111,7 @@ func TestRunnerNoticeRetriesFailedTaskPersistence(t *testing.T) {
 }
 
 func TestRunnerOutputAndBrainCopySurviveFinishAndGC(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	b := newBGSupervisor(dataDir)
 	log, brain := filepath.Join(root, "out.log"), filepath.Join(root, "brain.log")
@@ -132,6 +137,7 @@ func TestRunnerOutputAndBrainCopySurviveFinishAndGC(t *testing.T) {
 }
 
 func TestAdoptedDispositionControlsCompletionNotice(t *testing.T) {
+	t.Parallel()
 	for _, disp := range []string{runner.DispInline, runner.DispSuppressed, runner.DispBackground} {
 		t.Run(disp, func(t *testing.T) {
 			b := newBGSupervisor(t.TempDir())
@@ -187,6 +193,7 @@ func TestBackgroundCommandPreservesNonzeroExitCode(t *testing.T) {
 }
 
 func TestTalkCompactionSnapshotPreservesVisibleAnswer(t *testing.T) {
+	t.Parallel()
 	agent := core.NewAgent(nil, "model", "", core.NewRegistry())
 	agent.SetMessages([]provider.Message{{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "visible talk answer"}}}})
 	w := &turnBridge{agent: agent, snap: workerSnapshot{options: SessionOptions{Mode: "talk"}}}

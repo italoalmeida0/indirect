@@ -9,6 +9,8 @@ import (
 )
 
 func TestMessageUserToolValidationAndDelivery(t *testing.T) {
+	t.Parallel()
+
 	var delivered []string
 	tool := &MessageUserTool{
 		OnSend: func(_ context.Context, msg string) error {

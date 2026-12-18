@@ -515,6 +515,7 @@ func TestAutoTitleRejectsProductionRefusalsDSMLAndFirstPersonReplies(t *testing.
 }
 
 func TestSanitizeGeneratedTitleFormattingThinkLeakAndWordBoundary(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		raw  string
@@ -609,6 +610,7 @@ func TestSanitizeGeneratedTitleFormattingThinkLeakAndWordBoundary(t *testing.T) 
 }
 
 func TestFirstUserTextStripsSystemRemindersAndHandlesAttachmentOnly(t *testing.T) {
+	t.Parallel()
 	t.Run("prefers clean user_text and strips system reminder", func(t *testing.T) {
 		rec := &SessionRecord{
 			Messages: []provider.Message{

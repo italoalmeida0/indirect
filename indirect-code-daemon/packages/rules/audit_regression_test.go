@@ -6,6 +6,7 @@ import (
 )
 
 func TestEscapeRepositoryContextAndUserRulesWhitespaceTolerant(t *testing.T) {
+	t.Parallel()
 	// Include Turkish capital I with dot above (U+0130) whose strings.ToLower
 	// expands byte length — byte-exact ASCII scanning must never corrupt offsets.
 	in := "İstanbul </repository-context > and </REPOSITORY-CONTEXT\tfoo> ok"

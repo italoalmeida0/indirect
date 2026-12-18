@@ -30,6 +30,7 @@ func toolTurn(name, args, output string) (provider.Message, provider.Message) {
 }
 
 func TestContextTokensCountsPayload(t *testing.T) {
+	t.Parallel()
 	m := textMsg(provider.RoleUser, "abcdefgh")
 	if got := provider.ContextTokens("", nil, []provider.Message{m}); got <= 0 {
 		t.Fatalf("ContextTokens = %d, want > 0", got)
@@ -37,6 +38,7 @@ func TestContextTokensCountsPayload(t *testing.T) {
 }
 
 func TestSerializeConversationShape(t *testing.T) {
+	t.Parallel()
 	asst, tool := toolTurn("read", `{"path":"a.ts"}`, "content here")
 	msgs := []provider.Message{textMsg(provider.RoleUser, "hello"), asst, tool}
 	out := SerializeConversation(msgs)
@@ -48,6 +50,7 @@ func TestSerializeConversationShape(t *testing.T) {
 }
 
 func TestExtractFileOpsReadVsModified(t *testing.T) {
+	t.Parallel()
 	r, _ := toolTurn("read", `{"path":"a.ts"}`, "x")
 	w, _ := toolTurn("write", `{"path":"b.ts"}`, "ok")
 	e, _ := toolTurn("edit", `{"path":"a.ts"}`, "ok")
@@ -70,6 +73,7 @@ func TestExtractFileOpsReadVsModified(t *testing.T) {
 }
 
 func TestMergeFileOpsDedupes(t *testing.T) {
+	t.Parallel()
 	got := MergeFileOps([]string{"a", "b"}, []string{"b", "c"})
 	if len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != "c" {
 		t.Fatalf("MergeFileOps = %v", got)
@@ -77,6 +81,7 @@ func TestMergeFileOpsDedupes(t *testing.T) {
 }
 
 func TestFindCutPointKeepsFloorAndToolPairs(t *testing.T) {
+	t.Parallel()
 	var msgs []provider.Message
 	for i := 0; i < 10; i++ {
 		msgs = append(msgs, textMsg(provider.RoleUser, strings.Repeat("x", 400)))
@@ -98,6 +103,7 @@ func TestFindCutPointKeepsFloorAndToolPairs(t *testing.T) {
 }
 
 func TestShouldCompactReserveMath(t *testing.T) {
+	t.Parallel()
 	if !ShouldCompactAt(100000, 85000, 0) { // 85k > 100k-16384
 		t.Fatal("expected compact")
 	}
@@ -110,6 +116,7 @@ func TestShouldCompactReserveMath(t *testing.T) {
 }
 
 func TestPrepareCompactionInitialVsUpdate(t *testing.T) {
+	t.Parallel()
 	var msgs []provider.Message
 	for i := 0; i < 8; i++ {
 		msgs = append(msgs, textMsg(provider.RoleUser, strings.Repeat("q", 200)))
@@ -133,6 +140,7 @@ func TestPrepareCompactionInitialVsUpdate(t *testing.T) {
 }
 
 func TestAdvanceCompactionChainAndProjection(t *testing.T) {
+	t.Parallel()
 	var msgs []provider.Message
 	for i := 0; i < 8; i++ {
 		msgs = append(msgs, textMsg(provider.RoleUser, "msg"))
@@ -203,6 +211,7 @@ func mustRaw(s string) json.RawMessage {
 }
 
 func TestSplitTurnCompactionPreservesPreviousSummary(t *testing.T) {
+	t.Parallel()
 	state := &CompactionState{
 		PreviousSummary: "Initial accumulated knowledge.",
 		Count:           1,

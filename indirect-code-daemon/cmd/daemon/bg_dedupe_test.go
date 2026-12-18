@@ -9,6 +9,7 @@ import (
 )
 
 func TestBgFingerprint(t *testing.T) {
+	t.Parallel()
 	a := bgFingerprint("bash", "  bun test 2>&1 | tail -4  ")
 	b := bgFingerprint("bash", "bun test 2>&1 | tail -4")
 	if a != b {
@@ -29,6 +30,7 @@ func TestBgFingerprint(t *testing.T) {
 }
 
 func TestBgCallLabel(t *testing.T) {
+	t.Parallel()
 	kind, label, ok := bgCallLabel(provider.ToolCallBlock{Name: "bash", Arguments: json.RawMessage(`{"command":"bun test"}`)})
 	if !ok || kind != "bash" || label != "bun test" {
 		t.Fatalf("bash label derivation: kind=%q label=%q ok=%v", kind, label, ok)
@@ -51,6 +53,7 @@ func TestBgCallLabel(t *testing.T) {
 }
 
 func TestBgDedupeStale(t *testing.T) {
+	t.Parallel()
 	// Job started this turn (mark known): stale once mutations moved.
 	if bgDedupeStale(true, 2, 2) {
 		t.Fatal("same mutation mark must dedupe")
@@ -69,6 +72,7 @@ func TestBgDedupeStale(t *testing.T) {
 }
 
 func TestFindRunningByFingerprint(t *testing.T) {
+	t.Parallel()
 	fp := bgFingerprint("bash", "bun test")
 	b := &bgSupervisor{jobs: map[string]*bgJob{
 		"done":    {ID: "done", SessionID: "s1", Status: BgStatusDone, Fingerprint: fp, StartedAt: 100},
@@ -86,6 +90,7 @@ func TestFindRunningByFingerprint(t *testing.T) {
 }
 
 func TestAdoptOnePreservesNoDedupe(t *testing.T) {
+	t.Parallel()
 	b := &bgSupervisor{
 		dataDir: t.TempDir(),
 		jobs:    map[string]*bgJob{},
@@ -117,6 +122,7 @@ func TestAdoptOnePreservesNoDedupe(t *testing.T) {
 }
 
 func TestBgSummaryLabelPreservesCommandAndDedupesByCommand(t *testing.T) {
+	t.Parallel()
 	b := newBGSupervisor(t.TempDir())
 	reply := make(chan any, 1)
 	b.onRegister(bgRegisterMsg{
@@ -167,6 +173,7 @@ func TestBgSummaryLabelPreservesCommandAndDedupesByCommand(t *testing.T) {
 }
 
 func TestBgSupervisorCancelJobPopulatesLabelSummary(t *testing.T) {
+	t.Parallel()
 	b := testBG(t)
 	reply := make(chan any, 1)
 	b.inbox <- Envelope{Payload: bgRegisterMsg{

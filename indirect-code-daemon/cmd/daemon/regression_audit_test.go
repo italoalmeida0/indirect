@@ -15,6 +15,7 @@ import (
 // the new turn's record/WAL. Before the gen gate this corrupted the new
 // turn durably.
 func TestStaleWorkerWALAppendRejectedAfterQuarantine(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	var oldEnv workerEnv
 	var oldSnap workerSnapshot
@@ -67,7 +68,6 @@ func TestStaleWorkerWALAppendRejectedAfterQuarantine(t *testing.T) {
 	stale := provider.Message{Role: provider.RoleAssistant, TurnIndex: zSnap.turnIndex,
 		Content: []provider.Content{provider.TextBlock{Text: "STALE-FROM-OLD-WORKER"}}}
 	zEnv.inbox <- Envelope{Payload: walAppendMsg{gen: zSnap.gen, ev: walMsgEvent(stale)}, Epoch: zSnap.epoch}
-	time.Sleep(200 * time.Millisecond)
 
 	rep := make(chan any, 1)
 	act.inbox <- Envelope{Payload: readReqMsg{What: "session", Reply: rep}}
@@ -86,6 +86,7 @@ func TestStaleWorkerWALAppendRejectedAfterQuarantine(t *testing.T) {
 // drain the inbox. A walAppendMsg sitting behind the timeout used to be
 // consumed and lost.
 func TestApprovalTimeoutKeepsBackloggedMail(t *testing.T) {
+	t.Parallel()
 	act, _, _, stop := newTestActor(t, newTestRecord("b2"), nil)
 	defer stop()
 
@@ -104,7 +105,6 @@ func TestApprovalTimeoutKeepsBackloggedMail(t *testing.T) {
 	// Order: [timeout-runner, walAppend] — the drain used to eat the append.
 	act.inbox <- Envelope{Payload: hookMsg{fn: func() { act.onStateTimeout(stateTimeoutMsg{ID: "ap1"}) }}}
 	act.inbox <- Envelope{Payload: walAppendMsg{gen: 1, ev: walMsgEvent(msg)}}
-	time.Sleep(400 * time.Millisecond)
 
 	rep := make(chan any, 1)
 	act.inbox <- Envelope{Payload: readReqMsg{What: "session", Reply: rep}}
@@ -122,6 +122,7 @@ func TestApprovalTimeoutKeepsBackloggedMail(t *testing.T) {
 // TestApprovalTimeoutDoesNotEatWorkerFinish (B2): a workerFinishedMsg behind
 // the timeout used to be consumed, wedging the session in `cancelling`.
 func TestApprovalTimeoutDoesNotEatWorkerFinish(t *testing.T) {
+	t.Parallel()
 	act, _, _, stop := newTestActor(t, newTestRecord("b2b"), nil)
 	defer stop()
 
@@ -137,7 +138,9 @@ func TestApprovalTimeoutDoesNotEatWorkerFinish(t *testing.T) {
 
 	act.inbox <- Envelope{Payload: hookMsg{fn: func() { act.onStateTimeout(stateTimeoutMsg{ID: "ap1"}) }}}
 	act.inbox <- Envelope{Payload: workerFinishedMsg{gen: 1, cancelled: true}}
-	time.Sleep(400 * time.Millisecond)
+	barrier := make(chan struct{})
+	act.inbox <- Envelope{Payload: hookMsg{fn: func() { close(barrier) }}}
+	<-barrier
 
 	repCh := make(chan any, 1)
 	act.control <- watchdogPingMsg{Reply: repCh}
@@ -149,6 +152,7 @@ func TestApprovalTimeoutDoesNotEatWorkerFinish(t *testing.T) {
 // TestResidentBytesCountsToolResults (B3): the LRU budget must see nested
 // tool-result content and images, not just top-level text.
 func TestResidentBytesCountsToolResults(t *testing.T) {
+	t.Parallel()
 	big := make([]byte, 2_000_000)
 	for i := range big {
 		big[i] = 'x'
@@ -173,6 +177,7 @@ func TestResidentBytesCountsToolResults(t *testing.T) {
 // TestSlashReplySeedsTurn: /help parity — a deterministic user/assistant
 // pair with no model call, persisted and pushed to clients.
 func TestSlashReplySeedsTurn(t *testing.T) {
+	t.Parallel()
 	act, store, wsCh, stop := newTestActor(t, newTestRecord("b4"), nil)
 	defer stop()
 

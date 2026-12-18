@@ -17,7 +17,7 @@ func TestDaemonCacheMissAnomalyEmitsStructuredTrace(t *testing.T) {
 	dir := t.TempDir()
 
 	// Save & restore global trace state.
-	prevEnabled := traceEnabled
+	prevEnabled := traceEnabled.Load()
 	globalTrace.mu.Lock()
 	prevDir := globalTrace.dir
 	prevDate := globalTrace.date
@@ -28,8 +28,9 @@ func TestDaemonCacheMissAnomalyEmitsStructuredTrace(t *testing.T) {
 	globalTrace.f = nil
 	globalTrace.w = nil
 	globalTrace.mu.Unlock()
-	traceEnabled = true
+	traceEnabled.Store(true)
 	t.Cleanup(func() {
+		traceEnabled.Store(prevEnabled)
 		globalTrace.mu.Lock()
 		if globalTrace.w != nil {
 			_ = globalTrace.w.Flush()
@@ -42,7 +43,6 @@ func TestDaemonCacheMissAnomalyEmitsStructuredTrace(t *testing.T) {
 		globalTrace.f = prevF
 		globalTrace.w = prevW
 		globalTrace.mu.Unlock()
-		traceEnabled = prevEnabled
 	})
 
 	w := &turnBridge{env: workerEnv{actorID: "sess-cache-test"}}
@@ -89,6 +89,7 @@ func TestDaemonCacheMissAnomalyEmitsStructuredTrace(t *testing.T) {
 }
 
 func TestSessionActorPreservesReadLedgerAndCacheBaselineAcrossTurns(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "main.go")
 	sum := sha256.Sum256([]byte("package main\nfunc main() {}\n"))

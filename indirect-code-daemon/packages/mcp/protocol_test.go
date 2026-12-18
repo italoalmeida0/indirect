@@ -9,6 +9,7 @@ import (
 )
 
 func TestSanitizeMCPName(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
 
 	// Clean names within 64 chars pass through unchanged.
@@ -47,6 +48,7 @@ func TestSanitizeMCPName(t *testing.T) {
 }
 
 func TestSanitizePathSegment(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 	if got := SanitizePathSegment("sqlite-explorer"); got != "sqlite-explorer" {
@@ -78,6 +80,7 @@ func TestSanitizePathSegment(t *testing.T) {
 }
 
 func TestExtractUIMeta(t *testing.T) {
+	t.Parallel()
 	// Standard _meta.ui app-only tool.
 	uri, vis, appOnly := ExtractUIMeta(map[string]json.RawMessage{
 		"ui": json.RawMessage(`{"resourceUri":"ui://tasks/app.html","visibility":["app"]}`),
@@ -139,6 +142,7 @@ func TestExpandVariablesStrictAndSinglePass(t *testing.T) {
 }
 
 func TestScrubDaemonEnv(t *testing.T) {
+	t.Parallel()
 	in := []string{
 		"PATH=/usr/bin",
 		"HOME=/home/user",
@@ -164,6 +168,7 @@ func TestScrubDaemonEnv(t *testing.T) {
 }
 
 func TestValidateWindowsBatchArgs(t *testing.T) {
+	t.Parallel()
 	if err := validateWindowsBatchArgs(`C:\Program Files\nodejs\npx.cmd`, []string{"-y", "@modelcontextprotocol/server-memory"}); err != nil {
 		t.Fatalf("safe npx.cmd args rejected: %v", err)
 	}
@@ -182,6 +187,7 @@ func TestValidateWindowsBatchArgs(t *testing.T) {
 }
 
 func TestParseWWWAuthenticate(t *testing.T) {
+	t.Parallel()
 	rm, scope := ParseWWWAuthenticate(`Bearer realm="mcp", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write"`)
 	if rm != "https://api.example.com/.well-known/oauth-protected-resource" {
 		t.Fatalf("resource_metadata = %q", rm)

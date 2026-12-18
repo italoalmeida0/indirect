@@ -50,6 +50,7 @@ func itoa(n int) string {
 }
 
 func TestRouteSpawnsFromDisk(t *testing.T) {
+	t.Parallel()
 	sup, _, _ := testSupervisor(t)
 	writeV1Session(t, sup.dataDir, "s1", "idle", 2, 1)
 	res := sup.route("s1", false)
@@ -69,6 +70,7 @@ func TestRouteSpawnsFromDisk(t *testing.T) {
 }
 
 func TestRouteMissing(t *testing.T) {
+	t.Parallel()
 	sup, _, _ := testSupervisor(t)
 	if res := sup.route("nope", false); res.Error == "" {
 		t.Fatalf("want error for missing session")
@@ -76,6 +78,7 @@ func TestRouteMissing(t *testing.T) {
 }
 
 func TestBootResetsStaleRunning(t *testing.T) {
+	t.Parallel()
 	sup, st, _ := testSupervisor(t)
 	writeV1Session(t, sup.dataDir, "stale", "running", 1, 1)
 	if err := sup.boot(); err != nil {
@@ -91,6 +94,8 @@ func TestBootResetsStaleRunning(t *testing.T) {
 }
 
 func TestBootKeepsWALSession(t *testing.T) {
+	t.Parallel()
+
 	sup, st, _ := testSupervisor(t)
 	writeV1Session(t, sup.dataDir, "w1", "running", 1, 1)
 	ww, err := st.openWAL("w1", &walHeader{TurnIndex: 2, StartedAt: 1, Model: "m", Prompt: "p"})
@@ -128,6 +133,7 @@ func TestBootKeepsWALSession(t *testing.T) {
 }
 
 func TestEvictIdle(t *testing.T) {
+	t.Parallel()
 	sup, _, _ := testSupervisor(t)
 	writeV1Session(t, sup.dataDir, "e1", "idle", 0, 0)
 	res := sup.route("e1", true)
@@ -152,6 +158,8 @@ func TestEvictIdle(t *testing.T) {
 }
 
 func TestResumeFromWAL(t *testing.T) {
+	t.Parallel()
+
 	sup, st, _ := testSupervisor(t)
 	writeV1Session(t, sup.dataDir, "rz1", "running", 1, 1)
 	// Uncommitted WAL for turn 2 (prompt, no messages yet).
@@ -177,6 +185,8 @@ func TestResumeFromWAL(t *testing.T) {
 }
 
 func TestAbandonedWALDiscarded(t *testing.T) {
+	t.Parallel()
+
 	sup, st, _ := testSupervisor(t)
 	// Turn 1 completed (balloon present) but stale WAL for turn 1 lingers.
 	writeV1Session(t, sup.dataDir, "rz2", "idle", 1, 1)
@@ -208,6 +218,7 @@ func TestAbandonedWALDiscarded(t *testing.T) {
 }
 
 func TestRouteSingleflight(t *testing.T) {
+	t.Parallel()
 	sup, _, _ := testSupervisor(t)
 	writeV1Session(t, sup.dataDir, "sf1", "idle", 1, 1)
 	const n = 16

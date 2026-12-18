@@ -10,6 +10,7 @@ import (
 )
 
 func TestRecoveryNoticeRetryStillRequiresPersistence(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.rec.Status = stateRunning, "running"
 	a.bg = newBGSupervisor(a.store.dataDir)
@@ -65,6 +66,7 @@ func TestRecoveryNoticeRetryStillRequiresPersistence(t *testing.T) {
 }
 
 func TestRecoveryResyncRetainedWhenSnapshotBusy(t *testing.T) {
+
 	a := reviewActor(t)
 	ws := newWSActor()
 	sup := newSessionSupervisor(a.store.dataDir, a.supCfg, nil, nil)
@@ -104,6 +106,7 @@ func TestRecoveryResyncRetainedWhenSnapshotBusy(t *testing.T) {
 }
 
 func TestRecoveryCancelPersistenceFailureKeepsJobRunning(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	b := newBGSupervisor(dataDir)
 	stopped := false
@@ -117,6 +120,7 @@ func TestRecoveryCancelPersistenceFailureKeepsJobRunning(t *testing.T) {
 }
 
 func TestRecoveryTerminalRecoveryUsesReadableBrainLog(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	proc := spawnTestRunner(t, root, dataDir, "echo completed")
 	if err := proc.Wait(); err != nil {

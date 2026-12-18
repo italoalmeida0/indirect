@@ -42,6 +42,7 @@ func bgTestTask() BgTask {
 
 // commitWAL must not drop BgTasks from the frozen meta tail.
 func TestCommitWALKeepsBgTasks(t *testing.T) {
+	t.Parallel()
 	s := bgTestStore(t)
 	rec := bgTestRec("sess-bg-commit")
 	rec.BgTasks = []BgTask{bgTestTask()}
@@ -72,6 +73,7 @@ func TestCommitWALKeepsBgTasks(t *testing.T) {
 
 // The commit fast path (turn line already on disk) must also keep BgTasks.
 func TestCommitWALFastPathKeepsBgTasks(t *testing.T) {
+	t.Parallel()
 	s := bgTestStore(t)
 	rec := bgTestRec("sess-bg-fast")
 	rec.BgTasks = []BgTask{bgTestTask()}
@@ -100,6 +102,7 @@ func TestCommitWALFastPathKeepsBgTasks(t *testing.T) {
 
 // rewriteMetaOnly (meta-only changes) must keep BgTasks.
 func TestRewriteMetaOnlyKeepsBgTasks(t *testing.T) {
+	t.Parallel()
 	s := bgTestStore(t)
 	rec := bgTestRec("sess-bg-meta")
 	rec.BgTasks = []BgTask{bgTestTask()}
@@ -122,6 +125,7 @@ func TestRewriteMetaOnlyKeepsBgTasks(t *testing.T) {
 // disk has the same message COUNT but different content (regenerate/edit re-run
 // of the same turn number).
 func TestCommitWALRewritesOnSameCountDifferentContent(t *testing.T) {
+	t.Parallel()
 	s := bgTestStore(t)
 	rec := bgTestRec("sess-bg-content")
 	if err := s.saveSessionSync(rec); err != nil {

@@ -13,6 +13,7 @@ import (
 // Here the same postcondition is asserted at the store boundary.
 
 func TestRegressionPurgeTombstoneBlocksLateWriters(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 	id := "tomb1"

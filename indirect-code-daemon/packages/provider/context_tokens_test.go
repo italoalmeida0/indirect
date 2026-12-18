@@ -11,6 +11,7 @@ import (
 )
 
 func TestContextTokensByMessageMatchesContextTokensAndFloorsUndecodableWebP(t *testing.T) {
+	t.Parallel()
 	// 1. Undecodable/corrupt WebP bytes must NEVER count as 0 tokens: enforce >=1600 floor.
 	corruptWebP := ImageBlock{
 		MimeType: "image/webp",
@@ -82,6 +83,7 @@ func TestContextTokensByMessageMatchesContextTokensAndFloorsUndecodableWebP(t *t
 }
 
 func TestImageKeyDeterminismAndAnthropicWireExcludesGoMetadata(t *testing.T) {
+	t.Parallel()
 	raw := ImageBlock{
 		MimeType:   "image/jpeg",
 		Data:       []byte("jpeg-payload"),
@@ -121,6 +123,7 @@ func TestImageKeyDeterminismAndAnthropicWireExcludesGoMetadata(t *testing.T) {
 }
 
 func TestContextTokensByMessagePreservesStrictIndexAlignment(t *testing.T) {
+	t.Parallel()
 	// Empty slice returns empty per-message breakdown.
 	if total, per := ContextTokensByMessage("", nil, nil); total != 0 || len(per) != 0 {
 		t.Fatalf("nil messages: got total=%d per=%v, want 0 and empty", total, per)
@@ -202,6 +205,7 @@ func TestContextTokensByMessagePreservesStrictIndexAlignment(t *testing.T) {
 }
 
 func TestEstimateImageTokensCASExternalizedMatchesHydrated(t *testing.T) {
+	t.Parallel()
 	// 1. Bare 1MB CAS-externalized ImageBlock{Data: nil, ByteLen: 1_000_000} must match hydrated Data identically.
 	raw1MB := make([]byte, 1_000_000)
 	hydrated := ImageBlock{MimeType: "image/jpeg", Data: raw1MB}

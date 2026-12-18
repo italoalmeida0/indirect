@@ -70,6 +70,7 @@ func (c *subagentTestClient) Stream(_ context.Context, req provider.Request) (<-
 }
 
 func TestToolResultEndTurnExecutesEntireBatchThenStops(t *testing.T) {
+	t.Parallel()
 	var order []string
 	toolA := &endTurnStubTool{name: "tool_a", endTurn: true, onExec: func() { order = append(order, "a") }}
 	toolB := &endTurnStubTool{name: "tool_b", endTurn: false, onExec: func() { order = append(order, "b") }}
@@ -118,6 +119,7 @@ func TestToolResultEndTurnExecutesEntireBatchThenStops(t *testing.T) {
 }
 
 func TestToolResultEndTurnIgnoredOnErrorResult(t *testing.T) {
+	t.Parallel()
 	toolErr := &endTurnStubTool{name: "tool_err", endTurn: true, isError: true}
 	client := &subagentTestClient{
 		steps: []func(provider.Request) ([]provider.Event, error){
@@ -159,6 +161,7 @@ func TestToolResultEndTurnIgnoredOnErrorResult(t *testing.T) {
 }
 
 func TestOnNaturalStopNudgeThenDone(t *testing.T) {
+	t.Parallel()
 	client := &subagentTestClient{
 		steps: []func(provider.Request) ([]provider.Event, error){
 			func(provider.Request) ([]provider.Event, error) {
@@ -212,6 +215,7 @@ func TestOnNaturalStopNudgeThenDone(t *testing.T) {
 }
 
 func TestDisableSummaryToolAndToolLoopExempt(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"manage_subagents", "await_subagents", "read_board", "swarm_wait", "swarm"} {
 		if !toolLoopExempt(name) {
 			t.Errorf("expected %q to be toolLoopExempt", name)
@@ -230,6 +234,7 @@ func TestDisableSummaryToolAndToolLoopExempt(t *testing.T) {
 }
 
 func TestQuotaOrCapacityErrorTerminalAndCappedRetries(t *testing.T) {
+	t.Parallel()
 	// 1. Terminal billing/quota exhaustion fails immediately without retry backoff.
 	termClient := &subagentTestClient{
 		steps: []func(provider.Request) ([]provider.Event, error){
@@ -287,6 +292,7 @@ func TestQuotaOrCapacityErrorTerminalAndCappedRetries(t *testing.T) {
 }
 
 func TestCompactionExtraContextPreservedInFoldBlock(t *testing.T) {
+	t.Parallel()
 	var seenDirective string
 	client := &subagentTestClient{
 		steps: []func(provider.Request) ([]provider.Event, error){

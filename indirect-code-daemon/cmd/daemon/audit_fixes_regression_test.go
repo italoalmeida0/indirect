@@ -24,6 +24,7 @@ import (
 // ============================================================================
 
 func TestAuditFix_SkillEscalationAndHardDenylists(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "ok", "")
@@ -321,6 +322,7 @@ func (d *dummyTool) Execute(context.Context, json.RawMessage, func(string)) (cor
 // ============================================================================
 
 func TestAuditFix_KilledWorkerReadOnlyAndQueueClearAndForkBlock(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	release := make(chan struct{})
 	var turnCount atomic.Int32
@@ -472,6 +474,7 @@ func TestAuditFix_KilledWorkerReadOnlyAndQueueClearAndForkBlock(t *testing.T) {
 }
 
 func TestAuditFix_KilledSubagentReadOnlyAndForkBlocked(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	var childTurnCount atomic.Int32
 	h := newSubagentTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
@@ -563,6 +566,7 @@ func TestAuditFix_KilledSubagentReadOnlyAndForkBlocked(t *testing.T) {
 // ============================================================================
 
 func TestAuditFix_TailContentAndCompactionPreserveChildAssistantText(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		{ID: "u1", Role: provider.RoleUser, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "audit auth"}}},
 		{ID: "a1", Role: provider.RoleAssistant, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "Found 2 issues in auth.go"}}},
@@ -632,6 +636,7 @@ func TestAuditFix_TailContentAndCompactionPreserveChildAssistantText(t *testing.
 // ============================================================================
 
 func TestAuditFix_ReplyAskClearedOnRosterUpdate(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "ok", "")
@@ -669,6 +674,7 @@ func TestAuditFix_ReplyAskClearedOnRosterUpdate(t *testing.T) {
 }
 
 func TestAuditFix_DenyWithFeedbackNoResolvedErrorAndHostIDStamped(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	st := newDiskStore(dataDir)
 	rec := &SessionRecord{
@@ -740,6 +746,7 @@ func TestAuditFix_DenyWithFeedbackNoResolvedErrorAndHostIDStamped(t *testing.T) 
 // ============================================================================
 
 func TestAuditFix_TryParkConcurrentWakeNoSpinStormAndDeferredLeaseRelease(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	turn1Entered := make(chan workerSnapshot, 1)
 	turn1Release := make(chan struct{})
@@ -865,6 +872,8 @@ func TestAuditFix_TryParkConcurrentWakeNoSpinStormAndDeferredLeaseRelease(t *tes
 // ============================================================================
 
 func TestAuditFix_CrashResumeSnapshotAndSwarmWorkerNoAutoResume(t *testing.T) {
+	t.Parallel()
+
 	dataDir := t.TempDir()
 	st := newDiskStore(dataDir)
 
@@ -899,18 +908,18 @@ func TestAuditFix_CrashResumeSnapshotAndSwarmWorkerNoAutoResume(t *testing.T) {
 	// 2. Swarm worker with uncommitted WAL MUST NOT auto-resume on cold load!
 	workerID := "sess_sw_crash_noresume"
 	workerRec := &SessionRecord{
-		ID:          workerID,
-		CWD:         t.TempDir(),
-		Model:       "claude-sonnet-4-6",
-		Options:     SessionOptions{Mode: "agentic", Access: "auto"},
-		SessionKind: SessionKindSwarmWorker,
-		SwarmID:     "sess_coord_crash",
-		AgentName:   "worker-a",
-		AgentRole:   swarmRoleWorker,
+		ID:           workerID,
+		CWD:          t.TempDir(),
+		Model:        "claude-sonnet-4-6",
+		Options:      SessionOptions{Mode: "agentic", Access: "auto"},
+		SessionKind:  SessionKindSwarmWorker,
+		SwarmID:      "sess_coord_crash",
+		AgentName:    "worker-a",
+		AgentRole:    swarmRoleWorker,
 		AgentProfile: "swarm_worker",
-		Status:      "running",
-		TurnSeq:     1,
-		Turn:        &TurnActivity{StartedAt: time.Now().UnixMilli(), Status: "running"},
+		Status:       "running",
+		TurnSeq:      1,
+		Turn:         &TurnActivity{StartedAt: time.Now().UnixMilli(), Status: "running"},
 		Messages: []provider.Message{
 			{ID: "u1", Role: provider.RoleUser, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "brief"}}},
 		},
@@ -944,6 +953,7 @@ func TestAuditFix_CrashResumeSnapshotAndSwarmWorkerNoAutoResume(t *testing.T) {
 // ============================================================================
 
 func TestAuditFix_StartSeededTurnNotifiesSwarmAndModelDisplayNameSync(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	seededStarted := make(chan struct{}, 1)
 	seededRelease := make(chan struct{})
@@ -1054,6 +1064,7 @@ func TestAuditFix_StartSeededTurnNotifiesSwarmAndModelDisplayNameSync(t *testing
 // ============================================================================
 
 func TestAuditFix_P01_ForceReadOnlyPersistenceAndProfileHardening(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSubagentTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -1219,6 +1230,7 @@ func TestAuditFix_P01_ForceReadOnlyPersistenceAndProfileHardening(t *testing.T) 
 }
 
 func TestAuditFix_P02_SwarmMonitorAllowlistAndReadOnlyMCPHardDeny(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -1455,6 +1467,7 @@ func TestAuditFix_P02_SwarmMonitorAllowlistAndReadOnlyMCPHardDeny(t *testing.T) 
 }
 
 func TestAuditFix_P03_SwarmPurgingShortCircuitsIsWorkerKilled(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -1508,6 +1521,7 @@ func TestAuditFix_P03_SwarmPurgingShortCircuitsIsWorkerKilled(t *testing.T) {
 }
 
 func TestAuditFix_P14_SwarmModelSwitchAndSteerLeaseCleanup(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	holdTurn := make(chan struct{})
 	var closeHoldOnce sync.Once
@@ -1626,6 +1640,7 @@ func TestAuditFix_P14_SwarmModelSwitchAndSteerLeaseCleanup(t *testing.T) {
 }
 
 func TestAuditFix_P12_SubagentInfoKilledAndIdleKillEmitsSessionData(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSubagentTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		finishWorkerMsg(env, snap, "", "")
@@ -1751,6 +1766,7 @@ func TestAuditFix_P12_SubagentInfoKilledAndIdleKillEmitsSessionData(t *testing.T
 }
 
 func TestAuditFix_P13_GetSessionPendingApprovalChildProvenance(t *testing.T) {
+	t.Parallel()
 	// 1. Subagent pending approval hydrated via buildSessionData (get_session path).
 	workDir := t.TempDir()
 	parentID := "sess_parent_p13_sa"
@@ -1875,6 +1891,7 @@ func TestAuditFix_P13_GetSessionPendingApprovalChildProvenance(t *testing.T) {
 }
 
 func TestAuditFix_Signoff_DuplicateWakeReleasesLeaseAndKilledGuards(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		if snap.prompt != "" {
@@ -2018,5 +2035,3 @@ func TestAuditFix_Signoff_DuplicateWakeReleasesLeaseAndKilledGuards(t *testing.T
 		t.Fatal("expected walIsResumable == false for killed subagent")
 	}
 }
-
-

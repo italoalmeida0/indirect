@@ -38,6 +38,7 @@ func (c *retryFakeClient) Stream(ctx context.Context, req provider.Request) (<-c
 }
 
 func TestAgentRetriesOverloadedStreamError(t *testing.T) {
+	t.Parallel()
 	client := &retryFakeClient{}
 	a := NewAgent(client, "fake-model", "system", Registry{})
 	a.RetrySchedule = []time.Duration{time.Millisecond}
@@ -105,6 +106,7 @@ func (c *codexRetryFakeClient) Stream(ctx context.Context, req provider.Request)
 }
 
 func TestAgentRetriesCodexProcessingError(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		err  string
@@ -149,6 +151,7 @@ func TestAgentRetriesCodexProcessingError(t *testing.T) {
 // forever — the error stays visible via EvTurnEnd. Only context
 // cancellation (user stop / shutdown) and nil refuse another attempt.
 func TestCanRetryErrorOnlyRefusesCancel(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "gpt-5.6-sol", "system", Registry{})
 	cases := []struct {
 		msg  string
@@ -217,6 +220,7 @@ func (c *partialRetryFakeClient) Stream(ctx context.Context, req provider.Reques
 }
 
 func TestAgentDropsPartialAssistantBeforeRetry(t *testing.T) {
+	t.Parallel()
 	client := &partialRetryFakeClient{}
 	a := NewAgent(client, "fake-model", "system", Registry{})
 	a.RetrySchedule = []time.Duration{time.Millisecond}
@@ -256,6 +260,7 @@ func (c *captureClient) Stream(ctx context.Context, req provider.Request) (<-cha
 }
 
 func TestAgentPropagatesMaxTokens(t *testing.T) {
+	t.Parallel()
 	client := &captureClient{}
 	a := NewAgent(client, "fake-model", "system", Registry{})
 	a.MaxTokens = 64000
@@ -269,6 +274,7 @@ func TestAgentPropagatesMaxTokens(t *testing.T) {
 }
 
 func TestAgentPropagatesMaxToolCalls(t *testing.T) {
+	t.Parallel()
 	client := &captureClient{}
 	a := NewAgent(client, "fake-model", "system", Registry{})
 	a.MaxToolCalls = 4
@@ -284,6 +290,7 @@ func TestAgentPropagatesMaxToolCalls(t *testing.T) {
 // TestRetryScheduleShape pins the upstream retry cadence: 1s x3, 5s x2,
 // 10s x2, 30s x2, 1m x2, 5m x2, 10m x2, 30m x2, then hourly forever.
 func TestRetryScheduleShape(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "m", "", Registry{})
 	s, m, h := time.Second, time.Minute, time.Hour
 	want := []time.Duration{
@@ -309,6 +316,7 @@ func TestRetryScheduleShape(t *testing.T) {
 }
 
 func TestNonRetryableUpstreamErrorTerminatesTurnImmediately(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		err  string

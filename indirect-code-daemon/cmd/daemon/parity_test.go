@@ -11,6 +11,7 @@ import (
 // This is the byte-compat gate for cutover: existing data dirs open
 // in v2 with zero migration.
 func TestParityV1Format(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sessDir := filepath.Join(dir, "sessions")
 	if err := os.MkdirAll(sessDir, 0o700); err != nil {
@@ -57,6 +58,8 @@ func TestParityV1Format(t *testing.T) {
 }
 
 func TestApprovalDeadlineSurvivesDisk(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	st := newDiskStore(dir)
 	rec := &SessionRecord{ID: "dl1", CWD: "/tmp", Title: "t", Model: "m", Status: "running", CreatedAt: 1, UpdatedAt: 1, ApprovalDeadlineUnix: 1790000000000}

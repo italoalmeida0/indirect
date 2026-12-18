@@ -3,9 +3,12 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,19 +21,65 @@ func TestMain(m *testing.M) {
 	if ok, code := unishcli.MaybeRunArgs(os.Args); ok {
 		os.Exit(code)
 	}
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		v := os.Getenv("INDIRECT_TEST_FAKE_VERSION")
+		if v == "" {
+			v = daemonVersion
+		}
+		fmt.Printf("indirect-code boot %s\n", v)
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--js" {
 		os.Exit(jsMain(os.Args[2:]))
 	}
-	for _, a := range os.Args[1:] {
+	for i, a := range os.Args[1:] {
 		if a == "--" {
 			break
 		}
-		if a == "--runner-command" {
+		switch a {
+		case "--runner-command":
 			os.Exit(runner.CommandMain())
-		}
-		if a == "--runner" {
+		case "--runner":
 			runnerMain()
 			os.Exit(0)
+		case "--test-fake-supervise":
+			marker := os.Args[len(os.Args)-1]
+			if _, err := os.Stat(marker + ".ran"); os.IsNotExist(err) {
+				_ = os.WriteFile(marker+".ran", []byte("1"), 0o600)
+				fmt.Println("fake daemon: requesting update restart")
+				os.Exit(42)
+			}
+			fmt.Println("fake daemon: running new version, exiting 0")
+			os.Exit(0)
+		case "--test-fake-update":
+			var dir, mode string
+			for j := 1; j < len(os.Args); j++ {
+				switch os.Args[j] {
+				case "--data-dir":
+					if j+1 < len(os.Args) {
+						j++
+						dir = os.Args[j]
+					}
+				case "--test-fake-update":
+					if j+1 < len(os.Args) {
+						j++
+						mode = os.Args[j]
+					}
+				}
+			}
+			_ = i
+			pid := os.Getpid()
+			if mode == "stale" {
+				pid++
+			}
+			if mode != "crash" {
+				if err := os.WriteFile(filepath.Join(dir, "update.req"), []byte(strconv.Itoa(pid)), 0o600); err != nil {
+					panic(err)
+				}
+			}
+			p, _ := os.FindProcess(os.Getpid())
+			_ = p.Kill()
+			os.Exit(1)
 		}
 	}
 	os.Exit(m.Run())
@@ -74,6 +123,7 @@ func contractProcess(t *testing.T) *exec.Cmd {
 }
 
 func TestCrashContractMismatchedRunnerCannotKillSentinel(t *testing.T) {
+	t.Parallel()
 	cmd := contractProcess(t)
 	root, data := runnerTestRoot(t)
 	st := &runner.State{JobID: "stale", SessionID: "sess1", PID: cmd.Process.Pid,
@@ -95,6 +145,7 @@ func TestCrashContractMismatchedRunnerCannotKillSentinel(t *testing.T) {
 }
 
 func TestCrashContractParentKillsWedgedWorkerOnly(t *testing.T) {
+	t.Parallel()
 	worker, sentinel := contractProcess(t), contractProcess(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -127,6 +178,7 @@ func TestCrashContractParentKillsWedgedWorkerOnly(t *testing.T) {
 }
 
 func TestCrashContractHealthyWorkerAndShutdown(t *testing.T) {
+	t.Parallel()
 	worker := contractProcess(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -158,6 +210,7 @@ func TestCrashContractHealthyWorkerAndShutdown(t *testing.T) {
 }
 
 func TestCrashContractPairingWaitIsDeclaredOnce(t *testing.T) {
+	t.Parallel()
 	worker := contractProcess(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

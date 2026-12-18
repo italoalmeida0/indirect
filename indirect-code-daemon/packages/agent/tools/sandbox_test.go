@@ -9,6 +9,7 @@ import (
 )
 
 func TestSandboxLockedBlocksOutside(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 	outsideFile := filepath.Join(outside, "a.txt")
@@ -27,6 +28,7 @@ func TestSandboxLockedBlocksOutside(t *testing.T) {
 }
 
 func TestSandboxExtraRootAllowedWhenLocked(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	brain := t.TempDir()
 	other := t.TempDir()
@@ -54,6 +56,7 @@ func TestSandboxExtraRootAllowedWhenLocked(t *testing.T) {
 }
 
 func TestSandboxUnlockedAllows(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 	sb := NewSandbox(root)
@@ -63,6 +66,7 @@ func TestSandboxUnlockedAllows(t *testing.T) {
 }
 
 func TestSandboxCommandBanned(t *testing.T) {
+	t.Parallel()
 	sb := NewSandbox(t.TempDir())
 	sb.Lock()
 	cases := []string{
@@ -86,6 +90,8 @@ func TestSandboxCommandBanned(t *testing.T) {
 
 // TestBashToolRejectsOutsidePathWhenLocked is a regression for issue #94.
 func TestBashToolRejectsOutsidePathWhenLocked(t *testing.T) {
+	t.Parallel()
+
 	root := t.TempDir()
 	outside := t.TempDir()
 	outsideFile := filepath.Join(outside, "secret.txt")
@@ -107,6 +113,7 @@ func TestBashToolRejectsOutsidePathWhenLocked(t *testing.T) {
 }
 
 func TestSandboxAllowsNullDeviceRedirectionWhenLocked(t *testing.T) {
+	t.Parallel()
 	sb := NewSandbox(t.TempDir())
 	sb.Lock()
 
@@ -134,6 +141,7 @@ func TestSandboxAllowsNullDeviceRedirectionWhenLocked(t *testing.T) {
 // must be allowed. The old guard rejected any `cd /...` outright, which
 // wasted turns and nudged the model toward trying to break out of jail.
 func TestSandboxAllowsCDIntoSubdir(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sub := filepath.Join(root, "packages", "provider")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
@@ -186,6 +194,7 @@ func TestSandboxAllowsCDIntoSubdir(t *testing.T) {
 // results / errors should present paths relative to the sandbox root
 // when jailed, so the model isn't biased toward absolute paths.
 func TestSandboxDisplayPath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sub := filepath.Join(root, "pkg", "foo.go")
 	outside := filepath.Join(t.TempDir(), "x.go")
@@ -211,6 +220,8 @@ func TestSandboxDisplayPath(t *testing.T) {
 }
 
 func TestReadToolRejectsOutsideWhenLocked(t *testing.T) {
+	t.Parallel()
+
 	root := t.TempDir()
 	outside := t.TempDir()
 	outsideFile := filepath.Join(outside, "a.txt")
@@ -233,6 +244,7 @@ func mustJSONRaw(t *testing.T, v any) []byte {
 }
 
 func TestSandboxReadOnlyBlocksGitFlagsAndNestedShell(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sb := NewSandbox(root)
 	sb.SetProjectReadOnly(true)

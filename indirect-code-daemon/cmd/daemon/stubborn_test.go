@@ -8,6 +8,7 @@ import (
 )
 
 func TestTerminateParentWait(t *testing.T) {
+	t.Parallel()
 	// Already-gone pid: instant nil.
 	if err := terminateParentWait("99999999", time.Second); err != nil {
 		t.Fatalf("gone pid: %v", err)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestAnthropicBuildRequest(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m"}).(*anthropicClient)
 	wire, err := c.buildRequest(Request{
 		Model:     "m",
@@ -72,6 +73,7 @@ func TestAnthropicBuildRequest(t *testing.T) {
 // Regression: buildRequest used to drop req.Reasoning entirely, so the
 // gateway defaulted every reasoning model to "low".
 func TestAnthropicBuildRequestReasoningEffort(t *testing.T) {
+	t.Parallel()
 	glm := Model{ID: "hf:zai-org/GLM-5.3-Flash", Reasoning: true,
 		ReasoningLevelMap: map[string]string{"low": "low", "high": "high", "max": "max"},
 		ContextWindow:     524288, MaxOutput: 65536}
@@ -158,6 +160,7 @@ func TestAnthropicBuildRequestReasoningEffort(t *testing.T) {
 }
 
 func TestAnthropicHeadersAndPath(t *testing.T) {
+	t.Parallel()
 	var path, key, ver string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, key, ver = r.URL.Path, r.Header.Get("x-api-key"), r.Header.Get("anthropic-version")
@@ -188,6 +191,7 @@ func TestAnthropicHeadersAndPath(t *testing.T) {
 }
 
 func TestAnthropicStreamHappyPath(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -260,6 +264,7 @@ func TestAnthropicStreamHappyPath(t *testing.T) {
 // `: x-gateway-usage` tail comment. Usage must be the gateway figures
 // (not zero), and the first stop reason must win.
 func TestAnthropicGatewayUsageAfterMessageStop(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -313,6 +318,7 @@ func TestAnthropicGatewayUsageAfterMessageStop(t *testing.T) {
 }
 
 func TestAnthropicRedactedThinkingRoundTrip(t *testing.T) {
+	t.Parallel()
 	const blob = "Q-PaDgFwOh2-a9QtXVxufcTIhYxZYEDDmu2n2cDsKwkH"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "text/event-stream")
@@ -388,6 +394,7 @@ func TestAnthropicRedactedThinkingRoundTrip(t *testing.T) {
 }
 
 func TestAnthropicTruncatedToolCallErrors(t *testing.T) {
+	t.Parallel()
 	// The stream announces a tool_use block and then dies: connection
 	// closed, no message_delta, no message_stop. The turn must fail
 	// loudly (retryable) instead of passing an empty-arguments tool
@@ -434,6 +441,7 @@ func TestAnthropicTruncatedToolCallErrors(t *testing.T) {
 }
 
 func TestAnthropicErrorStatus(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"bad"}}`))
@@ -451,6 +459,7 @@ func TestAnthropicErrorStatus(t *testing.T) {
 // gpt-5.6-luna via gateway translation) reject `temperature` outright,
 // so the wire payload must never carry the key, whatever the model.
 func TestAnthropicNeverSendsTemperature(t *testing.T) {
+	t.Parallel()
 	for _, model := range []Model{
 		{ID: "m"},
 		{ID: "m", Reasoning: true},
@@ -480,6 +489,7 @@ func TestAnthropicNeverSendsTemperature(t *testing.T) {
 // fork/regenerate/queue turns spun 10-30s on 'unsupported protocol
 // scheme' instead of failing fast).
 func TestAnthropicStreamErrorClosesChannel(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("k", "/relative-no-scheme", Model{ID: "m"}).(*anthropicClient)
 	ch, err := c.Stream(t.Context(), Request{Model: "m", MaxTokens: 10, Messages: []Message{{Role: RoleUser, Content: []Content{TextBlock{Text: "hi"}}}}})
 	if err == nil {
@@ -496,6 +506,7 @@ func TestAnthropicStreamErrorClosesChannel(t *testing.T) {
 }
 
 func TestAnthropicBuildRequestMergesToolAndUserSteering(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m"}).(*anthropicClient)
 	wire, err := c.buildRequest(Request{
 		Model:     "m",
@@ -532,6 +543,7 @@ func TestAnthropicBuildRequestMergesToolAndUserSteering(t *testing.T) {
 }
 
 func TestAnthropicEmptyUserTurnsKeepPlaceholder(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m"}).(*anthropicClient)
 	wire, err := c.buildRequest(Request{
 		Model:     "m",
@@ -566,6 +578,7 @@ func TestAnthropicEmptyUserTurnsKeepPlaceholder(t *testing.T) {
 }
 
 func TestAnthropicCutAssistantTextKeepsPlaceholder(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m"}).(*anthropicClient)
 	wire, err := c.buildRequest(Request{
 		Model:     "m",
@@ -595,6 +608,7 @@ func TestAnthropicCutAssistantTextKeepsPlaceholder(t *testing.T) {
 }
 
 func TestAnthropicRedactedThinkingNeverReplaced(t *testing.T) {
+	t.Parallel()
 	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{ID: "m"}).(*anthropicClient)
 	wire, err := c.buildRequest(Request{
 		Model:     "m",
@@ -622,6 +636,7 @@ func TestAnthropicRedactedThinkingNeverReplaced(t *testing.T) {
 }
 
 func TestAnthropicRunStreamCancelMidToolUsePreservesPartialBlocks(t *testing.T) {
+	t.Parallel()
 	// Exercise multiple iterations to deterministically cover both select arms
 	// (`case <-ctx.Done():` and `case ev, ok := <-raw: if !ok`) when the SSE
 	// stream closes right as context is cancelled during an unclosed tool_use block.
@@ -708,6 +723,7 @@ func TestAnthropicRunStreamCancelMidToolUsePreservesPartialBlocks(t *testing.T) 
 }
 
 func TestAnthropicRunStreamCancelAndImmediateEOFReportsAborted(t *testing.T) {
+	t.Parallel()
 	// Deterministically exercise clean EOF (`case ev, ok := <-raw: if !ok`)
 	// occurring right after context cancellation during an unclosed tool_use.
 	c := NewAnthropic("x", "http://example.invalid").(*anthropicClient)
@@ -760,6 +776,7 @@ func TestAnthropicRunStreamCancelAndImmediateEOFReportsAborted(t *testing.T) {
 }
 
 func TestReadSSEUntilStopsWhenDoneClosed(t *testing.T) {
+	t.Parallel()
 	// Regression: when runStream exits on ctx.Done(), readSSEUntil must not
 	// block forever trying to write to an unread buffered channel.
 	var sb strings.Builder
@@ -785,6 +802,7 @@ func TestReadSSEUntilStopsWhenDoneClosed(t *testing.T) {
 }
 
 func TestAnthropicBuildRequestContextWindowOverflowAndHeadroom(t *testing.T) {
+	t.Parallel()
 	largeBody := strings.Repeat("alpha beta gamma delta epsilon zeta eta theta iota kappa\n", 1200)
 	baseMsgs := []Message{{Role: RoleUser, Content: []Content{TextBlock{Text: largeBody}}}}
 	inputEst := ContextTokens("sys", nil, baseMsgs)
@@ -999,10 +1017,11 @@ func TestAnthropicBuildRequestContextWindowOverflowAndHeadroom(t *testing.T) {
 }
 
 func TestAnthropic524kHeadroomSafetyPadAndThinkingOutputReserve(t *testing.T) {
+	t.Parallel()
 	const (
-		window524k   = 524288
-		wantPad524k  = 2048 // 524288 / 256
-		targetInput  = 498073
+		window524k  = 524288
+		wantPad524k = 2048 // 524288 / 256
+		targetInput = 498073
 	)
 	// Build a realistic user payload calibrated near 498,073 tokens (95% of 524,288).
 	unit := "alpha beta gamma delta epsilon zeta eta theta iota kappa\n"

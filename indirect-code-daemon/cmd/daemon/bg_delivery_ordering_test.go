@@ -17,6 +17,7 @@ import (
 )
 
 func TestMidToolBatchBgNoticeDoesNotSplitToolResultsOrDriftEvictedImages(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	rec := &SessionRecord{
@@ -296,6 +297,7 @@ func TestMidToolBatchBgNoticeDoesNotSplitToolResultsOrDriftEvictedImages(t *test
 }
 
 func TestMidToolBatchBgNoticeCrashDurableBeforeRefresh(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	rec := &SessionRecord{
@@ -390,6 +392,7 @@ func TestMidToolBatchBgNoticeCrashDurableBeforeRefresh(t *testing.T) {
 }
 
 func TestDeferredBgNoticeWakesIdleOnCleanTurnEnd(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	rec := &SessionRecord{
@@ -508,6 +511,7 @@ func TestDeferredBgNoticeWakesIdleOnCleanTurnEnd(t *testing.T) {
 }
 
 func TestMidToolBatchSkillDeactivationDeferredAndAligned(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.TurnSeq = stateRunning, 1, 1
 	a.rec.Skills = map[string]skills.SessionSkill{"s1": {Priority: 1, Active: true, ByAI: true}}
@@ -546,6 +550,7 @@ func TestMidToolBatchSkillDeactivationDeferredAndAligned(t *testing.T) {
 }
 
 func TestMidToolBatchSwarmMentionDoesNotSplitToolResultsOrDriftEvictedImages(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	midBatchReady := make(chan struct{})
 	releaseT2 := make(chan struct{})
@@ -885,6 +890,7 @@ func TestMidToolBatchSwarmMentionDoesNotSplitToolResultsOrDriftEvictedImages(t *
 }
 
 func TestMidToolBatchSwarmMentionCrashDurableFallbackWake(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		crashErr  string

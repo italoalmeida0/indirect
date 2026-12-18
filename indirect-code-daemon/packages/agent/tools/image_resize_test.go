@@ -15,6 +15,7 @@ import (
 )
 
 func TestNormalizeImageOpaque4KPNGConvertsToCompactJPEG(t *testing.T) {
+	t.Parallel()
 	img := image.NewRGBA(image.Rect(0, 0, 3840, 2160))
 	seed := uint32(0x12345678)
 	for y := 0; y < 2160; y++ {
@@ -82,6 +83,7 @@ func TestNormalizeImageOpaque4KPNGConvertsToCompactJPEG(t *testing.T) {
 }
 
 func TestNormalizeImageTransparentPNGPreservedWhenCompactAndFlattenedWhenHuge(t *testing.T) {
+	t.Parallel()
 	// 1. Compact semi-transparent PNG (>1568px wide so it goes through encode path, <=450 KiB output).
 	smallAlpha := image.NewNRGBA(image.Rect(0, 0, 1800, 600))
 	for y := 0; y < 600; y++ {
@@ -147,6 +149,7 @@ func TestNormalizeImageTransparentPNGPreservedWhenCompactAndFlattenedWhenHuge(t 
 }
 
 func TestNormalizeImageSmallPassthroughBMPConversionWebPAnd50MBCap(t *testing.T) {
+	t.Parallel()
 	// 1. Small JPEG passthrough verbatim.
 	tiny := image.NewRGBA(image.Rect(0, 0, 120, 80))
 	for y := 0; y < 80; y++ {
@@ -209,6 +212,7 @@ func TestNormalizeImageSmallPassthroughBMPConversionWebPAnd50MBCap(t *testing.T)
 func f64Ptr(v float64) *float64 { return &v }
 
 func TestCropAndNormalizeImageFullResolutionQuadrantsAndAlpha(t *testing.T) {
+	t.Parallel()
 	// 4K image (3840x2160) split into 4 distinct solid quadrants:
 	//   Top-left:     Red   (220, 30, 30)
 	//   Top-right:    Green (30, 200, 40)
@@ -340,10 +344,11 @@ func TestCropAndNormalizeImageFullResolutionQuadrantsAndAlpha(t *testing.T) {
 }
 
 func TestImageRegionValidationErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
-		name        string
-		region      *ImageRegion
-		wantSubstr  string
+		name       string
+		region     *ImageRegion
+		wantSubstr string
 	}{
 		{
 			name:       "missing y2",

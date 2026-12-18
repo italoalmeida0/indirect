@@ -19,6 +19,7 @@ import (
 // replaced by a hook-only driver: tests call bridge methods directly.
 
 func TestWorkerApprovalViaActor(t *testing.T) {
+
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	rec := &SessionRecord{ID: "w2", CWD: "/tmp", Title: "t", Model: "m", Status: "idle", Options: SessionOptions{Mode: "build", Access: "ask"}, Skills: installGrantingTestSkills(t), CreatedAt: 1, UpdatedAt: 1}
@@ -113,6 +114,7 @@ func TestWorkerApprovalViaActor(t *testing.T) {
 }
 
 func TestWorkerQuestionTimeoutResumesRecommended(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	rec := &SessionRecord{ID: "w3", CWD: "/tmp", Title: "t", Model: "m", Status: "idle", Options: SessionOptions{Access: "ask"}, CreatedAt: 1, UpdatedAt: 1}
@@ -195,6 +197,7 @@ func TestWorkerQuestionTimeoutResumesRecommended(t *testing.T) {
 }
 
 func TestWorkerTodoAndMessageAppend(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	rec := &SessionRecord{ID: "w4", CWD: "/tmp", Title: "t", Model: "m", Status: "idle", Options: SessionOptions{Access: "ask"}, CreatedAt: 1, UpdatedAt: 1}
@@ -249,6 +252,7 @@ func TestWorkerTodoAndMessageAppend(t *testing.T) {
 }
 
 func TestCompactionProgressEmitsCompactProgressEvent(t *testing.T) {
+	t.Parallel()
 	var emitted []map[string]any
 	w := &turnBridge{
 		cfg: DaemonConfig{HostID: "test-host"},

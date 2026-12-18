@@ -27,6 +27,7 @@ func (cancelledMessageClient) Stream(context.Context, provider.Request) (<-chan 
 }
 
 func TestCancelledTurnPreservesTextAndThinkingDurationWithoutUnfinishedCalls(t *testing.T) {
+	t.Parallel()
 	agent := NewAgent(cancelledMessageClient{}, "fixture", "", Registry{})
 	err := agent.Prompt(context.Background(), "Inspect", nil, nil)
 	if !errors.Is(err, context.Canceled) {

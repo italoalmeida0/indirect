@@ -49,6 +49,7 @@ func createSamplePlugin(t *testing.T, root, name string) {
 }
 
 func TestLoadDirAndCollision(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	// Hidden/staging directories must be ignored.
 	if err := os.MkdirAll(filepath.Join(tmp, ".staging-123"), 0o755); err != nil {
@@ -115,6 +116,7 @@ func TestExpandServerConfigNeverReadsAmbientOSEnv(t *testing.T) {
 }
 
 func TestComputeWorkspaceDigestsAndChanges(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	pDir := filepath.Join(ws, ".indirect", "plugins", "demo")
 	createSamplePlugin(t, pDir, "demo")
@@ -144,6 +146,7 @@ func TestComputeWorkspaceDigestsAndChanges(t *testing.T) {
 }
 
 func TestLoadLogoSecurityAndValidation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	assets := filepath.Join(root, "assets")
 	if err := os.MkdirAll(assets, 0o755); err != nil {
@@ -188,24 +191,24 @@ func TestLoadLogoSecurityAndValidation(t *testing.T) {
 
 	// Dangerous SVGs (DOCTYPE, ENTITY, ProcInst, active elements, obfuscated URIs, external refs, oversized)
 	badSVGs := map[string][]byte{
-		"doctype.svg":    []byte(`<!DOCTYPE svg [<!ENTITY x "a">]><svg/>`),
-		"procinst.svg":   []byte(`<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>`),
-		"script.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`),
-		"onload.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`),
-		"animate.svg":    []byte(`<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="href" values="a;javascript:alert(1)"/></svg>`),
-		"set.svg":        []byte(`<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="onbegin" to="alert(1)"/></svg>`),
-		"iframe.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><iframe src="https://evil.example"/></svg>`),
-		"embed.svg":      []byte(`<svg xmlns="http://www.w3.org/2000/svg"><embed src="https://evil.example/x"/></svg>`),
-		"object.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><object data="https://evil.example/x"/></svg>`),
-		"styletag.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(https://evil.example/a.css);</style></svg>`),
-		"obfjs.svg":      []byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="java&#x09;script:alert(1)"/></svg>`),
-		"semidata.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="foo;data:text/html,hi"/></svg>`),
-		"exthref.svg":    []byte(`<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/track.png"/></svg>`),
-		"xlinkext.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="//evil.example/a.svg#x"/></svg>`),
-		"styleurl.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://evil.example/a)"/></svg>`),
-		"extcssurl.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.example/a)"/></svg>`),
-		"nonroot.svg":    []byte(`<html><body>hi</body></html>`),
-		"big.svg":        []byte(`<svg>` + strings.Repeat("a", MaxLogoSVGBytes) + `</svg>`),
+		"doctype.svg":   []byte(`<!DOCTYPE svg [<!ENTITY x "a">]><svg/>`),
+		"procinst.svg":  []byte(`<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>`),
+		"script.svg":    []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`),
+		"onload.svg":    []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`),
+		"animate.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="href" values="a;javascript:alert(1)"/></svg>`),
+		"set.svg":       []byte(`<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="onbegin" to="alert(1)"/></svg>`),
+		"iframe.svg":    []byte(`<svg xmlns="http://www.w3.org/2000/svg"><iframe src="https://evil.example"/></svg>`),
+		"embed.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><embed src="https://evil.example/x"/></svg>`),
+		"object.svg":    []byte(`<svg xmlns="http://www.w3.org/2000/svg"><object data="https://evil.example/x"/></svg>`),
+		"styletag.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(https://evil.example/a.css);</style></svg>`),
+		"obfjs.svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="java&#x09;script:alert(1)"/></svg>`),
+		"semidata.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"><a href="foo;data:text/html,hi"/></svg>`),
+		"exthref.svg":   []byte(`<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/track.png"/></svg>`),
+		"xlinkext.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="//evil.example/a.svg#x"/></svg>`),
+		"styleurl.svg":  []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://evil.example/a)"/></svg>`),
+		"extcssurl.svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.example/a)"/></svg>`),
+		"nonroot.svg":   []byte(`<html><body>hi</body></html>`),
+		"big.svg":       []byte(`<svg>` + strings.Repeat("a", MaxLogoSVGBytes) + `</svg>`),
 	}
 	for name, body := range badSVGs {
 		if err := os.WriteFile(filepath.Join(assets, name), body, 0o644); err != nil {
@@ -232,6 +235,7 @@ func TestLoadLogoSecurityAndValidation(t *testing.T) {
 }
 
 func TestLoadWorkspaceDirAndSymlinkEscape(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	outside := t.TempDir()
 	createSamplePlugin(t, outside, "outside-leak")
@@ -264,6 +268,7 @@ func TestLoadWorkspaceDirAndSymlinkEscape(t *testing.T) {
 }
 
 func TestValidateDirCapsRuleFileSize(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	createSamplePlugin(t, root, "rule-cap")
 
@@ -296,6 +301,7 @@ func TestValidateDirCapsRuleFileSize(t *testing.T) {
 }
 
 func TestLoadReadmeCap(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Hello"), 0o644); err != nil {
 		t.Fatal(err)
@@ -313,6 +319,7 @@ func TestLoadReadmeCap(t *testing.T) {
 }
 
 func TestValidateDirStrict(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	createSamplePlugin(t, root, "valid-demo")
 	p, findings := ValidateDir(root, true)

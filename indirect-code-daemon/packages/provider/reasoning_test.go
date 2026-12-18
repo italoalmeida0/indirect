@@ -6,6 +6,7 @@ import (
 )
 
 func TestAvailableReasoningLevels(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		model Model
@@ -16,7 +17,7 @@ func TestAvailableReasoningLevels(t *testing.T) {
 		{
 			name: "per-model overrides",
 			model: Model{
-				Reasoning: true,
+				Reasoning:         true,
 				ReasoningLevelMap: map[string]string{"minimum": "low", "high": "", "max": "max"},
 			},
 			want: []string{"", "low", "medium", "max"},
@@ -52,6 +53,7 @@ func TestAvailableReasoningLevels(t *testing.T) {
 }
 
 func TestClampReasoningForModel(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		model Model
@@ -116,6 +118,7 @@ func TestClampReasoningForModel(t *testing.T) {
 }
 
 func TestReasoningEffortMappings(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		level      string
 		budget     int

@@ -27,6 +27,7 @@ func errorsText(errs []error) string {
 // JavaScript: spreading the base copies its values, and the copy is
 // independent (mutating the derived skill must not touch the base).
 func TestLoadImportByStemComposesInJS(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkill(t, dir, "z_base_file.js", `
 export default {
@@ -71,6 +72,7 @@ export default {
 // A specifier names the MODULE (its file stem), not the skill name the module
 // declares: resolution must not need another module evaluated first.
 func TestLoadImportUsesTheFileStem(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkill(t, dir, "z_file.js", `
 export default { name: "published", description: "d", usable: "ask", body: "published body" };
@@ -92,6 +94,7 @@ export default { ...published, name: "combo", description: "c", body: published.
 // Stem matching ignores case, so a hand-written import does not fail on
 // capitalization.
 func TestLoadImportStemIsCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkill(t, dir, "Agentic_Base.js", `
 export default { name: "agentic_base", description: "d", usable: "never", body: "base body" };
@@ -113,6 +116,7 @@ export default { ...base, name: "combo", description: "c", body: base.body + "!"
 // message that shows the replacement, and require()/skill.extend() no
 // longer exist in the sandbox.
 func TestLoadRejectsRetiredComposition(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"inherit.js": `export default {
   name: "inheritbad",
@@ -145,6 +149,7 @@ export default { name: "requirebad", description: "d", body: base.body };
 }
 
 func TestLoadImportCycleAndMissingModule(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkill(t, dir, "a.js", `
 import b from "skill:b";
@@ -184,6 +189,7 @@ export default { name: "c", description: "c", body: missing.body };
 // Only `skill:<name>` resolves. Everything else — a package, a node:
 // builtin, a relative or absolute path — is refused at link time.
 func TestLoadImportSchemeIsLimited(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"package.js":  `import os from "node:os"; export default { name: "pkg", description: os.hostname(), body: "b" };`,
 		"relative.js": `import x from "./a.js"; export default { name: "rel", description: "d", body: "b" };`,
@@ -207,6 +213,7 @@ func TestLoadImportSchemeIsLimited(t *testing.T) {
 // no process, no network and no way to compile code. Every attempt below
 // must fail to load, not silently read the host.
 func TestLoadSandboxDeniesHostAccess(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cases := map[string]string{
 		"env.js":      `export default { name: "envbad", description: process.env.HOME, body: "b" };`,
@@ -252,6 +259,7 @@ func TestParseTimeout(t *testing.T) {
 // Extra module sources (the builtin layer) are importable from disk skills
 // but are not returned as disk skills themselves.
 func TestLoadWithModulesImportsExtraLayer(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSkill(t, dir, "combo.js", `
 import base from "skill:embedded_base";
@@ -322,6 +330,7 @@ export default { ...spin, name: "root" };
 // The snapshot boundary still rejects oversized values: a shared-subtree
 // DAG is charged every visit instead of expanding without bound.
 func TestSnapshotRejectsOversizedSharedTable(t *testing.T) {
+	t.Parallel()
 	src := `
 let t = { leaf: "x" };
 for (let i = 0; i < 24; i++) {
@@ -342,6 +351,7 @@ export default { name: "big", description: "d", body: "b", extra: t };
 // the other disk skills importing that builtin: the import resolves to the
 // builtin, and load failures are cached per source, never per stem.
 func TestBrokenDiskStemDoesNotPoisonBuiltinImport(t *testing.T) {
+	t.Parallel()
 	builtin := Source{Path: "builtin_skills/base.js", Data: []byte(`export default { name: "base", description: "b", usable: "never", body: "BASE" };`)}
 	brokenDisk := Source{Path: "/u/skills/base.js", Data: []byte(`throw new Error("boom");`)}
 	user := Source{Path: "/u/skills/user.js", Data: []byte(`import b from "skill:base"; export default { ...b, name: "user", usable: "ask", body: b.body + "!" };`)}

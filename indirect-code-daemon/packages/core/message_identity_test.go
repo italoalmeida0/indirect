@@ -7,6 +7,7 @@ import (
 )
 
 func TestMessageIdentityFromStreamStartThroughPersistence(t *testing.T) {
+	t.Parallel()
 	agent := NewAgent(cancelledMessageClient{}, "fixture", "", Registry{})
 	start, final := "", ""
 	_ = agent.Prompt(context.Background(), "Inspect", nil, func(ev AgentEvent) {

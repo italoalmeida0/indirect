@@ -7,6 +7,7 @@ import (
 )
 
 func TestAppendUserContextAddsAndPublishesMessage(t *testing.T) {
+	t.Parallel()
 	agent := NewAgent(nil, "", "", nil)
 	var appended []provider.Message
 	agent.OnMessageAppended = func(msg provider.Message) {

@@ -18,6 +18,8 @@ func boolPtr(b bool) *bool {
 
 // 1 & 2 & 3: Fork Session TurnSeq, State Preservation, Custom ID & Title, Ghost Turn Prevention
 func TestForkStatePreservationAndTurnSeq(t *testing.T) {
+	t.Parallel()
+
 	parent := &SessionRecord{
 		ID:        "sess_parent",
 		Title:     "Parent Session",
@@ -103,6 +105,7 @@ func TestForkStatePreservationAndTurnSeq(t *testing.T) {
 
 // 1. Ghost turn prevention when rec.TurnSeq > kept turn lines
 func TestCommitWALPreventsGhostTurn(t *testing.T) {
+	t.Parallel()
 	st := newDiskStore(t.TempDir())
 	rec := &SessionRecord{
 		ID:       "sess-ghost-test",
@@ -130,6 +133,7 @@ func TestCommitWALPreventsGhostTurn(t *testing.T) {
 
 // 4. Double-stamped skill envelope
 func TestRecordSkillUseSingleEnvelope(t *testing.T) {
+	t.Parallel()
 	inbox := make(chan Envelope, 5)
 	wb := &turnBridge{
 		env: workerEnv{
@@ -165,6 +169,7 @@ func TestRecordSkillUseSingleEnvelope(t *testing.T) {
 
 // 5. isUseSkillResult with json.RawMessage and stripSkillArtifacts
 func TestIsUseSkillResultWithRawMessage(t *testing.T) {
+	t.Parallel()
 	// 1. Check with map[string]any
 	resMap := provider.ToolResultBlock{
 		CallID:  "c1",
@@ -235,6 +240,8 @@ func TestIsUseSkillResultWithRawMessage(t *testing.T) {
 
 // 6. Preserve st.ByAI at Turn End
 func TestPreserveByAIAtTurnEnd(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{
 		ID: "sess-skills",
 		Skills: map[string]skills.SessionSkill{
@@ -281,6 +288,8 @@ func TestPreserveByAIAtTurnEnd(t *testing.T) {
 
 // 7. Task Plan Sync (todosOpenMsg calls pingChange)
 func TestTodosOpenMsgPingsChange(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess-todos", Options: normalizedOptions(SessionOptions{})}
 	a, _ := darActor(t, rec)
 
@@ -302,6 +311,8 @@ func TestTodosOpenMsgPingsChange(t *testing.T) {
 
 // 8. Queue Send-Now Ping and Emit on Idle
 func TestQueueSendNowIdlePingsAndEmits(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{
 		ID:      "sess-q-sendnow",
 		Options: normalizedOptions(SessionOptions{}),
@@ -337,6 +348,8 @@ func TestQueueSendNowIdlePingsAndEmits(t *testing.T) {
 
 // 10. Always-Allow Mid-Turn Sync
 func TestAlwaysAllowMidTurnSync(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{
 		ID:      "sess-appr",
 		Options: SessionOptions{Mode: "agent", Access: "ask"},
@@ -387,6 +400,7 @@ func TestAlwaysAllowMidTurnSync(t *testing.T) {
 
 // 11. 0-byte Text File Binary Label
 func TestZeroByteTextFileAttachment(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	emptyTxt := filepath.Join(tmpDir, "empty.txt")
 	if err := os.WriteFile(emptyTxt, []byte{}, 0o600); err != nil {

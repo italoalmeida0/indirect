@@ -3,6 +3,8 @@
 package main
 
 import (
+	"time"
+
 	"indirect/indirect-code-daemon/packages/processutil"
 	"indirect/indirect-code-daemon/packages/runner"
 )
@@ -15,10 +17,18 @@ func reapStoredCommand(st *runner.State) {
 	_ = processutil.SignalIdentity(st.CmdPID, st.CommandIdentity, 9)
 }
 
+func reapStoredCommandWithGrace(st *runner.State, _ time.Duration) {
+	reapStoredCommand(st)
+}
+
 func reapCommandFromState(root, jobID string) {
 	st, err := runner.ReadState(runner.StatePath(root, jobID))
 	if err != nil {
 		return
 	}
 	reapStoredCommand(st)
+}
+
+func reapCommandFromStateWithGrace(root, jobID string, _ time.Duration) {
+	reapCommandFromState(root, jobID)
 }

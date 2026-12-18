@@ -30,6 +30,7 @@ func (f *failingSwitchTool) Execute(_ context.Context, _ json.RawMessage, _ func
 }
 
 func TestMistakeTrackerWarnsAt3AndStopsAt6AndResetsOnSuccess(t *testing.T) {
+	t.Parallel()
 	// 1. 6 consecutive all-error tool steps -> warning at 3, clean stop with ErrConsecutiveToolErrors at 6.
 	ft := &failingSwitchTool{name: "edit", failUntil: 10}
 	var responses [][]provider.Event
@@ -117,6 +118,7 @@ func TestMistakeTrackerWarnsAt3AndStopsAt6AndResetsOnSuccess(t *testing.T) {
 }
 
 func TestCanonicalJSONToolLoopKeyAndExemptionsAndEvidenceVelocity(t *testing.T) {
+	t.Parallel()
 	// 1. Key-sorted canonicalization catches reordered JSON keys.
 	k1 := canonicalToolLoopKey("search", json.RawMessage(`{"b": 2, "a": {"z": 1, "y": 2}}`))
 	k2 := canonicalToolLoopKey("search", json.RawMessage(`{"a":{"y":2,"z":1},"b":2}`))
@@ -176,6 +178,7 @@ func TestCanonicalJSONToolLoopKeyAndExemptionsAndEvidenceVelocity(t *testing.T) 
 }
 
 func TestParaphraseReasoningLoopDetectorWarnBreakAndNoFalsePositives(t *testing.T) {
+	t.Parallel()
 	// 1. Paraphrased circular reasoning: warns gently on 3 segments, breaks on 5 segments.
 	g := NewLoopGuard()
 	segs := []string{
@@ -223,6 +226,7 @@ func TestParaphraseReasoningLoopDetectorWarnBreakAndNoFalsePositives(t *testing.
 }
 
 func TestSingleStepBatchingReminderFiresOnceAndNeverBlocks(t *testing.T) {
+	t.Parallel()
 	readTool := &classifiedTestTool{
 		name:  "read",
 		class: ToolConcurrencyRead,
@@ -270,15 +274,15 @@ func TestSingleStepBatchingReminderFiresOnceAndNeverBlocks(t *testing.T) {
 func TestCumulativeThinkingReminderFiresOncePerWindow(t *testing.T) {
 	client := &thinkingStubClient{
 		steps: []thinkingScriptStep{
-			{withReasoning: true, reasoningDelay: 30 * time.Millisecond, toolCalls: []provider.ToolCallBlock{{ID: "t1", Name: "ping", Arguments: json.RawMessage(`{"s":1}`)}}},
-			{withReasoning: true, reasoningDelay: 30 * time.Millisecond, toolCalls: []provider.ToolCallBlock{{ID: "t2", Name: "ping", Arguments: json.RawMessage(`{"s":2}`)}}},
-			{withReasoning: true, reasoningDelay: 30 * time.Millisecond, toolCalls: []provider.ToolCallBlock{{ID: "t3", Name: "ping", Arguments: json.RawMessage(`{"s":3}`)}}},
+			{withReasoning: true, reasoningDelay: 40 * time.Millisecond, toolCalls: []provider.ToolCallBlock{{ID: "t1", Name: "ping", Arguments: json.RawMessage(`{"s":1}`)}}},
+			{withReasoning: true, reasoningDelay: 40 * time.Millisecond, toolCalls: []provider.ToolCallBlock{{ID: "t2", Name: "ping", Arguments: json.RawMessage(`{"s":2}`)}}},
+			{withReasoning: true, reasoningDelay: 5 * time.Millisecond, toolCalls: []provider.ToolCallBlock{{ID: "t3", Name: "ping", Arguments: json.RawMessage(`{"s":3}`)}}},
 			{finalText: "done", stop: provider.StopEnd},
 		},
 	}
 	a := NewAgent(client, "m", "", NewRegistry(nudgePingTool{}))
-	a.LongThinkingNudgeAfter = 5 * time.Second        // single-step won't fire
-	a.CumulativeThinkingNudgeAfter = 50 * time.Millisecond // cumulative fires after step 2 (~60ms)
+	a.LongThinkingNudgeAfter = 5 * time.Second             // single-step won't fire
+	a.CumulativeThinkingNudgeAfter = 70 * time.Millisecond // cumulative fires once after step 2 (~80ms), stays < 140ms after step 3
 
 	if err := a.Prompt(context.Background(), "think across steps", nil, nil); err != nil {
 		t.Fatalf("Prompt failed: %v", err)
@@ -290,6 +294,6 @@ func TestCumulativeThinkingReminderFiresOncePerWindow(t *testing.T) {
 		}
 	}
 	if cumCount != 1 {
-		t.Fatalf("expected exactly 1 CumulativeThinkingNudgeText for ~90ms across 50ms window, got %d", cumCount)
+		t.Fatalf("expected exactly 1 CumulativeThinkingNudgeText across single 70ms window, got %d", cumCount)
 	}
 }

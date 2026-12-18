@@ -57,6 +57,7 @@ func bgList(t *testing.T, b *bgSupervisor) []map[string]any {
 }
 
 func TestBgRegisterFinish(t *testing.T) {
+	t.Parallel()
 	b := testBG(t)
 	reg := bgRegister(t, b, "s1", "echo hi")
 	if q := bgQuery(t, b, reg.JobID); !q.Found || q.Status != BgStatusRunning {
@@ -81,6 +82,7 @@ func TestBgRegisterFinish(t *testing.T) {
 }
 
 func TestBgCancelBeatsFinish(t *testing.T) {
+	t.Parallel()
 	b := testBG(t)
 	reg := bgRegister(t, b, "s1", "sleep 99")
 	creply := make(chan any, 1)
@@ -96,6 +98,7 @@ func TestBgCancelBeatsFinish(t *testing.T) {
 }
 
 func TestBgSleepWakePush(t *testing.T) {
+	t.Parallel()
 	b := testBG(t)
 	reg := bgRegister(t, b, "s1", "sleep 99")
 	wake := b.subscribeFinish("s1", nil)
@@ -113,6 +116,7 @@ func TestBgSleepWakePush(t *testing.T) {
 }
 
 func TestBgPidfileReadopt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	b := newBGSupervisor(dir)
 	b.emit = func(any) {}
@@ -146,6 +150,7 @@ func TestBgPidfileReadopt(t *testing.T) {
 }
 
 func TestBgPidfileOrphan(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	b := newBGSupervisor(dir)
 	b.emit = func(any) {}
@@ -155,7 +160,7 @@ func TestBgPidfileOrphan(t *testing.T) {
 	go b.run(&wg)
 	// Dead pid: impossible pid.
 	reply := make(chan any, 1)
-	b.inbox <- Envelope{Payload: bgRegisterMsg{Kind: "bash", SessionID: "s1", Label: "dead", PID: 1<<30, Reply: reply}}
+	b.inbox <- Envelope{Payload: bgRegisterMsg{Kind: "bash", SessionID: "s1", Label: "dead", PID: 1 << 30, Reply: reply}}
 	reg := (<-reply).(bgRegisterResult)
 	b.control <- shutdownMsg{}
 	wg.Wait()

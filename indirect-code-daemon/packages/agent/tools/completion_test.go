@@ -10,6 +10,8 @@ import (
 )
 
 func TestFinishEntireRequestTool(t *testing.T) {
+	t.Parallel()
+
 	called := false
 	tool := &FinishEntireRequestTool{
 		OnFinish: func() error {
@@ -51,6 +53,8 @@ func TestFinishEntireRequestTool(t *testing.T) {
 // the warning becomes the tool error, the turn keeps going, and the
 // model can resolve the block and call again.
 func TestFinishEntireRequestToolIncompleteCheckBlocks(t *testing.T) {
+	t.Parallel()
+
 	called := false
 	blocked := true
 	tool := &FinishEntireRequestTool{
@@ -98,6 +102,7 @@ func TestFinishEntireRequestToolIncompleteCheckBlocks(t *testing.T) {
 // The same tool serves every mode: only the description variant changes,
 // and plan mode must expose the very same name.
 func TestFinishEntireRequestToolOneNameAcrossModes(t *testing.T) {
+	t.Parallel()
 	build := &FinishEntireRequestTool{}
 	learning := &FinishEntireRequestTool{Mode: "learning"}
 	plan := &FinishEntireRequestTool{Mode: "plan"}

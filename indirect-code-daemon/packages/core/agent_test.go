@@ -3,6 +3,7 @@ package core
 import "testing"
 
 func TestStripLeadingSystemPromptStripsStacked(t *testing.T) {
+	t.Parallel()
 	in := "<system-reminder>\nDate: today\n</system-reminder>\n<system-reminder>\nMode: build\n</system-reminder>\n\nreal question"
 	if got := StripLeadingSystemPrompt(in); got != "real question" {
 		t.Fatalf("stacked blocks not stripped: %q", got)

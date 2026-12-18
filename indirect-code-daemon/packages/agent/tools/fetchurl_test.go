@@ -21,6 +21,7 @@ const articleFixture = `<!doctype html><html><head><title>Test</title></head><bo
 </body></html>`
 
 func TestExtractArticle(t *testing.T) {
+	t.Parallel()
 	text := extractArticle(strings.NewReader(articleFixture))
 	if !strings.Contains(text, "# Main Title") {
 		t.Fatalf("heading missing:\n%s", text)
@@ -34,6 +35,7 @@ func TestExtractArticle(t *testing.T) {
 }
 
 func TestGuardSSRF(t *testing.T) {
+	t.Parallel()
 	blocked := []string{
 		"localhost", "127.0.0.1", "10.0.0.5", "192.168.1.1", "172.16.0.1",
 		"169.254.169.254", "metadata.google.internal", "0.0.0.0", "::1",
@@ -51,6 +53,8 @@ func TestGuardSSRF(t *testing.T) {
 }
 
 func TestFetchURLValidation(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &FetchURLTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	for _, args := range []string{
@@ -67,6 +71,8 @@ func TestFetchURLValidation(t *testing.T) {
 }
 
 func TestFetchURLArticle(t *testing.T) {
+	t.Parallel()
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write([]byte(articleFixture))
@@ -85,6 +91,8 @@ func TestFetchURLArticle(t *testing.T) {
 }
 
 func TestFetchURLRefusals(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	// PDF refused.
 	pdfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +121,8 @@ func TestFetchURLRefusals(t *testing.T) {
 }
 
 func TestFetchURLMaxChars(t *testing.T) {
+	t.Parallel()
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.Write([]byte(strings.Repeat("a", 5000)))

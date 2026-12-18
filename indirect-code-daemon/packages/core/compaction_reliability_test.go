@@ -104,6 +104,7 @@ func (c *scriptedEventClient) Stream(ctx context.Context, req provider.Request) 
 // ---- 1. Watchdog liveness gaps & post-cancel mutation guards ----
 
 func TestStreamSummarizerRequestPulsesLivenessOnReasoningStartUsageAndToolStart(t *testing.T) {
+	t.Parallel()
 	t.Run("start_reasoning_text_usage", func(t *testing.T) {
 		client := &scriptedEventClient{
 			handler: func(_ context.Context, _ int, req provider.Request) ([]provider.Event, error) {
@@ -180,6 +181,7 @@ func TestStreamSummarizerRequestPulsesLivenessOnReasoningStartUsageAndToolStart(
 }
 
 func TestEnsureSpanImageDigestsPulsesLivenessSink(t *testing.T) {
+	t.Parallel()
 	client := &scriptedEventClient{
 		handler: func(_ context.Context, _ int, req provider.Request) ([]provider.Event, error) {
 			if req.System == VisionTranscriberSystemPrompt {
@@ -227,6 +229,7 @@ func TestEnsureSpanImageDigestsPulsesLivenessSink(t *testing.T) {
 }
 
 func TestReactiveCompactOverflowAndVisionShedEmitProgressPulses(t *testing.T) {
+	t.Parallel()
 	var mainCalls atomic.Int32
 	client := &scriptedEventClient{
 		handler: func(_ context.Context, _ int, req provider.Request) ([]provider.Event, error) {
@@ -287,6 +290,7 @@ func TestReactiveCompactOverflowAndVisionShedEmitProgressPulses(t *testing.T) {
 }
 
 func TestReactiveCompactOverflowCancelSkipsPostCancelLatchAndRollup(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -347,6 +351,7 @@ func TestReactiveCompactOverflowCancelSkipsPostCancelLatchAndRollup(t *testing.T
 // ---- 2. MaybeAutoCompactAt cancel propagation, attempt 0->1 fallback, <=6 msgs, Tier-2 ----
 
 func TestMaybeAutoCompactAtPropagatesContextCancel(t *testing.T) {
+	t.Parallel()
 	t.Run("pre_cancelled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -403,6 +408,7 @@ func TestMaybeAutoCompactAtPropagatesContextCancel(t *testing.T) {
 }
 
 func TestMaybeAutoCompactAtFallsThroughFromAttempt0UnderKeepFloorToAttempt1(t *testing.T) {
+	t.Parallel()
 	// Window = 40,000, threshold 80% -> target = 23,616 (window - reserve 16,384).
 	// Heavy system prompt (~12k tokens) + unfolded tail (~14k tokens across 8 msgs):
 	// total ~26k > 23,616 (ShouldCompactAt == true), YET the 14k unfolded tail fits
@@ -450,6 +456,7 @@ func TestMaybeAutoCompactAtFallsThroughFromAttempt0UnderKeepFloorToAttempt1(t *t
 }
 
 func TestMaybeAutoCompactAtCompactsFewMessagesOverThresholdAndOver100Pct(t *testing.T) {
+	t.Parallel()
 	t.Run("six_messages_over_100pct_window", func(t *testing.T) {
 		client := &scriptableFakeClient{summaries: []string{"compacted 6-msg session", "pass 2"}}
 		a := NewAgent(client, "m", "", nil)
@@ -510,6 +517,7 @@ func TestMaybeAutoCompactAtCompactsFewMessagesOverThresholdAndOver100Pct(t *test
 }
 
 func TestTier2RollupRunsWhenLocalCutIsZeroAndMergesExcessiveTier2Blocks(t *testing.T) {
+	t.Parallel()
 	t.Run("localCut_zero_triggers_tier2_rollup_when_blocks_exceed_budget", func(t *testing.T) {
 		client := &scriptableFakeClient{summaries: []string{"## Goal\n- Consolidated 4 blocks.", "## Goal\n- Consolidated again."}}
 		a := NewAgent(client, "m", "", nil)
@@ -526,11 +534,11 @@ func TestTier2RollupRunsWhenLocalCutIsZeroAndMergesExcessiveTier2Blocks(t *testi
 		var blocks []FoldBlock
 		for i := 0; i < 4; i++ {
 			blk := FoldBlock{
-				ID:       fmt.Sprintf("b%d", i+1),
-				Tier:     1,
-				StartIdx: i * 2,
-				EndIdx:   (i + 1) * 2,
-				Summary:  bigSummary,
+				ID:        fmt.Sprintf("b%d", i+1),
+				Tier:      1,
+				StartIdx:  i * 2,
+				EndIdx:    (i + 1) * 2,
+				Summary:   bigSummary,
 				RawTokens: 10000,
 			}
 			blk.BlockTokens = estimateFoldBlockTokens(blk)
@@ -622,6 +630,7 @@ func TestTier2RollupRunsWhenLocalCutIsZeroAndMergesExcessiveTier2Blocks(t *testi
 // ---- 3. Warm-prefix fork headroom skip & stopLen skipWarmFork latch ----
 
 func TestWarmPrefixForkSkipsImmediatelyOnLowHeadroom(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		window    int
@@ -690,6 +699,7 @@ func TestWarmPrefixForkSkipsImmediatelyOnLowHeadroom(t *testing.T) {
 }
 
 func TestWarmPrefixForkLatchesSkipOnRepeatedStopLength(t *testing.T) {
+	t.Parallel()
 	var warmForkCalls, standaloneCalls atomic.Int32
 	client := &scriptedEventClient{
 		handler: func(_ context.Context, _ int, req provider.Request) ([]provider.Event, error) {
@@ -742,6 +752,7 @@ func TestWarmPrefixForkLatchesSkipOnRepeatedStopLength(t *testing.T) {
 // ---- 4. Pair-safety in FindCutPointMsgs / ownsToolCall / adjustPairSafeLocalCut / sliceFoldSpans & orphan repair ----
 
 func TestOwnsToolCallInvariant(t *testing.T) {
+	t.Parallel()
 	group := parallelToolGroup("inv", 3, 50)
 	msgs := append([]provider.Message{textMsg(provider.RoleUser, "run tools")}, group...)
 
@@ -782,6 +793,7 @@ func TestOwnsToolCallInvariant(t *testing.T) {
 }
 
 func TestFindCutPointMsgsNeverSplitsParallelToolCalls(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{1, 3, 5, 10} {
 		t.Run(fmt.Sprintf("N=%d_with_prefix_and_suffix", n), func(t *testing.T) {
 			var msgs []provider.Message
@@ -870,6 +882,7 @@ func TestFindCutPointMsgsNeverSplitsParallelToolCalls(t *testing.T) {
 }
 
 func TestFindCutPointMsgsAndSliceFoldSpansHandleAlignedAndMisalignedPerMsg(t *testing.T) {
+	t.Parallel()
 	// Include reasoning-only assistant messages (nil wire content -> 0 tokens in aligned perMsg,
 	// skipped in misaligned perMsg) alongside parallel tool calls.
 	var msgs []provider.Message
@@ -928,6 +941,7 @@ func TestFindCutPointMsgsAndSliceFoldSpansHandleAlignedAndMisalignedPerMsg(t *te
 }
 
 func TestBuildContextAndContextSnapshotStripOrphanedToolResults(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "claude-opus-4-6", "sys", NewRegistry())
 
 	// Simulate a transcript where a prior legacy compaction anchor (KeepFrom=2)

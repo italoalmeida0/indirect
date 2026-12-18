@@ -6,6 +6,7 @@ import (
 )
 
 func TestParseManifestStrictAndFlexible(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		// JSONC manifest
 		"name": "github-tools",
@@ -58,6 +59,7 @@ func TestParseManifestStrictAndFlexible(t *testing.T) {
 }
 
 func TestParseManifestWrongTypesFailLoad(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		raw  string
@@ -82,6 +84,7 @@ func TestParseManifestWrongTypesFailLoad(t *testing.T) {
 }
 
 func TestParseManifestLogoRejection(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{
 		"https://evil.example/logo.png",
 		"data:image/png;base64,AAAA",
@@ -101,6 +104,7 @@ func TestParseManifestLogoRejection(t *testing.T) {
 }
 
 func TestParseMCPConfigValidation(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"mcpServers": {
 			"local": {
@@ -178,6 +182,7 @@ func TestParseMCPConfigValidation(t *testing.T) {
 }
 
 func TestParseHooksSummary(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"security": {
 			"enabled": true,

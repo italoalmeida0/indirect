@@ -46,6 +46,7 @@ func grIDs(msgs []provider.Message) []string {
 }
 
 func TestTurnGroupsZeroAttachesToFollowing(t *testing.T) {
+	t.Parallel()
 	// z0 between turn 1 and turn 2 belongs to turn 2 (the following
 	// turn); trailing z1 belongs to the last turn; all-zero transcripts
 	// group as fabricated turn 1.
@@ -85,6 +86,7 @@ func TestTurnGroupsZeroAttachesToFollowing(t *testing.T) {
 }
 
 func TestSliceTurnMessagesNoDuplicationAcrossTurns(t *testing.T) {
+	t.Parallel()
 	// The historical bug: a zero-index notice between turns was included
 	// in BOTH turn lines (trailing of T and leading of T+1), duplicating
 	// it on disk and — because legacy IDs are per-copy — forever.
@@ -116,6 +118,7 @@ func TestSliceTurnMessagesNoDuplicationAcrossTurns(t *testing.T) {
 }
 
 func TestAssembleRecordMergesSameTurnLines(t *testing.T) {
+	t.Parallel()
 	// Two turn lines sharing a Turn must merge in order — the old
 	// "last line wins" dropped the first line's messages entirely.
 	lines := []turnLine{
@@ -149,6 +152,7 @@ func TestAssembleRecordMergesSameTurnLines(t *testing.T) {
 }
 
 func TestAssembleRecordCollapsesSharedZeroIndexNoID(t *testing.T) {
+	t.Parallel()
 	// Legacy on-disk duplicates: the same ID-less zero-index notice
 	// written into two turn lines must collapse to ONE message on read
 	// (fingerprint dedup across lines), while legitimate repeats inside
@@ -181,6 +185,7 @@ func TestAssembleRecordCollapsesSharedZeroIndexNoID(t *testing.T) {
 }
 
 func TestSliceHistoryBlockSkippedTurnNoLeak(t *testing.T) {
+	t.Parallel()
 	// beforeTurn=4 must not leak turn-4 messages into the page — the old
 	// range extension dragged skipped-turn messages into the previous
 	// turn's range.
@@ -212,6 +217,7 @@ func TestSliceHistoryBlockSkippedTurnNoLeak(t *testing.T) {
 }
 
 func TestSliceHistoryBlockFirstIndexAndCursor(t *testing.T) {
+	t.Parallel()
 	// FirstIndex is the raw transcript offset of Messages[0] (the srcIdx
 	// base): the frontend derives srcIdx = idx + indexBase and merges
 	// tails by srcIdx < firstIndex, so a wrong offset reorders history.
@@ -242,6 +248,7 @@ func TestSliceHistoryBlockFirstIndexAndCursor(t *testing.T) {
 }
 
 func TestSliceLastTurnsHeadZerosRideFirstTurn(t *testing.T) {
+	t.Parallel()
 	// The TurnIndex-0 prefix must ride with the first block turn even
 	// when the block is cut: the old code dropped it (a {0} range fell
 	// outside the last-n window).
@@ -273,6 +280,7 @@ func TestSliceLastTurnsHeadZerosRideFirstTurn(t *testing.T) {
 }
 
 func TestCommitWALRestartNoDuplication(t *testing.T) {
+	t.Parallel()
 	// End-to-end: a zero-index notice appended after turn 1 was committed
 	// (owner-less at commit time) used to be written into BOTH the turn-1
 	// and turn-2 lines on disk, and restart duplicated it in memory.
@@ -364,6 +372,7 @@ func TestCommitWALRestartNoDuplication(t *testing.T) {
 }
 
 func TestSliceTurnMessagesMatchesSplitRecord(t *testing.T) {
+	t.Parallel()
 	// The grouping sites must agree: for every turn, sliceTurnMessages
 	// returns exactly the messages splitRecord writes into that turn's
 	// line (order included).
@@ -406,6 +415,7 @@ func TestSliceTurnMessagesMatchesSplitRecord(t *testing.T) {
 }
 
 func TestSliceHistoryBlockBalloonsFollowTurns(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		grMsg("a1", provider.RoleUser, 1),
 		grMsg("b1", provider.RoleUser, 2),

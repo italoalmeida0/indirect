@@ -21,6 +21,7 @@ import (
 // when rf.model == curInfo.ID (throttled at most once every 30s) so autoCompact
 // and anthropic.go's max_tokens clamp self-heal mid-turn.
 func TestRefreshFromActorSelfHealsZeroContextWindowWithThrottle(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/indirect-code/models" {
@@ -173,6 +174,7 @@ func (c *failIfCalledClient) Stream(context.Context, provider.Request) (<-chan p
 // while w.ctx.Err() == nil) and PersistentTurns must terminate cleanly without
 // spinning in infinite retry backoff on BOTH AutoCompact and BeforeRequest paths.
 func TestPersistErrOnRefreshTerminatesPersistentTurnsWithoutRetrySpin(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                 string
 		autoCompactThreshold int

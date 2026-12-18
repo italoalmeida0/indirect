@@ -15,6 +15,7 @@ import (
 // broken schema only surfaces at the provider API). Schema() never touches
 // the sandbox/hosts, so nil is fine for the tools that carry one.
 func TestToolSchemasAreValidJSON(t *testing.T) {
+	t.Parallel()
 	tools := []interface{ Schema() json.RawMessage }{
 		&BashTool{},
 		&ReadTool{},
@@ -85,6 +86,7 @@ func TestToolSchemasAreValidJSON(t *testing.T) {
 // declare the shared keys and stay valid — a raw-string edit can break one
 // branch without touching the other.
 func TestWidgetSetSchemaVariants(t *testing.T) {
+	t.Parallel()
 	for _, allow := range []bool{true, false} {
 		raw := (&WidgetSetTool{AllowSrcFile: allow}).Schema()
 		if !json.Valid(raw) {
@@ -117,6 +119,8 @@ func TestWidgetSetSchemaVariants(t *testing.T) {
 // bash and exec_script keep `summary` optional (auto-deriving from command/code),
 // while bg_await requires it.
 func TestExecutionAndAwaitToolsRequireSummary(t *testing.T) {
+	t.Parallel()
+
 	for _, tool := range []interface {
 		Name() string
 		Schema() json.RawMessage

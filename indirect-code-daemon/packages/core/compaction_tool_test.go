@@ -62,6 +62,7 @@ func assertHasSubmitCompactionSummaryTool(t *testing.T, req provider.Request) {
 }
 
 func TestCompactionStandaloneSubmitToolAndHighReasoning(t *testing.T) {
+	t.Parallel()
 	modelMeta := provider.Model{
 		ID:                "deepseek-flash",
 		Reasoning:         true,
@@ -190,6 +191,7 @@ func TestCompactionStandaloneSubmitToolAndHighReasoning(t *testing.T) {
 }
 
 func TestCompactionStandaloneToolMistakeRecoveryAndUsageAccumulation(t *testing.T) {
+	t.Parallel()
 	t.Run("unknown_tool_bash_receives_tool_error_and_recovers", func(t *testing.T) {
 		client := &scriptedEventClient{
 			handler: func(_ context.Context, callIdx int, req provider.Request) ([]provider.Event, error) {
@@ -373,6 +375,7 @@ func TestCompactionStandaloneToolMistakeRecoveryAndUsageAccumulation(t *testing.
 }
 
 func TestCompactionStandalonePlainTextFallbackOnFinalAttempt(t *testing.T) {
+	t.Parallel()
 	client := &scriptedEventClient{
 		handler: func(_ context.Context, callIdx int, req provider.Request) ([]provider.Event, error) {
 			return []provider.Event{
@@ -408,6 +411,7 @@ func TestCompactionStandalonePlainTextFallbackOnFinalAttempt(t *testing.T) {
 }
 
 func TestCompactionWarmForkPreservesParentToolsUsesHighEffortAndFallsBackToToolStandalone(t *testing.T) {
+	t.Parallel()
 	t.Run("warm_fork_keeps_parent_tools_and_reasoning_tiers", func(t *testing.T) {
 		for _, tc := range []struct {
 			name          string

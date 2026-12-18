@@ -9,6 +9,7 @@ import (
 )
 
 func TestGatewayModelReasoning(t *testing.T) {
+	t.Parallel()
 	catalogResponse := map[string]any{
 		"models": []map[string]any{
 			{
@@ -98,6 +99,7 @@ func TestGatewayModelReasoning(t *testing.T) {
 }
 
 func TestGatewayModelInputModalities(t *testing.T) {
+	t.Parallel()
 	catalogResponse := map[string]any{
 		"models": []map[string]any{
 			{

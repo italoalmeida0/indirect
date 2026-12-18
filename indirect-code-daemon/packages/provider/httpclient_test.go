@@ -54,6 +54,7 @@ func TestScopedInsecureClientReachesTLSServer(t *testing.T) {
 }
 
 func TestNewHTTPClientWithProxySetsProxy(t *testing.T) {
+	t.Parallel()
 	client := NewHTTPClientWithProxy(false, "http://proxy.example:8080")
 	tr, ok := client.Transport.(*http.Transport)
 	if !ok {
@@ -73,6 +74,7 @@ func TestNewHTTPClientWithProxySetsProxy(t *testing.T) {
 }
 
 func TestNewHTTPClientWithProxyMalformedFallsBack(t *testing.T) {
+	t.Parallel()
 	client := NewHTTPClientWithProxy(false, "://bad url")
 	tr, ok := client.Transport.(*http.Transport)
 	if !ok {

@@ -37,12 +37,12 @@ const DiscardedTextNudge = "<system-warn>Automated system notice (not from the u
 // DefaultLongThinkingNudgeAfter is the per-step thinking duration threshold
 // above which the agent loop injects LongThinkingNudgeText before the next
 // model call.
-const DefaultLongThinkingNudgeAfter = 4 * time.Minute
+const DefaultLongThinkingNudgeAfter = 2 * time.Minute
 
 // DefaultCumulativeThinkingNudgeAfter is the per-turn cumulative thinking
 // duration window at which the agent loop injects a gentle non-blocking
 // reminder encouraging concrete action (fires at most once per window).
-const DefaultCumulativeThinkingNudgeAfter = 10 * time.Minute
+const DefaultCumulativeThinkingNudgeAfter = 5 * time.Minute
 
 // LongThinkingNudgeText is the synthetic <system-reminder> appended after a
 // single model step spends at least LongThinkingNudgeAfter thinking. It is
@@ -52,8 +52,8 @@ const DefaultCumulativeThinkingNudgeAfter = 10 * time.Minute
 const LongThinkingNudgeText = "<system-reminder>\nMinimize thinking tokens. Reason only as much as necessary. Do not loop, re-evaluate correct ideas, or generate long theoretical discussions. Prefer action and verification over endless deliberation. Be concise in both thinking and final response.\n</system-reminder>"
 
 // CumulativeThinkingNudgeText is the gentle non-blocking reminder injected once
-// per cumulative thinking window (default 10m) within a single turn.
-const CumulativeThinkingNudgeText = "<system-reminder>\nYou have accumulated substantial thinking time in this turn. Prefer concrete action, tool verification, and decisive execution over extended deliberation.\n</system-reminder>"
+// per cumulative thinking window (default 5m) within a single turn.
+const CumulativeThinkingNudgeText = "<system-reminder>\nMinimize thinking tokens. You have accumulated substantial thinking time in this turn. Reason only as much as necessary — do not re-plan settled work or over-deliberate trivial commands. Prefer decisive action, writing deliverables, and concrete verification.\n</system-reminder>"
 
 // ParaphraseReasoningNudgeText is the gentle non-blocking reminder injected
 // when LoopGuard detects circular paraphrased reasoning below the hard break
@@ -277,14 +277,14 @@ type Agent struct {
 
 	// LongThinkingNudgeAfter configures the per-step thinking duration threshold
 	// at or above which the loop appends LongThinkingNudgeText before the next
-	// LLM call. Zero selects DefaultLongThinkingNudgeAfter (4 minutes); any
+	// LLM call. Zero selects DefaultLongThinkingNudgeAfter (2 minutes); any
 	// negative value disables the nudge.
 	LongThinkingNudgeAfter time.Duration
 
 	// CumulativeThinkingNudgeAfter configures the per-turn cumulative thinking
 	// duration window at which the loop appends CumulativeThinkingNudgeText
 	// (once per window). Zero selects DefaultCumulativeThinkingNudgeAfter
-	// (10 minutes); any negative value disables the nudge.
+	// (5 minutes); any negative value disables the nudge.
 	CumulativeThinkingNudgeAfter time.Duration
 
 	// OnNaturalStop, if set, is invoked right before runLoop emits EvDone{}

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -53,9 +54,14 @@ func envDur(key string, def time.Duration) time.Duration {
 	return def
 }
 
-// traceEnabled gates dev-only logging.
+// traceEnabled gates dev-only logging (atomic so test toggles never race
+// with trailing background goroutines reading trace()).
 // Prod binaries stay clean: lifecycle + warnings only.
-var traceEnabled = func() bool {
+var traceEnabled atomic.Bool
+
+func init() {
 	v := os.Getenv("ICD_TRACE")
-	return v == "1" || v == "true" || v == "yes"
-}()
+	if v == "1" || v == "true" || v == "yes" {
+		traceEnabled.Store(true)
+	}
+}

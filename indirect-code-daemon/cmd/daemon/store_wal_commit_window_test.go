@@ -56,6 +56,8 @@ func commitWindowState(t *testing.T, s *diskStore) (*SessionRecord, *walHeader) 
 // Bug 9: loadSessionFused must return the 2 committed messages once, not
 // 4 (turn line + the same messages re-appended by WAL replay).
 func TestCommitWindowCrashDoesNotDuplicateMessages(t *testing.T) {
+	t.Parallel()
+
 	s := bgTestStore(t)
 	rec, _ := commitWindowState(t, s)
 
@@ -77,6 +79,8 @@ func TestCommitWindowCrashDoesNotDuplicateMessages(t *testing.T) {
 // Bug 9: the in-RAM record of a resumed (WAL-replaying) session must not
 // grow duplicates either — the same fused shape as the disk load.
 func TestCommitWindowCrashResumeRecordNotDuplicated(t *testing.T) {
+	t.Parallel()
+
 	s := bgTestStore(t)
 	rec, _ := commitWindowState(t, s)
 
@@ -93,6 +97,8 @@ func TestCommitWindowCrashResumeRecordNotDuplicated(t *testing.T) {
 // Bug 9: replay must dedup ID-less messages by the same content
 // fingerprint rule assembleRecord uses (legacy transcripts).
 func TestWALReplayDedupsByIDlessContentFingerprint(t *testing.T) {
+	t.Parallel()
+
 	s := bgTestStore(t)
 	notice := bgTestMsg(provider.RoleUser, "notice", 1)
 	notice.ID = ""
@@ -162,6 +168,8 @@ func TestOpenWALFailureRemovesHalfCreatedWAL(t *testing.T) {
 // rec.TurnSeq) is dead — removeStaleWAL must delete it so reads stop
 // replaying dead events ("idle = the JSON alone").
 func TestRemoveStaleWALDeletesCommittedTurnWAL(t *testing.T) {
+	t.Parallel()
+
 	s := bgTestStore(t)
 	rec := bgTestRec("sess-stale-wal")
 	if err := s.saveSessionSync(rec); err != nil {
@@ -191,6 +199,7 @@ func TestRemoveStaleWALDeletesCommittedTurnWAL(t *testing.T) {
 // Bug 12: a corrupt WAL (interior corruption, unopenable for append) is
 // dead too — it could never be resumed and would fail every load closed.
 func TestRemoveStaleWALDeletesCorruptWAL(t *testing.T) {
+	t.Parallel()
 	s := bgTestStore(t)
 	rec := bgTestRec("sess-corrupt-wal")
 	if err := s.saveSessionSync(rec); err != nil {
@@ -215,6 +224,8 @@ func TestRemoveStaleWALDeletesCorruptWAL(t *testing.T) {
 // Bug 12: a healthy WAL for the current turn is NOT stale — kept for
 // resume; and the absence of a WAL is a quiet no-op.
 func TestRemoveStaleWALKeepsHealthyCurrentTurnWAL(t *testing.T) {
+	t.Parallel()
+
 	s := bgTestStore(t)
 	rec := bgTestRec("sess-healthy-wal")
 	if err := s.saveSessionSync(rec); err != nil {

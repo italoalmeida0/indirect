@@ -18,6 +18,7 @@ type retryRTFunc func(*http.Request) (*http.Response, error)
 func (f retryRTFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestStreamRetryBackoffSchedule(t *testing.T) {
+	t.Parallel()
 	if d := streamRetryBackoff(1); d != 250*time.Millisecond {
 		t.Errorf("attempt 1 backoff: got %v want 250ms", d)
 	}
@@ -29,6 +30,7 @@ func TestStreamRetryBackoffSchedule(t *testing.T) {
 }
 
 func TestIsTransientConnectErrorTable(t *testing.T) {
+	t.Parallel()
 	transient := []error{
 		errors.New("read: connection reset by peer"),
 		errors.New("dial tcp 1.2.3.4:443: connect: connection refused"),
@@ -65,6 +67,7 @@ func TestIsTransientConnectErrorTable(t *testing.T) {
 }
 
 func TestIsTransientHTTPStatusTable(t *testing.T) {
+	t.Parallel()
 	for _, code := range []int{429, 500, 502, 503, 504, 524, 529} {
 		if !isTransientHTTPStatus(code) {
 			t.Errorf("want transient status %d", code)
@@ -78,6 +81,7 @@ func TestIsTransientHTTPStatusTable(t *testing.T) {
 }
 
 func TestIsTerminalRateLimitBodyTable(t *testing.T) {
+	t.Parallel()
 	terminal := []string{
 		"You have exceeded your monthly usage limit",
 		"insufficient_quota",
@@ -99,6 +103,7 @@ func TestIsTerminalRateLimitBodyTable(t *testing.T) {
 }
 
 func TestRetryAfterDelay(t *testing.T) {
+	t.Parallel()
 	h := func(kvs ...string) http.Header {
 		h := http.Header{}
 		for i := 0; i+1 < len(kvs); i += 2 {
@@ -154,6 +159,7 @@ func TestRetryAfterDelay(t *testing.T) {
 }
 
 func TestDoStreamWithRetryRetriesTransientStatus(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -183,6 +189,7 @@ func TestDoStreamWithRetryRetriesTransientStatus(t *testing.T) {
 }
 
 func TestDoStreamWithRetryTerminal429NotRetried(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -212,6 +219,7 @@ func TestDoStreamWithRetryTerminal429NotRetried(t *testing.T) {
 }
 
 func TestDoStreamWithRetryRetryAfterTooLongFailsFast(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -237,6 +245,7 @@ func TestDoStreamWithRetryRetryAfterTooLongFailsFast(t *testing.T) {
 }
 
 func TestDoStreamWithRetryHonorsRetryAfterMs(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -268,6 +277,7 @@ func TestDoStreamWithRetryHonorsRetryAfterMs(t *testing.T) {
 }
 
 func TestDoStreamWithRetryExhaustsToSynthesizedResponse(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -297,6 +307,7 @@ func TestDoStreamWithRetryExhaustsToSynthesizedResponse(t *testing.T) {
 }
 
 func TestDoStreamWithRetryRetriesConnectErrors(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	client := &http.Client{Transport: retryRTFunc(func(*http.Request) (*http.Response, error) {
 		calls++
@@ -319,6 +330,7 @@ func TestDoStreamWithRetryRetriesConnectErrors(t *testing.T) {
 }
 
 func TestDoStreamWithRetryDoesNotRetryPermanentErrors(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	client := &http.Client{Transport: retryRTFunc(func(*http.Request) (*http.Response, error) {
 		calls++
@@ -337,6 +349,7 @@ func TestDoStreamWithRetryDoesNotRetryPermanentErrors(t *testing.T) {
 }
 
 func TestDoStreamWithRetryNoRetryOnceContextDone(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -357,6 +370,7 @@ func TestDoStreamWithRetryNoRetryOnceContextDone(t *testing.T) {
 }
 
 func TestDoStreamWithRetryBailsOnRequestBuildError(t *testing.T) {
+	t.Parallel()
 	want := errors.New("build failed")
 	_, err := doStreamWithRetry(context.Background(), http.DefaultClient, func() (*http.Request, error) {
 		return nil, want

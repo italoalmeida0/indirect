@@ -15,6 +15,7 @@ import (
 )
 
 func TestEvaluateShellCommand_AutoSafeVsRiskyAndWrapperSafety(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 
 	safeCmds := []string{
@@ -81,6 +82,7 @@ func TestEvaluateShellCommand_AutoSafeVsRiskyAndWrapperSafety(t *testing.T) {
 }
 
 func TestProtectedWorkspacePathsAndOutsideWorkspace(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	outside := t.TempDir()
 
@@ -157,6 +159,7 @@ func TestProtectedWorkspacePathsAndOutsideWorkspace(t *testing.T) {
 }
 
 func TestRulePrecedenceDenyBeatsAllow(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	rules := []PermissionRule{
 		{ID: "r1", Effect: "allow", Kind: "exec", Pattern: "git push"},
@@ -177,6 +180,8 @@ func TestRulePrecedenceDenyBeatsAllow(t *testing.T) {
 }
 
 func TestPolicyRuntime_SystemPathLookupMidExecGrantAndSpoofing(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	tmpDir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "external-project")
@@ -283,6 +288,8 @@ func TestPolicyRuntime_SystemPathLookupMidExecGrantAndSpoofing(t *testing.T) {
 }
 
 func TestPolicyRuntime_ControlPortBlockedEvenInFullMode(t *testing.T) {
+	t.Parallel()
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -306,6 +313,7 @@ func TestPolicyRuntime_ControlPortBlockedEvenInFullMode(t *testing.T) {
 }
 
 func TestApprovalCopyCleanlinessAndNoBackticks(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 

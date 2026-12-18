@@ -16,6 +16,7 @@ import (
 // another Windows reader. A rejected follow-up must not become a queued or
 // phantom turn, and releasing the handle must allow a fresh durable prompt.
 func TestStopThenPromptDuringWindowsSessionLock(t *testing.T) {
+
 	a := reviewActor(t)
 	a.gen, a.rec.TurnSeq = 1, 1
 	a.state, a.rec.Status = stateRunning, "running"
@@ -87,6 +88,7 @@ func TestStopThenPromptDuringWindowsSessionLock(t *testing.T) {
 }
 
 func TestSessionSaveWaitsForWindowsReader(t *testing.T) {
+
 	a := reviewActor(t)
 	path, err := windows.UTF16PtrFromString(a.store.sessionFile(a.id))
 	if err != nil {
@@ -114,6 +116,7 @@ func TestSessionSaveWaitsForWindowsReader(t *testing.T) {
 }
 
 func TestReplaceFilePermanentFailureKeepsOriginal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src, dst := filepath.Join(dir, "new"), filepath.Join(dir, "old")
 	os.WriteFile(src, []byte("new"), 0600)

@@ -7,6 +7,7 @@ import (
 )
 
 func TestLoadPluginSkillsSiblingAndBuiltinImports(t *testing.T) {
+	t.Parallel()
 	skillsDir := t.TempDir()
 
 	// Sibling base-only helper module
@@ -98,6 +99,7 @@ func TestLoadPluginSkillsSiblingAndBuiltinImports(t *testing.T) {
 }
 
 func TestDisableFlagsMustBeBoolean(t *testing.T) {
+	t.Parallel()
 	_, err := Parse("bad.js", []byte(`
 		export default {
 			name: "bad",
@@ -112,6 +114,7 @@ func TestDisableFlagsMustBeBoolean(t *testing.T) {
 }
 
 func TestEffectiveToolDecisionMCPCategory(t *testing.T) {
+	t.Parallel()
 	store := map[string]Skill{
 		"base": {
 			Name:        "base",

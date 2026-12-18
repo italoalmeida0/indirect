@@ -8,6 +8,8 @@ import (
 )
 
 func TestBashStderrCapture(t *testing.T) {
+	t.Parallel()
+
 	if currentShell().path == "" {
 		t.Skip("shell is unavailable on this host")
 	}
@@ -35,6 +37,8 @@ func TestBashStderrCapture(t *testing.T) {
 }
 
 func TestBashTempLogCleanup(t *testing.T) {
+	t.Parallel()
+
 	if currentShell().path == "" {
 		t.Skip("shell is unavailable on this host")
 	}

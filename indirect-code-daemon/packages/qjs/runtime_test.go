@@ -116,6 +116,7 @@ func runJS(t *testing.T, code string, modify ...func(*ScriptOptions)) (int, stri
 }
 
 func TestRunScript_BasicAndESMAndCJS(t *testing.T) {
+	t.Parallel()
 	// 1. Sloppy one-liner + top-level await
 	code, out, errOut, err := runJS(t, `
 		x = await Promise.resolve(21 * 2);
@@ -164,6 +165,7 @@ func TestRunScript_BasicAndESMAndCJS(t *testing.T) {
 }
 
 func TestRunScript_FSAndBufferAndCryptoAndZlib(t *testing.T) {
+	t.Parallel()
 	code, out, errOut, err := runJS(t, `
 		import fs from "node:fs";
 		import fsp from "node:fs/promises";
@@ -204,6 +206,7 @@ func TestRunScript_FSAndBufferAndCryptoAndZlib(t *testing.T) {
 }
 
 func TestRunScript_FetchAndHTTPServerAndTimers(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"hello":"from-go-test"}`))
@@ -241,6 +244,7 @@ func TestRunScript_FetchAndHTTPServerAndTimers(t *testing.T) {
 }
 
 func TestRunScript_ProcessExitAndStdinAndEnv(t *testing.T) {
+	t.Parallel()
 	code, out, errOut, err := runJS(t, `
 		const input = process.stdin.read().toString("utf8").trim();
 		console.log("stdin:", input, "arg:", process.argv[2]);
@@ -262,6 +266,7 @@ func TestRunScript_ProcessExitAndStdinAndEnv(t *testing.T) {
 }
 
 func TestRunScript_CancellationInterruptsInfiniteLoop(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
 
@@ -275,6 +280,7 @@ func TestRunScript_CancellationInterruptsInfiniteLoop(t *testing.T) {
 }
 
 func TestRunScript_StreamDrainOrderAndHTTPBody(t *testing.T) {
+	t.Parallel()
 	code, out, errOut, err := runJS(t, `
 		import fs from "node:fs";
 		import http from "node:http";
@@ -331,6 +337,7 @@ func TestRunScript_StreamDrainOrderAndHTTPBody(t *testing.T) {
 }
 
 func TestRunScript_InternalGlobalsHiddenAndCJSIsolation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "mod.cjs"), []byte(`module.exports = { ok: 99, val: "cjs" };`), 0o644); err != nil {
 		t.Fatal(err)
@@ -361,6 +368,7 @@ func TestRunScript_InternalGlobalsHiddenAndCJSIsolation(t *testing.T) {
 }
 
 func TestRunScript_UnhandledPromiseRejectionAndExitCode(t *testing.T) {
+	t.Parallel()
 	// 1. Unhandled rejection must fail with exit code 1
 	code, _, _, err := runJS(t, `
 		Promise.reject(new Error("unhandled-boom"));
@@ -385,6 +393,7 @@ func TestRunScript_UnhandledPromiseRejectionAndExitCode(t *testing.T) {
 }
 
 func TestRunScript_StdFdsAndProcessStdinChunks(t *testing.T) {
+	t.Parallel()
 	code, out, errOut, err := runJS(t, `
 		import fs from "node:fs";
 		import assert from "node:assert/strict";
@@ -424,6 +433,7 @@ func TestRunScript_StdFdsAndProcessStdinChunks(t *testing.T) {
 }
 
 func TestRunScript_CryptoScryptRFC7914AndCiphersAndSubtle(t *testing.T) {
+	t.Parallel()
 	code, out, errOut, err := runJS(t, `
 		import crypto from "node:crypto";
 		import assert from "node:assert/strict";
@@ -475,6 +485,7 @@ func TestRunScript_CryptoScryptRFC7914AndCiphersAndSubtle(t *testing.T) {
 }
 
 func TestRunScript_NetServerAndSocketEcho(t *testing.T) {
+	t.Parallel()
 	code, out, errOut, err := runJS(t, `
 		import net from "node:net";
 		import assert from "node:assert/strict";
@@ -510,6 +521,7 @@ func TestRunScript_NetServerAndSocketEcho(t *testing.T) {
 }
 
 func TestRunScript_ProcessKillZeroAndJailConfinement(t *testing.T) {
+	t.Parallel()
 	parentDir := t.TempDir()
 	jailDir := filepath.Join(parentDir, "workspace")
 	if err := os.MkdirAll(jailDir, 0o755); err != nil {
@@ -549,6 +561,7 @@ func TestRunScript_ProcessKillZeroAndJailConfinement(t *testing.T) {
 }
 
 func TestRunScript_NextTickBeforePromiseMicrotasks(t *testing.T) {
+	t.Parallel()
 	code, out, errOut, err := runJS(t, `
 		const order = [];
 		Promise.resolve().then(() => order.push("promise1"));
@@ -569,6 +582,7 @@ func TestRunScript_NextTickBeforePromiseMicrotasks(t *testing.T) {
 }
 
 func TestRunScript_ProcessExitReentrancyAndSelfKillAndUncaughtException(t *testing.T) {
+	t.Parallel()
 	// 1. Calling process.exit() inside process.on('exit') must not recurse infinitely
 	code, out, errOut, err := runJS(t, `
 		process.on("exit", (c) => {
@@ -610,6 +624,7 @@ func TestRunScript_ProcessExitReentrancyAndSelfKillAndUncaughtException(t *testi
 }
 
 func TestRunScript_CryptoHKDFAndAutoPadding(t *testing.T) {
+	t.Parallel()
 	code, out, errOut, err := runJS(t, `
 		import crypto from "node:crypto";
 		import assert from "node:assert/strict";
@@ -650,6 +665,7 @@ func TestRunScript_CryptoHKDFAndAutoPadding(t *testing.T) {
 }
 
 func TestRunScript_PackageExportsSubpathAndCJSMultiline(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pkgDir := filepath.Join(dir, "node_modules", "my-pkg")
 	if err := os.MkdirAll(filepath.Join(pkgDir, "lib"), 0o755); err != nil {
@@ -720,6 +736,7 @@ func TestRunScript_PackageExportsSubpathAndCJSMultiline(t *testing.T) {
 }
 
 func TestRunScript_PathURLDataViewVMAndFSFixes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import path from "node:path";
@@ -782,6 +799,7 @@ func TestRunScript_PathURLDataViewVMAndFSFixes(t *testing.T) {
 }
 
 func TestRunScript_Round3AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// Create a self-referential package.json ("main": ".") in node_modules to verify resolver does not recurse infinitely.
 	badPkgDir := filepath.Join(dir, "node_modules", "self-ref-pkg")
@@ -997,6 +1015,7 @@ func TestRunScript_Round3AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round4AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	outsideDir := t.TempDir()
 	outsideFile := filepath.Join(outsideDir, "secret.txt")
@@ -1488,6 +1507,7 @@ func TestRunScript_Round6AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round7AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	brainDir := t.TempDir()
 	roFile := filepath.Join(wsDir, "readonly.txt")
@@ -2248,6 +2268,7 @@ func TestRunScript_Round11AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round12AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	roSubDir := filepath.Join(wsDir, "readonly_sub")
 	if err := os.MkdirAll(roSubDir, 0o755); err != nil {
@@ -2533,6 +2554,7 @@ func TestRunScript_Round13AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round15AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 
 	// Write BOM-prefixed JSON and ESM files for Finding 15
@@ -2769,6 +2791,7 @@ func TestRunScript_Round15AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round16AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	roNested := filepath.Join(wsDir, "parent", "ro_child")
 	if err := os.MkdirAll(roNested, 0o755); err != nil {
@@ -2955,6 +2978,7 @@ func TestRunScript_Round17AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round18AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";
@@ -3166,6 +3190,7 @@ func TestRunScript_Round18AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round19AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 
 	// Write an ESM module to test require(esm)
@@ -3339,14 +3364,14 @@ func TestRunScript_Round19AdversarialFixes(t *testing.T) {
 
 		// 12. Worker Threads isolated TCP IPC (stdout without newline does not corrupt or swallow messages)
 		if (process.execPath) {
-			const w = new Worker(` + "`" + `
+			const w = new Worker(`+"`"+`
 				const { parentPort } = require("node:worker_threads");
 				process.stdout.write("partial-stdout-no-newline");
 				parentPort.on("message", (m) => {
 					parentPort.postMessage({ echo: m.val * 2 });
 					parentPort.close();
 				});
-			` + "`" + `, { eval: true, stdout: true });
+			`+"`"+`, { eval: true, stdout: true });
 			let workerStdout = "";
 			w.stdout.on("data", (d) => { workerStdout += d.toString(); });
 			const reply = await new Promise((resolve, reject) => {
@@ -3376,6 +3401,7 @@ func TestRunScript_Round19AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round20AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 
 	// Verify every advertised builtin module and named export in builtinModuleExports exists at runtime.
@@ -3546,6 +3572,7 @@ func TestRunScript_Round20AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round21AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, "\uFEFF#!/usr/bin/env node\n"+`
 		import assert from "node:assert";
@@ -3651,6 +3678,7 @@ func TestRunScript_Round21AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round22AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";
@@ -3749,7 +3777,7 @@ func TestRunScript_Round22AdversarialFixes(t *testing.T) {
 			assert.ok(os.uptime() > 0);
 			assert.strictEqual(util.format("%s", { a: 1 }), "{ a: 1 }");
 			assert.strictEqual(util.format("%chello", "color:red"), "hello");
-			await assert.rejects(async () => { await $` + "`echo ${{ a: 1 }}`" + `; }, TypeError);
+			await assert.rejects(async () => { await $`+"`echo ${{ a: 1 }}`"+`; }, TypeError);
 			assert.strictEqual(import.meta.resolve("fs"), "node:fs");
 			assert.ok(import.meta.resolve("./round22.mjs").startsWith("file://"));
 
@@ -3969,7 +3997,7 @@ func TestRunScript_Round23AdversarialFixes(t *testing.T) {
 		{
 			const counterFile = path.join(process.cwd(), "count.txt");
 			fs.writeFileSync(counterFile, "");
-			const p = $` + "`echo tick >> ${counterFile}; echo out`" + `.quiet();
+			const p = $`+"`echo tick >> ${counterFile}; echo out`"+`.quiet();
 			let asyncOut = "";
 			p.then((r) => { asyncOut = r.text().trim(); });
 			const syncOut = p.stdout.toString().trim();
@@ -4011,6 +4039,7 @@ func TestRunScript_Round23AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round24AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";
@@ -4043,16 +4072,16 @@ func TestRunScript_Round24AdversarialFixes(t *testing.T) {
 					"#internal": "./internal.cjs",
 				},
 			}));
-			fs.writeFileSync(path.join(pkgDir, "internal.cjs"), ` + "`" + `
+			fs.writeFileSync(path.join(pkgDir, "internal.cjs"), `+"`"+`
 				// import something from "nowhere"
 				const str = "export default fake";
 				exports.alpha = 10;
 				exports["beta"] = 20;
 				Object.defineProperty(exports, "gamma", { value: 30, enumerable: true });
-			` + "`" + `);
-			fs.writeFileSync(path.join(pkgDir, "reexport.cjs"), ` + "`" + `
+			`+"`"+`);
+			fs.writeFileSync(path.join(pkgDir, "reexport.cjs"), `+"`"+`
 				module.exports = require("#internal");
-			` + "`" + `);
+			`+"`"+`);
 			const cjsMod = require(path.join(pkgDir, "reexport.cjs"));
 			assert.strictEqual(cjsMod.alpha, 10);
 			assert.strictEqual(cjsMod.beta, 20);
@@ -4119,7 +4148,7 @@ func TestRunScript_Round24AdversarialFixes(t *testing.T) {
 			assert.ok(rawGz.rawHeaders.includes("X-Custom-Case"));
 
 			// 2b. fetch DOES auto-decompress gzip
-			const fetchRes = await fetch(` + "`http://127.0.0.1:${port}/gzip`" + `);
+			const fetchRes = await fetch(`+"`http://127.0.0.1:${port}/gzip`"+`);
 			assert.strictEqual(await fetchRes.text(), "hello-raw-gzip");
 
 			// 2c. http.get does NOT auto-follow 302 redirects
@@ -4286,6 +4315,7 @@ func TestRunScript_Round24AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round25AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";
@@ -4477,6 +4507,7 @@ func TestRunScript_Round25AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round26AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";
@@ -4671,6 +4702,7 @@ func TestRunScript_Round26AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round27AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	if w, err := brotliLookupStaticDict(4, 0); err != nil || string(w) != "time" {
 		t.Fatalf("brotliLookupStaticDict(4, 0) = %q, %v; want %q", string(w), err, "time")
 	}
@@ -4879,6 +4911,7 @@ func TestRunScript_Round27AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round28AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";
@@ -5105,7 +5138,7 @@ func TestRunScript_Round29AdversarialFixes(t *testing.T) {
 		{
 			let cwdErr = null;
 			try {
-				await $` + "`echo hi`" + `.cwd("/definitely_nonexistent_dir_xyz_987654");
+				await $`+"`echo hi`"+`.cwd("/definitely_nonexistent_dir_xyz_987654");
 			} catch (e) {
 				cwdErr = e;
 			}
@@ -5149,12 +5182,12 @@ func TestRunScript_Round29AdversarialFixes(t *testing.T) {
 			const msgPromise = new Promise((resolve) => {
 				bc.onmessage = (ev) => resolve(ev.data);
 			});
-			const w = new Worker(` + "`" + `
+			const w = new Worker(`+"`"+`
 				const { BroadcastChannel } = require("node:worker_threads");
 				const c = new BroadcastChannel("r29-chan");
 				c.postMessage({ from: "worker", n: 42 });
 				c.close();
-			` + "`" + `, { eval: true });
+			`+"`"+`, { eval: true });
 			const got = await msgPromise;
 			assert.deepStrictEqual(got, { from: "worker", n: 42 });
 			await new Promise((r) => w.once("exit", r));
@@ -5338,6 +5371,7 @@ func TestRunScript_Round30AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round31AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 
 	code, out, errOut, err := runJS(t, `
@@ -5625,6 +5659,7 @@ func TestRunScript_Round31AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round32AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";
@@ -5818,6 +5853,7 @@ func TestRunScript_Round32AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round33AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";
@@ -6009,6 +6045,7 @@ func TestRunScript_Round33AdversarialFixes(t *testing.T) {
 }
 
 func TestRunScript_Round34AdversarialFixes(t *testing.T) {
+	t.Parallel()
 	wsDir := t.TempDir()
 	code, out, errOut, err := runJS(t, `
 		import assert from "node:assert";

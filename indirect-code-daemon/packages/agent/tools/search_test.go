@@ -10,6 +10,8 @@ import (
 )
 
 func TestSearchAlwaysRegex(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.ts")
 	os.WriteFile(p, []byte("const foo1 = 1;\nconst bar = 2;\n"), 0o644)
@@ -37,6 +39,8 @@ func TestSearchAlwaysRegex(t *testing.T) {
 }
 
 func TestSearchCountCapRetainsRows(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("hit hit\n"), 0600); err != nil {
@@ -58,6 +62,8 @@ func TestSearchCountCapRetainsRows(t *testing.T) {
 }
 
 func TestSearchNestedGlobUnicodeAndFileLimit(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "src", "deep", "nested"), 0700); err != nil {
 		t.Fatal(err)
@@ -87,6 +93,8 @@ func TestSearchNestedGlobUnicodeAndFileLimit(t *testing.T) {
 }
 
 func TestSearchLiteral(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	write := func(name, content string) {
 		p := filepath.Join(dir, filepath.FromSlash(name))
@@ -117,6 +125,8 @@ func TestSearchLiteral(t *testing.T) {
 }
 
 func TestSearchRegexIncludeExclude(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.ts"), []byte("const foo1 = 1;\nconst bar = 2;\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "b.js"), []byte("const foo2 = 1;\n"), 0o644)
@@ -143,6 +153,8 @@ func TestSearchRegexIncludeExclude(t *testing.T) {
 }
 
 func TestSearchContextAndCap(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	var sb strings.Builder
 	for i := 0; i < 10; i++ {
@@ -176,6 +188,8 @@ func TestSearchContextAndCap(t *testing.T) {
 }
 
 func TestSearchBadRegex(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &SearchTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	if _, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
@@ -189,6 +203,8 @@ func TestSearchBadRegex(t *testing.T) {
 }
 
 func TestSearchOnlyMatching(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("foo one foo two\nnothing\nfoo three foo four\n"), 0o644)
 	tool := &SearchTool{CWD: dir, Sandbox: NewSandbox(dir)}
@@ -209,6 +225,8 @@ func TestSearchOnlyMatching(t *testing.T) {
 }
 
 func TestSearchCount(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("foo foo\nfoo\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("nothing\n"), 0o644)
@@ -233,6 +251,8 @@ func TestSearchCount(t *testing.T) {
 }
 
 func TestSearchFilesOnly(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("foo\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("nothing\n"), 0o644)
@@ -253,6 +273,8 @@ func TestSearchFilesOnly(t *testing.T) {
 }
 
 func TestSearchWideContext(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	var sb strings.Builder
 	for i := 0; i < 15; i++ {

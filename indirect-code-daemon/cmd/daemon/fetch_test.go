@@ -13,6 +13,7 @@ import (
 // Exercise a real executing image: Linux rejects truncation with ETXTBSY and
 // Windows rejects writes to its mapped executable.
 func TestStageAlreadyRunningSlotApp(t *testing.T) {
+	t.Parallel()
 	if slot := os.Getenv("INDIRECT_TEST_STAGE_SELF"); slot != "" {
 		if _, err := stageAppTo(slot); err != nil {
 			t.Fatal(err)
@@ -43,6 +44,7 @@ func TestStageAlreadyRunningSlotApp(t *testing.T) {
 // invocations run the worker role vs the boot role. Mis-routing here is
 // how "all or nothing" turns into nested supervisors.
 func TestWorkerModeRouting(t *testing.T) {
+	t.Parallel()
 	slotDir := filepath.Join(t.TempDir(), "slots", "slot-a")
 	cases := []struct {
 		name string
@@ -96,6 +98,7 @@ func TestResolveSlotDaemonSelfStages(t *testing.T) {
 }
 
 func TestEnsureLayoutFresh(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	notes, err := ensureLayout(root)
 	if err != nil {
@@ -123,6 +126,7 @@ func TestEnsureLayoutFresh(t *testing.T) {
 }
 
 func TestEnsureLayoutAdoptsStrayRoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	// Stray state BEFORE any slot exists: ensureLayout must adopt it
 	// into slot-a (rename, instant). No slot dirs pre-created.
@@ -149,6 +153,7 @@ func TestEnsureLayoutAdoptsStrayRoot(t *testing.T) {
 }
 
 func TestEnsureLayoutDiscoversLiveSlot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	slots := filepath.Join(root, "slots")
 	os.MkdirAll(filepath.Join(slots, "slot-b", "sessions"), 0o700)
@@ -167,6 +172,7 @@ func TestEnsureLayoutDiscoversLiveSlot(t *testing.T) {
 }
 
 func TestEnsureLayoutCorruptActive(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	slots := filepath.Join(root, "slots")
 	os.MkdirAll(filepath.Join(slots, "slot-a", "sessions"), 0o700)
@@ -180,6 +186,7 @@ func TestEnsureLayoutCorruptActive(t *testing.T) {
 }
 
 func TestActiveSessionsDir(t *testing.T) {
+	t.Parallel()
 	// Canonical: active slot wins.
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "slots", "slot-a", "sessions"), 0o700)
@@ -193,24 +200,22 @@ func TestActiveSessionsDir(t *testing.T) {
 // active=b holds vK2 while the running copy is vK1). Strict pinning
 // would refuse to boot the good slot (K3 chaos caught it).
 func TestSelfVerifyRunsAcceptsAnyVersion(t *testing.T) {
-	dir := t.TempDir()
-	// Real binary (shell scripts can't exec on Windows).
-	src := filepath.Join(dir, "v.go")
-	if err := os.WriteFile(src, []byte("package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"indirect-code boot vNEWER\")}\n"), 0o600); err != nil {
+	t.Setenv("INDIRECT_TEST_FAKE_VERSION", "vNEWER")
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, "indirect-code")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	if out, err := exec.Command("go", "build", "-o", bin, src).CombinedOutput(); err != nil {
-		t.Fatalf("build fake: %v %s", err, out)
-	}
-	if err := selfVerifyRuns(bin); err != nil {
+	if err := selfVerifyRuns(exe); err != nil {
 		t.Fatalf("newer app must be accepted: %v", err)
 	}
-	os.WriteFile(bin, []byte("garbage-not-a-binary"), 0o755)
-	if err := selfVerifyRuns(bin); err == nil {
+	badBin := filepath.Join(t.TempDir(), "indirect-code")
+	if runtime.GOOS == "windows" {
+		badBin += ".exe"
+	}
+	if err := os.WriteFile(badBin, []byte("garbage-not-a-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := selfVerifyRuns(badBin); err == nil {
 		t.Fatal("garbage must not verify")
 	}
 }

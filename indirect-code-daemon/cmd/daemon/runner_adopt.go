@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -91,14 +92,14 @@ func (b *bgSupervisor) adoptRunners() {
 			}
 		case pidAlive(pidString(st.PID)) && !processutil.Matches(st.PID, st.ProcessIdentity):
 			trace("runner.identity.unverified", map[string]any{"job": st.JobID})
-			reapStoredCommand(st)
+			reapStoredCommandWithGrace(st, b.reapGrace)
 			b.cleanupRunnerIdentity(st.JobID)
 			continue
 		case processutil.Matches(st.PID, st.ProcessIdentity):
 			disp := runner.ReadDisposition(root, st.JobID)
 			if disp == runner.DispCancelled || disp == runner.DispSuppressed {
 				stopRunner(root, st.JobID, st.PID, st.ProcessIdentity)
-				reapStoredCommand(st)
+				reapStoredCommandWithGrace(st, b.reapGrace)
 				code := -1
 				end := now
 				st.Status, st.ExitCode, st.EndedAt = runner.StatusKilled, &code, &end
@@ -125,7 +126,7 @@ func (b *bgSupervisor) adoptRunners() {
 				killed := false
 				for attempt := 0; attempt < 3 && !killed; attempt++ {
 					_ = processutil.SignalIdentity(st.PID, st.ProcessIdentity, 9)
-					reapStoredCommand(st)
+					reapStoredCommandWithGrace(st, b.reapGrace)
 					// Wait for death BEFORE cleaning: the dying runner
 					// rewrites its own state (graceful SIGTERM) and must not
 					// resurrect a cleaned record.
@@ -151,7 +152,7 @@ func (b *bgSupervisor) adoptRunners() {
 			// lifetime (V2R-002), so the parent must reap the command's
 			// group from the durable identity — a hard-killed runner must
 			// never leave the command running while the state says killed.
-			reapStoredCommand(st)
+			reapStoredCommandWithGrace(st, b.reapGrace)
 			code := -1
 			end := now
 			st.Status, st.ExitCode, st.EndedAt = runner.StatusKilled, &code, &end
@@ -331,7 +332,11 @@ ready:
 // owns the registry and the notice chain (idempotent via the transcript
 // identity), so no watcher ever mutates jobs directly.
 func (b *bgSupervisor) watchAdopted(jobID string, st *runner.State) {
-	tick := time.NewTicker(2 * time.Second)
+	pollEvery := b.adoptedPollEvery
+	if pollEvery <= 0 {
+		pollEvery = 2 * time.Second
+	}
+	tick := time.NewTicker(pollEvery)
 	defer tick.Stop()
 	unverifiedCount := 0
 	for {
@@ -342,7 +347,10 @@ func (b *bgSupervisor) watchAdopted(jobID string, st *runner.State) {
 		}
 		cur, err := runner.ReadState(runner.StatePath(b.rootDir(), jobID))
 		if err != nil {
-			return // state gone (GC or explicit clean)
+			if errors.Is(err, os.ErrNotExist) {
+				return // state gone (GC or explicit clean)
+			}
+			continue // transient read/sharing error (e.g. Windows atomic rename)
 		}
 		if cur.Terminal() {
 			if err := repairTerminalCopy(b.rootDir(), cur); err != nil {
@@ -366,7 +374,7 @@ func (b *bgSupervisor) watchAdopted(jobID string, st *runner.State) {
 			if unverifiedCount >= 5 {
 				// Recycled PID: process is alive but belongs to an unrelated binary.
 				// The runner is gone; treat as crashed instead of infinite loop.
-				reapStoredCommand(cur)
+				reapStoredCommandWithGrace(cur, b.reapGrace)
 				code := -1
 				end := time.Now().UnixMilli()
 				cur.Status, cur.ExitCode, cur.EndedAt = runner.StatusKilled, &code, &end
@@ -386,7 +394,7 @@ func (b *bgSupervisor) watchAdopted(jobID string, st *runner.State) {
 		if !pidAlive(pidString(cur.PID)) {
 			// F6 mid-watch: crash, not a silent hang. The state records
 			// the failure before the notice leaves.
-			reapStoredCommand(cur)
+			reapStoredCommandWithGrace(cur, b.reapGrace)
 			code := -1
 			end := time.Now().UnixMilli()
 			cur.Status, cur.ExitCode, cur.EndedAt = runner.StatusKilled, &code, &end

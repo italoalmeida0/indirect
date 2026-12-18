@@ -20,6 +20,8 @@ func extractResultText(res core.ToolResult) string {
 }
 
 func TestSummaryToolValidation(t *testing.T) {
+	t.Parallel()
+
 	tool := &SummaryTool{}
 
 	// Test < 100 chars for_user

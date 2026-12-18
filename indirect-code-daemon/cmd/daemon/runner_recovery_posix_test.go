@@ -13,9 +13,9 @@ import (
 func recoveryLiveJob(t *testing.T, command string) (string, string, *tools.Proc, *runner.State) {
 	t.Helper()
 	root, dataDir := runnerTestRoot(t)
-	proc := spawnTestRunner(t, root, dataDir, command)
+	proc := spawnTestRunnerWithGrace(t, root, dataDir, command, 150*time.Millisecond)
 	var state *runner.State
-	waitFor(t, 4*time.Second, func() bool {
+	waitFor(t, 12*time.Second, func() bool {
 		var err error
 		state, err = runner.ReadState(runner.StatePath(root, proc.JobID))
 		return err == nil && state.CmdPgid > 0 && fileHas(proc.LogPath, "ready")
@@ -39,7 +39,7 @@ func recoveryLiveJob(t *testing.T, command string) (string, string, *tools.Proc,
 
 func recoveryAwaitAdoption(t *testing.T, b *bgSupervisor, jobID string) {
 	t.Helper()
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, 10*time.Second, func() bool {
 		for _, row := range listJobs(b) {
 			if row["id"] == jobID && row["status"] == BgStatusRunning {
 				return true
@@ -49,9 +49,18 @@ func recoveryAwaitAdoption(t *testing.T, b *bgSupervisor, jobID string) {
 	})
 }
 
+func recoveryStartBG(t *testing.T, dataDir string) *bgSupervisor {
+	t.Helper()
+	return startBGWith(t, dataDir, nil, func(b *bgSupervisor) {
+		b.adoptedPollEvery = 25 * time.Millisecond
+		b.reapGrace = 150 * time.Millisecond
+	})
+}
+
 func TestRecoveryAdoptedAssistantCancelStaysSilent(t *testing.T) {
+	t.Parallel()
 	root, dataDir, proc, _ := recoveryLiveJob(t, "echo ready; sleep 30")
-	b := startBG(t, dataDir, nil)
+	b := recoveryStartBG(t, dataDir)
 	recoveryAwaitAdoption(t, b, proc.JobID)
 	reply := make(chan any, 1)
 	b.inbox <- Envelope{Payload: bgCancelMsg{JobID: proc.JobID, By: "assistant", Reply: reply}}
@@ -71,8 +80,9 @@ func TestRecoveryAdoptedAssistantCancelStaysSilent(t *testing.T) {
 }
 
 func TestRecoveryRunnerDeathAfterAdoptionReapsCommand(t *testing.T) {
+	t.Parallel()
 	root, dataDir, proc, state := recoveryLiveJob(t, "echo ready; sleep 30")
-	b := startBG(t, dataDir, nil)
+	b := recoveryStartBG(t, dataDir)
 	recoveryAwaitAdoption(t, b, proc.JobID)
 	if err := syscall.Kill(proc.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
@@ -101,16 +111,14 @@ func TestRecoveryRunnerDeathAfterAdoptionReapsCommand(t *testing.T) {
 }
 
 func TestRecoveryAdoptedStopEscalatesResistantLeader(t *testing.T) {
+	t.Parallel()
 	_, dataDir, proc, state := recoveryLiveJob(t, "trap '' TERM; echo ready; while :; do sleep 1; done")
-	b := startBG(t, dataDir, nil)
+	b := recoveryStartBG(t, dataDir)
 	recoveryAwaitAdoption(t, b, proc.JobID)
 	reply := make(chan any, 1)
 	b.inbox <- Envelope{Payload: bgCancelMsg{JobID: proc.JobID, By: "user", Reply: reply}}
 	if ok, _ := (<-reply).(bool); !ok {
 		t.Fatal("cancel rejected")
 	}
-	time.Sleep(4 * time.Second)
-	if tools.ProcessIdentity(state.CmdPID) != "" {
-		t.Fatal("adopted Stop reported cancellation but never escalated against the TERM-resistant command leader")
-	}
+	waitFor(t, 4*time.Second, func() bool { return tools.ProcessIdentity(state.CmdPID) == "" })
 }

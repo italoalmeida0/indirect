@@ -9,6 +9,7 @@ import (
 // Launcher --update flag + version-ordering unit tests (no processes).
 
 func TestParseUpdateFlags(t *testing.T) {
+	t.Parallel()
 	root, from, to, want, old, fail, done, pid := parseUpdateFlags([]string{
 		"--update",
 		"--root-dir", "/r",
@@ -27,6 +28,7 @@ func TestParseUpdateFlags(t *testing.T) {
 }
 
 func TestIsVersionNewerUpdate(t *testing.T) {
+	t.Parallel()
 	if !isVersionNewerUpdate("1.0.28", "1.0.27") {
 		t.Fatal("1.0.28 > 1.0.27")
 	}
@@ -49,6 +51,7 @@ func TestIsVersionNewerUpdate(t *testing.T) {
 }
 
 func TestWriteSignalFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "slots", "update.fail")
 	writeSignalFile(p, "failed: boom")

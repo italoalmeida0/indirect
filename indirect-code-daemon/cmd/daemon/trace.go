@@ -44,7 +44,7 @@ func redactSecretText(s string) string {
 // trace appends one structured event (dev only). Keys must never carry
 // secrets or full user text — lengths/hashes/ids only (secrets rule).
 func trace(what string, fields map[string]any) {
-	if !traceEnabled {
+	if !traceEnabled.Load() {
 		return
 	}
 	globalTrace.append(what, fields)

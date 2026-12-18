@@ -43,6 +43,7 @@ func (t *countingTool) Execute(context.Context, json.RawMessage, func(string)) (
 // unexecuted calls still get an error result so every tool_use has a
 // matching tool_result in the persisted transcript.
 func TestExecuteToolsStopsBatchAfterCancellation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	first := &cancelOnExecuteTool{name: "write", cancel: cancel}
 	second := &countingTool{name: "edit"}

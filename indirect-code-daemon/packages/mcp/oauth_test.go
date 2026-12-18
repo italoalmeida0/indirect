@@ -30,12 +30,12 @@ type mockOAuthIdP struct {
 	tokenEndpointOverride       string
 	authEndpointOverride        string
 	pkceMethods                 []string
-	cimdSupported              bool
-	dcrEnabled                 bool
-	authMethods                []string
-	dcrCalls                   atomic.Int32
-	refreshCalls               atomic.Int32
-	revokeCalls                atomic.Int32
+	cimdSupported               bool
+	dcrEnabled                  bool
+	authMethods                 []string
+	dcrCalls                    atomic.Int32
+	refreshCalls                atomic.Int32
+	revokeCalls                 atomic.Int32
 	failRefreshWithInvalidGrant bool
 
 	lastChallenge     string
@@ -331,6 +331,7 @@ func TestOAuthEndToEndDCRPKCERefreshAndSignOut(t *testing.T) {
 }
 
 func TestOAuthClientResolutionManualCIMDAndSecurityRejections(t *testing.T) {
+	t.Parallel()
 	idp := newMockOAuthIdP(t)
 	store, _ := NewOAuthTokenStore(filepath.Join(t.TempDir(), "tokens.json"))
 

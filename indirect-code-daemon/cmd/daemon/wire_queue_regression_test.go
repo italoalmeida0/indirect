@@ -27,6 +27,7 @@ import (
 
 // BUG 19: the queue_add wire decode must carry `yolo` into the queued item.
 func TestQueueAddWireCarriesYOLO(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.mkSession(t, "s1")
 	h.send(map[string]any{"type": "queue_add", "sessionId": "s1", "text": "hello", "model": "m", "yolo": true})
@@ -46,6 +47,7 @@ func TestQueueAddWireCarriesYOLO(t *testing.T) {
 
 // BUG 33 (daemon half): lock the queue_update attachmentIds contract.
 func TestQueueUpdateAttachmentIdsContract(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	attPath := filepath.Join(h.dir, "att.txt")
 	if err := os.WriteFile(attPath, []byte("hello"), 0o600); err != nil {
@@ -84,6 +86,7 @@ func TestQueueUpdateAttachmentIdsContract(t *testing.T) {
 // intent — a transient persist error must not demote the item to plain
 // queue order.
 func TestQueueSendNowKeepsIntentOnStartFailure(t *testing.T) {
+	t.Parallel()
 	a := queueTestActor(t)
 	res := queueOp(t, a, queueOpMsg{Op: "add", Text: "send me now"})
 	if res.Error != "" {
@@ -103,6 +106,7 @@ func TestQueueSendNowKeepsIntentOnStartFailure(t *testing.T) {
 // BUG 49: the dashboard bg_cancel must refuse a job owned by another
 // session (and frames that name no session at all).
 func TestBGCancelRefusesForeignAndUnnamedJobs(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	regA := bgRegister(t, h.bg, "sA", "job a")
 	regB := bgRegister(t, h.bg, "sB", "job b")

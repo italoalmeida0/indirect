@@ -17,6 +17,7 @@ import (
 )
 
 func TestArrivalSpillPreviewStructureAndBounds(t *testing.T) {
+	t.Parallel()
 	var sb strings.Builder
 	for i := 1; i <= 500; i++ {
 		switch i {
@@ -83,6 +84,7 @@ func TestArrivalSpillPreviewStructureAndBounds(t *testing.T) {
 }
 
 func TestArrivalSpillSingleGiantMinifiedLineAndSanitization(t *testing.T) {
+	t.Parallel()
 	brainDir := t.TempDir()
 	giant := `{"items":[` + strings.Repeat(`{"key":"🔥日本語value","ok":true},`, 1100) + `{"end":1}]}`
 	if len(giant) <= ArrivalSpillThresholdBytes {
@@ -111,6 +113,7 @@ func TestArrivalSpillSingleGiantMinifiedLineAndSanitization(t *testing.T) {
 }
 
 func TestBashToolArrivalSpillLosslessAbove50KB(t *testing.T) {
+
 	if currentShell().path == "" {
 		SetShellOverride("synthetic-shell", "-c", true)
 		t.Cleanup(ClearShellOverride)
@@ -211,6 +214,8 @@ func TestBashToolArrivalSpillLosslessAbove50KB(t *testing.T) {
 }
 
 func TestExecScriptToolArrivalSpill(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	brainDir := t.TempDir()
 	tool := &ExecScriptTool{
@@ -263,6 +268,8 @@ func TestExecScriptToolArrivalSpill(t *testing.T) {
 }
 
 func TestFetchURLToolArrivalSpillAndReadToolExemption(t *testing.T) {
+	t.Parallel()
+
 	var docBuilder strings.Builder
 	for i := 1; i <= 420; i++ {
 		if i == 200 {
@@ -345,6 +352,7 @@ func TestFetchURLToolArrivalSpillAndReadToolExemption(t *testing.T) {
 }
 
 func TestArrivalSpillTimestampedErrorCodeSurvivesSecondPass(t *testing.T) {
+	t.Parallel()
 	var sb strings.Builder
 	for i := 1; i <= 220; i++ {
 		fmt.Fprintf(&sb, "[2026-11-11T12:00:00Z] [INFO] worker-%03d processing pipeline batch checkpoint status=nominal bytes=4096\n", i)
@@ -391,6 +399,7 @@ func assertSpillEnvelopeAttrs(t *testing.T, res core.ToolResult, wantFile string
 }
 
 func TestApplySpillAttrsContract(t *testing.T) {
+	t.Parallel()
 	in := []core.Attr{
 		{Key: "exit", Value: "0"},
 		{Key: "duration", Value: "1.2s"},
@@ -428,6 +437,8 @@ func TestApplySpillAttrsContract(t *testing.T) {
 }
 
 func TestMultiKBAndMultiMBDetailsCappedForExecScriptAndFetchURL(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	brainDir := t.TempDir()
 
@@ -507,6 +518,7 @@ func TestMultiKBAndMultiMBDetailsCappedForExecScriptAndFetchURL(t *testing.T) {
 }
 
 func TestCollapseCarriageReturnsCasesAndLosslessSpill(t *testing.T) {
+
 	cases := []struct {
 		name string
 		in   string
@@ -609,6 +621,7 @@ func TestCollapseCarriageReturnsCasesAndLosslessSpill(t *testing.T) {
 }
 
 func TestArrivalSpillJSONArrayStructuralPreview(t *testing.T) {
+	t.Parallel()
 	// 1. Valid top-level JSON array with 64-bit integer IDs (> 2^53), benign "error":null rows,
 	//    and 4 distinct error/failure markers (should extract at most 3 from middle).
 	var sb strings.Builder

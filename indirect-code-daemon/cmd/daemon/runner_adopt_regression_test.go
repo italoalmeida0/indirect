@@ -14,6 +14,7 @@ import (
 // reported unknownExecution forever. A successful repair IS the publication
 // the flag describes: it must set OutputReady and persist the state.
 func TestRepairTerminalCopyHealsOutputReady(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out.log")
 	if err := os.WriteFile(out, []byte("command output\n"), 0o600); err != nil {

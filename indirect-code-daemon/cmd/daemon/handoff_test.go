@@ -17,6 +17,7 @@ func testSlot(t *testing.T, root, which string) string {
 }
 
 func TestAbortHandoffCleansInactive(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	root := t.TempDir()
 	d.dataDir = testSlot(t, root, "a")
@@ -36,6 +37,7 @@ func TestAbortHandoffCleansInactive(t *testing.T) {
 }
 
 func TestAbortHandoffRefusesOwnSlotWithStaleActiveMarker(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	root := t.TempDir()
 	d.dataDir = testSlot(t, root, "b")
@@ -53,6 +55,8 @@ func TestAbortHandoffRefusesOwnSlotWithStaleActiveMarker(t *testing.T) {
 }
 
 func TestCopyToSlotKeepsWALRepairIsolated(t *testing.T) {
+	t.Parallel()
+
 	d := testDaemon(t)
 	root := t.TempDir()
 	d.dataDir = testSlot(t, root, "a")
@@ -101,6 +105,7 @@ func TestCopyToSlotKeepsWALRepairIsolated(t *testing.T) {
 }
 
 func TestCopyToSlotHardlink(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	root := t.TempDir()
 	d.dataDir = testSlot(t, root, "a")
@@ -120,6 +125,7 @@ func TestCopyToSlotHardlink(t *testing.T) {
 }
 
 func TestSessionsDirIsSlotLocal(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	root := t.TempDir()
 	d.dataDir = testSlot(t, root, "a")
@@ -150,6 +156,7 @@ func TestSessionsDirIsSlotLocal(t *testing.T) {
 }
 
 func TestSlotDirActiveIsDataDir(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	root := t.TempDir()
 	d.dataDir = testSlot(t, root, "a")
@@ -164,6 +171,7 @@ func TestSlotDirActiveIsDataDir(t *testing.T) {
 }
 
 func TestUpdateSignalParsing(t *testing.T) {
+	t.Parallel()
 	// The brutal fail/done signals are plain files under slots/:
 	// any non-empty body counts as the signal (the 100ms poller
 	// tolerates torn reads by retrying).

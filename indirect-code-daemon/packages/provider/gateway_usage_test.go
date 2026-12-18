@@ -6,6 +6,7 @@ import (
 )
 
 func TestParseGatewayUsage(t *testing.T) {
+	t.Parallel()
 	in, cache, out, reason, ok := parseGatewayUsage("in=10,cache=5,out=7,reason=3")
 	if !ok || in != 10 || cache != 5 || out != 7 || reason != 3 {
 		t.Fatalf("got %d/%d/%d/%d ok=%v", in, cache, out, reason, ok)
@@ -23,6 +24,7 @@ func TestParseGatewayUsage(t *testing.T) {
 }
 
 func TestApplyGatewayUsage(t *testing.T) {
+	t.Parallel()
 	u := Usage{InputTokens: 1, OutputTokens: 2, CacheReadTokens: 3, CacheWriteTokens: 4}
 	applyGatewayUsage(&u, 10, 5, 7, 3)
 	if u.InputTokens != 10 || u.CacheReadTokens != 5 || u.OutputTokens != 7 || u.ReasoningTokens != 3 || !u.ReasoningTokensKnown {
@@ -34,6 +36,7 @@ func TestApplyGatewayUsage(t *testing.T) {
 }
 
 func TestReadSSEGatewayUsageComment(t *testing.T) {
+	t.Parallel()
 	body := "data: {\"a\":1}\n\n: x-gateway-usage in=10,cache=5,out=7,reason=2\n\n: ping\n\ndata: [DONE]\n\n"
 	out := make(chan sseEvent, 8)
 	readSSEUntil(nil, strings.NewReader(body), out)

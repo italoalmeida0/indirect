@@ -3,6 +3,7 @@ package main
 import "testing"
 
 func TestIsInsideSlotDir(t *testing.T) {
+	t.Parallel()
 	if !isInsideSlotDir("/x/.indirect-code/slots/slot-a") {
 		t.Fatal("slot dir not detected")
 	}

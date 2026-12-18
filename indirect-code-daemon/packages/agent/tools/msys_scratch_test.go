@@ -113,6 +113,7 @@ func (s *fullChangeTrackerSpy) total() int {
 }
 
 func TestNormalizeWindowsMSYSPath(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string
@@ -160,6 +161,7 @@ func TestNormalizeWindowsMSYSPath(t *testing.T) {
 }
 
 func TestBashTool_RealUnish_MSYSAndScratchRoots(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}
@@ -292,6 +294,7 @@ func TestBashTool_RealUnish_MSYSAndScratchRoots(t *testing.T) {
 }
 
 func TestMSYSAndScratch_NegativeSecurity_ProtectedDaemonAndSymlinkEscapes(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}
@@ -590,6 +593,8 @@ func TestMSYSAndScratch_NegativeSecurity_ProtectedDaemonAndSymlinkEscapes(t *tes
 }
 
 func TestScratchChangeTrackingAndTools(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	daemonRoot := filepath.Join(t.TempDir(), ".indirect-code")
 	RegisterProtectedDaemonRoot(daemonRoot)
@@ -1149,6 +1154,7 @@ func TestScratchEnvVars_RealUnishAndExecScript(t *testing.T) {
 }
 
 func TestScratchEnvVars_NegativeSecurity_ReassignmentAndTraversal(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}
@@ -1332,6 +1338,7 @@ func TestScratchEnvVars_NegativeSecurity_ReassignmentAndTraversal(t *testing.T) 
 }
 
 func TestStaticGlobParent(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in            string
 		wantParent    string
@@ -1377,6 +1384,7 @@ func TestStaticGlobParent(t *testing.T) {
 }
 
 func TestGlobWildcards_PreToolAndRealUnish_ScratchBrainWorkspace(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}
@@ -1523,6 +1531,7 @@ func TestGlobWildcards_PreToolAndRealUnish_ScratchBrainWorkspace(t *testing.T) {
 }
 
 func TestGlobWildcards_NegativeSecurity_TraversalDaemonAndSymlinkEscapes(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}
@@ -1737,6 +1746,7 @@ func TestGlobWildcards_NegativeSecurity_TraversalDaemonAndSymlinkEscapes(t *test
 }
 
 func TestDotDotInsideScratchAndBrain_PositiveAndNegativeSecurity(t *testing.T) {
+
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)
 	}

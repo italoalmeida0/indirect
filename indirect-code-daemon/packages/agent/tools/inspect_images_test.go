@@ -148,6 +148,7 @@ func inspectAttrMap(attrs []core.Attr) map[string]string {
 }
 
 func TestBuildContactSheetsValidPNGsNonBlankTilesAndCrispLabels(t *testing.T) {
+	t.Parallel()
 	for _, count := range []int{1, 9, 25} {
 		t.Run(fmt.Sprintf("%d_images", count), func(t *testing.T) {
 			items := make([]loadedInspectImage, 0, count)
@@ -252,6 +253,8 @@ func absInt(x int) int {
 }
 
 func TestInspectImagesSingleMultiBatchAndContactSheetMode(t *testing.T) {
+	t.Parallel()
+
 	t.Run("direct_single_batch_6_images", func(t *testing.T) {
 		ws := t.TempDir()
 		var paths []string
@@ -521,6 +524,8 @@ func TestInspectImagesSingleMultiBatchAndContactSheetMode(t *testing.T) {
 }
 
 func TestInspectImagesReactiveCapHalvingAndVisionUnsupported(t *testing.T) {
+	t.Parallel()
+
 	t.Run("generic_image_count_cap_halves_and_succeeds", func(t *testing.T) {
 		ws := t.TempDir()
 		for i := 1; i <= 10; i++ {
@@ -673,6 +678,8 @@ func TestInspectImagesReactiveCapHalvingAndVisionUnsupported(t *testing.T) {
 }
 
 func TestInspectImagesNaturalSortCapAndSecurity(t *testing.T) {
+	t.Parallel()
+
 	t.Run("natural_sort_and_deduplication", func(t *testing.T) {
 		ws := t.TempDir()
 		// Create out of numeric order so lexicographic sort would be frame_1, frame_10, frame_2, frame_20.
@@ -910,6 +917,7 @@ func TestInspectImagesNaturalSortCapAndSecurity(t *testing.T) {
 }
 
 func TestEvaluateToolCallInspectImagesPolicyParity(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	brain := t.TempDir()
 	outside := t.TempDir()
@@ -1044,6 +1052,8 @@ func TestEvaluateToolCallInspectImagesPolicyParity(t *testing.T) {
 }
 
 func TestInspectImagesUniformRegionMultiRegionsAndPDFPageZoom(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 
 	// Build two 400x200 split images (left half red, right half green / blue).

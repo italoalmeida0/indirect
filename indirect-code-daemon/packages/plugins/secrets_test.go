@@ -11,6 +11,7 @@ import (
 )
 
 func TestSecretStorePersistenceAndScopes(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "mcp_secrets.json")
 	st, err := NewSecretStore(path)
 	if err != nil {
@@ -68,6 +69,7 @@ func TestSecretStorePersistenceAndScopes(t *testing.T) {
 }
 
 func TestSecretRedactor(t *testing.T) {
+	t.Parallel()
 	secret := "sk_live+abc/123=secret"
 	short := "true" // < MinRedactSecretLen, must NOT be redacted
 	red := NewSecretRedactor(secret, short)

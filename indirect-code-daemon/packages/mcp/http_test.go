@@ -19,6 +19,7 @@ import (
 )
 
 func TestHTTPTransportJSONAndSSESessionLifecycle(t *testing.T) {
+	t.Parallel()
 	var (
 		mu             sync.Mutex
 		activeSession  = "sess-1"
@@ -220,6 +221,7 @@ func TestHTTPTransportJSONAndSSESessionLifecycle(t *testing.T) {
 }
 
 func TestHTTPTransport401RefreshAndUnauthorized(t *testing.T) {
+	t.Parallel()
 	var refreshCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -299,6 +301,7 @@ func TestHTTPTransport401RefreshAndUnauthorized(t *testing.T) {
 }
 
 func TestHTTPTransportRejectsLegacySSE(t *testing.T) {
+	t.Parallel()
 	if err := ValidateTransportConfig("sse", "", ""); !errors.Is(err, ErrLegacySSEUnsupported) {
 		t.Fatalf("expected ErrLegacySSEUnsupported for type=sse, got %v", err)
 	}
@@ -491,6 +494,7 @@ func (r *endlessCharReader) Read(p []byte) (int, error) {
 }
 
 func TestHTTPTransportSSEBoundedLineCap(t *testing.T) {
+	t.Parallel()
 	tr := NewHTTPTransport(HTTPConfig{ServerID: "sse-cap"})
 
 	// Adversarial infinite single-line stream without '\n' (both comment and data)

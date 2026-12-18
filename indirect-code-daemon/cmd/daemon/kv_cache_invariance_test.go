@@ -30,6 +30,7 @@ func marshalWire(t *testing.T, req provider.Request) ([]byte, map[string]json.Ra
 }
 
 func TestKVCacheLeak1SkillPrefixAnchoredAcrossTurnsAndDeltaOnChange(t *testing.T) {
+	t.Parallel()
 	mark := func() map[string]string {
 		m := map[string]string{}
 		markTurnPrompt(m)
@@ -163,6 +164,7 @@ func TestKVCacheLeak1SkillPrefixAnchoredAcrossTurnsAndDeltaOnChange(t *testing.T
 }
 
 func TestKVCacheLeak2StaticDynamicSystemSplitAndDelta(t *testing.T) {
+	t.Parallel()
 	wsA := t.TempDir()
 	wsB := t.TempDir()
 
@@ -237,6 +239,7 @@ func TestKVCacheLeak2StaticDynamicSystemSplitAndDelta(t *testing.T) {
 }
 
 func TestKVCacheLeak3MonotonicSentToolCatalogPreservesToolsAcrossPlanBuildSwitch(t *testing.T) {
+
 	master := registryForTest()
 	buildEff := skills.Effective{
 		Mode:       "agentic",

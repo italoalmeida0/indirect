@@ -16,6 +16,7 @@ import (
 // index-aligned (so a later compaction anchor is valid), the row never reaches
 // the frontend as a fake user bubble, and finishTurn strips it.
 func TestSkillNoticeStaysIndexAlignedAndNeverRenders(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.rec.TurnSeq = stateRunning, 2
 	a.rec.Messages = []provider.Message{

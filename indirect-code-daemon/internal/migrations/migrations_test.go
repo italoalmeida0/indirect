@@ -8,6 +8,7 @@ import (
 )
 
 func TestMigrateFreshSlotStampsBaseline(t *testing.T) {
+	t.Parallel()
 	slotDir := t.TempDir()
 	applied, err := Migrate(slotDir)
 	if err != nil {
@@ -30,6 +31,7 @@ func TestMigrateFreshSlotStampsBaseline(t *testing.T) {
 }
 
 func TestMigrateKeepsSessionsUntouched(t *testing.T) {
+	t.Parallel()
 	slotDir := t.TempDir()
 	sessDir := filepath.Join(slotDir, "sessions")
 	os.MkdirAll(sessDir, 0o700)
@@ -45,6 +47,7 @@ func TestMigrateKeepsSessionsUntouched(t *testing.T) {
 }
 
 func TestMigrateV1ToV2SweepsBgFiles(t *testing.T) {
+	t.Parallel()
 	slotDir := t.TempDir()
 	// Stamp v1 manually, then plant v1 bg leftovers.
 	os.WriteFile(filepath.Join(slotDir, "storage_version.json"), []byte("{\"version\": 1}"), 0o600)
@@ -92,6 +95,7 @@ func TestMigrateV1ToV2SweepsBgFiles(t *testing.T) {
 }
 
 func TestMigrateV3WrapsLegacyToolResults(t *testing.T) {
+	t.Parallel()
 	slotDir := t.TempDir()
 	sessDir := filepath.Join(slotDir, "sessions")
 	os.MkdirAll(sessDir, 0o700)
@@ -149,6 +153,7 @@ func TestMigrateV3WrapsLegacyToolResults(t *testing.T) {
 // chain from the assumed v1 instead of stamping a silent baseline that
 // skips v2-v4 (bg sweep, tool_result envelope, tool vocabulary).
 func TestMigrateLegacySlotWithoutVersionFileRunsChain(t *testing.T) {
+	t.Parallel()
 	slotDir := t.TempDir()
 	sessDir := filepath.Join(slotDir, "sessions")
 	if err := os.MkdirAll(sessDir, 0o700); err != nil {

@@ -29,6 +29,21 @@ import (
 // --kill-after semantics).
 var killGrace = 3 * time.Second
 
+// EffectiveKillGrace resolves the TERM -> KILL escalation window: an explicit
+// positive override wins, then ICD_KILL_GRACE (for test harnesses), then the
+// 3-second production default.
+func EffectiveKillGrace(override time.Duration) time.Duration {
+	if override > 0 {
+		return override
+	}
+	if raw := os.Getenv("ICD_KILL_GRACE"); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return killGrace
+}
+
 const (
 	flushMaxLen = 64 * 1024
 	pingEvery   = 2 * time.Second
@@ -155,7 +170,7 @@ func runWith(spec Spec, opts runOptions) int {
 		return 75
 	}
 	_ = gateRead.Close()
-	killCommand, closeOwnership, err := ownCommand(cmd)
+	killCommand, closeOwnership, err := ownCommand(cmd, EffectiveKillGrace(spec.KillGrace))
 	if err != nil {
 		_ = gateWrite.Close()
 		_ = cmd.Wait()
@@ -279,7 +294,11 @@ func runWith(spec Spec, opts runOptions) int {
 	stMu := &sync.Mutex{}
 	hbStop := make(chan struct{})
 	hbDone := make(chan struct{})
-	hb := time.NewTicker(stateWriteEvery)
+	hbEvery := spec.StateWriteEvery
+	if hbEvery <= 0 {
+		hbEvery = stateWriteEvery
+	}
+	hb := time.NewTicker(hbEvery)
 	go func() {
 		defer close(hbDone)
 		for {

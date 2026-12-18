@@ -11,6 +11,7 @@ import (
 )
 
 func TestConfigUpdateChecksRevisionAndPublishesAfterSave(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.server.onUpdateConfig([]byte(`{"requestId":"stale","expectedRevision":"stale","settings":{"auto_compact_threshold":70}}`))
 	if got := h.lastType("config_updated"); got == nil || got["success"] == true {
@@ -47,6 +48,7 @@ func TestConfigUpdateChecksRevisionAndPublishesAfterSave(t *testing.T) {
 }
 
 func TestDraftConfigureRemembersSelectionOnHostLane(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.send(map[string]any{"type": "configure_session", "sessionId": "", "model": "picked", "options": map[string]any{"effort": "high", "mode": "plan"}})
 	h.server.waitForLanes()
@@ -60,6 +62,7 @@ func TestDraftConfigureRemembersSelectionOnHostLane(t *testing.T) {
 }
 
 func TestDraftConfigureSaveFailureDoesNotMutateLiveConfig(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.server.configDir = filepath.Join(h.dir, "missing", "parent")
 	if err := h.server.rememberSelection("lost", SessionOptions{Effort: "high"}); err == nil {
@@ -71,6 +74,7 @@ func TestDraftConfigureSaveFailureDoesNotMutateLiveConfig(t *testing.T) {
 }
 
 func TestConfigUpdateRejectsMalformedInputAndSettingTypes(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.server.onUpdateConfig([]byte(`{"requestId":"bad-json"`))
 	if got := h.lastType("config_updated"); got == nil || got["success"] == true {
@@ -83,6 +87,8 @@ func TestConfigUpdateRejectsMalformedInputAndSettingTypes(t *testing.T) {
 }
 
 func TestUploadSameNameChangedContentGetsDistinctIdentity(t *testing.T) {
+	t.Parallel()
+
 	a, _ := darActor(t, &SessionRecord{ID: "upload-regression"})
 	one := a.onAttachUpload(attachUploadMsg{Name: "notes.txt", Mime: "text/plain", Data: base64.StdEncoding.EncodeToString([]byte("one"))})
 	two := a.onAttachUpload(attachUploadMsg{Name: "notes.txt", Mime: "text/plain", Data: base64.StdEncoding.EncodeToString([]byte("two"))})
@@ -95,6 +101,7 @@ func TestUploadSameNameChangedContentGetsDistinctIdentity(t *testing.T) {
 }
 
 func TestProjectDeleteDoesNotReportSuccessAfterSaveFailure(t *testing.T) {
+	t.Parallel()
 	p := newProjectsActor(t.TempDir())
 	p.list = []ProjectEntry{{ID: "p", Path: t.TempDir()}}
 	if err := os.Mkdir(p.file(), 0o700); err != nil {
@@ -108,6 +115,7 @@ func TestProjectDeleteDoesNotReportSuccessAfterSaveFailure(t *testing.T) {
 }
 
 func TestProjectDeleteReportsPurgeFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := newProjectsActor(dir)
 	projectDir := t.TempDir()
@@ -149,6 +157,7 @@ func TestProjectDeleteReportsPurgeFailure(t *testing.T) {
 }
 
 func TestProjectDeleteCascadesRootProjectSessions(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := newProjectsActor(dir)
 	p.list = []ProjectEntry{{ID: "root", Path: string(filepath.Separator)}}
@@ -171,6 +180,7 @@ func TestProjectDeleteCascadesRootProjectSessions(t *testing.T) {
 }
 
 func TestSessionPurgeWithoutSupervisorFails(t *testing.T) {
+	t.Parallel()
 	a := &sessionAdmin{emit: func(any) {}}
 	if err := a.purgeSession("sess_missing"); err == nil {
 		t.Fatal("unconfigured session purge reported success")
@@ -178,6 +188,7 @@ func TestSessionPurgeWithoutSupervisorFails(t *testing.T) {
 }
 
 func TestEditMessageResultEchoesRequestIDOnFailure(t *testing.T) {
+	t.Parallel()
 	h := newWSHarness(t)
 	h.server.onEditMessage("missing", "edit-request", 0, "edited", "m", false, false, nil)
 	got := h.lastType("edit_message_result")

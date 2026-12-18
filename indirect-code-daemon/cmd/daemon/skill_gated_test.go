@@ -106,6 +106,7 @@ func installGatedGenUITestStore(t *testing.T) {
 }
 
 func TestGatedSubskillHiddenAndRefusedBeforeParentActive(t *testing.T) {
+
 	installGatedGenUITestStore(t)
 	args := func(name string) json.RawMessage { return json.RawMessage(`{"name":"` + name + `"}`) }
 
@@ -191,6 +192,7 @@ func TestGatedSubskillHiddenAndRefusedBeforeParentActive(t *testing.T) {
 }
 
 func TestSameStepParentThenSubskillLoad(t *testing.T) {
+
 	installGatedGenUITestStore(t)
 	inbox := make(chan Envelope, 8)
 	w := &turnBridge{}
@@ -236,6 +238,7 @@ func TestSameStepParentThenSubskillLoad(t *testing.T) {
 }
 
 func TestParentDeactivationPrunesDependentGatedSubskills(t *testing.T) {
+
 	installGatedGenUITestStore(t)
 
 	// Case A: User unchecks parent via update_skills while a turn is running ->
@@ -348,6 +351,7 @@ func (c *scriptedSkillClient) Stream(_ context.Context, req provider.Request) (<
 //   - the step-1 use_skill tool_result announced the newly unlocked subskills
 //   - calling use_skill("genui_engineering") succeeds in that same turn.
 func TestMidTurnDynamicUnlockInSameTurn(t *testing.T) {
+
 	installGatedGenUITestStore(t)
 
 	client := &scriptedSkillClient{
@@ -545,6 +549,7 @@ func TestMidTurnDynamicUnlockInSameTurn(t *testing.T) {
 // must drop conditional gated subskills so AI-loaded subskills never leak into
 // LastSelection.Skills and pre-activate in future fresh drafts.
 func TestRememberableSkillsDropsGatedSubskills(t *testing.T) {
+
 	installGatedGenUITestStore(t)
 	got := rememberableSkills([]SkillChoice{
 		{Name: "build"},
@@ -568,6 +573,7 @@ func TestRememberableSkillsDropsGatedSubskills(t *testing.T) {
 // later would silently make the dormant subskill effective without use_skill or
 // approval.
 func TestNormalizeSessionSkillsPrunesUnsatisfiedGatedSubskills(t *testing.T) {
+
 	installGatedGenUITestStore(t)
 
 	// 1. Unsatisfied gated subskill without usable override is dropped; one with

@@ -364,7 +364,7 @@ func daemonMain() {
 		os.Exit(0)
 	}
 
-	if traceEnabled {
+	if traceEnabled.Load() {
 		setTraceDir(dataDir)
 		fmt.Println("[TRACE] dev tracing to", dataDir+"/trace")
 	}

@@ -17,6 +17,7 @@ import (
 
 // 1. Agentic finish_entire_request + summary indexing & synthetic/hidden exclusion.
 func TestAgenticExtractionAndExclusions(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	idx, err := Open(dir)
 	if err != nil {
@@ -218,6 +219,7 @@ func TestAgenticExtractionAndExclusions(t *testing.T) {
 
 // 2. Multilingual PT-BR diacritic folding, code-aware tokens, field boosts, and 0.65x prefix expansion.
 func TestMultilingualTokenizerCodeAndPrefix(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	idx, err := Open(dir)
 	if err != nil {
@@ -415,6 +417,7 @@ func TestMultilingualTokenizerCodeAndPrefix(t *testing.T) {
 
 // 3. UTF-8 multi-byte rune snippet slicing safety (PT-BR, 4-byte emojis, CJK, invalid UTF-8).
 func TestUTF8RuneSafeSnippets(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	idx, err := Open(dir)
 	if err != nil {
@@ -498,6 +501,7 @@ func TestUTF8RuneSafeSnippets(t *testing.T) {
 
 // 4. Rename (O(1) UpdateSessionMeta), Idempotent Upsert, TruncateSessionFromTurn, DeleteSession, Reopen, and Compaction.
 func TestMutationsReopenAndCompaction(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	opts := Options{
 		MaxMemTurns:    10,
@@ -665,6 +669,7 @@ func TestMutationsReopenAndCompaction(t *testing.T) {
 
 // 5. Context cancellation mid-query & concurrent read/write/compact safety.
 func TestContextCancellationAndConcurrency(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	idx, err := Open(dir, Options{MaxMemTurns: 500})
 	if err != nil {

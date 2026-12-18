@@ -62,6 +62,8 @@ func envAttr(res core.ToolResult, key string) string {
 }
 
 func TestReadText(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	if err := os.WriteFile(p, []byte("hello\nworld\n"), 0o644); err != nil {
@@ -85,6 +87,8 @@ func TestReadText(t *testing.T) {
 }
 
 func TestReadImageMimeFromContentNotExtension(t *testing.T) {
+	t.Parallel()
+
 	// A file named .png whose bytes are actually JPEG. The MIME must be
 	// sniffed from the content (image/jpeg), not the extension.
 	dir := t.TempDir()
@@ -120,6 +124,8 @@ func TestReadImageMimeFromContentNotExtension(t *testing.T) {
 }
 
 func TestReadLargeImageResizesAndAddsPiHints(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "large.png")
 	img := image.NewRGBA(image.Rect(0, 0, 3000, 1000))
@@ -157,6 +163,8 @@ func TestReadLargeImageResizesAndAddsPiHints(t *testing.T) {
 }
 
 func TestReadOffsetLimit(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("1\n2\n3\n4\n5\n"), 0o644)
@@ -184,6 +192,8 @@ func TestReadOffsetLimit(t *testing.T) {
 }
 
 func TestReadTruncationNotice(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "big.txt")
 	var sb strings.Builder
@@ -214,6 +224,8 @@ func TestReadTruncationNotice(t *testing.T) {
 }
 
 func TestReadOffsetBeyondEOF(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("1\n2\n"), 0o644)
@@ -232,6 +244,8 @@ func TestReadOffsetBeyondEOF(t *testing.T) {
 }
 
 func TestReadBinaryRejected(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "b.bin")
 	os.WriteFile(p, []byte{0x00, 0x01, 0x02}, 0o644)
@@ -242,6 +256,8 @@ func TestReadBinaryRejected(t *testing.T) {
 }
 
 func TestWriteCreatesDirs(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &WriteTool{CWD: dir}
 	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{"path": "sub/a.txt", "content": "hi"}), nil)
@@ -265,6 +281,7 @@ func TestWriteCreatesDirs(t *testing.T) {
 }
 
 func TestWriteDescriptionOmitsBrain(t *testing.T) {
+	t.Parallel()
 	// The session memory space is advertised through the plan/build mode
 	// instructions, never through the write tool description.
 	want := "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories."
@@ -284,6 +301,8 @@ func (c *countTracker) NoteBinaryNew(absPath string)                       { c.w
 func (c *countTracker) NoteBinaryEdit(absPath string, tooLarge bool)       { c.writes++ }
 
 func TestWriteBrainSkipsChangeTracking(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	brain := t.TempDir()
 	tracker := &countTracker{}
@@ -300,6 +319,8 @@ func TestWriteBrainSkipsChangeTracking(t *testing.T) {
 }
 
 func TestReadEditBrainSkipChangeTracking(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	brain := t.TempDir()
 	brainFile := filepath.Join(brain, "notes.md")
@@ -331,6 +352,8 @@ func TestReadEditBrainSkipChangeTracking(t *testing.T) {
 }
 
 func TestEditSingle(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("hello world\n"), 0o644)
@@ -352,6 +375,8 @@ func TestEditSingle(t *testing.T) {
 }
 
 func TestEditMultiple(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("a\nb\nc\n"), 0o644)
@@ -373,6 +398,7 @@ func TestEditMultiple(t *testing.T) {
 }
 
 func TestEditGuidance(t *testing.T) {
+	t.Parallel()
 	desc := (&EditTool{}).Description()
 	for _, want := range []string{"exact text replacement", "unique, non-overlapping region of the original file", "merge them into one edit"} {
 		if !strings.Contains(desc, want) {
@@ -399,6 +425,7 @@ func TestEditGuidance(t *testing.T) {
 }
 
 func TestResolveShell(t *testing.T) {
+	t.Parallel()
 	got := resolveEmbeddedShell("/opt/indirect-code/daemon")
 	want := shellCommand{path: "/opt/indirect-code/daemon", flag: "--sh-c", isBash: true}
 	if got != want {
@@ -410,6 +437,8 @@ func TestResolveShell(t *testing.T) {
 }
 
 func TestBashSuccess(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("posix shell only")
 	}
@@ -436,6 +465,8 @@ func TestBashSuccess(t *testing.T) {
 }
 
 func TestBashSyntax(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("bash syntax is not used on Windows")
 	}
@@ -457,6 +488,8 @@ func TestBashSyntax(t *testing.T) {
 }
 
 func TestBashFailure(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("posix shell only")
 	}
@@ -477,6 +510,8 @@ func TestBashFailure(t *testing.T) {
 }
 
 func TestBashTailTruncation(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("posix shell only")
 	}
@@ -512,6 +547,8 @@ func TestBashTailTruncation(t *testing.T) {
 }
 
 func TestWriteLineNumbers(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &WriteTool{CWD: dir}
 	content := "alpha\nbeta\ngamma\n"
@@ -537,6 +574,8 @@ func TestWriteLineNumbers(t *testing.T) {
 }
 
 func TestEditLineNumbers(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "e.txt")
 	os.WriteFile(p, []byte("line1\nline2\nline3\n"), 0o644)
@@ -563,6 +602,7 @@ func TestEditLineNumbers(t *testing.T) {
 }
 
 func TestDumpToolsSchema(t *testing.T) {
+	t.Parallel()
 	allTools := []core.Tool{
 		&BashTool{},
 		&EditTool{},
@@ -616,6 +656,8 @@ func TestDumpToolsSchema(t *testing.T) {
 }
 
 func TestReadPaginationTerminates(t *testing.T) {
+	t.Parallel()
+
 	// Regression: the trailing newline used to count as a phantom line, so
 	// the last suggested offset returned an empty page and the model looped.
 	dir := t.TempDir()
@@ -645,6 +687,8 @@ func TestReadPaginationTerminates(t *testing.T) {
 }
 
 func TestReadNegativeLimit(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("1\n2\n"), 0o644)
@@ -659,6 +703,8 @@ func TestReadNegativeLimit(t *testing.T) {
 }
 
 func TestReadLongLineDeliversHead(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "huge.txt")
 	os.WriteFile(p, []byte(strings.Repeat("z", 60000)+"\nsecond\n"), 0o644)
@@ -682,6 +728,8 @@ func TestReadLongLineDeliversHead(t *testing.T) {
 }
 
 func TestBashNoTimeout(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("posix shell only")
 	}
@@ -705,6 +753,8 @@ func TestBashNoTimeout(t *testing.T) {
 // body: a command that prints that literal string must stay distinguishable
 // from one that printed nothing.
 func TestBashEmptyOutputUsesInfoAttr(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("posix shell only")
 	}
@@ -730,6 +780,8 @@ func TestBashEmptyOutputUsesInfoAttr(t *testing.T) {
 }
 
 func TestWriteToolDetailsCreatedFlag(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &WriteTool{CWD: dir, Sandbox: NewSandbox(dir)}
 
@@ -759,6 +811,7 @@ func TestWriteToolDetailsCreatedFlag(t *testing.T) {
 }
 
 func TestBashTailTruncationOmitsBogusNextAttr(t *testing.T) {
+	t.Parallel()
 	acc := newOutputAccumulator(5, 64*1024)
 	var head bytes.Buffer
 	for i := 1; i <= 10; i++ {
@@ -782,6 +835,7 @@ func TestBashTailTruncationOmitsBogusNextAttr(t *testing.T) {
 }
 
 func TestPluralSHelper(t *testing.T) {
+	t.Parallel()
 	if pluralS(1) != "" || pluralS(0) != "s" || pluralS(5) != "s" {
 		t.Fatalf("unexpected pluralS results: 0=%q 1=%q 5=%q", pluralS(0), pluralS(1), pluralS(5))
 	}

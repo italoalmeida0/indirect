@@ -14,6 +14,7 @@ type failingReader struct{}
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("injected read failure") }
 
 func TestFailedCopyPreservesPreviousPublication(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "result")
 	if err := Write(path, []byte("previous complete result")); err != nil {

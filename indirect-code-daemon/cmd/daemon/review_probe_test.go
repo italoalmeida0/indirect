@@ -46,6 +46,7 @@ func reviewActor(t *testing.T) *sessionActor {
 }
 
 func TestReviewApprovalWireRoundTrip(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
 	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
@@ -74,6 +75,7 @@ func TestReviewApprovalWireRoundTrip(t *testing.T) {
 }
 
 func TestReviewSleepTransitionsDoNotPanic(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"two-jobs", "sleep-expired"} {
 		t.Run(scenario, func(t *testing.T) {
 			b := newBGSupervisor(t.TempDir())
@@ -104,6 +106,7 @@ func TestReviewSleepTransitionsDoNotPanic(t *testing.T) {
 }
 
 func TestReviewIdleMutationsVisibleOnDiskAndMirror(t *testing.T) {
+
 	for _, kind := range []string{"rename", "configure", "queue"} {
 		t.Run(kind, func(t *testing.T) {
 			a := reviewActor(t)
@@ -140,6 +143,7 @@ func TestReviewIdleMutationsVisibleOnDiskAndMirror(t *testing.T) {
 }
 
 func TestReviewWatchdogEscalatesRealCancelState(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state = stateRunning
 	a.workerDone = make(chan struct{}) // worker deliberately ignores cancellation
@@ -159,6 +163,7 @@ func TestReviewWatchdogEscalatesRealCancelState(t *testing.T) {
 }
 
 func TestReviewCancelledWorkerAlwaysReportsFinish(t *testing.T) {
+	t.Parallel()
 	c := &configCell{} // nil config makes the terminal path deterministic and network-free
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -176,6 +181,7 @@ func TestReviewCancelledWorkerAlwaysReportsFinish(t *testing.T) {
 }
 
 func TestReviewPromptSnapshotIncludesAttachmentIDs(t *testing.T) {
+
 	a := reviewActor(t)
 	a.rec.Attachments = []AttachmentRef{{ID: "att-one", Name: "notes.txt"}}
 	captures := make(chan workerSnapshot, 1)
@@ -212,6 +218,7 @@ func reviewTextSSE(w http.ResponseWriter) {
 }
 
 func TestReviewManualCompactActuallyCompacts(t *testing.T) {
+
 	reqs := make(chan string, 10)
 	srv := reviewGateway(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -253,6 +260,7 @@ func TestReviewManualCompactActuallyCompacts(t *testing.T) {
 }
 
 func TestReviewBackgroundNoticeReachesWorkerRequest(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.TurnSeq = stateRunning, 1, 1
 	a.rec.Options = SessionOptions{Access: "full", Mode: "build", Effort: "none"}
@@ -334,6 +342,7 @@ func TestReviewRealBackgroundProcessRecordsPID(t *testing.T) {
 }
 
 func TestReviewCommitFailureRetainsRecoveryWAL(t *testing.T) {
+
 	a := reviewActor(t)
 	a.gen, a.rec.TurnSeq, a.state = 1, 1, stateRunning
 	wal, err := a.store.openWAL(a.id, &walHeader{TurnIndex: 1, Prompt: "first"})
@@ -364,6 +373,7 @@ func TestReviewCommitFailureRetainsRecoveryWAL(t *testing.T) {
 }
 
 func TestReviewQuestionWireContainsFrontendID(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
 	var event any
@@ -383,6 +393,7 @@ func TestReviewQuestionWireContainsFrontendID(t *testing.T) {
 }
 
 func TestReviewLiveAccessChangeEnforcedBeforeTool(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
 	a.rec.Options = SessionOptions{Mode: "build", Access: "full", Effort: "none"}
@@ -441,6 +452,7 @@ func TestReviewResidentCapEnforcedBelowMemoryBudget(t *testing.T) {
 }
 
 func TestReviewPassivationRechecksIdleAfterPrompt(t *testing.T) {
+
 	a := reviewActor(t)
 	a.startWorker = func(workerSnapshot, workerEnv, context.Context) {}
 	r := make(chan any, 1)
@@ -461,6 +473,7 @@ func TestReviewPassivationRechecksIdleAfterPrompt(t *testing.T) {
 }
 
 func TestReviewBackgroundWakeMetaPersists(t *testing.T) {
+
 	srv := reviewGateway(t, func(w http.ResponseWriter, r *http.Request) { reviewTextSSE(w) })
 	a := reviewActor(t)
 	a.rec.Options = SessionOptions{Mode: "talk", Access: "full", Effort: "none"}

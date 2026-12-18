@@ -34,6 +34,7 @@ func (t *receiptTestTool) Execute(context.Context, json.RawMessage, func(string)
 }
 
 func TestCrashContractReceiptDeduplicatesIntent(t *testing.T) {
+	t.Parallel()
 	count := 0
 	r := &recordedTool{Tool: &receiptTestTool{func() { count++ }}, root: t.TempDir(), sid: "s1", scope: executionHash("turn1")}
 	ctx := core.WithToolCallID(context.Background(), "call-1")
@@ -79,6 +80,7 @@ func TestCrashContractReceiptKilledHelper(t *testing.T) {
 }
 
 func TestCrashContractLostResultDoesNotRepeatExternalEffect(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	var effects atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { effects.Add(1); w.WriteHeader(201) }))
@@ -116,6 +118,7 @@ func TestCrashContractLostResultDoesNotRepeatExternalEffect(t *testing.T) {
 }
 
 func TestCrashContractReceiptRecoversRunnerAndRepairsOutput(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	scope := executionHash("turn1")
 	id := scope + "_" + executionHash("lost-call")
@@ -528,6 +531,7 @@ func TestToolReceiptTOCTOURetirementRaceReconciles(t *testing.T) {
 }
 
 func TestToolReceiptDeadInlineRunnerReconciles(t *testing.T) {
+	t.Parallel()
 	t.Run("resolve_reconciles_dead_inline_runner_and_unblocks_mutations", func(t *testing.T) {
 		root := t.TempDir()
 		scope := executionHash("turn-dead-inline")
@@ -727,6 +731,7 @@ func TestToolReceiptDeadInlineRunnerReconciles(t *testing.T) {
 }
 
 func TestToolReceiptLiveRunnerStillBlocks(t *testing.T) {
+	t.Parallel()
 	t.Run("live_runner_with_identity_blocks_concurrent_mutations", func(t *testing.T) {
 		root := t.TempDir()
 		scope := executionHash("turn-live-ident")

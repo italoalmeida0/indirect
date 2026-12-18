@@ -21,6 +21,7 @@ func writeFile(t *testing.T, dir, name, content string) string {
 }
 
 func TestFirstSightingWins(t *testing.T) {
+	t.Parallel()
 	tr := NewTurnTracker()
 	tr.NoteRead("/a.txt", "v1")
 	tr.NoteRead("/a.txt", "v2")
@@ -33,6 +34,7 @@ func TestFirstSightingWins(t *testing.T) {
 }
 
 func TestWriteNewThenBuild(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tr := NewTurnTracker()
 	p := filepath.Join(dir, "new.txt")
@@ -53,6 +55,7 @@ func TestWriteNewThenBuild(t *testing.T) {
 }
 
 func TestWriteNewThenDeletedIsIgnored(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tr := NewTurnTracker()
 	p := filepath.Join(dir, "tmp.txt")
@@ -65,6 +68,7 @@ func TestWriteNewThenDeletedIsIgnored(t *testing.T) {
 }
 
 func TestModifiedAndDeleted(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	mod := writeFile(t, dir, "mod.txt", "a\nb\nc\n")
 	del := writeFile(t, dir, "del.txt", "x\ny\n")
@@ -105,6 +109,7 @@ func TestModifiedAndDeleted(t *testing.T) {
 }
 
 func TestReadOnlyIsNotChanged(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := writeFile(t, dir, "same.txt", "same\n")
 	tr := NewTurnTracker()
@@ -115,6 +120,7 @@ func TestReadOnlyIsNotChanged(t *testing.T) {
 }
 
 func TestLegacyBalloonJSONIgnoresRemovedUndoFields(t *testing.T) {
+	t.Parallel()
 	raw := `{"turn_index":2,"at":100,"message_index":4,"files":[{"path":"/w/a.ts","rel":"a.ts","status":"modified","diff":"@@ -1 +1 @@\n-old\n+new\n","additions":1,"deletions":1,"before":"old\n","after":"new\n","reverse_patch":"@@ -1 +1 @@\n","undone":true}]}`
 	var tc TurnChanges
 	if err := json.Unmarshal([]byte(raw), &tc); err != nil {
@@ -130,6 +136,7 @@ func TestLegacyBalloonJSONIgnoresRemovedUndoFields(t *testing.T) {
 }
 
 func TestUnifiedDiffSingleLineChangeIsLineOriented(t *testing.T) {
+	t.Parallel()
 	before := "import { displayToolArgs, withoutTodoActivity } from \"./live\";\n"
 	after := "import { displayToolArgs, withoutContinueNudges, withoutTodoActivity } from \"./live\";\n"
 	diff, adds, dels := UnifiedDiff("transcript.ts", before, after)
@@ -151,6 +158,7 @@ func TestUnifiedDiffSingleLineChangeIsLineOriented(t *testing.T) {
 }
 
 func TestUnifiedDiffCounts(t *testing.T) {
+	t.Parallel()
 	diff, adds, dels := UnifiedDiff("f.txt", "a\nb\nc\n", "a\nB\nc\nd\n")
 	if adds != 2 || dels != 1 {
 		t.Fatalf("adds=%d dels=%d, want 2/1:\n%s", adds, dels, diff)

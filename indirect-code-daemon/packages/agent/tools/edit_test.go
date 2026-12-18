@@ -22,6 +22,8 @@ func editDisplay(t *testing.T, res core.ToolResult) string {
 // TestEditPreviewReturnsDiffWithoutWriting: Preview validates and diffs
 // without writing; the AI-visible content is a one-line confirmation.
 func TestEditPreviewReturnsDiffWithoutWriting(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	if err := os.WriteFile(p, []byte("hello world\n"), 0o644); err != nil {
@@ -63,6 +65,8 @@ func TestEditPreviewReturnsDiffWithoutWriting(t *testing.T) {
 }
 
 func TestEditMultipleAgainstOriginal(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("a\nb\nc\n"), 0o644)
@@ -84,6 +88,8 @@ func TestEditMultipleAgainstOriginal(t *testing.T) {
 }
 
 func TestEditAmbiguous(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("x\nx\n"), 0o644)
@@ -102,6 +108,8 @@ func TestEditAmbiguous(t *testing.T) {
 }
 
 func TestEditNotFoundPiError(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "destination.txt")
 	os.WriteFile(p, []byte("destination content\n"), 0o644)
@@ -120,6 +128,8 @@ func TestEditNotFoundPiError(t *testing.T) {
 }
 
 func TestEditOverlapPiError(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("alpha beta gamma\n"), 0o644)
@@ -141,6 +151,8 @@ func TestEditOverlapPiError(t *testing.T) {
 }
 
 func TestEditNoChangePiError(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("same\n"), 0o644)
@@ -159,6 +171,8 @@ func TestEditNoChangePiError(t *testing.T) {
 }
 
 func TestEditEmptyOldTextPiError(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("x\n"), 0o644)
@@ -176,6 +190,8 @@ func TestEditEmptyOldTextPiError(t *testing.T) {
 }
 
 func TestEditFuzzyMatchTrailingWhitespace(t *testing.T) {
+	t.Parallel()
+
 	// The model's old_text omits the trailing whitespace the file has.
 	// Fuzzy match (per-line trailing-whitespace trim) must recover.
 	dir := t.TempDir()
@@ -196,6 +212,8 @@ func TestEditFuzzyMatchTrailingWhitespace(t *testing.T) {
 }
 
 func TestEditFuzzyMatchSmartQuotes(t *testing.T) {
+	t.Parallel()
+
 	// The model sends ASCII quotes; the file has smart quotes.
 	dir := t.TempDir()
 	p := filepath.Join(dir, "q.txt")
@@ -215,6 +233,8 @@ func TestEditFuzzyMatchSmartQuotes(t *testing.T) {
 }
 
 func TestEditPreservesCRLF(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("hello\r\nworld\r\n"), 0o644)
@@ -233,6 +253,8 @@ func TestEditPreservesCRLF(t *testing.T) {
 }
 
 func TestEditPreservesBOM(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "bom.txt")
 	os.WriteFile(p, []byte("\xEF\xBB\xBFhello\n"), 0o644)
@@ -251,6 +273,8 @@ func TestEditPreservesBOM(t *testing.T) {
 }
 
 func TestEditPrepareArgumentsNormalizations(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	p := filepath.Join(dir, "n.txt")
 	os.WriteFile(p, []byte("hello world\n"), 0o644)
@@ -294,6 +318,8 @@ func TestEditPrepareArgumentsNormalizations(t *testing.T) {
 }
 
 func TestEditMissingFilePiError(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &EditTool{CWD: dir}
 	_, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{

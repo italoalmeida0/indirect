@@ -214,6 +214,7 @@ func requestTextConcat(req provider.Request) string {
 }
 
 func TestPDFIngestVisionMissLayoutSmallAndLargeAndCacheHit(t *testing.T) {
+	t.Parallel()
 	rootDir := t.TempDir()
 	workDir := t.TempDir()
 
@@ -387,6 +388,7 @@ func TestPDFIngestVisionMissLayoutSmallAndLargeAndCacheHit(t *testing.T) {
 }
 
 func TestPDFIngestIntegrityTamperMissingAndSymlinkReingests(t *testing.T) {
+	t.Parallel()
 	rootDir := t.TempDir()
 	workDir := t.TempDir()
 	pagePNG := makeValidTestPNG(t, 100, 120, 7)
@@ -405,7 +407,9 @@ func TestPDFIngestIntegrityTamperMissingAndSymlinkReingests(t *testing.T) {
 					}
 					return nil
 				},
-				pageText: func(pageIdx int) string { return fmt.Sprintf("Page %d clean text for integrity verification.", pageIdx+1) },
+				pageText: func(pageIdx int) string {
+					return fmt.Sprintf("Page %d clean text for integrity verification.", pageIdx+1)
+				},
 			}
 		},
 	}
@@ -486,6 +490,7 @@ func TestPDFIngestIntegrityTamperMissingAndSymlinkReingests(t *testing.T) {
 }
 
 func TestPDFIngestSingleFlightConcurrentAndRefCountedCancel(t *testing.T) {
+	t.Parallel()
 	rootDir := t.TempDir()
 	workDir := t.TempDir()
 	pagePNG := makeValidTestPNG(t, 120, 120, 9)
@@ -803,6 +808,7 @@ func TestPDFIngestSingleFlightConcurrentAndRefCountedCancel(t *testing.T) {
 }
 
 func TestPDFIngestReactiveImageCountCapAndPayloadAdaptation(t *testing.T) {
+	t.Parallel()
 	pagePNG := makeValidTestPNG(t, 100, 100, 11)
 
 	tests := []struct {
@@ -892,6 +898,7 @@ func TestPDFIngestReactiveImageCountCapAndPayloadAdaptation(t *testing.T) {
 }
 
 func TestPDFIngestVisionUnsupportedFallbackAndMonotonicUpgrade(t *testing.T) {
+	t.Parallel()
 	rootDir := t.TempDir()
 	workDir := t.TempDir()
 	pagePNG := makeValidTestPNG(t, 120, 150, 14)
@@ -1141,6 +1148,8 @@ func (c *countingPDFBackend) Close(ctx context.Context) error {
 }
 
 func TestPDFIngestEndToEndRealWASMAndSandbox(t *testing.T) {
+	t.Parallel()
+
 	rootDir := t.TempDir()
 	wsDir := t.TempDir()
 	brainDir := filepath.Join(rootDir, "brain", "sess_pdf_e2e")

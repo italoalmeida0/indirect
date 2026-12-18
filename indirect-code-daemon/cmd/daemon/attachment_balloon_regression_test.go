@@ -55,6 +55,8 @@ func rowText(row provider.Message) string {
 }
 
 func TestRegressionTruncateAndRunKeepsEditedAndNewAttachments(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	atKeep := testAttachment(t, dir, "at-keep", "keep.txt", "KEEP-ATTACHMENT-BODY")
 	fresh := testAttachment(t, dir, "fresh", "fresh.txt", "FRESH-ATTACHMENT-BODY")
@@ -120,6 +122,7 @@ func TestRegressionTruncateAndRunKeepsEditedAndNewAttachments(t *testing.T) {
 }
 
 func TestPruneOrphanAttachmentsKeepsQueuedAttachments(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	queued := testAttachment(t, dir, "queued", "queued.txt", "QUEUED-BODY")
 	orphan := testAttachment(t, dir, "orphan", "orphan.txt", "ORPHAN-BODY")
@@ -157,6 +160,8 @@ func turnFileChangesEvents(events []any) []map[string]any {
 }
 
 func TestFinishTurnDoesNotReemitStaleBalloon(t *testing.T) {
+	t.Parallel()
+
 	balloon1 := filetrack.TurnChanges{
 		TurnIndex: 1,
 		Files:     []filetrack.ChangedFile{{Path: "a.txt", Rel: "a.txt", Status: "modified"}},
@@ -177,6 +182,8 @@ func TestFinishTurnDoesNotReemitStaleBalloon(t *testing.T) {
 }
 
 func TestFinishTurnEmitsItsOwnBalloon(t *testing.T) {
+	t.Parallel()
+
 	rec := newTestRecord("ft-fresh")
 	rec.Messages = darMsgs(4) // turns 1..2
 	rec.TurnSeq = 2

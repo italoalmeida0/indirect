@@ -12,6 +12,7 @@ import (
 )
 
 func TestInspectImagesDaemonRegistrationWatchdogAndSkillInheritance(t *testing.T) {
+	t.Parallel()
 	// 1. Builtin skills: build, plan, learning, swarm, swarm_worker expose inspect_images;
 	//    talk and swarm_monitor do NOT.
 	builtins, errs := builtinSkills()

@@ -12,6 +12,7 @@ import (
 // headerless shape is dropped, current `widget_id:` fences are untouched,
 // and a first-cut `id:` header is renamed to `widget_id:`.
 func TestMigrateLegacyWidgets(t *testing.T) {
+	t.Parallel()
 	rec := &SessionRecord{
 		ID: "s",
 		Messages: []provider.Message{
@@ -73,6 +74,7 @@ end`},
 // A first-cut fence using the `id:` header is renamed to `widget_id:` so
 // every fence names the store link the same way.
 func TestMigrateLegacyWidgetsRenamesBareIDHeader(t *testing.T) {
+	t.Parallel()
 	rec := &SessionRecord{ID: "s", Messages: []provider.Message{
 		{Role: provider.RoleAssistant, Content: []provider.Content{
 			provider.TextBlock{Text: "````generative_ui\nplaceholder: P\nid: savings\n````"},
@@ -88,6 +90,7 @@ func TestMigrateLegacyWidgetsRenamesBareIDHeader(t *testing.T) {
 }
 
 func TestMigrateLegacyWidgetsNoopOnCleanTranscript(t *testing.T) {
+	t.Parallel()
 	rec := &SessionRecord{ID: "s", Messages: []provider.Message{
 		{Role: provider.RoleAssistant, Content: []provider.Content{
 			provider.TextBlock{Text: "just text\n```go\nfmt.Println()\n```"},
@@ -99,6 +102,7 @@ func TestMigrateLegacyWidgetsNoopOnCleanTranscript(t *testing.T) {
 }
 
 func TestMigrateLegacyWidgetsUnclosedFence(t *testing.T) {
+	t.Parallel()
 	rec := &SessionRecord{ID: "s", Messages: []provider.Message{
 		{Role: provider.RoleAssistant, Content: []provider.Content{
 			provider.TextBlock{Text: "text\n```generative_ui\n@jsx\nexport default function App() { return null; }"},

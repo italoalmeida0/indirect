@@ -23,6 +23,27 @@ import (
 
 const localPortugueseSamplePDF = `C:\Users\italo\Documents\Proc\MighT\Desafio-MighT-Briefing-PT.pdf`
 
+var sharedWazeroCacheDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "pdf-wazero-cache-*")
+	if err == nil {
+		// Pre-warm the wazero compilation cache once before parallel tests read from it,
+		// avoiding repeated cold PDFium WASM JIT compilations while keeping
+		// TestCompilationCachePersistence strictly isolated on its own fresh TempDir.
+		if eng, err := NewEngine(EngineOptions{CacheDir: dir, MaxConcurrent: 1}); err == nil {
+			_ = eng.ensureCompiled()
+			_ = eng.Close(context.Background())
+		}
+		sharedWazeroCacheDir = dir
+	}
+	code := m.Run()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+	os.Exit(code)
+}
+
 // pdfBuilder constructs valid, self-contained PDF 1.4 byte streams with accurate xref tables.
 type pdfBuilder struct {
 	objects []string
@@ -270,9 +291,10 @@ func countNonWhitePixels(img image.Image) int {
 }
 
 func TestEngineRenderExtractTextAndImages(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, err := NewEngine(EngineOptions{
-		CacheDir:      t.TempDir(),
+		CacheDir:      sharedWazeroCacheDir,
 		MaxConcurrent: 2,
 	})
 	if err != nil {
@@ -397,9 +419,10 @@ func TestEngineRenderExtractTextAndImages(t *testing.T) {
 }
 
 func TestFallbackFontOnlyRendering(t *testing.T) {
+	t.Parallel()
 	// Simulates a bare Alpine container with NO host font directories — only /fonts/fallback.ttf.
 	ctx := context.Background()
-	eng, err := NewEngine(EngineOptions{MaxConcurrent: 1})
+	eng, err := NewEngine(EngineOptions{CacheDir: sharedWazeroCacheDir, MaxConcurrent: 1})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -438,6 +461,7 @@ func TestFallbackFontOnlyRendering(t *testing.T) {
 }
 
 func TestBGRAChannelAccuracy(t *testing.T) {
+	t.Parallel()
 	// Build a single-page PDF containing a 96x96 RGB image split into pure Red, Green, Blue vertical stripes
 	// to prove BGRA -> NRGBA channel conversion never swaps R and B channels.
 	const w, h = 96, 96
@@ -466,7 +490,7 @@ func TestBGRAChannelAccuracy(t *testing.T) {
 	pdfBytes := b.build(cat, 0, nil)
 
 	ctx := context.Background()
-	eng, err := NewEngine(EngineOptions{MaxConcurrent: 1})
+	eng, err := NewEngine(EngineOptions{CacheDir: sharedWazeroCacheDir, MaxConcurrent: 1})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -510,8 +534,9 @@ func TestBGRAChannelAccuracy(t *testing.T) {
 }
 
 func TestMalformedPDFsAndSemaphoreRelease(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	eng, err := NewEngine(EngineOptions{MaxConcurrent: 2})
+	eng, err := NewEngine(EngineOptions{CacheDir: sharedWazeroCacheDir, MaxConcurrent: 2})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -561,8 +586,9 @@ func TestMalformedPDFsAndSemaphoreRelease(t *testing.T) {
 }
 
 func TestPasswordProtectedPDF(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	eng, err := NewEngine(EngineOptions{MaxConcurrent: 2})
+	eng, err := NewEngine(EngineOptions{CacheDir: sharedWazeroCacheDir, MaxConcurrent: 2})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -606,8 +632,9 @@ func TestPasswordProtectedPDF(t *testing.T) {
 }
 
 func TestConcurrentOpensRespectSemaphore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	eng, err := NewEngine(EngineOptions{MaxConcurrent: 2})
+	eng, err := NewEngine(EngineOptions{CacheDir: sharedWazeroCacheDir, MaxConcurrent: 2})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -692,6 +719,7 @@ func TestConcurrentOpensRespectSemaphore(t *testing.T) {
 }
 
 func TestCompilationCachePersistence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cacheDir := filepath.Join(t.TempDir(), "wazero-cache")
 	pdfBytes := buildRichTestPDF()
@@ -738,6 +766,7 @@ func TestCompilationCachePersistence(t *testing.T) {
 }
 
 func TestFormatNativeTextMarkdown(t *testing.T) {
+	t.Parallel()
 	md := FormatNativeTextMarkdown(
 		3,
 		"Título Principal  \r\n\r\n\r\n  Col1    Col2\r\n  Ação    100%\r\n",
@@ -771,6 +800,7 @@ func TestFormatNativeTextMarkdown(t *testing.T) {
 }
 
 func TestLocalPortugueseBriefingPDF(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(localPortugueseSamplePDF)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -781,7 +811,7 @@ func TestLocalPortugueseBriefingPDF(t *testing.T) {
 
 	ctx := context.Background()
 	eng, err := NewEngine(EngineOptions{
-		CacheDir:      t.TempDir(),
+		CacheDir:      sharedWazeroCacheDir,
 		MaxConcurrent: 2,
 	})
 	if err != nil {
@@ -878,9 +908,10 @@ func buildQuadrantVectorTestPDF() []byte {
 }
 
 func TestRenderPageRegionPNG(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, err := NewEngine(EngineOptions{
-		CacheDir:      t.TempDir(),
+		CacheDir:      sharedWazeroCacheDir,
 		MaxConcurrent: 1,
 	})
 	if err != nil {

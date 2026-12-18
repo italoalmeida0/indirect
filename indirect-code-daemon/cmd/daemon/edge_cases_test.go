@@ -13,6 +13,7 @@ import (
 // --- turn_fork_helpers.go ---
 
 func TestForkContentPathsRewritesTextEverywhere(t *testing.T) {
+	t.Parallel()
 	paths := map[string]string{"/old/sess": "/new/sess"}
 	content := []provider.Content{
 		provider.TextBlock{Text: "see /old/sess/a.txt and /old/sess/b.txt"},
@@ -44,6 +45,7 @@ func TestForkContentPathsRewritesTextEverywhere(t *testing.T) {
 }
 
 func TestForkContentPathsEmptyMapIsNoOp(t *testing.T) {
+	t.Parallel()
 	content := []provider.Content{provider.TextBlock{Text: "keep"}}
 	out := forkContentPaths(content, map[string]string{})
 	if tb := out[0].(provider.TextBlock); tb.Text != "keep" {
@@ -52,6 +54,7 @@ func TestForkContentPathsEmptyMapIsNoOp(t *testing.T) {
 }
 
 func TestSelectedAttachment(t *testing.T) {
+	t.Parallel()
 	if selectedAttachment(nil, "a") {
 		t.Error("nil selection must reject")
 	}
@@ -69,6 +72,7 @@ func TestSelectedAttachment(t *testing.T) {
 }
 
 func TestCopyForkAttachmentRefusesExistingTarget(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.bin")
 	if err := os.WriteFile(src, []byte("payload"), 0o600); err != nil {
@@ -95,6 +99,7 @@ func TestCopyForkAttachmentRefusesExistingTarget(t *testing.T) {
 // --- turn_queue.go ---
 
 func TestQueuePayloadMapsEveryField(t *testing.T) {
+	t.Parallel()
 	q := []QueuedMessage{{
 		ID: "q1", Text: "hello", AttachmentIDs: []string{"a1", "a2"},
 		Model: "m1", YOLO: true, CreatedAt: 123,
@@ -121,6 +126,7 @@ func TestQueuePayloadMapsEveryField(t *testing.T) {
 // --- store_sessions.go helpers ---
 
 func TestValidSessionIDRefusesTraversal(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"", ".", "..", "a/b", `a\b`, "/etc/passwd"} {
 		if validSessionID(id) {
 			t.Errorf("must refuse %q", id)
@@ -134,6 +140,7 @@ func TestValidSessionIDRefusesTraversal(t *testing.T) {
 }
 
 func TestDropTurnForPrefix(t *testing.T) {
+	t.Parallel()
 	// All zero-index messages stay together in a single turn-1 line.
 	allZero := []provider.Message{{TurnIndex: 0}, {TurnIndex: 0}}
 	if got := dropTurnForPrefix(allZero); got != 2 {
@@ -151,6 +158,7 @@ func TestDropTurnForPrefix(t *testing.T) {
 }
 
 func TestSweepTmpOrphansRemovesOnlyStaleKnownPrefixes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	old := time.Now().Add(-time.Hour)
 	stale := filepath.Join(dir, ".session-stale")
@@ -201,6 +209,7 @@ func TestSweepTmpOrphansRemovesOnlyStaleKnownPrefixes(t *testing.T) {
 // --- config.go ---
 
 func TestNormalizedHarnessDefaultsReasoning(t *testing.T) {
+	t.Parallel()
 	if got := normalizedHarness(HarnessSettings{}).Reasoning; got != "medium" {
 		t.Errorf("default reasoning: %q", got)
 	}
@@ -210,6 +219,7 @@ func TestNormalizedHarnessDefaultsReasoning(t *testing.T) {
 }
 
 func TestValidateEditableConfigBounds(t *testing.T) {
+	t.Parallel()
 	ok := func(s HarnessSettings) error {
 		return validateEditableConfig(&DaemonConfig{Settings: s})
 	}
@@ -230,6 +240,7 @@ func TestValidateEditableConfigBounds(t *testing.T) {
 }
 
 func TestApplySettingsMapIgnoresUnknownKeys(t *testing.T) {
+	t.Parallel()
 	s := HarnessSettings{Model: "keep-me"}
 	applySettingsMap(&s, map[string]any{"reasoning": "high", "unknown_key": 123})
 	if s.Reasoning != "high" {
@@ -246,6 +257,7 @@ func TestApplySettingsMapIgnoresUnknownKeys(t *testing.T) {
 }
 
 func TestConfigRevisionTracksSettingsOnly(t *testing.T) {
+	t.Parallel()
 	a := configRevision(nil)
 	b := configRevision(&DaemonConfig{})
 	if a != b {
@@ -265,6 +277,7 @@ func TestConfigRevisionTracksSettingsOnly(t *testing.T) {
 // --- envelope.go ---
 
 func TestFireAndForgetAppliesDropPolicy(t *testing.T) {
+	t.Parallel()
 	inbox := make(chan Envelope, 1)
 	dropped := 0
 	onDrop := func() { dropped++ }
@@ -317,6 +330,7 @@ func TestReplyWithTimeoutBackpressureReplyAndTimeout(t *testing.T) {
 // --- turn_live.go attachment matching ---
 
 func TestMessageAttachmentIDsMetaAndContentFallback(t *testing.T) {
+	t.Parallel()
 	// Meta path wins: the message carries its own attachment list.
 	msg := provider.Message{
 		Meta:    map[string]string{"attachments": `[{"id":"m1"},{"id":"m2"}]`},
@@ -363,6 +377,7 @@ func TestMessageAttachmentIDsMetaAndContentFallback(t *testing.T) {
 }
 
 func TestPruneOrphanAttachmentsKeepsReferencedAndDeletesFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	mk := func(name string) (string, string) {
 		p := filepath.Join(dir, name)

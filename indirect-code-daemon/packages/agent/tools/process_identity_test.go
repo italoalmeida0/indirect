@@ -8,6 +8,7 @@ import (
 )
 
 func TestProcessIdentityLifecycle(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("PROCESS_IDENTITY_CHILD") == "1" {
 		time.Sleep(time.Minute)
 		os.Exit(0)

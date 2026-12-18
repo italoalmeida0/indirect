@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestEmbeddedEnsureShellAndMultiCall(t *testing.T) {
+
 	t.Cleanup(ClearShellOverride)
 	if err := EnsureShell(t.TempDir()); err != nil {
 		t.Fatalf("EnsureShell failed: %v", err)

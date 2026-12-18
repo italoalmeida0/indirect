@@ -24,6 +24,8 @@ func textIn(t *testing.T, rec *SessionRecord, want string) bool {
 }
 
 func TestRegressionTruncateAndRunAtomicNoLoss(t *testing.T) {
+	t.Parallel()
+
 	rec := newTestRecord("tr1")
 	rec.Messages = darMsgs(4) // turns 1..2
 	rec.TurnSeq = 2
@@ -52,6 +54,8 @@ func TestRegressionTruncateAndRunAtomicNoLoss(t *testing.T) {
 // REGRESSION (audit bug 43): a FAILED start keeps the edit text durable —
 // the promise the old two-step broke (text lost after a persisted cut).
 func TestRegressionTruncateAndRunFailedStartKeepsText(t *testing.T) {
+	t.Parallel()
+
 	rec := newTestRecord("tr2")
 	rec.Messages = darMsgs(4)
 	rec.TurnSeq = 2
@@ -80,6 +84,8 @@ func TestRegressionTruncateAndRunFailedStartKeepsText(t *testing.T) {
 // REGRESSION (audit bug 43): the cut is ONE commit with the new row — a
 // validation error changes nothing (no half-applied truncation).
 func TestRegressionTruncateAndRunValidationLeavesRecordIntact(t *testing.T) {
+	t.Parallel()
+
 	rec := newTestRecord("tr3")
 	rec.Messages = darMsgs(4)
 	rec.TurnSeq = 2

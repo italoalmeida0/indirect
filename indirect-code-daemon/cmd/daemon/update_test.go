@@ -25,6 +25,7 @@ func TestFetchManifestParse(t *testing.T) {
 }
 
 func TestCheckAvailabilityFlow(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	// Dev builds never check.
 	if daemonVersion != "dev" {
@@ -40,6 +41,7 @@ func TestCheckAvailabilityFlow(t *testing.T) {
 }
 
 func TestAutoUpdateDefaultTrue(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	if !d.autoUpdateEnabled() {
 		t.Fatal("default must be true")
@@ -54,6 +56,7 @@ func TestAutoUpdateDefaultTrue(t *testing.T) {
 }
 
 func TestBeginHandoffGuards(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	// No available version: no-op, never spawns.
 	d.beginHandoff()
@@ -87,6 +90,7 @@ func TestBeginHandoffGuards(t *testing.T) {
 }
 
 func TestBroadcastShape(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	dir := t.TempDir()
 	slot := filepath.Join(dir, "slots", "slot-a")

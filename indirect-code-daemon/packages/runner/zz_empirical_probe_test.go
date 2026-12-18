@@ -11,6 +11,7 @@ import (
 
 // Empirical probe: concurrent broadcast cursor access (run loop vs setcursor).
 func TestEmpiricalBroadcastCursorRace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out, err := os.OpenFile(filepath.Join(dir, "out.log"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {

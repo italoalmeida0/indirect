@@ -2,9 +2,12 @@
 
 package runner
 
-import "os/exec"
+import (
+	"os/exec"
+	"time"
+)
 
-func ownCommand(cmd *exec.Cmd) (kill func() error, close func(), err error) {
+func ownCommand(cmd *exec.Cmd, grace time.Duration) (kill func() error, close func(), err error) {
 	pgid := cmd.Process.Pid
-	return func() error { reapCommandTree(pgid); return nil }, func() {}, nil
+	return func() error { reapCommandTreeWithGrace(pgid, grace); return nil }, func() {}, nil
 }

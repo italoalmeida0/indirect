@@ -6,6 +6,7 @@ import "testing"
 // the frozen protocol in docs/actor-migration-plan.md discriminate events
 // by these exact strings. Renaming one silently breaks every client.
 func TestAgentEventTypeStrings(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		ev   AgentEvent
 		want string

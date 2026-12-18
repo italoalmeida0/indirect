@@ -35,6 +35,7 @@ type unhandledControlMsg struct{}
 // data). sliceTurnMessages must return EVERY group matching the index,
 // or the commit writes only the first run and the rest is lost on disk.
 func TestSliceTurnMessagesKeepsNonAdjacentDuplicateTurns(t *testing.T) {
+	t.Parallel()
 	msgs := []provider.Message{
 		grMsg("a1", provider.RoleUser, 1),
 		grMsg("b2", provider.RoleUser, 2),
@@ -74,6 +75,7 @@ func TestSliceTurnMessagesKeepsNonAdjacentDuplicateTurns(t *testing.T) {
 // of parking in stateCancel forever. Deterministic: no state polling —
 // the stop() barrier proves the actor loop is idle after doCancel.
 func TestCancelAfterQuarantineDoesNotWedgeCancelling(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	stuck := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		<-release // ignores ctx.Done forever (the watchdog-kill case)
@@ -122,6 +124,7 @@ func TestCancelAfterQuarantineDoesNotWedgeCancelling(t *testing.T) {
 // delivered. Deterministic: a fake actor answers the watchdog ping only
 // AFTER filling its own lane, so the lane is provably full at the send.
 func TestWatchdogCancelWaitsForFullControlLane(t *testing.T) {
+	t.Parallel()
 	lane := make(chan any, controlCap)
 	alive := make(chan struct{}) // never closed: the handle is alive
 	s := newSessionSupervisor(t.TempDir(), &configCell{}, nil, nil)
@@ -190,6 +193,8 @@ func TestWatchdogCancelWaitsForFullControlLane(t *testing.T) {
 // stash's destructive cut against the freshly promoted turn (persisted!),
 // and then lost the edit ("session is busy").
 func TestFinishTurnAppliesResendStashBeforeQueuePromotion(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess-finish", Messages: darMsgs(4), Queue: []QueuedMessage{
 		{ID: "q1", Text: "queued prompt", CreatedAt: 1},
 	}}
@@ -262,6 +267,8 @@ func TestFinishTurnAppliesResendStashBeforeQueuePromotion(t *testing.T) {
 // turnResumeCandidate must remove them ("idle = JSON alone"), not leak
 // them for every loadSessionFused to replay.
 func TestTurnResumeCandidateRemovesStaleWAL(t *testing.T) {
+	t.Parallel()
+
 	st := newDiskStore(t.TempDir())
 	rec := &SessionRecord{ID: "wal-clean", TurnSeq: 2, Messages: darMsgs(2)}
 	if err := st.saveSessionSync(rec); err != nil {
@@ -310,6 +317,7 @@ func TestTurnResumeCandidateRemovesStaleWAL(t *testing.T) {
 // re-delivered to a session that no longer exists. Other sessions' files
 // must survive.
 func TestSupervisorPurgeRemovesBgBookkeeping(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	bg := newBGSupervisor(dir)
 	s := newSessionSupervisor(dir, &configCell{}, nil, bg)

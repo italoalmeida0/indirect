@@ -40,6 +40,7 @@ func waitSentMatch(t *testing.T, h *wsHarness, fromIdx int, pred func(map[string
 
 // 1. HarnessSettings.MidTurnSend validation & update_config round-trip.
 func TestMidTurnSendConfigValidationAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, valid := range []string{"", "queue", "steer", "interrupt"} {
 		cfg := &DaemonConfig{Settings: HarnessSettings{MidTurnSend: valid}}
 		if err := validateEditableConfig(cfg); err != nil {
@@ -151,6 +152,7 @@ func TestMidTurnSendConfigValidationAndRoundTrip(t *testing.T) {
 
 // 2. Actor Invariant #4: priority control lane is drained BEFORE a full 64-item inbox batch.
 func TestControlDrainedBeforeQueuedInboxBurst(t *testing.T) {
+	t.Parallel()
 	rec := newTestRecord("inv4-priority")
 	store := newDiskStore(t.TempDir())
 	if err := store.saveSessionSync(rec); err != nil {
@@ -209,6 +211,7 @@ func TestControlDrainedBeforeQueuedInboxBurst(t *testing.T) {
 
 // 2b. Mid-turn prompt modes ("queue", "steer", "interrupt", host default) + stateCancel acceptance.
 func TestPromptMidTurnModesAndStateCancelAcceptance(t *testing.T) {
+	t.Parallel()
 	unblockCancel := make(chan struct{})
 	turnStarted := make(chan int, 8)
 	worker := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
@@ -345,6 +348,7 @@ func TestPromptMidTurnModesAndStateCancelAcceptance(t *testing.T) {
 // 3. queue_send_now -> "steer" -> queue_cancel_send (×) restores passive Seq slot ->
 // AutoCompact (allowSteer: false) keeps "steer" intact -> BeforeRequest (allowSteer: true) consumes FIFO.
 func TestQueueSteerStageUnstageAndDeferredBeforeRequestConsumption(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
 	worker := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
@@ -530,6 +534,7 @@ func TestQueueSteerStageUnstageAndDeferredBeforeRequestConsumption(t *testing.T)
 
 // 4a. Plain user Stop ("user" cancel) demotes "steer"/"interrupt" to "queue" and stops idle without promoting.
 func TestPlainUserStopDemotesStagedItemsAndNeverStartsQueuedTurn(t *testing.T) {
+	t.Parallel()
 	turnStarted := make(chan int, 4)
 	worker := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		turnStarted <- snap.gen
@@ -605,6 +610,7 @@ func TestPlainUserStopDemotesStagedItemsAndNeverStartsQueuedTurn(t *testing.T) {
 // 4b. Interrupt mid-stream (via queue_interrupt_now) aborts active SSE stream, preserves partial
 // thinking + text in transcript, immediately promotes the interrupting item, and keeps [Q1, Q2] queued behind it.
 func TestInterruptMidStreamPreservesPartialAssistantAndPromotesBehindPassiveQueue(t *testing.T) {
+	t.Parallel()
 	stream1Ready := make(chan struct{})
 	var reqMu sync.Mutex
 	reqCount := 0
@@ -796,6 +802,8 @@ func TestInterruptMidStreamPreservesPartialAssistantAndPromotesBehindPassiveQueu
 
 // 5. queue_reorder, queue_clear, idle queue_send_now preserving Options, and boot/WAL crash-recovery normalization.
 func TestQueueReorderClearIdleOptionsAndCrashRecoveryNormalization(t *testing.T) {
+	t.Parallel()
+
 	h := newWSHarness(t)
 	h.mkSession(t, "s-ops")
 
@@ -1089,6 +1097,7 @@ func TestQueueReorderClearIdleOptionsAndCrashRecoveryNormalization(t *testing.T)
 
 // 6. DEFECT #1 & DEFECT #3: Back-to-back interrupts during stateCancel + queue_cancel_send undo on "interrupt".
 func TestBackToBackInterruptsAndCancelSendOnInterrupt(t *testing.T) {
+	t.Parallel()
 	cancelUnblock1 := make(chan struct{})
 	turn2Started := make(chan string, 1)
 	turn2Gate := make(chan struct{})
@@ -1330,6 +1339,7 @@ func TestBackToBackInterruptsAndCancelSendOnInterrupt(t *testing.T) {
 
 // 7. DEFECT #3: stateAwaitQ & stateAwaitAppr emit question_resolved / approval_resolved + cancelling session_status on interrupt, while steer preserves await state.
 func TestInterruptAndSteerDuringAwaitQuestionAndAwaitApproval(t *testing.T) {
+
 	// Part A: stateAwaitQ
 	recQ := newTestRecord("await-q-test")
 	storeQ := newDiskStore(t.TempDir())

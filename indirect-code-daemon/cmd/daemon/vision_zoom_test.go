@@ -75,6 +75,7 @@ func makeSolidTestPNG(t testing.TB, w, h int, c color.RGBA) []byte {
 func f64p(v float64) *float64 { return &v }
 
 func TestPDFIngestServiceRenderPageHighDPIAndIndexGuidance(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rootDir := filepath.Join(t.TempDir(), ".indirect-code")
 	ws := t.TempDir()
@@ -140,6 +141,7 @@ func TestPDFIngestServiceRenderPageHighDPIAndIndexGuidance(t *testing.T) {
 }
 
 func TestEagerLiveCASPutOnToolResultAndDetailScrubbingPreservesZoomMetadata(t *testing.T) {
+	t.Parallel()
 	rootDir := filepath.Join(t.TempDir(), ".indirect-code")
 	slotDir := filepath.Join(rootDir, "slots", "slot-a")
 	if err := os.MkdirAll(slotDir, 0o700); err != nil {
@@ -237,6 +239,7 @@ func TestEagerLiveCASPutOnToolResultAndDetailScrubbingPreservesZoomMetadata(t *t
 }
 
 func TestGetAttachmentRequestIDEchoAndGetSessionImageRelay(t *testing.T) {
+	t.Parallel()
 	baseTmp := t.TempDir()
 	rootDir := filepath.Join(baseTmp, ".indirect-code")
 	slotDir := filepath.Join(rootDir, "slots", "slot-a")

@@ -21,6 +21,7 @@ func migrateOneMessage(t *testing.T, msg string) (string, bool) {
 }
 
 func TestV4RenameArgsPerTool(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		msg    string
@@ -118,6 +119,7 @@ func TestV4RenameArgsPerTool(t *testing.T) {
 
 // A collision must never lose the current value: the legacy key is dropped.
 func TestV4RenameArgsKeepsNewerValueOnCollision(t *testing.T) {
+	t.Parallel()
 	got, _ := migrateOneMessage(t, oldToolCall("mark_task_as_complete", `{"comprehensive_summary":null,"notes":"legacy","final_message_to_user":"current"}`))
 	if !contains(got, `"final_message_to_user":"current"`) {
 		t.Fatalf("current value lost: %s", got)
@@ -129,6 +131,7 @@ func TestV4RenameArgsKeepsNewerValueOnCollision(t *testing.T) {
 
 // Tool result blocks (call_id/content/is_error, plus details) are untouched.
 func TestV4LeavesToolResultsAndAddedTools(t *testing.T) {
+	t.Parallel()
 	msg := `{"role":"tool","content":[{"call_id":"tu_1","is_error":false,"content":[{"text":"ok"}],"details":{"status":"timeout","summary":"waiting for build"}}],"added_tool_names":["sleep","sleep","mark_task_as_complete"]}`
 	got, ok := migrateOneMessage(t, msg)
 	if !ok {
@@ -148,6 +151,7 @@ func TestV4LeavesToolResultsAndAddedTools(t *testing.T) {
 
 // findLegacyVocabulary reports what is left behind (used by Verify).
 func TestV4FindLegacyVocabulary(t *testing.T) {
+	t.Parallel()
 	if got := findLegacyVocabulary(json.RawMessage(oldToolCall("sleep", `{"waitingFor":"bg_1"}`))); got == "" {
 		t.Fatal("legacy tool name must be reported")
 	}
@@ -161,6 +165,7 @@ func TestV4FindLegacyVocabulary(t *testing.T) {
 }
 
 func TestV4PythonNonObjectArgsAndScriptMode(t *testing.T) {
+	t.Parallel()
 	// Script-mode python call keeps script/args and adds legacy_lang: "python".
 	gotScript, ok := migrateOneMessage(t, oldToolCall("python", `{"script":"run.py","args":["--fast"]}`))
 	if !ok || !contains(gotScript, `"name":"exec_script"`) || !contains(gotScript, `"legacy_lang":"python"`) || !contains(gotScript, `"script":"run.py"`) {

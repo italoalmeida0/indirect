@@ -39,7 +39,10 @@ func (s *secMemWidgetStore) ListWidgets() []WidgetFile {
 	}
 	return out
 }
-func (s *secMemWidgetStore) GetWidget(id string) (WidgetFile, bool) { w, ok := s.items[id]; return w, ok }
+func (s *secMemWidgetStore) GetWidget(id string) (WidgetFile, bool) {
+	w, ok := s.items[id]
+	return w, ok
+}
 func (s *secMemWidgetStore) SetWidget(w WidgetFile) error {
 	if s.items == nil {
 		s.items = map[string]WidgetFile{}
@@ -53,6 +56,8 @@ func (s *secMemWidgetStore) DeleteWidget(id string) error { delete(s.items, id);
 // config env, honor context cancellation, and skip git status when exec:git or
 // exec:* is denied by permission rules.
 func TestSecurity_InspectGitFsmonitorAndDenyExec(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -244,6 +249,7 @@ func TestSecurity_PrepareEnvAndBashScrubDaemonSecrets(t *testing.T) {
 // Plan 1.6: --js-exec-direct must validate __INDIRECT_CODE_FILE via CheckScriptFileRead
 // before os.ReadFile and must only delete files strictly inside canonical rt.TmpDir().
 func TestSecurity_JSExecDirectCodeFileJailAndRemoveGuard(t *testing.T) {
+	t.Parallel()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -347,6 +353,7 @@ func TestSecurity_JSExecDirectCodeFileJailAndRemoveGuard(t *testing.T) {
 // duplicate/case-colliding keys, preserve nested keys, and close case-mismatch
 // bypasses in EvaluateToolCall and unmarshalArgs.
 func TestSecurity_CanonicalizeToolArgsAndPolicyCaseBypass(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	brain := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
@@ -483,6 +490,8 @@ func TestSecurity_AskModePreservedInRuntimeOpExec(t *testing.T) {
 // GlobTool must enforce CheckReadPath / CheckWalkedReadEntry, and ExploreTool
 // must enforce BeforeSubTool and interactive policy on every sub-tool call.
 func TestSecurity_ProtectedPathsWidgetSetInspectGlobAndExplore(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	brain := t.TempDir()
 	outside := t.TempDir()
@@ -665,6 +674,8 @@ func TestSecurity_ProtectedPathsWidgetSetInspectGlobAndExplore(t *testing.T) {
 // (allowLoopback=false); fetch_url must match host:port and bare host rules with
 // Deny > Allow precedence and block external->loopback or cross-port loopback redirects.
 func TestSecurity_SearchWebNetRulesAndFetchURLPortRedirect(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	brain := t.TempDir()
 
@@ -941,6 +952,7 @@ func makeMinimalPNGHeader(w, h uint32) []byte {
 
 // Plan 5.4: NormalizeImage must reject pixel-bomb dimensions before decodeImage.
 func TestSecurity_NormalizeImagePixelBombCeiling(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		w, h uint32

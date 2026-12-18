@@ -13,6 +13,7 @@ import (
 // that ever ran a turn) fail to save. Caught by the edit-fork e2e
 // (scenario A: "corrupt line at offset 4726" on the meta line).
 func TestPersistEditedWithTurnActivityMeta(t *testing.T) {
+	t.Parallel()
 	st := newDiskStore(t.TempDir())
 	rec := &SessionRecord{ID: "sess1", Turn: &TurnActivity{StartedAt: 1, Status: "completed"}}
 	// Two turns with the real wire shapes: meta with user_text, tool

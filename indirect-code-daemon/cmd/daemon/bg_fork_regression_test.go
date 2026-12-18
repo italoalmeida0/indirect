@@ -19,6 +19,7 @@ import (
 // BUG-BG-01 regression: sessionInboxDurable retries under mailbox pressure
 // instead of dropping the terminal transition.
 func TestBgFinishSurvivesFullInbox(t *testing.T) {
+	t.Parallel()
 	b := newBGSupervisor(t.TempDir())
 	inbox := make(chan Envelope, 1)
 	b.session = func(string) (chan Envelope, chan any, bool) { return inbox, nil, true }
@@ -48,6 +49,7 @@ func TestBgFinishSurvivesFullInbox(t *testing.T) {
 // BUG-BG-02 regression: an ack from another session must not retire the
 // notice (and must not trigger cleanup of a live runner identity).
 func TestBgAckRejectsForeignSession(t *testing.T) {
+	t.Parallel()
 	b := newBGSupervisor(t.TempDir())
 	b.session = func(string) (chan Envelope, chan any, bool) { return nil, nil, false }
 	n := b.retainNotice("j1", "owner-session", "done", true)
@@ -73,6 +75,8 @@ func TestBgAckRejectsForeignSession(t *testing.T) {
 // BUG-BG-03 regression: a chunk whose task record was lost rebuilds the
 // record from the runner's durable state instead of silently dropping.
 func TestOrphanChunkRebuildsTaskFromRunnerState(t *testing.T) {
+	t.Parallel()
+
 	a, store := darActor(t, &SessionRecord{ID: "orphan"})
 	log := filepath.Join(t.TempDir(), "out.log")
 	if err := os.WriteFile(log, []byte("chunk-a\n"), 0600); err != nil {
@@ -124,6 +128,8 @@ func TestForkResendReportsStartFailure(t *testing.T) {
 
 // The happy path still answers success AFTER the start is accepted.
 func TestForkResendReportsSuccessAfterStart(t *testing.T) {
+	t.Parallel()
+
 	a, st := darActor(t, &SessionRecord{ID: "sess1", Messages: darMsgs(4), TurnSeq: 2})
 	started := make(chan struct{})
 	a.routeFn = func(id string) (chan Envelope, chan any, bool) {

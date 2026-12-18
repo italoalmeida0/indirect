@@ -22,6 +22,7 @@ import (
 // must be stripped at exec_script entry; forged worker ports in child spawn
 // must be stripped; and NetAllow=["__NONE__"] must not be bypassed.
 func TestSecurity_WorkerIPCAuthTokenAndNetAllow(t *testing.T) {
+	t.Parallel()
 	// 1. Direct opWorkerListen rejects unauthenticated TCP client immediately
 	// while still accepting the authenticated client with the issued token.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -199,6 +200,7 @@ func TestSecurity_WorkerIPCAuthTokenAndNetAllow(t *testing.T) {
 // Plan 2.7b: opFSSymlink and opFSCp must resolve relative symlink targets
 // against the canonical parent directory before checking jail containment.
 func TestSecurity_SymlinkAndCpResolveCanonicalParent(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX relative symlink test")
 	}
@@ -276,6 +278,7 @@ func TestSecurity_SymlinkAndCpResolveCanonicalParent(t *testing.T) {
 // Plan 2.7c: checkDirectExec must consult checkAccess("exec") even when
 // spawning the self binary with --js or --js-exec-direct.
 func TestSecurity_CheckDirectExecEnforcesDenyOnSelfJS(t *testing.T) {
+	t.Parallel()
 	ws := t.TempDir()
 	var execChecks atomic.Int32
 	var outBuf, errBuf bytes.Buffer

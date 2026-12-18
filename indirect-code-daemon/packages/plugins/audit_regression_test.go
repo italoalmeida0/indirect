@@ -10,6 +10,7 @@ import (
 )
 
 func TestParseMCPConfigDefaultEagerAndFalseOverride(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{
 		"mcpServers": {
 			"demo": {
@@ -93,6 +94,7 @@ func makeMinimalPluginZip(t *testing.T, name string) string {
 }
 
 func TestInstallDryRunZeroDiskArtifacts(t *testing.T) {
+	t.Parallel()
 	src := makeMinimalPluginDir(t, "dry-plug")
 	zipFile := makeMinimalPluginZip(t, "dry-zip")
 
@@ -138,6 +140,7 @@ func TestInstallDryRunZeroDiskArtifacts(t *testing.T) {
 }
 
 func TestInstallBeforeCommitHookInvokedWithDerivedDir(t *testing.T) {
+	t.Parallel()
 	pluginsDir := filepath.Join(t.TempDir(), "plugins")
 	zipFile := makeMinimalPluginZip(t, "upgrade-me")
 
@@ -166,6 +169,7 @@ func TestInstallBeforeCommitHookInvokedWithDerivedDir(t *testing.T) {
 }
 
 func TestInstallLocalLinkWorksOnCurrentPlatform(t *testing.T) {
+	t.Parallel()
 	src := makeMinimalPluginDir(t, "linked-plug")
 	pluginsDir := filepath.Join(t.TempDir(), "plugins")
 
@@ -214,6 +218,7 @@ func TestInstallLocalLinkWorksOnCurrentPlatform(t *testing.T) {
 }
 
 func TestWorkspaceEscapingLinkOrJunctionRejected(t *testing.T) {
+	t.Parallel()
 	outside := makeMinimalPluginDir(t, "evil-outside")
 	ws := t.TempDir()
 	wsPlugins := filepath.Join(ws, ".indirect", "plugins")

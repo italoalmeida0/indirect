@@ -204,6 +204,7 @@ func TestMCPHelperProcess(t *testing.T) {
 //   - mid-turn trust & disable revocation failing closed on approval
 //   - zero secret leakage in pull("mcps"), get_mcp_server_detail, stderrTail, trace, turn_debug
 func TestMCPEndToEndWithStdioServerAndSessionActor(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -582,6 +583,7 @@ func textOfToolResult(r core.ToolResult) string {
 // after Workspace Trust is granted, and fails CLOSED mid-turn if .indirect/
 // files change while an approval card is pending.
 func TestWorkspaceMCPLazyConnectAndMidTurnTrustRevocation(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -677,6 +679,7 @@ func TestWorkspaceMCPLazyConnectAndMidTurnTrustRevocation(t *testing.T) {
 //   - <repository-context trust="untrusted"> appears only in agentic
 //   - /<plugin>:<skill> [prompt] activates the skill and respects disableSlashCommand
 func TestRulesSeparationAndPluginSlashCommand(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -773,6 +776,7 @@ func TestRulesSeparationAndPluginSlashCommand(t *testing.T) {
 //     redirects to non-loopback hosts are rejected even when AllowLoopback is true
 //   - Direct http://127.0.0.1 loopback MCP servers still connect cleanly when AllowLoopback is true
 func TestSecurityWave2_HTTPDowngradeBlockedAndLoopbackAllowed(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -886,6 +890,7 @@ func TestSecurityWave2_HTTPDowngradeBlockedAndLoopbackAllowed(t *testing.T) {
 // mcp_oauth_start and mcp_oauth_complete fail closed on untrusted workspace
 // MCP servers with zero outbound HTTP requests.
 func TestSecurityWave2_UntrustedWorkspaceOAuthBlocked(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -962,11 +967,12 @@ func TestSecurityWave2_UntrustedWorkspaceOAuthBlocked(t *testing.T) {
 
 // TestSecurityWave2_StandaloneSecretsAutoVariablesAndRedaction verifies:
 //   - mcp_upsert_server matching McpServerEditorForm (env/headers/oauth using ${VAR}
-//     + secrets map, WITHOUT config.variables) auto-populates Variables and expands
+//   - secrets map, WITHOUT config.variables) auto-populates Variables and expands
 //     ${VAR} cleanly inside the spawned stdio child process
 //   - Re-editing without re-sending secrets preserves the declared Variables and expansion
 //   - get_mcp_server_detail redacts secrets from args, url, instructions, lastError, and stderrTail
 func TestSecurityWave2_StandaloneSecretsAutoVariablesAndRedaction(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -1089,6 +1095,7 @@ func TestSecurityWave2_StandaloneSecretsAutoVariablesAndRedaction(t *testing.T) 
 //   - EnsureWorkspaceConnected wakes lazy workspace MCP servers from a nested subdirectory
 //   - Rapid concurrent Reconcile/remove + shutdown completes cleanly without data races or deadlock
 func TestSecurityWave2_SubdirWorkspaceWakeNoDupeHeaderAndRaceSafeShutdown(t *testing.T) {
+
 	env := newPluginsTestEnv(t)
 	defer env.close()
 
@@ -1160,4 +1167,3 @@ func TestSecurityWave2_SubdirWorkspaceWakeNoDupeHeaderAndRaceSafeShutdown(t *tes
 		}
 	}
 }
-

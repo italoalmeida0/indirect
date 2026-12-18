@@ -12,6 +12,7 @@ import (
 // ---- slice coercion: models emit lone values where arrays are expected ----
 
 func TestUnmarshalArgsWrapsLoneSliceValues(t *testing.T) {
+	t.Parallel()
 	var sa SearchArgs
 	if err := unmarshalArgs(json.RawMessage(`{"pattern":"x","include":"*.ts","exclude":"dist/**"}`), &sa); err != nil {
 		t.Fatalf("string include/exclude must be accepted: %v", err)
@@ -36,6 +37,7 @@ func TestUnmarshalArgsWrapsLoneSliceValues(t *testing.T) {
 }
 
 func TestUnmarshalArgsWrapsSingleEditObject(t *testing.T) {
+	t.Parallel()
 	var ea editArgs
 	if err := unmarshalArgs(json.RawMessage(`{"path":"a.txt","edits":{"old_text":"a","new_text":"b"}}`), &ea); err != nil {
 		t.Fatalf("single edit object must be accepted: %v", err)
@@ -56,6 +58,8 @@ func TestUnmarshalArgsWrapsSingleEditObject(t *testing.T) {
 // ---- edit: indentation-tolerant matching and nearest-match hints ----
 
 func TestEditIndentTolerantBlock(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	content := "func f() {\n\t\tif x {\n\t\t\treturn 1\n\t\t}\n\t}\n"
 	writeFileForTest(t, dir, "a.go", content)
@@ -77,6 +81,8 @@ func TestEditIndentTolerantBlock(t *testing.T) {
 }
 
 func TestEditIndentTolerantKeepsTrailingNewline(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	writeFileForTest(t, dir, "a.txt", "  keep\n  drop\n  keep2\n")
 	tool := &EditTool{CWD: dir}
@@ -93,6 +99,8 @@ func TestEditIndentTolerantKeepsTrailingNewline(t *testing.T) {
 }
 
 func TestEditIndentTolerantDuplicate(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	writeFileForTest(t, dir, "a.txt", "  x := 1\n  y := 2\n\t\tx := 1\n")
 	tool := &EditTool{CWD: dir}
@@ -104,6 +112,8 @@ func TestEditIndentTolerantDuplicate(t *testing.T) {
 }
 
 func TestEditNotFoundHintShowsClosestLine(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	writeFileForTest(t, dir, "a.txt", "alpha\nbeta value = 1\ngamma\n")
 	tool := &EditTool{CWD: dir}
@@ -134,6 +144,8 @@ func (h *recordingBgCheckHost) ReadBackgroundTask(string, string, int, int) (BgC
 }
 
 func TestBgCheckRejectsHallucinatedJobID(t *testing.T) {
+	t.Parallel()
+
 	host := &recordingBgCheckHost{res: BgCheckResult{Found: true}}
 	tool := &BgCheckTool{Host: host, SessionID: "s"}
 	_, err := tool.Execute(context.Background(), json.RawMessage(`{"job_id":"poll session_id=75711"}`), nil)
@@ -162,9 +174,10 @@ func TestBgCheckRejectsHallucinatedJobID(t *testing.T) {
 // ---- question: label matching is tolerant to case/whitespace ----
 
 func TestQuestionValidateAnswersFoldsLabels(t *testing.T) {
+	t.Parallel()
 	req := QuestionRequest{Questions: []Question{{
 		Header: "Q", Question: "Q?",
-		Options:    []QuestionOption{{Label: "First (Recommended)"}, {Label: "Second"}},
+		Options:     []QuestionOption{{Label: "First (Recommended)"}, {Label: "Second"}},
 		DecideLater: true,
 	}}}
 	answers := [][]string{{"  first (recommended) "}}

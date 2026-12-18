@@ -11,6 +11,8 @@ import (
 // tool result's summary attr). The cut must be rune-aware (like the
 // daemon's noticePreview).
 func TestBgAwaitReasonCutIsRuneSafe(t *testing.T) {
+	t.Parallel()
+
 	// 60 x 3-byte runes = 180 bytes: the 100-byte cut lands mid-rune.
 	reason := strings.Repeat("世界", 60)
 	tool := &BgAwaitTool{Host: pinHost{status: "done", label: "cmd"}, SessionID: "s"}

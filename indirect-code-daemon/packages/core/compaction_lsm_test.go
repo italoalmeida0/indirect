@@ -141,6 +141,7 @@ func (c *recordingWarmClient) Stream(ctx context.Context, req provider.Request) 
 }
 
 func TestMultiBlockSlicingPreservesPriorBlocksImmutably(t *testing.T) {
+	t.Parallel()
 	client := &scriptableFakeClient{
 		summaries: []string{
 			"era 1 narrative summary",
@@ -237,6 +238,7 @@ func TestMultiBlockSlicingPreservesPriorBlocksImmutably(t *testing.T) {
 }
 
 func TestTombstoneHeaderAndActivatedToolsPreserved(t *testing.T) {
+	t.Parallel()
 	client := &scriptableFakeClient{summaries: []string{"Implemented auth handler and checked tests."}}
 	a := NewAgent(client, "m", "", nil)
 
@@ -309,6 +311,7 @@ func TestTombstoneHeaderAndActivatedToolsPreserved(t *testing.T) {
 }
 
 func TestPrefixWarmForkedSummarizerWireIdentityAndCheckpoints(t *testing.T) {
+	t.Parallel()
 	client := &recordingWarmClient{
 		forkReplies: []string{"## Goal\n- Shipped LSM compaction.\n\n## Progress\n- Verified cache hit."},
 		mainReply:   "turn completed",
@@ -410,6 +413,7 @@ func TestPrefixWarmForkedSummarizerWireIdentityAndCheckpoints(t *testing.T) {
 }
 
 func TestForkedSummarizerCancelsImmediatelyOnToolStartAndFallsBackMechanically(t *testing.T) {
+	t.Parallel()
 	client := &recordingWarmClient{emitToolUse: true}
 	a := NewAgent(client, "claude-sonnet-4-6", "You are Indirect Code.", nil)
 	a.SetMessages([]provider.Message{
@@ -434,6 +438,7 @@ func TestForkedSummarizerCancelsImmediatelyOnToolStartAndFallsBackMechanically(t
 }
 
 func TestNetShrinkToleranceEnforcesMechanicalFallback(t *testing.T) {
+	t.Parallel()
 	// Regurgitative model output (~3,200 tokens) larger than raw span (~2,000 tokens).
 	bloated := "## Goal\n" + strings.Repeat("regurgitated verbatim token bloat ", 800)
 	client := &recordingWarmClient{forkReplies: []string{bloated}}
@@ -460,6 +465,7 @@ func TestNetShrinkToleranceEnforcesMechanicalFallback(t *testing.T) {
 }
 
 func TestChainedSerializeSkipsSyntheticFoldBlocksAndUsesLogSelect(t *testing.T) {
+	t.Parallel()
 	syn := renderFoldBlockMessage(FoldBlock{
 		ID:       "b1",
 		Tier:     1,
@@ -493,6 +499,7 @@ func TestChainedSerializeSkipsSyntheticFoldBlocksAndUsesLogSelect(t *testing.T) 
 }
 
 func TestSplitTurnStopLengthRetryRecoversCleanly(t *testing.T) {
+	t.Parallel()
 	client := &recordingWarmClient{
 		stopLength: 1, // First SplitTurn call hits StopLength, retry succeeds!
 		forkReplies: []string{
@@ -526,6 +533,7 @@ func TestSplitTurnStopLengthRetryRecoversCleanly(t *testing.T) {
 }
 
 func TestTier2MergeUnionsTombstonesAndTruncateUnretiresChildren(t *testing.T) {
+	t.Parallel()
 	client := &recordingWarmClient{
 		forkReplies: []string{
 			"## Goal\n- New Tier-1 block b9.",
@@ -650,6 +658,7 @@ func TestTier2MergeUnionsTombstonesAndTruncateUnretiresChildren(t *testing.T) {
 }
 
 func TestTier2MergeTriggersOnWindowFifteenPercentBudget(t *testing.T) {
+	t.Parallel()
 	client := &recordingWarmClient{
 		forkReplies: []string{
 			"## Goal\n- Block 4.",
@@ -690,6 +699,7 @@ func TestTier2MergeTriggersOnWindowFifteenPercentBudget(t *testing.T) {
 }
 
 func TestShiftCompactionOnDropUpdatesIndices(t *testing.T) {
+	t.Parallel()
 	st := &CompactionState{
 		Blocks: []FoldBlock{
 			{ID: "b1", Tier: 1, StartIdx: 0, EndIdx: 4, Summary: "era 1"},
@@ -716,6 +726,7 @@ func TestShiftCompactionOnDropUpdatesIndices(t *testing.T) {
 }
 
 func TestLegacyCompactionSeamlessUpgradeAndTwoPassOverflowRecovery(t *testing.T) {
+	t.Parallel()
 	// Part 1: Legacy state (len(Blocks)==0 && KeepFrom>0) upgrades [0, KeepFrom) into immutable b1.
 	client := &scriptableFakeClient{summaries: []string{"new block b2 summary"}}
 	a := NewAgent(client, "m", "", nil)
@@ -777,6 +788,7 @@ func TestLegacyCompactionSeamlessUpgradeAndTwoPassOverflowRecovery(t *testing.T)
 }
 
 func TestPrefixWarmForkedSummarizerAnthropicWireByteIdentity(t *testing.T) {
+	t.Parallel()
 	type wireEnvelope struct {
 		Model        string            `json:"model"`
 		System       json.RawMessage   `json:"system"`
@@ -942,6 +954,7 @@ func TestPrefixWarmForkedSummarizerAnthropicWireByteIdentity(t *testing.T) {
 }
 
 func TestAgentAddSubagentUsageConcurrentSafety(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(nil, "m", "", nil)
 	a.SeedCost(provider.Usage{InputTokens: 100, OutputTokens: 50})
 	a.SeedLastTurnUsage(provider.Usage{InputTokens: 20, OutputTokens: 10})

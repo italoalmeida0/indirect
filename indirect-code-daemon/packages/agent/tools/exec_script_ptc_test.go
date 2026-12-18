@@ -16,6 +16,8 @@ import (
 )
 
 func TestExecScriptPTCMultiFileAuditAndAutoRouting(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o755); err != nil {
 		t.Fatal(err)
@@ -127,6 +129,8 @@ func TestExecScriptPTCMultiFileAuditAndAutoRouting(t *testing.T) {
 }
 
 func TestExecScriptPTCSandboxConfinementAndPolicy(t *testing.T) {
+	t.Parallel()
+
 	parent := t.TempDir()
 	ws := filepath.Join(parent, "ws")
 	if err := os.MkdirAll(ws, 0o755); err != nil {
@@ -219,6 +223,8 @@ func TestExecScriptPTCSandboxConfinementAndPolicy(t *testing.T) {
 }
 
 func TestExecScriptPTCDynamicImportEscapeBlocked(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tool := &ExecScriptTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
@@ -252,6 +258,8 @@ func TestExecScriptPTCDynamicImportEscapeBlocked(t *testing.T) {
 }
 
 func TestExecScriptPTCCapsTimeoutMemoryAndCallCount(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
@@ -341,6 +349,7 @@ func TestExecScriptPTCCapsTimeoutMemoryAndCallCount(t *testing.T) {
 }
 
 func TestToolConcurrencyClassAndTargetPaths(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	type classifier interface {
 		ToolConcurrencyClass(json.RawMessage) string
@@ -419,6 +428,44 @@ func TestToolConcurrencyClassAndTargetPaths(t *testing.T) {
 	for _, tc := range exclusiveTools {
 		if got := tc.tool.ToolConcurrencyClass(json.RawMessage(tc.args)); got != "exclusive" {
 			t.Errorf("%s ToolConcurrencyClass = %q, want %q", tc.name, got, "exclusive")
+		}
+	}
+}
+
+func TestExecScriptSchemaDocumentsToolsStringReturnTypes(t *testing.T) {
+	t.Parallel()
+	tool := &ExecScriptTool{}
+	var parsed struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(tool.Schema(), &parsed); err != nil {
+		t.Fatalf("ExecScriptTool.Schema() is not valid JSON: %v", err)
+	}
+	codeDesc := parsed.Properties["code"].Description
+	for _, needle := range []string{
+		"tools.read",
+		"tools.search",
+		"tools.glob",
+		"tools.inspect",
+		"tools.session_history",
+		"plain strings",
+		`tools.glob("**/*").trim().split("\n").filter(Boolean)`,
+		"beats 10 serial",
+	} {
+		if !strings.Contains(codeDesc, needle) {
+			t.Fatalf("run_code schema code.description missing %q:\n%s", needle, codeDesc)
+		}
+	}
+	toolDesc := tool.Description()
+	for _, needle := range []string{
+		"plain strings",
+		`tools.glob("**/*").trim().split("\n").filter(Boolean)`,
+		"beats 10 serial",
+	} {
+		if !strings.Contains(toolDesc, needle) {
+			t.Fatalf("run_code Description() missing %q:\n%s", needle, toolDesc)
 		}
 	}
 }

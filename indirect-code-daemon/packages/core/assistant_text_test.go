@@ -11,6 +11,7 @@ import (
 )
 
 func TestAssistantTextDiscardedBeforePersistenceAndNextRequest(t *testing.T) {
+	t.Parallel()
 	// One turn-ending tool serves every mode: only the description differs.
 	for _, completion := range []string{"finish_entire_request"} {
 		t.Run(completion, func(t *testing.T) {
@@ -100,6 +101,7 @@ func TestAssistantTextDiscardedBeforePersistenceAndNextRequest(t *testing.T) {
 }
 
 func TestDiscardedTextNudgeCountsOnceAcrossToolResponses(t *testing.T) {
+	t.Parallel()
 	for _, server := range []bool{false, true} {
 		t.Run(fmt.Sprint("server=", server), func(t *testing.T) {
 			var responses [][]provider.Event
@@ -151,6 +153,7 @@ func TestDiscardedTextNudgeCountsOnceAcrossToolResponses(t *testing.T) {
 }
 
 func TestDiscardedTextCountingAndAbortedResponses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, delta, final string
 		stop               provider.StopReason
@@ -182,6 +185,7 @@ func TestDiscardedTextCountingAndAbortedResponses(t *testing.T) {
 }
 
 func TestTalkTextAndModeRefresh(t *testing.T) {
+	t.Parallel()
 	client := &scriptedClient{responses: [][]provider.Event{}}
 	for i := 0; i < 3; i++ {
 		client.responses = append(client.responses, []provider.Event{

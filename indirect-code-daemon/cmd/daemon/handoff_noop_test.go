@@ -8,6 +8,7 @@ import (
 // Same-version guard: a stale manifest (or double click) must never
 // freeze, disconnect or kill a healthy daemon — abort with a message.
 func TestHandoffSameVersionNoop(t *testing.T) {
+	t.Parallel()
 	d := testDaemon(t)
 	st := d.updateChecker()
 	st.mu.Lock()

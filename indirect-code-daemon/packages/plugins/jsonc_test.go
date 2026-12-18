@@ -7,6 +7,7 @@ import (
 )
 
 func TestStripJSONC(t *testing.T) {
+	t.Parallel()
 	input := "\xef\xbb\xbf" + `{
   // single line comment
   "name": "demo-plugin", // trailing inline comment
@@ -43,6 +44,7 @@ func TestStripJSONC(t *testing.T) {
 }
 
 func TestStripJSONCUnterminatedBlockComment(t *testing.T) {
+	t.Parallel()
 	_, err := StripJSONC([]byte(`{ /* unterminated`))
 	if err == nil {
 		t.Fatal("expected error for unterminated block comment")

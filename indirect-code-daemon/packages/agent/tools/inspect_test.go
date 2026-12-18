@@ -9,6 +9,8 @@ import (
 )
 
 func TestInspectDir(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\ntwo\nthree\n"), 0o644)
 	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
@@ -30,6 +32,8 @@ func TestInspectDir(t *testing.T) {
 }
 
 func TestInspectNestedFiltersAndUnicodeGitStatus(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	if _, err := runGit(context.Background(), dir, "init"); err != nil {
 		t.Fatal(err)
@@ -60,6 +64,8 @@ func TestInspectNestedFiltersAndUnicodeGitStatus(t *testing.T) {
 }
 
 func TestInspectSingleFile(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "f.txt"), []byte("a\nb\n"), 0o644)
 	tool := &InspectTool{CWD: dir, Sandbox: NewSandbox(dir)}
@@ -75,6 +81,8 @@ func TestInspectSingleFile(t *testing.T) {
 }
 
 func TestInspectHiddenAndDepth(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, ".hidden"), []byte("x"), 0o644)
 	os.MkdirAll(filepath.Join(dir, "a", "b"), 0o755)
@@ -95,6 +103,8 @@ func TestInspectHiddenAndDepth(t *testing.T) {
 }
 
 func TestInspectMtimeDirSizeType(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\ntwo\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "UPPER.TXT"), []byte("x"), 0o644)

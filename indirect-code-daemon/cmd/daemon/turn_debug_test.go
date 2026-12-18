@@ -24,6 +24,7 @@ import (
 )
 
 func TestDebugPayloadHookScrubsLargeBase64WhileWireStaysIntact(t *testing.T) {
+	t.Parallel()
 	largeRaw := bytes.Repeat([]byte("A1B2C3D4"), 1024) // 8192 raw bytes -> 10924 base64 chars (> 4096 threshold)
 	expectedB64 := base64.StdEncoding.EncodeToString(largeRaw)
 
@@ -128,6 +129,7 @@ func clearSessionDebugPayloads(sid string) {
 }
 
 func TestBuildTurnPromptNormalizes4KPNGAndBMPAttachmentsKeepingDiskFilesIntact(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Create 4K opaque PNG attachment on disk.
@@ -192,6 +194,7 @@ func TestBuildTurnPromptNormalizes4KPNGAndBMPAttachmentsKeepingDiskFilesIntact(t
 }
 
 func TestCompactionVisionStatePersistsAcrossDiskStoreWALAndSilentHysteresis(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 
@@ -292,6 +295,7 @@ func TestCompactionVisionStatePersistsAcrossDiskStoreWALAndSilentHysteresis(t *t
 }
 
 func TestSessionPayloadProjectsLightweightVisionCountsAndStripsFrontendImageBytesAndPreviewURL(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 
@@ -410,6 +414,7 @@ func TestSessionPayloadProjectsLightweightVisionCountsAndStripsFrontendImageByte
 }
 
 func TestDebugLLMRequestWSBroadcastScrubsAndCapsLargeMessagesAndRawPayload(t *testing.T) {
+	t.Parallel()
 	newSSEStub := func(wireOut *[]byte, mu *sync.Mutex) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, _ := io.ReadAll(r.Body)

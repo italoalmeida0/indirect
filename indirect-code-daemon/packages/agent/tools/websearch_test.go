@@ -26,6 +26,7 @@ const ddgFixture = `<html><body>
 </body></html>`
 
 func TestParseDDGResults(t *testing.T) {
+	t.Parallel()
 	res := parseDDGResults(strings.NewReader(ddgFixture))
 	if len(res) != 2 {
 		t.Fatalf("expected 2 results (ad skipped), got %d", len(res))
@@ -46,6 +47,7 @@ func TestParseDDGResults(t *testing.T) {
 }
 
 func TestParseDDGNoResults(t *testing.T) {
+	t.Parallel()
 	res := parseDDGResults(strings.NewReader(`<html><body><div class="no-results">No results</div></body></html>`))
 	if len(res) != 0 {
 		t.Fatalf("expected 0, got %d", len(res))
@@ -53,6 +55,8 @@ func TestParseDDGNoResults(t *testing.T) {
 }
 
 func TestSearchWebValidation(t *testing.T) {
+	t.Parallel()
+
 	tool := &SearchWebTool{CWD: t.TempDir(), Sandbox: NewSandbox(t.TempDir())}
 	for _, args := range []string{`{}`, `{"query":""}`, `{"query":"x","offset":-1}`, `{"query":"x","count":999}`} {
 		// count:999 clamps (no error); the rest must error.

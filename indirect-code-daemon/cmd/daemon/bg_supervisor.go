@@ -168,6 +168,11 @@ type bgSupervisor struct {
 	// can inspect active background jobs lock-free without actor RPCs.
 	activeSnap atomic.Pointer[map[string][]bgActiveJobInfo]
 	done       chan struct{}
+
+	// Injectable intervals for tests (zero selects production defaults).
+	adoptedPollEvery time.Duration
+	noticeRetryEvery time.Duration
+	reapGrace        time.Duration
 }
 
 // pendingNotice is one undelivered/unacknowledged session notice.
@@ -274,7 +279,11 @@ func (b *bgSupervisor) run(wg *sync.WaitGroup) {
 	b.loadNotices()
 	b.adoptRunners()
 	b.publishActiveSnap()
-	retry := time.NewTicker(bgNoticeRetryEvery)
+	retryEvery := b.noticeRetryEvery
+	if retryEvery <= 0 {
+		retryEvery = bgNoticeRetryEvery
+	}
+	retry := time.NewTicker(retryEvery)
 	gc := time.NewTicker(time.Hour) // F8: hourly runner GC + boot
 	defer retry.Stop()
 	defer gc.Stop()
@@ -1018,7 +1027,7 @@ func (b *bgSupervisor) PurgeSessionBookkeeping(sessionID string) {
 		}
 		if !st.Terminal() && processutil.Matches(st.PID, st.ProcessIdentity) {
 			_ = processutil.SignalIdentity(st.PID, st.ProcessIdentity, 9)
-			reapStoredCommand(st)
+			reapStoredCommandWithGrace(st, b.reapGrace)
 		}
 		b.cleanupRunnerIdentity(st.JobID)
 	}

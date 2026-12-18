@@ -9,6 +9,7 @@ import (
 )
 
 func TestBuildSkillPrefixOrdersAndWraps(t *testing.T) {
+	t.Parallel()
 	eff := skills.Effective{
 		Order:  []string{"plan", "review"},
 		Bodies: map[string]string{"plan": "plan body", "review": "review body"},
@@ -24,6 +25,7 @@ func TestBuildSkillPrefixOrdersAndWraps(t *testing.T) {
 }
 
 func TestInjectSkillsPrefixIsRequestOnly(t *testing.T) {
+	t.Parallel()
 	meta := map[string]string{}
 	markTurnPrompt(meta)
 	msgs := []provider.Message{
@@ -62,6 +64,7 @@ func TestInjectSkillsPrefixIsRequestOnly(t *testing.T) {
 }
 
 func TestSkillsDescriptionListsAvailableSkills(t *testing.T) {
+
 	prev := skillRegistry()
 	defer func() { swapSkillRegistry(prev) }()
 	swapSkillRegistry(&skillStore{list: map[string]skills.Skill{
@@ -84,6 +87,7 @@ func TestSkillsDescriptionListsAvailableSkills(t *testing.T) {
 }
 
 func TestInjectSkillsPrefixSurvivesSplitTurnCompaction(t *testing.T) {
+	t.Parallel()
 	prefix := "<skill id=\"build\">build skill instructions</skill>"
 
 	// Simulate mid-turn split-turn compaction: the turn's opening skill_prefix="1"

@@ -9,6 +9,7 @@ import (
 )
 
 func TestTranscriptIDsSurviveReloadAndIndexReuse(t *testing.T) {
+	t.Parallel()
 	rec := &SessionRecord{ID: "s", Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "same"}}}, {Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "same"}}}}}
 	ensureTranscriptIDs(rec)
 	if rec.Messages[0].ID == rec.Messages[1].ID {
@@ -28,6 +29,7 @@ func TestTranscriptIDsSurviveReloadAndIndexReuse(t *testing.T) {
 }
 
 func TestTranscriptSnapshotIncludesExactlyItsStreamPrefix(t *testing.T) {
+
 	a := reviewActor(t)
 	a.rec.Messages = nil
 	a.rec.TurnSeq = 1
@@ -81,6 +83,7 @@ func TestTranscriptSnapshotIncludesExactlyItsStreamPrefix(t *testing.T) {
 }
 
 func TestTranscriptRetryBeforeNewStreamKeepsCommittedAssistant(t *testing.T) {
+
 	a := reviewActor(t)
 	a.rec.Messages = []provider.Message{{ID: "committed", Role: provider.RoleAssistant}}
 	a.transcript.activeID = "committed"
@@ -93,6 +96,7 @@ func TestTranscriptRetryBeforeNewStreamKeepsCommittedAssistant(t *testing.T) {
 }
 
 func TestTranscriptCommittedResultsNeverLeakIntoLaterPages(t *testing.T) {
+
 	a := reviewActor(t)
 	a.rec.Messages = []provider.Message{{ID: "assistant", Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "call", Name: "bash"}}}}
 	a.transcript.activeID = "assistant"
@@ -107,6 +111,7 @@ func TestTranscriptCommittedResultsNeverLeakIntoLaterPages(t *testing.T) {
 }
 
 func TestFinishedTurnPersistsItsActualOutcome(t *testing.T) {
+
 	for _, status := range []string{"completed", "cancelled", "failed"} {
 		t.Run(status, func(t *testing.T) {
 			a := reviewActor(t)

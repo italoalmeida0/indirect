@@ -6,6 +6,7 @@ import (
 )
 
 func TestLoopGuardExactCycleShort(t *testing.T) {
+	t.Parallel()
 	g := NewLoopGuard()
 	unit := "I need to check the file status.\n" // 33 chars
 	full := strings.Repeat(unit, 4)
@@ -23,6 +24,7 @@ func TestLoopGuardExactCycleShort(t *testing.T) {
 }
 
 func TestLoopGuardExactCycleLong(t *testing.T) {
+	t.Parallel()
 	g := NewLoopGuard()
 	unit := "Let's review the implementation steps carefully to ensure the solution handles all edge cases.\n" // 96 chars
 	full := strings.Repeat(unit, 3)
@@ -40,6 +42,7 @@ func TestLoopGuardExactCycleLong(t *testing.T) {
 }
 
 func TestLoopGuardLineRepetition(t *testing.T) {
+	t.Parallel()
 	g := NewLoopGuard()
 	line := "Processing next step in the pipeline...\n"
 	full := strings.Repeat(line, 4)
@@ -57,6 +60,7 @@ func TestLoopGuardLineRepetition(t *testing.T) {
 }
 
 func TestLoopGuardNoFalsePositives(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		text string

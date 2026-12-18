@@ -26,6 +26,7 @@ func (c *turnFakeClient) Stream(_ context.Context, req provider.Request) (<-chan
 // the turn index the host set on the agent. Later turns stamp their own index
 // without touching earlier rows.
 func TestPromptStampsTurnIndex(t *testing.T) {
+	t.Parallel()
 	a := NewAgent(&turnFakeClient{}, "m", "", Registry{})
 	a.TurnIndex = 7
 	if err := a.Prompt(context.Background(), "hello", nil, nil); err != nil {
@@ -54,6 +55,7 @@ func TestPromptStampsTurnIndex(t *testing.T) {
 // The on-disk round-trip (marshal → HydrateMessageObject on load) must
 // keep the stamp; otherwise every restart loses per-turn grouping.
 func TestHydratePreservesTurnIndex(t *testing.T) {
+	t.Parallel()
 	msg := provider.Message{
 		Role:      provider.RoleUser,
 		Content:   []provider.Content{provider.TextBlock{Text: "x"}},
@@ -87,6 +89,7 @@ func TestHydratePreservesTurnIndex(t *testing.T) {
 // it on hydrate makes the first save after a daemon restart strip it
 // permanently, and the UI falls back to raw tool output.
 func TestHydratePreservesToolResultDetails(t *testing.T) {
+	t.Parallel()
 	msg := provider.Message{
 		Role: provider.RoleTool,
 		Content: []provider.Content{provider.ToolResultBlock{

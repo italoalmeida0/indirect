@@ -59,6 +59,8 @@ func darActor(t *testing.T, rec *SessionRecord) (*sessionActor, *diskStore) {
 // The core guarantee: the new user row is durable BEFORE the turn starts.
 // A turn that never starts (worker failure, crash) must NOT lose the text.
 func TestDiscardAndResendAtomicNoLoss(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(6)} // turns 1..3
 	a, st := darActor(t, rec)
 	// The turn-2 boundary is the row at index 2 ("m2").
@@ -100,6 +102,8 @@ func TestDiscardAndResendAtomicNoLoss(t *testing.T) {
 
 // Empty text = regenerate: reuses the boundary row's original text.
 func TestDiscardAndResendEmptyRegenerates(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(4)}
 	a, st := darActor(t, rec)
 	reply := make(chan any, 1)
@@ -125,6 +129,8 @@ func TestDiscardAndResendEmptyRegenerates(t *testing.T) {
 
 // Every failure path answers (no silent returns): bad turn id -> error.
 func TestDiscardAndResendAlwaysAnswers(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(4)}
 	a, _ := darActor(t, rec)
 	for _, turn := range []int{0, -1, 99} {
@@ -144,6 +150,8 @@ func TestDiscardAndResendAlwaysAnswers(t *testing.T) {
 // Running turn: sendNow semantics — stash + cancel, the finalizer applies
 // the op (never "turn already in flight", never lost).
 func TestDiscardAndResendDuringRunningTurn(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(4)}
 	a, st := darActor(t, rec)
 	// Fake a running turn with a live worker: doCancel defers to the
@@ -184,6 +192,8 @@ func TestDiscardAndResendDuringRunningTurn(t *testing.T) {
 // fork_and_resend: the fork holds the prefix ABOVE the turn + the new row
 // (durable there before its turn starts). fork normal INCLUDES the turn.
 func TestForkAndResendVsPlainFork(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(6)} // turns 1..3
 	a, st := darActor(t, rec)
 	// Plain fork at turn 2 (keep = row index 3 = the LAST row of the
@@ -237,6 +247,8 @@ func TestForkAndResendVsPlainFork(t *testing.T) {
 // Fork inherits TERMINAL bg tasks (history); running ones stay with the
 // owner session.
 func TestForkInheritsTerminalBgTasks(t *testing.T) {
+	t.Parallel()
+
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(4)}
 	a, st := darActor(t, rec)
 	a.onBgTaskRegister(bgTaskRegisterMsg{JobID: "bg_done", Kind: "bash", Label: "finished"})

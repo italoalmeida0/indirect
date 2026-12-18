@@ -58,11 +58,11 @@ func (c *scriptedUsageClient) Stream(_ context.Context, req provider.Request) (<
 }
 
 type dedupReadStubTool struct {
-	mu          sync.Mutex
-	calls       int
-	retryArmed  bool
-	suppressed  int
-	fullServed  int
+	mu         sync.Mutex
+	calls      int
+	retryArmed bool
+	suppressed int
+	fullServed int
 }
 
 func (d *dedupReadStubTool) Name() string        { return "read" }
@@ -93,6 +93,7 @@ func (d *dedupReadStubTool) Execute(_ context.Context, _ json.RawMessage, _ func
 }
 
 func TestReadLedgerRetryEscapeHatchBypassesLoopGuardOnce(t *testing.T) {
+	t.Parallel()
 	stub := &dedupReadStubTool{}
 	reg := Registry{"read": stub}
 	a := NewAgent(nil, "claude-sonnet-4-6", "sys", reg)
@@ -125,6 +126,7 @@ func TestReadLedgerRetryEscapeHatchBypassesLoopGuardOnce(t *testing.T) {
 }
 
 func TestCacheMissDetectorFiresOnUnexplainedDropInsideTTL(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	var mu sync.Mutex
 	var anomalies []CacheMissAnomaly
@@ -194,6 +196,7 @@ func TestCacheMissDetectorFiresOnUnexplainedDropInsideTTL(t *testing.T) {
 }
 
 func TestCacheMissDetectorStaysQuietOnCompactionPrefixShiftAndOutsideTTL(t *testing.T) {
+	t.Parallel()
 	t.Run("outside_ttl", func(t *testing.T) {
 		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 		anomalies := 0
@@ -330,6 +333,7 @@ func TestCacheMissDetectorStaysQuietOnCompactionPrefixShiftAndOutsideTTL(t *test
 }
 
 func TestColdCacheOpportunisticViewLatchFlush(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	// Build 4 turns:
@@ -339,7 +343,7 @@ func TestColdCacheOpportunisticViewLatchFlush(t *testing.T) {
 	// - Turn 4 (recent): small tool output (must stay protected!)
 	heavyBash := strings.Repeat("bash-log-line\n", 400) // ~5.6 KiB > 2000 chars
 	read8K := strings.Repeat("file-line-body\n", 560)   // ~8.4 KiB (> 4 KiB, < 64 KiB)
-	recentOut := strings.Repeat("recent-keep\n", 300)    // ~3.6 KiB (> 2000 chars, protected in T-2!)
+	recentOut := strings.Repeat("recent-keep\n", 300)   // ~3.6 KiB (> 2000 chars, protected in T-2!)
 
 	mkPair := func(id, name, args, out string) (provider.Message, provider.Message) {
 		return provider.Message{

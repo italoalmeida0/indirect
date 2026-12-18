@@ -28,6 +28,7 @@ func newTestRecord(id string) *SessionRecord {
 }
 
 func TestPromptStartsTurn(t *testing.T) {
+	t.Parallel()
 	act, _, _, stop := newTestActor(t, newTestRecord("s1"), nil)
 	defer stop()
 	reply := make(chan any, 1)
@@ -53,6 +54,7 @@ func TestPromptStartsTurn(t *testing.T) {
 }
 
 func TestPromptDuringCancellationQueuesAndPersistRejects(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.rec.Status = stateRunning, "running"
 	a.workerDone = make(chan struct{}) // keep teardown in flight
@@ -81,6 +83,7 @@ func TestPromptDuringCancellationQueuesAndPersistRejects(t *testing.T) {
 }
 
 func TestPromptQueuesWhileRunning(t *testing.T) {
+	t.Parallel()
 	// Block the worker so the turn stays running.
 	release := make(chan struct{})
 	blockingWorker := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
@@ -124,6 +127,7 @@ func TestPromptQueuesWhileRunning(t *testing.T) {
 }
 
 func TestStaleWorkerIgnored(t *testing.T) {
+	t.Parallel()
 	act, _, _, stop := newTestActor(t, newTestRecord("s3"), nil)
 	defer stop()
 	act.inbox <- Envelope{Payload: workerFinishedMsg{gen: 999}}
@@ -135,6 +139,7 @@ func TestStaleWorkerIgnored(t *testing.T) {
 }
 
 func TestBgNoticeIdleStartsWakeupTurn(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	blocking := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		select {
@@ -181,6 +186,7 @@ func TestBgNoticeIdleStartsWakeupTurn(t *testing.T) {
 }
 
 func TestBgNoticeRunningFoldsLateResult(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	blocking := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		select {
@@ -219,6 +225,7 @@ func TestBgNoticeRunningFoldsLateResult(t *testing.T) {
 }
 
 func TestConvertRoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := newDiskStore(dir)
 	rec := &SessionRecord{ID: "cv1", CWD: "/tmp", Title: "t", Model: "m", Status: "idle", Options: SessionOptions{Access: "ask"}, CreatedAt: 1, UpdatedAt: 1}
@@ -278,6 +285,7 @@ func TestConvertRoundTrip(t *testing.T) {
 }
 
 func TestQuarantinePath(t *testing.T) {
+	t.Parallel()
 	// Worker ignores ctx (stuck tool): force cancelRounds to the limit,
 	// assert orphaned + explicit refuse + fresh-prompt recovery + stale
 	// finish ignored.
@@ -329,6 +337,7 @@ func TestQuarantinePath(t *testing.T) {
 }
 
 func TestEpochDropsStaleWorkerMail(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	blocking := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		select {

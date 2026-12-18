@@ -6,6 +6,7 @@ import (
 )
 
 func TestProjectsPathNormalization(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := newProjectsActor(dir)
 	p.load()

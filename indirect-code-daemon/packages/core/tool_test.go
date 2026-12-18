@@ -17,6 +17,7 @@ func (t registryProbeTool) Execute(ctx context.Context, args json.RawMessage, pr
 }
 
 func TestRegistryGetUnknownToolListsAlternatives(t *testing.T) {
+	t.Parallel()
 	reg := NewRegistry(
 		registryProbeTool{name: "search"},
 		registryProbeTool{name: "glob"},
@@ -41,6 +42,7 @@ func TestRegistryGetUnknownToolListsAlternatives(t *testing.T) {
 }
 
 func TestRegistryGetUnknownToolWithoutNearMatchStillLists(t *testing.T) {
+	t.Parallel()
 	reg := NewRegistry(registryProbeTool{name: "read"})
 	_, err := reg.Get("mark_task_complete_placeholder")
 	if err == nil {
@@ -53,6 +55,7 @@ func TestRegistryGetUnknownToolWithoutNearMatchStillLists(t *testing.T) {
 }
 
 func TestRegistryGetPatchAlias(t *testing.T) {
+	t.Parallel()
 	reg := NewRegistry(registryProbeTool{name: "edit"})
 	tool, err := reg.Get("patch")
 	if err != nil {

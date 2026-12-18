@@ -15,14 +15,8 @@ import (
 )
 
 func TestRegressionRunnerExecScriptStdin(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
-	app, err := buildRealApp()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := runnerSourceOverride
-	runnerSourceOverride = app
-	defer func() { runnerSourceOverride = old }()
 	tool := &tools.ExecScriptTool{CWD: t.TempDir(), Starter: runnerStarter(root, "sess1", filepath.Join(dataDir, "brain", "sess1"))}
 	raw, _ := json.Marshal(map[string]string{"code": "import fs from 'node:fs'; console.log('got:' + fs.readFileSync(0, 'utf8'));", "summary": "Runner stdin check", "stdin": "ping"})
 	result, err := tool.Execute(context.Background(), raw, nil)
@@ -35,14 +29,8 @@ func TestRegressionRunnerExecScriptStdin(t *testing.T) {
 }
 
 func TestMultiCallJSRole(t *testing.T) {
+	t.Parallel()
 	root, _ := runnerTestRoot(t)
-	app, err := buildRealApp()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := runnerSourceOverride
-	runnerSourceOverride = app
-	defer func() { runnerSourceOverride = old }()
 	bin, err := ensureRunnerBinary(root)
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +105,7 @@ func TestMultiCallJSRole(t *testing.T) {
 }
 
 func TestRegressionRunnerForegroundNotReplayed(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	proc := spawnTestRunner(t, root, dataDir, "echo inline-ok")
 	if err := proc.Wait(); err != nil {
@@ -134,6 +123,7 @@ func TestRegressionRunnerForegroundNotReplayed(t *testing.T) {
 }
 
 func TestRegressionRunnerAssistantCancelNotReplayed(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	proc := spawnTestRunner(t, root, dataDir, "echo ready; sleep 30")
 	t.Cleanup(proc.Stop)
@@ -155,6 +145,7 @@ func TestRegressionRunnerAssistantCancelNotReplayed(t *testing.T) {
 }
 
 func TestRegressionRunnerRecoveryKeepsExitStatus(t *testing.T) {
+	t.Parallel()
 	root, dataDir := runnerTestRoot(t)
 	proc := spawnTestRunner(t, root, dataDir, "echo ready; sleep 1; exit 7")
 	t.Cleanup(proc.Stop)
@@ -188,6 +179,7 @@ func TestRegressionRunnerRecoveryKeepsExitStatus(t *testing.T) {
 }
 
 func TestRegressionWSResyncSurvivesAnotherFullQueue(t *testing.T) {
+
 	a := reviewActor(t)
 	ws := newWSActor()
 	sup := newSessionSupervisor(a.store.dataDir, a.supCfg, nil, nil)
@@ -207,6 +199,7 @@ func TestRegressionWSResyncSurvivesAnotherFullQueue(t *testing.T) {
 }
 
 func TestRegressionNoticeDoesNotAckFailedPersistence(t *testing.T) {
+
 	a := reviewActor(t)
 	a.state, a.rec.Status = stateRunning, "running"
 	a.bg = newBGSupervisor(a.store.dataDir)

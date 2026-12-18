@@ -10,6 +10,7 @@ import (
 )
 
 func TestWriteWaitsForWindowsStateReader(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "runner.state.json")
 	if err := Write(path, []byte("before")); err != nil {
 		t.Fatal(err)

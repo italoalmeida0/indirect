@@ -18,7 +18,7 @@ type jobAccounting struct {
 
 // The runner owns the job handle, not the daemon. Runner death closes it;
 // daemon replacement leaves the runner and its command tree intact.
-func ownCommand(cmd *exec.Cmd) (kill func() error, close func(), err error) {
+func ownCommand(cmd *exec.Cmd, _ time.Duration) (kill func() error, close func(), err error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, nil, err

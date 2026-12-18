@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
 )
@@ -77,6 +78,13 @@ type Spec struct {
 	// by the parent from the identity naming so nothing has to guess.
 	OutPath   string `json:"outPath"`
 	BrainPath string `json:"brainPath"`
+
+	// StateWriteEvery optionally overrides the heartbeat persistence cadence
+	// (zero uses the production default of 10s).
+	StateWriteEvery time.Duration `json:"stateWriteEvery,omitempty"`
+	// KillGrace optionally overrides the TERM -> KILL escalation window
+	// (zero uses the production default of 3s).
+	KillGrace time.Duration `json:"killGrace,omitempty"`
 }
 
 // commandLaunch is sent strictly over the private gateWrite pipe from --runner
