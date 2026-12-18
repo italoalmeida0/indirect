@@ -7,7 +7,7 @@ export default {
   usable: "yolo",
   provides: ["subagents"],
   description:
-    "Delegate parallel or isolated work to child subagents with live inspection.",
+    "Activate when working on large codebases, large datasets, or complex multi-part projects that split into independent parallel tasks, deep audits, or isolated worktrees — delegates work to child subagents with live inspection. Skip for small single-file edits or quick lookups.",
   permissions: {
     invoke_subagent: "yolo",
     send_message: "yolo",
