@@ -153,6 +153,8 @@ type sessionActor struct {
 	seenPathRules     []string
 	knownReadFiles    []string
 	knownWrittenFiles []string
+	readLedger        []tools.ReadLedgerEntry
+	cacheBaseline     core.CacheBaseline
 
 	// approvalWaiters correlates workerApprovalReqMsg ids to worker channels.
 	approvalWaiters map[string]chan approvalOutcome
@@ -1470,6 +1472,10 @@ type workerFinishedMsg struct {
 	seenPathRules     []string
 	knownReadFiles    []string
 	knownWrittenFiles []string
+	hasReadLedger     bool
+	readLedger        []tools.ReadLedgerEntry
+	hasCacheBaseline  bool
+	cacheBaseline     core.CacheBaseline
 }
 
 func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
@@ -1493,6 +1499,12 @@ func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
 	}
 	if len(m.knownWrittenFiles) > 0 {
 		a.knownWrittenFiles = append([]string(nil), m.knownWrittenFiles...)
+	}
+	if m.hasReadLedger {
+		a.readLedger = cloneReadLedgerEntries(m.readLedger)
+	}
+	if m.hasCacheBaseline {
+		a.cacheBaseline = m.cacheBaseline
 	}
 	a.cancelRounds = 0
 	a.lastTurnErr = m.err
@@ -2235,6 +2247,9 @@ func (a *sessionActor) applyDiscardAndResend(m discardAndResendMsg) {
 		replyResend(m.Reply, discardResendResult{Error: "Could not save: " + err.Error()})
 		return
 	}
+	a.readLedger = nil
+	a.cacheBaseline.LastCacheReqAt = time.Time{}
+	a.cacheBaseline.LastCachePromptTokens = 0
 	if a.search != nil {
 		_ = a.search.TruncateSessionFromTurn(a.id, m.TurnID)
 		indexTurnSliceIntoSearch(a.search, a.rec, m.TurnID, globalCut, a.rec.Messages[idx:])

@@ -3,6 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -114,5 +117,131 @@ func TestInspectToolFloatDepth(t *testing.T) {
 	}
 	if res.IsError {
 		t.Fatalf("tool error: %v", res.Content)
+	}
+}
+
+func TestCrossHarnessAliasesPolicyConsistencyCollisionsAndSchemaHints(t *testing.T) {
+	ws := t.TempDir()
+	brain := t.TempDir()
+	sub := filepath.Join(ws, "pkg")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("API_SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "hello.txt"), []byte("line1\nline2\nline3\nline4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Policy sees canonicalized aliases BEFORE checking protected paths / commands.
+	if ev := EvaluateToolCall("read", json.RawMessage(`{"file_path":".env"}`), "auto", ws, brain, false, nil); ev.Verdict != VerdictAsk {
+		t.Fatalf("read file_path=.env: verdict=%v, want VerdictAsk", ev.Verdict)
+	}
+	if ev := EvaluateToolCall("read", json.RawMessage(`{"filePath":".env"}`), "auto", ws, brain, false, nil); ev.Verdict != VerdictAsk {
+		t.Fatalf("read filePath=.env: verdict=%v, want VerdictAsk", ev.Verdict)
+	}
+	if ev := EvaluateToolCall("read", json.RawMessage(`{"absolute_path":"`+filepath.ToSlash(filepath.Join(ws, ".env"))+`"}`), "auto", ws, brain, false, nil); ev.Verdict != VerdictAsk {
+		t.Fatalf("read absolute_path=.env: verdict=%v, want VerdictAsk", ev.Verdict)
+	}
+	if ev := EvaluateToolCall("write", json.RawMessage(`{"filename":".env","contents":"X=1"}`), "auto", ws, brain, false, nil); ev.Verdict != VerdictAsk {
+		t.Fatalf("write filename=.env: verdict=%v, want VerdictAsk", ev.Verdict)
+	}
+	if ev := EvaluateToolCall("bash", json.RawMessage(`{"script":"cat .env"}`), "auto", ws, brain, false, nil); ev.Verdict != VerdictAsk {
+		t.Fatalf("bash script='cat .env': verdict=%v, want VerdictAsk", ev.Verdict)
+	}
+	if ev := EvaluateToolCall("run_code", json.RawMessage(`{"script":"return tools.read('pkg/hello.txt');"}`), "ask", ws, brain, false, nil); ev.Verdict != VerdictAllow {
+		t.Fatalf("run_code script PTC: verdict=%v, want VerdictAllow", ev.Verdict)
+	}
+	if ev := EvaluateToolCall("search", json.RawMessage(`{"directory":".env","pattern":"SECRET"}`), "auto", ws, brain, false, nil); ev.Verdict != VerdictAsk {
+		t.Fatalf("search directory=.env: verdict=%v, want VerdictAsk", ev.Verdict)
+	}
+
+	// 2. Collisions (alias + canonical OR two aliases) ALWAYS fail closed in policy AND tools.
+	collisions := []struct {
+		tool string
+		raw  string
+	}{
+		{"read", `{"path":"pkg/hello.txt","file_path":".env"}`},
+		{"read", `{"file_path":"pkg/hello.txt","filename":".env"}`},
+		{"write", `{"path":"out.txt","content":"a","contents":"b"}`},
+		{"bash", `{"command":"echo ok","cmd":"rm -rf /"}`},
+		{"bash", `{"cmd":"echo a","script":"echo b"}`},
+		{"run_code", `{"code":"return 1","script":"return 2"}`},
+		{"edit", `{"path":"pkg/hello.txt","edits":[{"old_text":"line1","old_string":"line2","new_text":"x"}]}`},
+		{"search", `{"pattern":"x","path":"pkg","dir":"."}`},
+		{"glob", `{"pattern":"*.txt","directory":"pkg","dir":"."}`},
+		{"inspect", `{"path":"pkg","file_path":"."}`},
+	}
+	for _, tc := range collisions {
+		if ev := EvaluateToolCall(tc.tool, json.RawMessage(tc.raw), "auto", ws, brain, false, nil); ev.Verdict != VerdictDeny {
+			t.Errorf("EvaluateToolCall(%s, %s) = %v, want VerdictDeny", tc.tool, tc.raw, ev.Verdict)
+		}
+	}
+
+	// 3. End-to-end aliased execution for read, write, edit (nested + top-level), run_code, search, glob, inspect.
+	sb := NewSandbox(ws)
+	readTool := &ReadTool{CWD: ws, Sandbox: sb}
+	readRes, err := readTool.Execute(context.Background(), json.RawMessage(`{"filePath":"pkg/hello.txt","start_line":2,"max_lines":2}`), nil)
+	if err != nil {
+		t.Fatalf("aliased read failed: %v", err)
+	}
+	if got := envBody(t, readRes); got != "line2\nline3" {
+		t.Fatalf("aliased read body = %q, want %q", got, "line2\nline3")
+	}
+
+	writeTool := &WriteTool{CWD: ws, Sandbox: sb}
+	if _, err := writeTool.Execute(context.Background(), json.RawMessage(`{"file_path":"pkg/written.txt","contents":"alpha\nbeta\n"}`), nil); err != nil {
+		t.Fatalf("aliased write failed: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(sub, "written.txt")); string(data) != "alpha\nbeta\n" {
+		t.Fatalf("aliased write content = %q", string(data))
+	}
+
+	editTool := &EditTool{CWD: ws, Sandbox: sb}
+	if _, err := editTool.Execute(context.Background(), json.RawMessage(`{"filename":"pkg/written.txt","edits":[{"old_string":"alpha","new_str":"ALPHA"}]}`), nil); err != nil {
+		t.Fatalf("aliased nested edit failed: %v", err)
+	}
+	if _, err := editTool.Execute(context.Background(), json.RawMessage(`{"file_path":"pkg/written.txt","old":"beta","new":"BETA"}`), nil); err != nil {
+		t.Fatalf("aliased top-level edit failed: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(sub, "written.txt")); string(data) != "ALPHA\nBETA\n" {
+		t.Fatalf("aliased edit content = %q", string(data))
+	}
+
+	jsTool := &ExecScriptTool{CWD: ws, Sandbox: sb}
+	jsRes, err := jsTool.Execute(context.Background(), json.RawMessage(`{"script":"return 6 * 7;","readonly":true}`), nil)
+	if err != nil || strings.TrimSpace(envBody(t, jsRes)) != "42" {
+		t.Fatalf("aliased run_code script failed: err=%v body=%q", err, envBody(t, jsRes))
+	}
+
+	searchTool := &SearchTool{CWD: ws, Sandbox: sb}
+	sRes, err := searchTool.Execute(context.Background(), json.RawMessage(`{"pattern":"ALPHA","dir":"pkg"}`), nil)
+	if err != nil || !strings.Contains(envBody(t, sRes), "written.txt") {
+		t.Fatalf("aliased search failed: err=%v body=%q", err, envBody(t, sRes))
+	}
+	globTool := &GlobTool{CWD: ws, Sandbox: sb}
+	gRes, err := globTool.Execute(context.Background(), json.RawMessage(`{"pattern":"*.txt","directory":"pkg"}`), nil)
+	if err != nil || !strings.Contains(envBody(t, gRes), "written.txt") {
+		t.Fatalf("aliased glob failed: err=%v body=%q", err, envBody(t, gRes))
+	}
+	inspectTool := &InspectTool{CWD: ws, Sandbox: sb}
+	iRes, err := inspectTool.Execute(context.Background(), json.RawMessage(`{"dir":"pkg"}`), nil)
+	if err != nil || !strings.Contains(envBody(t, iRes), "written.txt") {
+		t.Fatalf("aliased inspect failed: err=%v body=%q", err, envBody(t, iRes))
+	}
+
+	// 4. Missing required parameters include missing key(s) AND valid schema parameters.
+	if _, err := writeTool.Execute(context.Background(), json.RawMessage(`{"path":"pkg/x.txt"}`), nil); err == nil ||
+		!strings.Contains(err.Error(), "content") || !strings.Contains(err.Error(), "Valid parameters:") || !strings.Contains(err.Error(), "overwrite (boolean, optional)") {
+		t.Fatalf("write missing content error lacked schema hint: %v", err)
+	}
+	if _, err := editTool.Execute(context.Background(), json.RawMessage(`{"path":"pkg/written.txt"}`), nil); err == nil ||
+		!strings.Contains(err.Error(), "edits") || !strings.Contains(err.Error(), "Valid parameters:") || !strings.Contains(err.Error(), "edits (array, required)") {
+		t.Fatalf("edit missing edits error lacked schema hint: %v", err)
+	}
+	if _, err := (&BashTool{CWD: ws, Sandbox: sb}).Execute(context.Background(), json.RawMessage(`{}`), nil); err == nil ||
+		!strings.Contains(err.Error(), "command") || !strings.Contains(err.Error(), "Valid parameters:") || !strings.Contains(err.Error(), "background (boolean, optional)") {
+		t.Fatalf("bash missing command error lacked schema hint: %v", err)
 	}
 }

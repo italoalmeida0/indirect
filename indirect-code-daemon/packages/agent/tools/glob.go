@@ -53,7 +53,7 @@ func (t *GlobTool) ToolTargetPaths(raw json.RawMessage) []string {
 	var a struct {
 		Path string `json:"path"`
 	}
-	_ = unmarshalArgs(raw, &a)
+	_ = unmarshalToolArgsNoRequired(t.Name(), raw, &a)
 	scope := strings.TrimSpace(a.Path)
 	if scope == "" {
 		scope = "."
@@ -66,11 +66,11 @@ func (t *GlobTool) ToolTargetPaths(raw json.RawMessage) []string {
 
 func (t *GlobTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a globArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
+	if err := unmarshalToolArgs(t.Name(), t.Schema(), raw, &a); err != nil {
 		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
 	}
 	if strings.TrimSpace(a.Pattern) == "" {
-		return core.ToolResult{}, fmt.Errorf("pattern is required")
+		return core.ToolResult{}, requiredFieldErr("pattern is required", t.Schema())
 	}
 	if a.Type != "" && a.Type != "f" && a.Type != "d" {
 		return core.ToolResult{}, fmt.Errorf("type must be \"f\" or \"d\"")

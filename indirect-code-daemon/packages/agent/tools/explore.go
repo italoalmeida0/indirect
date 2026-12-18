@@ -196,7 +196,7 @@ func (t *ExploreTool) Execute(ctx context.Context, raw json.RawMessage, progress
 		if !isAllowedExploreTool(call.Name) {
 			return false, fmt.Sprintf("tool %q is not permitted in read-only explore subagent", call.Name), nil
 		}
-		canonArgs, err := CanonicalizeToolArgs(call.Arguments)
+		canonArgs, err := CanonicalizeToolArgsForTool(call.Name, call.Arguments)
 		if err != nil {
 			return false, fmt.Sprintf("invalid args: %v", err), nil
 		}

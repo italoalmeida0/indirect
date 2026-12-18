@@ -724,6 +724,15 @@ func (t *ExecScriptTool) executePTC(ctx context.Context, a ExecScriptArgs, dir s
 			if len(bytes.TrimSpace(argsRaw)) == 0 {
 				argsRaw = json.RawMessage(`{}`)
 			}
+			canonArgs, cerr := CanonicalizeToolArgsForTool(req.Tool, argsRaw)
+			if cerr != nil {
+				if onToolCalled != nil {
+					onToolCalled(callCtx, req.Tool, argsRaw, core.ToolResult{}, cerr)
+				}
+				writePTCRPCError(outW, cerr.Error())
+				return 0, nil
+			}
+			argsRaw = canonArgs
 			if checkPolicy != nil {
 				if perr := checkPolicy(callCtx, req.Tool, argsRaw); perr != nil {
 					if onToolCalled != nil {
@@ -733,7 +742,7 @@ func (t *ExecScriptTool) executePTC(ctx context.Context, a ExecScriptArgs, dir s
 					return 0, nil
 				}
 			}
-			res, terr := tool.Execute(callCtx, argsRaw, nil)
+			res, terr := tool.Execute(withSkipReadLedger(callCtx), argsRaw, nil)
 			if onToolCalled != nil {
 				onToolCalled(callCtx, req.Tool, argsRaw, res, terr)
 			}
@@ -831,7 +840,7 @@ func (t *ExecScriptTool) executePTC(ctx context.Context, a ExecScriptArgs, dir s
 		}
 	}
 
-	tr := truncateTail(combined, defaultMaxLines, defaultMaxBytes)
+	tr := truncateTail(CollapseCarriageReturns(combined), defaultMaxLines, defaultMaxBytes)
 	outputText := tr.content
 	if outputText == "" {
 		attrs = append(attrs, core.Attr{Key: "info", Value: "no output"})

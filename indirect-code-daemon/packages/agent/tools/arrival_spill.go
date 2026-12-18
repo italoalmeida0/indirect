@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -177,15 +178,51 @@ type lineSpan struct {
 	end   int // inclusive 0-based line index
 }
 
+// CollapseCarriageReturns normalizes CRLF ("\r\n") to LF ("\n"), then for any
+// line containing carriage-return ('\r') overwrites (such as curl, pip, or
+// pytest progress bars), splits on '\r' and keeps the last non-empty segment
+// (or empty string if all segments are empty). Apply ONLY to model-facing
+// inline output and spill previews — never to raw lossless logs on disk.
+func CollapseCarriageReturns(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if !strings.ContainsRune(line, '\r') {
+			continue
+		}
+		parts := strings.Split(line, "\r")
+		kept := ""
+		for j := len(parts) - 1; j >= 0; j-- {
+			if parts[j] != "" {
+				kept = parts[j]
+				break
+			}
+		}
+		lines[i] = kept
+	}
+	return strings.Join(lines, "\n")
+}
+
 // buildArrivalSpillPreview constructs a compact (~4KB–6KB) deterministic preview:
-// [head 35 lines] + [extracted error/fail/panic/traceback lines with ±2 context]
-// + [tail 25 lines] + [Full output saved to <path> (N lines, B bytes) — ...].
+// for valid top-level JSON arrays it builds a raw-slice structural preview
+// ([0] + up to 3 error/failure elements + [N-1], preserving 64-bit integers
+// byte-exact); otherwise [head 35 lines] + [extracted error/fail/panic/traceback
+// lines with ±2 context] + [tail 25 lines] + [Full output saved to <path> ...].
 func buildArrivalSpillPreview(fullText, spillPath string) (string, int, int) {
 	totalBytes := len(fullText)
 	totalLines := countLogicalLines(fullText)
 	footer := fmt.Sprintf("[Full output saved to %s (%d lines, %d bytes) — use read/search on this file if more lines are needed]",
 		spillPath, totalLines, totalBytes)
-	return buildDiagnosticPreviewWithFooter(fullText, footer), totalLines, totalBytes
+	if jsonPreview, ok := buildJSONArraySpillPreview(fullText, totalBytes, footer); ok {
+		return jsonPreview, totalLines, totalBytes
+	}
+	return buildDiagnosticPreviewWithFooter(CollapseCarriageReturns(fullText), footer), totalLines, totalBytes
 }
 
 // BuildDiagnosticPreview constructs a compact (~4KB–6KB) inline diagnostic
@@ -193,7 +230,8 @@ func buildArrivalSpillPreview(fullText, spillPath string) (string, int, int) {
 // error/fail/panic/traceback middle extraction + tail logic). Short outputs
 // within the inline preview budget are returned verbatim with the optional footer.
 func BuildDiagnosticPreview(fullText, footer string) string {
-	trimmed := strings.TrimSuffix(fullText, "\n")
+	collapsed := CollapseCarriageReturns(fullText)
+	trimmed := strings.TrimSuffix(collapsed, "\n")
 	if trimmed == "" {
 		return footer
 	}
@@ -203,7 +241,315 @@ func BuildDiagnosticPreview(fullText, footer string) string {
 		}
 		return trimmed + "\n\n" + footer
 	}
-	return buildDiagnosticPreviewWithFooter(fullText, footer)
+	return buildDiagnosticPreviewWithFooter(collapsed, footer)
+}
+
+type jsonByteSpan struct {
+	start int
+	end   int
+}
+
+const (
+	jsonArrayPreviewMaxErrorElems = 3
+	jsonArrayPreviewMaxElemBytes  = 900
+)
+
+// buildJSONArraySpillPreview slices a valid top-level JSON array directly from
+// raw bytes (zero json.Unmarshal/json.Marshal re-encoding so 64-bit integer IDs
+// stay byte-exact), reporting total element count + byte size + element [0] +
+// up to 3 error/failure elements + element [N-1] + lossless spill footer.
+func buildJSONArraySpillPreview(fullText string, totalBytes int, footer string) (string, bool) {
+	trimmed := strings.TrimSpace(fullText)
+	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
+		return "", false
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return "", false
+	}
+	spans, ok := scanTopLevelJSONArraySpans(trimmed)
+	if !ok {
+		return "", false
+	}
+
+	n := len(spans)
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[JSON array: %d element%s, %d bytes — structural preview]\n", n, pluralS(n), totalBytes)
+
+	if n == 0 {
+		sb.WriteString("[]")
+		if footer != "" {
+			sb.WriteString("\n\n")
+			sb.WriteString(footer)
+		}
+		return enforcePreviewCeiling(sb.String(), footer), true
+	}
+
+	var errIndices []int
+	for idx := 1; idx < n-1 && len(errIndices) < jsonArrayPreviewMaxErrorElems; idx++ {
+		rawElem := trimmed[spans[idx].start:spans[idx].end]
+		if jsonElemHasErrorMarker(rawElem) {
+			errIndices = append(errIndices, idx)
+		}
+	}
+
+	shownCount := 1
+	if n > 1 {
+		shownCount++
+	}
+	shownCount += len(errIndices)
+
+	overhead := len(footer) + 320
+	avail := arrivalSpillMaxPreviewBytes - overhead
+	perElemCap := jsonArrayPreviewMaxElemBytes
+	if avail > 0 && shownCount > 0 {
+		if share := avail / shownCount; share < perElemCap {
+			perElemCap = max(200, share)
+		}
+	}
+
+	fmt.Fprintf(&sb, "[0]: %s\n", clipRawJSONElement(trimmed[spans[0].start:spans[0].end], perElemCap))
+
+	if len(errIndices) > 0 {
+		fmt.Fprintf(&sb, "--- [middle: %d error/failure element%s extracted from indices 1..%d] ---\n",
+			len(errIndices), pluralS(len(errIndices)), n-2)
+		for _, idx := range errIndices {
+			fmt.Fprintf(&sb, "[%d]: %s\n", idx, clipRawJSONElement(trimmed[spans[idx].start:spans[idx].end], perElemCap))
+		}
+	} else if n > 2 {
+		fmt.Fprintf(&sb, "--- [%d middle element%s omitted (indices 1..%d)] ---\n", n-2, pluralS(n-2), n-2)
+	}
+
+	if n > 1 {
+		fmt.Fprintf(&sb, "[%d]: %s", n-1, clipRawJSONElement(trimmed[spans[n-1].start:spans[n-1].end], perElemCap))
+	}
+
+	preview := strings.TrimRight(sb.String(), "\n")
+	if footer != "" {
+		preview += "\n\n" + footer
+	}
+	return enforcePreviewCeiling(preview, footer), true
+}
+
+func scanTopLevelJSONArraySpans(s string) ([]jsonByteSpan, bool) {
+	if len(s) < 2 || s[0] != '[' || s[len(s)-1] != ']' {
+		return nil, false
+	}
+	i := skipJSONASCIIWS(s, 1)
+	if i >= len(s) {
+		return nil, false
+	}
+	if s[i] == ']' {
+		return nil, skipJSONASCIIWS(s, i+1) == len(s)
+	}
+
+	var spans []jsonByteSpan
+	for i < len(s) {
+		elemStart := i
+		depth := 0
+		inString := false
+		escaped := false
+		doneElem := false
+		closedArray := false
+		for i < len(s) {
+			b := s[i]
+			if inString {
+				if escaped {
+					escaped = false
+				} else if b == '\\' {
+					escaped = true
+				} else if b == '"' {
+					inString = false
+				}
+				i++
+				continue
+			}
+			switch b {
+			case '"':
+				inString = true
+				i++
+			case '{', '[':
+				depth++
+				i++
+			case '}':
+				if depth <= 0 {
+					return nil, false
+				}
+				depth--
+				i++
+			case ']':
+				if depth == 0 {
+					elemEnd := trimTrailingJSONASCIIWS(s, elemStart, i)
+					if elemEnd <= elemStart {
+						return nil, false
+					}
+					spans = append(spans, jsonByteSpan{start: elemStart, end: elemEnd})
+					i++
+					doneElem = true
+					closedArray = true
+				} else {
+					depth--
+					i++
+				}
+			case ',':
+				if depth == 0 {
+					elemEnd := trimTrailingJSONASCIIWS(s, elemStart, i)
+					if elemEnd <= elemStart {
+						return nil, false
+					}
+					spans = append(spans, jsonByteSpan{start: elemStart, end: elemEnd})
+					i = skipJSONASCIIWS(s, i+1)
+					doneElem = true
+				} else {
+					i++
+				}
+			default:
+				i++
+			}
+			if doneElem {
+				break
+			}
+		}
+		if !doneElem {
+			return nil, false
+		}
+		if closedArray {
+			return spans, skipJSONASCIIWS(s, i) == len(s)
+		}
+	}
+	return nil, false
+}
+
+func skipJSONASCIIWS(s string, i int) int {
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func trimTrailingJSONASCIIWS(s string, start, end int) int {
+	for end > start {
+		switch s[end-1] {
+		case ' ', '\t', '\n', '\r':
+			end--
+		default:
+			return end
+		}
+	}
+	return end
+}
+
+func clipRawJSONElement(raw string, maxBytes int) string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	if len(raw) <= maxBytes {
+		return raw
+	}
+	suffix := fmt.Sprintf(" … [element truncated, %d bytes total]", len(raw))
+	budget := maxBytes - len(suffix)
+	if budget < 32 {
+		budget = 32
+	}
+	return snapUTF8Prefix(raw, budget) + suffix
+}
+
+// jsonElemHasErrorMarker checks whether a raw JSON element contains an
+// error/failure marker ("error", "failed", "exception", or "status":"error"
+// case-insensitively) while ignoring benign empty/falsy fields such as
+// "error":null, "error":false, "error":"", "failed":false, or "failed":0.
+func jsonElemHasErrorMarker(raw string) bool {
+	lower := strings.ToLower(raw)
+	if hasJSONStatusError(lower) {
+		return true
+	}
+	for _, kw := range []string{"error", "failed", "exception"} {
+		if hasActiveJSONErrorKeyword(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasJSONStatusError(lower string) bool {
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], `"status"`)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx + len(`"status"`)
+		p := skipJSONASCIIWS(lower, pos)
+		if p < len(lower) && lower[p] == ':' {
+			p = skipJSONASCIIWS(lower, p+1)
+			if strings.HasPrefix(lower[p:], `"error"`) || strings.HasPrefix(lower[p:], `"failed"`) {
+				return true
+			}
+		}
+		offset = pos
+	}
+}
+
+func hasActiveJSONErrorKeyword(lower, kw string) bool {
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], kw)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		end := pos + len(kw)
+		offset = end
+
+		// If kw is a JSON object key (`"error": ...` / `"failed": ...` / `"exception": ...`),
+		// skip benign falsy/empty values like null, false, "", 0, [], {}.
+		if pos > 0 && lower[pos-1] == '"' && end < len(lower) && lower[end] == '"' {
+			afterKey := skipJSONASCIIWS(lower, end+1)
+			if afterKey < len(lower) && lower[afterKey] == ':' {
+				valPos := skipJSONASCIIWS(lower, afterKey+1)
+				if isBenignJSONErrorVal(lower[valPos:]) {
+					continue
+				}
+				return true
+			}
+		}
+
+		// Skip benign zero-error phrases inside string values.
+		ctxStart := max(0, pos-12)
+		ctxEnd := min(len(lower), end+12)
+		snippet := lower[ctxStart:ctxEnd]
+		if strings.Contains(snippet, "0 error") ||
+			strings.Contains(snippet, "0 failed") ||
+			strings.Contains(snippet, "no error") ||
+			strings.Contains(snippet, "without error") ||
+			strings.Contains(snippet, "error=nil") ||
+			strings.Contains(snippet, "errors: 0") ||
+			strings.Contains(snippet, "failed: 0") {
+			continue
+		}
+		return true
+	}
+}
+
+func isBenignJSONErrorVal(rest string) bool {
+	switch {
+	case strings.HasPrefix(rest, "null"),
+		strings.HasPrefix(rest, "false"),
+		strings.HasPrefix(rest, `""`),
+		strings.HasPrefix(rest, "[]"),
+		strings.HasPrefix(rest, "{}"):
+		return true
+	case strings.HasPrefix(rest, "0"):
+		if len(rest) == 1 {
+			return true
+		}
+		next := rest[1]
+		return next == ',' || next == '}' || next == ']' || next == ' ' || next == '\t' || next == '\n' || next == '\r'
+	default:
+		return false
+	}
 }
 
 func buildDiagnosticPreviewWithFooter(fullText, footer string) string {

@@ -505,3 +505,222 @@ func TestMultiKBAndMultiMBDetailsCappedForExecScriptAndFetchURL(t *testing.T) {
 		t.Fatalf("fetch_url Details missing truncated/spill_path: %+v", fDet)
 	}
 }
+
+func TestCollapseCarriageReturnsCasesAndLosslessSpill(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"plain_no_cr", "hello\nworld\n", "hello\nworld\n"},
+		{"crlf_normalized", "line1\r\nline2\r\n", "line1\nline2\n"},
+		{"curl_progress", "  0% 0.0k\r 45% 2.1M\r100% 4.8M done\n", "100% 4.8M done\n"},
+		{"pip_pytest_multiline", "Collecting pkg\r\n  10% |#   |\r  50% |### |\r 100% |#####| done\r\ntest_a.py .\rtest_a.py ..F\r\nFAILED test_a.py::test_x\n", "Collecting pkg\n 100% |#####| done\ntest_a.py ..F\nFAILED test_a.py::test_x\n"},
+		{"trailing_cr", "Downloading 100%\r", "Downloading 100%"},
+		{"trailing_multiple_cr", "frame1\rframe2\r\r\r", "frame2"},
+		{"all_empty_cr_segments", "\r\r\r", ""},
+		{"mixed_empty_cr_line", "ok\n\r\r\nend", "ok\n\nend"},
+	}
+	for _, tc := range cases {
+		if got := CollapseCarriageReturns(tc.in); got != tc.want {
+			t.Errorf("%s: CollapseCarriageReturns(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+
+	// Verify BashTool collapses inline CR progress bars AND keeps raw lossless log on disk when spilled.
+	if currentShell().path == "" {
+		SetShellOverride("synthetic-shell", "-c", true)
+		t.Cleanup(ClearShellOverride)
+	}
+	makeStarter := func(payload string) Starter {
+		return func(_ context.Context, _ ExecSpec) (*Proc, error) {
+			exited := make(chan struct{})
+			close(exited)
+			return &Proc{
+				PID:    1001,
+				Exited: exited,
+				Wait:   func() error { return nil },
+				Stop:   func() {},
+				Pump: func(_ <-chan struct{}, consume func([]byte)) {
+					consume([]byte(payload))
+				},
+				Cleanup: func(bool) {},
+			}, nil
+		}
+	}
+
+	// Inline (< 20KB) bash output collapses progress bar frames.
+	inlinePayload := "Downloading...\n  10% [==        ]\r  50% [=====     ]\r 100% [==========]\nDone\n"
+	dir := t.TempDir()
+	bashInline := &BashTool{CWD: dir, Sandbox: NewSandbox(dir), Starter: makeStarter(inlinePayload)}
+	resInline, err := bashInline.Execute(context.Background(), mustJSON(t, map[string]any{"command": "curl -O x"}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyInline := envBody(t, resInline)
+	if strings.Contains(bodyInline, "10%") || strings.Contains(bodyInline, "50%") || !strings.Contains(bodyInline, "100% [==========]") {
+		t.Fatalf("inline bash output failed to collapse CR frames: %q", bodyInline)
+	}
+
+	// Spilled (> 20KB) bash output keeps raw lossless CR frames on disk, collapses preview!
+	var bigCR strings.Builder
+	bigCR.WriteString("start\n")
+	for i := 1; i <= 600; i++ {
+		fmt.Fprintf(&bigCR, "progress frame %04d/0600 %s\r", i, strings.Repeat("=", 24))
+	}
+	bigCR.WriteString("progress frame 0600/0600 COMPLETE\nfinished ok\n")
+	rawBig := bigCR.String()
+	if len(rawBig) <= ArrivalSpillThresholdBytes {
+		t.Fatalf("fixture too small: %d", len(rawBig))
+	}
+	brainDir := t.TempDir()
+	bashSpill := &BashTool{CWD: dir, Sandbox: NewSandbox(dir), Starter: makeStarter(rawBig), BrainDir: brainDir}
+	resSpill, err := bashSpill.Execute(core.WithToolCallID(context.Background(), "call_cr_spill"), mustJSON(t, map[string]any{"command": "pip install x"}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskRaw, err := os.ReadFile(filepath.Join(brainDir, "tool-call_cr_spill.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(diskRaw) != rawBig {
+		t.Fatalf("spilled disk log was mutated: got %d bytes, want %d bytes lossless", len(diskRaw), len(rawBig))
+	}
+	previewSpill := envBody(t, resSpill)
+	if strings.Contains(previewSpill, "frame 0001") || strings.Contains(previewSpill, "frame 0300") {
+		t.Fatalf("spilled preview did not collapse CR frames:\n%s", previewSpill)
+	}
+	if !strings.Contains(previewSpill, "progress frame 0600/0600 COMPLETE") || !strings.Contains(previewSpill, "finished ok") {
+		t.Fatalf("spilled preview lost final CR frame:\n%s", previewSpill)
+	}
+
+	// Inline run_code collapses CR progress frames as well.
+	jsTool := &ExecScriptTool{CWD: dir, Sandbox: NewSandbox(dir)}
+	jsRes, err := jsTool.Execute(context.Background(), mustJSON(t, map[string]any{
+		"code": `process.stdout.write("step 1\rstep 2\rstep 3 final\n");`,
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsBody := envBody(t, jsRes)
+	if strings.Contains(jsBody, "step 1") || strings.Contains(jsBody, "step 2") || strings.TrimSpace(jsBody) != "step 3 final" {
+		t.Fatalf("run_code inline output did not collapse CR frames: %q", jsBody)
+	}
+}
+
+func TestArrivalSpillJSONArrayStructuralPreview(t *testing.T) {
+	// 1. Valid top-level JSON array with 64-bit integer IDs (> 2^53), benign "error":null rows,
+	//    and 4 distinct error/failure markers (should extract at most 3 from middle).
+	var sb strings.Builder
+	sb.WriteString("[\n")
+	totalElems := 260
+	for i := 0; i < totalElems; i++ {
+		if i > 0 {
+			sb.WriteString(",\n")
+		}
+		switch i {
+		case 0:
+			sb.WriteString(`  {"id":9007199254740993,"name":"first-record","error":null,"failed":false,"pad":"` + strings.Repeat("a", 60) + `"}`)
+		case 40:
+			sb.WriteString(`  {"id":9007199254740995,"status":"ERROR","detail":"rate limited","pad":"` + strings.Repeat("b", 40) + `"}`)
+		case 95:
+			sb.WriteString(`  {"id":9007199254740997,"result":"job FAILED on shard 3","pad":"` + strings.Repeat("c", 40) + `"}`)
+		case 150:
+			sb.WriteString(`  {"id":9007199254740999,"exception":"NullPointerException at Worker.java:88","pad":"` + strings.Repeat("d", 40) + `"}`)
+		case 200:
+			sb.WriteString(`  {"id":9007199254741001,"error":"fourth error should be capped at 3","pad":"` + strings.Repeat("e", 40) + `"}`)
+		case totalElems - 1:
+			sb.WriteString(`  {"id":9007199254741999,"name":"last-record","error":null,"pad":"` + strings.Repeat("z", 60) + `"}`)
+		default:
+			fmt.Fprintf(&sb, `  {"id":%d,"status":"ok","error":null,"failed":0,"msg":"nominal item %03d","pad":"%s"}`, 1000+i, i, strings.Repeat("m", 50))
+		}
+	}
+	sb.WriteString("\n]\n")
+	rawJSON := sb.String()
+	if len(rawJSON) <= ArrivalSpillThresholdBytes {
+		t.Fatalf("JSON array fixture too small: %d bytes", len(rawJSON))
+	}
+
+	brainDir := t.TempDir()
+	res, ok := maybeSpillOutput(core.WithToolCallID(context.Background(), "call_json_arr_1"), brainDir, rawJSON)
+	if !ok {
+		t.Fatal("expected JSON array spill to succeed")
+	}
+	diskBytes, err := os.ReadFile(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(diskBytes) != rawJSON {
+		t.Fatalf("spilled JSON file is not byte-exact lossless")
+	}
+	if len(res.Preview) > arrivalSpillMaxPreviewBytes || !utf8.ValidString(res.Preview) {
+		t.Fatalf("JSON preview exceeded ceiling or invalid UTF-8: len=%d", len(res.Preview))
+	}
+
+	// Verify element count, byte size, lossless path, byte-exact 64-bit integer IDs, [0], 3 error elements, and [N-1].
+	for _, want := range []string{
+		fmt.Sprintf("[JSON array: %d elements, %d bytes", totalElems, len(rawJSON)),
+		"[0]:",
+		"9007199254740993",
+		"[40]:",
+		"9007199254740995",
+		"[95]:",
+		"9007199254740997",
+		"[150]:",
+		"9007199254740999",
+		fmt.Sprintf("[%d]:", totalElems-1),
+		"9007199254741999",
+		res.Path,
+	} {
+		if !strings.Contains(res.Preview, want) {
+			t.Fatalf("JSON array preview missing %q:\n%s", want, res.Preview)
+		}
+	}
+	// 4th error element [200] must NOT be included (capped at 3 error elements).
+	if strings.Contains(res.Preview, "fourth error should be capped at 3") {
+		t.Fatalf("JSON array preview exceeded 3 extracted error elements:\n%s", res.Preview)
+	}
+	// Benign "error":null row [1] must NOT be mistaken for an error element.
+	if strings.Contains(res.Preview, "[1]:") {
+		t.Fatalf("benign error:null row [1] falsely extracted as error:\n%s", res.Preview)
+	}
+
+	// 2. Huge element capping: element [0] and [N-1] each >15KB must be capped cleanly within 6KB total.
+	hugeArr := fmt.Sprintf(`[{"id":9007199254740993,"blob":"%s"},{"id":2,"error":"bad","blob":"%s"},{"id":9007199254741005,"blob":"%s"}]`,
+		strings.Repeat("🚀x", 5000),
+		strings.Repeat("e", 5000),
+		strings.Repeat("z", 5000),
+	)
+	hugeRes, ok := maybeSpillOutput(core.WithToolCallID(context.Background(), "call_json_huge_1"), brainDir, hugeArr)
+	if !ok {
+		t.Fatal("expected huge JSON array spill to succeed")
+	}
+	if len(hugeRes.Preview) > arrivalSpillMaxPreviewBytes || !utf8.ValidString(hugeRes.Preview) {
+		t.Fatalf("huge JSON preview invalid: len=%d utf8=%v", len(hugeRes.Preview), utf8.ValidString(hugeRes.Preview))
+	}
+	for _, want := range []string{"[JSON array: 3 elements", "9007199254740993", "9007199254741005", "[element truncated", hugeRes.Path} {
+		if !strings.Contains(hugeRes.Preview, want) {
+			t.Fatalf("huge JSON preview missing %q:\n%s", want, hugeRes.Preview)
+		}
+	}
+
+	// 3. Malformed JSON starting with '[' gracefully falls back to head/middle/tail diagnostic preview.
+	var broken strings.Builder
+	broken.WriteString("[\n")
+	for i := 1; i <= 400; i++ {
+		if i == 200 {
+			broken.WriteString("  ERROR: invalid trailing token here\n")
+		} else {
+			fmt.Fprintf(&broken, "  {\"row\": %d, \"pad\": \"%s\"},\n", i, strings.Repeat("k", 48))
+		}
+	}
+	broken.WriteString("]\n") // trailing comma -> invalid JSON
+	brokenStr := broken.String()
+	brokenPreview, _, _ := buildArrivalSpillPreview(brokenStr, "/brain/s/tool-broken.log")
+	if strings.Contains(brokenPreview, "[JSON array:") {
+		t.Fatalf("malformed JSON array must fall back to line preview, got:\n%s", brokenPreview)
+	}
+	if !strings.Contains(brokenPreview, "ERROR: invalid trailing token here") || !strings.Contains(brokenPreview, "/brain/s/tool-broken.log") {
+		t.Fatalf("malformed JSON fallback preview missing diagnostic error or footer:\n%s", brokenPreview)
+	}
+}

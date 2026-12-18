@@ -97,6 +97,23 @@ type workerSnapshot struct {
 	seenPathRules     []string
 	knownReadFiles    []string
 	knownWrittenFiles []string
+	readLedger        []tools.ReadLedgerEntry
+	cacheBaseline     core.CacheBaseline
+}
+
+func cloneReadLedgerEntries(in []tools.ReadLedgerEntry) []tools.ReadLedgerEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]tools.ReadLedgerEntry, len(in))
+	for i, e := range in {
+		out[i] = tools.ReadLedgerEntry{
+			Path:   e.Path,
+			SHA256: e.SHA256,
+			Ranges: append([]tools.LineRange(nil), e.Ranges...),
+		}
+	}
+	return out
 }
 
 // workerEnv are the actor services the worker may call. All are
@@ -161,6 +178,8 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		seenPathRules:     append([]string(nil), act.seenPathRules...),
 		knownReadFiles:    append([]string(nil), act.knownReadFiles...),
 		knownWrittenFiles: append([]string(nil), act.knownWrittenFiles...),
+		readLedger:        cloneReadLedgerEntries(act.readLedger),
+		cacheBaseline:     act.cacheBaseline,
 	}
 	rootDir := ""
 	if act.store != nil {
@@ -248,6 +267,12 @@ func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
 			}
 			if w.fileTracker != nil {
 				msg.knownReadFiles, msg.knownWrittenFiles = w.fileTracker.Snapshot()
+				msg.hasReadLedger = true
+				msg.readLedger = w.fileTracker.SnapshotReadLedger()
+			}
+			if w.agent != nil {
+				msg.hasCacheBaseline = true
+				msg.cacheBaseline = w.agent.CacheBaseline()
 			}
 		}
 		select {
@@ -296,10 +321,14 @@ type turnBridge struct {
 	// skillEff is the resolved skill policy for this turn (base mode,
 	// approval mode, tool permissions, ordered skill bodies). skillUses
 	// records use_skill calls to fold/activate at turn end.
-	skillMu    sync.Mutex
-	skillEff   skills.Effective
-	skillEpoch SkillEpochState
-	skillUses  []skillUseRecord
+	skillMu         sync.Mutex
+	skillEff        skills.Effective
+	skillEpoch      SkillEpochState
+	skillUses       []skillUseRecord
+	skillPolicyInit bool
+	lastSkillFP     string
+	lastSkillMode   string
+	lastSkillOrder  []string
 	// skillsSent names the skills whose body a use_skill result of THIS
 	// worker already returned (the actor's InContext echo only arrives at
 	// the next refresh, so two calls in one response would otherwise both
@@ -671,6 +700,18 @@ func (w *turnBridge) run() error {
 	}
 	w.agent.SeedCost(w.snap.usage)
 	w.agent.SeedCompactionState(w.snap.compaction)
+	w.agent.SeedCacheBaseline(w.snap.cacheBaseline)
+	if len(w.skillEpoch.Entries) > 0 {
+		w.skillMu.Lock()
+		curFP := SnapshotEffectiveSkills(w.skillEff).Fingerprint
+		prevFP := w.skillEpoch.Entries[len(w.skillEpoch.Entries)-1].Fingerprint
+		w.skillMu.Unlock()
+		if curFP != prevFP {
+			w.agent.NotePrefixShift()
+		}
+	}
+	w.agent.OnReadLedgerReset = ft.ResetReadLedger
+	w.agent.OnCacheMissAnomaly = w.onCacheMissAnomaly
 	w.agent.BeforeToolExecute = w.approveTool
 	// Ephemeral <skill> prefix: anchored once per compaction epoch via
 	// SkillEpochState on Turn 1 / post-compaction so earlier turns stay
@@ -1019,6 +1060,9 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		w.client = w.wrapClient(provider.NewGatewayAnthropic(w.cfg.APIKey, apiBase, requestModel))
 	}
 	w.agent.Client, w.agent.Model, w.agent.Reasoning = w.client, curInfo.ID, rf.options.Effort
+	if modelChanged && w.agent != nil {
+		w.agent.NotePrefixShift()
+	}
 	w.agent.MaxTokens = maxOutputTokens(curInfo)
 	var liveCfg *DaemonConfig
 	if w.env.cfg != nil {
@@ -1546,7 +1590,7 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 	if w.ctx.Err() != nil {
 		return false, "Turn cancelled", nil
 	}
-	canonArgs, canonErr := canonicalizeToolArgs(call.Arguments)
+	canonArgs, canonErr := canonicalizeToolArgsForTool(call.Name, call.Arguments)
 	if canonErr != nil {
 		return false, fmt.Sprintf("invalid tool arguments: %v", canonErr), nil
 	}
@@ -1718,6 +1762,7 @@ func seedFileTrackerFromSession(ft *tools.FileTracker, cwd string, snap workerSn
 			ft.MarkRead(abs)
 		}
 	}
+	ft.SeedReadLedger(snap.readLedger)
 }
 
 func (w *turnBridge) matchPathRulesForAbsPath(absPath string) string {
@@ -1778,7 +1823,7 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 	if skills.IsMCPTool(tool) {
 		return false, fmt.Sprintf("MCP tool %q is not available in explore subagent", tool)
 	}
-	canonArgs, err := canonicalizeToolArgs(args)
+	canonArgs, err := canonicalizeToolArgsForTool(tool, args)
 	if err != nil {
 		return false, fmt.Sprintf("explore sub-tool %q arguments rejected: %v", tool, err)
 	}
@@ -2178,6 +2223,20 @@ func (w *turnBridge) onMessageAppended(m provider.Message) {
 		m.TurnIndex = w.snap.turnIndex
 	}
 	w.sendInbox(walAppendMsg{ev: walMsgEvent(m), liveReset: m.Role == provider.RoleAssistant})
+}
+
+func (w *turnBridge) onCacheMissAnomaly(ev core.CacheMissAnomaly) {
+	trace("cache_miss_anomaly", map[string]any{
+		"sessionId":       w.env.actorID,
+		"step":            ev.Step,
+		"expectedMin":     ev.ExpectedMin,
+		"actualCacheRead": ev.ActualCacheRead,
+		"cacheWrite":      ev.CacheWrite,
+		"inputTokens":     ev.InputTokens,
+		"elapsedMs":       ev.ElapsedMs,
+	})
+	fmt.Printf("[WARN] cache_miss_anomaly session=%s step=%d expectedMin=%d actualCacheRead=%d cacheWrite=%d inputTokens=%d elapsedMs=%d\n",
+		w.env.actorID, ev.Step, ev.ExpectedMin, ev.ActualCacheRead, ev.CacheWrite, ev.InputTokens, ev.ElapsedMs)
 }
 
 func (w *turnBridge) onCompactionState(state *core.CompactionState) {

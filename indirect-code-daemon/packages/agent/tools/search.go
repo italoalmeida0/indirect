@@ -93,7 +93,7 @@ func (t *SearchTool) ToolTargetPaths(raw json.RawMessage) []string {
 	var a struct {
 		Path string `json:"path"`
 	}
-	_ = unmarshalArgs(raw, &a)
+	_ = unmarshalToolArgsNoRequired(t.Name(), raw, &a)
 	scope := strings.TrimSpace(a.Path)
 	if scope == "" {
 		scope = "."
@@ -106,12 +106,12 @@ func (t *SearchTool) ToolTargetPaths(raw json.RawMessage) []string {
 
 func (t *SearchTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a SearchArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
+	if err := unmarshalToolArgs(t.Name(), t.Schema(), raw, &a); err != nil {
 		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
 	}
 	pattern := a.Pattern
 	if pattern == "" {
-		return core.ToolResult{}, fmt.Errorf("search: `pattern` is required")
+		return core.ToolResult{}, requiredFieldErr("search: `pattern` is required", t.Schema())
 	}
 	maxResults := a.MaxResults
 	if maxResults <= 0 {

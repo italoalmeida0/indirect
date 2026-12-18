@@ -59,11 +59,11 @@ func (t *BashTool) ToolConcurrencyClass(json.RawMessage) string { return "exclus
 
 func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a bashArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
+	if err := unmarshalToolArgs(t.Name(), t.Schema(), raw, &a); err != nil {
 		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
 	}
 	if strings.TrimSpace(a.Command) == "" {
-		return core.ToolResult{}, fmt.Errorf("command is required")
+		return core.ToolResult{}, requiredFieldErr("command is required", t.Schema())
 	}
 	summary := normalizeTaskSummary(a.Summary)
 	if summary == "" {
@@ -446,8 +446,9 @@ func finishBashCommand(a bashArgs, cwd string, start time.Time, output *outputAc
 
 	// Tail-truncated content. The model never sees file paths (V2: the
 	// runner/session own the bytes) — truncation is reported as envelope
-	// attrs (page/next/truncated), never as body prose.
-	outputText := snapshot.content
+	// attrs (page/next/truncated), never as body prose. Collapse carriage-return
+	// progress bars ONLY on the model-facing inline text (raw logs stay lossless).
+	outputText := CollapseCarriageReturns(snapshot.content)
 	var attrs []core.Attr
 	if outputText == "" {
 		// Empty output is metadata, never body prose: a command that printed

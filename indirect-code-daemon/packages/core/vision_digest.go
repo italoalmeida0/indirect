@@ -605,6 +605,7 @@ func (a *Agent) prepareWireImagesWithProgress(ctx context.Context, sink func(str
 		cur.EvictedImages[occ.occKey] = true
 	}
 	a.setCompactionStateLocked(cur)
+	a.notePrefixShiftLocked()
 	a.rev++
 	onState := a.OnCompactionState
 	snapState := cur.Clone()
@@ -709,6 +710,9 @@ func (a *Agent) shedWireImagesReactiveWithProgress(
 	var snapState *CompactionState
 	if changed {
 		a.setCompactionStateLocked(cur)
+		if len(toEvict) > 0 {
+			a.notePrefixShiftLocked()
+		}
 		a.rev++
 		onState = a.OnCompactionState
 		snapState = cur.Clone()

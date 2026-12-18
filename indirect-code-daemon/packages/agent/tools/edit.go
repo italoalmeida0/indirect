@@ -92,12 +92,21 @@ func (t *EditTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	return t.executeInternal(ctx, raw, false, progress)
 }
 
-// prepareEditArguments normalizes the raw arguments: some models send
-// edits as a JSON string instead of an array, or a single edit object. All
-// shapes are normalized into the canonical {path, edits[]} form.
+// prepareEditArguments normalizes the raw arguments: applies collision-checked
+// cross-harness aliases (top-level and inside edits[]), and tolerates edits as
+// a JSON string or a single edit object. All shapes are normalized into the
+// canonical {path, edits[]} form.
 func prepareEditArguments(raw json.RawMessage) (editArgs, error) {
+	canon, err := CanonicalizeToolArgsForTool("edit", raw)
+	if err != nil {
+		return editArgs{}, fmt.Errorf("invalid args: %w", err)
+	}
+	trimmed := bytes.TrimSpace(canon)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return editArgs{}, nil
+	}
 	var generic map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &generic); err != nil {
+	if err := json.Unmarshal(trimmed, &generic); err != nil {
 		return editArgs{}, fmt.Errorf("invalid args: %w", err)
 	}
 
@@ -139,16 +148,23 @@ func prepareEditArguments(raw json.RawMessage) (editArgs, error) {
 }
 
 func (t *EditTool) executeInternal(ctx context.Context, raw json.RawMessage, isPreview bool, progress func(string)) (core.ToolResult, error) {
-	a, err := prepareEditArguments(raw)
+	canon, err := CanonicalizeToolArgsForTool(t.Name(), raw)
+	if err != nil {
+		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
+	}
+	if err := core.ValidateRequiredToolArgs(t.Name(), canon, t.Schema()); err != nil {
+		return core.ToolResult{}, err
+	}
+	a, err := prepareEditArguments(canon)
 	if err != nil {
 		return core.ToolResult{}, err
 	}
 	if a.Path == "" {
-		return core.ToolResult{}, fmt.Errorf("path is required")
+		return core.ToolResult{}, requiredFieldErr("path is required", t.Schema())
 	}
 	if len(a.Edits) == 0 {
 		// Empty edits are invalid.
-		return core.ToolResult{}, fmt.Errorf("Edit tool input is invalid. edits must contain at least one replacement.")
+		return core.ToolResult{}, requiredFieldErr("Edit tool input is invalid. edits must contain at least one replacement.", t.Schema())
 	}
 
 	path := a.Path

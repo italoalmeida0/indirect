@@ -96,7 +96,7 @@ func (t *ExecScriptTool) Schema() json.RawMessage { return json.RawMessage(execS
 
 func (t *ExecScriptTool) ToolConcurrencyClass(raw json.RawMessage) string {
 	var a ExecScriptArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
+	if err := unmarshalToolArgsNoRequired(t.Name(), raw, &a); err != nil {
 		return "exclusive"
 	}
 	if t.shouldRoutePTC(a) {
@@ -107,7 +107,7 @@ func (t *ExecScriptTool) ToolConcurrencyClass(raw json.RawMessage) string {
 
 func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a ExecScriptArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
+	if err := unmarshalToolArgs(t.Name(), t.Schema(), raw, &a); err != nil {
 		return core.ToolResult{}, err
 	}
 	if leg := strings.ToLower(strings.TrimSpace(a.LegacyLang)); leg == "python" || leg == "python3" {
@@ -115,10 +115,7 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	}
 	code := strings.TrimSpace(a.Code)
 	if code == "" {
-		if strings.TrimSpace(a.Script) != "" {
-			return core.ToolResult{}, fmt.Errorf("run_code: `code` is required (legacy `script` parameter %q is not supported; pass JavaScript in `code`)", a.Script)
-		}
-		return core.ToolResult{}, fmt.Errorf("run_code: `code` is required")
+		return core.ToolResult{}, requiredFieldErr("run_code: `code` is required", t.Schema())
 	}
 	if t.ReadOnlyMode {
 		if a.Background {
@@ -462,8 +459,9 @@ func finishExecScriptCommand(runErr error, ctxErr error, stdout bytes.Buffer, st
 	// stdout and stderr are merged at the stream level, exactly like bash:
 	// the body is ONLY the program's own bytes. No "[stderr]" marker — a
 	// script that prints that literal string would be indistinguishable from
-	// a system label.
-	text := strings.TrimSuffix(stdout.String(), "\n")
+	// a system label. Collapse carriage-return progress bars ONLY on the
+	// model-facing inline output (raw logs on disk stay lossless).
+	text := strings.TrimSuffix(CollapseCarriageReturns(stdout.String()), "\n")
 	truncation := truncateTail(text, defaultMaxLines, defaultMaxBytes)
 	outputText := truncation.content
 	wasTruncated := truncation.truncated || dropped > 0

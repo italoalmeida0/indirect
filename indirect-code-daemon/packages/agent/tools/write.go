@@ -61,7 +61,7 @@ func (t *WriteTool) ToolTargetPaths(raw json.RawMessage) []string {
 	var a struct {
 		Path string `json:"path"`
 	}
-	if err := unmarshalArgs(raw, &a); err != nil || strings.TrimSpace(a.Path) == "" {
+	if err := unmarshalToolArgsNoRequired(t.Name(), raw, &a); err != nil || strings.TrimSpace(a.Path) == "" {
 		return nil
 	}
 	if p := canonicalTargetPath(t.CWD, a.Path); p != "" {
@@ -89,11 +89,11 @@ func (t *WriteTool) Execute(ctx context.Context, raw json.RawMessage, progress f
 		return core.ToolResult{}, err
 	}
 	var a writeArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
+	if err := unmarshalToolArgs(t.Name(), t.Schema(), raw, &a); err != nil {
 		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
 	}
 	if a.Path == "" {
-		return core.ToolResult{}, fmt.Errorf("path is required")
+		return core.ToolResult{}, requiredFieldErr("path is required", t.Schema())
 	}
 	path := resolvePath(t.CWD, a.Path)
 	if err := t.Sandbox.CheckWritePath(path); err != nil {

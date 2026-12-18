@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"reflect"
 	"strconv"
 	"strings"
+
+	"indirect/indirect-code-daemon/packages/core"
 )
 
 // CanonicalizeToolArgs decodes a top-level JSON object, folds its top-level keys
@@ -17,54 +18,23 @@ import (
 // same key set. Empty, whitespace-only, and literal "null" inputs are returned
 // unchanged without error.
 func CanonicalizeToolArgs(raw json.RawMessage) (json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return trimmed, nil
+	return core.CanonicalizeToolArgs(raw)
+}
+
+// CanonicalizeToolArgsForTool folds top-level JSON object keys to lowercase,
+// applies safe per-tool cross-harness aliases (including nested edit items in
+// edits[]), and rejects duplicate, case-colliding, or alias-colliding keys so
+// security policy and tool execution always inspect identical canonical JSON.
+func CanonicalizeToolArgsForTool(toolName string, raw json.RawMessage) (json.RawMessage, error) {
+	canon, _, err := core.CanonicalizeToolArgsForTool(toolName, raw)
+	return canon, err
+}
+
+func requiredFieldErr(msg string, schema json.RawMessage) error {
+	if hint := core.FormatToolSchemaHint(schema); hint != "" {
+		return fmt.Errorf("%s. %s", strings.TrimSuffix(msg, "."), hint)
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON tool args: %w", err)
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok || delim != '{' {
-		return nil, fmt.Errorf("tool args must be a JSON object")
-	}
-	out := make(map[string]json.RawMessage)
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return nil, fmt.Errorf("invalid JSON tool args key: %w", err)
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return nil, fmt.Errorf("tool args key must be a string")
-		}
-		var val json.RawMessage
-		if err := dec.Decode(&val); err != nil {
-			return nil, fmt.Errorf("invalid JSON tool args value for %q: %w", key, err)
-		}
-		lower := strings.ToLower(key)
-		if _, exists := out[lower]; exists {
-			return nil, fmt.Errorf("duplicate or case-colliding tool argument key %q", key)
-		}
-		out[lower] = val
-	}
-	endTok, err := dec.Token()
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON tool args: %w", err)
-	}
-	if d, ok := endTok.(json.Delim); !ok || d != '}' {
-		return nil, fmt.Errorf("unexpected JSON token in tool args")
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, fmt.Errorf("trailing data in JSON tool args")
-	}
-	canon, err := json.Marshal(out)
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage(canon), nil
+	return fmt.Errorf("%s", msg)
 }
 
 // unmarshalArgs decodes tool arguments tolerantly.
@@ -94,12 +64,42 @@ func CanonicalizeToolArgs(raw json.RawMessage) (json.RawMessage, error) {
 // as slices are normalized: a lone value is wrapped into a one-element
 // array and a string holding a JSON array is parsed.
 func unmarshalArgs(raw json.RawMessage, target any) error {
+	return unmarshalToolArgsInternal("", nil, raw, target, false)
+}
+
+func unmarshalToolArgs(toolName string, schema json.RawMessage, raw json.RawMessage, target any) error {
+	return unmarshalToolArgsInternal(toolName, schema, raw, target, true)
+}
+
+func unmarshalToolArgsNoRequired(toolName string, raw json.RawMessage, target any) error {
+	return unmarshalToolArgsInternal(toolName, nil, raw, target, false)
+}
+
+func unmarshalToolArgsInternal(toolName string, schema json.RawMessage, raw json.RawMessage, target any, checkRequired bool) error {
 	if len(bytes.TrimSpace(raw)) == 0 {
+		if checkRequired && len(schema) > 0 {
+			if err := core.ValidateRequiredToolArgs(toolName, json.RawMessage("{}"), schema); err != nil {
+				return err
+			}
+		}
 		return fmt.Errorf("empty args")
 	}
-	canon, err := CanonicalizeToolArgs(raw)
+	var (
+		canon json.RawMessage
+		err   error
+	)
+	if toolName != "" {
+		canon, err = CanonicalizeToolArgsForTool(toolName, raw)
+	} else {
+		canon, err = CanonicalizeToolArgs(raw)
+	}
 	if err != nil {
 		return err
+	}
+	if checkRequired && len(schema) > 0 {
+		if err := core.ValidateRequiredToolArgs(toolName, canon, schema); err != nil {
+			return err
+		}
 	}
 	numericFields := numericFieldSet(target)
 	sliceFields := sliceFieldSet(target)

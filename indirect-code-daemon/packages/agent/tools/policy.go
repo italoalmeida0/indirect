@@ -301,7 +301,7 @@ func canonicalPolicyToolName(name string) string {
 
 func isPolicyReadOnlyPTC(rawArgs json.RawMessage) bool {
 	var a ExecScriptArgs
-	if err := unmarshalArgs(rawArgs, &a); err != nil {
+	if err := unmarshalToolArgsNoRequired("run_code", rawArgs, &a); err != nil {
 		return false
 	}
 	if strings.TrimSpace(a.Code) == "" || a.Background || a.Stdin != "" || len(a.Env) > 0 || len(a.Args) > 0 {
@@ -1624,7 +1624,7 @@ func EvaluateToolCallWithRoots(
 		}
 	}
 
-	canonArgs, canonErr := CanonicalizeToolArgs(rawArgs)
+	canonArgs, canonErr := CanonicalizeToolArgsForTool(canonicalTool, rawArgs)
 	if canonErr != nil {
 		return PolicyEvaluation{
 			Verdict: VerdictDeny,
@@ -1684,7 +1684,7 @@ func EvaluateToolCallWithRoots(
 		}
 
 	case "read", "glob", "search", "inspect":
-		p := strArg("path", "dir", "directory", "file")
+		p := strArg("path")
 		resolved := workspace
 		if p != "" {
 			resolved = resolvePathForPolicy(workspace, p)
@@ -1695,7 +1695,7 @@ func EvaluateToolCallWithRoots(
 		return evaluateInspectImagesCall(argMap, toolRuleEff, toolRuleMatch, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 
 	case "write", "edit":
-		p := strArg("path", "file", "file_path")
+		p := strArg("path")
 		if p == "" {
 			if toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
 				return PolicyEvaluation{Verdict: VerdictAllow}
@@ -1710,7 +1710,7 @@ func EvaluateToolCallWithRoots(
 		return evaluateFetchURLCheck(rawURL, accessMode, workspace, rules)
 
 	case "bash":
-		cmd := strArg("command", "cmd")
+		cmd := strArg("command")
 		return EvaluateShellCommandWithRoots(cmd, workspace, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 
 	case "run_code":

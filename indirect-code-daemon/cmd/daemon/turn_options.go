@@ -870,7 +870,22 @@ func skillPolicyTool(tool string) string {
 // canonicalizeToolArgs delegates to tools.CanonicalizeToolArgs and normalizes
 // empty or null payloads to "{}" so callers can safely decode into a map.
 func canonicalizeToolArgs(raw json.RawMessage) (json.RawMessage, error) {
-	canon, err := tools.CanonicalizeToolArgs(raw)
+	return canonicalizeToolArgsForTool("", raw)
+}
+
+// canonicalizeToolArgsForTool delegates to tools.CanonicalizeToolArgsForTool
+// (folding top-level keys, normalizing safe per-tool aliases, and rejecting
+// collisions) and normalizes empty or null payloads to "{}".
+func canonicalizeToolArgsForTool(tool string, raw json.RawMessage) (json.RawMessage, error) {
+	var (
+		canon json.RawMessage
+		err   error
+	)
+	if strings.TrimSpace(tool) != "" {
+		canon, err = tools.CanonicalizeToolArgsForTool(tool, raw)
+	} else {
+		canon, err = tools.CanonicalizeToolArgs(raw)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -891,7 +906,7 @@ func skillsArgRestriction(eff skills.Effective, tool string, args json.RawMessag
 	if eff.ToolDecision(policyTool) == skills.PolicyDeny {
 		return "" // the tool-level denial speaks for itself
 	}
-	canon, err := canonicalizeToolArgs(args)
+	canon, err := canonicalizeToolArgsForTool(policyTool, args)
 	if err != nil {
 		return tool + " arguments rejected: " + err.Error()
 	}
@@ -923,7 +938,7 @@ func skillsApproval(eff skills.Effective, tool string, args json.RawMessage) ski
 	if p == skills.PolicyDeny {
 		return skills.PolicyDeny
 	}
-	canon, err := canonicalizeToolArgs(args)
+	canon, err := canonicalizeToolArgsForTool(tool, args)
 	if err != nil {
 		return skills.PolicyDeny
 	}

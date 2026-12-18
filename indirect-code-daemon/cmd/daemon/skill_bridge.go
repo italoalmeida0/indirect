@@ -289,10 +289,36 @@ func (w *turnBridge) resolveSkillPolicy() error {
 	if err != nil {
 		return err
 	}
+	curFP := SnapshotEffectiveSkills(eff).Fingerprint
 	w.skillMu.Lock()
+	shifted := false
+	if w.skillPolicyInit {
+		if curFP != w.lastSkillFP || eff.Mode != w.lastSkillMode || !stringSlicesEqual(eff.Order, w.lastSkillOrder) {
+			shifted = true
+		}
+	}
+	w.skillPolicyInit = true
+	w.lastSkillFP = curFP
+	w.lastSkillMode = eff.Mode
+	w.lastSkillOrder = append([]string(nil), eff.Order...)
 	w.skillEff = eff
 	w.skillMu.Unlock()
+	if shifted && w.agent != nil {
+		w.agent.NotePrefixShift()
+	}
 	return nil
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // effectiveRegistry combines the base mode allowlist with the resolved

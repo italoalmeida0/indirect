@@ -104,8 +104,23 @@ func RepairToolCall(name string, rawArgs json.RawMessage, reg Registry) (ToolCal
 		return res, nil
 	}
 
-	// 5. Schema-guided unwrapping of double-encoded JSON strings (array/object)
-	// and "true"/"false" boolean coercion.
+	// 5. Collision-checked cross-harness argument alias normalization (strictly
+	// upstream of policy evaluation, approval, and tool execution) followed by
+	// schema-guided unwrapping of double-encoded JSON strings (array/object) and
+	// "true"/"false" boolean coercion.
+	if HasToolArgAliases(res.Name) {
+		canon, aliasRepairs, cerr := CanonicalizeToolArgsForTool(res.Name, working)
+		if cerr != nil {
+			return res, cerr
+		}
+		if len(canon) > 0 {
+			working = canon
+		}
+		if len(aliasRepairs) > 0 {
+			res.Repairs = append(res.Repairs, aliasRepairs...)
+		}
+	}
+
 	var schemaRaw json.RawMessage
 	if reg != nil {
 		if t, err := reg.Get(res.Name); err == nil && t != nil {
@@ -117,6 +132,18 @@ func RepairToolCall(name string, rawArgs json.RawMessage, reg Registry) (ToolCal
 		if len(schemaRepairs) > 0 {
 			working = coerced
 			res.Repairs = append(res.Repairs, schemaRepairs...)
+			if HasToolArgAliases(res.Name) {
+				canon, aliasRepairs, cerr := CanonicalizeToolArgsForTool(res.Name, working)
+				if cerr != nil {
+					return res, cerr
+				}
+				if len(canon) > 0 {
+					working = canon
+				}
+				if len(aliasRepairs) > 0 {
+					res.Repairs = append(res.Repairs, aliasRepairs...)
+				}
+			}
 		}
 	}
 

@@ -100,6 +100,9 @@ func TestReadToolRejectsOver50MBImagePreReadAndEmitsSharedWireContract(t *testin
 		t.Fatalf("unexpected Details map: %+v", det)
 	}
 
+	if tb, ok := res.Content[0].(provider.TextBlock); !ok || !strings.HasPrefix(tb.Text, "Image dashboard-4k.png [image/jpeg]") {
+		t.Fatalf("expected Image path+MIME TextBlock, got %#v", res.Content[0])
+	}
 	var gotImg *provider.ImageBlock
 	for _, c := range res.Content {
 		if ib, ok := c.(provider.ImageBlock); ok {
@@ -530,6 +533,9 @@ func TestReadToolImageRegionCropAndPDFPageZoom(t *testing.T) {
 		t.Fatalf("missing crop_rect in details: %+v", cropDet)
 	}
 	tb := cropRes.Content[0].(provider.TextBlock)
+	if !strings.HasPrefix(tb.Text, "Image split.png [image/jpeg]\n") {
+		t.Fatalf("expected Image path+MIME prefix on crop text, got: %s", tb.Text)
+	}
 	if !strings.Contains(tb.Text, "Cropped region (0.50,0.00)-(1.00,1.00) = 200x200 px at (200,0) of original 400x200; displayed at 200x200") {
 		t.Fatalf("unexpected crop hint text: %s", tb.Text)
 	}
@@ -590,6 +596,10 @@ func TestReadToolImageRegionCropAndPDFPageZoom(t *testing.T) {
 	}
 	if blob, _ := pdfDet["blob_sha256"].(string); len(blob) != 64 {
 		t.Fatalf("expected 64-char blob_sha256 on PDF render, got %q", blob)
+	}
+	pdfTB, ok := pdfRes.Content[0].(provider.TextBlock)
+	if !ok || !strings.HasPrefix(pdfTB.Text, "Image blueprint.pdf [image/png]\n[PDF page 3/5 region ") {
+		t.Fatalf("expected Image path+MIME + PDF hint text, got: %#v", pdfRes.Content[0])
 	}
 	pdfIB := pdfRes.Content[1].(provider.ImageBlock)
 	if pdfIB.SourcePath != "blueprint.pdf" {

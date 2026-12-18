@@ -4,6 +4,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -134,7 +135,7 @@ func (t *ReadTool) ToolTargetPaths(raw json.RawMessage) []string {
 	var a struct {
 		Path string `json:"path"`
 	}
-	if err := unmarshalArgs(raw, &a); err != nil || strings.TrimSpace(a.Path) == "" {
+	if err := unmarshalToolArgsNoRequired(t.Name(), raw, &a); err != nil || strings.TrimSpace(a.Path) == "" {
 		return nil
 	}
 	if p := canonicalTargetPath(t.CWD, a.Path); p != "" {
@@ -145,11 +146,11 @@ func (t *ReadTool) ToolTargetPaths(raw json.RawMessage) []string {
 
 func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a readArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
+	if err := unmarshalToolArgs(t.Name(), t.Schema(), raw, &a); err != nil {
 		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
 	}
 	if a.Path == "" {
-		return core.ToolResult{}, fmt.Errorf("path is required")
+		return core.ToolResult{}, requiredFieldErr("path is required", t.Schema())
 	}
 	if a.Page < 0 {
 		return core.ToolResult{}, fmt.Errorf("page must be a 1-based positive integer")
@@ -206,7 +207,7 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 					return core.ToolResult{}, normErr
 				}
 				return core.ToolResult{Content: []provider.Content{
-					provider.TextBlock{Text: fmt.Sprintf("Read image file [%s]\n%s", mime, normErr)},
+					provider.TextBlock{Text: fmt.Sprintf("Image %s [%s]\n%s", shown, mime, normErr)},
 				}, Attrs: []core.Attr{{Key: "media", Value: mime}}}, nil
 			}
 			norm = *normPtr
@@ -214,11 +215,11 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			norm, normErr = NormalizeImage(data, mime)
 			if normErr != nil {
 				return core.ToolResult{Content: []provider.Content{
-					provider.TextBlock{Text: fmt.Sprintf("Read image file [%s]\n%s", mime, normErr)},
+					provider.TextBlock{Text: fmt.Sprintf("Image %s [%s]\n%s", shown, mime, normErr)},
 				}, Attrs: []core.Attr{{Key: "media", Value: mime}}}, nil
 			}
 		}
-		text := fmt.Sprintf("Read image file [%s]", norm.MimeType)
+		text := fmt.Sprintf("Image %s [%s]", shown, norm.MimeType)
 		if len(norm.Hints) > 0 {
 			text += "\n" + strings.Join(norm.Hints, "\n")
 		}
@@ -329,7 +330,7 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 				pdfHint = fmt.Sprintf("[PDF page %d/%d rendered at %d DPI (%dx%d).]",
 					rendered.PageNumber, rendered.PageCount, dpiRounded, norm.Width, norm.Height)
 			}
-			text := fmt.Sprintf("Read image file [%s]\n%s", norm.MimeType, pdfHint)
+			text := fmt.Sprintf("Image %s [%s]\n%s", shown, norm.MimeType, pdfHint)
 			shaPrefix := norm.SHA256
 			if len(shaPrefix) > 16 {
 				shaPrefix = shaPrefix[:16]
@@ -423,6 +424,7 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	if err != nil {
 		return core.ToolResult{}, err
 	}
+	wasConvertedBinary := false
 	if looksBinary(data) {
 		// Files the tool cannot parse natively (PDF, docx, ...) get one
 		// chance via browser-assisted conversion; otherwise the plain
@@ -433,6 +435,7 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			return core.ToolResult{}, fmt.Errorf("%s looks binary; refusing to read as text", a.Path)
 		}
 		data = []byte(converted)
+		wasConvertedBinary = true
 	}
 	// Change tracking: first sighting of this path in the turn snapshots
 	// the full content (not the offset/limit window). Scratch-space and
@@ -568,6 +571,7 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	truncation := truncateHead(selectedContent, defaultMaxLines, defaultMaxBytes)
 	var outputText string
 	var attrs []core.Attr
+	endLineDisplay := 0
 	switch {
 	case truncation.firstLineExceeds:
 		// Deliver the head of the long line instead of refusing: the model
@@ -582,7 +586,7 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			core.Attr{Key: "truncated", Value: "true"},
 		)
 	case truncation.truncated:
-		endLineDisplay := startLineDisplay + truncation.outputLines - 1
+		endLineDisplay = startLineDisplay + truncation.outputLines - 1
 		nextOffset := endLineDisplay + 1
 		outputText = truncation.content
 		attrs = append(attrs,
@@ -591,16 +595,58 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			core.Attr{Key: "truncated", Value: "true"},
 		)
 	case userLimited && startLine+userLimitedLines < totalFileLines:
-		nextOffset := startLine + userLimitedLines + 1
+		endLineDisplay = startLine + userLimitedLines
+		nextOffset := endLineDisplay + 1
 		outputText = truncation.content
 		attrs = append(attrs,
-			core.Attr{Key: "page", Value: fmt.Sprintf("%d-%d/%d", startLineDisplay, startLine+userLimitedLines, totalFileLines)},
+			core.Attr{Key: "page", Value: fmt.Sprintf("%d-%d/%d", startLineDisplay, endLineDisplay, totalFileLines)},
 			core.Attr{Key: "next", Value: fmt.Sprintf("%d", nextOffset)},
 		)
 	default:
 		outputText = truncation.content
 		if totalFileLines > 0 {
+			endLineDisplay = totalFileLines
 			attrs = append(attrs, core.Attr{Key: "page", Value: fmt.Sprintf("%d-%d/%d", startLineDisplay, totalFileLines, totalFileLines)})
+		}
+	}
+
+	// Arrival-time duplicate-read suppression (ReadLedger): text files only.
+	if t.FileTracker != nil && !shouldSkipReadLedger(ctx) && !wasConvertedBinary && totalFileLines > 0 && !truncation.firstLineExceeds && endLineDisplay >= startLineDisplay {
+		sum := sha256.Sum256(data)
+		dec := t.FileTracker.CheckAndRecordRead(path, sum, startLineDisplay, endLineDisplay)
+		if dec.Suppressed {
+			notice := fmt.Sprintf("Already read %s lines %d-%d (unchanged, sha256=%s).\nRepeat the same read call once more if you need the content re-shown.",
+				shown, startLineDisplay, endLineDisplay, dec.ShortSHA)
+			if progress != nil {
+				progress(notice)
+			}
+			contentBlocks := []provider.Content{provider.TextBlock{Text: notice}}
+			if nestedAgentsNote != "" {
+				contentBlocks = append(contentBlocks, provider.TextBlock{Text: nestedAgentsNote})
+			}
+			if pathRulesNote != "" {
+				contentBlocks = append(contentBlocks, provider.TextBlock{Text: pathRulesNote})
+			}
+			return core.ToolResult{
+				Content: contentBlocks,
+				Attrs: []core.Attr{
+					{Key: "dedup_suppressed", Value: "true"},
+					{Key: "page", Value: fmt.Sprintf("%d-%d/%d", startLineDisplay, endLineDisplay, totalFileLines)},
+					{Key: "sha256", Value: dec.ShortSHA},
+				},
+				Details: map[string]any{
+					"display":          notice,
+					"path":             path,
+					"start_line":       startLineDisplay,
+					"end_line":         endLineDisplay,
+					"total_lines":      totalFileLines,
+					"dedup_suppressed": true,
+					"sha256":           dec.ShortSHA,
+				},
+			}, nil
+		}
+		if dec.ChangedOnDisk {
+			outputText = "[Note: file changed on disk since last read]\n" + outputText
 		}
 	}
 

@@ -671,8 +671,10 @@ func (a *Agent) commitCompactionState(
 
 	a.mu.Lock()
 	a.setCompactionStateLocked(workingState)
+	a.notePrefixShiftLocked()
 	a.rev++
 	onState := a.OnCompactionState
+	onReadLedgerReset := a.OnReadLedgerReset
 	var (
 		cum     provider.Usage
 		onUsage func(provider.Usage)
@@ -689,6 +691,9 @@ func (a *Agent) commitCompactionState(
 
 	if onState != nil {
 		onState(a.CompactionChain())
+	}
+	if onReadLedgerReset != nil {
+		onReadLedgerReset()
 	}
 
 	return workingState.PreviousSummary
@@ -2329,6 +2334,7 @@ func (a *Agent) MaybeCommitStage1Dedup(force bool) (int, int) {
 	var onState func(*CompactionState)
 	if added > 0 {
 		a.setCompactionStateLocked(cur)
+		a.notePrefixShiftLocked()
 		a.rev++
 		onState = a.OnCompactionState
 	}

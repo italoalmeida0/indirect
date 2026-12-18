@@ -353,6 +353,27 @@ type Agent struct {
 	// the transcript log itself is append-only and unchanged.
 	OnCompactionState func(state *CompactionState)
 
+	// OnReadLedgerReset, if set, fires after compaction commits or when
+	// ViewLatch.PrunedBefore / cold-cache pruning clears older context so
+	// hosts can reset FileTracker ReadLedger covered ranges without losing
+	// unread-overwrite-guard tracking. Runs outside a.mu.
+	OnReadLedgerReset func()
+
+	// OnCacheMissAnomaly, if set, fires with a structured diagnostic event
+	// when a step completes inside CacheMissTTLWindow with an unexplained
+	// prompt-cache read drop (no intentional prefix shift). Runs outside a.mu
+	// and never injects model prompt noise.
+	OnCacheMissAnomaly func(CacheMissAnomaly)
+
+	// LastRequestAt records the timestamp when the most recent provider
+	// request started. Used by MaybeFlushColdCacheViewLatch to opportunistically
+	// advance ViewLatch once the prompt cache is already cold (> 5 minutes).
+	LastRequestAt time.Time
+
+	// Now, when set, overrides wall-clock time for prompt-cache TTL monitoring
+	// and cold-cache ViewLatch checks (defaults to time.Now).
+	Now func() time.Time
+
 	// AutoCompact, if set, runs before EVERY model request of the
 	// agent loop — including mid-loop between tool batches — so a
 	// long run compacts proactively instead of burning a failed
@@ -412,6 +433,12 @@ type Agent struct {
 	lastReportedCompactCount int
 	underestimateFactor      float64
 	lastPostCompactTokens    int
+
+	// Runtime prompt-cache miss detector state (guarded by mu).
+	lastCacheReqAt        time.Time
+	lastCachePromptTokens int
+	lastCacheModel        string
+	cachePrefixEpoch      uint64
 
 	// Speculative background FoldBlock preparation state (guarded by specMu).
 	specMu       sync.Mutex
@@ -527,6 +554,7 @@ func (a *Agent) SetMessages(msgs []provider.Message) {
 	a.CancelSpeculativeFold()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	prevLen := len(a.messages)
 	a.messages = append(a.messages[:0], msgs...)
 	if len(msgs) == 0 {
 		a.resetStartLocked()
@@ -535,6 +563,9 @@ func (a *Agent) SetMessages(msgs []provider.Message) {
 		a.lastReportedCompactCount = 0
 		a.underestimateFactor = 0
 		a.lastPostCompactTokens = 0
+		a.notePrefixShiftLocked()
+	} else if len(msgs) < prevLen {
+		a.notePrefixShiftLocked()
 	}
 	a.rev++
 }
@@ -774,6 +805,11 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// Cold-cache opportunistic ViewLatch flush: when the prompt cache is
+		// already cold (> 5m since LastRequestAt), advance ViewLatch and commit
+		// pending Stage-1 superseded reads with a 4 KiB threshold before
+		// AutoCompact measures context tokens.
+		a.MaybeFlushColdCacheViewLatch()
 		// Stage-1 model-free pruning & dedup (cache-aware): batch-commits
 		// superseded read rewrites ONLY once recoverable bytes cross 64 KiB.
 		a.MaybeCommitStage1Dedup(false)
@@ -827,7 +863,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			opaque400ShedPasses int
 		)
 		for attempt := 0; ; attempt++ {
-			stop, assistantMsg, discardedChars, thinkingTime, paraphraseWarned, err = a.oneTurnStep(ctx, sink)
+			stop, assistantMsg, discardedChars, thinkingTime, paraphraseWarned, err = a.oneTurnStep(ctx, step, sink)
 			if err == nil {
 				break
 			}
@@ -1580,11 +1616,16 @@ func (a *Agent) forceRollupActiveBlocks() bool {
 	state.Count++
 	state.SyncMirrors()
 	a.setCompactionStateLocked(state)
+	a.notePrefixShiftLocked()
 	a.rev++
 	onState := a.OnCompactionState
+	onReadLedgerReset := a.OnReadLedgerReset
 	a.mu.Unlock()
 	if onState != nil {
 		onState(a.CompactionChain())
+	}
+	if onReadLedgerReset != nil {
+		onReadLedgerReset()
 	}
 	return true
 }
@@ -1606,11 +1647,16 @@ func (a *Agent) latchOverflowTail(protectTokens int) bool {
 	}
 	state.PrunedBefore = wm
 	a.setCompactionStateLocked(state)
+	a.notePrefixShiftLocked()
 	a.rev++
 	onState := a.OnCompactionState
+	onReadLedgerReset := a.OnReadLedgerReset
 	a.mu.Unlock()
 	if onState != nil {
 		onState(a.CompactionChain())
+	}
+	if onReadLedgerReset != nil {
+		onReadLedgerReset()
 	}
 	return true
 }
@@ -1631,13 +1677,13 @@ func (a *Agent) BuildContextLocked() []provider.Message {
 // oneTurn calls the LLM once, forwards events, returns the stop reason
 // and the assembled assistant message (already appended to the transcript).
 func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, error) {
-	stop, msg, discarded, _, _, err := a.oneTurnStep(ctx, sink)
+	stop, msg, discarded, _, _, err := a.oneTurnStep(ctx, 1, sink)
 	return stop, msg, discarded, err
 }
 
 // oneTurnStep executes a single provider request and also returns the measured
 // thinking duration and whether a moderate paraphrase reasoning warning fired.
-func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, time.Duration, bool, error) {
+func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, time.Duration, bool, error) {
 	if a.BeforeRequest != nil {
 		if err := a.BeforeRequest(ctx); err != nil {
 			return provider.StopError, provider.Message{}, 0, 0, false, err
@@ -1651,8 +1697,17 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 	if err := ctx.Err(); err != nil {
 		return provider.StopAborted, provider.Message{}, 0, 0, false, err
 	}
-	var req provider.Request
-	reqCompactCount := 0
+	// Cold-cache opportunistic ViewLatch flush (covers direct oneTurn callers
+	// and >5m retry backoffs before stamping LastRequestAt below).
+	a.MaybeFlushColdCacheViewLatch()
+	var (
+		req                   provider.Request
+		reqCompactCount       int
+		prevCacheReqAt        time.Time
+		prevCachePromptTokens int
+		prevCacheModel        string
+		reqPrefixEpoch        uint64
+	)
 	for {
 		if err := a.prepareStart(ctx); err != nil {
 			return provider.StopError, provider.Message{}, 0, 0, false, err
@@ -1668,6 +1723,12 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		if a.compactionState != nil {
 			reqCompactCount = a.compactionState.Count
 		}
+		reqStart := a.nowLocked()
+		prevCacheReqAt = a.lastCacheReqAt
+		prevCachePromptTokens = a.lastCachePromptTokens
+		prevCacheModel = a.lastCacheModel
+		reqPrefixEpoch = a.cachePrefixEpoch
+		a.LastRequestAt = reqStart
 		req = provider.Request{
 			Model:         a.Model,
 			System:        a.System,
@@ -1711,6 +1772,7 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		finalMsg      provider.Message
 		loopErr       error
 		stepMaxInput  int
+		stepBestUsage provider.Usage
 		reqEstTokens  int
 		reqEstValid   bool
 	)
@@ -1764,6 +1826,7 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		case provider.EventUsage:
 			if totalInput := e.Usage.InputTokens + e.Usage.CacheReadTokens + e.Usage.CacheWriteTokens; totalInput > stepMaxInput {
 				stepMaxInput = totalInput
+				stepBestUsage = e.Usage
 				if !reqEstValid {
 					reqEstTokens = provider.ContextTokens(combineSystemPrompt(req.System, req.SystemDynamic), req.Tools, req.Messages)
 					reqEstValid = true
@@ -1885,6 +1948,42 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 			if tc, ok := c.(provider.ToolCallBlock); ok {
 				sink(EvToolCall{ID: tc.ID, Name: tc.Name, Args: tc.Arguments})
 			}
+		}
+	}
+
+	// Runtime prompt-cache miss detector: flag unexplained cache-read drops
+	// inside CacheMissTTLWindow when no intentional prefix shift occurred.
+	if finalErr == nil && stepMaxInput > 0 {
+		finishedAt := a.now()
+		var (
+			anomaly   *CacheMissAnomaly
+			onAnomaly func(CacheMissAnomaly)
+		)
+		a.mu.Lock()
+		if a.cachePrefixEpoch == reqPrefixEpoch &&
+			!prevCacheReqAt.IsZero() &&
+			(prevCacheModel == "" || prevCacheModel == req.Model) {
+			elapsed := finishedAt.Sub(prevCacheReqAt)
+			if elapsed >= 0 && elapsed <= CacheMissTTLWindow &&
+				prevCachePromptTokens >= CacheMissMinPromptTokens &&
+				stepBestUsage.CacheReadTokens < prevCachePromptTokens/2 {
+				anomaly = &CacheMissAnomaly{
+					Step:            step,
+					ExpectedMin:     prevCachePromptTokens / 2,
+					ActualCacheRead: stepBestUsage.CacheReadTokens,
+					CacheWrite:      stepBestUsage.CacheWriteTokens,
+					InputTokens:     stepBestUsage.InputTokens,
+					ElapsedMs:       elapsed.Milliseconds(),
+				}
+				onAnomaly = a.OnCacheMissAnomaly
+			}
+		}
+		a.lastCacheReqAt = finishedAt
+		a.lastCachePromptTokens = stepMaxInput
+		a.lastCacheModel = req.Model
+		a.mu.Unlock()
+		if anomaly != nil && onAnomaly != nil {
+			onAnomaly(*anomaly)
 		}
 	}
 
@@ -2721,6 +2820,15 @@ func (a *Agent) executePreparedTool(ctx context.Context, prep preparedToolCall, 
 				}
 			}
 		}()
+		if schema := prep.tool.Schema(); len(schema) > 0 {
+			if verr := ValidateRequiredToolArgs(tc.Name, args, schema); verr != nil {
+				res = ToolResult{
+					Content: []provider.Content{provider.TextBlock{Text: verr.Error()}},
+					IsError: true,
+				}
+				return
+			}
+		}
 		out, err := prep.tool.Execute(WithToolCallID(ctx, tc.ID), args, func(text string) {
 			if sink != nil {
 				sink(EvToolProgress{ID: tc.ID, Text: text})
@@ -2751,6 +2859,21 @@ func (a *Agent) executePreparedTool(ctx context.Context, prep preparedToolCall, 
 	}()
 	res.StartedAt = started.UnixMilli()
 	res.DurationMs = time.Since(started).Milliseconds()
+	// When ReadLedger suppresses a duplicate read and offers a 1-shot retry
+	// escape hatch, pop this suppressed call from recentToolKeys so the
+	// immediate retry is not blocked by toolLoopMaxInWindow (while a 4th repeat
+	// is still caught by loop prevention).
+	if !res.IsError && !toolLoopExempt(tc.Name) && toolResultHasAttr(res, "dedup_suppressed", "true") {
+		callKey := canonicalToolLoopKey(tc.Name, tc.Arguments)
+		a.mu.Lock()
+		for i := len(a.recentToolKeys) - 1; i >= 0; i-- {
+			if a.recentToolKeys[i] == callKey {
+				a.recentToolKeys = append(a.recentToolKeys[:i], a.recentToolKeys[i+1:]...)
+				break
+			}
+		}
+		a.mu.Unlock()
+	}
 	// A failed summary call (bad args, panic) must not waste the notice's
 	// single use: hand the credit back so the model can retry. A recorded
 	// summary lifts any hold right away, so later calls in the same batch
@@ -2866,6 +2989,15 @@ func mirrorToolImagesAsUser(msg provider.Message) provider.Message {
 	prefix := provider.TextBlock{Text: "Tool output included the following image content:"}
 	content = append([]provider.Content{prefix}, content...)
 	return provider.Message{Role: provider.RoleUser, Content: content, Time: time.Now()}
+}
+
+func toolResultHasAttr(res ToolResult, key, val string) bool {
+	for _, attr := range res.Attrs {
+		if attr.Key == key && attr.Value == val {
+			return true
+		}
+	}
+	return false
 }
 
 func containsString(values []string, want string) bool {

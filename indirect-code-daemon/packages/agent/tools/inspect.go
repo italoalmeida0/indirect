@@ -80,7 +80,7 @@ func (t *InspectTool) ToolTargetPaths(raw json.RawMessage) []string {
 	var a struct {
 		Path string `json:"path"`
 	}
-	_ = unmarshalArgs(raw, &a)
+	_ = unmarshalToolArgsNoRequired(t.Name(), raw, &a)
 	scope := strings.TrimSpace(a.Path)
 	if scope == "" {
 		scope = "."
@@ -93,7 +93,7 @@ func (t *InspectTool) ToolTargetPaths(raw json.RawMessage) []string {
 
 func (t *InspectTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a InspectArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
+	if err := unmarshalToolArgs(t.Name(), t.Schema(), raw, &a); err != nil {
 		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
 	}
 	scope := strings.TrimSpace(a.Path)

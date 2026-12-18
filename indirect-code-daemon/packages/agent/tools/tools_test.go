@@ -107,7 +107,7 @@ func TestReadImageMimeFromContentNotExtension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := envBody(t, res); got != "Read image file [image/jpeg]" {
+	if got := envBody(t, res); got != "Image shot.png [image/jpeg]" {
 		t.Fatalf("text note = %q", got)
 	}
 	imgBlock, ok := res.Content[1].(provider.ImageBlock)
@@ -140,7 +140,7 @@ func TestReadLargeImageResizesAndAddsPiHints(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := envBody(t, res)
-	if !strings.Contains(text, "Read image file [image/png]") || !strings.Contains(text, "original 3000x1000, displayed at 1568x523") {
+	if !strings.Contains(text, "Image large.png [image/png]") || !strings.Contains(text, "original 3000x1000, displayed at 1568x523") {
 		t.Fatalf("missing resize hint: %q", text)
 	}
 	block, ok := res.Content[1].(provider.ImageBlock)

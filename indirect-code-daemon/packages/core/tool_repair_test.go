@@ -246,3 +246,145 @@ func TestStopLengthWithoutToolCallsCapsAtTwoContinueNudges(t *testing.T) {
 		t.Fatalf("StopLength continuation nudges = %d, want 2", nudgeCount)
 	}
 }
+
+func TestRepairToolCallAliasesBeforeBeforeToolExecuteAndCollisions(t *testing.T) {
+	readSchema := `{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}`
+	tool := &schemaRecordingTool{name: "read", schema: readSchema}
+	a := NewAgent(nil, "m", "", NewRegistry(tool))
+
+	// 1. Alias normalization happens STRICTLY upstream of BeforeToolExecute and Execute.
+	var policySaw json.RawMessage
+	a.BeforeToolExecute = func(call provider.ToolCallBlock) (bool, string, json.RawMessage) {
+		policySaw = append(json.RawMessage(nil), call.Arguments...)
+		return true, "", nil
+	}
+	res := a.runOneTool(context.Background(), provider.ToolCallBlock{
+		ID:        "tc_alias_1",
+		Name:      "read",
+		Arguments: json.RawMessage(`{"filePath":"sub/a.go","start_line":10,"max_lines":25}`),
+	}, nil)
+	if res.IsError {
+		t.Fatalf("expected aliased read to succeed, got %+v", res.Content)
+	}
+	var gotPolicy, gotExec map[string]any
+	if err := json.Unmarshal(policySaw, &gotPolicy); err != nil {
+		t.Fatalf("policySaw invalid JSON: %v (%s)", err, string(policySaw))
+	}
+	if err := json.Unmarshal(tool.lastArgs, &gotExec); err != nil {
+		t.Fatalf("tool.lastArgs invalid JSON: %v (%s)", err, string(tool.lastArgs))
+	}
+	if gotPolicy["path"] != "sub/a.go" || gotPolicy["offset"] != float64(10) || gotPolicy["limit"] != float64(25) {
+		t.Fatalf("policy did not see canonicalized args: %#v", gotPolicy)
+	}
+	if string(policySaw) != string(tool.lastArgs) {
+		t.Fatalf("policy and tool saw divergent JSON: policy=%s tool=%s", string(policySaw), string(tool.lastArgs))
+	}
+
+	// 2. Collision between canonical key and alias (or two aliases) is rejected BEFORE BeforeToolExecute and Execute.
+	policyCalled := false
+	a.BeforeToolExecute = func(call provider.ToolCallBlock) (bool, string, json.RawMessage) {
+		policyCalled = true
+		return true, "", nil
+	}
+	for _, bad := range []string{
+		`{"path":"README.md","file_path":".env"}`,
+		`{"file_path":"a.go","filename":"b.go"}`,
+		`{"path":"a.go","start_line":1,"line":2}`,
+	} {
+		resBad := a.runOneTool(context.Background(), provider.ToolCallBlock{
+			ID:        "tc_col",
+			Name:      "read",
+			Arguments: json.RawMessage(bad),
+		}, nil)
+		if !resBad.IsError {
+			t.Fatalf("expected collision error for %s, got ok", bad)
+		}
+		if policyCalled {
+			t.Fatalf("BeforeToolExecute must not run on colliding args %s", bad)
+		}
+		if atomic.LoadInt32(&tool.calls) != 1 {
+			t.Fatalf("tool must not execute on colliding args %s", bad)
+		}
+	}
+
+	// 3. Missing required parameter produces missing key(s) AND concise valid parameter schema listing.
+	a.BeforeToolExecute = nil
+	resMissing := a.runOneTool(context.Background(), provider.ToolCallBlock{
+		ID:        "tc_miss_1",
+		Name:      "read",
+		Arguments: json.RawMessage(`{"limit":10}`),
+	}, nil)
+	if !resMissing.IsError {
+		t.Fatal("expected error for missing required parameter path")
+	}
+	errText := resMissing.Content[0].(provider.TextBlock).Text
+	for _, want := range []string{
+		`missing required parameter "path"`,
+		"Valid parameters:",
+		"path (string, required)",
+		"limit (integer, optional)",
+		"offset (integer, optional)",
+	} {
+		if !strings.Contains(errText, want) {
+			t.Errorf("missing-arg error missing %q:\n%s", want, errText)
+		}
+	}
+	if atomic.LoadInt32(&tool.calls) != 1 {
+		t.Fatalf("tool must not execute when required args are missing")
+	}
+}
+
+func TestCanonicalizeToolArgsEditNestedAndTopLevelAliases(t *testing.T) {
+	// Nested edits[] aliases (including double-encoded string edits).
+	canon, repairs, err := CanonicalizeToolArgsForTool("edit", json.RawMessage(`{"file_path":"x.go","edits":[{"old_string":"a","new_str":"b"},{"old":"c","new":"d"}]}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(repairs) < 4 {
+		t.Fatalf("expected alias repairs, got %v", repairs)
+	}
+	var parsed struct {
+		Path  string `json:"path"`
+		Edits []struct {
+			OldText string `json:"old_text"`
+			NewText string `json:"new_text"`
+		} `json:"edits"`
+	}
+	if err := json.Unmarshal(canon, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Path != "x.go" || len(parsed.Edits) != 2 || parsed.Edits[0].OldText != "a" || parsed.Edits[0].NewText != "b" || parsed.Edits[1].OldText != "c" || parsed.Edits[1].NewText != "d" {
+		t.Fatalf("unexpected canonical edit args: %+v (%s)", parsed, string(canon))
+	}
+
+	// Top-level old_string/new_string promoted into canonical edits[].
+	canonTop, _, err := CanonicalizeToolArgsForTool("edit", json.RawMessage(`{"filePath":"x.go","old_string":"foo","new_string":"bar"}`))
+	if err != nil {
+		t.Fatalf("top-level edit alias failed: %v", err)
+	}
+	var parsedTop struct {
+		Path  string `json:"path"`
+		Edits []struct {
+			OldText string `json:"old_text"`
+			NewText string `json:"new_text"`
+		} `json:"edits"`
+	}
+	if err := json.Unmarshal(canonTop, &parsedTop); err != nil {
+		t.Fatal(err)
+	}
+	if parsedTop.Path != "x.go" || len(parsedTop.Edits) != 1 || parsedTop.Edits[0].OldText != "foo" || parsedTop.Edits[0].NewText != "bar" {
+		t.Fatalf("unexpected top-level edit canonicalization: %+v (%s)", parsedTop, string(canonTop))
+	}
+
+	// Collisions inside edits[] or mixing edits + top-level old_string MUST fail.
+	for _, bad := range []string{
+		`{"path":"x.go","edits":[{"old_text":"a","old_string":"b","new_text":"c"}]}`,
+		`{"path":"x.go","edits":[{"old_str":"a","old":"b","new_text":"c"}]}`,
+		`{"path":"x.go","edits":[{"old_text":"a","new_string":"b","new":"c"}]}`,
+		`{"path":"x.go","edits":[{"old_text":"a","new_text":"b"}],"old_string":"x","new_string":"y"}`,
+	} {
+		if _, _, err := CanonicalizeToolArgsForTool("edit", json.RawMessage(bad)); err == nil {
+			t.Errorf("expected collision error for edit args: %s", bad)
+		}
+	}
+}
