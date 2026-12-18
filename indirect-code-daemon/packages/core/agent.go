@@ -646,6 +646,18 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			sink(EvDone{})
 			return err
 		}
+		// Dehydrate older screenshots beyond MaxWireImages BEFORE autoCompact
+		// evaluates ContextTokens so a burst of 6–10 screenshot reads reclaims
+		// older raw-image tokens first instead of triggering premature compaction
+		// with un-evicted raw images.
+		a.prepareWireImagesWithProgress(ctx, func(string) {
+			if sink != nil {
+				sink(EvToolProgress{Text: ""})
+			}
+		})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// Proactive in-run compaction, evaluated before EVERY model
 		// response — including mid-run, right after tool results.
 		// Evaluated inside the loop instead of

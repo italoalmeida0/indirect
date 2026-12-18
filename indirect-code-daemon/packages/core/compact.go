@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"indirect/indirect-code-daemon/packages/provider"
@@ -34,22 +37,90 @@ func copyVisionStateInto(dst, src *CompactionState, maxLen int) {
 const (
 	warmForkHeadroomMargin  = 256
 	warmForkMinHeadroom     = 2048
-	warmForkReasoningBuffer = 1024
+	warmForkReasoningBuffer = 4096
+	// warmForkMaxSpans caps how many sequential Tier-1 spans use the full-prefix
+	// warm-fork path. For 1–2 spans (steady-state incremental compaction),
+	// warm-fork reuses the live KV cache cleanly; for 3+ bulk spans (e.g. 7–11
+	// spans at 524k), standalone per-span summarization with Reasoning:"" avoids
+	// multi-minute high-reasoning decode over a ~500k prefix and future-era bleed.
+	warmForkMaxSpans = 2
+
+	standaloneSummarizerMaxTokens = 8192
 )
+
+// summarizerHeartbeatInterval controls periodic empty liveness pulses emitted
+// to sink while a summarizer/warm-fork call is in flight (adjustable in tests).
+var summarizerHeartbeatInterval = 15 * time.Second
 
 var (
 	errSummarizerToolCall           = errors.New("summarizer attempted a tool call")
 	errWarmForkInsufficientHeadroom = errors.New("warm-prefix fork skipped: insufficient context window headroom")
 )
 
+var warmForkLatchErrorPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bhttp 5\d\d\b`),
+	regexp.MustCompile(`(?i)\bstatus code 5\d\d\b`),
+	regexp.MustCompile(`(?i)\b(?:500|502|503|504|520|522|524|529)\b[^\n]{0,40}(?:timeout|gateway|unavailable|error|overload|bad gateway)`),
+	regexp.MustCompile(`(?i)(?:gateway|upstream|request|read|stream|client)[^\n]{0,20}timed?\s*out`),
+	regexp.MustCompile(`(?i)\b(?:gateway timeout|upstream timeout|bad gateway|service unavailable|deadline exceeded|context deadline exceeded)\b`),
+	regexp.MustCompile(`(?i)\b(?:unexpected eof|connection reset|broken pipe|stream idle)\b`),
+}
+
+func shouldLatchSkipWarmFork(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errWarmForkInsufficientHeadroom) ||
+		errors.Is(err, errSummarizerToolCall) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		IsContextOverflow(err) ||
+		ClassifyVisionOrPayloadError(err) != nil ||
+		isOpaqueBadRequestError(err) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.TrimSpace(unicodeJSONUnescaper.Replace(err.Error()))
+	for _, p := range warmForkLatchErrorPatterns {
+		if p.MatchString(msg) {
+			return true
+		}
+	}
+	return false
+}
+
+func warmForkSafetyPad(window int) int {
+	if window <= 0 {
+		return warmForkHeadroomMargin
+	}
+	pad := window / 256
+	if pad < warmForkHeadroomMargin {
+		pad = warmForkHeadroomMargin
+	}
+	if pad > 4096 {
+		pad = 4096
+	}
+	if maxPad := max(1, window/8); pad > maxPad {
+		pad = maxPad
+	}
+	return pad
+}
+
 func warmForkRequiredHeadroom(reasoning string, maxTokens int) int {
 	req := warmForkMinHeadroom
 	if level := provider.NormalizeReasoning(reasoning); level != "" {
 		rb := provider.ReasoningBudget(level)
-		if maxTokens > 0 && rb > maxTokens-warmForkReasoningBuffer {
-			rb = max(0, maxTokens-warmForkReasoningBuffer)
-		}
-		if need := rb + warmForkReasoningBuffer; need > req {
+		if maxTokens > 0 {
+			outputReserve := min(warmForkReasoningBuffer, max(1024, maxTokens/4))
+			if maxBudget := max(0, maxTokens-outputReserve); rb > maxBudget {
+				rb = maxBudget
+			}
+			if need := rb + outputReserve; need > req {
+				req = need
+			}
+		} else if need := rb + warmForkReasoningBuffer; need > req {
 			req = need
 		}
 	}
@@ -197,16 +268,23 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 				return "", noCutErr
 			}
 		}
-		skipWarm := opts.skipWarmFork
 		beforeBlocks := len(workingState.Blocks)
-		mergeUsage, err := a.maybeMergeTier2Blocks(ctx, workingState, window, &skipWarm, sink)
+		var mergeTotal, mergeUncommitted provider.Usage
+		_, err := a.maybeMergeTier2Blocks(ctx, workingState, window, sink, func(batchUsage provider.Usage, hasMore bool) {
+			mergeTotal = mergeTotal.Add(batchUsage)
+			mergeUncommitted = mergeUncommitted.Add(batchUsage)
+			if hasMore {
+				a.commitCompactionState(workingState, prevState, history, baseMsgIdx, globalStart, opts, mergeTotal, mergeUncommitted, false)
+				mergeUncommitted = provider.Usage{}
+			}
+		})
 		if err != nil {
 			return "", err
 		}
 		if len(workingState.Blocks) <= beforeBlocks {
 			return "", noCutErr
 		}
-		return a.commitCompactionState(workingState, prevState, history, baseMsgIdx, globalStart, opts, mergeUsage, false), nil
+		return a.commitCompactionState(workingState, prevState, history, baseMsgIdx, globalStart, opts, mergeTotal, mergeUncommitted, false), nil
 	}
 
 	localStart := globalStart - baseMsgIdx
@@ -220,6 +298,7 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 
 	unfolded := history[localStart:]
 	latchedUnfolded := ApplyViewLatchTail(unfolded, globalStart, workingState.PrunedBefore)
+	latchedUnfolded = projectWireImagesTail(latchedUnfolded, globalStart, workingState)
 
 	localCut := 0
 	if opts.keepTail > 0 {
@@ -259,19 +338,31 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 	}
 	globalCutIdx := baseMsgIdx + localCutIdx
 
-	spans := sliceFoldSpans(history, localStart, localCutIdx, FoldBlockTargetTokens)
+	spans := sliceFoldSpansWithState(history, localStart, localCutIdx, baseMsgIdx, workingState, FoldBlockTargetTokens)
 	if len(spans) == 0 {
 		return tryRollupOnly(fmt.Errorf("nothing to compact"))
 	}
 
 	// Ensure visual digests exist for any ImageBlocks being folded into FoldBlocks.
+	prevDigestCount := len(workingState.ImageDigests)
 	a.ensureSpanImageDigestsAt(ctx, history, baseMsgIdx, localStart, localCutIdx, workingState, sink)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if len(workingState.ImageDigests) > prevDigestCount {
+		a.persistImageDigests(workingState.ImageDigests)
+	}
 
 	var totalUsage provider.Usage
-	skipWarmFork := opts.skipWarmFork
+	var uncommittedUsage provider.Usage
+	skipWarmFork := opts.skipWarmFork || len(spans) > warmForkMaxSpans
+	// Capture the live pre-compaction warm prefix ONCE before any incremental
+	// span commits advance a.compactionState, so Span 2 still hits Span 1's
+	// exact KV cache prefix instead of re-prefilling [b1, msg[sp1.end:]...].
+	var frozenWarm *warmForkPrefix
+	if !skipWarmFork && a.hasLivePrefixState() {
+		frozenWarm = a.snapshotWarmForkPrefix(workingState.ImageDigests)
+	}
 	var extraCtx string
 	a.mu.Lock()
 	extraFn := a.CompactionExtraContext
@@ -295,11 +386,12 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 			spanExtra = extraCtx
 		}
 
-		blockSummary, spanUsage, err := a.summarizeSpanWithWarmOpt(ctx, history, baseMsgIdx, localCStart, localCEnd, localCutIdx, isFinalSpan, carry, spanExtra, workingState.ImageDigests, &skipWarmFork, sink)
+		blockSummary, spanUsage, err := a.summarizeSpanWithWarmOpt(ctx, history, baseMsgIdx, localCStart, localCEnd, localCutIdx, isFinalSpan, carry, spanExtra, workingState.ImageDigests, frozenWarm, &skipWarmFork, sink)
 		if err != nil {
 			return "", err
 		}
 		totalUsage = totalUsage.Add(spanUsage)
+		uncommittedUsage = uncommittedUsage.Add(spanUsage)
 
 		chunk := history[localCStart:localCEnd]
 		ops := ExtractFileOps(chunk)
@@ -342,17 +434,66 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 		}
 
 		workingState.Blocks = append(workingState.Blocks, blk)
+
+		// Incrementally persist completed Tier-1 spans + ImageDigests before
+		// starting subsequent spans or Tier-2 rollups so a mid-compaction cancel
+		// preserves all already-folded spans cleanly without corrupting KeepFrom.
+		if !isFinalSpan || needsTier2Merge(workingState.ActiveBlocks(), window) {
+			a.commitCompactionState(workingState, prevState, history, baseMsgIdx, globalCEnd, opts, totalUsage, uncommittedUsage, false)
+			uncommittedUsage = provider.Usage{}
+		}
 	}
 
 	// Run Tier-2 merge rollup when active block count > 8 or active block
 	// tokens exceed 15% of the model context window.
-	mergeUsage, err := a.maybeMergeTier2Blocks(ctx, workingState, window, &skipWarmFork, sink)
+	_, err := a.maybeMergeTier2Blocks(ctx, workingState, window, sink, func(batchUsage provider.Usage, hasMore bool) {
+		totalUsage = totalUsage.Add(batchUsage)
+		uncommittedUsage = uncommittedUsage.Add(batchUsage)
+		if hasMore {
+			a.commitCompactionState(workingState, prevState, history, baseMsgIdx, globalCutIdx, opts, totalUsage, uncommittedUsage, false)
+			uncommittedUsage = provider.Usage{}
+		}
+	})
 	if err != nil {
 		return "", err
 	}
-	totalUsage = totalUsage.Add(mergeUsage)
 
-	return a.commitCompactionState(workingState, prevState, history, baseMsgIdx, globalCutIdx, opts, totalUsage, true), nil
+	return a.commitCompactionState(workingState, prevState, history, baseMsgIdx, globalCutIdx, opts, totalUsage, uncommittedUsage, true), nil
+}
+
+func (a *Agent) persistImageDigests(digests map[string]string) {
+	if len(digests) == 0 {
+		return
+	}
+	a.mu.Lock()
+	cur := a.compactionStateLocked()
+	if cur == nil {
+		cur = &CompactionState{}
+	}
+	changed := false
+	if cur.ImageDigests == nil {
+		cur.ImageDigests = make(map[string]string, len(digests))
+	}
+	for k, v := range digests {
+		if cur.ImageDigests[k] != v {
+			cur.ImageDigests[k] = v
+			changed = true
+		}
+	}
+	var (
+		onState   func(*CompactionState)
+		snapState *CompactionState
+	)
+	if changed {
+		a.setCompactionStateLocked(cur)
+		a.rev++
+		onState = a.OnCompactionState
+		snapState = cur.Clone()
+	}
+	a.mu.Unlock()
+	if onState != nil && snapState != nil {
+		onState(snapState)
+	}
 }
 
 func (a *Agent) commitCompactionState(
@@ -363,6 +504,7 @@ func (a *Agent) commitCompactionState(
 	globalCutIdx int,
 	opts compactOptions,
 	totalUsage provider.Usage,
+	deltaUsage provider.Usage,
 	updateLatch bool,
 ) string {
 	prevCount := 0
@@ -383,11 +525,14 @@ func (a *Agent) commitCompactionState(
 		workingState.PrunedBefore = max(prevPrunedBefore, workingState.PrunedBefore)
 	}
 	workingState.SyncMirrors()
-	hasUsage := totalUsage.InputTokens > 0 || totalUsage.OutputTokens > 0 ||
+	hasTotalUsage := totalUsage.InputTokens > 0 || totalUsage.OutputTokens > 0 ||
 		totalUsage.CacheReadTokens > 0 || totalUsage.CacheWriteTokens > 0
-	if hasUsage {
-		workingState.Usage = &totalUsage
+	if hasTotalUsage {
+		uCopy := totalUsage
+		workingState.Usage = &uCopy
 	}
+	hasDeltaUsage := deltaUsage.InputTokens > 0 || deltaUsage.OutputTokens > 0 ||
+		deltaUsage.CacheReadTokens > 0 || deltaUsage.CacheWriteTokens > 0
 
 	a.mu.Lock()
 	a.setCompactionStateLocked(workingState)
@@ -397,13 +542,13 @@ func (a *Agent) commitCompactionState(
 		cum     provider.Usage
 		onUsage func(provider.Usage)
 	)
-	if hasUsage {
-		cum = a.cost.Add(totalUsage)
+	if hasDeltaUsage {
+		cum = a.cost.Add(deltaUsage)
 		onUsage = a.OnUsage
 	}
 	a.mu.Unlock()
 
-	if hasUsage && onUsage != nil {
+	if hasDeltaUsage && onUsage != nil {
 		onUsage(cum)
 	}
 
@@ -425,6 +570,10 @@ func adjustPairSafeLocalCut(unfolded []provider.Message, localCut int) int {
 // ~targetTokens Tier-1 spans along pair-safe (and preferably user-turn)
 // boundaries without splitting tool_use/tool_result pairs.
 func sliceFoldSpans(history []provider.Message, rawStart, rawCutIdx, targetTokens int) [][2]int {
+	return sliceFoldSpansWithState(history, rawStart, rawCutIdx, 0, nil, targetTokens)
+}
+
+func sliceFoldSpansWithState(history []provider.Message, rawStart, rawCutIdx, baseMsgIdx int, state *CompactionState, targetTokens int) [][2]int {
 	if rawCutIdx <= rawStart {
 		return nil
 	}
@@ -432,16 +581,24 @@ func sliceFoldSpans(history []provider.Message, rawStart, rawCutIdx, targetToken
 		targetTokens = FoldBlockTargetTokens
 	}
 	spanMsgs := history[rawStart:rawCutIdx]
-	_, perMsg := provider.ContextTokensByMessage("", nil, spanMsgs)
-	aligned := len(perMsg) == len(spanMsgs)
+	countedMsgs := spanMsgs
+	if state != nil {
+		globalOffset := max(0, baseMsgIdx) + rawStart
+		if state.PrunedBefore > globalOffset {
+			countedMsgs = ApplyViewLatchTail(countedMsgs, globalOffset, state.PrunedBefore)
+		}
+		countedMsgs = projectWireImagesTail(countedMsgs, globalOffset, state)
+	}
+	_, perMsg := provider.ContextTokensByMessage("", nil, countedMsgs)
+	aligned := len(perMsg) == len(countedMsgs)
 
-	prefixSum := make([]int, len(spanMsgs)+1)
-	for i := range spanMsgs {
+	prefixSum := make([]int, len(countedMsgs)+1)
+	for i := range countedMsgs {
 		t := 0
 		if aligned {
 			t = perMsg[i]
 		} else {
-			t = provider.ContextTokens("", nil, spanMsgs[i:i+1])
+			t = provider.ContextTokens("", nil, countedMsgs[i:i+1])
 		}
 		if t < 0 {
 			t = 0
@@ -515,6 +672,7 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 	carryOverSummary string,
 	extraContext string,
 	digests map[string]string,
+	frozenWarm *warmForkPrefix,
 	skipWarmFork *bool,
 	sink func(delta string),
 ) (string, provider.Usage, error) {
@@ -529,14 +687,14 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 		if turnStart > localCStart && turnStart < localCEnd {
 			globalTurnStart := baseMsgIdx + turnStart
 			histChunk := history[localCStart:turnStart]
-			histSummary, u1, err := a.summarizeChunkWithWarmOpt(ctx, histChunk, globalCStart, globalTurnStart, false, carryOverSummary, "", digests, skipWarmFork, sink)
+			histSummary, u1, err := a.summarizeChunkWithWarmOpt(ctx, histChunk, globalCStart, globalTurnStart, false, carryOverSummary, "", digests, frozenWarm, skipWarmFork, sink)
 			if err != nil {
 				return "", totalUsage, err
 			}
 			totalUsage = totalUsage.Add(u1)
 
 			prefixChunk := history[turnStart:localCEnd]
-			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, prefixChunk, globalTurnStart, globalCEnd, true, "", extraContext, digests, skipWarmFork, sink)
+			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, prefixChunk, globalTurnStart, globalCEnd, true, "", extraContext, digests, frozenWarm, skipWarmFork, sink)
 			if err != nil {
 				return "", totalUsage, err
 			}
@@ -545,7 +703,7 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 			return combined, totalUsage, nil
 		}
 		if turnStart < localCStart && carryOverSummary != "" {
-			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, true, "", extraContext, digests, skipWarmFork, sink)
+			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, true, "", extraContext, digests, frozenWarm, skipWarmFork, sink)
 			if err != nil {
 				return "", totalUsage, err
 			}
@@ -554,7 +712,7 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 			return combined, totalUsage, nil
 		}
 		if turnStart >= 0 && turnStart < localCStart {
-			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, true, "", extraContext, digests, skipWarmFork, sink)
+			prefixSummary, u2, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, true, "", extraContext, digests, frozenWarm, skipWarmFork, sink)
 			if err != nil {
 				return "", totalUsage, err
 			}
@@ -563,7 +721,7 @@ func (a *Agent) summarizeSpanWithWarmOpt(
 		}
 	}
 
-	summary, u, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, false, carryOverSummary, extraContext, digests, skipWarmFork, sink)
+	summary, u, err := a.summarizeChunkWithWarmOpt(ctx, chunk, globalCStart, globalCEnd, false, carryOverSummary, extraContext, digests, frozenWarm, skipWarmFork, sink)
 	totalUsage = totalUsage.Add(u)
 	if err != nil {
 		return "", totalUsage, err
@@ -588,6 +746,7 @@ func (a *Agent) summarizeChunkWithWarmOpt(
 	carryOverSummary string,
 	extraContext string,
 	digests map[string]string,
+	frozenWarm *warmForkPrefix,
 	skipWarmFork *bool,
 	sink func(delta string),
 ) (string, provider.Usage, error) {
@@ -603,13 +762,13 @@ func (a *Agent) summarizeChunkWithWarmOpt(
 	tryStandalone := !a.hasLivePrefixState() || (skipWarmFork != nil && *skipWarmFork)
 
 	if !tryStandalone {
-		text, stopLen, u, err := a.runForkedSummarizer(ctx, chunk, cStart, cEnd, checkpoints, isTurnPrefix, false, extraContext, digests, sink)
+		text, stopLen, u, err := a.runForkedSummarizer(ctx, chunk, cStart, cEnd, checkpoints, isTurnPrefix, false, extraContext, digests, frozenWarm, sink)
 		totalUsage = totalUsage.Add(u)
 		if err == nil && stopLen {
 			if ctx.Err() != nil {
 				return "", totalUsage, ctx.Err()
 			}
-			text2, stopLen2, u2, err2 := a.runForkedSummarizer(ctx, chunk, cStart, cEnd, checkpoints, isTurnPrefix, true, extraContext, digests, sink)
+			text2, stopLen2, u2, err2 := a.runForkedSummarizer(ctx, chunk, cStart, cEnd, checkpoints, isTurnPrefix, true, extraContext, digests, frozenWarm, sink)
 			totalUsage = totalUsage.Add(u2)
 			if err2 == nil && !stopLen2 && strings.TrimSpace(text2) != "" {
 				return strings.TrimSpace(text2), totalUsage, nil
@@ -629,16 +788,16 @@ func (a *Agent) summarizeChunkWithWarmOpt(
 			if ctx.Err() != nil {
 				return "", totalUsage, ctx.Err()
 			}
-			if err != nil && skipWarmFork != nil && (errors.Is(err, errWarmForkInsufficientHeadroom) || IsContextOverflow(err) || ClassifyVisionOrPayloadError(err) != nil || isOpaqueBadRequestError(err)) {
-				// Live prefix itself overflowed, lacked output headroom, or was rejected:
+			if skipWarmFork != nil && (shouldLatchSkipWarmFork(err) || (err == nil && strings.TrimSpace(text) == "")) {
+				// Live prefix overflowed, lacked output headroom, hit 5xx/504/timeout,
+				// attempted a tool call, returned empty output, or was rejected:
 				// latch skipWarmFork for all subsequent spans in this compaction pass so
-				// we never re-upload an oversized or headroom-starved prefix N times.
+				// we never repeat slow/failing warm-fork uploads across Spans 2..N.
 				*skipWarmFork = true
 			}
 			// Always fall back to pixel-free standalone runSummarizer (using
 			// SerializeConversationWithDigests) on ANY warm-prefix failure
-			// (e.g. insufficient headroom, 400 Too many images, 413, vision unsupported,
-			// overflow) before degrading to MechanicalBlockSummary.
+			// before degrading to MechanicalBlockSummary.
 			tryStandalone = true
 		}
 	}
@@ -727,7 +886,8 @@ func buildForkSummarizerDirective(
 	sb.WriteString("<system-reminder>INTERNAL COMPACTION FORK — DO NOT CALL ANY TOOLS.\n")
 	sb.WriteString("DO NOT invoke any tool, function, shell command, or completion tool. Output ONLY the Markdown FoldBlock summary below.\n\n")
 	sb.WriteString(fmt.Sprintf("Target span to summarize: raw transcript messages #%d through #%d (%d messages).\n", cStart, endDisp, len(chunk)))
-	sb.WriteString("Summarize ONLY this target span from the conversation above. Do NOT re-summarize earlier `[FoldBlock ...]` messages and do NOT answer or continue the latest active user turn.\n")
+	sb.WriteString(fmt.Sprintf("Summarize ONLY this target span (#%d–#%d) from the conversation above. Do NOT include events, goals, or outcomes from messages AFTER #%d, do NOT re-summarize earlier `[FoldBlock ...]` messages, and do NOT answer or continue the latest active user turn.\n", cStart, endDisp, endDisp))
+	sb.WriteString("Keep internal reasoning minimal and keep total output concise (under ~800 words) — emit the structured Markdown summary directly.\n")
 	if firstAnchor != "" {
 		sb.WriteString(fmt.Sprintf("- Span start anchor (#%d): %s\n", cStart, firstAnchor))
 	}
@@ -825,34 +985,31 @@ func previewMessageAnchor(chunk []provider.Message, fromStart bool) string {
 	return ""
 }
 
-// runForkedSummarizer executes a Prefix-Warm Forked Summarizer call that reuses
-// the agent's exact live request prefix (BuildContextLocked + RequestMessages,
-// byte-identical System, Tools, Reasoning, skill_prefix, and omitted ToolChoice)
-// plus 1 trailing uncached user directive.
-func (a *Agent) runForkedSummarizer(
-	ctx context.Context,
-	chunk []provider.Message,
-	cStart, cEnd int,
-	checkpoints []string,
-	isTurnPrefix bool,
-	conciseRetry bool,
-	extraContext string,
-	extraDigests map[string]string,
-	sink func(delta string),
-) (string, bool, provider.Usage, error) {
-	directive := buildForkSummarizerDirective(chunk, cStart, cEnd, checkpoints, isTurnPrefix, conciseRetry, extraContext)
-	return a.runWarmPrefixDirective(ctx, directive, extraDigests, sink)
+type warmForkPrefix struct {
+	model            string
+	system           string
+	tools            []provider.Tool
+	baseMsgs         []provider.Message
+	reasoning        string
+	maxTokens        int
+	forkMaxTokens    int
+	sessionID        string
+	configuredWindow int
 }
 
-func (a *Agent) runWarmPrefixDirective(ctx context.Context, directive string, extraDigests map[string]string, sink func(delta string)) (string, bool, provider.Usage, error) {
+// snapshotWarmForkPrefix freezes the agent's exact live wire prefix once per
+// compaction pass so incremental FoldBlock commits never mutate the prefix
+// mid-pass and live wire images (up to effectiveMaxWireImages) stay byte-identical
+// to the live turn's KV cache.
+func (a *Agent) snapshotWarmForkPrefix(extraDigests map[string]string) *warmForkPrefix {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	baseMsgs := a.BuildContextLocked()
 	if a.RequestMessages != nil {
 		baseMsgs = a.RequestMessages(baseMsgs)
 	}
 	curState := a.compactionStateLocked()
 	maxImgs := a.effectiveMaxWireImages(curState)
-	keepImgs := a.effectiveKeepWireImages(curState, maxImgs)
 	maxBytes := a.effectiveMaxWireImageBytes()
 	var mergedDigests map[string]string
 	if curState != nil && len(curState.ImageDigests) > 0 {
@@ -867,7 +1024,7 @@ func (a *Agent) runWarmPrefixDirective(ctx context.Context, directive string, ex
 			}
 		}
 	}
-	baseMsgs = capPrefixWireImages(baseMsgs, mergedDigests, keepImgs, maxBytes)
+	baseMsgs = capPrefixWireImages(baseMsgs, mergedDigests, maxImgs, maxBytes)
 	reasoning := a.Reasoning
 	maxTokens := a.MaxTokens
 	forkMaxTokens := 4096
@@ -877,30 +1034,65 @@ func (a *Agent) runWarmPrefixDirective(ctx context.Context, directive string, ex
 	if maxTokens > 0 && forkMaxTokens > maxTokens {
 		forkMaxTokens = maxTokens
 	}
-	reqMsgs := make([]provider.Message, 0, len(baseMsgs)+1)
-	reqMsgs = append(reqMsgs, baseMsgs...)
+	return &warmForkPrefix{
+		model:            a.Model,
+		system:           a.System,
+		tools:            a.Tools.Specs(),
+		baseMsgs:         baseMsgs,
+		reasoning:        reasoning,
+		maxTokens:        maxTokens,
+		forkMaxTokens:    forkMaxTokens,
+		sessionID:        a.SessionID,
+		configuredWindow: a.contextWindow,
+	}
+}
+
+// runForkedSummarizer executes a Prefix-Warm Forked Summarizer call that reuses
+// the agent's exact live request prefix (BuildContextLocked + RequestMessages,
+// byte-identical System, Tools, Reasoning, skill_prefix, and omitted ToolChoice)
+// plus 1 trailing uncached user directive.
+func (a *Agent) runForkedSummarizer(
+	ctx context.Context,
+	chunk []provider.Message,
+	cStart, cEnd int,
+	checkpoints []string,
+	isTurnPrefix bool,
+	conciseRetry bool,
+	extraContext string,
+	extraDigests map[string]string,
+	frozenWarm *warmForkPrefix,
+	sink func(delta string),
+) (string, bool, provider.Usage, error) {
+	directive := buildForkSummarizerDirective(chunk, cStart, cEnd, checkpoints, isTurnPrefix, conciseRetry, extraContext)
+	return a.runWarmPrefixDirective(ctx, directive, extraDigests, frozenWarm, sink)
+}
+
+func (a *Agent) runWarmPrefixDirective(ctx context.Context, directive string, extraDigests map[string]string, frozenWarm *warmForkPrefix, sink func(delta string)) (string, bool, provider.Usage, error) {
+	if frozenWarm == nil {
+		frozenWarm = a.snapshotWarmForkPrefix(extraDigests)
+	}
+	reqMsgs := make([]provider.Message, 0, len(frozenWarm.baseMsgs)+1)
+	reqMsgs = append(reqMsgs, frozenWarm.baseMsgs...)
 	reqMsgs = append(reqMsgs, provider.Message{
 		Role:    provider.RoleUser,
 		Content: []provider.Content{provider.TextBlock{Text: directive}},
 		Time:    time.Now(),
 		Meta:    map[string]string{"compaction": "summarizer_fork"},
 	})
-	configuredWindow := a.contextWindow
 	req := provider.Request{
-		Model:     a.Model,
-		System:    a.System,
+		Model:     frozenWarm.model,
+		System:    frozenWarm.system,
 		Messages:  reqMsgs,
-		Tools:     a.Tools.Specs(),
-		Reasoning: reasoning,
-		MaxTokens: forkMaxTokens,
-		SessionID: a.SessionID,
+		Tools:     frozenWarm.tools,
+		Reasoning: frozenWarm.reasoning,
+		MaxTokens: frozenWarm.forkMaxTokens,
+		SessionID: frozenWarm.sessionID,
 	}
-	a.mu.Unlock()
 
-	if effWindow := a.EffectiveContextWindow(configuredWindow); effWindow > 0 {
+	if effWindow := a.EffectiveContextWindow(frozenWarm.configuredWindow); effWindow > 0 {
 		prefixTokens := provider.ContextTokens(req.System, req.Tools, req.Messages)
-		headroom := effWindow - prefixTokens - warmForkHeadroomMargin
-		if headroom < warmForkRequiredHeadroom(reasoning, maxTokens) {
+		headroom := effWindow - prefixTokens - warmForkSafetyPad(effWindow)
+		if headroom < warmForkRequiredHeadroom(frozenWarm.reasoning, frozenWarm.maxTokens) {
 			return "", false, provider.Usage{}, errWarmForkInsufficientHeadroom
 		}
 	}
@@ -1046,11 +1238,20 @@ func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct
 // runSummarizer issues a standalone summarization request with
 // SummarizationSystemPrompt and rejects tool calls immediately.
 func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delta string)) (string, bool, provider.Usage, error) {
+	a.mu.Lock()
+	model := a.Model
+	sessionID := a.SessionID
+	maxTokens := a.MaxTokens
+	a.mu.Unlock()
+	sumMaxTokens := standaloneSummarizerMaxTokens
+	if maxTokens > 0 && sumMaxTokens > maxTokens {
+		sumMaxTokens = maxTokens
+	}
 	req := provider.Request{
-		Model:     a.Model,
+		Model:     model,
 		System:    SummarizationSystemPrompt,
-		MaxTokens: 4096,
-		SessionID: a.SessionID,
+		MaxTokens: sumMaxTokens,
+		SessionID: sessionID,
 		Messages: []provider.Message{
 			{
 				Role:    provider.RoleUser,
@@ -1063,9 +1264,60 @@ func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delt
 	return a.streamSummarizerRequest(ctx, req, sink)
 }
 
+func startSummarizerHeartbeat(ctx context.Context, sink func(string), sinkMu *sync.Mutex) func() {
+	interval := summarizerHeartbeatInterval
+	if sink == nil || interval <= 0 {
+		return func() {}
+	}
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if ctx.Err() != nil {
+					return
+				}
+				sinkMu.Lock()
+				select {
+				case <-stopCh:
+					sinkMu.Unlock()
+					return
+				default:
+				}
+				sink("")
+				sinkMu.Unlock()
+			}
+		}
+	}()
+	return func() {
+		close(stopCh)
+		<-doneCh
+	}
+}
+
 func (a *Agent) streamSummarizerRequest(ctx context.Context, req provider.Request, sink func(delta string)) (string, bool, provider.Usage, error) {
 	reqCtx, cancelReq := context.WithCancel(ctx)
 	defer cancelReq()
+
+	var sinkMu sync.Mutex
+	callSink := func(delta string) {
+		if sink == nil {
+			return
+		}
+		sinkMu.Lock()
+		sink(delta)
+		sinkMu.Unlock()
+	}
+	stopHeartbeat := startSummarizerHeartbeat(reqCtx, sink, &sinkMu)
+	defer stopHeartbeat()
 
 	stream, err := a.Client.Stream(reqCtx, req)
 	if err != nil {
@@ -1079,29 +1331,19 @@ func (a *Agent) streamSummarizerRequest(ctx context.Context, req provider.Reques
 	for ev := range stream {
 		switch e := ev.(type) {
 		case provider.EventStart:
-			if sink != nil {
-				sink("")
-			}
+			callSink("")
 		case provider.EventTextDelta:
 			sb.WriteString(e.Delta)
-			if sink != nil {
-				sink(e.Delta)
-			}
+			callSink(e.Delta)
 		case provider.EventReasoningDelta:
-			if sink != nil {
-				sink("")
-			}
+			callSink("")
 		case provider.EventToolStart, provider.EventToolArgs, provider.EventToolEnd:
-			if sink != nil {
-				sink("")
-			}
+			callSink("")
 			sawToolCall = true
 			cancelReq()
 		case provider.EventUsage:
 			runUsage = runUsage.Add(e.Usage)
-			if sink != nil {
-				sink("")
-			}
+			callSink("")
 		case provider.EventDone:
 			if sawToolCall {
 				break
@@ -1187,8 +1429,8 @@ func (a *Agent) maybeMergeTier2Blocks(
 	ctx context.Context,
 	state *CompactionState,
 	window int,
-	skipWarmFork *bool,
 	sink func(delta string),
+	onBatch func(batchUsage provider.Usage, hasMore bool),
 ) (provider.Usage, error) {
 	var totalUsage provider.Usage
 	if state == nil {
@@ -1235,7 +1477,7 @@ func (a *Agent) maybeMergeTier2Blocks(
 			}
 		}
 
-		mergedSummary, u, err := a.summarizeTier2Group(ctx, group, skipWarmFork, sink)
+		mergedSummary, u, err := a.summarizeTier2Group(ctx, group, sink)
 		totalUsage = totalUsage.Add(u)
 		if err != nil {
 			return totalUsage, err
@@ -1277,12 +1519,23 @@ func (a *Agent) maybeMergeTier2Blocks(
 			}
 		}
 		state.Blocks = append(state.Blocks, t2)
+		if onBatch != nil {
+			nextActive := state.ActiveBlocks()
+			hasMore := needsTier2Merge(nextActive, window)
+			if hasMore {
+				nextIdx, nextSize := selectTier2MergeBatch(nextActive, window)
+				hasMore = nextIdx >= 0 && nextSize >= 2
+			}
+			onBatch(u, hasMore)
+		}
 	}
 
 	return totalUsage, nil
 }
 
-func (a *Agent) summarizeTier2Group(ctx context.Context, group []FoldBlock, skipWarmFork *bool, sink func(delta string)) (string, provider.Usage, error) {
+// summarizeTier2Group consolidates a small batch of Markdown FoldBlocks via
+// fast standalone summarization ONLY (never warm-forking the full live prefix).
+func (a *Agent) summarizeTier2Group(ctx context.Context, group []FoldBlock, sink func(delta string)) (string, provider.Usage, error) {
 	var totalUsage provider.Usage
 	if err := ctx.Err(); err != nil {
 		return "", totalUsage, err
@@ -1297,39 +1550,21 @@ func (a *Agent) summarizeTier2Group(ctx context.Context, group []FoldBlock, skip
 			b.ID, b.StartIdx, max(b.StartIdx, b.EndIdx-1), strings.TrimSpace(b.Summary)))
 	}
 
-	if a.hasLivePrefixState() && (skipWarmFork == nil || !*skipWarmFork) {
-		directive := fmt.Sprintf(`<system-reminder>INTERNAL TIER-2 COMPACTION ROLLUP — DO NOT CALL ANY TOOLS.
-Consolidate the %d chronological FoldBlock summaries below (covering messages #%d–#%d) into a single dense Tier-2 Markdown summary using headings:
-## Goal
-## Constraints
-## Progress
-## Decisions
-## Next Steps
-## Critical Context
-
-Preserve durable decisions, file paths, root causes, and unresolved items while removing superseded intermediate steps.
-
-%sREMEMBER: DO NOT CALL ANY TOOLS. Output ONLY the consolidated Markdown summary.</system-reminder>`,
-			len(group), group[0].StartIdx, max(group[0].StartIdx, group[len(group)-1].EndIdx-1), eras.String())
-
-		text, stopLen, u, err := a.runWarmPrefixDirective(ctx, directive, nil, sink)
-		totalUsage = totalUsage.Add(u)
-		if err == nil && !stopLen && strings.TrimSpace(text) != "" {
-			return strings.TrimSpace(text), totalUsage, nil
-		}
-		if ctx.Err() != nil {
-			return "", totalUsage, ctx.Err()
-		}
-		if skipWarmFork != nil && (stopLen || errors.Is(err, errWarmForkInsufficientHeadroom) || IsContextOverflow(err) || ClassifyVisionOrPayloadError(err) != nil || isOpaqueBadRequestError(err)) {
-			*skipWarmFork = true
-		}
-	}
-
 	standalonePrompt := fmt.Sprintf("Consolidate these %d chronological conversation era summaries (#%d–#%d) into one cohesive summary using the required format. Preserve durable decisions, key file paths, errors, and pending work.\n\n%s",
 		len(group), group[0].StartIdx, max(group[0].StartIdx, group[len(group)-1].EndIdx-1), eras.String())
 	text, stopLen, u, err := a.runSummarizer(ctx, standalonePrompt, sink)
 	totalUsage = totalUsage.Add(u)
-	if err == nil && !stopLen && strings.TrimSpace(text) != "" {
+	if err == nil && stopLen {
+		if ctx.Err() != nil {
+			return "", totalUsage, ctx.Err()
+		}
+		concisePrompt := standalonePrompt + "\n\nIMPORTANT: Keep the consolidated summary concise (under 1,000 words) so it completes without length truncation."
+		text2, stopLen2, u2, err2 := a.runSummarizer(ctx, concisePrompt, sink)
+		totalUsage = totalUsage.Add(u2)
+		if err2 == nil && !stopLen2 && strings.TrimSpace(text2) != "" {
+			return strings.TrimSpace(text2), totalUsage, nil
+		}
+	} else if err == nil && strings.TrimSpace(text) != "" {
 		return strings.TrimSpace(text), totalUsage, nil
 	}
 	if ctx.Err() != nil {

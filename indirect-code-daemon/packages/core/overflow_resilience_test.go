@@ -32,6 +32,26 @@ func TestParseUpstreamContextLimit(t *testing.T) {
 			err:  `context_length_exceeded: Your request exceeds the context window of 128,000 tokens`,
 			want: 128000,
 		},
+		{
+			err:  `anthropic: http 400: {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 530000 tokens > 524288 maximum"}}`,
+			want: 524288,
+		},
+		{
+			err:  `anthropic: http 400: {"error":{"message":"prompt is too long: 250,000 tokens \u003e 200,000 maximum"}}`,
+			want: 200000,
+		},
+		{
+			err:  `gateway: http 400: input tokens (530000) > 524288`,
+			want: 524288,
+		},
+		{
+			err:  `upstream: prompt_tokens: 150,000 > 131,072`,
+			want: 131072,
+		},
+		{
+			err:  `Token count 530000 exceeds the limit of 524288`,
+			want: 524288,
+		},
 	}
 	for _, tc := range cases {
 		if !IsContextOverflow(errors.New(tc.err)) {
@@ -39,6 +59,50 @@ func TestParseUpstreamContextLimit(t *testing.T) {
 		}
 		if got := ParseUpstreamContextLimit(errors.New(tc.err)); got != tc.want {
 			t.Fatalf("ParseUpstreamContextLimit(%q) = %d; want %d", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestParseUpstreamContextLimitRejectsBytePixelImageAndRateLimits(t *testing.T) {
+	cases := []struct {
+		err          string
+		wantOverflow bool
+	}{
+		{
+			err:          `5242880 bytes exceeds the limit of 5000000`,
+			wantOverflow: false,
+		},
+		{
+			err:          `http 413: payload too large: 5242880 bytes exceeds the limit of 5000000`,
+			wantOverflow: true, // HTTP 413 / payload too large falls back to overflow after image shedding, but MUST NOT parse bytes as token ceiling
+		},
+		{
+			err:          `Image size 8 MB exceeds the limit of 4096 KB`,
+			wantOverflow: false,
+		},
+		{
+			err:          `image resolution 8192x8192 exceeds the limit of 4096 pixels`,
+			wantOverflow: false,
+		},
+		{
+			err:          `3000 images exceeds the limit of 2048 images`,
+			wantOverflow: false,
+		},
+		{
+			err:          `rate limit exceeded: 500000 tokens > 200000 per minute`,
+			wantOverflow: false,
+		},
+		{
+			err:          `invalid XML tag <input_tokens>5000</input_tokens>`,
+			wantOverflow: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := IsContextOverflow(errors.New(tc.err)); got != tc.wantOverflow {
+			t.Fatalf("IsContextOverflow(%q) = %v; want %v", tc.err, got, tc.wantOverflow)
+		}
+		if got := ParseUpstreamContextLimit(errors.New(tc.err)); got != 0 {
+			t.Fatalf("ParseUpstreamContextLimit(%q) = %d; want 0 (must never poison LearnedContextWindow)", tc.err, got)
 		}
 	}
 }

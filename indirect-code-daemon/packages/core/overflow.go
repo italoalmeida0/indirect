@@ -21,7 +21,6 @@ var contextOverflowPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)maximum context length is \d+ tokens`),
 	regexp.MustCompile(`(?i)exceeds (?:the )?maximum allowed input length`),
 	regexp.MustCompile(`(?i)input \(\d+ tokens\) is longer than the model'?s context length`),
-	regexp.MustCompile(`(?i)exceeds the limit of \d+`),
 	regexp.MustCompile(`(?i)exceeds the available context size`),
 	regexp.MustCompile(`(?i)greater than the context length`),
 	regexp.MustCompile(`(?i)context window exceeds limit`),
@@ -45,11 +44,13 @@ var contextOverflowPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)max_seq_len`),
 	regexp.MustCompile(`(?i)max_input_tokens`),
 	regexp.MustCompile(`(?i)max_prompt_tokens`),
-	regexp.MustCompile(`(?i)(?:input|prompt|request|messages?|total)[_ ]tokens?[^\n]{0,40}(?:exceed|greater than|more than|over)`),
+	regexp.MustCompile(`(?i)(?:input|prompt|request|messages?|total)[_ ]tokens?[^\n]{0,40}(?:exceed|greater than|more than|over|[\s\d)]>=?\s*\d)`),
+	regexp.MustCompile(`(?i)\b\d[\d,]*\s+tokens?\s*>=?\s*\d[\d,]*`),
 	regexp.MustCompile(`(?i)reduce (?:your )?(?:prompt|input|messages|context)`),
 }
 
 var upstreamContextLimitPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)prompt is too long:\s*[\d,]+\s*tokens?\s*>\s*(\d[\d,]*)`),
 	regexp.MustCompile(`(?i)maximum context length is (\d[\d,]*)`),
 	regexp.MustCompile(`(?i)context window of (\d[\d,]*)`),
 	regexp.MustCompile(`(?i)exceeds[^\n\d]{0,25}context length \(?(\d[\d,]*)\)?`),
@@ -62,7 +63,48 @@ var upstreamContextLimitPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)with (\d[\d,]*) maximum context length`),
 	regexp.MustCompile(`(?i)configured context size is (\d[\d,]*)`),
 	regexp.MustCompile(`(?i)maximum prompt length is (\d[\d,]*)`),
-	regexp.MustCompile(`(?i)exceeds the limit of (\d[\d,]*)`),
+	regexp.MustCompile(`(?i)(?:input|prompt|request|messages?|total)[_ ]tokens?(?:[:\s=]+(?:\([\d,]+\)|[\d,]+))?\s+>=?\s*(\d[\d,]*)`),
+	regexp.MustCompile(`(?i)(?:input|prompt|request|messages?|total)[_ ]tokens?[:\s=]*(?:\([\d,]+\)|[\d,]+)\s*>=?\s*(\d[\d,]*)`),
+	regexp.MustCompile(`(?i)\b[\d,]+\s+tokens?\s*>\s*(\d[\d,]*)`),
+}
+
+var (
+	exceedsLimitOfPattern       = regexp.MustCompile(`(?i)exceeds(?: the)? limit of (\d[\d,]*)`)
+	nonTokenLimitUnitPattern    = regexp.MustCompile(`(?i)\b(?:bytes?|octets?|kb|kib|mb|mib|gb|gib|tb|kilobytes?|megabytes?|gigabytes?|pixels?|px|mp|megapixels?|dimensions?|resolution|width|height|images?|photos?|frames?|files?|attachments?|body|payload|file[_ ]size|image[_ ]size|payload[_ ]size|requests?|rpm|tpm|qps|seconds?|ms|milliseconds?)\b`)
+	trailingNonTokenUnitPattern = regexp.MustCompile(`(?i)^\s*(?:bytes?|octets?|kb|kib|mb|mib|gb|gib|tb|kilobytes?|megabytes?|gigabytes?|pixels?|px|mp|megapixels?|images?|photos?|frames?|files?|requests?|seconds?|ms)\b`)
+	tokenLimitContextPattern    = regexp.MustCompile(`(?i)\b(?:tokens?|context|prompt|input[_ ]length|seq(?:uence)?[_ ]length|window|messages?)\b`)
+)
+
+// parseGuardedExceedsLimit parses "exceeds [the] limit of N" ONLY when the
+// surrounding text refers to a token/context limit and NOT a byte, KB/MB/GB,
+// pixel/dimension, image-count, or request-rate limit.
+func parseGuardedExceedsLimit(msg string) (int, bool) {
+	locs := exceedsLimitOfPattern.FindAllStringSubmatchIndex(msg, -1)
+	best := 0
+	matched := false
+	for _, loc := range locs {
+		if len(loc) < 4 {
+			continue
+		}
+		matchStart, matchEnd := loc[0], loc[1]
+		numStart, numEnd := loc[2], loc[3]
+		before := msg[max(0, matchStart-64):matchStart]
+		after := msg[matchEnd:min(len(msg), matchEnd+32)]
+		if nonTokenLimitUnitPattern.MatchString(before) || nonTokenLimitUnitPattern.MatchString(after) {
+			continue
+		}
+		if !tokenLimitContextPattern.MatchString(before) && !tokenLimitContextPattern.MatchString(after) && !tokenLimitContextPattern.MatchString(msg) {
+			continue
+		}
+		matched = true
+		raw := strings.ReplaceAll(msg[numStart:numEnd], ",", "")
+		if n, convErr := strconv.Atoi(raw); convErr == nil && n >= 2048 {
+			if best == 0 || n < best {
+				best = n
+			}
+		}
+	}
+	return best, matched
 }
 
 // ParseUpstreamContextLimit extracts the real token ceiling (>= 2048) reported
@@ -77,16 +119,34 @@ func ParseUpstreamContextLimit(err error) int {
 	if msg == "" {
 		return 0
 	}
+	for _, excl := range contextOverflowExclusions {
+		if excl.MatchString(msg) {
+			return 0
+		}
+	}
+	if vErr := ClassifyVisionOrPayloadError(err); vErr != nil && (vErr.Kind == KindVisionUnsupported || vErr.Kind == KindImageCountCap) {
+		return 0
+	}
 	best := 0
+	consider := func(n int) {
+		if n >= 2048 && (best == 0 || n < best) {
+			best = n
+		}
+	}
 	for _, p := range upstreamContextLimitPatterns {
-		if m := p.FindStringSubmatch(msg); len(m) >= 2 {
-			raw := strings.ReplaceAll(m[1], ",", "")
-			if n, convErr := strconv.Atoi(raw); convErr == nil && n >= 2048 {
-				if best == 0 || n < best {
-					best = n
-				}
+		if loc := p.FindStringSubmatchIndex(msg); len(loc) >= 4 {
+			after := msg[loc[3]:min(len(msg), loc[3]+24)]
+			if trailingNonTokenUnitPattern.MatchString(after) {
+				continue
+			}
+			raw := strings.ReplaceAll(msg[loc[2]:loc[3]], ",", "")
+			if n, convErr := strconv.Atoi(raw); convErr == nil {
+				consider(n)
 			}
 		}
+	}
+	if n, ok := parseGuardedExceedsLimit(msg); ok {
+		consider(n)
 	}
 	return best
 }
@@ -251,6 +311,9 @@ func IsContextOverflow(err error) bool {
 		if p.MatchString(msg) {
 			return true
 		}
+	}
+	if _, ok := parseGuardedExceedsLimit(msg); ok {
+		return true
 	}
 	return false
 }
