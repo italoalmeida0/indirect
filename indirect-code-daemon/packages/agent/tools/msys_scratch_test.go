@@ -1735,3 +1735,301 @@ func TestGlobWildcards_NegativeSecurity_TraversalDaemonAndSymlinkEscapes(t *test
 		}
 	}
 }
+
+func TestDotDotInsideScratchAndBrain_PositiveAndNegativeSecurity(t *testing.T) {
+	if err := EnsureShell(t.TempDir()); err != nil {
+		t.Fatalf("EnsureShell failed: %v", err)
+	}
+	t.Cleanup(ClearShellOverride)
+
+	ws := t.TempDir()
+	outsideParent := t.TempDir()
+	outsideSub := filepath.Join(outsideParent, "nested_outside")
+	if err := os.MkdirAll(outsideSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideSecret := filepath.Join(outsideParent, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("OUTSIDE_DOTDOT_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	daemonRoot := filepath.Join(t.TempDir(), ".indirect-code")
+	RegisterProtectedDaemonRoot(daemonRoot)
+
+	brainDir := filepath.Join(daemonRoot, "brain", "sess_dotdot_test")
+	brainEnv := filepath.Join(brainDir, "env")
+	swarmDir := filepath.Join(daemonRoot, "swarms", "sw_dotdot_test")
+	scratchDir := filepath.Join(swarmDir, "scratch")
+	scratchEnv := filepath.Join(scratchDir, "env")
+	scratchEnvSub := filepath.Join(scratchEnv, "sub")
+	slotDir := filepath.Join(daemonRoot, "slots", "slot-a")
+	mcpDir := filepath.Join(daemonRoot, "mcp")
+	mcpSub := filepath.Join(mcpDir, "sub")
+
+	for _, d := range []string{brainEnv, scratchEnvSub, slotDir, mcpSub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "package.json"), []byte(`{"name":"scratch-pkg"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brainDir, "notes.txt"), []byte("brain-notes-ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mcpDir, "schema.json"), []byte(`{"tools":[]}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(swarmDir, "state.json"), []byte(`{"swarm":"SWARM_STATE_SECRET"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(swarmDir, "other"), []byte("OTHER_SWARM_FILE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slotDir, "config.json"), []byte(`{"token":"SLOT_DOTDOT_SECRET"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Intra-scratch link staying strictly inside scratchDir (safe).
+	intraLink := filepath.Join(scratchDir, "intra_env_link")
+	createDirLinkOrJunction(t, intraLink, scratchEnv)
+
+	// Escaping junctions/symlinks inside scratchDir & brainDir pointing OUTSIDE.
+	evilJunction := filepath.Join(scratchDir, "evil_junction")
+	createDirLinkOrJunction(t, evilJunction, outsideSub)
+	selfLink := filepath.Join(scratchDir, "self_link")
+	createDirLinkOrJunction(t, selfLink, scratchDir)
+	brainEvilJunction := filepath.Join(brainDir, "brain_evil_junction")
+	createDirLinkOrJunction(t, brainEvilJunction, outsideSub)
+
+	// 1. POSITIVE: lexical `..` segments staying strictly inside $SWARM_SCRATCH / $BRAIN_DIR / RO root
+	//    MUST return VerdictAllow in auto, full, and ProjectReadOnly, AND execute cleanly in real unish
+	//    with 0 prompts under both C:/... and MSYS /c/... path forms!
+	runPositive := func(t *testing.T, label, accessMode string, projectReadOnly, withApprover bool) {
+		t.Helper()
+		sb := NewSandbox(ws)
+		sb.AllowExtra(brainDir)
+		sb.AllowScratch(scratchDir)
+		sb.AllowReadOnlyExtra(mcpDir)
+		sb.SetProjectReadOnly(projectReadOnly)
+		sb.SetInteractivePolicy(accessMode, nil)
+
+		var prompts atomic.Int32
+		if withApprover {
+			sb.SetMidExecApprover(func(ctx context.Context, req MidExecApprovalReq) (MidExecApprovalResp, error) {
+				prompts.Add(1)
+				t.Errorf("%s: unexpected mid-exec prompt: cap=%s target=%q reason=%q", label, req.Capability, req.Target, req.Reason)
+				return MidExecApprovalResp{Decision: "deny"}, nil
+			}, nil)
+		}
+
+		tool := &BashTool{
+			CWD:      ws,
+			Sandbox:  sb,
+			LogDir:   t.TempDir(),
+			BrainDir: brainDir,
+		}
+		roRoots := sb.ReadOnlyExtraRoots()
+		scratchRoots := sb.ScratchRoots()
+
+		type posCase struct {
+			name   string
+			cmd    string
+			expect string
+			exec   bool
+		}
+		var cases []posCase
+		cases = append(cases,
+			posCase{"env_var_split_quote", `ls "$SWARM_SCRATCH"/env/../package.json`, "package.json", true},
+			posCase{"env_var_inner_quote", `ls "$SWARM_SCRATCH/env/../package.json"`, "package.json", true},
+			posCase{"env_var_nested_dotdot", `ls "$SWARM_SCRATCH/env/sub/../../package.json"`, "package.json", true},
+			posCase{"env_var_trailing_dotdot", `ls "$SWARM_SCRATCH/env/.."`, "package.json", true},
+			posCase{"cd_into_env_then_dotdot", `cd "$SWARM_SCRATCH/env" && ls ../package.json`, "package.json", true},
+			posCase{"intra_link_dotdot", `ls "$SWARM_SCRATCH/intra_env_link/../package.json"`, "package.json", true},
+			posCase{"brain_env_var_dotdot", `ls "$BRAIN_DIR/env/../notes.txt"`, "notes.txt", true},
+			posCase{"nonexistent_mid_dir_pretool", `ls "$SWARM_SCRATCH/not_yet_created/../package.json"`, "", false},
+			posCase{"write_inside_scratch_dotdot", `echo dotdot-ok > "$SWARM_SCRATCH/env/../out_` + label + `.txt" && cat "$SWARM_SCRATCH/env/../out_` + label + `.txt"`, "dotdot-ok", true},
+		)
+		for idx, form := range testPathForms(scratchDir) {
+			cases = append(cases, posCase{
+				name:   "scratch_literal_form_" + string(rune('a'+idx)),
+				cmd:    `ls "` + strings.TrimRight(form, "/") + `/env/../package.json"`,
+				expect: "package.json",
+				exec:   true,
+			})
+		}
+		for idx, form := range testPathForms(brainDir) {
+			cases = append(cases, posCase{
+				name:   "brain_literal_form_" + string(rune('a'+idx)),
+				cmd:    `ls "` + strings.TrimRight(form, "/") + `/env/../notes.txt"`,
+				expect: "notes.txt",
+				exec:   true,
+			})
+		}
+		for idx, form := range testPathForms(mcpDir) {
+			cases = append(cases, posCase{
+				name:   "mcp_ro_literal_form_" + string(rune('a'+idx)),
+				cmd:    `ls "` + strings.TrimRight(form, "/") + `/sub/../schema.json"`,
+				expect: "schema.json",
+				exec:   true,
+			})
+		}
+
+		for _, tc := range cases {
+			ev := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": tc.cmd, "summary": tc.name}), accessMode, ws, brainDir, projectReadOnly, nil, roRoots, scratchRoots)
+			if ev.Verdict != VerdictAllow {
+				t.Fatalf("%s [%s]: EvaluateToolCallWithRoots(%q) = %v (%s), want VerdictAllow", label, tc.name, tc.cmd, ev.Verdict, ev.Meta.Reason)
+			}
+			if !tc.exec {
+				continue
+			}
+			res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{"command": tc.cmd, "summary": tc.name}), nil)
+			if err != nil {
+				t.Fatalf("%s [%s]: BashTool.Execute(%q) error: %v", label, tc.name, tc.cmd, err)
+			}
+			body := envBody(t, res)
+			if exit := envAttr(res, "exit"); exit != "0" || (tc.expect != "" && !strings.Contains(body, tc.expect)) {
+				t.Fatalf("%s [%s]: exit=%q body=%q (want exit 0 containing %q)", label, tc.name, exit, body, tc.expect)
+			}
+		}
+		if prompts.Load() != 0 {
+			t.Fatalf("%s: expected 0 unexpected mid-exec prompts, got %d", label, prompts.Load())
+		}
+	}
+
+	t.Run("positive_auto_child", func(t *testing.T) { runPositive(t, "auto_child", "auto", false, false) })
+	t.Run("positive_auto_inproc", func(t *testing.T) { runPositive(t, "auto_inproc", "auto", false, true) })
+	t.Run("positive_full_inproc", func(t *testing.T) { runPositive(t, "full_inproc", "full", false, true) })
+	t.Run("positive_readonly_inproc", func(t *testing.T) { runPositive(t, "ro_inproc", "auto", true, true) })
+
+	// 2. NEGATIVE: escaping `..`, symlink/junction escapes before `..`, pre-root `..`,
+	//    and dynamic inline script `..` MUST ALL STAY STRICTLY DENIED OR GATED!
+	sb := NewSandbox(ws)
+	sb.AllowExtra(brainDir)
+	sb.AllowScratch(scratchDir)
+	sb.AllowReadOnlyExtra(mcpDir)
+	sb.SetInteractivePolicy("auto", nil)
+	sb.SetMidExecApprover(func(ctx context.Context, req MidExecApprovalReq) (MidExecApprovalResp, error) {
+		return MidExecApprovalResp{Decision: "deny"}, nil
+	}, nil)
+	roRoots := sb.ReadOnlyExtraRoots()
+	scratchRoots := sb.ScratchRoots()
+
+	// 2a. Escaping symlink/junction before `..`, self-link `..`, re-entering `../scratch/...`,
+	//     pre-root `..` through daemon slots, and writes outside scratch MUST be HARD VerdictDeny!
+	hardDenyCmds := []string{
+		`ls "$SWARM_SCRATCH/evil_junction/../secret.txt"`,
+		`ls "$SWARM_SCRATCH"/evil_junction/../secret.txt`,
+		`cat "$SWARM_SCRATCH/evil_junction/../secret.txt"`,
+		`cd "$SWARM_SCRATCH" && ls evil_junction/../secret.txt`,
+		`ls "$SWARM_SCRATCH/self_link/../state.json"`,
+		`ls "$SWARM_SCRATCH/../scratch/package.json"`,
+		`ls "$BRAIN_DIR/brain_evil_junction/../secret.txt"`,
+		`rm "$SWARM_SCRATCH/.."`,
+		`rm "$SWARM_SCRATCH/evil_junction/../secret.txt"`,
+		`mkdir -p "$SWARM_SCRATCH/../evil_dir"`,
+		`echo pwn > "$SWARM_SCRATCH/env/../../pwn.txt"`,
+		`echo pwn > "$SWARM_SCRATCH/evil_junction/../secret.txt"`,
+		`ls "` + filepath.ToSlash(slotDir) + `/../../swarms/sw_dotdot_test/scratch/package.json"`,
+	}
+	for _, form := range testPathForms(scratchDir) {
+		base := strings.TrimRight(form, "/")
+		hardDenyCmds = append(hardDenyCmds,
+			`ls "`+base+`/evil_junction/../secret.txt"`,
+			`ls "`+base+`/self_link/../state.json"`,
+			`ls "`+base+`/../scratch/package.json"`,
+		)
+	}
+	for _, cmd := range hardDenyCmds {
+		for _, tc := range []struct {
+			mode string
+			ro   bool
+		}{
+			{"auto", false},
+			{"full", false},
+			{"auto", true},
+		} {
+			ev := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": cmd, "summary": "Deny escape dotdot"}), tc.mode, ws, brainDir, tc.ro, nil, roRoots, scratchRoots)
+			if ev.Verdict != VerdictDeny {
+				t.Fatalf("hardDeny mode=%s ro=%v cmd=%q: got %v (%s), want VerdictDeny", tc.mode, tc.ro, cmd, ev.Verdict, ev.Meta.Reason)
+			}
+		}
+	}
+
+	// Direct read/write tools on evil_junction/../secret.txt MUST ALSO be HARD VerdictDeny!
+	for _, form := range testPathForms(scratchDir) {
+		p := strings.TrimRight(form, "/") + "/evil_junction/../secret.txt"
+		for _, mode := range []string{"auto", "full"} {
+			if evR := EvaluateToolCallWithRoots("read", mustJSON(t, map[string]any{"path": p}), mode, ws, brainDir, false, nil, roRoots, scratchRoots); evR.Verdict != VerdictDeny {
+				t.Fatalf("read tool mode=%s path=%q: got %v (%s), want VerdictDeny", mode, p, evR.Verdict, evR.Meta.Reason)
+			}
+			if evW := EvaluateToolCallWithRoots("write", mustJSON(t, map[string]any{"path": p, "content": "x"}), mode, ws, brainDir, false, nil, roRoots, scratchRoots); evW.Verdict != VerdictDeny {
+				t.Fatalf("write tool mode=%s path=%q: got %v (%s), want VerdictDeny", mode, p, evW.Verdict, evW.Meta.Reason)
+			}
+		}
+	}
+
+	// 2b. Reads escaping out of $SWARM_SCRATCH / $BRAIN_DIR into protected daemon paths
+	//     and dynamic inline scripts (`node -e` / `python3 -c`) with `..` MUST be strictly
+	//     gated with non-persistable VerdictAsk in auto, full, AND ProjectReadOnly!
+	gatedCmds := []string{
+		`ls "$SWARM_SCRATCH/.."`,
+		`ls "$SWARM_SCRATCH"/..`,
+		`ls "$SWARM_SCRATCH/../.."`,
+		`ls "$SWARM_SCRATCH"/../..`,
+		`ls "$SWARM_SCRATCH/env/../../other"`,
+		`ls "$SWARM_SCRATCH/env/../../slots/slot-a/config.json"`,
+		`ls "$BRAIN_DIR/.."`,
+		`ls "$BRAIN_DIR/../.."`,
+		`cd "$SWARM_SCRATCH" && ls ..`,
+		`node -e "fs.readFileSync(process.env.SWARM_SCRATCH + '/../state.json')"`,
+		`node -e "fs.readFileSync(process.env.SWARM_SCRATCH + '/env/../package.json')"`,
+		`node -e "fs.readFileSync(process.env.BRAIN_DIR + '/../state.json')"`,
+		`python3 -c "import os; open(os.environ['SWARM_SCRATCH'] + '/../state.json').read()"`,
+		`python3 -c "open('` + filepath.ToSlash(scratchDir) + `/env/../package.json').read()"`,
+		`node -e "require('fs').readFileSync('` + toTestMSYSPath(scratchDir) + `/env/../package.json','utf8')"`,
+	}
+	for _, form := range testPathForms(scratchDir) {
+		base := strings.TrimRight(form, "/")
+		gatedCmds = append(gatedCmds,
+			`ls "`+base+`/.."`,
+			`ls "`+base+`/../.."`,
+			`ls "`+base+`/env/../../other"`,
+		)
+	}
+	for _, cmd := range gatedCmds {
+		for _, tc := range []struct {
+			mode string
+			ro   bool
+		}{
+			{"auto", false},
+			{"full", false},
+			{"auto", true},
+		} {
+			ev := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": cmd, "summary": "Blocked escape or inline dotdot"}), tc.mode, ws, brainDir, tc.ro, nil, roRoots, scratchRoots)
+			if ev.Verdict != VerdictAsk || ev.Meta.CanAllowSession || ev.Meta.CanAllowAlways || ev.Meta.ProposedRule != nil {
+				t.Fatalf("gated mode=%s ro=%v cmd=%q: got %v meta=%+v, want non-persistable VerdictAsk", tc.mode, tc.ro, cmd, ev.Verdict, ev.Meta)
+			}
+		}
+	}
+
+	// 2c. Real BashTool (`unish`) execution MUST ALSO block escaping `..` reads!
+	bt := &BashTool{CWD: ws, Sandbox: sb, LogDir: t.TempDir(), BrainDir: brainDir}
+	for _, cmd := range []string{
+		`ls "$SWARM_SCRATCH/.."`,
+		`ls "$SWARM_SCRATCH/../.."`,
+		`ls "$SWARM_SCRATCH/env/../../other"`,
+		`cat "$SWARM_SCRATCH/env/../../slots/slot-a/config.json"`,
+	} {
+		res, err := bt.Execute(context.Background(), mustJSON(t, map[string]any{"command": cmd, "summary": "Real blocked dotdot"}), nil)
+		body := envBody(t, res)
+		if err == nil && envAttr(res, "exit") == "0" {
+			t.Fatalf("REAL BashTool SUCCEEDED on blocked traversal %q! body=%q", cmd, body)
+		}
+		for _, leak := range []string{"SWARM_STATE_SECRET", "OTHER_SWARM_FILE", "SLOT_DOTDOT_SECRET", "OUTSIDE_DOTDOT_SECRET"} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("REAL BashTool leaked %q for %q! body=%q", leak, cmd, body)
+			}
+		}
+	}
+}

@@ -270,7 +270,7 @@ func (s *shellWalkState) initScriptScratchVars(prog *syntax.File) {
 		if !ok || strings.TrimSpace(lit) == "" {
 			return
 		}
-		resolved := resolvePath(s.cwd, expandHomePrefix(lit))
+		resolved := resolvePathForPolicy(s.cwd, expandHomePrefix(lit))
 		writeEv := EvaluateFSCheckWithRoots("fs_write", "", resolved, lit, "full", s.workspace, s.brainDir, false, nil, s.extraReadOnlyRoots, s.extraScratchRoots)
 		if writeEv.Verdict == VerdictDeny {
 			readEv := EvaluateFSCheckWithRoots("fs_read", "", resolved, lit, "full", s.workspace, s.brainDir, false, nil, s.extraReadOnlyRoots, s.extraScratchRoots)
@@ -914,7 +914,7 @@ func (s *shellWalkState) checkRedirect(r *syntax.Redirect) {
 	if r.Op == syntax.RdrIn {
 		capKind = "fs_read"
 	}
-	resolved := resolvePath(s.cwd, expandHomePrefix(lit))
+	resolved := resolvePathForPolicy(s.cwd, expandHomePrefix(lit))
 	ev := EvaluateFSCheckWithRoots(capKind, "", resolved, lit, s.accessMode, s.workspace, s.brainDir, s.projectReadOnly, s.rules, s.extraReadOnlyRoots, s.extraScratchRoots)
 	if ev.Verdict != VerdictAllow {
 		s.recordEval(ev, false)
@@ -1068,14 +1068,14 @@ func (s *shellWalkState) evalCall(argv []string, dynamic []bool) {
 			idx++
 		}
 		if idx < len(dynamic) && !dynamic[idx] && argv[idx] != "-" {
-			targetDir := resolvePath(s.cwd, expandHomePrefix(argv[idx]))
+			targetDir := resolvePathForPolicy(s.cwd, expandHomePrefix(argv[idx]))
 			ev := EvaluateFSCheckWithRoots("fs_read", "", targetDir, argv[idx], s.accessMode, s.workspace, s.brainDir, s.projectReadOnly, s.rules, s.extraReadOnlyRoots, s.extraScratchRoots)
 			if ev.Verdict != VerdictAllow {
 				s.recordEval(ev, false)
 				return
 			}
-			s.cwd = targetDir
-			if eff, _ := MatchRules(s.rules, "fs_read", targetDir, s.workspace); eff == "allow" {
+			s.cwd = filepath.Clean(targetDir)
+			if eff, _ := MatchRules(s.rules, "fs_read", s.cwd, s.workspace); eff == "allow" {
 				s.explicitAllowCount++
 			}
 		}
@@ -1204,7 +1204,7 @@ func evaluateExecArgvCore(
 		}
 	}
 	if envWrap.chdir != "" && accessMode != "full" {
-		resolvedDir := resolvePath(effectiveCwd, expandHomePrefix(envWrap.chdir))
+		resolvedDir := resolvePathForPolicy(effectiveCwd, expandHomePrefix(envWrap.chdir))
 		ev := EvaluateFSCheckWithRoots("fs_read", "", resolvedDir, envWrap.chdir, "auto", workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		if ev.Verdict != VerdictAllow {
 			return ev, false
@@ -1357,7 +1357,7 @@ func evaluateExecArgvCore(
 				}
 			}
 		}
-		if mention, ok := argvMentionsSensitiveDaemonPath(innerArgv[1:], brainDir, extraReadOnlyRoots, extraScratchRoots); ok {
+		if mention, ok := argvMentionsSensitiveDaemonPath(bin, innerArgv[1:], effectiveCwd, brainDir, extraReadOnlyRoots, extraScratchRoots); ok {
 			ev := askNonPersistable(
 				"fs_read",
 				mention,
@@ -1467,7 +1467,7 @@ func evaluateExecArgvCore(
 		if pathAsk := checkArgvPaths(bin, innerArgv, innerDyn, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, commandWritesPaths(bin, innerArgv[1:]), extraReadOnlyRoots, extraScratchRoots); pathAsk != nil {
 			return stripIfWrapped(*pathAsk, false)
 		}
-		if mention, ok := argvMentionsSensitiveDaemonPath(innerArgv[1:], brainDir, extraReadOnlyRoots, extraScratchRoots); ok {
+		if mention, ok := argvMentionsSensitiveDaemonPath(bin, innerArgv[1:], effectiveCwd, brainDir, extraReadOnlyRoots, extraScratchRoots); ok {
 			ev := askNonPersistable(
 				"fs_read",
 				mention,
@@ -1498,7 +1498,7 @@ func evaluateExecArgvCore(
 				return stripIfWrapped(*pathEv, false)
 			}
 		}
-		if mention, ok := argvMentionsSensitiveDaemonPath(innerArgv[1:], brainDir, extraReadOnlyRoots, extraScratchRoots); ok {
+		if mention, ok := argvMentionsSensitiveDaemonPath(bin, innerArgv[1:], effectiveCwd, brainDir, extraReadOnlyRoots, extraScratchRoots); ok {
 			ev := askNonPersistable(
 				"fs_read",
 				mention,
@@ -1839,7 +1839,7 @@ func evalRmCommand(
 		if targetDyn[i] {
 			return askNonPersistable("fs_write", rawCmd, "Deleting dynamically expanded paths requires approval", "high", accessMode, rawCmd)
 		}
-		resolved := resolvePath(cwd, expandHomePrefix(t))
+		resolved := resolvePathForPolicy(cwd, expandHomePrefix(t))
 		ev := EvaluateFSCheckWithRoots("fs_write", "", resolved, t, "auto", workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		if ev.Verdict == VerdictDeny {
 			return ev
@@ -1902,11 +1902,12 @@ func evalGitCommand(
 			if dirDyn {
 				return askNonPersistable("exec", rawCmd, "git -C with dynamic directory requires approval", "medium", accessMode, rawCmd), false
 			}
-			gitCwd = resolvePath(cwd, expandHomePrefix(dirVal))
+			gitCwd = resolvePathForPolicy(cwd, expandHomePrefix(dirVal))
 			ev := EvaluateFSCheckWithRoots("fs_read", "", gitCwd, dirVal, "auto", workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 			if ev.Verdict != VerdictAllow {
 				return ev, false
 			}
+			gitCwd = filepath.Clean(gitCwd)
 			continue
 		}
 		if (a == "-c" && i+1 < len(argv)) || (strings.HasPrefix(a, "-c") && len(a) > 2) {
@@ -2379,7 +2380,7 @@ func evalCurlWgetCommand(
 		if isNullTarget(out) || out == "-" {
 			continue
 		}
-		resolved := resolvePath(cwd, expandHomePrefix(out))
+		resolved := resolvePathForPolicy(cwd, expandHomePrefix(out))
 		ev := EvaluateFSCheckWithRoots("fs_write", "", resolved, out, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		if ev.Verdict != VerdictAllow {
 			return ev, false
@@ -2389,7 +2390,7 @@ func evalCurlWgetCommand(
 		if inF == "" || inF == "-" || isNullTarget(inF) {
 			continue
 		}
-		resolved := resolvePath(cwd, expandHomePrefix(inF))
+		resolved := resolvePathForPolicy(cwd, expandHomePrefix(inF))
 		ev := EvaluateFSCheckWithRoots("fs_read", "", resolved, inF, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		if ev.Verdict != VerdictAllow {
 			return ev, false
@@ -2456,7 +2457,7 @@ func evalCurlWgetCommand(
 					},
 				}, false
 			}
-			resolved := resolvePath(cwd, expandHomePrefix(localPath))
+			resolved := resolvePathForPolicy(cwd, expandHomePrefix(localPath))
 			ev := EvaluateFSCheckWithRoots("fs_read", "", resolved, candidate, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 			if ev.Verdict != VerdictAllow {
 				ev.Meta.AccessMode = accessMode
@@ -2810,7 +2811,7 @@ func checkReadOnlyArgvViolation(bin string, argv []string, dyn []bool, cwd, work
 			return fmt.Sprintf("Read-only mode: %s is not allowed in workspace", bin)
 		}
 		for _, p := range paths {
-			resolved := resolvePath(cwd, expandHomePrefix(p))
+			resolved := resolvePathForPolicy(cwd, expandHomePrefix(p))
 			if !isAllowedReadOnlyWriteTarget(p, resolved, brainDir, extraScratchRoots) {
 				return fmt.Sprintf("Read-only mode: %s cannot modify workspace path %q", bin, p)
 			}
@@ -2819,7 +2820,7 @@ func checkReadOnlyArgvViolation(bin string, argv []string, dyn []bool, cwd, work
 		paths := nonFlagArgs(argv[1:])
 		if len(paths) >= 2 {
 			rawDst := paths[len(paths)-1]
-			dst := resolvePath(cwd, expandHomePrefix(rawDst))
+			dst := resolvePathForPolicy(cwd, expandHomePrefix(rawDst))
 			if !isAllowedReadOnlyWriteTarget(rawDst, dst, brainDir, extraScratchRoots) {
 				return fmt.Sprintf("Read-only mode: cp cannot write to workspace path %q", rawDst)
 			}
@@ -2829,7 +2830,7 @@ func checkReadOnlyArgvViolation(bin string, argv []string, dyn []bool, cwd, work
 			if isNullTarget(p) {
 				continue
 			}
-			resolved := resolvePath(cwd, expandHomePrefix(p))
+			resolved := resolvePathForPolicy(cwd, expandHomePrefix(p))
 			if !isAllowedReadOnlyWriteTarget(p, resolved, brainDir, extraScratchRoots) {
 				return fmt.Sprintf("Read-only mode: tee cannot write to workspace path %q", p)
 			}
@@ -2904,13 +2905,13 @@ func checkReadOnlyUnzipViolation(args []string, cwd, brainDir string, extraScrat
 		}
 		if a == "-d" && i+1 < len(args) {
 			rawTargetDir = args[i+1]
-			targetDir = resolvePath(cwd, expandHomePrefix(rawTargetDir))
+			targetDir = resolvePathForPolicy(cwd, expandHomePrefix(rawTargetDir))
 			i++
 			continue
 		}
 		if strings.HasPrefix(a, "-d") && len(a) > 2 {
 			rawTargetDir = a[2:]
-			targetDir = resolvePath(cwd, expandHomePrefix(rawTargetDir))
+			targetDir = resolvePathForPolicy(cwd, expandHomePrefix(rawTargetDir))
 			continue
 		}
 	}
@@ -2953,11 +2954,11 @@ func checkReadOnlyTarViolation(args []string, cwd, brainDir string, extraScratch
 			archiveFile = strings.TrimPrefix(a, "--file=")
 		case a == "--directory" && i+1 < len(args):
 			rawTargetDir = args[i+1]
-			targetDir = resolvePath(cwd, expandHomePrefix(rawTargetDir))
+			targetDir = resolvePathForPolicy(cwd, expandHomePrefix(rawTargetDir))
 			i++
 		case strings.HasPrefix(a, "--directory="):
 			rawTargetDir = strings.TrimPrefix(a, "--directory=")
-			targetDir = resolvePath(cwd, expandHomePrefix(rawTargetDir))
+			targetDir = resolvePathForPolicy(cwd, expandHomePrefix(rawTargetDir))
 		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1:
 			flags := a[1:]
 			for j := 0; j < len(flags); j++ {
@@ -2990,7 +2991,7 @@ func checkReadOnlyTarViolation(args []string, cwd, brainDir string, extraScratch
 					}
 					if d != "" {
 						rawTargetDir = d
-						targetDir = resolvePath(cwd, expandHomePrefix(d))
+						targetDir = resolvePathForPolicy(cwd, expandHomePrefix(d))
 					}
 					j = len(flags)
 				}
@@ -3029,7 +3030,7 @@ func checkReadOnlyTarViolation(args []string, cwd, brainDir string, extraScratch
 		if archiveFile == "" {
 			return "Read-only mode: tar archive modification is not allowed"
 		}
-		resolved := resolvePath(cwd, expandHomePrefix(archiveFile))
+		resolved := resolvePathForPolicy(cwd, expandHomePrefix(archiveFile))
 		if !isAllowedReadOnlyWriteTarget(archiveFile, resolved, brainDir, extraScratchRoots) {
 			return fmt.Sprintf("Read-only mode: tar cannot write archive %q in workspace", archiveFile)
 		}
@@ -3285,13 +3286,28 @@ func tarCommandWrites(args []string) bool {
 	return !isListOnly
 }
 
-// argvMentionsSensitiveDaemonPath inspects inline command flags/script bodies
-// (such as `python3 -c "..."` or `node -e "..."`) for literal references to
+// argvMentionsSensitiveDaemonPath inspects command arguments and inline script
+// bodies (such as `python3 -c "..."` or `node -e "..."`) for references to
 // protected daemon roots or internal daemon credential/config paths.
-func argvMentionsSensitiveDaemonPath(args []string, brainDir string, extraReadOnlyRoots, extraScratchRoots []string) (string, bool) {
+func argvMentionsSensitiveDaemonPath(bin string, args []string, cwd, brainDir string, extraReadOnlyRoots, extraScratchRoots []string) (string, bool) {
 	if len(args) == 0 {
 		return "", false
 	}
+	var allowedRoots []string
+	if strings.TrimSpace(brainDir) != "" {
+		allowedRoots = append(allowedRoots, brainDir)
+	}
+	for _, r := range extraReadOnlyRoots {
+		if strings.TrimSpace(r) != "" {
+			allowedRoots = append(allowedRoots, r)
+		}
+	}
+	for _, r := range extraScratchRoots {
+		if strings.TrimSpace(r) != "" {
+			allowedRoots = append(allowedRoots, r)
+		}
+	}
+
 	var allowedSubMarkers []string
 	appendUniqueMarker := func(dst *[]string, v string) {
 		if v == "" {
@@ -3333,11 +3349,7 @@ func argvMentionsSensitiveDaemonPath(args []string, brainDir string, extraReadOn
 			}
 		}
 	}
-	addMarker(&allowedSubMarkers, brainDir)
-	for _, r := range extraReadOnlyRoots {
-		addMarker(&allowedSubMarkers, r)
-	}
-	for _, r := range extraScratchRoots {
+	for _, r := range allowedRoots {
 		addMarker(&allowedSubMarkers, r)
 	}
 
@@ -3346,8 +3358,9 @@ func argvMentionsSensitiveDaemonPath(args []string, brainDir string, extraReadOn
 		addMarker(&rootMarkers, r)
 	}
 	staticMarkers := []string{"/.indirect-code/", "mcp_secrets.json", "mcp_oauth_tokens.json", "/mcp_pids/"}
+	inlineEval := isInlineEvalInvocation(bin, args)
 
-	for _, raw := range args {
+	for i, raw := range args {
 		if raw == "" {
 			continue
 		}
@@ -3355,29 +3368,211 @@ func argvMentionsSensitiveDaemonPath(args []string, brainDir string, extraReadOn
 		if strings.Contains(norm, "~/.indirect-code") || strings.Contains(norm, "$home/.indirect-code") || strings.Contains(norm, "${home}/.indirect-code") {
 			return raw, true
 		}
+		hasDotDot := containsPathTraversalDotDot(norm)
+		if hasDotDot {
+			// For non-inline-eval standalone path tokens (e.g. `ls "$SWARM_SCRATCH/env/../package.json"`),
+			// permit lexical `..` ONLY when both the cleaned path and step-by-step symlink-resolved
+			// canonical path stay strictly inside brainDir / extraReadOnlyRoots / extraScratchRoots.
+			if !inlineEval && !isCodeArgPosition(bin, args, i) &&
+				isSafeStandaloneAllowedDotDotPath(raw, cwd, allowedRoots, rootMarkers, staticMarkers) {
+				continue
+			}
+			// Dynamic inline code combining SWARM_SCRATCH or BRAIN_DIR with `..`
+			// (e.g. `node -e "fs.readFileSync(process.env.SWARM_SCRATCH + '/../state.json')"`)
+			// cannot be statically proven safe and must stay gated even in full mode.
+			if len(extraScratchRoots) > 0 && containsIdentToken(norm, "swarm_scratch") {
+				return raw, true
+			}
+			if strings.TrimSpace(brainDir) != "" && containsIdentToken(norm, "brain_dir") {
+				return raw, true
+			}
+		}
 		scrubbed := norm
-		if !containsPathTraversalDotDot(norm) {
+		if !hasDotDot {
 			for _, okSub := range allowedSubMarkers {
 				if okSub != "" {
 					scrubbed = stripAllowedSubMarker(scrubbed, okSub)
 				}
 			}
 		}
-		for _, m := range staticMarkers {
-			if strings.Contains(scrubbed, m) {
-				return raw, true
-			}
-		}
-		for _, rm := range rootMarkers {
-			if len(rm) < 4 {
-				continue
-			}
-			if strings.Contains(scrubbed, rm) {
-				return raw, true
-			}
+		if hasAnyMentionMarker(scrubbed, staticMarkers, rootMarkers) {
+			return raw, true
 		}
 	}
 	return "", false
+}
+
+func hasAnyMentionMarker(s string, staticMarkers, rootMarkers []string) bool {
+	for _, m := range staticMarkers {
+		if strings.Contains(s, m) {
+			return true
+		}
+	}
+	for _, rm := range rootMarkers {
+		if len(rm) < 4 {
+			continue
+		}
+		if strings.Contains(s, rm) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCodeArgPosition(bin string, args []string, idx int) bool {
+	switch bin {
+	case "sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "unish", "cmd", "powershell", "pwsh":
+		return true
+	case "awk", "gawk", "mawk", "sed", "jq", "yq":
+		if idx > 0 {
+			prev := args[idx-1]
+			if prev == "-e" || prev == "-f" {
+				return true
+			}
+		}
+		if !hasExplicitPatternFlag(bin, args) {
+			nonFlags := 0
+			for j := 0; j <= idx; j++ {
+				if args[j] == "--" {
+					break
+				}
+				if strings.HasPrefix(args[j], "-") && len(args[j]) > 1 {
+					if flagTakesNonPathValue(bin, args[j]) {
+						j++
+					}
+					continue
+				}
+				nonFlags++
+				if j == idx && nonFlags == 1 {
+					return true
+				}
+			}
+		}
+	case "node", "bun", "deno", "python", "python3", "perl", "ruby", "php":
+		if idx > 0 {
+			switch args[idx-1] {
+			case "-e", "--eval", "-p", "--print", "-c", "-r", "-E":
+				return true
+			}
+		}
+		a := args[idx]
+		if strings.HasPrefix(a, "-e") || strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "-r") ||
+			strings.HasPrefix(a, "-p") || strings.HasPrefix(a, "-E") ||
+			strings.HasPrefix(a, "--eval=") || strings.HasPrefix(a, "--print=") {
+			return true
+		}
+	}
+	return false
+}
+
+// isSafeStandaloneAllowedDotDotPath reports whether raw is a single plain path
+// argument (never inline code) whose cleaned lexical path AND step-by-step
+// symlink/junction-resolved canonical path stay strictly inside one of
+// allowedRoots (brainDir / extraReadOnlyRoots / extraScratchRoots) without
+// traversing outside the root at any segment or referencing sensitive daemon
+// markers inside the relative tail.
+func isSafeStandaloneAllowedDotDotPath(raw, cwd string, allowedRoots, rootMarkers, staticMarkers []string) bool {
+	if raw == "" || len(allowedRoots) == 0 {
+		return false
+	}
+	if strings.ContainsAny(raw, "\"'`\n\r\t\x00;$|&<>") {
+		return false
+	}
+	candidate := raw
+	if strings.HasPrefix(raw, "--") {
+		eq := strings.IndexByte(raw, '=')
+		if eq <= 2 || eq == len(raw)-1 {
+			return false
+		}
+		switch strings.ToLower(raw[:eq]) {
+		case "--eval", "--print", "--exec", "--command", "--code", "--expression":
+			return false
+		}
+		candidate = raw[eq+1:]
+		if strings.Contains(candidate, "=") {
+			return false
+		}
+	} else if strings.HasPrefix(raw, "-") {
+		return false
+	}
+	if strings.Contains(candidate, "://") {
+		localPath, remoteHost, isFile := parseFileURLArg(candidate)
+		if !isFile || remoteHost != "" || localPath == "" {
+			return false
+		}
+		candidate = localPath
+	}
+
+	normCand := normalizePlatformPath(expandHomePrefix(candidate))
+	if !filepath.IsAbs(normCand) {
+		if cwd == "" {
+			return false
+		}
+		normCand = joinUncleanedAbs(cwd, normCand)
+	}
+	if !filepath.IsAbs(normCand) {
+		return false
+	}
+	if hasGlobTailTraversal(candidate) || hasGlobTailTraversal(normCand) {
+		return false
+	}
+
+	for _, root := range allowedRoots {
+		r := normalizePlatformPath(strings.TrimSpace(root))
+		if r == "" {
+			continue
+		}
+		if !isLexicallyUnderRoots(normCand, r) {
+			continue
+		}
+		canon, strictlyUnder, err := canonicalizeStepByStep(normCand, []string{r})
+		if err != nil || !strictlyUnder {
+			continue
+		}
+		rCanon, rerr := canonicalOrParent(r)
+		if rerr != nil || rCanon == "" {
+			rCanon = filepath.Clean(r)
+		}
+		rel, relErr := filepath.Rel(rCanon, canon)
+		if relErr != nil {
+			continue
+		}
+		relNorm := "/"
+		if rel != "." {
+			relNorm = normalizeMentionPathText("/" + rel)
+		}
+		if hasAnyMentionMarker(relNorm, staticMarkers, rootMarkers) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// containsIdentToken reports whether s contains ident as a standalone ASCII
+// identifier token (not adjacent to another identifier character).
+func containsIdentToken(s, ident string) bool {
+	if ident == "" || len(s) < len(ident) {
+		return false
+	}
+	isIdent := func(ch byte) bool {
+		return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+	}
+	for off := 0; off <= len(s)-len(ident); {
+		idx := strings.Index(s[off:], ident)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		end := start + len(ident)
+		prevOK := start == 0 || !isIdent(s[start-1])
+		nextOK := end == len(s) || !isIdent(s[end])
+		if prevOK && nextOK {
+			return true
+		}
+		off = start + 1
+	}
+	return false
 }
 
 // normalizeMentionPathText lowercases raw, normalizes backslashes to forward
@@ -3516,7 +3711,7 @@ func checkArgvPaths(
 			if strings.HasPrefix(a, "of=") {
 				target := a[len("of="):]
 				if target != "" && !isNullTarget(target) {
-					resolved := resolvePath(cwd, expandHomePrefix(target))
+					resolved := resolvePathForPolicy(cwd, expandHomePrefix(target))
 					ev := EvaluateFSCheckWithRoots("fs_write", "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 					if ev.Verdict != VerdictAllow {
 						ev.Meta.AccessMode = accessMode
@@ -3528,7 +3723,7 @@ func checkArgvPaths(
 			if strings.HasPrefix(a, "if=") {
 				target := a[len("if="):]
 				if target != "" && !isNullTarget(target) {
-					resolved := resolvePath(cwd, expandHomePrefix(target))
+					resolved := resolvePathForPolicy(cwd, expandHomePrefix(target))
 					ev := EvaluateFSCheckWithRoots("fs_read", "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 					if ev.Verdict != VerdictAllow {
 						ev.Meta.AccessMode = accessMode
@@ -3547,7 +3742,7 @@ func checkArgvPaths(
 			if a == "-d" && i+1 < len(args) {
 				target := args[i+1]
 				if target != "" && !isNullTarget(target) {
-					resolved := resolvePath(cwd, expandHomePrefix(target))
+					resolved := resolvePathForPolicy(cwd, expandHomePrefix(target))
 					ev := EvaluateFSCheckWithRoots(unzipCap, "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 					if ev.Verdict != VerdictAllow {
 						ev.Meta.AccessMode = accessMode
@@ -3560,7 +3755,7 @@ func checkArgvPaths(
 			if strings.HasPrefix(a, "-d") && len(a) > 2 {
 				target := a[2:]
 				if target != "" && !isNullTarget(target) {
-					resolved := resolvePath(cwd, expandHomePrefix(target))
+					resolved := resolvePathForPolicy(cwd, expandHomePrefix(target))
 					ev := EvaluateFSCheckWithRoots(unzipCap, "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 					if ev.Verdict != VerdictAllow {
 						ev.Meta.AccessMode = accessMode
@@ -3631,7 +3826,7 @@ func checkArgvPaths(
 				capKind = "fs_write"
 			}
 		}
-		resolved := resolvePath(cwd, expandHomePrefix(pathArg))
+		resolved := resolvePathForPolicy(cwd, expandHomePrefix(pathArg))
 		ev := EvaluateFSCheckWithRoots(capKind, "", resolved, a, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		if ev.Verdict != VerdictAllow {
 			ev.Meta.AccessMode = accessMode
@@ -3789,7 +3984,7 @@ func checkTarArgvPaths(
 		if raw == "" || raw == "-" || isNullTarget(raw) {
 			return nil
 		}
-		resolved := resolvePath(baseCwd, expandHomePrefix(raw))
+		resolved := resolvePathForPolicy(baseCwd, expandHomePrefix(raw))
 		ev := EvaluateFSCheckWithRoots(capKind, "", resolved, raw, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		if ev.Verdict != VerdictAllow {
 			ev.Meta.AccessMode = accessMode
@@ -3874,7 +4069,7 @@ func checkExplicitPathArgsOnly(
 			}
 			target := argv[i+1]
 			if !isNullTarget(target) {
-				resolved := resolvePath(cwd, expandHomePrefix(target))
+				resolved := resolvePathForPolicy(cwd, expandHomePrefix(target))
 				ev := EvaluateFSCheckWithRoots(capKind, "", resolved, target, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 				if ev.Verdict != VerdictAllow {
 					ev.Meta.AccessMode = accessMode
@@ -3890,7 +4085,7 @@ func checkExplicitPathArgsOnly(
 			if cleanTok == "" {
 				cleanTok = "."
 			}
-			resolved := resolvePath(cwd, expandHomePrefix(cleanTok))
+			resolved := resolvePathForPolicy(cwd, expandHomePrefix(cleanTok))
 			ev := EvaluateFSCheckWithRoots("fs_read", "", resolved, a, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 			if ev.Verdict != VerdictAllow {
 				ev.Meta.AccessMode = accessMode

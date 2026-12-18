@@ -35,13 +35,14 @@ const (
 	MaxImageDigestChars = 2400
 
 	// VisionTranscriberMaxTokens bounds output tokens per single-image transcription call.
-	// Sized at 4096 so reasoning-enabled sessions using Reasoning:"low" (2048 thinking
-	// budget) still retain 2048 guaranteed visible output tokens for the <=1200-char
-	// Markdown digest.
-	VisionTranscriberMaxTokens = 4096
+	// Sized at 6144 so reasoning-enabled sessions using Reasoning:"low" (2048 thinking
+	// budget) still retain ~2.4k visible output tokens for the <=1200-char Markdown
+	// digest even when models burst up to ~3.7k thinking tokens before answering.
+	VisionTranscriberMaxTokens = 6144
 
-	// VisionTranscriberTimeout bounds latency of a single-image transcription call.
-	VisionTranscriberTimeout = 30 * time.Second
+	// VisionTranscriberTimeout bounds latency of a single-image transcription call
+	// (60s covers long-tail thinking bursts without aborting healthy digests).
+	VisionTranscriberTimeout = 60 * time.Second
 
 	visionDigestWorkers = 2
 )
@@ -990,6 +991,12 @@ func (a *Agent) transcribeImageViaLLM(ctx context.Context, img provider.ImageBlo
 			}
 			if e.Err != nil {
 				streamErr = e.Err
+			} else if sb.Len() == 0 {
+				for _, c := range e.Message.Content {
+					if tb, ok := c.(provider.TextBlock); ok && tb.Text != "" {
+						sb.WriteString(tb.Text)
+					}
+				}
 			}
 		}
 	}

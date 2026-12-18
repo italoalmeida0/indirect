@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"indirect/indirect-code-daemon/packages/provider"
 )
@@ -704,12 +705,26 @@ func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
 		return seeded
 	}
 
-	if VisionTranscriberMaxTokens != 4096 {
-		t.Fatalf("VisionTranscriberMaxTokens = %d, want 4096", VisionTranscriberMaxTokens)
+	if VisionTranscriberTimeout != 60*time.Second {
+		t.Fatalf("VisionTranscriberTimeout = %v, want %v", VisionTranscriberTimeout, 60*time.Second)
+	}
+	if VisionTranscriberMaxTokens != 6144 {
+		t.Fatalf("VisionTranscriberMaxTokens = %d, want 6144", VisionTranscriberMaxTokens)
 	}
 
-	t.Run("reasoning_enabled_uses_low_tier_and_4096_max_tokens", func(t *testing.T) {
-		client := &scriptedVisionClient{}
+	t.Run("reasoning_enabled_uses_low_tier_and_6144_max_tokens_and_60s_timeout", func(t *testing.T) {
+		var dlMu sync.Mutex
+		var seenDeadlines []time.Duration
+		client := &scriptedVisionClient{
+			onVisionStream: func(ctx context.Context, src string) (string, error) {
+				if dl, ok := ctx.Deadline(); ok {
+					dlMu.Lock()
+					seenDeadlines = append(seenDeadlines, time.Until(dl))
+					dlMu.Unlock()
+				}
+				return fmt.Sprintf("- OCR from %s: ok", src), nil
+			},
+		}
 		ag := NewAgent(client, "deepseek-flash", "sys", NewRegistry(fakeImageReadTool{}))
 		ag.Reasoning = "high"
 		ag.MaxWireImages = 2
@@ -725,6 +740,14 @@ func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
 		if len(vReqs) == 0 {
 			t.Fatalf("expected vision digest requests, got 0")
 		}
+		if len(seenDeadlines) != len(vReqs) {
+			t.Fatalf("expected deadline on every vision call, got %d of %d", len(seenDeadlines), len(vReqs))
+		}
+		for i, rem := range seenDeadlines {
+			if rem < 45*time.Second || rem > 65*time.Second {
+				t.Fatalf("vision request %d timeout remaining = %v, want ~60s", i, rem)
+			}
+		}
 		for i, vr := range vReqs {
 			if vr.Reasoning != "low" {
 				t.Fatalf("vision request %d Reasoning = %q, want %q", i, vr.Reasoning, "low")
@@ -734,7 +757,7 @@ func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
 			}
 			// Verify wire serialization through GatewayAnthropic for deepseek-flash
 			// emits thinking:{type:"enabled",budget_tokens:2048}, output_config:{effort:"low"},
-			// and max_tokens:4096 (leaving 2048 guaranteed visible output tokens).
+			// and max_tokens:6144 (leaving ample visible output headroom even after thinking bursts).
 			anth := provider.NewGatewayAnthropic("gw_k", "http://gw/anthropic/v1", provider.Model{
 				ID:                "deepseek-flash",
 				Reasoning:         true,
@@ -758,8 +781,8 @@ func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
 			if outCfg == nil || outCfg["effort"] != "low" {
 				t.Fatalf("wire output_config = %#v, want {effort: low}; raw=%s", outCfg, string(body))
 			}
-			if int(wire["max_tokens"].(float64)) != 4096 {
-				t.Fatalf("wire max_tokens = %v, want 4096", wire["max_tokens"])
+			if int(wire["max_tokens"].(float64)) != 6144 {
+				t.Fatalf("wire max_tokens = %v, want 6144", wire["max_tokens"])
 			}
 
 			// Verify a non-reasoning model clamps "low" cleanly back to disabled on the wire.
@@ -787,7 +810,7 @@ func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
 		}
 	})
 
-	t.Run("reasoning_off_session_keeps_reasoning_disabled_with_4096_max_tokens", func(t *testing.T) {
+	t.Run("reasoning_off_session_keeps_reasoning_disabled_with_6144_max_tokens", func(t *testing.T) {
 		for _, offVal := range []string{"", "off"} {
 			client := &scriptedVisionClient{}
 			ag := NewAgent(client, "deepseek-flash", "sys", NewRegistry(fakeImageReadTool{}))
@@ -834,9 +857,36 @@ func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
 				if _, hasOutCfg := wire["output_config"]; hasOutCfg {
 					t.Fatalf("reasoning=%q vision wire request must omit output_config: %s", offVal, string(body))
 				}
-				if int(wire["max_tokens"].(float64)) != 4096 {
-					t.Fatalf("reasoning=%q wire max_tokens = %v, want 4096", offVal, wire["max_tokens"])
+				if int(wire["max_tokens"].(float64)) != 6144 {
+					t.Fatalf("reasoning=%q wire max_tokens = %v, want 6144", offVal, wire["max_tokens"])
 				}
+			}
+		}
+	})
+
+	t.Run("zero_visible_text_falls_back_cleanly_to_deterministic_digest", func(t *testing.T) {
+		client := &scriptedVisionClient{
+			onVisionStream: func(_ context.Context, _ string) (string, error) {
+				// Simulate max_tokens exhausted during thinking with zero visible text.
+				return "   ", nil
+			},
+		}
+		ag := NewAgent(client, "deepseek-flash", "sys", NewRegistry(fakeImageReadTool{}))
+		ag.Reasoning = "max"
+		ag.MaxWireImages = 2
+		ag.KeepWireImages = 1
+		ag.SetMessages(seedImages())
+
+		if err := ag.Prompt(context.Background(), "inspect", nil, nil); err != nil {
+			t.Fatalf("Prompt failed on zero-text vision response: %v", err)
+		}
+		st := ag.CompactionChain()
+		if st == nil || len(st.ImageDigests) == 0 {
+			t.Fatalf("expected fallback deterministic digests stored, got %+v", st)
+		}
+		for k, d := range st.ImageDigests {
+			if !strings.Contains(d, "Image metadata:") {
+				t.Fatalf("digest[%s] = %q, want deterministic metadata fallback", k, d)
 			}
 		}
 	})

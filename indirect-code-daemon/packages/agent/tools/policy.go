@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -22,9 +23,9 @@ import (
 // approval wire payloads (`proposedRule`).
 type PermissionRule struct {
 	ID        string `json:"id"`
-	Effect    string `json:"effect"`              // "allow" | "ask" | "deny"
-	Kind      string `json:"kind"`                // "exec" | "fs_read" | "fs_write" | "net" | "tool" | "mcp"
-	Pattern   string `json:"pattern"`             // normalized cmd prefix ("git push"), canonical path/glob ("/abs/dir/**", ".env.local"), host ("api.github.com", "*.npmjs.org"), tool name, or MCP pattern ("server/tool", "server/*", "*")
+	Effect    string `json:"effect"`  // "allow" | "ask" | "deny"
+	Kind      string `json:"kind"`    // "exec" | "fs_read" | "fs_write" | "net" | "tool" | "mcp"
+	Pattern   string `json:"pattern"` // normalized cmd prefix ("git push"), canonical path/glob ("/abs/dir/**", ".env.local"), host ("api.github.com", "*.npmjs.org"), tool name, or MCP pattern ("server/tool", "server/*", "*")
 	Label     string `json:"label,omitempty"`
 	CreatedAt int64  `json:"createdAt,omitempty"`
 }
@@ -546,9 +547,9 @@ func IsProtectedWorkspacePath(workspace, target string, forWrite bool) (bool, st
 	resolved := normalizePlatformPath(target)
 	workspace = normalizePlatformPath(workspace)
 	if !filepath.IsAbs(resolved) && workspace != "" {
-		resolved = filepath.Join(workspace, resolved)
+		resolved = resolvePathForPolicy(workspace, resolved)
 	}
-	canon, err := canonicalOrParent(resolved)
+	canon, err := canonicalizeForPolicy(resolved)
 	if err != nil {
 		canon = filepath.Clean(resolved)
 	}
@@ -737,7 +738,7 @@ func IsSensitiveDaemonPathWithRoots(targetPath string, extraRoots []string) bool
 	if normTarget != targetPath && isSensitiveDaemonPathLexical(targetPath, extraRoots) {
 		return true
 	}
-	if canon, err := canonicalOrParent(normTarget); err == nil && canon != "" {
+	if canon, err := canonicalizeForPolicy(normTarget); err == nil && canon != "" {
 		if isSensitiveDaemonPathLexical(canon, extraRoots) {
 			return true
 		}
@@ -921,8 +922,224 @@ func isUnderWorkspacePath(workspace, target string) bool {
 	return isUnder(wsCanon, tCanon)
 }
 
+func pathHasDotDotSegment(p string) bool {
+	if !strings.Contains(p, "..") {
+		return false
+	}
+	for _, seg := range splitPathSegments(p, pathAllowsBackslashSep(p)) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// joinUncleanedAbs resolves p against cwd without calling filepath.Clean so
+// intermediate segments before `..` (e.g. `evil_junction/../secret.txt`) stay
+// visible for symlink/junction traversal checks before lexical normalization.
+func joinUncleanedAbs(cwd, p string) string {
+	p = normalizePlatformPath(strings.TrimSpace(p))
+	if p == "" {
+		return normalizePlatformPath(cwd)
+	}
+	if filepath.IsAbs(p) {
+		return p
+	}
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	cwd = normalizePlatformPath(cwd)
+	if cwd == "" {
+		return p
+	}
+	return strings.TrimRight(cwd, `/\`) + string(filepath.Separator) + strings.TrimLeft(p, `/\`)
+}
+
+// resolvePathForPolicy behaves like resolvePath, except when p contains a `..`
+// path segment it preserves raw segments without calling filepath.Clean so
+// intermediate symlinks/junctions before `..` cannot be collapsed away before
+// step-by-step confinement checks run.
+func resolvePathForPolicy(cwd, p string) string {
+	norm := normalizePlatformPath(p)
+	if !pathHasDotDotSegment(norm) {
+		return resolvePath(cwd, norm)
+	}
+	return joinUncleanedAbs(cwd, norm)
+}
+
+// canonicalizeForPolicy resolves p to its canonical path while preserving
+// component-by-component symlink/junction resolution before any `..` segment.
+func canonicalizeForPolicy(p string) (string, error) {
+	norm := normalizePlatformPath(p)
+	if !pathHasDotDotSegment(norm) {
+		return canonicalOrParent(norm)
+	}
+	canon, _, err := canonicalizeStepByStep(norm, nil)
+	return canon, err
+}
+
+// canonicalizeStepByStep resolves an absolute path component-by-component
+// without lexically collapsing `..` past symlinks or Windows directory
+// junctions.
+//
+// When roots is non-empty, strictlyUnder is true ONLY if:
+//   - no `..` segment occurs before entering one of roots,
+//   - once inside the matched root, every subsequent component (including
+//     symlink/junction resolutions and `..` steps) stays strictly inside that
+//     same root, and
+//   - any trailing wildcard segments (which must contain no `..`) resolve
+//     under that same root.
+func canonicalizeStepByStep(rawAbs string, roots []string) (canonPath string, strictlyUnder bool, err error) {
+	p := normalizePlatformPath(strings.TrimSpace(rawAbs))
+	if p == "" {
+		return "", false, fmt.Errorf("empty path")
+	}
+	if !filepath.IsAbs(p) {
+		wd, werr := os.Getwd()
+		if werr != nil || wd == "" {
+			return "", false, fmt.Errorf("relative path %q cannot be resolved", rawAbs)
+		}
+		p = joinUncleanedAbs(wd, p)
+	}
+	if hasGlobTailTraversal(p) {
+		return "", false, fmt.Errorf("wildcard path %q contains parent traversal after glob", rawAbs)
+	}
+
+	walkTarget := p
+	globTail := ""
+	if sp, tail, hasGlob, tailDotDot := splitStaticGlobPath(p); hasGlob {
+		if tailDotDot {
+			return "", false, fmt.Errorf("wildcard path %q contains parent traversal after glob", rawAbs)
+		}
+		walkTarget = sp
+		globTail = tail
+	}
+
+	var canonRoots []string
+	for _, r := range roots {
+		nr := normalizePlatformPath(strings.TrimSpace(r))
+		if nr == "" {
+			continue
+		}
+		if rc, rerr := canonicalOrParent(nr); rerr == nil && rc != "" {
+			canonRoots = append(canonRoots, filepath.Clean(rc))
+		}
+	}
+
+	vol := filepath.VolumeName(walkTarget)
+	rest := walkTarget[len(vol):]
+	volRoot := vol + string(filepath.Separator)
+	segs := splitPathSegments(rest, pathAllowsBackslashSep(walkTarget))
+
+	cur := volRoot
+	if c, cerr := canonical(cur); cerr == nil && c != "" {
+		cur = c
+	}
+
+	activeRoot := ""
+	escapedRoot := false
+	updateRootState := func(pathNow string) {
+		if len(canonRoots) == 0 || escapedRoot {
+			return
+		}
+		if activeRoot == "" {
+			for _, rc := range canonRoots {
+				if isUnder(rc, pathNow) {
+					activeRoot = rc
+					return
+				}
+			}
+			return
+		}
+		if !isUnder(activeRoot, pathNow) {
+			escapedRoot = true
+		}
+	}
+	updateRootState(cur)
+
+	nonExistDepth := 0
+	for _, seg := range segs {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if len(canonRoots) > 0 && activeRoot == "" {
+				// Reject `..` traversal occurring before entering an allowed root
+				// (e.g. `<daemonRoot>/slots/a/../../swarms/x/scratch/file`).
+				escapedRoot = true
+			}
+			if nonExistDepth > 0 {
+				cur = filepath.Dir(cur)
+				nonExistDepth--
+			} else {
+				parent := filepath.Dir(cur)
+				if c, cerr := canonical(parent); cerr == nil && c != "" {
+					parent = c
+				}
+				cur = parent
+			}
+			updateRootState(cur)
+			continue
+		}
+
+		if nonExistDepth > 0 {
+			cur = filepath.Join(cur, seg)
+			nonExistDepth++
+			updateRootState(cur)
+			continue
+		}
+
+		cand := filepath.Join(cur, seg)
+		_, lerr := os.Lstat(cand)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				cur = cand
+				nonExistDepth = 1
+				updateRootState(cur)
+				continue
+			}
+			return "", false, lerr
+		}
+		resolved, cerr := canonical(cand)
+		if cerr != nil || resolved == "" {
+			if cerr == nil {
+				cerr = fmt.Errorf("failed to canonicalize %q", cand)
+			}
+			return "", false, cerr
+		}
+		cur = filepath.Clean(resolved)
+		if _, serr := os.Lstat(cur); errors.Is(serr, os.ErrNotExist) {
+			nonExistDepth = 1
+		}
+		updateRootState(cur)
+	}
+
+	finalPath := cur
+	if globTail != "" {
+		finalCand := filepath.Join(cur, globTail)
+		resolvedGlob, gerr := canonicalOrParent(finalCand)
+		if gerr != nil || resolvedGlob == "" {
+			if gerr == nil {
+				gerr = fmt.Errorf("failed to canonicalize wildcard %q", finalCand)
+			}
+			return "", false, gerr
+		}
+		finalPath = filepath.Clean(resolvedGlob)
+		updateRootState(finalPath)
+	}
+
+	if len(canonRoots) == 0 {
+		return finalPath, false, nil
+	}
+	return finalPath, !escapedRoot && activeRoot != "" && isUnder(activeRoot, finalPath), nil
+}
+
 func isAllowedInRoots(target string, roots ...string) bool {
 	target = normalizePlatformPath(target)
+	if pathHasDotDotSegment(target) {
+		_, ok, err := canonicalizeStepByStep(target, roots)
+		return err == nil && ok
+	}
 	tCanon, err := canonicalOrParent(target)
 	if err != nil {
 		return false
@@ -1451,7 +1668,7 @@ func EvaluateToolCallWithRoots(
 		p := strArg("path", "dir", "directory", "file")
 		resolved := workspace
 		if p != "" {
-			resolved = resolvePath(workspace, p)
+			resolved = resolvePathForPolicy(workspace, p)
 		}
 		return EvaluateFSCheckWithRoots("fs_read", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 
@@ -1465,7 +1682,7 @@ func EvaluateToolCallWithRoots(
 				return PolicyEvaluation{Verdict: VerdictAllow}
 			}
 		} else {
-			resolved := resolvePath(workspace, p)
+			resolved := resolvePathForPolicy(workspace, p)
 			return EvaluateFSCheckWithRoots("fs_write", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 		}
 
@@ -1480,7 +1697,7 @@ func EvaluateToolCallWithRoots(
 	case "exec_script":
 		wd := strArg("work_dir")
 		if wd != "" {
-			resolved := resolvePath(workspace, wd)
+			resolved := resolvePathForPolicy(workspace, wd)
 			wdEval := EvaluateFSCheckWithRoots("fs_read", "exec_script", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 			if wdEval.Verdict != VerdictAllow {
 				return wdEval
@@ -1518,7 +1735,7 @@ func EvaluateToolCallWithRoots(
 
 	case "widget_set":
 		if srcFile := strArg("src_file"); srcFile != "" {
-			resolved := resolvePath(workspace, srcFile)
+			resolved := resolvePathForPolicy(workspace, srcFile)
 			fsEval := EvaluateFSCheckWithRoots("fs_read", "widget_set", resolved, srcFile, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 			if fsEval.Verdict != VerdictAllow {
 				return fsEval
@@ -1684,6 +1901,16 @@ func EvaluateFSCheckWithRoots(
 	resolvedPath = normalizePlatformPath(resolvedPath)
 	workspace = normalizePlatformPath(workspace)
 	brainDir = normalizePlatformPath(brainDir)
+	// Preserve uncleaned `..` segments when a caller pre-cleaned resolvedPath via
+	// filepath.Join so intermediate symlinks/junctions before `..` remain visible.
+	if !pathHasDotDotSegment(resolvedPath) && pathHasDotDotSegment(rawPath) {
+		normRaw := normalizePlatformPath(rawPath)
+		if filepath.IsAbs(normRaw) {
+			resolvedPath = normRaw
+		} else if workspace != "" && samePathPlatform(resolvedPath, filepath.Join(workspace, normRaw)) {
+			resolvedPath = joinUncleanedAbs(workspace, normRaw)
+		}
+	}
 	globTailTraversal := hasGlobTailTraversal(rawPath) || hasGlobTailTraversal(resolvedPath)
 
 	// 0. Extra strictly read-only roots (e.g. <daemonRoot>/mcp/):
@@ -1764,9 +1991,22 @@ func EvaluateFSCheckWithRoots(
 
 	inBrainCanon := !globTailTraversal && brainDir != "" && isAllowedInRoots(resolvedPath, brainDir)
 	inBrainLex := brainDir != "" && isLexicallyUnderRoots(resolvedPath, brainDir)
+	inWorkspace := !globTailTraversal && workspace != "" && isAllowedInRoots(resolvedPath, workspace)
+	if inBrainLex && !inBrainCanon {
+		canonTarget, canonErr := canonicalizeForPolicy(resolvedPath)
+		if !inWorkspace || canonErr != nil || IsSensitiveDaemonPath(canonTarget) {
+			return PolicyEvaluation{
+				Verdict: VerdictDeny,
+				Meta: ToolApprovalMeta{
+					Capability: capKind,
+					Target:     resolvedPath,
+					Reason:     fmt.Sprintf("Path %q escapes brain root via symlink", nonEmpty(rawPath, resolvedPath)),
+				},
+			}
+		}
+	}
 	inBrain := inBrainCanon || inExtraScratchCanon
 	inBrainExempt := (inBrainCanon && inBrainLex) || (inExtraScratchCanon && inExtraScratchLex)
-	inWorkspace := !globTailTraversal && workspace != "" && isAllowedInRoots(resolvedPath, workspace)
 
 	// 0.5. Sensitive daemon paths (<daemonRoot> outside brain/<sid> and mcp/,
 	//      plus /.indirect-code/, mcp_secrets.json, mcp_oauth_tokens.json,
@@ -2179,7 +2419,7 @@ func splitImageGlobPattern(cwd, rawGlob string) (baseDir, rawBase, relPattern st
 	slashed := strings.ReplaceAll(norm, `\`, `/`)
 	wi := strings.IndexAny(slashed, "*?[{")
 	if wi < 0 {
-		return resolvePath(cwd, norm), trimmed, "", false
+		return resolvePathForPolicy(cwd, norm), trimmed, "", false
 	}
 	prefix := slashed[:wi]
 	slashIdx := strings.LastIndexByte(prefix, '/')
@@ -2194,7 +2434,7 @@ func splitImageGlobPattern(cwd, rawGlob string) (baseDir, rawBase, relPattern st
 		return filepath.FromSlash(rawBase), rawBase, slashed[3:], true
 	}
 	rawBase = slashed[:slashIdx]
-	return resolvePath(cwd, filepath.FromSlash(rawBase)), rawBase, slashed[slashIdx+1:], true
+	return resolvePathForPolicy(cwd, filepath.FromSlash(rawBase)), rawBase, slashed[slashIdx+1:], true
 }
 
 func policyRiskRank(ev PolicyEvaluation) int {
@@ -2231,7 +2471,7 @@ func evaluateInspectImagesCall(
 			if s, ok := elem.(string); ok {
 				if trimmed := strings.TrimSpace(s); trimmed != "" {
 					targets = append(targets, inspectPolicyTarget{
-						resolved: resolvePath(workspace, trimmed),
+						resolved: resolvePathForPolicy(workspace, trimmed),
 						raw:      trimmed,
 					})
 				}
@@ -2240,7 +2480,7 @@ func evaluateInspectImagesCall(
 	} else if s, ok := argMap["paths"].(string); ok {
 		if trimmed := strings.TrimSpace(s); trimmed != "" {
 			targets = append(targets, inspectPolicyTarget{
-				resolved: resolvePath(workspace, trimmed),
+				resolved: resolvePathForPolicy(workspace, trimmed),
 				raw:      trimmed,
 			})
 		}
