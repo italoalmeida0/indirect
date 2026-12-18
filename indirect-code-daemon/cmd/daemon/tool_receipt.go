@@ -156,7 +156,7 @@ func (t *recordedTool) Execute(ctx context.Context, args json.RawMessage, progre
 		return core.ToolResult{}, err
 	} // retain uncertain claim
 	result, runErr := t.Tool.Execute(core.WithExecutionID(ctx, id), args, progress)
-	if t.Name() == "bash" || t.Name() == "exec_script" {
+	if t.Name() == "bash" || t.Name() == "run_code" || t.Name() == "exec_script" {
 		// A wrapper exit (including persistence failure) is not proof that
 		// the user's command failed before producing an external effect.
 		launchPath := runnerLaunchPath(t.root, id)

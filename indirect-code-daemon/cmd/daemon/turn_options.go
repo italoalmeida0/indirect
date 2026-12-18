@@ -339,8 +339,8 @@ func brainInstructions(mode, brainDir string) string {
 		fmt.Fprintf(&b, " (forward-slash form: %s)", slash)
 	}
 	b.WriteString(". It survives across turns and is writable even when jailed to the working directory.\n")
-	b.WriteString("The `BRAIN_DIR` environment variable is exported in both `bash` and `exec_script` (`process.env.BRAIN_DIR`) — use `\"$BRAIN_DIR\"` in shell commands instead of re-typing the full path.\n")
-	b.WriteString("Use file tools (read, write, edit) directly for reading and writing text files here, and you may also use bash/exec_script inside `\"$BRAIN_DIR\"` for archive extraction (unzip/7z/tar), helper scripts, generated media, or CLI tool outputs.\n")
+	b.WriteString("The `BRAIN_DIR` environment variable is exported in both `bash` and `run_code` (`process.env.BRAIN_DIR`) — use `\"$BRAIN_DIR\"` in shell commands instead of re-typing the full path.\n")
+	b.WriteString("Use file tools (read, write, edit) directly for reading and writing text files here, and you may also use bash/run_code inside `\"$BRAIN_DIR\"` for archive extraction (unzip/7z/tar), helper scripts, generated media, or CLI tool outputs.\n")
 	b.WriteString("NEVER create `.tmp_*`, `tmp/`, temporary scripts, or extracted archive directories inside the user's project workspace.\n")
 	b.WriteString("Do not mention this space to the user unless they ask about it.\n")
 	return b.String()
@@ -359,7 +359,7 @@ func swarmScratchInstructions(mode, swarmScratchDir string) string {
 		fmt.Fprintf(&b, " (forward-slash form: %s)", slash)
 	}
 	b.WriteString("\n")
-	b.WriteString("- The `SWARM_SCRATCH` environment variable is exported in both `bash` and `exec_script` (`process.env.SWARM_SCRATCH`) — ALWAYS use `\"$SWARM_SCRATCH\"` in shell commands instead of re-typing the long hex path (typos in the swarm ID hit cross-swarm security blocks).\n")
+	b.WriteString("- The `SWARM_SCRATCH` environment variable is exported in both `bash` and `run_code` (`process.env.SWARM_SCRATCH`) — ALWAYS use `\"$SWARM_SCRATCH\"` in shell commands instead of re-typing the long hex path (typos in the swarm ID hit cross-swarm security blocks).\n")
 	b.WriteString("- All Swarm members (coordinator and workers) share read/write access here, even in jailed mode.\n")
 	b.WriteString("- Put ALL unpacked archives (.zip, .tar, etc.), shared extraction notes, temporary scripts, probe outputs, and shared screenshots inside `\"$SWARM_SCRATCH\"` — NEVER pollute the user's project workspace with `.tmp_*`, `tmp/`, or extracted archive directories.\n")
 	b.WriteString("- Use native `read` directly to inspect images and PDFs: `read` ingests PDFs natively offline (even headless, with no browser required) into a shared read-only cache of Markdown (`index.md`, `content.md` / `sections/`), extracted images, and rendered page PNGs — no custom Python PDF parsers needed.\n")
@@ -739,7 +739,7 @@ func modeCompletionTool(mode string) string {
 // auto-activates a tool — grants do.
 var modeExclusive = map[string][]string{
 	"agentic": {
-		"read", "inspect_images", "write", "edit", "bash", "exec_script", "glob", "search", "inspect", "explore",
+		"read", "inspect_images", "write", "edit", "bash", "run_code", "glob", "search", "inspect", "explore",
 		"invoke_subagent", "send_message", "await_subagents", "manage_subagents",
 		"swarm", "post_message", "read_board", "swarm_wait", "swarm_plan",
 		"summary", messageUserToolName, "bg_await", "bg_check", "bg_cancel", completionToolName,
@@ -860,8 +860,8 @@ func skillPolicyTool(tool string) string {
 	switch tool {
 	case "patch":
 		return "edit"
-	case "python":
-		return "exec_script"
+	case "python", "exec_script":
+		return "run_code"
 	default:
 		return tool
 	}

@@ -32,19 +32,20 @@ const (
 )
 
 // Spec is everything needed to run one command — the runner is generic
-// (terminal AND exec_script go through it; it never knows what it runs).
+// (terminal AND run_code go through it; it never knows what it runs).
 type Spec struct {
 	JobID     string   `json:"jobId"`
 	SessionID string   `json:"sessionId"`
-	Kind      string   `json:"kind"`              // "bash" | "exec_script" | …
+	Kind      string   `json:"kind"`              // "bash" | "run_code" (legacy: "exec_script") | …
 	Label     string   `json:"label"`             // human label for the UI row
 	Command   string   `json:"command,omitempty"` // clipped command/script preview for the UI row
 	Path      string   `json:"path"`              // binary
 	Args      []string `json:"args"`  // argv after the binary (exec semantics)
 	Env       []string `json:"env"`   // full environment
 	CWD       string   `json:"cwd"`
-	// Code is the inline JavaScript source when Kind == "exec_script" (executed
-	// in-process by --runner-command via packages/qjs). Kept out of state.json.
+	// Code is the inline JavaScript source when Kind is "run_code" (or legacy
+	// "exec_script"), executed in-process by --runner-command via packages/qjs.
+	// Kept out of state.json.
 	Code string `json:"code,omitempty"`
 	// RawScript is the shell command source when Kind == "bash" (executed
 	// in-process by --runner-command via embedded unish). Kept out of state.json.
@@ -86,14 +87,18 @@ type commandLaunch struct {
 	ControlToken string `json:"controlToken,omitempty"`
 }
 
+func isCodeRunnerKind(kind string) bool {
+	return kind == "run_code" || kind == "exec_script"
+}
+
 // Validate rejects a spec that cannot possibly run.
 func (s *Spec) Validate() error {
 	if s.JobID == "" || s.SessionID == "" {
 		return fmt.Errorf("runner: jobId and sessionId are required")
 	}
-	if s.Kind == "exec_script" {
+	if isCodeRunnerKind(s.Kind) {
 		if strings.TrimSpace(s.Code) == "" {
-			return fmt.Errorf("runner: code is required for exec_script")
+			return fmt.Errorf("runner: code is required for run_code")
 		}
 	} else if s.Path == "" && strings.TrimSpace(s.RawScript) == "" {
 		return fmt.Errorf("runner: path is required")

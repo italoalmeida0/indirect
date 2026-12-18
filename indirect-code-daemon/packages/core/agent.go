@@ -62,7 +62,7 @@ const ParaphraseReasoningNudgeText = "<system-reminder>\nYour recent reasoning a
 
 // BatchingReminderText is the one-shot advisory reminder injected when a turn
 // executes 12+ consecutive single-tool scouting calls without batching.
-const BatchingReminderText = "<system-reminder>\nTip: You can batch multiple independent read, search, glob, and inspect calls together in a single turn to run them in parallel (or use exec_script with tools.* when available to query across many files in one step).\n</system-reminder>"
+const BatchingReminderText = "<system-reminder>\nTip: You can batch multiple independent read, search, glob, and inspect calls together in a single turn to run them in parallel (or use run_code with tools.* when available to query across many files in one step).\n</system-reminder>"
 
 // ConsecutiveToolErrorNudgeText is the diagnostic reminder injected after 3
 // consecutive steps where every tool call returned an error.

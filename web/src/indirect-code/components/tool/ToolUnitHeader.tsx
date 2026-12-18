@@ -73,14 +73,14 @@ export function ToolUnitHeader(props: ToolPartProps) {
 
   const isCommandTool = () => {
     const n = props.m.name();
-    return n === "bash" || n === "exec_script" || n === "python";
+    return n === "bash" || n === "run_code" || n === "exec_script" || n === "python";
   };
 
   const rowIcon = () => {
     const baseIcon = props.m.sum().icon;
     if (isBgRefTool() && baseIcon === "lucide:terminal") {
       const kind = bgLinkedJob()?.kind;
-      if (kind === "exec_script") return "mdi:language-javascript";
+      if (kind === "run_code" || kind === "exec_script") return "mdi:language-javascript";
       if (kind === "python") return "mdi:language-python";
     }
     return baseIcon;
@@ -177,7 +177,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
           <Show when={isCommandTool() && !props.m.taskSummary()} fallback={
             <span class={`truncate text-fg-secondary group-hover/tool:text-fg min-w-0 transition-colors ${isMonoIdentifier() ? "font-mono text-xs" : ""}`}>{rowTarget()}</span>
           }>
-            <span class="truncate text-fg-secondary group-hover/tool:text-fg min-w-0 text-xs transition-colors"><ShellCmd prompt={props.m.name() === "exec_script" || props.m.name() === "python" ? "> " : "$ "} text={collapseCwd(props.m.bashHeaderCmd(), props.ctx.activeSession()?.cwd || "")} /></span>
+            <span class="truncate text-fg-secondary group-hover/tool:text-fg min-w-0 text-xs transition-colors"><ShellCmd prompt={props.m.name() === "run_code" || props.m.name() === "exec_script" || props.m.name() === "python" ? "> " : "$ "} text={collapseCwd(props.m.bashHeaderCmd(), props.ctx.activeSession()?.cwd || "")} /></span>
           </Show>
         </span>
       </span>

@@ -62,9 +62,9 @@ func CommandMain() int {
 	approver, closeApprover := newCommandIPCApprover(h.payload.ControlAddr, h.payload.ControlToken, spec.JobID)
 	defer closeApprover()
 
-	if spec.Kind == "exec_script" {
+	if isCodeRunnerKind(spec.Kind) {
 		if strings.TrimSpace(spec.Code) == "" {
-			_, _ = os.Stderr.WriteString("runner: empty exec_script code\n")
+			_, _ = os.Stderr.WriteString("runner: empty run_code code\n")
 			return 75
 		}
 		return runExecScriptSpec(spec, approver, sigc)
@@ -258,7 +258,7 @@ func runExecScriptSpec(spec Spec, approver tools.MidExecApprover, sigc <-chan os
 	}
 	opts := qjs.ScriptOptions{
 		Code:          spec.Code,
-		Filename:      "<exec_script>",
+		Filename:      "<run_code>",
 		Args:          spec.Args,
 		CWD:           cwd,
 		Env:           envMap,

@@ -288,6 +288,31 @@ func MatchRules(rules []PermissionRule, kind, target, workspace string) (string,
 	return "", PermissionRule{}
 }
 
+func canonicalPolicyToolName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "patch":
+		return "edit"
+	case "python", "exec_script":
+		return "run_code"
+	default:
+		return strings.ToLower(strings.TrimSpace(name))
+	}
+}
+
+func isPolicyReadOnlyPTC(rawArgs json.RawMessage) bool {
+	var a ExecScriptArgs
+	if err := unmarshalArgs(rawArgs, &a); err != nil {
+		return false
+	}
+	if strings.TrimSpace(a.Code) == "" || a.Background || a.Stdin != "" || len(a.Env) > 0 || len(a.Args) > 0 {
+		return false
+	}
+	if codeUsesOSOrNodeGlobals(a.Code) {
+		return false
+	}
+	return a.ReadOnly || codeReferencesPTCTools(a.Code)
+}
+
 func matchSingleRule(r PermissionRule, target, workspace string) bool {
 	pat := strings.TrimSpace(r.Pattern)
 	target = strings.TrimSpace(target)
@@ -296,7 +321,7 @@ func matchSingleRule(r PermissionRule, target, workspace string) bool {
 	}
 	switch strings.ToLower(r.Kind) {
 	case "tool":
-		return pat == "*" || strings.EqualFold(pat, target)
+		return pat == "*" || strings.EqualFold(pat, target) || canonicalPolicyToolName(pat) == canonicalPolicyToolName(target)
 	case "mcp":
 		return matchMCPPattern(pat, target)
 	case "exec":
@@ -1584,13 +1609,7 @@ func EvaluateToolCallWithRoots(
 	extraReadOnlyRoots []string,
 	extraScratchRoots []string,
 ) PolicyEvaluation {
-	canonicalTool := strings.ToLower(strings.TrimSpace(toolName))
-	switch canonicalTool {
-	case "patch":
-		canonicalTool = "edit"
-	case "python":
-		canonicalTool = "exec_script"
-	}
+	canonicalTool := canonicalPolicyToolName(toolName)
 
 	// Check explicit tool-level rule first if any (Deny > Ask > Allow).
 	toolRuleEff, toolRuleMatch := MatchRules(rules, "tool", canonicalTool, workspace)
@@ -1694,11 +1713,11 @@ func EvaluateToolCallWithRoots(
 		cmd := strArg("command", "cmd")
 		return EvaluateShellCommandWithRoots(cmd, workspace, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 
-	case "exec_script":
+	case "run_code":
 		wd := strArg("work_dir")
 		if wd != "" {
 			resolved := resolvePathForPolicy(workspace, wd)
-			wdEval := EvaluateFSCheckWithRoots("fs_read", "exec_script", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+			wdEval := EvaluateFSCheckWithRoots("fs_read", "run_code", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 			if wdEval.Verdict != VerdictAllow {
 				return wdEval
 			}
@@ -1706,8 +1725,13 @@ func EvaluateToolCallWithRoots(
 		if toolRuleEff == "allow" {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
+		if toolRuleEff != "ask" && isPolicyReadOnlyPTC(canonArgs) {
+			// Read-only in-process QuickJS PTC executes with zero OS/shell/write
+			// access and enforces CheckReadPolicy + Sandbox on every nested read.
+			return PolicyEvaluation{Verdict: VerdictAllow}
+		}
 		if toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
-			// In auto mode, exec_script launches cleanly because QuickJS + unish.Jail
+			// In auto mode, run_code launches cleanly because QuickJS + unish.Jail
 			// enforce live mid-execution Approver gates on outside FS, protected paths,
 			// network hosts, and $ / child_process commands.
 			return PolicyEvaluation{Verdict: VerdictAllow}
@@ -1716,7 +1740,7 @@ func EvaluateToolCallWithRoots(
 			ID:      NewRuleID(),
 			Effect:  "allow",
 			Kind:    "tool",
-			Pattern: "exec_script",
+			Pattern: "run_code",
 			Label:   "Allow running JavaScript in workspace",
 		}
 		return PolicyEvaluation{
@@ -2368,7 +2392,7 @@ func evaluateFetchURLCheck(rawURL, accessMode, workspace string, rules []Permiss
 
 func humanToolName(canonical string) string {
 	switch canonical {
-	case "exec_script":
+	case "run_code", "exec_script":
 		return "JavaScript"
 	case "search_web":
 		return "Web search"

@@ -315,6 +315,7 @@ func TestApprovalCopyCleanlinessAndNoBackticks(t *testing.T) {
 	}{
 		{"git push", EvaluateShellCommand("git push origin main", ws, ws, "", "auto", false, nil)},
 		{"pipe to sh", EvaluateShellCommand("echo hi | sh", ws, ws, "", "auto", false, nil)},
+		{"run_code ask", EvaluateToolCall("run_code", mustJSON(t, map[string]any{"code": "1+1"}), "ask", ws, "", false, nil)},
 		{"exec_script ask", EvaluateToolCall("exec_script", mustJSON(t, map[string]any{"code": "1+1"}), "ask", ws, "", false, nil)},
 		{"search_web ask", EvaluateToolCall("search_web", mustJSON(t, map[string]any{"query": "go"}), "ask", ws, "", false, nil)},
 		{"bg_cancel ask", EvaluateToolCall("bg_cancel", mustJSON(t, map[string]any{"job_id": "1"}), "ask", ws, "", false, nil)},

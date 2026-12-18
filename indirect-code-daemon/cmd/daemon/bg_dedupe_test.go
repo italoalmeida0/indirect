@@ -14,8 +14,11 @@ func TestBgFingerprint(t *testing.T) {
 	if a != b {
 		t.Fatal("surrounding whitespace must not change the fingerprint")
 	}
-	if bgFingerprint("exec_script", "bun test") == bgFingerprint("bash", "bun test") {
+	if bgFingerprint("run_code", "bun test") == bgFingerprint("bash", "bun test") {
 		t.Fatal("kind must be part of the fingerprint")
+	}
+	if bgFingerprint("exec_script", "bun test") != bgFingerprint("run_code", "bun test") {
+		t.Fatal("legacy exec_script must normalize to run_code in bgFingerprint")
 	}
 	if bgFingerprint("bash", "bun test | tail -4") == bgFingerprint("bash", "bun test | tail -5") {
 		t.Fatal("different commands must not share a fingerprint (no fuzzy matching)")
@@ -30,13 +33,17 @@ func TestBgCallLabel(t *testing.T) {
 	if !ok || kind != "bash" || label != "bun test" {
 		t.Fatalf("bash label derivation: kind=%q label=%q ok=%v", kind, label, ok)
 	}
+	kind, label, ok = bgCallLabel(provider.ToolCallBlock{Name: "run_code", Arguments: json.RawMessage(`{"code":"  console.log(1)  "}`)})
+	if !ok || kind != "run_code" || label != "console.log(1)" {
+		t.Fatalf("run_code code label derivation: kind=%q label=%q ok=%v", kind, label, ok)
+	}
 	kind, label, ok = bgCallLabel(provider.ToolCallBlock{Name: "exec_script", Arguments: json.RawMessage(`{"code":"  console.log(1)  "}`)})
-	if !ok || kind != "exec_script" || label != "console.log(1)" {
-		t.Fatalf("exec_script code label derivation: kind=%q label=%q ok=%v", kind, label, ok)
+	if !ok || kind != "run_code" || label != "console.log(1)" {
+		t.Fatalf("legacy exec_script code label derivation: kind=%q label=%q ok=%v", kind, label, ok)
 	}
 	// env/stdin/workdir change execution without touching the label.
-	if _, _, ok := bgCallLabel(provider.ToolCallBlock{Name: "exec_script", Arguments: json.RawMessage(`{"code":"console.log(1)","env":{"A":"1"}}`)}); ok {
-		t.Fatal("exec_script with env must not dedupe")
+	if _, _, ok := bgCallLabel(provider.ToolCallBlock{Name: "run_code", Arguments: json.RawMessage(`{"code":"console.log(1)","env":{"A":"1"}}`)}); ok {
+		t.Fatal("run_code with env must not dedupe")
 	}
 	if _, _, ok := bgCallLabel(provider.ToolCallBlock{Name: "read", Arguments: json.RawMessage(`{"path":"x"}`)}); ok {
 		t.Fatal("non-shell tools must not dedupe")

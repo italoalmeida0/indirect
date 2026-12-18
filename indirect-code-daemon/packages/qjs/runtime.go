@@ -36,7 +36,7 @@ import (
 var runtimePreludeSource string
 
 // ScriptOptions configures one script execution in the full QuickJS runtime
-// (used by the exec_script tool, runner fast-path, and --js CLI mode).
+// (used by the run_code tool, runner fast-path, and --js CLI mode).
 type ScriptOptions struct {
 	Code          string
 	Filename      string
@@ -667,7 +667,7 @@ func RunScript(ctx context.Context, opts ScriptOptions) (int, error) {
 		entryFile = filepath.Join(cwd, "[stdin].js")
 		isEvalEntry = true
 	} else if strings.HasPrefix(filename, "<") {
-		entryFile = filepath.Join(cwd, "[exec_script].js")
+		entryFile = filepath.Join(cwd, "[run_code].js")
 		isEvalEntry = true
 	} else if !filepath.IsAbs(filename) {
 		filename = filepath.Join(cwd, filename)
@@ -748,7 +748,7 @@ func RunScript(ctx context.Context, opts ScriptOptions) (int, error) {
 	if tmpDir == "" {
 		tmpDir = strings.TrimSpace(rawEnv["__INDIRECT_TMPDIR"])
 	}
-	isTopLevelExecScript := opts.Filename == "<exec_script>"
+	isTopLevelExecScript := opts.Filename == "<run_code>" || opts.Filename == "<exec_script>"
 	envMap := make(map[string]string, len(rawEnv))
 	for k, v := range rawEnv {
 		upper := strings.ToUpper(strings.TrimSpace(k))

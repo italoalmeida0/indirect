@@ -415,7 +415,7 @@ func TestBuiltinSkillsFollowDiskParser(t *testing.T) {
 	}
 }
 
-// Verifies Pillar 4 execution-discipline, exec_script PTC guidance, staged
+// Verifies Pillar 4 execution-discipline, run_code PTC guidance, staged
 // swarm spawning, anti-polling, and non-paralyzing plan/completion contracts.
 func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 	list, errs := builtinSkills()
@@ -423,22 +423,29 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 		t.Fatalf("builtin parse errors: %v", errs)
 	}
 
-	// agentic_base stays at 19 permissions (no separate run_code tool) and
-	// every agentic skill inherits exec_script: ask.
-	if _, hasRunCode := list["agentic_base"].Permissions["run_code"]; hasRunCode {
-		t.Fatalf("agentic_base must not grant a separate run_code tool: %+v", list["agentic_base"].Permissions)
+	// agentic_base grants run_code: ask (inherited by build, learning, swarm,
+	// swarm_worker), while plan grants run_code: yolo (enforced read-only PTC)
+	// and subagent_explore hard-denies run_code.
+	if _, hasLegacy := list["agentic_base"].Permissions["exec_script"]; hasLegacy {
+		t.Fatalf("agentic_base should declare canonical run_code, not legacy exec_script: %+v", list["agentic_base"].Permissions)
 	}
-	for _, name := range []string{"agentic_base", "build", "plan", "learning", "swarm", "swarm_worker"} {
-		if got := list[name].Permissions["exec_script"].Policy; got != skills.PolicyAsk {
-			t.Fatalf("%s must inherit exec_script: ask, got %q", name, got)
+	for _, name := range []string{"agentic_base", "build", "learning", "swarm", "swarm_worker"} {
+		if got := list[name].Permissions["run_code"].Policy; got != skills.PolicyAsk {
+			t.Fatalf("%s must inherit run_code: ask, got %q", name, got)
 		}
+	}
+	if got := list["plan"].Permissions["run_code"].Policy; got != skills.PolicyYolo {
+		t.Fatalf("plan must grant run_code: yolo (read-only PTC), got %q", got)
+	}
+	if got := list["subagent_explore"].Permissions["run_code"].Policy; got != skills.PolicyDeny {
+		t.Fatalf("subagent_explore must deny run_code, got %q", got)
 	}
 
 	// Execution discipline in agentic_base (inherited by build, plan, learning).
 	agenticBody := list["agentic_base"].Body
 	for _, needle := range []string{
 		"PARALLEL BATCHING",
-		"exec_script",
+		"run_code",
 		"readonly: true",
 		"tools.read",
 		"symbols: true",
@@ -448,13 +455,13 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 			t.Fatalf("agentic_base.js missing execution discipline guidance %q", needle)
 		}
 	}
-	if strings.Contains(agenticBody, "run_code") {
-		t.Fatal("agentic_base.js must reference exec_script PTC, not a separate run_code tool")
+	if strings.Contains(agenticBody, "exec_script") {
+		t.Fatal("agentic_base.js must reference canonical run_code, not legacy exec_script")
 	}
 
-	// Build reinforces direct entry, exec_script PTC, and scoped verification.
+	// Build reinforces direct entry, run_code PTC, and scoped verification.
 	buildBody := list["build"].Body
-	for _, needle := range []string{"parallel", "exec_script", "readonly: true", "targeted tests"} {
+	for _, needle := range []string{"parallel", "run_code", "readonly: true", "targeted tests"} {
 		if !strings.Contains(buildBody, needle) {
 			t.Fatalf("build.js missing guidance %q", needle)
 		}
@@ -467,7 +474,7 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 			t.Fatalf("plan.js must not contain paralysis wording %q", forbidden)
 		}
 	}
-	for _, needle := range []string{"decision-complete", "readonly: true", "tools.read", "unrequested enterprise boilerplate"} {
+	for _, needle := range []string{"decision-complete", "run_code", "readonly: true", "tools.read", "unrequested enterprise boilerplate"} {
 		if !strings.Contains(planBody, needle) {
 			t.Fatalf("plan.js missing guidance %q", needle)
 		}
@@ -482,7 +489,7 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 		"Wave 3",
 		"FAITHFUL SCOPE CALIBRATION",
 		"real functional, visual, API, security, and architectural defects",
-		"exec_script",
+		"run_code",
 		"readonly: true",
 	} {
 		if !strings.Contains(swarmBody, needle) {

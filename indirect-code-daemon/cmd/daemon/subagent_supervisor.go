@@ -2619,7 +2619,7 @@ func compactSubagentStepSummary(toolName string, rawArgs json.RawMessage) string
 			return "Run " + truncateRunes(c, 52)
 		}
 		return "Run command"
-	case "exec_script":
+	case "run_code", "exec_script":
 		return "Run script"
 	case "search_web":
 		if q := strArg("query"); q != "" {

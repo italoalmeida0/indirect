@@ -24,11 +24,11 @@ function hasDistinctCommand(job: SessionBgTask): boolean {
 }
 
 function commandPrompt(kind: string): string {
-  return kind === "exec_script" || kind === "python" ? "> " : "$ ";
+  return kind === "run_code" || kind === "exec_script" || kind === "python" ? "> " : "$ ";
 }
 
 function commandLanguage(kind: string): string {
-  if (kind === "exec_script") return "javascript";
+  if (kind === "run_code" || kind === "exec_script") return "javascript";
   if (kind === "python") return "python";
   return "bash";
 }
@@ -68,7 +68,7 @@ export function BackgroundCard(props: { contextKey?: string }) {
   const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const tasks = createMemo(() => bg.sessionJobs()
-    .filter((j) => j.kind === "bash" || j.kind === "exec_script" || j.kind === "python")
+    .filter((j) => j.kind === "bash" || j.kind === "run_code" || j.kind === "exec_script" || j.kind === "python")
     .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id)));
   const running = createMemo(() => tasks().filter((j) => j.status === "running"));
   const archived = createMemo(() => tasks().filter((j) => j.status !== "running"));

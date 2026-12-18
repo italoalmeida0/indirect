@@ -389,7 +389,7 @@ func displayBase(p string) string {
 // can publish values for combos without polluting the skill schema.
 // approvalMode/permissions may sit at the top level (canonical) or under a
 // nested `tools` object (the old frontmatter grouping), never both.
-func decodeSkill(path string, v any) (Skill, error) {
+func decodeSkill(path string, v any, permKeyOrder ...string) (Skill, error) {
 	file := displayBase(path)
 	top, ok := v.(map[string]any)
 	if !ok {
@@ -498,7 +498,7 @@ func decodeSkill(path string, v any) (Skill, error) {
 		sk.ApprovalMode = s
 	}
 	if hasPerms {
-		if sk.Permissions, err = decodePermissions(perms, file); err != nil {
+		if sk.Permissions, err = decodePermissions(perms, file, permKeyOrder); err != nil {
 			return Skill{}, err
 		}
 	}
@@ -719,13 +719,42 @@ func checkEnum(what, value string, allowed []string) error {
 // object, or both merged (a module may compose specs from a base, so the
 // two forms can meet; conflicting policies for one argument are an error).
 // Keys starting with "_" are private composition metadata.
-func decodePermissions(v any, file string) (map[string]PermSpec, error) {
+func decodePermissions(v any, file string, keyOrder []string) (map[string]PermSpec, error) {
 	raw, ok := v.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("skill %s: `permissions` must be an object, got %s", file, snapshotType(v))
 	}
 	out := make(map[string]PermSpec, len(raw))
-	for tool, entry := range raw {
+	ordered := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, k := range keyOrder {
+		if _, exists := raw[k]; exists && !seen[k] {
+			seen[k] = true
+			ordered = append(ordered, k)
+		}
+	}
+	if len(ordered) < len(raw) {
+		rest := make([]string, 0, len(raw)-len(ordered))
+		for k := range raw {
+			if !seen[k] {
+				rest = append(rest, k)
+			}
+		}
+		sort.Strings(rest)
+		// When order is unavailable, ensure legacy keys apply before canonical run_code.
+		for _, legacy := range []string{"python", "exec_script"} {
+			for i, k := range rest {
+				if k == legacy {
+					ordered = append(ordered, k)
+					rest = append(rest[:i], rest[i+1:]...)
+					break
+				}
+			}
+		}
+		ordered = append(ordered, rest...)
+	}
+	for _, tool := range ordered {
+		entry := raw[tool]
 		if strings.HasPrefix(tool, "_") {
 			continue
 		}
@@ -737,13 +766,58 @@ func decodePermissions(v any, file string) (map[string]PermSpec, error) {
 			return nil, err
 		}
 		out[tool] = spec
-		if tool == "python" {
-			if _, hasExec := raw["exec_script"]; !hasExec {
-				out["exec_script"] = spec
-			}
+		// Legacy aliases map cleanly onto canonical "run_code" in JS property order,
+		// so both `{ ...base.permissions, exec_script: "yolo" }` and
+		// `{ ...legacy.permissions, run_code: "deny" }` preserve JS spread precedence.
+		if tool == "exec_script" || tool == "python" {
+			out["run_code"] = spec
 		}
 	}
 	return out, nil
+}
+
+// snapshotPermissionKeyOrder extracts the exact key order of the `permissions`
+// object (top-level or nested under `tools`) from the QuickJS JSON snapshot so
+// legacy aliases obey JS object-spread precedence.
+func snapshotPermissionKeyOrder(snapshot string) []string {
+	extractObjectKeys := func(raw []byte) []string {
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		tok, err := dec.Token()
+		if err != nil || tok != json.Delim('{') {
+			return nil
+		}
+		var keys []string
+		for dec.More() {
+			kTok, err := dec.Token()
+			if err != nil {
+				return keys
+			}
+			if k, ok := kTok.(string); ok {
+				keys = append(keys, k)
+			}
+			var discard json.RawMessage
+			if err := dec.Decode(&discard); err != nil {
+				return keys
+			}
+		}
+		return keys
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(snapshot), &top); err != nil {
+		return nil
+	}
+	if pRaw, ok := top["permissions"]; ok && len(pRaw) > 0 {
+		return extractObjectKeys(pRaw)
+	}
+	if tRaw, ok := top["tools"]; ok && len(tRaw) > 0 {
+		var toolsObj map[string]json.RawMessage
+		if err := json.Unmarshal(tRaw, &toolsObj); err == nil {
+			if pRaw, ok := toolsObj["permissions"]; ok && len(pRaw) > 0 {
+				return extractObjectKeys(pRaw)
+			}
+		}
+	}
+	return nil
 }
 
 // decodePermSpec reads one permission entry: a policy string, or an object
@@ -902,7 +976,7 @@ func (l *skillLoader) load() (map[string]Skill, []error) {
 			errs = append(errs, err)
 			continue
 		}
-		sk, err := decodeSkill(root.src.Path, value)
+		sk, err := decodeSkill(root.src.Path, value, snapshotPermissionKeyOrder(snapshot)...)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -963,7 +1037,7 @@ func ValidateSourceWithTimeout(stem, source string, existingModules map[string]s
 	if err != nil {
 		return nil, nil, err
 	}
-	sk, err := decodeSkill(l.roots[0].src.Path, value)
+	sk, err := decodeSkill(l.roots[0].src.Path, value, snapshotPermissionKeyOrder(snapshot)...)
 	if err != nil {
 		return nil, nil, err
 	}

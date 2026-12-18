@@ -15,7 +15,7 @@ const maxRunnerSpecBytes = 128 << 20
 // command with crash-only semantics. The parent
 // hands the full exec spec (binary, args, env, cwd + identity + paths)
 // over stdin as JSON — the runner is generic and never knows what it
-// runs (terminal AND exec_script go through it).
+// runs (terminal AND run_code go through it).
 func runnerMain() {
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxRunnerSpecBytes+1))
 	if err != nil {

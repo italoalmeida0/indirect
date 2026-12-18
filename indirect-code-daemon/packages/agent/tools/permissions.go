@@ -366,11 +366,11 @@ func (s *Sandbox) CheckExecScriptPermission() error {
 	case "allowlist":
 		for _, name := range s.Permissions.Bash.Allow {
 			base := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(name))), ".exe")
-			if base == "exec_script" {
+			if base == "run_code" || base == "exec_script" {
 				return nil
 			}
 		}
-		return fmt.Errorf("permission denied: bash command %q is not in allowlist", "exec_script")
+		return fmt.Errorf("permission denied: bash command %q is not in allowlist", "run_code")
 	default:
 		return fmt.Errorf("permission denied: unsupported bash mode %q", mode)
 	}

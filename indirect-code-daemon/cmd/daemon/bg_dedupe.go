@@ -12,7 +12,7 @@ import (
 )
 
 // Exact-duplicate background guard: reissuing the identical bash or
-// exec_script command while an identical job is still running spawns
+// run_code command while an identical job is still running spawns
 // a duplicate computation whose output the model usually never
 // reads (it reads the first job, or none). The guard refuses the
 // duplicate BEFORE execution and points at the running job instead.
@@ -22,19 +22,26 @@ import (
 // after edits always works. An edit/write since the running job
 // started also invalidates the dedupe (its result may be stale).
 
+func canonicalBgKind(kind string) string {
+	if kind == "exec_script" {
+		return "run_code"
+	}
+	return kind
+}
+
 // bgFingerprint keys a background job by the exact command that
 // produced it. Only surrounding whitespace is normalized; every
-// internal byte is significant.
+// internal byte is significant. Legacy "exec_script" normalizes to "run_code".
 func bgFingerprint(kind, label string) string {
-	sum := sha256.Sum256([]byte(kind + "\x00" + strings.TrimSpace(label)))
+	sum := sha256.Sum256([]byte(canonicalBgKind(kind) + "\x00" + strings.TrimSpace(label)))
 	return hex.EncodeToString(sum[:])
 }
 
 // bgCallLabel derives the background-job kind+label a tool call will
 // register under, mirroring the label the tools pass to the slow
-// hook: bash uses the raw command, exec_script uses the trimmed
-// code. ok=false when dedupe must not apply: other tools, and
-// exec_script code whose env/stdin/work_dir alter execution without
+// hook: bash uses the raw command, run_code (and legacy exec_script) uses the
+// trimmed code. ok=false when dedupe must not apply: other tools, and
+// run_code code whose env/stdin/work_dir alter execution without
 // touching the label.
 func bgCallLabel(call provider.ToolCallBlock) (kind, label string, ok bool) {
 	switch call.Name {
@@ -46,7 +53,7 @@ func bgCallLabel(call provider.ToolCallBlock) (kind, label string, ok bool) {
 			return "", "", false
 		}
 		return "bash", a.Command, true
-	case "exec_script":
+	case "run_code", "exec_script":
 		var a struct {
 			Code       string            `json:"code"`
 			Stdin      string            `json:"stdin"`
@@ -65,7 +72,7 @@ func bgCallLabel(call provider.ToolCallBlock) (kind, label string, ok bool) {
 		if code == "" {
 			return "", "", false
 		}
-		return "exec_script", code, true
+		return "run_code", code, true
 	}
 	return "", "", false
 }

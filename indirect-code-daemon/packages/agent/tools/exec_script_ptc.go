@@ -217,7 +217,7 @@ func codeUsesOSOrNodeGlobals(code string) bool {
 		reOSTimers.MatchString(noStrings)
 }
 
-// shouldRoutePTC reports whether an exec_script invocation should run in the
+// shouldRoutePTC reports whether a run_code invocation should run in the
 // fast in-process read-only pure-QuickJS PTC engine rather than spawning a full
 // Node.js/shell runner process.
 func (t *ExecScriptTool) shouldRoutePTC(a ExecScriptArgs) bool {
@@ -636,18 +636,18 @@ func (t *ExecScriptTool) executePTC(ctx context.Context, a ExecScriptArgs, dir s
 
 	nonce, err := generatePTCNonce()
 	if err != nil {
-		return core.ToolResult{}, fmt.Errorf("exec_script (readonly): nonce init: %w", err)
+		return core.ToolResult{}, fmt.Errorf("run_code (readonly): nonce init: %w", err)
 	}
 	wrapperCode, err := buildPTCWrapperScript(a.Code, nonce)
 	if err != nil {
-		return core.ToolResult{}, fmt.Errorf("exec_script (readonly): build script: %w", err)
+		return core.ToolResult{}, fmt.Errorf("run_code (readonly): build script: %w", err)
 	}
 
 	// Fresh empty directory used strictly as QuickJS CWD so no project or host
 	// files exist anywhere near the VM's working directory.
 	emptyDir, err := os.MkdirTemp("", "indirect-ptc-*")
 	if err != nil {
-		return core.ToolResult{}, fmt.Errorf("exec_script (readonly): temp jail dir: %w", err)
+		return core.ToolResult{}, fmt.Errorf("run_code (readonly): temp jail dir: %w", err)
 	}
 	defer os.RemoveAll(emptyDir)
 	emptyDirCanon := emptyDir
@@ -766,12 +766,12 @@ func (t *ExecScriptTool) executePTC(ctx context.Context, a ExecScriptArgs, dir s
 		return core.ToolResult{}, ctx.Err()
 	}
 	if errors.Is(ptcCtx.Err(), context.DeadlineExceeded) {
-		return core.ToolResult{}, fmt.Errorf("exec_script (readonly): timed out after %s", timeout)
+		return core.ToolResult{}, fmt.Errorf("run_code (readonly): timed out after %s", timeout)
 	}
 	if runErr != nil {
 		errLow := strings.ToLower(runErr.Error())
 		if strings.Contains(errLow, "out of memory") || strings.Contains(errLow, "memory") {
-			return core.ToolResult{}, fmt.Errorf("exec_script (readonly): memory limit exceeded (%d MiB)", memLimit>>20)
+			return core.ToolResult{}, fmt.Errorf("run_code (readonly): memory limit exceeded (%d MiB)", memLimit>>20)
 		}
 	}
 

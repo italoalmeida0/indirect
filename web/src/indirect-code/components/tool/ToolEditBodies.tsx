@@ -632,7 +632,7 @@ export function ToolEditBodies(props: ToolPartProps) {
         </Show>
       </Show>
 
-      <Show when={props.m.name() === "exec_script" || props.m.name() === "python"}>
+      <Show when={props.m.name() === "run_code" || props.m.name() === "exec_script" || props.m.name() === "python"}>
         {(() => {
           const isLegacyPy = () => {
             const a = props.m.args();

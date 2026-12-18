@@ -149,7 +149,7 @@ func (s *Sandbox) EffectiveRules() []PermissionRule {
 }
 
 // BuildRuntimeJail snapshots s into a serializable RuntimeJailSpec for bash or
-// exec_script execution (preserving CallGrants even if the command detaches to background).
+// run_code execution (preserving CallGrants even if the command detaches to background).
 func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 	if s == nil {
 		return nil
@@ -645,7 +645,7 @@ func (s *Sandbox) DisplayPath(abs, given string) string {
 	return "./" + filepath.ToSlash(rel)
 }
 
-// CheckExecScript validates that an exec_script invocation may proceed.
+// CheckExecScript validates that a run_code invocation may proceed.
 // Unlike CheckCommand, JavaScript source code is not tokenized or scanned as a
 // shell command; the embedded QuickJS runtime enforces JailRoots,
 // ReadOnlyRoots, FSReadRoots, FSWriteRoots, NetAllow, and $ / child_process
@@ -973,7 +973,7 @@ func (s *Sandbox) checkReadOnlyBashCommandDepth(cmd string, depth int) error {
 	readonlyBlockedBins := map[string]bool{
 		"python": true, "python2": true, "python3": true, "py": true, "pypy": true, "pypy3": true,
 		"node": true, "nodejs": true, "bun": true, "deno": true, "qjs": true, "quickjs": true,
-		"indirect-code": true, "exec_script": true,
+		"indirect-code": true, "run_code": true, "exec_script": true,
 		"perl": true, "ruby": true, "irb": true, "erb": true, "php": true, "lua": true, "luajit": true,
 		"tclsh": true, "wish": true, "rscript": true, "r": true, "julia": true, "guile": true,
 		"awk": true, "gawk": true, "mawk": true, "nawk": true,

@@ -1256,8 +1256,9 @@ func jsonInt(obj map[string]any, keys ...string) int {
 
 var reExitCodeExtract = regexp.MustCompile(`(?i)(?:exit(?:\s+code|\s+status)?\s*:?\s*([1-9]\d*)|\[exit\s+([1-9]\d*)\])`)
 
-// ExtractFailedCommands collects failed bash/exec_script invocations with exit
-// codes and first diagnostic error lines for a FoldBlock's Tombstone header.
+// ExtractFailedCommands collects failed bash/run_code (and legacy exec_script)
+// invocations with exit codes and first diagnostic error lines for a
+// FoldBlock's Tombstone header.
 func ExtractFailedCommands(msgs []provider.Message) []FailedCommandSummary {
 	type callMeta struct {
 		name string
@@ -1270,13 +1271,13 @@ func ExtractFailedCommands(msgs []provider.Message) []FailedCommandSummary {
 		}
 		for _, c := range m.Content {
 			tc, ok := c.(provider.ToolCallBlock)
-			if !ok || (tc.Name != "bash" && tc.Name != "exec_script") {
+			if !ok || (tc.Name != "bash" && tc.Name != "run_code" && tc.Name != "exec_script") {
 				continue
 			}
 			var obj map[string]any
 			cmd := ""
 			if err := json.Unmarshal(tc.Arguments, &obj); err == nil {
-				for _, k := range []string{"command", "cmd", "script"} {
+				for _, k := range []string{"command", "cmd", "code", "script"} {
 					if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
 						cmd = strings.TrimSpace(s)
 						break

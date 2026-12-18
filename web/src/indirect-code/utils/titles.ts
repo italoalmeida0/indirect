@@ -31,7 +31,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const files = count("read");
   const searches = count("glob", "search");
   const inspections = count("inspect");
-  const commands = count("bash", "exec_script", "python");
+  const commands = count("bash", "run_code", "exec_script", "python");
   const waits = count("bg_await");
   const edits = count("edit", "write", "patch");
   const questions = count("question");

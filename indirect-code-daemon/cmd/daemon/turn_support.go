@@ -31,10 +31,14 @@ func estimateContext(agent *core.Agent, model provider.Model) *SessionContext {
 // not have. Messages stay generic — they never describe other modes.
 func modeToolRestriction(mode, tool string) string {
 	mode = canonicalSessionMode(mode)
-	// "patch" is an alias of "edit" (Registry.Get resolves it), so it follows
-	// edit's ceiling instead of being treated as a foreign tool.
-	if tool == "patch" {
+	// "patch" is an alias of "edit", and "exec_script"/"python" are aliases of
+	// "run_code", so they follow their target tool's ceiling instead of being
+	// treated as foreign tools.
+	switch tool {
+	case "patch":
 		tool = "edit"
+	case "exec_script", "python":
+		tool = "run_code"
 	}
 	if modeAllows(mode, tool) {
 		return ""

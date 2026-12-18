@@ -231,7 +231,7 @@ type SessionRecord struct {
 	// (15 min per request). Persisted so a respawn recomputes the remainder
 	// instead of resetting the timer — a restart never bypasses the timeout.
 	ApprovalDeadlineUnix int64 `json:"approvalDeadlineUnix,omitempty"`
-	// BgTasks holds the session-global background tasks (bash/exec_script that
+	// BgTasks holds the session-global background tasks (bash/run_code that
 	// outlived the 10s foreground window). Logs live HERE, not in files:
 	// Content keeps the tail (RAM 100KB live, 50KB persisted at terminal),
 	// Total/Dropped counters let bg_check report stable line ranges even
@@ -283,7 +283,7 @@ func (r *SessionRecord) globalMsgCount() int {
 // report stable ranges ("lines X–Y of N, Z dropped above").
 type BgTask struct {
 	ID           string `json:"id"`
-	Kind         string `json:"kind"` // "bash" | "exec_script" | "mcp"
+	Kind         string `json:"kind"` // "bash" | "run_code" (legacy: "exec_script") | "mcp"
 	Label        string `json:"label"`
 	Command      string `json:"command,omitempty"`
 	Status       string `json:"status"` // "running" | "done" | "error" | "cancelled"

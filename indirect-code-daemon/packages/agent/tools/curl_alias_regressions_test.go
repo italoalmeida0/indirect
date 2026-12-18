@@ -388,7 +388,7 @@ func TestBashAndExecScriptDescriptionAliasForSummary(t *testing.T) {
 		if tool.Name() == "bg_await" && !slices.Contains(shape.Required, "summary") {
 			t.Fatalf("bg_await must keep summary in required, got %v", shape.Required)
 		}
-		if (tool.Name() == "bash" || tool.Name() == "exec_script") && slices.Contains(shape.Required, "summary") {
+		if (tool.Name() == "bash" || tool.Name() == "run_code") && slices.Contains(shape.Required, "summary") {
 			t.Fatalf("%s must keep summary optional (auto-derived when omitted), got required=%v", tool.Name(), shape.Required)
 		}
 		if _, hasDesc := shape.Properties["description"]; hasDesc {
@@ -517,7 +517,7 @@ func TestBashAndExecScriptDescriptionsDocumentKillTreeAndAutoBg(t *testing.T) {
 		desc string
 	}{
 		{"bash", (&BashTool{}).Description()},
-		{"exec_script", (&ExecScriptTool{}).Description()},
+		{"run_code", (&ExecScriptTool{}).Description()},
 	} {
 		for _, needle := range []string{"KillTree", "`&`", "`detached: true`", "foreground", "auto-backgrounds", "bg_cancel"} {
 			if !strings.Contains(tc.desc, needle) {

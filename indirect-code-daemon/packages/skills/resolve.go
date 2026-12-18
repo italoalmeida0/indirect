@@ -332,6 +332,26 @@ func IsMCPTool(tool string) bool {
 	return strings.HasPrefix(tool, "mcp_")
 }
 
+func lookupPermSpec(perms map[string]PermSpec, tool string) (PermSpec, bool) {
+	if spec, ok := perms[tool]; ok {
+		return spec, true
+	}
+	switch tool {
+	case "run_code":
+		if spec, ok := perms["exec_script"]; ok {
+			return spec, true
+		}
+		if spec, ok := perms["python"]; ok {
+			return spec, true
+		}
+	case "exec_script":
+		if spec, ok := perms["run_code"]; ok {
+			return spec, true
+		}
+	}
+	return PermSpec{}, false
+}
+
 // ToolDecision resolves one tool's policy: the first scope in the chain
 // with an explicit (non-inherit) entry decides. For MCP tools, each scope
 // checks the exact tool name first and falls back to the "mcp" category key.
@@ -340,7 +360,7 @@ func IsMCPTool(tool string) bool {
 func (eff Effective) ToolDecision(tool string) Policy {
 	isMCP := IsMCPTool(tool)
 	for _, sk := range eff.Chain {
-		if spec, ok := sk.Permissions[tool]; ok && spec.Policy != PolicyInherit && spec.Policy != "" {
+		if spec, ok := lookupPermSpec(sk.Permissions, tool); ok && spec.Policy != PolicyInherit && spec.Policy != "" {
 			return spec.Policy
 		}
 		if isMCP {
@@ -359,7 +379,7 @@ func (eff Effective) ToolDecision(tool string) Policy {
 // argument KEY only — they never inspect the argument's value or content.
 func (eff Effective) ArgDecision(tool, argKey string) Policy {
 	for _, sk := range eff.Chain {
-		spec, ok := sk.Permissions[tool]
+		spec, ok := lookupPermSpec(sk.Permissions, tool)
 		if !ok {
 			continue
 		}

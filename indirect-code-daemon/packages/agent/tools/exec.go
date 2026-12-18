@@ -154,7 +154,7 @@ func init() {
 			scriptArgs = os.Args[3:]
 		}
 		opts.Code = codeSrc
-		opts.Filename = "<exec_script>"
+		opts.Filename = "<run_code>"
 		opts.CWD = cwd
 		opts.Args = scriptArgs
 		opts.Stdin = os.Stdin
@@ -175,18 +175,18 @@ func init() {
 }
 
 // ExecSpec is everything needed to run one command (owner: terminal AND
-// exec_script go through the same runner — it never knows what it runs).
+// run_code go through the same runner — it never knows what it runs).
 type ExecSpec struct {
-	Kind          string   // "bash" | "exec_script"
+	Kind          string   // "bash" | "run_code" (legacy: "exec_script")
 	Command       string   // original command text (labels, sandbox already checked)
 	Argv          []string // binary + args (exec semantics)
 	CWD           string
 	Env           []string
 	Stdin         string   // inline stdin
-	Code          string   // inline JS code (when Kind == "exec_script")
-	ShellPath     string   // shell path for $ inside exec_script
-	ShellFlag     string   // shell flag for $ inside exec_script
-	JailRoots     []string // sandbox root confinement for exec_script
+	Code          string   // inline JS code (when Kind is "run_code" or legacy "exec_script")
+	ShellPath     string   // shell path for $ inside run_code
+	ShellFlag     string   // shell flag for $ inside run_code
+	JailRoots     []string // sandbox root confinement for run_code
 	ReadOnlyRoots []string // read-only roots within JailRoots (e.g. plan/learning project root)
 	FSReadRoots   []string // scoped filesystem read roots (PermissionSet.FS.Read)
 	FSWriteRoots   []string // scoped filesystem write roots (PermissionSet.FS.Write)
@@ -259,15 +259,19 @@ func wrapApproverWithWait(approver MidExecApprover, onWait func(bool)) MidExecAp
 	}
 }
 
+func isCodeExecKind(kind string) bool {
+	return kind == "run_code" || kind == "exec_script"
+}
+
 func startDirectInProcess(ctx context.Context, spec ExecSpec) (*Proc, bool, error) {
 	// Interactive mid-execution approvers are Go callbacks that cannot cross a
 	// raw exec.Command boundary (unlike the daemon's runner IPC path), so keep
-	// jailed direct bash/exec_script runs with an Approver in-process.
+	// jailed direct bash/run_code runs with an Approver in-process.
 	// Without an Approver, startDirect spawns a real detached child process
 	// ("<exe> --sh-c" or "<exe> --js-exec-direct") with its own PID while still
 	// enforcing EnvRuntimeJailSpec in the child.
 	isJailedUnish := spec.Kind == "bash" && spec.Jail != nil && spec.Approver != nil && len(spec.Argv) >= 2 && spec.Argv[1] == "--sh-c"
-	isJailedJS := spec.Kind == "exec_script" && spec.Jail != nil && spec.Approver != nil
+	isJailedJS := isCodeExecKind(spec.Kind) && spec.Jail != nil && spec.Approver != nil
 	if !isJailedUnish && !isJailedJS {
 		return nil, false, nil
 	}
@@ -287,7 +291,7 @@ func startDirectInProcess(ctx context.Context, spec ExecSpec) (*Proc, bool, erro
 	execCtx, execCancel := context.WithCancel(ctx)
 	env := spec.Env
 	if len(env) == 0 {
-		if spec.Kind == "exec_script" {
+		if isCodeExecKind(spec.Kind) {
 			env = execScriptEnv(nil)
 		} else {
 			env = os.Environ()
@@ -364,7 +368,7 @@ func startDirectInProcess(ctx context.Context, spec ExecSpec) (*Proc, bool, erro
 			}
 			baseOpts := qjs.ScriptOptions{
 				Code:          spec.Code,
-				Filename:      "<exec_script>",
+				Filename:      "<run_code>",
 				CWD:           spec.CWD,
 				Args:          extraArgs,
 				Env:           envMap,
@@ -417,7 +421,7 @@ func startDirectInProcess(ctx context.Context, spec ExecSpec) (*Proc, bool, erro
 // unish / jailed qjs session) whose output lands in a temp file under LogDir;
 // the pump only observes the file (killing the daemon can never SIGPIPE the child).
 func startDirect(ctx context.Context, spec ExecSpec) (*Proc, error) {
-	if spec.Kind == "exec_script" && strings.TrimSpace(spec.Code) == "" {
+	if isCodeExecKind(spec.Kind) && strings.TrimSpace(spec.Code) == "" {
 		return nil, errEmptyArgv
 	}
 	if proc, handled, err := startDirectInProcess(ctx, spec); handled {
@@ -433,7 +437,7 @@ func startDirect(ctx context.Context, spec ExecSpec) (*Proc, error) {
 			_ = os.RemoveAll(ownedTmpDir)
 		}
 	}
-	if spec.Kind == "exec_script" && spec.Code != "" {
+	if isCodeExecKind(spec.Kind) && spec.Code != "" {
 		exe, _ := os.Executable()
 		var extraArgs []string
 		if len(spec.Argv) > 1 {
@@ -498,7 +502,7 @@ func startDirect(ctx context.Context, spec ExecSpec) (*Proc, error) {
 	cmd.Dir = spec.CWD
 	env := spec.Env
 	if len(env) == 0 {
-		if spec.Kind == "exec_script" {
+		if isCodeExecKind(spec.Kind) {
 			env = execScriptEnv(nil)
 		} else {
 			env = os.Environ()

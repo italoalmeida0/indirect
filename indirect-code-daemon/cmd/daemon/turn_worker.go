@@ -620,7 +620,7 @@ func (w *turnBridge) run() error {
 		// core.ToolConcurrencyClassifier so crash-recovery execution receipts
 		// stay strictly serialized per scope directory, while unwrapped
 		// read-only tools run in full parallel waves.
-		for _, name := range []string{"bash", "exec_script", "write", "edit"} {
+		for _, name := range []string{"bash", "run_code", "write", "edit"} {
 			if tool, ok := w.reg[name]; ok {
 				w.reg[name] = &recordedTool{Tool: tool, root: w.env.store.rootDir(), sid: w.env.actorID, scope: scope, cwd: w.sessionCWD}
 			}
@@ -2435,7 +2435,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		if isChildSessionKind(w.snap.sessionKind) && w.env.subagents != nil {
 			w.env.subagents.OnChildToolResult(w.env.actorID, w.toolNames[e.ID], e.Result.IsError)
 		}
-		if toolName := w.toolNames[e.ID]; (toolName == "bash" || toolName == "exec_script") && !e.Result.IsError {
+		if toolName := w.toolNames[e.ID]; (toolName == "bash" || toolName == "run_code" || toolName == "exec_script") && !e.Result.IsError {
 			det, _ := e.Details.(map[string]any)
 			if det == nil || det["background_job_id"] == nil {
 				w.mutationSeq++
@@ -2492,7 +2492,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 				wait = max(wait, time.Duration(min(max(args.MaxWaitSeconds, 1), 3600)*float64(time.Second))+2*tuneWatchEvery)
 			}
 		}
-		if e.Name == "bash" || e.Name == "exec_script" {
+		if e.Name == "bash" || e.Name == "run_code" || e.Name == "exec_script" {
 			// Commands inside the foreground window are expected silence:
 			// they detach at AutoBackgroundAfter, so the wait must cover
 			// the detach deadline, not just the tool poll interval.

@@ -235,7 +235,7 @@ func TestExploreToolReadOnlyToolsetUsageForwardingAndSandboxIsolation(t *testing
 
 func TestExploreToolRejectsMutatingOrRecursiveToolCalls(t *testing.T) {
 	dir := t.TempDir()
-	forbidden := []string{"write", "edit", "bash", "exec_script", "explore"}
+	forbidden := []string{"write", "edit", "bash", "run_code", "explore"}
 
 	var observedErrors []string
 	client := &mockExploreClient{

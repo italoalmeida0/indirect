@@ -101,7 +101,7 @@ func ensureRunnerBinary(root string) (string, error) {
 }
 
 // runnerStarter builds the tools.Starter the daemon injects: every
-// command (bash AND exec_script) runs through the crash-only runner.
+// command (bash AND run_code) runs through the crash-only runner.
 func runnerStarter(root, sessionID, brainDir string) tools.Starter {
 	return func(ctx context.Context, spec tools.ExecSpec) (*tools.Proc, error) {
 		return startRunnerWithContext(ctx, root, sessionID, brainDir, spec)
@@ -162,12 +162,13 @@ func startRunnerWithContext(ctx context.Context, root, sessionID, brainDir strin
 		rawScript = spec.Argv[2]
 	}
 	rawForFingerprint := spec.Command
-	if spec.Kind == "exec_script" && spec.Code != "" {
+	isCodeKind := spec.Kind == "run_code" || spec.Kind == "exec_script"
+	if isCodeKind && spec.Code != "" {
 		rawForFingerprint = strings.TrimSpace(spec.Code)
 	} else if spec.Kind == "bash" && rawScript != "" {
 		rawForFingerprint = rawScript
 	}
-	noDedupe := spec.NoDedupe || (spec.Kind == "exec_script" && spec.Stdin != "")
+	noDedupe := spec.NoDedupe || (isCodeKind && spec.Stdin != "")
 	var fp string
 	if !noDedupe {
 		fp = bgFingerprint(spec.Kind, rawForFingerprint)

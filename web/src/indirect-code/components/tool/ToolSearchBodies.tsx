@@ -22,14 +22,15 @@ function isHttpUrl(raw: string): boolean {
 
 interface ParsedBgJobItem {
   id: string;
-  kind: "bash" | "exec_script" | "python";
+  kind: "bash" | "run_code" | "exec_script" | "python";
   status: string;
   label: string;
   exitCode?: number;
 }
 
-function normalizeBgKind(raw: unknown): "bash" | "exec_script" | "python" {
+function normalizeBgKind(raw: unknown): "bash" | "run_code" | "exec_script" | "python" {
   const k = String(raw || "").trim().toLowerCase();
+  if (k === "run_code") return "run_code";
   if (k === "exec_script" || k === "javascript" || k === "js") return "exec_script";
   if (k === "python" || k === "py") return "python";
   return "bash";
@@ -86,7 +87,7 @@ function parseBgListJobs(rawText: string, details: any): { jobs: ParsedBgJobItem
       sawHeader = true;
       continue;
     }
-    const bracketMatch = /^(?:[-*•]\s*)?\[([a-z_-]+)\]\s*(\S+)(?:\s*\((bash|exec_script|python)\))?(?:\s*[—:-]\s*(.+))?$/i.exec(ln);
+    const bracketMatch = /^(?:[-*•]\s*)?\[([a-z_-]+)\]\s*(\S+)(?:\s*\((bash|run_code|exec_script|python)\))?(?:\s*[—:-]\s*(.+))?$/i.exec(ln);
     if (bracketMatch) {
       jobs.push({
         status: bracketMatch[1].toLowerCase(),
@@ -99,7 +100,7 @@ function parseBgListJobs(rawText: string, details: any): { jobs: ParsedBgJobItem
     const parenMatch = /^(?:[-*•]\s*)?(\S+)\s*\(([^)]+)\)(?:\s*[:—-]\s*(.+))?$/.exec(ln);
     if (parenMatch) {
       const meta = parenMatch[2].split(",").map((s) => s.trim());
-      const kindPart = meta.find((m) => /^(?:bash|exec_script|python)$/i.test(m));
+      const kindPart = meta.find((m) => /^(?:bash|run_code|exec_script|python)$/i.test(m));
       const statusPart = meta.find((m) => /^(?:running|completed|done|failed|exited|cancelled|canceled|stopped)$/i.test(m));
       const exitMatch = meta.map((m) => /^exit\s+(-?\d+)$/i.exec(m)).find(Boolean);
       if (statusPart || kindPart) {
@@ -608,7 +609,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                     <CodeBlock
                       embedded
                       text={bgCmd()}
-                      language={bgKind() === "exec_script" ? "javascript" : bgKind() === "python" ? "python" : "bash"}
+                      language={bgKind() === "run_code" || bgKind() === "exec_script" ? "javascript" : bgKind() === "python" ? "python" : "bash"}
                       wrap={false}
                       scrollKey={`${props.m.key()}:cmd`}
                     />
@@ -704,7 +705,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                                 <div class="flex items-center gap-1.5 min-w-0 flex-1">
                                   <Iconify
                                     icon={
-                                      job.kind === "exec_script"
+                                      job.kind === "run_code" || job.kind === "exec_script"
                                         ? "mdi:language-javascript"
                                         : job.kind === "python"
                                           ? "mdi:language-python"
@@ -806,7 +807,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
             );
           })()}
         </Show>
-        <Show when={(props.m.name() === "exec_script" || props.m.name() === "python") && props.m.spill().spilled && !props.m.bgRunning()}>
+        <Show when={(props.m.name() === "run_code" || props.m.name() === "exec_script" || props.m.name() === "python") && props.m.spill().spilled && !props.m.bgRunning()}>
           <ArrivalSpillBanner spill={props.m.spill()} />
         </Show>
         <Show when={props.m.name() === "bash"}>

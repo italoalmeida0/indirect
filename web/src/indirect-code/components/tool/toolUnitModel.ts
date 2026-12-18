@@ -139,19 +139,19 @@ const { open, toggle } = createDisclosure(
 );
 /** Header-only rows stay clickable but never reveal a body. */
 const openBody = () => open() && expandable();
-/** Human-readable task summary supplied on bash / exec_script calls. */
+/** Human-readable task summary supplied on bash / run_code calls. */
 const taskSummary = () => {
   const n = name();
-  if (n !== "bash" && n !== "exec_script" && n !== "python") return "";
+  if (n !== "bash" && n !== "run_code" && n !== "exec_script" && n !== "python") return "";
   const a: any = args();
   return String(a.summary || a.description || "").replace(/\s+/g, " ").trim();
 };
 // Full shell command (for bash body & legacy header) or first code line
-// (for exec_script/python legacy header & tooltip). Never returns taskSummary
+// (for run_code/exec_script/python legacy header & tooltip). Never returns taskSummary
 // so expanded bash bodies always preserve the original command verbatim.
 const bashHeaderCmd = () => {
   const a: any = args();
-  if (name() === "exec_script" || name() === "python") {
+  if (name() === "run_code" || name() === "exec_script" || name() === "python") {
     const code = String(a.code || "");
     if (code.trim()) {
       for (const ln of code.split("\n")) {
@@ -201,6 +201,7 @@ const footer = (): FooterFact[] => {
     Boolean(elapsed()) &&
     !isDetachedBg() &&
     (n === "bash" ||
+      n === "run_code" ||
       n === "exec_script" ||
       n === "python" ||
       n === "explore" ||
@@ -211,7 +212,7 @@ const footer = (): FooterFact[] => {
   const showsSpillBanner =
     spill().spilled &&
     !bgRunning() &&
-    (n === "bash" || n === "exec_script" || n === "python" || n === "fetch_url" || isMcpToolName(n));
+    (n === "bash" || n === "run_code" || n === "exec_script" || n === "python" || n === "fetch_url" || isMcpToolName(n));
   return facts.filter((fact) => {
     const lbl = fact.label.trim();
     if (!lbl) return false;
@@ -226,7 +227,7 @@ const footer = (): FooterFact[] => {
       if (mergedEnv()?.status && lbl === mergedEnv()!.status && !mergedEnv()?.command) return false;
     }
     if (
-      (n === "bash" || n === "exec_script" || n === "python") &&
+      (n === "bash" || n === "run_code" || n === "exec_script" || n === "python") &&
       /^no output$/i.test(lbl) &&
       !output().trim()
     ) return false;
@@ -329,6 +330,7 @@ const elapsed = () => {
   }
   if (
     n !== "bash" &&
+    n !== "run_code" &&
     n !== "exec_script" &&
     n !== "python" &&
     n !== "explore" &&

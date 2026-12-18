@@ -146,7 +146,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 func TestModeRegistryExcludesForeignModeTools(t *testing.T) {
 	full := registryForTest()
 	talk := registryNames(modeRegistry(full, "talk"))
-	for _, banned := range []string{"read", "write", "edit", "patch", "bash", "exec_script", "glob", "search", "inspect", "summary", "message_user", "bg_await", "bg_check", "bg_cancel", "finish_entire_request"} {
+	for _, banned := range []string{"read", "write", "edit", "patch", "bash", "run_code", "exec_script", "glob", "search", "inspect", "summary", "message_user", "bg_await", "bg_check", "bg_cancel", "finish_entire_request"} {
 		if talk[banned] {
 			t.Errorf("talk must not advertise %q", banned)
 		}

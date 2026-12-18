@@ -15,6 +15,7 @@ export const DAEMON_BUILTIN_TOOLS = [
   "search",
   "inspect",
   "bash",
+  "run_code",
   "exec_script",
   "python",
   "search_web",
@@ -130,7 +131,7 @@ export function toolCatOf(name?: string): ToolCat {
   ) {
     return "explore";
   }
-  if (name === "bash" || name === "exec_script" || name === "python") return "command";
+  if (name === "bash" || name === "run_code" || name === "exec_script" || name === "python") return "command";
   if (name === "edit" || name === "write" || name === "patch") return "edit";
   return "other";
 }

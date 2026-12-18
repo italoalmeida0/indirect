@@ -78,7 +78,7 @@ func buildUnishCLIEnvJail(rawEnv []string) (*unishcli.EnvJailSessionConfig, erro
 }
 
 // RuntimeJailSpec describes the complete sandbox, policy rules, and control-port
-// isolation configuration for one bash or exec_script execution.
+// isolation configuration for one bash or run_code execution.
 type RuntimeJailSpec struct {
 	Workspace            string           `json:"workspace"`
 	BrainDir             string           `json:"brainDir,omitempty"`
@@ -99,7 +99,7 @@ type RuntimeJailSpec struct {
 }
 
 // MidExecApprovalReq carries a mid-execution capability prompt from a running
-// unish or exec_script invocation up to the daemon session actor.
+// unish or run_code invocation up to the daemon session actor.
 type MidExecApprovalReq struct {
 	Capability      string          `json:"capability"` // "exec" | "fs_read" | "fs_write" | "net"
 	Target          string          `json:"target"`
@@ -122,7 +122,7 @@ type MidExecApprovalResp struct {
 type MidExecApprover func(ctx context.Context, req MidExecApprovalReq) (MidExecApprovalResp, error)
 
 // PolicyRuntime wraps a live *unish.Jail and PolicyCapabilityHook shared by
-// in-process unish sessions and QuickJS exec_script runtimes.
+// in-process unish sessions and QuickJS run_code runtimes.
 type PolicyRuntime struct {
 	spec                 RuntimeJailSpec
 	jail                 *unish.Jail
@@ -1203,7 +1203,7 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 						}
 					}
 				}
-				if eff, r := MatchRules(rules, "tool", "exec_script", rt.spec.Workspace); eff == "deny" {
+				if eff, r := MatchRules(rules, "tool", "run_code", rt.spec.Workspace); eff == "deny" {
 					return &unish.AccessDenialError{
 						Op:     unish.OpExec,
 						Target: rawCmdStr,
@@ -1221,7 +1221,7 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 						return nil
 					}
 				}
-				if eff, _ := MatchRules(rules, "tool", "exec_script", rt.spec.Workspace); eff == "allow" {
+				if eff, _ := MatchRules(rules, "tool", "run_code", rt.spec.Workspace); eff == "allow" {
 					return nil
 				}
 			}
@@ -1229,7 +1229,7 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 		ev, explicitAllow := EvaluateExecArgvWithRoots(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots, rt.spec.ExtraScratchRoots)
 		if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
 			toolAllowed := false
-			if req.Command != "exec_script" {
+			if req.Command != "run_code" && req.Command != "exec_script" {
 				if eff, _ := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "allow" {
 					toolAllowed = true
 				}
@@ -2059,14 +2059,14 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 		case "fs_read":
 			return rt.hook.CheckAccess(ctx, unish.AccessRequest{
 				Op:      unish.OpRead,
-				Command: "exec_script",
+				Command: "run_code",
 				Path:    target,
 				RawPath: target,
 			})
 		case "fs_write":
 			return rt.hook.CheckAccess(ctx, unish.AccessRequest{
 				Op:      unish.OpWrite,
-				Command: "exec_script",
+				Command: "run_code",
 				Path:    target,
 				RawPath: target,
 			})
@@ -2085,7 +2085,7 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 			}
 			return rt.hook.CheckAccess(ctx, unish.AccessRequest{
 				Op:         unish.OpNetConnect,
-				Command:    "exec_script",
+				Command:    "run_code",
 				Proto:      "tcp",
 				Host:       host,
 				Port:       port,
@@ -2095,7 +2095,7 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 			host, port := parseNetHostPort(target)
 			return rt.hook.CheckAccess(ctx, unish.AccessRequest{
 				Op:      unish.OpNetListen,
-				Command: "exec_script",
+				Command: "run_code",
 				Proto:   "tcp",
 				Host:    host,
 				Port:    port,
@@ -2103,7 +2103,7 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 		case "exec":
 			return rt.hook.CheckAccess(ctx, unish.AccessRequest{
 				Op:      unish.OpExec,
-				Command: "exec_script",
+				Command: "run_code",
 				Path:    target,
 				RawPath: target,
 				Binary:  target,
@@ -2119,13 +2119,13 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 		}
 	}
 	out.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return rt.hook.DialContext(ctx, "exec_script", network, addr)
+		return rt.hook.DialContext(ctx, "run_code", network, addr)
 	}
 	out.Listen = func(ctx context.Context, network, addr string) (net.Listener, error) {
-		return rt.hook.Listen(ctx, "exec_script", network, addr)
+		return rt.hook.Listen(ctx, "run_code", network, addr)
 	}
 	out.ListenPacket = func(ctx context.Context, network, addr string) (net.PacketConn, error) {
-		return rt.hook.ListenPacket(ctx, "exec_script", network, addr)
+		return rt.hook.ListenPacket(ctx, "run_code", network, addr)
 	}
 	out.ShellExec = func(ctx context.Context, cmd, cwd string, env []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 		return rt.ExecShell(ctx, cmd, cwd, env, stdin, stdout, stderr)
@@ -2308,7 +2308,7 @@ func CheckScriptFileRead(ctx context.Context, rt *PolicyRuntime, opts qjs.Script
 		cwd, _ := os.Getwd()
 		if err := rt.hook.CheckAccess(ctx, unish.AccessRequest{
 			Op:      unish.OpRead,
-			Command: "exec_script",
+			Command: "run_code",
 			Path:    absPath,
 			RawPath: filePath,
 			WorkDir: cwd,

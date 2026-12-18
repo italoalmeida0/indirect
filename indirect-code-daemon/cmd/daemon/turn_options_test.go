@@ -34,7 +34,7 @@ func TestBrainAndSwarmScratchInstructionsDocumentEnvVars(t *testing.T) {
 		`"$BRAIN_DIR"`,
 		"process.env.BRAIN_DIR",
 		"bash",
-		"exec_script",
+		"run_code",
 	} {
 		if !strings.Contains(brain, want) {
 			t.Errorf("brainInstructions missing %q:\n%s", want, brain)

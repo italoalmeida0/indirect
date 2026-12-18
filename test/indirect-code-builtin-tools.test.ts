@@ -1098,9 +1098,10 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     switch (tool) {
       case "bash":
         return { command: "true" };
+      case "run_code":
       case "exec_script":
       case "python":
-        return { script: "const x = 1;" };
+        return { code: "const x = 1;" };
       case "read":
         return { path: "empty.txt" };
       case "write":

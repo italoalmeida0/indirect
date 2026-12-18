@@ -50,6 +50,7 @@ var readOnlyDeniedTools = map[string]bool{
 	"write":       true,
 	"edit":        true,
 	"patch":       true,
+	"run_code":    true,
 	"exec_script": true,
 	"widget_set":  true,
 	"widget_edit": true,

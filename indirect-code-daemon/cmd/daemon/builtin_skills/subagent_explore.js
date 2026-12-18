@@ -9,7 +9,7 @@ export default {
     ...agenticBase.permissions,
     write: "deny",
     edit: "deny",
-    exec_script: "deny",
+    run_code: "deny",
     question: "deny",
     explore: "deny",
     mcp: "deny",

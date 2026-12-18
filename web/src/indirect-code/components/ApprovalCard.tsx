@@ -99,6 +99,7 @@ function resolveFallbackTarget(args: Record<string, unknown>): string {
 }
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
+  run_code: "JavaScript",
   exec_script: "JavaScript",
   search_web: "Web search",
   web_search: "Web search",
@@ -119,7 +120,8 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
 
 const SHOWN_ARG_KEYS: Record<string, Set<string>> = {
   bash: new Set(["command", "summary", "description"]),
-  exec_script: new Set(["code", "script", "summary", "description", "work_dir", "env", "stdin", "legacy_lang"]),
+  run_code: new Set(["code", "script", "summary", "description", "work_dir", "env", "stdin", "legacy_lang", "readonly", "background"]),
+  exec_script: new Set(["code", "script", "summary", "description", "work_dir", "env", "stdin", "legacy_lang", "readonly", "background"]),
   python: new Set(["code", "script", "summary", "description", "work_dir", "env", "stdin", "legacy_lang"]),
   read: new Set(["path", "offset", "limit"]),
   write: new Set(["path", "content"]),
@@ -256,7 +258,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           typeof rawArgs.legacy_lang === "string" ? rawArgs.legacy_lang.trim().toLowerCase() : "";
         const isUnsupportedLegacyPython =
           name === "python" ||
-          (name === "exec_script" &&
+          ((name === "run_code" || name === "exec_script") &&
             (legacyLang === "python" ||
               legacyLang === "python3" ||
               (!String(rawArgs.code || "").trim() && Boolean(String(rawArgs.script || "").trim()))));
@@ -272,7 +274,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             ? scalarText(rawArgs.summary) || scalarText(rawArgs.description)
             : "";
         const scriptSummary =
-          name === "exec_script" || name === "python"
+          name === "run_code" || name === "exec_script" || name === "python"
             ? scalarText(rawArgs.summary) || scalarText(rawArgs.description)
             : "";
         const awaitSummary =
@@ -280,7 +282,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             ? scalarText(rawArgs.summary) || scalarText(rawArgs.reason)
             : "";
         const envEntries =
-          (name === "exec_script" || name === "python") &&
+          (name === "run_code" || name === "exec_script" || name === "python") &&
           rawArgs.env &&
           typeof rawArgs.env === "object" &&
           !Array.isArray(rawArgs.env)
@@ -291,6 +293,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           isMcpCall ||
           [
             "bash",
+            "run_code",
             "exec_script",
             "python",
             "bg_await",
@@ -622,7 +625,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   </Show>
                 </Show>
 
-                <Show when={name === "exec_script" || name === "python"}>
+                <Show when={name === "run_code" || name === "exec_script" || name === "python"}>
                   <div class="flex items-center gap-1.5 text-2xs font-medium text-fg-secondary">
                     <Iconify
                       icon={isUnsupportedLegacyPython ? "mdi:language-python" : "mdi:language-javascript"}
@@ -698,7 +701,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     >
                       <Iconify
                         icon={
-                          awaitJob()?.kind === "exec_script"
+                          awaitJob()?.kind === "run_code" || awaitJob()?.kind === "exec_script"
                             ? "mdi:language-javascript"
                             : awaitJob()?.kind === "python"
                               ? "mdi:language-python"
@@ -715,7 +718,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       <Show when={awaitJobCmd()}>
                         <span class="font-mono text-2xs text-fg-muted truncate min-w-0 flex-1">
                           <span class="select-none opacity-75">
-                            {awaitJob()?.kind === "exec_script" || awaitJob()?.kind === "python" ? "> " : "$ "}
+                            {awaitJob()?.kind === "run_code" || awaitJob()?.kind === "exec_script" || awaitJob()?.kind === "python" ? "> " : "$ "}
                           </span>
                           {awaitJobCmd().replace(/\s+/g, " ")}
                         </span>
@@ -738,7 +741,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       class="rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 font-mono text-2xs text-fg-secondary truncate"
                     >
                       <span class="text-fg-muted select-none">
-                        {cancelJob()?.kind === "exec_script" || cancelJob()?.kind === "python" ? "> " : "$ "}
+                        {cancelJob()?.kind === "run_code" || cancelJob()?.kind === "exec_script" || cancelJob()?.kind === "python" ? "> " : "$ "}
                       </span>
                       {cancelJobCmd().replace(/\s+/g, " ")}
                     </div>

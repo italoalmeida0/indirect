@@ -6,16 +6,16 @@ import { isMcpToolName, parseMcpCallMeta } from "./utils/mcpTools";
 import { bodyWithoutFooter, stripToolEnvelopeDetailed } from "./utils/envelope";
 import { extractTodoItems, resolveWidgetId } from "./utils/tools";
 
-/** bg_cancel/bg_check kind: exec_script vs terminal. The daemon includes the
- * kind in the result header ("Background Task (exec_script) — …"); fall back
+/** bg_cancel/bg_check kind: run_code/exec_script vs terminal. The daemon includes the
+ * kind in the result header ("Background Task (run_code) — …"); fall back
  * to the job registry via toolDetails when present. */
-function bgTaskKind(args: any, res: string, env?: Record<string, string>, details?: any): "bash" | "exec_script" | "python" {
+function bgTaskKind(args: any, res: string, env?: Record<string, string>, details?: any): "bash" | "run_code" | "exec_script" | "python" {
   const k = String(env?.kind || details?.kind || "").toLowerCase();
-  if (k === "exec_script" || k === "python" || k === "bash") return k;
-  const m = /Background Task \((bash|exec_script|python)\)/.exec(res || "");
-  if (m) return m[1] as "bash" | "exec_script" | "python";
+  if (k === "run_code" || k === "exec_script" || k === "python" || k === "bash") return k;
+  const m = /Background Task \((bash|run_code|exec_script|python)\)/.exec(res || "");
+  if (m) return m[1] as "bash" | "run_code" | "exec_script" | "python";
   const ak = String((args as any)?.kind || "").toLowerCase();
-  if (ak === "exec_script" || ak === "python") return ak;
+  if (ak === "run_code" || ak === "exec_script" || ak === "python") return ak;
   return "bash";
 }
 function bgCancelKind(args: any, res: string, env?: Record<string, string>, details?: any): string {
@@ -1432,9 +1432,9 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           (env && (env.cancelled === false || env.cancelled === "false")))
       );
       return {
-        icon: kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
+        icon: kind === "run_code" || kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
         verb: !u.result ? "Canceling" : isErr ? "Failed" : notCancelled ? "Checked" : "Canceled",
-        target: summary || `${kind === "exec_script" || kind === "python" ? "Script" : "Terminal"} background task`,
+        target: summary || `${kind === "run_code" || kind === "exec_script" || kind === "python" ? "Script" : "Terminal"} background task`,
       };
     }
     case "bg_check": {
@@ -1446,7 +1446,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const summary = conciseBgSummary(env?.summary ?? mergedDetails?.summary);
       const label = summary || "Background task";
       return {
-        icon: kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
+        icon: kind === "run_code" || kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
         verb: u.result ? "Read" : "Reading",
         target: range ? `${label}#${range}` : label,
       };
@@ -1460,7 +1460,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const rawId = String(args.job_id || args.id || mergedDetails?.background_job_id || "").trim();
       const label = summary || (rawId ? shortBgJobId(rawId) : "Background task");
       return {
-        icon: kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
+        icon: kind === "run_code" || kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
         verb: u.result ? "Tailed" : "Tailing",
         target: range ? `${label}#${range}` : label,
         stat: env?.status ? String(env.status) : undefined,
@@ -1535,6 +1535,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         target: host.length > 90 ? host.slice(0, 90) + "…" : host || "url",
       };
     }
+    case "run_code":
     case "exec_script":
     case "python": {
       const summary = String(args.summary || args.description || "").replace(/\s+/g, " ").trim();

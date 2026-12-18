@@ -72,12 +72,12 @@ type ExecScriptTool struct {
 	// PTC configures the in-process read-only programmatic tool-calling engine.
 	// When nil, default read-only tools are built lazily from CWD/Sandbox/BrainDir.
 	PTC *PTCOptions
-	// ReadOnlyMode forces every exec_script call on this tool instance through
+	// ReadOnlyMode forces every run_code call on this tool instance through
 	// the in-process read-only PTC engine (e.g. in Plan mode).
 	ReadOnlyMode bool
 }
 
-func (t *ExecScriptTool) Name() string { return "exec_script" }
+func (t *ExecScriptTool) Name() string { return "run_code" }
 
 func (t *ExecScriptTool) Description() string {
 	dur := humanDuration(AutoBackgroundAfter)
@@ -111,14 +111,22 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 		return core.ToolResult{}, err
 	}
 	if leg := strings.ToLower(strings.TrimSpace(a.LegacyLang)); leg == "python" || leg == "python3" {
-		return core.ToolResult{}, fmt.Errorf("exec_script: legacy Python tool call cannot be re-executed; rewrite the snippet as JavaScript in `code`")
+		return core.ToolResult{}, fmt.Errorf("run_code: legacy Python tool call cannot be re-executed; rewrite the snippet as JavaScript in `code`")
 	}
 	code := strings.TrimSpace(a.Code)
 	if code == "" {
 		if strings.TrimSpace(a.Script) != "" {
-			return core.ToolResult{}, fmt.Errorf("exec_script: `code` is required (legacy `script` parameter %q is not supported; pass JavaScript in `code`)", a.Script)
+			return core.ToolResult{}, fmt.Errorf("run_code: `code` is required (legacy `script` parameter %q is not supported; pass JavaScript in `code`)", a.Script)
 		}
-		return core.ToolResult{}, fmt.Errorf("exec_script: `code` is required")
+		return core.ToolResult{}, fmt.Errorf("run_code: `code` is required")
+	}
+	if t.ReadOnlyMode {
+		if a.Background {
+			return core.ToolResult{}, fmt.Errorf("run_code: background execution is disabled in read-only mode")
+		}
+		if codeUsesOSOrNodeGlobals(code) {
+			return core.ToolResult{}, fmt.Errorf("run_code: OS/shell APIs ($, require, import, fs, process, fetch) are disabled in read-only mode; use the built-in tools global (tools.read, tools.search, tools.glob, tools.inspect, tools.session_history)")
+		}
 	}
 	isPTC := t.shouldRoutePTC(a)
 	summary := normalizeTaskSummary(a.Summary)
@@ -135,10 +143,10 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 		dir = resolvePath(t.CWD, w)
 		if t.Sandbox != nil {
 			if err := t.Sandbox.CheckPath(dir); err != nil {
-				return core.ToolResult{}, fmt.Errorf("exec_script: invalid work_dir: %v", err)
+				return core.ToolResult{}, fmt.Errorf("run_code: invalid work_dir: %v", err)
 			}
 			if err := t.Sandbox.CheckReadPath(dir); err != nil {
-				return core.ToolResult{}, fmt.Errorf("exec_script: invalid work_dir: %v", err)
+				return core.ToolResult{}, fmt.Errorf("run_code: invalid work_dir: %v", err)
 			}
 		}
 	}
@@ -194,7 +202,7 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	defer bgTimer.Stop()
 	proc, err := startWith(bgCtx, t.Starter, ExecSpec{
 		JobID:         core.ExecutionID(ctx),
-		Kind:          "exec_script",
+		Kind:          "run_code",
 		Command:       cmdPreview,
 		Label:         summary,
 		Argv:          argv,
@@ -379,7 +387,7 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 			return core.ToolResult{}, fmt.Errorf("could not persist background disposition; process stopped, inspect it with bg_check (job_id %q): %w", proc.JobID, err)
 		}
 	}
-	jobID, fullLog, sink, deliver := t.Slow("exec_script", code, BackgroundProcess{
+	jobID, fullLog, sink, deliver := t.Slow("run_code", code, BackgroundProcess{
 		JobID:      proc.JobID,
 		Label:      summary,
 		PID:        proc.PID,

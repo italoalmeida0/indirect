@@ -30,7 +30,7 @@ func HydrateMessageObject(rawMessage []byte) (provider.Message, error) {
 	}
 	for i, n := range row.AddedToolNames {
 		if n == "python" {
-			row.AddedToolNames[i] = "exec_script"
+			row.AddedToolNames[i] = "run_code"
 		}
 	}
 	msg := provider.Message{ID: row.ID, Role: row.Role, Time: row.Time, Meta: row.Meta, AddedToolNames: row.AddedToolNames, TurnIndex: row.TurnIndex}
@@ -79,7 +79,7 @@ func HydrateMessageObject(rawMessage []byte) (provider.Message, error) {
 			}
 			_ = json.Unmarshal(raw, &tc)
 			if tc.Name == "python" {
-				tc.Name = "exec_script"
+				tc.Name = "run_code"
 				var args map[string]json.RawMessage
 				if len(tc.Arguments) == 0 || string(tc.Arguments) == "null" {
 					args = make(map[string]json.RawMessage)

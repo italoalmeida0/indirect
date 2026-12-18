@@ -54,7 +54,7 @@ func normalizeWorkspaceMode(mode string) (string, error) {
 
 // workspaceBaseDir returns the host-local directory for isolated subagent/swarm
 // checkouts: <os.UserCacheDir()>/ic-sw (strictly outside ~/.indirect-code/ so
-// isSensitiveDaemonTarget never blocks child bash/exec_script tools).
+// isSensitiveDaemonTarget never blocks child bash/run_code tools).
 func workspaceBaseDir() string {
 	if strings.TrimSpace(workspaceBaseDirOverride) != "" {
 		if abs, err := filepath.Abs(workspaceBaseDirOverride); err == nil {
