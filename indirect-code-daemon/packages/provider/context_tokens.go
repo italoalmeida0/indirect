@@ -34,7 +34,11 @@ func EstimateImageTokens(b ImageBlock) int {
 			tile = est
 		}
 	}
-	b64Len := base64.StdEncoding.EncodedLen(len(b.Data))
+	rawLen := len(b.Data)
+	if rawLen == 0 && b.ByteLen > 0 {
+		rawLen = b.ByteLen
+	}
+	b64Len := base64.StdEncoding.EncodedLen(rawLen)
 	byteBump := min(maxImageByteBumpTokens, b64Len/2048)
 	return tile + byteBump
 }

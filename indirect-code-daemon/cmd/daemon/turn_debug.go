@@ -49,17 +49,29 @@ var (
 )
 
 const (
-	maxSessionDebugRecords     = 3
-	maxSessionDebugSessions    = 64
-	maxSessionDebugTotalBytes  = 16 << 20 // 16 MiB global cap across all sessions
-	maxSessionDebugStringBytes = 16 << 10 // 16 KiB per-string cap
+	maxSessionDebugRecords         = 3
+	maxSessionDebugSessions        = 64
+	maxSessionDebugTotalBytes      = 16 << 20 // 16 MiB global cap across all sessions
+	maxSessionDebugStringBytes     = 16 << 10 // 16 KiB per-string cap
+	maxSessionDebugRawPayloadBytes = 48 << 10 // 48 KiB cap on RawPayload JSON preview
+	maxSessionDebugMessagesBytes   = 32 << 10 // 32 KiB cap on total Messages payload
+	maxSessionDebugToolsBytes      = 24 << 10 // 24 KiB cap on total Tools payload
 )
 
-func recordSessionDebugPayload(sessionID string, p SessionDebugPayload) {
+func prepareSessionDebugPayload(p SessionDebugPayload) SessionDebugPayload {
+	p = scrubLargeDebugStrings(p, maxSessionDebugStringBytes)
+	p.Tools = capDebugTools(p.Tools, maxSessionDebugToolsBytes)
+	p.Messages = capDebugMessages(p.Messages, maxSessionDebugMessagesBytes)
+	p.RawPayload = capDebugRawPayload(p.RawPayload, maxSessionDebugRawPayloadBytes)
+	p = redactSessionDebugPayload(p)
+	return p
+}
+
+func recordSessionDebugPayload(sessionID string, p SessionDebugPayload) SessionDebugPayload {
+	p = prepareSessionDebugPayload(p)
 	if sessionID == "" {
-		return
+		return p
 	}
-	p = redactSessionDebugPayload(scrubLargeDebugStrings(p, maxSessionDebugStringBytes))
 
 	sessionDebugMu.Lock()
 	defer sessionDebugMu.Unlock()
@@ -86,6 +98,7 @@ func recordSessionDebugPayload(sessionID string, p SessionDebugPayload) {
 		delete(sessionDebugRecords, sessionID)
 		break
 	}
+	return p
 }
 
 func evictOldestDebugSessionLocked(preserveSID string) bool {
@@ -176,6 +189,152 @@ func scrubLargeDebugStrings(p SessionDebugPayload, maxBytes int) SessionDebugPay
 		p.RawPayload = json.RawMessage(bytes.Clone(p.RawPayload))
 	}
 	return p
+}
+
+// capDebugRawPayload ensures RawPayload stays valid JSON within maxBytes so WS
+// debug_llm_request broadcasts and get_session_debug snapshots never ship multi-MB
+// request bodies over wsActor.
+func capDebugRawPayload(raw json.RawMessage, maxBytes int) json.RawMessage {
+	if maxBytes <= 0 || len(raw) <= maxBytes {
+		return raw
+	}
+	origLen := len(raw)
+	previewBudget := max(512, maxBytes-512)
+	for attempts := 0; attempts < 6; attempts++ {
+		preview := scrubLargeString(string(raw), previewBudget)
+		wrapped, err := json.Marshal(map[string]any{
+			"_truncated":    true,
+			"originalBytes": origLen,
+			"note":          fmt.Sprintf("rawPayload truncated from %d bytes to fit %d-byte debug cap", origLen, maxBytes),
+			"preview":       preview,
+		})
+		if err != nil {
+			return json.RawMessage(`{"_truncated":true}`)
+		}
+		if len(wrapped) <= maxBytes || previewBudget <= 256 {
+			return json.RawMessage(wrapped)
+		}
+		next := previewBudget * (maxBytes - 256) / max(len(wrapped), 1)
+		if next >= previewBudget {
+			next = previewBudget / 2
+		}
+		previewBudget = max(256, next)
+	}
+	wrapped, err := json.Marshal(map[string]any{
+		"_truncated":    true,
+		"originalBytes": origLen,
+		"note":          fmt.Sprintf("rawPayload truncated from %d bytes", origLen),
+	})
+	if err != nil {
+		return json.RawMessage(`{"_truncated":true}`)
+	}
+	return json.RawMessage(wrapped)
+}
+
+// capDebugMessages bounds total debug message bytes while keeping the newest
+// messages and prepending a compact omission summary when earlier turns are dropped.
+func capDebugMessages(msgs []provider.Message, maxBytes int) []provider.Message {
+	if maxBytes <= 0 || len(msgs) == 0 {
+		return msgs
+	}
+	var total int64
+	sizes := make([]int64, len(msgs))
+	for i, m := range msgs {
+		sz := estimateMessageBytes(m)
+		sizes[i] = sz
+		total += sz
+	}
+	if total <= int64(maxBytes) {
+		return msgs
+	}
+	budget := int64(maxBytes) - 256
+	if budget < 512 {
+		budget = int64(maxBytes)
+	}
+	var kept []provider.Message
+	var keptBytes int64
+	startIdx := len(msgs)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		sz := sizes[i]
+		if sz > budget && len(kept) == 0 {
+			tightCap := max(512, int(budget)/max(2, len(m.Content)*2))
+			m = scrubLargeDebugMessage(m, tightCap)
+			if len(m.Content) > 8 {
+				omittedBlocks := len(m.Content) - 8
+				trimmed := make([]provider.Content, 0, 9)
+				trimmed = append(trimmed, provider.TextBlock{
+					Text: fmt.Sprintf("[debug truncated: omitted %d earlier content blocks]", omittedBlocks),
+				})
+				trimmed = append(trimmed, m.Content[len(m.Content)-8:]...)
+				m.Content = trimmed
+			}
+			sz = estimateMessageBytes(m)
+			kept = append(kept, m)
+			keptBytes += sz
+			startIdx = i
+			break
+		}
+		if keptBytes+sz > budget {
+			break
+		}
+		kept = append(kept, m)
+		keptBytes += sz
+		startIdx = i
+	}
+	for l, r := 0, len(kept)-1; l < r; l, r = l+1, r-1 {
+		kept[l], kept[r] = kept[r], kept[l]
+	}
+	if startIdx == 0 {
+		return kept
+	}
+	omittedBytes := total - keptBytes
+	if omittedBytes < 0 {
+		omittedBytes = 0
+	}
+	notice := provider.Message{
+		Role: provider.RoleUser,
+		Content: []provider.Content{
+			provider.TextBlock{
+				Text: fmt.Sprintf("[debug truncated: omitted %d earlier messages (%d bytes)]", startIdx, omittedBytes),
+			},
+		},
+	}
+	out := make([]provider.Message, 0, 1+len(kept))
+	out = append(out, notice)
+	out = append(out, kept...)
+	return out
+}
+
+func capDebugTools(tls []provider.Tool, maxBytes int) []provider.Tool {
+	if maxBytes <= 0 || len(tls) == 0 {
+		return tls
+	}
+	var total int
+	for i := range tls {
+		total += len(tls[i].Name) + len(tls[i].Description) + len(tls[i].Schema) + 32
+	}
+	if total <= maxBytes {
+		return tls
+	}
+	out := make([]provider.Tool, len(tls))
+	perToolCap := max(256, maxBytes/max(len(tls)*2, 1))
+	running := 0
+	for i, t := range tls {
+		t.Description = scrubLargeString(t.Description, perToolCap)
+		if len(t.Schema) > perToolCap {
+			t.Schema = json.RawMessage(`{"_truncated":true}`)
+		}
+		sz := len(t.Name) + len(t.Description) + len(t.Schema) + 32
+		if running+sz > maxBytes {
+			t.Description = scrubLargeString(t.Description, 128)
+			t.Schema = nil
+			sz = len(t.Name) + len(t.Description) + 32
+		}
+		running += sz
+		out[i] = t
+	}
+	return out
 }
 
 func scrubLargeDebugMessage(m provider.Message, maxBytes int) provider.Message {

@@ -400,9 +400,14 @@ func (a *sessionActor) handleData(env Envelope) {
 			a.emit(m.event)
 		}
 	case workerRefreshMsg:
-		if m.gen != a.gen || a.persistErr != nil || a.closing || a.state == stateCancel || a.state == stateOrphaned {
+		if m.gen != a.gen || a.closing || a.state == stateCancel || a.state == stateOrphaned {
 			select {
 			case m.Reply <- workerRefreshResult{stale: true}:
+			default:
+			}
+		} else if a.persistErr != nil {
+			select {
+			case m.Reply <- workerRefreshError{err: a.persistErr}:
 			default:
 			}
 		} else {
@@ -410,7 +415,7 @@ func (a *sessionActor) handleData(env Envelope) {
 			a.flushDeferredNoticesForRefresh()
 			if a.persistErr != nil {
 				select {
-				case m.Reply <- workerRefreshResult{stale: true}:
+				case m.Reply <- workerRefreshError{err: a.persistErr}:
 				default:
 				}
 				break
@@ -483,6 +488,13 @@ func (a *sessionActor) handleData(env Envelope) {
 						a.pingChange()
 					}
 				}
+			}
+			if a.persistErr != nil {
+				select {
+				case m.Reply <- workerRefreshError{err: a.persistErr}:
+				default:
+				}
+				break
 			}
 			select {
 			case m.Reply <- workerRefreshResult{

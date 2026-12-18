@@ -200,3 +200,73 @@ func TestContextTokensByMessagePreservesStrictIndexAlignment(t *testing.T) {
 		t.Fatalf("expected image tool result at exact idx 16 to report >=%d tokens, got %d", EstimateImageTokens(img), per[16])
 	}
 }
+
+func TestEstimateImageTokensCASExternalizedMatchesHydrated(t *testing.T) {
+	// 1. Bare 1MB CAS-externalized ImageBlock{Data: nil, ByteLen: 1_000_000} must match hydrated Data identically.
+	raw1MB := make([]byte, 1_000_000)
+	hydrated := ImageBlock{MimeType: "image/jpeg", Data: raw1MB}
+	externalized := ImageBlock{
+		MimeType:   "image/jpeg",
+		Data:       nil,
+		BlobSHA256: strings.Repeat("a", 64),
+		ByteLen:    1_000_000,
+	}
+	gotExt := EstimateImageTokens(externalized)
+	gotHyd := EstimateImageTokens(hydrated)
+	if gotExt != gotHyd {
+		t.Fatalf("CAS-externalized EstimateImageTokens=%d != hydrated=%d", gotExt, gotHyd)
+	}
+	if gotExt <= minImageTokenFloor {
+		t.Fatalf("expected ByteLen byteBump above floor %d, got %d", minImageTokenFloor, gotExt)
+	}
+
+	// 2. Across 6 realistic 1568x882 screenshots (1.125 MB each), ContextTokens and ContextTokensByMessage
+	// must agree identically between CAS-externalized and hydrated messages so autoCompact never undercounts pre-wire.
+	rawShot := make([]byte, 1_125_000)
+	var casMsgs, hydMsgs []Message
+	for i := 0; i < 6; i++ {
+		casMsgs = append(casMsgs, Message{
+			Role: RoleTool,
+			Content: []Content{ToolResultBlock{
+				CallID: "shot",
+				Content: []Content{ImageBlock{
+					MimeType:   "image/jpeg",
+					Data:       nil,
+					BlobSHA256: strings.Repeat("b", 64),
+					ByteLen:    len(rawShot),
+					Width:      1568,
+					Height:     882,
+				}},
+			}},
+		})
+		hydMsgs = append(hydMsgs, Message{
+			Role: RoleTool,
+			Content: []Content{ToolResultBlock{
+				CallID: "shot",
+				Content: []Content{ImageBlock{
+					MimeType: "image/jpeg",
+					Data:     rawShot,
+					Width:    1568,
+					Height:   882,
+				}},
+			}},
+		})
+	}
+	casTotal, casPer := ContextTokensByMessage("sys", nil, casMsgs)
+	hydTotal, hydPer := ContextTokensByMessage("sys", nil, hydMsgs)
+	if casTotal != hydTotal {
+		t.Fatalf("6-image CAS ContextTokens=%d != hydrated=%d (drift=%d)", casTotal, hydTotal, hydTotal-casTotal)
+	}
+	for i := range casPer {
+		if casPer[i] != hydPer[i] {
+			t.Fatalf("msg[%d] CAS=%d != hydrated=%d", i, casPer[i], hydPer[i])
+		}
+	}
+
+	// 3. When Data is present, len(Data) wins over stale ByteLen.
+	inMem := ImageBlock{MimeType: "image/jpeg", Data: make([]byte, 4096), ByteLen: 10_000_000}
+	ref := ImageBlock{MimeType: "image/jpeg", Data: make([]byte, 4096)}
+	if EstimateImageTokens(inMem) != EstimateImageTokens(ref) {
+		t.Fatalf("expected len(Data) to take precedence over ByteLen: got %d want %d", EstimateImageTokens(inMem), EstimateImageTokens(ref))
+	}
+}

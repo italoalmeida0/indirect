@@ -113,13 +113,21 @@ func TestAnthropicBuildRequestReasoningEffort(t *testing.T) {
 		t.Fatalf("off must disable thinking: %+v", off.Thinking)
 	}
 
-	// Manual budget always stays strictly below max_tokens.
-	small := build(c, "low", 1500)
-	if small.Thinking == nil || small.Thinking.BudgetTokens >= 1500 {
-		t.Fatalf("budget must clamp below max_tokens: %+v", small.Thinking)
+	// Manual budget reserves real visible output headroom (>= 1024) below max_tokens
+	// and cleanly disables thinking when max_tokens < 2048 rather than starving output to 1 token.
+	small := build(c, "low", 2500)
+	if small.Thinking == nil || small.Thinking.Type != "enabled" || small.Thinking.BudgetTokens != 1476 {
+		t.Fatalf("budget must clamp below max_tokens with >=1024 output reserve: %+v", small.Thinking)
 	}
 	if small.OutputConfig == nil || small.OutputConfig.Effort != "low" {
 		t.Fatalf("low effort not on wire: %+v", small.OutputConfig)
+	}
+	tooTight := build(c, "low", 1500)
+	if tooTight.Thinking == nil || tooTight.Thinking.Type != "disabled" || tooTight.Thinking.BudgetTokens != 0 {
+		t.Fatalf("max_tokens < 2048 must disable thinking cleanly instead of starving output: %+v", tooTight.Thinking)
+	}
+	if tooTight.OutputConfig != nil {
+		t.Fatalf("disabled thinking must not emit output_config: %+v", tooTight.OutputConfig)
 	}
 
 	// Model advertising ["low","high","xhigh","max"] (no "medium") maps
@@ -876,22 +884,41 @@ func TestAnthropicBuildRequestContextWindowOverflowAndHeadroom(t *testing.T) {
 			t.Fatalf("unexpected non-reasoning wire config: max=%d output=%+v thinking=%+v", wire.MaxTokens, wire.OutputConfig, wire.Thinking)
 		}
 
-		// Reasoning-capable model with 2000 headroom (>= 1025) succeeds and clamps both max_tokens and thinking budget.
-		viableReason := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{
+		// Reasoning-capable model with 2000 headroom (< 2048) succeeds but cleanly disables thinking
+		// instead of starving visible output to 1 token.
+		tightReason := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{
 			ID: "m", ContextWindow: inputEst + anthropicInputSafetyPad + 2000, MaxOutput: 64000, Reasoning: true,
 		}).(*anthropicClient)
-		wire, err = viableReason.buildRequest(req)
+		wire, err = tightReason.buildRequest(req)
 		if err != nil {
 			t.Fatalf("reasoning model should succeed with 2000 headroom: %v", err)
 		}
 		if wire.MaxTokens != 2000 {
 			t.Fatalf("MaxTokens = %d, want 2000", wire.MaxTokens)
 		}
+		if wire.OutputConfig != nil {
+			t.Fatalf("OutputConfig = %+v, want nil when thinking disabled", wire.OutputConfig)
+		}
+		if wire.Thinking == nil || wire.Thinking.Type != "disabled" || wire.Thinking.BudgetTokens != 0 {
+			t.Fatalf("Thinking = %+v, want disabled when max_tokens < 2048", wire.Thinking)
+		}
+
+		// Reasoning-capable model with 3000 headroom (>= 2048) enables thinking while keeping 1024 visible output tokens.
+		viableReason := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", Model{
+			ID: "m", ContextWindow: inputEst + anthropicInputSafetyPad + 3000, MaxOutput: 64000, Reasoning: true,
+		}).(*anthropicClient)
+		wire, err = viableReason.buildRequest(req)
+		if err != nil {
+			t.Fatalf("reasoning model should succeed with 3000 headroom: %v", err)
+		}
+		if wire.MaxTokens != 3000 {
+			t.Fatalf("MaxTokens = %d, want 3000", wire.MaxTokens)
+		}
 		if wire.OutputConfig == nil || wire.OutputConfig.Effort != "high" {
 			t.Fatalf("OutputConfig = %+v, want high", wire.OutputConfig)
 		}
-		if wire.Thinking == nil || wire.Thinking.Type != "enabled" || wire.Thinking.BudgetTokens != 1999 {
-			t.Fatalf("Thinking = %+v, want enabled with budget 1999", wire.Thinking)
+		if wire.Thinking == nil || wire.Thinking.Type != "enabled" || wire.Thinking.BudgetTokens != 1976 {
+			t.Fatalf("Thinking = %+v, want enabled with budget 1976 (1024 visible reserve)", wire.Thinking)
 		}
 	})
 
@@ -967,6 +994,156 @@ func TestAnthropicBuildRequestContextWindowOverflowAndHeadroom(t *testing.T) {
 		}
 		if wire.MaxTokens != 512 {
 			t.Fatalf("MaxTokens = %d, want 512", wire.MaxTokens)
+		}
+	})
+}
+
+func TestAnthropic524kHeadroomSafetyPadAndThinkingOutputReserve(t *testing.T) {
+	const (
+		window524k   = 524288
+		wantPad524k  = 2048 // 524288 / 256
+		targetInput  = 498073
+	)
+	// Build a realistic user payload calibrated near 498,073 tokens (95% of 524,288).
+	unit := "alpha beta gamma delta epsilon zeta eta theta iota kappa\n"
+	lowN, highN := 10000, 60000
+	var msgs []Message
+	var inputEst int
+	for lowN <= highN {
+		mid := (lowN + highN) / 2
+		cand := []Message{{Role: RoleUser, Content: []Content{TextBlock{Text: strings.Repeat(unit, mid)}}}}
+		est := ContextTokens("sys", nil, cand)
+		msgs, inputEst = cand, est
+		if est < targetInput-64 {
+			lowN = mid + 1
+		} else if est > targetInput+64 {
+			highN = mid - 1
+		} else {
+			break
+		}
+	}
+	if inputEst < targetInput-500 || inputEst > targetInput+500 {
+		t.Fatalf("calibration failed: inputEst=%d want ~%d", inputEst, targetInput)
+	}
+
+	model524k := Model{
+		ID:                "deepseek-flash",
+		ContextWindow:     window524k,
+		MaxOutput:         65536,
+		Reasoning:         true,
+		ReasoningLevelMap: map[string]string{"low": "low", "high": "high", "xhigh": "xhigh", "max": "max"},
+	}
+	c := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", model524k).(*anthropicClient)
+
+	for _, effort := range []string{"xhigh", "max", "high"} {
+		t.Run("95pct_524k_"+effort, func(t *testing.T) {
+			wire, err := c.buildRequest(Request{
+				Model:     model524k.ID,
+				System:    "sys",
+				Reasoning: effort,
+				MaxTokens: 64000,
+				Messages:  msgs,
+			})
+			if err != nil {
+				t.Fatalf("buildRequest(%s): %v", effort, err)
+			}
+			if inputEst+wire.MaxTokens > window524k-wantPad524k {
+				t.Fatalf("safety pad violated: inputEst(%d) + max_tokens(%d) = %d > %d (window %d - pad %d)",
+					inputEst, wire.MaxTokens, inputEst+wire.MaxTokens, window524k-wantPad524k, window524k, wantPad524k)
+			}
+			if wire.Thinking == nil || wire.Thinking.Type != "enabled" {
+				t.Fatalf("expected thinking enabled at 95%% of 524k, got %+v", wire.Thinking)
+			}
+			visibleHeadroom := wire.MaxTokens - wire.Thinking.BudgetTokens
+			if visibleHeadroom < 2048 {
+				t.Fatalf("thinking starved visible output: max_tokens=%d budget_tokens=%d visible=%d (want >= 2048)",
+					wire.MaxTokens, wire.Thinking.BudgetTokens, visibleHeadroom)
+			}
+			if wire.OutputConfig == nil || wire.OutputConfig.Effort != effort {
+				t.Fatalf("OutputConfig = %+v, want %q", wire.OutputConfig, effort)
+			}
+		})
+	}
+
+	t.Run("observed_live_warm_fork_11311_never_starves_to_1", func(t *testing.T) {
+		wire, err := c.buildRequest(Request{
+			Model:     model524k.ID,
+			System:    "sys",
+			Reasoning: "high",
+			MaxTokens: 11311,
+			Messages:  msgs,
+		})
+		if err != nil {
+			t.Fatalf("buildRequest(11311): %v", err)
+		}
+		if wire.MaxTokens != 11311 {
+			t.Fatalf("MaxTokens = %d, want 11311", wire.MaxTokens)
+		}
+		if wire.Thinking == nil || wire.Thinking.Type != "enabled" {
+			t.Fatalf("expected thinking enabled at maxTok=11311, got %+v", wire.Thinking)
+		}
+		visible := wire.MaxTokens - wire.Thinking.BudgetTokens
+		if visible < 2048 {
+			t.Fatalf("visible headroom = %d (max=%d budget=%d), want >= 2048", visible, wire.MaxTokens, wire.Thinking.BudgetTokens)
+		}
+	})
+
+	t.Run("near_ceiling_maxTok_under_2048_disables_thinking_cleanly", func(t *testing.T) {
+		for _, remaining := range []int{1025, 1500, 2047} {
+			nearCeilingModel := model524k
+			nearCeilingModel.ContextWindow = inputEst + wantPad524k + remaining
+			// Ensure safetyPad on this ~500k window matches expected scaling.
+			pad := max(anthropicInputSafetyPad, min(anthropicMaxInputSafetyPad, nearCeilingModel.ContextWindow/256))
+			nearCeilingModel.ContextWindow = inputEst + pad + remaining
+			pad = max(anthropicInputSafetyPad, min(anthropicMaxInputSafetyPad, nearCeilingModel.ContextWindow/256))
+			nearCeilingModel.ContextWindow = inputEst + pad + remaining
+
+			nc := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", nearCeilingModel).(*anthropicClient)
+			wire, err := nc.buildRequest(Request{
+				Model:     nearCeilingModel.ID,
+				System:    "sys",
+				Reasoning: "xhigh",
+				MaxTokens: 64000,
+				Messages:  msgs,
+			})
+			if err != nil {
+				t.Fatalf("remaining=%d: unexpected error: %v", remaining, err)
+			}
+			if wire.MaxTokens != remaining {
+				t.Fatalf("remaining=%d: MaxTokens=%d", remaining, wire.MaxTokens)
+			}
+			if wire.Thinking == nil || wire.Thinking.Type != "disabled" || wire.Thinking.BudgetTokens != 0 {
+				t.Fatalf("remaining=%d: expected thinking disabled cleanly, got %+v", remaining, wire.Thinking)
+			}
+			if wire.OutputConfig != nil {
+				t.Fatalf("remaining=%d: expected nil OutputConfig when thinking disabled, got %+v", remaining, wire.OutputConfig)
+			}
+		}
+	})
+
+	t.Run("exact_2048_ceiling_enables_thinking_with_1024_visible_reserve", func(t *testing.T) {
+		m2048 := model524k
+		pad := max(anthropicInputSafetyPad, min(anthropicMaxInputSafetyPad, (inputEst+4096)/256))
+		m2048.ContextWindow = inputEst + pad + 2048
+		pad = max(anthropicInputSafetyPad, min(anthropicMaxInputSafetyPad, m2048.ContextWindow/256))
+		m2048.ContextWindow = inputEst + pad + 2048
+
+		nc := NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", m2048).(*anthropicClient)
+		wire, err := nc.buildRequest(Request{
+			Model:     m2048.ID,
+			System:    "sys",
+			Reasoning: "xhigh",
+			MaxTokens: 64000,
+			Messages:  msgs,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error at 2048 ceiling: %v", err)
+		}
+		if wire.MaxTokens != 2048 {
+			t.Fatalf("MaxTokens = %d, want 2048", wire.MaxTokens)
+		}
+		if wire.Thinking == nil || wire.Thinking.Type != "enabled" || wire.Thinking.BudgetTokens != 1024 {
+			t.Fatalf("Thinking = %+v, want enabled/1024 (leaving 1024 visible)", wire.Thinking)
 		}
 	})
 }

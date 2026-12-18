@@ -303,6 +303,11 @@ type turnBridge struct {
 	client          provider.Client
 	modelMu         sync.RWMutex
 	modelInfo       provider.Model
+	lastModelFetch  time.Time
+	nowFunc         func() time.Time
+	fatalMu         sync.Mutex
+	fatalErr        error
+	turnCancel      context.CancelFunc
 	eventMu         sync.Mutex
 	reg             core.Registry
 	tfc             *turnFileChanges
@@ -345,6 +350,7 @@ func (w *turnBridge) run() error {
 	}
 	apiBase := gatewayAPIBase(cfg.GatewayURL)
 	initialModel := gatewayModel(w.ctx, cfg.GatewayURL, cfg.DaemonToken, w.snap.model)
+	w.noteModelFetch()
 	if effort := canonicalReasoning(w.snap.options.Effort); effort != "" && effort != "none" {
 		initialModel.Reasoning = true
 	}
@@ -573,6 +579,11 @@ func (w *turnBridge) run() error {
 			w.extendProviderWaitThrottled()
 		})
 	}
+	turnCtx, cancelTurn := context.WithCancel(w.ctx)
+	defer cancelTurn()
+	w.fatalMu.Lock()
+	w.turnCancel = cancelTurn
+	w.fatalMu.Unlock()
 	var turnErr error
 	if w.snap.resume || w.snap.seeded {
 		// Resume: no new user message — the fused transcript (disk + WAL
@@ -581,7 +592,7 @@ func (w *turnBridge) run() error {
 		// never advances for a turn that never ended).
 		// Seeded (discard&resend): the actor persisted the new user row in
 		// the same commit as the tail cut — Continue answers it in place.
-		turnErr = w.agent.Continue(w.ctx, sink)
+		turnErr = w.agent.Continue(turnCtx, sink)
 	} else {
 		fullPrompt, images := buildTurnPrompt(w.snap.attachments, w.snap.prompt, w.snap.attachIDs, w.snap.options.Mode)
 		if sysBlock != "" {
@@ -601,7 +612,10 @@ func (w *turnBridge) run() error {
 		// Mark the opening row: the <skill> prefix is injected before its
 		// text at REQUEST time (RequestMessages hook) and never persisted.
 		markTurnPrompt(meta)
-		turnErr = w.agent.PromptWithMeta(w.ctx, fullPrompt, images, meta, sink)
+		turnErr = w.agent.PromptWithMeta(turnCtx, fullPrompt, images, meta, sink)
+	}
+	if fatal := w.fatalTurnErr(); fatal != nil {
+		turnErr = fatal
 	}
 	// Skill activations land in the session record immediately (see
 	// RecordSkillUse); turn-end bookkeeping (once deactivation, artifact
@@ -717,6 +731,61 @@ func (w *turnBridge) recordView() *SessionRecord {
 	}
 }
 
+// workerRefreshError signals a non-retryable actor persistence failure to the
+// worker on workerRefreshMsg.Reply so PersistentTurns terminates cleanly with
+// the storage error instead of spinning in retry backoff.
+type workerRefreshError struct {
+	err error
+}
+
+const gatewayModelRetryInterval = 30 * time.Second
+
+func (w *turnBridge) now() time.Time {
+	if w.nowFunc != nil {
+		return w.nowFunc()
+	}
+	return time.Now()
+}
+
+func (w *turnBridge) canRetryModelFetch() bool {
+	w.modelMu.RLock()
+	last := w.lastModelFetch
+	w.modelMu.RUnlock()
+	if last.IsZero() {
+		return true
+	}
+	return w.now().Sub(last) >= gatewayModelRetryInterval
+}
+
+func (w *turnBridge) noteModelFetch() {
+	ts := w.now()
+	w.modelMu.Lock()
+	w.lastModelFetch = ts
+	w.modelMu.Unlock()
+}
+
+func (w *turnBridge) failTurn(err error) error {
+	if err == nil {
+		return nil
+	}
+	w.fatalMu.Lock()
+	if w.fatalErr == nil {
+		w.fatalErr = err
+	}
+	cancel := w.turnCancel
+	w.fatalMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return err
+}
+
+func (w *turnBridge) fatalTurnErr() error {
+	w.fatalMu.Lock()
+	defer w.fatalMu.Unlock()
+	return w.fatalErr
+}
+
 // ---- agent hooks (all run on the worker goroutine) ----
 
 func (w *turnBridge) beforeRequest(requestCtx context.Context) error {
@@ -752,6 +821,13 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	var rf refresh
 	select {
 	case r := <-reply:
+		if rerr, ok := r.(workerRefreshError); ok {
+			err := rerr.err
+			if err == nil {
+				err = fmt.Errorf("storage write failed")
+			}
+			return w.failTurn(fmt.Errorf("session storage unavailable: %w", err))
+		}
 		rr, ok := r.(workerRefreshResult)
 		if !ok || rr.stale {
 			return context.Canceled
@@ -789,8 +865,18 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		return context.Canceled
 	}
 	curInfo, _ := w.curModel()
-	if rf.model != "" && rf.model != curInfo.ID {
-		curInfo = gatewayModel(requestCtx, w.cfg.GatewayURL, w.cfg.DaemonToken, rf.model)
+	targetModel := rf.model
+	if targetModel == "" {
+		targetModel = curInfo.ID
+	}
+	modelChanged := rf.model != "" && rf.model != curInfo.ID
+	shouldRetryUnknownWindow := !modelChanged && curInfo.ContextWindow == 0 && strings.TrimSpace(w.cfg.GatewayURL) != "" && w.canRetryModelFetch()
+	if modelChanged || shouldRetryUnknownWindow {
+		fetched := gatewayModel(requestCtx, w.cfg.GatewayURL, w.cfg.DaemonToken, targetModel)
+		w.noteModelFetch()
+		if modelChanged || fetched.ContextWindow > 0 || fetched.MaxOutput > 0 || fetched.PriceInput > 0 || fetched.PriceOutput > 0 || len(fetched.ReasoningLevelMap) > 0 {
+			curInfo = fetched
+		}
 	}
 	requestModel := curInfo
 	if rf.options.Effort != "none" {
@@ -1079,7 +1165,7 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 		scrubbedRaw := scrubDebugJSONBase64(reqBody, defaultDebugBase64Threshold)
 		scrubbedMsgs := scrubDebugMessages(req.Messages, defaultDebugBase64Threshold)
 		ts := time.Now().UnixMilli()
-		debugReq := redactSessionDebugPayload(SessionDebugPayload{
+		debugReq := recordSessionDebugPayload(w.env.actorID, SessionDebugPayload{
 			TurnIndex:  w.snap.turnIndex,
 			Step:       w.currentStep,
 			Endpoint:   endpoint,
@@ -1093,7 +1179,6 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 			RawPayload: scrubbedRaw,
 			Timestamp:  ts,
 		})
-		recordSessionDebugPayload(w.env.actorID, debugReq)
 
 		w.emit(map[string]any{
 			"type":      "agent_event",
@@ -1832,7 +1917,8 @@ func (w *turnBridge) autoCompact(cctx context.Context, esink func(core.AgentEven
 	if err := w.refreshFromActor(cctx, false); err != nil {
 		return err
 	}
-	effWindow := w.agent.EffectiveContextWindow(w.modelInfo.ContextWindow)
+	curInfo, _ := w.curModel()
+	effWindow := w.agent.EffectiveContextWindow(curInfo.ContextWindow)
 	if effWindow <= 0 {
 		return nil
 	}
@@ -2049,7 +2135,9 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		payload["event"] = map[string]any{"type": "usage", "usage": e.Usage, "cumulative": e.Cumulative, "context": ctxUsage}
 	case core.EvTurnEnd:
 		evMap := map[string]any{"type": "turn_end", "stop": string(e.Stop)}
-		if w.ctx.Err() != nil {
+		if fatal := w.fatalTurnErr(); fatal != nil {
+			evMap["error"] = fatal.Error()
+		} else if w.ctx.Err() != nil {
 			evMap["cancelled"] = true
 		} else if e.Err != nil {
 			evMap["error"] = e.Err.Error()

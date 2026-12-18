@@ -43,26 +43,51 @@ func buildSkillPrefix(eff skills.Effective) string {
 // copy is untouched: skill prefixes never join the persisted history and
 // the injection point (the marked user message) is stable across the
 // tool loop, so the prompt cache sees the same prefix position all turn.
+//
+// When mid-turn split-turn compaction folds the opening skill_prefix="1" user
+// message into a FoldBlock, the fallback anchors the active <skill> block as a
+// request-only user message immediately after the last compaction FoldBlock so
+// active skill instructions stay live for the remainder of the turn without
+// mutating any cached FoldBlock prefix.
 func injectSkillsPrefix(msgs []provider.Message, prefix string) []provider.Message {
 	if prefix == "" {
 		return msgs
 	}
-	out := make([]provider.Message, len(msgs))
-	copy(out, msgs)
-	for i := len(out) - 1; i >= 0; i-- {
-		if out[i].Role != provider.RoleUser {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != provider.RoleUser {
 			continue
 		}
-		if out[i].Meta[skillPrefixMetaKey] != "1" {
+		if msgs[i].Meta[skillPrefixMetaKey] != "1" {
 			continue
 		}
+		out := make([]provider.Message, len(msgs))
+		copy(out, msgs)
 		content := make([]provider.Content, 0, len(out[i].Content)+1)
 		content = append(content, provider.TextBlock{Text: prefix})
 		content = append(content, out[i].Content...)
 		out[i].Content = content
 		return out
 	}
-	return msgs
+	lastCompactionIdx := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == provider.RoleUser && msgs[i].Meta["compaction"] == "true" {
+			lastCompactionIdx = i
+			break
+		}
+	}
+	if lastCompactionIdx < 0 {
+		return msgs
+	}
+	insertAt := lastCompactionIdx + 1
+	out := make([]provider.Message, 0, len(msgs)+1)
+	out = append(out, msgs[:insertAt]...)
+	out = append(out, provider.Message{
+		Role:    provider.RoleUser,
+		Content: []provider.Content{provider.TextBlock{Text: prefix}},
+		Meta:    map[string]string{skillPrefixMetaKey: "fallback"},
+	})
+	out = append(out, msgs[insertAt:]...)
+	return out
 }
 
 // markTurnPrompt tags the meta map of the current turn's user message so

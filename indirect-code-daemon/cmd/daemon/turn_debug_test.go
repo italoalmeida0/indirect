@@ -408,3 +408,180 @@ func TestSessionPayloadProjectsLightweightVisionCountsAndStripsFrontendImageByte
 		t.Fatalf("expected ImageBlock bytes preserved on disk reload, got %#v", tr.Content[1])
 	}
 }
+
+func TestDebugLLMRequestWSBroadcastScrubsAndCapsLargeMessagesAndRawPayload(t *testing.T) {
+	newSSEStub := func(wireOut *[]byte, mu *sync.Mutex) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			*wireOut = b
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"m\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n")
+			_, _ = io.WriteString(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			_, _ = io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n")
+			_, _ = io.WriteString(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			_, _ = io.WriteString(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n")
+			_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		}))
+	}
+
+	t.Run("single_500KB_message_and_raw_payload", func(t *testing.T) {
+		var wireMu sync.Mutex
+		var wireBody []byte
+		srv := newSSEStub(&wireBody, &wireMu)
+		defer srv.Close()
+
+		sid := "sess_debug_ws_500kb"
+		clearSessionDebugPayloads(sid)
+		defer clearSessionDebugPayloads(sid)
+
+		var emittedMu sync.Mutex
+		var emittedEvents []any
+		tb := &turnBridge{
+			env: workerEnv{
+				actorID: sid,
+				emit: func(ev any) {
+					emittedMu.Lock()
+					emittedEvents = append(emittedEvents, ev)
+					emittedMu.Unlock()
+				},
+			},
+			snap: workerSnapshot{turnIndex: 1},
+			cfg:  DaemonConfig{HostID: "h1"},
+		}
+
+		big500KB := strings.Repeat("LARGE_PAYLOAD_CHUNK_", 25600) // ~512 KB
+		client := tb.wrapClient(provider.NewGatewayAnthropic("test-key", srv.URL, provider.Model{ID: "claude-sonnet-4-6"}))
+		stream, err := client.Stream(context.Background(), provider.Request{
+			Model:     "claude-sonnet-4-6",
+			System:    strings.Repeat("SYS_PROMPT_LINE_", 4000), // ~64 KB
+			MaxTokens: 128,
+			Messages: []provider.Message{
+				{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: big500KB}}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Stream failed: %v", err)
+		}
+		for range stream {
+		}
+
+		// Real HTTP wire body MUST carry the untouched 500 KB message.
+		wireMu.Lock()
+		gotWireLen := len(wireBody)
+		wireMu.Unlock()
+		if gotWireLen < 500*1024 {
+			t.Fatalf("expected untouched wire body >= 500 KB, got %d bytes", gotWireLen)
+		}
+
+		emittedMu.Lock()
+		evs := append([]any(nil), emittedEvents...)
+		emittedMu.Unlock()
+		if len(evs) != 1 {
+			t.Fatalf("expected 1 emitted debug_llm_request event, got %d", len(evs))
+		}
+		evBytes, err := json.Marshal(evs[0])
+		if err != nil {
+			t.Fatalf("marshal WS debug_llm_request event: %v", err)
+		}
+		if len(evBytes) >= 128*1024 {
+			t.Fatalf("WS debug_llm_request event too large: %d bytes (must be well below 128 KB)", len(evBytes))
+		}
+		if !strings.Contains(string(evBytes), "...[truncated ") {
+			t.Fatalf("expected WS debug_llm_request event to carry truncation marker")
+		}
+
+		recs := getSessionDebugPayloads(sid)
+		if len(recs) != 1 || !json.Valid(recs[0].RawPayload) {
+			t.Fatalf("expected 1 stored debug record with valid JSON RawPayload, got %d", len(recs))
+		}
+	})
+
+	t.Run("multi_message_800KB_flood_below_per_string_threshold", func(t *testing.T) {
+		var wireMu sync.Mutex
+		var wireBody []byte
+		srv := newSSEStub(&wireBody, &wireMu)
+		defer srv.Close()
+
+		sid := "sess_debug_ws_multi_msg_flood"
+		clearSessionDebugPayloads(sid)
+		defer clearSessionDebugPayloads(sid)
+
+		var emittedMu sync.Mutex
+		var emittedEvents []any
+		tb := &turnBridge{
+			env: workerEnv{
+				actorID: sid,
+				emit: func(ev any) {
+					emittedMu.Lock()
+					emittedEvents = append(emittedEvents, ev)
+					emittedMu.Unlock()
+				},
+			},
+			snap: workerSnapshot{turnIndex: 2},
+			cfg:  DaemonConfig{HostID: "h1"},
+		}
+
+		// 80 messages x 10 KB each (~800 KB total) — every individual string is < 16 KiB!
+		chunk10KB := strings.Repeat("0123456789", 1024)
+		msgs := make([]provider.Message, 0, 80)
+		for i := 0; i < 80; i++ {
+			role := provider.RoleUser
+			if i%2 == 1 {
+				role = provider.RoleAssistant
+			}
+			msgs = append(msgs, provider.Message{
+				Role:    role,
+				Content: []provider.Content{provider.TextBlock{Text: chunk10KB}},
+			})
+		}
+		msgs[len(msgs)-1].Content = []provider.Content{provider.TextBlock{Text: "LATEST_MESSAGE_MARKER"}}
+
+		client := tb.wrapClient(provider.NewGatewayAnthropic("test-key", srv.URL, provider.Model{ID: "claude-sonnet-4-6"}))
+		stream, err := client.Stream(context.Background(), provider.Request{
+			Model:     "claude-sonnet-4-6",
+			MaxTokens: 128,
+			Messages:  msgs,
+		})
+		if err != nil {
+			t.Fatalf("Stream failed: %v", err)
+		}
+		for range stream {
+		}
+
+		wireMu.Lock()
+		gotWireLen := len(wireBody)
+		wireMu.Unlock()
+		if gotWireLen < 750*1024 {
+			t.Fatalf("expected untouched wire body >= 750 KB, got %d bytes", gotWireLen)
+		}
+
+		emittedMu.Lock()
+		evs := append([]any(nil), emittedEvents...)
+		emittedMu.Unlock()
+		if len(evs) != 1 {
+			t.Fatalf("expected 1 emitted debug_llm_request event, got %d", len(evs))
+		}
+		evBytes, err := json.Marshal(evs[0])
+		if err != nil {
+			t.Fatalf("marshal WS debug_llm_request event: %v", err)
+		}
+		if len(evBytes) >= 128*1024 {
+			t.Fatalf("multi-message WS debug_llm_request event too large: %d bytes (must be < 128 KB)", len(evBytes))
+		}
+		evStr := string(evBytes)
+		if !strings.Contains(evStr, `"_truncated":true`) {
+			t.Fatalf("expected capped RawPayload preview envelope with _truncated:true")
+		}
+		if !strings.Contains(evStr, "[debug truncated: omitted ") || !strings.Contains(evStr, "LATEST_MESSAGE_MARKER") {
+			t.Fatalf("expected capped Messages omission notice + latest message preserved")
+		}
+
+		recs := getSessionDebugPayloads(sid)
+		if len(recs) != 1 || !json.Valid(recs[0].RawPayload) || len(recs[0].RawPayload) > maxSessionDebugRawPayloadBytes {
+			t.Fatalf("stored RawPayload must be valid JSON <= %d bytes, got %d (valid=%v)",
+				maxSessionDebugRawPayloadBytes, len(recs[0].RawPayload), json.Valid(recs[0].RawPayload))
+		}
+	})
+}

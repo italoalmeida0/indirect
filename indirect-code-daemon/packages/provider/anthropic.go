@@ -202,9 +202,12 @@ type anthRequest struct {
 const (
 	anthropicMaxInputReserve   = 4096
 	anthropicInputSafetyPad    = 256
+	anthropicMaxInputSafetyPad = 4096
 	anthropicMinOutputHeadroom = 256
 	anthropicMinThinkingBudget = 1024
 	anthropicMinThinkingMaxTok = anthropicMinThinkingBudget + 1 // Anthropic requires max_tokens > budget_tokens (>= 1024)
+	anthropicMinOutputReserve  = 1024
+	anthropicMaxOutputReserve  = 4096
 )
 
 // ---- request building ----
@@ -242,7 +245,8 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	if m.ContextWindow > 0 {
 		inputEst := estimateRequestTokens(req)
 		reserve := min(m.ContextWindow/8, anthropicMaxInputReserve)
-		safetyPad := min(anthropicInputSafetyPad, max(1, m.ContextWindow/8))
+		safetyPad := max(anthropicInputSafetyPad, min(anthropicMaxInputSafetyPad, m.ContextWindow/256))
+		safetyPad = min(safetyPad, max(1, m.ContextWindow/8))
 		if padded := inputEst + safetyPad; padded > reserve {
 			reserve = padded
 		}
@@ -282,9 +286,17 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	if level == "" {
 		out.Thinking = &anthThinking{Type: "disabled"}
 	} else {
-		out.OutputConfig = &anthOutputConfig{Effort: AnthropicAdaptiveEffort(level)}
-		if budget := min(ReasoningBudget(level), maxTok-1); budget >= anthropicMinThinkingBudget {
+		// Reserve real visible output headroom so thinking never starves visible
+		// text or tool calls down to 1 token. When remaining max_tokens cannot
+		// fit both the minimum thinking budget (1024) and the output reserve
+		// (1024..4096), cleanly disable thinking so max_tokens goes to visible output.
+		outputReserve := min(anthropicMaxOutputReserve, max(anthropicMinOutputReserve, maxTok/4))
+		maxBudget := maxTok - outputReserve
+		if budget := min(ReasoningBudget(level), maxBudget); budget >= anthropicMinThinkingBudget {
+			out.OutputConfig = &anthOutputConfig{Effort: AnthropicAdaptiveEffort(level)}
 			out.Thinking = &anthThinking{Type: "enabled", BudgetTokens: budget}
+		} else {
+			out.Thinking = &anthThinking{Type: "disabled"}
 		}
 	}
 	if req.System != "" {
