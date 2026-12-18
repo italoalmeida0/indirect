@@ -18,15 +18,15 @@ import (
 const (
 	// DefaultMaxWireImages is the live wire image count above which older images
 	// latch down to DefaultKeepWireImages.
-	DefaultMaxWireImages = 6
+	DefaultMaxWireImages = 16
 
 	// DefaultKeepWireImages is the hysteresis target after eviction so subsequent
 	// image reads grow cleanly back up to DefaultMaxWireImages without shifting
 	// the cached prefix on every single turn.
-	DefaultKeepWireImages = 3
+	DefaultKeepWireImages = 10
 
-	// DefaultMaxWireImageBytes caps aggregate raw bytes across all live wire images (~10.6 MiB base64).
-	DefaultMaxWireImageBytes = 8 * 1024 * 1024
+	// DefaultMaxWireImageBytes caps aggregate raw bytes across all live wire images (~32 MiB base64).
+	DefaultMaxWireImageBytes = 24 << 20
 
 	// MaxCachedImageDigests bounds CompactionState.ImageDigests entries per session.
 	MaxCachedImageDigests = 256
@@ -528,8 +528,8 @@ func (a *Agent) liveWireImageCount() int {
 	return len(live)
 }
 
-// prepareWireImagesWithProgress enforces the hysteresis live-image wire window (6 -> 3 by
-// default, LearnedMaxImages when learned, and 8 MiB raw wire cap) before a turn
+// prepareWireImagesWithProgress enforces the hysteresis live-image wire window (16 -> 10 by
+// default, LearnedMaxImages when learned, and 24 MiB raw wire cap) before a turn
 // request is projected.
 func (a *Agent) prepareWireImagesWithProgress(ctx context.Context, sink func(string)) {
 	if ctx.Err() != nil {

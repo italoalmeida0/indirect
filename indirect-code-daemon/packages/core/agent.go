@@ -277,8 +277,8 @@ type Agent struct {
 	AutoCompact func(ctx context.Context, sink func(AgentEvent)) error
 
 	// MaxWireImages, KeepWireImages, and MaxWireImageBytes tune the live-image
-	// hysteresis wire window (zero values select DefaultMaxWireImages=6,
-	// DefaultKeepWireImages=3, DefaultMaxWireImageBytes=8MiB).
+	// hysteresis wire window (zero values select DefaultMaxWireImages=16,
+	// DefaultKeepWireImages=10, DefaultMaxWireImageBytes=24MiB).
 	MaxWireImages     int
 	KeepWireImages    int
 	MaxWireImageBytes int

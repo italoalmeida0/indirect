@@ -80,10 +80,11 @@ const readSchema = `{"type":"object","properties":{"path":{"type":"string","desc
 
 func (t *ReadTool) Name() string { return "read" }
 func (t *ReadTool) Description() string {
+	const batchVisionHint = " For comparing or analyzing many images or frames at once (e.g. 10-64 video frames, generated variants, or multi-screen QA), prefer inspect_images (runs in a fresh isolated context without bloating your main conversation) or compose a labeled contact-sheet/montage grid combining multiple frames into a single comparison image so you can inspect them side-by-side in one read."
 	if t.PDFIngest != nil {
-		return "Read the contents of a file. Supports text files, images (jpg, png, gif, webp, bmp), and PDFs (natively extracted into a read-only cache of Markdown files, extracted images, and rendered page PNGs). Images are sent as attachments. docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
+		return "Read the contents of a file. Supports text files, images (jpg, png, gif, webp, bmp), and PDFs (natively extracted into a read-only cache of Markdown files, extracted images, and rendered page PNGs). Images are sent as attachments." + batchVisionHint + " docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
 	}
-	return "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. PDF, docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
+	return "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments." + batchVisionHint + " PDF, docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
 }
 func (t *ReadTool) Schema() json.RawMessage { return json.RawMessage(readSchema) }
 

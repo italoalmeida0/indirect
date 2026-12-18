@@ -41,6 +41,7 @@ func TestToolSchemasAreValidJSON(t *testing.T) {
 		&WidgetEditTool{},
 		&SessionHistoryTool{},
 		&ExploreTool{},
+		&InspectImagesTool{},
 		&InvokeSubagentTool{},
 		&SendMessageTool{},
 		&AwaitSubagentsTool{},

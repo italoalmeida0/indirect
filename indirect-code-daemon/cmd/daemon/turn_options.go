@@ -458,7 +458,7 @@ func modeCompletionTool(mode string) string {
 // auto-activates a tool — grants do.
 var modeExclusive = map[string][]string{
 	"agentic": {
-		"read", "write", "edit", "bash", "exec_script", "glob", "search", "inspect", "explore",
+		"read", "inspect_images", "write", "edit", "bash", "exec_script", "glob", "search", "inspect", "explore",
 		"invoke_subagent", "send_message", "await_subagents", "manage_subagents",
 		"swarm", "post_message", "read_board", "swarm_wait", "swarm_plan",
 		"summary", messageUserToolName, "bg_await", "bg_check", "bg_cancel", completionToolName,

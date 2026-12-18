@@ -564,6 +564,7 @@ func buildNativeToolsList(cwd string, mode string) []DebugToolInfo {
 		&tools.UseSkillTool{},
 		&tools.SessionHistoryTool{},
 		&tools.ExploreTool{CWD: cwd, Sandbox: sb},
+		&tools.InspectImagesTool{CWD: cwd, Sandbox: sb},
 	}
 
 	normMode := canonicalSessionMode(mode)
@@ -655,6 +656,7 @@ func simulateSessionPromptWithRuntime(
 		&tools.UseSkillTool{},
 		&tools.SessionHistoryTool{},
 		&tools.ExploreTool{CWD: rec.CWD, Sandbox: sb},
+		&tools.InspectImagesTool{CWD: rec.CWD, Sandbox: sb},
 		&tools.InvokeSubagentTool{SessionID: rec.ID},
 		&tools.SendMessageTool{SessionID: rec.ID},
 		&tools.AwaitSubagentsTool{SessionID: rec.ID},

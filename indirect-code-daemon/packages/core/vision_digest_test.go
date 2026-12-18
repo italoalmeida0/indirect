@@ -854,3 +854,61 @@ func TestBuildDeterministicImageDigestNeverScrapesReasoningOrUnrelatedTurns(t *t
 		}
 	})
 }
+
+func TestDefaultWireImageHysteresis16To10(t *testing.T) {
+	if DefaultMaxWireImages != 16 || DefaultKeepWireImages != 10 || DefaultMaxWireImageBytes != 24<<20 {
+		t.Fatalf("unexpected default wire image limits: max=%d keep=%d bytes=%d",
+			DefaultMaxWireImages, DefaultKeepWireImages, DefaultMaxWireImageBytes)
+	}
+
+	client := &scriptedVisionClient{}
+	ag := NewAgent(client, "claude-sonnet-4-6", "sys", NewRegistry())
+
+	// Seed 16 images: all 16 stay live with ZERO evictions.
+	var msgs []provider.Message
+	for i := 1; i <= 16; i++ {
+		img := provider.ImageBlock{
+			MimeType:   "image/jpeg",
+			Data:       []byte(fmt.Sprintf("default-window-%d", i)),
+			SourcePath: fmt.Sprintf("frame-%d.png", i),
+			Width:      1280,
+			Height:     720,
+		}
+		msgs = append(msgs,
+			provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("frame %d", i)}, img}},
+			provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("noted %d", i)}}},
+		)
+	}
+	ag.SetMessages(msgs)
+	if err := ag.Prompt(context.Background(), "check 16 frames", nil, nil); err != nil {
+		t.Fatalf("16-image prompt failed: %v", err)
+	}
+	client.mu.Lock()
+	req16 := client.mainRequests[len(client.mainRequests)-1]
+	client.mu.Unlock()
+	if live, _ := countRequestLiveImages(req16.Messages); live != 16 {
+		t.Fatalf("expected all 16 images to stay live under default cap, got %d", live)
+	}
+
+	// Add 17th image: triggers default 16 -> 10 hysteresis latch (evicts 7 oldest, keeps 10 newest).
+	img17 := provider.ImageBlock{
+		MimeType:   "image/jpeg",
+		Data:       []byte("default-window-17"),
+		SourcePath: "frame-17.png",
+		Width:      1280,
+		Height:     720,
+	}
+	if err := ag.Prompt(context.Background(), "check 17th frame", []provider.ImageBlock{img17}, nil); err != nil {
+		t.Fatalf("17-image prompt failed: %v", err)
+	}
+	client.mu.Lock()
+	req17 := client.mainRequests[len(client.mainRequests)-1]
+	visionCount := len(client.visionCalls)
+	client.mu.Unlock()
+	if live, livePaths := countRequestLiveImages(req17.Messages); live != 10 {
+		t.Fatalf("expected 17th image to latch down to 10 live wire images, got %d (%v)", live, livePaths)
+	}
+	if visionCount != 7 {
+		t.Fatalf("expected 7 oldest images transcribed on 17 -> 10 latch, got %d", visionCount)
+	}
+}

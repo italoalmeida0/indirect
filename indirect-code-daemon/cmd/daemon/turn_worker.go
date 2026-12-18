@@ -298,7 +298,8 @@ type turnBridge struct {
 	mcpCacheDir      string
 	pdfCacheDir      string
 	mcpPromptSection string
-	exploreTool      *tools.ExploreTool
+	exploreTool       *tools.ExploreTool
+	inspectImagesTool *tools.InspectImagesTool
 	agent           *core.Agent
 	client          provider.Client
 	modelMu         sync.RWMutex
@@ -479,6 +480,19 @@ func (w *turnBridge) run() error {
 		BeforeSubTool:        w.checkExploreSubTool,
 	}
 	w.exploreTool = exploreTool
+	inspectImagesTool := &tools.InspectImagesTool{
+		Client:          w.newSubagentClient(w.modelInfo),
+		Model:           w.modelToUse,
+		ModelInfo:       w.modelInfo,
+		MaxTokens:       maxOutputTokens(w.modelInfo),
+		CWD:             w.sessionCWD,
+		Sandbox:         sb,
+		BrainDir:        brainDir,
+		SessionID:       w.env.actorID,
+		ResolveProvider: w.resolveInspectImagesProvider,
+		OnUsage:         w.onSubagentUsage,
+	}
+	w.inspectImagesTool = inspectImagesTool
 	invokeSubagentTool := &tools.InvokeSubagentTool{Host: w.env.subagents, SessionID: w.env.actorID}
 	sendMessageTool := &tools.SendMessageTool{Host: w.env.subagents, SessionID: w.env.actorID}
 	awaitSubagentsTool := &tools.AwaitSubagentsTool{Host: w.env.subagents, SessionID: w.env.actorID}
@@ -488,7 +502,7 @@ func (w *turnBridge) run() error {
 	readBoardTool := &tools.ReadBoardTool{Host: w.env.swarms, SessionID: w.env.actorID}
 	swarmWaitTool := &tools.SwarmWaitTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
 	swarmPlanTool := &tools.SwarmPlanTool{Host: w.env.swarms, SessionID: w.env.actorID}
-	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)...)
+	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, inspectImagesTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)...)
 
 	if w.env.store != nil {
 		header, err := w.env.store.readWALHeader(w.env.actorID)
@@ -910,6 +924,12 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		w.exploreTool.ContextWindow = w.modelInfo.ContextWindow
 		w.exploreTool.AutoCompactThreshold = cfg.Settings.AutoCompactThreshold
 	}
+	if w.inspectImagesTool != nil {
+		w.inspectImagesTool.Client = w.newSubagentClient(curInfo)
+		w.inspectImagesTool.Model = curInfo.ID
+		w.inspectImagesTool.ModelInfo = curInfo
+		w.inspectImagesTool.MaxTokens = maxOutputTokens(curInfo)
+	}
 	brainDir := w.brainDir
 	if w.env.brainDir != nil {
 		brainDir = w.env.brainDir(w.env.actorID)
@@ -1094,6 +1114,7 @@ func (w *turnBridge) applySandboxSkillPolicy() {
 		w.sandbox.Unlock()
 	}
 	readDenied := w.skillEff.ToolDecision("read") == skills.PolicyDeny &&
+		w.skillEff.ToolDecision("inspect_images") == skills.PolicyDeny &&
 		w.skillEff.ToolDecision("glob") == skills.PolicyDeny &&
 		w.skillEff.ToolDecision("search") == skills.PolicyDeny &&
 		w.skillEff.ToolDecision("inspect") == skills.PolicyDeny
@@ -2013,7 +2034,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		} else {
 			wait := tuneWaitTool
 			tname := w.toolNames[e.ID]
-			if tname == "explore" || tname == "read" {
+			if tname == "explore" || tname == "read" || tname == "inspect_images" {
 				wait = max(wait, tuneWaitProvider)
 			}
 			if tname == "await_subagents" {
@@ -2103,7 +2124,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 			// the detach deadline, not just the tool poll interval.
 			wait = max(wait, tools.AutoBackgroundAfter+2*tuneWatchEvery)
 		}
-		if e.Name == "explore" || e.Name == "read" {
+		if e.Name == "explore" || e.Name == "read" || e.Name == "inspect_images" {
 			wait = max(wait, tuneWaitProvider)
 		}
 		if e.Name == "await_subagents" {
@@ -2287,6 +2308,11 @@ func (w *turnBridge) curModel() (provider.Model, string) {
 		id = m.ID
 	}
 	return m, id
+}
+
+func (w *turnBridge) resolveInspectImagesProvider() (provider.Client, provider.Model, string) {
+	modelInfo, modelID := w.curModel()
+	return w.newSubagentClient(modelInfo), modelInfo, modelID
 }
 
 func (w *turnBridge) ingestPDF(ctx context.Context, absPath string, progress func(string)) (tools.PDFIngestResult, error) {

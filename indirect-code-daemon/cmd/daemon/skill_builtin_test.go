@@ -57,10 +57,10 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		}
 	}
 	agentic := list["agentic_base"]
-	if agentic.Usable != "never" || agentic.Mode != "agentic" || len(agentic.Permissions) != 18 || agentic.Base || agentic.Icon != "" || agentic.Order != 0 || agentic.DisplayName != "" {
+	if agentic.Usable != "never" || agentic.Mode != "agentic" || len(agentic.Permissions) != 19 || agentic.Base || agentic.Icon != "" || agentic.Order != 0 || agentic.DisplayName != "" {
 		t.Fatalf("agentic_base conversion drifted: %+v", agentic)
 	}
-	if agentic.Permissions["read"].Policy != skills.PolicyAsk || agentic.Permissions["session_history"].Policy != skills.PolicyYolo || agentic.Permissions["explore"].Policy != skills.PolicyAsk || agentic.Permissions["mcp"].Policy != skills.PolicyAsk {
+	if agentic.Permissions["read"].Policy != skills.PolicyAsk || agentic.Permissions["inspect_images"].Policy != skills.PolicyAsk || agentic.Permissions["session_history"].Policy != skills.PolicyYolo || agentic.Permissions["explore"].Policy != skills.PolicyAsk || agentic.Permissions["mcp"].Policy != skills.PolicyAsk {
 		t.Fatalf("agentic_base must keep the base grants: %+v", agentic.Permissions)
 	}
 	talkBase := list["talk_base"]
@@ -196,6 +196,11 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	swM := list["swarm_monitor"]
 	if swM.Usable != "never" || swM.Mode != "agentic" || swM.Permissions["read_board"].Policy != skills.PolicyYolo || swM.Permissions["post_message"].Policy != skills.PolicyYolo || swM.Permissions["swarm_wait"].Policy != skills.PolicyYolo {
 		t.Fatalf("swarm_monitor builtin drifted: %+v", swM)
+	}
+	for _, name := range []string{"build", "plan", "learning", "swarm", "swarm_worker"} {
+		if list[name].Permissions["inspect_images"].Policy != skills.PolicyAsk {
+			t.Fatalf("%s must inherit inspect_images: ask from agentic_base, got %+v", name, list[name].Permissions["inspect_images"])
+		}
 	}
 	if swM.Permissions["write"].Policy != "" || swM.Permissions["bash"].Policy != "" {
 		t.Fatalf("swarm_monitor must remain read-only: %+v", swM.Permissions)

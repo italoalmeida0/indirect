@@ -1453,6 +1453,9 @@ func EvaluateToolCallWithRoots(
 		}
 		return EvaluateFSCheckWithRoots("fs_read", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
 
+	case "inspect_images":
+		return evaluateInspectImagesCall(argMap, toolRuleEff, toolRuleMatch, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+
 	case "write", "edit":
 		p := strArg("path", "file", "file_path")
 		if p == "" {
@@ -2154,8 +2157,246 @@ func humanToolName(canonical string) string {
 		return "Read MCP resource"
 	case "mcp_tool_schema":
 		return "Inspect MCP tool schema"
+	case "inspect_images":
+		return "Inspect images"
 	default:
 		return canonical
+	}
+}
+
+type inspectPolicyTarget struct {
+	resolved   string
+	raw        string
+	isWildcard bool
+}
+
+func splitImageGlobPattern(cwd, rawGlob string) (baseDir, rawBase, relPattern string, hasWildcard bool) {
+	trimmed := strings.TrimSpace(rawGlob)
+	norm := normalizePlatformPath(trimmed)
+	slashed := strings.ReplaceAll(norm, `\`, `/`)
+	wi := strings.IndexAny(slashed, "*?[{")
+	if wi < 0 {
+		return resolvePath(cwd, norm), trimmed, "", false
+	}
+	prefix := slashed[:wi]
+	slashIdx := strings.LastIndexByte(prefix, '/')
+	if slashIdx < 0 {
+		return resolvePath(cwd, "."), "", slashed, true
+	}
+	if slashIdx == 0 {
+		return filepath.FromSlash("/"), "/", slashed[1:], true
+	}
+	if slashIdx == 2 && len(slashed) >= 3 && slashed[1] == ':' {
+		rawBase = slashed[:3]
+		return filepath.FromSlash(rawBase), rawBase, slashed[3:], true
+	}
+	rawBase = slashed[:slashIdx]
+	return resolvePath(cwd, filepath.FromSlash(rawBase)), rawBase, slashed[slashIdx+1:], true
+}
+
+func policyRiskRank(ev PolicyEvaluation) int {
+	if ev.sensitiveDaemon {
+		return 4
+	}
+	switch strings.ToLower(strings.TrimSpace(ev.Meta.Risk)) {
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func evaluateInspectImagesCall(
+	argMap map[string]any,
+	toolRuleEff string,
+	toolRuleMatch PermissionRule,
+	accessMode string,
+	workspace string,
+	brainDir string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	extraReadOnlyRoots []string,
+	extraScratchRoots []string,
+) PolicyEvaluation {
+	var targets []inspectPolicyTarget
+	if rawPaths, ok := argMap["paths"].([]any); ok {
+		for _, elem := range rawPaths {
+			if s, ok := elem.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					targets = append(targets, inspectPolicyTarget{
+						resolved: resolvePath(workspace, trimmed),
+						raw:      trimmed,
+					})
+				}
+			}
+		}
+	} else if s, ok := argMap["paths"].(string); ok {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			targets = append(targets, inspectPolicyTarget{
+				resolved: resolvePath(workspace, trimmed),
+				raw:      trimmed,
+			})
+		}
+	}
+
+	var globExtraAsk *PolicyEvaluation
+	if rawGlob, ok := argMap["glob"].(string); ok {
+		rawGlob = strings.TrimSpace(rawGlob)
+		if rawGlob != "" {
+			baseDir, rawBase, relPat, hasWild := splitImageGlobPattern(workspace, rawGlob)
+			if !hasWild {
+				targets = append(targets, inspectPolicyTarget{
+					resolved: baseDir,
+					raw:      rawGlob,
+				})
+			} else {
+				targets = append(targets, inspectPolicyTarget{
+					resolved:   baseDir,
+					raw:        nonEmpty(rawBase, rawGlob),
+					isWildcard: true,
+				})
+				// Check the wildcard suffix (relPat) only so exempt daemon subtrees
+				// (pdf_cache, brainDir, swarmScratch) already cleared via baseDir
+				// never false-positive, while patterns like "**/.indirect-code/*.png"
+				// or "**/.git/hooks/*" are still caught pre-tool.
+				relProbe := "/" + strings.TrimLeft(strings.ReplaceAll(relPat, `\`, `/`), "/")
+				if isSensitiveDaemonPathLexical(relProbe, nil) {
+					ev := PolicyEvaluation{
+						Verdict:         VerdictAsk,
+						sensitiveDaemon: true,
+						Meta: ToolApprovalMeta{
+							Capability:      "fs_read",
+							Target:          rawGlob,
+							Reason:          fmt.Sprintf("Reading protected daemon path pattern %q requires explicit one-time confirmation", rawGlob),
+							Risk:            "high",
+							AccessMode:      accessMode,
+							ProposedRule:    nil,
+							CanAllowSession: false,
+							CanAllowAlways:  false,
+						},
+					}
+					globExtraAsk = &ev
+				} else if accessMode != "full" {
+					if prot, reason := checkProtectedSlashPath(path.Clean(relProbe), false); prot {
+						ev := PolicyEvaluation{
+							Verdict: VerdictAsk,
+							Meta: ToolApprovalMeta{
+								Capability:      "fs_read",
+								Target:          rawGlob,
+								Reason:          reason,
+								Risk:            "high",
+								AccessMode:      accessMode,
+								ProposedRule:    nil,
+								CanAllowSession: false,
+								CanAllowAlways:  false,
+							},
+						}
+						globExtraAsk = &ev
+					}
+				}
+			}
+		}
+	}
+
+	if len(targets) == 0 {
+		targets = append(targets, inspectPolicyTarget{resolved: workspace, raw: ""})
+	}
+
+	var bestAsk *PolicyEvaluation
+	anyNonPersistableAsk := false
+	var allCallGrants []PermissionRule
+	appendGrant := func(g PermissionRule) {
+		if strings.TrimSpace(g.Pattern) == "" {
+			return
+		}
+		allCallGrants = append(allCallGrants, g)
+	}
+
+	for _, tgt := range targets {
+		ev := EvaluateFSCheckWithRoots("fs_read", "inspect_images", tgt.resolved, tgt.raw, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+		if ev.Verdict == VerdictDeny {
+			return ev
+		}
+		for _, g := range ev.Meta.CallGrants {
+			appendGrant(g)
+		}
+		if tgt.isWildcard && !ev.sensitiveDaemon && ev.Verdict == VerdictAsk {
+			baseCanon, err := canonicalOrParent(tgt.resolved)
+			if err != nil {
+				baseCanon = filepath.Clean(tgt.resolved)
+			}
+			appendGrant(PermissionRule{
+				Effect:  "allow",
+				Kind:    "fs_read",
+				Pattern: strings.TrimRight(filepath.ToSlash(baseCanon), "/") + "/**",
+			})
+		}
+		if ev.Verdict == VerdictAsk {
+			if ev.sensitiveDaemon || !ev.Meta.CanAllowSession || !ev.Meta.CanAllowAlways {
+				anyNonPersistableAsk = true
+			}
+			if bestAsk == nil || policyRiskRank(ev) > policyRiskRank(*bestAsk) {
+				cp := ev
+				bestAsk = &cp
+			}
+		}
+	}
+
+	if globExtraAsk != nil {
+		if globExtraAsk.sensitiveDaemon || !globExtraAsk.Meta.CanAllowSession || !globExtraAsk.Meta.CanAllowAlways {
+			anyNonPersistableAsk = true
+		}
+		if bestAsk == nil || policyRiskRank(*globExtraAsk) > policyRiskRank(*bestAsk) {
+			cp := *globExtraAsk
+			bestAsk = &cp
+		}
+	}
+
+	if bestAsk != nil {
+		if anyNonPersistableAsk {
+			bestAsk.Meta.CanAllowSession = false
+			bestAsk.Meta.CanAllowAlways = false
+			bestAsk.Meta.ProposedRule = nil
+		}
+		if len(allCallGrants) > 0 {
+			bestAsk.Meta.CallGrants = NormalizePermissionRules(allCallGrants)
+		}
+		return *bestAsk
+	}
+
+	if toolRuleEff == "ask" {
+		prop := &PermissionRule{
+			ID:      NewRuleID(),
+			Effect:  "allow",
+			Kind:    "tool",
+			Pattern: "inspect_images",
+			Label:   "Allow Inspect images",
+		}
+		return PolicyEvaluation{
+			Verdict: VerdictAsk,
+			Meta: ToolApprovalMeta{
+				Capability:      "tool",
+				Target:          "inspect_images",
+				Reason:          fmt.Sprintf("Permission rule %q requires confirmation before running Inspect images", toolRuleMatch.Pattern),
+				Risk:            "low",
+				AccessMode:      accessMode,
+				ProposedRule:    prop,
+				CanAllowSession: true,
+				CanAllowAlways:  true,
+				CallGrants:      NormalizePermissionRules(allCallGrants),
+			},
+		}
+	}
+
+	return PolicyEvaluation{
+		Verdict: VerdictAllow,
+		Meta: ToolApprovalMeta{
+			CallGrants: NormalizePermissionRules(allCallGrants),
+		},
 	}
 }
 

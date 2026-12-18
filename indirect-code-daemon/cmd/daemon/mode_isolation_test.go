@@ -23,7 +23,7 @@ func registryForTest() core.Registry {
 		&tools.UseSkillTool{},
 		&tools.WidgetSetTool{}, &tools.WidgetListTool{}, &tools.WidgetLintTool{},
 		&tools.WidgetReadTool{}, &tools.WidgetEditTool{},
-		&tools.SessionHistoryTool{}, &tools.ExploreTool{},
+		&tools.SessionHistoryTool{}, &tools.ExploreTool{}, &tools.InspectImagesTool{},
 	)
 }
 
@@ -120,6 +120,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 		HasVisible: true,
 		Chain: []skills.Skill{{Name: "talky", Permissions: map[string]skills.PermSpec{
 			"read":            {Policy: skills.PolicyYolo},
+			"inspect_images":  {Policy: skills.PolicyYolo},
 			"bash":            {Policy: skills.PolicyYolo},
 			"explore":         {Policy: skills.PolicyYolo},
 			"search_web":      {Policy: skills.PolicyAsk},
@@ -128,7 +129,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 		}}},
 	}
 	got := registryNames(skillsRegistry(full, eff))
-	for _, banned := range []string{"read", "bash", "write", "edit", "patch", "explore", "summary", "message_user", "finish_entire_request"} {
+	for _, banned := range []string{"read", "inspect_images", "bash", "write", "edit", "patch", "explore", "summary", "message_user", "finish_entire_request"} {
 		if got[banned] {
 			t.Errorf("talk must never expose %q", banned)
 		}
@@ -275,7 +276,7 @@ func TestToolDescriptionsDoNotEnumerateModes(t *testing.T) {
 		&tools.QuestionTool{}, &tools.TodoTool{}, &tools.SummaryTool{},
 		&tools.FinishEntireRequestTool{Mode: "build"}, &tools.FinishEntireRequestTool{Mode: "plan"},
 		&tools.BgAwaitTool{}, &tools.BgCheckTool{}, &tools.BgCancelTool{},
-		&tools.SessionHistoryTool{}, &tools.ExploreTool{},
+		&tools.SessionHistoryTool{}, &tools.ExploreTool{}, &tools.InspectImagesTool{},
 	}
 	for _, tool := range all {
 		desc := tool.Description()

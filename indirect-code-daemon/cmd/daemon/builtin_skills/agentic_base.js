@@ -5,6 +5,7 @@ export default {
   mode: "agentic",
   permissions: {
     read: "ask",
+    inspect_images: "ask",
     write: "ask",
     edit: "ask",
     bash: "ask",
