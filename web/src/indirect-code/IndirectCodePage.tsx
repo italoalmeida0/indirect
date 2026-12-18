@@ -22,7 +22,7 @@ import { IndirectBrand } from "./components/IndirectBrand";
 import { HostCard } from "./components/HostCard";
 import { NeuralMatrixLoader, UnreadDot } from "./components/LiveIndicators";
 import { SwarmPane } from "./components/swarm/SwarmPane";
-import { SwarmBeeAvatar, type SwarmBeeState } from "./components/swarm/SwarmBeeAvatar";
+import { SwarmAntAvatar, type SwarmAntState } from "./components/swarm/SwarmAntAvatar";
 import { elapsedLabel } from "./utils/format";
 import { subagentStatusMeta, workspaceBadgeMeta } from "./utils/subagentTools";
 import { swarmMemberStatusMeta } from "./utils/swarmTools";
@@ -269,7 +269,7 @@ function WorkspaceHeader() {
         !activeSwarmMember()!.killed &&
         !session.activeSession()?.swarmKilled,
     );
-  const childSwarmBeeState = (): SwarmBeeState => {
+  const childSwarmAntState = (): SwarmAntState => {
     if (childKilled()) return "killed";
     const member = activeSwarmMember();
     if (member) {
@@ -278,7 +278,7 @@ function WorkspaceHeader() {
     }
     return running() ? "working" : "waiting";
   };
-  const headerSwarmBeeState = (): SwarmBeeState => {
+  const headerSwarmAntState = (): SwarmAntState => {
     if (swarmStalled() || swarmNeedsYou() > 0) return "error";
     if (swarmWorking() > 0) return "working";
     const sw = activeSwarm();
@@ -362,10 +362,10 @@ function WorkspaceHeader() {
               when={isSwarmWorkerView()}
               fallback={<Iconify icon="lucide:git-fork" size={12} class="shrink-0 text-accent" />}
             >
-              <SwarmBeeAvatar
+              <SwarmAntAvatar
                 name={childTitle()}
                 isCoordinator={activeSwarmMember()?.role === "coordinator"}
-                state={childSwarmBeeState()}
+                state={childSwarmAntState()}
                 variant="inline"
                 size="sm"
                 showStatusDot
@@ -475,10 +475,10 @@ function WorkspaceHeader() {
                 : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
             }`}
           >
-            <SwarmBeeAvatar
+            <SwarmAntAvatar
               name="coordinator"
               isCoordinator
-              state={headerSwarmBeeState()}
+              state={headerSwarmAntState()}
               variant="inline"
               size="xs"
             />

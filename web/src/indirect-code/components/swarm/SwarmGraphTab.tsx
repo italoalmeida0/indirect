@@ -12,7 +12,7 @@ import {
   type MentionGraphNode,
 } from "../../utils/swarmTools";
 import { NeuralMatrixLoader } from "../LiveIndicators";
-import { SwarmBeeAvatar, SwarmBeeSvg, normalizeSwarmBeeState } from "./SwarmBeeAvatar";
+import { SwarmAntAvatar, SwarmAntSvg, normalizeSwarmAntState } from "./SwarmAntAvatar";
 
 type GraphMode = "hive" | "mentions";
 
@@ -646,7 +646,7 @@ export function SwarmGraphTab() {
                           {cell.totalCount > 0 ? `${cell.doneCount}/${cell.totalCount}` : `${Math.round(progressDash() >= 0 ? cell.completionRatio * 100 : 0)}%`}
                         </text>
 
-                        {/* Cell title + Queen/worker bees balanced inside hex geometry */}
+                        {/* Cell title + Foreman/worker ants balanced inside hex geometry */}
                         {(() => {
                           const [line1, line2] = wrapHexTitle(cell.title, 13);
                           if (cell.isCoordinator) {
@@ -663,13 +663,13 @@ export function SwarmGraphTab() {
                                 >
                                   {line1}
                                 </text>
-                                <SwarmBeeSvg
+                                <SwarmAntSvg
                                   name="coordinator"
                                   isCoordinator
-                                  state={normalizeSwarmBeeState(cell.status)}
-                                  x={cell.x - 14}
-                                  y={cell.y + 9}
-                                  size={28}
+                                  state={normalizeSwarmAntState(cell.status)}
+                                  x={cell.x - 16}
+                                  y={cell.y + 7}
+                                  size={32}
                                   decorative
                                 />
                               </>
@@ -679,24 +679,22 @@ export function SwarmGraphTab() {
                           const totalWorkers = cell.workers.length;
                           const overflow = totalWorkers > 4 ? totalWorkers - 3 : 0;
                           const shownWorkers = overflow > 0 ? cell.workers.slice(0, 3) : cell.workers;
-                          const beeSize =
+                          const antSize =
                             totalWorkers <= 1
-                              ? 22
+                              ? 24
                               : totalWorkers === 2
                                 ? 20
-                                : totalWorkers === 3
-                                  ? 18
-                                  : 15;
+                                : 16;
                           const step =
                             totalWorkers === 2
-                              ? 20
+                              ? 22
                               : totalWorkers === 3
-                                ? 16
-                                : 13;
+                                ? 18
+                                : 15;
                           const rowShiftX = overflow > 0 ? -6 : 0;
-                          const beeY =
-                            (line2 ? cell.y + 15.5 : cell.y + 13.5) +
-                            Math.round((22 - beeSize) * 0.4);
+                          const antY =
+                            (line2 ? cell.y + 14.5 : cell.y + 12) +
+                            Math.round((24 - antSize) * 0.45);
 
                           return (
                             <>
@@ -729,12 +727,12 @@ export function SwarmGraphTab() {
                                   const count = shownWorkers.length;
                                   const cx = cell.x + rowShiftX + (idx() - (count - 1) / 2) * step;
                                   return (
-                                    <SwarmBeeSvg
+                                    <SwarmAntSvg
                                       name={w.name}
-                                      state={normalizeSwarmBeeState(w.state)}
-                                      x={cx - beeSize / 2}
-                                      y={beeY}
-                                      size={beeSize}
+                                      state={normalizeSwarmAntState(w.state)}
+                                      x={cx - antSize / 2}
+                                      y={antY}
+                                      size={antSize}
                                       decorative
                                     />
                                   );
@@ -742,8 +740,8 @@ export function SwarmGraphTab() {
                               </For>
                               <Show when={overflow > 0}>
                                 <text
-                                  x={cell.x + 21}
-                                  y={beeY + beeSize * 0.72}
+                                  x={cell.x + 23}
+                                  y={antY + antSize * 0.72}
                                   text-anchor="middle"
                                   fill="var(--text-secondary)"
                                   font-size="8"
@@ -887,12 +885,12 @@ export function SwarmGraphTab() {
                                 stroke-width={selected() ? "2.25" : "1.5"}
                               />
                               <g data-mention-avatar={node.name}>
-                                <SwarmBeeSvg
+                                <SwarmAntSvg
                                   name={node.name}
-                                  state={normalizeSwarmBeeState(node.status)}
-                                  x={node.x - 13}
-                                  y={node.y - 13}
-                                  size={26}
+                                  state={normalizeSwarmAntState(node.status)}
+                                  x={node.x - 12}
+                                  y={node.y - 12}
+                                  size={24}
                                   decorative
                                 />
                               </g>
@@ -934,10 +932,10 @@ export function SwarmGraphTab() {
                             stroke={selected() ? "var(--accent)" : `var(${node.toneVar})`}
                             stroke-width={selected() ? "2.25" : "1.5"}
                           />
-                          <SwarmBeeSvg
+                          <SwarmAntSvg
                             name="coordinator"
                             isCoordinator
-                            state={normalizeSwarmBeeState(node.status)}
+                            state={normalizeSwarmAntState(node.status)}
                             x={node.x - 45}
                             y={node.y - 10}
                             size={20}
@@ -987,10 +985,10 @@ export function SwarmGraphTab() {
                 <div data-graph-detail-card="mentions" class="rc-swarm-card shrink-0 px-3 py-2.5 space-y-1.5">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
                     <div class="flex items-center gap-2 min-w-0">
-                      <SwarmBeeAvatar
+                      <SwarmAntAvatar
                         name={node().name}
                         isCoordinator={node().role === "coordinator"}
-                        state={normalizeSwarmBeeState(node().status)}
+                        state={normalizeSwarmAntState(node().status)}
                         variant="tile"
                         size="md"
                         showStatusDot
@@ -1057,10 +1055,10 @@ export function SwarmGraphTab() {
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <div class="flex items-center gap-2 min-w-0">
                   <Show when={cell().isCoordinator}>
-                    <SwarmBeeAvatar
+                    <SwarmAntAvatar
                       name="coordinator"
                       isCoordinator
-                      state={normalizeSwarmBeeState(cell().status)}
+                      state={normalizeSwarmAntState(cell().status)}
                       variant="tile"
                       size="md"
                       showStatusDot
@@ -1107,9 +1105,9 @@ export function SwarmGraphTab() {
                             data-rc-tip="Already open in main view"
                             class="inline-flex items-center gap-1 rounded-inner border border-accent/35 bg-accent-subtle/60 px-1.5 py-0.5 text-2xs text-fg select-none cursor-default"
                           >
-                            <SwarmBeeAvatar
+                            <SwarmAntAvatar
                               name={w.name}
-                              state={normalizeSwarmBeeState(w.state)}
+                              state={normalizeSwarmAntState(w.state)}
                               variant="inline"
                               size="xs"
                             />
@@ -1126,9 +1124,9 @@ export function SwarmGraphTab() {
                           onClick={() => swarm.inspectMember(w.name)}
                           class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                         >
-                          <SwarmBeeAvatar
+                          <SwarmAntAvatar
                             name={w.name}
-                            state={normalizeSwarmBeeState(w.state)}
+                            state={normalizeSwarmAntState(w.state)}
                             variant="inline"
                             size="xs"
                           />
@@ -1219,9 +1217,9 @@ export function SwarmGraphTab() {
             {(latest) => (
               <div class="flex items-center gap-1.5 text-2xs text-fg-muted min-w-0">
                 <span class="font-mono text-fg-secondary tabular-nums shrink-0">#{latest().seq}</span>
-                <SwarmBeeAvatar
+                <SwarmAntAvatar
                   name={latest().agent}
-                  state={normalizeSwarmBeeState(
+                  state={normalizeSwarmAntState(
                     mentionNodeByLower().get(latest().agent.toLowerCase())?.status,
                   )}
                   variant="inline"

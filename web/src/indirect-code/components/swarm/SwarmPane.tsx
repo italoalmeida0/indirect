@@ -11,7 +11,7 @@ import { swarmMemberStatusMeta, swarmWorkspaceMeta } from "../../utils/swarmTool
 import { SwarmWorkerTranscriptBody } from "./SwarmWorkerPreview";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 import { SwarmBoardTab } from "./SwarmBoardTab";
-import { SwarmBeeAvatar, type SwarmBeeState } from "./SwarmBeeAvatar";
+import { SwarmAntAvatar, type SwarmAntState } from "./SwarmAntAvatar";
 import { SwarmGraphTab } from "./SwarmGraphTab";
 import { SwarmLightbox } from "./SwarmLightbox";
 import { SwarmMembersTab } from "./SwarmMembersTab";
@@ -135,7 +135,7 @@ function SwarmWorkerPreview(props: {
               Members
             </button>
             <span class="hidden sm:inline text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
-            <SwarmBeeAvatar
+            <SwarmAntAvatar
               name={props.member.name}
               isCoordinator={props.member.role === "coordinator"}
               state={
@@ -389,7 +389,7 @@ export function SwarmPane() {
     return { label: "Live", tone: "accent" };
   });
 
-  const queenBeeState = createMemo<SwarmBeeState>(() => {
+  const foremanAntState = createMemo<SwarmAntState>(() => {
     const sw = snap();
     if (!sw || sw.phase === "closed") return "idle";
     if (swarm.isStalled()) return "error";
@@ -439,10 +439,10 @@ export function SwarmPane() {
             {/* Swarm Header + Hairline Tabs */}
             <header class="rc-swarm-header shrink-0 border-b border-border bg-surface px-3.5 pt-2.5">
               <div class="flex items-center gap-2 min-w-0 pb-2">
-                <SwarmBeeAvatar
+                <SwarmAntAvatar
                   name="coordinator"
                   isCoordinator
-                  state={queenBeeState()}
+                  state={foremanAntState()}
                   variant="tile"
                   size="sm"
                 />

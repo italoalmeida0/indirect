@@ -13,7 +13,7 @@ import {
 import { FloatMenu } from "../FloatMenu";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 import { ModelPickerBody } from "../ModelPickerBody";
-import { SwarmBeeAvatar } from "./SwarmBeeAvatar";
+import { SwarmAntAvatar } from "./SwarmAntAvatar";
 
 interface MemberTreeEntry {
   member: SwarmMember;
@@ -113,7 +113,7 @@ function MemberRow(props: {
 
   const statusMeta = () => swarmMemberStatusMeta(props.member);
   const wsMeta = () => swarmWorkspaceMeta(props.member.workspaceMode);
-  const beeState = () =>
+  const antState = () =>
     props.member.killed
       ? "killed"
       : props.member.lastError
@@ -177,10 +177,10 @@ function MemberRow(props: {
       {/* Top row: identity + run state + actions */}
       <div class="flex items-center gap-2 flex-wrap min-w-0">
         <div class="flex items-center gap-2 min-w-0 flex-1">
-          <SwarmBeeAvatar
+          <SwarmAntAvatar
             name={props.member.name}
             isCoordinator={props.member.role === "coordinator"}
-            state={beeState()}
+            state={antState()}
             variant="tile"
             size="md"
             showStatusDot

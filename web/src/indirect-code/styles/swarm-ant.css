@@ -1,0 +1,820 @@
+/*
+ * Indirect Code — Swarm Pixel-Art Worker Ant Stylesheet (Option A — Classic Colony 16x16)
+ *
+ * Dedicated semantic/OKLCH palette, tile chrome, and crisp step-frame pixel
+ * animations for <SwarmAntAvatar /> and <SwarmAntSvg />.
+ *
+ * Hygiene guarantees:
+ * - Zero hardcoded hex colors (pure OKLCH + semantic tokens).
+ * - Crisp pixel rendering (crispEdges + pixelated, zero blurry filters).
+ * - Pure CSS keyframes (no scroll-reveal attributes or retained wrapper transforms).
+ * - Full light, dark, and high-contrast theme parity.
+ * - Full @media (prefers-reduced-motion: reduce) support.
+ */
+
+/* =========================================================================
+ * Base theme-aware chitin & shared pixel tokens (default = foreman)
+ * ========================================================================= */
+
+.rc-ant-root {
+  --ant-outline: oklch(21.2% 0.018 35);
+  --ant-body: oklch(48.7% 0.075 38);
+  --ant-body-hi: oklch(62% 0.086 39);
+  --ant-body-glint: oklch(78.3% 0.07 42);
+  --ant-body-sh: oklch(36% 0.06 37);
+  --ant-appendage: oklch(50.7% 0.074 38);
+
+  --ant-eye: oklch(17.8% 0.016 316);
+  --ant-eye-hi: oklch(100% 0 0);
+  --ant-cheek: oklch(76.4% 0.103 34);
+
+  --ant-hat-hi: oklch(100% 0 0);
+  --ant-hat: oklch(96.8% 0.01 91);
+  --ant-hat-sh: oklch(66.6% 0.157 58);
+  --ant-accent: oklch(83.7% 0.164 84);
+  --ant-vest: oklch(76.9% 0.165 70);
+  --ant-vest-hi: oklch(96.2% 0.058 96);
+
+  --ant-tile-bg: oklch(82% 0.155 82 / 0.16);
+  --ant-tile-border: oklch(66.6% 0.157 58 / 0.42);
+  --ant-dot: oklch(76.9% 0.165 70);
+  --ant-dot-ring: var(--surface);
+
+  --ant-zz: oklch(54.6% 0.215 263);
+  --ant-zz-hi: oklch(75.4% 0.139 233);
+}
+
+:root[data-theme="dark"] .rc-ant-root {
+  --ant-outline: oklch(18.5% 0.018 35);
+  --ant-body: oklch(54.5% 0.082 40);
+  --ant-body-hi: oklch(68% 0.092 42);
+  --ant-body-glint: oklch(83% 0.072 48);
+  --ant-body-sh: oklch(40% 0.064 38);
+  --ant-appendage: oklch(58% 0.08 40);
+
+  --ant-eye: oklch(16% 0.016 316);
+  --ant-eye-hi: oklch(100% 0 0);
+  --ant-cheek: oklch(78.5% 0.112 34);
+
+  --ant-hat-hi: oklch(100% 0 0);
+  --ant-hat: oklch(97.5% 0.008 91);
+  --ant-hat-sh: oklch(71% 0.162 62);
+  --ant-accent: oklch(86.5% 0.165 86);
+  --ant-vest: oklch(79.5% 0.165 74);
+  --ant-vest-hi: oklch(97% 0.05 96);
+
+  --ant-tile-bg: oklch(83% 0.16 84 / 0.18);
+  --ant-tile-border: oklch(83% 0.16 84 / 0.42);
+  --ant-dot: oklch(83.7% 0.164 84);
+
+  --ant-zz: oklch(68% 0.175 256);
+  --ant-zz-hi: oklch(82% 0.12 228);
+}
+
+:root[data-theme="high-contrast"] .rc-ant-root {
+  --ant-outline: oklch(12% 0.01 40);
+  --ant-zz: var(--foreground);
+  --ant-zz-hi: var(--accent);
+}
+
+/* =========================================================================
+ * Deterministic Hard-Hat Tone Palette (Foreman + 8 Worker Team Tones)
+ * ========================================================================= */
+
+.rc-ant-root[data-ant-tone="foreman"] {
+  --ant-outline: oklch(21.5% 0.024 46);
+  --ant-body: oklch(51.9% 0.105 43);
+  --ant-body-hi: oklch(66.2% 0.115 46);
+  --ant-body-glint: oklch(83.9% 0.077 56);
+  --ant-body-sh: oklch(38.6% 0.083 42);
+  --ant-appendage: oklch(51.3% 0.096 43);
+  --ant-cheek: oklch(77.5% 0.108 37);
+
+  --ant-hat-hi: oklch(100% 0 0);
+  --ant-hat: oklch(96.8% 0.01 91);
+  --ant-hat-sh: oklch(66.6% 0.157 58);
+  --ant-accent: oklch(83.7% 0.164 84);
+  --ant-vest: oklch(76.9% 0.165 70);
+  --ant-vest-hi: oklch(96.2% 0.058 96);
+  --ant-tile-bg: oklch(82% 0.155 82 / 0.16);
+  --ant-tile-border: oklch(66.6% 0.157 58 / 0.42);
+  --ant-dot: oklch(76.9% 0.165 70);
+}
+
+.rc-ant-root[data-ant-tone="cobalt"] {
+  --ant-hat-hi: oklch(71.4% 0.143 255);
+  --ant-hat: oklch(54.6% 0.215 263);
+  --ant-hat-sh: oklch(48.8% 0.217 264);
+  --ant-accent: oklch(80.9% 0.096 252);
+  --ant-vest: oklch(62.3% 0.188 260);
+  --ant-vest-hi: oklch(93.2% 0.032 256);
+  --ant-tile-bg: oklch(62.3% 0.188 260 / 0.14);
+  --ant-tile-border: oklch(54.6% 0.215 263 / 0.34);
+  --ant-dot: oklch(58% 0.205 261);
+}
+
+.rc-ant-root[data-ant-tone="coral"] {
+  --ant-hat-hi: oklch(81% 0.106 12);
+  --ant-hat: oklch(64.5% 0.215 16);
+  --ant-hat-sh: oklch(51.4% 0.198 17);
+  --ant-accent: oklch(89.2% 0.056 10);
+  --ant-vest: oklch(71.9% 0.169 13);
+  --ant-vest-hi: oklch(94.1% 0.03 13);
+  --ant-tile-bg: oklch(64.5% 0.215 16 / 0.14);
+  --ant-tile-border: oklch(60% 0.205 16 / 0.34);
+  --ant-dot: oklch(64.5% 0.215 16);
+}
+
+.rc-ant-root[data-ant-tone="emerald"] {
+  --ant-hat-hi: oklch(84.5% 0.13 165);
+  --ant-hat: oklch(69.6% 0.149 162);
+  --ant-hat-sh: oklch(50.8% 0.105 166);
+  --ant-accent: oklch(90.5% 0.089 164);
+  --ant-vest: oklch(69.6% 0.149 162);
+  --ant-vest-hi: oklch(95% 0.051 163);
+  --ant-tile-bg: oklch(69.6% 0.149 162 / 0.14);
+  --ant-tile-border: oklch(58% 0.135 163 / 0.34);
+  --ant-dot: oklch(64% 0.145 162);
+}
+
+.rc-ant-root[data-ant-tone="orchid"] {
+  --ant-hat-hi: oklch(82.7% 0.108 306);
+  --ant-hat: oklch(62.7% 0.233 304);
+  --ant-hat-sh: oklch(49.6% 0.237 302);
+  --ant-accent: oklch(90.2% 0.06 307);
+  --ant-vest: oklch(72.2% 0.177 306);
+  --ant-vest-hi: oklch(94.6% 0.033 307);
+  --ant-tile-bg: oklch(62.7% 0.233 304 / 0.14);
+  --ant-tile-border: oklch(58% 0.215 304 / 0.34);
+  --ant-dot: oklch(62.7% 0.233 304);
+}
+
+.rc-ant-root[data-ant-tone="tangerine"] {
+  --ant-hat-hi: oklch(83.7% 0.117 66);
+  --ant-hat: oklch(70.5% 0.187 48);
+  --ant-hat-sh: oklch(55.3% 0.174 38);
+  --ant-accent: oklch(90.1% 0.073 71);
+  --ant-vest: oklch(75.8% 0.159 56);
+  --ant-vest-hi: oklch(95.4% 0.037 75);
+  --ant-tile-bg: oklch(70.5% 0.187 48 / 0.15);
+  --ant-tile-border: oklch(63% 0.178 46 / 0.35);
+  --ant-dot: oklch(70.5% 0.187 48);
+}
+
+.rc-ant-root[data-ant-tone="teal"] {
+  --ant-hat-hi: oklch(85.5% 0.125 181);
+  --ant-hat: oklch(70.4% 0.123 183);
+  --ant-hat-sh: oklch(51.1% 0.086 186);
+  --ant-accent: oklch(91% 0.093 180);
+  --ant-vest: oklch(78.5% 0.133 182);
+  --ant-vest-hi: oklch(95.3% 0.05 181);
+  --ant-tile-bg: oklch(70.4% 0.123 183 / 0.14);
+  --ant-tile-border: oklch(58% 0.112 184 / 0.34);
+  --ant-dot: oklch(65% 0.12 183);
+}
+
+.rc-ant-root[data-ant-tone="berry"] {
+  --ant-hat-hi: oklch(72.5% 0.175 350);
+  --ant-hat: oklch(59.2% 0.218 1);
+  --ant-hat-sh: oklch(45.9% 0.17 4);
+  --ant-accent: oklch(89.9% 0.059 343);
+  --ant-vest: oklch(65.6% 0.212 354);
+  --ant-vest-hi: oklch(94.8% 0.028 342);
+  --ant-tile-bg: oklch(59.2% 0.218 1 / 0.14);
+  --ant-tile-border: oklch(56% 0.195 1 / 0.34);
+  --ant-dot: oklch(59.2% 0.218 1);
+}
+
+.rc-ant-root[data-ant-tone="indigo"] {
+  --ant-hat-hi: oklch(78.5% 0.104 275);
+  --ant-hat: oklch(58.5% 0.204 277);
+  --ant-hat-sh: oklch(45.7% 0.215 277);
+  --ant-accent: oklch(87% 0.062 274);
+  --ant-vest: oklch(68% 0.158 277);
+  --ant-vest-hi: oklch(93% 0.033 273);
+  --ant-tile-bg: oklch(58.5% 0.204 277 / 0.14);
+  --ant-tile-border: oklch(55% 0.19 277 / 0.34);
+  --ant-dot: oklch(58.5% 0.204 277);
+}
+
+/* Dark theme luminance lift for crisp vibrancy on dark surfaces */
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="foreman"] {
+  --ant-outline: oklch(19% 0.024 45);
+  --ant-body: oklch(57.5% 0.112 45);
+  --ant-body-hi: oklch(71.5% 0.118 48);
+  --ant-body-glint: oklch(87.5% 0.075 58);
+  --ant-body-sh: oklch(43% 0.088 43);
+  --ant-appendage: oklch(59% 0.102 45);
+  --ant-cheek: oklch(80% 0.112 36);
+
+  --ant-hat-hi: oklch(100% 0 0);
+  --ant-hat: oklch(97.5% 0.008 91);
+  --ant-hat-sh: oklch(71% 0.162 62);
+  --ant-accent: oklch(86.5% 0.165 86);
+  --ant-vest: oklch(79.5% 0.165 74);
+  --ant-vest-hi: oklch(97% 0.05 96);
+  --ant-tile-bg: oklch(83% 0.16 84 / 0.18);
+  --ant-tile-border: oklch(83% 0.16 84 / 0.42);
+  --ant-dot: oklch(83.7% 0.164 84);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="cobalt"] {
+  --ant-hat-hi: oklch(77% 0.135 253);
+  --ant-hat: oklch(63% 0.2 261);
+  --ant-hat-sh: oklch(53% 0.208 263);
+  --ant-accent: oklch(86% 0.088 250);
+  --ant-vest: oklch(68% 0.175 259);
+  --ant-vest-hi: oklch(95% 0.028 254);
+  --ant-tile-bg: oklch(68% 0.175 259 / 0.18);
+  --ant-tile-border: oklch(68% 0.175 259 / 0.4);
+  --ant-dot: oklch(70% 0.17 258);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="coral"] {
+  --ant-hat-hi: oklch(85% 0.095 12);
+  --ant-hat: oklch(69% 0.205 16);
+  --ant-hat-sh: oklch(56% 0.195 17);
+  --ant-accent: oklch(92% 0.048 10);
+  --ant-vest: oklch(75% 0.162 14);
+  --ant-vest-hi: oklch(96% 0.024 12);
+  --ant-tile-bg: oklch(70% 0.195 16 / 0.18);
+  --ant-tile-border: oklch(70% 0.195 16 / 0.4);
+  --ant-dot: oklch(72% 0.185 16);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="emerald"] {
+  --ant-hat-hi: oklch(87.5% 0.12 165);
+  --ant-hat: oklch(74% 0.148 162);
+  --ant-hat-sh: oklch(56% 0.115 165);
+  --ant-accent: oklch(93% 0.078 164);
+  --ant-vest: oklch(74% 0.148 162);
+  --ant-vest-hi: oklch(96.5% 0.042 163);
+  --ant-tile-bg: oklch(74% 0.148 162 / 0.18);
+  --ant-tile-border: oklch(74% 0.148 162 / 0.4);
+  --ant-dot: oklch(75% 0.145 162);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="orchid"] {
+  --ant-hat-hi: oklch(86% 0.1 306);
+  --ant-hat: oklch(69% 0.215 304);
+  --ant-hat-sh: oklch(55% 0.22 302);
+  --ant-accent: oklch(93% 0.052 307);
+  --ant-vest: oklch(76% 0.168 306);
+  --ant-vest-hi: oklch(96% 0.028 307);
+  --ant-tile-bg: oklch(70% 0.205 304 / 0.18);
+  --ant-tile-border: oklch(70% 0.205 304 / 0.4);
+  --ant-dot: oklch(73% 0.195 304);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="tangerine"] {
+  --ant-hat-hi: oklch(87% 0.11 66);
+  --ant-hat: oklch(75% 0.182 50);
+  --ant-hat-sh: oklch(60% 0.172 40);
+  --ant-accent: oklch(93% 0.065 72);
+  --ant-vest: oklch(79% 0.155 58);
+  --ant-vest-hi: oklch(96.5% 0.032 75);
+  --ant-tile-bg: oklch(75% 0.182 50 / 0.18);
+  --ant-tile-border: oklch(75% 0.182 50 / 0.4);
+  --ant-dot: oklch(77% 0.175 52);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="teal"] {
+  --ant-hat-hi: oklch(88% 0.118 181);
+  --ant-hat: oklch(75% 0.125 183);
+  --ant-hat-sh: oklch(57% 0.095 186);
+  --ant-accent: oklch(93.5% 0.082 180);
+  --ant-vest: oklch(81% 0.128 182);
+  --ant-vest-hi: oklch(96.5% 0.042 181);
+  --ant-tile-bg: oklch(75% 0.125 183 / 0.18);
+  --ant-tile-border: oklch(75% 0.125 183 / 0.4);
+  --ant-dot: oklch(76% 0.125 183);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="berry"] {
+  --ant-hat-hi: oklch(78% 0.16 350);
+  --ant-hat: oklch(66% 0.21 1);
+  --ant-hat-sh: oklch(52% 0.175 4);
+  --ant-accent: oklch(92% 0.052 344);
+  --ant-vest: oklch(71% 0.198 354);
+  --ant-vest-hi: oklch(96% 0.024 342);
+  --ant-tile-bg: oklch(68% 0.205 1 / 0.18);
+  --ant-tile-border: oklch(68% 0.205 1 / 0.4);
+  --ant-dot: oklch(70% 0.198 358);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-tone="indigo"] {
+  --ant-hat-hi: oklch(83% 0.098 275);
+  --ant-hat: oklch(66% 0.192 277);
+  --ant-hat-sh: oklch(53% 0.202 277);
+  --ant-accent: oklch(90% 0.055 274);
+  --ant-vest: oklch(73% 0.155 277);
+  --ant-vest-hi: oklch(95% 0.028 273);
+  --ant-tile-bg: oklch(67% 0.188 277 / 0.18);
+  --ant-tile-border: oklch(67% 0.188 277 / 0.4);
+  --ant-dot: oklch(70% 0.182 277);
+}
+
+/* Retired (stopped / killed): crisp desaturated cool slate palette, zero animation */
+.rc-ant-root[data-ant-retired="true"] {
+  --ant-outline: oklch(37.2% 0.039 257);
+  --ant-body: oklch(55.4% 0.041 257);
+  --ant-body-hi: oklch(66% 0.034 253);
+  --ant-body-glint: oklch(77.2% 0.025 254);
+  --ant-body-sh: oklch(44.6% 0.037 257);
+  --ant-appendage: oklch(60.8% 0.037 255);
+  --ant-eye: oklch(37.2% 0.039 257);
+  --ant-eye-hi: oklch(92.9% 0.013 256);
+  --ant-cheek: oklch(66% 0.034 253);
+  --ant-hat-hi: oklch(86.9% 0.02 253);
+  --ant-hat: oklch(71.1% 0.035 257);
+  --ant-hat-sh: oklch(55.4% 0.041 257);
+  --ant-accent: oklch(92.9% 0.013 256);
+  --ant-vest: oklch(71.1% 0.035 257);
+  --ant-vest-hi: oklch(86.9% 0.02 253);
+  --ant-dot: oklch(55.4% 0.041 257);
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-retired="true"] {
+  --ant-outline: oklch(32% 0.03 257);
+  --ant-body: oklch(54% 0.032 257);
+  --ant-body-hi: oklch(65% 0.028 254);
+  --ant-body-glint: oklch(76% 0.022 254);
+  --ant-body-sh: oklch(43% 0.03 257);
+  --ant-appendage: oklch(60% 0.03 255);
+  --ant-eye: oklch(32% 0.03 257);
+  --ant-eye-hi: oklch(90% 0.012 256);
+  --ant-cheek: oklch(64% 0.028 254);
+  --ant-hat-hi: oklch(84% 0.018 253);
+  --ant-hat: oklch(68% 0.028 257);
+  --ant-hat-sh: oklch(52% 0.032 257);
+  --ant-accent: oklch(90% 0.012 256);
+  --ant-vest: oklch(68% 0.028 257);
+  --ant-vest-hi: oklch(84% 0.018 253);
+  --ant-dot: oklch(54% 0.032 257);
+}
+
+/* Error subtle danger tint on ant outline & vest */
+.rc-ant-root[data-ant-state="error"] {
+  --ant-outline: color-mix(in oklab, var(--danger) 55%, oklch(21.5% 0.024 46));
+  --ant-vest: color-mix(in oklab, var(--danger) 62%, var(--ant-hat));
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-state="error"] {
+  --ant-outline: color-mix(in oklab, var(--danger) 58%, oklch(18.5% 0.018 35));
+  --ant-vest: color-mix(in oklab, var(--danger) 65%, var(--ant-hat));
+}
+
+/* =========================================================================
+ * Avatar Wrapper & Tile Chrome
+ * ========================================================================= */
+
+.rc-ant-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  vertical-align: middle;
+  line-height: 0;
+  user-select: none;
+}
+
+.rc-ant-avatar.rc-ant-variant-tile {
+  border-radius: 0.625rem;
+  background: var(--ant-tile-bg);
+  border: 1px solid var(--ant-tile-border);
+  box-shadow: inset 0 1px 0 oklch(100% 0 0 / 0.16);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.rc-ant-avatar.rc-ant-variant-tile.rc-ant-size-lg,
+.rc-ant-avatar.rc-ant-variant-tile.rc-ant-size-xl {
+  border-radius: 0.75rem;
+}
+
+.rc-ant-avatar.rc-ant-variant-tile.rc-ant-size-xs,
+.rc-ant-avatar.rc-ant-variant-tile.rc-ant-size-sm {
+  border-radius: 0.375rem;
+}
+
+.rc-ant-avatar.rc-ant-variant-tile[data-ant-state="working"] {
+  box-shadow:
+    inset 0 1px 0 oklch(100% 0 0 / 0.2),
+    0 0 0 1px color-mix(in oklab, var(--ant-dot) 32%, transparent),
+    0 2px 8px -2px color-mix(in oklab, var(--ant-dot) 30%, transparent);
+}
+
+.rc-ant-avatar.rc-ant-variant-tile[data-ant-state="error"] {
+  background: color-mix(in oklab, var(--danger) 14%, var(--ant-tile-bg));
+  border-color: color-mix(in oklab, var(--danger) 55%, var(--ant-tile-border));
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--danger) 24%, transparent);
+}
+
+.rc-ant-avatar.rc-ant-variant-tile[data-ant-retired="true"] {
+  background: color-mix(in oklab, var(--border) 35%, transparent);
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+:root[data-theme="high-contrast"] .rc-ant-avatar.rc-ant-variant-tile {
+  box-shadow: none;
+  border-color: var(--ant-dot);
+}
+
+:root[data-theme="high-contrast"] .rc-ant-avatar.rc-ant-variant-tile[data-ant-retired="true"] {
+  border-color: var(--border);
+}
+
+/* =========================================================================
+ * Live Status Dot (bottom-right badge corner)
+ * ========================================================================= */
+
+.rc-ant-status-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--ant-dot-ring);
+  background: var(--ant-dot);
+  pointer-events: none;
+}
+
+.rc-ant-size-xs .rc-ant-status-dot,
+.rc-ant-size-sm .rc-ant-status-dot {
+  width: 6px;
+  height: 6px;
+  right: -1.5px;
+  bottom: -1.5px;
+  border-width: 1px;
+}
+
+.rc-ant-size-lg .rc-ant-status-dot,
+.rc-ant-size-xl .rc-ant-status-dot {
+  width: 8.5px;
+  height: 8.5px;
+  right: -2px;
+  bottom: -2px;
+  border-width: 1.5px;
+}
+
+.rc-ant-status-dot[data-ant-status-dot="working"] {
+  background: var(--success);
+}
+
+.rc-ant-status-dot[data-ant-status-dot="working"]::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 9999px;
+  border: 1.25px solid var(--success);
+  opacity: 0.7;
+  animation: rc-ant-dot-pulse 1.9s var(--ease-in-out) infinite;
+}
+
+.rc-ant-status-dot[data-ant-status-dot="waiting"] {
+  background: var(--warning);
+}
+
+.rc-ant-status-dot[data-ant-status-dot="idle"] {
+  background: var(--text-muted);
+}
+
+.rc-ant-status-dot[data-ant-status-dot="error"] {
+  background: var(--danger);
+}
+
+/* =========================================================================
+ * Crisp Pixel SVG Sprite & Step-Frame State Animations
+ * ========================================================================= */
+
+.rc-ant-svg {
+  display: block;
+  overflow: visible;
+  flex-shrink: 0;
+  shape-rendering: crispEdges;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.rc-ant-root[data-ant-retired="true"] .rc-ant-art {
+  opacity: 0.86;
+}
+
+:root[data-theme="dark"] .rc-ant-root[data-ant-retired="true"] .rc-ant-art {
+  opacity: 0.8;
+}
+
+/* Default visibility for alternate animation frames */
+.rc-ant-legs-b,
+.rc-ant-antennae-b,
+.rc-ant-eyes-blink {
+  opacity: 0;
+}
+
+/* WORKING: crisp 2-frame marching legs, bobbing antennae, lively 1px step bounce, periodic blink */
+.rc-ant-root[data-ant-state="working"] .rc-ant-rig {
+  animation: rc-ant-march-bob 0.44s steps(1, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="working"] .rc-ant-legs-a {
+  animation: rc-ant-frame-a 0.44s steps(1, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="working"] .rc-ant-legs-b {
+  animation: rc-ant-frame-b 0.44s steps(1, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="working"] .rc-ant-antennae-a {
+  animation: rc-ant-ant-a 0.88s steps(1, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="working"] .rc-ant-antennae-b {
+  animation: rc-ant-ant-b 0.88s steps(1, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="working"] .rc-ant-eyes-open {
+  animation: rc-ant-blink-open 4.2s steps(1, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="working"] .rc-ant-eyes-blink {
+  animation: rc-ant-blink-closed 4.2s steps(1, end) infinite;
+}
+
+/* WAITING: calm seated ant, gentle rest bob, animated pixel z Z floating above hard hat */
+.rc-ant-root[data-ant-state="waiting"] .rc-ant-rig {
+  animation: rc-ant-rest-bob 2.8s steps(2, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="waiting"] .rc-ant-zzz-sm {
+  animation: rc-ant-zzz-sm 2.4s steps(1, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="waiting"] .rc-ant-zzz-lg {
+  animation: rc-ant-zzz-lg 2.4s steps(1, end) infinite;
+}
+
+/* IDLE: calm standing ant with open eyes & subtle antenna micro-bob (no z Z) */
+.rc-ant-root[data-ant-state="idle"] .rc-ant-antennae-a {
+  animation: rc-ant-idle-ant-a 3.8s steps(1, end) infinite;
+}
+
+.rc-ant-root[data-ant-state="idle"] .rc-ant-antennae-b {
+  animation: rc-ant-idle-ant-b 3.8s steps(1, end) infinite;
+}
+
+/* STOPPED / KILLED (retired): completely static */
+.rc-ant-root[data-ant-retired="true"] .rc-ant-rig,
+.rc-ant-root[data-ant-retired="true"] .rc-ant-legs-rest,
+.rc-ant-root[data-ant-retired="true"] .rc-ant-antennae-rest {
+  animation: none;
+}
+
+/* ERROR: gentle alert shake with calm pause between pulses */
+.rc-ant-root[data-ant-state="error"] .rc-ant-rig {
+  animation: rc-ant-alert-shake 2.6s steps(1, end) infinite;
+}
+
+/* =========================================================================
+ * Pixel-Art Keyframes (exact Option A timing & step-frame rhythm)
+ * ========================================================================= */
+
+@keyframes rc-ant-march-bob {
+  0%,
+  49.9% {
+    transform: translateY(0px);
+  }
+  50%,
+  100% {
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes rc-ant-frame-a {
+  0%,
+  49.9% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes rc-ant-frame-b {
+  0%,
+  49.9% {
+    opacity: 0;
+  }
+  50%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes rc-ant-ant-a {
+  0%,
+  59.9% {
+    opacity: 1;
+  }
+  60%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes rc-ant-ant-b {
+  0%,
+  59.9% {
+    opacity: 0;
+  }
+  60%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes rc-ant-idle-ant-a {
+  0%,
+  84%,
+  100% {
+    opacity: 1;
+  }
+  85%,
+  94% {
+    opacity: 0;
+  }
+}
+
+@keyframes rc-ant-idle-ant-b {
+  0%,
+  84%,
+  100% {
+    opacity: 0;
+  }
+  85%,
+  94% {
+    opacity: 1;
+  }
+}
+
+@keyframes rc-ant-blink-open {
+  0%,
+  95.5%,
+  100% {
+    opacity: 1;
+  }
+  96%,
+  99.5% {
+    opacity: 0;
+  }
+}
+
+@keyframes rc-ant-blink-closed {
+  0%,
+  95.5%,
+  100% {
+    opacity: 0;
+  }
+  96%,
+  99.5% {
+    opacity: 1;
+  }
+}
+
+@keyframes rc-ant-rest-bob {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0px);
+  }
+  65%,
+  95% {
+    transform: translateY(0.5px);
+  }
+}
+
+@keyframes rc-ant-zzz-sm {
+  0%,
+  33% {
+    opacity: 1;
+    transform: translate(0px, 0px);
+  }
+  34%,
+  72% {
+    opacity: 1;
+    transform: translate(0px, -1px);
+  }
+  73%,
+  92% {
+    opacity: 0.35;
+    transform: translate(0px, -1px);
+  }
+  93%,
+  100% {
+    opacity: 0;
+    transform: translate(0px, 0px);
+  }
+}
+
+@keyframes rc-ant-zzz-lg {
+  0%,
+  15% {
+    opacity: 0;
+    transform: translate(0px, 1px);
+  }
+  16%,
+  55% {
+    opacity: 1;
+    transform: translate(0px, 0px);
+  }
+  56%,
+  88% {
+    opacity: 1;
+    transform: translate(0px, -1px);
+  }
+  89%,
+  100% {
+    opacity: 0;
+    transform: translate(0px, -1px);
+  }
+}
+
+@keyframes rc-ant-alert-shake {
+  0%,
+  80%,
+  100% {
+    transform: translateX(0px);
+  }
+  83%,
+  88% {
+    transform: translateX(-0.75px);
+  }
+  89%,
+  94% {
+    transform: translateX(0.75px);
+  }
+  95%,
+  98% {
+    transform: translateX(-0.5px);
+  }
+}
+
+@keyframes rc-ant-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  65% {
+    opacity: 0;
+    transform: scale(1.85);
+  }
+}
+
+/* =========================================================================
+ * Reduced Motion Accessibility
+ * ========================================================================= */
+
+@media (prefers-reduced-motion: reduce) {
+  .rc-ant-root .rc-ant-rig,
+  .rc-ant-root .rc-ant-legs-a,
+  .rc-ant-root .rc-ant-legs-b,
+  .rc-ant-root .rc-ant-antennae-a,
+  .rc-ant-root .rc-ant-antennae-b,
+  .rc-ant-root .rc-ant-eyes-open,
+  .rc-ant-root .rc-ant-eyes-blink,
+  .rc-ant-root .rc-ant-zzz-sm,
+  .rc-ant-root .rc-ant-zzz-lg,
+  .rc-ant-status-dot::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .rc-ant-root .rc-ant-legs-b,
+  .rc-ant-root .rc-ant-antennae-b,
+  .rc-ant-root .rc-ant-eyes-blink {
+    opacity: 0;
+  }
+
+  .rc-ant-root .rc-ant-legs-a,
+  .rc-ant-root .rc-ant-antennae-a,
+  .rc-ant-root .rc-ant-eyes-open {
+    opacity: 1;
+  }
+
+  .rc-ant-root[data-ant-state="waiting"] .rc-ant-zzz-sm,
+  .rc-ant-root[data-ant-state="waiting"] .rc-ant-zzz-lg {
+    opacity: 0.85;
+    transform: none;
+  }
+
+  .rc-ant-status-dot[data-ant-status-dot="working"]::after {
+    opacity: 0.35;
+    transform: none;
+  }
+}

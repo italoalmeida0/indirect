@@ -830,20 +830,20 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     const sidebarSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/WorkspaceSidebar.tsx"), "utf8");
     expect(sidebarSrc).toContain("liveSwarmSummary:");
 
-    // Animated Swarm Bee mascot wired into stylesheet, Swarm tabs, transcript, header, and sidebar
+    // Animated Swarm pixel-art hard-hat Ant mascot wired into stylesheet, Swarm tabs, transcript, header, and sidebar
     const twCss = readFileSync(path.join(ROOT, "web/style.tailwindcss.css"), "utf8");
-    expect(twCss).toContain('@import "./src/indirect-code/styles/swarm-bee.css";');
-    expect(graphSrc).toContain("<SwarmBeeSvg");
-    expect(graphSrc).toContain("<SwarmBeeAvatar");
-    expect(membersSrc).toContain("<SwarmBeeAvatar");
-    expect(boardSrc).toContain("<SwarmBeeAvatar");
-    expect(overviewSrc).toContain("<SwarmBeeAvatar");
-    expect(paneSrc).toContain("<SwarmBeeAvatar");
+    expect(twCss).toContain('@import "./src/indirect-code/styles/swarm-ant.css";');
+    expect(graphSrc).toContain("<SwarmAntSvg");
+    expect(graphSrc).toContain("<SwarmAntAvatar");
+    expect(membersSrc).toContain("<SwarmAntAvatar");
+    expect(boardSrc).toContain("<SwarmAntAvatar");
+    expect(overviewSrc).toContain("<SwarmAntAvatar");
+    expect(paneSrc).toContain("<SwarmAntAvatar");
     const toolSwarmSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/tool/ToolSwarmBodies.tsx"), "utf8");
-    expect(toolSwarmSrc).toContain("<SwarmBeeAvatar");
+    expect(toolSwarmSrc).toContain("<SwarmAntAvatar");
     const pageSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/IndirectCodePage.tsx"), "utf8");
-    expect(pageSrc).toContain("<SwarmBeeAvatar");
+    expect(pageSrc).toContain("<SwarmAntAvatar");
     const sessSidebarSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/SessionSidebar.tsx"), "utf8");
-    expect(sessSidebarSrc).toContain("<SwarmBeeAvatar");
+    expect(sessSidebarSrc).toContain("<SwarmAntAvatar");
   });
 });

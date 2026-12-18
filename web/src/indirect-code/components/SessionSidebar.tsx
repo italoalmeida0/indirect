@@ -4,7 +4,7 @@ import { timeAgo } from "../utils/format";
 import { sessionTimeLabel } from "../paths";
 import type { SessionSummary } from "../types";
 import { attentionKindToTone, RadialSpokeSpinner, UnreadDot } from "./LiveIndicators";
-import { SwarmBeeAvatar, type SwarmBeeState } from "./swarm/SwarmBeeAvatar";
+import { SwarmAntAvatar, type SwarmAntState } from "./swarm/SwarmAntAvatar";
 
 export function SessionStopButton(props: {
   sessionId: string;
@@ -107,7 +107,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
     Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
   const swarmNeedsAttention = () =>
     Boolean(swarmSummary()?.stalled || (swarmSummary()?.needsYou ?? 0) > 0);
-  const swarmBeeState = (): SwarmBeeState => {
+  const swarmAntState = (): SwarmAntState => {
     if (swarmNeedsAttention()) return "error";
     const sum = swarmSummary();
     if (!sum) return "idle";
@@ -315,10 +315,10 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
                       : "border-border-subtle bg-surface-subtle text-fg-muted"
                 }`}
               >
-                <SwarmBeeAvatar
+                <SwarmAntAvatar
                   name="coordinator"
                   isCoordinator
-                  state={swarmBeeState()}
+                  state={swarmAntState()}
                   variant="inline"
                   size="xs"
                 />

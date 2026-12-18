@@ -17,7 +17,7 @@ import {
 } from "../../utils/swarmTools";
 import { tryParseArgs } from "../../utils/tools";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
-import { SwarmBeeAvatar, type SwarmBeeState } from "./SwarmBeeAvatar";
+import { SwarmAntAvatar, type SwarmAntState } from "./SwarmAntAvatar";
 
 function compactApprovalPreview(pa: PendingApproval): string {
   if (pa.target && pa.target.trim()) return pa.target.trim();
@@ -93,7 +93,7 @@ function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) 
   const url = () => swarm?.screenshotUrl(props.shot.path);
   const loading = () => swarm?.screenshotLoading(props.shot.path) ?? false;
   const error = () => swarm?.screenshotError(props.shot.path) || "";
-  const shotBeeState = (): SwarmBeeState => {
+  const shotAntState = (): SwarmAntState => {
     const target = props.shot.agent.trim().toLowerCase();
     const member = swarm?.activeSwarm()?.members.find((m) => m.name.toLowerCase() === target);
     if (!member) return "idle";
@@ -156,9 +156,9 @@ function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) 
         </p>
         <div class="flex items-center justify-between gap-1 text-2xs text-fg-muted">
           <span class="inline-flex items-center gap-1 min-w-0 truncate">
-            <SwarmBeeAvatar
+            <SwarmAntAvatar
               name={props.shot.agent}
-              state={shotBeeState()}
+              state={shotAntState()}
               variant="inline"
               size="xs"
             />
@@ -286,7 +286,7 @@ function ThreadGroupCard(props: {
                       : canInspect()
                         ? `Inspect ${worker.name}`
                         : worker.name;
-                const beeState = (): SwarmBeeState => {
+                const antState = (): SwarmAntState => {
                   if (worker.member?.killed) return "killed";
                   if (needsApproval() || worker.outcome === "blocked" || worker.member?.lastError) {
                     return "error";
@@ -298,10 +298,10 @@ function ThreadGroupCard(props: {
                 };
                 const chipContent = () => (
                   <>
-                    <SwarmBeeAvatar
+                    <SwarmAntAvatar
                       name={worker.name}
                       isCoordinator={worker.member?.role === "coordinator"}
-                      state={beeState()}
+                      state={antState()}
                       variant="inline"
                       size="xs"
                       showStatusDot
@@ -681,7 +681,7 @@ export function SwarmOverviewTab() {
                       >
                         <div class="flex items-center gap-1.5 min-w-0 text-xs">
                           <Iconify icon="lucide:shield-alert" size={13} class="text-warning shrink-0" />
-                          <SwarmBeeAvatar
+                          <SwarmAntAvatar
                             name={workerLabel()}
                             state="error"
                             variant="inline"
@@ -773,7 +773,7 @@ export function SwarmOverviewTab() {
                       <Iconify icon="lucide:triangle-alert" size={13} class="text-warning shrink-0" />
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-1.5 text-xs">
-                          <SwarmBeeAvatar
+                          <SwarmAntAvatar
                             name={member.name}
                             isCoordinator={member.role === "coordinator"}
                             state="error"

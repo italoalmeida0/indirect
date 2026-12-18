@@ -12,7 +12,7 @@ import {
   swarmMemberStatusMeta,
   swarmWorkspaceMeta,
 } from "../../utils/swarmTools";
-import { SwarmBeeAvatar, type SwarmBeeState } from "../swarm/SwarmBeeAvatar";
+import { SwarmAntAvatar, type SwarmAntState } from "../swarm/SwarmAntAvatar";
 import type { ToolPartProps } from "./toolUnitModel";
 
 const SWARM_ACTION_LABELS: Record<string, string> = {
@@ -85,7 +85,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
   };
 
   const memberStateByLower = createMemo(() => {
-    const map = new Map<string, SwarmBeeState>();
+    const map = new Map<string, SwarmAntState>();
     const sw = props.ctx.swarmState?.();
     if (!sw) return map;
     for (const m of sw.members) {
@@ -97,7 +97,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
     return map;
   });
 
-  const beeStateOf = (name: string, fallback: SwarmBeeState = "idle"): SwarmBeeState =>
+  const antStateOf = (name: string, fallback: SwarmAntState = "idle"): SwarmAntState =>
     memberStateByLower().get(name.trim().toLowerCase()) ?? fallback;
 
   const selfAgentName = createMemo(() => {
@@ -126,7 +126,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
               class="rc-swarm-tool-card overflow-visible min-w-0 max-w-full"
             >
               <div class="bg-surface-subtle border-b border-border-subtle px-3 py-2 flex items-center gap-1.5 flex-wrap min-w-0">
-                <SwarmBeeAvatar
+                <SwarmAntAvatar
                   name="coordinator"
                   isCoordinator
                   state={props.m.running() ? "working" : view().error ? "error" : "idle"}
@@ -142,9 +142,9 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                     <span
                       class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface pl-1 pr-1.5 py-px font-mono text-2xs text-fg shrink-0"
                     >
-                      <SwarmBeeAvatar
+                      <SwarmAntAvatar
                         name={workerName}
-                        state={view().action === "kill" ? "killed" : beeStateOf(workerName, "idle")}
+                        state={view().action === "kill" ? "killed" : antStateOf(workerName, "idle")}
                         variant="inline"
                         size="xs"
                       />
@@ -272,16 +272,16 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                 <For each={view().mentions.slice(0, 4)}>
                   {(mention) => {
                     const target = mention.slice(1);
-                    const showBee = !mention.startsWith("@#") && target.toLowerCase() !== "all";
+                    const showAnt = !mention.startsWith("@#") && target.toLowerCase() !== "all";
                     return (
                       <span
                         class={`inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface ${
-                          showBee ? "pl-1 pr-1.5" : "px-1.5"
+                          showAnt ? "pl-1 pr-1.5" : "px-1.5"
                         } py-px font-mono text-2xs font-medium shrink-0`}
                         style={{ color: `var(${authorToneVar(target.replace(/^#/, ""))})` }}
                       >
-                        <Show when={showBee}>
-                          <SwarmBeeAvatar name={target} state="idle" variant="inline" size="xs" />
+                        <Show when={showAnt}>
+                          <SwarmAntAvatar name={target} state="idle" variant="inline" size="xs" />
                         </Show>
                         <span>{mention}</span>
                       </span>
@@ -366,9 +366,9 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                         #{row.seq}
                       </button>
                       <span class="inline-flex items-center gap-1 shrink-0">
-                        <SwarmBeeAvatar
+                        <SwarmAntAvatar
                           name={row.agent}
-                          state={beeStateOf(row.agent, "idle")}
+                          state={antStateOf(row.agent, "idle")}
                           variant="inline"
                           size="xs"
                         />
@@ -406,7 +406,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
             data-tool-swarm="swarm_wait"
             class="px-3 py-1.5 bg-surface flex items-center gap-2 flex-wrap text-xs text-fg-muted min-w-0"
           >
-            <SwarmBeeAvatar
+            <SwarmAntAvatar
               name={selfAgentName()}
               state={view().error ? "error" : "waiting"}
               variant="inline"

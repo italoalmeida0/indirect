@@ -13,7 +13,7 @@ import {
 } from "../../utils/swarmTools";
 import { FloatMenu } from "../FloatMenu";
 import { NeuralMatrixLoader } from "../LiveIndicators";
-import { SwarmBeeAvatar, type SwarmBeeState } from "./SwarmBeeAvatar";
+import { SwarmAntAvatar, type SwarmAntState } from "./SwarmAntAvatar";
 
 type BoardKindFilter = "all" | "brief" | "done" | "stall";
 
@@ -59,7 +59,7 @@ function renderBoardText(
       const target = token.slice(1);
       const isChannel = token.startsWith("@#");
       const isAll = target.toLowerCase() === "all";
-      const showBee = !isChannel && !isAll;
+      const showAnt = !isChannel && !isAll;
       parts.push(
         <button
           type="button"
@@ -70,13 +70,13 @@ function renderBoardText(
             onClickMention(token);
           }}
           class={
-            showBee
+            showAnt
               ? "inline-flex items-center gap-0.5 rounded-inner border border-border-subtle bg-surface-subtle pl-0.5 pr-1 py-0 font-mono text-2xs font-medium hover:border-border-strong transition-colors cursor-pointer align-middle"
               : "inline rounded-inner border border-border-subtle bg-surface-subtle px-1 py-0 font-mono text-2xs font-medium hover:border-border-strong transition-colors cursor-pointer align-baseline"
           }
           style={{ color: `var(${authorToneVar(target.replace(/^#/, ""))})` }}
         >
-          {showBee ? <SwarmBeeAvatar name={target} state="idle" variant="inline" size="xs" /> : null}
+          {showAnt ? <SwarmAntAvatar name={target} state="idle" variant="inline" size="xs" /> : null}
           <span>{token}</span>
         </button>,
       );
@@ -156,10 +156,10 @@ export function SwarmBoardTab() {
   let feedEl: HTMLDivElement | undefined;
 
   const snap = () => swarm.activeSwarm();
-  const memberBeeStateByLower = createMemo(() => {
-    const map = new Map<string, SwarmBeeState>();
+  const memberAntStateByLower = createMemo(() => {
+    const map = new Map<string, SwarmAntState>();
     for (const m of snap()?.members ?? []) {
-      const st: SwarmBeeState = m.killed
+      const st: SwarmAntState = m.killed
         ? "killed"
         : m.lastError
           ? "error"
@@ -168,8 +168,8 @@ export function SwarmBoardTab() {
     }
     return map;
   });
-  const beeStateFor = (agent: string): SwarmBeeState =>
-    memberBeeStateByLower().get(agent.trim().toLowerCase()) ?? "idle";
+  const antStateFor = (agent: string): SwarmAntState =>
+    memberAntStateByLower().get(agent.trim().toLowerCase()) ?? "idle";
   const channels = createMemo(() => snap()?.channels ?? []);
   const extraChannels = createMemo(() =>
     channels().filter((ch) => ch.name.toLowerCase() !== "main"),
@@ -386,9 +386,9 @@ export function SwarmBoardTab() {
                   when={authorFilter() !== "all"}
                   fallback={<Iconify icon="lucide:user" size={11} class="shrink-0 text-fg-muted" />}
                 >
-                  <SwarmBeeAvatar
+                  <SwarmAntAvatar
                     name={authorFilter()}
-                    state={beeStateFor(authorFilter())}
+                    state={antStateFor(authorFilter())}
                     variant="inline"
                     size="xs"
                   />
@@ -437,9 +437,9 @@ export function SwarmBoardTab() {
                         }}
                         class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-surface-muted cursor-pointer"
                       >
-                        <SwarmBeeAvatar
+                        <SwarmAntAvatar
                           name={author}
-                          state={beeStateFor(author)}
+                          state={antStateFor(author)}
                           variant="inline"
                           size="xs"
                         />
@@ -669,9 +669,9 @@ export function SwarmBoardTab() {
                             class="flex items-center gap-2 px-2 py-1 text-2xs text-fg-muted"
                           >
                             <span class="font-mono tabular-nums">#{msg.seq}</span>
-                            <SwarmBeeAvatar
+                            <SwarmAntAvatar
                               name={msg.agent}
-                              state={beeStateFor(msg.agent)}
+                              state={antStateFor(msg.agent)}
                               variant="inline"
                               size="xs"
                             />
@@ -693,9 +693,9 @@ export function SwarmBoardTab() {
                             <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px font-mono text-2xs font-medium text-fg-secondary tabular-nums shrink-0">
                               #{msg.seq}
                             </span>
-                            <SwarmBeeAvatar
+                            <SwarmAntAvatar
                               name={msg.agent}
-                              state={beeStateFor(msg.agent)}
+                              state={antStateFor(msg.agent)}
                               variant="tile"
                               size="sm"
                             />
