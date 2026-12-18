@@ -1304,7 +1304,7 @@ async function executeProxyForKey(
       h.set("x-gateway-usage", `in=${u.inTok},cache=${u.cacheTok},out=${u.outTok}`);
     };
 
-    const record = (u: UsageResult, status: number, latencyMs: number, stream: boolean, cand: RouteCandidate, incomplete = false) => {
+    const record = (u: UsageResult, status: number, latencyMs: number, stream: boolean, cand: RouteCandidate, incomplete = false, wireBody?: string) => {
       if (recorded) return;
       let inTok = u.inTok;
       let cacheTok = u.cacheTok;
@@ -1321,11 +1321,13 @@ async function executeProxyForKey(
       // Always flagged estimated. Nonzero upstream figures never reach
       // this path — they are recorded untouched.
       const reportedUsage = u.reportedUsage ?? [u.inTok, u.cacheTok, u.outTok, u.reasonTok ?? 0, u.billableOutTok ?? 0, u.cacheCreation ?? 0].some((count) => count !== 0);
-      if (bodyJson && bodyText && u.contentCrossed && (status >= 200 && status < 300 || stream) && !reportedUsage && inTok <= 0 && cacheTok <= 0) {
+      const kvBody = wireBody || bodyText;
+      const kvProto = wireBody ? cand.via : proto;
+      if (bodyJson && kvBody && u.contentCrossed && (status >= 200 && status < 300 || stream) && !reportedUsage && inTok <= 0 && cacheTok <= 0) {
         const namespace =
           `${keyRow.id}\0${cand.provider.row.id}\0${cand.key.id}\0` +
           `${cand.upstreamModel || (routedPublicModel ?? String((bodyJson as any)?.model ?? ""))}`;
-        const split = splitKvInput(bodyText, cand.via, namespace);
+        const split = splitKvInput(kvBody, kvProto, namespace);
         if (split.total > 0) {
           inTok = split.inTok;
           cacheTok = split.cacheTok;
@@ -1365,10 +1367,15 @@ async function executeProxyForKey(
       if (budgetId) {
         if (uncertain) {
           const upstreamFailure = status >= 500;
+          const clientAbort = status === 499;
           finalizeBudget(budgetId, {
             kind: "uncertain",
             event,
-            ...(upstreamFailure ? { usage: usagePayload, upstreamFailure: true } : {}),
+            ...(upstreamFailure
+              ? { usage: usagePayload, upstreamFailure: true }
+              : clientAbort
+                ? { usage: usagePayload, clientAbort: true }
+                : {}),
           });
         } else if (noCharge) {
           finalizeBudget(budgetId, { kind: "cancel", event });
@@ -1802,7 +1809,7 @@ async function executeProxyForKey(
           const u = translator.result();
           finalUsage = u;
           const incomplete = (translator.failed || status === 499 || status === 502) && !translator.terminalErrorUsage;
-          record(u, translator.failed && status === 200 ? 502 : status, Math.round(performance.now() - started), true, cand, incomplete);
+          record(u, translator.failed && status === 200 ? 502 : status, Math.round(performance.now() - started), true, cand, incomplete, attemptBody);
         };
         const usageComment = (): Uint8Array | null => {
           if (!finalUsage || usageTailSent) return null;
@@ -1962,7 +1969,10 @@ async function executeProxyForKey(
           }
         }
       } catch {
-        if (req.signal.aborted) return envelopeError(proto, 499, "client disconnected", "api_error", req);
+        if (req.signal.aborted) {
+          record({ inTok: 0, cacheTok: 0, outTok: 0, model: "", estimated: false }, 499, Math.round(performance.now() - started), false, cand);
+          return envelopeError(proto, 499, "client disconnected", "api_error", req);
+        }
         record({ inTok: 0, cacheTok: 0, outTok: 0, model: "", estimated: false }, 502, Math.round(performance.now() - started), false, cand);
         return envelopeError(proto, 502, "upstream response failed", "api_error", req);
       } finally {
@@ -1981,6 +1991,8 @@ async function executeProxyForKey(
         Math.round(performance.now() - started),
         false,
         cand,
+        false,
+        attemptBody,
       );
       setUsageHeader(clientHeaders, bufferedUsage);
 
@@ -2086,7 +2098,11 @@ async function executeProxyForKey(
         finalizeBudget(budgetId, {
           kind: "uncertain",
           event,
-          ...(status >= 500 ? { usage: { inTok: 0, cacheTok: 0, outTok: 0 }, upstreamFailure: true } : {}),
+          ...(status >= 500
+            ? { usage: { inTok: 0, cacheTok: 0, outTok: 0 }, upstreamFailure: true }
+            : status === 499
+              ? { usage: { inTok: 0, cacheTok: 0, outTok: 0 }, clientAbort: true }
+              : {}),
         });
         wakeUsageOutbox();
       } else recordUsage({ ...event, charge: { input: 0n, cache: 0n, output: 0n } });

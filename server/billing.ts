@@ -15,7 +15,12 @@ const NANO = 1_000_000_000;
 const DAY = 86_400_000;
 const SESSION = 5 * 3_600_000;
 const MAX_DATE = 8_640_000_000_000_000;
-const MEDIA_TYPES = new Set(["image", "input_image", "audio", "input_audio", "file", "input_file", "document", "video"]);
+const IMAGE_MEDIA_TYPES = new Set(["image", "input_image", "image_url"]);
+const UNBOUNDED_MEDIA_TYPES = new Set(["audio", "input_audio", "file", "input_file", "document", "video"]);
+// Conservative upper bound per image block (safely above real high-res image
+// tokenization ~1.6k-4k and detail:"original" ~10k, while preventing a small
+// multimodal request from reserving the entire model context length).
+const PER_IMAGE_UPPER_BOUND_TOKENS = 16_384;
 type Kind = "monthly" | "weekly" | "session" | "daily" | "lifetime";
 interface Period { scope: "key" | "user" | "project"; owner: string; kind: Kind; start: number; end: number; limit: string | null }
 interface Counter { spent: string; reserved: string; forgiven: string }
@@ -134,20 +139,99 @@ function pricing(model: ModelRow | undefined, inputOnly: boolean): Pricing {
 }
 const priceTokens = (tokens: number, rate: string) => (BigInt(Math.max(0, Math.floor(Number.isFinite(tokens) ? tokens : 0))) * BigInt(rate) + 999n) / 1000n;
 
-function containsMedia(body: Record<string, unknown>): boolean {
+interface MediaInspection {
+  hasMedia: boolean;
+  unbounded: boolean;
+  imageCount: number;
+  imagePayloadBytes: number;
+}
+const UNBOUNDED_MEDIA: MediaInspection = { hasMedia: true, unbounded: true, imageCount: 0, imagePayloadBytes: 0 };
+
+function hasUnboundedMediaFields(record: Record<string, unknown>): boolean {
+  if (typeof record.type === "string" && UNBOUNDED_MEDIA_TYPES.has(record.type)) return true;
+  return !!(record.audio_url || record.file_id || record.file_url || record.file_data || record.video_url);
+}
+
+function hasNonImageMime(record: Record<string, unknown>): boolean {
+  const mime = typeof record.media_type === "string" ? record.media_type : typeof record.mediaType === "string" ? record.mediaType : null;
+  return mime !== null && mime.trim() !== "" && !mime.trim().toLowerCase().startsWith("image/");
+}
+
+function inspectMedia(body: Record<string, unknown>): MediaInspection {
   const stack: unknown[] = [body.messages, body.input, body.prompt, body.attachments];
   let visited = 0;
+  let hasMedia = false;
+  let imageCount = 0;
+  let imagePayloadBytes = 0;
   while (stack.length) {
-    if (++visited > 100_000) return true;
+    if (++visited > 100_000 || stack.length > 100_000) return UNBOUNDED_MEDIA;
     const value = stack.pop();
     if (!value || typeof value !== "object") continue;
-    if (Array.isArray(value)) { if (value.length + stack.length > 100_000) return true; for (const child of value) stack.push(child); continue; }
+    if (Array.isArray(value)) {
+      if (value.length + stack.length > 100_000) return UNBOUNDED_MEDIA;
+      for (const child of value) stack.push(child);
+      continue;
+    }
     const record = value as Record<string, unknown>;
-    if (typeof record.type === "string" && MEDIA_TYPES.has(record.type)) return true;
-    if (record.image_url || record.audio_url || record.file_id || record.file_url || record.file_data || record.video_url) return true;
+    if (hasUnboundedMediaFields(record)) return UNBOUNDED_MEDIA;
+    const isImage = (typeof record.type === "string" && IMAGE_MEDIA_TYPES.has(record.type)) || !!record.image_url;
+    if (isImage) {
+      hasMedia = true;
+      imageCount++;
+      if (hasNonImageMime(record)) return UNBOUNDED_MEDIA;
+      const skip = new Set<string>();
+      if (record.source && typeof record.source === "object" && !Array.isArray(record.source)) {
+        const src = record.source as Record<string, unknown>;
+        if (hasUnboundedMediaFields(src) || hasNonImageMime(src)) return UNBOUNDED_MEDIA;
+        if (src.type !== undefined && src.type !== "base64" && src.type !== "url") return UNBOUNDED_MEDIA;
+        if (src.type === "base64" && typeof src.data === "string") {
+          const lower = src.data.trim().toLowerCase();
+          if (lower.startsWith("data:") && !lower.startsWith("data:image/")) return UNBOUNDED_MEDIA;
+          imagePayloadBytes += src.data.length;
+        } else if (typeof src.url === "string") {
+          const lower = src.url.trim().toLowerCase();
+          if (lower.startsWith("data:")) {
+            if (lower.startsWith("data:image/")) imagePayloadBytes += src.url.length;
+            else return UNBOUNDED_MEDIA;
+          }
+        }
+        skip.add("source");
+        for (const child of Object.values(src)) if (child && typeof child === "object") stack.push(child);
+      }
+      if (typeof record.image_url === "string") {
+        const lower = record.image_url.trim().toLowerCase();
+        if (lower.startsWith("data:")) {
+          if (lower.startsWith("data:image/")) imagePayloadBytes += record.image_url.length;
+          else return UNBOUNDED_MEDIA;
+        }
+      } else if (record.image_url && typeof record.image_url === "object" && !Array.isArray(record.image_url)) {
+        const iu = record.image_url as Record<string, unknown>;
+        if (hasUnboundedMediaFields(iu) || hasNonImageMime(iu)) return UNBOUNDED_MEDIA;
+        if (typeof iu.url === "string") {
+          const lower = iu.url.trim().toLowerCase();
+          if (lower.startsWith("data:")) {
+            if (lower.startsWith("data:image/")) imagePayloadBytes += iu.url.length;
+            else return UNBOUNDED_MEDIA;
+          }
+        }
+        skip.add("image_url");
+        for (const child of Object.values(iu)) if (child && typeof child === "object") stack.push(child);
+      }
+      if (typeof record.url === "string") {
+        const lower = record.url.trim().toLowerCase();
+        if (lower.startsWith("data:")) {
+          if (lower.startsWith("data:image/")) imagePayloadBytes += record.url.length;
+          else return UNBOUNDED_MEDIA;
+        }
+      }
+      for (const [key, child] of Object.entries(record)) {
+        if (!skip.has(key) && child && typeof child === "object") stack.push(child);
+      }
+      continue;
+    }
     for (const child of Object.values(record)) if (child && typeof child === "object") stack.push(child);
   }
-  return false;
+  return { hasMedia, unbounded: false, imageCount, imagePayloadBytes };
 }
 
 /** OpenAI completions and embeddings accept either one token-id array or a
@@ -219,12 +303,20 @@ export function reserveBudget(key: ApiKeyRow, model: ModelRow | undefined, body:
     const output = inputOnly ? 0 : trustOutputCap && rawMax !== undefined ? rawMax : configuredOutput ? Math.max(configuredOutput, expected?.fallbackOutputCap ?? 0) : 0;
     if (limited && !inputOnly && !output) throw new ApiError(400, "Set an output maximum or configure the model output limit before using a USD budget", "output_limit_required");
     // Text bytes plus generous protocol/tool framing form a conservative bound.
-    // Stateful/media inputs use the full registered context instead.
-    const media = !!body.previous_response_id || containsMedia(body);
-    if (limited && media && !model?.context_length) throw new ApiError(400, "Stateful and media requests need a registered context length with USD budgets", "context_limit_required");
+    // Countable image blocks add a conservative per-image upper bound (excluding
+    // inline base64 image payloads from textBytes so a 1-image call does not
+    // reserve the full context window). Stateful requests and non-image or
+    // uncountable media still reserve the full registered context.
+    const stateful = !!body.previous_response_id;
+    const media = inspectMedia(body);
+    if (limited && (stateful || media.hasMedia) && !model?.context_length) throw new ApiError(400, "Stateful and media requests need a registered context length with USD budgets", "context_limit_required");
     const framing = 256 * (16 + (Array.isArray(body.messages) ? body.messages.length : 0) + (Array.isArray(body.tools) ? body.tools.length : 0));
     const context = model?.context_length ? model.context_length * batches : Infinity;
-    const input = media ? (Number.isFinite(context) ? context : bodyBytes + framing) : Math.min(context, bodyBytes + framing);
+    const textBytes = Math.max(0, bodyBytes - media.imagePayloadBytes);
+    const boundedInput = textBytes + framing + media.imageCount * PER_IMAGE_UPPER_BOUND_TOKENS;
+    const input = stateful || media.unbounded
+      ? (Number.isFinite(context) ? context : boundedInput)
+      : Math.min(context, boundedInput);
     const generations = Math.max(typeof copies === "number" && Number.isSafeInteger(copies) && copies > 0 ? copies : 1, typeof bestOf === "number" && Number.isSafeInteger(bestOf) && bestOf > 0 ? bestOf : 1);
     // Compatible providers need not share OpenAI's prompt accounting. Bound a
     // separate prompt charge for every generated copy as well as its output.
@@ -417,22 +509,27 @@ export function settleBudget(id: string, usage: { inTok: number; cacheTok: numbe
   }).immediate();
 }
 export function cancelBudget(id: string, event?: Omit<UsageEvent, "charge">): void {
-  db.transaction(() => finish(id, { input: 0n, cache: 0n, output: 0n }, false, event)).immediate();
+  db.transaction(() => {
+    const row = getHold.get(id);
+    if (!row || row.state !== "pending") return;
+    finish(id, { input: 0n, cache: 0n, output: 0n }, false, event, { ignorePriorUncertain: !hasFiniteBudgetNow(row) });
+  }).immediate();
 }
 export function settleUncertainBudget(
   id: string,
   event?: Omit<UsageEvent, "charge">,
-  opts?: { usage?: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number }; upstreamFailure?: boolean },
+  opts?: { usage?: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number }; upstreamFailure?: boolean; clientAbort?: boolean },
 ): Charge {
   return db.transaction(() => {
     const row = getHold.get(id);
     if (!row || row.state !== "pending") return { input: 0n, cache: 0n, output: 0n };
     // Preserve conservative bound whenever any finite USD budget applies (at
-    // admission or added mid-flight) and for client-cancel/crash paths. When
+    // admission or added mid-flight) and for crash/unknown-failure paths. When
     // NO finite budget applies at admission OR settlement and the failure is an
-    // upstream 5xx / upstream-interrupted stream, settle observed actual usage
-    // (or $0 if no tokens were consumed) instead of a phantom max_tokens hold.
-    if (opts?.upstreamFailure && !hasFiniteBudgetNow(row)) {
+    // upstream 5xx / upstream-interrupted stream or a client abort (499),
+    // settle observed actual/estimated usage (or $0 if no tokens were consumed)
+    // instead of a phantom conservative reservation hold.
+    if ((opts?.upstreamFailure || opts?.clientAbort) && !hasFiniteBudgetNow(row)) {
       const u = opts.usage;
       const hasTokens = !!u && (u.inTok !== 0 || u.cacheTok !== 0 || u.outTok !== 0 || (u.cacheCreation ?? 0) !== 0);
       if (!hasTokens) {
@@ -463,7 +560,7 @@ export function settleUncertainBudget(
 type Finalization =
   | { kind: "exact"; event: Omit<UsageEvent, "charge">; usage: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number } }
   | { kind: "cancel"; event?: Omit<UsageEvent, "charge"> }
-  | { kind: "uncertain"; event?: Omit<UsageEvent, "charge">; usage?: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number }; upstreamFailure?: boolean };
+  | { kind: "uncertain"; event?: Omit<UsageEvent, "charge">; usage?: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number }; upstreamFailure?: boolean; clientAbort?: boolean };
 interface FinalizationRetry { job: Finalization; failures: number; timer?: ReturnType<typeof setTimeout> }
 const finalizationRetries = new Map<string, FinalizationRetry>();
 // Requests already admitted or queued after this threshold retain a reserved
@@ -475,7 +572,7 @@ export function canAcceptSettlement(): boolean { return finalizationRetries.size
 function applyFinalization(id: string, job: Finalization): void {
   if (job.kind === "exact") settleBudget(id, job.usage, job.event);
   else if (job.kind === "cancel") cancelBudget(id, job.event);
-  else settleUncertainBudget(id, job.event, { usage: job.usage, upstreamFailure: job.upstreamFailure });
+  else settleUncertainBudget(id, job.event, { usage: job.usage, upstreamFailure: job.upstreamFailure, clientAbort: job.clientAbort });
 }
 
 function scheduleFinalizationRetry(id: string, entry: FinalizationRetry): void {
