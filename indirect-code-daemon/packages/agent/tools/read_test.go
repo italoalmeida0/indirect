@@ -437,3 +437,162 @@ func pad3(n int) string {
 	s := strings.Repeat("0", 3) + string(rune('0'+n/100)) + string(rune('0'+(n/10)%10)) + string(rune('0'+n%10))
 	return s[len(s)-3:]
 }
+
+func TestReadToolImageRegionCropAndPDFPageZoom(t *testing.T) {
+	dir := t.TempDir()
+
+	// Create 400x200 image: left half red, right half green.
+	img := image.NewRGBA(image.Rect(0, 0, 400, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 400; x++ {
+			if x < 200 {
+				img.SetRGBA(x, y, color.RGBA{R: 220, G: 30, B: 30, A: 255})
+			} else {
+				img.SetRGBA(x, y, color.RGBA{R: 30, G: 210, B: 40, A: 255})
+			}
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "split.png"), pngBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("hello world\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blueprint.pdf"), []byte("%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotPDFPage int
+	var gotPDFRegion *ImageRegion
+	rt := &ReadTool{
+		CWD: dir,
+		PDFRenderPage: func(_ context.Context, _ string, page int, region *ImageRegion) (*PDFPageRenderResult, error) {
+			gotPDFPage = page
+			gotPDFRegion = region
+			return &PDFPageRenderResult{
+				PNG:        pngBuf.Bytes(),
+				Width:      400,
+				Height:     200,
+				FullWidth:  1600,
+				FullHeight: 800,
+				DPI:        300.0,
+				PageCount:  5,
+				PageNumber: page,
+			}, nil
+		},
+	}
+
+	// 1. Uncropped image emits full 64-char blob_sha256 in Details.
+	rawUncropped, _ := json.Marshal(map[string]any{"path": "split.png"})
+	uncroppedRes, err := rt.Execute(context.Background(), rawUncropped, nil)
+	if err != nil {
+		t.Fatalf("uncropped image read failed: %v", err)
+	}
+	uncDet := uncroppedRes.Details.(map[string]any)
+	if blob, _ := uncDet["blob_sha256"].(string); len(blob) != 64 {
+		t.Fatalf("expected 64-char blob_sha256 on uncropped read, got %q", blob)
+	}
+
+	// 2. Cropped image keeps pure SourcePath, emits crop attrs & details + blob_sha256.
+	rawCrop, _ := json.Marshal(map[string]any{
+		"path":   "split.png",
+		"region": map[string]any{"x1": 0.5, "y1": 0.0, "x2": 1.0, "y2": 1.0},
+	})
+	cropRes, err := rt.Execute(context.Background(), rawCrop, nil)
+	if err != nil {
+		t.Fatalf("cropped image read failed: %v", err)
+	}
+	cropAttrs := map[string]string{}
+	for _, a := range cropRes.Attrs {
+		cropAttrs[a.Key] = a.Value
+	}
+	if cropAttrs["crop_region"] != "0.500,0.000,1.000,1.000" {
+		t.Fatalf("crop_region attr = %q", cropAttrs["crop_region"])
+	}
+	if cropAttrs["crop_px"] != "200,0,400,200" {
+		t.Fatalf("crop_px attr = %q", cropAttrs["crop_px"])
+	}
+	if cropAttrs["width"] != "200" || cropAttrs["height"] != "200" || cropAttrs["orig_width"] != "400" || cropAttrs["orig_height"] != "200" {
+		t.Fatalf("unexpected crop dim attrs: %+v", cropAttrs)
+	}
+	cropDet := cropRes.Details.(map[string]any)
+	if blob, _ := cropDet["blob_sha256"].(string); len(blob) != 64 {
+		t.Fatalf("expected 64-char blob_sha256 on cropped read, got %q", blob)
+	}
+	if _, ok := cropDet["crop_region"].(map[string]float64); !ok {
+		t.Fatalf("missing crop_region in details: %+v", cropDet)
+	}
+	if _, ok := cropDet["crop_rect"].(map[string]int); !ok {
+		t.Fatalf("missing crop_rect in details: %+v", cropDet)
+	}
+	tb := cropRes.Content[0].(provider.TextBlock)
+	if !strings.Contains(tb.Text, "Cropped region (0.50,0.00)-(1.00,1.00) = 200x200 px at (200,0) of original 400x200; displayed at 200x200") {
+		t.Fatalf("unexpected crop hint text: %s", tb.Text)
+	}
+	ib := cropRes.Content[1].(provider.ImageBlock)
+	if ib.SourcePath != "split.png" {
+		t.Fatalf("ImageBlock.SourcePath must stay pure path, got %q", ib.SourcePath)
+	}
+	if ib.SHA256 != cropDet["blob_sha256"] {
+		t.Fatalf("ImageBlock.SHA256 %q != Details.blob_sha256 %q", ib.SHA256, cropDet["blob_sha256"])
+	}
+
+	// 3. Reject page on regular image, and reject region/page on text file.
+	badImgPage, _ := json.Marshal(map[string]any{"path": "split.png", "page": 1})
+	if _, err := rt.Execute(context.Background(), badImgPage, nil); err == nil || !strings.Contains(err.Error(), "PDF") {
+		t.Fatalf("expected PDF-only page error on image, got %v", err)
+	}
+	badTxtRegion, _ := json.Marshal(map[string]any{"path": "notes.txt", "region": map[string]any{"x1": 0, "y1": 0, "x2": 1, "y2": 1}})
+	if _, err := rt.Execute(context.Background(), badTxtRegion, nil); err == nil || !strings.Contains(err.Error(), "image and PDF") {
+		t.Fatalf("expected unsupported text region error, got %v", err)
+	}
+
+	// 4. PDF region without page fails cleanly; PDF units="px" fails cleanly.
+	pdfNoPage, _ := json.Marshal(map[string]any{"path": "blueprint.pdf", "region": map[string]any{"x1": 0, "y1": 0, "x2": 0.5, "y2": 0.5}})
+	if _, err := rt.Execute(context.Background(), pdfNoPage, nil); err == nil || !strings.Contains(err.Error(), "page") {
+		t.Fatalf("expected missing page error for PDF region, got %v", err)
+	}
+	pdfPxUnits, _ := json.Marshal(map[string]any{"path": "blueprint.pdf", "page": 2, "region": map[string]any{"x1": 0, "y1": 0, "x2": 100, "y2": 100, "units": "px"}})
+	if _, err := rt.Execute(context.Background(), pdfPxUnits, nil); err == nil || !strings.Contains(err.Error(), "norm") {
+		t.Fatalf("expected norm-only error for PDF px region, got %v", err)
+	}
+
+	// 5. PDF page + region render emits pdf_page/pdf_pages/pdf_dpi (NEVER page!), crop_region, blob_sha256, pure SourcePath.
+	pdfZoomArgs, _ := json.Marshal(map[string]any{
+		"path":   "blueprint.pdf",
+		"page":   3,
+		"region": map[string]any{"x1": 0.1, "y1": 0.2, "x2": 0.6, "y2": 0.8},
+	})
+	pdfRes, err := rt.Execute(context.Background(), pdfZoomArgs, nil)
+	if err != nil {
+		t.Fatalf("PDF page zoom read failed: %v", err)
+	}
+	if gotPDFPage != 3 || gotPDFRegion == nil {
+		t.Fatalf("PDFRenderPage got page=%d region=%v", gotPDFPage, gotPDFRegion)
+	}
+	pdfAttrs := map[string]string{}
+	for _, a := range pdfRes.Attrs {
+		pdfAttrs[a.Key] = a.Value
+	}
+	if _, hasTextPageAttr := pdfAttrs["page"]; hasTextPageAttr {
+		t.Fatalf("PDF image render must NEVER set attr 'page' (collides with text pagination!): %+v", pdfAttrs)
+	}
+	if pdfAttrs["pdf_page"] != "3" || pdfAttrs["pdf_pages"] != "5" || pdfAttrs["pdf_dpi"] != "300" || pdfAttrs["crop_region"] != "0.100,0.200,0.600,0.800" {
+		t.Fatalf("unexpected PDF attrs: %+v", pdfAttrs)
+	}
+	pdfDet := pdfRes.Details.(map[string]any)
+	if pdfDet["pdf_page"] != 3 || pdfDet["pdf_pages"] != 5 || pdfDet["pdf_dpi"] != 300 {
+		t.Fatalf("unexpected PDF details: %+v", pdfDet)
+	}
+	if blob, _ := pdfDet["blob_sha256"].(string); len(blob) != 64 {
+		t.Fatalf("expected 64-char blob_sha256 on PDF render, got %q", blob)
+	}
+	pdfIB := pdfRes.Content[1].(provider.ImageBlock)
+	if pdfIB.SourcePath != "blueprint.pdf" {
+		t.Fatalf("expected pure PDF SourcePath, got %q", pdfIB.SourcePath)
+	}
+}

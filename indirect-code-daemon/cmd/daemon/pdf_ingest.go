@@ -77,6 +77,7 @@ type pdfRenderedPage struct {
 type pdfDocBackend interface {
 	PageCount() int
 	RenderPagePNG(ctx context.Context, pageIdx int, maxDim int) (pdfRenderedPage, error)
+	RenderPageRegionPNG(ctx context.Context, pageIdx int, region *pdf.PageRegion, maxDim int, maxDPI float64) (*pdf.RenderedPageRegion, error)
 	ExtractPageImages(ctx context.Context, pageIdx int, minDim int) ([]pdfExtractedImage, error)
 	ExtractPageText(ctx context.Context, pageIdx int) (string, error)
 	Close(ctx context.Context) error
@@ -105,6 +106,10 @@ func (d *wazeroPDFDoc) RenderPagePNG(ctx context.Context, pageIdx int, maxDim in
 		Height:    rp.Height,
 		PNG:       rp.PNG,
 	}, nil
+}
+
+func (d *wazeroPDFDoc) RenderPageRegionPNG(ctx context.Context, pageIdx int, region *pdf.PageRegion, maxDim int, maxDPI float64) (*pdf.RenderedPageRegion, error) {
+	return d.doc.RenderPageRegionPNG(ctx, pageIdx, region, maxDim, maxDPI)
 }
 
 func (d *wazeroPDFDoc) ExtractPageImages(ctx context.Context, pageIdx int, minDim int) ([]pdfExtractedImage, error) {
@@ -477,6 +482,83 @@ func (s *pdfIngestService) markVisionUnsupported(modelID string) {
 	s.mu.Lock()
 	s.unsupportedMod[modelID] = s.now().Add(s.effectiveUnsupportedTTL())
 	s.mu.Unlock()
+}
+
+// RenderPage renders a 1-based page (or normalized 0.0..1.0 region on that page)
+// of the PDF at absPath directly from PDF vector primitives at high DPI.
+func (s *pdfIngestService) RenderPage(ctx context.Context, absPath string, page int, region *tools.ImageRegion) (*tools.PDFPageRenderResult, error) {
+	if s == nil || s.engine == nil {
+		return nil, errors.New("pdf engine unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if page < 1 {
+		return nil, fmt.Errorf("page must be a 1-based positive integer (got %d)", page)
+	}
+	var pdfRegion *pdf.PageRegion
+	if region != nil {
+		x1, y1, x2, y2, err := tools.ValidateNormalizedRegion(region)
+		if err != nil {
+			return nil, err
+		}
+		pdfRegion = &pdf.PageRegion{X1: x1, Y1: y1, X2: x2, Y2: y2}
+	}
+
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%s is a directory", filepath.Base(absPath))
+	}
+	if info.Size() > tools.MaxPDFIngestBytes {
+		return nil, fmt.Errorf("%s is %.1f MiB (exceeds 250 MiB PDF limit)", filepath.Base(absPath), float64(info.Size())/(1024*1024))
+	}
+
+	f, err := os.Open(absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, tools.MaxPDFIngestBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > tools.MaxPDFIngestBytes {
+		return nil, fmt.Errorf("%s exceeds 250 MiB PDF limit", filepath.Base(absPath))
+	}
+	headLen := min(len(data), 1024)
+	if !bytes.Contains(data[:headLen], []byte("%PDF-")) {
+		return nil, fmt.Errorf("%s does not contain a valid %%PDF- header", filepath.Base(absPath))
+	}
+
+	doc, err := s.engine.Open(ctx, data, "")
+	if err != nil {
+		return nil, err
+	}
+	defer doc.Close(context.Background())
+
+	pageCount := doc.PageCount()
+	if page > pageCount {
+		return nil, fmt.Errorf("page %d out of range (%s has %d pages)", page, filepath.Base(absPath), pageCount)
+	}
+
+	rendered, err := doc.RenderPageRegionPNG(ctx, page-1, pdfRegion, pdfRenderMaxDim, 600.0)
+	if err != nil {
+		return nil, fmt.Errorf("render %s page %d: %w", filepath.Base(absPath), page, err)
+	}
+	return &tools.PDFPageRenderResult{
+		PNG:        rendered.PNG,
+		Width:      rendered.Width,
+		Height:     rendered.Height,
+		FullWidth:  rendered.FullWidth,
+		FullHeight: rendered.FullHeight,
+		DPI:        rendered.DPI,
+		PageCount:  rendered.PageCount,
+		PageNumber: rendered.PageNumber,
+	}, nil
 }
 
 // Ingest ensures absPath is extracted and verified in <rootDir>/pdf_cache/<sha256>
@@ -1565,7 +1647,7 @@ func (s *pdfIngestService) finalizeStageFiles(
 	if warning != "" {
 		fmt.Fprintf(&idx, "\n> **Warning:** %s\n", warning)
 	}
-	idx.WriteString("\n> **How to use this cache:** Read the Markdown files below first — they already contain full text, tables, and rich descriptions of all charts, diagrams, 3D renders, and images. ONLY inspect PNG files in `images/` or `pages/` if the user specifically asked to inspect an image or if you genuinely need fine visual detail beyond the Markdown description.\n")
+	idx.WriteString("\n> **How to use this cache:** Read the Markdown files below first — they already contain full text, tables, and rich descriptions of all charts, diagrams, 3D renders, and images. ONLY inspect PNG files in `images/` or `pages/` if the user specifically asked to inspect an image or if you genuinely need fine visual detail beyond the Markdown description. For crisp high-DPI vector zoom on fine text, tables, charts, or diagrams, call `read({ path: \"<file.pdf>\", page: N, region: { x1, y1, x2, y2 } })`.\n")
 
 	idx.WriteString("\n## Markdown Files & Table of Contents\n\n")
 	for _, te := range tocEntries {

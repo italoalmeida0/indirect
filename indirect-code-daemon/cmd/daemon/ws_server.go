@@ -57,6 +57,8 @@ type wsServer struct {
 	mcpOpSem chan struct{}
 	// swarmShotSem bounds concurrent off-lane get_swarm_screenshot reads.
 	swarmShotSem chan struct{}
+	// sessionImgSem bounds concurrent get_session_image reads.
+	sessionImgSem chan struct{}
 	// resyncFlush single-flights the V2-002 gap-recovery flusher.
 	resyncFlush atomic.Bool
 	// lanes dispatch per-session command lanes + the host lane (V2-006).
@@ -110,8 +112,9 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 		searchSem:    make(chan struct{}, 4),
 		installSem:   make(chan struct{}, pluginInstallMaxConcurrent),
 		skillValSem:  make(chan struct{}, skillValidateMaxConcurrent),
-		mcpOpSem:     make(chan struct{}, 8),
-		swarmShotSem: make(chan struct{}, 4),
+		mcpOpSem:      make(chan struct{}, 8),
+		swarmShotSem:  make(chan struct{}, 4),
+		sessionImgSem: make(chan struct{}, 4),
 	}
 	if sessions != nil && sessions.onPurge == nil {
 		sessions.onPurge = s.deleteLane
@@ -1372,11 +1375,21 @@ func (s *wsServer) handleRaw(raw []byte) {
 
 	case "get_attachment":
 		var req struct {
+			RequestID    string `json:"requestId"`
 			SessionID    string `json:"sessionId"`
 			AttachmentID string `json:"attachmentId"`
 		}
 		_ = json.Unmarshal(raw, &req)
-		s.onGetAttachment(req.SessionID, req.AttachmentID)
+		s.onGetAttachment(req.RequestID, req.SessionID, req.AttachmentID)
+
+	case "get_session_image":
+		var req struct {
+			RequestID string `json:"requestId"`
+			SessionID string `json:"sessionId"`
+			Path      string `json:"path"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		s.onGetSessionImage(req.RequestID, req.SessionID, req.Path)
 
 	case "get_widget":
 		var req struct {
@@ -2295,9 +2308,23 @@ func (s *wsServer) onUploadAttachment(requestID, sessionID, name, mime, data, te
 	}
 }
 
-func (s *wsServer) onGetAttachment(sessionID, attachmentID string) {
+func (s *wsServer) onGetAttachment(requestID, sessionID, attachmentID string) {
+	emitErr := func(errMsg string) {
+		ev := map[string]any{
+			"type":         "attachment_data",
+			"hostId":       s.host(),
+			"sessionId":    sessionID,
+			"attachmentId": attachmentID,
+			"error":        errMsg,
+		}
+		if requestID != "" {
+			ev["requestId"] = requestID
+		}
+		s.emit(ev)
+	}
 	rec := s.readRecord(sessionID)
 	if rec == nil {
+		emitErr("session not found")
 		return
 	}
 	for _, a := range rec.Attachments {
@@ -2320,9 +2347,14 @@ func (s *wsServer) onGetAttachment(sessionID, attachmentID string) {
 				payload["text"] = string(chars)
 			}
 		}
-		s.emit(map[string]any{"type": "attachment_data", "hostId": s.host(), "sessionId": sessionID, "attachment": payload})
+		ev := map[string]any{"type": "attachment_data", "hostId": s.host(), "sessionId": sessionID, "attachment": payload}
+		if requestID != "" {
+			ev["requestId"] = requestID
+		}
+		s.emit(ev)
 		return
 	}
+	emitErr("attachment not found")
 }
 
 func (s *wsServer) onSearchFiles(requestID, sessionID, projectID, query string) {

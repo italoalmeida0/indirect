@@ -19,6 +19,7 @@ import (
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/pdf"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/sessionstore"
 	"indirect/indirect-code-daemon/packages/skills"
@@ -80,11 +81,12 @@ func (e *fakePDFEngine) openCount() int {
 }
 
 type fakePDFDoc struct {
-	pageCount int
-	pagePNG   func(pageIdx int) pdfRenderedPage
-	pageImgs  func(pageIdx int) []pdfExtractedImage
-	pageText  func(pageIdx int) string
-	closed    atomic.Bool
+	pageCount  int
+	pagePNG    func(pageIdx int) pdfRenderedPage
+	pageRegion func(pageIdx int, region *pdf.PageRegion, maxDim int, maxDPI float64) (*pdf.RenderedPageRegion, error)
+	pageImgs   func(pageIdx int) []pdfExtractedImage
+	pageText   func(pageIdx int) string
+	closed     atomic.Bool
 }
 
 func (d *fakePDFDoc) PageCount() int { return d.pageCount }
@@ -94,6 +96,27 @@ func (d *fakePDFDoc) RenderPagePNG(ctx context.Context, pageIdx int, _ int) (pdf
 		return pdfRenderedPage{}, err
 	}
 	return d.pagePNG(pageIdx), nil
+}
+
+func (d *fakePDFDoc) RenderPageRegionPNG(ctx context.Context, pageIdx int, region *pdf.PageRegion, maxDim int, maxDPI float64) (*pdf.RenderedPageRegion, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if d.pageRegion != nil {
+		return d.pageRegion(pageIdx, region, maxDim, maxDPI)
+	}
+	rp := d.pagePNG(pageIdx)
+	return &pdf.RenderedPageRegion{
+		PNG:        rp.PNG,
+		Width:      rp.Width,
+		Height:     rp.Height,
+		FullWidth:  rp.Width,
+		FullHeight: rp.Height,
+		DPI:        150.0,
+		PageCount:  d.pageCount,
+		PageNumber: pageIdx + 1,
+		Region:     region,
+	}, nil
 }
 
 func (d *fakePDFDoc) ExtractPageImages(ctx context.Context, pageIdx int, _ int) ([]pdfExtractedImage, error) {

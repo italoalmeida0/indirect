@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -859,5 +860,128 @@ func TestLocalPortugueseBriefingPDF(t *testing.T) {
 	}
 	if accentHits < 3 {
 		t.Fatalf("expected Portuguese accented characters in briefing text, only matched %d distinct accents", accentHits)
+	}
+}
+
+// buildQuadrantVectorTestPDF creates a 1-page 600x800 pt PDF with distinct vector
+// colored rectangles in each quadrant (PDF user space has bottom-left origin):
+//   - Top-left screen quadrant    (x: 20..280, y: 420..780): pure Red  (1 0 0 rg)
+//   - Bottom-right screen quadrant (x: 320..580, y: 20..380): pure Blue (0 0 1 rg)
+func buildQuadrantVectorTestPDF() []byte {
+	var b pdfBuilder
+	catalogObj := b.addObject("<< /Type /Catalog /Pages 2 0 R >>")
+	_ = b.addObject("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	_ = b.addObject("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R >>")
+	stream := "1 0 0 rg 20 420 260 360 re f\n0 0 1 rg 320 20 260 360 re f\n"
+	_ = b.addObject(fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
+	return b.build(catalogObj, 0, nil)
+}
+
+func TestRenderPageRegionPNG(t *testing.T) {
+	ctx := context.Background()
+	eng, err := NewEngine(EngineOptions{
+		CacheDir:      t.TempDir(),
+		MaxConcurrent: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close(ctx)
+
+	doc, err := eng.Open(ctx, buildQuadrantVectorTestPDF(), "")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer doc.Close(ctx)
+
+	// 1. Full-page render (region == nil) matches RenderPagePNG dimensions & valid PNG.
+	fullRef, err := doc.RenderPagePNG(ctx, 0, 1568)
+	if err != nil {
+		t.Fatalf("RenderPagePNG: %v", err)
+	}
+	full, err := doc.RenderPageRegionPNG(ctx, 0, nil, 0, 0)
+	if err != nil {
+		t.Fatalf("RenderPageRegionPNG(nil): %v", err)
+	}
+	if full.Width != fullRef.Width || full.Height != fullRef.Height {
+		t.Fatalf("full region dims %dx%d != RenderPagePNG %dx%d", full.Width, full.Height, fullRef.Width, fullRef.Height)
+	}
+	if full.PageCount != 1 || full.PageNumber != 1 || full.Region != nil {
+		t.Fatalf("unexpected full metadata: count=%d num=%d region=%v", full.PageCount, full.PageNumber, full.Region)
+	}
+	if full.DPI <= 0 {
+		t.Fatalf("expected positive full DPI, got %v", full.DPI)
+	}
+	fullImg := assertValidPNG(t, full.PNG)
+	if fullImg.Bounds().Dx() != full.Width || fullImg.Bounds().Dy() != full.Height {
+		t.Fatalf("decoded full PNG %v != metadata %dx%d", fullImg.Bounds(), full.Width, full.Height)
+	}
+
+	// 2. Cropped region (0.1..0.5, 0.1..0.5) renders at higher DPI than full-page and within <=1568px.
+	topLeftReg := &PageRegion{X1: 0.1, Y1: 0.1, X2: 0.5, Y2: 0.5}
+	tl, err := doc.RenderPageRegionPNG(ctx, 0, topLeftReg, 0, 0)
+	if err != nil {
+		t.Fatalf("RenderPageRegionPNG(top-left): %v", err)
+	}
+	if tl.DPI <= full.DPI {
+		t.Fatalf("expected cropped DPI (%v) > full-page DPI (%v)", tl.DPI, full.DPI)
+	}
+	if tl.Width <= 0 || tl.Height <= 0 || tl.Width > 1568 || tl.Height > 1568 {
+		t.Fatalf("top-left dimensions out of bounds: %dx%d", tl.Width, tl.Height)
+	}
+	if tl.FullWidth <= tl.Width || tl.FullHeight <= tl.Height {
+		t.Fatalf("expected virtual full dims (%dx%d) > crop dims (%dx%d)", tl.FullWidth, tl.FullHeight, tl.Width, tl.Height)
+	}
+	tlImg := assertValidPNG(t, tl.PNG)
+	// Center of (0.1..0.5, 0.1..0.5) is (0.3, 0.3) -> inside Red top-left rectangle!
+	r, g, b, _ := tlImg.At(tlImg.Bounds().Dx()/2, tlImg.Bounds().Dy()/2).RGBA()
+	if !(r>>8 > 220 && g>>8 < 30 && b>>8 < 30) {
+		t.Fatalf("expected pure red inside top-left region crop, got RGB(%d,%d,%d)", r>>8, g>>8, b>>8)
+	}
+
+	// 3. Bottom-right region (0.55..0.95, 0.55..0.95) captures pure Blue rectangle (distinct from top-left!).
+	brReg := &PageRegion{X1: 0.55, Y1: 0.55, X2: 0.95, Y2: 0.95}
+	br, err := doc.RenderPageRegionPNG(ctx, 0, brReg, 0, 0)
+	if err != nil {
+		t.Fatalf("RenderPageRegionPNG(bottom-right): %v", err)
+	}
+	brImg := assertValidPNG(t, br.PNG)
+	r, g, b, _ = brImg.At(brImg.Bounds().Dx()/2, brImg.Bounds().Dy()/2).RGBA()
+	if !(b>>8 > 220 && r>>8 < 30 && g>>8 < 30) {
+		t.Fatalf("expected pure blue inside bottom-right region crop, got RGB(%d,%d,%d)", r>>8, g>>8, b>>8)
+	}
+	if bytes.Equal(tl.PNG, br.PNG) {
+		t.Fatalf("expected top-left and bottom-right renders to differ")
+	}
+
+	// 4. Tiny region caps at maxDPI (600.0).
+	tiny, err := doc.RenderPageRegionPNG(ctx, 0, &PageRegion{X1: 0.2, Y1: 0.2, X2: 0.25, Y2: 0.25}, 1568, 600.0)
+	if err != nil {
+		t.Fatalf("RenderPageRegionPNG(tiny): %v", err)
+	}
+	if math.Abs(tiny.DPI-600.0) > 0.01 {
+		t.Fatalf("expected tiny region DPI capped at 600.0, got %v", tiny.DPI)
+	}
+	assertValidPNG(t, tiny.PNG)
+
+	// 5. Out-of-bounds page & invalid regions return clean errors.
+	if _, err := doc.RenderPageRegionPNG(ctx, -1, nil, 0, 0); err == nil {
+		t.Fatalf("expected error for negative page index")
+	}
+	if _, err := doc.RenderPageRegionPNG(ctx, 1, nil, 0, 0); err == nil {
+		t.Fatalf("expected error for out-of-range page index")
+	}
+	badRegions := []*PageRegion{
+		{X1: 0.6, Y1: 0.1, X2: 0.4, Y2: 0.5},
+		{X1: 0.1, Y1: 0.5, X2: 0.5, Y2: 0.5},
+		{X1: -0.1, Y1: 0.0, X2: 0.5, Y2: 0.5},
+		{X1: 0.0, Y1: 0.0, X2: 1.1, Y2: 0.5},
+		{X1: math.NaN(), Y1: 0.0, X2: 0.5, Y2: 0.5},
+		{X1: 0.0, Y1: 0.0, X2: math.Inf(1), Y2: 0.5},
+	}
+	for i, bad := range badRegions {
+		if _, err := doc.RenderPageRegionPNG(ctx, 0, bad, 0, 0); err == nil {
+			t.Fatalf("case %d: expected error for invalid region %+v", i, bad)
+		}
 	}
 }

@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,6 +54,22 @@ type PDFIngestResult struct {
 // returns its structured index.
 type PDFIngestFunc func(ctx context.Context, absPath string, progress func(string)) (PDFIngestResult, error)
 
+// PDFPageRenderResult holds a high-DPI rasterized PDF page or normalized crop region.
+type PDFPageRenderResult struct {
+	PNG        []byte
+	Width      int
+	Height     int
+	FullWidth  int
+	FullHeight int
+	DPI        float64
+	PageCount  int
+	PageNumber int // 1-based page number
+}
+
+// PDFRenderPageFunc renders a 1-based PDF page (or normalized 0..1 region on
+// that page) directly from the vector PDF at high DPI.
+type PDFRenderPageFunc func(ctx context.Context, absPath string, page int, region *ImageRegion) (*PDFPageRenderResult, error)
+
 type ReadTool struct {
 	CWD     string
 	Sandbox *Sandbox
@@ -63,6 +81,9 @@ type ReadTool struct {
 	// bytes) into a content-addressed read-only cache of Markdown, extracted
 	// images, and rendered page PNGs instead of browser conversion.
 	PDFIngest PDFIngestFunc
+	// PDFRenderPage, when set, renders a single 1-based PDF page or normalized
+	// region directly at high vector DPI (up to 600 DPI).
+	PDFRenderPage PDFRenderPageFunc
 	// Convert, when set, asks a connected browser to convert files the tool
 	// cannot parse natively (PDF, docx, odt, epub, rtf, rst, ipynb) using the
 	// same pipeline as attachments. Nil means no browser assist: binary
@@ -71,20 +92,23 @@ type ReadTool struct {
 }
 
 type readArgs struct {
-	Path   string `json:"path"`
-	Offset int    `json:"offset,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Path   string       `json:"path"`
+	Offset int          `json:"offset,omitempty"`
+	Limit  int          `json:"limit,omitempty"`
+	Page   int          `json:"page,omitempty"`
+	Region *ImageRegion `json:"region,omitempty"`
 }
 
-const readSchema = `{"type":"object","properties":{"path":{"type":"string","description":"Path to the file to read (relative or absolute)"},"offset":{"type":"integer","description":"Line number to start reading from (1-indexed)"},"limit":{"type":"integer","description":"Maximum number of lines to read"}},"required":["path"]}`
+const readSchema = `{"type":"object","properties":{"path":{"type":"string","description":"Path to the file to read (relative or absolute)"},"offset":{"type":"integer","description":"Line number to start reading from (1-indexed, text files only)"},"limit":{"type":"integer","description":"Maximum number of lines to read (text files only)"},"page":{"type":"integer","minimum":1,"description":"1-based page number to render as a crisp image (PDF files only). Combine with region for high-DPI vector zoom."},"region":{"type":"object","description":"Optional crop/zoom region for images (full-resolution crop before resize) or PDF pages (high-DPI vector render).","properties":{"x1":{"type":"number","description":"Left coordinate (0.0..1.0 in norm units, or pixels when units='px')"},"y1":{"type":"number","description":"Top coordinate (0.0..1.0 in norm units, or pixels when units='px')"},"x2":{"type":"number","description":"Right coordinate (must be > x1)"},"y2":{"type":"number","description":"Bottom coordinate (must be > y1)"},"units":{"type":"string","enum":["norm","px"],"description":"Coordinate units: 'norm' (default, 0.0..1.0) or 'px' (images only)"}},"required":["x1","y1","x2","y2"]}},"required":["path"]}`
 
 func (t *ReadTool) Name() string { return "read" }
 func (t *ReadTool) Description() string {
+	const regionZoomHint = " Pass `region` ({x1,y1,x2,y2, units?:'norm'|'px'}) on an image to crop full-resolution pixels before resizing and zoom into fine text or visual details."
 	const batchVisionHint = " For comparing or analyzing many images or frames at once (e.g. 10-64 video frames, generated variants, or multi-screen QA), prefer inspect_images (runs in a fresh isolated context without bloating your main conversation) or compose a labeled contact-sheet/montage grid combining multiple frames into a single comparison image so you can inspect them side-by-side in one read."
-	if t.PDFIngest != nil {
-		return "Read the contents of a file. Supports text files, images (jpg, png, gif, webp, bmp), and PDFs (natively extracted into a read-only cache of Markdown files, extracted images, and rendered page PNGs). Images are sent as attachments." + batchVisionHint + " docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
+	if t.PDFIngest != nil || t.PDFRenderPage != nil {
+		return "Read the contents of a file. Supports text files, images (jpg, png, gif, webp, bmp), and PDFs (natively extracted into a read-only cache of Markdown files, extracted images, and rendered page PNGs). Images are sent as attachments." + regionZoomHint + " On PDFs, pass `page` (1-based) and optional normalized `region` (0.0..1.0) to render crisp high-DPI vector zooms of tables, small text, charts, or diagrams." + batchVisionHint + " docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
 	}
-	return "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments." + batchVisionHint + " PDF, docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
+	return "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments." + regionZoomHint + batchVisionHint + " PDF, docx, odt, epub, rtf, rst and ipynb are converted to text when a browser is connected, otherwise refused as binary. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
 }
 func (t *ReadTool) Schema() json.RawMessage { return json.RawMessage(readSchema) }
 
@@ -95,6 +119,9 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	}
 	if a.Path == "" {
 		return core.ToolResult{}, fmt.Errorf("path is required")
+	}
+	if a.Page < 0 {
+		return core.ToolResult{}, fmt.Errorf("page must be a 1-based positive integer")
 	}
 	path := resolvePath(t.CWD, a.Path)
 	if err := t.Sandbox.CheckReadPath(path); err != nil {
@@ -114,6 +141,14 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	// files deliberately bypass the text input cap because they are resized
 	// before being put in the provider request, subject to the 50MB pre-read cap.
 	if mime := detectImageMIME(path); mime != "" {
+		if a.Page > 0 {
+			return core.ToolResult{}, fmt.Errorf("page is only supported for PDF files")
+		}
+		if a.Region != nil {
+			if _, _, _, _, _, err := ValidateImageRegionSyntax(a.Region); err != nil {
+				return core.ToolResult{}, err
+			}
+		}
 		if info.Size() > MaxRawImageFileBytes {
 			return core.ToolResult{}, fmt.Errorf("%s is %.1f MB (exceeds 50 MB image limit)", shown, float64(info.Size())/(1024*1024))
 		}
@@ -124,11 +159,28 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 		if sniffed := sniffImageMIME(data); sniffed != "" {
 			mime = sniffed
 		}
-		norm, normErr := NormalizeImage(data, mime)
-		if normErr != nil {
-			return core.ToolResult{Content: []provider.Content{
-				provider.TextBlock{Text: fmt.Sprintf("Read image file [%s]\n%s", mime, normErr)},
-			}, Attrs: []core.Attr{{Key: "media", Value: mime}}}, nil
+		var norm NormalizedImage
+		var cropRect *CropRect
+		var normErr error
+		if a.Region != nil {
+			var normPtr *NormalizedImage
+			normPtr, cropRect, normErr = CropAndNormalizeImage(data, mime, a.Region)
+			if normErr != nil {
+				if errors.Is(normErr, ErrInvalidImageRegion) {
+					return core.ToolResult{}, normErr
+				}
+				return core.ToolResult{Content: []provider.Content{
+					provider.TextBlock{Text: fmt.Sprintf("Read image file [%s]\n%s", mime, normErr)},
+				}, Attrs: []core.Attr{{Key: "media", Value: mime}}}, nil
+			}
+			norm = *normPtr
+		} else {
+			norm, normErr = NormalizeImage(data, mime)
+			if normErr != nil {
+				return core.ToolResult{Content: []provider.Content{
+					provider.TextBlock{Text: fmt.Sprintf("Read image file [%s]\n%s", mime, normErr)},
+				}, Attrs: []core.Attr{{Key: "media", Value: mime}}}, nil
+			}
 		}
 		text := fmt.Sprintf("Read image file [%s]", norm.MimeType)
 		if len(norm.Hints) > 0 {
@@ -159,13 +211,35 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			"bytes":            len(norm.RawBytes),
 			"orig_bytes":       norm.OrigBytes,
 			"path":             shown,
+			"blob_sha256":      norm.SHA256,
 			"preview_data_url": norm.PreviewDataURL,
+		}
+		if cropRect != nil {
+			attrs = append(attrs,
+				core.Attr{Key: "crop_region", Value: fmt.Sprintf("%.3f,%.3f,%.3f,%.3f", cropRect.NormX1, cropRect.NormY1, cropRect.NormX2, cropRect.NormY2)},
+				core.Attr{Key: "crop_px", Value: fmt.Sprintf("%d,%d,%d,%d", cropRect.X1, cropRect.Y1, cropRect.X2, cropRect.Y2)},
+			)
+			details["crop_region"] = map[string]float64{
+				"x1": cropRect.NormX1,
+				"y1": cropRect.NormY1,
+				"x2": cropRect.NormX2,
+				"y2": cropRect.NormY2,
+			}
+			details["crop_rect"] = map[string]int{
+				"x1":     cropRect.X1,
+				"y1":     cropRect.Y1,
+				"x2":     cropRect.X2,
+				"y2":     cropRect.Y2,
+				"width":  cropRect.Width,
+				"height": cropRect.Height,
+			}
 		}
 		return core.ToolResult{
 			Content: []provider.Content{
 				provider.TextBlock{Text: text},
 				provider.ImageBlock{
 					MimeType:   norm.MimeType,
+					MediaType:  norm.MimeType,
 					Data:       norm.RawBytes,
 					SourcePath: shown,
 					SHA256:     norm.SHA256,
@@ -180,18 +254,125 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 		}, nil
 	}
 
-	// Native PDF ingestion detects PDFs by magic bytes (%PDF- within first 1024
+	// Native PDF handling detects PDFs by magic bytes (%PDF- within first 1024
 	// bytes per PDF §7.5.2), bypassing the 100 MB text buffer cap and the 4 MB
 	// browser-conversion cap. PDFs are never change-tracked.
-	if t.PDFIngest != nil && isPDFMagic(path) {
-		if info.Size() > MaxPDFIngestBytes {
-			return core.ToolResult{}, fmt.Errorf("%s is %.1f MiB (exceeds 250 MiB PDF limit)", shown, float64(info.Size())/(1024*1024))
+	if isPDFMagic(path) {
+		if a.Page == 0 && a.Region != nil {
+			return core.ToolResult{}, fmt.Errorf("region on a PDF file requires a 1-based page number")
 		}
-		res, err := t.PDFIngest(ctx, path, progress)
-		if err != nil {
-			return core.ToolResult{}, err
+		if a.Page >= 1 {
+			if t.PDFRenderPage == nil {
+				return core.ToolResult{}, fmt.Errorf("PDF page rendering is unavailable")
+			}
+			var regX1, regY1, regX2, regY2 float64
+			if a.Region != nil {
+				var regErr error
+				regX1, regY1, regX2, regY2, regErr = ValidateNormalizedRegion(a.Region)
+				if regErr != nil {
+					return core.ToolResult{}, regErr
+				}
+			}
+			if info.Size() > MaxPDFIngestBytes {
+				return core.ToolResult{}, fmt.Errorf("%s is %.1f MiB (exceeds 250 MiB PDF limit)", shown, float64(info.Size())/(1024*1024))
+			}
+			rendered, rerr := t.PDFRenderPage(ctx, path, a.Page, a.Region)
+			if rerr != nil {
+				return core.ToolResult{}, rerr
+			}
+			norm, normErr := NormalizeImage(rendered.PNG, "image/png")
+			if normErr != nil {
+				return core.ToolResult{}, fmt.Errorf("normalize rendered PDF page %d: %w", a.Page, normErr)
+			}
+			dpiRounded := int(math.Round(rendered.DPI))
+			var pdfHint string
+			if a.Region != nil {
+				pdfHint = fmt.Sprintf("[PDF page %d/%d region (%.2f,%.2f)-(%.2f,%.2f) rendered at %d DPI (%dx%d; virtual full page %dx%d).]",
+					rendered.PageNumber, rendered.PageCount, regX1, regY1, regX2, regY2, dpiRounded, norm.Width, norm.Height, rendered.FullWidth, rendered.FullHeight)
+			} else {
+				pdfHint = fmt.Sprintf("[PDF page %d/%d rendered at %d DPI (%dx%d).]",
+					rendered.PageNumber, rendered.PageCount, dpiRounded, norm.Width, norm.Height)
+			}
+			text := fmt.Sprintf("Read image file [%s]\n%s", norm.MimeType, pdfHint)
+			shaPrefix := norm.SHA256
+			if len(shaPrefix) > 16 {
+				shaPrefix = shaPrefix[:16]
+			}
+			attrs := []core.Attr{
+				{Key: "media", Value: norm.MimeType},
+				{Key: "orig_media", Value: norm.OrigMime},
+				{Key: "width", Value: strconv.Itoa(norm.Width)},
+				{Key: "height", Value: strconv.Itoa(norm.Height)},
+				{Key: "orig_width", Value: strconv.Itoa(norm.OrigWidth)},
+				{Key: "orig_height", Value: strconv.Itoa(norm.OrigHeight)},
+				{Key: "bytes", Value: strconv.Itoa(len(norm.RawBytes))},
+				{Key: "orig_bytes", Value: strconv.Itoa(norm.OrigBytes)},
+				{Key: "sha256", Value: shaPrefix},
+				{Key: "pdf_page", Value: strconv.Itoa(rendered.PageNumber)},
+				{Key: "pdf_pages", Value: strconv.Itoa(rendered.PageCount)},
+				{Key: "pdf_dpi", Value: strconv.Itoa(dpiRounded)},
+			}
+			details := map[string]any{
+				"media":            norm.MimeType,
+				"orig_media":       norm.OrigMime,
+				"width":            norm.Width,
+				"height":           norm.Height,
+				"orig_width":       norm.OrigWidth,
+				"orig_height":      norm.OrigHeight,
+				"bytes":            len(norm.RawBytes),
+				"orig_bytes":       norm.OrigBytes,
+				"path":             shown,
+				"blob_sha256":      norm.SHA256,
+				"preview_data_url": norm.PreviewDataURL,
+				"pdf_page":         rendered.PageNumber,
+				"pdf_pages":        rendered.PageCount,
+				"pdf_dpi":          dpiRounded,
+			}
+			if a.Region != nil {
+				attrs = append(attrs, core.Attr{
+					Key:   "crop_region",
+					Value: fmt.Sprintf("%.3f,%.3f,%.3f,%.3f", regX1, regY1, regX2, regY2),
+				})
+				details["crop_region"] = map[string]float64{
+					"x1": regX1,
+					"y1": regY1,
+					"x2": regX2,
+					"y2": regY2,
+				}
+			}
+			return core.ToolResult{
+				Content: []provider.Content{
+					provider.TextBlock{Text: text},
+					provider.ImageBlock{
+						MimeType:   norm.MimeType,
+						MediaType:  norm.MimeType,
+						Data:       norm.RawBytes,
+						SourcePath: shown,
+						SHA256:     norm.SHA256,
+						Width:      norm.Width,
+						Height:     norm.Height,
+						OrigWidth:  norm.OrigWidth,
+						OrigHeight: norm.OrigHeight,
+					},
+				},
+				Attrs:   attrs,
+				Details: details,
+			}, nil
 		}
-		return formatPDFIngestToolResult(shown, res), nil
+		if t.PDFIngest != nil {
+			if info.Size() > MaxPDFIngestBytes {
+				return core.ToolResult{}, fmt.Errorf("%s is %.1f MiB (exceeds 250 MiB PDF limit)", shown, float64(info.Size())/(1024*1024))
+			}
+			res, err := t.PDFIngest(ctx, path, progress)
+			if err != nil {
+				return core.ToolResult{}, err
+			}
+			return formatPDFIngestToolResult(shown, res), nil
+		}
+	}
+
+	if a.Region != nil || a.Page > 0 {
+		return core.ToolResult{}, fmt.Errorf("region and page parameters are only supported for image and PDF files (%s)", shown)
 	}
 
 	// A media file is not currently representable by provider.Content in this
@@ -422,6 +603,12 @@ func isASCIIAlpha(b byte) bool {
 // when running on Windows. On non-Windows OSes and for all other paths (such as
 // "/etc/passwd", "/tmp/foo", "//server/share", or relative paths) it returns p
 // untouched.
+// NormalizePlatformPath converts MSYS/Git-Bash drive paths on Windows to native
+// drive paths, leaving POSIX paths and non-Windows hosts untouched.
+func NormalizePlatformPath(p string) string {
+	return normalizePlatformPath(p)
+}
+
 func normalizePlatformPath(p string) string {
 	if runtime.GOOS != "windows" {
 		return p
@@ -538,6 +725,7 @@ func formatPDFIngestToolResult(shown string, res PDFIngestResult) core.ToolResul
 		fmt.Fprintf(&sb, "Warning: %s\n", w)
 	}
 	sb.WriteString("\nRead `index.md` and the `.md` files first with `read` — they already contain full text, tables, and rich descriptions of all charts/diagrams/images. ONLY read PNG files in `images/` or `pages/` if the user specifically asked to inspect an image or if you genuinely need fine visual detail/context beyond the `.md` description.\n")
+	fmt.Fprintf(&sb, "For crisp high-DPI vector zoom on fine text, tables, charts, or diagrams, call `read({ path: %q, page: N, region: { x1, y1, x2, y2 } })` (1-based page, normalized 0.0..1.0 coordinates).\n", shown)
 
 	if len(indexFiles) > 0 {
 		sb.WriteString("\nIndex:\n")

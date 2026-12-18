@@ -478,6 +478,223 @@ func (d *wasmDocument) RenderPagePNG(ctx context.Context, pageIdx int, maxDim in
 	}, nil
 }
 
+func validatePageRegion(region *PageRegion) error {
+	if region == nil {
+		return nil
+	}
+	for _, v := range []float64{region.X1, region.Y1, region.X2, region.Y2} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Errorf("pdf: region coordinates must be finite numbers")
+		}
+	}
+	if region.X1 < 0 || region.X2 > 1 || region.Y1 < 0 || region.Y2 > 1 {
+		return fmt.Errorf("pdf: region coordinates must be within [0.0, 1.0] (got x1=%g, y1=%g, x2=%g, y2=%g)",
+			region.X1, region.Y1, region.X2, region.Y2)
+	}
+	if region.X1 >= region.X2 || region.Y1 >= region.Y2 {
+		return fmt.Errorf("pdf: region requires x1 < x2 and y1 < y2 (got x1=%g, y1=%g, x2=%g, y2=%g)",
+			region.X1, region.Y1, region.X2, region.Y2)
+	}
+	return nil
+}
+
+// RenderPageRegionPNG renders a full PDF page (when region == nil) or a
+// normalized [0.0, 1.0] cropped region directly from vector PDF primitives at
+// high DPI (up to maxDPI, default 600), allocating only the bounded output
+// bitmap (<= maxDim, default 1568px).
+func (d *wasmDocument) RenderPageRegionPNG(ctx context.Context, pageIdx int, region *PageRegion, maxDim int, maxDPI float64) (*RenderedPageRegion, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := validatePageRegion(region); err != nil {
+		return nil, err
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if err := d.checkOpenAndPage(ctx, pageIdx); err != nil {
+		return nil, err
+	}
+	if maxDim <= 0 {
+		maxDim = defaultRenderMaxDim
+	}
+	if maxDPI <= 0 || math.IsNaN(maxDPI) || math.IsInf(maxDPI, 0) {
+		maxDPI = defaultRenderMaxDPI
+	}
+
+	ptW, ptH, err := d.getPageSizePoints(ctx, pageIdx)
+	if err != nil {
+		return nil, err
+	}
+	if ptW <= 0 || ptH <= 0 || math.IsNaN(ptW) || math.IsNaN(ptH) || math.IsInf(ptW, 0) || math.IsInf(ptH, 0) {
+		return nil, fmt.Errorf("%w: invalid page dimensions %gx%g", ErrInvalidPDF, ptW, ptH)
+	}
+
+	var (
+		fullW, fullH int
+		cropX, cropY int
+		cropW, cropH int
+		dpi          float64
+	)
+
+	if region == nil {
+		baseDPI := defaultRenderDPI
+		if maxDPI < baseDPI {
+			baseDPI = maxDPI
+		}
+		cropW, cropH = computeRenderDimensions(ptW, ptH, baseDPI, maxDim)
+		fullW, fullH = cropW, cropH
+		dpi = math.Min(baseDPI, float64(maxDim)*72.0/math.Max(ptW, ptH))
+	} else {
+		regionWPt := ptW * (region.X2 - region.X1)
+		regionHPt := ptH * (region.Y2 - region.Y1)
+		maxRegionPt := math.Max(regionWPt, regionHPt)
+		if maxRegionPt <= 0 {
+			return nil, fmt.Errorf("pdf: degenerate page region")
+		}
+		fitDPI := float64(maxDim) * 72.0 / maxRegionPt
+		dpi = math.Min(maxDPI, fitDPI)
+		if dpi < minRenderDPI && fitDPI >= minRenderDPI {
+			dpi = minRenderDPI
+		}
+		if dpi <= 0 {
+			dpi = minRenderDPI
+		}
+
+		fullW = int(math.Round(ptW * dpi / 72.0))
+		fullH = int(math.Round(ptH * dpi / 72.0))
+		if fullW < 1 {
+			fullW = 1
+		}
+		if fullH < 1 {
+			fullH = 1
+		}
+		if fullW > maxVirtualFullDim || fullH > maxVirtualFullDim {
+			scale := float64(maxVirtualFullDim) / float64(max(fullW, fullH))
+			dpi *= scale
+			fullW = max(1, int(math.Round(ptW*dpi/72.0)))
+			fullH = max(1, int(math.Round(ptH*dpi/72.0)))
+			if fullW > maxVirtualFullDim {
+				fullW = maxVirtualFullDim
+			}
+			if fullH > maxVirtualFullDim {
+				fullH = maxVirtualFullDim
+			}
+		}
+
+		cropX = int(math.Floor(region.X1 * float64(fullW)))
+		cropY = int(math.Floor(region.Y1 * float64(fullH)))
+		if cropX < 0 {
+			cropX = 0
+		}
+		if cropX >= fullW {
+			cropX = fullW - 1
+		}
+		if cropY < 0 {
+			cropY = 0
+		}
+		if cropY >= fullH {
+			cropY = fullH - 1
+		}
+
+		cropW = int(math.Round((region.X2 - region.X1) * float64(fullW)))
+		cropH = int(math.Round((region.Y2 - region.Y1) * float64(fullH)))
+		if cropW < 1 {
+			cropW = 1
+		}
+		if cropH < 1 {
+			cropH = 1
+		}
+		if cropW > maxDim {
+			cropW = maxDim
+		}
+		if cropH > maxDim {
+			cropH = maxDim
+		}
+		if cropX+cropW > fullW {
+			cropW = fullW - cropX
+		}
+		if cropY+cropH > fullH {
+			cropH = fullH - cropY
+		}
+		if cropW < 1 {
+			cropW = 1
+		}
+		if cropH < 1 {
+			cropH = 1
+		}
+	}
+
+	if int64(cropW)*int64(cropH) > maxBitmapPixels {
+		return nil, fmt.Errorf("%w: rendered bitmap %dx%d exceeds safety cap", ErrInvalidPDF, cropW, cropH)
+	}
+
+	pageRes, err := d.callSafe(ctx, d.fn.loadPage, d.docHandle, uint64(pageIdx))
+	if err != nil {
+		return nil, err
+	}
+	pageHandle := pageRes[0]
+	if pageHandle == 0 {
+		return nil, fmt.Errorf("%w: failed to load page %d", ErrInvalidPDF, pageIdx)
+	}
+	defer func() {
+		_, _ = d.callSafe(context.Background(), d.fn.closePage, pageHandle)
+	}()
+
+	// Allocate ONLY the bounded (cropW x cropH) BGRA bitmap.
+	bmpRes, err := d.callSafe(ctx, d.fn.bitmapCreate, uint64(cropW), uint64(cropH), 1)
+	if err != nil {
+		return nil, err
+	}
+	bmpHandle := bmpRes[0]
+	if bmpHandle == 0 {
+		return nil, fmt.Errorf("%w: failed to allocate %dx%d bitmap", ErrInvalidPDF, cropW, cropH)
+	}
+	defer func() {
+		_, _ = d.callSafe(context.Background(), d.fn.bitmapDestroy, bmpHandle)
+	}()
+
+	if _, err := d.callSafe(ctx, d.fn.bitmapFillRect, bmpHandle, 0, 0, uint64(cropW), uint64(cropH), fpdfColorWhite); err != nil {
+		return nil, err
+	}
+	if _, err := d.callSafe(
+		ctx,
+		d.fn.renderPageBitmap,
+		bmpHandle,
+		pageHandle,
+		api.EncodeI32(int32(-cropX)),
+		api.EncodeI32(int32(-cropY)),
+		uint64(fullW),
+		uint64(fullH),
+		0,
+		fpdfRenderFlagAnnot,
+	); err != nil {
+		return nil, err
+	}
+
+	pngBytes, imgW, imgH, err := d.bitmapToPNG(ctx, bmpHandle)
+	if err != nil {
+		return nil, err
+	}
+	var regCopy *PageRegion
+	if region != nil {
+		cp := *region
+		regCopy = &cp
+	}
+	return &RenderedPageRegion{
+		PNG:        pngBytes,
+		Width:      imgW,
+		Height:     imgH,
+		FullWidth:  fullW,
+		FullHeight: fullH,
+		DPI:        dpi,
+		PageCount:  d.pageCount,
+		PageNumber: pageIdx + 1,
+		Region:     regCopy,
+	}, nil
+}
+
 func computeRenderDimensions(ptW, ptH, dpi float64, maxDim int) (int, int) {
 	scale := dpi / 72.0
 	w := math.Round(ptW * scale)

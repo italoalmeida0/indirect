@@ -2,10 +2,12 @@ package tools
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"strings"
 	"testing"
 
@@ -201,5 +203,202 @@ func TestNormalizeImageSmallPassthroughBMPConversionWebPAnd50MBCap(t *testing.T)
 	huge := make([]byte, MaxRawImageFileBytes+1)
 	if _, err := NormalizeImage(huge, "image/png"); err == nil || !strings.Contains(err.Error(), "50MB") {
 		t.Fatalf("expected 50MB cap error, got %v", err)
+	}
+}
+
+func f64Ptr(v float64) *float64 { return &v }
+
+func TestCropAndNormalizeImageFullResolutionQuadrantsAndAlpha(t *testing.T) {
+	// 4K image (3840x2160) split into 4 distinct solid quadrants:
+	//   Top-left:     Red   (220, 30, 30)
+	//   Top-right:    Green (30, 200, 40)
+	//   Bottom-left:  Blue  (30, 60, 220)
+	//   Bottom-right: Amber (230, 180, 20)
+	img := image.NewRGBA(image.Rect(0, 0, 3840, 2160))
+	for y := 0; y < 2160; y++ {
+		for x := 0; x < 3840; x++ {
+			var c color.RGBA
+			switch {
+			case x < 1920 && y < 1080:
+				c = color.RGBA{R: 220, G: 30, B: 30, A: 255}
+			case x >= 1920 && y < 1080:
+				c = color.RGBA{R: 30, G: 200, B: 40, A: 255}
+			case x < 1920 && y >= 1080:
+				c = color.RGBA{R: 30, G: 60, B: 220, A: 255}
+			default:
+				c = color.RGBA{R: 230, G: 180, B: 20, A: 255}
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
+		t.Fatalf("encode 4k quadrant png: %v", err)
+	}
+	raw := buf.Bytes()
+
+	// 1. Normalized crop of top-right quadrant (0.5..1.0, 0.0..0.5) = 1920x1080 -> resized to 1568x882!
+	norm, rect, err := CropAndNormalizeImage(raw, "image/png", &ImageRegion{
+		X1: f64Ptr(0.5), Y1: f64Ptr(0.0), X2: f64Ptr(1.0), Y2: f64Ptr(0.5),
+	})
+	if err != nil {
+		t.Fatalf("CropAndNormalizeImage norm: %v", err)
+	}
+	if rect.X1 != 1920 || rect.Y1 != 0 || rect.X2 != 3840 || rect.Y2 != 1080 || rect.Width != 1920 || rect.Height != 1080 {
+		t.Fatalf("unexpected crop rect: %+v", rect)
+	}
+	if norm.OrigWidth != 3840 || norm.OrigHeight != 2160 {
+		t.Fatalf("expected OrigWidthxOrigHeight 3840x2160, got %dx%d", norm.OrigWidth, norm.OrigHeight)
+	}
+	if norm.Width != 1568 || norm.Height != 882 {
+		t.Fatalf("expected displayed 1568x882, got %dx%d", norm.Width, norm.Height)
+	}
+	if len(norm.SHA256) != 64 || norm.PreviewDataURL == "" {
+		t.Fatalf("expected 64-char sha256 and preview, got sha=%q previewLen=%d", norm.SHA256, len(norm.PreviewDataURL))
+	}
+	if !strings.Contains(strings.Join(norm.Hints, "\n"), "Cropped region (0.50,0.00)-(1.00,0.50) = 1920x1080 px at (1920,0) of original 3840x2160; displayed at 1568x882") {
+		t.Fatalf("unexpected crop hints: %v", norm.Hints)
+	}
+	decoded, _, err := image.Decode(bytes.NewReader(norm.RawBytes))
+	if err != nil {
+		t.Fatalf("decode cropped bytes: %v", err)
+	}
+	r, g, b, _ := decoded.At(decoded.Bounds().Dx()/2, decoded.Bounds().Dy()/2).RGBA()
+	if !(g>>8 > 160 && r>>8 < 80 && b>>8 < 80) {
+		t.Fatalf("expected green top-right quadrant pixel, got RGB(%d,%d,%d)", r>>8, g>>8, b>>8)
+	}
+
+	// 2. Pixel-units crop of small sub-region inside bottom-left quadrant (blue) preserves 1:1 resolution (<1568px)!
+	pxNorm, pxRect, err := CropAndNormalizeImage(raw, "image/png", &ImageRegion{
+		X1: f64Ptr(100), Y1: f64Ptr(1200), X2: f64Ptr(900), Y2: f64Ptr(1800), Units: "px",
+	})
+	if err != nil {
+		t.Fatalf("CropAndNormalizeImage px: %v", err)
+	}
+	if pxRect.X1 != 100 || pxRect.Y1 != 1200 || pxRect.Width != 800 || pxRect.Height != 600 {
+		t.Fatalf("unexpected px crop rect: %+v", pxRect)
+	}
+	if pxNorm.Width != 800 || pxNorm.Height != 600 {
+		t.Fatalf("expected unscaled 800x600 crop, got %dx%d", pxNorm.Width, pxNorm.Height)
+	}
+	if pxNorm.SHA256 == norm.SHA256 {
+		t.Fatalf("expected distinct SHA256 for different crops")
+	}
+	pxDecoded, _, err := image.Decode(bytes.NewReader(pxNorm.RawBytes))
+	if err != nil {
+		t.Fatalf("decode px crop: %v", err)
+	}
+	r, g, b, _ = pxDecoded.At(400, 300).RGBA()
+	if !(b>>8 > 180 && r>>8 < 80 && g>>8 < 100) {
+		t.Fatalf("expected blue bottom-left quadrant pixel, got RGB(%d,%d,%d)", r>>8, g>>8, b>>8)
+	}
+
+	// 3. Alpha preservation on transparent PNG crop.
+	alphaImg := image.NewNRGBA(image.Rect(0, 0, 400, 400))
+	for y := 0; y < 400; y++ {
+		for x := 0; x < 400; x++ {
+			a := uint8(255)
+			if x >= 200 && y >= 200 {
+				a = 90
+			}
+			alphaImg.SetNRGBA(x, y, color.NRGBA{R: 40, G: 130, B: 220, A: a})
+		}
+	}
+	var alphaBuf bytes.Buffer
+	if err := png.Encode(&alphaBuf, alphaImg); err != nil {
+		t.Fatalf("encode alpha png: %v", err)
+	}
+	alphaNorm, _, err := CropAndNormalizeImage(alphaBuf.Bytes(), "image/png", &ImageRegion{
+		X1: f64Ptr(0.5), Y1: f64Ptr(0.5), X2: f64Ptr(1.0), Y2: f64Ptr(1.0),
+	})
+	if err != nil {
+		t.Fatalf("CropAndNormalizeImage alpha: %v", err)
+	}
+	if alphaNorm.MimeType != "image/png" {
+		t.Fatalf("expected compact transparent crop to preserve image/png, got %s", alphaNorm.MimeType)
+	}
+	alphaDec, err := png.Decode(bytes.NewReader(alphaNorm.RawBytes))
+	if err != nil {
+		t.Fatalf("decode alpha crop png: %v", err)
+	}
+	_, _, _, aa := alphaDec.At(100, 100).RGBA()
+	if aa>>8 != 90 {
+		t.Fatalf("expected preserved alpha=90, got %d", aa>>8)
+	}
+
+	// 4. Tiny normalized region clamps safely to >= 1x1 within bounds.
+	tinyRect, err := ResolveCropRect(&ImageRegion{
+		X1: f64Ptr(0.9999), Y1: f64Ptr(0.9999), X2: f64Ptr(1.0), Y2: f64Ptr(1.0),
+	}, 100, 100)
+	if err != nil {
+		t.Fatalf("tiny normalized region failed: %v", err)
+	}
+	if tinyRect.Width != 1 || tinyRect.Height != 1 || tinyRect.X1 != 99 || tinyRect.Y1 != 99 {
+		t.Fatalf("expected 1x1 clamped corner rect, got %+v", tinyRect)
+	}
+}
+
+func TestImageRegionValidationErrors(t *testing.T) {
+	cases := []struct {
+		name        string
+		region      *ImageRegion
+		wantSubstr  string
+	}{
+		{
+			name:       "missing y2",
+			region:     &ImageRegion{X1: f64Ptr(0), Y1: f64Ptr(0), X2: f64Ptr(0.5)},
+			wantSubstr: "y2",
+		},
+		{
+			name:       "NaN coord",
+			region:     &ImageRegion{X1: f64Ptr(math.NaN()), Y1: f64Ptr(0), X2: f64Ptr(0.5), Y2: f64Ptr(0.5)},
+			wantSubstr: "finite",
+		},
+		{
+			name:       "Inf coord",
+			region:     &ImageRegion{X1: f64Ptr(0), Y1: f64Ptr(0), X2: f64Ptr(math.Inf(1)), Y2: f64Ptr(0.5)},
+			wantSubstr: "finite",
+		},
+		{
+			name:       "unknown units",
+			region:     &ImageRegion{X1: f64Ptr(0), Y1: f64Ptr(0), X2: f64Ptr(0.5), Y2: f64Ptr(0.5), Units: "percent"},
+			wantSubstr: "unknown units",
+		},
+		{
+			name:       "inverted x",
+			region:     &ImageRegion{X1: f64Ptr(0.6), Y1: f64Ptr(0.1), X2: f64Ptr(0.4), Y2: f64Ptr(0.5)},
+			wantSubstr: "x1 < x2",
+		},
+		{
+			name:       "equal y",
+			region:     &ImageRegion{X1: f64Ptr(0.1), Y1: f64Ptr(0.5), X2: f64Ptr(0.5), Y2: f64Ptr(0.5)},
+			wantSubstr: "y1 < y2",
+		},
+		{
+			name:       "norm out of range hints px",
+			region:     &ImageRegion{X1: f64Ptr(0), Y1: f64Ptr(0), X2: f64Ptr(500), Y2: f64Ptr(300)},
+			wantSubstr: `units: "px"`,
+		},
+		{
+			name:       "px out of image bounds",
+			region:     &ImageRegion{X1: f64Ptr(0), Y1: f64Ptr(0), X2: f64Ptr(200), Y2: f64Ptr(50), Units: "px"},
+			wantSubstr: "out of bounds",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ResolveCropRect(tc.region, 100, 100)
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			if !errors.Is(err, ErrInvalidImageRegion) {
+				t.Fatalf("expected ErrInvalidImageRegion, got %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("error %q missing %q", err.Error(), tc.wantSubstr)
+			}
+		})
 	}
 }

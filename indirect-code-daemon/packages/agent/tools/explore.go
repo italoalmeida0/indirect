@@ -60,6 +60,10 @@ type ExploreTool struct {
 	// explore subagent.
 	PDFIngest PDFIngestFunc
 
+	// PDFRenderPage optionally enables high-DPI PDF page/region rendering for
+	// ReadTool inside the explore subagent.
+	PDFRenderPage PDFRenderPageFunc
+
 	// OnUsage receives incremental provider.Usage deltas from each subagent
 	// model turn so session/billing usage accounting remains exact.
 	OnUsage func(provider.Usage)
@@ -391,7 +395,7 @@ func formatExploreDuration(d time.Duration) string {
 
 func (t *ExploreTool) buildReadOnlyRegistry(roSandbox *Sandbox) core.Registry {
 	reg := core.Registry{
-		"read":    &ReadTool{CWD: t.CWD, Sandbox: roSandbox, BrainDir: t.BrainDir, PDFIngest: t.PDFIngest},
+		"read":    &ReadTool{CWD: t.CWD, Sandbox: roSandbox, BrainDir: t.BrainDir, PDFIngest: t.PDFIngest, PDFRenderPage: t.PDFRenderPage},
 		"glob":    &GlobTool{CWD: t.CWD, Sandbox: roSandbox},
 		"search":  &SearchTool{CWD: t.CWD, Sandbox: roSandbox},
 		"inspect": &InspectTool{CWD: t.CWD, Sandbox: roSandbox},

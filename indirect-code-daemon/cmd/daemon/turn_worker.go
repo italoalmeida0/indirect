@@ -428,11 +428,13 @@ func (w *turnBridge) run() error {
 		fetchBrainDir = brainDir
 	}
 	var pdfIngestFn tools.PDFIngestFunc
+	var pdfRenderFn tools.PDFRenderPageFunc
 	if w.env.pdfIngest != nil {
 		pdfIngestFn = w.ingestPDF
+		pdfRenderFn = w.env.pdfIngest.RenderPage
 	}
 	baseTools := []core.Tool{
-		&tools.ReadTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, PDFIngest: pdfIngestFn, Convert: w.requestConvert},
+		&tools.ReadTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, PDFIngest: pdfIngestFn, PDFRenderPage: pdfRenderFn, Convert: w.requestConvert},
 		&tools.WriteTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, CompactedFileAdvisory: w.compactedFileAdvisory},
 		&tools.EditTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, CompactedFileAdvisory: w.compactedFileAdvisory},
 		&tools.BashTool{CWD: w.sessionCWD, Sandbox: sb, Slow: w.slowHook(), LogDir: brainDir, BrainDir: brainDir, Starter: runnerStart},
@@ -476,6 +478,7 @@ func (w *turnBridge) run() error {
 		SessionID:            w.env.actorID,
 		SessionHistory:       sessionHistoryTool,
 		PDFIngest:            pdfIngestFn,
+		PDFRenderPage:        pdfRenderFn,
 		OnUsage:              w.onSubagentUsage,
 		BeforeSubTool:        w.checkExploreSubTool,
 	}
@@ -489,6 +492,7 @@ func (w *turnBridge) run() error {
 		Sandbox:         sb,
 		BrainDir:        brainDir,
 		SessionID:       w.env.actorID,
+		PDFRenderPage:   pdfRenderFn,
 		ResolveProvider: w.resolveInspectImagesProvider,
 		OnUsage:         w.onSubagentUsage,
 	}
@@ -2080,6 +2084,21 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 			det, _ := e.Details.(map[string]any)
 			if det == nil || det["background_job_id"] == nil {
 				w.mutationSeq++
+			}
+		}
+		// Eagerly persist tool-result image bytes to CAS (idempotent) before
+		// emitting the live tool_result event so clicking a live ImageReadCard
+		// can immediately hydrate full-resolution pixels via get_blob before
+		// the turn completes.
+		if w.env.store != nil && w.env.store.cas != nil {
+			for _, c := range e.Result.Content {
+				if ib, ok := c.(provider.ImageBlock); ok && len(ib.Data) > 0 {
+					mime := ib.MediaType
+					if mime == "" {
+						mime = ib.MimeType
+					}
+					_, _ = w.env.store.cas.PutBytes(mime, ib.Data)
+				}
 			}
 		}
 		var sb strings.Builder

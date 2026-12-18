@@ -32,6 +32,9 @@ const (
 	defaultMemoryLimitPages = uint32(8192) // 512 MiB (8192 * 64 KiB pages)
 	defaultRenderMaxDim     = 1568
 	defaultRenderDPI        = 150.0
+	defaultRenderMaxDPI     = 600.0
+	minRenderDPI            = 72.0
+	maxVirtualFullDim       = 1_000_000
 	defaultMinImageDim      = 64
 	maxFormRecursionDepth   = 16
 	maxBitmapPixels         = 32_000_000
@@ -62,11 +65,35 @@ type RenderedPage struct {
 	PNG       []byte
 }
 
+// PageRegion selects a normalized [0.0, 1.0] rectangular region of a PDF page
+// using top-left origin coordinates.
+type PageRegion struct {
+	X1 float64
+	Y1 float64
+	X2 float64
+	Y2 float64
+}
+
+// RenderedPageRegion holds a PNG rasterization of a full PDF page or a
+// high-DPI vector-rendered cropped region of a PDF page.
+type RenderedPageRegion struct {
+	PNG        []byte
+	Width      int
+	Height     int
+	FullWidth  int
+	FullHeight int
+	DPI        float64
+	PageCount  int
+	PageNumber int // 1-based page number
+	Region     *PageRegion
+}
+
 // Document represents an open PDF document backed by an isolated PDFium WASM instance.
 // Callers must call Close when done to reclaim WASM memory and release the concurrency slot.
 type Document interface {
 	PageCount() int
 	RenderPagePNG(ctx context.Context, pageIdx int, maxDim int) (RenderedPage, error)
+	RenderPageRegionPNG(ctx context.Context, pageIdx int, region *PageRegion, maxDim int, maxDPI float64) (*RenderedPageRegion, error)
 	ExtractPageImages(ctx context.Context, pageIdx int, minDim int) ([]ExtractedImage, error)
 	ExtractPageText(ctx context.Context, pageIdx int) (string, error)
 	Close(ctx context.Context) error

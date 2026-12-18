@@ -139,6 +139,7 @@ func sessionSystemPrompt(cfg DaemonConfig, cwd string, options SessionOptions) s
 	fmt.Fprintf(&prompt, "OS: %s/%s, Shell: bash\n", runtime.GOOS, runtime.GOARCH)
 	prompt.WriteString(systemDirectives)
 	prompt.WriteString(toolResultsEnvelope)
+	prompt.WriteString("Inline images: When showing screenshots, diagrams, charts, or visual results to the user in a reply, you may embed local PNG/JPEG/WebP/GIF images from the workspace, $BRAIN_DIR, $SWARM_SCRATCH, or pdf_cache using standard Markdown `![short caption](path/to/image.png)` (rendered inline with fullscreen zoom/pan).\n")
 	if options.Access == "ask" || options.Access == "auto" {
 		prompt.WriteString("Sandbox: Strict jail mode is active. Only access files inside the working directory and your session memory workspace.\n")
 	}

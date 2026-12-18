@@ -1022,4 +1022,205 @@ func TestEvaluateToolCallInspectImagesPolicyParity(t *testing.T) {
 	if ev := EvaluateToolCallWithRoots("inspect_images", scratchArgs, "auto", ws, brain, false, nil, extraRO, extraScratch); ev.Verdict != VerdictAllow {
 		t.Fatalf("swarm_scratch inspect_images in auto = %v (%s), want VerdictAllow", ev.Verdict, ev.Meta.Reason)
 	}
+
+	// 8. PDF paths + region/regions/page follow exact same workspace confinement policy.
+	pdfInWs := mkArgs(InspectImagesArgs{
+		Prompt: "inspect schematic",
+		Paths:  []string{"docs/blueprint.pdf"},
+		Page:   2,
+		Region: &ImageRegion{X1: f64Ptr(0.1), Y1: f64Ptr(0.1), X2: f64Ptr(0.5), Y2: f64Ptr(0.5)},
+	})
+	if ev := EvaluateToolCallWithRoots("inspect_images", pdfInWs, "auto", ws, brain, false, nil, extraRO, extraScratch); ev.Verdict != VerdictAllow {
+		t.Fatalf("workspace pdf inspect_images in auto = %v (%s), want VerdictAllow", ev.Verdict, ev.Meta.Reason)
+	}
+	pdfOutside := mkArgs(InspectImagesArgs{
+		Prompt: "inspect external pdf",
+		Paths:  []string{filepath.Join(outside, "secret.pdf")},
+		Page:   1,
+	})
+	if ev := EvaluateToolCallWithRoots("inspect_images", pdfOutside, "auto", ws, brain, false, nil, extraRO, extraScratch); ev.Verdict != VerdictAsk {
+		t.Fatalf("outside pdf inspect_images in auto = %v, want VerdictAsk", ev.Verdict)
+	}
+}
+
+func TestInspectImagesUniformRegionMultiRegionsAndPDFPageZoom(t *testing.T) {
+	dir := t.TempDir()
+
+	// Build two 400x200 split images (left half red, right half green / blue).
+	writeSplit := func(name string, left, right color.RGBA) {
+		img := image.NewRGBA(image.Rect(0, 0, 400, 200))
+		for y := 0; y < 200; y++ {
+			for x := 0; x < 400; x++ {
+				if x < 200 {
+					img.SetRGBA(x, y, left)
+				} else {
+					img.SetRGBA(x, y, right)
+				}
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSplit("a.png", color.RGBA{R: 220, G: 30, B: 30, A: 255}, color.RGBA{R: 30, G: 210, B: 40, A: 255})
+	writeSplit("b.png", color.RGBA{R: 220, G: 30, B: 30, A: 255}, color.RGBA{R: 30, G: 60, B: 220, A: 255})
+	if err := os.WriteFile(filepath.Join(dir, "blueprint.pdf"), []byte("%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client := &inspectStubClient{}
+	var pdfCalls int
+	tool := &InspectImagesTool{
+		Client:    client,
+		Model:     "test-vision",
+		ModelInfo: provider.Model{ID: "test-vision"},
+		CWD:       dir,
+		Sandbox:   NewSandbox(dir),
+		PDFRenderPage: func(_ context.Context, _ string, page int, region *ImageRegion) (*PDFPageRenderResult, error) {
+			pdfCalls++
+			c := color.RGBA{R: 20, G: 180, B: 200, A: 255}
+			if region != nil && *region.X1 >= 0.5 {
+				c = color.RGBA{R: 230, G: 120, B: 20, A: 255}
+			}
+			return &PDFPageRenderResult{
+				PNG:        makeTestPNGBytes(t, 300, 200, c),
+				Width:      300,
+				Height:     200,
+				FullWidth:  1200,
+				FullHeight: 800,
+				DPI:        300.0,
+				PageCount:  4,
+				PageNumber: page,
+			}, nil
+		},
+	}
+
+	// 1. Uniform region applied to 2 images BEFORE resize/tiling.
+	rawUniform, _ := json.Marshal(InspectImagesArgs{
+		Prompt: "Compare right halves",
+		Paths:  []string{"a.png", "b.png"},
+		Region: &ImageRegion{X1: f64Ptr(0.5), Y1: f64Ptr(0.0), X2: f64Ptr(1.0), Y2: f64Ptr(1.0)},
+	})
+	res, err := tool.Execute(context.Background(), rawUniform, nil)
+	if err != nil {
+		t.Fatalf("uniform region Execute failed: %v", err)
+	}
+	attrs := map[string]string{}
+	for _, a := range res.Attrs {
+		attrs[a.Key] = a.Value
+	}
+	if attrs["region"] != "0.500,0.000,1.000,1.000" {
+		t.Fatalf("expected region attr, got %+v", attrs)
+	}
+	det := res.Details.(map[string]any)
+	if _, ok := det["region"].(map[string]any); !ok {
+		t.Fatalf("expected region in Details, got %+v", det)
+	}
+	if len(client.requests) != 1 || len(client.requests[0].Images) != 2 {
+		t.Fatalf("expected 1 request with 2 cropped images, got %d reqs", len(client.requests))
+	}
+	if client.requests[0].Images[0].Width != 200 || client.requests[0].Images[0].Height != 200 {
+		t.Fatalf("expected cropped 200x200 image sent to vision model, got %dx%d", client.requests[0].Images[0].Width, client.requests[0].Images[0].Height)
+	}
+
+	// 2. Multi-region regions[] on a single image with contact_sheet=true!
+	rawMulti, _ := json.Marshal(InspectImagesArgs{
+		Prompt:       "Inspect header and right pane",
+		Paths:        []string{"a.png"},
+		ContactSheet: true,
+		Regions: []InspectImageRegion{
+			{X1: f64Ptr(0.0), Y1: f64Ptr(0.0), X2: f64Ptr(0.5), Y2: f64Ptr(1.0), Label: "left-red"},
+			{X1: f64Ptr(0.5), Y1: f64Ptr(0.0), X2: f64Ptr(1.0), Y2: f64Ptr(1.0)},
+		},
+	})
+	multiRes, err := tool.Execute(context.Background(), rawMulti, nil)
+	if err != nil {
+		t.Fatalf("multi-region Execute failed: %v", err)
+	}
+	multiAttrs := map[string]string{}
+	for _, a := range multiRes.Attrs {
+		multiAttrs[a.Key] = a.Value
+	}
+	if multiAttrs["regions"] != "2" || multiAttrs["images"] != "2" || multiAttrs["contact_sheets"] != "1" {
+		t.Fatalf("unexpected multi-region attrs: %+v", multiAttrs)
+	}
+	multiDet := multiRes.Details.(map[string]any)
+	if multiDet["regions_count"] != 2 {
+		t.Fatalf("expected regions_count=2, got %+v", multiDet)
+	}
+	joinedTexts := strings.Join(client.requests[1].Texts, "\n")
+	if !strings.Contains(joinedTexts, "left-red (0.00,0.00-0.50,1.00)") || !strings.Contains(joinedTexts, "#2 (0.50,0.00-1.00,1.00)") {
+		t.Fatalf("expected labeled and unlabeled region legends, got:\n%s", joinedTexts)
+	}
+
+	// 3. PDF + page + regions[] + contact_sheet=true renders each region via PDFRenderPage!
+	rawPDF, _ := json.Marshal(InspectImagesArgs{
+		Prompt:       "Inspect blueprint title block and legend",
+		Paths:        []string{"blueprint.pdf"},
+		Page:         2,
+		ContactSheet: true,
+		Regions: []InspectImageRegion{
+			{X1: f64Ptr(0.0), Y1: f64Ptr(0.0), X2: f64Ptr(0.4), Y2: f64Ptr(0.4), Label: "top-left"},
+			{X1: f64Ptr(0.6), Y1: f64Ptr(0.6), X2: f64Ptr(1.0), Y2: f64Ptr(1.0), Label: "legend"},
+		},
+	})
+	pdfRes, err := tool.Execute(context.Background(), rawPDF, nil)
+	if err != nil {
+		t.Fatalf("PDF multi-region Execute failed: %v", err)
+	}
+	if pdfCalls != 2 {
+		t.Fatalf("expected 2 PDFRenderPage calls, got %d", pdfCalls)
+	}
+	pdfAttrs := map[string]string{}
+	for _, a := range pdfRes.Attrs {
+		pdfAttrs[a.Key] = a.Value
+	}
+	if pdfAttrs["pdf_page"] != "2" || pdfAttrs["regions"] != "2" {
+		t.Fatalf("unexpected PDF inspect attrs: %+v", pdfAttrs)
+	}
+	pdfDet := pdfRes.Details.(map[string]any)
+	if pdfDet["pdf_page"] != 2 || pdfDet["regions_count"] != 2 {
+		t.Fatalf("unexpected PDF inspect details: %+v", pdfDet)
+	}
+
+	// 4. Validation error cases: mutually exclusive, >1 file with regions, PDF without page, page on image.
+	mutExcl, _ := json.Marshal(InspectImagesArgs{
+		Prompt:  "x",
+		Paths:   []string{"a.png"},
+		Region:  &ImageRegion{X1: f64Ptr(0), Y1: f64Ptr(0), X2: f64Ptr(0.5), Y2: f64Ptr(0.5)},
+		Regions: []InspectImageRegion{{X1: f64Ptr(0), Y1: f64Ptr(0), X2: f64Ptr(0.5), Y2: f64Ptr(0.5)}},
+	})
+	if _, err := tool.Execute(context.Background(), mutExcl, nil); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("expected mutually exclusive error, got %v", err)
+	}
+
+	multiFiles, _ := json.Marshal(InspectImagesArgs{
+		Prompt:  "x",
+		Paths:   []string{"a.png", "b.png"},
+		Regions: []InspectImageRegion{{X1: f64Ptr(0), Y1: f64Ptr(0), X2: f64Ptr(0.5), Y2: f64Ptr(0.5)}},
+	})
+	if _, err := tool.Execute(context.Background(), multiFiles, nil); err == nil || !strings.Contains(err.Error(), "exactly 1") {
+		t.Fatalf("expected single-input error for regions, got %v", err)
+	}
+
+	pdfNoPage, _ := json.Marshal(InspectImagesArgs{
+		Prompt: "x",
+		Paths:  []string{"blueprint.pdf"},
+	})
+	if _, err := tool.Execute(context.Background(), pdfNoPage, nil); err == nil || !strings.Contains(err.Error(), "page") {
+		t.Fatalf("expected missing page error for PDF, got %v", err)
+	}
+
+	imgWithPage, _ := json.Marshal(InspectImagesArgs{
+		Prompt: "x",
+		Paths:  []string{"a.png"},
+		Page:   1,
+	})
+	if _, err := tool.Execute(context.Background(), imgWithPage, nil); err == nil || !strings.Contains(err.Error(), "PDF") {
+		t.Fatalf("expected PDF-only page error for regular image, got %v", err)
+	}
 }

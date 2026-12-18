@@ -61,26 +61,51 @@ const (
 )
 
 const inspectImagesSystemPrompt = `You are a specialized visual inspection and comparison subagent for a software engineering assistant.
-Analyze ONLY the provided images and the user's request thoroughly and objectively.
+Analyze ONLY the provided images (which may be full images, zoomed crop regions, multi-region crops from one source, or high-DPI rendered PDF pages/regions) and the user's request thoroughly and objectively.
 
 Rules:
-- Reference images explicitly by their [#N] index and path/filename (e.g., ` + "`[#3 frames/frame_3.png]`" + `).
+- Reference items explicitly by their [#N] index and path/filename or region label (e.g., ` + "`[#3 frames/frame_3.png]`" + ` or ` + "`[#1 header (0.00,0.00-1.00,0.20)]`" + `).
 - Directly answer the user's prompt: compare, rank, spot visual regressions or differences, transcribe visible text/OCR verbatim, inspect layout/color/alignment/artifacts, or extract requested details.
 - Ground every claim in visible evidence: cite concrete visual details, text/numbers, layout/color anomalies, and frame-to-frame progressions. Never fabricate details that are not clearly visible.
 - Output clean, well-structured, complete Markdown directly answering the prompt with no conversational filler.`
 
+// InspectImageRegion extends ImageRegion with an optional short label used for
+// multi-region inspection titles and contact-sheet tile headers.
+type InspectImageRegion struct {
+	X1    *float64 `json:"x1"`
+	Y1    *float64 `json:"y1"`
+	X2    *float64 `json:"x2"`
+	Y2    *float64 `json:"y2"`
+	Units string   `json:"units,omitempty"` // "" / "norm" (default) | "px"
+	Label string   `json:"label,omitempty"`
+}
+
+func (r InspectImageRegion) toImageRegion() *ImageRegion {
+	return &ImageRegion{
+		X1:    r.X1,
+		Y1:    r.Y1,
+		X2:    r.X2,
+		Y2:    r.Y2,
+		Units: r.Units,
+	}
+}
+
 // InspectImagesArgs holds the input arguments for inspect_images.
 type InspectImagesArgs struct {
-	Prompt       string   `json:"prompt"`
-	Paths        []string `json:"paths,omitempty"`
-	Glob         string   `json:"glob,omitempty"`
-	ContactSheet bool     `json:"contact_sheet,omitempty"`
+	Prompt       string               `json:"prompt"`
+	Paths        []string             `json:"paths,omitempty"`
+	Glob         string               `json:"glob,omitempty"`
+	ContactSheet bool                 `json:"contact_sheet,omitempty"`
+	Region       *ImageRegion         `json:"region,omitempty"`
+	Regions      []InspectImageRegion `json:"regions,omitempty"`
+	Page         int                  `json:"page,omitempty"`
 }
 
 // InspectImagesTool inspects and compares batches of up to 64 images in an
 // isolated vision subagent context (using the parent's active model with zero
 // main-context pixel bloat), supporting automatic batching, reactive provider
-// image-cap halving, and pure-Go labeled contact-sheet grids.
+// image-cap halving, full-resolution region/multi-region crops, high-DPI PDF
+// page/region renders, and pure-Go labeled contact-sheet grids.
 type InspectImagesTool struct {
 	Client    provider.Client
 	Model     string
@@ -90,6 +115,10 @@ type InspectImagesTool struct {
 	Sandbox   *Sandbox
 	BrainDir  string
 	SessionID string
+
+	// PDFRenderPage, when set, renders 1-based PDF pages or normalized 0..1
+	// regions directly from vector PDF primitives at high DPI.
+	PDFRenderPage PDFRenderPageFunc
 
 	// ResolveProvider, when set, dynamically resolves the active parent model
 	// and subagent client at Execute time.
@@ -107,12 +136,12 @@ type InspectImagesTool struct {
 	MaxBatchBytes     int
 }
 
-const inspectImagesSchema = `{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string","description":"Clear instructions on what to compare, inspect, rank, or extract across the images."},"paths":{"type":"array","items":{"type":"string"},"description":"Explicit list of image file paths (relative to workspace or absolute in workspace, $BRAIN_DIR, $SWARM_SCRATCH, or pdf_cache/)."},"glob":{"type":"string","description":"Glob pattern matching image files (.png, .jpg, .jpeg, .webp, .gif, .bmp), naturally sorted (frame_2.png before frame_10.png). At least one of paths or glob is required."},"contact_sheet":{"type":"boolean","description":"When true, stitches images into labeled 3x3 comparison contact-sheet grid(s) so the vision model sees up to 9 frames side-by-side per grid."}}}`
+const inspectImagesSchema = `{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string","description":"Clear instructions on what to compare, inspect, rank, or extract across the images."},"paths":{"type":"array","items":{"type":"string"},"description":"Explicit list of image or PDF file paths (relative to workspace or absolute in workspace, $BRAIN_DIR, $SWARM_SCRATCH, or pdf_cache/). PDF paths require ` + "`page`" + `."},"glob":{"type":"string","description":"Glob pattern matching image files (.png, .jpg, .jpeg, .webp, .gif, .bmp), naturally sorted (frame_2.png before frame_10.png). At least one of paths or glob is required."},"contact_sheet":{"type":"boolean","description":"When true, stitches images (or cropped regions) into labeled 3x3 comparison contact-sheet grid(s) so the vision model sees up to 9 tiles side-by-side per grid."},"region":{"type":"object","description":"Optional uniform crop applied to every loaded image (or PDF page) BEFORE resize and BEFORE contact-sheet tiling. Mutually exclusive with regions.","properties":{"x1":{"type":"number","description":"Left coordinate (0.0..1.0 in norm units, or pixels when units='px')"},"y1":{"type":"number","description":"Top coordinate (0.0..1.0 in norm units, or pixels when units='px')"},"x2":{"type":"number","description":"Right coordinate (must be > x1)"},"y2":{"type":"number","description":"Bottom coordinate (must be > y1)"},"units":{"type":"string","enum":["norm","px"],"description":"Coordinate units: 'norm' (default, 0.0..1.0) or 'px' (images only)"}},"required":["x1","y1","x2","y2"]},"regions":{"type":"array","description":"Optional array of up to 64 labeled crop regions extracted from a single input image (or single PDF + page) for multi-region zoom inspection or contact-sheet tiling. Mutually exclusive with region.","items":{"type":"object","properties":{"x1":{"type":"number"},"y1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"},"label":{"type":"string","description":"Optional short tile label (e.g. 'header', 'chart-legend')"},"units":{"type":"string","enum":["norm","px"],"description":"Coordinate units: 'norm' (default, 0.0..1.0) or 'px' (images only)"}},"required":["x1","y1","x2","y2"]}},"page":{"type":"integer","minimum":1,"description":"Optional 1-based page number when inspecting a PDF path (renders full page or high-DPI vector region(s))."}}}`
 
 func (t *InspectImagesTool) Name() string { return "inspect_images" }
 
 func (t *InspectImagesTool) Description() string {
-	return "Inspect, compare, rank, or extract details across up to 64 images in a fresh isolated vision context without bloating your main conversation. Params: `prompt` (required), `paths` (optional array of image file paths), `glob` (optional naturally-sorted image glob pattern; at least one of `paths` or `glob` is required), `contact_sheet` (optional bool; stitches frames into labeled 3x3 comparison grids). Automatically handles batching, provider image-cap halving, and multi-batch comparative synthesis."
+	return "Inspect, compare, rank, or extract details across up to 64 images (or zoomed regions / PDF pages) in a fresh isolated vision context without bloating your main conversation. Params: `prompt` (required), `paths` (optional array of image or PDF paths), `glob` (optional naturally-sorted image glob pattern; at least one of `paths` or `glob` is required), `contact_sheet` (optional bool; stitches frames/regions into labeled 3x3 comparison grids), `region` (optional uniform crop applied to every image before resize/tiling), `regions` (optional array of up to 64 labeled crops from a single image or PDF page, mutually exclusive with `region`), `page` (optional 1-based PDF page number for high-DPI vector renders). Automatically handles batching, provider image-cap halving, and multi-batch comparative synthesis."
 }
 
 func (t *InspectImagesTool) Schema() json.RawMessage {
@@ -129,6 +158,8 @@ type loadedInspectImage struct {
 	AbsPath     string
 	DisplayPath string
 	BaseName    string
+	TileLabel   string // optional override for contact sheet header (e.g. multi-region label)
+	CropNote    string // optional crop/DPI suffix for text manifest
 	Norm        NormalizedImage
 }
 
@@ -182,6 +213,28 @@ func (t *InspectImagesTool) Execute(ctx context.Context, raw json.RawMessage, pr
 	if len(cleanPaths) == 0 && globPattern == "" {
 		return core.ToolResult{}, fmt.Errorf("inspect_images: at least one of `paths` or `glob` is required")
 	}
+	if a.Page < 0 {
+		return core.ToolResult{}, fmt.Errorf("inspect_images: `page` must be a 1-based positive integer")
+	}
+	if a.Region != nil && len(a.Regions) > 0 {
+		return core.ToolResult{}, fmt.Errorf("inspect_images: `region` and `regions` are mutually exclusive")
+	}
+	if len(a.Regions) > MaxInspectImages {
+		return core.ToolResult{}, fmt.Errorf("inspect_images: requested %d regions, exceeding the maximum of %d per call", len(a.Regions), MaxInspectImages)
+	}
+	var singleRegionUnits string
+	if a.Region != nil {
+		u, _, _, _, _, err := ValidateImageRegionSyntax(a.Region)
+		if err != nil {
+			return core.ToolResult{}, fmt.Errorf("inspect_images: %w", err)
+		}
+		singleRegionUnits = u
+	}
+	for i, r := range a.Regions {
+		if _, _, _, _, _, err := ValidateImageRegionSyntax(r.toImageRegion()); err != nil {
+			return core.ToolResult{}, fmt.Errorf("inspect_images: regions[%d]: %w", i, err)
+		}
+	}
 
 	client, modelInfo, modelID := t.resolveProvider()
 	if client == nil {
@@ -197,6 +250,9 @@ func (t *InspectImagesTool) Execute(ctx context.Context, raw json.RawMessage, pr
 	}
 	if len(targets) == 0 {
 		return core.ToolResult{}, fmt.Errorf("inspect_images: no matching image files found")
+	}
+	if len(a.Regions) > 0 && len(targets) != 1 {
+		return core.ToolResult{}, fmt.Errorf("inspect_images: `regions` requires exactly 1 input file (got %d)", len(targets))
 	}
 	if len(targets) > MaxInspectImages {
 		return core.ToolResult{}, fmt.Errorf(
@@ -215,7 +271,7 @@ func (t *InspectImagesTool) Execute(ctx context.Context, raw json.RawMessage, pr
 		progMu.Unlock()
 	}
 
-	loaded, err := t.loadAndNormalizeImages(ctx, targets)
+	loaded, err := t.loadAndNormalizeImages(ctx, targets, a.Region, a.Regions, a.Page)
 	if err != nil {
 		return core.ToolResult{}, err
 	}
@@ -398,6 +454,15 @@ func (t *InspectImagesTool) Execute(ctx context.Context, raw json.RawMessage, pr
 	if contactSheetsCount > 0 {
 		attrs = append(attrs, core.Attr{Key: "contact_sheets", Value: strconv.Itoa(contactSheetsCount)})
 	}
+	if a.Region != nil {
+		attrs = append(attrs, core.Attr{Key: "region", Value: formatInspectRegionAttr(a.Region, singleRegionUnits)})
+	}
+	if len(a.Regions) > 0 {
+		attrs = append(attrs, core.Attr{Key: "regions", Value: strconv.Itoa(len(a.Regions))})
+	}
+	if a.Page > 0 {
+		attrs = append(attrs, core.Attr{Key: "pdf_page", Value: strconv.Itoa(a.Page)})
+	}
 
 	details := map[string]any{
 		"kind":           "inspect_images",
@@ -405,6 +470,21 @@ func (t *InspectImagesTool) Execute(ctx context.Context, raw json.RawMessage, pr
 		"batches":        batchesRun,
 		"contact_sheets": contactSheetsCount,
 		"prompt":         clipPromptPreview(prompt, 160),
+	}
+	if a.Region != nil {
+		details["region"] = map[string]any{
+			"x1":    *a.Region.X1,
+			"y1":    *a.Region.Y1,
+			"x2":    *a.Region.X2,
+			"y2":    *a.Region.Y2,
+			"units": singleRegionUnits,
+		}
+	}
+	if len(a.Regions) > 0 {
+		details["regions_count"] = len(a.Regions)
+	}
+	if a.Page > 0 {
+		details["pdf_page"] = a.Page
 	}
 
 	return core.ToolResult{
@@ -721,7 +801,17 @@ func (t *InspectImagesTool) expandImageGlob(ctx context.Context, rawGlob string)
 	return matches, nil
 }
 
-func (t *InspectImagesTool) loadAndNormalizeImages(ctx context.Context, targets []resolvedImageTarget) ([]loadedInspectImage, error) {
+func (t *InspectImagesTool) loadAndNormalizeImages(
+	ctx context.Context,
+	targets []resolvedImageTarget,
+	uniformRegion *ImageRegion,
+	multiRegions []InspectImageRegion,
+	pdfPage int,
+) ([]loadedInspectImage, error) {
+	if len(multiRegions) > 0 {
+		return t.loadMultiRegionTarget(ctx, targets[0], multiRegions, pdfPage)
+	}
+
 	loaded := make([]loadedInspectImage, 0, len(targets))
 	for i, tgt := range targets {
 		if err := ctx.Err(); err != nil {
@@ -738,6 +828,56 @@ func (t *InspectImagesTool) loadAndNormalizeImages(ctx context.Context, targets 
 		}
 		if info.IsDir() {
 			return nil, fmt.Errorf("inspect_images: %s is a directory", shown)
+		}
+
+		isPDF := isPDFMagic(tgt.absPath) || strings.EqualFold(filepath.Ext(tgt.absPath), ".pdf")
+		if isPDF {
+			if !isPDFMagic(tgt.absPath) {
+				return nil, fmt.Errorf("inspect_images: %s does not contain a valid %%PDF- header", shown)
+			}
+			if pdfPage <= 0 {
+				return nil, fmt.Errorf("inspect_images: %s is a PDF file; pass `page` (1-based) to render a page or regions, or use `read({ path: %q })` to ingest the full PDF", shown, shown)
+			}
+			if t.PDFRenderPage == nil {
+				return nil, fmt.Errorf("inspect_images: PDF page rendering is unavailable")
+			}
+			if info.Size() > MaxPDFIngestBytes {
+				return nil, fmt.Errorf("inspect_images: %s is %.1f MiB (exceeds 250 MiB PDF limit)", shown, float64(info.Size())/(1024*1024))
+			}
+			var cropNote string
+			if uniformRegion != nil {
+				x1, y1, x2, y2, verr := ValidateNormalizedRegion(uniformRegion)
+				if verr != nil {
+					return nil, fmt.Errorf("inspect_images: %s: %w", shown, verr)
+				}
+				cropNote = fmt.Sprintf("p.%d region (%.2f,%.2f-%.2f,%.2f)", pdfPage, x1, y1, x2, y2)
+			}
+			rendered, rerr := t.PDFRenderPage(ctx, tgt.absPath, pdfPage, uniformRegion)
+			if rerr != nil {
+				return nil, fmt.Errorf("inspect_images: %s: %w", shown, rerr)
+			}
+			norm, nerr := NormalizeImage(rendered.PNG, "image/png")
+			if nerr != nil {
+				return nil, fmt.Errorf("inspect_images: %s: %w", shown, nerr)
+			}
+			if cropNote == "" {
+				cropNote = fmt.Sprintf("p.%d/%d %d DPI", rendered.PageNumber, rendered.PageCount, int(math.Round(rendered.DPI)))
+			} else {
+				cropNote = fmt.Sprintf("%s · %d DPI", cropNote, int(math.Round(rendered.DPI)))
+			}
+			loaded = append(loaded, loadedInspectImage{
+				Index:       i + 1,
+				AbsPath:     tgt.absPath,
+				DisplayPath: shown,
+				BaseName:    fmt.Sprintf("%s p.%d", filepath.Base(tgt.absPath), pdfPage),
+				CropNote:    cropNote,
+				Norm:        norm,
+			})
+			continue
+		}
+
+		if pdfPage > 0 {
+			return nil, fmt.Errorf("inspect_images: `page` is only supported for PDF files (%s is not a PDF)", shown)
 		}
 		if info.Size() > MaxRawImageFileBytes {
 			return nil, fmt.Errorf("inspect_images: %s is %.1f MB (exceeds 50 MB image limit)", shown, float64(info.Size())/(1024*1024))
@@ -758,9 +898,21 @@ func (t *InspectImagesTool) loadAndNormalizeImages(ctx context.Context, targets 
 			return nil, fmt.Errorf("inspect_images: %s is not a supported image (invalid or unsupported image signature)", shown)
 		}
 
-		norm, err := NormalizeImage(data, mime)
-		if err != nil {
-			return nil, fmt.Errorf("inspect_images: %s: %w", shown, err)
+		var norm NormalizedImage
+		var cropNote string
+		if uniformRegion != nil {
+			normPtr, cropRect, cerr := CropAndNormalizeImage(data, mime, uniformRegion)
+			if cerr != nil {
+				return nil, fmt.Errorf("inspect_images: %s: %w", shown, cerr)
+			}
+			norm = *normPtr
+			cropNote = fmt.Sprintf("crop (%.2f,%.2f-%.2f,%.2f) %dx%d",
+				cropRect.NormX1, cropRect.NormY1, cropRect.NormX2, cropRect.NormY2, cropRect.Width, cropRect.Height)
+		} else {
+			norm, err = NormalizeImage(data, mime)
+			if err != nil {
+				return nil, fmt.Errorf("inspect_images: %s: %w", shown, err)
+			}
 		}
 
 		loaded = append(loaded, loadedInspectImage{
@@ -768,10 +920,154 @@ func (t *InspectImagesTool) loadAndNormalizeImages(ctx context.Context, targets 
 			AbsPath:     tgt.absPath,
 			DisplayPath: shown,
 			BaseName:    filepath.Base(tgt.absPath),
+			CropNote:    cropNote,
 			Norm:        norm,
 		})
 	}
 	return loaded, nil
+}
+
+func (t *InspectImagesTool) loadMultiRegionTarget(
+	ctx context.Context,
+	tgt resolvedImageTarget,
+	regions []InspectImageRegion,
+	pdfPage int,
+) ([]loadedInspectImage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := t.Sandbox.CheckReadPath(tgt.absPath); err != nil {
+		return nil, err
+	}
+	shown := t.Sandbox.DisplayPath(tgt.absPath, tgt.displayHint)
+
+	info, err := os.Stat(tgt.absPath)
+	if err != nil {
+		return nil, fmt.Errorf("inspect_images: %s: %w", shown, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("inspect_images: %s is a directory", shown)
+	}
+
+	isPDF := isPDFMagic(tgt.absPath) || strings.EqualFold(filepath.Ext(tgt.absPath), ".pdf")
+	if isPDF {
+		if !isPDFMagic(tgt.absPath) {
+			return nil, fmt.Errorf("inspect_images: %s does not contain a valid %%PDF- header", shown)
+		}
+		if pdfPage <= 0 {
+			return nil, fmt.Errorf("inspect_images: %s is a PDF file; pass `page` (1-based) to render regions, or use `read({ path: %q })` to ingest the full PDF", shown, shown)
+		}
+		if t.PDFRenderPage == nil {
+			return nil, fmt.Errorf("inspect_images: PDF page rendering is unavailable")
+		}
+		if info.Size() > MaxPDFIngestBytes {
+			return nil, fmt.Errorf("inspect_images: %s is %.1f MiB (exceeds 250 MiB PDF limit)", shown, float64(info.Size())/(1024*1024))
+		}
+
+		loaded := make([]loadedInspectImage, 0, len(regions))
+		for idx, r := range regions {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			imgReg := r.toImageRegion()
+			x1, y1, x2, y2, verr := ValidateNormalizedRegion(imgReg)
+			if verr != nil {
+				return nil, fmt.Errorf("inspect_images: regions[%d]: %w", idx, verr)
+			}
+			rendered, rerr := t.PDFRenderPage(ctx, tgt.absPath, pdfPage, imgReg)
+			if rerr != nil {
+				return nil, fmt.Errorf("inspect_images: %s regions[%d]: %w", shown, idx, rerr)
+			}
+			norm, nerr := NormalizeImage(rendered.PNG, "image/png")
+			if nerr != nil {
+				return nil, fmt.Errorf("inspect_images: %s regions[%d]: %w", shown, idx, nerr)
+			}
+			tileLbl, dispLbl := formatMultiRegionLabels(idx+1, r.Label, x1, y1, x2, y2)
+			loaded = append(loaded, loadedInspectImage{
+				Index:       idx + 1,
+				AbsPath:     tgt.absPath,
+				DisplayPath: fmt.Sprintf("%s p.%d — %s", shown, pdfPage, dispLbl),
+				BaseName:    filepath.Base(tgt.absPath),
+				TileLabel:   tileLbl,
+				CropNote:    fmt.Sprintf("%d DPI", int(math.Round(rendered.DPI))),
+				Norm:        norm,
+			})
+		}
+		return loaded, nil
+	}
+
+	if pdfPage > 0 {
+		return nil, fmt.Errorf("inspect_images: `page` is only supported for PDF files (%s is not a PDF)", shown)
+	}
+	if info.Size() > MaxRawImageFileBytes {
+		return nil, fmt.Errorf("inspect_images: %s is %.1f MB (exceeds 50 MB image limit)", shown, float64(info.Size())/(1024*1024))
+	}
+	mime := detectImageMIME(tgt.absPath)
+	if mime == "" {
+		return nil, fmt.Errorf("inspect_images: %s is not a supported image (invalid or unsupported image signature)", shown)
+	}
+	data, err := os.ReadFile(tgt.absPath)
+	if err != nil {
+		return nil, fmt.Errorf("inspect_images: %s: %w", shown, err)
+	}
+	if sniffed := sniffImageMIME(data); sniffed != "" {
+		mime = sniffed
+	} else {
+		return nil, fmt.Errorf("inspect_images: %s is not a supported image (invalid or unsupported image signature)", shown)
+	}
+
+	// Decode the full-resolution image ONCE, then extract all N regions cleanly.
+	decoded, origMime, origW, origH, err := DecodeImageForCrop(data, mime)
+	if err != nil {
+		return nil, fmt.Errorf("inspect_images: %s: %w", shown, err)
+	}
+
+	loaded := make([]loadedInspectImage, 0, len(regions))
+	for idx, r := range regions {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cropped, cropRect, cerr := CropDecodedImage(decoded, r.toImageRegion())
+		if cerr != nil {
+			return nil, fmt.Errorf("inspect_images: %s regions[%d]: %w", shown, idx, cerr)
+		}
+		norm, nerr := NormalizeCroppedImage(cropped, origMime, origW, origH, len(data), cropRect)
+		if nerr != nil {
+			return nil, fmt.Errorf("inspect_images: %s regions[%d]: %w", shown, idx, nerr)
+		}
+		tileLbl, dispLbl := formatMultiRegionLabels(idx+1, r.Label, cropRect.NormX1, cropRect.NormY1, cropRect.NormX2, cropRect.NormY2)
+		loaded = append(loaded, loadedInspectImage{
+			Index:       idx + 1,
+			AbsPath:     tgt.absPath,
+			DisplayPath: fmt.Sprintf("%s — %s", shown, dispLbl),
+			BaseName:    filepath.Base(tgt.absPath),
+			TileLabel:   tileLbl,
+			CropNote:    fmt.Sprintf("%dx%d px at (%d,%d)", cropRect.Width, cropRect.Height, cropRect.X1, cropRect.Y1),
+			Norm:        norm,
+		})
+	}
+	return loaded, nil
+}
+
+func formatMultiRegionLabels(oneBasedIdx int, rawLabel string, x1, y1, x2, y2 float64) (tileLabel, displayLabel string) {
+	coords := fmt.Sprintf("(%.2f,%.2f-%.2f,%.2f)", x1, y1, x2, y2)
+	lbl := strings.Join(strings.Fields(strings.TrimSpace(rawLabel)), " ")
+	if lbl != "" {
+		full := fmt.Sprintf("%s %s", lbl, coords)
+		return full, full
+	}
+	// Contact sheet header already prefixes "[#N ", so omit redundant "#N" in tileLabel.
+	return coords, fmt.Sprintf("#%d %s", oneBasedIdx, coords)
+}
+
+func formatInspectRegionAttr(r *ImageRegion, units string) string {
+	if r == nil || r.X1 == nil || r.Y1 == nil || r.X2 == nil || r.Y2 == nil {
+		return ""
+	}
+	if units == "px" {
+		return fmt.Sprintf("%.0f,%.0f,%.0f,%.0fpx", *r.X1, *r.Y1, *r.X2, *r.Y2)
+	}
+	return fmt.Sprintf("%.3f,%.3f,%.3f,%.3f", *r.X1, *r.Y1, *r.X2, *r.Y2)
 }
 
 func (t *InspectImagesTool) runGlobalSynthesis(
@@ -1009,8 +1305,17 @@ func startInspectHeartbeat(ctx context.Context, interval time.Duration, pulse fu
 }
 
 func formatSingleImageLabel(img loadedInspectImage) string {
-	if img.Norm.OrigWidth > 0 && img.Norm.OrigHeight > 0 {
-		return fmt.Sprintf("[#%d] %s (%dx%d)", img.Index, img.DisplayPath, img.Norm.OrigWidth, img.Norm.OrigHeight)
+	var extra []string
+	if img.CropNote != "" {
+		extra = append(extra, img.CropNote)
+	}
+	if img.Norm.Width > 0 && img.Norm.Height > 0 && img.CropNote != "" {
+		extra = append(extra, fmt.Sprintf("displayed %dx%d", img.Norm.Width, img.Norm.Height))
+	} else if img.Norm.OrigWidth > 0 && img.Norm.OrigHeight > 0 {
+		extra = append(extra, fmt.Sprintf("%dx%d", img.Norm.OrigWidth, img.Norm.OrigHeight))
+	}
+	if len(extra) > 0 {
+		return fmt.Sprintf("[#%d] %s (%s)", img.Index, img.DisplayPath, strings.Join(extra, ", "))
 	}
 	return fmt.Sprintf("[#%d] %s", img.Index, img.DisplayPath)
 }
@@ -1285,7 +1590,12 @@ func renderContactSheetPNG(chunk []loadedInspectImage, sheetIdx, maxCols, maxRow
 			xdraw.BiLinear.Scale(canvas, dstRect, src, sb, stdDraw.Over, nil)
 		}
 
-		label := formatContactSheetTileLabel(item.Index, item.BaseName, hdrRect.Dx()-10, fontScale)
+		var label string
+		if item.TileLabel != "" {
+			label = formatContactSheetRegionTileLabel(item.Index, item.TileLabel, hdrRect.Dx()-10, fontScale)
+		} else {
+			label = formatContactSheetTileLabel(item.Index, item.BaseName, hdrRect.Dx()-10, fontScale)
+		}
 		textH := 7 * fontScale
 		textY := hdrRect.Min.Y + (hdrRect.Dy()-textH)/2
 		drawBitmapText(canvas, hdrRect.Min.X+6, textY, label, fontScale, labelColor)
@@ -1336,6 +1646,37 @@ func formatContactSheetTileLabel(index int, baseName string, maxPixels, scale in
 		return prefix + baseName[len(baseName)-avail:] + "]"
 	}
 	return prefix + baseName + "]"
+}
+
+func formatContactSheetRegionTileLabel(index int, tileLabel string, maxPixels, scale int) string {
+	charAdvance := 6 * scale
+	if charAdvance <= 0 {
+		charAdvance = 6
+	}
+	maxChars := maxPixels / charAdvance
+	if maxChars < 4 {
+		maxChars = 4
+	}
+	full := fmt.Sprintf("[#%d %s]", index, tileLabel)
+	if len(full) <= maxChars {
+		return full
+	}
+	prefix := fmt.Sprintf("[#%d ", index)
+	avail := maxChars - len(prefix) - 1
+	if avail <= 0 {
+		short := fmt.Sprintf("[#%d]", index)
+		if len(short) > maxChars {
+			return short[:maxChars]
+		}
+		return short
+	}
+	if avail >= 6 && len(tileLabel) > avail {
+		return prefix + tileLabel[:avail-3] + "...]"
+	}
+	if len(tileLabel) > avail {
+		return prefix + tileLabel[:avail] + "]"
+	}
+	return prefix + tileLabel + "]"
 }
 
 // naturalLess compares strings using natural numeric ordering (frame_2.png < frame_10.png)
