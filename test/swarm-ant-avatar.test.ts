@@ -6,6 +6,7 @@ import { transformAsync } from "@babel/core";
 import tsPreset from "@babel/preset-typescript";
 import solidPreset from "babel-preset-solid";
 import type {
+  CreateSwarmAntSvgOptions,
   SwarmAntAvatarProps,
   SwarmAntPresentation,
   SwarmAntSize,
@@ -14,10 +15,12 @@ import type {
   SwarmAntTone,
   SwarmAntWorkerTone,
 } from "../web/src/indirect-code/components/swarm/SwarmAntAvatar";
+import type { mountTarnavMarkdownHost as MountTarnavFn } from "../web/src/indirect-code/components/TarnavMarkdown";
 
 const ROOT = join(import.meta.dir, "..");
 const TSX_PATH = join(ROOT, "web", "src", "indirect-code", "components", "swarm", "SwarmAntAvatar.tsx");
 const CSS_PATH = join(ROOT, "web", "src", "indirect-code", "styles", "swarm-ant.css");
+const TOOL_SWARM_PATH = join(ROOT, "web", "src", "indirect-code", "components", "tool", "ToolSwarmBodies.tsx");
 
 interface SwarmAntTestModule {
   SWARM_ANT_SIZE_PX: Record<SwarmAntSize, number>;
@@ -34,11 +37,20 @@ interface SwarmAntTestModule {
     size?: SwarmAntSize;
     showStatusDot?: boolean;
   }) => SwarmAntPresentation;
+  createSwarmAntSvgElement: (opts?: CreateSwarmAntSvgOptions) => SVGSVGElement;
   renderAvatarSsr: (props: SwarmAntAvatarProps) => string;
   renderSvgSsr: (props: SwarmAntSvgProps) => string;
 }
 
+interface TarnavDomModule {
+  createRoot: typeof import("solid-js").createRoot;
+  createSignal: typeof import("solid-js").createSignal;
+  createSwarmAntSvgElement: (opts?: CreateSwarmAntSvgOptions) => SVGSVGElement;
+  mountTarnavMarkdownHost: typeof MountTarnavFn;
+}
+
 let mod: SwarmAntTestModule;
+let domMod: TarnavDomModule;
 
 beforeAll(async () => {
   const virtualEntryPath = join(ROOT, "web/src/indirect-code/__ssr_swarm_ant_entry__.tsx");
@@ -66,6 +78,7 @@ beforeAll(async () => {
                 getSwarmAntTone,
                 normalizeSwarmAntState,
                 getSwarmAntPresentation,
+                createSwarmAntSvgElement,
                 SwarmAntAvatar,
                 SwarmAntSvg,
               } from "./components/swarm/SwarmAntAvatar";
@@ -78,6 +91,7 @@ beforeAll(async () => {
                 getSwarmAntTone,
                 normalizeSwarmAntState,
                 getSwarmAntPresentation,
+                createSwarmAntSvgElement,
               };
 
               export function renderAvatarSsr(props) {
@@ -127,6 +141,85 @@ beforeAll(async () => {
   mod = (await import(
     `data:text/javascript;base64,${Buffer.from(js, "utf8").toString("base64")}`
   )) as SwarmAntTestModule;
+
+  // Client DOM harness for TarnavMarkdown + createSwarmAntSvgElement tests
+  const solidClientPath = join(ROOT, "node_modules", "solid-js", "dist", "solid.js");
+  const solidStorePath = join(ROOT, "node_modules", "solid-js", "store", "dist", "store.js");
+  const solidWebPath = join(ROOT, "node_modules", "solid-js", "web", "dist", "web.js");
+  const domEntryPath = join(ROOT, "web/src/indirect-code/__dom_swarm_link_entry__.tsx");
+  const domBuildRes = await Bun.build({
+    entrypoints: [domEntryPath],
+    target: "bun",
+    format: "esm",
+    plugins: [
+      {
+        name: "solid-dom-swarm-link",
+        setup(build) {
+          build.onResolve({ filter: /__dom_swarm_link_entry__\.tsx$/ }, () => ({ path: domEntryPath }));
+          build.onLoad({ filter: /__dom_swarm_link_entry__\.tsx$/ }, async () => {
+            const entryCode = `
+              export { createRoot, createSignal } from "solid-js";
+              export { createSwarmAntSvgElement } from "./components/swarm/SwarmAntAvatar";
+              export { mountTarnavMarkdownHost } from "./components/TarnavMarkdown";
+            `;
+            const transformed = await transformAsync(entryCode, {
+              filename: domEntryPath,
+              presets: [
+                [solidPreset, { generate: "dom", hydratable: false }],
+                [tsPreset, { isTSX: true, allExtensions: true }],
+              ],
+              babelrc: false,
+              configFile: false,
+            });
+            return { contents: transformed?.code ?? entryCode, loader: "js" };
+          });
+          build.onResolve({ filter: /^solid-js$/ }, () => ({ path: solidClientPath }));
+          build.onResolve({ filter: /^solid-js\/store$/ }, () => ({ path: solidStorePath }));
+          build.onResolve({ filter: /^solid-js\/web$/ }, () => ({ path: solidWebPath }));
+          build.onResolve({ filter: /^(highlight\.js|katex)/ }, (args) => ({
+            path: args.path,
+            namespace: "stub-heavy",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "stub-heavy" }, () => ({
+            contents:
+              "export default { registerLanguage() {}, highlightElement() {}, highlight() { return { value: '' }; }, getLanguage() { return null; }, renderToString(s) { return s; } };",
+            loader: "js",
+          }));
+          build.onResolve({ filter: /^virtual:icons$/ }, () => ({
+            path: "virtual:icons",
+            namespace: "virtual-icons",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "virtual-icons" }, () => ({
+            contents: "export const registry = {}; export const icons = {}; export default registry;",
+            loader: "js",
+          }));
+          build.onLoad({ filter: /\.css$/ }, () => ({ contents: "", loader: "js" }));
+          build.onLoad({ filter: /\.(js|ts)x$/ }, async (args) => {
+            if (args.path.endsWith("__dom_swarm_link_entry__.tsx")) return undefined;
+            const code = await readFile(args.path, "utf8");
+            const out = await transformAsync(code, {
+              filename: args.path,
+              presets: [
+                [solidPreset, { generate: "dom", hydratable: false }],
+                [tsPreset, { isTSX: true, allExtensions: true }],
+              ],
+              sourceMaps: false,
+              babelrc: false,
+              configFile: false,
+            });
+            return { contents: out?.code ?? code, loader: "js" };
+          });
+        },
+      },
+    ],
+  });
+  if (!domBuildRes.success || domBuildRes.outputs.length === 0) {
+    throw new Error(`Failed to bundle TarnavMarkdown DOM harness: ${JSON.stringify(domBuildRes.logs)}`);
+  }
+  const domJs = await domBuildRes.outputs[0]!.text();
+  domMod = (await withMiniDomAsync(
+    () => import(`data:text/javascript;base64,${Buffer.from(domJs, "utf8").toString("base64")}`),
+  )) as TarnavDomModule;
 });
 
 describe("SwarmAntAvatar deterministic tone hashing", () => {
@@ -513,5 +606,384 @@ describe("SwarmAntAvatar design-token and accessibility hygiene", () => {
 
     expect(cssSrc).toMatch(/@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/);
     expect(cssSrc).toContain("animation: none !important");
+    expect(cssSrc).toContain("a.rc-swarm-md-link");
+    expect(cssSrc).toContain("text-decoration: none");
+    expect(cssSrc).toContain("rc-ant-frame-b");
+
+    const toolSwarmSrc = readFileSync(TOOL_SWARM_PATH, "utf8");
+    expect(toolSwarmSrc).toContain("data-swarm-tool-open-board");
+    expect(toolSwarmSrc).not.toContain('icon="lucide:network"');
+  });
+});
+
+// ============================================================================
+// Lightweight DOM harness for createSwarmAntSvgElement & TarnavMarkdown links
+// ============================================================================
+
+class MiniNode {
+  nodeType = 3;
+  parentNode: MiniElement | null = null;
+  private _text: string;
+  constructor(text = "") {
+    this._text = text;
+  }
+  get data() {
+    return this._text;
+  }
+  set data(v: string) {
+    this._text = String(v ?? "");
+  }
+  appendData(text: string) {
+    this._text += String(text ?? "");
+  }
+  get textContent() {
+    return this._text;
+  }
+  set textContent(v: string) {
+    this._text = String(v ?? "");
+  }
+}
+
+class MiniElement extends MiniNode {
+  override nodeType = 1;
+  tagName: string;
+  namespaceURI: string;
+  attributes = new Map<string, string>();
+  dataset: Record<string, string> = {};
+  style: Record<string, string> = {};
+  childNodes: (MiniElement | MiniNode)[] = [];
+  className = "";
+
+  constructor(tagName: string, namespaceURI = "http://www.w3.org/1999/xhtml") {
+    super("");
+    this.tagName = namespaceURI === "http://www.w3.org/2000/svg" ? tagName.toLowerCase() : tagName.toUpperCase();
+    this.namespaceURI = namespaceURI;
+  }
+
+  get children(): MiniElement[] {
+    return this.childNodes.filter((n): n is MiniElement => n instanceof MiniElement);
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+  get lastChild() {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get firstElementChild() {
+    return this.children[0] ?? null;
+  }
+  get parentElement() {
+    return this.parentNode;
+  }
+  override get textContent(): string {
+    return this.childNodes.map((c) => c.textContent).join("");
+  }
+  override set textContent(v: string) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = v ? [new MiniNode(String(v))] : [];
+    for (const c of this.childNodes) c.parentNode = this;
+  }
+  appendChild<T extends MiniElement | MiniNode>(child: T): T {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  prepend(...nodes: (MiniElement | MiniNode | string)[]) {
+    const converted = nodes.map((n) => (typeof n === "string" ? new MiniNode(n) : n));
+    for (const c of converted) {
+      if (c.parentNode) c.parentNode.removeChild(c);
+      c.parentNode = this;
+    }
+    this.childNodes.unshift(...converted);
+  }
+  removeChild<T extends MiniElement | MiniNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  remove() {
+    this.parentNode?.removeChild(this);
+  }
+  replaceChildren(...nodes: (MiniElement | MiniNode | string)[]) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    for (const n of nodes) this.appendChild(typeof n === "string" ? new MiniNode(n) : n);
+  }
+  setAttribute(name: string, value: string) {
+    if (name === "class") this.className = value;
+    if (name.startsWith("data-")) {
+      const camel = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      this.dataset[camel] = value;
+    }
+    this.attributes.set(name, value);
+  }
+  getAttribute(name: string): string | null {
+    if (name === "class") return this.attributes.get("class") ?? (this.className || null);
+    return this.attributes.get(name) ?? null;
+  }
+  hasAttribute(name: string) {
+    return this.attributes.has(name);
+  }
+  removeAttribute(name: string) {
+    if (name === "class") this.className = "";
+    this.attributes.delete(name);
+  }
+  addEventListener() {}
+  removeEventListener() {}
+  contains(target: MiniElement | MiniNode | null): boolean {
+    let cur: MiniElement | MiniNode | null = target;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  matches(selector: string): boolean {
+    return selector.split(",").some((part) => this.matchesSingle(part.trim()));
+  }
+  private matchesSingle(sel: string): boolean {
+    if (!sel) return false;
+    if (sel === "*") return true;
+    const classTokens = (this.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+    const attrRe = /\[([a-z0-9-]+)(?:="([^"]*)")?\]/gi;
+    let m: RegExpExecArray | null;
+    while ((m = attrRe.exec(sel)) !== null) {
+      const val = this.getAttribute(m[1]!);
+      if (val === null) return false;
+      if (m[2] !== undefined && val !== m[2]) return false;
+    }
+    const withoutAttrs = sel.replace(attrRe, "");
+    const tagMatch = /^([a-z0-9-]+)/i.exec(withoutAttrs);
+    if (tagMatch && this.tagName.toLowerCase() !== tagMatch[1]!.toLowerCase()) return false;
+    const classRe = /\.([a-z0-9_-]+)/gi;
+    while ((m = classRe.exec(withoutAttrs)) !== null) {
+      if (!classTokens.includes(m[1]!)) return false;
+    }
+    return true;
+  }
+  closest(selector: string): MiniElement | null {
+    if (this.matches(selector)) return this;
+    let cur: MiniElement | null = this.parentNode;
+    while (cur) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelector(selector: string): MiniElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+  querySelectorAll(selector: string): MiniElement[] {
+    const out: MiniElement[] = [];
+    const walk = (el: MiniElement) => {
+      for (const child of el.children) {
+        if (child.matches(selector)) out.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+function installMiniDom(): () => void {
+  const g = globalThis as Record<string, any>;
+  const saved = {
+    Node: g.Node,
+    HTMLElement: g.HTMLElement,
+    Element: g.Element,
+    HTMLAnchorElement: g.HTMLAnchorElement,
+    document: g.document,
+    window: g.window,
+    requestAnimationFrame: g.requestAnimationFrame,
+    cancelAnimationFrame: g.cancelAnimationFrame,
+  };
+  Object.assign(MiniNode, { ELEMENT_NODE: 1, TEXT_NODE: 3 });
+  g.Node = MiniNode;
+  g.HTMLElement = MiniElement;
+  g.Element = MiniElement;
+  g.HTMLAnchorElement = MiniElement;
+  g.document = {
+    hidden: false,
+    visibilityState: "visible",
+    createElement: (tag: string) => new MiniElement(tag),
+    createElementNS: (ns: string, tag: string) => new MiniElement(tag, ns),
+    createTextNode: (text: string) => new MiniNode(text),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  g.window = { document: g.document };
+  g.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  };
+  g.cancelAnimationFrame = () => {};
+  return () => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete g[k];
+      else g[k] = v;
+    }
+  };
+}
+
+function withMiniDom<T>(fn: () => T): T {
+  const restore = installMiniDom();
+  try {
+    return fn();
+  } finally {
+    restore();
+  }
+}
+
+async function withMiniDomAsync<T>(fn: () => Promise<T>): Promise<T> {
+  const restore = installMiniDom();
+  try {
+    return await fn();
+  } finally {
+    restore();
+  }
+}
+
+describe("createSwarmAntSvgElement & TarnavMarkdown swarm: links", () => {
+  test("createSwarmAntSvgElement builds crisp 16x16 Foreman Ant SVG from shared pixel layers with zero defs or hex", () => {
+    withMiniDom(() => {
+      const svg = domMod.createSwarmAntSvgElement({ size: 16, hoverMarch: true }) as unknown as MiniElement;
+      expect(svg.namespaceURI).toBe("http://www.w3.org/2000/svg");
+      expect(svg.tagName).toBe("svg");
+      expect(svg.getAttribute("width")).toBe("16");
+      expect(svg.getAttribute("height")).toBe("16");
+      expect(svg.getAttribute("viewBox")).toBe("0 0 16 16");
+      expect(svg.getAttribute("shape-rendering")).toBe("crispEdges");
+      expect(svg.getAttribute("aria-hidden")).toBe("true");
+      expect(svg.getAttribute("data-ant-tone")).toBe("foreman");
+      expect(svg.getAttribute("data-ant-coordinator")).toBe("true");
+      expect(svg.getAttribute("data-ant-state")).toBe("idle");
+      expect(svg.getAttribute("class")).toContain("rc-ant-svg");
+      expect(svg.getAttribute("class")).toContain("rc-ant-tone-foreman");
+
+      expect(svg.querySelector("defs")).toBeNull();
+      expect(svg.querySelector(".rc-ant-hardhat")).not.toBeNull();
+      expect(svg.querySelector(".rc-ant-body")).not.toBeNull();
+      expect(svg.querySelector(".rc-ant-legs-a")).not.toBeNull();
+      expect(svg.querySelector(".rc-ant-legs-b")).not.toBeNull();
+      expect(svg.querySelector(".rc-ant-antennae-a")).not.toBeNull();
+      expect(svg.querySelector(".rc-ant-antennae-b")).not.toBeNull();
+      expect(svg.querySelector(".rc-ant-eyes-open")).not.toBeNull();
+
+      const rects = svg.querySelectorAll("rect");
+      expect(rects.length).toBeGreaterThan(20);
+      for (const r of rects) {
+        const fill = r.getAttribute("fill") || "";
+        expect(fill.startsWith("var(--ant-")).toBe(true);
+        expect(fill).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+      }
+
+      const workerWaiting = domMod.createSwarmAntSvgElement({
+        name: "ui-author",
+        state: "waiting",
+        size: 20,
+      }) as unknown as MiniElement;
+      expect(workerWaiting.getAttribute("width")).toBe("20");
+      expect(workerWaiting.getAttribute("data-ant-tone")).not.toBe("foreman");
+      expect(workerWaiting.getAttribute("data-ant-coordinator")).toBeNull();
+      expect(workerWaiting.querySelector('[data-ant-sleep-zzz="true"]')).not.toBeNull();
+    });
+  });
+
+  test("TarnavMarkdown renders [Open Swarm Board](swarm:board) and [Open Board #7](swarm:board/7) with one Foreman Ant icon and intact text", () => {
+    withMiniDom(() => {
+      let dispose!: () => void;
+      domMod.createRoot((d) => {
+        dispose = d;
+        const host = new MiniElement("div");
+        const md =
+          "Follow progress in [Open Swarm Board](swarm:board) or jump to [Open Board #7](swarm:board/7). See [Docs](https://example.com).";
+        domMod.mountTarnavMarkdownHost(host as unknown as HTMLDivElement, () => ({
+          children: md,
+          streaming: false,
+        }));
+
+        const boardLink = host.querySelector('a[data-swarm-link="swarm:board"]');
+        const seqLink = host.querySelector('a[data-swarm-link="swarm:board/7"]');
+        const extLink = host.querySelector('a[href="https://example.com"]');
+
+        expect(boardLink).not.toBeNull();
+        expect(seqLink).not.toBeNull();
+        expect(extLink).not.toBeNull();
+
+        for (const [link, expectedText, expectedHref] of [
+          [boardLink!, "Open Swarm Board", "swarm:board"],
+          [seqLink!, "Open Board #7", "swarm:board/7"],
+        ] as const) {
+          expect(link.getAttribute("data-swarm-link")).toBe(expectedHref);
+          expect(link.getAttribute("href")).toBe(expectedHref);
+          expect(link.getAttribute("target")).toBeNull();
+          expect(link.getAttribute("rel")).toBeNull();
+          expect(link.getAttribute("class")).toContain("rc-swarm-md-link");
+          expect(link.getAttribute("class")).not.toContain("underline");
+          expect(link.textContent).toBe(expectedText);
+
+          const icons = link.querySelectorAll("[data-swarm-link-icon]");
+          expect(icons).toHaveLength(1);
+          expect(link.firstChild).toBe(icons[0]!);
+          expect(icons[0]!.getAttribute("aria-hidden")).toBe("true");
+          const svg = icons[0]!.querySelector("svg");
+          expect(svg).not.toBeNull();
+          expect(svg!.getAttribute("viewBox")).toBe("0 0 16 16");
+          expect(svg!.getAttribute("shape-rendering")).toBe("crispEdges");
+          expect(svg!.getAttribute("data-ant-tone")).toBe("foreman");
+          expect(svg!.getAttribute("class")).toContain("rc-ant-svg");
+          expect(svg!.querySelector(".rc-ant-legs-b")).not.toBeNull();
+        }
+
+        // Standard external link stays plain and unaffected
+        expect(extLink!.getAttribute("data-swarm-link")).toBeNull();
+        expect(extLink!.getAttribute("class")).not.toContain("rc-swarm-md-link");
+        expect(extLink!.querySelectorAll("[data-swarm-link-icon]")).toHaveLength(0);
+        expect(extLink!.getAttribute("target")).toBe("_blank");
+      });
+      dispose();
+    });
+  });
+
+  test("TarnavMarkdown streaming swarm links remain idempotent (exactly 1 Foreman Ant icon before text)", () => {
+    withMiniDom(() => {
+      let dispose!: () => void;
+      domMod.createRoot((d) => {
+        dispose = d;
+        const host = new MiniElement("div");
+        const [text, setText] = domMod.createSignal("Check [Open ");
+        const [streaming, setStreaming] = domMod.createSignal(true);
+        const ctrl = domMod.mountTarnavMarkdownHost(host as unknown as HTMLDivElement, () => ({
+          children: text(),
+          streaming: streaming(),
+        }));
+
+        const steps = [
+          "Check [Open ",
+          "Check [Open Board #7](swarm:bo",
+          "Check [Open Board #7](swarm:board",
+          "Check [Open Board #7](swarm:board/",
+          "Check [Open Board #7](swarm:board/7)",
+        ];
+        for (const s of steps) {
+          setText(s);
+          ctrl.update(true);
+        }
+        setStreaming(false);
+        ctrl.update(true);
+
+        const seqLink = host.querySelector('a[data-swarm-link="swarm:board/7"]');
+        expect(seqLink).not.toBeNull();
+        expect(seqLink!.querySelectorAll("[data-swarm-link-icon]")).toHaveLength(1);
+        expect(seqLink!.firstChild).toBe(seqLink!.querySelector("[data-swarm-link-icon]")!);
+        expect(seqLink!.textContent).toBe("Open Board #7");
+      });
+      dispose();
+    });
   });
 });

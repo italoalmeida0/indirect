@@ -224,9 +224,16 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                       data-swarm-tool-open-board
                       data-rc-tip="Open Swarm Board"
                       onClick={() => props.ctx.openSwarmPane?.("board")}
-                      class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
+                      class="rc-swarm-ant-hover-march ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
                     >
-                      <Iconify icon="lucide:network" size={12} class="text-accent shrink-0" />
+                      <SwarmAntAvatar
+                        name="coordinator"
+                        isCoordinator
+                        state="idle"
+                        variant="inline"
+                        size="xs"
+                        hoverMarch
+                      />
                       <span class="ui-button-label">Open Swarm Board</span>
                     </button>
                   </Show>
@@ -344,8 +351,16 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                   data-swarm-tool-open-board
                   data-rc-tip="Open Swarm Board"
                   onClick={() => props.ctx.openSwarmPane?.("board")}
-                  class="ml-auto ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
+                  class="ml-auto rc-swarm-ant-hover-march ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5 shrink-0"
                 >
+                  <SwarmAntAvatar
+                    name="coordinator"
+                    isCoordinator
+                    state="idle"
+                    variant="inline"
+                    size="xs"
+                    hoverMarch
+                  />
                   <span class="ui-button-label">Open Board</span>
                 </button>
               </Show>

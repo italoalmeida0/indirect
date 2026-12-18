@@ -14,6 +14,7 @@ import type { LightboxItem } from "../hooks/useImageLightbox";
 import { sharedBlobUrlCache } from "../utils/blobUrlCache";
 import { escapeHtml, highlightCodeSync, languageForPath, preloadCodeHighlight } from "../utils/lang";
 import { parseLocalMarkdownImagePath, parseSwarmHref, safeMarkdownUrl } from "../utils/swarmTools";
+import { createSwarmAntSvgElement } from "./swarm/SwarmAntAvatar";
 import { useDisclosureActive } from "./Disclosure";
 
 // Only trusted, build-time icon data is interpolated into SVG markup.
@@ -246,6 +247,31 @@ function makeCopyButton(copyText: () => string, label: string, cleanup: (() => v
   return btn;
 }
 
+function decorateSwarmMarkdownLink(el: Element) {
+  const tokens = (el.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+  const next = tokens.filter(
+    (t) => t !== "underline" && t !== "underline-offset-2" && t !== "text-accent",
+  );
+  if (!next.includes("rc-swarm-md-link")) next.push("rc-swarm-md-link");
+  el.setAttribute("class", next.join(" "));
+  if (!el.querySelector("[data-swarm-link-icon]")) {
+    const iconWrap = document.createElement("span");
+    iconWrap.className = "rc-swarm-md-link-icon";
+    iconWrap.setAttribute("data-swarm-link-icon", "");
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.appendChild(
+      createSwarmAntSvgElement({
+        name: "coordinator",
+        isCoordinator: true,
+        state: "idle",
+        size: 16,
+        hoverMarch: true,
+      }),
+    );
+    el.prepend(iconWrap);
+  }
+}
+
 function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
   const data: NodeStack = { nodes: [root], index: 0, dirty: new Set(), cleanup: [] };
 
@@ -432,6 +458,13 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
           el.removeAttribute("target");
           el.removeAttribute("rel");
           el.setAttribute("data-swarm-link", value.trim());
+          decorateSwarmMarkdownLink(el);
+        } else if (el.hasAttribute("data-swarm-link")) {
+          el.removeAttribute("data-swarm-link");
+          el.querySelector("[data-swarm-link-icon]")?.remove();
+          el.setAttribute("class", CLS.link);
+          el.setAttribute("target", "_blank");
+          el.setAttribute("rel", "noopener noreferrer");
         }
       }
       else if (type === Attr.Src && el.tagName === "IMG") {
