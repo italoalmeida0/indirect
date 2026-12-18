@@ -29,6 +29,18 @@ const completionNudgeTemplate = "<system-warn>Automated system notice (not from 
 
 const DiscardedTextNudge = "<system-warn>Automated system notice (not from the user): You are sending too much conversational text alongside tool calls. That text is discarded; the user cannot read it and it is not saved in your context. Use reasoning for private thoughts, summary for progress updates, question for user input, and the current mode's completion tool with final_message_to_user for your final response. Continue silently through tools.</system-warn>"
 
+// DefaultLongThinkingNudgeAfter is the per-step thinking duration threshold
+// above which the agent loop injects LongThinkingNudgeText before the next
+// model call.
+const DefaultLongThinkingNudgeAfter = 4 * time.Minute
+
+// LongThinkingNudgeText is the synthetic <system-reminder> appended after a
+// single model step spends at least LongThinkingNudgeAfter thinking. It is
+// transcript-real (sent to the provider on the next step; MetaHidden is NOT
+// set because filterHidden drops MetaHidden messages before provider calls)
+// and display-hidden in the chat UI by the <system-reminder> nudge filter.
+const LongThinkingNudgeText = "<system-reminder>\nMinimize thinking tokens. Reason only as much as necessary. Do not loop, re-evaluate correct ideas, or generate long theoretical discussions. Prefer action and verification over endless deliberation. Be concise in both thinking and final response.\n</system-reminder>"
+
 // SummaryWarnNudge is the progress notice of a turn. It grants exactly one
 // summary call: every mode with the summary tool starts the turn with the tool
 // unavailable, and each notice re-arms it for a single use.
@@ -200,6 +212,12 @@ type Agent struct {
 	// DisableSummaryTool disables the per-turn summary gate and periodic
 	// summary progress nudges (used on child/worker agents).
 	DisableSummaryTool bool
+
+	// LongThinkingNudgeAfter configures the per-step thinking duration threshold
+	// at or above which the loop appends LongThinkingNudgeText before the next
+	// LLM call. Zero selects DefaultLongThinkingNudgeAfter (4 minutes); any
+	// negative value disables the nudge.
+	LongThinkingNudgeAfter time.Duration
 
 	// OnNaturalStop, if set, is invoked right before runLoop emits EvDone{}
 	// on a natural stop (no tool calls, not cancelled/aborted, after empty/
@@ -700,13 +718,14 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			stop                provider.StopReason
 			assistantMsg        provider.Message
 			discardedChars      int
+			thinkingTime        time.Duration
 			err                 error
 			overflowPasses      int
 			visionShedPasses    int
 			opaque400ShedPasses int
 		)
 		for attempt := 0; ; attempt++ {
-			stop, assistantMsg, discardedChars, err = a.oneTurn(ctx, sink)
+			stop, assistantMsg, discardedChars, thinkingTime, err = a.oneTurnStep(ctx, sink)
 			if err == nil {
 				break
 			}
@@ -900,6 +919,8 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			return err
 		}
 
+		longThinking := a.exceededLongThinking(thinkingTime)
+
 		if stop == provider.StopToolUse {
 			// Real progress: the model asked for more work, so the
 			// empty-response nudge budget renews from here.
@@ -929,6 +950,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			if endTurn {
 				if a.OnNaturalStop != nil && ctx.Err() == nil {
 					if nudge, done := a.OnNaturalStop(ctx, assistantMsg); !done && strings.TrimSpace(nudge) != "" {
+						if longThinking {
+							a.appendThinkingNudge(sink)
+						}
 						a.appendNudge(nudge, sink)
 						continue
 					}
@@ -939,6 +963,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			if a.PersistentTurns && successfulCompletion(a.completionNames(), assistantMsg, toolMsg) {
 				sink(EvDone{})
 				return nil
+			}
+			if longThinking {
+				a.appendThinkingNudge(sink)
 			}
 			discardedSinceNudge += discardedChars
 			if discardedSinceNudge >= discardedTextNudgeThreshold {
@@ -1012,6 +1039,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		answeredViaMessageTool := a.CompletionTool == "" && lastBatchHadMessageUser
 		if !hasText && !completedInTurn && !answeredViaMessageTool && nudges < maxContinueNudges {
 			nudges++
+			if longThinking {
+				a.appendThinkingNudge(sink)
+			}
 			a.appendNudge(ContinueNudgeText, sink)
 			continue
 		}
@@ -1029,6 +1059,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			if completionNudgeText != "" {
 				completionNudges++
 				discardedSinceNudge = 0
+				if longThinking {
+					a.appendThinkingNudge(sink)
+				}
 				a.appendNudge(completionNudgeText, sink)
 				continue
 			}
@@ -1036,6 +1069,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 
 		if a.OnNaturalStop != nil && ctx.Err() == nil {
 			if nudge, done := a.OnNaturalStop(ctx, assistantMsg); !done && strings.TrimSpace(nudge) != "" {
+				if longThinking {
+					a.appendThinkingNudge(sink)
+				}
 				a.appendNudge(nudge, sink)
 				continue
 			}
@@ -1063,8 +1099,16 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 }
 
 func (a *Agent) appendNudge(text string, sink func(AgentEvent)) {
-	nudge := provider.Message{Role: provider.RoleUser,
-		Content: []provider.Content{provider.TextBlock{Text: text}}, Time: time.Now()}
+	a.appendNudgeWithMeta(text, nil, sink)
+}
+
+func (a *Agent) appendNudgeWithMeta(text string, meta map[string]string, sink func(AgentEvent)) {
+	nudge := provider.Message{
+		Role:    provider.RoleUser,
+		Content: []provider.Content{provider.TextBlock{Text: text}},
+		Time:    time.Now(),
+		Meta:    meta,
+	}
 	a.stampTurn(&nudge)
 	a.mu.Lock()
 	a.messages = append(a.messages, nudge)
@@ -1072,6 +1116,31 @@ func (a *Agent) appendNudge(text string, sink func(AgentEvent)) {
 	a.mu.Unlock()
 	a.fireMessageAppended(nudge)
 	sink(EvUserMessage{Message: nudge})
+}
+
+func (a *Agent) appendThinkingNudge(sink func(AgentEvent)) {
+	// Do NOT set MetaHidden here: filterHidden drops MetaHidden messages from
+	// BuildContext() before provider requests. The <system-reminder>...</system-reminder>
+	// wrapper keeps the nudge hidden from the chat UI via isSyntheticNudge while
+	// remaining transcript-real so the provider receives it.
+	a.appendNudgeWithMeta(LongThinkingNudgeText, map[string]string{"thinking_nudge": "true"}, sink)
+}
+
+// longThinkingThreshold returns the active per-step thinking threshold.
+// Zero selects DefaultLongThinkingNudgeAfter; negative disables the nudge.
+func (a *Agent) longThinkingThreshold() time.Duration {
+	a.mu.Lock()
+	d := a.LongThinkingNudgeAfter
+	a.mu.Unlock()
+	if d == 0 {
+		return DefaultLongThinkingNudgeAfter
+	}
+	return d
+}
+
+func (a *Agent) exceededLongThinking(thinkingTime time.Duration) bool {
+	threshold := a.longThinkingThreshold()
+	return threshold > 0 && thinkingTime >= threshold
 }
 
 const maxRepetitionLoopRetries = 3
@@ -1361,9 +1430,16 @@ func (a *Agent) BuildContextLocked() []provider.Message {
 // oneTurn calls the LLM once, forwards events, returns the stop reason
 // and the assembled assistant message (already appended to the transcript).
 func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, error) {
+	stop, msg, discarded, _, err := a.oneTurnStep(ctx, sink)
+	return stop, msg, discarded, err
+}
+
+// oneTurnStep executes a single provider request and also returns the measured
+// thinking duration for that step.
+func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, time.Duration, error) {
 	if a.BeforeRequest != nil {
 		if err := a.BeforeRequest(ctx); err != nil {
-			return provider.StopError, provider.Message{}, 0, err
+			return provider.StopError, provider.Message{}, 0, 0, err
 		}
 	}
 	a.prepareWireImagesWithProgress(ctx, func(string) {
@@ -1372,12 +1448,12 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.St
 		}
 	})
 	if err := ctx.Err(); err != nil {
-		return provider.StopAborted, provider.Message{}, 0, err
+		return provider.StopAborted, provider.Message{}, 0, 0, err
 	}
 	var req provider.Request
 	for {
 		if err := a.prepareStart(ctx); err != nil {
-			return provider.StopError, provider.Message{}, 0, err
+			return provider.StopError, provider.Message{}, 0, 0, err
 		}
 		a.mu.Lock()
 		// A reset can also arrive after runLoop's preparation, for example
@@ -1416,7 +1492,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.St
 
 	stream, err := a.Client.Stream(reqCtx, req)
 	if err != nil {
-		return provider.StopError, provider.Message{}, 0, err
+		return provider.StopError, provider.Message{}, 0, 0, err
 	}
 
 	messageID := provider.NewMessageID()
@@ -1485,6 +1561,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.St
 				onUsage(cum)
 			}
 		case provider.EventDone:
+			finishThinking()
 			gotDone = true
 			stop = e.Stop
 			finalErr = e.Err
@@ -1575,7 +1652,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.St
 		}
 	}
 
-	return stop, finalMsg, discardedChars, finalErr
+	return stop, finalMsg, discardedChars, thinkingTime, finalErr
 }
 
 // executeTools runs every tool call in the assistant message and returns
