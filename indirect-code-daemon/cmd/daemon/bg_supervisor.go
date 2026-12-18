@@ -487,17 +487,15 @@ func (b *bgSupervisor) onFinish(jobID, status, result string, exitCodes ...int) 
 	// stores a bounded display tail; it cannot replace the original log.
 }
 
-// cleanupRunnerIdentity removes state + disposition + launch claim: the
-// job is fully done (terminal + notice acked). Called from onAck.
+// cleanupRunnerIdentity removes launch claim + state + disposition (launch
+// FIRST): the job is fully done (terminal + notice acked). Called from onAck.
 func (b *bgSupervisor) cleanupRunnerIdentity(jobID string) {
 	if jobID == "" {
 		return
 	}
 	root := b.rootDir()
 	removeFiles := func() {
-		_ = os.Remove(runner.StatePath(root, jobID))
-		_ = os.Remove(runner.DispositionPath(root, jobID))
-		_ = os.Remove(filepath.Join(runner.RunnersDir(root), jobID+".launch"))
+		removeRunnerIdentityFiles(root, jobID)
 	}
 	if st, err := runner.ReadState(runner.StatePath(root, jobID)); err == nil && !st.Terminal() && processutil.Matches(st.PID, st.ProcessIdentity) {
 		pid, ident := st.PID, st.ProcessIdentity

@@ -11,12 +11,24 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"indirect/indirect-code-daemon/internal/durable"
 	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/processutil"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/runner"
 )
+
+const (
+	deadRunnerRecheckDelay = 25 * time.Millisecond
+	deadRunnerStartupGrace = 100 * time.Millisecond
+)
+
+// afterReceiptLaunchStat is a test-only seam invoked between os.Stat(.launch)
+// and runner.ReadState(.state.json) in Execute so tests can deterministically
+// exercise the TOCTOU retirement window. Nil in production.
+var afterReceiptLaunchStat func(jobID string)
 
 type executionReceipt struct {
 	Version     int             `json:"v"`
@@ -147,15 +159,51 @@ func (t *recordedTool) Execute(ctx context.Context, args json.RawMessage, progre
 	if t.Name() == "bash" || t.Name() == "exec_script" {
 		// A wrapper exit (including persistence failure) is not proof that
 		// the user's command failed before producing an external effect.
-		if _, claimErr := os.Stat(filepath.Join(runner.RunnersDir(t.root), id+".launch")); claimErr == nil {
+		launchPath := runnerLaunchPath(t.root, id)
+		if _, claimErr := os.Stat(launchPath); claimErr == nil {
+			if afterReceiptLaunchStat != nil {
+				afterReceiptLaunchStat(id)
+			}
 			st, stateErr := runner.ReadState(runner.StatePath(t.root, id))
 			det, _ := result.Details.(map[string]any)
 			detached := runErr == nil && !result.IsError && det["background_job_id"] == id
-			if stateErr != nil || st.OutcomeUnknown || (!st.Terminal() && !detached) || (st.Terminal() && !st.OutputReady) {
+			if stateErr != nil {
+				// TOCTOU race: if a concurrent retirement removed .launch and
+				// .state.json between our Stat and ReadState, re-stat .launch.
+				// If .launch is gone too, the job retired cleanly.
+				if os.IsNotExist(stateErr) {
+					if _, reStatErr := os.Stat(launchPath); os.IsNotExist(reStatErr) {
+						goto finalize
+					}
+				}
 				return core.ToolResult{}, unknownExecution(id)
+			}
+			if st.OutcomeUnknown {
+				return core.ToolResult{}, unknownExecution(id)
+			}
+			if !st.Terminal() {
+				if !detached {
+					reconciled, handled, rerr := t.reconcilePostExecNonTerminal(&rec, path, st)
+					if rerr != nil {
+						return core.ToolResult{}, rerr
+					}
+					if handled {
+						return reconciled, nil
+					}
+				}
+			} else if !st.OutputReady && !detached {
+				// Inline runner exited after writing terminal state but before
+				// finishing the brain copy / setting OutputReady: heal the copy.
+				if err := repairTerminalCopy(t.root, st); err != nil {
+					return core.ToolResult{}, unknownExecution(id)
+				}
+				if disp := runner.ReadDisposition(t.root, id); disp == "" || disp == runner.DispInline || disp == runner.DispSuppressed {
+					removeRunnerIdentityFiles(t.root, id)
+				}
 			}
 		}
 	}
+finalize:
 	if runErr != nil {
 		result = core.ToolResult{IsError: true, Content: []provider.Content{provider.TextBlock{Text: runErr.Error()}}}
 	}
@@ -200,11 +248,48 @@ func (t *recordedTool) resolve(rec *executionReceipt, path string) (core.ToolRes
 		return receiptResult(rec)
 	}
 	st, err := runner.ReadState(runner.StatePath(t.root, rec.ID))
-	if err != nil || st.SessionID != t.sid || st.JobID != rec.ID || st.OutcomeUnknown {
+	if err != nil {
+		if os.IsNotExist(err) {
+			if res, ok, rerr := t.reconcileRetiredRunner(rec, path, ""); ok || rerr != nil {
+				return res, rerr
+			}
+		}
+		return core.ToolResult{}, unknownExecution(rec.ID)
+	}
+	if st.SessionID != t.sid || st.JobID != rec.ID || st.OutcomeUnknown {
 		return core.ToolResult{}, unknownExecution(rec.ID)
 	}
 	if !st.Terminal() {
-		return core.ToolResult{}, fmt.Errorf("execution %s is already running or awaiting recovery; do not launch a replacement. Inspect the background task and its log: %s", rec.ID, st.BrainPath)
+		if runnerProcessAlive(st) {
+			return core.ToolResult{}, fmt.Errorf("execution %s is already running or awaiting recovery; do not launch a replacement. Inspect the background task and its log: %s", rec.ID, st.BrainPath)
+		}
+		// Runner appears dead while state.json is still non-terminal. Wait a
+		// brief recheck/startup grace window and re-read state.json so we never
+		// misclassify a normal exit or freshly spawned runner.
+		waitDeadRunnerRecheck(st)
+		st2, err2 := runner.ReadState(runner.StatePath(t.root, rec.ID))
+		if err2 != nil {
+			if os.IsNotExist(err2) {
+				logHint := st.BrainPath
+				if logHint == "" {
+					logHint = st.LogPath
+				}
+				if res, ok, rerr := t.reconcileRetiredRunner(rec, path, logHint); ok || rerr != nil {
+					return res, rerr
+				}
+			}
+			return core.ToolResult{}, unknownExecution(rec.ID)
+		}
+		if st2.SessionID != t.sid || st2.JobID != rec.ID || st2.OutcomeUnknown {
+			return core.ToolResult{}, unknownExecution(rec.ID)
+		}
+		st = st2
+		if !st.Terminal() {
+			if runnerProcessAlive(st) {
+				return core.ToolResult{}, fmt.Errorf("execution %s is already running or awaiting recovery; do not launch a replacement. Inspect the background task and its log: %s", rec.ID, st.BrainPath)
+			}
+			return t.reconcileDeadRunner(rec, path, st)
+		}
 	}
 	if err := repairTerminalCopy(t.root, st); err != nil {
 		return core.ToolResult{}, unknownExecution(rec.ID)
@@ -218,6 +303,195 @@ func (t *recordedTool) resolve(rec *executionReceipt, path string) (core.ToolRes
 	if err := completeReceipt(path, rec, result); err != nil {
 		return core.ToolResult{}, unknownExecution(rec.ID)
 	}
+	return result, nil
+}
+
+// runnerProcessAlive reports whether the runner process recorded in st is still
+// alive. A missing PID (<= 0) is conservatively treated as alive so incomplete
+// records never bypass duplicate-execution protection.
+func runnerProcessAlive(st *runner.State) bool {
+	if st == nil || st.PID <= 0 {
+		return true
+	}
+	if st.ProcessIdentity != "" {
+		return processutil.Matches(st.PID, st.ProcessIdentity)
+	}
+	return processutil.Alive(st.PID)
+}
+
+// waitDeadRunnerRecheck waits briefly before confirming a non-terminal runner
+// process is dead, ensuring both freshly spawned PIDs and runners mid-exit
+// terminal publication have time to settle.
+func waitDeadRunnerRecheck(st *runner.State) {
+	delay := deadRunnerRecheckDelay
+	if st != nil && st.StartedAt > 0 {
+		age := time.Since(time.UnixMilli(st.StartedAt))
+		if age >= 0 && age < deadRunnerStartupGrace {
+			if rem := deadRunnerStartupGrace - age; rem > delay {
+				delay = rem
+			}
+		}
+	}
+	time.Sleep(delay)
+}
+
+// findRunnerOutLog returns the path of the newest GC-exempt runner out log
+// (<root>/runners/out/<sid>__<jobId>__<startedAt>.log) matching (sid, jobID).
+func findRunnerOutLog(root, sid, jobID string) string {
+	entries, err := os.ReadDir(runner.OutDir(root))
+	if err != nil {
+		return ""
+	}
+	var bestName string
+	var bestTS int64
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		s, j, ts, ok := runner.ParseOutName(e.Name())
+		if !ok || s != sid || j != jobID {
+			continue
+		}
+		if bestName == "" || ts > bestTS {
+			bestName = e.Name()
+			bestTS = ts
+		}
+	}
+	if bestName == "" {
+		return ""
+	}
+	return filepath.Join(runner.OutDir(root), bestName)
+}
+
+// reconcileRetiredRunner completes a prepared receipt when both .state.json and
+// .launch are absent AND a GC-exempt runner output log (or prior state logHint)
+// proves the job was a runner execution that retired cleanly. Non-runner tools
+// and crashed runners whose .launch still exists return (zero, false, nil).
+func (t *recordedTool) reconcileRetiredRunner(rec *executionReceipt, path, logHint string) (core.ToolResult, bool, error) {
+	if _, launchErr := os.Stat(runnerLaunchPath(t.root, rec.ID)); !os.IsNotExist(launchErr) {
+		return core.ToolResult{}, false, nil
+	}
+	outLog := logHint
+	if outLog == "" {
+		outLog = findRunnerOutLog(t.root, t.sid, rec.ID)
+	}
+	if outLog == "" {
+		return core.ToolResult{}, false, nil
+	}
+	result := core.ToolResult{
+		Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("Recovered completed execution %s. Full output log: %s", rec.ID, outLog)}},
+	}
+	rec.Recovered = true
+	if err := completeReceipt(path, rec, result); err != nil {
+		return core.ToolResult{}, false, unknownExecution(rec.ID)
+	}
+	trace("tool.receipt.retired_runner_reconciled", map[string]any{"job": rec.ID, "sid": t.sid})
+	return result, true, nil
+}
+
+// reconcilePostExecNonTerminal handles an inline runner returning from
+// t.Tool.Execute while state.json is still non-terminal. If the runner is still
+// alive, it fails closed with unknownExecution. If the runner is confirmed dead
+// while state.json stayed non-terminal, it reconciles the dead runner cleanly
+// so future mutations in this turn are not permanently locked out.
+func (t *recordedTool) reconcilePostExecNonTerminal(rec *executionReceipt, path string, st *runner.State) (core.ToolResult, bool, error) {
+	if runnerProcessAlive(st) {
+		return core.ToolResult{}, false, unknownExecution(rec.ID)
+	}
+	waitDeadRunnerRecheck(st)
+	st2, err2 := runner.ReadState(runner.StatePath(t.root, rec.ID))
+	if err2 != nil {
+		if os.IsNotExist(err2) {
+			if _, reStatErr := os.Stat(runnerLaunchPath(t.root, rec.ID)); os.IsNotExist(reStatErr) {
+				// Cleanly retired right after Execute returned.
+				return core.ToolResult{}, false, nil
+			}
+		}
+		return core.ToolResult{}, false, unknownExecution(rec.ID)
+	}
+	if st2.OutcomeUnknown {
+		return core.ToolResult{}, false, unknownExecution(rec.ID)
+	}
+	if st2.Terminal() {
+		if !st2.OutputReady {
+			if err := repairTerminalCopy(t.root, st2); err != nil {
+				return core.ToolResult{}, false, unknownExecution(rec.ID)
+			}
+		}
+		if disp := runner.ReadDisposition(t.root, rec.ID); disp == "" || disp == runner.DispInline || disp == runner.DispSuppressed {
+			removeRunnerIdentityFiles(t.root, rec.ID)
+		}
+		return core.ToolResult{}, false, nil
+	}
+	if runnerProcessAlive(st2) {
+		return core.ToolResult{}, false, unknownExecution(rec.ID)
+	}
+	res, err := t.reconcileDeadRunner(rec, path, st2)
+	if err != nil {
+		return core.ToolResult{}, false, err
+	}
+	return res, true, nil
+}
+
+// reconcileDeadRunner finalizes a receipt whose runner process is confirmed
+// dead while state.json remained non-terminal. It reaps any surviving command
+// child, preserves partial output to BrainPath, cleans up stale inline runner
+// artifacts (or marks background state terminal for supervisor delivery), and
+// completes the receipt with Recovered=true so exact retries never duplicate
+// work while subsequent mutating tools in the turn are unblocked.
+func (t *recordedTool) reconcileDeadRunner(rec *executionReceipt, path string, st *runner.State) (core.ToolResult, error) {
+	reapStoredCommand(st)
+	outputCopied := false
+	if st.LogPath != "" && st.BrainPath != "" {
+		if srcInfo, err := os.Stat(st.LogPath); err == nil && !srcInfo.IsDir() {
+			if dstInfo, derr := os.Stat(st.BrainPath); derr == nil && !dstInfo.IsDir() && dstInfo.Size() == srcInfo.Size() {
+				outputCopied = true
+			} else if durable.Copy(st.LogPath, st.BrainPath) == nil {
+				outputCopied = true
+			}
+		}
+	}
+	logHint := st.BrainPath
+	if !outputCopied {
+		if logHint == "" {
+			logHint = st.LogPath
+		} else if _, err := os.Stat(logHint); err != nil && st.LogPath != "" {
+			logHint = st.LogPath
+		}
+	}
+	msg := fmt.Sprintf("Recovered execution %s: runner process (pid %d) exited abnormally before recording completion; verify any side effects before retrying.", rec.ID, st.PID)
+	if logHint != "" {
+		msg = fmt.Sprintf("Recovered execution %s: runner process (pid %d) exited abnormally before recording completion; verify any side effects before retrying. Partial output log: %s", rec.ID, st.PID, logHint)
+	}
+	result := core.ToolResult{
+		IsError: true,
+		Content: []provider.Content{provider.TextBlock{Text: msg}},
+	}
+	rec.Recovered = true
+	if err := completeReceipt(path, rec, result); err != nil {
+		return core.ToolResult{}, unknownExecution(rec.ID)
+	}
+	disp := runner.ReadDisposition(t.root, rec.ID)
+	if disp == runner.DispBackground || disp == runner.DispCancelled {
+		code := -1
+		end := time.Now().UnixMilli()
+		st.Status = runner.StatusKilled
+		st.ExitCode = &code
+		st.EndedAt = &end
+		st.OutcomeUnknown = true
+		if outputCopied {
+			st.OutputReady = true
+		}
+		_ = runner.WriteState(t.root, st)
+	} else {
+		removeRunnerIdentityFiles(t.root, rec.ID)
+	}
+	trace("tool.receipt.dead_runner_reconciled", map[string]any{
+		"job":  rec.ID,
+		"sid":  t.sid,
+		"pid":  st.PID,
+		"disp": disp,
+	})
 	return result, nil
 }
 

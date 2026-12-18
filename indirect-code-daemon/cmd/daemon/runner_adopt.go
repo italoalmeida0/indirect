@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -140,7 +139,7 @@ func (b *bgSupervisor) adoptRunners() {
 					trace("runner.orphan.stop_pending", map[string]any{"job": st.JobID})
 					continue
 				}
-				_ = os.Remove(runner.StatePath(root, st.JobID))
+				removeRunnerIdentityFiles(root, st.JobID)
 			} else {
 				// F5: adopt — the job lives; the registry tail resumes
 				// streaming from the out log and a watcher folds the
@@ -553,9 +552,7 @@ func (b *bgSupervisor) gcRunners(now int64) {
 				aliveVersions[st.RunnerVersion] = true
 				continue
 			}
-			_ = os.Remove(runner.StatePath(root, st.JobID))
-			_ = os.Remove(runner.DispositionPath(root, st.JobID))
-			_ = os.Remove(filepath.Join(runner.RunnersDir(root), st.JobID+".launch"))
+			removeRunnerIdentityFiles(root, st.JobID)
 		} else {
 			aliveVersions[st.RunnerVersion] = true
 		}

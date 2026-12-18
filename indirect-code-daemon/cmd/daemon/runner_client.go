@@ -30,7 +30,26 @@ import (
 var (
 	runnerSourceOverride = ""
 	ensureRunnerMu       sync.Mutex
+	removeRunnerFile     = os.Remove
 )
+
+// runnerLaunchPath returns the launch claim path for jobID under root.
+func runnerLaunchPath(root, jobID string) string {
+	return filepath.Join(runner.RunnersDir(root), sanitizeID(jobID)+".launch")
+}
+
+// removeRunnerIdentityFiles retires runner identity artifacts in reader-safe
+// order: remove the .launch claim FIRST so any concurrent reader checking
+// .launch immediately sees retirement instead of hitting a TOCTOU ENOENT on
+// .state.json, then remove .state.json and .disposition.
+func removeRunnerIdentityFiles(root, jobID string) {
+	if jobID == "" {
+		return
+	}
+	_ = removeRunnerFile(runnerLaunchPath(root, jobID))
+	_ = removeRunnerFile(runner.StatePath(root, jobID))
+	_ = removeRunnerFile(runner.DispositionPath(root, jobID))
+}
 
 // ensureRunnerBinary returns the runner binary path, self-copying the
 // running executable into runners/ on first use (decided D3: no
@@ -107,7 +126,7 @@ func startRunnerWithContext(ctx context.Context, root, sessionID, brainDir strin
 	if jobID != sanitizeID(jobID) {
 		return nil, fmt.Errorf("invalid job identity")
 	}
-	claimPath := filepath.Join(runner.RunnersDir(root), jobID+".launch")
+	claimPath := runnerLaunchPath(root, jobID)
 	claim, err := os.OpenFile(claimPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("execution launch already claimed or unavailable: %w", err)
@@ -277,9 +296,7 @@ func startRunnerWithContext(ctx context.Context, root, sessionID, brainDir strin
 			detachApproval()
 			if remove || runner.ReadDisposition(root, jobID) == runner.DispInline {
 				if st, err := runner.ReadState(runner.StatePath(root, jobID)); err == nil && !st.OutcomeUnknown && st.Terminal() && st.OutputReady {
-					_ = os.Remove(runner.StatePath(root, jobID))
-					_ = os.Remove(runner.DispositionPath(root, jobID))
-					_ = os.Remove(filepath.Join(runner.RunnersDir(root), jobID+".launch"))
+					removeRunnerIdentityFiles(root, jobID)
 				}
 			}
 		},
