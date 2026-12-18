@@ -20,6 +20,16 @@ import (
 // noticeably long if the outage is real.
 const streamRetryAttempts = 2
 
+// emptyStreamRetryAttempts caps silent retries when an already-opened SSE
+// stream ends cleanly with zero content or drops before emitting any
+// meaningful user-visible delta or tool call.
+const emptyStreamRetryAttempts = 2
+
+// emptyStreamRetryBackoff computes the wait before empty/pre-content retry
+// attempt n (1-based). Defined as a var so unit tests can shorten delays
+// while production uses streamRetryBackoff (250ms, then 750ms).
+var emptyStreamRetryBackoff = streamRetryBackoff
+
 // maxServerRetryDelay caps how long we are willing to honor a
 // server-requested Retry-After delay. When a provider asks for a
 // longer wait (e.g. a quota that resets in hours), the request fails
@@ -249,4 +259,103 @@ func retryAfterDelay(h http.Header) (time.Duration, bool) {
 		return d, true
 	}
 	return 0, false
+}
+
+// isRetryablePreContentStreamError reports whether an error occurring BEFORE
+// any meaningful content delta or tool call was emitted to the consumer is
+// safe to retry silently. Permanent client/auth/quota failures never retry.
+func isRetryablePreContentStreamError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if isTerminalRateLimitBody(msg) {
+		return false
+	}
+	for _, perm := range []string{
+		"invalid_request_error",
+		"authentication_error",
+		"permission_error",
+		"not_found_error",
+		"request_too_large",
+		"http 400",
+		"http 401",
+		"http 403",
+		"http 404",
+	} {
+		if strings.Contains(msg, perm) {
+			return false
+		}
+	}
+	if isTransientConnectError(err) {
+		return true
+	}
+	for _, transient := range []string{
+		"truncated response",
+		"stream interrupted",
+		"idle timeout",
+		"overloaded_error",
+		"api_error",
+		"server_error",
+		"rate_limit_error",
+		"internal_error",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+	} {
+		if strings.Contains(msg, transient) {
+			return true
+		}
+	}
+	return false
+}
+
+// messageHasStreamContent reports whether an assembled assistant message
+// carries any substantive text, reasoning, tool call, or image content.
+func messageHasStreamContent(msg Message) bool {
+	for _, blk := range msg.Content {
+		switch v := blk.(type) {
+		case TextBlock:
+			if strings.TrimSpace(v.Text) != "" {
+				return true
+			}
+		case ReasoningBlock:
+			if strings.TrimSpace(v.Summary) != "" || v.Encrypted != "" {
+				return true
+			}
+		case ToolCallBlock:
+			if v.ID != "" || v.Name != "" {
+				return true
+			}
+		case ImageBlock:
+			return true
+		}
+	}
+	return false
+}
+
+func isZeroUsage(u Usage) bool {
+	return u.InputTokens == 0 &&
+		u.OutputTokens == 0 &&
+		u.ReasoningTokens == 0 &&
+		!u.ReasoningTokensKnown &&
+		u.CacheReadTokens == 0 &&
+		u.CacheWriteTokens == 0 &&
+		u.CostUSD == 0
+}
+
+// addRetryUsage accumulates token counters across silent pre-content retries
+// without letting an all-zero failed attempt erase ReasoningTokensKnown from
+// the successful attempt.
+func addRetryUsage(total, next Usage) Usage {
+	if isZeroUsage(total) {
+		return next
+	}
+	if isZeroUsage(next) {
+		return total
+	}
+	return total.Add(next)
 }

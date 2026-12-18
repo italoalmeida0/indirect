@@ -368,5 +368,187 @@ describe("proxy Anthropic→OpenAI translation (in-process)", () => {
     expect(assistantMsg.extra_content?.google?.thought_signature).toBe("sig123");
     expect(assistantMsg.tool_calls?.[0]?.extra_content?.google?.thought_signature).toBe("sig123");
   });
+
+  test("Anthropic thinking blocks (signed and unsigned) translate to Chat reasoning_content and preserve signatures on Anthropic egress", async () => {
+    const { decodeToIR, encodeIR, decodeResponseToIR, encodeResponseFromIR, IRStreamTranslator } = await import(
+      "../server/proxy/gateway-ir"
+    );
+    const { normalizeAttemptBody } = await import("../server/proxy/target-profile");
+
+    // 1. Signed + unsigned Anthropic thinking -> OpenAI Chat reasoning_content (DeepSeek/vLLM)
+    const anthBody = {
+      model: "deepseek-flash",
+      max_tokens: 4096,
+      messages: [
+        { role: "user", content: "inspect repo" },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Step 1: read main.go", signature: "sig_abc" },
+            { type: "tool_use", id: "tu_1", name: "read", input: { path: "main.go" } },
+          ],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "tu_1", content: "package main" }],
+        },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Step 2: summarize cleanly" },
+            { type: "text", text: "It is a Go main package." },
+          ],
+        },
+        { role: "user", content: "thanks" },
+      ],
+    };
+
+    const ir = await decodeToIR("anthropic", anthBody as any);
+    const chatOut = encodeIR("openai", ir, "deepseek-flash") as any;
+    expect(chatOut.messages[1].reasoning_content).toBe("Step 1: read main.go");
+    expect(chatOut.messages[1].tool_calls[0].id).toBe("tu_1");
+    expect(chatOut.messages[3].reasoning_content).toBe("Step 2: summarize cleanly");
+    expect(chatOut.messages[3].content).toBe("It is a Go main package.");
+
+    // 2. IR -> Anthropic preserves signature on signed thinking blocks
+    const anthOut = encodeIR("anthropic", ir, "claude-sonnet-4-6") as any;
+    expect(anthOut.messages[1].content[0]).toEqual({
+      type: "thinking",
+      thinking: "Step 1: read main.go",
+      signature: "sig_abc",
+    });
+
+    // 3. Target-profile strips unsigned thinking for native Claude while keeping signed thinking verbatim
+    const normalizedClaude = normalizeAttemptBody(anthOut, {
+      via: "anthropic",
+      upstreamModel: "claude-sonnet-4-6",
+    }) as any;
+    expect(normalizedClaude.messages[1].content[0]).toEqual({
+      type: "thinking",
+      thinking: "Step 1: read main.go",
+      signature: "sig_abc",
+    });
+    expect(normalizedClaude.messages[3].content).toEqual([{ type: "text", text: "It is a Go main package." }]);
+
+    // 4. Buffered Anthropic response round-trip preserves thinking signature
+    const respIR = decodeResponseToIR(
+      "anthropic",
+      JSON.stringify({
+        id: "msg_1",
+        model: "claude-sonnet-4-6",
+        content: [
+          { type: "thinking", thinking: "ponder", signature: "sig_resp_1" },
+          { type: "text", text: "done" },
+        ],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 10, output_tokens: 5 },
+      }),
+      "claude-sonnet-4-6",
+    );
+    const respReEncoded = JSON.parse(encodeResponseFromIR("anthropic", respIR, "claude-sonnet-4-6"));
+    expect(respReEncoded.content[0]).toEqual({ type: "thinking", thinking: "ponder", signature: "sig_resp_1" });
+
+    // 5. Streaming Anthropic -> Anthropic preserves interleaved thinking + signature_delta at separate indices
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const tr = new IRStreamTranslator("anthropic", "anthropic", "claude-sonnet-4-6");
+    const sse =
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n' +
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"t1"}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_1"}}\n\n' +
+      'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c1","name":"read","input":{}}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"a\\"}"}}\n\n' +
+      'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":""}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"t2"}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"sig_2"}}\n\n' +
+      'event: content_block_start\ndata: {"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":"ok"}}\n\n' +
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":8}}\n\n' +
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+    const outEvents = [...tr.feed(enc.encode(sse)), ...tr.flush()]
+      .map((b) => dec.decode(b))
+      .join("")
+      .split("\n")
+      .filter((l) => l.startsWith("data: {"))
+      .map((l) => JSON.parse(l.slice(6)));
+    const sigEvents = outEvents.filter((e) => e.delta?.type === "signature_delta");
+    expect(sigEvents.map((e) => ({ index: e.index, signature: e.delta.signature }))).toEqual([
+      { index: 0, signature: "sig_1" },
+      { index: 2, signature: "sig_2" },
+    ]);
+  });
+
+  test("adaptive Claude 4.6+ keeps output_config.effort without budget_tokens and strips images from is_error tool_results", async () => {
+    const { decodeToIR, encodeIR } = await import("../server/proxy/gateway-ir");
+    const { normalizeAttemptBody } = await import("../server/proxy/target-profile");
+
+    // Adaptive Claude 4.6 strips conflicting dual-encoded budget_tokens while keeping output_config.effort
+    const adaptiveNorm = normalizeAttemptBody(
+      {
+        model: "claude-opus-4-6",
+        thinking: { type: "enabled", budget_tokens: 16384 },
+        output_config: { effort: "high" },
+        messages: [],
+      },
+      { via: "anthropic", upstreamModel: "claude-opus-4-6" },
+    ) as any;
+    expect(adaptiveNorm.thinking).toEqual({ type: "enabled" });
+    expect(adaptiveNorm.output_config).toEqual({ effort: "high" });
+
+    // Clean adaptive form without budget_tokens survives unchanged on any Anthropic target
+    const cleanAdaptive = normalizeAttemptBody(
+      {
+        model: "custom-model",
+        thinking: { type: "enabled" },
+        output_config: { effort: "high" },
+        messages: [],
+      },
+      { via: "anthropic", upstreamModel: "custom-model" },
+    ) as any;
+    expect(cleanAdaptive.thinking).toEqual({ type: "enabled" });
+    expect(cleanAdaptive.output_config).toEqual({ effort: "high" });
+
+    // Chat -> Anthropic targeting Claude 4.6 emits clean adaptive effort without budget_tokens
+    const ir = await decodeToIR("openai", {
+      model: "claude-sonnet-4-6",
+      max_tokens: 8192,
+      reasoning_effort: "high",
+      messages: [{ role: "user", content: "solve" }],
+    });
+    const anth46 = encodeIR("anthropic", ir, "claude-sonnet-4-6") as any;
+    expect(anth46.thinking).toEqual({ type: "enabled" });
+    expect(anth46.output_config).toEqual({ effort: "high" });
+
+    // is_error tool_result strips images on Anthropic egress
+    const errIR = await decodeToIR("anthropic", {
+      model: "claude-sonnet-4-6",
+      max_tokens: 1024,
+      messages: [
+        { role: "user", content: "check" },
+        { role: "assistant", content: [{ type: "tool_use", id: "tu_e", name: "read", input: {} }] },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tu_e",
+              is_error: true,
+              content: [
+                { type: "text", text: "decode failed" },
+                { type: "image", source: { type: "base64", media_type: "image/png", data: "AQID" } },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const encodedErr = encodeIR("anthropic", errIR, "claude-sonnet-4-6") as any;
+    const tr = encodedErr.messages[2].content[0];
+    expect(tr.is_error).toBe(true);
+    expect(JSON.stringify(tr)).not.toContain('"type":"image"');
+    expect(tr.content).toContain("decode failed");
+    expect(tr.content).toContain("[image omitted from error tool_result]");
+  });
 });
 

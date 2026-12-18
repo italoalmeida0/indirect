@@ -3,11 +3,14 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -152,11 +155,25 @@ type anthToolUseBlock struct {
 	Input json.RawMessage `json:"input"`
 }
 
+// anthThinkingBlock replays an assistant thinking block verbatim in position.
+// Native Anthropic models require Signature; DeepSeek/OpenAI-Chat models
+// routed through the gateway accept unsigned thinking text which translates
+// to reasoning_content.
+type anthThinkingBlock struct {
+	Type      string `json:"type"` // "thinking"
+	Thinking  string `json:"thinking"`
+	Signature string `json:"signature,omitempty"`
+}
+
 // anthRedactedThinkingBlock is replayed verbatim: the encrypted payload the
 // provider emitted must come back unchanged on the next turn, in position.
 type anthRedactedThinkingBlock struct {
 	Type string `json:"type"` // "redacted_thinking"
 	Data string `json:"data"`
+}
+
+type anthMetadata struct {
+	UserID string `json:"user_id,omitempty"`
 }
 
 type anthToolResultBlock struct {
@@ -196,7 +213,51 @@ type anthRequest struct {
 	MaxTokens    int               `json:"max_tokens"`
 	Thinking     *anthThinking     `json:"thinking,omitempty"`
 	OutputConfig *anthOutputConfig `json:"output_config,omitempty"`
+	Metadata     *anthMetadata     `json:"metadata,omitempty"`
 	Stream       bool              `json:"stream"`
+}
+
+// reAnthropicAdaptiveModel identifies Claude 4.6+ adaptive-effort models where
+// output_config.effort controls reasoning depth without manual budget_tokens.
+var (
+	reAnthropicAdaptiveVariantFirst = regexp.MustCompile(`(?i)(?:^|[/:_-])claude.*(?:opus|sonnet|haiku)[.-](?:4[.-][6-9]|[5-9])(?:[^0-9]|$)`)
+	reAnthropicAdaptiveVersionFirst = regexp.MustCompile(`(?i)(?:^|[/:_-])claude[.-](?:4[.-][6-9]|[5-9])(?:[.-](?:opus|sonnet|haiku)|[^0-9]|$)`)
+)
+
+func isAnthropicAdaptiveModel(modelID string) bool {
+	m := strings.TrimSpace(modelID)
+	return reAnthropicAdaptiveVariantFirst.MatchString(m) || reAnthropicAdaptiveVersionFirst.MatchString(m)
+}
+
+// modelSupportsUnsignedThinking reports whether modelID belongs to an
+// OpenAI-Chat / DeepSeek reasoning family whose gateway translation replays
+// unsigned Anthropic thinking blocks as assistant reasoning_content.
+func modelSupportsUnsignedThinking(modelID string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	return strings.Contains(m, "deepseek") ||
+		strings.Contains(m, "kimi") ||
+		strings.Contains(m, "glm") ||
+		strings.Contains(m, "qwen") ||
+		strings.Contains(m, "minimax") ||
+		strings.Contains(m, "mimo")
+}
+
+func assistantHasNonReasoningContent(blocks []Content) bool {
+	for _, b := range blocks {
+		switch v := b.(type) {
+		case TextBlock:
+			if strings.TrimSpace(v.Text) != "" {
+				return true
+			}
+		case ToolCallBlock:
+			if !v.Server {
+				return true
+			}
+		case ImageBlock:
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -243,7 +304,15 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 		maxTok = 4096
 	}
 	if m.ContextWindow > 0 {
-		inputEst := estimateRequestTokens(req)
+		estReq := req
+		if estReq.SystemDynamic != "" {
+			if estReq.System != "" {
+				estReq.System = estReq.System + "\n" + estReq.SystemDynamic
+			} else {
+				estReq.System = estReq.SystemDynamic
+			}
+		}
+		inputEst := estimateRequestTokens(estReq)
 		reserve := min(m.ContextWindow/8, anthropicMaxInputReserve)
 		safetyPad := max(anthropicInputSafetyPad, min(anthropicMaxInputSafetyPad, m.ContextWindow/256))
 		safetyPad = min(safetyPad, max(1, m.ContextWindow/8))
@@ -294,19 +363,49 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 		maxBudget := maxTok - outputReserve
 		if budget := min(ReasoningBudget(level), maxBudget); budget >= anthropicMinThinkingBudget {
 			out.OutputConfig = &anthOutputConfig{Effort: AnthropicAdaptiveEffort(level)}
-			out.Thinking = &anthThinking{Type: "enabled", BudgetTokens: budget}
+			if isAnthropicAdaptiveModel(req.Model) || isAnthropicAdaptiveModel(m.ID) {
+				// Adaptive-effort models (Claude 4.6+) control reasoning depth
+				// via output_config.effort without conflicting budget_tokens.
+				out.Thinking = &anthThinking{Type: "enabled"}
+			} else {
+				out.Thinking = &anthThinking{Type: "enabled", BudgetTokens: budget}
+			}
 		} else {
 			out.Thinking = &anthThinking{Type: "disabled"}
 		}
 	}
-	if req.System != "" {
-		out.System = []anthSystemBlock{
-			{
+	var cacheCtl *anthCacheControl
+	if !req.NoCache {
+		cacheCtl = &anthCacheControl{Type: "ephemeral"}
+		if ck := req.EffectiveCacheKey(); ck != "" {
+			if len(ck) > 256 {
+				sum := sha256.Sum256([]byte(ck))
+				ck = hex.EncodeToString(sum[:])
+			}
+			out.Metadata = &anthMetadata{UserID: ck}
+		}
+	}
+	if req.System != "" || req.SystemDynamic != "" {
+		var sysBlocks []anthSystemBlock
+		if req.System != "" {
+			sysBlocks = append(sysBlocks, anthSystemBlock{
 				Type:         "text",
 				Text:         req.System,
-				CacheControl: &anthCacheControl{Type: "ephemeral"},
-			},
+				CacheControl: cacheCtl,
+			})
 		}
+		if req.SystemDynamic != "" {
+			var dynCache *anthCacheControl
+			if req.System == "" {
+				dynCache = cacheCtl
+			}
+			sysBlocks = append(sysBlocks, anthSystemBlock{
+				Type:         "text",
+				Text:         req.SystemDynamic,
+				CacheControl: dynCache,
+			})
+		}
+		out.System = sysBlocks
 	}
 
 	compactionCacheIdx := -1
@@ -402,7 +501,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 		case RoleUser:
 			isSummarizerFork := msg.Meta != nil && msg.Meta["compaction"] == "summarizer_fork"
 			blocks := buildAnthUserContent(msg.Content)
-			if msgIdx == compactionCacheIdx && len(blocks) > 0 {
+			if !req.NoCache && msgIdx == compactionCacheIdx && len(blocks) > 0 {
 				stampLastBlockCacheControl(blocks)
 			}
 			appendMessage("user", blocks, !isSummarizerFork)
@@ -440,13 +539,29 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 						Type: "tool_use", ID: v.ID, Name: v.Name, Input: args,
 					})
 				case ReasoningBlock:
-					// A redacted thinking blob replays verbatim, in position;
-					// a bare human-readable summary has no signature and is
-					// transcript-only, never sent.
+					// Cross-model switch guard: never replay thinking or opaque
+					// blobs produced by a different model (avoids Anthropic
+					// invalid-signature HTTP 400s when switching models mid-session).
+					if v.SourceModel != "" && req.Model != "" && v.SourceModel != req.Model {
+						continue
+					}
 					if v.Encrypted != "" {
 						flushText()
 						blocks = append(blocks, anthRedactedThinkingBlock{
 							Type: "redacted_thinking", Data: v.Encrypted,
+						})
+					} else if v.Signature != "" {
+						flushText()
+						blocks = append(blocks, anthThinkingBlock{
+							Type:      "thinking",
+							Thinking:  v.Summary,
+							Signature: v.Signature,
+						})
+					} else if v.Summary != "" && modelSupportsUnsignedThinking(req.Model) && assistantHasNonReasoningContent(msg.Content) {
+						flushText()
+						blocks = append(blocks, anthThinkingBlock{
+							Type:     "thinking",
+							Thinking: v.Summary,
 						})
 					}
 				}
@@ -471,7 +586,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 					blocks = append(blocks, anthToolResultBlock{
 						Type:      "tool_result",
 						ToolUseID: tr.CallID,
-						Content:   buildAnthToolResultContent(tr.Content),
+						Content:   buildAnthToolResultContent(tr.Content, tr.IsError),
 						IsError:   tr.IsError,
 					})
 				}
@@ -483,7 +598,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	// Cache the conversation history by setting cache_control on the last
 	// cacheable user block (including tool results, while excluding one-shot
 	// summarizer_fork directives so they never displace Breakpoint 4).
-	if lastCacheableUserMsgIdx >= 0 {
+	if !req.NoCache && lastCacheableUserMsgIdx >= 0 {
 		if blocks, ok := out.Messages[lastCacheableUserMsgIdx].Content.([]interface{}); ok {
 			stampBlockCacheControl(blocks, lastCacheableUserBlockIdx)
 			out.Messages[lastCacheableUserMsgIdx].Content = blocks
@@ -503,7 +618,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 			Name: t.Name, Description: t.Description, InputSchema: schema,
 		})
 	}
-	if len(out.Tools) > 0 {
+	if !req.NoCache && len(out.Tools) > 0 {
 		out.Tools[len(out.Tools)-1].CacheControl = &anthCacheControl{Type: "ephemeral"}
 	}
 
@@ -586,7 +701,7 @@ func stampLastBlockCacheControl(blocks []interface{}) {
 	stampBlockCacheControl(blocks, len(blocks)-1)
 }
 
-func buildAnthToolResultContent(blocks []Content) interface{} {
+func buildAnthToolResultContent(blocks []Content, isError bool) interface{} {
 	var out []interface{}
 	for _, b := range blocks {
 		switch v := b.(type) {
@@ -598,6 +713,17 @@ func buildAnthToolResultContent(blocks []Content) interface{} {
 			}
 			out = append(out, anthTextBlock{Type: "text", Text: v.Text})
 		case ImageBlock:
+			if isError {
+				// Anthropic rejects image blocks inside is_error: true
+				// tool_result payloads with HTTP 400. Replace inline images
+				// with a concise text note instead.
+				note := "[image omitted from error tool_result]"
+				if v.SourcePath != "" {
+					note = fmt.Sprintf("[image omitted from error tool_result: %s]", v.SourcePath)
+				}
+				out = append(out, anthTextBlock{Type: "text", Text: note})
+				continue
+			}
 			out = append(out, buildAnthImageBlock(v))
 		}
 	}
@@ -663,15 +789,45 @@ func (c *anthropicClient) Stream(ctx context.Context, req Request) (<-chan Event
 		return closedEventChan(), fmt.Errorf("%s: http %d: %s", c.Name(), resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
+	openNext := func() (*http.Response, error) {
+		r, err := doStreamWithRetry(ctx, c.http, newReq)
+		if err != nil {
+			return nil, err
+		}
+		if r.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(r.Body)
+			r.Body.Close()
+			return nil, fmt.Errorf("http %d: %s", r.StatusCode, strings.TrimSpace(string(b)))
+		}
+		return r, nil
+	}
+
 	out := make(chan Event, 16)
-	go c.runStream(ctx, resp, req, out)
+	go c.runStreamWithRetry(ctx, resp, openNext, req, out)
 	return out, nil
 }
 
+type streamAttemptResult struct {
+	msg      Message
+	usage    Usage
+	stop     StopReason
+	err      error
+	proven   bool
+	buffered []Event
+}
+
 func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, req Request, out chan<- Event) {
+	c.runStreamWithRetry(ctx, resp, nil, req, out)
+}
+
+func (c *anthropicClient) runStreamWithRetry(
+	ctx context.Context,
+	resp *http.Response,
+	openNext func() (*http.Response, error),
+	req Request,
+	out chan<- Event,
+) {
 	defer close(out)
-	bodyReader := newStreamIdleReadCloser(resp.Body, ProviderStreamIdleTimeout)
-	defer bodyReader.Close()
 
 	var model Model
 	if c.modelOverride != nil {
@@ -681,31 +837,98 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 	}
 	out <- EventStart{Model: req.Model, Provider: c.Name()}
 
+	var totalUsage Usage
+	curResp := resp
+	for attempt := 0; ; attempt++ {
+		res := c.consumeStreamAttempt(ctx, curResp, req, out)
+		totalUsage = addRetryUsage(totalUsage, res.usage)
+
+		canRetry := openNext != nil && attempt < emptyStreamRetryAttempts && ctx.Err() == nil && !res.proven
+		emptyCleanStop := res.stop == StopEnd && res.err == nil && !messageHasStreamContent(res.msg)
+		preContentDrop := res.stop == StopError && res.err != nil && isRetryablePreContentStreamError(res.err)
+		if !canRetry || (!emptyCleanStop && !preContentDrop) {
+			if !res.proven && len(res.buffered) > 0 && res.err == nil && res.stop != StopAborted {
+				for _, ev := range res.buffered {
+					out <- ev
+				}
+			}
+			StampCost(model, &totalUsage)
+			out <- EventUsage{Usage: totalUsage}
+			out <- EventDone{Stop: res.stop, Err: res.err, Message: res.msg}
+			return
+		}
+
+		delay := emptyStreamRetryBackoff(attempt + 1)
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				StampCost(model, &totalUsage)
+				out <- EventUsage{Usage: totalUsage}
+				out <- EventDone{Stop: StopAborted, Err: ctx.Err(), Message: res.msg}
+				return
+			case <-timer.C:
+			}
+		}
+
+		nextResp, err := openNext()
+		if err != nil {
+			stop := StopError
+			finalErr := fmt.Errorf("%s: %w", c.Name(), err)
+			if ctx.Err() != nil {
+				stop = StopAborted
+				finalErr = ctx.Err()
+			}
+			StampCost(model, &totalUsage)
+			out <- EventUsage{Usage: totalUsage}
+			out <- EventDone{
+				Stop:    stop,
+				Err:     finalErr,
+				Message: Message{Role: RoleAssistant, Content: []Content{}, Time: time.Now()},
+			}
+			return
+		}
+		curResp = nextResp
+	}
+}
+
+func (c *anthropicClient) consumeStreamAttempt(ctx context.Context, resp *http.Response, req Request, out chan<- Event) streamAttemptResult {
+	bodyReader := newStreamIdleReadCloser(resp.Body, ProviderStreamIdleTimeout)
+	defer bodyReader.Close()
+
 	rawDone := make(chan struct{})
 	defer close(rawDone)
 	raw := make(chan sseEvent, 16)
 	go readSSEUntil(rawDone, bodyReader, raw)
 
 	type blockEntry struct {
-		kind      string // "text" | "tool_use" | "redacted"
-		textBuf   strings.Builder
-		toolID    string
-		toolName  string
-		toolArgs  strings.Builder
-		announced bool
+		kind         string // "text" | "thinking" | "tool_use" | "redacted"
+		textBuf      strings.Builder
+		thinkingBuf  strings.Builder
+		signatureBuf strings.Builder
+		toolID       string
+		toolName     string
+		toolArgs     strings.Builder
+		announced    bool
 		// redacted holds the whole encrypted thinking payload, which arrives
 		// complete inside content_block_start (redacted blocks have no deltas).
 		redacted string
 	}
 	blocks := map[int]*blockEntry{}
 	var (
-		reasoningBuf strings.Builder
-		usage        Usage
-		stop         StopReason = StopEnd
-		finalErr     error
+		usage    Usage
+		stop     StopReason = StopEnd
+		finalErr error
+		// proven becomes true as soon as any meaningful user-visible text,
+		// reasoning delta, or tool_use start is flushed to out. Before proven,
+		// leading whitespace deltas are buffered so empty/dropped streams can
+		// retry silently without duplicating output.
+		proven   bool
+		buffered []Event
 		// sawMessageStart records whether the stream opened a structured
 		// Anthropic message; if sawMessageStart && !sawStop, the stream was
-		// truncated mid-flight (network reset, proxy drop) and must retry.
+		// truncated mid-flight (network reset, proxy drop) and must error/retry.
 		sawMessageStart bool
 		// sawStop tracks a clean message_stop. Without it the stream was
 		// cut (connection closed, gateway abort): any tool_use block in
@@ -717,22 +940,39 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 		gatewayUsageSeen bool
 	)
 
+	emitLive := func(ev Event, meaningful bool) {
+		if proven {
+			out <- ev
+			return
+		}
+		if meaningful {
+			proven = true
+			for _, prev := range buffered {
+				out <- prev
+			}
+			buffered = nil
+			out <- ev
+			return
+		}
+		buffered = append(buffered, ev)
+	}
+
 	ordered := func() []*blockEntry {
 		// Content blocks arrive in index order but indexes may be sparse
 		// (a tool_use can be index 0); map iteration is random, so sort.
-		max := -1
+		maxIdx := -1
 		for i := range blocks {
-			if i > max {
-				max = i
+			if i > maxIdx {
+				maxIdx = i
 			}
 		}
-		out := make([]*blockEntry, 0, len(blocks))
-		for i := 0; i <= max; i++ {
+		outBlocks := make([]*blockEntry, 0, len(blocks))
+		for i := 0; i <= maxIdx; i++ {
 			if b, ok := blocks[i]; ok {
-				out = append(out, b)
+				outBlocks = append(outBlocks, b)
 			}
 		}
-		return out
+		return outBlocks
 	}
 
 	assembleMsg := func() Message {
@@ -740,7 +980,18 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 		for _, b := range ordered() {
 			switch b.kind {
 			case "redacted":
-				content = append(content, ReasoningBlock{Encrypted: b.redacted})
+				content = append(content, ReasoningBlock{
+					Encrypted:   b.redacted,
+					SourceModel: req.Model,
+				})
+			case "thinking":
+				if b.thinkingBuf.Len() > 0 || b.signatureBuf.Len() > 0 {
+					content = append(content, ReasoningBlock{
+						Summary:     b.thinkingBuf.String(),
+						Signature:   b.signatureBuf.String(),
+						SourceModel: req.Model,
+					})
+				}
 			case "text":
 				if b.textBuf.Len() > 0 {
 					content = append(content, TextBlock{Text: b.textBuf.String()})
@@ -755,13 +1006,10 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 				})
 			}
 		}
-		if reasoningBuf.Len() > 0 {
-			content = append(content, ReasoningBlock{Summary: reasoningBuf.String()})
-		}
 		return Message{Role: RoleAssistant, Content: content, Time: time.Now()}
 	}
 
-	sendDone := func() {
+	finish := func() streamAttemptResult {
 		msg := assembleMsg()
 		if !sawStop && stop != StopAborted && finalErr == nil {
 			for _, blk := range msg.Content {
@@ -779,9 +1027,14 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 				finalErr = fmt.Errorf("%s: truncated response: stream ended before message_stop", c.Name())
 			}
 		}
-		StampCost(model, &usage)
-		out <- EventUsage{Usage: usage}
-		out <- EventDone{Stop: stop, Err: finalErr, Message: msg}
+		return streamAttemptResult{
+			msg:      msg,
+			usage:    usage,
+			stop:     stop,
+			err:      finalErr,
+			proven:   proven,
+			buffered: buffered,
+		}
 	}
 
 	for {
@@ -789,16 +1042,14 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 		case <-ctx.Done():
 			stop = StopAborted
 			finalErr = ctx.Err()
-			sendDone()
-			return
+			return finish()
 		case ev, ok := <-raw:
 			if !ok {
 				if ctx.Err() != nil {
 					stop = StopAborted
 					finalErr = ctx.Err()
 				}
-				sendDone()
-				return
+				return finish()
 			}
 			if ev.Err != nil {
 				if ctx.Err() != nil {
@@ -808,8 +1059,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 					stop = StopError
 					finalErr = fmt.Errorf("%s: stream interrupted: %w", c.Name(), ev.Err)
 				}
-				sendDone()
-				return
+				return finish()
 			}
 			if ev.Event == "ping" {
 				continue
@@ -844,8 +1094,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 				if err := json.Unmarshal([]byte(ev.Data), &errBody); err == nil {
 					stop = StopError
 					finalErr = fmt.Errorf("anthropic: %s: %s", errBody.Error.Type, errBody.Error.Message)
-					sendDone()
-					return
+					return finish()
 				}
 			case "message_start":
 				sawMessageStart = true
@@ -868,10 +1117,12 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 				var st struct {
 					Index        int `json:"index"`
 					ContentBlock struct {
-						Type string `json:"type"`
-						ID   string `json:"id"`
-						Name string `json:"name"`
-						Data string `json:"data"`
+						Type      string `json:"type"`
+						ID        string `json:"id"`
+						Name      string `json:"name"`
+						Data      string `json:"data"`
+						Thinking  string `json:"thinking"`
+						Signature string `json:"signature"`
 					} `json:"content_block"`
 				}
 				if err := json.Unmarshal([]byte(ev.Data), &st); err != nil {
@@ -885,6 +1136,16 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 					if st.ContentBlock.Data != "" {
 						blocks[st.Index] = &blockEntry{kind: "redacted", redacted: st.ContentBlock.Data}
 					}
+				case "thinking":
+					b := &blockEntry{kind: "thinking"}
+					if st.ContentBlock.Thinking != "" {
+						b.thinkingBuf.WriteString(st.ContentBlock.Thinking)
+						emitLive(EventReasoningDelta{Delta: st.ContentBlock.Thinking}, strings.TrimSpace(st.ContentBlock.Thinking) != "")
+					}
+					if st.ContentBlock.Signature != "" {
+						b.signatureBuf.WriteString(st.ContentBlock.Signature)
+					}
+					blocks[st.Index] = b
 				case "tool_use":
 					b := &blockEntry{kind: "tool_use"}
 					b.toolID = st.ContentBlock.ID
@@ -892,10 +1153,9 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 					blocks[st.Index] = b
 					if b.toolID != "" && b.toolName != "" {
 						b.announced = true
-						out <- EventToolStart{ID: b.toolID, Name: b.toolName}
+						emitLive(EventToolStart{ID: b.toolID, Name: b.toolName}, true)
 					}
 				default:
-					// text and thinking blocks stream as text-like deltas.
 					blocks[st.Index] = &blockEntry{kind: "text"}
 				}
 			case "content_block_delta":
@@ -906,6 +1166,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 						Text        string `json:"text"`
 						PartialJSON string `json:"partial_json"`
 						Thinking    string `json:"thinking"`
+						Signature   string `json:"signature"`
 					} `json:"delta"`
 				}
 				if err := json.Unmarshal([]byte(ev.Data), &d); err != nil {
@@ -919,7 +1180,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 				switch d.Delta.Type {
 				case "text_delta":
 					b.textBuf.WriteString(d.Delta.Text)
-					out <- EventTextDelta{Delta: d.Delta.Text}
+					emitLive(EventTextDelta{Delta: d.Delta.Text}, strings.TrimSpace(d.Delta.Text) != "")
 				case "input_json_delta":
 					if b.kind != "tool_use" {
 						b.kind = "tool_use"
@@ -927,16 +1188,26 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 					// Late id/name (block start without them): announce now.
 					if !b.announced && b.toolID != "" && b.toolName != "" {
 						b.announced = true
-						out <- EventToolStart{ID: b.toolID, Name: b.toolName}
+						emitLive(EventToolStart{ID: b.toolID, Name: b.toolName}, true)
 					}
 					b.toolArgs.WriteString(d.Delta.PartialJSON)
 					if b.announced {
-						out <- EventToolArgs{ID: b.toolID, Delta: d.Delta.PartialJSON}
+						emitLive(EventToolArgs{ID: b.toolID, Delta: d.Delta.PartialJSON}, true)
 					}
-				case "thinking_delta", "signature_delta":
+				case "thinking_delta":
+					if b.kind != "thinking" {
+						b.kind = "thinking"
+					}
 					if d.Delta.Thinking != "" {
-						reasoningBuf.WriteString(d.Delta.Thinking)
-						out <- EventReasoningDelta{Delta: d.Delta.Thinking}
+						b.thinkingBuf.WriteString(d.Delta.Thinking)
+						emitLive(EventReasoningDelta{Delta: d.Delta.Thinking}, strings.TrimSpace(d.Delta.Thinking) != "")
+					}
+				case "signature_delta":
+					if b.kind != "thinking" {
+						b.kind = "thinking"
+					}
+					if d.Delta.Signature != "" {
+						b.signatureBuf.WriteString(d.Delta.Signature)
 					}
 				}
 			case "message_delta":
@@ -999,7 +1270,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 						for _, b := range ordered() {
 							if b.kind == "tool_use" && b.announced {
 								announcedAny = true
-								out <- EventToolEnd{ID: b.toolID}
+								emitLive(EventToolEnd{ID: b.toolID}, true)
 							}
 						}
 						if !announcedAny {
@@ -1014,7 +1285,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 			case "message_stop":
 				// Do NOT finish here: the gateway appends its
 				// authoritative `: x-gateway-usage` comment AFTER
-				// message_stop. sendDone runs when the body closes.
+				// message_stop. finish runs when the body closes.
 				// (Duplicate message_stop frames after a provider
 				// retry carry no payload — the first stop reason wins.)
 				sawStop = true

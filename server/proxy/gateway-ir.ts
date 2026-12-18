@@ -18,7 +18,7 @@
  */
 
 import { StreamText } from "./stream-text";
-import { clampReasoningEffort, isReasoningTarget, normalizeReasoningEffortValue } from "./target-profile";
+import { clampReasoningEffort, isAnthropicAdaptiveTarget, isReasoningTarget, normalizeReasoningEffortValue } from "./target-profile";
 import { countTextTokens, estimateThinkingTokens } from "../tokens";
 import { dsmlRecoverer, type DsmlToolHint } from "./dsml";
 import type { StreamEmit, StreamRecoverer } from "./recovery";
@@ -57,13 +57,15 @@ export interface IRToolResultBlock {
   images?: IRToolResultImage[];
 }
 
-/** Opaque reasoning passthrough (thought_signature / encrypted). Kept so a
- *  Google->Google or Responses->Responses round-trip stays lossless; only
- *  emitted by encoders that understand it. */
+/** Opaque or signed reasoning passthrough (thought_signature / encrypted /
+ *  Anthropic thinking + signature / plain-text reasoning_content). Kept so
+ *  same-family and cross-protocol reasoning round-trips stay lossless. */
 export interface IRThinkingBlock {
   type: "thinking";
   format: "google" | "responses" | "text";
   data: string;
+  /** Cryptographic signature accompanying an Anthropic `thinking` block. */
+  signature?: string;
 }
 
 /** Canonical content block. `text` is shared; media/tool blocks are typed. */
@@ -149,7 +151,7 @@ function anthropicReasoningEffort(body: Record<string, unknown>): string | undef
   if (thinking.type === "disabled") return "none";
   const adaptive = normalizeReasoningEffortValue(asRecord(body.output_config).effort);
   if (adaptive !== undefined) return adaptive;
-  if (thinking.type === "enabled") return effortFromThinkingBudget(thinking.budget_tokens);
+  if (thinking.type === "enabled" || thinking.type === "adaptive") return effortFromThinkingBudget(thinking.budget_tokens);
   return undefined;
 }
 
@@ -509,10 +511,12 @@ export async function decodeChatToIR(
           }
         if (typeof sig === "string" && sig) blocks.push({ type: "thinking", format: "google", data: sig });
       }
-      // Plain-text reasoning variants some providers attach.
-      for (const key of ["reasoning", "reasoning_content"]) {
-        if (typeof (m as any)[key] === "string" && (m as any)[key])
-          blocks.push({ type: "thinking", format: "text", data: (m as any)[key] });
+      // Plain-text reasoning variants some providers attach (prefer reasoning_content
+      // when both fields echo the same text).
+      if (typeof (m as any).reasoning_content === "string" && (m as any).reasoning_content) {
+        blocks.push({ type: "thinking", format: "text", data: (m as any).reasoning_content });
+      } else if (typeof (m as any).reasoning === "string" && (m as any).reasoning) {
+        blocks.push({ type: "thinking", format: "text", data: (m as any).reasoning });
       }
       const results = flushResults();
       if (results.length) {
@@ -630,8 +634,12 @@ export async function decodeAnthropicToIR(body: Record<string, unknown>): Promis
             name: String(block.name ?? ""),
             input: block.input ?? {},
           });
-        } else if (block.type === "thinking" && typeof block.thinking === "string") {
-          blocks.push({ type: "thinking", format: "text", data: block.thinking });
+        } else if (block.type === "thinking" && (typeof block.thinking === "string" || typeof block.signature === "string")) {
+          const thinkingText = typeof block.thinking === "string" ? block.thinking : "";
+          const sig = typeof block.signature === "string" && block.signature ? block.signature : undefined;
+          if (thinkingText || sig) {
+            blocks.push({ type: "thinking", format: "text", data: thinkingText, ...(sig ? { signature: sig } : {}) });
+          }
         } else if (block.type === "redacted_thinking" && typeof block.data === "string" && block.data) {
           let isResponses = false;
           try {
@@ -1026,6 +1034,7 @@ export function encodeIRToChat(
       flushPendingToolImages();
       const msg: Record<string, unknown> = { role: "assistant" };
       const texts: string[] = [];
+      const reasonings: string[] = [];
       const toolCalls: Record<string, unknown>[] = [];
       for (const b of m.blocks) {
         if (b.type === "text") texts.push(b.text);
@@ -1048,6 +1057,8 @@ export function encodeIRToChat(
               msg.responses_reasoning = parsed;
               msg.extra_content = { ...asRecord(msg.extra_content), responses_reasoning: parsed };
             } catch {}
+          } else if (b.format === "text" && b.data) {
+            reasonings.push(b.data);
           }
         }
       }
@@ -1066,6 +1077,7 @@ export function encodeIRToChat(
           }
         }
       }
+      if (reasonings.length) msg.reasoning_content = reasonings.join("\n");
       if (texts.length) msg.content = texts.join("\n");
       if (toolCalls.length) msg.tool_calls = toolCalls;
       if (texts.length || toolCalls.length || msg.extra_content || msg.responses_reasoning) messages.push(msg);
@@ -1195,8 +1207,15 @@ export function encodeIRToAnthropic(
         else if (b.type === "tool_use") {
           content.push({ type: "tool_use", id: b.id, name: b.name, input: b.input ?? {} });
         } else if (b.type === "thinking") {
-          if (b.format === "text") content.push({ type: "thinking", thinking: b.data });
-          else content.push({ type: "redacted_thinking", data: b.data });
+          if (b.format === "text") {
+            content.push({
+              type: "thinking",
+              thinking: b.data,
+              ...(b.signature ? { signature: b.signature } : {}),
+            });
+          } else {
+            content.push({ type: "redacted_thinking", data: b.data });
+          }
         }
       }
       if (content.length) messages.push({ role: "assistant", content });
@@ -1208,16 +1227,26 @@ export function encodeIRToAnthropic(
           if (img) media.push(img);
         } else if (b.type === "tool_result") {
           flushUser();
-          const validImages = (b.images ?? [])
-            .map((img) => dataUrlToAnthropicImage(img.url, img.mediaType))
-            .filter((x): x is Record<string, unknown> => x !== null);
+          const hasImages = (b.images ?? []).length > 0;
+          // Anthropic rejects image blocks inside is_error: true tool_results.
+          const validImages = b.isError
+            ? []
+            : (b.images ?? [])
+                .map((img) => dataUrlToAnthropicImage(img.url, img.mediaType))
+                .filter((x): x is Record<string, unknown> => x !== null);
+          const textBody =
+            b.isError && hasImages
+              ? b.content
+                ? `${b.content}\n[image omitted from error tool_result]`
+                : "[image omitted from error tool_result]"
+              : b.content;
           const toolContent: string | Record<string, unknown>[] =
             validImages.length > 0
               ? [
-                  ...(b.content ? [{ type: "text", text: b.content }] : []),
+                  ...(textBody ? [{ type: "text", text: textBody }] : []),
                   ...validImages,
                 ]
-              : b.content;
+              : textBody;
           const trBlock: Record<string, unknown> = {
             type: "tool_result",
             tool_use_id: b.toolUseId,
@@ -1263,12 +1292,20 @@ export function encodeIRToAnthropic(
   // Only enable it for known capable Claude families; small output budgets
   // and forced tool choice cannot support manual thinking.
   const effort = clampReasoningEffort(ir.params.reasoningEffort, supportedEfforts);
-  const supportsThinking = /claude.*(?:3[.-]7|(?:sonnet|opus|haiku)[.-]4|4[.-](?:sonnet|opus))/.test(model.toLowerCase());
+  const adaptiveTarget = isAnthropicAdaptiveTarget(model);
+  const supportsThinking =
+    adaptiveTarget || /claude.*(?:3[.-]7|(?:sonnet|opus|haiku)[.-]4|4[.-](?:sonnet|opus))/.test(model.toLowerCase());
   const budget = Math.min(({ minimum: 1024, low: 1024, medium: 4096, high: 8192, xhigh: 10000, max: 10000 } as Record<string, number>)[effort ?? ""] ?? 1024, Number(out.max_tokens) - 1);
   if (supportsThinking && isReasoningOff(effort)) {
     out.thinking = { type: "disabled" };
   } else if (supportsThinking && effort && budget >= 1024 && !["required", "named"].includes(ir.toolChoice.mode)) {
-    out.thinking = { type: "enabled", budget_tokens: budget };
+    if (adaptiveTarget) {
+      const adaptiveEffort = effort === "minimum" ? "low" : effort;
+      out.thinking = { type: "enabled" };
+      out.output_config = { effort: adaptiveEffort };
+    } else {
+      out.thinking = { type: "enabled", budget_tokens: budget };
+    }
     delete out.temperature;
     delete out.top_p;
   }
@@ -1644,8 +1681,12 @@ function decodeAnthropicResponseToIR(text: string, fallbackModel: string): IRRes
         name: String(block.name ?? ""),
         input: block.input ?? {},
       });
-    } else if (block.type === "thinking" && typeof block.thinking === "string") {
-      thinking.push({ type: "thinking", format: "text", data: block.thinking });
+    } else if (block.type === "thinking" && (typeof block.thinking === "string" || typeof block.signature === "string")) {
+      const thinkingText = typeof block.thinking === "string" ? block.thinking : "";
+      const sig = typeof block.signature === "string" && block.signature ? block.signature : undefined;
+      if (thinkingText || sig) {
+        thinking.push({ type: "thinking", format: "text", data: thinkingText, ...(sig ? { signature: sig } : {}) });
+      }
     } else if (block.type === "redacted_thinking" && typeof block.data === "string" && block.data) {
       let isResponses = false;
       try {
@@ -1797,8 +1838,15 @@ export function encodeResponseFromIR(proto: Proto, r: IRResponse, fallbackModel:
   if (proto === "anthropic") {
     const content: Record<string, unknown>[] = [];
     for (const t of r.thinking) {
-      if (t.format === "text") content.push({ type: "thinking", thinking: t.data });
-      else content.push({ type: "redacted_thinking", data: t.data });
+      if (t.format === "text") {
+        content.push({
+          type: "thinking",
+          thinking: t.data,
+          ...(t.signature ? { signature: t.signature } : {}),
+        });
+      } else {
+        content.push({ type: "redacted_thinking", data: t.data });
+      }
     }
     if (r.text) content.push({ type: "text", text: r.text });
     for (const t of r.toolUses) content.push({ type: "tool_use", id: t.id, name: t.name, input: t.input ?? {} });
@@ -1982,6 +2030,8 @@ export interface IRStreamDelta {
   text?: string;
   /** True for thinking text (reasoning_content), shown separately from visible output. */
   thinking?: boolean;
+  /** Cryptographic signature delta for an Anthropic `thinking` block. */
+  thinkingSignature?: string;
   toolUse?: { id: string; name: string; inputDelta: string; thoughtSignature?: string; index?: number };
   usage?: { inTok: number; cacheTok: number; outTok: number; cacheCreation?: number; reasonTok?: number; billableOutTok?: number };
   finish?: "stop" | "length" | "tool_calls";
@@ -2050,14 +2100,21 @@ function chatStreamParser(data: string): IRStreamDelta[] {
     // The visible-output metric keeps it separate (reasoning_tokens split at
     // the terminal).
     let thinkingText = "";
+    let thinkingSignature = "";
     if (typeof delta.reasoning_content === "string" && delta.reasoning_content) thinkingText = delta.reasoning_content;
     else if (typeof delta.reasoning === "string" && delta.reasoning) thinkingText = delta.reasoning;
     else if (Array.isArray(delta.reasoning_details)) {
       for (const it of delta.reasoning_details) {
         if (it && typeof it.text === "string") thinkingText += it.text;
+        if (it && typeof it.signature === "string" && it.signature) thinkingSignature += it.signature;
       }
     }
+    if (!thinkingSignature) {
+      if (typeof delta.thinking_signature === "string" && delta.thinking_signature) thinkingSignature = delta.thinking_signature;
+      else if (typeof delta.reasoning_signature === "string" && delta.reasoning_signature) thinkingSignature = delta.reasoning_signature;
+    }
     if (thinkingText) out.push({ text: thinkingText, thinking: true });
+    if (thinkingSignature) out.push({ thinking: true, thinkingSignature });
     const tc = asArr(delta.tool_calls);
     for (const rawTc of tc) {
       const t = asRecord(rawTc) as any;
@@ -2128,7 +2185,12 @@ function anthropicStreamParser(event: string, data: string): IRStreamDelta[] {
   try {
     const j = JSON.parse(data) as any;
     if (event === "content_block_delta") {
-      if (j.delta?.type === "thinking_delta") return [{ text: j.delta.thinking, thinking: true }];
+      if (j.delta?.type === "thinking_delta" && typeof j.delta.thinking === "string") {
+        return [{ text: j.delta.thinking, thinking: true }];
+      }
+      if (j.delta?.type === "signature_delta" && typeof j.delta.signature === "string" && j.delta.signature) {
+        return [{ thinking: true, thinkingSignature: j.delta.signature }];
+      }
       if (j.delta?.type === "text_delta" && typeof j.delta.text === "string") return [{ text: j.delta.text }];
       if (j.delta?.type === "input_json_delta" && typeof j.delta.partial_json === "string") {
         return [{ toolUse: { id: "", name: "", inputDelta: j.delta.partial_json, index: j.index } }];
@@ -2139,6 +2201,12 @@ function anthropicStreamParser(event: string, data: string): IRStreamDelta[] {
       const b = j.content_block ?? {};
       if (b.type === "tool_use") {
         return [{ toolUse: { id: String(b.id ?? ""), name: String(b.name ?? ""), inputDelta: "", index: j.index } }];
+      }
+      if (b.type === "thinking") {
+        const out: IRStreamDelta[] = [];
+        if (typeof b.thinking === "string" && b.thinking) out.push({ text: b.thinking, thinking: true });
+        if (typeof b.signature === "string" && b.signature) out.push({ thinking: true, thinkingSignature: b.signature });
+        return out;
       }
       return [];
     }
@@ -2372,9 +2440,20 @@ class AnthropicStreamWriter implements IRStreamWriter {
       ev("message_start", { message: { id: this.id, type: "message", role: "assistant", content: [], model: this.model, stop_reason: null, stop_sequence: null, usage: { input_tokens: this.usage.inTok, output_tokens: 0, cache_read_input_tokens: this.usage.cacheTok - this.usage.cacheCreation, cache_creation_input_tokens: this.usage.cacheCreation } } });
       ev("ping", {});
     }
+    const closeThinkingBlock = () => {
+      const thinkingIdx = this.texts.get(true);
+      if (thinkingIdx !== undefined) {
+        if (this.open.has(thinkingIdx)) {
+          ev("content_block_stop", { index: thinkingIdx });
+          this.open.delete(thinkingIdx);
+        }
+        this.texts.delete(true);
+      }
+    };
     for (const d of deltas) {
       if (d.text) {
         const thinking = d.thinking === true;
+        if (!thinking) closeThinkingBlock();
         let index = this.texts.get(thinking);
         if (index === undefined) {
           index = this.next++;
@@ -2384,7 +2463,18 @@ class AnthropicStreamWriter implements IRStreamWriter {
         }
         ev("content_block_delta", { index, delta: thinking ? { type: "thinking_delta", thinking: d.text } : { type: "text_delta", text: d.text } });
       }
+      if (d.thinkingSignature) {
+        let index = this.texts.get(true);
+        if (index === undefined) {
+          index = this.next++;
+          this.texts.set(true, index);
+          this.open.add(index);
+          ev("content_block_start", { index, content_block: { type: "thinking", thinking: "" } });
+        }
+        ev("content_block_delta", { index, delta: { type: "signature_delta", signature: d.thinkingSignature } });
+      }
       if (d.toolUse) {
+        closeThinkingBlock();
         const t = d.toolUse;
         const key = t.index !== undefined ? `index:${t.index}` : t.id || t.name || this.lastCall;
         this.lastCall = key;
@@ -2705,9 +2795,10 @@ export class IRStreamTranslator {
         content.text = d.text;
       }
       if (d.thinking) content.thinking = d.thinking;
+      if (d.thinkingSignature) content.thinkingSignature = d.thinkingSignature;
       if (d.toolUse) content.toolUse = d.toolUse;
       if (d.usage) content.usage = d.usage;
-      if (content.text || content.thinking || content.toolUse || content.usage) out.push(content);
+      if (content.text || content.thinking || content.thinkingSignature || content.toolUse || content.usage) out.push(content);
       if (d.error) out.push({ error: d.error });
       if (d.finish) {
         for (const e of this.recover.flush()) out.push(...IRStreamTranslator.emitToDeltas(e));

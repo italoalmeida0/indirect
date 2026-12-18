@@ -116,15 +116,21 @@ type ToolResultBlock struct {
 func (ToolResultBlock) isContent() {}
 
 // ReasoningBlock carries the assistant's chain-of-thought metadata so
-// providers that require it on follow-up requests (OpenAI Codex with
-// thinking enabled) can replay the same payload they emitted earlier.
-// Summary is the human-readable reasoning summary (may be empty); the
-// encrypted blob is opaque. ID is the provider-issued reasoning
-// item id.
+// providers that require it on follow-up requests (Anthropic extended or
+// interleaved thinking with signature_delta, DeepSeek/OpenAI-Chat
+// reasoning_content, or OpenAI Codex/Gemini opaque blobs) can replay the
+// same payload they emitted earlier.
+// Summary is the human-readable reasoning text (may be empty); Signature is
+// the cryptographic signature emitted alongside an Anthropic thinking block;
+// SourceModel records the model that produced the block so cross-model
+// switches strip foreign thinking/signatures cleanly; Encrypted holds an
+// opaque redacted_thinking blob. ID is the provider-issued reasoning item id.
 type ReasoningBlock struct {
-	ID        string `json:"reasoning_id,omitempty"`
-	Summary   string `json:"summary,omitempty"`
-	Encrypted string `json:"encrypted_content,omitempty"`
+	ID          string `json:"reasoning_id,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	Signature   string `json:"signature,omitempty"`
+	SourceModel string `json:"source_model,omitempty"`
+	Encrypted   string `json:"encrypted_content,omitempty"`
 }
 
 func (ReasoningBlock) isContent() {}
@@ -305,11 +311,15 @@ func (EventDone) isEvent() {}
 
 // Request is a single LLM call.
 type Request struct {
-	Model     string
-	System    string
-	Messages  []Message
-	Tools     []Tool
-	MaxTokens int
+	Model  string
+	System string
+	// SystemDynamic, when set, carries volatile per-turn runtime context
+	// emitted as a separate uncached system block after System so the
+	// immutable System block keeps its cache breakpoint across turns.
+	SystemDynamic string `json:"system_dynamic,omitempty"`
+	Messages      []Message
+	Tools         []Tool
+	MaxTokens     int
 	// No sampling parameters are ever sent: the provider default
 	// applies. Reasoning-only models reject `temperature` outright,
 	// and pinning a value only narrows model compatibility.
@@ -320,9 +330,23 @@ type Request struct {
 	// SessionID, when set, is the conversation id. Providers that support
 	// sticky routing (OpenRouter session_id) forward it; others ignore it.
 	SessionID string
+	// NoCache, when true, omits Anthropic cache_control breakpoints so
+	// auxiliary calls do not pay prompt-cache write surcharges.
+	NoCache bool `json:"no_cache,omitempty"`
+	// CacheKey, when set, is preferred over SessionID for cache scoping.
+	CacheKey string `json:"cache_key,omitempty"`
 	// MaxToolCalls, when set, caps OpenRouter's server-tool agent loop.
 	// Zero omits the field.
 	MaxToolCalls int
+}
+
+// EffectiveCacheKey returns CacheKey when explicitly configured, falling
+// back to SessionID for cache scoping.
+func (r Request) EffectiveCacheKey() string {
+	if r.CacheKey != "" {
+		return r.CacheKey
+	}
+	return r.SessionID
 }
 
 // Client is an LLM streaming client.

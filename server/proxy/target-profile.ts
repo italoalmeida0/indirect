@@ -250,6 +250,17 @@ export function profileForTarget(src: ProfileSource): TargetProfile {
   return profile;
 }
 
+/** True when the upstream Anthropic model is a Claude 4.6+ adaptive-effort
+ *  model where `output_config.effort` controls reasoning depth instead of
+ *  deprecated manual `budget_tokens`. */
+export function isAnthropicAdaptiveTarget(upstreamModel: string): boolean {
+  const m = upstreamModel.trim();
+  return (
+    /(?:^|[/:_-])claude.*(?:opus|sonnet|haiku)[.-](?:4[.-][6-9]|[5-9])(?:[^0-9]|$)/i.test(m) ||
+    /(?:^|[/:_-])claude[.-](?:4[.-][6-9]|[5-9])(?:[.-](?:opus|sonnet|haiku)|[^0-9]|$)/i.test(m)
+  );
+}
+
 /** True when the upstream model accepts a Responses `reasoning` object
  *  (reasoning families only — gpt-4o-mini class 400s it). */
 export function isReasoningTarget(upstreamModel: string): boolean {
@@ -405,6 +416,35 @@ export function clampReasoningEffort(
   return best ?? normalized;
 }
 
+/** Strip unsigned Anthropic `thinking` blocks (no `signature`) from assistant
+ *  messages when targeting native Claude endpoints that reject them with 400.
+ *  Copy-on-write: compliant bodies return the exact same object reference. */
+function stripUnsignedAnthropicThinking(body: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(body.messages)) return body;
+  let nextMessages: unknown[] | null = null;
+  for (let i = 0; i < body.messages.length; i++) {
+    const rawMsg = body.messages[i];
+    if (!rawMsg || typeof rawMsg !== "object" || Array.isArray(rawMsg)) continue;
+    const msg = rawMsg as Record<string, unknown>;
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+    const hasUnsigned = msg.content.some((rawBlk) => {
+      const blk = asRecord(rawBlk);
+      return blk.type === "thinking" && !(typeof blk.signature === "string" && blk.signature.length > 0);
+    });
+    if (!hasUnsigned) continue;
+    const kept = msg.content.filter((rawBlk) => {
+      const blk = asRecord(rawBlk);
+      return !(blk.type === "thinking" && !(typeof blk.signature === "string" && blk.signature.length > 0));
+    });
+    if (!nextMessages) nextMessages = [...body.messages];
+    nextMessages[i] = {
+      ...msg,
+      content: kept.length > 0 ? kept : [{ type: "text", text: "..." }],
+    };
+  }
+  return nextMessages ? { ...body, messages: nextMessages } : body;
+}
+
 /** True for an explicit reasoning-off value in any client dialect. */
 function effortIsOff(v: unknown): boolean {
   return typeof v === "string" && ["off", "none", "disabled"].includes(v.trim().toLowerCase());
@@ -440,16 +480,29 @@ export function normalizeForTarget(
     out = rest;
   }
   if (via === "anthropic" && "output_config" in out) {
+    const thinking = asRecord(out.thinking);
+    const hasBudget = typeof thinking.budget_tokens === "number" && thinking.budget_tokens > 0;
     if (effortIsOff(asRecord(out.output_config).effort)) {
       const { output_config: _dropCfg, ...rest } = out;
       out = "thinking" in rest ? rest : { ...rest, thinking: { type: "disabled" } };
-    } else if (asRecord(out.thinking).type === "enabled") {
-      // Dual-encoded clients (manual budget + adaptive tier): a native
-      // Anthropic attempt speaks the manual form; the tier is for the
+    } else if (isAnthropicAdaptiveTarget(upstreamModel ?? "")) {
+      // Adaptive Anthropic models (Claude 4.6+) control reasoning depth via
+      // output_config.effort and deprecate/reject manual budget_tokens: keep
+      // output_config and strip any dual-encoded budget_tokens.
+      if (hasBudget) {
+        const { budget_tokens: _dropBudget, ...cleanThinking } = thinking;
+        out = { ...out, thinking: cleanThinking };
+      }
+    } else if (thinking.type === "enabled" && hasBudget) {
+      // Dual-encoded clients (manual budget + adaptive tier): a non-adaptive
+      // native Anthropic attempt speaks the manual form; the tier is for the
       // gateway's translated egresses and must not ride along.
       const { output_config: _dropCfg, ...rest } = out;
       out = rest;
     }
+  }
+  if (via === "anthropic" && (upstreamModel ?? "").toLowerCase().includes("claude")) {
+    out = stripUnsignedAnthropicThinking(out);
   }
   if (supportedEfforts && supportedEfforts.length > 0) {
     if (via === "openai" && typeof out.reasoning_effort === "string") {

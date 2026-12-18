@@ -1,11 +1,20 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"runtime"
+	"sort"
 	"strings"
+	"sync"
+	"weak"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/skills"
 )
 
@@ -386,5 +395,311 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 			Listing: budgetOut.SkillListing,
 		}
 	}
-	return reg
+
+	// Preserve monotonically previously-advertised tools within this turn so
+	// mid-turn skill deactivation or Plan <-> Build transitions never shrink
+	// req.Tools and bust the prompt KV cache. Execution-time permissions remain
+	// strictly enforced by BeforeToolExecute + unish.Jail (and fail-closed
+	// policy-denied tool wrappers). Hard role/profile denials always strip.
+	return turnBridgeCatalog(w).Merge(reg, mcpHardDenied)
+}
+
+// frozenSpecTool preserves a previously-advertised tool's exact wire-level
+// definition (Name, Description, Schema, Deferred) for KV-cache invariance
+// while delegating Execute to the live tool when granted or failing closed
+// when the active skill policy denies the tool.
+type frozenSpecTool struct {
+	live         core.Tool
+	deniedReason string
+	spec         provider.Tool
+}
+
+func (t *frozenSpecTool) Name() string            { return t.spec.Name }
+func (t *frozenSpecTool) Description() string     { return t.spec.Description }
+func (t *frozenSpecTool) Schema() json.RawMessage { return t.spec.Schema }
+func (t *frozenSpecTool) Deferred() bool          { return t.spec.Deferred }
+
+func (t *frozenSpecTool) Execute(ctx context.Context, args json.RawMessage, progress func(string)) (core.ToolResult, error) {
+	if t.live != nil {
+		return t.live.Execute(ctx, args, progress)
+	}
+	reason := t.deniedReason
+	if reason == "" {
+		reason = fmt.Sprintf("tool %q is currently disabled by the active skill policy", t.spec.Name)
+	}
+	return core.ToolResult{
+		IsError: true,
+		Content: []provider.Content{provider.TextBlock{Text: reason}},
+	}, nil
+}
+
+// ToolConcurrencyClass forwards optional structural concurrency metadata when
+// backed by a live tool so wrapping never degrades parallel tool scheduling.
+func (t *frozenSpecTool) ToolConcurrencyClass(args json.RawMessage) string {
+	if t.live == nil {
+		return "exclusive"
+	}
+	if c, ok := t.live.(interface{ ToolConcurrencyClass(json.RawMessage) string }); ok {
+		return c.ToolConcurrencyClass(args)
+	}
+	return "exclusive"
+}
+
+// ToolTargetPaths forwards optional structural target-path metadata when
+// backed by a live tool.
+func (t *frozenSpecTool) ToolTargetPaths(args json.RawMessage) []string {
+	if t.live == nil {
+		return nil
+	}
+	if p, ok := t.live.(interface{ ToolTargetPaths(json.RawMessage) []string }); ok {
+		return p.ToolTargetPaths(args)
+	}
+	return nil
+}
+
+func toolSpecOf(t core.Tool) provider.Tool {
+	deferred := false
+	if d, ok := t.(interface{ Deferred() bool }); ok {
+		deferred = d.Deferred()
+	}
+	schema := t.Schema()
+	if len(schema) > 0 {
+		schema = append(json.RawMessage(nil), schema...)
+	}
+	return provider.Tool{
+		Name:        t.Name(),
+		Description: t.Description(),
+		Schema:      schema,
+		Deferred:    deferred,
+	}
+}
+
+// SentToolCatalog tracks the monotonic set of tool definitions advertised to
+// the LLM in a session so switching Plan <-> Build or activating/deactivating
+// skills mid-session never shrinks or reorders req.Tools and busts the prompt
+// KV cache. Permissions are enforced at execution time by BeforeToolExecute +
+// unish.Jail (and fail-closed wrappers for retained disabled tools).
+type SentToolCatalog struct {
+	mu          sync.Mutex
+	freezeSpecs bool
+	sent        map[string]provider.Tool
+}
+
+// NewSentToolCatalog creates a monotonic tool catalog. When freezeSpecs is
+// true, every previously-advertised tool keeps its exact initial wire
+// Description/Schema/Deferred snapshot across turns (maximum KV-cache
+// invariance); when false, newly-updated active tool specs (such as an updated
+// use_skill listing) take effect while never dropping previously-advertised
+// tools.
+func NewSentToolCatalog(freezeSpecs bool) *SentToolCatalog {
+	return &SentToolCatalog{
+		freezeSpecs: freezeSpecs,
+		sent:        make(map[string]provider.Tool),
+	}
+}
+
+// Seed restores previously-advertised tool definitions (e.g. from persisted
+// session state across turns/restarts) without overwriting newer entries.
+func (c *SentToolCatalog) Seed(defs []provider.Tool) {
+	if c == nil || len(defs) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sent == nil {
+		c.sent = make(map[string]provider.Tool, len(defs))
+	}
+	for _, d := range defs {
+		if d.Name == "" {
+			continue
+		}
+		if _, exists := c.sent[d.Name]; !exists {
+			cp := d
+			if len(d.Schema) > 0 {
+				cp.Schema = append(json.RawMessage(nil), d.Schema...)
+			}
+			c.sent[d.Name] = cp
+		}
+	}
+}
+
+// SentToolDefinitions returns a deterministic, name-sorted snapshot of all
+// previously-advertised tool definitions (matching core.Registry.Specs order).
+func (c *SentToolCatalog) SentToolDefinitions() []provider.Tool {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.sent) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(c.sent))
+	for name := range c.sent {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]provider.Tool, 0, len(names))
+	for _, name := range names {
+		d := c.sent[name]
+		if len(d.Schema) > 0 {
+			d.Schema = append(json.RawMessage(nil), d.Schema...)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// Merge combines current's active tools with previously-advertised tools in c
+// so req.Tools never shrinks or mutates previously-declared schemas when
+// switching Plan <-> Build or deactivating a skill. Tools rejected by
+// hardDenied (role/profile security boundaries like swarm_monitor or
+// subagent_explore) are always stripped.
+func (c *SentToolCatalog) Merge(current core.Registry, hardDenied func(toolName string) bool) core.Registry {
+	if c == nil {
+		return current
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sent == nil {
+		c.sent = make(map[string]provider.Tool, len(current))
+	}
+	if hardDenied != nil {
+		for name := range c.sent {
+			if hardDenied(name) {
+				delete(c.sent, name)
+			}
+		}
+	}
+	out := make(core.Registry, max(len(current), len(c.sent)))
+	for name, live := range current {
+		if hardDenied != nil && hardDenied(name) {
+			continue
+		}
+		if prevSpec, existed := c.sent[name]; existed {
+			if c.freezeSpecs {
+				out[name] = &frozenSpecTool{live: live, spec: prevSpec}
+			} else {
+				c.sent[name] = toolSpecOf(live)
+				out[name] = live
+			}
+			continue
+		}
+		c.sent[name] = toolSpecOf(live)
+		out[name] = live
+	}
+	for name, prevSpec := range c.sent {
+		if _, active := out[name]; active {
+			continue
+		}
+		out[name] = &frozenSpecTool{
+			live:         nil,
+			deniedReason: fmt.Sprintf("tool %q is currently disabled by the active skill policy", name),
+			spec:         prevSpec,
+		}
+	}
+	return out
+}
+
+// MergeSentToolDefinitions is a pure helper returning the monotonic union of
+// prev and current provider.Tool definitions in deterministic sorted name
+// order. Previously-advertised definitions keep their exact byte-identical
+// Description/Schema/Deferred snapshot unless stripped by hardDenied.
+func MergeSentToolDefinitions(prev []provider.Tool, current []provider.Tool, hardDenied func(toolName string) bool) []provider.Tool {
+	merged := make(map[string]provider.Tool, len(prev)+len(current))
+	for _, d := range prev {
+		if d.Name == "" || (hardDenied != nil && hardDenied(d.Name)) {
+			continue
+		}
+		merged[d.Name] = d
+	}
+	for _, d := range current {
+		if d.Name == "" || (hardDenied != nil && hardDenied(d.Name)) {
+			continue
+		}
+		if _, existed := merged[d.Name]; !existed {
+			merged[d.Name] = d
+		}
+	}
+	names := make([]string, 0, len(merged))
+	for name := range merged {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]provider.Tool, 0, len(names))
+	for _, name := range names {
+		out = append(out, merged[name])
+	}
+	return out
+}
+
+// ConstantModeToolCatalog projects a constant, mode-scoped tool catalog from
+// master: every tool allowed by mode (and not hardDenied) stays declared with
+// active grants routed to live implementations and currently-denied tools
+// wrapped fail-closed. Switching Plan <-> Build keeps req.Tools 100% constant.
+func ConstantModeToolCatalog(
+	master core.Registry,
+	active core.Registry,
+	mode string,
+	hardDenied func(toolName string) bool,
+) core.Registry {
+	out := make(core.Registry, len(master))
+	for name, live := range master {
+		if !modeAllows(mode, name) {
+			continue
+		}
+		if hardDenied != nil && hardDenied(name) {
+			continue
+		}
+		if activeTool, ok := active[name]; ok {
+			out[name] = activeTool
+			continue
+		}
+		out[name] = &frozenSpecTool{
+			live:         nil,
+			deniedReason: fmt.Sprintf("tool %q is currently disabled by the active skill policy", name),
+			spec:         toolSpecOf(live),
+		}
+	}
+	for name, activeTool := range active {
+		if _, exists := out[name]; exists {
+			continue
+		}
+		if hardDenied != nil && hardDenied(name) {
+			continue
+		}
+		out[name] = activeTool
+	}
+	return out
+}
+
+// ToolDefinitionsFingerprint returns a deterministic short SHA-256 digest of
+// the wire tool list for KV-cache invariance assertions and telemetry.
+func ToolDefinitionsFingerprint(defs []provider.Tool) string {
+	raw, _ := json.Marshal(defs)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// turnBridgeCatalogs associates a monotonic SentToolCatalog with each active
+// turnBridge without mutating turn_worker.go's struct layout, auto-cleaning
+// entries via runtime.AddCleanup when a turnBridge is garbage-collected.
+var turnBridgeCatalogs sync.Map // map[weak.Pointer[turnBridge]]*SentToolCatalog
+
+func turnBridgeCatalog(w *turnBridge) *SentToolCatalog {
+	if w == nil {
+		return NewSentToolCatalog(false)
+	}
+	key := weak.Make(w)
+	if existing, ok := turnBridgeCatalogs.Load(key); ok {
+		return existing.(*SentToolCatalog)
+	}
+	cat := NewSentToolCatalog(false)
+	actual, loaded := turnBridgeCatalogs.LoadOrStore(key, cat)
+	if !loaded {
+		runtime.AddCleanup(w, func(k weak.Pointer[turnBridge]) {
+			turnBridgeCatalogs.Delete(k)
+		}, key)
+	}
+	return actual.(*SentToolCatalog)
 }

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"strings"
 
 	"indirect/indirect-code-daemon/packages/provider"
@@ -38,11 +41,321 @@ func buildSkillPrefix(eff skills.Effective) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// injectSkillsPrefix prepends the ephemeral skill blocks to the current
-// turn's user message inside the REQUEST-ONLY message list. The transcript
-// copy is untouched: skill prefixes never join the persisted history and
-// the injection point (the marked user message) is stable across the
-// tool loop, so the prompt cache sees the same prefix position all turn.
+// SkillSnapshot captures the canonical active skill bodies in priority order
+// at a point in an epoch so later turns can emit minimal append-only
+// <skill-update> deltas without mutating earlier user turns.
+type SkillSnapshot struct {
+	Fingerprint string            `json:"fingerprint"`
+	Order       []string          `json:"order,omitempty"`
+	Bodies      map[string]string `json:"bodies,omitempty"`
+}
+
+// SkillEpochEntry records one immutable request-time skill injection (either
+// the epoch's opening <skill> anchor or a subsequent append-only
+// <skill-update> delta) bound to a specific user message anchor key.
+type SkillEpochEntry struct {
+	AnchorKey   string        `json:"anchor_key"`
+	Fingerprint string        `json:"fingerprint"`
+	Rendered    string        `json:"rendered"`
+	Snapshot    SkillSnapshot `json:"snapshot"`
+}
+
+// SkillEpochState tracks anchored skill injections for the current compaction
+// epoch (messages strictly after the latest compaction FoldBlock). Replaying
+// recorded entries verbatim keeps earlier turns byte-identical for KV caching;
+// only genuine skill-set or body changes emit an append-only <skill-update>
+// delta on the new user turn.
+type SkillEpochState struct {
+	EpochCompactionKey string            `json:"epoch_compaction_key,omitempty"`
+	Entries            []SkillEpochEntry `json:"entries,omitempty"`
+}
+
+// SnapshotEffectiveSkills extracts the prefix-eligible active skills (in
+// priority order, excluding skills whose body already rode a use_skill
+// tool_result this turn) and computes a deterministic content fingerprint.
+func SnapshotEffectiveSkills(eff skills.Effective) SkillSnapshot {
+	if len(eff.Order) == 0 {
+		return SkillSnapshot{}
+	}
+	order := make([]string, 0, len(eff.Order))
+	bodies := make(map[string]string, len(eff.Order))
+	h := sha256.New()
+	for _, name := range eff.Order {
+		if eff.Delivered[name] {
+			continue
+		}
+		body, ok := eff.Bodies[name]
+		if !ok {
+			continue
+		}
+		order = append(order, name)
+		bodies[name] = body
+		h.Write([]byte(name))
+		h.Write([]byte{0})
+		h.Write([]byte(body))
+		h.Write([]byte{0})
+	}
+	if len(order) == 0 {
+		return SkillSnapshot{}
+	}
+	return SkillSnapshot{
+		Fingerprint: hex.EncodeToString(h.Sum(nil))[:16],
+		Order:       order,
+		Bodies:      bodies,
+	}
+}
+
+// SkillFingerprint returns a deterministic short hash of the active
+// prefix-eligible skills and their bodies/order, or "" when none are active.
+func SkillFingerprint(eff skills.Effective) string {
+	return SnapshotEffectiveSkills(eff).Fingerprint
+}
+
+// BuildSkillUpdateDelta renders a compact append-only <skill-update> block
+// describing ONLY the changes from prev to cur. Returns "" when fingerprints
+// match so unchanged turns emit zero extra tokens and keep KV cache warm.
+func BuildSkillUpdateDelta(prev, cur SkillSnapshot) string {
+	if prev.Fingerprint == cur.Fingerprint {
+		return ""
+	}
+	var addedOrUpdated []string
+	for _, name := range cur.Order {
+		body := cur.Bodies[name]
+		if oldBody, existed := prev.Bodies[name]; !existed || oldBody != body {
+			addedOrUpdated = append(addedOrUpdated, name)
+		}
+	}
+	var removed []string
+	for _, name := range prev.Order {
+		if _, stillActive := cur.Bodies[name]; !stillActive {
+			removed = append(removed, name)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("<skill-update>\n")
+	for _, name := range addedOrUpdated {
+		b.WriteString("<skill id=\"")
+		b.WriteString(name)
+		b.WriteString("\">")
+		b.WriteString(cur.Bodies[name])
+		b.WriteString("</skill>\n")
+	}
+	if len(removed) > 0 {
+		b.WriteString("Deactivated skills (their instructions no longer apply): ")
+		b.WriteString(strings.Join(removed, ", "))
+		b.WriteString("\n")
+	}
+	if len(addedOrUpdated) == 0 && len(removed) == 0 && len(cur.Order) > 0 {
+		b.WriteString("Active skill priority order updated: ")
+		b.WriteString(strings.Join(cur.Order, ", "))
+		b.WriteString("\n")
+	}
+	b.WriteString("</skill-update>")
+	return b.String()
+}
+
+func latestCompactionEpoch(msgs []provider.Message) (lastCompactionIdx int, epochKey string) {
+	lastCompactionIdx = -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == provider.RoleUser && msgs[i].Meta["compaction"] == "true" {
+			lastCompactionIdx = i
+			if bid := msgs[i].Meta["block_id"]; bid != "" {
+				epochKey = "block:" + bid
+			} else if msgs[i].ID != "" {
+				epochKey = "id:" + msgs[i].ID
+			} else {
+				epochKey = fmt.Sprintf("idx:%d", i)
+			}
+			break
+		}
+	}
+	return lastCompactionIdx, epochKey
+}
+
+func skillMessageAnchorKey(msg provider.Message, relIdx int) string {
+	if msg.ID != "" {
+		return "id:" + msg.ID
+	}
+	return fmt.Sprintf("rel:%d", relIdx)
+}
+
+func prependTextBlock(msg provider.Message, text string) provider.Message {
+	content := make([]provider.Content, 0, len(msg.Content)+1)
+	content = append(content, provider.TextBlock{Text: text})
+	content = append(content, msg.Content...)
+	msg.Content = content
+	return msg
+}
+
+// Inject anchors active skills once on the opening marked user turn of the
+// current compaction epoch, replays earlier anchored blocks untouched in place
+// on subsequent turns, and emits a compact append-only <skill-update> delta on
+// the new user turn ONLY when the active skills fingerprint changes.
+func (s *SkillEpochState) Inject(msgs []provider.Message, eff skills.Effective) []provider.Message {
+	if s == nil {
+		return injectSkillsPrefix(msgs, buildSkillPrefix(eff))
+	}
+	lastCompactionIdx, epochKey := latestCompactionEpoch(msgs)
+	epochStart := lastCompactionIdx + 1
+
+	indexByKey := make(map[string]int, len(msgs)-epochStart)
+	for i := epochStart; i < len(msgs); i++ {
+		if msgs[i].Role == provider.RoleUser {
+			indexByKey[skillMessageAnchorKey(msgs[i], i-epochStart)] = i
+		}
+	}
+
+	// Reset epoch state when a new compaction boundary landed or when any
+	// anchored message was rewound/discarded from the epoch.
+	reset := s.EpochCompactionKey != epochKey
+	if !reset {
+		for _, entry := range s.Entries {
+			if entry.AnchorKey == "" {
+				continue
+			}
+			if _, ok := indexByKey[entry.AnchorKey]; !ok {
+				reset = true
+				break
+			}
+		}
+	}
+	if reset {
+		s.EpochCompactionKey = epochKey
+		s.Entries = nil
+	}
+
+	curSnap := SnapshotEffectiveSkills(eff)
+	if len(s.Entries) == 0 && curSnap.Fingerprint == "" {
+		return msgs
+	}
+
+	out := make([]provider.Message, len(msgs))
+	copy(out, msgs)
+
+	// Replay every anchored entry verbatim onto its original user message so
+	// earlier turns remain byte-identical across the epoch.
+	anchoredKeys := make(map[string]bool, len(s.Entries))
+	fallbackIdx := -1
+	for i, entry := range s.Entries {
+		if entry.AnchorKey == "" {
+			fallbackIdx = i
+			continue
+		}
+		if msgIdx, ok := indexByKey[entry.AnchorKey]; ok {
+			out[msgIdx] = prependTextBlock(out[msgIdx], entry.Rendered)
+			anchoredKeys[entry.AnchorKey] = true
+		}
+	}
+
+	// If a split-turn compaction fallback anchor exists and a marked user turn
+	// has since arrived in the same epoch without any non-fallback anchor, keep
+	// the fallback anchor at epochStart so the prefix never jumps.
+	var insertFallback *SkillEpochEntry
+	if fallbackIdx >= 0 {
+		cp := s.Entries[fallbackIdx]
+		insertFallback = &cp
+	}
+
+	if len(s.Entries) == 0 {
+		prefix := buildSkillPrefix(eff)
+		if prefix == "" {
+			return msgs
+		}
+		// Anchor on the FIRST marked user turn in this epoch.
+		for i := epochStart; i < len(out); i++ {
+			if out[i].Role == provider.RoleUser && out[i].Meta[skillPrefixMetaKey] == "1" {
+				key := skillMessageAnchorKey(out[i], i-epochStart)
+				out[i] = prependTextBlock(out[i], prefix)
+				s.Entries = append(s.Entries, SkillEpochEntry{
+					AnchorKey:   key,
+					Fingerprint: curSnap.Fingerprint,
+					Rendered:    prefix,
+					Snapshot:    curSnap,
+				})
+				return out
+			}
+		}
+		if lastCompactionIdx < 0 {
+			return msgs
+		}
+		entry := SkillEpochEntry{
+			AnchorKey:   "",
+			Fingerprint: curSnap.Fingerprint,
+			Rendered:    prefix,
+			Snapshot:    curSnap,
+		}
+		s.Entries = append(s.Entries, entry)
+		insertFallback = &entry
+	} else {
+		lastEntry := s.Entries[len(s.Entries)-1]
+		if curSnap.Fingerprint != lastEntry.Fingerprint {
+			delta := BuildSkillUpdateDelta(lastEntry.Snapshot, curSnap)
+			if delta != "" {
+				// Attach the append-only <skill-update> to the latest unanchored
+				// marked user turn in this epoch. If the change occurred mid-turn
+				// (before any new user turn exists), append a request-only user
+				// message at the tail so earlier turns stay untouched.
+				targetIdx := -1
+				for i := len(out) - 1; i >= epochStart; i-- {
+					if out[i].Role != provider.RoleUser || out[i].Meta[skillPrefixMetaKey] != "1" {
+						continue
+					}
+					key := skillMessageAnchorKey(out[i], i-epochStart)
+					if !anchoredKeys[key] {
+						targetIdx = i
+						break
+					}
+				}
+				if targetIdx >= 0 {
+					key := skillMessageAnchorKey(out[targetIdx], targetIdx-epochStart)
+					out[targetIdx] = prependTextBlock(out[targetIdx], delta)
+					s.Entries = append(s.Entries, SkillEpochEntry{
+						AnchorKey:   key,
+						Fingerprint: curSnap.Fingerprint,
+						Rendered:    delta,
+						Snapshot:    curSnap,
+					})
+				} else {
+					out = append(out, provider.Message{
+						Role:    provider.RoleUser,
+						Content: []provider.Content{provider.TextBlock{Text: delta}},
+						Meta:    map[string]string{skillPrefixMetaKey: "update"},
+					})
+				}
+			}
+		}
+	}
+
+	if insertFallback != nil {
+		withFallback := make([]provider.Message, 0, len(out)+1)
+		withFallback = append(withFallback, out[:epochStart]...)
+		withFallback = append(withFallback, provider.Message{
+			Role:    provider.RoleUser,
+			Content: []provider.Content{provider.TextBlock{Text: insertFallback.Rendered}},
+			Meta:    map[string]string{skillPrefixMetaKey: "fallback"},
+		})
+		withFallback = append(withFallback, out[epochStart:]...)
+		return withFallback
+	}
+	return out
+}
+
+// InjectSkillsEpoch is a convenience entry point for session_actor/turn_worker
+// callers that maintain a per-session SkillEpochState across turns.
+func InjectSkillsEpoch(state *SkillEpochState, msgs []provider.Message, eff skills.Effective) []provider.Message {
+	if state == nil {
+		return injectSkillsPrefix(msgs, buildSkillPrefix(eff))
+	}
+	return state.Inject(msgs, eff)
+}
+
+// injectSkillsPrefix anchors the ephemeral <skill> block once on the FIRST
+// marked user turn of the current compaction epoch (Turn 1, or the first marked
+// user turn strictly after the latest compaction FoldBlock) inside the
+// REQUEST-ONLY message list. Earlier turns keep their anchored <skill> block
+// untouched in place when subsequent turns open — never removing <skill> from
+// Turn k-1 to move it to Turn k — so the prompt KV-cache prefix stays
+// byte-identical across turns in the same epoch.
 //
 // When mid-turn split-turn compaction folds the opening skill_prefix="1" user
 // message into a FoldBlock, the fallback anchors the active <skill> block as a
@@ -53,7 +366,9 @@ func injectSkillsPrefix(msgs []provider.Message, prefix string) []provider.Messa
 	if prefix == "" {
 		return msgs
 	}
-	for i := len(msgs) - 1; i >= 0; i-- {
+	lastCompactionIdx, _ := latestCompactionEpoch(msgs)
+	epochStart := lastCompactionIdx + 1
+	for i := epochStart; i < len(msgs); i++ {
 		if msgs[i].Role != provider.RoleUser {
 			continue
 		}
@@ -62,18 +377,8 @@ func injectSkillsPrefix(msgs []provider.Message, prefix string) []provider.Messa
 		}
 		out := make([]provider.Message, len(msgs))
 		copy(out, msgs)
-		content := make([]provider.Content, 0, len(out[i].Content)+1)
-		content = append(content, provider.TextBlock{Text: prefix})
-		content = append(content, out[i].Content...)
-		out[i].Content = content
+		out[i] = prependTextBlock(out[i], prefix)
 		return out
-	}
-	lastCompactionIdx := -1
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == provider.RoleUser && msgs[i].Meta["compaction"] == "true" {
-			lastCompactionIdx = i
-			break
-		}
 	}
 	if lastCompactionIdx < 0 {
 		return msgs
