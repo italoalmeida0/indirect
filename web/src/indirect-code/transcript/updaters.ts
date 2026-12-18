@@ -7,6 +7,82 @@ import type { TurnActivity } from "../viewTypes";
  * with no Solid dependency — covered by tests). Each function receives the
  * previous list and returns the next; Solid hook/threading lives in useTranscript. */
 
+/** Parse a daemon/wire message timestamp into positive epoch ms (0 when missing,
+ * invalid, or Go's zero time `"0001-01-01T00:00:00Z"` which `Date.parse` yields
+ * as a negative truthy integer). */
+export function parseMessageTime(raw: unknown): number {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return 0;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  return 0;
+}
+
+function hashFeedStr(h: { a: number; b: number; chars: number }, s: string) {
+  let a = (h.a ^ s.length) | 0;
+  let b = (h.b + s.length) | 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    a = Math.imul(a ^ code, 16777619);
+    b = (Math.imul(b, 31) + code) | 0;
+  }
+  h.a = a;
+  h.b = b;
+  h.chars += s.length;
+}
+
+function hashFeedVal(h: { a: number; b: number; chars: number }, v: any, depth: number) {
+  if (v === null || v === undefined) {
+    hashFeedStr(h, v === null ? "N" : "U");
+    return;
+  }
+  const t = typeof v;
+  if (t === "string") {
+    hashFeedStr(h, "S:");
+    hashFeedStr(h, v);
+    return;
+  }
+  if (t === "number" || t === "boolean") {
+    hashFeedStr(h, `${t[0]}:${String(v)};`);
+    return;
+  }
+  if (depth > 5) return;
+  if (Array.isArray(v)) {
+    hashFeedStr(h, `[${v.length}:`);
+    for (let i = 0; i < v.length; i++) hashFeedVal(h, v[i], depth + 1);
+    hashFeedStr(h, "]");
+    return;
+  }
+  if (t === "object") {
+    const keys = Object.keys(v);
+    hashFeedStr(h, `{${keys.length}:`);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]!;
+      hashFeedStr(h, k);
+      hashFeedVal(h, v[k], depth + 1);
+    }
+    hashFeedStr(h, "}");
+  }
+}
+
+/** Fast structural signature of a transcript snapshot payload (`messages`, `compaction`, `history`)
+ * so identical idle refreshes skip `normalizeSessionMessages` and keep block identities intact. */
+export function hashTranscriptPayload(rawMsgs: any[], compaction?: any, history?: any): string {
+  const h = { a: -2128831035, b: 5381, chars: 0 };
+  const len = Array.isArray(rawMsgs) ? rawMsgs.length : 0;
+  hashFeedVal(h, rawMsgs, 0);
+  hashFeedVal(h, compaction ?? null, 0);
+  hashFeedVal(h, history ?? null, 0);
+  const firstId = len > 0 ? String(rawMsgs[0]?.id ?? rawMsgs[0]?.role ?? "") : "";
+  const lastId = len > 0 ? String(rawMsgs[len - 1]?.id ?? rawMsgs[len - 1]?.role ?? "") : "";
+  return `${len}:${h.chars}:${h.a >>> 0}:${h.b >>> 0}:${firstId}:${lastId}`;
+}
+
 /** Normalizes the raw daemon transcript into renderable bubbles: tool
  * results are hoisted onto the assistant carrier (with srcIdx for
  * edit/delete/regenerate ops); "tool" envelopes never become a bubble.
@@ -27,7 +103,7 @@ export function normalizeSessionMessages(rawMsgs: any[], previous: ChatMessage[]
         id: typeof wire?.id === "string" ? `tools_${wire.id}` : `tools_${srcIdx}`,
         role: "assistant",
         blocks: [],
-        time: Date.now(),
+        time: parseMessageTime(wire?.time) || parseMessageTime(byIndex.get(srcIdx)?.time),
         srcIdx,
         turnIndex: typeof wire?.turnIndex === "number" ? wire.turnIndex : undefined,
       };
@@ -68,7 +144,7 @@ export function normalizeSessionMessages(rawMsgs: any[], previous: ChatMessage[]
         blocks: [...reason, ...rest],
         thinkingDuration: Number(m.meta?.thinking_ms) > 0 ? Math.max(1, Math.ceil(Number(m.meta.thinking_ms) / 1000)) : undefined,
         turnDurationMs: Number(m.meta?.turn_ms) > 0 ? Number(m.meta.turn_ms) : undefined,
-        time: Date.parse(m.time) || byIndex.get(at(idx))?.time || 0,
+        time: parseMessageTime(m.time) || parseMessageTime(byIndex.get(at(idx))?.time),
         srcIdx: at(idx),
         turnIndex: typeof m.turnIndex === "number" ? m.turnIndex : undefined,
       };
@@ -104,7 +180,7 @@ export function normalizeSessionMessages(rawMsgs: any[], previous: ChatMessage[]
       role: "user",
       attachments: parseMessageAttachments(m),
       blocks: typeof m.meta?.user_text === "string" ? [{ type: "text", text: m.meta.user_text }] : rest,
-      time: Date.parse(m.time) || byIndex.get(at(idx))?.time || 0,
+      time: parseMessageTime(m.time) || parseMessageTime(byIndex.get(at(idx))?.time),
       srcIdx: at(idx),
       isTurnStart: isStart,
       midTurn: Boolean(m.midTurn),
@@ -436,7 +512,7 @@ export function mergeAssistantMessage(prev: ChatMessage[], ev: any): ChatMessage
   const message: ChatMessage = {
     id: id || old?.id || `msg_${ev.index}`, role:"assistant",
     blocks:[...reason,...blocks.filter(b=>b.type!=="reasoning"),...results],
-    time:Date.parse(ev.message?.time) || old?.time || 0,
+    time: parseMessageTime(ev.message?.time) || parseMessageTime(old?.time) || Date.now(),
     srcIdx:ev.index ?? old?.srcIdx, turnIndex:ev.message?.turnIndex ?? ev.turnIndex ?? old?.turnIndex,
     streaming:false,
     thinkingDuration:duration>0 ? Math.max(1,Math.ceil(duration/1000)) : old?.thinkingDuration,

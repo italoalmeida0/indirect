@@ -377,6 +377,22 @@ export function blockTurnDuration(block: RenderBlock): number | undefined {
   return messages.find((m) => Number.isFinite(m.turnDurationMs) && (m.turnDurationMs ?? 0) > 0)?.turnDurationMs;
 }
 
+/** Completion/creation timestamp (epoch ms) for a render block, ignoring invalid/zero stamps. */
+export function blockTimestamp(block: RenderBlock): number | undefined {
+  const valid = (t: number | undefined): number | undefined =>
+    typeof t === "number" && Number.isFinite(t) && t > 0 ? t : undefined;
+  if (block.kind === "series") {
+    const textTime = valid(block.textMsg?.time);
+    if (textTime !== undefined) return textTime;
+    for (let i = block.extras.length - 1; i >= 0; i--) {
+      const extraTime = valid(block.extras[i]?.time);
+      if (extraTime !== undefined) return extraTime;
+    }
+    return valid(block.msg.time);
+  }
+  return valid(block.msg.time);
+}
+
 /** Strip only the daemon's terminal footer. Preserve actual command output. */
 export function terminalPresentation(text: string): {output:string; durationMs?:number} {
   const match = /\n\[exit -?\d+\](?: \(full output: ([^\n]+)\))? {2}Took ((?:\d+h ?)?(?:\d+m ?)?(?:[\d.]+s)?)\s*$/.exec(text);

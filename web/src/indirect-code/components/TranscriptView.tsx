@@ -5,7 +5,7 @@ import { press } from "../../ds/motion/press";
 import { reducedMotion } from "../../ds/motion/reduced";
 import { CompactionBalloon } from "./CompactionBalloon";
 import { FileIcon } from "../presentation";
-import { elapsedLabel, messageText } from "../utils/format";
+import { elapsedLabel, messageText, useRelativeNow } from "../utils/format";
 import type { TranscriptRenderCtx } from "./TranscriptBlocks";
 import { AssistantTurnContent } from "./TranscriptBlocks";
 import { HistoryView } from "./HistoryView";
@@ -19,7 +19,7 @@ import { useComposerCtx, useHost, useSession, useTranscriptCtx, useModal, useUI,
 import { parseSwarmHref } from "../utils/swarmTools";
 import { Btn } from "../../ui";
 import { TurnChangesBalloon } from "./TurnChangesBalloon";
-import { blockTurnDuration, mapBalloonsToBlocks } from "../transcript";
+import { blockTimestamp, blockTurnDuration, mapBalloonsToBlocks } from "../transcript";
 import type { RenderBlock } from "../types";
 
 const INLINE_USER_CODE_RE = /(?<!`)`([^`\n]+)`(?!`)/g;
@@ -156,6 +156,7 @@ export function TranscriptView() {
   const bg = useBackground();
   const sub = useContext(SubagentsCtx);
   const swarm = useContext(SwarmCtx);
+  const relativeNow = useRelativeNow();
   const isChildView = () => Boolean(s.isChildView?.());
   const isKilledChild = () =>
     Boolean(
@@ -308,7 +309,7 @@ export function TranscriptView() {
     scheduleStickySync();
   };
 
-  const renderCtx = (): TranscriptRenderCtx => ({
+  const renderCtx: TranscriptRenderCtx = {
     renderBlocks: t.renderBlocks,
     sessionStatus: t.sessionStatus,
     isPinned: t.transcriptScroll.isPinned,
@@ -352,7 +353,7 @@ export function TranscriptView() {
       : {}),
     send: h.send,
     openLightbox: m.openLightbox,
-  });
+  };
   let lastEditInputCaret: number | null = null;
 
   const renderBlockItem = (getBlock: () => RenderBlock, bi: () => number, registerUserEl?: (el: HTMLElement) => void) => {
@@ -387,7 +388,6 @@ export function TranscriptView() {
       if (keptIdx !== -1) return bi() === keptIdx;
       return isLast();
     };
-    const rctx = renderCtx();
     const textOf = () => {
       const block = getBlock();
       return messageText(block.kind === "series" && block.textMsg ? block.textMsg : block.msg);
@@ -537,6 +537,8 @@ export function TranscriptView() {
                 showEdit={!isKilledChild()}
                 showCopy={textOf().trim() !== ""}
                 copied={t.copiedMsgId() === msg().id}
+                timestamp={blockTimestamp(getBlock())}
+                now={relativeNow}
                 onFork={() => t.forkMessage(getBlock())}
                 onCopy={() => t.copyMsg(msg().id, textOf())}
                 onEdit={() => t.startEditMsg(rawIdx(), msg())}
@@ -563,12 +565,14 @@ export function TranscriptView() {
               </div>
             </Show>
 
-            <AssistantTurnContent ctx={rctx} block={getBlock()} finished={t.sessionStatus() !== "running" || !isLast()} />
+            <AssistantTurnContent ctx={renderCtx} block={getBlock()} finished={t.sessionStatus() !== "running" || !isLast()} />
 
             {/* Hover actions (chatbot-style) */}
             <Show when={(t.sessionStatus() !== "running" || !isLast()) && !isEditing()}>
               <AssistantMsgActions
                 duration={blockTurnDuration(getBlock()) != null ? elapsedLabel(blockTurnDuration(getBlock())!) : undefined}
+                timestamp={blockTimestamp(getBlock())}
+                now={relativeNow}
                 forking={t.forking()}
                 canFork={(() => { const b = getBlock(); return (b.kind === "series" ? b.textMsg || b.extras.at(-1) || b.msg : b.msg).srcIdx != null; })()}
                 showFork={!isChildView() && !isKilledChild()}

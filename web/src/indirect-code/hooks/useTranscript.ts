@@ -7,12 +7,12 @@ import {
 } from "../transcript/history";
 import type { DaemonCommand, WireSessionOptions } from "../daemon-protocol";
 import { batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
 import { copyText } from "../../ds/primitives/clipboard";
 import { clearToolScrolls } from "../utils/scrollMemory";
 import { sharedBlobUrlCache } from "../utils/blobUrlCache";
 import { createTranscriptScroll } from "../scroll";
-import { createRenderBlockBuilder, latestShortTurnMessage } from "../transcript";
+import { latestShortTurnMessage } from "../transcript";
+import { createReconciledRenderBlocks } from "./createReconciledRenderBlocks";
 import { elapsedLabel, messageText } from "../utils/format";
 import { prettyArgs, parseContentBlocks } from "../utils/wire";
 import { stripToolEnvelopeDetailed } from "../utils/envelope";
@@ -23,12 +23,14 @@ import {
   appendToolResult as reduceToolResult,
   cutTail,
   finishTurn,
+  hashTranscriptPayload,
   mergeAssistantMessage,
   mergeUsage,
   normalizeSessionMessages,
   normalizeTurnActivity,
   mergeTranscriptTail,
   orderedMessages,
+  parseMessageTime,
   preserveTransientToolPreviews,
   pushAssistantCarrier,
   stampDuration,
@@ -389,86 +391,11 @@ export function createTranscript(opts: {
 
   // Render blocks (incrementally reconciled store: unchanged cached turns
   // keep their exact store proxy without O(total_AST) deep walks).
-  const buildRenderBlocks = createRenderBlockBuilder();
-  const [renderState, setRenderState] = createStore<{ blocks: (RenderBlock & { id: string })[] }>({ blocks: [] });
-  let prevRawBlocks: (RenderBlock & { id: string })[] = [];
-  let prevRawById = new Map<string, RenderBlock & { id: string }>();
-  let prevProxyById = new Map<string, RenderBlock & { id: string }>();
-  createEffect(() => {
-    if (!pageVisible()) return;
-    const nextRaw = buildRenderBlocks(messages()) as (RenderBlock & { id: string })[];
-    transcriptScroll.preserveReadingPosition();
-
-    let sameIds = nextRaw.length === prevRawBlocks.length;
-    if (sameIds) {
-      for (let i = 0; i < nextRaw.length; i++) {
-        const id = nextRaw[i].id || nextRaw[i].msg.id;
-        const prevId = prevRawBlocks[i].id || prevRawBlocks[i].msg.id;
-        if (id !== prevId) {
-          sameIds = false;
-          break;
-        }
-      }
-    }
-
-    if (sameIds) {
-      batch(() => {
-        for (let i = 0; i < nextRaw.length; i++) {
-          const block = nextRaw[i];
-          if (block === prevRawBlocks[i]) continue;
-          const blockWithId = block.id ? block : { ...block, id: block.msg.id };
-          setRenderState("blocks", i, reconcile(blockWithId, { merge: true }));
-          const id = blockWithId.id;
-          prevRawById.set(id, block);
-          prevProxyById.set(id, untrack(() => renderState.blocks[i]));
-        }
-      });
-      prevRawBlocks = nextRaw;
-      return;
-    }
-
-    const nextStoreList: (RenderBlock & { id: string })[] = new Array(nextRaw.length);
-    const nextRawMap = new Map<string, RenderBlock & { id: string }>();
-    const nextProxyMap = new Map<string, RenderBlock & { id: string }>();
-    const dirtyIndices: number[] = [];
-
-    for (let i = 0; i < nextRaw.length; i++) {
-      const block = nextRaw[i];
-      const id = block.id || block.msg.id;
-      const prevRaw = prevRawById.get(id);
-      const prevProxy = prevProxyById.get(id);
-      if (prevRaw === block && prevProxy) {
-        nextStoreList[i] = prevProxy;
-      } else if (prevProxy) {
-        nextStoreList[i] = prevProxy;
-        dirtyIndices.push(i);
-      } else {
-        nextStoreList[i] = block.id ? block : { ...block, id };
-      }
-      nextRawMap.set(id, block);
-    }
-
-    batch(() => {
-      setRenderState("blocks", nextStoreList);
-      for (let k = 0; k < dirtyIndices.length; k++) {
-        const idx = dirtyIndices[k];
-        const block = nextRaw[idx];
-        const blockWithId = block.id ? block : { ...block, id: block.msg.id };
-        setRenderState("blocks", idx, reconcile(blockWithId, { merge: true }));
-      }
-      untrack(() => {
-        for (let i = 0; i < nextRaw.length; i++) {
-          const id = nextRaw[i].id || nextRaw[i].msg.id;
-          nextProxyMap.set(id, renderState.blocks[i]);
-        }
-      });
-    });
-
-    prevRawBlocks = nextRaw;
-    prevRawById = nextRawMap;
-    prevProxyById = nextProxyMap;
+  const reconciled = createReconciledRenderBlocks(messages, {
+    enabled: pageVisible,
+    onBeforeApply: () => transcriptScroll.preserveReadingPosition(),
   });
-  const renderBlocks = () => renderState.blocks;
+  const renderBlocks = reconciled.blocks;
 
   /**
    * Sealed history blocks: the daemon ships whole turns per page
@@ -531,10 +458,11 @@ export function createTranscript(opts: {
   });
   const visibleBlocks = createMemo(() => {
     const floor = visibleTurnFloor();
-    if (floor <= 0) return renderState.blocks;
+    const allBlocks = renderBlocks();
+    if (floor <= 0) return allBlocks;
     const seals = sealedBlocks();
     const newestSealTop = seals.length > 0 ? seals[seals.length - 1].newestTurn : 0;
-    return renderState.blocks.filter((b) => {
+    return allBlocks.filter((b) => {
       const t = typeof b.msg.turnIndex === "number" && b.msg.turnIndex > 0 ? b.msg.turnIndex : 0;
       // Unstamped (turn 0) system notices ride with the tail — always show.
       // Stamped blocks below the floor belong to hidden seals.
@@ -1117,64 +1045,6 @@ export function createTranscript(opts: {
   let snapshotVersion = 0;
   let pendingSnapshot: { replay: (() => void)[] } | null = null;
   let lastAppliedTranscriptSig: { sid: string; host: string; sig: string } | null = null;
-
-  function hashFeedStr(h: { a: number; b: number; chars: number }, s: string) {
-    let a = (h.a ^ s.length) | 0;
-    let b = (h.b + s.length) | 0;
-    for (let i = 0; i < s.length; i++) {
-      const code = s.charCodeAt(i);
-      a = Math.imul(a ^ code, 16777619);
-      b = (Math.imul(b, 31) + code) | 0;
-    }
-    h.a = a;
-    h.b = b;
-    h.chars += s.length;
-  }
-
-  function hashFeedVal(h: { a: number; b: number; chars: number }, v: any, depth: number) {
-    if (v === null || v === undefined) {
-      hashFeedStr(h, v === null ? "N" : "U");
-      return;
-    }
-    const t = typeof v;
-    if (t === "string") {
-      hashFeedStr(h, "S:");
-      hashFeedStr(h, v);
-      return;
-    }
-    if (t === "number" || t === "boolean") {
-      hashFeedStr(h, `${t[0]}:${String(v)};`);
-      return;
-    }
-    if (depth > 5) return;
-    if (Array.isArray(v)) {
-      hashFeedStr(h, `[${v.length}:`);
-      for (let i = 0; i < v.length; i++) hashFeedVal(h, v[i], depth + 1);
-      hashFeedStr(h, "]");
-      return;
-    }
-    if (t === "object") {
-      const keys = Object.keys(v);
-      hashFeedStr(h, `{${keys.length}:`);
-      for (let i = 0; i < keys.length; i++) {
-        const k = keys[i]!;
-        hashFeedStr(h, k);
-        hashFeedVal(h, v[k], depth + 1);
-      }
-      hashFeedStr(h, "}");
-    }
-  }
-
-  function hashTranscriptPayload(rawMsgs: any[], compaction: any, history: any): string {
-    const h = { a: -2128831035, b: 5381, chars: 0 };
-    const len = Array.isArray(rawMsgs) ? rawMsgs.length : 0;
-    hashFeedVal(h, rawMsgs, 0);
-    hashFeedVal(h, compaction ?? null, 0);
-    hashFeedVal(h, history ?? null, 0);
-    const firstId = len > 0 ? String(rawMsgs[0]?.id ?? rawMsgs[0]?.role ?? "") : "";
-    const lastId = len > 0 ? String(rawMsgs[len - 1]?.id ?? rawMsgs[len - 1]?.role ?? "") : "";
-    return `${len}:${h.chars}:${h.a >>> 0}:${h.b >>> 0}:${firstId}:${lastId}`;
-  }
 
   async function applySessionContent(sessionId: string, rawMsgs: any[], compaction?: any, history?: any, overlay?: any) {
     if(sessionId!==opts.getSessionId()) return;
@@ -2019,7 +1889,8 @@ export function createTranscript(opts: {
       const user = normalizedUser ? sharedBlobUrlCache.internMessages([normalizedUser], sessionId)[0] : undefined;
       if (user) setMessages((prev) => {
         const i = prev.findIndex((m) => m.id === user.id || (typeof ev.index === "number" && m.srcIdx === ev.index) || (m.role === "user" && m.srcIdx == null));
-        const next = { ...user, id: ev.message?.id || (i >= 0 ? prev[i].id : `msg_${ev.index}`), srcIdx: ev.index, turnIndex: ev.turnIndex };
+        const resolvedTime = parseMessageTime(user.time) || (i >= 0 ? parseMessageTime(prev[i].time) : 0) || Date.now();
+        const next = { ...user, id: ev.message?.id || (i >= 0 ? prev[i].id : `msg_${ev.index}`), time: resolvedTime, srcIdx: ev.index, turnIndex: ev.turnIndex };
         return i >= 0 ? [...prev.slice(0,i),next,...prev.slice(i+1)] : orderedMessages([...prev,next]);
       });
     } else if (ev.type === "todo_update") {
@@ -2220,6 +2091,7 @@ export function createTranscript(opts: {
     showQuestion(null);
     transcriptScroll.reset();
     resetHistory();
+    reconciled.reset();
     setMessages([]);
     setSessionCompaction(null);
     setCompactingText("");

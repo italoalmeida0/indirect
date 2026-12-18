@@ -1,5 +1,7 @@
+import { createSignal, getOwner, onCleanup } from "solid-js";
 import type { ChatMessage } from "../types";
 import { REASONING_LABELS } from "../constants";
+import { stripLeadingSystemPrompt } from "../live";
 
 export function timeAgo(ts: number) {
   // Zero/missing timestamps used to render as "20706d" (epoch vs now).
@@ -12,6 +14,96 @@ export function timeAgo(ts: number) {
   if (h < 24) return `${h}h`;
   const days = Math.floor(h / 24);
   return `${days}d`;
+}
+
+/** Human-friendly relative timestamp for message footers (`just now`, `4m ago`, `2h ago`, `21d ago`, `1y ago`). */
+export function relativeTimeAgo(ts: number, now = Date.now()): string {
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const ref = Number.isFinite(now) ? now : Date.now();
+  const diffMs = Math.max(0, ref - ts);
+  const secs = Math.floor(diffMs / 1000);
+  if (secs < 60) return "just now";
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 365) return `${days}d ago`;
+  const years = Math.floor(days / 365);
+  return `${years}y ago`;
+}
+
+let exactTimestampFormatter: Intl.DateTimeFormat | null = null;
+
+/** Locale-aware exact timestamp string for hover tooltips (`dateStyle: "medium"`, `timeStyle: "short"`). */
+export function formatExactTimestamp(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  try {
+    if (!exactTimestampFormatter) {
+      exactTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      });
+    }
+    return exactTimestampFormatter.format(new Date(ts));
+  } catch {
+    return new Date(ts).toLocaleString();
+  }
+}
+
+interface SharedClockBucket {
+  now: () => number;
+  setNow: (v: number) => void;
+  refs: number;
+  timer: ReturnType<typeof setInterval> | null;
+  onVis: (() => void) | null;
+}
+
+const relativeClockBuckets = new Map<number, SharedClockBucket>();
+
+/**
+ * Ref-counted single shared low-frequency clock hook for relative timestamps.
+ * All consumers sharing an interval share ONE `setInterval`, which is torn down
+ * automatically when the last subscriber unmounts (zero per-message timers).
+ */
+export function useRelativeNow(intervalMs = 30_000): () => number {
+  if (!getOwner()) return () => Date.now();
+  const ms = Number.isFinite(intervalMs) && intervalMs >= 1000 ? Math.floor(intervalMs) : 30_000;
+  let bucket = relativeClockBuckets.get(ms);
+  if (!bucket) {
+    const [now, setNow] = createSignal(Date.now());
+    bucket = { now, setNow, refs: 0, timer: null, onVis: null };
+    relativeClockBuckets.set(ms, bucket);
+  }
+  const active = bucket;
+  active.refs++;
+  if (active.refs === 1) {
+    active.setNow(Date.now());
+    active.timer = setInterval(() => {
+      active.setNow(Date.now());
+    }, ms);
+    if (typeof document !== "undefined") {
+      active.onVis = () => {
+        if (!document.hidden) active.setNow(Date.now());
+      };
+      document.addEventListener("visibilitychange", active.onVis);
+    }
+  }
+  onCleanup(() => {
+    active.refs = Math.max(0, active.refs - 1);
+    if (active.refs === 0) {
+      if (active.timer !== null) {
+        clearInterval(active.timer);
+        active.timer = null;
+      }
+      if (active.onVis && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", active.onVis);
+        active.onVis = null;
+      }
+      relativeClockBuckets.delete(ms);
+    }
+  });
+  return active.now;
 }
 
 export function formatDurationSecs(totalSeconds: number) {
@@ -71,8 +163,6 @@ export function normalizeEffort(raw: string): string {
       return v;
   }
 }
-
-import { stripLeadingSystemPrompt } from "../live";
 
 export function messageText(m: ChatMessage): string {
   const raw = m.blocks
