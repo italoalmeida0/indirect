@@ -1005,7 +1005,13 @@ function formatPdfIngestSummaryStat(details: any): string | undefined {
   const mode = rawMode === "vision" || rawMode === "text" ? rawMode : "";
   const rawCache = String(details?.cache ?? env?.cache ?? "").trim().toLowerCase();
   const cacheLabel =
-    rawCache === "hit" ? "cached" : rawCache === "upgraded" ? "upgraded" : "";
+    rawCache === "hit"
+      ? "cached"
+      : rawCache === "coalesced"
+        ? "shared"
+        : rawCache === "upgraded"
+          ? "upgraded"
+          : "";
 
   const parts: string[] = [];
   if (pages !== undefined) {

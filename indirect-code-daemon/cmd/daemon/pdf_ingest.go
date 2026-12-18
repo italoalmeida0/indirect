@@ -539,6 +539,12 @@ func (s *pdfIngestService) Ingest(ctx context.Context, absPath string, opts PDFI
 			if res.Mode == "text" && s.shouldAttemptVision(opts.Model, modelID, opts.Client) {
 				continue
 			}
+			// Attached waiters share the initiator's in-flight ingest/upgrade
+			// without starting a new render/LLM job; distinguish them from the
+			// initiator ("miss"/"upgraded") while preserving plain cache "hit".
+			if res.CacheStatus == "miss" || res.CacheStatus == "upgraded" {
+				res.CacheStatus = "coalesced"
+			}
 			return res, nil
 		}
 
@@ -569,7 +575,11 @@ func (s *pdfIngestService) Ingest(ctx context.Context, absPath string, opts PDFI
 func (s *pdfIngestService) waitForFlight(ctx context.Context, f *pdfFlight, waiterID int) (tools.PDFIngestResult, error) {
 	select {
 	case <-f.done:
-		return f.res, f.err
+		res := f.res
+		if len(res.Files) > 0 {
+			res.Files = append([]tools.PDFIngestFile(nil), res.Files...)
+		}
+		return res, f.err
 	case <-ctx.Done():
 		s.mu.Lock()
 		f.mu.Lock()

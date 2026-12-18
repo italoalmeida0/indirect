@@ -146,6 +146,42 @@ describe("PDF ingestion read toolSummary formatting", () => {
       stat: "14 pages · vision · upgraded",
     });
 
+    // vision + coalesced -> "14 pages · vision · shared"
+    expect(
+      toolSummary(
+        mkReadUnit(
+          { path: "docs/spec.pdf" },
+          {
+            text: samplePdfBody,
+            details: { kind: "pdf_ingest", pages: 14, mode: "vision", cache: "coalesced" },
+          },
+        ),
+      ),
+    ).toEqual({
+      icon: "lucide:file-text",
+      verb: "Read",
+      target: "spec.pdf",
+      stat: "14 pages · vision · shared",
+    });
+
+    // text + coalesced -> "14 pages · text · shared"
+    expect(
+      toolSummary(
+        mkReadUnit(
+          { path: "docs/spec.pdf" },
+          {
+            text: samplePdfBody,
+            details: { kind: "pdf_ingest", pages: 14, mode: "text", cache: "coalesced" },
+          },
+        ),
+      ),
+    ).toEqual({
+      icon: "lucide:file-text",
+      verb: "Read",
+      target: "spec.pdf",
+      stat: "14 pages · text · shared",
+    });
+
     // text + hit -> "14 pages · text · cached"
     expect(
       toolSummary(
@@ -247,6 +283,18 @@ describe("PDF ingestion read toolSummary formatting", () => {
       verb: "Read",
       target: "annual-2026.pdf",
       stat: "48 pages · vision · cached",
+    });
+
+    const rawWalCoalesced =
+      `<tool_result type="ok" format="pdf" mode="vision" cache="coalesced" pages="48" sha256="deadbeef" cache_dir="/tmp/pdf_cache/deadbeef">` +
+      `${samplePdfBody}</tool_result>`;
+    expect(
+      toolSummary(mkReadUnit({ path: "reports/annual-2026.pdf" }, { text: rawWalCoalesced })),
+    ).toEqual({
+      icon: "lucide:file-text",
+      verb: "Read",
+      target: "annual-2026.pdf",
+      stat: "48 pages · vision · shared",
     });
 
     // Hydrated through normalizeSessionMessages (wire reload path)

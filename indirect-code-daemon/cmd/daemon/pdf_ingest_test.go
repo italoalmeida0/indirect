@@ -576,8 +576,8 @@ func TestPDFIngestSingleFlightConcurrentAndRefCountedCancel(t *testing.T) {
 	// Now allow the flight to complete -> Caller B succeeds with single engine open & single LLM call!
 	close(releaseBatch)
 	outB := <-doneB
-	if outB.err != nil || outB.mode != "vision" {
-		t.Fatalf("expected Caller B to succeed with vision mode, got %+v", outB)
+	if outB.err != nil || outB.mode != "vision" || outB.cache != "coalesced" {
+		t.Fatalf("expected Caller B (attached waiter) to succeed with mode=vision cache=coalesced, got %+v", outB)
 	}
 	if engine.openCount() != 1 || client.callCount() != 1 {
 		t.Fatalf("single-flight violation: opens=%d llmCalls=%d", engine.openCount(), client.callCount())
@@ -587,6 +587,157 @@ func TestPDFIngestSingleFlightConcurrentAndRefCountedCancel(t *testing.T) {
 	}
 	if len(svc.ActiveHashes()) != 0 {
 		t.Fatalf("expected ActiveHashes empty after completion, got %+v", svc.ActiveHashes())
+	}
+
+	// Verify concurrent completion without cancel: initiator receives CacheStatus="miss",
+	// attached waiter receives an independent copy with CacheStatus="coalesced".
+	coalesceStarted := make(chan struct{})
+	releaseCoalesce := make(chan struct{})
+	coalesceClient := &stubVisionClient{
+		handler: func(ctx context.Context, _ int, _ provider.Request) (string, provider.Usage, error) {
+			close(coalesceStarted)
+			select {
+			case <-releaseCoalesce:
+				return "<!-- page 1 -->\nCoalesced concurrent result", provider.Usage{InputTokens: 200, OutputTokens: 40}, nil
+			case <-ctx.Done():
+				return "", provider.Usage{}, ctx.Err()
+			}
+		},
+	}
+	pdfCoalesce := writeFakePDFFile(t, workDir, "swarm-coalesced.pdf", "swarm-coalesced-unique")
+	opensBefore := engine.openCount()
+	type ingestOut struct {
+		res tools.PDFIngestResult
+		err error
+	}
+	initCh := make(chan ingestOut, 1)
+	waiterCh := make(chan ingestOut, 1)
+	var waiterHB atomic.Int64
+
+	go func() {
+		res, err := svc.Ingest(context.Background(), pdfCoalesce, PDFIngestCallOpts{
+			Client:  coalesceClient,
+			Model:   provider.Model{ID: "vision-m", InputModalities: []string{"text", "image"}},
+			ModelID: "vision-m",
+		})
+		initCh <- ingestOut{res: res, err: err}
+	}()
+	<-coalesceStarted
+
+	go func() {
+		res, err := svc.Ingest(context.Background(), pdfCoalesce, PDFIngestCallOpts{
+			Client:  coalesceClient,
+			Model:   provider.Model{ID: "vision-m", InputModalities: []string{"text", "image"}},
+			ModelID: "vision-m",
+			Progress: func(msg string) {
+				if msg == "" {
+					waiterHB.Add(1)
+				}
+			},
+		})
+		waiterCh <- ingestOut{res: res, err: err}
+	}()
+
+	hbDeadline := time.Now().Add(2 * time.Second)
+	for waiterHB.Load() == 0 && time.Now().Before(hbDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if waiterHB.Load() == 0 {
+		t.Fatalf("expected attached waiter to receive heartbeat before release")
+	}
+	close(releaseCoalesce)
+
+	initOut := <-initCh
+	waiterOut := <-waiterCh
+	if initOut.err != nil || waiterOut.err != nil {
+		t.Fatalf("unexpected concurrent ingest errors: init=%v waiter=%v", initOut.err, waiterOut.err)
+	}
+	if initOut.res.CacheStatus != "miss" {
+		t.Fatalf("expected initiator CacheStatus=\"miss\", got %q", initOut.res.CacheStatus)
+	}
+	if waiterOut.res.CacheStatus != "coalesced" {
+		t.Fatalf("expected attached waiter CacheStatus=\"coalesced\", got %q", waiterOut.res.CacheStatus)
+	}
+	if initOut.res.Mode != "vision" || waiterOut.res.Mode != "vision" ||
+		initOut.res.SHA256 != waiterOut.res.SHA256 || initOut.res.CacheDir != waiterOut.res.CacheDir {
+		t.Fatalf("mismatched initiator vs waiter results: init=%+v waiter=%+v", initOut.res, waiterOut.res)
+	}
+	if len(initOut.res.Files) == 0 || len(initOut.res.Files) != len(waiterOut.res.Files) {
+		t.Fatalf("expected matching non-empty Files slices: init=%d waiter=%d", len(initOut.res.Files), len(waiterOut.res.Files))
+	}
+	waiterOut.res.Files[0].Path = "mutated-by-waiter"
+	if initOut.res.Files[0].Path == "mutated-by-waiter" {
+		t.Fatalf("waiter Files slice aliased initiator Files slice")
+	}
+	if engine.openCount() != opensBefore+1 || coalesceClient.callCount() != 1 {
+		t.Fatalf("single-flight dedup violation: opensDelta=%d llmCalls=%d", engine.openCount()-opensBefore, coalesceClient.callCount())
+	}
+
+	// Verify concurrent monotonic upgrade: initiator receives "upgraded", attached waiter receives "coalesced".
+	pdfUpgrade := writeFakePDFFile(t, workDir, "swarm-upgrade-coalesced.pdf", "swarm-upgrade-coalesced-unique")
+	textRes, err := svc.Ingest(context.Background(), pdfUpgrade, PDFIngestCallOpts{
+		Model:   provider.Model{ID: "text-only", InputModalities: []string{"text"}},
+		ModelID: "text-only",
+	})
+	if err != nil || textRes.Mode != "text" || textRes.CacheStatus != "miss" {
+		t.Fatalf("failed to seed text cache for upgrade coalescing test: res=%+v err=%v", textRes, err)
+	}
+	upgStarted := make(chan struct{})
+	releaseUpg := make(chan struct{})
+	upgClient := &stubVisionClient{
+		handler: func(ctx context.Context, _ int, _ provider.Request) (string, provider.Usage, error) {
+			close(upgStarted)
+			select {
+			case <-releaseUpg:
+				return "<!-- page 1 -->\nUpgraded vision result", provider.Usage{InputTokens: 180, OutputTokens: 35}, nil
+			case <-ctx.Done():
+				return "", provider.Usage{}, ctx.Err()
+			}
+		},
+	}
+	upgInitCh := make(chan ingestOut, 1)
+	upgWaiterCh := make(chan ingestOut, 1)
+	var upgWaiterHB atomic.Int64
+	go func() {
+		res, err := svc.Ingest(context.Background(), pdfUpgrade, PDFIngestCallOpts{
+			Client:  upgClient,
+			Model:   provider.Model{ID: "vision-m", InputModalities: []string{"text", "image"}},
+			ModelID: "vision-m",
+		})
+		upgInitCh <- ingestOut{res: res, err: err}
+	}()
+	<-upgStarted
+	go func() {
+		res, err := svc.Ingest(context.Background(), pdfUpgrade, PDFIngestCallOpts{
+			Client:  upgClient,
+			Model:   provider.Model{ID: "vision-m", InputModalities: []string{"text", "image"}},
+			ModelID: "vision-m",
+			Progress: func(msg string) {
+				if msg == "" {
+					upgWaiterHB.Add(1)
+				}
+			},
+		})
+		upgWaiterCh <- ingestOut{res: res, err: err}
+	}()
+	upgDeadline := time.Now().Add(2 * time.Second)
+	for upgWaiterHB.Load() == 0 && time.Now().Before(upgDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if upgWaiterHB.Load() == 0 {
+		t.Fatalf("expected upgrade attached waiter to receive heartbeat before release")
+	}
+	close(releaseUpg)
+	upgInit := <-upgInitCh
+	upgWaiter := <-upgWaiterCh
+	if upgInit.err != nil || upgWaiter.err != nil {
+		t.Fatalf("unexpected concurrent upgrade errors: init=%v waiter=%v", upgInit.err, upgWaiter.err)
+	}
+	if upgInit.res.CacheStatus != "upgraded" || upgWaiter.res.CacheStatus != "coalesced" {
+		t.Fatalf("expected upgrade initiator=upgraded waiter=coalesced, got init=%q waiter=%q", upgInit.res.CacheStatus, upgWaiter.res.CacheStatus)
+	}
+	if upgClient.callCount() != 1 {
+		t.Fatalf("expected single vision upgrade LLM call, got %d", upgClient.callCount())
 	}
 
 	// Verify that when ALL waiters cancel, flightCtx cancels cleanly and leaves no partial cache.
