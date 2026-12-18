@@ -826,4 +826,70 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     );
     expect(preserveTransientToolPreviews([], reloaded)).toBe(reloaded);
   });
+
+  test("renders crop badge, PDF page badge, explicit Open fullscreen button on ImageReadCard, and inspect_images region/pdf_page pills", () => {
+    const htmlPdfCrop = renderToolBodySsr(
+      mkReadUnit(
+        { path: "docs/architecture.pdf", page: 3, region: { x1: 0.5, y1: 0, x2: 1, y2: 0.5 } },
+        {
+          text: "Read image file [image/png]",
+          details: {
+            path: "docs/architecture.pdf",
+            media: "image/png",
+            width: 1200,
+            height: 800,
+            bytes: 96000,
+            pdf_page: 3,
+            pdf_pages: 12,
+            pdf_dpi: 300,
+            crop_region: { x1: 0.5, y1: 0, x2: 1, y2: 0.5 },
+            blob_sha256: "b".repeat(64),
+            preview_data_url: SAMPLE_PREVIEW_DATA_URL,
+          },
+        },
+      ),
+      { running: false, active: false },
+    );
+
+    expect(htmlPdfCrop).toContain("data-tool-image-read");
+    expect(htmlPdfCrop).toContain("data-image-open-fullscreen");
+    expect(htmlPdfCrop).toContain("Open fullscreen");
+    expect(htmlPdfCrop).toContain("data-image-pdf-badge");
+    expect(htmlPdfCrop).toContain("p. 3/12 · 300 DPI");
+    expect(htmlPdfCrop).toContain("data-image-crop-badge");
+    expect(htmlPdfCrop).toContain("crop 0.50,0.00–1.00,0.50");
+
+    const inspectUnit: ToolUnit = {
+      id: "id_inspect_zoom",
+      call: {
+        type: "tool_call",
+        toolId: "id_inspect_zoom",
+        toolName: "inspect_images",
+        toolArgs: JSON.stringify({
+          prompt: "Compare headers",
+          paths: ["docs/blueprint.pdf"],
+          page: 2,
+          region: { x1: 0, y1: 0, x2: 1, y2: 0.25 },
+        }),
+      },
+      result: {
+        type: "tool_result",
+        toolId: "id_inspect_zoom",
+        toolResult: "Headers look sharp.",
+        toolDetails: {
+          images_count: 3,
+          pdf_page: 2,
+          region: { x1: 0, y1: 0, x2: 1, y2: 0.25 },
+          regions_count: 3,
+        },
+      },
+    };
+    const htmlInspect = renderToolBodySsr(inspectUnit, { running: false, active: false });
+    expect(htmlInspect).toContain("data-inspect-pdf-page");
+    expect(htmlInspect).toContain("p. 2");
+    expect(htmlInspect).toContain("data-inspect-region");
+    expect(htmlInspect).toContain("crop 0.00,0.00–1.00,0.25");
+    expect(htmlInspect).toContain("data-inspect-regions-count");
+    expect(htmlInspect).toContain("3 regions");
+  });
 });

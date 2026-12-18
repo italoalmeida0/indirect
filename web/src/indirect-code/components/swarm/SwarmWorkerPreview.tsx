@@ -82,6 +82,7 @@ export function SwarmWorkerTranscriptBody(props: {
         }
       : {}),
     send: host?.send,
+    openLightbox: modal?.openLightbox,
   });
 
   return (

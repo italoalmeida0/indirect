@@ -109,6 +109,7 @@ export type DaemonCommand = CommandBase &
   | { type: "search_files"; requestId: string; sessionId: string; projectId: string; query: string }
   | { type: "get_attachment"; sessionId: string; attachmentId: string }
   | { type: "get_blob"; sha256: string; requestId?: string; sessionId?: string }
+  | { type: "get_session_image"; sessionId: string; path: string; requestId?: string }
   | { type: "get_widget"; sessionId: string; requestId: string; widgetId: string }
   | { type: "search"; query: string; limit: number; requestId?: string }
   | { type: "check_workspace"; requestId: string; sessionId: string; projectId?: string }
@@ -377,6 +378,19 @@ export type DaemonEvent = EventBase &
     | { type: "file_matches"; requestId: string; sessionId?: string; files?: string[]; error?: string; truncated?: boolean }
     | { type: "attachment_data"; requestId?: string; sessionId: string; attachment?: WireRecord }
     | { type: "blob_data"; requestId?: string; sessionId?: string; sha256?: string; mediaType?: string; mimeType?: string; data?: string; error?: string }
+    | {
+        type: "session_image_data";
+        requestId?: string;
+        sessionId?: string;
+        path?: string;
+        mediaType?: string;
+        data?: string;
+        sha256?: string;
+        width?: number;
+        height?: number;
+        bytes?: number;
+        error?: string;
+      }
     | { type: "widget_data"; requestId?: string; sessionId?: string; widgetId?: string; widget?: WireRecord }
     | { type: "session_data"; requestId?: string; sessionId?: string; session?: WireRecord; subagents?: WireRecord[] }
     | { type: "session_truncated"; sessionId?: string; keepIndex?: number }

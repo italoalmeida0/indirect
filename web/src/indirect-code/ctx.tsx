@@ -21,6 +21,7 @@ import type { PluginsDomain } from "./hooks/usePlugins";
 import type { Subagents } from "./hooks/useSubagents";
 import type { ChildInspector } from "./hooks/useChildInspector";
 import type { SwarmDomain } from "./hooks/useSwarm";
+import type { ImageLightboxController, LightboxItem } from "./hooks/useImageLightbox";
 import { contextDisplay, type GatewayModel } from "./context";
 
 /** Solid contexts for Remote Code — replace the god-object
@@ -114,7 +115,16 @@ export interface ComposerCtxValue extends Composer {
   modelBtn: HTMLButtonElement | undefined;
 }
 
-export interface ModalCtxValue extends Modals, ReviewDomain, Settings {}
+export interface ModalCtxValue extends Modals, ReviewDomain, Settings {
+  lightboxOpen: () => boolean;
+  lightboxItems: () => LightboxItem[];
+  lightboxIndex: () => number;
+  lightboxCompareEnabled: () => boolean;
+  lightboxDataSwarm: () => boolean;
+  openLightbox: ImageLightboxController["openLightbox"];
+  setLightboxIndex: ImageLightboxController["setIndex"];
+  closeLightbox: ImageLightboxController["closeLightbox"];
+}
 
 export interface UICtxValue extends Notice {
   daemonUpdate: import("./hooks/useDaemonUpdate").DaemonUpdate;

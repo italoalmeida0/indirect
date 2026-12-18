@@ -3,6 +3,7 @@ import { Icon as Iconify } from "../../../components/icon";
 import { compactTokens } from "../../context";
 import { FileIcon } from "../../presentation";
 import {
+  formatImageCropBadge,
   formatInspectImagesSummaryStat,
   latestToolProgress,
   parseInspectImagesView,
@@ -165,6 +166,34 @@ export function ToolContextBodies(props: ToolPartProps) {
               <div class="flex items-center gap-1.5 flex-wrap font-mono text-2xs text-fg-muted tabular-nums ml-auto">
                 <Show when={inspectImagesStat()}>
                   <span>{inspectImagesStat()}</span>
+                </Show>
+                <Show when={view().pdfPage}>
+                  {(page) => (
+                    <span
+                      data-inspect-pdf-page
+                      class="rounded-xs border border-border-subtle bg-info-subtle px-1.5 py-px font-medium text-info tabular-nums"
+                    >
+                      p. {page()}
+                    </span>
+                  )}
+                </Show>
+                <Show when={view().region}>
+                  {(reg) => (
+                    <span
+                      data-inspect-region
+                      class="rounded-xs border border-border-subtle bg-accent-subtle px-1.5 py-px font-medium text-accent tabular-nums"
+                    >
+                      {formatImageCropBadge(reg())}
+                    </span>
+                  )}
+                </Show>
+                <Show when={(view().regionsCount ?? 0) > 0}>
+                  <span
+                    data-inspect-regions-count
+                    class="rounded-xs border border-border bg-surface px-1.5 py-px tabular-nums"
+                  >
+                    {view().regionsCount} {view().regionsCount === 1 ? "region" : "regions"}
+                  </span>
                 </Show>
                 <Show when={props.u.result && !props.u.result.isError && (view().contactSheets ?? 0) > 0}>
                   <span class="rounded-xs border border-border bg-surface px-1.5 py-px">

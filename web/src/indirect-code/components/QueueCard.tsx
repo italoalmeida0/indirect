@@ -390,9 +390,12 @@ function QueueEditRow(props: { queueId: string }) {
                   type="button"
                   data-rc-tip="Open preview"
                   onClick={() =>
-                    a.serverId
-                      ? m.openStoredPreview(s.activeSessionId(), a.serverId)
-                      : m.previewPending(a)
+                    m.openMixedAttachmentPreview(
+                      s.activeSessionId(),
+                      { kind: "pending", file: a },
+                      [],
+                      q.editDraft.pendingAttachments(),
+                    )
                   }
                   class="hover:underline truncate max-w-40 cursor-pointer"
                 >

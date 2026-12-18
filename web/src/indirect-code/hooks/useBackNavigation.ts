@@ -57,6 +57,7 @@ export interface NavProjectionState {
   showPluginFolderModal?: boolean;
   hasPreviewFile: boolean;
   showPreviewSlicer: boolean;
+  imageLightboxOpen?: boolean;
   hasChoiceModal: boolean;
   hasConfirmModal: boolean;
   modeMenuOpen: boolean;
@@ -109,6 +110,7 @@ export interface NavLayerActions {
   closePluginFolderModal?: () => void;
   closePreviewModal: () => void;
   closePreviewSlicer: () => void;
+  closeImageLightbox?: () => void;
   cancelChoiceModal: () => void;
   cancelConfirmModal: () => void;
   closeModeMenu: () => void;
@@ -356,6 +358,12 @@ export function projectNavLayers(
         pop: () => actions.closePreviewSlicer(),
       });
     }
+  }
+  if (state.imageLightboxOpen && actions.closeImageLightbox) {
+    stack.push({
+      key: "image-lightbox",
+      pop: () => actions.closeImageLightbox!(),
+    });
   }
 
   // 6. Promise / action modals (z-50, can stack above other modals/views).

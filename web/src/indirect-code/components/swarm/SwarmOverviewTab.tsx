@@ -105,7 +105,7 @@ function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) 
       data-swarm-shot-card={props.index}
       onClick={() => swarm?.openLightbox(props.index)}
       data-rc-tip={props.shot.caption || `Open screenshot #${props.shot.seq}`}
-      class="rc-swarm-shot-thumb text-left flex flex-col cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      class="group/shot rc-swarm-shot-thumb text-left flex flex-col cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
     >
       <div class="relative aspect-[16/10] w-full bg-surface-subtle flex items-center justify-center overflow-hidden border-b border-border-subtle">
         <Show
@@ -133,6 +133,9 @@ function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) 
             />
           )}
         </Show>
+        <span class="absolute top-1.5 left-1.5 inline-flex h-6 w-6 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg opacity-0 group-hover/shot:opacity-100 group-focus-visible/shot:opacity-100 transition-opacity rc-image-expand-overlay" aria-hidden="true">
+          <Iconify icon="lucide:maximize-2" size={11} />
+        </span>
         <span class="absolute top-1.5 right-1.5 rounded-inner border border-border bg-surface/90 px-1.5 py-px font-mono text-2xs text-fg tabular-nums">
           #{props.shot.seq}
         </span>
@@ -828,8 +831,8 @@ export function SwarmOverviewTab() {
           </Show>
         </section>
 
-        {/* 5. Screenshot Timeline (renders when >= 2 worker screenshots exist) */}
-        <Show when={screenshots().length >= 2}>
+        {/* 5. Screenshot Timeline (renders when >= 1 worker screenshot exists) */}
+        <Show when={screenshots().length >= 1}>
           <section data-swarm-screenshot-timeline class="space-y-2">
             <div class="flex items-center justify-between px-0.5">
               <div class="flex items-center gap-1.5">
@@ -837,7 +840,7 @@ export function SwarmOverviewTab() {
                 <h4 class="text-xs font-medium text-fg-secondary">Screenshots</h4>
               </div>
               <span class="font-mono text-2xs text-fg-muted tabular-nums">
-                {screenshots().length} frames
+                {screenshots().length} {screenshots().length === 1 ? "frame" : "frames"}
               </span>
             </div>
             <div data-no-drag="" class="rc-swarm-shot-strip">

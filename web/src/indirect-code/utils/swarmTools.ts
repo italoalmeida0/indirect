@@ -48,25 +48,81 @@ export function parseSwarmHref(raw: string): ParsedSwarmHref | null {
   return { kind: "board" };
 }
 
+const SAFE_LOCAL_RASTER_EXT_RE = /[^/\\]\.(?:png|jpe?g|webp|gif|bmp)$/i;
+const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[\\/]/;
+const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Recognizes safe local Markdown image paths (`screenshots/home.png`, `./out/chart.jpg`,
+ * `C:/...`, `/...`, `$BRAIN_DIR/...`, `$SWARM_SCRATCH/...`, `file:///...`) ONLY when
+ * ending with a safe raster extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`,
+ * ignoring optional `?query`/`#hash`). Strictly rejects dangerous schemes (`javascript:`,
+ * `vbscript:`, `data:`, `blob:`, `swarm:`, etc.), protocol-relative `//`, `.svg`, and
+ * non-image paths.
+ */
+export function parseLocalMarkdownImagePath(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChar(trimmed)) return null;
+  // Disallow protocol-relative URLs and UNC network shares.
+  if (trimmed.startsWith("//") || trimmed.startsWith("\\\\")) return null;
+
+  if (EXPLICIT_SCHEME_RE.test(trimmed)) {
+    if (WINDOWS_DRIVE_PATH_RE.test(trimmed)) {
+      // Windows drive path (e.g. C:/path/img.png or C:\path\img.png)
+    } else if (/^file:\/\//i.test(trimmed)) {
+      // Explicit file:// or file:/// URL
+    } else {
+      // Reject http:, https: (handled as external), javascript:, vbscript:, data:, swarm:, etc.
+      return null;
+    }
+  }
+
+  const withoutQueryHash = trimmed.replace(/[?#].*$/, "");
+  if (!SAFE_LOCAL_RASTER_EXT_RE.test(withoutQueryHash)) return null;
+  return trimmed;
+}
+
 /**
  * URL allowlist used by `TarnavMarkdown.tsx:safeUrl()`.
  * Permits non-image `swarm:board` / `swarm:board/<seq>` links alongside standard
- * `http:`, `https:`, `mailto:`, and `tel:` links; images remain strictly `http:`/`https:`.
+ * `http:`, `https:`, `mailto:`, and `tel:` links. Images permit explicit `http:` /
+ * `https:` URLs plus validated local raster image paths (hydrated via `get_session_image`).
  */
 export function safeMarkdownUrl(value: string, image: boolean): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
   if (!image) {
-    const swarmRef = parseSwarmHref(value);
-    if (swarmRef) return value.trim();
+    const swarmRef = parseSwarmHref(trimmed);
+    if (swarmRef) return trimmed;
+    try {
+      const base =
+        typeof location !== "undefined" && location?.href ? location.href : "http://localhost/";
+      const url = new URL(trimmed, base);
+      return ["http:", "https:", "mailto:", "tel:"].includes(url.protocol) ? value : null;
+    } catch {
+      return null;
+    }
   }
+
+  // Image: first allow validated local raster image paths
+  const localPath = parseLocalMarkdownImagePath(trimmed);
+  if (localPath) return localPath;
+
+  // Image: otherwise allow ONLY explicit http:// or https:// URLs
+  if (!/^https?:\/\//i.test(trimmed)) return null;
   try {
-    const base =
-      typeof location !== "undefined" && location?.href ? location.href : "http://localhost/";
-    const url = new URL(value, base);
-    return (image ? ["http:", "https:"] : ["http:", "https:", "mailto:", "tel:"]).includes(
-      url.protocol,
-    )
-      ? value
-      : null;
+    const url = new URL(trimmed);
+    return url.protocol === "http:" || url.protocol === "https:" ? value : null;
   } catch {
     return null;
   }

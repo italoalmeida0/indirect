@@ -18,6 +18,7 @@ import { useToolUnitModel } from "./tool/toolUnitModel";
 import { ToolUnitHeader } from "./tool/ToolUnitHeader";
 import { ToolBody } from "./tool/ToolBody";
 import { sharedBlobUrlCache } from "../utils/blobUrlCache";
+import type { LightboxItem, LightboxOpenOptions } from "../hooks/useImageLightbox";
 
 
 /** Reactive transcript state shared by aggregate rows. */
@@ -68,6 +69,8 @@ export interface TranscriptRenderCtx {
   inspectSwarmMember?: (memberName: string) => void;
   /** Optional daemon command sender for lazy CAS blob resolution (`get_blob`). */
   send?: (payload: import("../daemon-protocol").DaemonCommand) => void;
+  /** Opens the shared fullscreen zoom/pan ImageLightbox. */
+  openLightbox?: (items: LightboxItem[], startIndex?: number, opts?: LightboxOpenOptions) => void;
 }
 
 /** Thinking as a tool-style row: header (label + timer, no icon) with an
@@ -256,7 +259,11 @@ function renderTurnAggregate(
                 const content = () => (entry.block.reasoning || "").trim() !== "";
                 return renderThinkingRow(ctx, entry, () => (live() && content()) || (open() && onlyThinking()), thinkingHidden, live, live, running, singleThinking, allowAutoCollapse);
               }
-              return renderImageBlock(ctx, entry.block);
+              const siblingImages = () =>
+                series().entries
+                  .filter((e): e is Extract<TurnEntry, { kind: "image" }> => e.kind === "image")
+                  .map((e) => e.block);
+              return renderImageBlock(ctx, entry.block, siblingImages);
             }}
           </For>
         </div>
@@ -276,15 +283,18 @@ export function AssistantTurnContent(props: { ctx: TranscriptRenderCtx; block: R
             {renderTurnAggregate(props.ctx, series)}
           </Show>
           <Show when={series().textMsg}>
-            {(textMsg) => (
-              <For each={textMsg().blocks.filter((b) => b.type === "image" || (b.type === "text" && !!b.text?.trim()))}>
-                {(block) => block.type === "image" ? renderImageBlock(props.ctx, block) : (
-                  <div class="rc-markdown w-full text-sm leading-relaxed break-words overflow-x-auto">
-                    <StreamingMarkdown streaming={textMsg().streaming}>{block.text}</StreamingMarkdown>
-                  </div>
-                )}
-              </For>
-            )}
+            {(textMsg) => {
+              const siblingImages = () => textMsg().blocks.filter((b) => b.type === "image");
+              return (
+                <For each={textMsg().blocks.filter((b) => b.type === "image" || (b.type === "text" && !!b.text?.trim()))}>
+                  {(block) => block.type === "image" ? renderImageBlock(props.ctx, block, siblingImages) : (
+                    <div class="rc-markdown w-full text-sm leading-relaxed break-words overflow-x-auto">
+                      <StreamingMarkdown streaming={textMsg().streaming} sessionId={props.ctx.activeSessionId?.()}>{block.text}</StreamingMarkdown>
+                    </div>
+                  )}
+                </For>
+              );
+            }}
           </Show>
         </div>
       )}
@@ -294,12 +304,13 @@ export function AssistantTurnContent(props: { ctx: TranscriptRenderCtx; block: R
 
 /** Plain assistant bubble for turns with no tools and no thinking. */
 function renderSingleAssistant(ctx: TranscriptRenderCtx, msg: ChatMessage) {
+  const siblingImages = () => msg.blocks.filter((b) => b.type === "image");
   return (
     <div data-assistant-message={msg.id} class="w-full min-w-0 space-y-2.5">
       <For each={msg.blocks.filter((b) => b.type === "image" || (b.type === "text" && !!b.text?.trim()))}>
-        {(block) => block.type === "image" ? renderImageBlock(ctx, block) : (
+        {(block) => block.type === "image" ? renderImageBlock(ctx, block, siblingImages) : (
           <div class="rc-markdown w-full text-sm leading-relaxed break-words overflow-x-auto">
-            <StreamingMarkdown streaming={msg.streaming}>{block.text}</StreamingMarkdown>
+            <StreamingMarkdown streaming={msg.streaming} sessionId={ctx.activeSessionId?.()}>{block.text}</StreamingMarkdown>
           </div>
         )}
       </For>
@@ -308,14 +319,51 @@ function renderSingleAssistant(ctx: TranscriptRenderCtx, msg: ChatMessage) {
 }
 
 
-function renderImageBlock(ctx: TranscriptRenderCtx, block: ContentBlock) {
-  const src = () =>
-    sharedBlobUrlCache.resolveImageBlock(
-      block,
-      ctx.send,
-      ctx.activeSessionId?.() || ctx.activeSession()?.id,
-    ) ||
-    (block.imageData ? `data:${block.imageMime || "image/jpeg"};base64,${block.imageData}` : undefined);
+function renderImageBlock(
+  ctx: TranscriptRenderCtx,
+  block: ContentBlock,
+  getSiblings?: () => ContentBlock[],
+) {
+  const sessionId = () => ctx.activeSessionId?.() || ctx.activeSession?.()?.id;
+  const resolveSrc = (b: ContentBlock) =>
+    sharedBlobUrlCache.resolveImageBlock(b, ctx.send, sessionId()) ||
+    (b.imageData ? `data:${b.imageMime || "image/jpeg"};base64,${b.imageData}` : undefined);
+  const src = () => resolveSrc(block);
+
+  const openBlockLightbox = () => {
+    if (!ctx.openLightbox) {
+      ctx.setPreviewFile({
+        name: "attached image",
+        mime: block.imageMime || "image/jpeg",
+        dataUrl: src(),
+      });
+      return;
+    }
+    const siblings = getSiblings?.() ?? [];
+    const list = siblings.length > 0 && siblings.includes(block) ? siblings : [block];
+    const activeIdx = Math.max(0, list.indexOf(block));
+    const items: LightboxItem[] = list.map((b, i) => {
+      const sha = b.imageSha256;
+      const label = list.length > 1 ? `Image ${i + 1}` : "Image";
+      return {
+        id: `block-img:${sha || b.blobKey || i}`,
+        title: label,
+        mime: b.imageMime || undefined,
+        downloadName: label,
+        src: () => resolveSrc(b),
+        loading: () => (sha ? sharedBlobUrlCache.isLoading(sha) : false),
+        error: () => (sha ? sharedBlobUrlCache.blobError(sha) : undefined),
+        onEnsure: () => {
+          if (sha && ctx.send) sharedBlobUrlCache.requestBlob(sha, ctx.send, sessionId());
+        },
+        onRetry: () => {
+          if (sha && ctx.send) sharedBlobUrlCache.retryBlob(sha, ctx.send, sessionId());
+        },
+      };
+    });
+    ctx.openLightbox(items, activeIdx);
+  };
+
   return (
     <Show
       when={src()}
@@ -329,17 +377,18 @@ function renderImageBlock(ctx: TranscriptRenderCtx, block: ContentBlock) {
       <button
         type="button"
         ref={press}
-        onClick={() =>
-          ctx.setPreviewFile({
-            name: "attached image",
-            mime: block.imageMime || "image/jpeg",
-            dataUrl: src(),
-          })
-        }
-        class="block rounded-control overflow-hidden border border-border hover:border-border-strong transition-colors cursor-pointer"
-        data-rc-tip="Open preview" aria-label="Open preview"
+        onClick={openBlockLightbox}
+        class="group/imgblock relative inline-block rounded-control overflow-hidden border border-border hover:border-border-strong transition-colors cursor-zoom-in"
+        data-rc-tip="Open fullscreen"
+        aria-label="Open image fullscreen"
       >
-        <img src={src()} class="max-h-64 max-w-full object-contain" />
+        <img src={src()} class="max-h-64 max-w-full object-contain block" />
+        <span
+          aria-hidden="true"
+          class="rc-image-expand-overlay pointer-events-none absolute top-2 right-2 inline-flex h-7 w-7 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg shadow-raised backdrop-blur-xs opacity-0 group-hover/imgblock:opacity-100 group-focus-visible/imgblock:opacity-100 transition-opacity"
+        >
+          <Iconify icon="lucide:maximize-2" size={13} />
+        </span>
       </button>
     </Show>
   );

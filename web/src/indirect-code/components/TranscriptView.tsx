@@ -351,6 +351,7 @@ export function TranscriptView() {
         }
       : {}),
     send: h.send,
+    openLightbox: m.openLightbox,
   });
   let lastEditInputCaret: number | null = null;
 
@@ -422,7 +423,7 @@ export function TranscriptView() {
               <div class={`flex flex-wrap gap-1.5 mb-1.5 ${isEditing() ? "justify-start" : "justify-end"}`}>
                 <For each={msg().attachments || []}>
                   {(file) => (
-                    <button type="button" ref={press} data-rc-tip="Open preview" onClick={() => m.openStoredPreview(s.activeSessionId(), file.id)} class="text-2xs bg-surface-subtle border border-border hover:border-border-strong px-2.5 py-1 rounded-control text-fg-secondary hover:text-fg flex items-center gap-1.5 transition-colors cursor-pointer">
+                    <button type="button" ref={press} data-rc-tip="Open preview" onClick={() => m.openStoredPreview(s.activeSessionId(), file.id, msg().attachments || [])} class="text-2xs bg-surface-subtle border border-border hover:border-border-strong px-2.5 py-1 rounded-control text-fg-secondary hover:text-fg flex items-center gap-1.5 transition-colors cursor-pointer">
                       <FileIcon path={file.name} size={13} />
                       <span class="truncate max-w-[14rem]">{file.name}</span>
                     </button>
@@ -446,12 +447,12 @@ export function TranscriptView() {
                 <div class="flex flex-wrap gap-1.5 mb-2">
                   <For each={t.editingAttachments()}>{(file) => <span class="flex items-center gap-1.5 rounded-inner border border-border bg-surface-subtle pl-2 pr-1 py-0.5 text-xs text-fg-secondary">
                     <FileIcon path={file.name} size={13} />
-                    <button type="button" data-rc-tip="Open preview" onClick={() => m.openStoredPreview(s.activeSessionId(), file.id)} class="cursor-pointer hover:underline hover:text-fg truncate max-w-[12rem]">{file.name}</button>
+                    <button type="button" data-rc-tip="Open preview" onClick={() => m.openMixedAttachmentPreview(s.activeSessionId(), { kind: "stored", file }, t.editingAttachments(), t.editAttachments.pendingAttachments())} class="cursor-pointer hover:underline hover:text-fg truncate max-w-[12rem]">{file.name}</button>
                     <button type="button" disabled={t.savingEdit()} data-rc-tip="Remove attachment" aria-label={`Remove ${file.name}`} onClick={() => t.setEditingAttachments((prev) => prev.filter((a) => a.id !== file.id))} class="inline-flex items-center justify-center p-1 rounded-inner cursor-pointer text-fg-muted hover:text-danger hover:bg-danger-subtle transition-colors disabled:opacity-40"><Iconify icon="lucide:x" size={11} /></button>
                   </span>}</For>
                   <For each={t.editAttachments.pendingAttachments()}>{(file) => <span class="flex items-center gap-1.5 rounded-inner border border-border bg-surface-subtle pl-2 pr-1 py-0.5 text-xs text-fg-secondary">
                     <FileIcon path={file.name} size={13} />
-                    <button type="button" data-rc-tip="Open preview" onClick={() => m.previewPending(file)} class="cursor-pointer hover:underline hover:text-fg truncate max-w-[12rem]">{file.name}</button>
+                    <button type="button" data-rc-tip="Open preview" onClick={() => m.openMixedAttachmentPreview(s.activeSessionId(), { kind: "pending", file }, t.editingAttachments(), t.editAttachments.pendingAttachments())} class="cursor-pointer hover:underline hover:text-fg truncate max-w-[12rem]">{file.name}</button>
                     <button type="button" disabled={t.savingEdit()} data-rc-tip="Remove attachment" aria-label={`Remove ${file.name}`} onClick={() => t.editAttachments.removePendingAttachment(file.key)} class="inline-flex items-center justify-center p-1 rounded-inner cursor-pointer text-fg-muted hover:text-danger hover:bg-danger-subtle transition-colors disabled:opacity-40"><Iconify icon="lucide:x" size={11} /></button>
                   </span>}</For>
                   <Show when={t.editAttachments.preparingAttachments()}><span role="status" class="text-xs text-fg-muted">Preparing files…</span></Show>

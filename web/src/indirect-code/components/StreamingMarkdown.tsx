@@ -30,6 +30,8 @@ export function StreamingMarkdown(props: {
   basic?: boolean;
   /** Disable inner code-fence / table scroll containers when mounted inside a scrolling ToolBody. */
   noNestedScroll?: boolean;
+  /** Optional explicit session scope for local Markdown image hydration. */
+  sessionId?: string;
 }) {
   const composer = useContext(ComposerCtx);
   const host = useContext(HostCtx);
@@ -115,7 +117,7 @@ export function StreamingMarkdown(props: {
   // before Generative UI existed. Widgets only live in final answers.
   if (props.basic) {
     return (
-      <TarnavMarkdown embedded mode="basic" streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll}>
+      <TarnavMarkdown embedded mode="basic" streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll} sessionId={props.sessionId}>
         {props.children}
       </TarnavMarkdown>
     );
@@ -125,7 +127,7 @@ export function StreamingMarkdown(props: {
       {(seg) =>
         seg.kind === "md" ? (
           <Show when={seg.text.trim()}>
-            <TarnavMarkdown embedded mode={props.basic ? "basic" : undefined} streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll}>
+            <TarnavMarkdown embedded mode={props.basic ? "basic" : undefined} streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll} sessionId={props.sessionId}>
               {seg.text}
             </TarnavMarkdown>
           </Show>

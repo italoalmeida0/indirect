@@ -1,8 +1,11 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { CodeBlock, DiffView, stripLinePrefixNotice } from "../CodeBlock";
+import { ModalCtx } from "../../ctx";
+import type { LightboxItem } from "../../hooks/useImageLightbox";
 import { FileIcon } from "../../presentation";
+import { sharedBlobUrlCache } from "../../utils/blobUrlCache";
 import { languageForPath } from "../../utils/lang";
 import { parseEditResults, synthesizeEditSectionsFromArgs } from "../../utils/toolEdits";
 import type { FileEditSection } from "../../utils/toolEdits";
@@ -10,17 +13,96 @@ import {
   baseNameOf,
   diffStat,
   formatImageBytes,
+  formatImageCropBadge,
+  formatImageMetaBadge,
+  formatImagePdfBadge,
   type ImageReadDetails,
 } from "../../transcript";
+import type { TranscriptRenderCtx } from "../TranscriptBlocks";
 import type { ToolPartProps } from "./toolUnitModel";
 
 function ImageReadCard(props: {
+  ctx: TranscriptRenderCtx;
   info: ImageReadDetails;
   hasResult: boolean;
   active: boolean;
 }) {
+  const modal = useContext(ModalCtx);
   const filePath = () => props.info.path || "image";
   const fileName = () => baseNameOf(props.info.path) || props.info.path || "image";
+  const sessionId = () => props.ctx.activeSessionId?.() || props.ctx.activeSession?.()?.id;
+  const casSha = () => props.info.blobSha256;
+  const casUrl = () => {
+    const sha = casSha();
+    return sha ? sharedBlobUrlCache.get(`sha256:${sha}`, sessionId()) : undefined;
+  };
+  const casLoading = () => {
+    const sha = casSha();
+    return sha ? sharedBlobUrlCache.isLoading(sha) : false;
+  };
+  const casError = () => {
+    const sha = casSha();
+    return sha ? sharedBlobUrlCache.blobError(sha) : undefined;
+  };
+  const inlineDataUrl = () =>
+    props.info.inlineImageData
+      ? `data:${props.info.media || "image/png"};base64,${props.info.inlineImageData}`
+      : undefined;
+
+  // For reloaded sessions without live preview_data_url, hydrate thumbnail from CAS blob
+  createEffect(() => {
+    const sha = casSha();
+    if (!props.hasResult || props.info.previewDataUrl || !sha || !props.ctx.send) return;
+    sharedBlobUrlCache.requestBlob(sha, props.ctx.send, sessionId());
+  });
+
+  const thumbUrl = () => casUrl() || props.info.previewDataUrl || inlineDataUrl();
+  const canOpenFullscreen = () => Boolean(thumbUrl() || (casSha() && props.ctx.send));
+  const pdfBadge = () => formatImagePdfBadge(props.info);
+  const cropBadge = () => formatImageCropBadge(props.info.cropRegion);
+  const metaBadge = () => formatImageMetaBadge(props.info);
+
+  const openFullscreen = () => {
+    const opener = props.ctx.openLightbox ?? modal?.openLightbox;
+    if (!opener) return;
+    const sha = casSha();
+    const sid = sessionId();
+    const send = props.ctx.send;
+    const item: LightboxItem = {
+      id: `read-img:${sha || filePath()}:${props.info.pdfPage || 0}:${cropBadge() || ""}`,
+      title: fileName(),
+      ...(props.info.path && props.info.path !== fileName() ? { caption: props.info.path } : {}),
+      alt: fileName(),
+      mime: props.info.media,
+      bytes: props.info.bytes,
+      width: props.info.width,
+      height: props.info.height,
+      ...(metaBadge() ? { metaBadge: metaBadge() } : {}),
+      downloadName: fileName(),
+      src: () =>
+        (sha ? sharedBlobUrlCache.get(`sha256:${sha}`, sid) : undefined) ||
+        inlineDataUrl() ||
+        (!sha || !send || (sha && sharedBlobUrlCache.blobError(sha))
+          ? props.info.previewDataUrl
+          : undefined),
+      ...(props.info.previewDataUrl
+        ? { placeholderSrc: () => props.info.previewDataUrl }
+        : {}),
+      loading: () => (sha ? sharedBlobUrlCache.isLoading(sha) : false),
+      error: () =>
+        !props.info.previewDataUrl && !inlineDataUrl() && sha
+          ? sharedBlobUrlCache.blobError(sha)
+          : undefined,
+      onEnsure: () => {
+        if (sha && send) sharedBlobUrlCache.requestBlob(sha, send, sid);
+      },
+      onRetry: () => {
+        if (sha && send) sharedBlobUrlCache.retryBlob(sha, send, sid);
+      },
+    };
+    opener([item], 0);
+  };
+
   const hasSignificantSavings = () => {
     const b = props.info.bytes;
     const ob = props.info.origBytes;
@@ -54,6 +136,20 @@ function ImageReadCard(props: {
                 {props.info.formatLabel}
               </span>
             </Show>
+            <Show when={pdfBadge()}>
+              {(badge) => (
+                <span class="rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary tabular-nums shrink-0">
+                  {badge()}
+                </span>
+              )}
+            </Show>
+            <Show when={cropBadge()}>
+              {(badge) => (
+                <span class="rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary tabular-nums shrink-0">
+                  {badge()}
+                </span>
+              )}
+            </Show>
             <span class="text-fg-muted">
               {props.active ? "Inspecting image…" : "Image read did not complete."}
             </span>
@@ -62,46 +158,81 @@ function ImageReadCard(props: {
       >
         <div
           class={
-            props.info.previewDataUrl
+            thumbUrl()
               ? "flex flex-col sm:flex-row sm:items-start gap-3 min-w-0 max-w-full"
               : "flex items-start gap-2.5 min-w-0 max-w-full"
           }
         >
           <Show
-            when={props.info.previewDataUrl}
+            when={thumbUrl()}
             fallback={
               <div
                 data-image-icon-tile
                 class="pt-0.5 shrink-0 flex items-center justify-center"
               >
-                <Iconify icon="lucide:image" size={16} class="text-fg-muted" />
+                <Show
+                  when={casLoading()}
+                  fallback={<Iconify icon="lucide:image" size={16} class="text-fg-muted" />}
+                >
+                  <span class="ui-spinner text-accent shrink-0" />
+                </Show>
               </div>
             }
           >
             {(previewUrl) => (
               <div
                 data-image-preview
-                class="shrink-0 self-start rounded-inner border border-border bg-surface overflow-hidden max-w-full"
+                class="group/imgthumb relative shrink-0 self-start rounded-inner border border-border bg-surface overflow-hidden max-w-full hover:border-border-strong transition-colors"
               >
-                <img
-                  src={previewUrl()}
-                  alt={fileName()}
-                  loading="lazy"
-                  class="max-h-44 max-w-full w-auto object-contain block"
-                />
+                <button
+                  type="button"
+                  ref={press}
+                  onClick={openFullscreen}
+                  aria-label={`Open ${fileName()} fullscreen`}
+                  data-rc-tip="Open fullscreen"
+                  class="block max-w-full cursor-zoom-in focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  <img
+                    src={previewUrl()}
+                    alt={fileName()}
+                    loading="lazy"
+                    class="max-h-44 max-w-full w-auto object-contain block"
+                  />
+                  <span
+                    aria-hidden="true"
+                    class="rc-image-expand-overlay pointer-events-none absolute top-1.5 right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg shadow-raised backdrop-blur-xs opacity-0 group-hover/imgthumb:opacity-100 group-focus-within/imgthumb:opacity-100 transition-opacity"
+                  >
+                    <Iconify icon="lucide:maximize-2" size={12} />
+                  </span>
+                </button>
               </div>
             )}
           </Show>
 
           <div class="min-w-0 flex-1 space-y-1.5">
-            <div class="flex items-center gap-1.5 min-w-0">
-              <FileIcon path={filePath()} size={14} />
-              <span
-                data-rc-tip={props.info.path || undefined}
-                class="font-mono text-xs font-medium text-fg truncate min-w-0"
-              >
-                {fileName()}
-              </span>
+            <div class="flex items-center justify-between gap-2 min-w-0 flex-wrap">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <FileIcon path={filePath()} size={14} />
+                <span
+                  data-rc-tip={props.info.path || undefined}
+                  class="font-mono text-xs font-medium text-fg truncate min-w-0"
+                >
+                  {fileName()}
+                </span>
+              </div>
+              <Show when={canOpenFullscreen()}>
+                <button
+                  type="button"
+                  ref={press}
+                  data-image-open-fullscreen
+                  onClick={openFullscreen}
+                  data-rc-tip="Open fullscreen viewer"
+                  class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface px-2 py-0.5 text-2xs font-medium text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors shrink-0 cursor-pointer"
+                >
+                  <Iconify icon="lucide:maximize-2" size={11} class="shrink-0" />
+                  <span>Open fullscreen</span>
+                </button>
+              </Show>
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -117,6 +248,29 @@ function ImageReadCard(props: {
                   ? `${props.info.origFormatLabel} → ${props.info.formatLabel}`
                   : props.info.formatLabel}
               </span>
+
+              <Show when={pdfBadge()}>
+                {(badge) => (
+                  <span
+                    data-image-pdf-badge
+                    class="inline-flex items-center rounded-xs border border-border-subtle bg-info-subtle px-1.5 py-0.5 font-mono text-2xs font-medium text-info tabular-nums shrink-0"
+                  >
+                    {badge()}
+                  </span>
+                )}
+              </Show>
+
+              <Show when={cropBadge()}>
+                {(badge) => (
+                  <span
+                    data-image-crop-badge
+                    class="inline-flex items-center gap-1 rounded-xs border border-border-subtle bg-accent-subtle px-1.5 py-0.5 font-mono text-2xs font-medium text-accent tabular-nums shrink-0"
+                  >
+                    <Iconify icon="lucide:crop" size={10} class="shrink-0" />
+                    <span>{badge()}</span>
+                  </span>
+                )}
+              </Show>
 
               <Show when={props.info.width && props.info.height}>
                 <span
@@ -151,6 +305,10 @@ function ImageReadCard(props: {
                 </span>
               </Show>
             </div>
+
+            <Show when={casError() && !thumbUrl()}>
+              <div class="text-2xs text-fg-muted">{casError()}</div>
+            </Show>
 
             <Show when={props.info.hints.length > 0}>
               <div class="space-y-0.5 pt-0.5">
@@ -429,6 +587,7 @@ export function ToolEditBodies(props: ToolPartProps) {
           >
             {(info) => (
               <ImageReadCard
+                ctx={props.ctx}
                 info={info()}
                 hasResult={Boolean(props.u.result)}
                 active={props.active}

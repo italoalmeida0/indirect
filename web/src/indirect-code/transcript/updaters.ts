@@ -121,6 +121,7 @@ export function normalizeSessionMessages(rawMsgs: any[], previous: ChatMessage[]
  * previous list so hydrated WAL snapshots render the icon tile cleanly. */
 export function preserveTransientToolPreviews(prev: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
   const previews = new Map<string, string>();
+  const blobShas = new Map<string, string>();
   for (const m of prev) {
     for (const b of m.blocks) {
       if (b.type !== "tool_result" || !b.toolId) continue;
@@ -128,24 +129,31 @@ export function preserveTransientToolPreviews(prev: ChatMessage[], next: ChatMes
       if (typeof url === "string" && url.startsWith("data:image/")) {
         previews.set(b.toolId, url);
       }
+      const sha = b.toolDetails?.blob_sha256 ?? b.toolDetails?.blobSha256 ?? b.imageSha256;
+      if (typeof sha === "string" && /^[a-f0-9]{64}$/i.test(sha)) {
+        blobShas.set(b.toolId, sha);
+      }
     }
   }
-  if (previews.size === 0) return next;
+  if (previews.size === 0 && blobShas.size === 0) return next;
   let mutated = false;
   const mapped = next.map((m) => {
     let msgChanged = false;
     const blocks = m.blocks.map((b) => {
       if (b.type !== "tool_result" || !b.toolId) return b;
-      const existing = b.toolDetails?.preview_data_url ?? b.toolDetails?.previewDataUrl;
-      if (typeof existing === "string" && existing.length > 0) return b;
-      const saved = previews.get(b.toolId);
-      if (!saved) return b;
+      const existingPreview = b.toolDetails?.preview_data_url ?? b.toolDetails?.previewDataUrl;
+      const savedPreview = !existingPreview ? previews.get(b.toolId) : undefined;
+      const existingSha = b.toolDetails?.blob_sha256 ?? b.toolDetails?.blobSha256 ?? b.imageSha256;
+      const savedSha = !existingSha ? blobShas.get(b.toolId) : undefined;
+      if (!savedPreview && !savedSha) return b;
       msgChanged = true;
       return {
         ...b,
+        ...(savedSha && !b.imageSha256 ? { imageSha256: savedSha } : {}),
         toolDetails: {
           ...(b.toolDetails && typeof b.toolDetails === "object" ? b.toolDetails : {}),
-          preview_data_url: saved,
+          ...(savedPreview ? { preview_data_url: savedPreview } : {}),
+          ...(savedSha ? { blob_sha256: savedSha } : {}),
         },
       };
     });

@@ -40,6 +40,8 @@ import {
   NewProjectModal, ChoiceModal, ConfirmModal, PairModal,
 } from "./modals/SimpleModals";
 import { PreviewModal } from "./modals/PreviewModal";
+import { GlobalImageLightbox } from "./components/ImageLightbox";
+import { createImageLightbox } from "./hooks/useImageLightbox";
 import { noteWidgetData, invalidateWidgetSources } from "./components/generative-ui/widget-source";
 import { closeTopFullscreenWidget, hasFullscreenWidget } from "./components/generative-ui/fullscreen-state";
 import { createBackNavigation } from "./hooks/useBackNavigation";
@@ -1116,6 +1118,8 @@ export default function IndirectCodePage() {
     },
   });
 
+  const imageLightbox = createImageLightbox();
+
   const review = createReview({
     getHostId: () => hosts.activeHostId(),
     send: (payload) => relay.send(payload),
@@ -1125,6 +1129,7 @@ export default function IndirectCodePage() {
     toast: notice.toast,
     showConfirm: modals.showConfirm,
     isHostOnline,
+    lightbox: imageLightbox,
   });
 
   const turnChanges = createTurnChanges({
@@ -2243,6 +2248,11 @@ export default function IndirectCodePage() {
         break;
       }
 
+      case "session_image_data": {
+        sharedBlobUrlCache.noteSessionImageData(msg as any);
+        break;
+      }
+
       case "bg_task_registered":
       case "bg_task_finished": {
         background.noteSessionTaskEvent(msg);
@@ -2969,6 +2979,7 @@ export default function IndirectCodePage() {
         review.previewFile() !== null &&
         !review.previewFile()?.dataUrl &&
         review.showTruncateInput(),
+      imageLightboxOpen: imageLightbox.isOpen(),
       hasChoiceModal: modals.choiceState() !== null,
       hasConfirmModal: modals.confirmState() !== null,
       modeMenuOpen: options.modeMenuOpen(),
@@ -3037,6 +3048,7 @@ export default function IndirectCodePage() {
       closePluginFolderModal: () => plugins.closePluginFolderBrowser(),
       closePreviewModal: () => review.setPreviewFile(null),
       closePreviewSlicer: () => review.setShowTruncateInput(false),
+      closeImageLightbox: () => imageLightbox.closeLightbox(),
       cancelChoiceModal: () => modals.choiceState()?.resolve(null),
       cancelConfirmModal: () => {
         modals.confirmState()?.resolve(false);
@@ -3161,6 +3173,14 @@ export default function IndirectCodePage() {
     ...modals,
     ...review,
     ...settings,
+    lightboxOpen: imageLightbox.isOpen,
+    lightboxItems: imageLightbox.items,
+    lightboxIndex: imageLightbox.index,
+    lightboxCompareEnabled: imageLightbox.compareEnabled,
+    lightboxDataSwarm: imageLightbox.dataSwarmLightbox,
+    openLightbox: imageLightbox.openLightbox,
+    setLightboxIndex: imageLightbox.setIndex,
+    closeLightbox: imageLightbox.closeLightbox,
     openSettings: (sectionId) => {
       batch(() => {
         settings.openSettings(sectionId);
@@ -3244,6 +3264,7 @@ export default function IndirectCodePage() {
 
       <NewProjectModal />
       <PreviewModal />
+      <GlobalImageLightbox />
       <ChoiceModal />
       <ConfirmModal />
       <PairModal />

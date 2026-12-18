@@ -3,13 +3,17 @@
  * gutters, copy controls, ragged-table and loose-code-span repairs.
  * Production additions: visibility/disclosure suspension, bounded feeding,
  * final flush, safe URLs and compact controls. */
-import { createEffect, on, onCleanup, onMount, untrack } from "solid-js";
+import { createEffect, on, onCleanup, onMount, untrack, useContext } from "solid-js";
 import { Attr, Token, parser, parser_end, parser_write, type Any_Renderer, type Parser } from "streaming-markdown";
 import katex from "katex";
 import { registry } from "virtual:icons";
+import { HostCtx, ModalCtx, SessionCtx } from "../ctx";
+import type { DaemonCommand } from "../daemon-protocol";
 import { commandIcon, fileIcon, hasFileIcon } from "../files";
+import type { LightboxItem } from "../hooks/useImageLightbox";
+import { sharedBlobUrlCache } from "../utils/blobUrlCache";
 import { escapeHtml, highlightCodeSync, languageForPath, preloadCodeHighlight } from "../utils/lang";
-import { parseSwarmHref, safeMarkdownUrl } from "../utils/swarmTools";
+import { parseLocalMarkdownImagePath, parseSwarmHref, safeMarkdownUrl } from "../utils/swarmTools";
 import { useDisclosureActive } from "./Disclosure";
 
 // Only trusted, build-time icon data is interpolated into SVG markup.
@@ -71,7 +75,7 @@ const CLS: Record<string, string> = {
   superscript: "text-sm",
   subscript: "text-sm",
   "inline-code": "rounded-xs bg-surface-muted px-1.5 py-0.5 font-mono text-sm text-fg",
-  image: "max-w-full rounded-control",
+  image: "max-h-80 max-w-full rounded-lg border border-border object-contain",
 };
 
 /** Token -> { tag, sd (data-streamdown value), cls (extra classes) }. */
@@ -118,6 +122,9 @@ interface TarnavRendererOptions {
   highlight?: boolean;
   fileIcons?: boolean;
   noNestedScroll?: boolean;
+  getSessionId?: () => string;
+  getSend?: () => ((cmd: DaemonCommand) => void) | undefined;
+  openLightbox?: (items: LightboxItem[], startIndex?: number) => void;
 }
 
 interface NodeStack {
@@ -136,6 +143,12 @@ const CHECK_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14
 
 const DOWNLOAD_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>';
+
+const EXPAND_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>';
+
+const IMAGE_OFF_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/><line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/><path d="M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/><path d="M21 15V5a2 2 0 0 0-2-2H9"/></svg>';
 
 function tableToCSV(table: HTMLTableElement): string {
   const rows = Array.from(table.querySelectorAll("tr"));
@@ -366,6 +379,16 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       if (spec.tag === "img") {
         el.setAttribute("loading", "lazy");
         el.setAttribute("decoding", "async");
+        const wrap = document.createElement("span");
+        wrap.className = "rc-md-image-frame";
+        wrap.setAttribute("data-md-image-frame", "");
+        const surface = document.createElement("span");
+        surface.className = "rc-md-image-surface";
+        surface.appendChild(el);
+        wrap.appendChild(surface);
+        current().appendChild(wrap);
+        data.nodes[++data.index] = el;
+        return;
       }
       if (spec.tag === "input") {
         (el as HTMLInputElement).type = "checkbox";
@@ -411,7 +434,14 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
           el.setAttribute("data-swarm-link", value.trim());
         }
       }
-      else if (type === Attr.Src && el.tagName === "IMG") el.setAttribute("src", value);
+      else if (type === Attr.Src && el.tagName === "IMG") {
+        const localPath = parseLocalMarkdownImagePath(value);
+        if (localPath) {
+          el.setAttribute("data-local-image-path", localPath);
+        } else {
+          el.setAttribute("src", value);
+        }
+      }
       else if (type === Attr.Lang) {
         // thetarnav reports the fence language as `class`; keep it as
         // data-language on the pre (highlight pass reads it). The `tok`
@@ -656,6 +686,240 @@ function decorateCallout(paragraph: Element) {
   quote.prepend(label);
 }
 
+function imageFilenameFromRaw(raw: string): string {
+  const clean = (raw || "").trim().replace(/[?#].*$/, "");
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  const last = parts[parts.length - 1] || clean;
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+}
+
+function openMarkdownImageGallery(
+  clickedImg: HTMLImageElement,
+  host: HTMLElement,
+  openLightbox?: (items: LightboxItem[], startIndex?: number) => void,
+) {
+  if (!openLightbox) return;
+  const scope = host.closest("[data-assistant-message]") || host;
+  const candidates = Array.from(
+    scope.querySelectorAll('img[data-streamdown="image"]'),
+  ) as HTMLImageElement[];
+  const ready = candidates.filter((img) => {
+    if (img.closest("a[href]")) return false;
+    const src = img.currentSrc || img.getAttribute("src") || "";
+    if (!src) return false;
+    return img.dataset.localImageReady === "1" || (img.complete && img.naturalWidth > 0);
+  });
+  const list = ready.includes(clickedImg) ? ready : [clickedImg];
+  const activeIdx = Math.max(0, list.indexOf(clickedImg));
+  const items: LightboxItem[] = list.map((el, idx) => {
+    const rawPath = el.getAttribute("data-local-image-path") || "";
+    const srcAttr = el.currentSrc || el.getAttribute("src") || "";
+    const filename = imageFilenameFromRaw(rawPath || srcAttr) || "image";
+    const alt = (el.alt || "").trim();
+    const width = Number(el.dataset.mdImgWidth) || (el.naturalWidth > 0 ? el.naturalWidth : undefined);
+    const height = Number(el.dataset.mdImgHeight) || (el.naturalHeight > 0 ? el.naturalHeight : undefined);
+    const bytes = Number(el.dataset.mdImgBytes) || undefined;
+    const mime = el.dataset.mdImgMime || undefined;
+    return {
+      id: `md-img:${idx}:${rawPath || srcAttr}`,
+      title: filename,
+      ...(alt && alt !== filename ? { caption: alt } : {}),
+      ...(alt ? { alt } : {}),
+      ...(mime ? { mime } : {}),
+      ...(bytes ? { bytes } : {}),
+      ...(width ? { width } : {}),
+      ...(height ? { height } : {}),
+      downloadName: filename,
+      src: () => el.currentSrc || el.getAttribute("src") || undefined,
+    };
+  });
+  openLightbox(items, activeIdx);
+}
+
+function renderMdImageCaption(img: HTMLImageElement, wrap: HTMLElement, rawRef: string) {
+  const alt = (img.alt || "").trim();
+  const filename = imageFilenameFromRaw(rawRef);
+  if (!alt || alt === rawRef || alt === filename) return;
+  let cap = wrap.querySelector(":scope > .rc-md-image-caption") as HTMLElement | null;
+  if (!cap) {
+    cap = document.createElement("span");
+    cap.className = "rc-md-image-caption";
+    wrap.appendChild(cap);
+  }
+  cap.textContent = alt;
+}
+
+function showMdImageUnavailable(wrap: HTMLElement, label: string) {
+  wrap.dataset.mdImageState = "error";
+  wrap.querySelector(":scope > .rc-md-image-placeholder")?.remove();
+  wrap.querySelector(":scope > .rc-md-image-caption")?.remove();
+  let chip = wrap.querySelector(":scope > .rc-md-image-unavailable") as HTMLElement | null;
+  if (!chip) {
+    chip = document.createElement("span");
+    chip.className = "rc-md-image-unavailable";
+    chip.setAttribute("data-md-image-unavailable", "");
+    const iconSpan = document.createElement("span");
+    iconSpan.className = "inline-flex shrink-0 text-fg-muted";
+    iconSpan.innerHTML = IMAGE_OFF_SVG;
+    const textSpan = document.createElement("span");
+    textSpan.setAttribute("data-md-image-unavailable-text", "");
+    chip.appendChild(iconSpan);
+    chip.appendChild(textSpan);
+    wrap.appendChild(chip);
+  }
+  const textNode = chip.querySelector("[data-md-image-unavailable-text]");
+  if (textNode) textNode.textContent = `image unavailable: ${label}`;
+}
+
+function attachMdImageZoomControls(
+  img: HTMLImageElement,
+  wrap: HTMLElement,
+  surface: HTMLElement,
+  host: HTMLElement,
+  opts: TarnavRendererOptions,
+  rawRef: string,
+) {
+  if (img.closest("a[href]")) return;
+  wrap.dataset.mdImageZoomable = "true";
+  renderMdImageCaption(img, wrap, rawRef);
+  if (img.dataset.mdZoomBound === "1") return;
+  img.dataset.mdZoomBound = "1";
+  const triggerOpen = (e: MouseEvent) => {
+    if (img.closest("a[href]")) return;
+    if (!img.getAttribute("src")) return;
+    if (img.dataset.localImageReady !== "1" && !(img.complete && img.naturalWidth > 0)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openMarkdownImageGallery(img, host, opts.openLightbox);
+  };
+  img.addEventListener("click", triggerOpen);
+
+  if (!surface.querySelector(":scope > .rc-md-image-expand")) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "rc-md-image-expand";
+    btn.setAttribute("data-md-image-expand", "");
+    btn.setAttribute("aria-label", "Open image fullscreen");
+    btn.setAttribute("data-rc-tip", "Open fullscreen");
+    btn.innerHTML = EXPAND_SVG;
+    btn.addEventListener("click", triggerOpen);
+    surface.appendChild(btn);
+  }
+}
+
+function hydrateMarkdownImage(
+  img: HTMLImageElement,
+  host: HTMLElement,
+  opts: TarnavRendererOptions,
+  cleanup: (() => void)[],
+) {
+  if (!closedNodes.has(img)) return;
+  const wrap = img.closest("[data-md-image-frame]") as HTMLElement | null;
+  const surface = img.parentElement as HTMLElement | null;
+  if (!wrap || !surface) return;
+
+  const localPath = img.getAttribute("data-local-image-path");
+  const rawSrc = img.getAttribute("src");
+
+  if (!localPath && !rawSrc) {
+    wrap.dataset.mdImageState = "hidden";
+    return;
+  }
+
+  if (localPath) {
+    const filename = imageFilenameFromRaw(localPath) || localPath;
+    const sid = opts.getSessionId?.() || "";
+    const send = opts.getSend?.();
+
+    const applyEntry = (entry: { url: string; mediaType: string; bytes: number; width?: number; height?: number }) => {
+      wrap.querySelector(":scope > .rc-md-image-placeholder")?.remove();
+      wrap.querySelector(":scope > .rc-md-image-unavailable")?.remove();
+      img.src = entry.url;
+      img.dataset.localImageReady = "1";
+      img.dataset.mdImgMime = entry.mediaType;
+      if (entry.bytes > 0) img.dataset.mdImgBytes = String(entry.bytes);
+      if (entry.width) img.dataset.mdImgWidth = String(entry.width);
+      if (entry.height) img.dataset.mdImgHeight = String(entry.height);
+      wrap.dataset.mdImageState = "ready";
+      attachMdImageZoomControls(img, wrap, surface, host, opts, localPath);
+    };
+
+    if (sid) {
+      const cached = sharedBlobUrlCache.getSessionImage(sid, localPath);
+      if (cached) {
+        img.dataset.mdHydratedKey = `${sid}:${localPath}`;
+        applyEntry(cached);
+        return;
+      }
+    }
+
+    const desiredKey = sid && send ? `${sid}:${localPath}` : "";
+    if (desiredKey && img.dataset.mdHydratedKey === desiredKey) return;
+
+    // Show clean subtle loading frame while waiting for session/WS or daemon reply
+    if (wrap.dataset.mdImageState !== "ready") {
+      wrap.dataset.mdImageState = "loading";
+      if (!wrap.querySelector(":scope > .rc-md-image-placeholder")) {
+        const ph = document.createElement("span");
+        ph.className = "rc-md-image-placeholder";
+        const spin = document.createElement("span");
+        spin.className = "ui-spinner text-accent shrink-0";
+        spin.setAttribute("aria-hidden", "true");
+        const txt = document.createElement("span");
+        txt.textContent = `Loading ${filename}…`;
+        ph.appendChild(spin);
+        ph.appendChild(txt);
+        wrap.appendChild(ph);
+      }
+    }
+
+    if (!sid || !send) return;
+    img.dataset.mdHydratedKey = desiredKey;
+    let disposed = false;
+    cleanup.push(() => {
+      disposed = true;
+    });
+    void sharedBlobUrlCache.resolveSessionImage(sid, localPath, send).then((res) => {
+      if (disposed || !host.contains(img)) return;
+      if (res.ok) {
+        applyEntry(res.entry);
+      } else {
+        showMdImageUnavailable(wrap, filename);
+      }
+    });
+    return;
+  }
+
+  // External http(s): image
+  if (rawSrc && img.dataset.mdExtBound !== "1") {
+    img.dataset.mdExtBound = "1";
+    const fallbackLabel = (img.alt || "").trim() || imageFilenameFromRaw(rawSrc) || "image";
+    const onLoaded = () => {
+      if (!host.contains(img) || img.naturalWidth <= 0) return;
+      wrap.dataset.mdImageState = "ready";
+      attachMdImageZoomControls(img, wrap, surface, host, opts, rawSrc);
+    };
+    const onFailed = () => {
+      if (!host.contains(img)) return;
+      showMdImageUnavailable(wrap, fallbackLabel);
+    };
+    img.addEventListener("load", onLoaded);
+    img.addEventListener("error", onFailed);
+    cleanup.push(() => {
+      img.removeEventListener("load", onLoaded);
+      img.removeEventListener("error", onFailed);
+    });
+    if (img.complete) {
+      if (img.naturalWidth > 0) onLoaded();
+      else onFailed();
+    }
+  }
+}
+
 /** Same live block strategy as parity.html, using the renderer's dirty set
  * instead of querying every previous code fence after each chunk. */
 function postPassSync(host: HTMLElement, opts: TarnavRendererOptions, data: NodeStack) {
@@ -665,6 +929,7 @@ function postPassSync(host: HTMLElement, opts: TarnavRendererOptions, data: Node
   for (const el of dirties) {
     if (!host.contains(el)) continue;
     if (el.tagName === "P") decorateCallout(el);
+    else if (el.tagName === "IMG") hydrateMarkdownImage(el as HTMLImageElement, host, opts, data.cleanup);
     else if (el.tagName === "EQUATION-INLINE" || el.tagName === "EQUATION-BLOCK") katexOne(el as HTMLElement);
     else if (el.matches("code[data-hl]") && opts.highlight !== false) {
       const code = el as HTMLElement;
@@ -704,6 +969,14 @@ export interface TarnavMarkdownProps {
   active?: boolean;
   /** Disable inner code-fence / table scrollbars when rendered inside ToolBody's single scroll container. */
   noNestedScroll?: boolean;
+  /** Explicit session scope for local Markdown images (defaults to SessionCtx.activeSessionId). */
+  sessionId?: string;
+}
+
+export interface TarnavMarkdownImageHooks {
+  getSessionId?: () => string;
+  getSend?: () => ((cmd: DaemonCommand) => void) | undefined;
+  openLightbox?: (items: LightboxItem[], startIndex?: number) => void;
 }
 
 /** Imperative/reactive controller for TarnavMarkdown host elements (sync Frame-0 for static historical content). */
@@ -711,6 +984,7 @@ export function mountTarnavMarkdownHost(
   initialHost: HTMLDivElement | undefined,
   getProps: () => TarnavMarkdownProps,
   disclosureActive: () => boolean = () => true,
+  imageHooks?: TarnavMarkdownImageHooks,
 ) {
   let host = initialHost!;
   let view: ReturnType<typeof makeRenderer> | undefined;
@@ -726,12 +1000,22 @@ export function mountTarnavMarkdownHost(
     highlight: true,
     fileIcons: true,
     noNestedScroll: getProps().noNestedScroll,
+    getSessionId: imageHooks?.getSessionId,
+    getSend: imageHooks?.getSend,
+    openLightbox: imageHooks?.openLightbox,
   });
   const visible = () => !document.hidden && disclosureActive() && getProps().active !== false;
   function disposeView() { for (const dispose of view?.data.cleanup ?? []) dispose(); }
   function reset() {
     disposeView(); host.replaceChildren();
     view = makeRenderer(host, renderOpts()); p = parser(view, { basic: getProps().mode === "basic" }); view.data.parser = p; fed = ""; previousCR = false; sourceLine = ""; ended = false;
+  }
+  function hydrateLocalImages() {
+    if (!mounted || !host || !view) return;
+    const opts = renderOpts();
+    host.querySelectorAll('img[data-local-image-path]').forEach((node) => {
+      hydrateMarkdownImage(node as HTMLImageElement, host, opts, view!.data.cleanup);
+    });
   }
   function update(syncFull = false) {
     frame = 0;
@@ -813,12 +1097,30 @@ export function mountTarnavMarkdownHost(
     mounted = false; cancelAnimationFrame(frame); clearTimeout(highlightTimer); disposeView();
     document.removeEventListener("visibilitychange", schedule);
   });
-  return { bindHost, update, schedule };
+  return { bindHost, update, schedule, hydrateLocalImages };
 }
 
 export function TarnavMarkdown(props: TarnavMarkdownProps) {
   const disclosureActive = useDisclosureActive();
-  const ctrl = mountTarnavMarkdownHost(undefined, () => props, disclosureActive);
+  const hostCtx = useContext(HostCtx);
+  const sessionCtx = useContext(SessionCtx);
+  const modalCtx = useContext(ModalCtx);
+  const effectiveSessionId = () => props.sessionId || sessionCtx?.activeSessionId?.() || "";
+  const effectiveSend = () => (hostCtx?.wsOpen?.() ? hostCtx.send : undefined);
+  const ctrl = mountTarnavMarkdownHost(undefined, () => props, disclosureActive, {
+    getSessionId: effectiveSessionId,
+    getSend: effectiveSend,
+    openLightbox: (items, idx) => modalCtx?.openLightbox(items, idx),
+  });
+  createEffect(
+    on(
+      () => [effectiveSessionId(), Boolean(hostCtx?.wsOpen?.())] as const,
+      () => {
+        ctrl.hydrateLocalImages();
+      },
+      { defer: true },
+    ),
+  );
   return <div ref={ctrl.bindHost} class={cn(!props.embedded && "rc-markdown", props.class)}
     data-tarnav-markdown={props.mode ?? "full"} data-streaming-markdown />;
 }

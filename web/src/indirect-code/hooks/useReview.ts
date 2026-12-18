@@ -4,6 +4,28 @@ import type { PreviewFile } from "../types";
 import type { AttachmentDataEvent } from "../daemon-protocol";
 import type { StoredAttachment } from "../viewTypes";
 import { base64ToBytes } from "../utils/blobUrlCache";
+import type { ImageLightboxController, LightboxItem } from "./useImageLightbox";
+
+export interface PendingPreviewInput {
+  key?: string;
+  serverId?: string;
+  name: string;
+  mime: string;
+  text?: string;
+  objectUrl?: string;
+  dataB64?: string;
+  size?: number;
+  widgetOwner?: string;
+}
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+function isImageAttachment(mime?: string, name?: string, hasObjectUrl?: boolean): boolean {
+  if (hasObjectUrl) return true;
+  if (typeof mime === "string" && mime.trim().toLowerCase().startsWith("image/")) return true;
+  if (typeof name === "string" && IMAGE_EXT_RE.test(name.trim())) return true;
+  return false;
+}
 
 export const PREVIEW_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -33,6 +55,7 @@ export function createReview(opts: {
     danger?: boolean;
   }) => Promise<boolean>;
   isHostOnline: () => boolean;
+  lightbox?: ImageLightboxController;
 }) {
   // Stored attachments per session (from session_data + uploads).
   const [sessionFiles, setSessionFiles] = createSignal<
@@ -79,6 +102,35 @@ export function createReview(opts: {
   const [previewCache, setPreviewCache] = createSignal<
     Record<string, PreviewCacheItem>
   >({});
+  const [attachmentLoading, setAttachmentLoading] = createSignal<Record<string, boolean>>({});
+  const [attachmentErrors, setAttachmentErrors] = createSignal<Record<string, string>>({});
+  const attachmentFetches = new Map<
+    string,
+    {
+      key: string;
+      sessionId: string;
+      attachmentId: string;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  function clearAttachmentFetches() {
+    for (const f of attachmentFetches.values()) clearTimeout(f.timer);
+    attachmentFetches.clear();
+    setAttachmentLoading({});
+    setAttachmentErrors({});
+  }
+
+  let transientLightboxUrls: string[] = [];
+  function revokeTransientLightboxUrls() {
+    if (transientLightboxUrls.length === 0) return;
+    for (const url of transientLightboxUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    }
+    transientLightboxUrls = [];
+  }
 
   function clearPreviewCache() {
     setPreviewCache((prev) => {
@@ -213,15 +265,107 @@ export function createReview(opts: {
     }
   }
 
-  function previewPending(a: {
-    name: string;
-    mime: string;
-    text?: string;
-    objectUrl?: string;
-    dataB64?: string;
-    size?: number;
-    widgetOwner?: string;
-  }) {
+  function ensureStoredAttachment(sessionId: string, attachmentId: string, forceRetry = false) {
+    if (!sessionId || !attachmentId) return;
+    const key = `${sessionId}:${attachmentId}`;
+    if (!forceRetry && previewCache()[key]) return;
+    if (attachmentLoading()[key]) return;
+    if (!forceRetry && attachmentErrors()[key]) return;
+    if (!opts.isOpen() || !opts.isHostOnline()) {
+      setAttachmentErrors((prev) => ({ ...prev, [key]: "Not connected to host" }));
+      return;
+    }
+    setAttachmentErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setAttachmentLoading((prev) => ({ ...prev, [key]: true }));
+    const requestId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      if (!attachmentFetches.has(requestId)) return;
+      attachmentFetches.delete(requestId);
+      setAttachmentLoading((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setAttachmentErrors((prev) => ({ ...prev, [key]: "Attachment preview timed out" }));
+    }, 20_000);
+    attachmentFetches.set(requestId, { key, sessionId, attachmentId, timer });
+    opts.send({
+      type: "get_attachment",
+      requestId,
+      sessionId,
+      attachmentId,
+    });
+  }
+
+  function makePendingLightboxItem(a: PendingPreviewInput, idx: number): LightboxItem {
+    let resolvedUrl: string | undefined;
+    if (a.widgetOwner && a.dataB64 != null) {
+      const blob = new Blob([base64ToBytes(a.dataB64) as BlobPart], {
+        type: a.mime || "image/png",
+      });
+      resolvedUrl = URL.createObjectURL(blob);
+      transientLightboxUrls.push(resolvedUrl);
+    } else if (a.objectUrl) {
+      resolvedUrl = a.objectUrl;
+    } else if (a.dataB64 != null) {
+      const blob = new Blob([base64ToBytes(a.dataB64) as BlobPart], {
+        type: a.mime || "image/png",
+      });
+      resolvedUrl = URL.createObjectURL(blob);
+      transientLightboxUrls.push(resolvedUrl);
+    }
+    return {
+      id: `pending:${a.key || `${idx}:${a.name}`}`,
+      title: a.name || "Image",
+      mime: a.mime || undefined,
+      bytes: a.size,
+      downloadName: a.name || "image",
+      src: () => resolvedUrl,
+    };
+  }
+
+  function makeStoredLightboxItem(sessionId: string, att: StoredAttachment): LightboxItem {
+    const key = `${sessionId}:${att.id}`;
+    return {
+      id: `stored:${key}`,
+      title: att.name || "Image",
+      mime: previewCache()[key]?.mime || att.mime || undefined,
+      bytes: att.size || previewCache()[key]?.byteLength,
+      downloadName: att.name || "image",
+      src: () => previewCache()[key]?.objectUrl,
+      loading: () => Boolean(attachmentLoading()[key]),
+      error: () => attachmentErrors()[key],
+      onEnsure: () => ensureStoredAttachment(sessionId, att.id),
+      onRetry: () => ensureStoredAttachment(sessionId, att.id, true),
+    };
+  }
+
+  function previewPending(
+    a: PendingPreviewInput,
+    siblings?: readonly PendingPreviewInput[],
+  ) {
+    if (opts.lightbox && isImageAttachment(a.mime, a.name, Boolean(a.objectUrl))) {
+      revokeTransientLightboxUrls();
+      const pool = (siblings && siblings.length > 0 ? siblings : [a]).filter((x) =>
+        isImageAttachment(x.mime, x.name, Boolean(x.objectUrl)),
+      );
+      const list = pool.length > 0 ? pool : [a];
+      const activeIdx = Math.max(
+        0,
+        list.findIndex((x) => x === a || (a.key && x.key === a.key)),
+      );
+      const items = list.map((item, i) => makePendingLightboxItem(item, i));
+      opts.lightbox.openLightbox(items, activeIdx, {
+        onClose: revokeTransientLightboxUrls,
+      });
+      return;
+    }
     clearTimeout(previewTimer);
     pendingPreview = undefined;
     revokeTransientPreviewUrl();
@@ -258,15 +402,44 @@ export function createReview(opts: {
     setPreviewCopied(false);
   }
 
-  function openStoredPreview(sessionId: string, attachmentId: string) {
-    clearTimeout(previewTimer);
-    pendingPreview = undefined;
-    const cached = previewCache()[`${sessionId}:${attachmentId}`];
-    const meta = (sessionFiles()[sessionId] || []).find(
-      (a) => a.id === attachmentId,
-    );
+  function openStoredPreview(
+    sessionId: string,
+    attachmentId: string,
+    siblings?: readonly StoredAttachment[],
+  ) {
+    const key = `${sessionId}:${attachmentId}`;
+    const cached = previewCache()[key];
+    const meta =
+      siblings?.find((a) => a.id === attachmentId) ??
+      (sessionFiles()[sessionId] || []).find((a) => a.id === attachmentId);
     const name = cached?.name || meta?.name || "attachment";
     const mime = cached?.mime || meta?.mime || "";
+
+    if (opts.lightbox && isImageAttachment(mime, name)) {
+      const pool = (
+        siblings && siblings.length > 0
+          ? siblings
+          : [
+              meta ?? {
+                id: attachmentId,
+                name,
+                mime: mime || "image/png",
+                size: cached?.byteLength || 0,
+              },
+            ]
+      ).filter((x) => isImageAttachment(x.mime, x.name));
+      const list = pool.length > 0 ? pool : [{ id: attachmentId, name, mime: mime || "image/png", size: cached?.byteLength || 0 }];
+      const activeIdx = Math.max(
+        0,
+        list.findIndex((x) => x.id === attachmentId),
+      );
+      const items = list.map((att) => makeStoredLightboxItem(sessionId, att));
+      opts.lightbox.openLightbox(items, activeIdx);
+      return;
+    }
+
+    clearTimeout(previewTimer);
+    pendingPreview = undefined;
     if (!cached) {
       if (opts.isOpen() && opts.isHostOnline()) {
         clearTimeout(previewTimer);
@@ -308,6 +481,71 @@ export function createReview(opts: {
     setPreviewCopied(false);
   }
 
+  function openMixedAttachmentPreview(
+    sessionId: string,
+    clicked:
+      | { kind: "stored"; file: StoredAttachment }
+      | { kind: "pending"; file: PendingPreviewInput },
+    storedSiblings: readonly StoredAttachment[],
+    pendingSiblings: readonly PendingPreviewInput[],
+  ) {
+    const clickedIsImg =
+      clicked.kind === "stored"
+        ? isImageAttachment(clicked.file.mime, clicked.file.name)
+        : isImageAttachment(clicked.file.mime, clicked.file.name, Boolean(clicked.file.objectUrl));
+    if (!opts.lightbox || !clickedIsImg) {
+      if (clicked.kind === "stored") {
+        openStoredPreview(sessionId, clicked.file.id, storedSiblings);
+      } else if (clicked.file.serverId && !clicked.file.objectUrl && clicked.file.dataB64 == null) {
+        openStoredPreview(sessionId, clicked.file.serverId);
+      } else {
+        previewPending(clicked.file, pendingSiblings);
+      }
+      return;
+    }
+    revokeTransientLightboxUrls();
+    const items: LightboxItem[] = [];
+    let activeIdx = 0;
+    for (const sAtt of storedSiblings) {
+      if (!isImageAttachment(sAtt.mime, sAtt.name)) continue;
+      if (clicked.kind === "stored" && sAtt.id === clicked.file.id) {
+        activeIdx = items.length;
+      }
+      items.push(makeStoredLightboxItem(sessionId, sAtt));
+    }
+    pendingSiblings.forEach((pAtt, idx) => {
+      if (!isImageAttachment(pAtt.mime, pAtt.name, Boolean(pAtt.objectUrl))) return;
+      if (
+        clicked.kind === "pending" &&
+        (pAtt === clicked.file || (clicked.file.key && pAtt.key === clicked.file.key))
+      ) {
+        activeIdx = items.length;
+      }
+      if (pAtt.serverId && !pAtt.objectUrl && pAtt.dataB64 == null) {
+        items.push(
+          makeStoredLightboxItem(sessionId, {
+            id: pAtt.serverId,
+            name: pAtt.name,
+            mime: pAtt.mime,
+            size: pAtt.size || 0,
+          }),
+        );
+      } else {
+        items.push(makePendingLightboxItem(pAtt, idx));
+      }
+    });
+    if (items.length === 0) {
+      if (clicked.kind === "stored") {
+        items.push(makeStoredLightboxItem(sessionId, clicked.file));
+      } else {
+        items.push(makePendingLightboxItem(clicked.file, 0));
+      }
+    }
+    opts.lightbox.openLightbox(items, activeIdx, {
+      onClose: revokeTransientLightboxUrls,
+    });
+  }
+
   let pendingPreview:
     | { requestId: string; sessionId: string; attachmentId: string }
     | undefined;
@@ -319,7 +557,10 @@ export function createReview(opts: {
     const sid = opts.getSessionId();
     clearTimeout(previewTimer);
     pendingPreview = undefined;
+    clearAttachmentFetches();
+    revokeTransientLightboxUrls();
     setPreviewFile(null);
+    opts.lightbox?.closeLightbox();
     if (host !== currentHost) {
       currentHost = host;
       currentSid = sid;
@@ -334,20 +575,118 @@ export function createReview(opts: {
   });
   onCleanup(() => {
     clearTimeout(previewTimer);
+    clearAttachmentFetches();
     revokeTransientPreviewUrl();
+    revokeTransientLightboxUrls();
     clearPreviewCache();
   });
   function failPreview(requestId: string | undefined, message: string) {
+    if (requestId && attachmentFetches.has(requestId)) {
+      const fetch = attachmentFetches.get(requestId)!;
+      clearTimeout(fetch.timer);
+      attachmentFetches.delete(requestId);
+      setAttachmentLoading((prev) => {
+        if (!(fetch.key in prev)) return prev;
+        const next = { ...prev };
+        delete next[fetch.key];
+        return next;
+      });
+      setAttachmentErrors((prev) => ({
+        ...prev,
+        [fetch.key]: message || "Attachment unavailable",
+      }));
+      return true;
+    }
     if (!requestId || pendingPreview?.requestId !== requestId) return false;
     clearTimeout(previewTimer);
     pendingPreview = undefined;
     opts.toast(message, "err");
     return true;
   }
+  function storeInPreviewCache(key: string, item: PreviewCacheItem) {
+    setPreviewCache((prev) => {
+      if (prev[key]) revokeEntry(prev[key]);
+      const entries = Object.entries(prev).filter(([id]) => id !== key);
+      // Bound retained preview bytes to 8 MiB across browsing sessions.
+      let size = item.byteLength;
+      const kept: [string, PreviewCacheItem][] = [];
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const [id, value] = entries[i]!;
+        if (size + value.byteLength > PREVIEW_CACHE_MAX_BYTES) {
+          revokeEntry(value);
+          continue;
+        }
+        size += value.byteLength;
+        kept.push([id, value]);
+      }
+      const next: Record<string, PreviewCacheItem> = {};
+      for (let i = kept.length - 1; i >= 0; i--) {
+        const [id, value] = kept[i]!;
+        next[id] = value;
+      }
+      next[key] = item;
+      return next;
+    });
+  }
   // Relay broadcasts every response to all clients. Only the requesting view
   // may open the modal; out-of-order replies never replace a newer selection.
   function noteAttachmentData(msg: AttachmentDataEvent) {
     const a = msg.attachment;
+    // 1. Check concurrent lightbox attachment fetches (matched by requestId or fallback sessionId+id)
+    let matchedFetchKey: string | undefined;
+    let matchedFetch:
+      | { key: string; sessionId: string; attachmentId: string; timer: ReturnType<typeof setTimeout> }
+      | undefined;
+    if (msg.requestId && attachmentFetches.has(msg.requestId)) {
+      matchedFetchKey = msg.requestId;
+      matchedFetch = attachmentFetches.get(msg.requestId);
+    } else if (!msg.requestId && a?.id && msg.sessionId) {
+      for (const [reqId, f] of attachmentFetches.entries()) {
+        if (f.sessionId === msg.sessionId && f.attachmentId === a.id) {
+          matchedFetchKey = reqId;
+          matchedFetch = f;
+          break;
+        }
+      }
+    }
+    if (matchedFetch && matchedFetchKey) {
+      clearTimeout(matchedFetch.timer);
+      attachmentFetches.delete(matchedFetchKey);
+      setAttachmentLoading((prev) => {
+        if (!(matchedFetch!.key in prev)) return prev;
+        const next = { ...prev };
+        delete next[matchedFetch!.key];
+        return next;
+      });
+      if (!a?.id || typeof a.data !== "string") {
+        setAttachmentErrors((prev) => ({
+          ...prev,
+          [matchedFetch!.key]: "Attachment unavailable",
+        }));
+        return;
+      }
+      const mime = String(a.mime || "application/octet-stream");
+      const bytes = base64ToBytes(a.data);
+      const byteLength = bytes.byteLength;
+      const blob = new Blob([bytes as BlobPart], { type: mime });
+      const objectUrl = URL.createObjectURL(blob);
+      storeInPreviewCache(matchedFetch.key, {
+        name: a.name || "image",
+        mime,
+        blob,
+        objectUrl,
+        byteLength,
+      });
+      setAttachmentErrors((prev) => {
+        if (!(matchedFetch!.key in prev)) return prev;
+        const next = { ...prev };
+        delete next[matchedFetch!.key];
+        return next;
+      });
+      return;
+    }
+
+    // 2. Classic single pendingPreview path (non-image or legacy fallback)
     if (
       !a?.id ||
       typeof a.data !== "string" ||
@@ -372,35 +711,13 @@ export function createReview(opts: {
         text = "(could not decode file)";
       }
     }
-    setPreviewCache((prev) => {
-      if (prev[key]) revokeEntry(prev[key]);
-      const entries = Object.entries(prev).filter(([id]) => id !== key);
-      // Bound retained preview bytes to 8 MiB across browsing sessions.
-      let size = byteLength;
-      const kept: [string, PreviewCacheItem][] = [];
-      for (let i = entries.length - 1; i >= 0; i--) {
-        const [id, value] = entries[i]!;
-        if (size + value.byteLength > PREVIEW_CACHE_MAX_BYTES) {
-          revokeEntry(value);
-          continue;
-        }
-        size += value.byteLength;
-        kept.push([id, value]);
-      }
-      const next: Record<string, PreviewCacheItem> = {};
-      for (let i = kept.length - 1; i >= 0; i--) {
-        const [id, value] = kept[i]!;
-        next[id] = value;
-      }
-      next[key] = {
-        name: a.name,
-        mime,
-        blob,
-        objectUrl,
-        byteLength,
-        text,
-      };
-      return next;
+    storeInPreviewCache(key, {
+      name: a.name,
+      mime,
+      blob,
+      objectUrl,
+      byteLength,
+      text,
     });
     openStoredPreview(msg.sessionId, a.id);
   }
@@ -425,6 +742,7 @@ export function createReview(opts: {
     restorePreviewFile,
     previewPending,
     openStoredPreview,
+    openMixedAttachmentPreview,
     noteAttachmentData,
     failPreview,
   };

@@ -742,7 +742,7 @@ export function SwarmBoardTab() {
                                               type="button"
                                               ref={press}
                                               data-board-screenshot-chip={shot.path}
-                                              data-rc-tip={`Open screenshot in Lightbox: ${label()}`}
+                                              data-rc-tip={`Open fullscreen: ${label()}`}
                                               onClick={() => {
                                                 const idx = lbIdx();
                                                 if (idx >= 0) swarm.openLightbox(idx);
@@ -751,7 +751,7 @@ export function SwarmBoardTab() {
                                             >
                                               <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
                                               <span class="truncate font-medium text-fg">{label()}</span>
-                                              <Iconify icon="lucide:arrow-up-right" size={11} class="text-fg-muted shrink-0" />
+                                              <Iconify icon="lucide:maximize-2" size={11} class="text-fg-muted shrink-0" />
                                             </button>
                                           </Show>
                                         );

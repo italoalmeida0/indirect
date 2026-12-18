@@ -126,11 +126,11 @@ export function ComposerInput() {
             type="button"
             role="button"
             tabIndex={0}
-            onClick={() => m.previewPending(att)}
+            onClick={() => m.previewPending(att, c.pendingAttachments())}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                m.previewPending(att);
+                m.previewPending(att, c.pendingAttachments());
               }
             }}
             aria-label={`Preview ${att.name}`}

@@ -2,7 +2,8 @@ import { For, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { CopyButton } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
-import { PluginsCtx, UICtx } from "../../ctx";
+import { ModalCtx, PluginsCtx, UICtx } from "../../ctx";
+import type { LightboxItem } from "../../hooks/useImageLightbox";
 import { isMcpToolName, parseMcpCallMeta, parseMcpResourcesList } from "../../utils/mcpTools";
 import { CodeBlock } from "../CodeBlock";
 import type { ToolPartProps } from "./toolUnitModel";
@@ -34,6 +35,7 @@ function compactJsonString(raw: string): string | null {
 export function ToolMcpBodies(props: ToolPartProps) {
   const ui = useContext(UICtx);
   const plugins = useContext(PluginsCtx);
+  const modal = useContext(ModalCtx);
   const name = () => props.m.name();
   const isMcp = () => isMcpToolName(name());
   const details = () => props.u.result?.toolDetails as Record<string, unknown> | undefined;
@@ -277,12 +279,41 @@ export function ToolMcpBodies(props: ToolPartProps) {
         <Show when={images().length > 0}>
           <div class="flex flex-wrap gap-2 p-3 bg-surface">
             <For each={images()}>
-              {(img) => (
-                <img
-                  src={img.dataUrl}
-                  alt="MCP tool image output"
-                  class="max-h-56 rounded-lg border border-border object-contain bg-surface-subtle"
-                />
+              {(img, idx) => (
+                <button
+                  type="button"
+                  ref={press}
+                  data-mcp-image-btn={idx()}
+                  data-rc-tip="Open fullscreen"
+                  aria-label={`Open MCP image ${idx() + 1} fullscreen`}
+                  onClick={() => {
+                    const opener = props.ctx.openLightbox ?? modal?.openLightbox;
+                    if (!opener) return;
+                    const list = images();
+                    const toolLabel = meta().remoteToolName || meta().serverName || "MCP image";
+                    const lbItems: LightboxItem[] = list.map((it, i) => ({
+                      id: `mcp-img:${props.m.key()}:${i}`,
+                      title: list.length > 1 ? `${toolLabel} (${i + 1})` : toolLabel,
+                      mime: it.mime,
+                      downloadName: `${toolLabel.replace(/[^a-zA-Z0-9._-]+/g, "_")}-${i + 1}`,
+                      src: () => it.dataUrl,
+                    }));
+                    opener(lbItems, idx());
+                  }}
+                  class="group/mcpimg relative rounded-lg border border-border hover:border-border-strong overflow-hidden bg-surface-subtle cursor-zoom-in transition-colors"
+                >
+                  <img
+                    src={img.dataUrl}
+                    alt="MCP tool image output"
+                    class="max-h-56 object-contain block"
+                  />
+                  <span
+                    aria-hidden="true"
+                    class="rc-image-expand-overlay pointer-events-none absolute top-1.5 right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg shadow-raised backdrop-blur-xs opacity-0 group-hover/mcpimg:opacity-100 group-focus-visible/mcpimg:opacity-100 transition-opacity"
+                  >
+                    <Iconify icon="lucide:maximize-2" size={12} />
+                  </span>
+                </button>
               )}
             </For>
           </div>

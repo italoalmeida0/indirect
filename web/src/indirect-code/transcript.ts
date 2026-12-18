@@ -599,6 +599,23 @@ function compactCharCount(chars: number): string {
   return `${chars} chars`;
 }
 
+export interface ImageCropRegion {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  units?: "norm" | "px";
+}
+
+export interface ImageCropRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width: number;
+  height: number;
+}
+
 export interface ImageReadDetails {
   path: string;
   media: string;
@@ -614,12 +631,130 @@ export interface ImageReadDetails {
   bytes?: number;
   origBytes?: number;
   sha256?: string;
+  blobSha256?: string;
+  inlineImageData?: string;
   previewDataUrl?: string;
+  cropRegion?: ImageCropRegion;
+  cropRect?: ImageCropRect;
+  pdfPage?: number;
+  pdfPages?: number;
+  pdfDpi?: number;
   hints: string[];
 }
 
 const IMAGE_READ_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+const PDF_READ_EXT_RE = /\.pdf$/i;
+const FULL_HEX_SHA256_RE = /^[a-f0-9]{64}$/i;
 const SAFE_DATA_IMAGE_URL_RE = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i;
+
+function parseCropRegion(raw: unknown, allowPx = false): ImageCropRegion | undefined {
+  if (raw && typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    const x1 = Number(rec.x1);
+    const y1 = Number(rec.y1);
+    const x2 = Number(rec.x2);
+    const y2 = Number(rec.y2);
+    if (![x1, y1, x2, y2].every((n) => Number.isFinite(n))) return undefined;
+    if (x1 >= x2 || y1 >= y2) return undefined;
+    const rawUnits = typeof rec.units === "string" ? rec.units.trim().toLowerCase() : "";
+    const units = rawUnits === "px" ? "px" : rawUnits === "norm" || !rawUnits ? "norm" : undefined;
+    if (!units) return undefined;
+    if (units === "px" && !allowPx) return undefined;
+    if (units === "norm" && (x1 < 0 || y1 < 0 || x2 > 1 || y2 > 1)) return undefined;
+    return units === "px" ? { x1, y1, x2, y2, units: "px" } : { x1, y1, x2, y2 };
+  }
+  if (typeof raw === "string") {
+    const s = raw.trim();
+    if (!s) return undefined;
+    const m =
+      /^\(?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)?\s*(?:,|[-–])\s*\(?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)?(?:\s*(px|norm))?$/i.exec(
+        s,
+      );
+    if (!m) return undefined;
+    const x1 = Number(m[1]);
+    const y1 = Number(m[2]);
+    const x2 = Number(m[3]);
+    const y2 = Number(m[4]);
+    if (![x1, y1, x2, y2].every((n) => Number.isFinite(n))) return undefined;
+    if (x1 >= x2 || y1 >= y2) return undefined;
+    const unitRaw = (m[5] || "").toLowerCase();
+    if (unitRaw === "px") {
+      return allowPx ? { x1, y1, x2, y2, units: "px" } : undefined;
+    }
+    if (x1 < 0 || y1 < 0 || x2 > 1 || y2 > 1) {
+      return allowPx ? { x1, y1, x2, y2, units: "px" } : undefined;
+    }
+    return { x1, y1, x2, y2 };
+  }
+  return undefined;
+}
+
+function parseCropRect(raw: unknown): ImageCropRect | undefined {
+  if (raw && typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    const x1 = Number(rec.x1);
+    const y1 = Number(rec.y1);
+    const x2 = Number(rec.x2);
+    const y2 = Number(rec.y2);
+    if (![x1, y1, x2, y2].every((n) => Number.isFinite(n))) return undefined;
+    const width = posInt(rec.width) ?? Math.max(0, Math.round(x2 - x1));
+    const height = posInt(rec.height) ?? Math.max(0, Math.round(y2 - y1));
+    if (width <= 0 || height <= 0) return undefined;
+    return {
+      x1: Math.round(x1),
+      y1: Math.round(y1),
+      x2: Math.round(x2),
+      y2: Math.round(y2),
+      width,
+      height,
+    };
+  }
+  if (typeof raw === "string") {
+    const m = /^(\d+)\s*,\s*(\d+)\s*(?:,|[-–])\s*(\d+)\s*,\s*(\d+)/.exec(raw.trim());
+    if (!m) return undefined;
+    const x1 = Number(m[1]);
+    const y1 = Number(m[2]);
+    const x2 = Number(m[3]);
+    const y2 = Number(m[4]);
+    const width = Math.max(0, x2 - x1);
+    const height = Math.max(0, y2 - y1);
+    if (width <= 0 || height <= 0) return undefined;
+    return { x1, y1, x2, y2, width, height };
+  }
+  return undefined;
+}
+
+export function formatImageCropBadge(region?: ImageCropRegion): string | undefined {
+  if (!region) return undefined;
+  if (region.units === "px") {
+    return `crop ${Math.round(region.x1)},${Math.round(region.y1)}–${Math.round(region.x2)},${Math.round(region.y2)} px`;
+  }
+  return `crop ${region.x1.toFixed(2)},${region.y1.toFixed(2)}–${region.x2.toFixed(2)},${region.y2.toFixed(2)}`;
+}
+
+export function formatImagePdfBadge(info: {
+  pdfPage?: number;
+  pdfPages?: number;
+  pdfDpi?: number;
+}): string | undefined {
+  if (!info.pdfPage) return undefined;
+  const pagePart = info.pdfPages ? `p. ${info.pdfPage}/${info.pdfPages}` : `p. ${info.pdfPage}`;
+  return info.pdfDpi ? `${pagePart} · ${info.pdfDpi} DPI` : pagePart;
+}
+
+export function formatImageMetaBadge(info: {
+  cropRegion?: ImageCropRegion;
+  pdfPage?: number;
+  pdfPages?: number;
+  pdfDpi?: number;
+}): string | undefined {
+  const parts: string[] = [];
+  const pdf = formatImagePdfBadge(info);
+  if (pdf) parts.push(pdf);
+  const crop = formatImageCropBadge(info.cropRegion);
+  if (crop) parts.push(crop);
+  return parts.length > 0 ? parts.join(" · ") : undefined;
+}
 
 export function isImageReadPath(p?: unknown): boolean {
   if (typeof p !== "string") return false;
@@ -667,18 +802,24 @@ export function formatImageBytes(bytes?: number): string {
 }
 
 export function formatImageSummaryStat(info: ImageReadDetails): string | undefined {
+  let base: string | undefined;
   if (info.width && info.height && info.bytes) {
-    return `${info.width}×${info.height} · ${formatImageBytes(info.bytes)}`;
+    base = `${info.width}×${info.height} · ${formatImageBytes(info.bytes)}`;
+  } else if (info.width && info.height) {
+    base =
+      info.resized && info.origWidth && info.origHeight
+        ? `${info.origWidth}×${info.origHeight} → ${info.width}×${info.height}`
+        : `${info.width}×${info.height}`;
+  } else if (info.bytes) {
+    base = formatImageBytes(info.bytes);
+  } else {
+    base = info.formatLabel || undefined;
   }
-  if (info.width && info.height) {
-    return info.resized && info.origWidth && info.origHeight
-      ? `${info.origWidth}×${info.origHeight} → ${info.width}×${info.height}`
-      : `${info.width}×${info.height}`;
+  if (info.pdfPage) {
+    const pagePart = info.pdfPages ? `p. ${info.pdfPage}/${info.pdfPages}` : `p. ${info.pdfPage}`;
+    return base ? `${pagePart} · ${base}` : pagePart;
   }
-  if (info.bytes) {
-    return formatImageBytes(info.bytes);
-  }
-  return info.formatLabel || undefined;
+  return base;
 }
 
 function posInt(v: unknown): number | undefined {
@@ -710,9 +851,11 @@ export function parseImageReadDetails(input: {
   const path = detailPath || envPath || argPath;
 
   if (!input.hasResult) {
-    if (!isImageReadPath(path)) return undefined;
-    const media = mimeFromImagePath(path) || "image/png";
+    const pendingPdfPage = PDF_READ_EXT_RE.test(path.replace(/[?#].*$/, "")) ? posInt(args?.page) : undefined;
+    if (!isImageReadPath(path) && !pendingPdfPage) return undefined;
+    const media = pendingPdfPage ? "image/png" : mimeFromImagePath(path) || "image/png";
     const formatLabel = formatImageMimeLabel(media);
+    const pendingCrop = parseCropRegion(args?.region, true);
     return {
       path,
       media,
@@ -721,24 +864,31 @@ export function parseImageReadDetails(input: {
       origFormatLabel: formatLabel,
       resized: false,
       converted: false,
+      ...(pendingCrop ? { cropRegion: pendingCrop } : {}),
+      ...(pendingPdfPage ? { pdfPage: pendingPdfPage } : {}),
       hints: [],
     };
   }
 
-  const detailMedia = canonicalImageMime(details?.media);
+  const primaryResultImg = Array.isArray(details?.resultImages) ? details.resultImages[0] : undefined;
+  const detailMedia = canonicalImageMime(details?.media ?? primaryResultImg?.mediaType);
   const envMedia = canonicalImageMime(env?.media);
+  const hasExplicitImageMedia = Boolean(detailMedia || envMedia);
+  // Check explicit image MIME BEFORE env?.page so PDF-page / image reads are never
+  // misclassified as paginated text reads.
   const isTextPaginated =
-    typeof details?.start_line === "number" ||
-    typeof details?.total_lines === "number" ||
-    Boolean(
-      env?.page ||
-        env?.line ||
-        env?.line_size ||
-        env?.shown ||
-        env?.next_byte ||
-        env?.next ||
-        env?.truncated,
-    );
+    !hasExplicitImageMedia &&
+    (typeof details?.start_line === "number" ||
+      typeof details?.total_lines === "number" ||
+      Boolean(
+        env?.page ||
+          env?.line ||
+          env?.line_size ||
+          env?.shown ||
+          env?.next_byte ||
+          env?.next ||
+          env?.truncated,
+      ));
   if (isTextPaginated) return undefined;
 
   const body = (input.output || "").trim();
@@ -829,18 +979,28 @@ export function parseImageReadDetails(input: {
     canonicalImageMime(env?.orig_media) ||
     hintOrigMedia ||
     undefined;
-  const width = posInt(details?.width) ?? posInt(env?.width) ?? hintW;
-  const height = posInt(details?.height) ?? posInt(env?.height) ?? hintH;
+  const width = posInt(details?.width) ?? posInt(env?.width) ?? posInt(primaryResultImg?.width) ?? hintW;
+  const height = posInt(details?.height) ?? posInt(env?.height) ?? posInt(primaryResultImg?.height) ?? hintH;
   const origWidth =
     posInt(details?.orig_width ?? details?.origWidth) ?? posInt(env?.orig_width) ?? hintOrigW ?? width;
   const origHeight =
     posInt(details?.orig_height ?? details?.origHeight) ?? posInt(env?.orig_height) ?? hintOrigH ?? height;
-  const bytes = posInt(details?.bytes) ?? posInt(env?.bytes);
+  const bytes = posInt(details?.bytes) ?? posInt(env?.bytes) ?? posInt(primaryResultImg?.byteLen);
   const origBytes = posInt(details?.orig_bytes ?? details?.origBytes) ?? posInt(env?.orig_bytes);
   const sha256 =
     (typeof details?.sha256 === "string" && details.sha256.trim()) ||
     (typeof env?.sha256 === "string" && env.sha256.trim()) ||
     undefined;
+  const rawBlobSha =
+    (typeof details?.blob_sha256 === "string" && details.blob_sha256.trim()) ||
+    (typeof details?.blobSha256 === "string" && details.blobSha256.trim()) ||
+    (typeof primaryResultImg?.blobSha256 === "string" && primaryResultImg.blobSha256.trim()) ||
+    (sha256 && FULL_HEX_SHA256_RE.test(sha256) ? sha256 : "");
+  const blobSha256 = rawBlobSha && FULL_HEX_SHA256_RE.test(rawBlobSha) ? rawBlobSha : undefined;
+  const inlineImageData =
+    typeof primaryResultImg?.data === "string" && primaryResultImg.data.trim()
+      ? primaryResultImg.data.trim()
+      : undefined;
   const rawPreview =
     typeof details?.preview_data_url === "string"
       ? details.preview_data_url.trim()
@@ -848,6 +1008,21 @@ export function parseImageReadDetails(input: {
         ? details.previewDataUrl.trim()
         : "";
   const previewDataUrl = SAFE_DATA_IMAGE_URL_RE.test(rawPreview) ? rawPreview : undefined;
+  const cropRegion =
+    parseCropRegion(details?.crop_region ?? details?.cropRegion ?? details?.region, false) ??
+    parseCropRegion(env?.crop_region, false) ??
+    parseCropRegion(args?.region, true);
+  const cropRect =
+    parseCropRect(details?.crop_rect ?? details?.cropRect) ??
+    parseCropRect(env?.crop_px);
+  const pdfPage =
+    posInt(details?.pdf_page ?? details?.pdfPage) ??
+    posInt(env?.pdf_page) ??
+    (PDF_READ_EXT_RE.test(path.replace(/[?#].*$/, "")) ? posInt(args?.page) : undefined);
+  const pdfPages = posInt(details?.pdf_pages ?? details?.pdfPages) ?? posInt(env?.pdf_pages);
+  const pdfDpi =
+    posInt(details?.pdf_dpi ?? details?.pdfDpi ?? details?.dpi) ??
+    posInt(env?.pdf_dpi ?? env?.dpi);
 
   const resized = Boolean(
     width && height && origWidth && origHeight && (width !== origWidth || height !== origHeight),
@@ -871,7 +1046,14 @@ export function parseImageReadDetails(input: {
     bytes,
     origBytes,
     sha256,
+    ...(blobSha256 ? { blobSha256 } : {}),
+    ...(inlineImageData ? { inlineImageData } : {}),
     previewDataUrl,
+    ...(cropRegion ? { cropRegion } : {}),
+    ...(cropRect ? { cropRect } : {}),
+    ...(pdfPage ? { pdfPage } : {}),
+    ...(pdfPages ? { pdfPages } : {}),
+    ...(pdfDpi ? { pdfDpi } : {}),
     hints,
   };
 }
@@ -922,6 +1104,9 @@ export interface InspectImagesView {
   imagesCount?: number;
   batches?: number;
   contactSheets?: number;
+  region?: ImageCropRegion;
+  regionsCount?: number;
+  pdfPage?: number;
   report: string;
 }
 
@@ -953,6 +1138,18 @@ export function parseInspectImagesView(
     posInt(env.images_count);
   const batches = posInt(details?.batches) ?? posInt(env.batches);
   const contactSheets = posInt(details?.contact_sheets) ?? posInt(env.contact_sheets);
+  const region =
+    parseCropRegion(details?.region, true) ??
+    parseCropRegion(env.region, true) ??
+    parseCropRegion(args?.region, true);
+  const regionsCount =
+    posInt(details?.regions_count) ??
+    posInt(env.regions) ??
+    (Array.isArray(args?.regions) && args.regions.length > 0 ? args.regions.length : undefined);
+  const pdfPage =
+    posInt(details?.pdf_page ?? details?.pdfPage) ??
+    posInt(env.pdf_page) ??
+    posInt(args?.page);
   const report = String(rawOutput || "").trim();
 
   return {
@@ -963,6 +1160,9 @@ export function parseInspectImagesView(
     ...(imagesCount !== undefined ? { imagesCount } : {}),
     ...(batches !== undefined ? { batches } : {}),
     ...(contactSheets !== undefined ? { contactSheets } : {}),
+    ...(region ? { region } : {}),
+    ...(regionsCount !== undefined ? { regionsCount } : {}),
+    ...(pdfPage !== undefined ? { pdfPage } : {}),
     report,
   };
 }
