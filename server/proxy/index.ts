@@ -1217,9 +1217,21 @@ async function executeProxyForKey(
       // unrelated model ids never share a winner.
       stickyLane = `pass:${proto}:${requestedModel ?? ""}`;
     }
-    // Sticky winner FIRST: the candidate that answered this lane last goes
-    // to the front (TTL 10min sliding, memory-only). Order only — every
-    // candidate is still tried when the winner fails.
+    // Remember the top-priority candidate BEFORE sticky promotion: when the
+    // primary recovers we clear the fallback pin; only non-primary fallbacks
+    // get pinned (with a fixed TTL so primary is automatically re-probed).
+    const primaryCandidate = candidates[0] ?? null;
+    const isPrimaryCandidate = (c: RouteCandidate): boolean =>
+      primaryCandidate !== null &&
+      c.provider.row.id === primaryCandidate.provider.row.id &&
+      c.key.id === primaryCandidate.key.id &&
+      c.upstreamModel === primaryCandidate.upstreamModel &&
+      c.via === primaryCandidate.via;
+
+    // Sticky winner FIRST: a non-primary fallback that answered after failover
+    // goes to the front for a fixed TTL window (memory-only). Order only —
+    // every candidate is still tried when the winner fails, and expiry probes
+    // the top-priority primary automatically.
     if (stickyLane) {
       const w = stickyGet(stickyLane);
       if (w) {
@@ -1491,12 +1503,16 @@ async function executeProxyForKey(
         h.set("Content-Type", "application/json; charset=utf-8");
         h.set("x-gateway-attempts", String(attemptsMade));
         if (stickyLane) {
-          stickySet(stickyLane, {
-            providerId: cand.provider.row.id,
-            keyId: cand.key.id,
-            upstreamModel: cand.upstreamModel,
-            via: cand.via,
-          });
+          if (isPrimaryCandidate(cand)) {
+            stickyClear(stickyLane);
+          } else {
+            stickySet(stickyLane, {
+              providerId: cand.provider.row.id,
+              keyId: cand.key.id,
+              upstreamModel: cand.upstreamModel,
+              via: cand.via,
+            });
+          }
         }
         noteProviderKeyOk(cand.key);
         record(
@@ -1760,16 +1776,18 @@ async function executeProxyForKey(
       // ---- success: deliver this candidate's response ----
       noteProviderKeyOk(cand.key);
       if (stickyLane) {
-        // This candidate answered: future requests on this lane try it
-        // first (TTL sliding). Streams set it now, at first byte — the
-        // winner proved reachable; mid-stream failures can't fail over
-        // anyway (headers already sent).
-        stickySet(stickyLane, {
-          providerId: cand.provider.row.id,
-          keyId: cand.key.id,
-          upstreamModel: cand.upstreamModel,
-          via: cand.via,
-        });
+        // Primary recovery clears any fallback pin; fallback success pins for
+        // a fixed TTL window (not sliding) so primary is probed back after TTL.
+        if (isPrimaryCandidate(cand)) {
+          stickyClear(stickyLane);
+        } else {
+          stickySet(stickyLane, {
+            providerId: cand.provider.row.id,
+            keyId: cand.key.id,
+            upstreamModel: cand.upstreamModel,
+            via: cand.via,
+          });
+        }
       }
       const contentType = upstream.headers.get("content-type") || "";
       const isSse = contentType.includes("text/event-stream");

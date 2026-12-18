@@ -107,6 +107,8 @@ export default function AdminProvidersPage() {
   const save = async () => {
     setBusy(true);
     try {
+      const rawPriority = priority().trim();
+      const parsedPriority = rawPriority === "" ? 100 : Number(rawPriority);
       const body: Record<string, unknown> = {
         name: name().trim(),
         openaiBaseUrl: openaiUrl().trim() || null,
@@ -116,7 +118,7 @@ export default function AdminProvidersPage() {
         responsesBaseUrl: responsesUrl().trim() || null,
         responsesAuthStyle: responsesAuth(),
         stripParams: stripParams().split(",").map((s) => s.trim()).filter((s) => s.length > 0),
-        priority: Number(priority()) || 100,
+        priority: Number.isFinite(parsedPriority) ? parsedPriority : 100,
         enabled: enabled(),
       };
       if (apiKey().trim()) body.apiKey = apiKey().trim();

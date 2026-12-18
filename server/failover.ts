@@ -29,14 +29,15 @@ import { LIMITS } from "./config";
  *
  * Sticky winner: serving N keys in strict priority order means every
  * request re-tries a known-bad key first until it recovers. Instead the
- * proxy remembers, per routing lane, which candidate answered last:
- * subsequent requests try that winner FIRST (TTL 10min, sliding, global,
- * in-memory only). A failed winner is dropped mid-request (the loop
- * already continues to the next candidate) and a full sweep failure
- * clears the lane so nothing stays pinned to a dead candidate. Expiry
- * (inactivity) or admin-driven candidate changes also restart from
- * priority order. classifyHttpError stays a pure function of
- * (status, error body peek) so it can be unit-tested without HTTP.
+ * proxy remembers, per routing lane, which non-primary fallback answered:
+ * subsequent requests try that winner FIRST (TTL 10min fixed per fallback
+ * winner, global, in-memory only) so continuous traffic still probes the
+ * top-priority primary back after the TTL. A failed winner is dropped
+ * mid-request (the loop already continues to the next candidate), primary
+ * recovery or a full sweep failure clears the lane so nothing stays pinned
+ * to a dead or lower-priority candidate. Expiry or admin-driven candidate
+ * changes also restart from priority order. classifyHttpError stays a pure
+ * function of (status, error body peek) so it can be unit-tested without HTTP.
  */
 
 export type FailClass = "billing" | "auth" | "rate_limit" | "transient" | "model_not_found";
@@ -94,9 +95,11 @@ export function keyUsable(
 // ===== sticky winner (in-memory last-good ordering hint) =====
 // Key insight: with no automatic skip, strict priority order would re-try
 // a known-bad key FIRST on every request. The sticky winner remembers per
-// routing lane which candidate answered last, so the hot path is 1 attempt
-// in steady state. Memory-only (restart = priority order), TTL sliding on
-// every success, cleared on full-sweep failure (never pin a dead winner).
+// routing lane which fallback candidate answered after failover, so the hot
+// path is 1 attempt during the outage window. Memory-only (restart = priority
+// order), FIXED TTL per fallback winner (never extended on repeated hits of
+// the same fallback winner so continuous traffic always probes the priority-0
+// primary back after TTL), cleared on primary recovery or full-sweep failure.
 
 export interface StickyWinner {
   providerId: string;
@@ -111,6 +114,15 @@ function stickyTtlMs(): number {
   return LIMITS.keyStickyTtlMs;
 }
 
+function sameStickyWinner(a: StickyWinner, b: StickyWinner): boolean {
+  return (
+    a.providerId === b.providerId &&
+    a.keyId === b.keyId &&
+    a.upstreamModel === b.upstreamModel &&
+    a.via === b.via
+  );
+}
+
 export function stickyGet(lane: string, now = Date.now()): StickyWinner | null {
   const e = stickyLanes.get(lane);
   if (!e) return null;
@@ -122,6 +134,12 @@ export function stickyGet(lane: string, now = Date.now()): StickyWinner | null {
 }
 
 export function stickySet(lane: string, winner: StickyWinner, now = Date.now()): void {
+  const existing = stickyLanes.get(lane);
+  // Fixed deadline while the same fallback winner stays active: continuous
+  // traffic must not slide the TTL indefinitely and starve a recovered primary.
+  if (existing && existing.expiresAt > now && sameStickyWinner(existing.winner, winner)) {
+    return;
+  }
   stickyLanes.set(lane, { winner, expiresAt: now + stickyTtlMs() });
 }
 

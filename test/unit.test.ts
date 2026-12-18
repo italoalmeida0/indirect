@@ -547,17 +547,25 @@ describe("failover: no-skip policy and sticky winner", () => {
     expect(keyUsable({ status: "disabled" })).toBe(false);
   });
 
-  test("sticky winner: set/get TTL, overwrite, targeted + global clear", () => {
+  test("sticky winner: fixed TTL per fallback winner, overwrite, targeted + global clear", () => {
     const lane = `test-lane-${Math.random()}`;
     expect(stickyGet(lane)).toBeNull();
+    const t0 = 1_000_000_000;
     const w = { providerId: "p", keyId: "k", upstreamModel: "m", via: "openai" };
-    stickySet(lane, w);
-    expect(stickyGet(lane)).toEqual(w);
-    // Sliding TTL: a second success refreshes the same winner.
-    stickySet(lane, { ...w, keyId: "k2" });
-    expect(stickyGet(lane)?.keyId).toBe("k2");
+    stickySet(lane, w, t0);
+    expect(stickyGet(lane, t0 + 1000)).toEqual(w);
+    // Repeated hits on the SAME winner must NOT slide the deadline indefinitely
+    // (otherwise continuous traffic starves a recovered higher-priority primary).
+    stickySet(lane, w, t0 + 5 * 60_000);
+    stickySet(lane, w, t0 + 9 * 60_000);
+    expect(stickyGet(lane, t0 + 9 * 60_000 + 30_000)).toEqual(w);
+    expect(stickyGet(lane, t0 + 10 * 60_000 + 1)).toBeNull();
+    // Switching to a different winner starts a fresh TTL window.
+    stickySet(lane, w, t0);
+    stickySet(lane, { ...w, keyId: "k2" }, t0 + 8 * 60_000);
+    expect(stickyGet(lane, t0 + 11 * 60_000)?.keyId).toBe("k2");
     stickyClear(lane);
-    expect(stickyGet(lane)).toBeNull();
+    expect(stickyGet(lane, t0 + 11 * 60_000)).toBeNull();
     // Expired entries read as missing.
     stickySet(lane, w, Date.now() - 11 * 60_000);
     expect(stickyGet(lane)).toBeNull();
