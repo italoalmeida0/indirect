@@ -1016,7 +1016,7 @@ func (a *Agent) transcribeImageViaLLM(ctx context.Context, img provider.ImageBlo
 	if text == "" {
 		return "", false
 	}
-	return truncateRunes(text, 1200), false
+	return truncateRunes(text, MaxImageDigestChars), false
 }
 
 func trimImageDigestsMapAt(digests map[string]string, history []provider.Message, baseMsgIdx int, globalKeepFrom int) {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"indirect/indirect-code-daemon/packages/provider"
@@ -859,14 +860,84 @@ func toolResultTextWithDigests(msgs []provider.Message, msgIdx int, b provider.T
 	return sb.String()
 }
 
-// truncateRunes cuts s to at most max bytes without splitting a multibyte rune.
+// truncateRunes cuts s to at most max bytes without splitting a multibyte rune,
+// snapping back to a clean newline or whitespace boundary within the final 25%
+// tail window when truncating prose mid-word.
 func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
 	if len(s) <= max {
 		return s
 	}
 	cut := max
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
+	}
+	if cut == 0 {
+		return ""
+	}
+	return snapTruncateBoundary(s, cut)
+}
+
+// snapTruncateBoundary assumes 0 < cut < len(s) on a valid UTF-8 rune boundary
+// and avoids slicing words in half when a whitespace/newline boundary exists
+// within the tail window (last 25% of cut, preferring newlines in the last 12.5%).
+func snapTruncateBoundary(s string, cut int) string {
+	trimTrailingSpace := func(end int) int {
+		for end > 0 {
+			r, sz := utf8.DecodeLastRuneInString(s[:end])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			end -= sz
+		}
+		return end
+	}
+
+	nextR, _ := utf8.DecodeRuneInString(s[cut:])
+	lastR, _ := utf8.DecodeLastRuneInString(s[:cut])
+	if unicode.IsSpace(nextR) || unicode.IsSpace(lastR) {
+		if trimmed := trimTrailingSpace(cut); trimmed > 0 {
+			return s[:trimmed]
+		}
+		return s[:cut]
+	}
+
+	minCut := cut - cut/4
+	if minCut <= 0 {
+		return s[:cut]
+	}
+	minNewline := cut - cut/8
+	lastSpace := -1
+	lastNL := -1
+	for i := cut; i > minCut; {
+		r, sz := utf8.DecodeLastRuneInString(s[:i])
+		i -= sz
+		if r == '\n' {
+			if i >= minNewline && lastNL < 0 {
+				lastNL = i
+				break
+			}
+			if lastSpace < 0 {
+				lastSpace = i
+			}
+		} else if unicode.IsSpace(r) && lastSpace < 0 {
+			lastSpace = i
+		}
+		if lastSpace >= 0 && i <= minNewline {
+			break
+		}
+	}
+	if lastNL >= 0 {
+		if trimmed := trimTrailingSpace(lastNL); trimmed > 0 {
+			return s[:trimmed]
+		}
+	}
+	if lastSpace >= 0 {
+		if trimmed := trimTrailingSpace(lastSpace); trimmed > 0 {
+			return s[:trimmed]
+		}
 	}
 	return s[:cut]
 }

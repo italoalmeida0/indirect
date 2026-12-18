@@ -4454,3 +4454,332 @@ func TestSwarmActiveBgCountSyncedInStateJSONOnRegisterAndFinish(t *testing.T) {
 		t.Fatal("expected frontend-core to still be actively running Turn 1 during bg_finish sync check")
 	}
 }
+
+// ============================================================================
+// Case 28: Swarm screenshots newest-preserving sliding window, missing-file
+// pruning, re-post deduplication/refresh, reload parity, and confinement
+// ============================================================================
+
+func TestSwarmScreenshotsSlidingWindowPrunesDeletedAndReloads(t *testing.T) {
+	if swarmMaxScreenshots != 48 {
+		t.Fatalf("swarmMaxScreenshots = %d, want 48", swarmMaxScreenshots)
+	}
+	dataDir := t.TempDir()
+	workDir := t.TempDir()
+	h1 := newSwarmTestHarnessAt(t, dataDir, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h1.createCoordinator("sess_coord_shot_window")
+	ctx := context.Background()
+
+	scratchDir := h1.swarms.SwarmScratchDir(coord.ID)
+	if scratchDir == "" {
+		t.Fatal("expected non-empty SwarmScratchDir")
+	}
+	addOut, err := h1.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "qa-ui", Brief: "Capture and verify UI screenshots",
+	})
+	if err != nil {
+		t.Fatalf("add worker: %v", err)
+	}
+	workerConv := addOut.Details["conversation_id"].(string)
+
+	validPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE,
+	}
+	writeShots := func(prefix string, count int) []string {
+		t.Helper()
+		paths := make([]string, 0, count)
+		for i := 1; i <= count; i++ {
+			p := filepath.Join(scratchDir, fmt.Sprintf("%s-%02d.png", prefix, i))
+			if err := os.WriteFile(p, validPNG, 0o600); err != nil {
+				t.Fatalf("write %s: %v", p, err)
+			}
+			paths = append(paths, p)
+		}
+		return paths
+	}
+	postShots := func(paths []string, label string) {
+		t.Helper()
+		lines := make([]string, 0, len(paths))
+		for i, p := range paths {
+			lines = append(lines, fmt.Sprintf("Screenshot: %s | %s #%02d", p, label, i+1))
+		}
+		if _, err := h1.swarms.PostBoardMessage(ctx, workerConv, 0, tools.SwarmPostRequest{
+			Text: strings.Join(lines, "\n"),
+		}); err != nil {
+			t.Fatalf("postShots(%s): %v", label, err)
+		}
+	}
+
+	// Exact Run-2 scenario:
+	// 1) Wave 1: 20 early reference mockups.
+	mockups := writeShots("mockup", 20)
+	postShots(mockups, "Wave 1 mockup")
+
+	// 2) Wave 2: 3 alpha PNGs (fe-01..03), later deleted from disk.
+	alphas := writeShots("fe", 3)
+	postShots(alphas, "Alpha render")
+
+	snapAlpha := h1.swarms.GetSwarm(coord.ID, 50)
+	if len(snapAlpha.Screenshots) != 23 {
+		t.Fatalf("expected 23 screenshots before deletion, got %d", len(snapAlpha.Screenshots))
+	}
+
+	// Delete the 3 alpha PNGs from disk -> immediate GetSwarm prunes them cleanly.
+	for _, p := range alphas {
+		if err := os.Remove(p); err != nil {
+			t.Fatalf("remove alpha %s: %v", p, err)
+		}
+	}
+	snapPruned := h1.swarms.GetSwarm(coord.ID, 50)
+	if len(snapPruned.Screenshots) != 20 {
+		t.Fatalf("expected deleted alpha PNGs pruned down to 20, got %d", len(snapPruned.Screenshots))
+	}
+	for _, s := range snapPruned.Screenshots {
+		if strings.Contains(filepath.Base(s.Path), "fe-") {
+			t.Fatalf("deleted alpha screenshot lingered in snapshot: %+v", s)
+		}
+	}
+
+	// 3) Wave 3: 41 final app PNGs (app-01..41).
+	finals := writeShots("app", 41)
+	postShots(finals, "Final app")
+
+	snapFinals := h1.swarms.GetSwarm(coord.ID, 50)
+	if len(snapFinals.Screenshots) != swarmMaxScreenshots {
+		t.Fatalf("expected sliding window capped at %d after final app post, got %d", swarmMaxScreenshots, len(snapFinals.Screenshots))
+	}
+	// Should hold mockup-14..20 (7) + app-01..41 (41) in chronological order.
+	if base := filepath.Base(snapFinals.Screenshots[0].Path); base != "mockup-14.png" {
+		t.Fatalf("oldest retained after Wave 3 = %q, want mockup-14.png", base)
+	}
+	if base := filepath.Base(snapFinals.Screenshots[len(snapFinals.Screenshots)-1].Path); base != "app-41.png" {
+		t.Fatalf("newest retained after Wave 3 = %q, want app-41.png", base)
+	}
+
+	// 4) Wave 4: 13 post-fix PNGs (fix-01..13).
+	postFixes := writeShots("fix", 13)
+	postShots(postFixes, "Post-fix")
+
+	snapFinal := h1.swarms.GetSwarm(coord.ID, 50)
+	if len(snapFinal.Screenshots) != swarmMaxScreenshots {
+		t.Fatalf("expected %d screenshots after post-fix wave, got %d", swarmMaxScreenshots, len(snapFinal.Screenshots))
+	}
+	// Expected chronological window: app-07..41 (35) + fix-01..13 (13) = 48.
+	wantOrder := make([]string, 0, swarmMaxScreenshots)
+	for i := 7; i <= 41; i++ {
+		wantOrder = append(wantOrder, fmt.Sprintf("app-%02d.png", i))
+	}
+	for i := 1; i <= 13; i++ {
+		wantOrder = append(wantOrder, fmt.Sprintf("fix-%02d.png", i))
+	}
+	for i, s := range snapFinal.Screenshots {
+		if gotBase := filepath.Base(s.Path); gotBase != wantOrder[i] {
+			t.Fatalf("screenshot[%d] = %q, want %q", i, gotBase, wantOrder[i])
+		}
+		if i > 0 && s.Seq < snapFinal.Screenshots[i-1].Seq {
+			t.Fatalf("screenshots out of chronological seq order at %d: %d < %d", i, s.Seq, snapFinal.Screenshots[i-1].Seq)
+		}
+		// 100% of listed screenshots MUST serve cleanly via GetSwarmScreenshot!
+		_, mime, b64, sumHex, err := h1.swarms.GetSwarmScreenshot(coord.ID, s.Path)
+		if err != nil || mime != "image/png" || sumHex == "" {
+			t.Fatalf("GetSwarmScreenshot(%q) failed: err=%v mime=%q sum=%q", s.Path, err, mime, sumHex)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(decoded) != len(validPNG) {
+			t.Fatalf("decoded PNG mismatch for %q: err=%v len=%d", s.Path, err, len(decoded))
+		}
+	}
+
+	// 5) Deleting 2 retained post-fix PNGs with NO subsequent posts must prune them on GetSwarm
+	// and backfill the next-newest surviving app PNGs (app-05, app-06) up to 48!
+	for _, p := range postFixes[:2] {
+		if err := os.Remove(p); err != nil {
+			t.Fatalf("remove post-fix %s: %v", p, err)
+		}
+	}
+	snapAfterDel := h1.swarms.GetSwarm(coord.ID, 50)
+	if len(snapAfterDel.Screenshots) != swarmMaxScreenshots {
+		t.Fatalf("expected backfilled count %d after deleting 2 retained shots, got %d", swarmMaxScreenshots, len(snapAfterDel.Screenshots))
+	}
+	if gotFirst := filepath.Base(snapAfterDel.Screenshots[0].Path); gotFirst != "app-05.png" {
+		t.Fatalf("expected backfill starting at app-05.png, got %q", gotFirst)
+	}
+	for _, s := range snapAfterDel.Screenshots {
+		b := filepath.Base(s.Path)
+		if b == "fix-01.png" || b == "fix-02.png" || strings.HasPrefix(b, "fe-") {
+			t.Fatalf("deleted screenshot %q must not appear in snapshot", b)
+		}
+		if _, mime, _, _, err := h1.swarms.GetSwarmScreenshot(coord.ID, s.Path); err != nil || mime != "image/png" {
+			t.Fatalf("post-deletion screenshot %q failed to serve: err=%v mime=%q", s.Path, err, mime)
+		}
+	}
+
+	// 6) Daemon restart / reload parity: booting fresh harness on same dataDir must
+	// rebuild the exact same sliding-window & pruned screenshot list from board.jsonl!
+	h1.shutdown()
+	h2 := newSwarmTestHarnessAt(t, dataDir, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	h2.waitFor(3*time.Second, "swarm reloaded from disk", func() bool {
+		return h2.swarms.GetSwarm(coord.ID, 50) != nil
+	})
+	snapReload := h2.swarms.GetSwarm(coord.ID, 50)
+	if len(snapReload.Screenshots) != len(snapAfterDel.Screenshots) {
+		t.Fatalf("reloaded screenshots len=%d, want %d", len(snapReload.Screenshots), len(snapAfterDel.Screenshots))
+	}
+	for i := range snapReload.Screenshots {
+		if snapReload.Screenshots[i] != snapAfterDel.Screenshots[i] {
+			t.Fatalf("reload mismatch at [%d]: got %+v, want %+v", i, snapReload.Screenshots[i], snapAfterDel.Screenshots[i])
+		}
+	}
+	if _, mime, _, _, err := h2.swarms.GetSwarmScreenshot(coord.ID, snapReload.Screenshots[len(snapReload.Screenshots)-1].Path); err != nil || mime != "image/png" {
+		t.Fatalf("reloaded screenshot failed to serve: err=%v mime=%q", err, mime)
+	}
+}
+
+func TestSwarmScreenshotsRepostDeduplicatesRefreshesAndKeepsConfinement(t *testing.T) {
+	dataDir := t.TempDir()
+	workDir := t.TempDir()
+	outsideDir := t.TempDir()
+	h := newSwarmTestHarnessAt(t, dataDir, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_shot_repost")
+	ctx := context.Background()
+
+	scratchDir := h.swarms.SwarmScratchDir(coord.ID)
+	add1, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "fe-dev", Brief: "Capture initial screenshots",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	feConv := add1.Details["conversation_id"].(string)
+
+	add2, err := h.swarms.SwarmAction(ctx, coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add", Name: "qa-ver", Brief: "Re-capture polished screenshots",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qaConv := add2.Details["conversation_id"].(string)
+
+	validPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE,
+	}
+	dashPath := filepath.Join(scratchDir, "dashboard.png")
+	settingsPath := filepath.Join(scratchDir, "settings.png")
+	outsidePath := filepath.Join(outsideDir, "secret.png")
+	for _, p := range []string{dashPath, settingsPath, outsidePath} {
+		if err := os.WriteFile(p, validPNG, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlinkEscape := filepath.Join(scratchDir, "escape.png")
+	symlinkCreated := os.Symlink(outsidePath, symlinkEscape) == nil
+
+	// Initial post: dashboard then settings.
+	p1, err := h.swarms.PostBoardMessage(ctx, feConv, 0, tools.SwarmPostRequest{
+		Text: fmt.Sprintf("Screenshot: %s | Initial dashboard\nScreenshot: %s | Settings view", dashPath, settingsPath),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq1 := p1.Details["seq"].(int)
+
+	// Re-post dashboard.png later from qa-ver (with MSYS path variant on Windows) + outside/symlink probes.
+	repostDash := dashPath
+	if runtime.GOOS == "windows" {
+		repostDash = toWindowsMSYSForm(dashPath, false)
+	}
+	repostLines := []string{
+		fmt.Sprintf("Screenshot: %s | Final polished dashboard", repostDash),
+		fmt.Sprintf("Screenshot: %s | Outside root escape", outsidePath),
+	}
+	if symlinkCreated {
+		repostLines = append(repostLines, fmt.Sprintf("Screenshot: %s | Symlink escape", symlinkEscape))
+	}
+	p2, err := h.swarms.PostBoardMessage(ctx, qaConv, 0, tools.SwarmPostRequest{
+		Text: strings.Join(repostLines, "\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq2 := p2.Details["seq"].(int)
+	if seq2 <= seq1 {
+		t.Fatalf("expected seq2 (%d) > seq1 (%d)", seq2, seq1)
+	}
+
+	snap := h.swarms.GetSwarm(coord.ID, 50)
+	wantCount := 3 // settings, refreshed dashboard, outside
+	if symlinkCreated {
+		wantCount = 4
+	}
+	if len(snap.Screenshots) != wantCount {
+		t.Fatalf("expected %d deduplicated screenshots, got %d: %+v", wantCount, len(snap.Screenshots), snap.Screenshots)
+	}
+	// settings.png stays at [0] (seq1); dashboard.png moved after settings to [1] with seq2/qa-ver/new caption!
+	if filepath.Base(snap.Screenshots[0].Path) != "settings.png" || snap.Screenshots[0].Seq != seq1 {
+		t.Fatalf("shot[0] = %+v, want settings.png @ seq %d", snap.Screenshots[0], seq1)
+	}
+	refreshed := snap.Screenshots[1]
+	if filepath.Base(refreshed.Path) != "dashboard.png" || refreshed.Seq != seq2 || refreshed.Agent != "qa-ver" || refreshed.Caption != "Final polished dashboard" {
+		t.Fatalf("re-posted dashboard was not refreshed cleanly: %+v (want seq=%d agent=qa-ver)", refreshed, seq2)
+	}
+	// Live WS board event must carry the refreshed dashboard ref so clients update metadata.
+	ev := h.waitEvent(2*time.Second, func(e map[string]any) bool {
+		return e["type"] == "swarm_board_message" && e["headSeq"] == seq2
+	})
+	emittedShots, _ := ev["screenshots"].([]SwarmScreenshotRef)
+	foundRefreshed := false
+	for _, s := range emittedShots {
+		if s.ID == refreshed.ID && s.Seq == seq2 && s.Caption == "Final polished dashboard" {
+			foundRefreshed = true
+			break
+		}
+	}
+	if !foundRefreshed {
+		t.Fatalf("expected swarm_board_message screenshots to emit refreshed dashboard ref, got %+v", emittedShots)
+	}
+
+	// Confined screenshot serves cleanly; outside-root and symlink escapes remain strictly rejected!
+	if _, mime, _, _, err := h.swarms.GetSwarmScreenshot(coord.ID, refreshed.Path); err != nil || mime != "image/png" {
+		t.Fatalf("refreshed dashboard failed to serve: err=%v mime=%q", err, mime)
+	}
+	if _, _, _, _, err := h.swarms.GetSwarmScreenshot(coord.ID, outsidePath); err == nil {
+		t.Fatal("outside-root screenshot MUST be rejected")
+	}
+	if symlinkCreated {
+		if _, _, _, _, err := h.swarms.GetSwarmScreenshot(coord.ID, symlinkEscape); err == nil {
+			t.Fatal("symlink escape screenshot MUST be rejected")
+		}
+	}
+
+	// Reload parity for re-post deduplication & ordering!
+	h.shutdown()
+	h2 := newSwarmTestHarnessAt(t, dataDir, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	h2.waitFor(3*time.Second, "re-post swarm reloaded", func() bool {
+		return h2.swarms.GetSwarm(coord.ID, 50) != nil
+	})
+	snap2 := h2.swarms.GetSwarm(coord.ID, 50)
+	if len(snap2.Screenshots) != len(snap.Screenshots) {
+		t.Fatalf("reloaded screenshots len=%d, want %d", len(snap2.Screenshots), len(snap.Screenshots))
+	}
+	for i := range snap2.Screenshots {
+		if snap2.Screenshots[i] != snap.Screenshots[i] {
+			t.Fatalf("reload mismatch at [%d]: got %+v, want %+v", i, snap2.Screenshots[i], snap.Screenshots[i])
+		}
+	}
+}

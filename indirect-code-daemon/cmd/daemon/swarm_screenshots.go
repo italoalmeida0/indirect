@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	swarmMaxScreenshots      = 24
-	swarmMaxScreenshotBytes  = 20 << 20 // 20 MiB
-	swarmMaxCaptionRunes     = 80
+	swarmMaxScreenshots     = 48
+	swarmMaxScreenshotBytes = 20 << 20 // 20 MiB
+	swarmMaxCaptionRunes    = 80
 )
 
 var (
@@ -175,10 +175,99 @@ func extractScreenshotsFromPost(post SwarmBoardMessage, authorRole string) []Swa
 	return out
 }
 
-// rebuildScreenshots extracts up to 24 unique worker screenshots across posts.
-func rebuildScreenshots(posts []SwarmBoardMessage, roster map[string]*swarmMemberState) []SwarmScreenshotRef {
+// screenshotFileExists reports whether normPath currently exists on disk as a
+// regular file (following symlinks, matching readConfinedSwarmScreenshot).
+func screenshotFileExists(normPath string) bool {
+	if strings.TrimSpace(normPath) == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.FromSlash(normPath))
+	if err != nil {
+		return false
+	}
+	return fi.Mode().IsRegular()
+}
+
+// pruneMissingScreenshots removes entries whose backing file is no longer a
+// regular file on disk, preserving chronological order and reporting whether
+// any entry was dropped.
+func pruneMissingScreenshots(shots []SwarmScreenshotRef) ([]SwarmScreenshotRef, bool) {
+	if len(shots) == 0 {
+		return shots, false
+	}
+	var kept []SwarmScreenshotRef
+	dropped := false
+	for i, s := range shots {
+		if screenshotFileExists(s.Path) {
+			if kept != nil {
+				kept = append(kept, s)
+			}
+			continue
+		}
+		if !dropped {
+			dropped = true
+			kept = make([]SwarmScreenshotRef, 0, len(shots)-1)
+			kept = append(kept, shots[:i]...)
+		}
+	}
+	if !dropped {
+		return shots, false
+	}
+	return kept, true
+}
+
+// upsertSwarmScreenshots merges incoming worker screenshot refs into existing
+// using a newest-preserving sliding window capped at maxKeep:
+//   - When checkExists is true, missing files in existing and incoming are
+//     pruned/skipped before enforcing the cap.
+//   - Re-posting an already registered resolved path replaces the prior entry
+//     with refreshed metadata and advances it to the newest chronological position.
+//   - When total entries exceed maxKeep, the oldest entries are evicted.
+// Returns the updated screenshot window and the subset of incoming refs retained.
+func upsertSwarmScreenshots(existing, incoming []SwarmScreenshotRef, checkExists bool, maxKeep int) ([]SwarmScreenshotRef, []SwarmScreenshotRef) {
+	if maxKeep <= 0 {
+		maxKeep = swarmMaxScreenshots
+	}
+	cur := existing
+	if checkExists {
+		cur, _ = pruneMissingScreenshots(cur)
+	}
+	out := append([]SwarmScreenshotRef(nil), cur...)
+	var accepted []SwarmScreenshotRef
+	for _, ref := range incoming {
+		if checkExists && !screenshotFileExists(ref.Path) {
+			continue
+		}
+		k := screenshotDedupKey(ref.Path)
+		for i := 0; i < len(out); i++ {
+			if screenshotDedupKey(out[i].Path) == k {
+				out = append(out[:i], out[i+1:]...)
+				break
+			}
+		}
+		out = append(out, ref)
+		accepted = append(accepted, ref)
+	}
+	if len(out) > maxKeep {
+		out = append([]SwarmScreenshotRef(nil), out[len(out)-maxKeep:]...)
+	}
+	if len(accepted) > maxKeep {
+		accepted = append([]SwarmScreenshotRef(nil), accepted[len(accepted)-maxKeep:]...)
+	}
+	return out, accepted
+}
+
+// rebuildScreenshots extracts up to swarmMaxScreenshots newest unique worker
+// screenshots across posts in chronological order. Re-posted paths refresh
+// their metadata and move to the newest position. When checkExists is true,
+// files missing from disk are skipped before enforcing the sliding-window cap.
+func rebuildScreenshots(posts []SwarmBoardMessage, roster map[string]*swarmMemberState, checkExists bool) []SwarmScreenshotRef {
 	var out []SwarmScreenshotRef
-	seen := map[string]bool{}
+	idxByKey := map[string]int{}
+	var existsCache map[string]bool
+	if checkExists {
+		existsCache = map[string]bool{}
+	}
 	for _, p := range posts {
 		if p.Kind == swarmMsgKindControl {
 			continue
@@ -191,18 +280,37 @@ func rebuildScreenshots(posts []SwarmBoardMessage, roster map[string]*swarmMembe
 			continue
 		}
 		for _, ref := range extractScreenshotsFromPost(p, role) {
-			key := screenshotDedupKey(ref.Path)
-			if seen[key] {
-				continue
+			k := screenshotDedupKey(ref.Path)
+			if checkExists {
+				ok, cached := existsCache[k]
+				if !cached {
+					ok = screenshotFileExists(ref.Path)
+					existsCache[k] = ok
+				}
+				if !ok {
+					continue
+				}
 			}
-			seen[key] = true
+			if oldIdx, exists := idxByKey[k]; exists {
+				out[oldIdx].Path = ""
+			}
+			idxByKey[k] = len(out)
 			out = append(out, ref)
-			if len(out) >= swarmMaxScreenshots {
-				return out
-			}
 		}
 	}
-	return out
+	compacted := out[:0]
+	for _, ref := range out {
+		if ref.Path != "" {
+			compacted = append(compacted, ref)
+		}
+	}
+	if len(compacted) == 0 {
+		return nil
+	}
+	if len(compacted) > swarmMaxScreenshots {
+		compacted = compacted[len(compacted)-swarmMaxScreenshots:]
+	}
+	return append([]SwarmScreenshotRef(nil), compacted...)
 }
 
 // detectAllowedImageMIME validates magic bytes and allows ONLY png, jpeg, webp, gif.

@@ -398,17 +398,18 @@ func newSwarmActor(sup *swarmSupervisor, rootDir string, st *swarmDiskState, boa
 	if st.NextSeq <= 0 {
 		st.NextSeq = 1
 	}
+	checkExists := rootDir != "" || (sup != nil && sup.rootDir() != "")
 	a := &swarmActor{
-		sup:         sup,
-		rootDir:     rootDir,
-		swarmID:     st.SwarmID,
-		inbox:       make(chan Envelope, swarmActorInboxCap),
-		control:     make(chan any, swarmActorControlCap),
-		done:        make(chan struct{}),
-		state:       st,
-		board:       board,
-		plan:        plan,
-		screenshots:  rebuildScreenshots(board, st.Members),
+		sup:          sup,
+		rootDir:      rootDir,
+		swarmID:      st.SwarmID,
+		inbox:        make(chan Envelope, swarmActorInboxCap),
+		control:      make(chan any, swarmActorControlCap),
+		done:         make(chan struct{}),
+		state:        st,
+		board:        board,
+		plan:         plan,
+		screenshots:  rebuildScreenshots(board, st.Members, checkExists),
 		reserved:     map[string]bool{},
 		parkingLease: map[string]swarmParkingGuard{},
 		wakeBackoff:  map[string]time.Time{},
@@ -809,21 +810,14 @@ func (a *swarmActor) appendBoardLocked(agent, channel, kind, text, requestID str
 	// Extract cross-platform worker screenshots (workers ONLY!).
 	var newShots []SwarmScreenshotRef
 	if kind != swarmMsgKindControl && authorRole == swarmRoleWorker {
-		seen := map[string]bool{}
-		for _, s := range a.screenshots {
-			seen[screenshotDedupKey(s.Path)] = true
-		}
-		for _, ref := range extractScreenshotsFromPost(msg, authorRole) {
-			if len(a.screenshots) >= swarmMaxScreenshots {
-				break
+		if refs := extractScreenshotsFromPost(msg, authorRole); len(refs) > 0 {
+			checkExists := a.shouldPruneMissingScreenshotsLocked()
+			if checkExists {
+				if _, dropped := pruneMissingScreenshots(a.screenshots); dropped {
+					a.screenshots = rebuildScreenshots(a.board[:len(a.board)-1], a.state.Members, true)
+				}
 			}
-			k := screenshotDedupKey(ref.Path)
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
-			a.screenshots = append(a.screenshots, ref)
-			newShots = append(newShots, ref)
+			a.screenshots, newShots = upsertSwarmScreenshots(a.screenshots, refs, checkExists, swarmMaxScreenshots)
 		}
 	}
 
@@ -2636,7 +2630,24 @@ func (a *swarmActor) onWakeDeferred(m swarmWakeDeferredMsg) {
 	}
 }
 
+func (a *swarmActor) shouldPruneMissingScreenshotsLocked() bool {
+	if a.rootDir != "" {
+		return true
+	}
+	return a.sup != nil && a.sup.rootDir() != ""
+}
+
+func (a *swarmActor) pruneMissingScreenshotsLocked() {
+	if !a.shouldPruneMissingScreenshotsLocked() || len(a.screenshots) == 0 {
+		return
+	}
+	if _, dropped := pruneMissingScreenshots(a.screenshots); dropped {
+		a.screenshots = rebuildScreenshots(a.board, a.state.Members, true)
+	}
+}
+
 func (a *swarmActor) screenshotInfoLocked() swarmScreenshotInfo {
+	a.pruneMissingScreenshotsLocked()
 	st := newDiskStore(a.sup.dataDir)
 	seen := map[string]bool{}
 	var roots []string
@@ -2683,6 +2694,7 @@ func (a *swarmActor) screenshotInfoLocked() swarmScreenshotInfo {
 // ---- Snapshot & Pagination Builders ----
 
 func (a *swarmActor) buildSnapshotLocked(tail int) SwarmStateSnapshot {
+	a.pruneMissingScreenshotsLocked()
 	if tail <= 0 {
 		tail = swarmDefaultTailLimit
 	}

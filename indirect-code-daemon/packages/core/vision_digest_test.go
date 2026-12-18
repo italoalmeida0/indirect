@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"indirect/indirect-code-daemon/packages/provider"
 )
@@ -1049,4 +1051,134 @@ func TestDefaultWireImageHysteresis16To10(t *testing.T) {
 	if visionCount != 7 {
 		t.Fatalf("expected 7 oldest images transcribed on 17 -> 10 latch, got %d", visionCount)
 	}
+}
+
+func TestVisionDigestPreservesUpToMaxImageDigestCharsAndTruncatesCleanly(t *testing.T) {
+	if MaxImageDigestChars != 2400 {
+		t.Fatalf("MaxImageDigestChars = %d, want 2400", MaxImageDigestChars)
+	}
+
+	runDigestTurn := func(t *testing.T, imgName string, llmDigest string) string {
+		t.Helper()
+		client := &scriptedVisionClient{
+			onVisionStream: func(_ context.Context, _ string) (string, error) {
+				return llmDigest, nil
+			},
+		}
+		ag := NewAgent(client, "deepseek-flash", "sys", NewRegistry(fakeImageReadTool{}))
+		ag.MaxWireImages = 1
+		ag.KeepWireImages = 0
+
+		img1 := provider.ImageBlock{
+			MimeType:   "image/png",
+			Data:       []byte("bytes-" + imgName),
+			SourcePath: imgName,
+			Width:      1440,
+			Height:     900,
+		}
+		img2 := provider.ImageBlock{
+			MimeType:   "image/png",
+			Data:       []byte("bytes-trigger-" + imgName),
+			SourcePath: "trigger-" + imgName,
+			Width:      1440,
+			Height:     900,
+		}
+		ag.SetMessages([]provider.Message{
+			{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "inspect 1"}, img1}},
+			{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "ok 1"}}},
+			{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "inspect 2"}, img2}},
+			{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "ok 2"}}},
+		})
+		if err := ag.Prompt(context.Background(), "continue", nil, nil); err != nil {
+			t.Fatalf("Prompt(%s) failed: %v", imgName, err)
+		}
+		st := ag.CompactionChain()
+		if st == nil {
+			t.Fatalf("expected CompactionState for %s", imgName)
+		}
+		got := st.ImageDigests[provider.ImageKey(img1)]
+		if got == "" {
+			t.Fatalf("missing cached visual digest for %s", imgName)
+		}
+		return got
+	}
+
+	t.Run("preserves_clean_end_turn_digests_between_1201_and_2400_runes", func(t *testing.T) {
+		// Regression for Run 2 bug: transcribeImageViaLLM hardcoded 1200 instead of
+		// MaxImageDigestChars (2400), clipping healthy 1,220-1,500+ char digests.
+		digest1450 := "- Header: Analytics Dashboard\n" + strings.Repeat("- KPI metric row: revenue $12,345 (+4.5%) verified cleanly.\n", 23) + "- Footer: All widgets aligned (bar-chart)."
+		if n := utf8.RuneCountInString(digest1450); n <= 1200 || n > MaxImageDigestChars {
+			t.Fatalf("test fixture digest1450 runes = %d, want (1200, %d]", n, MaxImageDigestChars)
+		}
+		got1450 := runDigestTurn(t, "run2-1450.png", digest1450)
+		if got1450 != digest1450 {
+			t.Fatalf("1450-rune clean digest was truncated or altered:\ngot len=%d (runes=%d)\nwant len=%d (runes=%d)\ngot tail=%q",
+				len(got1450), utf8.RuneCountInString(got1450), len(digest1450), utf8.RuneCountInString(digest1450), got1450[max(0, len(got1450)-40):])
+		}
+
+		// Upper boundary: digest right up to MaxImageDigestChars (2400) is preserved intact.
+		body2360 := "- Summary: " + strings.Repeat("token ", 392) + "END_MARKER"
+		if n := utf8.RuneCountInString(body2360); n < 2350 || n > MaxImageDigestChars {
+			t.Fatalf("test fixture body2360 runes = %d, want [2350, %d]", n, MaxImageDigestChars)
+		}
+		got2360 := runDigestTurn(t, "run2-2360.png", body2360)
+		if got2360 != body2360 {
+			t.Fatalf("2360-rune clean digest was truncated: got len=%d, want len=%d", len(got2360), len(body2360))
+		}
+	})
+
+	t.Run("truncates_over_max_prose_on_clean_word_boundary_not_mid_word", func(t *testing.T) {
+		// Place "(bar-chart)" directly across the 2400-byte cut so raw slicing would yield "(bar-cha".
+		lead := "- Panel breakdown: " + strings.Repeat("metric_ok ", 237) + "viz " // 19 + 2370 + 4 = 2393 bytes
+		raw := lead + "(bar-chart) and extra trailing text that exceeds the cap cleanly."
+		if len(lead) != 2393 || utf8.RuneCountInString(raw) <= MaxImageDigestChars {
+			t.Fatalf("unexpected fixture lengths: lead=%d raw=%d", len(lead), len(raw))
+		}
+
+		got := runDigestTurn(t, "over-max-prose.png", raw)
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncated digest is not valid UTF-8")
+		}
+		if len(got) > MaxImageDigestChars || utf8.RuneCountInString(got) > MaxImageDigestChars {
+			t.Fatalf("truncated digest exceeded MaxImageDigestChars=%d: len=%d runes=%d",
+				MaxImageDigestChars, len(got), utf8.RuneCountInString(got))
+		}
+		if !strings.HasPrefix(raw, got) {
+			t.Fatalf("truncated digest is not a prefix of raw output")
+		}
+		if strings.Contains(got, "(bar-cha") {
+			t.Fatalf("digest clipped word mid-token: tail=%q", got[max(0, len(got)-30):])
+		}
+		nextR, _ := utf8.DecodeRuneInString(raw[len(got):])
+		if !unicode.IsSpace(nextR) {
+			t.Fatalf("expected clean boundary followed by whitespace in raw text, got next rune %q at tail %q",
+				nextR, got[max(0, len(got)-30):])
+		}
+	})
+
+	t.Run("truncates_over_max_multiline_bullets_on_clean_line_boundary", func(t *testing.T) {
+		var sb strings.Builder
+		for i := 1; i <= 40; i++ {
+			fmt.Fprintf(&sb, "- Row %02d: status=OK latency=42ms chart=(bar-chart) total=$1,234.56\n", i)
+		}
+		raw := strings.TrimSpace(sb.String())
+		if utf8.RuneCountInString(raw) <= MaxImageDigestChars {
+			t.Fatalf("expected multiline fixture > %d runes, got %d", MaxImageDigestChars, utf8.RuneCountInString(raw))
+		}
+
+		got := runDigestTurn(t, "over-max-bullets.png", raw)
+		if !utf8.ValidString(got) || len(got) > MaxImageDigestChars || utf8.RuneCountInString(got) > MaxImageDigestChars {
+			t.Fatalf("invalid truncated multiline digest: valid=%v len=%d runes=%d",
+				utf8.ValidString(got), len(got), utf8.RuneCountInString(got))
+		}
+		if !strings.HasPrefix(raw, got) {
+			t.Fatalf("truncated multiline digest is not a prefix of raw output")
+		}
+		if !strings.HasSuffix(got, "total=$1,234.56") {
+			t.Fatalf("expected complete Markdown bullet line at truncation boundary, got tail=%q", got[max(0, len(got)-50):])
+		}
+		if raw[len(got)] != '\n' {
+			t.Fatalf("expected newline right after truncated multiline digest, got %q", raw[len(got)])
+		}
+	})
 }
