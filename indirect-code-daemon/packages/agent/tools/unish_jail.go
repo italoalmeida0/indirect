@@ -683,7 +683,7 @@ func (rt *PolicyRuntime) isUnderExtraReadOnlyRoot(p string) bool {
 		return false
 	}
 	cleanP := filepath.Clean(p)
-	canon, err := canonicalOrParent(cleanP)
+	canon, err := canonicalOrParent(p)
 	if err != nil {
 		canon = cleanP
 	}
@@ -873,16 +873,17 @@ func (rt *PolicyRuntime) resolveTargetPaths(rawTarget, workDir string) (lexAbs, 
 	if !filepath.IsAbs(p) {
 		base := normalizePlatformPath(nonEmptyStr(workDir, rt.spec.Workspace))
 		if base != "" {
-			p = filepath.Join(base, p)
+			// Join without cleaning away wildcard/.. segments before canonicalOrParent inspects p.
+			p = strings.TrimRight(base, `/\`) + string(filepath.Separator) + strings.TrimLeft(p, `/\`)
 		}
 	}
 	lexAbs = filepath.Clean(p)
-	if c, err := canonicalOrParent(lexAbs); err == nil && c != "" {
+	if c, err := canonicalOrParent(p); err == nil && c != "" {
 		tCanon = filepath.Clean(c)
 	} else {
-		tCanon = lexAbs
+		tCanon = ""
 	}
-	return lexAbs, tCanon, !sameCleanOSPath(lexAbs, tCanon)
+	return lexAbs, tCanon, tCanon != "" && !sameCleanOSPath(lexAbs, tCanon)
 }
 
 func (rt *PolicyRuntime) isPathInWorkspace(p string) bool {

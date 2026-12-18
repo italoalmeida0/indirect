@@ -1626,12 +1626,197 @@ func canonical(p string) (string, error) {
 	return "", fmt.Errorf("too many symbolic links encountered: %s", p)
 }
 
+// windowsVerbatimPrefixLen returns the byte length of a Windows extended-length
+// prefix (`\\?\`, `\\?\C:`, or `\\?\UNC\host\share`) so glob detection never
+// treats the `?` in `\\?\` as a wildcard character.
+func windowsVerbatimPrefixLen(p string) int {
+	if !strings.HasPrefix(p, `\\?\`) {
+		return 0
+	}
+	if len(p) >= 8 && strings.EqualFold(p[4:8], `UNC\`) {
+		rest := p[8:]
+		s1 := strings.IndexAny(rest, `\/`)
+		if s1 < 0 {
+			return len(p)
+		}
+		rest2 := rest[s1+1:]
+		s2 := strings.IndexAny(rest2, `\/`)
+		if s2 < 0 {
+			return len(p)
+		}
+		return 8 + s1 + 1 + s2
+	}
+	if len(p) >= 6 && isASCIIAlpha(p[4]) && p[5] == ':' {
+		return 6
+	}
+	return 4
+}
+
+func pathAllowsBackslashSep(p string) bool {
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return strings.HasPrefix(p, `\\?\`) || (len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && p[2] == '\\')
+}
+
+func splitPathSegments(p string, allowBackslash bool) []string {
+	if p == "" {
+		return nil
+	}
+	return strings.FieldsFunc(p, func(r rune) bool {
+		return r == '/' || (allowBackslash && r == '\\')
+	})
+}
+
+// staticGlobParent reports whether p contains shell glob metacharacters
+// (`*`, `?`, `[`) in any path segment (never matching the `?` inside a Windows
+// `\\?\` extended-length prefix) and returns the longest static non-wildcard
+// parent prefix.
+func staticGlobParent(p string) (parent string, hasGlob bool) {
+	parent, _, hasGlob, _ = splitStaticGlobPath(p)
+	return parent, hasGlob
+}
+
+// splitStaticGlobPath splits p at the first path segment containing a shell
+// glob metacharacter (`*`, `?`, `[`), inspecting raw segments before cleaning
+// so `wildcard/..` sequences are still detected via tailHasDotDot.
+func splitStaticGlobPath(p string) (parent, tail string, hasGlob, tailHasDotDot bool) {
+	if p == "" {
+		return "", "", false, false
+	}
+	allowBackslash := pathAllowsBackslashSep(p)
+	isSep := func(b byte) bool {
+		return b == '/' || (allowBackslash && b == '\\')
+	}
+
+	prefixEnd := windowsVerbatimPrefixLen(p)
+	if volLen := len(filepath.VolumeName(p)); volLen > prefixEnd {
+		prefixEnd = volLen
+	}
+	if prefixEnd == 0 && len(p) >= 2 && isASCIIAlpha(p[0]) && p[1] == ':' {
+		prefixEnd = 2
+	}
+
+	i := prefixEnd
+	hasRootSep := i < len(p) && isSep(p[i])
+	for i < len(p) && isSep(p[i]) {
+		i++
+	}
+	rootEnd := i
+
+	firstGlobSegStart := -1
+	for pos := rootEnd; pos < len(p); {
+		segStart := pos
+		for pos < len(p) && !isSep(p[pos]) {
+			pos++
+		}
+		seg := p[segStart:pos]
+		if firstGlobSegStart < 0 && strings.ContainsAny(seg, "*?[") {
+			firstGlobSegStart = segStart
+		}
+		if firstGlobSegStart >= 0 && seg == ".." {
+			tailHasDotDot = true
+		}
+		for pos < len(p) && isSep(p[pos]) {
+			pos++
+		}
+	}
+
+	if firstGlobSegStart < 0 {
+		return "", "", false, false
+	}
+
+	tail = p[firstGlobSegStart:]
+	if firstGlobSegStart == rootEnd {
+		if prefixEnd > 0 || hasRootSep {
+			parent = p[:rootEnd]
+			if prefixEnd > 0 && !hasRootSep {
+				parent = p[:prefixEnd] + "."
+			}
+		} else {
+			parent = "."
+		}
+	} else {
+		trimChars := "/"
+		if allowBackslash {
+			trimChars = `/\`
+		}
+		parent = strings.TrimRight(p[:firstGlobSegStart], trimChars)
+		if parent == "" && hasRootSep {
+			parent = p[:rootEnd]
+		} else if prefixEnd > 0 && len(parent) <= prefixEnd {
+			parent = p[:rootEnd]
+		}
+	}
+	return parent, tail, true, tailHasDotDot
+}
+
+// hasGlobTailTraversal reports whether p contains a `..` path segment at or
+// after a shell glob wildcard segment (e.g. `*/../*`), which must fail closed
+// because a symlink matched by the wildcard could escape via `..`.
+func hasGlobTailTraversal(p string) bool {
+	if p == "" {
+		return false
+	}
+	_, _, hasGlob, tailHasDotDot := splitStaticGlobPath(normalizePlatformPath(p))
+	return hasGlob && tailHasDotDot
+}
+
 // canonicalOrParent returns the canonical path for p; if p doesn't exist,
 // it walks up until it finds an existing directory, then appends the
 // remaining path components. This catches symlink-escapes in non-existent
 // subtrees (e.g. "new-file" inside a symlinked dir) and fails closed if an
 // existing component cannot be canonicalized.
+//
+// When p contains shell glob metacharacters (`*`, `?`, `[`), wildcard segments
+// are never passed to os.Lstat / EvalSymlinks (avoiding Windows ERROR_INVALID_NAME
+// on unexpanded globs like `$SWARM_SCRATCH/*.md`). Instead, the longest static
+// non-wildcard parent prefix is canonicalized and rejoined with the wildcard
+// tail; any `..` segment after a glob metacharacter fails closed with an error.
 func canonicalOrParent(p string) (string, error) {
+	p = normalizePlatformPath(p)
+	if staticParent, tail, hasGlob, tailHasDotDot := splitStaticGlobPath(p); hasGlob {
+		if tailHasDotDot {
+			return "", fmt.Errorf("wildcard path %q contains parent traversal after glob", p)
+		}
+		absParent, err := filepath.Abs(staticParent)
+		if err != nil {
+			return "", err
+		}
+		curParent := absParent
+		tailParts := splitPathSegments(tail, pathAllowsBackslashSep(p))
+		consumed := 0
+		for consumed < len(tailParts) {
+			seg := tailParts[consumed]
+			if strings.ContainsAny(seg, "*?") {
+				break
+			}
+			// `[` is a valid filename char (e.g. Next.js `app/[id]`). Only advance
+			// into a literal `[` segment when it actually exists on disk so a real
+			// symlink/junction with `[` in its name is still canonicalized.
+			cand := filepath.Join(curParent, seg)
+			if _, lerr := os.Lstat(cand); lerr != nil {
+				break
+			}
+			curParent = cand
+			consumed++
+		}
+		canonParent, err := canonicalOrParentStatic(curParent)
+		if err != nil {
+			return "", err
+		}
+		if consumed < len(tailParts) {
+			parts := make([]string, 0, 1+len(tailParts)-consumed)
+			parts = append(parts, canonParent)
+			parts = append(parts, tailParts[consumed:]...)
+			return filepath.Join(parts...), nil
+		}
+		return canonParent, nil
+	}
+	return canonicalOrParentStatic(p)
+}
+
+func canonicalOrParentStatic(p string) (string, error) {
 	p = normalizePlatformPath(p)
 	abs, err := filepath.Abs(p)
 	if err != nil {

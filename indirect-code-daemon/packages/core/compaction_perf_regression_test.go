@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -143,8 +144,8 @@ func TestTier2RollupNeverWarmForksRetriesConciselyAndUses8192MaxTokens(t *testin
 		if req.System != SummarizationSystemPrompt {
 			t.Fatalf("Tier-2 call %d did not use standalone SummarizationSystemPrompt", i)
 		}
-		if req.Reasoning != "" {
-			t.Fatalf("Tier-2 call %d Reasoning = %q, want empty (disabled)", i, req.Reasoning)
+		if req.Reasoning != "low" {
+			t.Fatalf("Tier-2 call %d Reasoning = %q, want %q (bounded low reasoning for reasoning-enabled session)", i, req.Reasoning, "low")
 		}
 		if len(req.Tools) != 0 {
 			t.Fatalf("Tier-2 call %d attached %d tools, want 0", i, len(req.Tools))
@@ -713,5 +714,82 @@ func TestFindCutPointAndSliceFoldSpansUseEvictedImageDigests(t *testing.T) {
 
 	if _, err := a.Compact(context.Background(), 0, nil); err == nil || !strings.Contains(err.Error(), "fits under the keep floor") {
 		t.Fatalf("expected Compact to see evicted digest tokens fit under keep floor, got err=%v (blocks=%d)", err, len(a.CompactionChain().ActiveBlocks()))
+	}
+}
+
+func TestStandaloneSummarizerReasoningLowWhenEnabledAndOffWhenDisabled(t *testing.T) {
+	modelMeta := provider.Model{
+		ID:                "deepseek-flash",
+		Reasoning:         true,
+		ReasoningLevelMap: map[string]string{"low": "low", "high": "high", "xhigh": "xhigh", "max": "max"},
+		ContextWindow:     524288,
+		MaxOutput:         65536,
+	}
+
+	for _, tc := range []struct {
+		name          string
+		sessionReason string
+		wantReqReason string
+		wantThinkType string
+		wantThinkBudg int
+		wantEffort    string
+	}{
+		{"reasoning_high_caps_to_low", "high", "low", "enabled", 2048, "low"},
+		{"reasoning_off_stays_disabled", "", "", "disabled", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured provider.Request
+			client := &scriptedEventClient{
+				handler: func(_ context.Context, _ int, req provider.Request) ([]provider.Event, error) {
+					captured = req
+					return []provider.Event{
+						provider.EventStart{Provider: "anthropic", Model: req.Model},
+						provider.EventTextDelta{Delta: "## Goal\n- OK."},
+						provider.EventDone{Stop: provider.StopEnd},
+					}, nil
+				},
+			}
+			a := NewAgent(client, "deepseek-flash", "sys", nil)
+			a.Reasoning = tc.sessionReason
+			a.MaxTokens = 64000
+
+			txt, stopLen, _, err := a.runSummarizer(context.Background(), "Summarize this era", nil)
+			if err != nil || stopLen || txt == "" {
+				t.Fatalf("runSummarizer failed: txt=%q stopLen=%v err=%v", txt, stopLen, err)
+			}
+			if captured.Reasoning != tc.wantReqReason {
+				t.Fatalf("captured.Reasoning = %q, want %q", captured.Reasoning, tc.wantReqReason)
+			}
+			if captured.MaxTokens != 8192 {
+				t.Fatalf("captured.MaxTokens = %d, want 8192", captured.MaxTokens)
+			}
+			anth := provider.NewGatewayAnthropic("gw_k", "http://gw/anthropic/v1", modelMeta)
+			_, body, err := provider.BuildWireRequest(anth, captured)
+			if err != nil {
+				t.Fatalf("BuildWireRequest failed: %v", err)
+			}
+			var wire map[string]any
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatalf("unmarshal wire: %v", err)
+			}
+			thinking, _ := wire["thinking"].(map[string]any)
+			if thinking == nil || thinking["type"] != tc.wantThinkType {
+				t.Fatalf("wire thinking = %#v, want type=%q; raw=%s", thinking, tc.wantThinkType, string(body))
+			}
+			if tc.wantThinkBudg > 0 {
+				if got := int(thinking["budget_tokens"].(float64)); got != tc.wantThinkBudg {
+					t.Fatalf("wire budget_tokens = %d, want %d; raw=%s", got, tc.wantThinkBudg, string(body))
+				}
+				outCfg, _ := wire["output_config"].(map[string]any)
+				if outCfg == nil || outCfg["effort"] != tc.wantEffort {
+					t.Fatalf("wire output_config = %#v, want effort=%q; raw=%s", outCfg, tc.wantEffort, string(body))
+				}
+			} else if _, hasOutCfg := wire["output_config"]; hasOutCfg {
+				t.Fatalf("wire output_config must be omitted when disabled: %s", string(body))
+			}
+			if int(wire["max_tokens"].(float64)) != 8192 {
+				t.Fatalf("wire max_tokens = %v, want 8192", wire["max_tokens"])
+			}
+		})
 	}
 }

@@ -686,72 +686,160 @@ func TestOpaque400InvalidRequestShedsImagesBoundedAndRecovers(t *testing.T) {
 }
 
 func TestVisionDigestDisablesReasoningAndUsesSafeMaxTokens(t *testing.T) {
-	client := &scriptedVisionClient{}
-	ag := NewAgent(client, "deepseek-flash", "sys", NewRegistry(fakeImageReadTool{}))
-	ag.Reasoning = "high"
-	ag.MaxWireImages = 2
-	ag.KeepWireImages = 1
+	seedImages := func() []provider.Message {
+		var seeded []provider.Message
+		for i := 1; i <= 3; i++ {
+			img := provider.ImageBlock{
+				MimeType:   "image/png",
+				Data:       []byte(fmt.Sprintf("png-%d", i)),
+				SourcePath: fmt.Sprintf("screen-%d.png", i),
+				Width:      1280,
+				Height:     720,
+			}
+			seeded = append(seeded,
+				provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("img %d", i)}, img}},
+				provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("ok %d", i)}}},
+			)
+		}
+		return seeded
+	}
 
-	var seeded []provider.Message
-	for i := 1; i <= 3; i++ {
-		img := provider.ImageBlock{
-			MimeType:   "image/png",
-			Data:       []byte(fmt.Sprintf("png-%d", i)),
-			SourcePath: fmt.Sprintf("screen-%d.png", i),
-			Width:      1280,
-			Height:     720,
-		}
-		seeded = append(seeded,
-			provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("img %d", i)}, img}},
-			provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("ok %d", i)}}},
-		)
+	if VisionTranscriberMaxTokens != 4096 {
+		t.Fatalf("VisionTranscriberMaxTokens = %d, want 4096", VisionTranscriberMaxTokens)
 	}
-	ag.SetMessages(seeded)
 
-	if err := ag.Prompt(context.Background(), "inspect", nil, nil); err != nil {
-		t.Fatalf("Prompt failed: %v", err)
-	}
-	client.mu.Lock()
-	vReqs := append([]provider.Request(nil), client.visionRequests...)
-	client.mu.Unlock()
-	if len(vReqs) == 0 {
-		t.Fatalf("expected vision digest requests, got 0")
-	}
-	for i, vr := range vReqs {
-		if vr.Reasoning != "" {
-			t.Fatalf("vision request %d must explicitly disable reasoning (got %q)", i, vr.Reasoning)
+	t.Run("reasoning_enabled_uses_low_tier_and_4096_max_tokens", func(t *testing.T) {
+		client := &scriptedVisionClient{}
+		ag := NewAgent(client, "deepseek-flash", "sys", NewRegistry(fakeImageReadTool{}))
+		ag.Reasoning = "high"
+		ag.MaxWireImages = 2
+		ag.KeepWireImages = 1
+		ag.SetMessages(seedImages())
+
+		if err := ag.Prompt(context.Background(), "inspect", nil, nil); err != nil {
+			t.Fatalf("Prompt failed: %v", err)
 		}
-		if vr.MaxTokens < 1024 || vr.MaxTokens != VisionTranscriberMaxTokens {
-			t.Fatalf("vision request %d MaxTokens = %d, want %d (>= 1024)", i, vr.MaxTokens, VisionTranscriberMaxTokens)
+		client.mu.Lock()
+		vReqs := append([]provider.Request(nil), client.visionRequests...)
+		client.mu.Unlock()
+		if len(vReqs) == 0 {
+			t.Fatalf("expected vision digest requests, got 0")
 		}
-		// Verify wire serialization through GatewayAnthropic for a reasoning model
-		// emits thinking:{type:"disabled"} and no output_config.
-		anth := provider.NewGatewayAnthropic("gw_k", "http://gw/anthropic/v1", provider.Model{
-			ID:                "deepseek-flash",
-			Reasoning:         true,
-			ReasoningLevelMap: map[string]string{"low": "low", "high": "high", "xhigh": "xhigh", "max": "max"},
-			ContextWindow:     524288,
-			MaxOutput:         65536,
-		})
-		_, body, err := provider.BuildWireRequest(anth, vr)
-		if err != nil {
-			t.Fatalf("BuildWireRequest failed: %v", err)
+		for i, vr := range vReqs {
+			if vr.Reasoning != "low" {
+				t.Fatalf("vision request %d Reasoning = %q, want %q", i, vr.Reasoning, "low")
+			}
+			if vr.MaxTokens != VisionTranscriberMaxTokens {
+				t.Fatalf("vision request %d MaxTokens = %d, want %d", i, vr.MaxTokens, VisionTranscriberMaxTokens)
+			}
+			// Verify wire serialization through GatewayAnthropic for deepseek-flash
+			// emits thinking:{type:"enabled",budget_tokens:2048}, output_config:{effort:"low"},
+			// and max_tokens:4096 (leaving 2048 guaranteed visible output tokens).
+			anth := provider.NewGatewayAnthropic("gw_k", "http://gw/anthropic/v1", provider.Model{
+				ID:                "deepseek-flash",
+				Reasoning:         true,
+				ReasoningLevelMap: map[string]string{"low": "low", "high": "high", "xhigh": "xhigh", "max": "max"},
+				ContextWindow:     524288,
+				MaxOutput:         65536,
+			})
+			_, body, err := provider.BuildWireRequest(anth, vr)
+			if err != nil {
+				t.Fatalf("BuildWireRequest failed: %v", err)
+			}
+			var wire map[string]any
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatalf("unmarshal wire: %v", err)
+			}
+			thinking, _ := wire["thinking"].(map[string]any)
+			if thinking == nil || thinking["type"] != "enabled" || int(thinking["budget_tokens"].(float64)) != 2048 {
+				t.Fatalf("wire thinking = %#v, want {type: enabled, budget_tokens: 2048}; raw=%s", thinking, string(body))
+			}
+			outCfg, _ := wire["output_config"].(map[string]any)
+			if outCfg == nil || outCfg["effort"] != "low" {
+				t.Fatalf("wire output_config = %#v, want {effort: low}; raw=%s", outCfg, string(body))
+			}
+			if int(wire["max_tokens"].(float64)) != 4096 {
+				t.Fatalf("wire max_tokens = %v, want 4096", wire["max_tokens"])
+			}
+
+			// Verify a non-reasoning model clamps "low" cleanly back to disabled on the wire.
+			nonReasonAnth := provider.NewGatewayAnthropic("gw_k", "http://gw/anthropic/v1", provider.Model{
+				ID:            "gpt-4o",
+				Reasoning:     false,
+				ContextWindow: 128000,
+				MaxOutput:     16384,
+			})
+			_, nrBody, err := provider.BuildWireRequest(nonReasonAnth, vr)
+			if err != nil {
+				t.Fatalf("BuildWireRequest(non-reasoning) failed: %v", err)
+			}
+			var nrWire map[string]any
+			if err := json.Unmarshal(nrBody, &nrWire); err != nil {
+				t.Fatalf("unmarshal non-reasoning wire: %v", err)
+			}
+			nrThinking, _ := nrWire["thinking"].(map[string]any)
+			if nrThinking == nil || nrThinking["type"] != "disabled" {
+				t.Fatalf("non-reasoning wire thinking = %#v, want {type: disabled}; raw=%s", nrThinking, string(nrBody))
+			}
+			if _, hasOutCfg := nrWire["output_config"]; hasOutCfg {
+				t.Fatalf("non-reasoning wire request must omit output_config: %s", string(nrBody))
+			}
 		}
-		var wire map[string]any
-		if err := json.Unmarshal(body, &wire); err != nil {
-			t.Fatalf("unmarshal wire: %v", err)
+	})
+
+	t.Run("reasoning_off_session_keeps_reasoning_disabled_with_4096_max_tokens", func(t *testing.T) {
+		for _, offVal := range []string{"", "off"} {
+			client := &scriptedVisionClient{}
+			ag := NewAgent(client, "deepseek-flash", "sys", NewRegistry(fakeImageReadTool{}))
+			ag.Reasoning = offVal
+			ag.MaxWireImages = 2
+			ag.KeepWireImages = 1
+			ag.SetMessages(seedImages())
+
+			if err := ag.Prompt(context.Background(), "inspect", nil, nil); err != nil {
+				t.Fatalf("Prompt(reasoning=%q) failed: %v", offVal, err)
+			}
+			client.mu.Lock()
+			vReqs := append([]provider.Request(nil), client.visionRequests...)
+			client.mu.Unlock()
+			if len(vReqs) == 0 {
+				t.Fatalf("reasoning=%q: expected vision digest requests, got 0", offVal)
+			}
+			for i, vr := range vReqs {
+				if vr.Reasoning != "" {
+					t.Fatalf("reasoning=%q vision request %d Reasoning = %q, want empty", offVal, i, vr.Reasoning)
+				}
+				if vr.MaxTokens != VisionTranscriberMaxTokens {
+					t.Fatalf("reasoning=%q vision request %d MaxTokens = %d, want %d", offVal, i, vr.MaxTokens, VisionTranscriberMaxTokens)
+				}
+				anth := provider.NewGatewayAnthropic("gw_k", "http://gw/anthropic/v1", provider.Model{
+					ID:                "deepseek-flash",
+					Reasoning:         true,
+					ReasoningLevelMap: map[string]string{"low": "low", "high": "high", "xhigh": "xhigh", "max": "max"},
+					ContextWindow:     524288,
+					MaxOutput:         65536,
+				})
+				_, body, err := provider.BuildWireRequest(anth, vr)
+				if err != nil {
+					t.Fatalf("BuildWireRequest failed: %v", err)
+				}
+				var wire map[string]any
+				if err := json.Unmarshal(body, &wire); err != nil {
+					t.Fatalf("unmarshal wire: %v", err)
+				}
+				thinking, _ := wire["thinking"].(map[string]any)
+				if thinking == nil || thinking["type"] != "disabled" {
+					t.Fatalf("reasoning=%q wire thinking = %#v, want {type: disabled}; raw=%s", offVal, thinking, string(body))
+				}
+				if _, hasOutCfg := wire["output_config"]; hasOutCfg {
+					t.Fatalf("reasoning=%q vision wire request must omit output_config: %s", offVal, string(body))
+				}
+				if int(wire["max_tokens"].(float64)) != 4096 {
+					t.Fatalf("reasoning=%q wire max_tokens = %v, want 4096", offVal, wire["max_tokens"])
+				}
+			}
 		}
-		thinking, _ := wire["thinking"].(map[string]any)
-		if thinking == nil || thinking["type"] != "disabled" {
-			t.Fatalf("wire thinking = %#v, want {type: disabled}; raw=%s", thinking, string(body))
-		}
-		if _, hasOutCfg := wire["output_config"]; hasOutCfg {
-			t.Fatalf("vision wire request must omit output_config: %s", string(body))
-		}
-		if int(wire["max_tokens"].(float64)) != VisionTranscriberMaxTokens {
-			t.Fatalf("wire max_tokens = %v, want %d", wire["max_tokens"], VisionTranscriberMaxTokens)
-		}
-	}
+	})
 }
 
 func TestBuildDeterministicImageDigestNeverScrapesReasoningOrUnrelatedTurns(t *testing.T) {

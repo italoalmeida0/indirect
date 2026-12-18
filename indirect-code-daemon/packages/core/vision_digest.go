@@ -35,10 +35,10 @@ const (
 	MaxImageDigestChars = 2400
 
 	// VisionTranscriberMaxTokens bounds output tokens per single-image transcription call.
-	// Sized generously above the 1200-char Markdown target so reasoning-capable models
-	// that still emit hidden thinking when thinking:disabled is translated never
-	// exhaust max_tokens before writing a complete visible digest.
-	VisionTranscriberMaxTokens = 1536
+	// Sized at 4096 so reasoning-enabled sessions using Reasoning:"low" (2048 thinking
+	// budget) still retain 2048 guaranteed visible output tokens for the <=1200-char
+	// Markdown digest.
+	VisionTranscriberMaxTokens = 4096
 
 	// VisionTranscriberTimeout bounds latency of a single-image transcription call.
 	VisionTranscriberTimeout = 30 * time.Second
@@ -896,10 +896,25 @@ func (a *Agent) ensureImageDigests(
 	return out
 }
 
+// lowAuxiliaryReasoning returns "low" when the parent session has reasoning
+// enabled and "" when reasoning is off. Auxiliary subcalls (vision transcription
+// and standalone compaction summarization) send "low" rather than disabling
+// thinking outright so always-thinking models (e.g. deepseek-flash that ignore
+// thinking:{type:"disabled"}) receive an explicit low effort tier and bounded
+// thinking budget instead of falling back to high/unbounded thinking.
+func lowAuxiliaryReasoning(sessionReasoning string) string {
+	if provider.NormalizeReasoning(sessionReasoning) == "" {
+		return ""
+	}
+	return "low"
+}
+
 func (a *Agent) transcribeImageViaLLM(ctx context.Context, img provider.ImageBlock, pulse func()) (string, bool) {
 	a.mu.Lock()
 	client := a.Client
 	model := a.Model
+	reasoning := a.Reasoning
+	maxTokens := a.MaxTokens
 	sessionID := a.SessionID
 	onUsage := a.OnUsage
 	a.mu.Unlock()
@@ -911,12 +926,17 @@ func (a *Agent) transcribeImageViaLLM(ctx context.Context, img provider.ImageBlo
 	childCtx, cancel := context.WithTimeout(ctx, VisionTranscriberTimeout)
 	defer cancel()
 
+	visionMaxTokens := VisionTranscriberMaxTokens
+	if maxTokens > 0 && visionMaxTokens > maxTokens {
+		visionMaxTokens = maxTokens
+	}
+
 	req := provider.Request{
 		Model:     model,
 		System:    VisionTranscriberSystemPrompt,
-		MaxTokens: VisionTranscriberMaxTokens,
+		MaxTokens: visionMaxTokens,
 		Tools:     nil,
-		Reasoning: "", // explicitly disables thinking (provider emits thinking:{type:"disabled"})
+		Reasoning: lowAuxiliaryReasoning(reasoning),
 		SessionID: sessionID,
 		Messages: []provider.Message{
 			{

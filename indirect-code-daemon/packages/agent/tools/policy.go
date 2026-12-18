@@ -830,7 +830,9 @@ func ProposePathRule(kind, targetPath, workspace string, isProtected bool) (*Per
 	// inside a specific directory (not filesystem root, not $HOME itself, not raw OS temp root),
 	// scope to parentDir/** so sibling files in that external project work naturally.
 	dir := canon
-	if info, serr := os.Stat(canon); serr != nil || !info.IsDir() {
+	if sp, hasGlob := staticGlobParent(canon); hasGlob && sp != "" {
+		dir = sp
+	} else if info, serr := os.Stat(canon); serr != nil || !info.IsDir() {
 		dir = filepath.Dir(canon)
 	}
 	if IsSensitiveDaemonPath(dir) {
@@ -1682,6 +1684,7 @@ func EvaluateFSCheckWithRoots(
 	resolvedPath = normalizePlatformPath(resolvedPath)
 	workspace = normalizePlatformPath(workspace)
 	brainDir = normalizePlatformPath(brainDir)
+	globTailTraversal := hasGlobTailTraversal(rawPath) || hasGlobTailTraversal(resolvedPath)
 
 	// 0. Extra strictly read-only roots (e.g. <daemonRoot>/mcp/):
 	//    - Symlink escaping out of extraReadOnlyRoots -> VerdictDeny
@@ -1689,7 +1692,7 @@ func EvaluateFSCheckWithRoots(
 	//    - Read under extraReadOnlyRoots -> VerdictAllow unless explicit fs_read Deny/Ask
 	if len(extraReadOnlyRoots) > 0 {
 		inExtraRORaw := isLexicallyUnderRoots(resolvedPath, extraReadOnlyRoots...)
-		inExtraROCanon := isAllowedInRoots(resolvedPath, extraReadOnlyRoots...)
+		inExtraROCanon := !globTailTraversal && isAllowedInRoots(resolvedPath, extraReadOnlyRoots...)
 		if inExtraRORaw && !inExtraROCanon {
 			return PolicyEvaluation{
 				Verdict: VerdictDeny,
@@ -1747,7 +1750,7 @@ func EvaluateFSCheckWithRoots(
 	}
 
 	inExtraScratchLex := len(extraScratchRoots) > 0 && isLexicallyUnderRoots(resolvedPath, extraScratchRoots...)
-	inExtraScratchCanon := len(extraScratchRoots) > 0 && isAllowedInRoots(resolvedPath, extraScratchRoots...)
+	inExtraScratchCanon := !globTailTraversal && len(extraScratchRoots) > 0 && isAllowedInRoots(resolvedPath, extraScratchRoots...)
 	if inExtraScratchLex && !inExtraScratchCanon {
 		return PolicyEvaluation{
 			Verdict: VerdictDeny,
@@ -1759,11 +1762,11 @@ func EvaluateFSCheckWithRoots(
 		}
 	}
 
-	inBrainCanon := brainDir != "" && isAllowedInRoots(resolvedPath, brainDir)
+	inBrainCanon := !globTailTraversal && brainDir != "" && isAllowedInRoots(resolvedPath, brainDir)
 	inBrainLex := brainDir != "" && isLexicallyUnderRoots(resolvedPath, brainDir)
 	inBrain := inBrainCanon || inExtraScratchCanon
 	inBrainExempt := (inBrainCanon && inBrainLex) || (inExtraScratchCanon && inExtraScratchLex)
-	inWorkspace := workspace != "" && isAllowedInRoots(resolvedPath, workspace)
+	inWorkspace := !globTailTraversal && workspace != "" && isAllowedInRoots(resolvedPath, workspace)
 
 	// 0.5. Sensitive daemon paths (<daemonRoot> outside brain/<sid> and mcp/,
 	//      plus /.indirect-code/, mcp_secrets.json, mcp_oauth_tokens.json,

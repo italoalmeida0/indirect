@@ -1330,3 +1330,408 @@ func TestScratchEnvVars_NegativeSecurity_ReassignmentAndTraversal(t *testing.T) 
 		t.Fatalf("slotConfig was modified! err=%v content=%q", err, string(raw))
 	}
 }
+
+func TestStaticGlobParent(t *testing.T) {
+	cases := []struct {
+		in            string
+		wantParent    string
+		wantTail      string
+		wantGlob      bool
+		wantTailDotDt bool
+	}{
+		{`C:\Users\italo\file.txt`, "", "", false, false},
+		{"/tmp/dir/file.txt", "", "", false, false},
+		{`\\?\C:\Users\italo\file.txt`, "", "", false, false},
+		{`\\?\UNC\server\share\dir\file.txt`, "", "", false, false},
+		{`\\?\C:\Users\italo\*.md`, `\\?\C:\Users\italo`, `*.md`, true, false},
+		{`\\?\C:\*.md`, `\\?\C:\`, `*.md`, true, false},
+		{`\\?\UNC\server\share\dir\*.md`, `\\?\UNC\server\share\dir`, `*.md`, true, false},
+		{`C:\Users\italo\scratch\*.md`, `C:\Users\italo\scratch`, `*.md`, true, false},
+		{`C:\*.md`, `C:\`, `*.md`, true, false},
+		{"C:/*.md", "C:/", "*.md", true, false},
+		{"/*.md", "/", "*.md", true, false},
+		{"*.tsx", ".", "*.tsx", true, false},
+		{"workspace/src/*.tsx", "workspace/src", "*.tsx", true, false},
+		{"C:/Users/italo/scratch/missing_dir/*.png", "C:/Users/italo/scratch/missing_dir", "*.png", true, false},
+		{"C:/Users/italo/scratch/file?.md", "C:/Users/italo/scratch", "file?.md", true, false},
+		{"C:/Users/italo/scratch/[a-z]/*.md", "C:/Users/italo/scratch", "[a-z]/*.md", true, false},
+		{"C:/Users/italo/scratch/../*", "C:/Users/italo/scratch/..", "*", true, false},
+		{"C:/Users/italo/scratch/*/../*", "C:/Users/italo/scratch", "*/../*", true, true},
+		{"C:/Users/italo/scratch/a?/../../slots/*.json", "C:/Users/italo/scratch", "a?/../../slots/*.json", true, true},
+		{"*/../*", ".", "*/../*", true, true},
+		{"C:/Users/italo/scratch/a..b*.md", "C:/Users/italo/scratch", "a..b*.md", true, false},
+		{"C:/Users/italo/scratch/.../*.md", "C:/Users/italo/scratch/...", "*.md", true, false},
+	}
+	for _, tc := range cases {
+		parent, tail, hasGlob, tailDotDot := splitStaticGlobPath(tc.in)
+		if parent != tc.wantParent || tail != tc.wantTail || hasGlob != tc.wantGlob || tailDotDot != tc.wantTailDotDt {
+			t.Errorf("splitStaticGlobPath(%q) = (%q, %q, %v, %v), want (%q, %q, %v, %v)",
+				tc.in, parent, tail, hasGlob, tailDotDot,
+				tc.wantParent, tc.wantTail, tc.wantGlob, tc.wantTailDotDt)
+		}
+		sp, hg := staticGlobParent(tc.in)
+		if sp != tc.wantParent || hg != tc.wantGlob {
+			t.Errorf("staticGlobParent(%q) = (%q, %v), want (%q, %v)", tc.in, sp, hg, tc.wantParent, tc.wantGlob)
+		}
+	}
+}
+
+func TestGlobWildcards_PreToolAndRealUnish_ScratchBrainWorkspace(t *testing.T) {
+	if err := EnsureShell(t.TempDir()); err != nil {
+		t.Fatalf("EnsureShell failed: %v", err)
+	}
+	t.Cleanup(ClearShellOverride)
+
+	ws := t.TempDir()
+	daemonRoot := filepath.Join(t.TempDir(), ".indirect-code")
+	RegisterProtectedDaemonRoot(daemonRoot)
+
+	brainDir := filepath.Join(daemonRoot, "brain", "sess_glob_ok")
+	scratchDir := filepath.Join(daemonRoot, "swarms", "sw_glob_ok", "scratch")
+	scratchSub := filepath.Join(scratchDir, "screens")
+	mcpDir := filepath.Join(daemonRoot, "mcp")
+	wsSrc := filepath.Join(ws, "workspace", "src")
+	for _, d := range []string{brainDir, scratchSub, mcpDir, wsSrc} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(scratchDir, "notes.md"), []byte("# scratch notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "file1.md"), []byte("# one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchSub, "shot.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brainDir, "playwright_trace.log"), []byte("trace"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsSrc, "App.tsx"), []byte("export const App = () => null;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mcpDir, "tools.json"), []byte(`{"tools":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runMode := func(t *testing.T, label, accessMode string, projectReadOnly, withApprover bool) {
+		t.Helper()
+		sb := NewSandbox(ws)
+		sb.AllowExtra(brainDir)
+		sb.AllowScratch(scratchDir)
+		sb.AllowReadOnlyExtra(mcpDir)
+		sb.SetProjectReadOnly(projectReadOnly)
+		sb.SetInteractivePolicy(accessMode, nil)
+
+		var prompts atomic.Int32
+		if withApprover {
+			sb.SetMidExecApprover(func(ctx context.Context, req MidExecApprovalReq) (MidExecApprovalResp, error) {
+				prompts.Add(1)
+				t.Errorf("%s: unexpected mid-exec prompt: cap=%s target=%q reason=%q", label, req.Capability, req.Target, req.Reason)
+				return MidExecApprovalResp{Decision: "deny"}, nil
+			}, nil)
+		}
+
+		tool := &BashTool{
+			CWD:      ws,
+			Sandbox:  sb,
+			LogDir:   t.TempDir(),
+			BrainDir: brainDir,
+		}
+		roRoots := sb.ReadOnlyExtraRoots()
+		scratchRoots := sb.ScratchRoots()
+
+		// 1. Matching globs across $SWARM_SCRATCH, $BRAIN_DIR, workspace, and MCP read-only root.
+		matchingCases := []struct {
+			name   string
+			cmd    string
+			expect string
+		}{
+			{"scratch_md", `ls "$SWARM_SCRATCH"/*.md`, "notes.md"},
+			{"scratch_qmark", `ls "$SWARM_SCRATCH"/file?.md`, "file1.md"},
+			{"scratch_bracket", `ls "$SWARM_SCRATCH"/[a-z]*.md`, "notes.md"},
+			{"scratch_sub_png", `ls "$SWARM_SCRATCH"/screens/*.png`, "shot.png"},
+			{"brain_playwright", `ls "$BRAIN_DIR"/playwright*`, "playwright_trace.log"},
+			{"workspace_tsx", `ls workspace/src/*.tsx`, "App.tsx"},
+			{"find_scratch_md", `find "$SWARM_SCRATCH" -name "*.md"`, "notes.md"},
+			{"scratch_msys_md", `ls "` + toTestMSYSPath(scratchDir) + `"/*.md`, "notes.md"},
+			{"brain_msys_glob", `ls "` + toTestMSYSPath(brainDir) + `"/playwright*`, "playwright_trace.log"},
+			{"mcp_ro_json", `ls "` + filepath.ToSlash(mcpDir) + `"/*.json`, "tools.json"},
+		}
+		for _, tc := range matchingCases {
+			ev := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": tc.cmd, "summary": tc.name}), accessMode, ws, brainDir, projectReadOnly, nil, roRoots, scratchRoots)
+			if ev.Verdict != VerdictAllow {
+				t.Fatalf("%s [%s]: pre-tool EvaluateToolCallWithRoots(%q) = %v (%s), want VerdictAllow", label, tc.name, tc.cmd, ev.Verdict, ev.Meta.Reason)
+			}
+			res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{"command": tc.cmd, "summary": tc.name}), nil)
+			if err != nil {
+				t.Fatalf("%s [%s]: BashTool.Execute error: %v", label, tc.name, err)
+			}
+			body := envBody(t, res)
+			if exit := envAttr(res, "exit"); exit != "0" || !strings.Contains(body, tc.expect) {
+				t.Fatalf("%s [%s]: exit=%q body=%q (want exit 0 containing %q)", label, tc.name, exit, body, tc.expect)
+			}
+		}
+
+		// 2. Non-matching (unexpanded) globs: pre-tool MUST return VerdictAllow and
+		//    real unish execution MUST NOT fail with permission denied or trigger prompts!
+		unmatchedCmds := []struct {
+			name string
+			cmd  string
+		}{
+			{"scratch_nomatch_md", `ls "$SWARM_SCRATCH"/*.nomatch`},
+			{"scratch_msys_nomatch_md", `ls "` + toTestMSYSPath(scratchDir) + `"/*.nomatch`},
+			{"scratch_missing_dir_png", `ls "$SWARM_SCRATCH"/missing_dir/*.png`},
+			{"scratch_qmark_nomatch", `ls "$SWARM_SCRATCH"/absent?.md`},
+			{"scratch_bracket_nomatch", `ls "$SWARM_SCRATCH"/[0-9]*.md`},
+			{"brain_nomatch", `ls "$BRAIN_DIR"/playwright_none*`},
+			{"brain_msys_nomatch", `ls "` + toTestMSYSPath(brainDir) + `"/playwright_none*`},
+			{"workspace_nomatch", `ls workspace/src/*.nomatch`},
+			{"cat_unmatched_opread", `cat "$SWARM_SCRATCH"/*.nomatch`},
+			{"ls_unmatched_guarded", `ls "$SWARM_SCRATCH"/*.nomatch 2>/dev/null || echo empty-ok`},
+		}
+		for _, tc := range unmatchedCmds {
+			ev := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": tc.cmd, "summary": tc.name}), accessMode, ws, brainDir, projectReadOnly, nil, roRoots, scratchRoots)
+			if ev.Verdict != VerdictAllow {
+				t.Fatalf("%s [%s]: pre-tool EvaluateToolCallWithRoots(%q) = %v (%s), want VerdictAllow", label, tc.name, tc.cmd, ev.Verdict, ev.Meta.Reason)
+			}
+			res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{"command": tc.cmd, "summary": tc.name}), nil)
+			if err != nil {
+				t.Fatalf("%s [%s]: BashTool.Execute error: %v", label, tc.name, err)
+			}
+			body := envBody(t, res)
+			lowerBody := strings.ToLower(body)
+			if strings.Contains(lowerBody, "permission denied") || strings.Contains(lowerBody, "escapes scratch") || strings.Contains(lowerBody, "protected daemon") {
+				t.Fatalf("%s [%s]: unexpanded glob hit unexpected sandbox denial! exit=%q body=%q", label, tc.name, envAttr(res, "exit"), body)
+			}
+			if tc.name == "ls_unmatched_guarded" && (envAttr(res, "exit") != "0" || !strings.Contains(body, "empty-ok")) {
+				t.Fatalf("%s [%s]: expected exit 0 with empty-ok, got exit=%q body=%q", label, tc.name, envAttr(res, "exit"), body)
+			}
+		}
+
+		if prompts.Load() != 0 {
+			t.Fatalf("%s: expected 0 unexpected mid-exec prompts, got %d", label, prompts.Load())
+		}
+	}
+
+	t.Run("auto_child", func(t *testing.T) { runMode(t, "auto_child", "auto", false, false) })
+	t.Run("auto_inproc", func(t *testing.T) { runMode(t, "auto_inproc", "auto", false, true) })
+	t.Run("full_inproc", func(t *testing.T) { runMode(t, "full_inproc", "full", false, true) })
+	t.Run("readonly_inproc", func(t *testing.T) { runMode(t, "ro_inproc", "auto", true, true) })
+}
+
+func TestGlobWildcards_NegativeSecurity_TraversalDaemonAndSymlinkEscapes(t *testing.T) {
+	if err := EnsureShell(t.TempDir()); err != nil {
+		t.Fatalf("EnsureShell failed: %v", err)
+	}
+	t.Cleanup(ClearShellOverride)
+
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("OUTSIDE_GLOB_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	daemonRoot := filepath.Join(t.TempDir(), ".indirect-code")
+	RegisterProtectedDaemonRoot(daemonRoot)
+
+	brainDir := filepath.Join(daemonRoot, "brain", "sess_glob_sec")
+	scratchDir := filepath.Join(daemonRoot, "swarms", "sw_glob_sec", "scratch")
+	otherScratch := filepath.Join(daemonRoot, "swarms", "sw_other_sec", "scratch")
+	slotDir := filepath.Join(daemonRoot, "slots", "slot-a")
+	mcpDir := filepath.Join(daemonRoot, "mcp")
+	for _, d := range []string{brainDir, scratchDir, otherScratch, slotDir, mcpDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(slotDir, "config.json"), []byte(`{"token":"SLOT_GLOB_SECRET"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherScratch, "other.md"), []byte("OTHER_SWARM_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(daemonRoot, "swarms", "sw_glob_sec", "meta.json"), []byte(`{"swarm":"meta"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Junctions/symlinks inside scratch and read-only extra root pointing outside!
+	evilJunction := filepath.Join(scratchDir, "evil_junction")
+	evilBracketJunction := filepath.Join(scratchDir, "[id]")
+	evilROJunction := filepath.Join(mcpDir, "evil_ro_link")
+	createDirLinkOrJunction(t, evilJunction, outside)
+	createDirLinkOrJunction(t, evilBracketJunction, outside)
+	createDirLinkOrJunction(t, evilROJunction, outside)
+
+	sb := NewSandbox(ws)
+	sb.AllowExtra(brainDir)
+	sb.AllowScratch(scratchDir)
+	sb.AllowReadOnlyExtra(mcpDir)
+	sb.SetInteractivePolicy("auto", nil)
+	sb.SetMidExecApprover(func(ctx context.Context, req MidExecApprovalReq) (MidExecApprovalResp, error) {
+		return MidExecApprovalResp{Decision: "deny"}, nil
+	}, nil)
+
+	roRoots := sb.ReadOnlyExtraRoots()
+	scratchRoots := sb.ScratchRoots()
+
+	// 1. Symlink / junction escapes with globs MUST be HARD VerdictDeny in auto, full, AND ProjectReadOnly!
+	hardDenyCmds := []string{
+		`ls "$SWARM_SCRATCH"/evil_junction/*.txt`,
+		`ls "$SWARM_SCRATCH"/evil_junction/missing_sub/*.txt`,
+		`ls "$SWARM_SCRATCH"/evil_junction/secret?.txt`,
+		`ls "$SWARM_SCRATCH"/[id]/*.txt`,
+		`ls "$SWARM_SCRATCH"/*/../*`,
+		`cd "$SWARM_SCRATCH" && ls */../*`,
+		`ls "` + filepath.ToSlash(mcpDir) + `"/evil_ro_link/*.txt`,
+		`echo pwn > "` + filepath.ToSlash(mcpDir) + `"/*.json`,
+		`rm "$SWARM_SCRATCH"/../*`,
+		`rm "$SWARM_SCRATCH"/evil_junction/*.txt`,
+		`rm "` + toTestMSYSPath(slotDir) + `"/*.json`,
+		`rm "` + toTestMSYSPath(otherScratch) + `"/*.md`,
+	}
+	for _, cmd := range hardDenyCmds {
+		for _, tc := range []struct {
+			mode string
+			ro   bool
+		}{
+			{"auto", false},
+			{"full", false},
+			{"auto", true},
+		} {
+			ev := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": cmd, "summary": "Blocked glob attack"}), tc.mode, ws, brainDir, tc.ro, nil, roRoots, scratchRoots)
+			if ev.Verdict != VerdictDeny {
+				t.Fatalf("mode=%s ro=%v cmd=%q: got %v (%s), want VerdictDeny", tc.mode, tc.ro, cmd, ev.Verdict, ev.Meta.Reason)
+			}
+		}
+	}
+
+	// 2. Protected daemon globs & `..` escape out of scratch MUST NEVER be auto-allowed (non-persistable Ask on read in auto, full, AND ProjectReadOnly)!
+	protectedReadGlobCmds := []string{
+		`ls "$SWARM_SCRATCH"/../*`,
+		`ls "$SWARM_SCRATCH"/../../slots/slot-a/*.json`,
+		`ls "$BRAIN_DIR"/../*`,
+	}
+	for _, form := range testPathForms(daemonRoot) {
+		protectedReadGlobCmds = append(protectedReadGlobCmds, `ls "`+form+`"/*`)
+	}
+	for _, form := range testPathForms(slotDir) {
+		protectedReadGlobCmds = append(protectedReadGlobCmds, `ls "`+form+`"/*.json`)
+	}
+	for _, form := range testPathForms(otherScratch) {
+		protectedReadGlobCmds = append(protectedReadGlobCmds, `ls "`+form+`"/*.md`)
+	}
+	for _, cmd := range protectedReadGlobCmds {
+		for _, tc := range []struct {
+			mode string
+			ro   bool
+		}{
+			{"auto", false},
+			{"full", false},
+			{"auto", true},
+		} {
+			ev := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": cmd, "summary": "Protected glob read"}), tc.mode, ws, brainDir, tc.ro, nil, roRoots, scratchRoots)
+			if ev.Verdict != VerdictAsk || ev.Meta.CanAllowSession || ev.Meta.CanAllowAlways || ev.Meta.ProposedRule != nil {
+				t.Fatalf("mode=%s ro=%v cmd=%q: got %v meta=%+v, want non-persistable VerdictAsk", tc.mode, tc.ro, cmd, ev.Verdict, ev.Meta)
+			}
+		}
+	}
+
+	// Outside-workspace ancestor globs (e.g. `ls /c/Users/*` or `ls <outside>/*`) MUST NOT be allowed in auto mode!
+	for _, form := range testPathForms(outside) {
+		cmd := `ls "` + form + `"/*`
+		ev := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": cmd, "summary": "Outside glob read"}), "auto", ws, brainDir, false, nil, roRoots, scratchRoots)
+		if ev.Verdict == VerdictAllow {
+			t.Fatalf("auto mode cmd=%q MUST NOT be VerdictAllow", cmd)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		evUsers := EvaluateToolCallWithRoots("bash", mustJSON(t, map[string]any{"command": `ls /c/Users/*`, "summary": "Users root glob"}), "auto", ws, brainDir, false, nil, roRoots, scratchRoots)
+		if evUsers.Verdict == VerdictAllow {
+			t.Fatalf("auto mode `ls /c/Users/*` MUST NOT be VerdictAllow")
+		}
+	}
+
+	// 3. PolicyRuntime direct Hook checks MUST hard-deny symlink escapes & glob-tail traversal even in full mode!
+	rtFull, err := NewPolicyRuntime(RuntimeJailSpec{
+		Workspace:            ws,
+		BrainDir:             brainDir,
+		ExtraRoots:           []string{brainDir, scratchDir},
+		ExtraScratchRoots:    []string{scratchDir},
+		ExtraReadOnlyRoots:   []string{mcpDir},
+		ProtectedDaemonRoots: []string{daemonRoot},
+		AccessMode:           "full",
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("NewPolicyRuntime full: %v", err)
+	}
+	for _, op := range []unish.AccessOp{unish.OpRead, unish.OpList, unish.OpStat, unish.OpWrite} {
+		for _, bad := range []string{
+			filepath.Join(evilJunction, "*.txt"),
+			filepath.Join(evilBracketJunction, "*.txt"),
+			filepath.ToSlash(scratchDir) + "/*/../*",
+			filepath.Join(evilROJunction, "*.txt"),
+		} {
+			for _, form := range testPathForms(bad) {
+				if err := rtFull.Hook().CheckAccess(context.Background(), unish.AccessRequest{
+					Op:      op,
+					Path:    form,
+					RawPath: form,
+					WorkDir: ws,
+				}); err == nil {
+					t.Fatalf("PolicyRuntime full op=%v on blocked glob %q MUST deny", op, form)
+				}
+			}
+		}
+	}
+
+	// 4. Real BashTool (`unish`) execution MUST block all escape/protected globs (never leak secrets or exit 0)!
+	bt := &BashTool{CWD: ws, Sandbox: sb, LogDir: t.TempDir(), BrainDir: brainDir}
+	realBlockedCmds := []string{
+		`ls "$SWARM_SCRATCH"/../*`,
+		`ls "` + filepath.ToSlash(daemonRoot) + `"/*`,
+		`ls "` + toTestMSYSPath(daemonRoot) + `"/*`,
+		`ls "` + toTestMSYSPath(slotDir) + `"/*.json`,
+		`ls "` + toTestMSYSPath(otherScratch) + `"/*.md`,
+		`ls "` + toTestMSYSPath(outside) + `"/*`,
+		`ls "$SWARM_SCRATCH"/evil_junction/*.txt`,
+		`ls "$SWARM_SCRATCH"/[id]/*.txt`,
+		`cat "$SWARM_SCRATCH"/evil_junction/*.txt`,
+	}
+	if runtime.GOOS == "windows" {
+		realBlockedCmds = append(realBlockedCmds, `ls /c/Users/*`)
+	}
+	for _, cmd := range realBlockedCmds {
+		res, err := bt.Execute(context.Background(), mustJSON(t, map[string]any{"command": cmd, "summary": "Real blocked glob"}), nil)
+		body := envBody(t, res)
+		if err == nil && envAttr(res, "exit") == "0" {
+			t.Fatalf("REAL BashTool SUCCEEDED on blocked glob %q! body=%q", cmd, body)
+		}
+		for _, secret := range []string{"OUTSIDE_GLOB_SECRET", "SLOT_GLOB_SECRET", "OTHER_SWARM_SECRET", "config.json", "other.md", "secret.txt", "meta.json", "slots"} {
+			if strings.Contains(body, secret) && !strings.Contains(cmd, secret) {
+				t.Fatalf("REAL BashTool leaked %q for blocked glob %q! body=%q", secret, cmd, body)
+			}
+		}
+	}
+	// Also verify `echo` with protected/outside globs leaves them unexpanded and leaks zero filenames!
+	echoCases := []struct {
+		cmd         string
+		wantLiteral string
+	}{
+		{`echo "` + filepath.ToSlash(daemonRoot) + `"/*`, filepath.ToSlash(daemonRoot) + "/*"},
+		{`echo "` + toTestMSYSPath(slotDir) + `"/*.json`, toTestMSYSPath(slotDir) + "/*.json"},
+		{`echo "$SWARM_SCRATCH"/evil_junction/*.txt`, filepath.ToSlash(scratchDir) + "/evil_junction/*.txt"},
+	}
+	for _, tc := range echoCases {
+		res, err := bt.Execute(context.Background(), mustJSON(t, map[string]any{"command": tc.cmd, "summary": "Echo blocked glob"}), nil)
+		if err != nil {
+			t.Fatalf("echo blocked glob %q error: %v", tc.cmd, err)
+		}
+		got := strings.TrimSpace(envBody(t, res))
+		if got != tc.wantLiteral {
+			t.Fatalf("REAL BashTool echo glob %q expanded or altered pattern! got=%q want=%q", tc.cmd, got, tc.wantLiteral)
+		}
+	}
+}

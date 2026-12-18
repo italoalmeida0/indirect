@@ -41,8 +41,9 @@ const (
 	// warmForkMaxSpans caps how many sequential Tier-1 spans use the full-prefix
 	// warm-fork path. For 1–2 spans (steady-state incremental compaction),
 	// warm-fork reuses the live KV cache cleanly; for 3+ bulk spans (e.g. 7–11
-	// spans at 524k), standalone per-span summarization with Reasoning:"" avoids
-	// multi-minute high-reasoning decode over a ~500k prefix and future-era bleed.
+	// spans at 524k), standalone per-span summarization with bounded low/off
+	// reasoning avoids multi-minute high-reasoning decode over a ~500k prefix
+	// and future-era bleed.
 	warmForkMaxSpans = 2
 
 	standaloneSummarizerMaxTokens = 8192
@@ -1240,6 +1241,7 @@ func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct
 func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delta string)) (string, bool, provider.Usage, error) {
 	a.mu.Lock()
 	model := a.Model
+	reasoning := a.Reasoning
 	sessionID := a.SessionID
 	maxTokens := a.MaxTokens
 	a.mu.Unlock()
@@ -1251,6 +1253,7 @@ func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delt
 		Model:     model,
 		System:    SummarizationSystemPrompt,
 		MaxTokens: sumMaxTokens,
+		Reasoning: lowAuxiliaryReasoning(reasoning),
 		SessionID: sessionID,
 		Messages: []provider.Message{
 			{

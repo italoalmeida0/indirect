@@ -2784,7 +2784,10 @@ func isStandardSystemBinaryPath(p string) bool {
 	return false
 }
 
-func isAllowedReadOnlyWriteTarget(resolved, brainDir string, extraScratchRoots []string) bool {
+func isAllowedReadOnlyWriteTarget(raw, resolved, brainDir string, extraScratchRoots []string) bool {
+	if hasGlobTailTraversal(raw) || hasGlobTailTraversal(resolved) {
+		return false
+	}
 	if len(extraScratchRoots) > 0 {
 		inLex := isLexicallyUnderRoots(resolved, extraScratchRoots...)
 		inCanon := isAllowedInRoots(resolved, extraScratchRoots...)
@@ -2808,16 +2811,17 @@ func checkReadOnlyArgvViolation(bin string, argv []string, dyn []bool, cwd, work
 		}
 		for _, p := range paths {
 			resolved := resolvePath(cwd, expandHomePrefix(p))
-			if !isAllowedReadOnlyWriteTarget(resolved, brainDir, extraScratchRoots) {
+			if !isAllowedReadOnlyWriteTarget(p, resolved, brainDir, extraScratchRoots) {
 				return fmt.Sprintf("Read-only mode: %s cannot modify workspace path %q", bin, p)
 			}
 		}
 	case "cp":
 		paths := nonFlagArgs(argv[1:])
 		if len(paths) >= 2 {
-			dst := resolvePath(cwd, expandHomePrefix(paths[len(paths)-1]))
-			if !isAllowedReadOnlyWriteTarget(dst, brainDir, extraScratchRoots) {
-				return fmt.Sprintf("Read-only mode: cp cannot write to workspace path %q", paths[len(paths)-1])
+			rawDst := paths[len(paths)-1]
+			dst := resolvePath(cwd, expandHomePrefix(rawDst))
+			if !isAllowedReadOnlyWriteTarget(rawDst, dst, brainDir, extraScratchRoots) {
+				return fmt.Sprintf("Read-only mode: cp cannot write to workspace path %q", rawDst)
 			}
 		}
 	case "tee":
@@ -2826,7 +2830,7 @@ func checkReadOnlyArgvViolation(bin string, argv []string, dyn []bool, cwd, work
 				continue
 			}
 			resolved := resolvePath(cwd, expandHomePrefix(p))
-			if !isAllowedReadOnlyWriteTarget(resolved, brainDir, extraScratchRoots) {
+			if !isAllowedReadOnlyWriteTarget(p, resolved, brainDir, extraScratchRoots) {
 				return fmt.Sprintf("Read-only mode: tee cannot write to workspace path %q", p)
 			}
 		}
@@ -2888,6 +2892,7 @@ func checkReadOnlyArgvViolation(bin string, argv []string, dyn []bool, cwd, work
 }
 
 func checkReadOnlyUnzipViolation(args []string, cwd, brainDir string, extraScratchRoots []string) string {
+	rawTargetDir := "."
 	targetDir := resolvePath(cwd, ".")
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -2898,16 +2903,18 @@ func checkReadOnlyUnzipViolation(args []string, cwd, brainDir string, extraScrat
 			return ""
 		}
 		if a == "-d" && i+1 < len(args) {
-			targetDir = resolvePath(cwd, expandHomePrefix(args[i+1]))
+			rawTargetDir = args[i+1]
+			targetDir = resolvePath(cwd, expandHomePrefix(rawTargetDir))
 			i++
 			continue
 		}
 		if strings.HasPrefix(a, "-d") && len(a) > 2 {
-			targetDir = resolvePath(cwd, expandHomePrefix(a[2:]))
+			rawTargetDir = a[2:]
+			targetDir = resolvePath(cwd, expandHomePrefix(rawTargetDir))
 			continue
 		}
 	}
-	if !isAllowedReadOnlyWriteTarget(targetDir, brainDir, extraScratchRoots) {
+	if !isAllowedReadOnlyWriteTarget(rawTargetDir, targetDir, brainDir, extraScratchRoots) {
 		return fmt.Sprintf("Read-only mode: unzip cannot extract into workspace %q", targetDir)
 	}
 	return ""
@@ -2920,6 +2927,7 @@ func checkReadOnlyTarViolation(args []string, cwd, brainDir string, extraScratch
 	isModify := false
 	toStdout := false
 	archiveFile := ""
+	rawTargetDir := ""
 	targetDir := cwd
 
 	for i := 0; i < len(args); i++ {
@@ -2944,10 +2952,12 @@ func checkReadOnlyTarViolation(args []string, cwd, brainDir string, extraScratch
 		case strings.HasPrefix(a, "--file="):
 			archiveFile = strings.TrimPrefix(a, "--file=")
 		case a == "--directory" && i+1 < len(args):
-			targetDir = resolvePath(cwd, expandHomePrefix(args[i+1]))
+			rawTargetDir = args[i+1]
+			targetDir = resolvePath(cwd, expandHomePrefix(rawTargetDir))
 			i++
 		case strings.HasPrefix(a, "--directory="):
-			targetDir = resolvePath(cwd, expandHomePrefix(strings.TrimPrefix(a, "--directory=")))
+			rawTargetDir = strings.TrimPrefix(a, "--directory=")
+			targetDir = resolvePath(cwd, expandHomePrefix(rawTargetDir))
 		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1:
 			flags := a[1:]
 			for j := 0; j < len(flags); j++ {
@@ -2979,6 +2989,7 @@ func checkReadOnlyTarViolation(args []string, cwd, brainDir string, extraScratch
 						d = args[i]
 					}
 					if d != "" {
+						rawTargetDir = d
 						targetDir = resolvePath(cwd, expandHomePrefix(d))
 					}
 					j = len(flags)
@@ -3019,7 +3030,7 @@ func checkReadOnlyTarViolation(args []string, cwd, brainDir string, extraScratch
 			return "Read-only mode: tar archive modification is not allowed"
 		}
 		resolved := resolvePath(cwd, expandHomePrefix(archiveFile))
-		if !isAllowedReadOnlyWriteTarget(resolved, brainDir, extraScratchRoots) {
+		if !isAllowedReadOnlyWriteTarget(archiveFile, resolved, brainDir, extraScratchRoots) {
 			return fmt.Sprintf("Read-only mode: tar cannot write archive %q in workspace", archiveFile)
 		}
 		return ""
@@ -3028,7 +3039,7 @@ func checkReadOnlyTarViolation(args []string, cwd, brainDir string, extraScratch
 		if toStdout {
 			return ""
 		}
-		if !isAllowedReadOnlyWriteTarget(targetDir, brainDir, extraScratchRoots) {
+		if !isAllowedReadOnlyWriteTarget(rawTargetDir, targetDir, brainDir, extraScratchRoots) {
 			return fmt.Sprintf("Read-only mode: tar cannot extract into workspace %q", targetDir)
 		}
 	}
