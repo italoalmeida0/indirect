@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/image/bmp"
 
@@ -552,5 +553,201 @@ func TestGetAttachmentRequestIDEchoAndGetSessionImageRelay(t *testing.T) {
 	talkPrompt := sessionSystemPrompt(DaemonConfig{}, ws, SessionOptions{Mode: "talk", Access: "auto"})
 	if strings.Contains(talkPrompt, "BRAIN_DIR") || strings.Contains(talkPrompt, "![short caption]") {
 		t.Fatalf("talk system prompt must not include local image/BRAIN_DIR hint:\n%s", talkPrompt)
+	}
+}
+
+func TestSessionImageAndAttachmentOffLaneDispatch(t *testing.T) {
+	root := t.TempDir()
+	slotDir := filepath.Join(root, "slots", "slot-a")
+	ws := t.TempDir()
+	if err := os.MkdirAll(slotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionID := "sess_offlane_media"
+	st := newDiskStore(slotDir)
+	brainDir := st.ensureBrainDir(sessionID)
+	wsPNG := makeSolidTestPNG(t, 40, 30, color.RGBA{R: 50, G: 120, B: 230, A: 255})
+	if err := os.WriteFile(filepath.Join(ws, "chart.png"), wsPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	attPath := filepath.Join(brainDir, "att-offlane.png")
+	if err := os.WriteFile(attPath, wsPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := &SessionRecord{
+		ID:        sessionID,
+		Title:     "Off-lane Media Test",
+		CWD:       ws,
+		Model:     "test-model",
+		Status:    "idle",
+		Options:   SessionOptions{Mode: "agentic", Access: "auto"},
+		CreatedAt: 1,
+		UpdatedAt: 1,
+		Attachments: []AttachmentRef{
+			{ID: "att-offlane", Name: "att-offlane.png", Mime: "image/png", Size: int64(len(wsPNG)), Path: attPath},
+		},
+	}
+	if err := st.saveSessionSync(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgCell := &configCell{}
+	cfgCell.store(&DaemonConfig{HostID: "test-host"})
+	wsAct := newWSActor()
+	srv := newWSServer(slotDir, cfgCell, nil, nil, nil, nil, wsAct)
+	defer srv.waitForLanes()
+
+	dispatchJSON := func(m map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.dispatch(raw)
+	}
+	readEvent := func(timeout time.Duration) map[string]any {
+		t.Helper()
+		select {
+		case rawEv := <-wsAct.outbound:
+			ev, ok := rawEv.(map[string]any)
+			if !ok {
+				t.Fatalf("unexpected event type %T", rawEv)
+			}
+			return ev
+		case <-time.After(timeout):
+			t.Fatalf("timed out waiting for outbound event")
+			return nil
+		}
+	}
+
+	// 1. Block the session's serialized pushSessionLane completely!
+	laneEntered := make(chan struct{})
+	laneRelease := make(chan struct{})
+	defer close(laneRelease)
+	lane := &dispatchLane{}
+	srv.lanesMu.Lock()
+	srv.lanes[sessionID] = lane
+	srv.lanesMu.Unlock()
+	lane.pushFn(func() {
+		close(laneEntered)
+		<-laneRelease
+	}, func() {
+		t.Error("unexpected busy on fresh session lane")
+	})
+	<-laneEntered
+
+	// While pushSessionLane(sessionID) is blocked, BOTH get_session_image and
+	// get_attachment MUST resolve immediately off-lane!
+	dispatchJSON(map[string]any{
+		"type":      "get_session_image",
+		"requestId": "off-img-1",
+		"sessionId": sessionID,
+		"path":      "chart.png",
+	})
+	dispatchJSON(map[string]any{
+		"type":         "get_attachment",
+		"requestId":    "off-att-1",
+		"sessionId":    sessionID,
+		"attachmentId": "att-offlane",
+	})
+
+	got := map[string]map[string]any{}
+	for i := 0; i < 2; i++ {
+		ev := readEvent(3 * time.Second)
+		rid, _ := ev["requestId"].(string)
+		got[rid] = ev
+	}
+	if ev := got["off-img-1"]; ev == nil || ev["type"] != "session_image_data" || ev["error"] != nil || ev["width"] != 40 {
+		t.Fatalf("off-lane get_session_image failed while session lane blocked: %+v", ev)
+	}
+	if ev := got["off-att-1"]; ev == nil || ev["type"] != "attachment_data" || ev["error"] != nil {
+		t.Fatalf("off-lane get_attachment failed while session lane blocked: %+v", ev)
+	}
+
+	// 2. Burst of 8 concurrent requests (> 4 worker sem) must queue & ALL succeed
+	// without spurious "Host busy" errors.
+	const burstN = 8
+	for i := 0; i < burstN; i++ {
+		if i%2 == 0 {
+			dispatchJSON(map[string]any{
+				"type":      "get_session_image",
+				"requestId": fmt.Sprintf("burst-%d", i),
+				"sessionId": sessionID,
+				"path":      "chart.png",
+			})
+		} else {
+			dispatchJSON(map[string]any{
+				"type":         "get_attachment",
+				"requestId":    fmt.Sprintf("burst-%d", i),
+				"sessionId":    sessionID,
+				"attachmentId": "att-offlane",
+			})
+		}
+	}
+	for i := 0; i < burstN; i++ {
+		ev := readEvent(5 * time.Second)
+		if ev["error"] != nil {
+			t.Fatalf("burst media request unexpectedly failed: %+v", ev)
+		}
+	}
+
+	// 3. Saturate mediaSem and exceed tuneDispatchQueue -> immediate "Host busy"
+	// with bounded goroutines, then release and verify all admitted succeed!
+	sem := srv.mediaSem()
+	held := cap(sem)
+	for i := 0; i < held; i++ {
+		sem <- struct{}{}
+	}
+	released := false
+	defer func() {
+		if !released {
+			for i := 0; i < held; i++ {
+				<-sem
+			}
+		}
+	}()
+	baseG := runtime.NumGoroutine()
+	const overflow = 4
+	total := tuneDispatchQueue + overflow
+	for i := 0; i < total; i++ {
+		if i%2 == 0 {
+			dispatchJSON(map[string]any{
+				"type":      "get_session_image",
+				"requestId": fmt.Sprintf("ovf-%d", i),
+				"sessionId": sessionID,
+				"path":      "chart.png",
+			})
+		} else {
+			dispatchJSON(map[string]any{
+				"type":         "get_attachment",
+				"requestId":    fmt.Sprintf("ovf-%d", i),
+				"sessionId":    sessionID,
+				"attachmentId": "att-offlane",
+			})
+		}
+	}
+	for i := tuneDispatchQueue; i < total; i++ {
+		ev := readEvent(3 * time.Second)
+		if ev["error"] != "Host busy" {
+			t.Fatalf("expected Host busy on overflow, got %+v", ev)
+		}
+	}
+	if srv.mediaBusy.Load() != overflow {
+		t.Fatalf("mediaBusy = %d, want %d", srv.mediaBusy.Load(), overflow)
+	}
+	if gDelta := runtime.NumGoroutine() - baseG; gDelta > 16 {
+		t.Fatalf("unbounded goroutine growth during media burst: delta=%d", gDelta)
+	}
+
+	released = true
+	for i := 0; i < held; i++ {
+		<-sem
+	}
+	for i := 0; i < tuneDispatchQueue; i++ {
+		ev := readEvent(5 * time.Second)
+		if ev["error"] != nil {
+			t.Fatalf("admitted media request failed after sem release: %+v", ev)
+		}
 	}
 }

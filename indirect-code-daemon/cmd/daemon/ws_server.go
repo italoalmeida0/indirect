@@ -57,8 +57,9 @@ type wsServer struct {
 	mcpOpSem chan struct{}
 	// swarmShotSem bounds concurrent off-lane get_swarm_screenshot reads.
 	swarmShotSem chan struct{}
-	// sessionImgSem bounds concurrent get_session_image reads.
+	// sessionImgSem bounds concurrent off-lane get_session_image and get_attachment reads.
 	sessionImgSem chan struct{}
+	mediaSemOnce  sync.Once
 	// resyncFlush single-flights the V2-002 gap-recovery flusher.
 	resyncFlush atomic.Bool
 	// lanes dispatch per-session command lanes + the host lane (V2-006).
@@ -85,6 +86,11 @@ type wsServer struct {
 	blobQueue       []blobReq
 	blobDispatching bool
 	blobBusy        atomic.Uint64
+
+	mediaMu          sync.Mutex
+	mediaQueue       []func()
+	mediaDispatching bool
+	mediaBusy        atomic.Uint64
 }
 
 type blobReq struct {
@@ -133,6 +139,15 @@ func (s *wsServer) sem() chan struct{} {
 		}
 	})
 	return s.searchSem
+}
+
+func (s *wsServer) mediaSem() chan struct{} {
+	s.mediaSemOnce.Do(func() {
+		if s.sessionImgSem == nil {
+			s.sessionImgSem = make(chan struct{}, 4)
+		}
+	})
+	return s.sessionImgSem
 }
 
 func (s *wsServer) deleteLane(sid string) {
@@ -576,6 +591,55 @@ func (s *wsServer) dispatch(raw []byte) {
 		if start {
 			go s.drainBlobQueue()
 		}
+		return
+	}
+	// Off-sessionLane read-only image & attachment hydration: reads session
+	// metadata (actor copy / disk fallback) and local/attachment files without
+	// blocking behind pushSessionLane, bounded at tuneDispatchQueue queued
+	// requests and 4 concurrent workers (Actor Invariant #3).
+	if base.Type == "get_session_image" {
+		var req struct {
+			RequestID string `json:"requestId"`
+			SessionID string `json:"sessionId"`
+			Path      string `json:"path"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		s.enqueueMediaRead(func() {
+			s.onGetSessionImage(req.RequestID, req.SessionID, req.Path)
+		}, func() {
+			s.emit(map[string]any{
+				"type":      "session_image_data",
+				"hostId":    s.host(),
+				"requestId": req.RequestID,
+				"sessionId": req.SessionID,
+				"path":      req.Path,
+				"error":     "Host busy",
+			})
+		})
+		return
+	}
+	if base.Type == "get_attachment" {
+		var req struct {
+			RequestID    string `json:"requestId"`
+			SessionID    string `json:"sessionId"`
+			AttachmentID string `json:"attachmentId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		s.enqueueMediaRead(func() {
+			s.onGetAttachment(req.RequestID, req.SessionID, req.AttachmentID)
+		}, func() {
+			ev := map[string]any{
+				"type":         "attachment_data",
+				"hostId":       s.host(),
+				"sessionId":    req.SessionID,
+				"attachmentId": req.AttachmentID,
+				"error":        "Host busy",
+			}
+			if req.RequestID != "" {
+				ev["requestId"] = req.RequestID
+			}
+			s.emit(ev)
+		})
 		return
 	}
 	// A draft configure_session has no session actor. It still updates the
@@ -2322,6 +2386,10 @@ func (s *wsServer) onGetAttachment(requestID, sessionID, attachmentID string) {
 		}
 		s.emit(ev)
 	}
+	if s.dataDir != "" && sessionID != "" && (sessionPurged(s.dataDir, sessionID) || (s.sessions != nil && s.sessions.isDeleted(sessionID))) {
+		emitErr("session was deleted")
+		return
+	}
 	rec := s.readRecord(sessionID)
 	if rec == nil {
 		emitErr("session not found")
@@ -2518,6 +2586,63 @@ func (s *wsServer) onSearchWithContext(ctx context.Context, query string, limit 
 		results = append(results, item)
 	}
 	emitResults(results)
+}
+
+func (s *wsServer) enqueueMediaRead(fn func(), onBusy func()) {
+	s.mediaMu.Lock()
+	if len(s.mediaQueue) >= tuneDispatchQueue {
+		s.mediaMu.Unlock()
+		s.mediaBusy.Add(1)
+		if onBusy != nil {
+			onBusy()
+		}
+		return
+	}
+	s.mediaQueue = append(s.mediaQueue, fn)
+	start := !s.mediaDispatching
+	if start {
+		s.mediaDispatching = true
+		s.bgWg.Add(1)
+	}
+	s.mediaMu.Unlock()
+	if start {
+		go s.drainMediaQueue()
+	}
+}
+
+func (s *wsServer) drainMediaQueue() {
+	defer s.bgWg.Done()
+	sem := s.mediaSem()
+	for {
+		sem <- struct{}{}
+		s.mediaMu.Lock()
+		if len(s.mediaQueue) == 0 {
+			s.mediaDispatching = false
+			s.mediaMu.Unlock()
+			<-sem
+			return
+		}
+		fn := s.mediaQueue[0]
+		s.mediaQueue[0] = nil
+		s.mediaQueue = s.mediaQueue[1:]
+		empty := len(s.mediaQueue) == 0
+		if empty {
+			s.mediaQueue = nil
+			s.mediaDispatching = false
+		}
+		s.bgWg.Add(1)
+		s.mediaMu.Unlock()
+
+		go func(run func()) {
+			defer s.bgWg.Done()
+			defer func() { <-sem }()
+			run()
+		}(fn)
+
+		if empty {
+			return
+		}
+	}
 }
 
 func (s *wsServer) drainBlobQueue() {

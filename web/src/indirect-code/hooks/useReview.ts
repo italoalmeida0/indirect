@@ -1,5 +1,5 @@
 import type { DaemonCommand } from "../daemon-protocol";
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { PreviewFile } from "../types";
 import type { AttachmentDataEvent } from "../daemon-protocol";
 import type { StoredAttachment } from "../viewTypes";
@@ -266,40 +266,42 @@ export function createReview(opts: {
   }
 
   function ensureStoredAttachment(sessionId: string, attachmentId: string, forceRetry = false) {
-    if (!sessionId || !attachmentId) return;
-    const key = `${sessionId}:${attachmentId}`;
-    if (!forceRetry && previewCache()[key]) return;
-    if (attachmentLoading()[key]) return;
-    if (!forceRetry && attachmentErrors()[key]) return;
-    if (!opts.isOpen() || !opts.isHostOnline()) {
-      setAttachmentErrors((prev) => ({ ...prev, [key]: "Not connected to host" }));
-      return;
-    }
-    setAttachmentErrors((prev) => {
-      if (!(key in prev)) return prev;
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    setAttachmentLoading((prev) => ({ ...prev, [key]: true }));
-    const requestId = crypto.randomUUID();
-    const timer = setTimeout(() => {
-      if (!attachmentFetches.has(requestId)) return;
-      attachmentFetches.delete(requestId);
-      setAttachmentLoading((prev) => {
+    untrack(() => {
+      if (!sessionId || !attachmentId) return;
+      const key = `${sessionId}:${attachmentId}`;
+      if (!forceRetry && previewCache()[key]) return;
+      if (attachmentLoading()[key]) return;
+      if (!forceRetry && attachmentErrors()[key]) return;
+      if (!opts.isOpen() || !opts.isHostOnline()) {
+        setAttachmentErrors((prev) => ({ ...prev, [key]: "Not connected to host" }));
+        return;
+      }
+      setAttachmentErrors((prev) => {
         if (!(key in prev)) return prev;
         const next = { ...prev };
         delete next[key];
         return next;
       });
-      setAttachmentErrors((prev) => ({ ...prev, [key]: "Attachment preview timed out" }));
-    }, 20_000);
-    attachmentFetches.set(requestId, { key, sessionId, attachmentId, timer });
-    opts.send({
-      type: "get_attachment",
-      requestId,
-      sessionId,
-      attachmentId,
+      setAttachmentLoading((prev) => ({ ...prev, [key]: true }));
+      const requestId = crypto.randomUUID();
+      const timer = setTimeout(() => {
+        if (!attachmentFetches.has(requestId)) return;
+        attachmentFetches.delete(requestId);
+        setAttachmentLoading((prev) => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        setAttachmentErrors((prev) => ({ ...prev, [key]: "Attachment preview timed out" }));
+      }, 20_000);
+      attachmentFetches.set(requestId, { key, sessionId, attachmentId, timer });
+      opts.send({
+        type: "get_attachment",
+        requestId,
+        sessionId,
+        attachmentId,
+      });
     });
   }
 
@@ -552,27 +554,27 @@ export function createReview(opts: {
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   let currentHost = "";
   let currentSid: string | null = null;
-  createEffect(() => {
-    const host = opts.getHostId();
-    const sid = opts.getSessionId();
-    clearTimeout(previewTimer);
-    pendingPreview = undefined;
-    clearAttachmentFetches();
-    revokeTransientLightboxUrls();
-    setPreviewFile(null);
-    opts.lightbox?.closeLightbox();
-    if (host !== currentHost) {
-      currentHost = host;
-      currentSid = sid;
-      clearPreviewCache();
-      setSessionFiles({});
-    } else if (currentSid !== null && sid !== currentSid) {
-      currentSid = sid;
-      pruneInactiveSessionFiles(sid);
-    } else {
-      currentSid = sid;
-    }
-  });
+  createEffect(
+    on([opts.getHostId, opts.getSessionId], ([host, sid]) => {
+      clearTimeout(previewTimer);
+      pendingPreview = undefined;
+      clearAttachmentFetches();
+      revokeTransientLightboxUrls();
+      setPreviewFile(null);
+      opts.lightbox?.closeLightbox();
+      if (host !== currentHost) {
+        currentHost = host;
+        currentSid = sid;
+        clearPreviewCache();
+        setSessionFiles({});
+      } else if (currentSid !== null && sid !== currentSid) {
+        currentSid = sid;
+        pruneInactiveSessionFiles(sid);
+      } else {
+        currentSid = sid;
+      }
+    }),
+  );
   onCleanup(() => {
     clearTimeout(previewTimer);
     clearAttachmentFetches();

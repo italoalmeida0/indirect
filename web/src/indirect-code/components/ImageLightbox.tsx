@@ -5,6 +5,7 @@ import {
   For,
   onCleanup,
   Show,
+  untrack,
   useContext,
 } from "solid-js";
 import { Portal } from "solid-js/web";
@@ -201,22 +202,25 @@ function LightboxZoomStage(props: {
 
   // Reset viewport when switching to a different item
   createEffect(() => {
-    const id = props.item.id;
-    const initW = props.item.width || 0;
-    const initH = props.item.height || 0;
+    const item = props.item;
+    const id = item.id;
+    const initW = item.width || 0;
+    const initH = item.height || 0;
     if (id !== lastItemId) {
       lastItemId = id;
-      userHasZoomed = false;
-      setImgBroken(false);
-      setSmoothTransition(false);
-      setNaturalSize({ width: initW, height: initH });
-      const nextMetrics = computeViewportMetrics(
-        { width: initW || 800, height: initH || 600 },
-        stageSize(),
-        padding(),
-      );
-      setTransform(fitTransform(nextMetrics));
-      props.item.onEnsure?.();
+      untrack(() => {
+        userHasZoomed = false;
+        setImgBroken(false);
+        setSmoothTransition(false);
+        setNaturalSize({ width: initW, height: initH });
+        const nextMetrics = computeViewportMetrics(
+          { width: initW || 800, height: initH || 600 },
+          stageSize(),
+          padding(),
+        );
+        setTransform(fitTransform(nextMetrics));
+        item.onEnsure?.();
+      });
     }
   });
 
@@ -292,6 +296,7 @@ function LightboxZoomStage(props: {
   const pointers = new Map<number, ViewportPoint>();
   let pointerStart: ViewportPoint | null = null;
   let pointerType = "";
+  let pointerDownOnBackdrop = false;
   let dragMoved = false;
   let wasMultiTouch = false;
   let lastTapTime = 0;
@@ -354,6 +359,7 @@ function LightboxZoomStage(props: {
     if (pointers.size === 0) {
       pointerStart = pt;
       pointerType = e.pointerType;
+      pointerDownOnBackdrop = e.target === stageEl;
       dragMoved = false;
       wasMultiTouch = false;
     } else {
@@ -428,7 +434,7 @@ function LightboxZoomStage(props: {
           else props.onSwipePrev?.();
         } else if (!dragMoved) {
           // Double-tap on touch toggles Fit <-> zoomed detail
-          if (pointerType === "touch" && activeSrc() && e.target !== stageEl) {
+          if (pointerType === "touch" && activeSrc() && !pointerDownOnBackdrop) {
             const now = Date.now();
             if (
               lastTapPoint &&
@@ -442,13 +448,14 @@ function LightboxZoomStage(props: {
               lastTapTime = now;
               lastTapPoint = endPt;
             }
-          } else if (e.target === stageEl && props.onBackdropClick) {
+          } else if (pointerDownOnBackdrop && props.onBackdropClick) {
             // Clicking empty backdrop outside image closes lightbox
             props.onBackdropClick();
           }
         }
       }
       pointerStart = null;
+      pointerDownOnBackdrop = false;
     }
   };
 
@@ -632,10 +639,16 @@ export function ImageLightbox(props: ImageLightboxProps) {
   // Ensure active item + prefetch adjacent neighbors whenever index or open changes
   createEffect(() => {
     if (!isOpen()) return;
-    prefetchLightboxNeighbors(props.items, safeIndex());
-    if (compareMode()) {
-      props.items[compareIdx()]?.onEnsure?.();
-    }
+    const items = props.items;
+    const idx = safeIndex();
+    const cmp = compareMode();
+    const cmpIdx = compareIdx();
+    untrack(() => {
+      prefetchLightboxNeighbors(items, idx);
+      if (cmp) {
+        items[cmpIdx]?.onEnsure?.();
+      }
+    });
   });
 
   const step = (delta: number) => {

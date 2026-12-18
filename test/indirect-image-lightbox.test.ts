@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import path from "path";
 import { createRoot } from "solid-js";
@@ -660,5 +660,196 @@ describe("ImageLightbox controller, Back-navigation priority, Review image routi
     expect(lbSrc).toContain("data-lightbox-selected-badge");
     expect(lbSrc).toContain("data-lightbox-set-compare");
     expect(lbSrc).toContain("rc-lightbox-compare-hover");
+  });
+});
+
+describe("GlobalImageLightbox real Solid client reactivity (P0 self-close regression)", () => {
+  let clientMod: {
+    createRoot: typeof import("solid-js").createRoot;
+    createSignal: typeof import("solid-js").createSignal;
+    createEffect: typeof import("solid-js").createEffect;
+    createImageLightbox: typeof createImageLightbox;
+    createReview: typeof createReview;
+  };
+
+  beforeAll(async () => {
+    const solidClientPath = path.join(ROOT, "node_modules", "solid-js", "dist", "solid.js");
+    const entryPath = path.join(
+      ROOT,
+      "web",
+      "src",
+      "indirect-code",
+      "__client_lightbox_reactive_entry__.ts",
+    );
+    const res = await Bun.build({
+      entrypoints: [entryPath],
+      target: "bun",
+      format: "esm",
+      plugins: [
+        {
+          name: "solid-client-lightbox-harness",
+          setup(build) {
+            build.onResolve({ filter: /__client_lightbox_reactive_entry__\.ts$/ }, () => ({
+              path: entryPath,
+            }));
+            build.onLoad({ filter: /__client_lightbox_reactive_entry__\.ts$/ }, () => ({
+              contents: `
+                export { createRoot, createSignal, createEffect } from "solid-js";
+                export { createImageLightbox } from "./hooks/useImageLightbox";
+                export { createReview } from "./hooks/useReview";
+              `,
+              loader: "ts",
+            }));
+            build.onResolve({ filter: /^solid-js$/ }, () => ({
+              path: solidClientPath,
+            }));
+          },
+        },
+      ],
+    });
+    if (!res.success || res.outputs.length === 0) {
+      throw new Error(`Failed to bundle client Solid lightbox harness: ${JSON.stringify(res.logs)}`);
+    }
+    const js = await res.outputs[0]!.text();
+    clientMod = await import(
+      `data:text/javascript;base64,${Buffer.from(js, "utf8").toString("base64")}`
+    );
+  });
+
+  test("opening GlobalImageLightbox stays open across sync + microtask flushes when wired to createReview and closes only on host/session switch", async () => {
+    let dispose!: () => void;
+    let lightbox!: ReturnType<typeof createImageLightbox>;
+    let review!: ReturnType<typeof createReview>;
+    let setHostId!: (v: string) => void;
+    let setSessionId!: (v: string) => void;
+    let closeCalls = 0;
+
+    clientMod.createRoot((d) => {
+      dispose = d;
+      const [hostId, _setHostId] = clientMod.createSignal("h1");
+      const [sessionId, _setSessionId] = clientMod.createSignal("s1");
+      setHostId = _setHostId;
+      setSessionId = _setSessionId;
+
+      lightbox = clientMod.createImageLightbox();
+      review = clientMod.createReview({
+        send: () => {},
+        isOpen: () => true,
+        getSessionId: sessionId,
+        getHostId: hostId,
+        isSessionRunning: () => false,
+        toast: () => {},
+        showConfirm: async () => true,
+        isHostOnline: () => true,
+        lightbox,
+      });
+    });
+
+    try {
+      // Allow initial effects to settle after createRoot
+      await Promise.resolve();
+      expect(lightbox.isOpen()).toBe(false);
+
+      // 1. Open directly (as ImageReadCard / inline Markdown images do)
+      const items = [
+        { id: "img-1", title: "Board 1", src: () => "blob:1" },
+        { id: "img-2", title: "Board 2", src: () => "blob:2" },
+      ];
+      lightbox.openLightbox(items, 0, {
+        onClose: () => {
+          closeCalls++;
+        },
+      });
+      // Must remain open immediately AND across microtask / macrotask flushes!
+      expect(lightbox.isOpen()).toBe(true);
+      expect(lightbox.items()).toHaveLength(2);
+      expect(closeCalls).toBe(0);
+      await Promise.resolve();
+      expect(lightbox.isOpen()).toBe(true);
+      expect(closeCalls).toBe(0);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lightbox.isOpen()).toBe(true);
+      expect(closeCalls).toBe(0);
+
+      // Stepping gallery index must NOT re-trigger review reset effect
+      lightbox.setIndex(1);
+      await Promise.resolve();
+      expect(lightbox.isOpen()).toBe(true);
+      expect(lightbox.index()).toBe(1);
+      expect(closeCalls).toBe(0);
+
+      // 2. Real session switch MUST close the lightbox cleanly
+      setSessionId("s2");
+      await Promise.resolve();
+      expect(lightbox.isOpen()).toBe(false);
+      expect(closeCalls).toBe(1);
+
+      // 3. Open via review.previewPending on s2, verify stays open, then real host switch closes it
+      review.previewPending({
+        key: "p1",
+        name: "shot.png",
+        mime: "image/png",
+        objectUrl: "blob:pending-1",
+        size: 123,
+      });
+      expect(lightbox.isOpen()).toBe(true);
+      await Promise.resolve();
+      expect(lightbox.isOpen()).toBe(true);
+
+      setHostId("h2");
+      await Promise.resolve();
+      expect(lightbox.isOpen()).toBe(false);
+    } finally {
+      dispose();
+    }
+  });
+
+  test("createImageLightbox imperative methods never subscribe an enclosing createEffect to lightbox signals", async () => {
+    let dispose!: () => void;
+    let lightbox!: ReturnType<typeof createImageLightbox>;
+    let setTick!: (v: number) => void;
+    let effectRuns = 0;
+
+    clientMod.createRoot((d) => {
+      dispose = d;
+      const [tick, _setTick] = clientMod.createSignal(0);
+      setTick = _setTick;
+      lightbox = clientMod.createImageLightbox();
+
+      clientMod.createEffect(() => {
+        void tick();
+        effectRuns++;
+        lightbox.closeLightbox();
+      });
+    });
+
+    try {
+      await Promise.resolve();
+      expect(effectRuns).toBe(1);
+
+      lightbox.openLightbox(
+        [
+          { id: "a", title: "A", src: () => "blob:a" },
+          { id: "b", title: "B", src: () => "blob:b" },
+        ],
+        0,
+      );
+      await Promise.resolve();
+      expect(effectRuns).toBe(1);
+      expect(lightbox.isOpen()).toBe(true);
+
+      lightbox.setIndex(1);
+      await Promise.resolve();
+      expect(effectRuns).toBe(1);
+      expect(lightbox.isOpen()).toBe(true);
+
+      // Explicit tracked dependency update re-runs effect and closes lightbox
+      setTick(1);
+      await Promise.resolve();
+      expect(effectRuns).toBe(2);
+      expect(lightbox.isOpen()).toBe(false);
+    } finally {
+      dispose();
+    }
   });
 });

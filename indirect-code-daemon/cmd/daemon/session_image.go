@@ -55,16 +55,6 @@ func (s *wsServer) onGetSessionImage(requestID, sessionID, rawPath string) {
 		return
 	}
 
-	if s.sessionImgSem != nil {
-		select {
-		case s.sessionImgSem <- struct{}{}:
-			defer func() { <-s.sessionImgSem }()
-		default:
-			sendErr("Host busy")
-			return
-		}
-	}
-
 	rec := s.readRecord(sessionID)
 	if rec == nil {
 		sendErr("session not found")

@@ -1,4 +1,4 @@
-import { batch, createSignal } from "solid-js";
+import { batch, createSignal, untrack } from "solid-js";
 
 export interface LightboxItem {
   id: string;
@@ -35,13 +35,17 @@ export interface LightboxOpenOptions {
 export function prefetchLightboxNeighbors(items: readonly LightboxItem[], activeIdx: number) {
   if (items.length === 0) return;
   const clamped = Math.max(0, Math.min(items.length - 1, activeIdx));
-  items[clamped]?.onEnsure?.();
+  untrack(() => {
+    items[clamped]?.onEnsure?.();
+  });
   if (items.length <= 1) return;
   const prevIdx = clamped - 1;
   const nextIdx = clamped + 1;
   queueMicrotask(() => {
-    if (prevIdx >= 0) items[prevIdx]?.onEnsure?.();
-    if (nextIdx < items.length) items[nextIdx]?.onEnsure?.();
+    untrack(() => {
+      if (prevIdx >= 0) items[prevIdx]?.onEnsure?.();
+      if (nextIdx < items.length) items[nextIdx]?.onEnsure?.();
+    });
   });
 }
 
@@ -58,50 +62,56 @@ export function createImageLightbox() {
     startIndex = 0,
     opts?: LightboxOpenOptions,
   ) {
-    if (!Array.isArray(nextItems) || nextItems.length === 0) return;
-    const clamped = Math.max(0, Math.min(nextItems.length - 1, Math.floor(startIndex)));
-    if (onCloseCallback && isOpen()) {
-      const prevCb = onCloseCallback;
-      onCloseCallback = undefined;
-      try {
-        prevCb();
-      } catch {}
-    }
-    onCloseCallback = opts?.onClose;
-    batch(() => {
-      setItems(nextItems);
-      setIndexState(clamped);
-      setCompareEnabled(Boolean(opts?.compareEnabled));
-      setDataSwarmLightbox(Boolean(opts?.dataSwarmLightbox));
-      setIsOpen(true);
+    untrack(() => {
+      if (!Array.isArray(nextItems) || nextItems.length === 0) return;
+      const clamped = Math.max(0, Math.min(nextItems.length - 1, Math.floor(startIndex)));
+      if (onCloseCallback && isOpen()) {
+        const prevCb = onCloseCallback;
+        onCloseCallback = undefined;
+        try {
+          prevCb();
+        } catch {}
+      }
+      onCloseCallback = opts?.onClose;
+      batch(() => {
+        setItems(nextItems);
+        setIndexState(clamped);
+        setCompareEnabled(Boolean(opts?.compareEnabled));
+        setDataSwarmLightbox(Boolean(opts?.dataSwarmLightbox));
+        setIsOpen(true);
+      });
+      prefetchLightboxNeighbors(nextItems, clamped);
     });
-    prefetchLightboxNeighbors(nextItems, clamped);
   }
 
   function setIndex(nextIndex: number) {
-    const list = items();
-    if (list.length === 0) return;
-    const clamped = ((Math.floor(nextIndex) % list.length) + list.length) % list.length;
-    setIndexState(clamped);
-    prefetchLightboxNeighbors(list, clamped);
+    untrack(() => {
+      const list = items();
+      if (list.length === 0) return;
+      const clamped = ((Math.floor(nextIndex) % list.length) + list.length) % list.length;
+      setIndexState(clamped);
+      prefetchLightboxNeighbors(list, clamped);
+    });
   }
 
   function closeLightbox() {
-    if (!isOpen()) return;
-    const cb = onCloseCallback;
-    onCloseCallback = undefined;
-    batch(() => {
-      setIsOpen(false);
-      setCompareEnabled(false);
-      setDataSwarmLightbox(false);
-      setItems([]);
-      setIndexState(0);
+    untrack(() => {
+      if (!isOpen()) return;
+      const cb = onCloseCallback;
+      onCloseCallback = undefined;
+      batch(() => {
+        setIsOpen(false);
+        setCompareEnabled(false);
+        setDataSwarmLightbox(false);
+        setItems([]);
+        setIndexState(0);
+      });
+      if (cb) {
+        try {
+          cb();
+        } catch {}
+      }
     });
-    if (cb) {
-      try {
-        cb();
-      } catch {}
-    }
   }
 
   return {
