@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -59,25 +60,65 @@ func withFastTitleTimers(t *testing.T) {
 	})
 }
 
+func titleToolCallStream(id, name string, rawArgs string, reasoning string) <-chan provider.Event {
+	var events []provider.Event
+	if reasoning != "" {
+		events = append(events, provider.EventReasoningDelta{Delta: reasoning})
+	}
+	events = append(events,
+		provider.EventToolStart{ID: id, Name: name},
+		provider.EventToolArgs{ID: id, Delta: rawArgs},
+		provider.EventToolEnd{ID: id},
+	)
+	content := make([]provider.Content, 0, 2)
+	if reasoning != "" {
+		content = append(content, provider.ReasoningBlock{Summary: reasoning})
+	}
+	content = append(content, provider.ToolCallBlock{
+		ID:        id,
+		Name:      name,
+		Arguments: json.RawMessage(rawArgs),
+	})
+	events = append(events, provider.EventDone{
+		Stop: provider.StopToolUse,
+		Message: provider.Message{
+			Role:    provider.RoleAssistant,
+			Content: content,
+		},
+	})
+	return closedTitleStream(events...)
+}
+
+func setTitleStream(id, title, reasoning string) <-chan provider.Event {
+	args, _ := json.Marshal(map[string]string{"title": title})
+	return titleToolCallStream(id, setSessionTitleToolName, string(args), reasoning)
+}
+
+func assertHasSetSessionTitleTool(t *testing.T, req provider.Request) {
+	t.Helper()
+	if len(req.Tools) != 1 || req.Tools[0].Name != setSessionTitleToolName {
+		t.Fatalf("expected single tool %q, got %+v", setSessionTitleToolName, req.Tools)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(req.Tools[0].Schema, &schema); err != nil {
+		t.Fatalf("invalid tool schema JSON: %v", err)
+	}
+	if schema["additionalProperties"] != false {
+		t.Fatalf("expected additionalProperties=false, got %#v", schema["additionalProperties"])
+	}
+	props, _ := schema["properties"].(map[string]any)
+	titleProp, _ := props["title"].(map[string]any)
+	if titleProp == nil || titleProp["type"] != "string" {
+		t.Fatalf("expected string title property in schema, got %#v", schema)
+	}
+}
+
 func TestAutoTitleAlwaysThinkingModelUsesLowReasoningAndGenerousMaxTokens(t *testing.T) {
 	withFastTitleTimers(t)
 
 	client := &titleStubClient{
 		handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
-			return closedTitleStream(
-				provider.EventReasoningDelta{Delta: "The user wants a complete plan for MighT based on indirect..."},
-				provider.EventTextDelta{Delta: "Plano Completo do Projeto MighT"},
-				provider.EventDone{
-					Stop: provider.StopEnd,
-					Message: provider.Message{
-						Role: provider.RoleAssistant,
-						Content: []provider.Content{
-							provider.ReasoningBlock{Summary: "Internal reasoning"},
-							provider.TextBlock{Text: "Plano Completo do Projeto MighT"},
-						},
-					},
-				},
-			), nil
+			return setTitleStream("tc_title_1", "Plano Completo do Projeto MighT", "The user wants a complete plan for MighT based on indirect..."), nil
 		},
 	}
 
@@ -96,9 +137,10 @@ func TestAutoTitleAlwaysThinkingModelUsesLowReasoningAndGenerousMaxTokens(t *tes
 
 	reqs := client.recorded()
 	if len(reqs) != 1 {
-		t.Fatalf("expected 1 LLM request, got %d", len(reqs))
+		t.Fatalf("expected 1 LLM request (capture-and-stop immediately), got %d", len(reqs))
 	}
 	req := reqs[0]
+	assertHasSetSessionTitleTool(t, req)
 	if req.Reasoning != "low" {
 		t.Fatalf("expected Reasoning=%q for always-thinking model, got %q", "low", req.Reasoning)
 	}
@@ -107,6 +149,19 @@ func TestAutoTitleAlwaysThinkingModelUsesLowReasoningAndGenerousMaxTokens(t *tes
 	}
 	if req.SessionID != "sess_123" {
 		t.Fatalf("expected SessionID=%q, got %q", "sess_123", req.SessionID)
+	}
+	// Verify Anthropic wire payload omits tool_choice (auto, safe with thinking enabled).
+	anth := provider.NewGatewayAnthropic("gw_key", "http://gw/anthropic/v1", model)
+	_, wireBody, err := provider.BuildWireRequest(anth, req)
+	if err != nil {
+		t.Fatalf("BuildWireRequest: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(wireBody, &wire); err != nil {
+		t.Fatalf("unmarshal wire: %v", err)
+	}
+	if _, hasToolChoice := wire["tool_choice"]; hasToolChoice {
+		t.Fatalf("wire request must NOT force tool_choice when thinking is enabled: %s", string(wireBody))
 	}
 	if len(req.Messages) != 1 || len(req.Messages[0].Content) != 1 {
 		t.Fatalf("unexpected request messages: %+v", req.Messages)
@@ -125,15 +180,7 @@ func TestAutoTitleExplicitNonReasoningModelDisablesReasoning(t *testing.T) {
 
 	client := &titleStubClient{
 		handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
-			return closedTitleStream(
-				provider.EventDone{
-					Stop: provider.StopEnd,
-					Message: provider.Message{
-						Role:    provider.RoleAssistant,
-						Content: []provider.Content{provider.TextBlock{Text: "OAuth Token Refresh Fix"}},
-					},
-				},
-			), nil
+			return setTitleStream("tc_non_reason", "OAuth Token Refresh Fix", ""), nil
 		},
 	}
 
@@ -152,12 +199,183 @@ func TestAutoTitleExplicitNonReasoningModelDisablesReasoning(t *testing.T) {
 	if len(reqs) != 1 {
 		t.Fatalf("expected 1 request, got %d", len(reqs))
 	}
+	assertHasSetSessionTitleTool(t, reqs[0])
 	if reqs[0].Reasoning != "" {
 		t.Fatalf("expected Reasoning disabled (%q) for known non-reasoning model, got %q", "", reqs[0].Reasoning)
 	}
 	if reqs[0].MaxTokens != 2048 {
 		t.Fatalf("expected MaxTokens clamped to model.MaxOutput=2048, got %d", reqs[0].MaxTokens)
 	}
+}
+
+func TestAutoTitleToolMistakeRecoveryRefusalEmptyAndUnknownTool(t *testing.T) {
+	withFastTitleTimers(t)
+
+	t.Run("refusal_title_receives_tool_error_and_recovers", func(t *testing.T) {
+		client := &titleStubClient{
+			handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
+				if attempt == 0 {
+					return setTitleStream("tc_bad_refusal", "Não consigo acessar C:\\Users\\italo\\Documents\\Dev\\indirect", ""), nil
+				}
+				return setTitleStream("tc_good_2", "Plano do Projeto MighT", ""), nil
+			},
+		}
+		got := autoTitleFor("leia projeto e crie um plano completo para MighT", client, "deepseek-flash")
+		if got != "Plano do Projeto MighT" {
+			t.Fatalf("got %q, want %q", got, "Plano do Projeto MighT")
+		}
+		reqs := client.recorded()
+		if len(reqs) != 2 {
+			t.Fatalf("expected 2 requests (bad tool call -> tool error -> capture-and-stop), got %d", len(reqs))
+		}
+		// Step 2 must carry [user, assistant(tool_use), tool(is_error=true)].
+		step2Msgs := reqs[1].Messages
+		if len(step2Msgs) != 3 || step2Msgs[1].Role != provider.RoleAssistant || step2Msgs[2].Role != provider.RoleTool {
+			t.Fatalf("unexpected step 2 messages: %+v", step2Msgs)
+		}
+		tr, ok := step2Msgs[2].Content[0].(provider.ToolResultBlock)
+		if !ok || !tr.IsError || tr.CallID != "tc_bad_refusal" {
+			t.Fatalf("expected RoleTool error for tc_bad_refusal, got %+v", step2Msgs[2].Content)
+		}
+		errTxt := tr.Content[0].(provider.TextBlock).Text
+		if !strings.Contains(errTxt, "set_session_title") || !strings.Contains(errTxt, "Invalid title") {
+			t.Fatalf("unexpected tool error feedback: %q", errTxt)
+		}
+	})
+
+	t.Run("empty_and_invalid_json_args_recover_via_tool_error", func(t *testing.T) {
+		for _, badArgs := range []string{`{}`, `{"title":""}`, `{"title":"   "}`, `{not-json`} {
+			t.Run(badArgs, func(t *testing.T) {
+				client := &titleStubClient{
+					handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
+						if attempt == 0 {
+							return titleToolCallStream("tc_empty", setSessionTitleToolName, badArgs, ""), nil
+						}
+						return setTitleStream("tc_fixed", "SQLite Migration Plan", ""), nil
+					},
+				}
+				got := autoTitleFor("Draft SQLite migration plan", client, "deepseek-flash")
+				if got != "SQLite Migration Plan" {
+					t.Fatalf("badArgs=%s: got %q, want %q", badArgs, got, "SQLite Migration Plan")
+				}
+				reqs := client.recorded()
+				if len(reqs) != 2 {
+					t.Fatalf("badArgs=%s: expected 2 requests, got %d", badArgs, len(reqs))
+				}
+				tr := reqs[1].Messages[2].Content[0].(provider.ToolResultBlock)
+				if !tr.IsError || tr.CallID != "tc_empty" {
+					t.Fatalf("badArgs=%s: expected IsError ToolResultBlock for tc_empty, got %+v", badArgs, tr)
+				}
+			})
+		}
+	})
+
+	t.Run("unknown_tool_bash_receives_tool_error_and_recovers", func(t *testing.T) {
+		client := &titleStubClient{
+			handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
+				if attempt == 0 {
+					return titleToolCallStream("tc_bash_1", "bash", `{"command":"ls -la"}`, ""), nil
+				}
+				return setTitleStream("tc_ok_2", "Repository Structure Audit", ""), nil
+			},
+		}
+		got := autoTitleFor("Explore repository structure and summarize modules", client, "deepseek-flash")
+		if got != "Repository Structure Audit" {
+			t.Fatalf("got %q, want %q", got, "Repository Structure Audit")
+		}
+		reqs := client.recorded()
+		if len(reqs) != 2 {
+			t.Fatalf("expected 2 requests, got %d", len(reqs))
+		}
+		step2Msgs := reqs[1].Messages
+		if len(step2Msgs) != 3 || step2Msgs[2].Role != provider.RoleTool {
+			t.Fatalf("unexpected step 2 messages: %+v", step2Msgs)
+		}
+		tr := step2Msgs[2].Content[0].(provider.ToolResultBlock)
+		if !tr.IsError || tr.CallID != "tc_bash_1" {
+			t.Fatalf("expected error ToolResultBlock for tc_bash_1, got %+v", tr)
+		}
+		errTxt := tr.Content[0].(provider.TextBlock).Text
+		if !strings.Contains(errTxt, "bash") || !strings.Contains(errTxt, setSessionTitleToolName) {
+			t.Fatalf("expected error mentioning unknown tool bash and set_session_title, got %q", errTxt)
+		}
+	})
+
+	t.Run("plain_text_without_tool_call_nudges_and_recovers_on_step_2", func(t *testing.T) {
+		client := &titleStubClient{
+			handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
+				if attempt == 0 {
+					return closedTitleStream(provider.EventDone{
+						Stop: provider.StopEnd,
+						Message: provider.Message{
+							Role:    provider.RoleAssistant,
+							Content: []provider.Content{provider.TextBlock{Text: "OAuth Refresh Race Fix"}},
+						},
+					}), nil
+				}
+				return setTitleStream("tc_nudged", "OAuth Refresh Race Fix", ""), nil
+			},
+		}
+		got := autoTitleFor("Fix OAuth refresh race condition", client, "deepseek-flash")
+		if got != "OAuth Refresh Race Fix" {
+			t.Fatalf("got %q, want %q", got, "OAuth Refresh Race Fix")
+		}
+		reqs := client.recorded()
+		if len(reqs) != 2 {
+			t.Fatalf("expected plain text on attempt 0 to be sent back for tool call (2 requests), got %d", len(reqs))
+		}
+		step2Msgs := reqs[1].Messages
+		if len(step2Msgs) != 3 || step2Msgs[1].Role != provider.RoleAssistant || step2Msgs[2].Role != provider.RoleUser {
+			t.Fatalf("expected [user, assistant, corrective user] on step 2, got %+v", step2Msgs)
+		}
+		nudge := step2Msgs[2].Content[0].(provider.TextBlock).Text
+		if !strings.Contains(nudge, setSessionTitleToolName) {
+			t.Fatalf("expected corrective nudge mentioning %s, got %q", setSessionTitleToolName, nudge)
+		}
+	})
+
+	t.Run("model_ignoring_tools_on_all_attempts_accepts_clean_text_on_final_attempt", func(t *testing.T) {
+		client := &titleStubClient{
+			handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
+				return closedTitleStream(provider.EventDone{
+					Stop: provider.StopEnd,
+					Message: provider.Message{
+						Role:    provider.RoleAssistant,
+						Content: []provider.Content{provider.TextBlock{Text: "Docker Cache Layer Cleanup"}},
+					},
+				}), nil
+			},
+		}
+		got := autoTitleFor("Clean up Docker build cache layers", client, "deepseek-flash")
+		if got != "Docker Cache Layer Cleanup" {
+			t.Fatalf("got %q, want %q", got, "Docker Cache Layer Cleanup")
+		}
+		reqs := client.recorded()
+		if len(reqs) != autoTitleMaxAttempts {
+			t.Fatalf("expected %d attempts before accepting final plain-text fallback, got %d", autoTitleMaxAttempts, len(reqs))
+		}
+	})
+
+	t.Run("streamed_only_tool_call_without_done_message_is_captured", func(t *testing.T) {
+		client := &titleStubClient{
+			handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
+				return closedTitleStream(
+					provider.EventToolStart{ID: "stream_tc_1", Name: setSessionTitleToolName},
+					provider.EventToolArgs{ID: "stream_tc_1", Delta: `{"title":"Streamed Tool`},
+					provider.EventToolArgs{ID: "stream_tc_1", Delta: ` Capture Title"}`},
+					provider.EventToolEnd{ID: "stream_tc_1"},
+					provider.EventDone{Stop: provider.StopToolUse},
+				), nil
+			},
+		}
+		got := autoTitleFor("Test streamed tool call capture", client, "deepseek-flash")
+		if got != "Streamed Tool Capture Title" {
+			t.Fatalf("got %q, want %q", got, "Streamed Tool Capture Title")
+		}
+		if len(client.recorded()) != 1 {
+			t.Fatalf("expected 1 request, got %d", len(client.recorded()))
+		}
+	})
 }
 
 func TestAutoTitleRetriesOnEmptyMaxTokensExhaustionAndBumpsHeadroom(t *testing.T) {
@@ -178,16 +396,7 @@ func TestAutoTitleRetriesOnEmptyMaxTokensExhaustionAndBumpsHeadroom(t *testing.T
 					},
 				), nil
 			}
-			return closedTitleStream(
-				provider.EventTextDelta{Delta: "SQLite Migration Rollback Fix"},
-				provider.EventDone{
-					Stop: provider.StopEnd,
-					Message: provider.Message{
-						Role:    provider.RoleAssistant,
-						Content: []provider.Content{provider.TextBlock{Text: "SQLite Migration Rollback Fix"}},
-					},
-				},
-			), nil
+			return setTitleStream("tc_retry_ok", "SQLite Migration Rollback Fix", ""), nil
 		},
 	}
 
@@ -218,15 +427,7 @@ func TestAutoTitleRetriesTransientErrorAndFallsBackCleanlyIfAllFail(t *testing.T
 				if attempt == 0 {
 					return nil, errors.New("503 upstream temporarily unavailable")
 				}
-				return closedTitleStream(
-					provider.EventDone{
-						Stop: provider.StopEnd,
-						Message: provider.Message{
-							Role:    provider.RoleAssistant,
-							Content: []provider.Content{provider.TextBlock{Text: "Docker Build Cache Optimization"}},
-						},
-					},
-				), nil
+				return setTitleStream("tc_recovered", "Docker Build Cache Optimization", ""), nil
 			},
 		}
 		got := autoTitleFor("Optimize Docker multi-stage build caching for Bun", client, "deepseek-flash")
@@ -255,8 +456,8 @@ func TestAutoTitleRetriesTransientErrorAndFallsBackCleanlyIfAllFail(t *testing.T
 		if !strings.Contains(got, "Fix Windows ARM64") {
 			t.Fatalf("unexpected fallback title: %q", got)
 		}
-		if len(client.recorded()) != 2 {
-			t.Fatalf("expected 2 attempts before fallback, got %d", len(client.recorded()))
+		if len(client.recorded()) != autoTitleMaxAttempts {
+			t.Fatalf("expected %d attempts before fallback, got %d", autoTitleMaxAttempts, len(client.recorded()))
 		}
 	})
 }
@@ -292,13 +493,7 @@ func TestAutoTitleRejectsProductionRefusalsDSMLAndFirstPersonReplies(t *testing.
 							},
 						}), nil
 					}
-					return closedTitleStream(provider.EventDone{
-						Stop: provider.StopEnd,
-						Message: provider.Message{
-							Role:    provider.RoleAssistant,
-							Content: []provider.Content{provider.TextBlock{Text: "Plano de Arquitetura MighT"}},
-						},
-					}), nil
+					return setTitleStream("tc_clean_2", "Plano de Arquitetura MighT", ""), nil
 				},
 			}
 
@@ -310,8 +505,9 @@ func TestAutoTitleRejectsProductionRefusalsDSMLAndFirstPersonReplies(t *testing.
 			if len(reqs) != 2 {
 				t.Fatalf("for bad attempt-1 %q: expected retry (2 calls), got %d", bad, len(reqs))
 			}
-			retryPrompt := reqs[1].Messages[0].Content[0].(provider.TextBlock).Text
-			if !strings.Contains(retryPrompt, "Important: Output ONLY 3-7 plain words") {
+			lastMsg := reqs[1].Messages[len(reqs[1].Messages)-1]
+			retryPrompt := lastMsg.Content[0].(provider.TextBlock).Text
+			if !strings.Contains(retryPrompt, "Call set_session_title with ONLY 3-7 plain words") {
 				t.Fatalf("expected stricter anti-execution reinforcement on retry, got: %q", retryPrompt)
 			}
 		})
@@ -483,13 +679,7 @@ func TestAutoTitleNeverOverwritesManualRenameUnderConcurrency(t *testing.T) {
 		handler: func(ctx context.Context, attempt int, req provider.Request) (<-chan provider.Event, error) {
 			close(started)
 			<-release
-			return closedTitleStream(provider.EventDone{
-				Stop: provider.StopEnd,
-				Message: provider.Message{
-					Role:    provider.RoleAssistant,
-					Content: []provider.Content{provider.TextBlock{Text: "Flaky Runner Test Investigation"}},
-				},
-			}), nil
+			return setTitleStream("tc_manual_race", "Flaky Runner Test Investigation", ""), nil
 		},
 	}
 
@@ -572,13 +762,7 @@ func TestAutoTitleSurvivesTurn2GenBumpAndDeduplicatesConcurrentRequests(t *testi
 				close(started)
 				<-release
 			}
-			return closedTitleStream(provider.EventDone{
-				Stop: provider.StopEnd,
-				Message: provider.Message{
-					Role:    provider.RoleAssistant,
-					Content: []provider.Content{provider.TextBlock{Text: "Plano do Projeto MighT"}},
-				},
-			}), nil
+			return setTitleStream("tc_gen_bump", "Plano do Projeto MighT", ""), nil
 		},
 	}
 

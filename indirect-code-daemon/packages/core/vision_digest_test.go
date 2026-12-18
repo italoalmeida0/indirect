@@ -127,7 +127,18 @@ func (c *scriptedVisionClient) Stream(ctx context.Context, req provider.Request)
 		reqCopy.Messages = append([]provider.Message(nil), req.Messages...)
 		c.standaloneCalls = append(c.standaloneCalls, reqCopy)
 		c.mu.Unlock()
-		return singleMessageStream(req.Model, "## Goal\n- Standalone narrative summary preserving OCR details.\n\n## Progress\n- Completed cleanly.", provider.Usage{InputTokens: 120, OutputTokens: 40}), nil
+		evs := submitCompactionSummaryEvents(
+			req.Model,
+			"tc_vision_standalone",
+			"## Goal\n- Standalone narrative summary preserving OCR details.\n\n## Progress\n- Completed cleanly.",
+			provider.Usage{InputTokens: 120, OutputTokens: 40},
+		)
+		out := make(chan provider.Event, len(evs))
+		for _, ev := range evs {
+			out <- ev
+		}
+		close(out)
+		return out, nil
 	}
 
 	reqCopy := req

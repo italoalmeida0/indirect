@@ -47,13 +47,15 @@ func (c *recordingWarmClient) Stream(ctx context.Context, req provider.Request) 
 	reqCopy.Tools = append([]provider.Tool(nil), req.Tools...)
 	c.requests = append(c.requests, reqCopy)
 
-	isSummarizer := req.System == SummarizationSystemPrompt
-	if !isSummarizer && len(req.Messages) > 0 {
+	isStandalone := req.System == SummarizationSystemPrompt
+	isWarmFork := false
+	if !isStandalone && len(req.Messages) > 0 {
 		lastMeta := req.Messages[len(req.Messages)-1].Meta
 		if lastMeta != nil && lastMeta["compaction"] == "summarizer_fork" {
-			isSummarizer = true
+			isWarmFork = true
 		}
 	}
+	isSummarizer := isStandalone || isWarmFork
 	emitTool := c.emitToolUse && isSummarizer
 	retStopLen := false
 	if isSummarizer && c.stopLength > 0 {
@@ -79,14 +81,47 @@ func (c *recordingWarmClient) Stream(ctx context.Context, req provider.Request) 
 		out <- provider.EventStart{Provider: "anthropic", Model: req.Model}
 		if emitTool {
 			out <- provider.EventToolStart{ID: "bad_tc_1", Name: "bash"}
-			// Wait for immediate cancellation from streamSummarizerRequest.
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(2 * time.Second):
-				out <- provider.EventDone{Stop: provider.StopToolUse}
-				return
+			if isWarmFork {
+				// Wait for immediate cancellation from streamSummarizerRequest on warm-fork.
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(2 * time.Second):
+					out <- provider.EventDone{Stop: provider.StopToolUse}
+					return
+				}
 			}
+			out <- provider.EventDone{
+				Stop: provider.StopToolUse,
+				Message: provider.Message{
+					Role: provider.RoleAssistant,
+					Content: []provider.Content{
+						provider.ToolCallBlock{ID: "bad_tc_1", Name: "bash", Arguments: json.RawMessage(`{}`)},
+					},
+				},
+			}
+			return
+		}
+		if isStandalone && !retStopLen {
+			rawArgs, _ := json.Marshal(map[string]string{"summary": reply})
+			out <- provider.EventToolStart{ID: "standalone_sum_1", Name: submitCompactionSummaryToolName}
+			out <- provider.EventToolArgs{ID: "standalone_sum_1", Delta: string(rawArgs)}
+			out <- provider.EventToolEnd{ID: "standalone_sum_1"}
+			out <- provider.EventUsage{Usage: provider.Usage{InputTokens: 120, OutputTokens: 40}}
+			out <- provider.EventDone{
+				Stop: provider.StopToolUse,
+				Message: provider.Message{
+					Role: provider.RoleAssistant,
+					Content: []provider.Content{
+						provider.ToolCallBlock{
+							ID:        "standalone_sum_1",
+							Name:      submitCompactionSummaryToolName,
+							Arguments: json.RawMessage(rawArgs),
+						},
+					},
+				},
+			}
+			return
 		}
 		out <- provider.EventTextDelta{Delta: reply}
 		out <- provider.EventUsage{Usage: provider.Usage{InputTokens: 120, OutputTokens: 40}}

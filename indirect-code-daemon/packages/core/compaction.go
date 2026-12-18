@@ -957,7 +957,7 @@ const SummarizationSystemPrompt = `You are a conversation summarizer. Your task 
 - Preserve file paths, code changes, tool results, error messages, and user preferences.
 - Be concise but complete. Use the structure below.
 - Do NOT answer the user's questions or continue the task. Only summarize.
-- Do NOT call any tools.
+- Submit the complete structured summary by calling the submit_compaction_summary tool with the "summary" argument. Do NOT call any other tools.
 </instructions>
 
 <format>
@@ -986,7 +986,7 @@ func InitialSummarizationPrompt(conversation string) string {
 
 %s
 
-Provide the summary using the required format.`, conversation)
+Provide the summary using the required format by calling submit_compaction_summary.`, conversation)
 }
 
 // UpdateSummarizationPrompt builds the update summarization prompt.
@@ -1006,7 +1006,7 @@ func UpdateSummarizationPrompt(previous, conversation, fileOps string) string {
 	sb.WriteString("<new_conversation>\n")
 	sb.WriteString(conversation)
 	sb.WriteString("\n</new_conversation>\n\n")
-	sb.WriteString("Provide the updated summary using the required format.")
+	sb.WriteString("Provide the updated summary using the required format by calling submit_compaction_summary.")
 	return sb.String()
 }
 

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -41,13 +42,53 @@ const (
 	// warmForkMaxSpans caps how many sequential Tier-1 spans use the full-prefix
 	// warm-fork path. For 1–2 spans (steady-state incremental compaction),
 	// warm-fork reuses the live KV cache cleanly; for 3+ bulk spans (e.g. 7–11
-	// spans at 524k), standalone per-span summarization with bounded low/off
-	// reasoning avoids multi-minute high-reasoning decode over a ~500k prefix
-	// and future-era bleed.
+	// spans at 524k), standalone per-span summarization avoids repeating full
+	// live-prefix uploads and future-era bleed.
 	warmForkMaxSpans = 2
 
-	standaloneSummarizerMaxTokens = 8192
+	// standaloneSummarizerMaxTokens gives generous headroom for standalone
+	// compaction summaries (raised further for "high" reasoning budget + output
+	// reserve and clamped to Agent.MaxTokens when configured).
+	standaloneSummarizerMaxTokens = 16384
+
+	submitCompactionSummaryToolName = "submit_compaction_summary"
 )
+
+var (
+	standaloneSummarizerMaxAttempts = 3
+
+	submitCompactionSummaryTool = provider.Tool{
+		Name:        submitCompactionSummaryToolName,
+		Description: "Submit the complete structured compaction summary preserving all required sections, file paths, decisions, errors, and next steps.",
+		Schema:      json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string","description":"Complete structured compaction summary preserving all required sections, file paths, decisions, errors, and next steps."}},"required":["summary"],"additionalProperties":false}`),
+	}
+)
+
+// compactionReasoning returns "high" whenever the session has reasoning enabled
+// (including "minimum", "low", "medium", "high", "xhigh", "max"), and "" when
+// reasoning is disabled ("", "off", "none", etc.).
+func compactionReasoning(sessionReasoning string) string {
+	if provider.NormalizeReasoning(sessionReasoning) == "" {
+		return ""
+	}
+	return "high"
+}
+
+// warmForkCompactionReasoning returns the reasoning tier for warm-fork
+// compaction: preserves the parent's "high"/"xhigh"/"max" tier so Anthropic's
+// thinking/effort KV-cache prefix stays byte-identical, elevates lower enabled
+// tiers ("minimum"/"low"/"medium") to compactionReasoning ("high"), and keeps
+// "" when reasoning is disabled.
+func warmForkCompactionReasoning(sessionReasoning string) string {
+	switch norm := provider.NormalizeReasoning(sessionReasoning); norm {
+	case "":
+		return ""
+	case "high", "xhigh", "max":
+		return norm
+	default:
+		return compactionReasoning(sessionReasoning)
+	}
+}
 
 // summarizerHeartbeatInterval controls periodic empty liveness pulses emitted
 // to sink while a summarizer/warm-fork call is in flight (adjustable in tests).
@@ -841,7 +882,7 @@ func buildStandalonePrompt(
 	conv := serializeConversationWithBudgetAndDigests(chunk, digests, blockBudget, argsBudget)
 	var prompt string
 	if isTurnPrefix {
-		prompt = TurnPrefixSummarizationPrompt(conv)
+		prompt = TurnPrefixSummarizationPrompt(conv) + "\n\nSubmit this turn-prefix summary by calling submit_compaction_summary."
 	} else if carryOverSummary != "" {
 		ops := ExtractFileOps(chunk)
 		prompt = UpdateSummarizationPrompt(carryOverSummary, conv, FormatFileOperations(ops))
@@ -888,7 +929,7 @@ func buildForkSummarizerDirective(
 	sb.WriteString("DO NOT invoke any tool, function, shell command, or completion tool. Output ONLY the Markdown FoldBlock summary below.\n\n")
 	sb.WriteString(fmt.Sprintf("Target span to summarize: raw transcript messages #%d through #%d (%d messages).\n", cStart, endDisp, len(chunk)))
 	sb.WriteString(fmt.Sprintf("Summarize ONLY this target span (#%d–#%d) from the conversation above. Do NOT include events, goals, or outcomes from messages AFTER #%d, do NOT re-summarize earlier `[FoldBlock ...]` messages, and do NOT answer or continue the latest active user turn.\n", cStart, endDisp, endDisp))
-	sb.WriteString("Keep internal reasoning minimal and keep total output concise (under ~800 words) — emit the structured Markdown summary directly.\n")
+	sb.WriteString("Keep total output concise (under ~800 words) — emit the structured Markdown summary directly.\n")
 	if firstAnchor != "" {
 		sb.WriteString(fmt.Sprintf("- Span start anchor (#%d): %s\n", cStart, firstAnchor))
 	}
@@ -1026,7 +1067,7 @@ func (a *Agent) snapshotWarmForkPrefix(extraDigests map[string]string) *warmFork
 		}
 	}
 	baseMsgs = capPrefixWireImages(baseMsgs, mergedDigests, maxImgs, maxBytes)
-	reasoning := a.Reasoning
+	reasoning := warmForkCompactionReasoning(a.Reasoning)
 	maxTokens := a.MaxTokens
 	forkMaxTokens := 4096
 	if level := provider.NormalizeReasoning(reasoning); level != "" {
@@ -1236,8 +1277,42 @@ func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct
 	return didCompact, nil
 }
 
+func parseCompactionSummaryArgs(raw json.RawMessage) (string, string) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return "", "Invalid arguments for submit_compaction_summary: missing JSON object {\"summary\": \"...\"}. Call submit_compaction_summary with a non-empty summary string."
+	}
+	var args struct {
+		Summary string `json:"summary"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &args); err != nil {
+		return "", "Invalid JSON arguments for submit_compaction_summary: expected {\"summary\": \"...\"}. Call submit_compaction_summary with a non-empty summary string."
+	}
+	summary := strings.TrimSpace(args.Summary)
+	if summary == "" {
+		return "", "Invalid arguments for submit_compaction_summary: \"summary\" must be a non-empty string. Call submit_compaction_summary again with the complete structured summary."
+	}
+	return summary, ""
+}
+
+type streamedSummarizerCall struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
+type structuredSummarizerStep struct {
+	assistantMsg provider.Message
+	toolCalls    []provider.ToolCallBlock
+	text         string
+	stopLen      bool
+	usage        provider.Usage
+}
+
 // runSummarizer issues a standalone summarization request with
-// SummarizationSystemPrompt and rejects tool calls immediately.
+// SummarizationSystemPrompt, the submit_compaction_summary tool, "high"
+// reasoning (when reasoning is enabled), and a bounded capture-and-stop
+// correction loop.
 func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delta string)) (string, bool, provider.Usage, error) {
 	a.mu.Lock()
 	model := a.Model
@@ -1245,26 +1320,277 @@ func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delt
 	sessionID := a.SessionID
 	maxTokens := a.MaxTokens
 	a.mu.Unlock()
+
+	compReasoning := compactionReasoning(reasoning)
 	sumMaxTokens := standaloneSummarizerMaxTokens
+	if level := provider.NormalizeReasoning(compReasoning); level != "" {
+		sumMaxTokens = max(sumMaxTokens, provider.ReasoningBudget(level)+4096)
+	}
 	if maxTokens > 0 && sumMaxTokens > maxTokens {
 		sumMaxTokens = maxTokens
 	}
-	req := provider.Request{
-		Model:     model,
-		System:    SummarizationSystemPrompt,
-		MaxTokens: sumMaxTokens,
-		Reasoning: lowAuxiliaryReasoning(reasoning),
-		SessionID: sessionID,
-		Messages: []provider.Message{
-			{
-				Role:    provider.RoleUser,
-				Content: []provider.Content{provider.TextBlock{Text: prompt}},
-				Time:    time.Now(),
-				Meta:    map[string]string{"compaction": "summarizer"},
-			},
+
+	attempts := standaloneSummarizerMaxAttempts
+	if attempts < 1 {
+		attempts = 1
+	}
+
+	messages := []provider.Message{
+		{
+			Role:    provider.RoleUser,
+			Content: []provider.Content{provider.TextBlock{Text: prompt}},
+			Time:    time.Now(),
+			Meta:    map[string]string{"compaction": "summarizer"},
 		},
 	}
-	return a.streamSummarizerRequest(ctx, req, sink)
+
+	var totalUsage provider.Usage
+	lastValidText := ""
+
+	for attempt := 0; attempt < attempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", false, totalUsage, err
+		}
+		req := provider.Request{
+			Model:     model,
+			System:    SummarizationSystemPrompt,
+			Tools:     []provider.Tool{submitCompactionSummaryTool},
+			MaxTokens: sumMaxTokens,
+			Reasoning: compReasoning,
+			SessionID: sessionID,
+			Messages:  append([]provider.Message(nil), messages...),
+		}
+
+		step, err := a.streamStructuredSummarizerStep(ctx, req, attempt, sink)
+		totalUsage = totalUsage.Add(step.usage)
+		if err != nil {
+			return "", false, totalUsage, err
+		}
+
+		// Primary path: inspect tool calls and capture+stop immediately on valid submit_compaction_summary.
+		if len(step.toolCalls) > 0 {
+			var toolResults []provider.Content
+			for _, tc := range step.toolCalls {
+				if tc.Name == submitCompactionSummaryToolName {
+					if summary, errMsg := parseCompactionSummaryArgs(tc.Arguments); errMsg == "" {
+						return summary, false, totalUsage, nil
+					} else {
+						toolResults = append(toolResults, provider.ToolResultBlock{
+							CallID:  tc.ID,
+							IsError: true,
+							Content: []provider.Content{provider.TextBlock{Text: errMsg}},
+						})
+					}
+					continue
+				}
+				errMsg := fmt.Sprintf(
+					"Unknown tool %q. Only %s is available. Call %s with a non-empty \"summary\" string.",
+					tc.Name, submitCompactionSummaryToolName, submitCompactionSummaryToolName,
+				)
+				toolResults = append(toolResults, provider.ToolResultBlock{
+					CallID:  tc.ID,
+					IsError: true,
+					Content: []provider.Content{provider.TextBlock{Text: errMsg}},
+				})
+			}
+			// If max_tokens truncated an incomplete tool call, signal StopLength so
+			// the caller can run its concise retry with reduced input budget.
+			if step.stopLen {
+				return "", true, totalUsage, nil
+			}
+			if attempt+1 < attempts {
+				messages = append(messages, step.assistantMsg, provider.Message{
+					Role:    provider.RoleTool,
+					Content: toolResults,
+					Time:    time.Now(),
+				})
+				continue
+			}
+			if lastValidText != "" {
+				return lastValidText, false, totalUsage, nil
+			}
+			return "", false, totalUsage, errSummarizerToolCall
+		}
+
+		// No tool call emitted.
+		trimmedText := strings.TrimSpace(step.text)
+		if step.stopLen {
+			return trimmedText, true, totalUsage, nil
+		}
+		if trimmedText != "" {
+			lastValidText = trimmedText
+		}
+
+		// On earlier attempts, always send missing-tool responses back so the
+		// model retries and invokes submit_compaction_summary properly.
+		if attempt+1 < attempts {
+			if trimmedText != "" {
+				messages = append(messages, step.assistantMsg, provider.Message{
+					Role:    provider.RoleUser,
+					Content: []provider.Content{provider.TextBlock{Text: "Please call submit_compaction_summary with the complete structured summary instead of replying with plain text."}},
+					Time:    time.Now(),
+				})
+			} else {
+				messages = append(messages, provider.Message{
+					Role:    provider.RoleUser,
+					Content: []provider.Content{provider.TextBlock{Text: "Your previous response was empty. Please call submit_compaction_summary with a complete, non-empty structured summary."}},
+					Time:    time.Now(),
+				})
+			}
+			continue
+		}
+
+		// Final attempt fallback: accept clean plain-text summary when the
+		// model/provider never invoked submit_compaction_summary.
+		if trimmedText != "" {
+			return trimmedText, false, totalUsage, nil
+		}
+		if lastValidText != "" {
+			return lastValidText, false, totalUsage, nil
+		}
+		return "", false, totalUsage, nil
+	}
+
+	if lastValidText != "" {
+		return lastValidText, false, totalUsage, nil
+	}
+	return "", false, totalUsage, nil
+}
+
+func (a *Agent) streamStructuredSummarizerStep(ctx context.Context, req provider.Request, attempt int, sink func(delta string)) (structuredSummarizerStep, error) {
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+
+	var sinkMu sync.Mutex
+	callSink := func(delta string) {
+		if sink == nil {
+			return
+		}
+		sinkMu.Lock()
+		sink(delta)
+		sinkMu.Unlock()
+	}
+	stopHeartbeat := startSummarizerHeartbeat(reqCtx, sink, &sinkMu)
+	defer stopHeartbeat()
+
+	stream, err := a.Client.Stream(reqCtx, req)
+	if err != nil {
+		return structuredSummarizerStep{}, err
+	}
+
+	var (
+		deltaText     strings.Builder
+		finalText     strings.Builder
+		runUsage      provider.Usage
+		streamedCalls []*streamedSummarizerCall
+		streamedByID  = map[string]*streamedSummarizerCall{}
+		doneMsg       provider.Message
+		stopLen       bool
+	)
+
+	for ev := range stream {
+		switch e := ev.(type) {
+		case provider.EventStart:
+			callSink("")
+		case provider.EventTextDelta:
+			deltaText.WriteString(e.Delta)
+			callSink(e.Delta)
+		case provider.EventReasoningDelta:
+			callSink("")
+		case provider.EventToolStart:
+			callSink("")
+			id := e.ID
+			if id == "" {
+				id = fmt.Sprintf("compact_call_%d_%d", attempt, len(streamedCalls)+1)
+			}
+			sc := &streamedSummarizerCall{id: id, name: e.Name}
+			streamedCalls = append(streamedCalls, sc)
+			streamedByID[id] = sc
+		case provider.EventToolArgs:
+			callSink("")
+			if sc, ok := streamedByID[e.ID]; ok {
+				sc.args.WriteString(e.Delta)
+			} else if len(streamedCalls) > 0 {
+				streamedCalls[len(streamedCalls)-1].args.WriteString(e.Delta)
+			}
+		case provider.EventToolEnd:
+			callSink("")
+		case provider.EventUsage:
+			runUsage = runUsage.Add(e.Usage)
+			callSink("")
+		case provider.EventDone:
+			if e.Err != nil {
+				return structuredSummarizerStep{usage: runUsage}, e.Err
+			}
+			if e.Stop == provider.StopLength {
+				stopLen = true
+			}
+			doneMsg = e.Message
+			for _, block := range e.Message.Content {
+				if tb, ok := block.(provider.TextBlock); ok {
+					finalText.WriteString(tb.Text)
+				}
+			}
+		}
+	}
+
+	var toolCalls []provider.ToolCallBlock
+	var assistantContent []provider.Content
+	hasDoneToolCalls := false
+	for _, block := range doneMsg.Content {
+		if tc, ok := block.(provider.ToolCallBlock); ok {
+			if tc.Server {
+				assistantContent = append(assistantContent, tc)
+				continue
+			}
+			hasDoneToolCalls = true
+			if tc.ID == "" {
+				tc.ID = fmt.Sprintf("compact_call_%d_%d", attempt, len(toolCalls)+1)
+			}
+			toolCalls = append(toolCalls, tc)
+			assistantContent = append(assistantContent, tc)
+			continue
+		}
+		assistantContent = append(assistantContent, block)
+	}
+	if !hasDoneToolCalls && len(streamedCalls) > 0 {
+		for _, sc := range streamedCalls {
+			rawArgs := strings.TrimSpace(sc.args.String())
+			if rawArgs == "" {
+				rawArgs = "{}"
+			}
+			tc := provider.ToolCallBlock{
+				ID:        sc.id,
+				Name:      sc.name,
+				Arguments: json.RawMessage(rawArgs),
+			}
+			toolCalls = append(toolCalls, tc)
+			assistantContent = append(assistantContent, tc)
+		}
+	}
+
+	text := finalText.String()
+	if strings.TrimSpace(text) == "" {
+		text = deltaText.String()
+		if strings.TrimSpace(text) != "" {
+			assistantContent = append(assistantContent, provider.TextBlock{Text: text})
+		}
+	}
+
+	assistantMsg := doneMsg
+	assistantMsg.Role = provider.RoleAssistant
+	assistantMsg.Content = assistantContent
+	if assistantMsg.Time.IsZero() {
+		assistantMsg.Time = time.Now()
+	}
+
+	return structuredSummarizerStep{
+		assistantMsg: assistantMsg,
+		toolCalls:    toolCalls,
+		text:         text,
+		stopLen:      stopLen,
+		usage:        runUsage,
+	}, nil
 }
 
 func startSummarizerHeartbeat(ctx context.Context, sink func(string), sinkMu *sync.Mutex) func() {
@@ -1553,7 +1879,7 @@ func (a *Agent) summarizeTier2Group(ctx context.Context, group []FoldBlock, sink
 			b.ID, b.StartIdx, max(b.StartIdx, b.EndIdx-1), strings.TrimSpace(b.Summary)))
 	}
 
-	standalonePrompt := fmt.Sprintf("Consolidate these %d chronological conversation era summaries (#%d–#%d) into one cohesive summary using the required format. Preserve durable decisions, key file paths, errors, and pending work.\n\n%s",
+	standalonePrompt := fmt.Sprintf("Consolidate these %d chronological conversation era summaries (#%d–#%d) into one cohesive summary using the required format and submit it via submit_compaction_summary. Preserve durable decisions, key file paths, errors, and pending work.\n\n%s",
 		len(group), group[0].StartIdx, max(group[0].StartIdx, group[len(group)-1].EndIdx-1), eras.String())
 	text, stopLen, u, err := a.runSummarizer(ctx, standalonePrompt, sink)
 	totalUsage = totalUsage.Add(u)

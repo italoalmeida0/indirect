@@ -703,11 +703,7 @@ func TestWarmPrefixForkLatchesSkipOnRepeatedStopLength(t *testing.T) {
 				}, nil
 			}
 			standaloneCalls.Add(1)
-			return []provider.Event{
-				provider.EventStart{Provider: "anthropic", Model: req.Model},
-				provider.EventTextDelta{Delta: "## Goal\n- Clean standalone summary."},
-				provider.EventDone{Stop: provider.StopEnd},
-			}, nil
+			return submitCompactionSummaryEvents(req.Model, "tc_clean_standalone", "## Goal\n- Clean standalone summary.", provider.Usage{}), nil
 		},
 	}
 

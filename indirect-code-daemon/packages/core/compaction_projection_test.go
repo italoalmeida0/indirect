@@ -10,6 +10,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,11 +36,20 @@ func (c *scriptableFakeClient) Stream(ctx context.Context, req provider.Request)
 		if req.System == SummarizationSystemPrompt && len(c.summaries) > 0 {
 			text := c.summaries[0]
 			c.summaries = c.summaries[1:]
-			out <- provider.EventTextDelta{Delta: text}
+			rawArgs, _ := json.Marshal(map[string]string{"summary": text})
+			out <- provider.EventToolStart{ID: "fake_sum_1", Name: submitCompactionSummaryToolName}
+			out <- provider.EventToolArgs{ID: "fake_sum_1", Delta: string(rawArgs)}
+			out <- provider.EventToolEnd{ID: "fake_sum_1"}
 			out <- provider.EventUsage{Usage: provider.Usage{InputTokens: 50, OutputTokens: 25}}
-			out <- provider.EventDone{Stop: provider.StopEnd, Message: provider.Message{
-				Role:    provider.RoleAssistant,
-				Content: []provider.Content{provider.TextBlock{Text: text}},
+			out <- provider.EventDone{Stop: provider.StopToolUse, Message: provider.Message{
+				Role: provider.RoleAssistant,
+				Content: []provider.Content{
+					provider.ToolCallBlock{
+						ID:        "fake_sum_1",
+						Name:      submitCompactionSummaryToolName,
+						Arguments: json.RawMessage(rawArgs),
+					},
+				},
 			}}
 			return
 		}

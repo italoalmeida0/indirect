@@ -32,9 +32,10 @@ func makeLargeTestImage(name string, rawBytes int) provider.ImageBlock {
 }
 
 // Fix #1: Tier-2 rollup NEVER warm-forks the live prefix, always uses standalone
-// runSummarizer with MaxTokens=8192 (clamped to Agent.MaxTokens if smaller), and
-// runs 1 concise retry on StopLength before falling back mechanically.
-func TestTier2RollupNeverWarmForksRetriesConciselyAndUses8192MaxTokens(t *testing.T) {
+// runSummarizer with submit_compaction_summary, high reasoning, generous
+// MaxTokens headroom (clamped to Agent.MaxTokens if smaller), and runs 1
+// concise retry on StopLength before falling back mechanically.
+func TestTier2RollupNeverWarmForksRetriesConciselyAndUsesHighEffortHeadroom(t *testing.T) {
 	var (
 		mu             sync.Mutex
 		warmReqs       []provider.Request
@@ -69,12 +70,12 @@ func TestTier2RollupNeverWarmForksRetriesConciselyAndUses8192MaxTokens(t *testin
 					provider.EventDone{Stop: provider.StopLength},
 				}, nil
 			}
-			return []provider.Event{
-				provider.EventStart{Provider: "anthropic", Model: req.Model},
-				provider.EventTextDelta{Delta: "## Goal\n- Concise consolidated Tier-2 summary after StopLength retry."},
-				provider.EventUsage{Usage: provider.Usage{InputTokens: 160, OutputTokens: 60}},
-				provider.EventDone{Stop: provider.StopEnd},
-			}, nil
+			return submitCompactionSummaryEvents(
+				req.Model,
+				"tc_tier2_ok",
+				"## Goal\n- Concise consolidated Tier-2 summary after StopLength retry.",
+				provider.Usage{InputTokens: 160, OutputTokens: 60},
+			), nil
 		},
 	}
 
@@ -144,14 +145,12 @@ func TestTier2RollupNeverWarmForksRetriesConciselyAndUses8192MaxTokens(t *testin
 		if req.System != SummarizationSystemPrompt {
 			t.Fatalf("Tier-2 call %d did not use standalone SummarizationSystemPrompt", i)
 		}
-		if req.Reasoning != "low" {
-			t.Fatalf("Tier-2 call %d Reasoning = %q, want %q (bounded low reasoning for reasoning-enabled session)", i, req.Reasoning, "low")
+		if req.Reasoning != "high" {
+			t.Fatalf("Tier-2 call %d Reasoning = %q, want %q", i, req.Reasoning, "high")
 		}
-		if len(req.Tools) != 0 {
-			t.Fatalf("Tier-2 call %d attached %d tools, want 0", i, len(req.Tools))
-		}
-		if req.MaxTokens != 8192 {
-			t.Fatalf("Tier-2 call %d MaxTokens = %d, want 8192", i, req.MaxTokens)
+		assertHasSubmitCompactionSummaryTool(t, req)
+		if req.MaxTokens != 20480 {
+			t.Fatalf("Tier-2 call %d MaxTokens = %d, want 20480 (16384 high thinking + 4096 output)", i, req.MaxTokens)
 		}
 	}
 	retryPrompt := extractText(gotStandalone[1].Messages[0])
@@ -263,11 +262,7 @@ func TestWarmForkLatchesSkipOn504TimeoutAndToolCall(t *testing.T) {
 						return nil, tc.warmErr
 					}
 					standaloneCalls.Add(1)
-					return []provider.Event{
-						provider.EventStart{Provider: "anthropic", Model: req.Model},
-						provider.EventTextDelta{Delta: "## Goal\n- Fast standalone summary."},
-						provider.EventDone{Stop: provider.StopEnd},
-					}, nil
+					return submitCompactionSummaryEvents(req.Model, "tc_standalone_fast", "## Goal\n- Fast standalone summary.", provider.Usage{}), nil
 				},
 			}
 
@@ -415,12 +410,12 @@ func TestIncrementalCommitPreservesCompletedSpansAndDigestsOnCancel(t *testing.T
 				cancel()
 				return nil, context.Canceled
 			}
-			return []provider.Event{
-				provider.EventStart{Provider: "anthropic", Model: req.Model},
-				provider.EventTextDelta{Delta: fmt.Sprintf("## Goal\n- Persisted span %d summary.", callNo)},
-				provider.EventUsage{Usage: provider.Usage{InputTokens: 1000, OutputTokens: 100}},
-				provider.EventDone{Stop: provider.StopEnd},
-			}, nil
+			return submitCompactionSummaryEvents(
+				req.Model,
+				fmt.Sprintf("tc_span_%d", callNo),
+				fmt.Sprintf("## Goal\n- Persisted span %d summary.", callNo),
+				provider.Usage{InputTokens: 1000, OutputTokens: 100},
+			), nil
 		},
 	}
 
@@ -717,7 +712,7 @@ func TestFindCutPointAndSliceFoldSpansUseEvictedImageDigests(t *testing.T) {
 	}
 }
 
-func TestStandaloneSummarizerReasoningLowWhenEnabledAndOffWhenDisabled(t *testing.T) {
+func TestStandaloneSummarizerReasoningHighWhenEnabledAndOffWhenDisabled(t *testing.T) {
 	modelMeta := provider.Model{
 		ID:                "deepseek-flash",
 		Reasoning:         true,
@@ -730,23 +725,22 @@ func TestStandaloneSummarizerReasoningLowWhenEnabledAndOffWhenDisabled(t *testin
 		name          string
 		sessionReason string
 		wantReqReason string
+		wantMaxTokens int
 		wantThinkType string
 		wantThinkBudg int
 		wantEffort    string
 	}{
-		{"reasoning_high_caps_to_low", "high", "low", "enabled", 2048, "low"},
-		{"reasoning_off_stays_disabled", "", "", "disabled", 0, ""},
+		{"reasoning_low_elevates_to_high", "low", "high", 20480, "enabled", 16384, "high"},
+		{"reasoning_high_uses_high", "high", "high", 20480, "enabled", 16384, "high"},
+		{"reasoning_max_uses_high", "max", "high", 20480, "enabled", 16384, "high"},
+		{"reasoning_off_stays_disabled", "", "", 16384, "disabled", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var captured provider.Request
 			client := &scriptedEventClient{
 				handler: func(_ context.Context, _ int, req provider.Request) ([]provider.Event, error) {
 					captured = req
-					return []provider.Event{
-						provider.EventStart{Provider: "anthropic", Model: req.Model},
-						provider.EventTextDelta{Delta: "## Goal\n- OK."},
-						provider.EventDone{Stop: provider.StopEnd},
-					}, nil
+					return submitCompactionSummaryEvents(req.Model, "tc_sum_wire", "## Goal\n- OK.", provider.Usage{}), nil
 				},
 			}
 			a := NewAgent(client, "deepseek-flash", "sys", nil)
@@ -760,9 +754,10 @@ func TestStandaloneSummarizerReasoningLowWhenEnabledAndOffWhenDisabled(t *testin
 			if captured.Reasoning != tc.wantReqReason {
 				t.Fatalf("captured.Reasoning = %q, want %q", captured.Reasoning, tc.wantReqReason)
 			}
-			if captured.MaxTokens != 8192 {
-				t.Fatalf("captured.MaxTokens = %d, want 8192", captured.MaxTokens)
+			if captured.MaxTokens != tc.wantMaxTokens {
+				t.Fatalf("captured.MaxTokens = %d, want %d", captured.MaxTokens, tc.wantMaxTokens)
 			}
+			assertHasSubmitCompactionSummaryTool(t, captured)
 			anth := provider.NewGatewayAnthropic("gw_k", "http://gw/anthropic/v1", modelMeta)
 			_, body, err := provider.BuildWireRequest(anth, captured)
 			if err != nil {
@@ -787,8 +782,8 @@ func TestStandaloneSummarizerReasoningLowWhenEnabledAndOffWhenDisabled(t *testin
 			} else if _, hasOutCfg := wire["output_config"]; hasOutCfg {
 				t.Fatalf("wire output_config must be omitted when disabled: %s", string(body))
 			}
-			if int(wire["max_tokens"].(float64)) != 8192 {
-				t.Fatalf("wire max_tokens = %v, want 8192", wire["max_tokens"])
+			if int(wire["max_tokens"].(float64)) != tc.wantMaxTokens {
+				t.Fatalf("wire max_tokens = %v, want %d", wire["max_tokens"], tc.wantMaxTokens)
 			}
 		})
 	}
