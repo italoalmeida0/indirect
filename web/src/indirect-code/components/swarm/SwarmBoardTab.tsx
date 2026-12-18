@@ -2,14 +2,20 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, 
 import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { SwarmCtx } from "../../ctx";
-import type { SwarmBoardMessage } from "../../types";
+import type { SwarmBoardMessage, SwarmScreenshotRef } from "../../types";
 import {
+  arrayShallowEqual,
   authorToneVar,
+  buildSwarmMentionUniverse,
   classifyBoardMessage,
   formatBoardTimestamp,
+  formatBoardTimestampFull,
+  isValidSwarmMention,
   parseBoardMessageBody,
   swarmMemberStatusMeta,
+  swarmMentionUniverseEqual,
   type ClassifiedBoardKind,
+  type SwarmMentionUniverse,
 } from "../../utils/swarmTools";
 import { FloatMenu } from "../FloatMenu";
 import { NeuralMatrixLoader } from "../LiveIndicators";
@@ -33,14 +39,22 @@ function normShotPath(p: string): string {
   return (p || "").trim().replace(/\\/g, "/").toLowerCase();
 }
 
-/** Renders board message text with interactive `@mention` pills and `#seq` jump buttons. */
-function renderBoardText(
+/**
+ * Renders board message text with interactive `@mention` pills (restricted to the
+ * real Swarm roster / shard prefixes / `@all` / real channels, never `/`-suffixed
+ * scoped paths) and `#seq` jump buttons (bounded to `1 <= seq <= headSeq`).
+ */
+export function renderBoardText(
   text: string,
   onClickMention: (mention: string) => void,
   onClickSeq: (seq: number) => void,
+  mentionUniverse: SwarmMentionUniverse,
+  headSeq: number,
 ): JSX.Element {
   if (!text) return "";
-  const tokenRe = /((?:^|[^A-Za-z0-9_.-])@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|(?:^|[^A-Za-z0-9_])#\d{1,6}(?![A-Za-z0-9_]))/g;
+  const maxSeq = Number.isSafeInteger(headSeq) && headSeq > 0 ? headSeq : 0;
+  const tokenRe =
+    /((?:^|[^A-Za-z0-9_.-])@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}(?![A-Za-z0-9_-]|\/)|(?:^|[^A-Za-z0-9_@])#[1-9]\d{0,5}(?![A-Za-z0-9_]))/g;
   const parts: JSX.Element[] = [];
   let last = 0;
   let match: RegExpExecArray | null;
@@ -49,13 +63,16 @@ function renderBoardText(
     const leadChar = raw.startsWith("@") || raw.startsWith("#") ? "" : raw[0]!;
     const token = leadChar ? raw.slice(1) : raw;
     const tokenStart = match.index + leadChar.length;
-    if (tokenStart > last) {
-      parts.push(text.slice(last, tokenStart));
-    }
     const tokenEnd = match.index + raw.length;
     const nextChar = text[tokenEnd] || "";
     const followedByPunct = /^[,.;:!?)]$/.test(nextChar);
     if (token.startsWith("@")) {
+      if (nextChar === "/" || !isValidSwarmMention(token, mentionUniverse)) {
+        continue;
+      }
+      if (tokenStart > last) {
+        parts.push(text.slice(last, tokenStart));
+      }
       const target = token.slice(1);
       const isChannel = token.startsWith("@#");
       const isAll = target.toLowerCase() === "all";
@@ -80,30 +97,33 @@ function renderBoardText(
           <span>{token}</span>
         </button>,
       );
+      last = tokenEnd;
     } else if (token.startsWith("#")) {
       const seqNum = Number(token.slice(1));
-      if (Number.isSafeInteger(seqNum) && seqNum > 0) {
-        parts.push(
-          <button
-            type="button"
-            data-swarm-seq-jump={seqNum}
-            data-rc-tip={`Jump to #${seqNum}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onClickSeq(seqNum);
-            }}
-            class={`inline rounded-inner border border-accent/20 bg-accent-subtle ${
-              followedByPunct ? "px-0.5" : "px-1"
-            } py-0 font-mono text-2xs font-medium text-accent hover:underline cursor-pointer tabular-nums align-baseline`}
-          >
-            {token}
-          </button>,
-        );
-      } else {
-        parts.push(token);
+      if (!Number.isSafeInteger(seqNum) || seqNum < 1 || seqNum > maxSeq) {
+        continue;
       }
+      if (tokenStart > last) {
+        parts.push(text.slice(last, tokenStart));
+      }
+      parts.push(
+        <button
+          type="button"
+          data-swarm-seq-jump={seqNum}
+          data-rc-tip={`Jump to #${seqNum}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClickSeq(seqNum);
+          }}
+          class={`inline rounded-inner border border-accent/20 bg-accent-subtle ${
+            followedByPunct ? "px-0.5" : "px-1"
+          } py-0 font-mono text-2xs font-medium text-accent hover:underline cursor-pointer tabular-nums align-baseline`}
+        >
+          {token}
+        </button>,
+      );
+      last = tokenEnd;
     }
-    last = tokenEnd;
   }
   if (parts.length === 0) return text;
   if (last < text.length) parts.push(text.slice(last));
@@ -138,6 +158,197 @@ function controlRowText(msg: SwarmBoardMessage): string {
   }
 }
 
+function BoardMessageCard(props: {
+  msg: SwarmBoardMessage;
+  antState: SwarmAntState;
+  isHighlighted: boolean;
+  showUnreadDivider: boolean;
+  unreadDividerSeq: number | null;
+  mentionUniverse: SwarmMentionUniverse;
+  headSeq: () => number;
+  screenshots: readonly SwarmScreenshotRef[];
+  onToggleAuthor: (agent: string) => void;
+  onClickMention: (mention: string) => void;
+  onClickSeq: (seq: number) => void;
+  onOpenLightbox: (index: number) => void;
+}) {
+  const kind = createMemo(() => classifyBoardMessage(props.msg));
+  const toneVar = () => authorToneVar(props.msg.agent);
+  const parsed = createMemo(() => parseBoardMessageBody(props.msg.text, kind()));
+  const hasSeqRef = createMemo(() => /#[1-9]/.test(parsed().text));
+
+  const resolveLightboxIndex = (shotPath: string, shotCaption: string): number => {
+    const list = props.screenshots;
+    const targetNorm = normShotPath(shotPath);
+    const byPath = list.findIndex((s) => normShotPath(s.path) === targetNorm);
+    if (byPath >= 0) return byPath;
+    if (shotCaption) {
+      const bySeqCap = list.findIndex(
+        (s) => s.seq === props.msg.seq && (s.caption || "").trim() === shotCaption.trim(),
+      );
+      if (bySeqCap >= 0) return bySeqCap;
+    }
+    return list.findIndex((s) => s.seq === props.msg.seq);
+  };
+
+  return (
+    <>
+      <Show when={props.showUnreadDivider}>
+        <div
+          data-swarm-unread-divider
+          class="flex items-center gap-2 py-1 text-2xs font-medium text-accent"
+        >
+          <span class="h-px flex-1 bg-accent/35" aria-hidden="true" />
+          <span class="tabular-nums">New since #{props.unreadDividerSeq}</span>
+          <span class="h-px flex-1 bg-accent/35" aria-hidden="true" />
+        </div>
+      </Show>
+
+      <Show
+        when={kind() !== "control"}
+        fallback={
+          <div
+            data-board-seq={props.msg.seq}
+            data-msg-kind="control"
+            class="flex items-center gap-2 px-2 py-1 text-2xs text-fg-muted"
+          >
+            <span class="font-mono tabular-nums">#{props.msg.seq}</span>
+            <SwarmAntAvatar
+              name={props.msg.agent}
+              state={props.antState}
+              variant="inline"
+              size="xs"
+            />
+            <span class="font-medium text-fg-secondary">{props.msg.agent}</span>
+            <span class="truncate flex-1">{controlRowText(props.msg)}</span>
+            <Show when={props.msg.time}>
+              <span
+                data-board-msg-time
+                data-rc-tip={formatBoardTimestampFull(props.msg.time)}
+                class="tabular-nums shrink-0"
+              >
+                {formatBoardTimestamp(props.msg.time)}
+              </span>
+            </Show>
+          </div>
+        }
+      >
+        <article
+          data-board-seq={props.msg.seq}
+          data-msg-kind={kind()}
+          data-highlighted={props.isHighlighted ? "true" : undefined}
+          class="rc-swarm-board-msg px-3 py-2.5 space-y-1.5 min-w-0"
+        >
+          <header class="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px font-mono text-2xs font-medium text-fg-secondary tabular-nums shrink-0">
+              #{props.msg.seq}
+            </span>
+            <SwarmAntAvatar
+              name={props.msg.agent}
+              state={props.antState}
+              variant="tile"
+              size="sm"
+            />
+            <button
+              type="button"
+              data-rc-tip={`Filter messages by ${props.msg.agent}`}
+              onClick={() => props.onToggleAuthor(props.msg.agent)}
+              class="text-xs font-medium hover:underline truncate max-w-36 cursor-pointer"
+              style={{ color: `var(${toneVar()})` }}
+            >
+              {props.msg.agent}
+            </button>
+            <Show when={props.msg.channel && props.msg.channel !== "main"}>
+              <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-px font-mono text-2xs text-fg-muted shrink-0">
+                #{props.msg.channel}
+              </span>
+            </Show>
+            <Show when={kind() === "brief"}>
+              <span class="rounded-inner bg-accent-subtle px-1.5 py-px text-2xs font-medium text-accent shrink-0">
+                Brief
+              </span>
+            </Show>
+            <Show when={kind() === "done"}>
+              <span class="rounded-inner bg-success-subtle px-1.5 py-px text-2xs font-medium text-success shrink-0">
+                Done
+              </span>
+            </Show>
+            <Show when={kind() === "stall"}>
+              <span class="rounded-inner bg-warning-subtle px-1.5 py-px text-2xs font-medium text-warning shrink-0">
+                Stall
+              </span>
+            </Show>
+            <Show when={props.msg.time}>
+              <span
+                data-board-msg-time
+                data-rc-tip={formatBoardTimestampFull(props.msg.time)}
+                class="ml-auto font-mono text-2xs text-fg-muted tabular-nums shrink-0"
+              >
+                {formatBoardTimestamp(props.msg.time)}
+              </span>
+            </Show>
+          </header>
+          <Show when={parsed().text}>
+            <div
+              data-board-msg-body
+              class="text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
+            >
+              {renderBoardText(
+                parsed().text,
+                props.onClickMention,
+                props.onClickSeq,
+                props.mentionUniverse,
+                hasSeqRef() ? props.headSeq() : 0,
+              )}
+            </div>
+          </Show>
+          <Show when={parsed().screenshots.length > 0}>
+            <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <For each={parsed().screenshots}>
+                {(shot) => {
+                  const lbIdx = () => resolveLightboxIndex(shot.path, shot.caption);
+                  const label = () => shot.caption || shotBasename(shot.path);
+                  return (
+                    <Show
+                      when={lbIdx() >= 0}
+                      fallback={
+                        <span
+                          data-board-screenshot-chip={shot.path}
+                          data-rc-tip={shot.path}
+                          class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary cursor-default max-w-full"
+                        >
+                          <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
+                          <span class="truncate font-medium text-fg">{label()}</span>
+                        </span>
+                      }
+                    >
+                      <button
+                        type="button"
+                        ref={press}
+                        data-board-screenshot-chip={shot.path}
+                        data-rc-tip={`Open fullscreen: ${label()}`}
+                        onClick={() => {
+                          const idx = lbIdx();
+                          if (idx >= 0) props.onOpenLightbox(idx);
+                        }}
+                        class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer max-w-full"
+                      >
+                        <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
+                        <span class="truncate font-medium text-fg">{label()}</span>
+                        <Iconify icon="lucide:maximize-2" size={11} class="text-fg-muted shrink-0" />
+                      </button>
+                    </Show>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </article>
+      </Show>
+    </>
+  );
+}
+
 export function SwarmBoardTab() {
   const swarm = useContext(SwarmCtx);
   if (!swarm) return null;
@@ -156,6 +367,12 @@ export function SwarmBoardTab() {
   let feedEl: HTMLDivElement | undefined;
 
   const snap = () => swarm.activeSwarm();
+  const headSeq = () => snap()?.headSeq ?? 0;
+  const mentionUniverse = createMemo(
+    () => buildSwarmMentionUniverse(snap()),
+    undefined,
+    { equals: swarmMentionUniverseEqual },
+  );
   const memberAntStateByLower = createMemo(() => {
     const map = new Map<string, SwarmAntState>();
     for (const m of snap()?.members ?? []) {
@@ -211,6 +428,17 @@ export function SwarmBoardTab() {
     });
   });
 
+  const filteredSeqs = createMemo(
+    () => filteredMessages().map((m) => m.seq),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+  const msgBySeq = createMemo(() => {
+    const map = new Map<number, SwarmBoardMessage>();
+    for (const m of filteredMessages()) map.set(m.seq, m);
+    return map;
+  });
+
   const hasFilters = () =>
     Boolean(search().trim() || kindFilter() !== "all" || channelFilter() !== "all" || authorFilter() !== "all");
 
@@ -222,6 +450,7 @@ export function SwarmBoardTab() {
   };
 
   let prevSwarmId: string | undefined;
+  let prevTailSeq = 0;
   createEffect(() => {
     const nextId = snap()?.swarmId;
     if (nextId !== prevSwarmId) {
@@ -231,7 +460,7 @@ export function SwarmBoardTab() {
       setJumpMenuOpen(false);
       setJumpInput("");
       setAtBottom(true);
-      prevMsgLen = 0;
+      prevTailSeq = 0;
     }
   });
 
@@ -253,17 +482,17 @@ export function SwarmBoardTab() {
     if (sw) swarm.markBoardSeen(sw.headSeq, sw.coordinatorSessionId);
   };
 
-  // Auto-follow bottom when new messages arrive if already pinned at bottom
-  let prevMsgLen = 0;
+  // Auto-follow bottom ONLY when a newer tail seq arrives while pinned at bottom
+  // (prepending older history via "Show earlier posts" keeps tail seq unchanged).
   createEffect(() => {
     const msgs = filteredMessages();
-    const len = msgs.length;
-    if (len > prevMsgLen && atBottom() && !swarm.highlightedSeq()) {
+    const lastSeq = msgs.length > 0 ? msgs[msgs.length - 1]!.seq : 0;
+    if (lastSeq > prevTailSeq && atBottom() && !swarm.highlightedSeq()) {
       queueMicrotask(() => {
         if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
       });
     }
-    prevMsgLen = len;
+    prevTailSeq = lastSeq;
   });
 
   // Scroll highlighted #seq into view whenever highlightedSeq changes or target message loads.
@@ -310,8 +539,9 @@ export function SwarmBoardTab() {
   const handleMentionClick = (token: string) => {
     if (token.startsWith("@#")) {
       const ch = token.slice(2);
-      if (channels().some((c) => c.name.toLowerCase() === ch.toLowerCase())) {
-        setChannelFilter(ch);
+      const matchedCh = channels().find((c) => c.name.toLowerCase() === ch.toLowerCase());
+      if (matchedCh) {
+        setChannelFilter(matchedCh.name);
       }
       return;
     }
@@ -640,173 +870,28 @@ export function SwarmBoardTab() {
                 </div>
               }
             >
-              <For each={filteredMessages()}>
-                {(msg) => {
-                  const kind = () => classifyBoardMessage(msg);
-                  const toneVar = () => authorToneVar(msg.agent);
-                  const isHighlighted = () => swarm.highlightedSeq() === msg.seq;
-                  const showUnreadDivider = () => firstUnreadSeq() === msg.seq;
-
+              <For each={filteredSeqs()}>
+                {(seq) => {
+                  const msg = () => msgBySeq().get(seq);
                   return (
-                    <>
-                      <Show when={showUnreadDivider()}>
-                        <div
-                          data-swarm-unread-divider
-                          class="flex items-center gap-2 py-1 text-2xs font-medium text-accent"
-                        >
-                          <span class="h-px flex-1 bg-accent/35" aria-hidden="true" />
-                          <span class="tabular-nums">New since #{unreadDividerSeq()}</span>
-                          <span class="h-px flex-1 bg-accent/35" aria-hidden="true" />
-                        </div>
-                      </Show>
-
-                      <Show
-                        when={kind() !== "control"}
-                        fallback={
-                          <div
-                            data-board-seq={msg.seq}
-                            data-msg-kind="control"
-                            class="flex items-center gap-2 px-2 py-1 text-2xs text-fg-muted"
-                          >
-                            <span class="font-mono tabular-nums">#{msg.seq}</span>
-                            <SwarmAntAvatar
-                              name={msg.agent}
-                              state={antStateFor(msg.agent)}
-                              variant="inline"
-                              size="xs"
-                            />
-                            <span class="font-medium text-fg-secondary">{msg.agent}</span>
-                            <span class="truncate flex-1">{controlRowText(msg)}</span>
-                            <Show when={msg.time}>
-                              <span class="tabular-nums shrink-0">{formatBoardTimestamp(msg.time)}</span>
-                            </Show>
-                          </div>
-                        }
-                      >
-                        <article
-                          data-board-seq={msg.seq}
-                          data-msg-kind={kind()}
-                          data-highlighted={isHighlighted() ? "true" : undefined}
-                          class="rc-swarm-board-msg px-3 py-2.5 space-y-1.5 min-w-0"
-                        >
-                          <header class="flex items-center gap-1.5 flex-wrap min-w-0">
-                            <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px font-mono text-2xs font-medium text-fg-secondary tabular-nums shrink-0">
-                              #{msg.seq}
-                            </span>
-                            <SwarmAntAvatar
-                              name={msg.agent}
-                              state={antStateFor(msg.agent)}
-                              variant="tile"
-                              size="sm"
-                            />
-                            <button
-                              type="button"
-                              data-rc-tip={`Filter messages by ${msg.agent}`}
-                              onClick={() => setAuthorFilter((cur) => (cur === msg.agent ? "all" : msg.agent))}
-                              class="text-xs font-medium hover:underline truncate max-w-36 cursor-pointer"
-                              style={{ color: `var(${toneVar()})` }}
-                            >
-                              {msg.agent}
-                            </button>
-                            <Show when={msg.channel && msg.channel !== "main"}>
-                              <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-px font-mono text-2xs text-fg-muted shrink-0">
-                                #{msg.channel}
-                              </span>
-                            </Show>
-                            <Show when={kind() === "brief"}>
-                              <span class="rounded-inner bg-accent-subtle px-1.5 py-px text-2xs font-medium text-accent shrink-0">
-                                Brief
-                              </span>
-                            </Show>
-                            <Show when={kind() === "done"}>
-                              <span class="rounded-inner bg-success-subtle px-1.5 py-px text-2xs font-medium text-success shrink-0">
-                                Done
-                              </span>
-                            </Show>
-                            <Show when={kind() === "stall"}>
-                              <span class="rounded-inner bg-warning-subtle px-1.5 py-px text-2xs font-medium text-warning shrink-0">
-                                Stall
-                              </span>
-                            </Show>
-                            <Show when={msg.time}>
-                              <span class="ml-auto font-mono text-2xs text-fg-muted tabular-nums shrink-0">
-                                {formatBoardTimestamp(msg.time)}
-                              </span>
-                            </Show>
-                          </header>
-                          {(() => {
-                            const parsed = () => parseBoardMessageBody(msg.text, kind());
-                            const screenshotsList = () => sw().screenshots ?? [];
-                            const resolveLightboxIndex = (shotPath: string, shotCaption: string): number => {
-                              const list = screenshotsList();
-                              const targetNorm = normShotPath(shotPath);
-                              const byPath = list.findIndex((s) => normShotPath(s.path) === targetNorm);
-                              if (byPath >= 0) return byPath;
-                              if (shotCaption) {
-                                const bySeqCap = list.findIndex(
-                                  (s) => s.seq === msg.seq && (s.caption || "").trim() === shotCaption.trim(),
-                                );
-                                if (bySeqCap >= 0) return bySeqCap;
-                              }
-                              return list.findIndex((s) => s.seq === msg.seq);
-                            };
-                            return (
-                              <>
-                                <Show when={parsed().text}>
-                                  <div
-                                    data-board-msg-body
-                                    class="text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
-                                  >
-                                    {renderBoardText(parsed().text, handleMentionClick, handleJumpInline)}
-                                  </div>
-                                </Show>
-                                <Show when={parsed().screenshots.length > 0}>
-                                  <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-                                    <For each={parsed().screenshots}>
-                                      {(shot) => {
-                                        const lbIdx = () => resolveLightboxIndex(shot.path, shot.caption);
-                                        const label = () => shot.caption || shotBasename(shot.path);
-                                        return (
-                                          <Show
-                                            when={lbIdx() >= 0}
-                                            fallback={
-                                              <span
-                                                data-board-screenshot-chip={shot.path}
-                                                data-rc-tip={shot.path}
-                                                class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary cursor-default max-w-full"
-                                              >
-                                                <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
-                                                <span class="truncate font-medium text-fg">{label()}</span>
-                                              </span>
-                                            }
-                                          >
-                                            <button
-                                              type="button"
-                                              ref={press}
-                                              data-board-screenshot-chip={shot.path}
-                                              data-rc-tip={`Open fullscreen: ${label()}`}
-                                              onClick={() => {
-                                                const idx = lbIdx();
-                                                if (idx >= 0) swarm.openLightbox(idx);
-                                              }}
-                                              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer max-w-full"
-                                            >
-                                              <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
-                                              <span class="truncate font-medium text-fg">{label()}</span>
-                                              <Iconify icon="lucide:maximize-2" size={11} class="text-fg-muted shrink-0" />
-                                            </button>
-                                          </Show>
-                                        );
-                                      }}
-                                    </For>
-                                  </div>
-                                </Show>
-                              </>
-                            );
-                          })()}
-                        </article>
-                      </Show>
-                    </>
+                    <Show when={msg()}>
+                      {(resolved) => (
+                        <BoardMessageCard
+                          msg={resolved()}
+                          antState={antStateFor(resolved().agent)}
+                          isHighlighted={swarm.highlightedSeq() === seq}
+                          showUnreadDivider={firstUnreadSeq() === seq}
+                          unreadDividerSeq={unreadDividerSeq()}
+                          mentionUniverse={mentionUniverse()}
+                          headSeq={headSeq}
+                          screenshots={sw().screenshots ?? []}
+                          onToggleAuthor={(agent) => setAuthorFilter((cur) => (cur === agent ? "all" : agent))}
+                          onClickMention={handleMentionClick}
+                          onClickSeq={handleJumpInline}
+                          onOpenLightbox={(idx) => swarm.openLightbox(idx)}
+                        />
+                      )}
+                    </Show>
                   );
                 }}
               </For>

@@ -16,6 +16,8 @@ import type {
   SwarmAntWorkerTone,
 } from "../web/src/indirect-code/components/swarm/SwarmAntAvatar";
 import type { mountTarnavMarkdownHost as MountTarnavFn } from "../web/src/indirect-code/components/TarnavMarkdown";
+import type { PendingApproval, SwarmStateSnapshot } from "../web/src/indirect-code/types";
+import type { SwarmMentionUniverse } from "../web/src/indirect-code/utils/swarmTools";
 
 const ROOT = join(import.meta.dir, "..");
 const TSX_PATH = join(ROOT, "web", "src", "indirect-code", "components", "swarm", "SwarmAntAvatar.tsx");
@@ -40,11 +42,28 @@ interface SwarmAntTestModule {
   createSwarmAntSvgElement: (opts?: CreateSwarmAntSvgOptions) => SVGSVGElement;
   renderAvatarSsr: (props: SwarmAntAvatarProps) => string;
   renderSvgSsr: (props: SwarmAntSvgProps) => string;
+  buildSwarmMentionUniverse: (swarm: SwarmStateSnapshot | null | undefined) => SwarmMentionUniverse;
+  renderBoardTextSsr: (text: string, universe: SwarmMentionUniverse, headSeq: number) => string;
+  renderSwarmBoardTabSsr: (swarm: SwarmStateSnapshot) => string;
+  renderSwarmOverviewTabSsr: (swarm: SwarmStateSnapshot, approvals?: PendingApproval[]) => string;
+  renderToolSwarmSsr: (opts: {
+    toolName: "swarm" | "post_message" | "read_board" | "swarm_wait" | "swarm_plan";
+    args: Record<string, unknown>;
+    output?: string;
+    details?: unknown;
+    swarm?: SwarmStateSnapshot | null;
+    activeSessionId?: string;
+    activeSession?: { id: string; kind?: string; agentName?: string } | null;
+  }) => string;
 }
 
 interface TarnavDomModule {
   createRoot: typeof import("solid-js").createRoot;
   createSignal: typeof import("solid-js").createSignal;
+  createMemo: typeof import("solid-js").createMemo;
+  mapArray: typeof import("solid-js").mapArray;
+  arrayShallowEqual: <T>(a: readonly T[], b: readonly T[]) => boolean;
+  deriveSwarmProgress: typeof import("../web/src/indirect-code/utils/swarmTools").deriveSwarmProgress;
   createSwarmAntSvgElement: (opts?: CreateSwarmAntSvgOptions) => SVGSVGElement;
   mountTarnavMarkdownHost: typeof MountTarnavFn;
 }
@@ -82,6 +101,12 @@ beforeAll(async () => {
                 SwarmAntAvatar,
                 SwarmAntSvg,
               } from "./components/swarm/SwarmAntAvatar";
+              import { renderBoardText, SwarmBoardTab } from "./components/swarm/SwarmBoardTab";
+              import { SwarmOverviewTab } from "./components/swarm/SwarmOverviewTab";
+              import { ToolSwarmBodies } from "./components/tool/ToolSwarmBodies";
+              import { useToolUnitModel } from "./components/tool/toolUnitModel";
+              import { SubagentsCtx, SwarmCtx } from "./ctx";
+              import { buildSwarmMentionUniverse } from "./utils/swarmTools";
 
               export {
                 SWARM_ANT_SIZE_PX,
@@ -92,6 +117,7 @@ beforeAll(async () => {
                 normalizeSwarmAntState,
                 getSwarmAntPresentation,
                 createSwarmAntSvgElement,
+                buildSwarmMentionUniverse,
               };
 
               export function renderAvatarSsr(props) {
@@ -100,6 +126,125 @@ beforeAll(async () => {
 
               export function renderSvgSsr(props) {
                 return renderToString(() => <SwarmAntSvg {...props} />);
+              }
+
+              export function renderBoardTextSsr(text, universe, headSeq) {
+                return renderToString(() => (
+                  <div>{renderBoardText(text, () => {}, () => {}, universe, headSeq)}</div>
+                ));
+              }
+
+              function makeMockSwarmCtx(snap) {
+                return {
+                  activeSwarm: () => snap,
+                  highlightedSeq: () => null,
+                  unreadDividerSeq: () => null,
+                  loadingPage: () => false,
+                  loadingReplayHistory: () => false,
+                  modelSwitcherMember: () => null,
+                  setModelSwitcherMember: () => {},
+                  markBoardSeen: () => {},
+                  loadEarlierMessages: async () => false,
+                  loadAllMessagesForReplay: async () => false,
+                  jumpToSeq: async () => false,
+                  openAtSeq: async () => false,
+                  openLightbox: () => {},
+                  inspectMember: () => {},
+                  inspectMemberBySessionId: () => false,
+                  killMember: async () => true,
+                  switchModel: async () => true,
+                  nudgeCoordinator: async () => true,
+                  setActiveTab: () => {},
+                  closePane: () => {},
+                  screenshotUrl: () => undefined,
+                  screenshotLoading: () => false,
+                  screenshotError: () => "",
+                  ensureScreenshot: () => undefined,
+                };
+              }
+
+              export function renderSwarmBoardTabSsr(snap) {
+                const swarmCtx = makeMockSwarmCtx(snap);
+                return renderToString(() => (
+                  <SwarmCtx.Provider value={swarmCtx}>
+                    <SwarmBoardTab />
+                  </SwarmCtx.Provider>
+                ));
+              }
+
+              export function renderSwarmOverviewTabSsr(snap, approvals = []) {
+                const swarmCtx = makeMockSwarmCtx(snap);
+                const subCtx = {
+                  pendingChildApprovals: () => approvals,
+                  respondChildApproval: () => {},
+                };
+                return renderToString(() => (
+                  <SwarmCtx.Provider value={swarmCtx}>
+                    <SubagentsCtx.Provider value={subCtx}>
+                      <SwarmOverviewTab />
+                    </SubagentsCtx.Provider>
+                  </SwarmCtx.Provider>
+                ));
+              }
+
+              export function renderToolSwarmSsr(opts) {
+                const u = {
+                  call: {
+                    type: "tool_call",
+                    toolId: "tc-1",
+                    toolName: opts.toolName,
+                    toolArgs: JSON.stringify(opts.args ?? {}),
+                  },
+                  result:
+                    opts.output !== undefined || opts.details !== undefined
+                      ? {
+                          type: "tool_result",
+                          toolId: "tc-1",
+                          toolResult: opts.output ?? "",
+                          toolDetails: opts.details,
+                        }
+                      : undefined,
+                };
+                const ctx = {
+                  renderBlocks: () => [],
+                  sessionStatus: () => "idle",
+                  messages: () => [],
+                  thinkingStart: () => null,
+                  thinkingElapsed: () => 0,
+                  toolProgress: () => ({}),
+                  elapsedLabel: () => "",
+                  specialProgress: () => undefined,
+                  thinkingIndex: () => 0,
+                  verboseChat: () => false,
+                  hideToolMessages: () => false,
+                  setPreviewFile: () => {},
+                  turnClock: () => 0,
+                  toolStarts: () => ({}),
+                  activeSession: () => opts.activeSession ?? null,
+                  activeSessionId: opts.activeSessionId !== undefined ? () => opts.activeSessionId : undefined,
+                  pendingApproval: () => null,
+                  projects: () => [],
+                  backgroundJobs: () => [],
+                  bgOutput: () => ({}),
+                  bgClock: () => 0,
+                  swarmState: opts.swarm !== undefined ? () => opts.swarm : undefined,
+                  openSwarmPane: () => {},
+                  jumpToSwarmSeq: () => {},
+                  inspectSwarmMember: () => {},
+                };
+                return renderToString(() => {
+                  const m = useToolUnitModel(ctx, "m-1", u, 0, () => false, () => false);
+                  return (
+                    <ToolSwarmBodies
+                      ctx={ctx}
+                      msgId="m-1"
+                      u={u}
+                      m={m}
+                      running={false}
+                      active={false}
+                    />
+                  );
+                });
               }
             `;
             const transformed = await transformAsync(entryCode, {
@@ -110,6 +255,34 @@ beforeAll(async () => {
             });
             return { contents: transformed?.code ?? entryCode, loader: "js" };
           });
+
+          build.onResolve({ filter: /^virtual:icons$/ }, () => ({
+            path: "virtual:icons",
+            namespace: "virtual-icons",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "virtual-icons" }, () => ({
+            contents: `
+              export const registry = new Proxy({}, {
+                get(_t, prop) {
+                  if (typeof prop !== "string") return undefined;
+                  return { width: 24, height: 24, body: '<g data-glyph="' + prop + '"></g>' };
+                }
+              });
+              export const icons = registry;
+              export default registry;
+            `,
+            loader: "js",
+          }));
+          build.onResolve({ filter: /^(highlight\.js|katex)/ }, (args) => ({
+            path: args.path,
+            namespace: "stub-heavy",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "stub-heavy" }, () => ({
+            contents:
+              "export default { registerLanguage() {}, highlightElement() {}, highlight() { return { value: '' }; }, getLanguage() { return null; }, renderToString(s) { return s; } };",
+            loader: "js",
+          }));
+          build.onLoad({ filter: /\.css$/ }, () => ({ contents: "", loader: "js" }));
 
           build.onLoad({ filter: /\.(js|ts)x$/ }, async (args) => {
             if (args.path.endsWith("__ssr_swarm_ant_entry__.tsx")) {
@@ -158,7 +331,8 @@ beforeAll(async () => {
           build.onResolve({ filter: /__dom_swarm_link_entry__\.tsx$/ }, () => ({ path: domEntryPath }));
           build.onLoad({ filter: /__dom_swarm_link_entry__\.tsx$/ }, async () => {
             const entryCode = `
-              export { createRoot, createSignal } from "solid-js";
+              export { createRoot, createSignal, createMemo, mapArray } from "solid-js";
+              export { arrayShallowEqual, deriveSwarmProgress } from "./utils/swarmTools";
               export { createSwarmAntSvgElement } from "./components/swarm/SwarmAntAvatar";
               export { mountTarnavMarkdownHost } from "./components/TarnavMarkdown";
             `;
@@ -194,6 +368,34 @@ beforeAll(async () => {
             loader: "js",
           }));
           build.onLoad({ filter: /\.css$/ }, () => ({ contents: "", loader: "js" }));
+          build.onResolve({ filter: /^virtual:icons$/ }, () => ({
+            path: "virtual:icons",
+            namespace: "virtual-icons",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "virtual-icons" }, () => ({
+            contents: `
+              export const registry = new Proxy({}, {
+                get(_t, prop) {
+                  if (typeof prop !== "string") return undefined;
+                  return { width: 24, height: 24, body: '<g data-glyph="' + prop + '"></g>' };
+                }
+              });
+              export const icons = registry;
+              export default registry;
+            `,
+            loader: "js",
+          }));
+          build.onResolve({ filter: /^(highlight\.js|katex)/ }, (args) => ({
+            path: args.path,
+            namespace: "stub-heavy",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "stub-heavy" }, () => ({
+            contents:
+              "export default { registerLanguage() {}, highlightElement() {}, highlight() { return { value: '' }; }, getLanguage() { return null; }, renderToString(s) { return s; } };",
+            loader: "js",
+          }));
+          build.onLoad({ filter: /\.css$/ }, () => ({ contents: "", loader: "js" }));
+
           build.onLoad({ filter: /\.(js|ts)x$/ }, async (args) => {
             if (args.path.endsWith("__dom_swarm_link_entry__.tsx")) return undefined;
             const code = await readFile(args.path, "utf8");
@@ -985,5 +1187,423 @@ describe("createSwarmAntSvgElement & TarnavMarkdown swarm: links", () => {
       });
       dispose();
     });
+  });
+});
+
+function makeTestSwarmSnapshot(over: Partial<SwarmStateSnapshot> = {}): SwarmStateSnapshot {
+  const members = over.members ?? [
+    {
+      name: "coordinator",
+      conversationId: "sess-coord",
+      role: "coordinator",
+      runState: "waiting",
+      wakeMode: "mentions",
+      waitSince: 1,
+      lastReadSeq: 12,
+      model: "claude-opus-4-6",
+      workspaceMode: "inherit",
+      killed: false,
+      createdAt: 1_700_000_000_000,
+    },
+    {
+      name: "ui-author",
+      conversationId: "conv-ui-author",
+      role: "worker",
+      runState: "working",
+      wakeMode: "working",
+      waitSince: 1,
+      lastReadSeq: 12,
+      model: "claude-sonnet-4-6",
+      workspaceMode: "share",
+      killed: false,
+      createdAt: 1_700_000_000_000,
+    },
+    {
+      name: "api-author",
+      conversationId: "conv-api-author",
+      role: "worker",
+      runState: "killed",
+      wakeMode: "mentions",
+      waitSince: 1,
+      lastReadSeq: 10,
+      model: "claude-sonnet-4-6",
+      workspaceMode: "share",
+      killed: true,
+      createdAt: 1_700_000_000_000,
+    },
+    {
+      name: "qa-1",
+      conversationId: "conv-qa-1",
+      role: "worker",
+      runState: "waiting",
+      wakeMode: "mentions",
+      waitSince: 1,
+      lastReadSeq: 12,
+      model: "claude-sonnet-4-6",
+      workspaceMode: "inherit",
+      killed: false,
+      createdAt: 1_700_000_000_000,
+    },
+    {
+      name: "qa-2",
+      conversationId: "conv-qa-2",
+      role: "worker",
+      runState: "waiting",
+      wakeMode: "mentions",
+      waitSince: 1,
+      lastReadSeq: 12,
+      model: "claude-sonnet-4-6",
+      workspaceMode: "inherit",
+      killed: false,
+      createdAt: 1_700_000_000_000,
+    },
+    {
+      name: "monitor",
+      conversationId: "conv-monitor",
+      role: "monitor",
+      runState: "waiting",
+      wakeMode: "anything",
+      waitSince: 1,
+      lastReadSeq: 12,
+      model: "claude-sonnet-4-6",
+      workspaceMode: "inherit",
+      killed: false,
+      createdAt: 1_700_000_000_000,
+    },
+  ];
+  const messages = over.messages ?? [
+    {
+      seq: 5,
+      agent: "coordinator",
+      kind: "brief",
+      text: "@ui-author Update @theme tokens in @shared/utils; avoid #181920",
+      time: "2026-12-17T09:05:30Z",
+    },
+    {
+      seq: 12,
+      agent: "ui-author",
+      kind: "post",
+      text: "@coordinator @api-author @qa @all @#design Done after #5 (not #9999 or #181920)",
+      time: "2026-12-17T09:12:45Z",
+    },
+  ];
+  return {
+    swarmId: "sw-test",
+    coordinatorSessionId: "sess-coord",
+    title: "Swarm Polish",
+    phase: "open",
+    headSeq: over.headSeq ?? 12,
+    tailFromSeq: 1,
+    totalMessages: 12,
+    members,
+    messages,
+    channels: over.channels ?? [
+      { name: "main", createdBy: "coordinator", createdSeq: 0, members: ["coordinator"] },
+      { name: "design", topic: "UI tokens", createdBy: "coordinator", createdSeq: 1, members: ["ui-author"] },
+      { name: "old-ops", createdBy: "coordinator", createdSeq: 1, archivedSeq: 4, members: ["coordinator"] },
+    ],
+    plan: over.plan ?? {
+      goal: { title: "Swarm Polish", line: "Real mentions and consistent CTAs" },
+      threads: [
+        { id: "th-api", title: "Backend API", tasks: ["api-author"] },
+        { id: "th-ui", title: "Frontend UI", tasks: ["ui-author"] },
+        { id: "th-qa", title: "QA", tasks: ["qa-1", "qa-2"] },
+      ],
+    },
+    stallBanner: null,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_050_000,
+    ...over,
+  };
+}
+
+describe("SwarmBoardTab real-roster @mentions, bounded #seq jumps, and timestamp tooltips", () => {
+  test("renderBoardText ignores bogus @tokens, /-paths, and out-of-range #seq while rendering real roster & channel pills", () => {
+    const snap = makeTestSwarmSnapshot({ headSeq: 12 });
+    const universe = mod.buildSwarmMentionUniverse(snap);
+    const text = [
+      "Bogus: @shared @theme @types @types/node @media @layer @tailwindcss @shared/utils @ui-author/branch @#main @#ghost",
+      "Real: @coordinator @ui-author @api-author @qa @monitor @all @#design @#old-ops",
+      "Seqs: #1 #5 #12 #13 #0 #005 #9999 #181920",
+    ].join("\n");
+
+    const html = mod.renderBoardTextSsr(text, universe, 12);
+
+    // Bogus tokens MUST NOT become mention pills
+    for (const bogus of [
+      "@shared",
+      "@theme",
+      "@types",
+      "@media",
+      "@layer",
+      "@tailwindcss",
+      "@#main",
+      "@#ghost",
+    ]) {
+      expect(html).not.toContain(`data-swarm-mention-pill="${bogus}"`);
+    }
+    // Bogus text stays intact as plain prose
+    expect(html).toContain("@shared/utils");
+    expect(html).toContain("@types/node");
+    expect(html).toContain("@ui-author/branch");
+    expect(html).toContain("@theme");
+    expect(html).toContain("@media");
+
+    // Real roster (active + killed + coordinator + shard prefix + monitor + @all + active/archived channels) ARE pills
+    for (const valid of [
+      "@coordinator",
+      "@ui-author",
+      "@api-author",
+      "@qa",
+      "@monitor",
+      "@all",
+      "@#design",
+      "@#old-ops",
+    ]) {
+      expect(html).toContain(`data-swarm-mention-pill="${valid}"`);
+    }
+    // Real member/shard mentions get inline ants; @all and @#channels do not
+    expect(html).toContain('data-ant-svg="coordinator"');
+    expect(html).toContain('data-ant-svg="ui-author"');
+    expect(html).toContain('data-ant-svg="api-author"');
+    expect(html).toContain('data-ant-svg="qa"');
+    expect(html).not.toContain('data-ant-svg="all"');
+    expect(html).not.toContain('data-ant-svg="#design"');
+    expect(html).not.toContain('data-ant-svg="design"');
+
+    // Bounded #seq jumps: ONLY 1 <= seq <= headSeq (12), no leading zeros, no CSS hex numbers
+    expect(html).toContain('data-swarm-seq-jump="1"');
+    expect(html).toContain('data-swarm-seq-jump="5"');
+    expect(html).toContain('data-swarm-seq-jump="12"');
+    expect(html).not.toContain('data-swarm-seq-jump="13"');
+    expect(html).not.toContain('data-swarm-seq-jump="0"');
+    expect(html).not.toContain('data-swarm-seq-jump="9999"');
+    expect(html).not.toContain('data-swarm-seq-jump="181920"');
+    // Plain text preserves #181920, #9999, #005
+    expect(html).toContain("#181920");
+    expect(html).toContain("#9999");
+    expect(html).toContain("#005");
+  });
+
+  test("SwarmBoardTab renders exact local date/time data-rc-tip on timestamps and filters board body mentions", () => {
+    const snap = makeTestSwarmSnapshot({ headSeq: 12 });
+    const html = mod.renderSwarmBoardTabSsr(snap);
+
+    expect(html).toContain('data-swarm-mention-pill="@ui-author"');
+    expect(html).toContain('data-swarm-mention-pill="@api-author"');
+    expect(html).toContain('data-swarm-mention-pill="@qa"');
+    expect(html).not.toContain('data-swarm-mention-pill="@theme"');
+    expect(html).not.toContain('data-swarm-mention-pill="@shared"');
+    expect(html).toContain('data-swarm-seq-jump="5"');
+    expect(html).not.toContain('data-swarm-seq-jump="181920"');
+    expect(html).not.toContain('data-swarm-seq-jump="9999"');
+    // Timestamps carry exact local date/time data-rc-tip tooltip (and never native title=)
+    expect(html).toMatch(/data-board-msg-time[^>]*data-rc-tip="[^"]*2026[^"]*"/);
+    expect(html).not.toMatch(/<[a-z][^>]*\stitle="/);
+  });
+});
+
+describe("ToolSwarmBodies CTA consistency, post_message filtering, worker Preview verb & selfAgentName", () => {
+  test("swarm and read_board both render identical Open Swarm Board Foreman button and swarm_plan renders Open Overview", () => {
+    const snap = makeTestSwarmSnapshot();
+
+    const swarmHtml = mod.renderToolSwarmSsr({
+      toolName: "swarm",
+      args: { action: "add", name: "ui-author", brief: "Polish board mentions" },
+      output: "Spawned ui-author",
+      swarm: snap,
+    });
+    expect(swarmHtml).toContain("data-swarm-tool-open-board");
+    expect(swarmHtml).toContain('data-rc-tip="Open Swarm Board"');
+    expect(swarmHtml).toContain(">Open Swarm Board<");
+    expect(swarmHtml).toContain('data-ant-tone="foreman"');
+    // Unified Preview verb + eye icon (no Inspect / panel-right-open)
+    expect(swarmHtml).toContain(">Preview ui-author<");
+    expect(swarmHtml).toContain('data-rc-tip="Preview ui-author transcript"');
+    expect(swarmHtml).toContain('data-glyph="lucide:eye"');
+    expect(swarmHtml).not.toContain('data-glyph="lucide:panel-right-open"');
+    expect(swarmHtml).not.toContain("Inspect ui-author");
+
+    const readHtml = mod.renderToolSwarmSsr({
+      toolName: "read_board",
+      args: { since: 5 },
+      output: JSON.stringify({ head: 12, messages: [{ seq: 12, agent: "ui-author", text: "Done" }] }),
+      swarm: snap,
+    });
+    expect(readHtml).toContain("data-swarm-tool-open-board");
+    expect(readHtml).toContain('data-rc-tip="Open Swarm Board"');
+    expect(readHtml).toContain(">Open Swarm Board<");
+    expect(readHtml).not.toContain(">Open Board<");
+    expect(readHtml).toContain('data-ant-tone="foreman"');
+
+    const planHtml = mod.renderToolSwarmSsr({
+      toolName: "swarm_plan",
+      args: { goal: { title: "Swarm Polish" }, threads: [{ id: "th-ui", title: "UI", tasks: ["ui-author"] }] },
+      output: "Updated plan",
+      swarm: snap,
+    });
+    expect(planHtml).toContain("data-swarm-tool-open-overview");
+    expect(planHtml).toContain(">Open Overview<");
+    expect(planHtml).toContain('data-ant-tone="foreman"');
+  });
+
+  test("post_message filters mentions through active SwarmMentionUniverse so bogus @tokens never render pills", () => {
+    const snap = makeTestSwarmSnapshot();
+    const html = mod.renderToolSwarmSsr({
+      toolName: "post_message",
+      args: { text: "@ui-author updated @theme @shared/types @types/node @media — cc @#design" },
+      output: "Posted #13",
+      swarm: snap,
+    });
+
+    expect(html).toContain('data-swarm-mention-pill="@ui-author"');
+    expect(html).toContain('data-swarm-mention-pill="@#design"');
+    expect(html).not.toContain('data-swarm-mention-pill="@theme"');
+    expect(html).not.toContain('data-swarm-mention-pill="@shared"');
+    expect(html).not.toContain('data-swarm-mention-pill="@types"');
+    expect(html).not.toContain('data-swarm-mention-pill="@media"');
+  });
+
+  test("swarm_wait resolves worker's own colored ant via activeSessionId inside SwarmWorkerPreview (when activeSession is null)", () => {
+    const snap = makeTestSwarmSnapshot();
+    const expectedWorkerTone = mod.getSwarmAntTone("ui-author");
+    expect(expectedWorkerTone).not.toBe("foreman");
+
+    const previewHtml = mod.renderToolSwarmSsr({
+      toolName: "swarm_wait",
+      args: { since: 12, mentions_only: true },
+      swarm: snap,
+      activeSession: null,
+      activeSessionId: "conv-ui-author",
+    });
+    expect(previewHtml).toContain('data-ant-svg="ui-author"');
+    expect(previewHtml).toContain(`data-ant-tone="${expectedWorkerTone}"`);
+    expect(previewHtml).not.toContain('data-ant-tone="foreman"');
+
+    const coordHtml = mod.renderToolSwarmSsr({
+      toolName: "swarm_wait",
+      args: { since: 12, mentions_only: true },
+      swarm: snap,
+      activeSession: null,
+      activeSessionId: "sess-coord",
+    });
+    expect(coordHtml).toContain('data-ant-svg="coordinator"');
+    expect(coordHtml).toContain('data-ant-tone="foreman"');
+  });
+
+  test("SwarmOverviewTab pending approval row uses unified Preview verb and eye icon", () => {
+    const snap = makeTestSwarmSnapshot();
+    const approval: PendingApproval = {
+      callId: "call-1",
+      tool: "bash",
+      args: JSON.stringify({ command: "bun test" }),
+      sessionId: "conv-ui-author",
+      agentName: "ui-author",
+      source: "swarm",
+    };
+    const html = mod.renderSwarmOverviewTabSsr(snap, [approval]);
+    expect(html).toContain('data-swarm-approval-inspect="call-1"');
+    expect(html).toContain('data-rc-tip="Preview ui-author transcript"');
+    expect(html).toContain('data-glyph="lucide:eye"');
+    expect(html).toContain(">Preview<");
+    expect(html).not.toContain('data-glyph="lucide:panel-right-open"');
+    expect(html).not.toContain(">Inspect<");
+  });
+});
+
+describe("Keyed MemberRow and ThreadGroupCard list stability across board updates", () => {
+  test("primitive-keyed memos with arrayShallowEqual preserve item mounts and local signals across snapshot updates", () => {
+    let dispose!: () => void;
+    domMod.createRoot((d) => {
+      dispose = d;
+      const [snap, setSnap] = domMod.createSignal(makeTestSwarmSnapshot({ headSeq: 12 }));
+
+      // Mirrors SwarmMembersTab: workerNames keyed by primitive string + entryByName lookup
+      const workerNames = domMod.createMemo(
+        () => snap().members.filter((m) => m.role === "worker").map((m) => m.name),
+        undefined,
+        { equals: domMod.arrayShallowEqual },
+      );
+      const memberByName = domMod.createMemo(() => {
+        const map = new Map(snap().members.map((m) => [m.name, m]));
+        return map;
+      });
+      let memberMounts = 0;
+      const memberRows = domMod.mapArray(workerNames, (name) => {
+        memberMounts++;
+        const [modelFilter, setModelFilter] = domMod.createSignal("");
+        return {
+          name,
+          modelFilter,
+          setModelFilter,
+          lastReadSeq: () => memberByName().get(name)?.lastReadSeq ?? 0,
+        };
+      });
+
+      // Mirrors SwarmOverviewTab: threadIds keyed by primitive string + threadById lookup
+      const progress = domMod.createMemo(() => domMod.deriveSwarmProgress(snap()));
+      const threadIds = domMod.createMemo(
+        () => progress().threads.map((t) => t.id),
+        undefined,
+        { equals: domMod.arrayShallowEqual },
+      );
+      const threadById = domMod.createMemo(
+        () => new Map(progress().threads.map((t) => [t.id, t])),
+      );
+      let threadMounts = 0;
+      const threadCards = domMod.mapArray(threadIds, (id) => {
+        threadMounts++;
+        const [open, setOpen] = domMod.createSignal(true);
+        return {
+          id,
+          open,
+          setOpen,
+          latestSeq: () => threadById().get(id)?.latestSeq,
+        };
+      });
+
+      // Initial mount
+      const initialMembers = memberRows();
+      const initialThreads = threadCards();
+      expect(memberMounts).toBe(4);
+      expect(threadMounts).toBe(3);
+
+      // Simulate user typing into Model Switcher filter & collapsing a ThreadGroupCard
+      const uiRow = initialMembers.find((r) => r.name === "ui-author")!;
+      uiRow.setModelFilter("sonnet");
+      const uiThread = initialThreads.find((t) => t.id === "th-ui")!;
+      uiThread.setOpen(false);
+
+      // Push a brand-new Swarm snapshot (new board post #13 + cloned member objects)
+      setSnap(
+        makeTestSwarmSnapshot({
+          headSeq: 13,
+          members: snap().members.map((m) => ({ ...m, lastReadSeq: 13 })),
+          messages: [
+            ...snap().messages,
+            {
+              seq: 13,
+              agent: "ui-author",
+              kind: "post",
+              text: "@coordinator Status update",
+              time: "2026-12-17T09:13:00Z",
+            },
+          ],
+        }),
+      );
+
+      // Zero remounts! Exact same row/card instances & preserved local UI signals + live reactive values
+      const updatedMembers = memberRows();
+      const updatedThreads = threadCards();
+      expect(memberMounts).toBe(4);
+      expect(threadMounts).toBe(3);
+      expect(updatedMembers.find((r) => r.name === "ui-author")).toBe(uiRow);
+      expect(uiRow.modelFilter()).toBe("sonnet");
+      expect(uiRow.lastReadSeq()).toBe(13);
+      expect(updatedThreads.find((t) => t.id === "th-ui")).toBe(uiThread);
+      expect(uiThread.open()).toBe(false);
+      expect(uiThread.latestSeq()).toBe(13);
+    });
+    dispose();
   });
 });

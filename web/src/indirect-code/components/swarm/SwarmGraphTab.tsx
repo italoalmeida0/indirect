@@ -5,10 +5,14 @@ import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
 import { SessionCtx, SwarmCtx } from "../../ctx";
 import {
+  arrayShallowEqual,
   buildGraphSnapshotAtSeq,
   flatTopHexPoints,
   type DerivedWorkstreamStatus,
   type HiveCellNode,
+  type HiveCellWorkerMarker,
+  type HiveWaitArrow,
+  type MentionGraphEdge,
   type MentionGraphNode,
 } from "../../utils/swarmTools";
 import { NeuralMatrixLoader } from "../LiveIndicators";
@@ -371,9 +375,47 @@ export function SwarmGraphTab() {
     return map;
   });
 
+  const hiveCellIds = createMemo(
+    () => (graph()?.hiveCells ?? []).map((c) => c.id),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+
+  const hiveWaitArrowKeys = createMemo(
+    () => (graph()?.hiveWaitArrows ?? []).map((a) => `${a.fromCellId}->${a.toCellId}`),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+
+  const hiveWaitArrowByKey = createMemo(() => {
+    const map = new Map<string, HiveWaitArrow>();
+    for (const a of graph()?.hiveWaitArrows ?? []) {
+      map.set(`${a.fromCellId}->${a.toCellId}`, a);
+    }
+    return map;
+  });
+
   const mentionNodeByLower = createMemo(() => {
     const map = new Map<string, MentionGraphNode>();
     for (const node of graph()?.mentionNodes ?? []) map.set(node.name.toLowerCase(), node);
+    return map;
+  });
+
+  const mentionNodeNames = createMemo(
+    () => (graph()?.mentionNodes ?? []).map((n) => n.name),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+
+  const mentionEdgeIds = createMemo(
+    () => (graph()?.mentionEdges ?? []).map((e) => e.id),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+
+  const mentionEdgeById = createMemo(() => {
+    const map = new Map<string, MentionGraphEdge>();
+    for (const e of graph()?.mentionEdges ?? []) map.set(e.id, e);
     return map;
   });
 
@@ -501,260 +543,286 @@ export function SwarmGraphTab() {
             <Show when={mode() === "hive"}>
               {/* Wait dashed arrows between hex cells */}
               <g aria-hidden="true">
-                <For each={graph()!.hiveWaitArrows}>
-                  {(arrow) => {
-                    const from = () => hiveCellById().get(arrow.fromCellId);
-                    const to = () => hiveCellById().get(arrow.toCellId);
+                <For each={hiveWaitArrowKeys()}>
+                  {(arrowKey) => {
+                    const arrowGeom = createMemo(() => {
+                      const arrow = hiveWaitArrowByKey().get(arrowKey);
+                      if (!arrow) return null;
+                      const f = hiveCellById().get(arrow.fromCellId);
+                      const t = hiveCellById().get(arrow.toCellId);
+                      if (!f || !t) return null;
+                      const dx = t.x - f.x;
+                      const dy = t.y - f.y;
+                      const dist = Math.max(1, Math.hypot(dx, dy));
+                      const ux = dx / dist;
+                      const uy = dy / dist;
+                      return {
+                        sx: f.x + ux * (HEX_RADIUS * 0.88),
+                        sy: f.y + uy * (HEX_RADIUS * 0.88),
+                        ex: t.x - ux * (HEX_RADIUS * 0.96),
+                        ey: t.y - uy * (HEX_RADIUS * 0.96),
+                      };
+                    });
                     return (
-                      <Show when={from() && to()}>
-                        {(() => {
-                          const f = from()!;
-                          const t = to()!;
-                          const dx = t.x - f.x;
-                          const dy = t.y - f.y;
-                          const dist = Math.max(1, Math.hypot(dx, dy));
-                          const ux = dx / dist;
-                          const uy = dy / dist;
-                          const sx = f.x + ux * (HEX_RADIUS * 0.88);
-                          const sy = f.y + uy * (HEX_RADIUS * 0.88);
-                          const ex = t.x - ux * (HEX_RADIUS * 0.96);
-                          const ey = t.y - uy * (HEX_RADIUS * 0.96);
-                          return (
-                            <line
-                              data-hive-wait-arrow={`${arrow.fromCellId}->${arrow.toCellId}`}
-                              x1={sx.toFixed(1)}
-                              y1={sy.toFixed(1)}
-                              x2={ex.toFixed(1)}
-                              y2={ey.toFixed(1)}
-                              stroke="var(--text-muted)"
-                              stroke-width="1.35"
-                              stroke-dasharray="4 3"
-                              opacity="0.7"
-                              marker-end="url(#rc-swarm-arrow)"
-                            />
-                          );
-                        })()}
+                      <Show when={arrowGeom()}>
+                        {(g) => (
+                          <line
+                            data-hive-wait-arrow={arrowKey}
+                            x1={g().sx.toFixed(1)}
+                            y1={g().sy.toFixed(1)}
+                            x2={g().ex.toFixed(1)}
+                            y2={g().ey.toFixed(1)}
+                            stroke="var(--text-muted)"
+                            stroke-width="1.35"
+                            stroke-dasharray="4 3"
+                            opacity="0.7"
+                            marker-end="url(#rc-swarm-arrow)"
+                          />
+                        )}
                       </Show>
                     );
                   }}
                 </For>
               </g>
 
-              {/* Hex cells */}
+              {/* Hex cells (keyed by primitive id so SVG nodes & animations stay mounted across updates) */}
               <g>
-                <For each={graph()!.hiveCells}>
-                  {(cell) => {
-                    const selected = () => selectedHiveCell()?.id === cell.id;
-                    const strokeColor = () => statusStrokeVar(cell.status);
-                    const progressArcColor = () =>
-                      cell.status === "done" || cell.completionRatio >= 1
-                        ? "var(--success)"
-                        : "var(--accent)";
-                    const fillColor = () =>
-                      cell.status === "done"
-                        ? "color-mix(in oklab, var(--success) 11%, var(--surface))"
-                        : cell.status === "stopped"
-                          ? "color-mix(in oklab, var(--warning) 10%, var(--surface))"
-                          : cell.status === "blocked"
-                            ? "color-mix(in oklab, var(--danger) 11%, var(--surface))"
-                            : cell.isCoordinator
-                              ? "color-mix(in oklab, var(--accent) 12%, var(--surface))"
-                              : `color-mix(in oklab, var(${cell.toneVar}) ${Math.round(6 + cell.completionRatio * 12)}%, var(--surface))`;
-                    const ringCircumference = 2 * Math.PI * 16;
-                    const progressDash = () =>
-                      ringCircumference * (1 - Math.max(0, Math.min(1, cell.completionRatio)));
-
+                <For each={hiveCellIds()}>
+                  {(cellId) => {
+                    const cell = () => hiveCellById().get(cellId);
                     return (
-                      <g
-                        data-graph-interactive
-                        data-hive-cell={cell.id}
-                        data-cell-status={cell.status}
-                        data-selected={selected() ? "true" : undefined}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`${cell.title} (${statusBadgeMeta(cell.status).label})`}
-                        class="rc-swarm-hex-group"
-                        onClick={() => setSelectedCellId(cell.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setSelectedCellId(cell.id);
-                          }
-                        }}
-                      >
-                        {/* Subtle pulse outer ring on active cells */}
-                        <Show when={cell.status === "active"}>
-                          <polygon
-                            points={flatTopHexPoints(cell.x, cell.y, HEX_RADIUS + 4)}
-                            fill="none"
-                            stroke="var(--accent)"
-                            stroke-width="1"
-                            class="rc-swarm-pulse-ring"
-                          />
-                        </Show>
-                        {/* Crisp status-faithful selection halo (never overrides Blocked rose with teal) */}
-                        <Show when={selected() && cell.status !== "active"}>
-                          <polygon
-                            points={flatTopHexPoints(cell.x, cell.y, HEX_RADIUS + 4.5)}
-                            fill="none"
-                            stroke={strokeColor()}
-                            stroke-width="1.25"
-                            opacity="0.42"
-                          />
-                        </Show>
-                        <polygon
-                          points={flatTopHexPoints(cell.x, cell.y, HEX_RADIUS)}
-                          fill={fillColor()}
-                          stroke={strokeColor()}
-                          stroke-width={selected() ? "2.25" : cell.isCoordinator ? "1.75" : "1.25"}
-                          stroke-dasharray={cell.status === "stopped" ? "4 3" : undefined}
-                          class="rc-swarm-hex-poly"
-                        />
-                        {/* Completion mini-ring inside top of hex: completed arcs ALWAYS teal/green */}
-                        <circle
-                          cx={cell.x}
-                          cy={cell.y - 18}
-                          r="11"
-                          fill="var(--surface)"
-                          stroke="var(--border)"
-                          stroke-width="2"
-                        />
-                        <Show when={cell.completionRatio > 0}>
-                          <circle
-                            data-hive-progress-arc={cell.id}
-                            cx={cell.x}
-                            cy={cell.y - 18}
-                            r="11"
-                            fill="none"
-                            stroke={progressArcColor()}
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-dasharray={`${(2 * Math.PI * 11).toFixed(1)}`}
-                            stroke-dashoffset={`${(2 * Math.PI * 11 * (1 - Math.max(0, Math.min(1, cell.completionRatio)))).toFixed(1)}`}
-                            transform={`rotate(-90 ${cell.x} ${cell.y - 18})`}
-                          />
-                        </Show>
-                        <text
-                          x={cell.x}
-                          y={cell.y - 14.8}
-                          text-anchor="middle"
-                          fill="var(--foreground)"
-                          font-size="8.2"
-                          font-weight="500"
-                          font-family="var(--font-code)"
-                        >
-                          {cell.totalCount > 0 ? `${cell.doneCount}/${cell.totalCount}` : `${Math.round(progressDash() >= 0 ? cell.completionRatio * 100 : 0)}%`}
-                        </text>
+                      <Show when={cell()}>
+                        {(c) => {
+                          const selected = () => selectedHiveCell()?.id === cellId;
+                          const strokeColor = () => statusStrokeVar(c().status);
+                          const progressArcColor = () =>
+                            c().status === "done" || c().completionRatio >= 1
+                              ? "var(--success)"
+                              : "var(--accent)";
+                          const fillColor = () => {
+                            const cur = c();
+                            if (cur.status === "done") {
+                              return "color-mix(in oklab, var(--success) 11%, var(--surface))";
+                            }
+                            if (cur.status === "stopped") {
+                              return "color-mix(in oklab, var(--warning) 10%, var(--surface))";
+                            }
+                            if (cur.status === "blocked") {
+                              return "color-mix(in oklab, var(--danger) 11%, var(--surface))";
+                            }
+                            if (cur.isCoordinator) {
+                              return "color-mix(in oklab, var(--accent) 12%, var(--surface))";
+                            }
+                            return `color-mix(in oklab, var(${cur.toneVar}) ${Math.round(6 + cur.completionRatio * 12)}%, var(--surface))`;
+                          };
+                          const wrappedTitle = createMemo(() => wrapHexTitle(c().title, 13));
+                          const line1 = () => wrappedTitle()[0];
+                          const line2 = () => wrappedTitle()[1];
+                          const shownWorkerNames = createMemo(
+                            () => {
+                              const workers = c().workers;
+                              const list = workers.length > 4 ? workers.slice(0, 3) : workers;
+                              return list.map((w) => w.name);
+                            },
+                            undefined,
+                            { equals: arrayShallowEqual },
+                          );
+                          const workerMarkerByName = createMemo(() => {
+                            const map = new Map<string, HiveCellWorkerMarker>();
+                            for (const w of c().workers) map.set(w.name, w);
+                            return map;
+                          });
+                          const workerLayout = createMemo(() => {
+                            const cur = c();
+                            const totalWorkers = cur.workers.length;
+                            const overflow = totalWorkers > 4 ? totalWorkers - 3 : 0;
+                            const shownCount = overflow > 0 ? 3 : totalWorkers;
+                            const antSize = totalWorkers <= 1 ? 24 : totalWorkers === 2 ? 20 : 16;
+                            const step = totalWorkers === 2 ? 22 : totalWorkers === 3 ? 18 : 15;
+                            const rowShiftX = overflow > 0 ? -6 : 0;
+                            const antY =
+                              (line2() ? cur.y + 14.5 : cur.y + 12) +
+                              Math.round((24 - antSize) * 0.45);
+                            return { overflow, shownCount, antSize, step, rowShiftX, antY };
+                          });
 
-                        {/* Cell title + Foreman/worker ants balanced inside hex geometry */}
-                        {(() => {
-                          const [line1, line2] = wrapHexTitle(cell.title, 13);
-                          if (cell.isCoordinator) {
-                            return (
-                              <>
+                          return (
+                            <g
+                              data-graph-interactive
+                              data-hive-cell={cellId}
+                              data-cell-status={c().status}
+                              data-selected={selected() ? "true" : undefined}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`${c().title} (${statusBadgeMeta(c().status).label})`}
+                              class="rc-swarm-hex-group"
+                              onClick={() => setSelectedCellId(cellId)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedCellId(cellId);
+                                }
+                              }}
+                            >
+                              {/* Subtle pulse outer ring on active cells */}
+                              <Show when={c().status === "active"}>
+                                <polygon
+                                  points={flatTopHexPoints(c().x, c().y, HEX_RADIUS + 4)}
+                                  fill="none"
+                                  stroke="var(--accent)"
+                                  stroke-width="1"
+                                  class="rc-swarm-pulse-ring"
+                                />
+                              </Show>
+                              {/* Crisp status-faithful selection halo (never overrides Blocked rose with teal) */}
+                              <Show when={selected() && c().status !== "active"}>
+                                <polygon
+                                  points={flatTopHexPoints(c().x, c().y, HEX_RADIUS + 4.5)}
+                                  fill="none"
+                                  stroke={strokeColor()}
+                                  stroke-width="1.25"
+                                  opacity="0.42"
+                                />
+                              </Show>
+                              <polygon
+                                points={flatTopHexPoints(c().x, c().y, HEX_RADIUS)}
+                                fill={fillColor()}
+                                stroke={strokeColor()}
+                                stroke-width={selected() ? "2.25" : c().isCoordinator ? "1.75" : "1.25"}
+                                stroke-dasharray={c().status === "stopped" ? "4 3" : undefined}
+                                class="rc-swarm-hex-poly"
+                              />
+                              {/* Completion mini-ring inside top of hex: completed arcs ALWAYS teal/green */}
+                              <circle
+                                cx={c().x}
+                                cy={c().y - 18}
+                                r="11"
+                                fill="var(--surface)"
+                                stroke="var(--border)"
+                                stroke-width="2"
+                              />
+                              <Show when={c().completionRatio > 0}>
+                                <circle
+                                  data-hive-progress-arc={cellId}
+                                  cx={c().x}
+                                  cy={c().y - 18}
+                                  r="11"
+                                  fill="none"
+                                  stroke={progressArcColor()}
+                                  stroke-width="2"
+                                  stroke-linecap="round"
+                                  stroke-dasharray={`${(2 * Math.PI * 11).toFixed(1)}`}
+                                  stroke-dashoffset={`${(2 * Math.PI * 11 * (1 - Math.max(0, Math.min(1, c().completionRatio)))).toFixed(1)}`}
+                                  transform={`rotate(-90 ${c().x} ${c().y - 18})`}
+                                />
+                              </Show>
+                              <text
+                                x={c().x}
+                                y={c().y - 14.8}
+                                text-anchor="middle"
+                                fill="var(--foreground)"
+                                font-size="8.2"
+                                font-weight="500"
+                                font-family="var(--font-code)"
+                              >
+                                {c().totalCount > 0
+                                  ? `${c().doneCount}/${c().totalCount}`
+                                  : `${Math.round(Math.max(0, Math.min(1, c().completionRatio)) * 100)}%`}
+                              </text>
+
+                              {/* Cell title + Foreman/worker ants balanced inside hex geometry */}
+                              <Show
+                                when={c().isCoordinator}
+                                fallback={
+                                  <>
+                                    <text
+                                      x={c().x}
+                                      y={line2() ? c().y + 2.5 : c().y + 6.5}
+                                      text-anchor="middle"
+                                      fill="var(--foreground)"
+                                      font-size="9.2"
+                                      font-weight="500"
+                                      font-family="var(--font-body)"
+                                    >
+                                      {line1()}
+                                    </text>
+                                    <Show when={line2()}>
+                                      <text
+                                        x={c().x}
+                                        y={c().y + 12.5}
+                                        text-anchor="middle"
+                                        fill="var(--foreground)"
+                                        font-size="9.2"
+                                        font-weight="500"
+                                        font-family="var(--font-body)"
+                                      >
+                                        {line2()}
+                                      </text>
+                                    </Show>
+                                    <For each={shownWorkerNames()}>
+                                      {(wName, idx) => {
+                                        const marker = () => workerMarkerByName().get(wName);
+                                        const cx = () => {
+                                          const l = workerLayout();
+                                          return c().x + l.rowShiftX + (idx() - (l.shownCount - 1) / 2) * l.step;
+                                        };
+                                        return (
+                                          <Show when={marker()}>
+                                            {(w) => (
+                                              <SwarmAntSvg
+                                                name={w().name}
+                                                state={normalizeSwarmAntState(w().state)}
+                                                x={cx() - workerLayout().antSize / 2}
+                                                y={workerLayout().antY}
+                                                size={workerLayout().antSize}
+                                                decorative
+                                              />
+                                            )}
+                                          </Show>
+                                        );
+                                      }}
+                                    </For>
+                                    <Show when={workerLayout().overflow > 0}>
+                                      <text
+                                        x={c().x + 23}
+                                        y={workerLayout().antY + workerLayout().antSize * 0.72}
+                                        text-anchor="middle"
+                                        fill="var(--text-secondary)"
+                                        font-size="8"
+                                        font-weight="500"
+                                        font-family="var(--font-code)"
+                                      >
+                                        +{workerLayout().overflow}
+                                      </text>
+                                    </Show>
+                                  </>
+                                }
+                              >
                                 <text
-                                  x={cell.x}
-                                  y={cell.y + 6}
+                                  x={c().x}
+                                  y={c().y + 6}
                                   text-anchor="middle"
                                   fill="var(--foreground)"
                                   font-size="9.2"
                                   font-weight="500"
                                   font-family="var(--font-body)"
                                 >
-                                  {line1}
+                                  {line1()}
                                 </text>
                                 <SwarmAntSvg
                                   name="coordinator"
                                   isCoordinator
-                                  state={normalizeSwarmAntState(cell.status)}
-                                  x={cell.x - 16}
-                                  y={cell.y + 7}
+                                  state={normalizeSwarmAntState(c().status)}
+                                  x={c().x - 16}
+                                  y={c().y + 7}
                                   size={32}
                                   decorative
                                 />
-                              </>
-                            );
-                          }
-
-                          const totalWorkers = cell.workers.length;
-                          const overflow = totalWorkers > 4 ? totalWorkers - 3 : 0;
-                          const shownWorkers = overflow > 0 ? cell.workers.slice(0, 3) : cell.workers;
-                          const antSize =
-                            totalWorkers <= 1
-                              ? 24
-                              : totalWorkers === 2
-                                ? 20
-                                : 16;
-                          const step =
-                            totalWorkers === 2
-                              ? 22
-                              : totalWorkers === 3
-                                ? 18
-                                : 15;
-                          const rowShiftX = overflow > 0 ? -6 : 0;
-                          const antY =
-                            (line2 ? cell.y + 14.5 : cell.y + 12) +
-                            Math.round((24 - antSize) * 0.45);
-
-                          return (
-                            <>
-                              <text
-                                x={cell.x}
-                                y={line2 ? cell.y + 2.5 : cell.y + 6.5}
-                                text-anchor="middle"
-                                fill="var(--foreground)"
-                                font-size="9.2"
-                                font-weight="500"
-                                font-family="var(--font-body)"
-                              >
-                                {line1}
-                              </text>
-                              <Show when={line2}>
-                                <text
-                                  x={cell.x}
-                                  y={cell.y + 12.5}
-                                  text-anchor="middle"
-                                  fill="var(--foreground)"
-                                  font-size="9.2"
-                                  font-weight="500"
-                                  font-family="var(--font-body)"
-                                >
-                                  {line2}
-                                </text>
                               </Show>
-                              <For each={shownWorkers}>
-                                {(w, idx) => {
-                                  const count = shownWorkers.length;
-                                  const cx = cell.x + rowShiftX + (idx() - (count - 1) / 2) * step;
-                                  return (
-                                    <SwarmAntSvg
-                                      name={w.name}
-                                      state={normalizeSwarmAntState(w.state)}
-                                      x={cx - antSize / 2}
-                                      y={antY}
-                                      size={antSize}
-                                      decorative
-                                    />
-                                  );
-                                }}
-                              </For>
-                              <Show when={overflow > 0}>
-                                <text
-                                  x={cell.x + 23}
-                                  y={antY + antSize * 0.72}
-                                  text-anchor="middle"
-                                  fill="var(--text-secondary)"
-                                  font-size="8"
-                                  font-weight="500"
-                                  font-family="var(--font-code)"
-                                >
-                                  +{overflow}
-                                </text>
-                              </Show>
-                            </>
+                            </g>
                           );
-                        })()}
-                      </g>
+                        }}
+                      </Show>
                     );
                   }}
                 </For>
@@ -765,196 +833,209 @@ export function SwarmGraphTab() {
             <Show when={mode() === "mentions"}>
               {/* Directed curved edges trimmed cleanly outside node perimeters & arrowheads */}
               <g>
-                <For each={graph()!.mentionEdges}>
-                  {(edge) => {
-                    const from = () => mentionNodeByLower().get(edge.from.toLowerCase());
-                    const to = () => mentionNodeByLower().get(edge.to.toLowerCase());
+                <For each={mentionEdgeIds()}>
+                  {(edgeId) => {
+                    const edgeGeom = createMemo(() => {
+                      const e = mentionEdgeById().get(edgeId);
+                      if (!e) return null;
+                      const f = mentionNodeByLower().get(e.from.toLowerCase());
+                      const t = mentionNodeByLower().get(e.to.toLowerCase());
+                      if (!f || !t) return null;
+                      const dx = t.x - f.x;
+                      const dy = t.y - f.y;
+                      const dist = Math.max(1, Math.hypot(dx, dy));
+                      const nx = -dy / dist;
+                      const ny = dx / dist;
+                      const curve = Math.min(22, dist * 0.14);
+                      const mx = (f.x + t.x) / 2 + nx * curve;
+                      const my = (f.y + t.y) / 2 + ny * curve;
+
+                      // Trim start & end along quadratic curve tangents toward (mx, my)
+                      const sdx = mx - f.x;
+                      const sdy = my - f.y;
+                      const sLen = Math.max(1, Math.hypot(sdx, sdy));
+                      const startPt = nodeBoundaryPoint(f, sdx / sLen, sdy / sLen, 4.5);
+
+                      const edx = mx - t.x;
+                      const edy = my - t.y;
+                      const eLen = Math.max(1, Math.hypot(edx, edy));
+                      const endPt = nodeBoundaryPoint(t, edx / eLen, edy / eLen, 8.5);
+
+                      const strokeW = Math.min(3.2, 1.15 + e.weight * 0.45);
+                      const lx = 0.25 * startPt.x + 0.5 * mx + 0.25 * endPt.x;
+                      const ly = 0.25 * startPt.y + 0.5 * my + 0.25 * endPt.y;
+                      return { edge: e, startPt, mx, my, endPt, strokeW, lx, ly };
+                    });
                     return (
-                      <Show when={from() && to()}>
-                        {(() => {
-                          const f = from()!;
-                          const t = to()!;
-                          const dx = t.x - f.x;
-                          const dy = t.y - f.y;
-                          const dist = Math.max(1, Math.hypot(dx, dy));
-                          const nx = -dy / dist;
-                          const ny = dx / dist;
-                          const curve = Math.min(22, dist * 0.14);
-                          const mx = (f.x + t.x) / 2 + nx * curve;
-                          const my = (f.y + t.y) / 2 + ny * curve;
-
-                          // Trim start & end along quadratic curve tangents toward (mx, my)
-                          const sdx = mx - f.x;
-                          const sdy = my - f.y;
-                          const sLen = Math.max(1, Math.hypot(sdx, sdy));
-                          const startPt = nodeBoundaryPoint(f, sdx / sLen, sdy / sLen, 4.5);
-
-                          const edx = mx - t.x;
-                          const edy = my - t.y;
-                          const eLen = Math.max(1, Math.hypot(edx, edy));
-                          const endPt = nodeBoundaryPoint(t, edx / eLen, edy / eLen, 8.5);
-
-                          const strokeW = Math.min(3.2, 1.15 + edge.weight * 0.45);
-                          const lx = 0.25 * startPt.x + 0.5 * mx + 0.25 * endPt.x;
-                          const ly = 0.25 * startPt.y + 0.5 * my + 0.25 * endPt.y;
-                          return (
-                            <g data-mention-edge={edge.id} data-edge-weight={edge.weight}>
-                              <path
-                                d={`M ${startPt.x.toFixed(1)} ${startPt.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${endPt.x.toFixed(1)} ${endPt.y.toFixed(1)}`}
-                                fill="none"
-                                stroke={edge.isLatest ? "var(--accent)" : "var(--border-strong)"}
-                                stroke-width={strokeW.toFixed(2)}
-                                opacity={edge.isLatest ? "0.95" : "0.78"}
-                                marker-end={edge.isLatest ? "url(#rc-swarm-arrow-accent)" : "url(#rc-swarm-arrow)"}
+                      <Show when={edgeGeom()}>
+                        {(g) => (
+                          <g data-mention-edge={edgeId} data-edge-weight={g().edge.weight}>
+                            <path
+                              d={`M ${g().startPt.x.toFixed(1)} ${g().startPt.y.toFixed(1)} Q ${g().mx.toFixed(1)} ${g().my.toFixed(1)} ${g().endPt.x.toFixed(1)} ${g().endPt.y.toFixed(1)}`}
+                              fill="none"
+                              stroke={g().edge.isLatest ? "var(--accent)" : "var(--border-strong)"}
+                              stroke-width={g().strokeW.toFixed(2)}
+                              opacity={g().edge.isLatest ? "0.95" : "0.78"}
+                              marker-end={g().edge.isLatest ? "url(#rc-swarm-arrow-accent)" : "url(#rc-swarm-arrow)"}
+                            />
+                            <Show when={g().edge.weight > 1 || g().edge.isLatest}>
+                              <circle
+                                cx={g().lx.toFixed(1)}
+                                cy={g().ly.toFixed(1)}
+                                r="8"
+                                fill="var(--surface)"
+                                stroke={g().edge.isLatest ? "var(--accent)" : "var(--border)"}
+                                stroke-width="1"
                               />
-                              <Show when={edge.weight > 1 || edge.isLatest}>
-                                <circle
-                                  cx={lx.toFixed(1)}
-                                  cy={ly.toFixed(1)}
-                                  r="8"
-                                  fill="var(--surface)"
-                                  stroke={edge.isLatest ? "var(--accent)" : "var(--border)"}
-                                  stroke-width="1"
-                                />
-                                <text
-                                  x={lx.toFixed(1)}
-                                  y={(ly + 3).toFixed(1)}
-                                  text-anchor="middle"
-                                  fill={edge.isLatest ? "var(--accent)" : "var(--text-secondary)"}
-                                  font-size="8.5"
-                                  font-weight="500"
-                                  font-family="var(--font-code)"
-                                >
-                                  {edge.weight}
-                                </text>
-                              </Show>
-                            </g>
-                          );
-                        })()}
+                              <text
+                                x={g().lx.toFixed(1)}
+                                y={(g().ly + 3).toFixed(1)}
+                                text-anchor="middle"
+                                fill={g().edge.isLatest ? "var(--accent)" : "var(--text-secondary)"}
+                                font-size="8.5"
+                                font-weight="500"
+                                font-family="var(--font-code)"
+                              >
+                                {g().edge.weight}
+                              </text>
+                            </Show>
+                          </g>
+                        )}
                       </Show>
                     );
                   }}
                 </For>
               </g>
 
-              {/* Agent nodes: Coordinator capsule at center; workers on ring with radial outer labels */}
+              {/* Agent nodes: keyed by primitive name so SVG nodes & pulse rings stay mounted */}
               <g>
-                <For each={graph()!.mentionNodes}>
-                  {(node) => {
-                    const selected = () => selectedMention()?.name === node.name;
-                    const isCoord = node.role === "coordinator";
-                    const labelPos = isCoord ? null : outerLabelLayout(node);
+                <For each={mentionNodeNames()}>
+                  {(nodeName) => {
+                    const node = () => mentionNodeByLower().get(nodeName.toLowerCase());
                     return (
-                      <g
-                        data-graph-interactive
-                        data-mention-node={node.name}
-                        data-selected={selected() ? "true" : undefined}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`${node.name} (${node.sentCount} mentions sent, ${node.receivedCount} received)`}
-                        class="rc-swarm-hex-group"
-                        onClick={() => setSelectedMentionNode(node.name)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setSelectedMentionNode(node.name);
-                          }
-                        }}
-                      >
-                        <Show
-                          when={isCoord}
-                          fallback={
-                            <>
-                              <Show when={node.isLatestAuthor || node.isLatestTarget}>
-                                <circle
-                                  cx={node.x}
-                                  cy={node.y}
-                                  r={WORKER_RADIUS + 5.5}
-                                  fill="none"
-                                  stroke={`var(${node.toneVar})`}
-                                  stroke-width="1.25"
-                                  class="rc-swarm-pulse-ring"
+                      <Show when={node()}>
+                        {(n) => {
+                          const selected = () => selectedMention()?.name === nodeName;
+                          const isCoord = () => n().role === "coordinator";
+                          const labelPos = createMemo(() => (isCoord() ? null : outerLabelLayout(n())));
+                          return (
+                            <g
+                              data-graph-interactive
+                              data-mention-node={nodeName}
+                              data-selected={selected() ? "true" : undefined}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`${nodeName} (${n().sentCount} mentions sent, ${n().receivedCount} received)`}
+                              class="rc-swarm-hex-group"
+                              onClick={() => setSelectedMentionNode(nodeName)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedMentionNode(nodeName);
+                                }
+                              }}
+                            >
+                              <Show
+                                when={isCoord()}
+                                fallback={
+                                  <>
+                                    <Show when={n().isLatestAuthor || n().isLatestTarget}>
+                                      <circle
+                                        cx={n().x}
+                                        cy={n().y}
+                                        r={WORKER_RADIUS + 5.5}
+                                        fill="none"
+                                        stroke={`var(${n().toneVar})`}
+                                        stroke-width="1.25"
+                                        class="rc-swarm-pulse-ring"
+                                      />
+                                    </Show>
+                                    <circle
+                                      cx={n().x}
+                                      cy={n().y}
+                                      r={WORKER_RADIUS}
+                                      fill={`color-mix(in oklab, var(${n().toneVar}) 14%, var(--surface))`}
+                                      stroke={selected() ? "var(--accent)" : `var(${n().toneVar})`}
+                                      stroke-width={selected() ? "2.25" : "1.5"}
+                                    />
+                                    <g data-mention-avatar={nodeName}>
+                                      <SwarmAntSvg
+                                        name={nodeName}
+                                        state={normalizeSwarmAntState(n().status)}
+                                        x={n().x - 12}
+                                        y={n().y - 12}
+                                        size={24}
+                                        decorative
+                                      />
+                                    </g>
+                                    <Show when={labelPos()}>
+                                      {(lp) => (
+                                        <text
+                                          data-mention-label={nodeName}
+                                          x={lp().x}
+                                          y={lp().y}
+                                          text-anchor={lp().anchor}
+                                          fill="var(--foreground)"
+                                          font-size="10"
+                                          font-weight="500"
+                                          font-family="var(--font-body)"
+                                        >
+                                          {truncateLabel(nodeName, 16)}
+                                        </text>
+                                      )}
+                                    </Show>
+                                  </>
+                                }
+                              >
+                                <Show when={n().isLatestAuthor || n().isLatestTarget}>
+                                  <rect
+                                    x={n().x - COORD_HALF_W - 4}
+                                    y={n().y - COORD_HALF_H - 4}
+                                    width={(COORD_HALF_W + 4) * 2}
+                                    height={(COORD_HALF_H + 4) * 2}
+                                    rx={COORD_HALF_H + 4}
+                                    fill="none"
+                                    stroke={`var(${n().toneVar})`}
+                                    stroke-width="1.25"
+                                    class="rc-swarm-pulse-ring"
+                                  />
+                                </Show>
+                                <rect
+                                  x={n().x - COORD_HALF_W}
+                                  y={n().y - COORD_HALF_H}
+                                  width={COORD_HALF_W * 2}
+                                  height={COORD_HALF_H * 2}
+                                  rx={COORD_HALF_H}
+                                  fill={`color-mix(in oklab, var(${n().toneVar}) 14%, var(--surface))`}
+                                  stroke={selected() ? "var(--accent)" : `var(${n().toneVar})`}
+                                  stroke-width={selected() ? "2.25" : "1.5"}
                                 />
-                              </Show>
-                              <circle
-                                cx={node.x}
-                                cy={node.y}
-                                r={WORKER_RADIUS}
-                                fill={`color-mix(in oklab, var(${node.toneVar}) 14%, var(--surface))`}
-                                stroke={selected() ? "var(--accent)" : `var(${node.toneVar})`}
-                                stroke-width={selected() ? "2.25" : "1.5"}
-                              />
-                              <g data-mention-avatar={node.name}>
                                 <SwarmAntSvg
-                                  name={node.name}
-                                  state={normalizeSwarmAntState(node.status)}
-                                  x={node.x - 12}
-                                  y={node.y - 12}
-                                  size={24}
+                                  name="coordinator"
+                                  isCoordinator
+                                  state={normalizeSwarmAntState(n().status)}
+                                  x={n().x - 45}
+                                  y={n().y - 10}
+                                  size={20}
                                   decorative
                                 />
-                              </g>
-                              <text
-                                data-mention-label={node.name}
-                                x={labelPos!.x}
-                                y={labelPos!.y}
-                                text-anchor={labelPos!.anchor}
-                                fill="var(--foreground)"
-                                font-size="10"
-                                font-weight="500"
-                                font-family="var(--font-body)"
-                              >
-                                {truncateLabel(node.name, 16)}
-                              </text>
-                            </>
-                          }
-                        >
-                          <Show when={node.isLatestAuthor || node.isLatestTarget}>
-                            <rect
-                              x={node.x - COORD_HALF_W - 4}
-                              y={node.y - COORD_HALF_H - 4}
-                              width={(COORD_HALF_W + 4) * 2}
-                              height={(COORD_HALF_H + 4) * 2}
-                              rx={COORD_HALF_H + 4}
-                              fill="none"
-                              stroke={`var(${node.toneVar})`}
-                              stroke-width="1.25"
-                              class="rc-swarm-pulse-ring"
-                            />
-                          </Show>
-                          <rect
-                            x={node.x - COORD_HALF_W}
-                            y={node.y - COORD_HALF_H}
-                            width={COORD_HALF_W * 2}
-                            height={COORD_HALF_H * 2}
-                            rx={COORD_HALF_H}
-                            fill={`color-mix(in oklab, var(${node.toneVar}) 14%, var(--surface))`}
-                            stroke={selected() ? "var(--accent)" : `var(${node.toneVar})`}
-                            stroke-width={selected() ? "2.25" : "1.5"}
-                          />
-                          <SwarmAntSvg
-                            name="coordinator"
-                            isCoordinator
-                            state={normalizeSwarmAntState(node.status)}
-                            x={node.x - 45}
-                            y={node.y - 10}
-                            size={20}
-                            decorative
-                          />
-                          <text
-                            data-mention-label={node.name}
-                            x={node.x + 10}
-                            y={node.y + 3.5}
-                            text-anchor="middle"
-                            fill="var(--foreground)"
-                            font-size="10"
-                            font-weight="500"
-                            font-family="var(--font-body)"
-                          >
-                            {node.name}
-                          </text>
-                        </Show>
-                      </g>
+                                <text
+                                  data-mention-label={nodeName}
+                                  x={n().x + 10}
+                                  y={n().y + 3.5}
+                                  text-anchor="middle"
+                                  fill="var(--foreground)"
+                                  font-size="10"
+                                  font-weight="500"
+                                  font-family="var(--font-body)"
+                                >
+                                  {nodeName}
+                                </text>
+                              </Show>
+                            </g>
+                          );
+                        }}
+                      </Show>
                     );
                   }}
                 </For>
@@ -1030,6 +1111,7 @@ export function SwarmGraphTab() {
                             type="button"
                             ref={press}
                             data-graph-mention-preview={node().name}
+                            data-rc-tip={`Preview ${node().name} transcript`}
                             onClick={() => swarm.inspectMember(node().name)}
                             class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
                           >

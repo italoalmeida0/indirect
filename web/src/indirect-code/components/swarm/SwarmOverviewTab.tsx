@@ -7,12 +7,14 @@ import { press } from "../../../ds/motion/press";
 import { ComposerCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { PendingApproval, SwarmMember, SwarmScreenshotRef } from "../../types";
 import {
+  arrayShallowEqual,
   authorToneVar,
   deriveSwarmProgress,
   formatBoardTimestamp,
   shortModelLabel,
   swarmMemberStatusMeta,
   type DerivedSwarmThread,
+  type DerivedWorkerOutcome,
   type DerivedWorkstreamStatus,
 } from "../../utils/swarmTools";
 import { tryParseArgs } from "../../utils/tools";
@@ -183,6 +185,16 @@ function ThreadGroupCard(props: {
 }) {
   const [open, setOpen] = createSignal(props.defaultOpen);
   const badge = () => threadStatusBadge(props.thread.status);
+  const workerNames = createMemo(
+    () => props.thread.workers.map((w) => w.name),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+  const workerByName = createMemo(() => {
+    const map = new Map<string, DerivedWorkerOutcome>();
+    for (const w of props.thread.workers) map.set(w.name, w);
+    return map;
+  });
 
   return (
     <div data-swarm-thread={props.thread.id} data-thread-status={props.thread.status} class="rc-swarm-card overflow-hidden">
@@ -234,112 +246,127 @@ function ThreadGroupCard(props: {
       <Collapse open={open()}>
         <div class="border-t border-border-subtle bg-surface-subtle/60 px-3 py-2 space-y-2">
           <div class="flex flex-wrap gap-1.5">
-            <For each={props.thread.workers}>
-              {(worker) => {
-                const isViewing = () =>
-                  Boolean(
-                    worker.member?.conversationId &&
-                      props.activeSessionId?.() &&
-                      worker.member.conversationId === props.activeSessionId!(),
-                  );
-                const canInspect = () =>
-                  Boolean(worker.member && worker.member.role !== "coordinator" && !isViewing());
-                const hasLiveApproval = () => {
-                  const member = worker.member;
-                  if (!member || member.killed || !props.pendingApprovals) return false;
-                  const cid = member.conversationId;
-                  const lower = member.name.toLowerCase();
-                  return props.pendingApprovals().some(
-                    (p) =>
-                      (cid && p.sessionId === cid) ||
-                      (p.agentName && p.agentName.toLowerCase() === lower),
-                  );
-                };
-                const needsApproval = () =>
-                  Boolean(
-                    worker.member &&
-                      !worker.member.killed &&
-                      (hasLiveApproval() || worker.member.hasPendingApproval),
-                  );
-                const isWorking = () => worker.outcome === "active" && !needsApproval();
-                const chipLabel = () =>
-                  isViewing()
-                    ? "Viewing"
-                    : needsApproval()
-                      ? "Approval"
-                      : threadStatusBadge(worker.outcome).label;
-                const chipLabelClass = () =>
-                  isViewing()
-                    ? "text-accent font-medium"
-                    : needsApproval()
-                      ? "text-fg-secondary font-medium"
-                      : worker.outcome === "blocked"
-                        ? "text-danger"
-                        : worker.outcome === "stopped"
-                          ? "text-fg-secondary"
-                          : "text-fg-muted";
-                const chipTip = () =>
-                  isViewing()
-                    ? "Already open in main view"
-                    : worker.taskLine
-                      ? `${worker.name}: ${worker.taskLine}`
-                      : canInspect()
-                        ? `Inspect ${worker.name}`
-                        : worker.name;
-                const antState = (): SwarmAntState => {
-                  if (worker.member?.killed) return "killed";
-                  if (needsApproval() || worker.outcome === "blocked" || worker.member?.lastError) {
-                    return "error";
-                  }
-                  if (isWorking()) return "working";
-                  if (worker.outcome === "stopped") return "stopped";
-                  if (worker.outcome === "waiting") return "waiting";
-                  return "idle";
-                };
-                const chipContent = () => (
-                  <>
-                    <SwarmAntAvatar
-                      name={worker.name}
-                      isCoordinator={worker.member?.role === "coordinator"}
-                      state={antState()}
-                      variant="inline"
-                      size="xs"
-                      showStatusDot
-                    />
-                    <span class="font-medium text-fg">{worker.name}</span>
-                    <span class={chipLabelClass()}>{chipLabel()}</span>
-                  </>
-                );
+            <For each={workerNames()}>
+              {(workerName) => {
+                const worker = () => workerByName().get(workerName);
                 return (
-                  <Show
-                    when={canInspect()}
-                    fallback={
-                      <span
-                        data-swarm-worker-chip={worker.name}
-                        data-worker-outcome={needsApproval() ? "approval" : worker.outcome}
-                        data-worker-viewing={isViewing() ? "true" : undefined}
-                        data-rc-tip={chipTip()}
-                        class={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs text-fg select-none cursor-default ${
-                          isViewing()
-                            ? "border-accent/35 bg-accent-subtle/60"
-                            : "border-border bg-surface"
-                        }`}
-                      >
-                        {chipContent()}
-                      </span>
-                    }
-                  >
-                    <button
-                      type="button"
-                      ref={press}
-                      data-swarm-worker-chip={worker.name}
-                      data-worker-outcome={needsApproval() ? "approval" : worker.outcome}
-                      data-rc-tip={chipTip()}
-                      onClick={() => props.onInspectWorker(worker.name)}
-                      class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-2xs text-fg hover:border-border-strong hover:bg-surface-muted transition-colors cursor-pointer"
-                    >
-                      {chipContent()}
-                    </button>
+                  <Show when={worker()}>
+                    {(resolved) => {
+                      const isViewing = () =>
+                        Boolean(
+                          resolved().member?.conversationId &&
+                            props.activeSessionId?.() &&
+                            resolved().member!.conversationId === props.activeSessionId!(),
+                        );
+                      const canInspect = () =>
+                        Boolean(
+                          resolved().member &&
+                            resolved().member!.role !== "coordinator" &&
+                            !isViewing(),
+                        );
+                      const hasLiveApproval = () => {
+                        const member = resolved().member;
+                        if (!member || member.killed || !props.pendingApprovals) return false;
+                        const cid = member.conversationId;
+                        const lower = member.name.toLowerCase();
+                        return props.pendingApprovals().some(
+                          (p) =>
+                            (cid && p.sessionId === cid) ||
+                            (p.agentName && p.agentName.toLowerCase() === lower),
+                        );
+                      };
+                      const needsApproval = () =>
+                        Boolean(
+                          resolved().member &&
+                            !resolved().member!.killed &&
+                            (hasLiveApproval() || resolved().member!.hasPendingApproval),
+                        );
+                      const isWorking = () => resolved().outcome === "active" && !needsApproval();
+                      const chipLabel = () =>
+                        isViewing()
+                          ? "Viewing"
+                          : needsApproval()
+                            ? "Approval"
+                            : threadStatusBadge(resolved().outcome).label;
+                      const chipLabelClass = () =>
+                        isViewing()
+                          ? "text-accent font-medium"
+                          : needsApproval()
+                            ? "text-fg-secondary font-medium"
+                            : resolved().outcome === "blocked"
+                              ? "text-danger"
+                              : resolved().outcome === "stopped"
+                                ? "text-fg-secondary"
+                                : "text-fg-muted";
+                      const chipTip = () =>
+                        isViewing()
+                          ? "Already open in main view"
+                          : resolved().taskLine
+                            ? `${workerName}: ${resolved().taskLine}`
+                            : canInspect()
+                              ? `Preview ${workerName}`
+                              : workerName;
+                      const antState = (): SwarmAntState => {
+                        if (resolved().member?.killed) return "killed";
+                        if (
+                          needsApproval() ||
+                          resolved().outcome === "blocked" ||
+                          resolved().member?.lastError
+                        ) {
+                          return "error";
+                        }
+                        if (isWorking()) return "working";
+                        if (resolved().outcome === "stopped") return "stopped";
+                        if (resolved().outcome === "waiting") return "waiting";
+                        return "idle";
+                      };
+                      const chipContent = () => (
+                        <>
+                          <SwarmAntAvatar
+                            name={workerName}
+                            isCoordinator={resolved().member?.role === "coordinator"}
+                            state={antState()}
+                            variant="inline"
+                            size="xs"
+                            showStatusDot
+                          />
+                          <span class="font-medium text-fg">{workerName}</span>
+                          <span class={chipLabelClass()}>{chipLabel()}</span>
+                        </>
+                      );
+                      return (
+                        <Show
+                          when={canInspect()}
+                          fallback={
+                            <span
+                              data-swarm-worker-chip={workerName}
+                              data-worker-outcome={needsApproval() ? "approval" : resolved().outcome}
+                              data-worker-viewing={isViewing() ? "true" : undefined}
+                              data-rc-tip={chipTip()}
+                              class={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs text-fg select-none cursor-default ${
+                                isViewing()
+                                  ? "border-accent/35 bg-accent-subtle/60"
+                                  : "border-border bg-surface"
+                              }`}
+                            >
+                              {chipContent()}
+                            </span>
+                          }
+                        >
+                          <button
+                            type="button"
+                            ref={press}
+                            data-swarm-worker-chip={workerName}
+                            data-worker-outcome={needsApproval() ? "approval" : resolved().outcome}
+                            data-rc-tip={chipTip()}
+                            onClick={() => props.onInspectWorker(workerName)}
+                            class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-2xs text-fg hover:border-border-strong hover:bg-surface-muted transition-colors cursor-pointer"
+                          >
+                            {chipContent()}
+                          </button>
+                        </Show>
+                      );
+                    }}
                   </Show>
                 );
               }}
@@ -383,6 +410,19 @@ export function SwarmOverviewTab() {
   const progress = createMemo(() => {
     const sw = snap();
     return sw ? deriveSwarmProgress(sw) : null;
+  });
+
+  const threadIds = createMemo(
+    () => (progress()?.threads ?? []).map((t) => t.id),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+  const threadById = createMemo(() => {
+    const map = new Map<string, DerivedSwarmThread>();
+    for (const t of progress()?.threads ?? []) {
+      map.set(t.id, t);
+    }
+    return map;
   });
 
   const memberConvIds = createMemo(() => {
@@ -707,7 +747,7 @@ export function SwarmOverviewTab() {
                                   type="button"
                                   ref={press}
                                   data-swarm-approval-inspect={pa.callId}
-                                  data-rc-tip={`Inspect ${workerLabel()} transcript`}
+                                  data-rc-tip={`Preview ${workerLabel()} transcript`}
                                   onClick={() => {
                                     if (pa.sessionId && swarm.inspectMemberBySessionId(pa.sessionId)) return;
                                     if (pa.agentName) {
@@ -718,8 +758,8 @@ export function SwarmOverviewTab() {
                                   }}
                                   class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 mr-auto"
                                 >
-                                  <Iconify icon="lucide:panel-right-open" size={11} class="shrink-0" />
-                                  <span class="ui-button-label">Inspect</span>
+                                  <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                                  <span class="ui-button-label">Preview</span>
                                 </button>
                               }
                             >
@@ -824,17 +864,24 @@ export function SwarmOverviewTab() {
             }
           >
             <div class="space-y-2">
-              <For each={progress()!.threads}>
-                {(thread, idx) => (
-                  <ThreadGroupCard
-                    thread={thread}
-                    defaultOpen={thread.status !== "done" || idx() < 2}
-                    activeSessionId={session?.activeSessionId}
-                    pendingApprovals={swarmApprovals}
-                    onInspectWorker={(name) => swarm.inspectMember(name)}
-                    onJumpSeq={(seq) => void swarm.openAtSeq(seq)}
-                  />
-                )}
+              <For each={threadIds()}>
+                {(threadId, idx) => {
+                  const thread = () => threadById().get(threadId);
+                  return (
+                    <Show when={thread()}>
+                      {(resolved) => (
+                        <ThreadGroupCard
+                          thread={resolved()}
+                          defaultOpen={resolved().status !== "done" || idx() < 2}
+                          activeSessionId={session?.activeSessionId}
+                          pendingApprovals={swarmApprovals}
+                          onInspectWorker={(name) => swarm.inspectMember(name)}
+                          onJumpSeq={(seq) => void swarm.openAtSeq(seq)}
+                        />
+                      )}
+                    </Show>
+                  );
+                }}
               </For>
             </div>
           </Show>

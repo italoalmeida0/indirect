@@ -15,13 +15,17 @@ const { DAEMON_BUILTIN_TOOLS, isDaemonBuiltinTool, toolCatOf } = await import(
 );
 const {
   SWARM_TOOL_NAMES,
+  arrayShallowEqual,
   authorToneVar,
   buildGraphSnapshotAtSeq,
+  buildSwarmMentionUniverse,
   classifyBoardMessage,
   deriveSwarmProgress,
   extractSwarmMentions,
+  formatBoardTimestampFull,
   hexAxialSpiral,
   isSwarmToolName,
+  isValidSwarmMention,
   memberDeliveredDone,
   parseBoardMessageBody,
   parsePostMessageView,
@@ -32,6 +36,7 @@ const {
   parseSwarmWaitView,
   safeMarkdownUrl,
   swarmMemberStatusMeta,
+  swarmMentionUniverseEqual,
 } = await import("../web/src/indirect-code/utils/swarmTools");
 const { toolSummary } = await import("../web/src/indirect-code/transcript");
 const { specialTitle } = await import("../web/src/indirect-code/utils/titles");
@@ -283,6 +288,148 @@ describe("Swarm tool registration, parsers & TarnavMarkdown swarm: links", () =>
     );
     expect(parsedStall.text).toBe("@coordinator api-author hit 429 on #5; switch model.");
     expect(parsedStall.screenshots).toEqual([]);
+  });
+
+  test("real-roster SwarmMentionUniverse rejects bogus @tokens and /-prefixed scoped paths while keeping active, killed, shard, and channel mentions", () => {
+    const snap = makeSnapshot({
+      members: [
+        makeMember({ name: "coordinator", role: "coordinator", runState: "waiting" }),
+        makeMember({ name: "api-author", runState: "killed", killed: true }),
+        makeMember({ name: "ui-author", runState: "working" }),
+        makeMember({ name: "qa-1", runState: "waiting" }),
+        makeMember({ name: "qa-2", runState: "waiting" }),
+        makeMember({ name: "monitor", role: "monitor", runState: "waiting" }),
+      ],
+      messages: [
+        { seq: 1, agent: "coordinator", kind: "brief", text: "@qa Check build", time: "2026-12-17T09:00:00Z" },
+        { seq: 2, agent: "legacy-worker", kind: "post", text: "Earlier note", time: "2026-12-17T09:01:00Z" },
+      ],
+      channels: [
+        { name: "main", createdBy: "coordinator", createdSeq: 0, members: ["coordinator"] },
+        { name: "design", topic: "Tokens", createdBy: "coordinator", createdSeq: 1, members: ["ui-author"] },
+        { name: "old-ops", createdBy: "coordinator", createdSeq: 1, archivedSeq: 2, members: ["coordinator"] },
+      ],
+    });
+
+    const universe = buildSwarmMentionUniverse(snap);
+    expect(universe.members.has("coordinator")).toBe(true);
+    expect(universe.members.has("api-author")).toBe(true);
+    expect(universe.members.has("ui-author")).toBe(true);
+    expect(universe.members.has("qa-1")).toBe(true);
+    expect(universe.members.has("qa-2")).toBe(true);
+    expect(universe.members.has("monitor")).toBe(true);
+    expect(universe.members.has("legacy-worker")).toBe(true);
+    expect(universe.groupPrefixes.has("qa")).toBe(true);
+    expect(universe.groupPrefixes.has("ui")).toBe(false);
+    expect(universe.channels.has("design")).toBe(true);
+    expect(universe.channels.has("old-ops")).toBe(true);
+    expect(universe.channels.has("main")).toBe(false);
+
+    // Null/empty snapshots always include coordinator and allow @all
+    const emptyUniverse = buildSwarmMentionUniverse(null);
+    expect(isValidSwarmMention("@coordinator", emptyUniverse)).toBe(true);
+    expect(isValidSwarmMention("@all", emptyUniverse)).toBe(true);
+    expect(isValidSwarmMention("@shared", emptyUniverse)).toBe(false);
+
+    // Real roster + retired + shard prefix + @all + real channels (active & archived)
+    for (const valid of [
+      "@coordinator",
+      "@COORDINATOR",
+      "@all",
+      "@ALL",
+      "@ui-author",
+      "@api-author",
+      "@qa-1",
+      "@qa",
+      "@monitor",
+      "@legacy-worker",
+      "@#design",
+      "@#old-ops",
+    ]) {
+      expect(isValidSwarmMention(valid, universe)).toBe(true);
+    }
+
+    // Bogus CSS/TS/package/nonexistent tokens MUST be rejected
+    for (const invalid of [
+      "@shared",
+      "@theme",
+      "@types",
+      "@media",
+      "@layer",
+      "@tailwindcss",
+      "@shared/types",
+      "@types/node",
+      "@vitejs/plugin-react",
+      "@ui-author/subpath",
+      "@#main",
+      "@#nonexistent",
+      "ui-author",
+      "",
+    ]) {
+      expect(isValidSwarmMention(invalid, universe)).toBe(false);
+    }
+
+    // Path-suffix guard applies even WITHOUT a universe (never backtracks @qa-1/foo -> @qa!)
+    expect(
+      extractSwarmMentions(
+        "Import @shared/types, @types/node, @vitejs/plugin-react, @qa-1/path and notify @ui-author.",
+      ),
+    ).toEqual(["@ui-author"]);
+
+    // With universe: ONLY real mentions survive
+    const prose =
+      "Check @shared @theme @types @media @layer @tailwindcss @shared/utils @types/node @ui-author/branch @#main @#ghost — cc @coordinator @ui-author @api-author @qa @monitor @all @#design @#old-ops";
+    expect(extractSwarmMentions(prose, universe)).toEqual([
+      "@coordinator",
+      "@ui-author",
+      "@api-author",
+      "@qa",
+      "@monitor",
+      "@all",
+      "@#design",
+      "@#old-ops",
+    ]);
+
+    // parsePostMessageView filters bogus mentions when universe is passed
+    const filteredPost = parsePostMessageView(
+      { text: "Updated @theme and @shared/types; @ui-author and @qa please verify @#design" },
+      "Posted #9",
+      undefined,
+      false,
+      universe,
+    );
+    expect(filteredPost.mentions).toEqual(["@ui-author", "@qa", "@#design"]);
+
+    // deriveSwarmProgress resolves shard prefix @qa -> qa-1 and qa-2 latestSeq while ignoring bogus @tokens
+    const shardSnap = makeSnapshot({
+      members: [
+        makeMember({ name: "coordinator", role: "coordinator" }),
+        makeMember({ name: "qa-1", runState: "waiting" }),
+        makeMember({ name: "qa-2", runState: "waiting" }),
+      ],
+      messages: [
+        { seq: 1, agent: "coordinator", kind: "brief", text: "@qa Run smoke checks on @theme @shared/types", time: "2026-12-17T09:00:00Z" },
+      ],
+      plan: {
+        goal: { title: "Shard QA" },
+        threads: [{ id: "th-qa", title: "QA", tasks: ["qa-1", "qa-2"] }],
+      },
+    });
+    const shardProgress = deriveSwarmProgress(shardSnap);
+    expect(shardProgress.workerOutcomes.get("qa-1")?.latestSeq).toBe(1);
+    expect(shardProgress.workerOutcomes.get("qa-2")?.latestSeq).toBe(1);
+    expect(shardProgress.workerOutcomes.has("theme")).toBe(false);
+    expect(shardProgress.workerOutcomes.has("shared")).toBe(false);
+
+    // Structural helpers for keyed Solid memos & exact tooltip timestamp formatting
+    expect(arrayShallowEqual(["a", "b"], ["a", "b"])).toBe(true);
+    expect(arrayShallowEqual(["a", "b"], ["a", "c"])).toBe(false);
+    expect(arrayShallowEqual(["a"], ["a", "b"])).toBe(false);
+    expect(swarmMentionUniverseEqual(universe, buildSwarmMentionUniverse(snap))).toBe(true);
+    expect(swarmMentionUniverseEqual(universe, emptyUniverse)).toBe(false);
+    expect(formatBoardTimestampFull("2026-12-17T09:03:45Z")).toMatch(/2026/);
+    expect(formatBoardTimestampFull("invalid")).toBe("invalid");
+    expect(formatBoardTimestampFull("")).toBe("");
   });
 });
 
@@ -788,6 +935,12 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(boardSrc).toContain('case "unsubscribe":');
     expect(boardSrc).toContain("All channels");
     expect(boardSrc).toContain('ch.name.toLowerCase() !== "main"');
+    expect(boardSrc).toContain("buildSwarmMentionUniverse");
+    expect(boardSrc).toContain("isValidSwarmMention");
+    expect(boardSrc).toContain("prevTailSeq");
+    expect(boardSrc).not.toContain("prevMsgLen");
+    expect(boardSrc).toContain("createMemo(() => parseBoardMessageBody(props.msg.text, kind()))");
+    expect(boardSrc).toContain("data-rc-tip={formatBoardTimestampFull(props.msg.time)}");
 
     const overviewSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmOverviewTab.tsx"), "utf8");
     expect(overviewSrc).toContain('data-no-drag=""');
@@ -796,6 +949,11 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(overviewSrc).toContain("ui?.setComposerCollapsed?.(false)");
     expect(overviewSrc).toContain("swarm.closePane()");
     expect(overviewSrc).toContain("when={canInspect()}");
+    expect(overviewSrc).toContain("equals: arrayShallowEqual");
+    expect(overviewSrc).toContain("threadIds()");
+    expect(overviewSrc).toContain("threadById()");
+    expect(overviewSrc).not.toContain('icon="lucide:panel-right-open"');
+    expect(overviewSrc).not.toContain(">Inspect<");
 
     const graphSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmGraphTab.tsx"), "utf8");
     expect(graphSrc).toContain('data-no-drag=""');
@@ -804,6 +962,10 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(graphSrc).toContain("data-graph-mention-viewing");
     expect(graphSrc).toContain("data-graph-hive-viewing");
     expect(graphSrc).toContain("Already open in main view");
+    expect(graphSrc).toContain("hiveCellIds()");
+    expect(graphSrc).toContain("mentionNodeNames()");
+    expect(graphSrc).toContain("mentionEdgeIds()");
+    expect(graphSrc).toContain("equals: arrayShallowEqual");
 
     const membersSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmMembersTab.tsx"), "utf8");
     expect(membersSrc).toContain("Wait until idle to switch model");
@@ -816,6 +978,9 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(membersSrc).toContain("!props.member.killed && Boolean(pendingApprovalForMember() || props.member.hasPendingApproval)");
     expect(membersSrc).toContain('const isWorking = () => statusMeta().effectiveState === "working"');
     expect(membersSrc).not.toContain('props.member.role !== "coordinator" && statusMeta().effectiveState === "working"');
+    expect(membersSrc).toContain("workerNames()");
+    expect(membersSrc).toContain("entryByName()");
+    expect(membersSrc).toContain("equals: arrayShallowEqual");
 
     const paneSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmPane.tsx"), "utf8");
     expect(paneSrc).toContain("Math.min(DEFAULT_PANE_WIDTH, Math.max(MIN_PANE_WIDTH, window.innerWidth * 0.36))");
@@ -841,6 +1006,13 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(paneSrc).toContain("<SwarmAntAvatar");
     const toolSwarmSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/tool/ToolSwarmBodies.tsx"), "utf8");
     expect(toolSwarmSrc).toContain("<SwarmAntAvatar");
+    expect(toolSwarmSrc).toContain("OpenSwarmBoardButton");
+    expect(toolSwarmSrc).toContain(">Open Swarm Board<");
+    expect(toolSwarmSrc).not.toContain(">Open Board<");
+    expect(toolSwarmSrc).toContain(">Open Overview<");
+    expect(toolSwarmSrc).not.toContain('icon="lucide:panel-right-open"');
+    expect(toolSwarmSrc).toContain(">Preview {primaryTarget()}<");
+    expect(toolSwarmSrc).toContain("props.ctx.activeSessionId?.()");
     const pageSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/IndirectCodePage.tsx"), "utf8");
     expect(pageSrc).toContain("<SwarmAntAvatar");
     const sessSidebarSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/SessionSidebar.tsx"), "utf8");

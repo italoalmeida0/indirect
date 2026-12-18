@@ -3,6 +3,7 @@ import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import {
   authorToneVar,
+  buildSwarmMentionUniverse,
   parsePostMessageView,
   parseReadBoardView,
   parseSwarmPlanView,
@@ -26,7 +27,37 @@ const SWARM_ACTION_LABELS: Record<string, string> = {
   transcript: "Read transcript",
 };
 
+function OpenSwarmBoardButton(props: { onClick: () => void; class?: string }) {
+  return (
+    <button
+      type="button"
+      ref={press}
+      data-swarm-tool-open-board
+      data-rc-tip="Open Swarm Board"
+      onClick={() => props.onClick()}
+      class={`rc-swarm-ant-hover-march ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5 shrink-0${
+        props.class ? ` ${props.class}` : ""
+      }`}
+    >
+      <SwarmAntAvatar
+        name="coordinator"
+        isCoordinator
+        state="idle"
+        variant="inline"
+        size="xs"
+        hoverMarch
+      />
+      <span class="ui-button-label">Open Swarm Board</span>
+    </button>
+  );
+}
+
 export function ToolSwarmBodies(props: ToolPartProps) {
+  const mentionUniverse = createMemo(() => {
+    const sw = props.ctx.swarmState?.();
+    return sw ? buildSwarmMentionUniverse(sw) : undefined;
+  });
+
   const swarmView = createMemo(() => {
     if (props.m.name() !== "swarm") return null;
     return parseSwarmToolView(
@@ -44,6 +75,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
       props.m.rawOutput(),
       props.u.result?.toolDetails,
       Boolean(props.u.result?.isError),
+      mentionUniverse(),
     );
   });
 
@@ -102,9 +134,10 @@ export function ToolSwarmBodies(props: ToolPartProps) {
 
   const selfAgentName = createMemo(() => {
     const s = props.ctx.activeSession?.();
+    const sid = props.ctx.activeSessionId?.() || s?.id || "";
     const sw = props.ctx.swarmState?.();
-    if (s && sw) {
-      const member = sw.members.find((m) => m.conversationId === s.id);
+    if (sid && sw) {
+      const member = sw.members.find((m) => m.conversationId === sid);
       if (member) return member.name;
     }
     if (s?.kind === "swarm_worker" && s.agentName) return s.agentName;
@@ -209,33 +242,16 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                       type="button"
                       ref={press}
                       data-swarm-tool-inspect={primaryTarget()}
-                      data-rc-tip={`Inspect ${primaryTarget()} transcript`}
+                      data-rc-tip={`Preview ${primaryTarget()} transcript`}
                       onClick={() => props.ctx.inspectSwarmMember?.(primaryTarget()!)}
                       class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
                     >
-                      <Iconify icon="lucide:panel-right-open" size={12} class="shrink-0" />
-                      <span class="ui-button-label">Inspect {primaryTarget()}</span>
+                      <Iconify icon="lucide:eye" size={12} class="shrink-0" />
+                      <span class="ui-button-label">Preview {primaryTarget()}</span>
                     </button>
                   </Show>
                   <Show when={props.ctx.openSwarmPane}>
-                    <button
-                      type="button"
-                      ref={press}
-                      data-swarm-tool-open-board
-                      data-rc-tip="Open Swarm Board"
-                      onClick={() => props.ctx.openSwarmPane?.("board")}
-                      class="rc-swarm-ant-hover-march ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
-                    >
-                      <SwarmAntAvatar
-                        name="coordinator"
-                        isCoordinator
-                        state="idle"
-                        variant="inline"
-                        size="xs"
-                        hoverMarch
-                      />
-                      <span class="ui-button-label">Open Swarm Board</span>
-                    </button>
+                    <OpenSwarmBoardButton onClick={() => props.ctx.openSwarmPane?.("board")} />
                   </Show>
                 </div>
               </Show>
@@ -282,6 +298,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                     const showAnt = !mention.startsWith("@#") && target.toLowerCase() !== "all";
                     return (
                       <span
+                        data-swarm-mention-pill={mention}
                         class={`inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface ${
                           showAnt ? "pl-1 pr-1.5" : "px-1.5"
                         } py-px font-mono text-2xs font-medium shrink-0`}
@@ -345,24 +362,10 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                 </span>
               </Show>
               <Show when={props.ctx.openSwarmPane}>
-                <button
-                  type="button"
-                  ref={press}
-                  data-swarm-tool-open-board
-                  data-rc-tip="Open Swarm Board"
+                <OpenSwarmBoardButton
+                  class="ml-auto"
                   onClick={() => props.ctx.openSwarmPane?.("board")}
-                  class="ml-auto rc-swarm-ant-hover-march ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5 shrink-0"
-                >
-                  <SwarmAntAvatar
-                    name="coordinator"
-                    isCoordinator
-                    state="idle"
-                    variant="inline"
-                    size="xs"
-                    hoverMarch
-                  />
-                  <span class="ui-button-label">Open Board</span>
-                </button>
+                />
               </Show>
             </div>
             <Show when={view().rows.length > 0}>
@@ -465,9 +468,17 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                   data-swarm-tool-open-overview
                   data-rc-tip="Open Swarm Overview"
                   onClick={() => props.ctx.openSwarmPane?.("overview")}
-                  class="ml-auto ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
+                  class="ml-auto rc-swarm-ant-hover-march ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5 shrink-0"
                 >
-                  <span class="ui-button-label">Overview</span>
+                  <SwarmAntAvatar
+                    name="coordinator"
+                    isCoordinator
+                    state="idle"
+                    variant="inline"
+                    size="xs"
+                    hoverMarch
+                  />
+                  <span class="ui-button-label">Open Overview</span>
                 </button>
               </Show>
             </div>

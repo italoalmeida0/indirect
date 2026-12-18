@@ -6,6 +6,7 @@ import { press } from "../../../ds/motion/press";
 import { ComposerCtx, HostCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { SwarmMember } from "../../types";
 import {
+  arrayShallowEqual,
   shortModelLabel,
   swarmMemberStatusMeta,
   swarmWorkspaceMeta,
@@ -102,13 +103,17 @@ function MemberRow(props: {
     );
   });
 
+  const menuOpen = createMemo(() => props.isModelMenuOpen);
+  let wasMenuOpen = false;
   createEffect(() => {
-    if (props.isModelMenuOpen) {
+    const open = menuOpen();
+    if (open && !wasMenuOpen) {
       setModelFilter("");
       queueMicrotask(() => {
         rowRef?.scrollIntoView?.({ block: "nearest" });
       });
     }
+    wasMenuOpen = open;
   });
 
   const statusMeta = () => swarmMemberStatusMeta(props.member);
@@ -293,7 +298,7 @@ function MemberRow(props: {
         </span>
       </div>
 
-      {/* Action bar: Model Switcher + Inspect + Kill */}
+      {/* Action bar: Model Switcher + Preview + Kill */}
       <div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-border-subtle">
         {/* Model Switcher trigger + FloatMenu reusing ModelPickerBody */}
         <div class="min-w-0">
@@ -434,6 +439,19 @@ export function SwarmMembersTab() {
 
   const snap = () => swarm.activeSwarm();
   const hierarchy = createMemo(() => buildMemberHierarchy(snap()?.members ?? []));
+  const coordName = createMemo(() => hierarchy().coordinator?.name ?? null);
+  const workerNames = createMemo(
+    () => hierarchy().workers.map((entry) => entry.member.name),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+  const entryByName = createMemo(() => {
+    const map = new Map<string, MemberTreeEntry>();
+    for (const entry of hierarchy().workers) {
+      map.set(entry.member.name, entry);
+    }
+    return map;
+  });
 
   const toggleModelMenu = (memberName: string, open: boolean) => {
     swarm.setModelSwitcherMember(open ? memberName : null);
@@ -450,8 +468,11 @@ export function SwarmMembersTab() {
               <MemberRow
                 member={coord()}
                 depth={0}
-                isModelMenuOpen={swarm.modelSwitcherMember() === coord().name}
-                onToggleModelMenu={(open) => toggleModelMenu(coord().name, open)}
+                isModelMenuOpen={Boolean(coordName() && swarm.modelSwitcherMember() === coordName())}
+                onToggleModelMenu={(open) => {
+                  const name = coordName();
+                  if (name) toggleModelMenu(name, open);
+                }}
               />
             </section>
           )}
@@ -462,11 +483,11 @@ export function SwarmMembersTab() {
           <div class="flex items-center justify-between px-0.5">
             <h4 class="text-2xs font-medium text-fg-muted">Workers</h4>
             <span class="font-mono text-2xs text-fg-muted tabular-nums">
-              {hierarchy().workers.length}
+              {workerNames().length}
             </span>
           </div>
           <Show
-            when={hierarchy().workers.length > 0}
+            when={workerNames().length > 0}
             fallback={
               <div class="rc-swarm-card px-3.5 py-3 text-xs text-fg-muted">
                 No workers spawned yet.
@@ -474,20 +495,31 @@ export function SwarmMembersTab() {
             }
           >
             <div class="space-y-2">
-              <For each={hierarchy().workers}>
-                {(entry) => (
-                  <div
-                    class={entry.depth > 0 ? "pl-3 border-l border-border" : undefined}
-                    style={entry.depth > 1 ? { "margin-left": `${(entry.depth - 1) * 0.75}rem` } : undefined}
-                  >
-                    <MemberRow
-                      member={entry.member}
-                      depth={entry.depth}
-                      isModelMenuOpen={swarm.modelSwitcherMember() === entry.member.name}
-                      onToggleModelMenu={(open) => toggleModelMenu(entry.member.name, open)}
-                    />
-                  </div>
-                )}
+              <For each={workerNames()}>
+                {(name) => {
+                  const entry = () => entryByName().get(name);
+                  return (
+                    <Show when={entry()}>
+                      {(resolved) => (
+                        <div
+                          class={resolved().depth > 0 ? "pl-3 border-l border-border" : undefined}
+                          style={
+                            resolved().depth > 1
+                              ? { "margin-left": `${(resolved().depth - 1) * 0.75}rem` }
+                              : undefined
+                          }
+                        >
+                          <MemberRow
+                            member={resolved().member}
+                            depth={resolved().depth}
+                            isModelMenuOpen={swarm.modelSwitcherMember() === name}
+                            onToggleModelMenu={(open) => toggleModelMenu(name, open)}
+                          />
+                        </div>
+                      )}
+                    </Show>
+                  );
+                }}
               </For>
             </div>
           </Show>

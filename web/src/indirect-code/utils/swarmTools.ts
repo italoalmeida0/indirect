@@ -153,18 +153,133 @@ export function authorToneVar(agent: string): SwarmAuthorToneVar {
   return SWARM_AUTHOR_TONE_VARS[(hash >>> 0) % SWARM_AUTHOR_TONE_VARS.length]!;
 }
 
+/** Shallow array equality helper for Solid `createMemo` keyed primitive lists. */
+export function arrayShallowEqual<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export interface SwarmMentionUniverse {
+  /** Lowercased valid member names (coordinator, all swarm.members incl. killed/monitor, all historical msg.agent). */
+  members: ReadonlySet<string>;
+  /** Lowercased valid shard group prefixes derived from `/^(.+)-\d+$/` (e.g. "qa" when "qa-1" exists). */
+  groupPrefixes: ReadonlySet<string>;
+  /** Lowercased valid non-main channels from `swarm.channels` (including archived channels). */
+  channels: ReadonlySet<string>;
+}
+
+const SHARD_NAME_RE = /^(.+)-\d+$/;
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const v of a) {
+    if (!b.has(v)) return false;
+  }
+  return true;
+}
+
+/** Structural equality comparator for memoizing `buildSwarmMentionUniverse` in Solid components. */
+export function swarmMentionUniverseEqual(
+  a: SwarmMentionUniverse,
+  b: SwarmMentionUniverse,
+): boolean {
+  return (
+    setsEqual(a.members, b.members) &&
+    setsEqual(a.groupPrefixes, b.groupPrefixes) &&
+    setsEqual(a.channels, b.channels)
+  );
+}
+
+/**
+ * Builds the exact valid `@mention` / `@#channel` universe for a Swarm snapshot:
+ * - `"coordinator"` is always valid.
+ * - Every member in `swarm.members` (including `coordinator`, `monitor`, and retired/killed members).
+ * - Every historical board author in `swarm.messages` (and `swarm.pinnedMessages`).
+ * - Every shard group prefix matching `/^(.+)-\d+$/` (e.g. `@qa` when `qa-1` exists).
+ * - Non-`"main"` channels present in `swarm.channels` (including archived channels).
+ */
+export function buildSwarmMentionUniverse(
+  swarm: SwarmStateSnapshot | null | undefined,
+): SwarmMentionUniverse {
+  const members = new Set<string>(["coordinator"]);
+  const groupPrefixes = new Set<string>();
+  const channels = new Set<string>();
+
+  if (swarm) {
+    for (const m of swarm.members ?? []) {
+      const clean = (m.name || "").trim().toLowerCase();
+      if (clean) members.add(clean);
+    }
+    for (const msg of swarm.messages ?? []) {
+      const clean = (msg.agent || "").trim().toLowerCase();
+      if (clean) members.add(clean);
+    }
+    for (const msg of swarm.pinnedMessages ?? []) {
+      const clean = (msg.agent || "").trim().toLowerCase();
+      if (clean) members.add(clean);
+    }
+    for (const name of members) {
+      const shardMatch = SHARD_NAME_RE.exec(name);
+      if (shardMatch && shardMatch[1]) {
+        groupPrefixes.add(shardMatch[1]);
+      }
+    }
+    for (const ch of swarm.channels ?? []) {
+      const clean = (ch.name || "").trim().toLowerCase();
+      if (clean && clean !== "main") {
+        channels.add(clean);
+      }
+    }
+  }
+
+  return { members, groupPrefixes, channels };
+}
+
+/**
+ * Validates whether a `@token` (or `@#channel`) belongs to the Swarm's real roster,
+ * shard group prefixes, `@all`, or real non-main channels. Rejects path-prefixed
+ * tokens containing `/` (e.g. `@shared/types`, `@types/node`).
+ */
+export function isValidSwarmMention(
+  token: string,
+  universe: SwarmMentionUniverse,
+): boolean {
+  if (!token) return false;
+  const raw = token.trim();
+  if (!raw.startsWith("@") || raw.includes("/")) return false;
+  if (raw.startsWith("@#")) {
+    const ch = raw.slice(2).toLowerCase();
+    return Boolean(ch && ch !== "main" && universe.channels.has(ch));
+  }
+  const target = raw.slice(1).toLowerCase();
+  if (!target) return false;
+  if (target === "all") return true;
+  return universe.members.has(target) || universe.groupPrefixes.has(target);
+}
+
 /**
  * Extracts `@mention`, `@all`, and `@#channel` tokens from board text while
- * respecting boundaries (ignoring emails like `user@qa.com`).
+ * respecting boundaries (ignoring emails like `user@qa.com` and scoped paths
+ * immediately followed by `/` like `@shared/types` or `@types/node`).
+ * When `universe` is provided, keeps ONLY mentions valid in that Swarm snapshot.
  */
-export function extractSwarmMentions(text: string): string[] {
+export function extractSwarmMentions(
+  text: string,
+  universe?: SwarmMentionUniverse,
+): string[] {
   if (!text) return [];
   const out: string[] = [];
   const seen = new Set<string>();
-  const re = /(?:^|[^A-Za-z0-9_.-])(@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
+  const re = /(?:^|[^A-Za-z0-9_.-])(@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31})(?![A-Za-z0-9_-]|\/)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const token = m[1]!;
+    if (universe && !isValidSwarmMention(token, universe)) continue;
     const key = token.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
@@ -256,6 +371,26 @@ export function formatBoardTimestamp(iso: string): string {
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
+}
+
+/** Exact local date and time label for board timestamp hover tooltips (`data-rc-tip`). */
+export function formatBoardTimestampFull(iso: string): string {
+  if (!iso) return "";
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return iso;
+  const d = new Date(parsed);
+  try {
+    return d.toLocaleString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return d.toLocaleString();
+  }
 }
 
 export interface SwarmMemberStatusMeta {
@@ -437,15 +572,38 @@ export function deriveSwarmProgress(swarm: SwarmStateSnapshot): DerivedSwarmProg
       ? (swarm.stallBanner.target || "").replace(/^@/, "").trim().toLowerCase()
       : "";
 
-  // Latest seq per worker (either authored by or mentioning them)
+  const mentionUniverse = buildSwarmMentionUniverse(swarm);
+  const shardMembersByPrefix = new Map<string, string[]>();
+  for (const name of mentionUniverse.members) {
+    const shardMatch = SHARD_NAME_RE.exec(name);
+    if (shardMatch && shardMatch[1]) {
+      const prefix = shardMatch[1];
+      const list = shardMembersByPrefix.get(prefix) ?? [];
+      list.push(name);
+      shardMembersByPrefix.set(prefix, list);
+    }
+  }
+
+  // Latest seq per worker (either authored by or mentioning them, incl. shard prefix resolution)
   const latestSeqByWorker = new Map<string, number>();
   for (const msg of swarm.messages) {
     if (msg.kind === "control") continue;
     const author = msg.agent.toLowerCase();
     latestSeqByWorker.set(author, Math.max(latestSeqByWorker.get(author) ?? 0, msg.seq));
-    for (const mention of extractSwarmMentions(msg.text)) {
+    for (const mention of extractSwarmMentions(msg.text, mentionUniverse)) {
+      if (mention.startsWith("@#")) continue;
       const target = mention.slice(1).toLowerCase();
-      latestSeqByWorker.set(target, Math.max(latestSeqByWorker.get(target) ?? 0, msg.seq));
+      if (target === "all") continue;
+      if (mentionUniverse.members.has(target)) {
+        latestSeqByWorker.set(target, Math.max(latestSeqByWorker.get(target) ?? 0, msg.seq));
+      } else {
+        const shards = shardMembersByPrefix.get(target);
+        if (shards) {
+          for (const shard of shards) {
+            latestSeqByWorker.set(shard, Math.max(latestSeqByWorker.get(shard) ?? 0, msg.seq));
+          }
+        }
+      }
     }
   }
 
@@ -798,6 +956,7 @@ export function buildGraphSnapshotAtSeq(
   const sentCounts = new Map<string, number>();
   const recvCounts = new Map<string, number>();
 
+  const mentionUniverse = buildSwarmMentionUniverse(swarm);
   let latestMsg: SwarmBoardMessage | undefined;
   let latestTargets: string[] = [];
 
@@ -813,7 +972,7 @@ export function buildGraphSnapshotAtSeq(
       doneAtSeqByAgent.set(senderLower, msg.seq);
     }
 
-    const rawMentions = extractSwarmMentions(msg.text);
+    const rawMentions = extractSwarmMentions(msg.text, mentionUniverse);
     const resolvedTargets: string[] = [];
     for (const rawM of rawMentions) {
       for (const target of resolveMentionTargets(rawM, msg.agent, allNames)) {
@@ -1179,6 +1338,7 @@ export function parsePostMessageView(
   rawOutput: string,
   details: unknown,
   isError: boolean,
+  mentionUniverse?: SwarmMentionUniverse,
 ): PostMessageToolCardView {
   const det = (details && typeof details === "object" ? details : tryJson(rawOutput)) as
     | Record<string, unknown>
@@ -1190,7 +1350,7 @@ export function parsePostMessageView(
     const m = /#(\d+)/.exec(rawOutput);
     if (m) seq = Number(m[1]);
   }
-  const mentions = extractSwarmMentions(text);
+  const mentions = extractSwarmMentions(text, mentionUniverse);
   const kind: ClassifiedBoardKind = STALL_TAG_RE.test(text)
     ? "stall"
     : DONE_TAG_RE.test(text)
