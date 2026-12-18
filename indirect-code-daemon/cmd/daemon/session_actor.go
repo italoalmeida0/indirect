@@ -185,8 +185,9 @@ type sessionActor struct {
 	waitOp        string      // expected blocking op (V2-001), e.g. "provider", "tool"
 	waitUntil     int64       // unix milli; > now = declared wait in effect
 	residentBytes int64
-	activeFlag    atomic.Bool // true when state is non-idle/non-orphaned (lock-free maintenance yield check)
-	search        *searchindex.Engine
+	activeFlag        atomic.Bool // true when state is non-idle/non-orphaned (lock-free maintenance yield check)
+	autoTitleInFlight bool
+	search            *searchindex.Engine
 
 	// startWorker runs the turn. Production: defaultStartWorker (agent loop).
 	// Tests use newTestActor (test-only constructor below) to substitute a
@@ -563,12 +564,18 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.pendingBalloon = &m.balloon
 	case workerTitleReqMsg:
 		var res workerTitleResult
-		if m.gen != a.gen {
+		if a.closing || a.state == stateOrphaned || (m.gen != 0 && m.gen > a.gen) {
 			res = workerTitleResult{stale: true}
-		} else if !needsAutoTitle(a.rec) {
+		} else if a.autoTitleInFlight || !needsAutoTitle(a.rec) {
 			res = workerTitleResult{stale: true}
 		} else {
-			res = workerTitleResult{firstText: firstUserText(a.rec), original: a.rec.Title}
+			ft := firstUserText(a.rec)
+			if ft == "" {
+				res = workerTitleResult{stale: true}
+			} else {
+				a.autoTitleInFlight = true
+				res = workerTitleResult{firstText: ft, original: a.rec.Title}
+			}
 		}
 		select {
 		case m.Reply <- res:
@@ -580,6 +587,7 @@ func (a *sessionActor) handleData(env Envelope) {
 			break
 		}
 		a.touch()
+		a.autoTitleInFlight = false
 		a.rec.Title = m.Title
 		a.rec.TitleSource = "manual"
 		a.rec.UpdatedAt = time.Now().UnixMilli()
@@ -708,10 +716,19 @@ func (a *sessionActor) handleData(env Envelope) {
 	case attachUploadMsg:
 		m.Reply <- a.onAttachUpload(m)
 	case workerTitleMsg:
-		if m.gen == a.gen && a.rec.Title == m.original && needsAutoTitle(a.rec) {
-			title := m.title
-			if isTitleRefusal(title) {
-				title = instantTitle(firstUserText(a.rec))
+		if a.closing || a.state == stateOrphaned || (m.gen != 0 && m.gen > a.gen) {
+			break
+		}
+		a.autoTitleInFlight = false
+		if a.rec.Title == m.original && needsAutoTitle(a.rec) {
+			if m.firstText != "" {
+				if curFirst := firstUserText(a.rec); curFirst != "" && curFirst != m.firstText {
+					break
+				}
+			}
+			title := sanitizeGeneratedTitle(m.title)
+			if title == "" || isTitleRefusal(title) {
+				title = fallbackTitle(firstUserText(a.rec))
 			}
 			if title == "" || isTitleRefusal(title) {
 				break
@@ -1081,7 +1098,7 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 	// perform redundant session replacements before admitting the prompt.
 	// Instant provisional title (v1 startPrompt parity): sidebar feedback
 	// before the LLM title lands.
-	if t := instantTitle(m.Text); t != "" && (a.rec.Title == "" || a.rec.Title == "New conversation") {
+	if t := instantTitle(m.Text); t != "" && needsAutoTitle(a.rec) && (a.rec.Title == "" || a.rec.Title == "New conversation") {
 		a.rec.Title = t
 		a.rec.TitleSource = "pending"
 		if a.search != nil {
@@ -4827,15 +4844,21 @@ func (a *sessionActor) doShutdown() {
 // instantTitle is the provisional sidebar title from the prompt's own first
 // 6 content words (v1 startPrompt parity); the LLM title replaces it later.
 func instantTitle(text string) string {
+	cleanInput := cleanTitleInput(text)
+	if cleanInput == "" {
+		return ""
+	}
 	clean := strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
 		}
-		if r == '/' || r == '"' || r == '\'' || r == '`' {
+		if r == '"' || r == '\'' || r == '`' {
 			return -1
 		}
 		return r
-	}, strings.TrimSpace(text))
+	}, cleanInput)
+	// Strip leading slash command prefix or heading markers without destroying paths/C++.
+	clean = strings.TrimLeft(clean, "#>-*• ")
 	words := strings.Fields(clean)
 	if len(words) == 0 {
 		return ""
@@ -4846,11 +4869,15 @@ func instantTitle(text string) string {
 		cut = true
 	}
 	out := strings.TrimSpace(strings.Join(words, " "))
-	if cut {
-		out += "…"
-	}
 	if r := []rune(out); len(r) > 60 {
-		out = strings.TrimSpace(string(r[:60])) + "…"
+		out = truncateTitleRunes(out, 59)
+		cut = true
+	}
+	if out == "" {
+		return ""
+	}
+	if cut {
+		out = strings.TrimRight(out, ".,;:!?-–—… ") + "…"
 	}
 	return out
 }

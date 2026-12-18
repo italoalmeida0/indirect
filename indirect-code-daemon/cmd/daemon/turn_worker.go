@@ -2204,31 +2204,57 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 }
 
 func (w *turnBridge) maybeAutoTitle() {
-	// Gen-guarded auto-title: reads the first user text via a refresh
-	// round-trip, asks the model, and sends the rename as a message.
-	reply := make(chan any, 1)
-	select {
-	case w.env.inbox <- Envelope{Payload: workerTitleReqMsg{gen: w.snap.gen, Reply: reply}}:
-	case <-w.ctx.Done():
+	// Actor-lifetime auto-title: reads the first user text via a mailbox
+	// round-trip, asks the model, and sends the rename back. Uses w.env.done
+	// (actor lifetime) rather than w.ctx.Done() (single-turn cancel) so a
+	// queued follow-up turn or Swarm wake starting right after Turn 1 never
+	// aborts or drops Turn 1's in-flight title generation.
+	if w.env.inbox == nil {
 		return
 	}
+	reply := make(chan any, 1)
+	select {
+	case w.env.inbox <- w.stamp(workerTitleReqMsg{gen: w.snap.gen, Reply: reply}):
+	case <-w.env.done:
+		return
+	}
+	var tr workerTitleResult
 	select {
 	case r := <-reply:
-		tr, ok := r.(workerTitleResult)
+		var ok bool
+		tr, ok = r.(workerTitleResult)
 		if !ok || tr.stale || tr.firstText == "" {
 			return
 		}
-		title := autoTitleFor(tr.firstText, w.client, w.modelToUse)
-		if isTitleRefusal(title) {
-			title = instantTitle(tr.firstText)
-		}
-		if title == "" || isTitleRefusal(title) {
-			return
-		}
-		w.sendInbox(workerTitleMsg{gen: w.snap.gen, title: title, original: tr.original})
-	case <-w.ctx.Done():
-	case <-time.After(60 * time.Second):
+	case <-w.env.done:
+		return
+	case <-time.After(30 * time.Second):
+		return
 	}
+
+	titleCtx, cancelTitle := context.WithCancel(context.Background())
+	defer cancelTitle()
+	if w.env.done != nil {
+		go func() {
+			select {
+			case <-w.env.done:
+				cancelTitle()
+			case <-titleCtx.Done():
+			}
+		}()
+	}
+
+	modelInfo, modelID := w.curModel()
+	title := autoTitleForModel(titleCtx, tr.firstText, w.client, modelInfo, modelID, w.env.actorID)
+	if titleCtx.Err() != nil {
+		return
+	}
+	w.sendInbox(workerTitleMsg{
+		gen:       w.snap.gen,
+		title:     title,
+		original:  tr.original,
+		firstText: tr.firstText,
+	})
 }
 
 // buildTurnPrompt resolves attachments into images + context text.

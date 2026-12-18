@@ -448,9 +448,10 @@ type workerTitleResult struct {
 }
 
 type workerTitleMsg struct {
-	gen      int
-	title    string
-	original string
+	gen       int
+	title     string
+	original  string
+	firstText string
 }
 
 // ---- V2.3 session commands (ws_server -> session actor) ----
