@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,9 +12,10 @@ import (
 
 func TestSummaryNudgeTriggerOn30Tools(t *testing.T) {
 	var responses [][]provider.Event
-	// Generate 30 tool turns
+	// Generate 30 distinct tool turns
 	for i := 0; i < 30; i++ {
 		callID := "call_" + string(rune('a'+i))
+		args := json.RawMessage(fmt.Sprintf(`{"command":"step-%d"}`, i))
 		responses = append(responses, []provider.Event{
 			provider.EventToolStart{ID: callID, Name: "bash"},
 			provider.EventToolEnd{ID: callID},
@@ -21,7 +23,7 @@ func TestSummaryNudgeTriggerOn30Tools(t *testing.T) {
 				Stop: provider.StopToolUse,
 				Message: provider.Message{
 					Role:    provider.RoleAssistant,
-					Content: []provider.Content{provider.ToolCallBlock{ID: callID, Name: "bash"}},
+					Content: []provider.Content{provider.ToolCallBlock{ID: callID, Name: "bash", Arguments: args}},
 				},
 			},
 		})
@@ -110,7 +112,7 @@ func TestSummaryNoticeTextAlternatesExtra(t *testing.T) {
 // (30 more) escalates the gate — and carries the host extra, while
 // the first one did not.
 func TestSummaryNudgeExtraOnSecondNotice(t *testing.T) {
-	toolTurn := func(id, name string) []provider.Event {
+	toolTurn := func(id, name string, args json.RawMessage) []provider.Event {
 		return []provider.Event{
 			provider.EventToolStart{ID: id, Name: name},
 			provider.EventToolEnd{ID: id},
@@ -118,17 +120,17 @@ func TestSummaryNudgeExtraOnSecondNotice(t *testing.T) {
 				Stop: provider.StopToolUse,
 				Message: provider.Message{
 					Role:    provider.RoleAssistant,
-					Content: []provider.Content{provider.ToolCallBlock{ID: id, Name: name}},
+					Content: []provider.Content{provider.ToolCallBlock{ID: id, Name: name, Arguments: args}},
 				},
 			},
 		}
 	}
 	var responses [][]provider.Event
 	for i := 0; i < 60; i++ {
-		responses = append(responses, toolTurn(fmt.Sprintf("call_%02d", i), "bash"))
+		responses = append(responses, toolTurn(fmt.Sprintf("call_%02d", i), "bash", json.RawMessage(fmt.Sprintf(`{"command":"step-%d"}`, i))))
 	}
-	responses = append(responses, toolTurn("call_sum", "summary"))
-	responses = append(responses, toolTurn("call_done", "finish_entire_request"))
+	responses = append(responses, toolTurn("call_sum", "summary", nil))
+	responses = append(responses, toolTurn("call_done", "finish_entire_request", nil))
 
 	client := &scriptedClient{responses: responses}
 	tools := NewRegistry(

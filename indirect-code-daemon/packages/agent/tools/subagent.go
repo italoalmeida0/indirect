@@ -25,6 +25,7 @@ type SubagentSpawnRequest struct {
 	Model     string
 	Workspace string
 	SessionID string
+	Fork      bool
 }
 
 // SubagentHandle is returned immediately by invoke_subagent and send_message.
@@ -39,6 +40,7 @@ type SubagentHandle struct {
 	Status        string `json:"status"`
 	Depth         int    `json:"depth"`
 	Continued     bool   `json:"continued,omitempty"`
+	Forked        bool   `json:"forked,omitempty"`
 	DirtyWarning  string `json:"dirtyWarning,omitempty"`
 }
 
@@ -81,13 +83,14 @@ type SubagentHost interface {
 // ---- invoke_subagent ----
 
 type invokeSubagentArgs struct {
-	Agent         string `json:"agent"`
-	Role          string `json:"role"`
-	Prompt        string `json:"prompt"`
-	Model         string `json:"model"`
-	Workspace     string `json:"workspace"`
-	SessionID     string `json:"sessionId"`
-	SessionIDAlt  string `json:"session_id"`
+	Agent        string `json:"agent"`
+	Role         string `json:"role"`
+	Prompt       string `json:"prompt"`
+	Model        string `json:"model"`
+	Workspace    string `json:"workspace"`
+	SessionID    string `json:"sessionId"`
+	SessionIDAlt string `json:"session_id"`
+	Fork         bool   `json:"fork"`
 }
 
 type InvokeSubagentTool struct {
@@ -109,6 +112,8 @@ Workspace modes (workspace):
 - "inherit" (default): shares the parent's working directory (best for read-only or non-overlapping work).
 - "share": provisions an isolated detached git worktree at HEAD (use for parallel code edits).
 - "branch": provisions an isolated local git clone (full git isolation).
+Context forking (fork):
+- Set fork: true to clone the parent session's conversation history into the new subagent so it inherits full prior context and warm KV-cache prefix instead of re-reading files from scratch.
 Results deliver automatically when the subagent completes, or you can block with await_subagents.`
 }
 
@@ -141,6 +146,10 @@ func (*InvokeSubagentTool) Schema() json.RawMessage {
     "sessionId": {
       "type": "string",
       "description": "Optional existing direct-child subagent sessionId to continue/resume instead of spawning a new session."
+    },
+    "fork": {
+      "type": "boolean",
+      "description": "Optional. When true, forks the parent session's conversation history into the new subagent so it inherits full prior context and warm prompt-cache prefix."
     }
   },
   "required": ["prompt"]
@@ -159,6 +168,9 @@ func (t *InvokeSubagentTool) Execute(ctx context.Context, raw json.RawMessage, _
 	if sid == "" {
 		sid = strings.TrimSpace(a.SessionIDAlt)
 	}
+	if sid != "" && a.Fork {
+		return core.ToolResult{}, fmt.Errorf("fork cannot be combined with sessionId continuation")
+	}
 	prompt := strings.TrimSpace(a.Prompt)
 	if prompt == "" {
 		return core.ToolResult{}, fmt.Errorf("prompt is required")
@@ -174,6 +186,7 @@ func (t *InvokeSubagentTool) Execute(ctx context.Context, raw json.RawMessage, _
 		Model:     strings.TrimSpace(a.Model),
 		Workspace: strings.TrimSpace(a.Workspace),
 		SessionID: sid,
+		Fork:      a.Fork,
 	})
 	if err != nil {
 		return core.ToolResult{}, err
@@ -189,6 +202,9 @@ func (t *InvokeSubagentTool) Execute(ctx context.Context, raw json.RawMessage, _
 	}
 	if h.Continued {
 		attrs = append(attrs, core.Attr{Key: "continued", Value: "true"})
+	}
+	if h.Forked {
+		attrs = append(attrs, core.Attr{Key: "forked", Value: "true"})
 	}
 	if h.DirtyWarning != "" {
 		attrs = append(attrs, core.Attr{Key: "warning", Value: h.DirtyWarning})
@@ -208,6 +224,9 @@ func (t *InvokeSubagentTool) Execute(ctx context.Context, raw json.RawMessage, _
 		"status":          h.Status,
 		"depth":           h.Depth,
 		"continued":       h.Continued,
+	}
+	if h.Forked {
+		details["forked"] = true
 	}
 	if h.DirtyWarning != "" {
 		details["dirtyWarning"] = h.DirtyWarning

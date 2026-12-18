@@ -1740,7 +1740,19 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 	}
 
 	st := newDiskStore(s.dataDir)
+	if req.Fork {
+		if ferr := cloneConversationHistoryForFork(st, caller, childRec, "Forked subagent spawned here"); ferr != nil {
+			_ = os.RemoveAll(filepath.Join(st.sessionsDir(), childID))
+			if prov.Isolated {
+				_ = teardownIsolatedWorkspace(context.Background(), prov.Mode, prov.SourceCWD, prov.WorkspacePath)
+			}
+			return tools.SubagentHandle{}, fmt.Errorf("fork parent history into subagent: %w", ferr)
+		}
+	}
 	if err := st.writeMetaV2(childID, recordMeta(childRec)); err != nil {
+		if req.Fork {
+			_ = os.RemoveAll(filepath.Join(st.sessionsDir(), childID))
+		}
 		if prov.Isolated {
 			_ = teardownIsolatedWorkspace(context.Background(), prov.Mode, prov.SourceCWD, prov.WorkspacePath)
 		}
@@ -1801,12 +1813,16 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 		s.OnChildTurnFinished(childID, "error", "", routeRes.Error, true)
 		return tools.SubagentHandle{}, fmt.Errorf("start subagent actor: %s", routeRes.Error)
 	}
+	initialPrompt := req.Prompt
+	if req.Fork {
+		initialPrompt = formatForkedSubagentPrompt(role, req.Prompt)
+	}
 	pReply := make(chan any, 1)
 	select {
 	case routeRes.Inbox <- Envelope{
 		SessionID: childID,
 		Payload: userPromptMsg{
-			Text:  req.Prompt,
+			Text:  initialPrompt,
 			Model: model,
 			Reply: pReply,
 		},
@@ -1848,8 +1864,16 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 		WorkspacePath: prov.WorkspacePath,
 		Status:        "running",
 		Depth:         childDepth,
+		Forked:        req.Fork,
 		DirtyWarning:  prov.DirtyWarning,
 	}, nil
+}
+
+func formatForkedSubagentPrompt(role, prompt string) string {
+	return fmt.Sprintf(
+		"<system-reminder>\nYou are a forked subagent (%s). The conversation above is a snapshot of your parent session's memory at the moment you were spawned; your parent is still continuing its own turn independently. Do not repeat the parent's in-progress work — focus strictly on the delegated task below and report your findings concisely.\n</system-reminder>\n\n%s",
+		role, strings.TrimSpace(prompt),
+	)
 }
 
 func (s *subagentSupervisor) rollbackFailedSpawn(childID string, prov ProvisionedWorkspace) error {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -50,6 +51,15 @@ const (
 	NetShrinkTolerance   = 0.95
 	netShrinkFloorTokens = 1000
 
+	// CompactionRecoveryBand is the hysteresis band below the compaction target
+	// (0.8 = 80% of target) preventing immediate back-to-back re-compaction on
+	// the next step when compaction lands near the threshold.
+	CompactionRecoveryBand = 0.8
+
+	// PinnedInitialGoalMaxBytes caps the verbatim initial user goal pinned in
+	// CompactionState so Tier-2 rollups never drift from the user's original intent.
+	PinnedInitialGoalMaxBytes = 2048
+
 	serializeBlockBudgetBytes = 12 * 1024
 	serializeArgsBudgetBytes  = 2 * 1024
 )
@@ -71,6 +81,7 @@ type FoldBlock struct {
 	StartIdx         int                    `json:"startIdx"`
 	EndIdx           int                    `json:"endIdx"`
 	Topic            string                 `json:"topic,omitempty"`
+	OriginalGoal     string                 `json:"originalGoal,omitempty"`
 	Summary          string                 `json:"summary"`
 	ReadFiles        []string               `json:"readFiles,omitempty"`
 	ModifiedFiles    []string               `json:"modifiedFiles,omitempty"`
@@ -100,21 +111,27 @@ func (b FoldBlock) clone() FoldBlock {
 // ReadFiles, ModifiedFiles, and FirstKeptEntryID stay synced as mirror fields
 // for UI/E2E and legacy compatibility.
 type CompactionState struct {
-	PreviousSummary  string            `json:"previousSummary,omitempty"`
-	ReadFiles        []string          `json:"readFiles,omitempty"`
-	ModifiedFiles    []string          `json:"modifiedFiles,omitempty"`
-	FirstKeptEntryID string            `json:"firstKeptEntryId,omitempty"`
-	Count            int               `json:"count,omitempty"`
-	KeepFrom         int               `json:"keepFrom,omitempty"`
-	Usage            *provider.Usage   `json:"usage,omitempty"`
-	Blocks           []FoldBlock       `json:"blocks,omitempty"`
-	NextBlockSeq     int               `json:"nextBlockSeq,omitempty"`
-	PrunedBefore     int               `json:"prunedBefore,omitempty"`
-	ImageDigests         map[string]string `json:"imageDigests,omitempty"`
-	EvictedImages        map[string]bool   `json:"evictedImages,omitempty"`
-	LearnedMaxImages     *int              `json:"learnedMaxImages,omitempty"`
-	LearnedContextWindow int               `json:"learnedContextWindow,omitempty"`
-	LearnedContextModel  string            `json:"learnedContextModel,omitempty"`
+	PreviousSummary         string                    `json:"previousSummary,omitempty"`
+	ReadFiles               []string                  `json:"readFiles,omitempty"`
+	ModifiedFiles           []string                  `json:"modifiedFiles,omitempty"`
+	FirstKeptEntryID        string                    `json:"firstKeptEntryId,omitempty"`
+	Count                   int                       `json:"count,omitempty"`
+	KeepFrom                int                       `json:"keepFrom,omitempty"`
+	Usage                   *provider.Usage           `json:"usage,omitempty"`
+	Blocks                  []FoldBlock               `json:"blocks,omitempty"`
+	NextBlockSeq            int                       `json:"nextBlockSeq,omitempty"`
+	PrunedBefore            int                       `json:"prunedBefore,omitempty"`
+	SupersededCalls         map[string]SupersededCall `json:"supersededCalls,omitempty"`
+	PinnedInitialGoal       string                    `json:"pinnedInitialGoal,omitempty"`
+	LastReportedInputTokens int                       `json:"lastReportedInputTokens,omitempty"`
+	LastReportedEstTokens   int                       `json:"lastReportedEstTokens,omitempty"`
+	UnderestimateFactor     float64                   `json:"underestimateFactor,omitempty"`
+	LastPostCompactTokens   int                       `json:"lastPostCompactTokens,omitempty"`
+	ImageDigests            map[string]string         `json:"imageDigests,omitempty"`
+	EvictedImages           map[string]bool           `json:"evictedImages,omitempty"`
+	LearnedMaxImages        *int                      `json:"learnedMaxImages,omitempty"`
+	LearnedContextWindow    int                       `json:"learnedContextWindow,omitempty"`
+	LearnedContextModel     string                    `json:"learnedContextModel,omitempty"`
 }
 
 // Clone returns a deep copy of s, or nil when s is nil.
@@ -134,6 +151,11 @@ func (s *CompactionState) Clone() *CompactionState {
 		for i, b := range s.Blocks {
 			cp.Blocks[i] = b.clone()
 		}
+	}
+	if len(s.SupersededCalls) > 0 {
+		cp.SupersededCalls = maps.Clone(s.SupersededCalls)
+	} else {
+		cp.SupersededCalls = nil
 	}
 	if len(s.ImageDigests) > 0 {
 		cp.ImageDigests = maps.Clone(s.ImageDigests)
@@ -282,6 +304,8 @@ func TruncateCompaction(state *CompactionState, effectiveCut int) *CompactionSta
 	}
 	cp := state.Clone()
 	cp.EvictedImages = pruneEvictedImagesAbove(cp.EvictedImages, effectiveCut)
+	cp.SupersededCalls = pruneSupersededCallsAbove(cp.SupersededCalls, effectiveCut)
+	cp.LastPostCompactTokens = 0
 	if len(cp.Blocks) == 0 {
 		if cp.KeepFrom <= 0 || effectiveCut < cp.KeepFrom || strings.TrimSpace(cp.PreviousSummary) == "" {
 			if hasVisionState(cp) {
@@ -372,6 +396,7 @@ func ShiftCompactionOnDrop(state *CompactionState, droppedIdx int) {
 		return
 	}
 	state.EvictedImages = shiftEvictedImagesOnDrop(state.EvictedImages, droppedIdx)
+	state.SupersededCalls = shiftSupersededCallsOnDrop(state.SupersededCalls, droppedIdx)
 	if droppedIdx < state.KeepFrom {
 		state.KeepFrom--
 	}
@@ -442,6 +467,11 @@ func formatFoldBlockMessageText(b FoldBlock) string {
 	if b.Topic != "" {
 		sb.WriteString("Topic: ")
 		sb.WriteString(b.Topic)
+		sb.WriteString("\n")
+	}
+	if b.OriginalGoal != "" {
+		sb.WriteString("Original user goal: ")
+		sb.WriteString(b.OriginalGoal)
 		sb.WriteString("\n")
 	}
 	if len(b.ModifiedFiles) > 0 {
@@ -571,14 +601,14 @@ func projectMessagesAt(history []provider.Message, baseMsgIdx int, state *Compac
 	synthetic, keepFrom := projectionAnchorAt(state, baseMsgIdx, len(history))
 	if !synthetic {
 		tail := history
-		if state.PrunedBefore > baseMsgIdx {
-			tail = ApplyViewLatchTail(history, baseMsgIdx, state.PrunedBefore)
+		if state.PrunedBefore > baseMsgIdx || len(state.SupersededCalls) > 0 {
+			tail = ApplyViewLatchTailWithState(history, baseMsgIdx, state)
 		}
 		return projectWireImagesTail(tail, baseMsgIdx, state)
 	}
 
 	localKeepFrom := keepFrom - baseMsgIdx
-	latchedTail := ApplyViewLatchTail(history[localKeepFrom:], keepFrom, state.PrunedBefore)
+	latchedTail := ApplyViewLatchTailWithState(history[localKeepFrom:], keepFrom, state)
 	latchedTail = projectWireImagesTail(latchedTail, keepFrom, state)
 
 	if len(state.Blocks) > 0 {
@@ -664,6 +694,75 @@ func ShouldCompactAt(window int, countedContext int, thresholdPct int) bool {
 		return false
 	}
 	return countedContext > compactTargetTokens(window, thresholdPct)
+}
+
+// ShouldCompactWithHysteresis evaluates auto-compaction using
+// CompactionRecoveryBand (0.8) hysteresis so a session whose post-compaction
+// context landed near the threshold does not thrash compaction on the very next
+// step. Always triggers immediately at or above the hard reserve ceiling
+// (window - CompactionReserveTokens).
+func ShouldCompactWithHysteresis(window, countedContext, thresholdPct, lastPostCompactUsed int) bool {
+	if !ShouldCompactAt(window, countedContext, thresholdPct) {
+		return false
+	}
+	if window > 0 && countedContext >= window-CompactionReserveTokens {
+		return true
+	}
+	target := compactTargetTokens(window, thresholdPct)
+	recoveryFloor := int(float64(target) * CompactionRecoveryBand)
+	if lastPostCompactUsed > recoveryFloor {
+		minGrowth := max(4096, int(float64(target)*(1.0-CompactionRecoveryBand)/2))
+		if countedContext < lastPostCompactUsed+minGrowth {
+			return false
+		}
+	}
+	return true
+}
+
+// CalibratedContextTokensEstimate computes calibrated wire context tokens from
+// the current local estimate, anchored to the provider's last reported total
+// input tokens plus any trailing delta scaled by underestimateFactor in [1.0, 3.0].
+func CalibratedContextTokensEstimate(curEst, reportedInput, reportedEst int, factor float64, sameEpoch bool) int {
+	if curEst < 0 {
+		curEst = 0
+	}
+	if factor < 1.0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
+		factor = 1.0
+	} else if factor > 3.0 {
+		factor = 3.0
+	}
+	if sameEpoch && reportedInput > 0 && curEst >= reportedEst {
+		delta := curEst - reportedEst
+		anchored := reportedInput + int(math.Ceil(float64(delta)*factor))
+		if anchored > curEst {
+			return anchored
+		}
+		return curEst
+	}
+	if factor > 1.0 {
+		scaled := int(math.Ceil(float64(curEst) * factor))
+		if scaled > curEst {
+			return scaled
+		}
+	}
+	return curEst
+}
+
+// ExtractInitialUserGoal extracts the verbatim initial user goal from history
+// (stripping leading system directives and capping at PinnedInitialGoalMaxBytes)
+// so Tier-2 compaction rollups never drift from the user's original intent.
+func ExtractInitialUserGoal(history []provider.Message) string {
+	for _, m := range history {
+		if !isUserBoundary(m) {
+			continue
+		}
+		txt := strings.TrimSpace(StripLeadingSystemPrompt(extractText(m)))
+		if txt == "" || strings.HasPrefix(txt, "<system-warn>") || strings.HasPrefix(txt, "<system-reminder>") {
+			continue
+		}
+		return truncateRunes(txt, PinnedInitialGoalMaxBytes)
+	}
+	return ""
 }
 
 // SerializeConversation renders raw messages into a <conversation> XML-ish

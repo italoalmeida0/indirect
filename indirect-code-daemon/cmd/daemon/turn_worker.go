@@ -287,11 +287,12 @@ type turnBridge struct {
 	toolArgs         map[string]json.RawMessage
 	eagerBindingsPtr atomic.Pointer[map[string]mcpToolBinding]
 	sessionGrants    []tools.PermissionRule
-	activeToolMu    sync.Mutex
-	activeCallID    string
-	activeTool      string
-	activeArgs      json.RawMessage
-	midExecSeq      uint64
+	activeToolMu     sync.Mutex
+	activeCallID     string
+	activeTool       string
+	activeArgs       json.RawMessage
+	activeCallGrants map[string][]tools.PermissionRule
+	midExecSeq       uint64
 	sandbox          *tools.Sandbox
 	brainDir         string
 	swarmScratchDir  string
@@ -465,6 +466,7 @@ func (w *turnBridge) run() error {
 	}
 	useSkillTool := &tools.UseSkillTool{Host: w}
 	sessionHistoryTool := &tools.SessionHistoryTool{Source: w.sessionHistorySnapshot}
+	rootCacheKey := effectiveRootSessionID(w.snap, w.env.actorID)
 	exploreTool := &tools.ExploreTool{
 		Client:               w.newSubagentClient(w.modelInfo),
 		Model:                w.modelToUse,
@@ -475,7 +477,7 @@ func (w *turnBridge) run() error {
 		MaxTokens:            maxOutputTokens(w.modelInfo),
 		ContextWindow:        w.modelInfo.ContextWindow,
 		AutoCompactThreshold: w.cfg.Settings.AutoCompactThreshold,
-		SessionID:            w.env.actorID,
+		SessionID:            rootCacheKey,
 		SessionHistory:       sessionHistoryTool,
 		PDFIngest:            pdfIngestFn,
 		PDFRenderPage:        pdfRenderFn,
@@ -491,7 +493,7 @@ func (w *turnBridge) run() error {
 		CWD:             w.sessionCWD,
 		Sandbox:         sb,
 		BrainDir:        brainDir,
-		SessionID:       w.env.actorID,
+		SessionID:       rootCacheKey,
 		PDFRenderPage:   pdfRenderFn,
 		ResolveProvider: w.resolveInspectImagesProvider,
 		OnUsage:         w.onSubagentUsage,
@@ -514,6 +516,10 @@ func (w *turnBridge) run() error {
 			return fmt.Errorf("execution recovery record unavailable")
 		}
 		scope := executionHash(fmt.Sprintf("%s:%d:%d:%s", w.env.actorID, header.TurnIndex, header.StartedAt, header.ExecutionScope))
+		// Note: recordedTool intentionally does not implement
+		// core.ToolConcurrencyClassifier so crash-recovery execution receipts
+		// stay strictly serialized per scope directory, while unwrapped
+		// read-only tools run in full parallel waves.
 		for _, name := range []string{"bash", "exec_script", "write", "edit"} {
 			if tool, ok := w.reg[name]; ok {
 				w.reg[name] = &recordedTool{Tool: tool, root: w.env.store.rootDir(), sid: w.env.actorID, scope: scope, cwd: w.sessionCWD}
@@ -525,7 +531,9 @@ func (w *turnBridge) run() error {
 
 	initSystem := w.buildSystemPrompt(cfg, w.snap.options, brainDir, w.swarmScratchDir)
 	w.agent = core.NewAgent(w.client, w.modelToUse, initSystem, initTools)
+	defer w.agent.CancelSpeculativeFold()
 	w.agent.SessionID = w.env.actorID
+	w.agent.CacheKey = rootCacheKey
 	w.agent.TurnIndex = w.snap.turnIndex
 	w.agent.PersistentTurns = true
 	if isChildSessionKind(w.snap.sessionKind) {
@@ -1228,7 +1236,22 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 	return casHydratingClient{inner: hooked, store: w.env.store}
 }
 
-func (w *turnBridge) setActiveApprovalTool(callID, toolName string, args json.RawMessage) {
+func effectiveRootSessionID(snap workerSnapshot, actorID string) string {
+	if id := strings.TrimSpace(snap.rootSessionID); id != "" {
+		return id
+	}
+	if snap.sessionKind == SessionKindSwarmWorker {
+		if id := strings.TrimSpace(snap.swarmID); id != "" {
+			return id
+		}
+	}
+	if id := strings.TrimSpace(snap.parentSessionID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(actorID)
+}
+
+func (w *turnBridge) setActiveApprovalTool(callID, toolName string, args json.RawMessage, callGrants []tools.PermissionRule) {
 	w.activeToolMu.Lock()
 	w.activeCallID = callID
 	w.activeTool = toolName
@@ -1237,18 +1260,57 @@ func (w *turnBridge) setActiveApprovalTool(callID, toolName string, args json.Ra
 	} else {
 		w.activeArgs = nil
 	}
+	if callID != "" && len(callGrants) > 0 {
+		if w.activeCallGrants == nil {
+			w.activeCallGrants = map[string][]tools.PermissionRule{}
+		}
+		w.activeCallGrants[callID] = append([]tools.PermissionRule(nil), callGrants...)
+	}
+	merged := w.mergedActiveCallGrantsLocked()
 	w.activeToolMu.Unlock()
+	if w.sandbox != nil {
+		w.sandbox.SetActiveCallGrants(merged)
+	}
+}
+
+func (w *turnBridge) clearActiveApprovalToolForCall(callID string) {
+	w.activeToolMu.Lock()
+	if callID != "" && w.activeCallGrants != nil {
+		delete(w.activeCallGrants, callID)
+	}
+	if callID == "" || w.activeCallID == callID {
+		w.activeCallID = ""
+		w.activeTool = ""
+		w.activeArgs = nil
+	}
+	merged := w.mergedActiveCallGrantsLocked()
+	w.activeToolMu.Unlock()
+	if w.sandbox != nil {
+		w.sandbox.SetActiveCallGrants(merged)
+	}
 }
 
 func (w *turnBridge) clearActiveApprovalTool() {
-	if w.sandbox != nil {
-		w.sandbox.SetActiveCallGrants(nil)
-	}
 	w.activeToolMu.Lock()
 	w.activeCallID = ""
 	w.activeTool = ""
 	w.activeArgs = nil
+	w.activeCallGrants = nil
 	w.activeToolMu.Unlock()
+	if w.sandbox != nil {
+		w.sandbox.SetActiveCallGrants(nil)
+	}
+}
+
+func (w *turnBridge) mergedActiveCallGrantsLocked() []tools.PermissionRule {
+	if len(w.activeCallGrants) == 0 {
+		return nil
+	}
+	var out []tools.PermissionRule
+	for _, list := range w.activeCallGrants {
+		out = append(out, list...)
+	}
+	return out
 }
 
 func (w *turnBridge) onMidExecApprovalWait(waiting bool) {
@@ -1354,7 +1416,6 @@ func (w *turnBridge) midExecApprove(ctx context.Context, req tools.MidExecApprov
 // arrives as approvalResponseMsg → the actor wakes this hook via the
 // per-call channel.
 func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, json.RawMessage) {
-	w.clearActiveApprovalTool()
 	trace("worker.approve.enter", map[string]any{"sid": w.env.actorID, "tool": call.Name, "gen": w.snap.gen})
 	if w.ctx.Err() != nil {
 		return false, "Turn cancelled", nil
@@ -1413,9 +1474,8 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 		}
 		if w.sandbox != nil {
 			w.sandbox.UpdateRules(out.effectiveRules)
-			w.sandbox.SetActiveCallGrants(out.callGrants)
 		}
-		w.setActiveApprovalTool(id, call.Name, call.Arguments)
+		w.setActiveApprovalTool(id, call.Name, call.Arguments, out.callGrants)
 		return true, "", canonArgs
 	case <-w.ctx.Done():
 		return false, "Turn cancelled", nil
@@ -1947,12 +2007,16 @@ func (w *turnBridge) autoCompact(cctx context.Context, esink func(core.AgentEven
 	if effWindow <= 0 {
 		return nil
 	}
-	system, tls, msgs := w.agent.ContextSnapshot()
+	_, _, msgs := w.agent.ContextSnapshot()
 	if len(msgs) == 0 {
 		return nil
 	}
-	used := provider.ContextTokens(system, tls, msgs)
-	if !core.ShouldCompactAt(effWindow, used, threshold) {
+	if !w.agent.ShouldAutoCompactAt(effWindow, threshold) {
+		// Speculative background FoldBlock preparation: once calibrated context
+		// crosses ~72% of the auto-compact threshold, launch a single
+		// non-blocking background goroutine to prepare the next Tier-1
+		// FoldBlock so the later compaction commits in O(1) (~0ms stall).
+		w.agent.MaybeStartSpeculativeFold(w.ctx, effWindow, threshold)
 		return nil
 	}
 	w.declareWait("provider", time.Now().Add(tuneWaitProvider))
@@ -2072,7 +2136,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		w.toolArgs[e.ID] = e.Args
 		payload["event"] = map[string]any{"type": "tool_call", "id": e.ID, "name": e.Name, "args": e.Args}
 	case core.EvToolResult:
-		w.clearActiveApprovalTool()
+		w.clearActiveApprovalToolForCall(e.ID)
 		w.declareWait("", time.Time{}) // tool finished: declared wait over
 		if w.toolArgs != nil {
 			delete(w.toolArgs, e.ID)

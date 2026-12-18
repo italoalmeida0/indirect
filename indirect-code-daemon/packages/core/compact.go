@@ -2,12 +2,15 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +28,19 @@ func copyVisionStateInto(dst, src *CompactionState, maxLen int) {
 	if len(src.EvictedImages) > 0 {
 		dst.EvictedImages = pruneEvictedImagesAbove(src.EvictedImages, maxLen)
 	}
+	if len(src.SupersededCalls) > 0 {
+		dst.SupersededCalls = pruneSupersededCallsAbove(src.SupersededCalls, maxLen)
+	}
+	if src.PinnedInitialGoal != "" {
+		dst.PinnedInitialGoal = src.PinnedInitialGoal
+	}
+	if src.LastReportedInputTokens > 0 {
+		dst.LastReportedInputTokens = src.LastReportedInputTokens
+		dst.LastReportedEstTokens = src.LastReportedEstTokens
+	}
+	if src.UnderestimateFactor >= 1.0 {
+		dst.UnderestimateFactor = src.UnderestimateFactor
+	}
 	if src.LearnedMaxImages != nil {
 		v := *src.LearnedMaxImages
 		dst.LearnedMaxImages = &v
@@ -33,6 +49,20 @@ func copyVisionStateInto(dst, src *CompactionState, maxLen int) {
 		dst.LearnedContextWindow = src.LearnedContextWindow
 		dst.LearnedContextModel = src.LearnedContextModel
 	}
+}
+
+// SpeculativeCompactTriggerPct is the percentage of the auto-compact target
+// threshold (~72%) at which a single non-blocking background goroutine begins
+// preparing the next Tier-1 FoldBlock so auto-compaction can commit in O(1).
+const SpeculativeCompactTriggerPct = 72
+
+type preparedFoldBlock struct {
+	block           FoldBlock
+	spanStartGlobal int
+	spanEndGlobal   int
+	spanFingerprint string
+	imageDigests    map[string]string
+	usage           provider.Usage
 }
 
 const (
@@ -293,6 +323,14 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 		}
 	}
 
+	// Pin the verbatim initial user goal (<= 2 KiB) so Tier-2 rollups never
+	// drift from the user's original intent even after early turns leave RAM.
+	if workingState.PinnedInitialGoal == "" {
+		if goal := ExtractInitialUserGoal(history); goal != "" {
+			workingState.PinnedInitialGoal = goal
+		}
+	}
+
 	globalStart := baseMsgIdx
 	if len(workingState.Blocks) > 0 {
 		if ok, kf := projectionAnchorAt(workingState, baseMsgIdx, len(history)); ok {
@@ -339,7 +377,7 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 	}
 
 	unfolded := history[localStart:]
-	latchedUnfolded := ApplyViewLatchTail(unfolded, globalStart, workingState.PrunedBefore)
+	latchedUnfolded := ApplyViewLatchTailWithState(unfolded, globalStart, workingState)
 	latchedUnfolded = projectWireImagesTail(latchedUnfolded, globalStart, workingState)
 
 	localCut := 0
@@ -380,29 +418,74 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 	}
 	globalCutIdx := baseMsgIdx + localCutIdx
 
-	spans := sliceFoldSpansWithState(history, localStart, localCutIdx, baseMsgIdx, workingState, FoldBlockTargetTokens)
-	if len(spans) == 0 {
+	// O(1) commit fast-path: if a speculative background PrepareFoldBlock
+	// cleanly prefixes [globalStart, globalCutIdx) with an identical message
+	// fingerprint, adopt it immediately without running another LLM call!
+	var totalUsage provider.Usage
+	var uncommittedUsage provider.Usage
+	usedSpeculative := false
+	if carryOverSummary == "" {
+		if prep, ok := a.takeMatchingPreparedFoldBlock(ctx, history, baseMsgIdx, globalStart, globalCutIdx); ok {
+			blk := prep.block.clone()
+			blk.ID = workingState.allocBlockID()
+			blk.CreatedAt = time.Now().UnixMilli()
+			if len(prep.imageDigests) > 0 {
+				if workingState.ImageDigests == nil {
+					workingState.ImageDigests = make(map[string]string, len(prep.imageDigests))
+				}
+				for k, v := range prep.imageDigests {
+					workingState.ImageDigests[k] = v
+				}
+			}
+			workingState.Blocks = append(workingState.Blocks, blk)
+			totalUsage = totalUsage.Add(prep.usage)
+			uncommittedUsage = uncommittedUsage.Add(prep.usage)
+			usedSpeculative = true
+			globalStart = prep.spanEndGlobal
+			localStart = globalStart - baseMsgIdx
+			workingState.SyncMirrors()
+		}
+	}
+
+	var spans [][2]int
+	if usedSpeculative && localStart >= localCutIdx {
+		// Speculative block covered the entire cut window: O(1) commit!
+		globalCutIdx = globalStart
+	} else if usedSpeculative && !opts.forceCut && window > 0 {
+		// Check whether adopting the speculative FoldBlock already brought
+		// projected context comfortably under the compaction target.
+		candProj := projectMessagesAt(history, baseMsgIdx, workingState)
+		candTokens := provider.ContextTokens(system, toolSpecs, candProj)
+		if !ShouldCompactAt(window, candTokens, opts.thresholdPct) {
+			globalCutIdx = globalStart
+		} else {
+			spans = sliceFoldSpansWithState(history, localStart, localCutIdx, baseMsgIdx, workingState, FoldBlockTargetTokens)
+		}
+	} else {
+		spans = sliceFoldSpansWithState(history, localStart, localCutIdx, baseMsgIdx, workingState, FoldBlockTargetTokens)
+	}
+	if len(spans) == 0 && !usedSpeculative {
 		return tryRollupOnly(fmt.Errorf("nothing to compact"))
 	}
 
 	// Ensure visual digests exist for any ImageBlocks being folded into FoldBlocks.
-	prevDigestCount := len(workingState.ImageDigests)
-	a.ensureSpanImageDigestsAt(ctx, history, baseMsgIdx, localStart, localCutIdx, workingState, sink)
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if len(workingState.ImageDigests) > prevDigestCount {
-		a.persistImageDigests(workingState.ImageDigests)
+	if len(spans) > 0 {
+		prevDigestCount := len(workingState.ImageDigests)
+		a.ensureSpanImageDigestsAt(ctx, history, baseMsgIdx, localStart, localCutIdx, workingState, sink)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if len(workingState.ImageDigests) > prevDigestCount {
+			a.persistImageDigests(workingState.ImageDigests)
+		}
 	}
 
-	var totalUsage provider.Usage
-	var uncommittedUsage provider.Usage
 	skipWarmFork := opts.skipWarmFork || len(spans) > warmForkMaxSpans
 	// Capture the live pre-compaction warm prefix ONCE before any incremental
 	// span commits advance a.compactionState, so Span 2 still hits Span 1's
 	// exact KV cache prefix instead of re-prefilling [b1, msg[sp1.end:]...].
 	var frozenWarm *warmForkPrefix
-	if !skipWarmFork && a.hasLivePrefixState() {
+	if len(spans) > 0 && !skipWarmFork && a.hasLivePrefixState() {
 		frozenWarm = a.snapshotWarmForkPrefix(workingState.ImageDigests)
 	}
 	var extraCtx string
@@ -563,6 +646,16 @@ func (a *Agent) commitCompactionState(
 			protectBudget = opts.keepRecentTokens
 		}
 		workingState.PrunedBefore = max(prevPrunedBefore, ComputeLatchWatermarkAt(history, baseMsgIdx, globalCutIdx, protectBudget))
+		// At compaction boundaries, also commit any accumulated superseded read
+		// dedups in the kept tail so we amortize them into the same cache boundary.
+		if cands, _ := FindSupersededReadsAt(history, baseMsgIdx, globalCutIdx, workingState.SupersededCalls, workingState.PrunedBefore); len(cands) > 0 {
+			if workingState.SupersededCalls == nil {
+				workingState.SupersededCalls = make(map[string]SupersededCall, len(cands))
+			}
+			for k, v := range cands {
+				workingState.SupersededCalls[k] = v
+			}
+		}
 	} else {
 		workingState.PrunedBefore = max(prevPrunedBefore, workingState.PrunedBefore)
 	}
@@ -626,8 +719,8 @@ func sliceFoldSpansWithState(history []provider.Message, rawStart, rawCutIdx, ba
 	countedMsgs := spanMsgs
 	if state != nil {
 		globalOffset := max(0, baseMsgIdx) + rawStart
-		if state.PrunedBefore > globalOffset {
-			countedMsgs = ApplyViewLatchTail(countedMsgs, globalOffset, state.PrunedBefore)
+		if state.PrunedBefore > globalOffset || len(state.SupersededCalls) > 0 {
+			countedMsgs = ApplyViewLatchTailWithState(countedMsgs, globalOffset, state)
 		}
 		countedMsgs = projectWireImagesTail(countedMsgs, globalOffset, state)
 	}
@@ -1084,7 +1177,7 @@ func (a *Agent) snapshotWarmForkPrefix(extraDigests map[string]string) *warmFork
 		reasoning:        reasoning,
 		maxTokens:        maxTokens,
 		forkMaxTokens:    forkMaxTokens,
-		sessionID:        a.SessionID,
+		sessionID:        a.effectiveRequestSessionIDLocked(),
 		configuredWindow: a.contextWindow,
 	}
 }
@@ -1163,8 +1256,26 @@ func (a *Agent) EffectiveContextWindow(configured int) int {
 	return configured
 }
 
-// MaybeAutoCompactAt evaluates the wire-ready projected context against window
-// and thresholdPct, compacting proactively when needed.
+// ShouldAutoCompactAt reports whether calibrated context exceeds the
+// auto-compaction threshold under CompactionRecoveryBand hysteresis.
+func (a *Agent) ShouldAutoCompactAt(window int, thresholdPct int) bool {
+	window = a.EffectiveContextWindow(window)
+	if window <= 0 {
+		return false
+	}
+	a.mu.Lock()
+	lastPost := a.lastPostCompactTokens
+	if lastPost == 0 && a.compactionState != nil {
+		lastPost = a.compactionState.LastPostCompactTokens
+	}
+	a.mu.Unlock()
+	used := a.CalibratedContextTokens()
+	return ShouldCompactWithHysteresis(window, used, thresholdPct, lastPost)
+}
+
+// MaybeAutoCompactAt evaluates the calibrated wire-ready projected context
+// against window and thresholdPct (with CompactionRecoveryBand hysteresis),
+// running Stage-1 model-free dedup first and compacting proactively when needed.
 func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct int, sink func(delta string)) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -1175,18 +1286,58 @@ func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct
 	}
 	a.mu.Lock()
 	a.contextWindow = window
+	lastPost := a.lastPostCompactTokens
+	if lastPost == 0 && a.compactionState != nil {
+		lastPost = a.compactionState.LastPostCompactTokens
+	}
 	a.mu.Unlock()
 
-	system, tools, msgs := a.ContextSnapshot()
-	used := provider.ContextTokens(system, tools, msgs)
-	if !ShouldCompactAt(window, used, thresholdPct) {
+	target := compactTargetTokens(window, thresholdPct)
+	recoveryFloor := int(float64(target) * CompactionRecoveryBand)
+
+	used := a.CalibratedContextTokens()
+	if used <= recoveryFloor && lastPost > 0 {
+		a.mu.Lock()
+		a.lastPostCompactTokens = 0
+		if a.compactionState != nil {
+			a.compactionState.LastPostCompactTokens = 0
+		}
+		a.mu.Unlock()
+		lastPost = 0
+	}
+	if !ShouldCompactWithHysteresis(window, used, thresholdPct, lastPost) {
 		return false, nil
 	}
+
+	// Stage-1 model-free pruning & dedup before invoking LLM compaction: if
+	// clearing superseded reads alone brings context under target, avoid an
+	// LLM compaction pass altogether.
+	if n, _ := a.MaybeCommitStage1Dedup(false); n > 0 {
+		used = a.CalibratedContextTokens()
+		if !ShouldCompactAt(window, used, thresholdPct) {
+			return true, nil
+		}
+	}
+
+	_, _, msgs := a.ContextSnapshot()
 	if len(msgs) < 2 {
 		return false, nil
 	}
 
-	target := compactTargetTokens(window, thresholdPct)
+	recordPostCompact := func() {
+		after := a.CalibratedContextTokens()
+		val := 0
+		if after > recoveryFloor {
+			val = after
+		}
+		a.mu.Lock()
+		a.lastPostCompactTokens = val
+		if a.compactionState != nil {
+			a.compactionState.LastPostCompactTokens = val
+		}
+		a.mu.Unlock()
+	}
+
 	didCompact := false
 	for attempt := 0; attempt <= 2; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -1234,9 +1385,9 @@ func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct
 			}
 			if a.latchOverflowTail(latchBudget) {
 				didCompact = true
-				system, tools, msgs = a.ContextSnapshot()
-				used = provider.ContextTokens(system, tools, msgs)
+				used = a.CalibratedContextTokens()
 				if !ShouldCompactAt(window, used, thresholdPct) {
+					recordPostCompact()
 					return true, nil
 				}
 			}
@@ -1248,12 +1399,15 @@ func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct
 			if attempt < 2 {
 				continue
 			}
+			if didCompact {
+				recordPostCompact()
+			}
 			return didCompact, nil
 		}
 		didCompact = true
-		system, tools, msgs = a.ContextSnapshot()
-		used = provider.ContextTokens(system, tools, msgs)
+		used = a.CalibratedContextTokens()
 		if !ShouldCompactAt(window, used, thresholdPct) {
+			recordPostCompact()
 			return true, nil
 		}
 	}
@@ -1263,9 +1417,9 @@ func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct
 	}
 	if a.latchOverflowTail(1) {
 		didCompact = true
-		system, tools, msgs = a.ContextSnapshot()
-		used = provider.ContextTokens(system, tools, msgs)
+		used = a.CalibratedContextTokens()
 		if !ShouldCompactAt(window, used, thresholdPct) {
+			recordPostCompact()
 			return true, nil
 		}
 	}
@@ -1273,6 +1427,9 @@ func (a *Agent) MaybeAutoCompactAt(ctx context.Context, window int, thresholdPct
 		if a.forceRollupActiveBlocks() {
 			didCompact = true
 		}
+	}
+	if didCompact {
+		recordPostCompact()
 	}
 	return didCompact, nil
 }
@@ -1317,7 +1474,7 @@ func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delt
 	a.mu.Lock()
 	model := a.Model
 	reasoning := a.Reasoning
-	sessionID := a.SessionID
+	sessionID := a.effectiveRequestSessionIDLocked()
 	maxTokens := a.MaxTokens
 	a.mu.Unlock()
 
@@ -1806,7 +1963,8 @@ func (a *Agent) maybeMergeTier2Blocks(
 			}
 		}
 
-		mergedSummary, u, err := a.summarizeTier2Group(ctx, group, sink)
+		pinnedGoal := strings.TrimSpace(state.PinnedInitialGoal)
+		mergedSummary, u, err := a.summarizeTier2Group(ctx, group, pinnedGoal, sink)
 		totalUsage = totalUsage.Add(u)
 		if err != nil {
 			return totalUsage, err
@@ -1819,6 +1977,7 @@ func (a *Agent) maybeMergeTier2Blocks(
 			StartIdx:       group[0].StartIdx,
 			EndIdx:         group[len(group)-1].EndIdx,
 			Topic:          deriveTier2Topic(group, mergedSummary),
+			OriginalGoal:   pinnedGoal,
 			Summary:        mergedSummary,
 			ReadFiles:      readFiles,
 			ModifiedFiles:  modFiles,
@@ -1864,7 +2023,9 @@ func (a *Agent) maybeMergeTier2Blocks(
 
 // summarizeTier2Group consolidates a small batch of Markdown FoldBlocks via
 // fast standalone summarization ONLY (never warm-forking the full live prefix).
-func (a *Agent) summarizeTier2Group(ctx context.Context, group []FoldBlock, sink func(delta string)) (string, provider.Usage, error) {
+// When pinnedGoal is non-empty, it is pinned verbatim in the prompt so Tier-2
+// rollups never drift from the user's original intent.
+func (a *Agent) summarizeTier2Group(ctx context.Context, group []FoldBlock, pinnedGoal string, sink func(delta string)) (string, provider.Usage, error) {
 	var totalUsage provider.Usage
 	if err := ctx.Err(); err != nil {
 		return "", totalUsage, err
@@ -1879,8 +2040,13 @@ func (a *Agent) summarizeTier2Group(ctx context.Context, group []FoldBlock, sink
 			b.ID, b.StartIdx, max(b.StartIdx, b.EndIdx-1), strings.TrimSpace(b.Summary)))
 	}
 
-	standalonePrompt := fmt.Sprintf("Consolidate these %d chronological conversation era summaries (#%d–#%d) into one cohesive summary using the required format and submit it via submit_compaction_summary. Preserve durable decisions, key file paths, errors, and pending work.\n\n%s",
-		len(group), group[0].StartIdx, max(group[0].StartIdx, group[len(group)-1].EndIdx-1), eras.String())
+	var goalBlock string
+	if strings.TrimSpace(pinnedGoal) != "" {
+		goalBlock = fmt.Sprintf("\n<original_user_goal>\n%s\n</original_user_goal>\nPreserve this verbatim original user goal under ## Goal so the consolidated summary never drifts from the user's original intent.\n\n", strings.TrimSpace(pinnedGoal))
+	}
+
+	standalonePrompt := fmt.Sprintf("Consolidate these %d chronological conversation era summaries (#%d–#%d) into one cohesive summary using the required format and submit it via submit_compaction_summary. Preserve durable decisions, key file paths, errors, and pending work.\n%s%s",
+		len(group), group[0].StartIdx, max(group[0].StartIdx, group[len(group)-1].EndIdx-1), goalBlock, eras.String())
 	text, stopLen, u, err := a.runSummarizer(ctx, standalonePrompt, sink)
 	totalUsage = totalUsage.Add(u)
 	if err == nil && stopLen {
@@ -2050,9 +2216,23 @@ func projectionIndexForContext(history []provider.Message, state *CompactionStat
 // SeedCompactionState primes the compaction state (e.g. restored from session
 // storage on resume). A nil state clears the chain.
 func (a *Agent) SeedCompactionState(state *CompactionState) {
+	a.CancelSpeculativeFold()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.compactionState = state.Clone()
+	if state != nil {
+		if state.LastReportedInputTokens > 0 {
+			a.lastReportedInputTokens = state.LastReportedInputTokens
+			a.lastReportedEstTokens = state.LastReportedEstTokens
+			a.lastReportedCompactCount = state.Count
+		}
+		if state.UnderestimateFactor >= 1.0 {
+			a.underestimateFactor = state.UnderestimateFactor
+		}
+		a.lastPostCompactTokens = state.LastPostCompactTokens
+	} else {
+		a.lastPostCompactTokens = 0
+	}
 }
 
 // CompactionChain returns a deep copy of the current compaction state, or nil.
@@ -2085,4 +2265,417 @@ func hybridKeepFloor(msgs []provider.Message) int {
 		floor = CompactionKeepMaxTokens
 	}
 	return floor
+}
+
+// MaybeCommitStage1Dedup scans the unfolded history tail for superseded read
+// tool results (repeated identical (path, offset, limit) reads or reads
+// invalidated by a later edit/write on that path). To avoid busting upstream
+// KV caches on every minor read, it batch-commits rewrites to CompactionState
+// ONLY once recoverable savings reach Stage1SupersedeMinBytes (64 KiB) unless
+// force is true.
+func (a *Agent) MaybeCommitStage1Dedup(force bool) (int, int) {
+	a.mu.Lock()
+	history := append([]provider.Message(nil), a.messages...)
+	baseMsgIdx := a.baseMsgIdx
+	state := a.compactionStateLocked()
+	a.mu.Unlock()
+
+	if len(history) < 2 {
+		return 0, 0
+	}
+	globalKeepFrom := baseMsgIdx
+	var existing map[string]SupersededCall
+	prunedBefore := 0
+	if state != nil {
+		if ok, kf := projectionAnchorAt(state, baseMsgIdx, len(history)); ok {
+			globalKeepFrom = kf
+		}
+		existing = state.SupersededCalls
+		prunedBefore = state.PrunedBefore
+	}
+
+	candidates, savedBytes := FindSupersededReadsAt(history, baseMsgIdx, globalKeepFrom, existing, prunedBefore)
+	if len(candidates) == 0 {
+		return 0, 0
+	}
+	if !force && savedBytes < Stage1SupersedeMinBytes {
+		return 0, 0
+	}
+
+	a.mu.Lock()
+	cur := a.compactionStateLocked()
+	if cur == nil {
+		cur = &CompactionState{}
+	}
+	if cur.SupersededCalls == nil {
+		cur.SupersededCalls = make(map[string]SupersededCall, len(candidates))
+	}
+	added := 0
+	for callID, entry := range candidates {
+		if _, exists := cur.SupersededCalls[callID]; !exists {
+			cur.SupersededCalls[callID] = entry
+			added++
+		}
+	}
+	var onState func(*CompactionState)
+	if added > 0 {
+		a.setCompactionStateLocked(cur)
+		a.rev++
+		onState = a.OnCompactionState
+	}
+	a.mu.Unlock()
+	if added > 0 && onState != nil {
+		onState(a.CompactionChain())
+	}
+	return added, savedBytes
+}
+
+// fingerprintMessages computes a deterministic content fingerprint over a raw
+// message span so speculative FoldBlocks can verify in O(N) that history has
+// not diverged before committing in O(1).
+func fingerprintMessages(msgs []provider.Message) string {
+	h := sha256.New()
+	for _, m := range msgs {
+		h.Write([]byte(m.ID))
+		h.Write([]byte{0})
+		h.Write([]byte(m.Role))
+		h.Write([]byte{0})
+		h.Write([]byte(strconv.Itoa(len(m.Content))))
+		h.Write([]byte{0})
+		for _, c := range m.Content {
+			switch b := c.(type) {
+			case provider.TextBlock:
+				h.Write([]byte{'T'})
+				h.Write([]byte(strconv.Itoa(len(b.Text))))
+				if len(b.Text) > 0 {
+					h.Write([]byte(b.Text[:min(64, len(b.Text))]))
+				}
+			case provider.ToolCallBlock:
+				h.Write([]byte{'C'})
+				h.Write([]byte(b.ID))
+				h.Write([]byte(b.Name))
+				h.Write([]byte(strconv.Itoa(len(b.Arguments))))
+			case provider.ToolResultBlock:
+				h.Write([]byte{'R'})
+				h.Write([]byte(b.CallID))
+				if b.IsError {
+					h.Write([]byte{'E'})
+				}
+				h.Write([]byte(strconv.Itoa(len(b.Content))))
+			case provider.ImageBlock:
+				h.Write([]byte{'I'})
+				h.Write([]byte(provider.ImageKey(b)))
+			case provider.ReasoningBlock:
+				h.Write([]byte{'K'})
+				h.Write([]byte(strconv.Itoa(len(b.Summary))))
+			}
+			h.Write([]byte{1})
+		}
+		h.Write([]byte{2})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// PrepareFoldBlock prepares the next immutable Tier-1 FoldBlock for the oldest
+// foldable span of the current transcript using standalone summarization
+// (compactionReasoning = "high" & submit_compaction_summary) without mutating
+// a.messages or live compaction state. The prepared block is cached on the
+// Agent for O(1) commit when auto-compaction triggers.
+func (a *Agent) PrepareFoldBlock(ctx context.Context) (*FoldBlock, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	history := append([]provider.Message(nil), a.messages...)
+	baseMsgIdx := a.baseMsgIdx
+	prevState := a.compactionStateLocked()
+	system := a.System
+	toolSpecs := a.Tools.Specs()
+	client := a.Client
+	extraFn := a.CompactionExtraContext
+	a.mu.Unlock()
+
+	if len(history) < CompactionMinMessages {
+		return nil, fmt.Errorf("nothing to prepare: transcript below minimum")
+	}
+	if baseMsgIdx < 0 {
+		baseMsgIdx = 0
+	}
+
+	globalStart := baseMsgIdx
+	if prevState != nil {
+		if ok, kf := projectionAnchorAt(prevState, baseMsgIdx, len(history)); ok {
+			globalStart = kf
+		}
+	}
+	localStart := globalStart - baseMsgIdx
+	if localStart < 0 {
+		localStart = 0
+		globalStart = baseMsgIdx
+	}
+	if localStart >= len(history) {
+		return nil, fmt.Errorf("nothing to prepare: tail covered")
+	}
+
+	projected := projectMessagesAt(history, baseMsgIdx, prevState)
+	unfolded := history[localStart:]
+	latchedUnfolded := ApplyViewLatchTailWithState(unfolded, globalStart, prevState)
+	latchedUnfolded = projectWireImagesTail(latchedUnfolded, globalStart, prevState)
+
+	keepTokens := hybridKeepFloor(projected)
+	_, perMsg := provider.ContextTokensByMessage(system, toolSpecs, latchedUnfolded)
+	localCut := FindCutPointMsgs(latchedUnfolded, keepTokens, perMsg).Index
+	if localCut <= 0 {
+		return nil, fmt.Errorf("nothing to prepare: fits under keep floor")
+	}
+	localCutIdx := localStart + localCut
+	if localCutIdx >= len(history) {
+		return nil, fmt.Errorf("nothing to prepare: keep-tail covers transcript")
+	}
+
+	spans := sliceFoldSpansWithState(history, localStart, localCutIdx, baseMsgIdx, prevState, FoldBlockTargetTokens)
+	if len(spans) == 0 {
+		return nil, fmt.Errorf("nothing to prepare: no fold span")
+	}
+	// Prepare the first Tier-1 span [localCStart, localCEnd).
+	localCStart, localCEnd := spans[0][0], spans[0][1]
+	globalCStart, globalCEnd := baseMsgIdx+localCStart, baseMsgIdx+localCEnd
+	chunk := history[localCStart:localCEnd]
+	fp := fingerprintMessages(chunk)
+
+	var digests map[string]string
+	if prevState != nil && len(prevState.ImageDigests) > 0 {
+		digests = maps.Clone(prevState.ImageDigests)
+	}
+	extraCtx := ""
+	if extraFn != nil && len(spans) == 1 {
+		extraCtx = strings.TrimSpace(extraFn())
+	}
+
+	var (
+		blockSummary string
+		spanUsage    provider.Usage
+		err          error
+	)
+	if client == nil {
+		blockSummary = MechanicalBlockSummaryWithDigests(chunk, globalCStart, globalCEnd, digests)
+	} else {
+		checkpoints := ExtractSummaryCheckpoints(chunk)
+		prompt := buildStandalonePrompt(chunk, checkpoints, false, "", extraCtx, digests, serializeBlockBudgetBytes, serializeArgsBudgetBytes, false)
+		text, stopLen, u, serr := a.runSummarizer(ctx, prompt, nil)
+		spanUsage = spanUsage.Add(u)
+		if serr == nil && stopLen {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			concisePrompt := buildStandalonePrompt(chunk, checkpoints, false, "", extraCtx, digests, serializeBlockBudgetBytes/2, serializeArgsBudgetBytes/2, true)
+			text2, stopLen2, u2, serr2 := a.runSummarizer(ctx, concisePrompt, nil)
+			spanUsage = spanUsage.Add(u2)
+			if serr2 == nil && !stopLen2 && strings.TrimSpace(text2) != "" {
+				blockSummary = strings.TrimSpace(text2)
+			}
+		} else if serr == nil && strings.TrimSpace(text) != "" {
+			blockSummary = strings.TrimSpace(text)
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if blockSummary == "" {
+			blockSummary = MechanicalBlockSummaryWithDigests(chunk, globalCStart, globalCEnd, digests)
+		}
+		_ = err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	ops := ExtractFileOps(chunk)
+	rawToks := provider.ContextTokens("", nil, chunk)
+	blk := FoldBlock{
+		Tier:           1,
+		StartIdx:       globalCStart,
+		EndIdx:         globalCEnd,
+		Topic:          deriveBlockTopic(chunk, blockSummary),
+		Summary:        blockSummary,
+		ReadFiles:      ops.Read,
+		ModifiedFiles:  ops.Modified,
+		FileSpans:      ExtractFileSpans(chunk),
+		ActivatedTools: collectActivatedTools(chunk),
+		FailedCommands: ExtractFailedCommands(chunk),
+		RawTokens:      rawToks,
+		CreatedAt:      time.Now().UnixMilli(),
+	}
+	blk.BlockTokens = estimateFoldBlockTokens(blk)
+	if exceedsShrinkBudget(rawToks, blk.BlockTokens) {
+		mech := MechanicalBlockSummaryWithDigests(chunk, globalCStart, globalCEnd, digests)
+		blk.Summary = mech
+		blk.Topic = deriveBlockTopic(chunk, mech)
+		blk.BlockTokens = estimateFoldBlockTokens(blk)
+	}
+	if extraCtx != "" && !strings.Contains(blk.Summary, extraCtx) {
+		blk.Summary = strings.TrimRight(blk.Summary, "\n") + "\n\n" + extraCtx
+		blk.BlockTokens = estimateFoldBlockTokens(blk)
+	}
+
+	prep := &preparedFoldBlock{
+		block:           blk,
+		spanStartGlobal: globalCStart,
+		spanEndGlobal:   globalCEnd,
+		spanFingerprint: fp,
+		imageDigests:    digests,
+		usage:           spanUsage,
+	}
+	a.specMu.Lock()
+	a.specPrepared = prep
+	a.specMu.Unlock()
+
+	cp := blk.clone()
+	return &cp, nil
+}
+
+// MaybeStartSpeculativeFold checks whether calibrated context has crossed ~72%
+// of the auto-compact threshold (while still below the threshold itself) and,
+// if no speculative fold is already running or ready for the current prefix,
+// launches a single non-blocking background goroutine to prepare the next
+// Tier-1 FoldBlock.
+func (a *Agent) MaybeStartSpeculativeFold(ctx context.Context, window int, thresholdPct int) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	window = a.EffectiveContextWindow(window)
+	if window <= 0 {
+		return false
+	}
+	target := compactTargetTokens(window, thresholdPct)
+	if target <= 0 {
+		return false
+	}
+	trigger := target * SpeculativeCompactTriggerPct / 100
+	used := a.CalibratedContextTokens()
+	if used < trigger || used > target {
+		return false
+	}
+
+	a.mu.Lock()
+	client := a.Client
+	history := append([]provider.Message(nil), a.messages...)
+	baseMsgIdx := a.baseMsgIdx
+	prevState := a.compactionStateLocked()
+	a.mu.Unlock()
+	if client == nil || len(history) < CompactionMinMessages {
+		return false
+	}
+	globalStart := baseMsgIdx
+	if prevState != nil {
+		if ok, kf := projectionAnchorAt(prevState, baseMsgIdx, len(history)); ok {
+			globalStart = kf
+		}
+	}
+
+	a.specMu.Lock()
+	if a.specInFlight {
+		a.specMu.Unlock()
+		return false
+	}
+	if p := a.specPrepared; p != nil {
+		localS := p.spanStartGlobal - baseMsgIdx
+		localE := p.spanEndGlobal - baseMsgIdx
+		if p.spanStartGlobal == globalStart && localS >= 0 && localE > localS && localE <= len(history) &&
+			fingerprintMessages(history[localS:localE]) == p.spanFingerprint {
+			a.specMu.Unlock()
+			return false
+		}
+		a.specPrepared = nil
+	}
+	bgCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	a.specInFlight = true
+	a.specCancel = cancel
+	a.specDone = done
+	a.specMu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			a.specMu.Lock()
+			if a.specDone == done {
+				a.specInFlight = false
+				a.specCancel = nil
+				a.specDone = nil
+			}
+			a.specMu.Unlock()
+			close(done)
+		}()
+		_, _ = a.PrepareFoldBlock(bgCtx)
+	}()
+	return true
+}
+
+func (a *Agent) takeMatchingPreparedFoldBlock(
+	ctx context.Context,
+	history []provider.Message,
+	baseMsgIdx int,
+	globalStart int,
+	globalCutIdx int,
+) (*preparedFoldBlock, bool) {
+	// If a speculative fold is currently in flight, wait for it to finish
+	// (respecting ctx.Done) instead of starting a duplicate summarizer call.
+	a.specMu.Lock()
+	done := a.specDone
+	inFlight := a.specInFlight
+	a.specMu.Unlock()
+	if inFlight && done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+
+	a.specMu.Lock()
+	prep := a.specPrepared
+	a.specPrepared = nil
+	a.specMu.Unlock()
+	if prep == nil {
+		return nil, false
+	}
+	if prep.spanStartGlobal != globalStart || prep.spanEndGlobal <= globalStart || prep.spanEndGlobal > globalCutIdx {
+		return nil, false
+	}
+	localStart := prep.spanStartGlobal - baseMsgIdx
+	localEnd := prep.spanEndGlobal - baseMsgIdx
+	if localStart < 0 || localEnd > len(history) || localEnd <= localStart {
+		return nil, false
+	}
+	if fingerprintMessages(history[localStart:localEnd]) != prep.spanFingerprint {
+		return nil, false
+	}
+	return prep, true
+}
+
+// CancelSpeculativeFold cancels any in-flight background PrepareFoldBlock
+// goroutine, waits cleanly for it to exit, and discards any cached prepared block.
+func (a *Agent) CancelSpeculativeFold() {
+	a.specMu.Lock()
+	cancel := a.specCancel
+	done := a.specDone
+	a.specPrepared = nil
+	a.specMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+	a.specMu.Lock()
+	a.specPrepared = nil
+	a.specMu.Unlock()
+}
+
+// HasPreparedFoldBlock reports whether a prepared speculative FoldBlock is
+// currently cached and waiting for O(1) commit.
+func (a *Agent) HasPreparedFoldBlock() bool {
+	a.specMu.Lock()
+	defer a.specMu.Unlock()
+	return a.specPrepared != nil
 }

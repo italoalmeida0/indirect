@@ -3130,6 +3130,150 @@ func (a *sessionActor) onForkFromV2(m forkReqMsg) {
 	m.Reply <- forkResult{NewID: rec.ID}
 }
 
+// cloneConversationHistoryForFork clones sourceRec's committed v2 disk turns,
+// live in-memory hot tail, attachments, and compaction state into targetRec so
+// a forked child session (e.g. invoke_subagent with fork: true) inherits the
+// parent's full conversation prefix and warm KV-cache history without mutating
+// the parent. Any trailing unmatched in-flight tool_use calls from a mid-turn
+// fork are closed cleanly with a synthetic tool_result carrying closeText.
+func cloneConversationHistoryForFork(st *diskStore, sourceRec *SessionRecord, targetRec *SessionRecord, closeText string) error {
+	if st == nil || sourceRec == nil || targetRec == nil {
+		return fmt.Errorf("fork source or target unavailable")
+	}
+	if closeText == "" {
+		closeText = "Forked subagent spawned here"
+	}
+
+	entries, err := st.v2.ReadTurnIndex(sourceRec.ID)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read fork source turn index: %w", err)
+	}
+	diskMsgs := 0
+	if len(entries) > 0 {
+		diskMsgs = entries[len(entries)-1].LastMsgIdx + 1
+	}
+
+	liveEndGlobal := sourceRec.globalMsgCount()
+	totalMsgs := max(diskMsgs, liveEndGlobal)
+	maxTurn := max(sourceRec.TurnSeq, sourceRec.TotalTurns)
+	if len(entries) > 0 && entries[len(entries)-1].TurnSeq > maxTurn {
+		maxTurn = entries[len(entries)-1].TurnSeq
+	}
+
+	// Copy source attachments into target's session directory (best-effort).
+	var copiedPaths map[string]string
+	if len(sourceRec.Attachments) > 0 {
+		attDir := filepath.Join(st.sessionsDir(), targetRec.ID, "attachments")
+		copiedPaths = map[string]string{}
+		for _, att := range sourceRec.Attachments {
+			att.UploadKey = ""
+			for _, pair := range []struct {
+				src string
+				dst *string
+			}{{att.Path, &att.Path}, {att.TextPath, &att.TextPath}} {
+				if pair.src == "" {
+					continue
+				}
+				target := filepath.Join(attDir, filepath.Base(pair.src))
+				if cerr := copyForkAttachment(pair.src, target); cerr != nil {
+					continue
+				}
+				copiedPaths[pair.src] = target
+				*pair.dst = target
+			}
+			targetRec.Attachments = append(targetRec.Attachments, att)
+		}
+	}
+
+	if diskMsgs > 0 {
+		if err := st.v2.CloneSessionUpTo(sourceRec.ID, targetRec.ID, diskMsgs); err != nil {
+			return fmt.Errorf("clone session turns: %w", err)
+		}
+	}
+
+	var liveTail []provider.Message
+	if liveEndGlobal > diskMsgs {
+		liveStart := max(0, diskMsgs-sourceRec.HotBaseMsgIdx)
+		if liveStart < len(sourceRec.Messages) {
+			liveTail = cloneMessages(sourceRec.Messages[liveStart:])
+			if len(copiedPaths) > 0 {
+				for i := range liveTail {
+					liveTail[i].Content = forkContentPaths(liveTail[i].Content, copiedPaths)
+				}
+			}
+		}
+	}
+
+	// Inspect trailing messages for any unmatched in-flight tool_use calls
+	// (e.g. parent mid-turn calling invoke_subagent{fork: true}) and synthesize
+	// matching tool_result blocks so Anthropic/OpenAI wire format stays valid.
+	var tailCheck []provider.Message
+	if len(liveTail) > 0 {
+		tailCheck = liveTail
+	} else if len(sourceRec.Messages) > 0 {
+		tailCheck = sourceRec.Messages
+	} else if len(entries) > 0 {
+		lastSeq := entries[len(entries)-1].TurnSeq
+		if msgs, _, rerr := st.v2.ReadTurnRange(sourceRec.ID, lastSeq, lastSeq); rerr == nil {
+			tailCheck = msgs
+		}
+	}
+	if synMsg, needSyn := buildSyntheticCloseToolResultWithText(tailCheck, max(1, maxTurn), closeText); needSyn {
+		liveTail = append(liveTail, synMsg)
+		totalMsgs++
+	}
+
+	if len(liveTail) > 0 {
+		tws := buildTurnWritesFromRecord(&SessionRecord{Messages: liveTail}, 0)
+		minNextTurn := 1
+		if len(entries) > 0 {
+			minNextTurn = entries[len(entries)-1].TurnSeq + 1
+		}
+		for i := range tws {
+			if tws[i].TurnSeq < minNextTurn {
+				tws[i].TurnSeq = minNextTurn
+			}
+			minNextTurn = tws[i].TurnSeq + 1
+			if tws[i].TurnSeq > maxTurn {
+				maxTurn = tws[i].TurnSeq
+			}
+		}
+		if _, err := st.v2.AppendTurns(targetRec.ID, tws); err != nil {
+			return fmt.Errorf("append forked live turns: %w", err)
+		}
+	}
+
+	targetRec.TurnSeq = maxTurn
+	targetRec.TotalTurns = maxTurn
+	targetRec.TotalMsgs = totalMsgs
+	targetRec.Compaction = core.TruncateCompaction(sourceRec.Compaction, totalMsgs)
+	targetRec.LastDate = sourceRec.LastDate
+	targetRec.LastMode = sourceRec.LastMode
+	targetRec.Todos = nil
+	targetRec.BgTasks = nil
+	targetRec.Queue = nil
+	targetRec.Turn = nil
+	targetRec.Status = "idle"
+	return nil
+}
+
+func buildSyntheticCloseToolResultWithText(msgs []provider.Message, turnIdx int, closeText string) (provider.Message, bool) {
+	syn, ok := buildSyntheticCloseToolResult(msgs, turnIdx)
+	if !ok {
+		return syn, false
+	}
+	if closeText == "" {
+		return syn, true
+	}
+	for i, c := range syn.Content {
+		if tr, isTR := c.(provider.ToolResultBlock); isTR {
+			tr.Content = []provider.Content{provider.TextBlock{Text: closeText}}
+			syn.Content[i] = tr
+		}
+	}
+	return syn, true
+}
+
 func (a *sessionActor) onRead(m readReqMsg) {
 	ensureTranscriptIDs(a.rec)
 	// Served from actor RAM / sessionstore window. Payloads are COPIES: the

@@ -1,11 +1,16 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -34,12 +39,50 @@ const DiscardedTextNudge = "<system-warn>Automated system notice (not from the u
 // model call.
 const DefaultLongThinkingNudgeAfter = 4 * time.Minute
 
+// DefaultCumulativeThinkingNudgeAfter is the per-turn cumulative thinking
+// duration window at which the agent loop injects a gentle non-blocking
+// reminder encouraging concrete action (fires at most once per window).
+const DefaultCumulativeThinkingNudgeAfter = 10 * time.Minute
+
 // LongThinkingNudgeText is the synthetic <system-reminder> appended after a
 // single model step spends at least LongThinkingNudgeAfter thinking. It is
 // transcript-real (sent to the provider on the next step; MetaHidden is NOT
 // set because filterHidden drops MetaHidden messages before provider calls)
 // and display-hidden in the chat UI by the <system-reminder> nudge filter.
 const LongThinkingNudgeText = "<system-reminder>\nMinimize thinking tokens. Reason only as much as necessary. Do not loop, re-evaluate correct ideas, or generate long theoretical discussions. Prefer action and verification over endless deliberation. Be concise in both thinking and final response.\n</system-reminder>"
+
+// CumulativeThinkingNudgeText is the gentle non-blocking reminder injected once
+// per cumulative thinking window (default 10m) within a single turn.
+const CumulativeThinkingNudgeText = "<system-reminder>\nYou have accumulated substantial thinking time in this turn. Prefer concrete action, tool verification, and decisive execution over extended deliberation.\n</system-reminder>"
+
+// ParaphraseReasoningNudgeText is the gentle non-blocking reminder injected
+// when LoopGuard detects circular paraphrased reasoning below the hard break
+// threshold.
+const ParaphraseReasoningNudgeText = "<system-reminder>\nYour recent reasoning appears to be repeating the same points in circles. Stop re-evaluating and take a concrete next action (call a tool, make an edit, or report findings).\n</system-reminder>"
+
+// BatchingReminderText is the one-shot advisory reminder injected when a turn
+// executes 12+ consecutive single-tool scouting calls without batching.
+const BatchingReminderText = "<system-reminder>\nTip: You can batch multiple independent read, search, glob, and inspect calls together in a single turn to run them in parallel (or use exec_script with tools.* when available to query across many files in one step).\n</system-reminder>"
+
+// ConsecutiveToolErrorNudgeText is the diagnostic reminder injected after 3
+// consecutive steps where every tool call returned an error.
+const ConsecutiveToolErrorNudgeText = "<system-reminder>\nThe last 3 consecutive tool steps all failed. Pause, re-read the exact error messages and tool schemas, inspect the relevant files or state, and try a different approach instead of repeating failing calls.\n</system-reminder>"
+
+// EvidenceStagnationNudgeText is the non-blocking reminder injected when
+// consecutive read/search calls keep returning identical output (no new evidence).
+const EvidenceStagnationNudgeText = "<system-reminder>\nYour recent read/search calls returned identical output (no new evidence). Broaden or change your search pattern, inspect directory structure with glob/inspect, or pivot strategy instead of tweaking flags on the same empty query.\n</system-reminder>"
+
+// StopLengthContinueNudgeText is the concise continuation nudge injected after
+// a text-only response truncated at max_tokens (stop_reason=length).
+const StopLengthContinueNudgeText = "<system-reminder>\nYour previous response was truncated at max_tokens (stop_reason=length). Continue directly from where you left off without repeating earlier text, or break remaining work into smaller steps.\n</system-reminder>"
+
+// StopLengthTruncatedToolMsg is the synthetic error returned for every tool
+// call present in a StopLength assistant message (never executed!).
+const StopLengthTruncatedToolMsg = "Tool call truncated at max_tokens (stop_reason=length) and was NOT executed to prevent partial or corrupted arguments. Split large edits/writes into smaller chunks or separate calls and retry."
+
+// ErrConsecutiveToolErrors is returned when a turn stops cleanly after
+// consecutiveToolErrorStopAt consecutive all-failed tool steps.
+var ErrConsecutiveToolErrors = errors.New("stopped after 6 consecutive failed tool steps")
 
 // SummaryWarnNudge is the progress notice of a turn. It grants exactly one
 // summary call: every mode with the summary tool starts the turn with the tool
@@ -96,6 +139,16 @@ const maxContinueNudges = 3
 
 // maxCompletionNudges caps consecutive completion-prompt nudges per turn.
 const maxCompletionNudges = 3
+
+const (
+	maxStopLengthContinueNudges          = 2
+	maxStopLengthTruncatedToolRecoveries = 3
+	consecutiveToolErrorWarnAt           = 3
+	consecutiveToolErrorStopAt           = 6
+	singleReadBatchReminderThreshold     = 12
+	evidenceStagnationThreshold          = 4
+	maxParallelTools                     = 10
+)
 
 // SanitizeUserText keeps a user-authored message distinguishable from
 // synthetic system prompt nudges: when the trimmed text contains or is wrapped in
@@ -167,6 +220,11 @@ type Agent struct {
 	// support sticky routing. Empty means omitted.
 	SessionID string
 
+	// CacheKey, when set, identifies the shared prompt-cache affinity scope
+	// (e.g. the root session ID for forked subagents and swarm workers) so
+	// child requests share the parent's warm KV-cache prefix.
+	CacheKey string
+
 	// MaxToolCalls caps provider-executed server-tool calls per turn.
 	// Zero leaves the field unset.
 	MaxToolCalls int
@@ -218,6 +276,12 @@ type Agent struct {
 	// LLM call. Zero selects DefaultLongThinkingNudgeAfter (4 minutes); any
 	// negative value disables the nudge.
 	LongThinkingNudgeAfter time.Duration
+
+	// CumulativeThinkingNudgeAfter configures the per-turn cumulative thinking
+	// duration window at which the loop appends CumulativeThinkingNudgeText
+	// (once per window). Zero selects DefaultCumulativeThinkingNudgeAfter
+	// (10 minutes); any negative value disables the nudge.
+	CumulativeThinkingNudgeAfter time.Duration
 
 	// OnNaturalStop, if set, is invoked right before runLoop emits EvDone{}
 	// on a natural stop (no tool calls, not cancelled/aborted, after empty/
@@ -335,8 +399,22 @@ type Agent struct {
 	cost CostTracker
 
 	// recentToolKeys is the sliding loop-prevention window: the last
-	// toolLoopWindow non-exempt call keys (name+arguments), oldest first.
+	// toolLoopWindow non-exempt canonical call keys, oldest first.
 	recentToolKeys []string
+
+	// Provider-anchored context calibration & compaction hysteresis state (guarded by mu).
+	lastReportedInputTokens  int
+	lastReportedEstTokens    int
+	lastReportedCompactCount int
+	underestimateFactor      float64
+	lastPostCompactTokens    int
+
+	// Speculative background FoldBlock preparation state (guarded by specMu).
+	specMu       sync.Mutex
+	specInFlight bool
+	specCancel   context.CancelFunc
+	specDone     chan struct{}
+	specPrepared *preparedFoldBlock
 
 	// summaryGate is the per-turn summary availability state. It is reset by
 	// every runLoop (so a resumed turn restarts clean) and owned by the same
@@ -442,11 +520,17 @@ func (a *Agent) SetTools(reg Registry) {
 // the effective context; the slice must be the full log, not an
 // already-compacted view.
 func (a *Agent) SetMessages(msgs []provider.Message) {
+	a.CancelSpeculativeFold()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.messages = append(a.messages[:0], msgs...)
 	if len(msgs) == 0 {
 		a.resetStartLocked()
+		a.lastReportedInputTokens = 0
+		a.lastReportedEstTokens = 0
+		a.lastReportedCompactCount = 0
+		a.underestimateFactor = 0
+		a.lastPostCompactTokens = 0
 	}
 	a.rev++
 }
@@ -634,6 +718,16 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 	nudges := 0
 	summaryNotices := 0
 	completionNudges := 0
+	stopLengthNudges := 0
+	stopLengthToolRecoveries := 0
+	stopLengthCompacted := false
+	consecutiveAllErrors := 0
+	singleReadSteps := 0
+	batchReminderSent := false
+	cumThinking := time.Duration(0)
+	cumThinkWindow := a.cumulativeThinkingThreshold()
+	nextCumThinkAt := cumThinkWindow
+	evidenceTracker := &evidenceVelocityTracker{}
 	completedInTurn := false
 	lastBatchHadMessageUser := false
 	preparationAttempt := 0
@@ -676,6 +770,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// Stage-1 model-free pruning & dedup (cache-aware): batch-commits
+		// superseded read rewrites ONLY once recoverable bytes cross 64 KiB.
+		a.MaybeCommitStage1Dedup(false)
 		// Proactive in-run compaction, evaluated before EVERY model
 		// response — including mid-run, right after tool results.
 		// Evaluated inside the loop instead of
@@ -719,13 +816,14 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			assistantMsg        provider.Message
 			discardedChars      int
 			thinkingTime        time.Duration
+			paraphraseWarned    bool
 			err                 error
 			overflowPasses      int
 			visionShedPasses    int
 			opaque400ShedPasses int
 		)
 		for attempt := 0; ; attempt++ {
-			stop, assistantMsg, discardedChars, thinkingTime, err = a.oneTurnStep(ctx, sink)
+			stop, assistantMsg, discardedChars, thinkingTime, paraphraseWarned, err = a.oneTurnStep(ctx, sink)
 			if err == nil {
 				break
 			}
@@ -920,12 +1018,74 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		}
 
 		longThinking := a.exceededLongThinking(thinkingTime)
+		cumThinking += thinkingTime
+		cumThinkingHit := false
+		if cumThinkWindow > 0 && cumThinking >= nextCumThinkAt {
+			cumThinkingHit = true
+			for nextCumThinkAt <= cumThinking {
+				nextCumThinkAt += cumThinkWindow
+			}
+		}
+		emitStepThinkingNudges := func() {
+			if longThinking {
+				a.appendThinkingNudge(sink)
+			} else if cumThinkingHit {
+				a.appendCumulativeThinkingNudge(sink)
+			}
+			if paraphraseWarned {
+				a.appendNudgeWithMeta(ParaphraseReasoningNudgeText, map[string]string{"thinking_nudge": "true"}, sink)
+			}
+		}
+
+		// StopLength recovery:
+		// 1) When truncated at max_tokens WITH ToolCallBlocks: NEVER execute
+		//    truncated tool calls! Synthesize explicit error ToolResultBlocks
+		//    explaining truncation and asking the model to split into smaller calls.
+		// 2) When truncated at max_tokens with NO tool calls: allow 1 forced
+		//    compaction attempt if near context limit + up to 2 concise continuation
+		//    nudges (instead of infinite blind ContinueNudgeText loops).
+		if stop == provider.StopLength && ctx.Err() == nil {
+			truncatedCalls := extractClientToolCalls(assistantMsg)
+			if len(truncatedCalls) > 0 {
+				a.synthesizeStopLengthToolErrors(truncatedCalls, sink)
+				stopLengthToolRecoveries++
+				if stopLengthToolRecoveries > maxStopLengthTruncatedToolRecoveries {
+					sink(EvDone{})
+					return fmt.Errorf("tool call repeatedly truncated at max_tokens (%d consecutive attempts)", stopLengthToolRecoveries)
+				}
+				emitStepThinkingNudges()
+				continue
+			}
+			if !stopLengthCompacted && a.isNearContextLimitForStopLength() {
+				stopLengthCompacted = true
+				sink(EvToolProgress{Text: "Response truncated near context limit — compacting older context…"})
+				_, _ = a.CompactToTokenBudget(ctx, CompactionKeepRecentTokens/2, func(string) {
+					if sink != nil {
+						sink(EvToolProgress{Text: ""})
+					}
+				})
+				if err := ctx.Err(); err != nil {
+					sink(EvDone{})
+					return err
+				}
+			}
+			if stopLengthNudges < maxStopLengthContinueNudges {
+				stopLengthNudges++
+				emitStepThinkingNudges()
+				a.appendNudge(StopLengthContinueNudgeText, sink)
+				continue
+			}
+			sink(EvDone{})
+			return nil
+		}
 
 		if stop == provider.StopToolUse {
 			// Real progress: the model asked for more work, so the
-			// empty-response nudge budget renews from here.
+			// empty-response and StopLength nudge budgets renew from here.
 			nudges = 0
 			completionNudges = 0
+			stopLengthNudges = 0
+			stopLengthToolRecoveries = 0
 			for _, c := range assistantMsg.Content {
 				if tc, ok := c.(provider.ToolCallBlock); ok {
 					if !a.PersistentTurns && a.isCompletionCall(tc.Name) {
@@ -933,8 +1093,9 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 					}
 				}
 			}
-			// Execute each client tool call, append a single tool-results message, continue.
-			toolMsg, hadError, endTurn := a.executeToolsBatch(ctx, assistantMsg, sink)
+			// Execute client tool calls (effect-aware parallel waves), append
+			// tool-results message in exact original index order, continue.
+			toolMsg, _, endTurn, batchStats := a.executeToolsBatchWithStats(ctx, assistantMsg, consecutiveAllErrors, sink)
 			if !a.PersistentTurns && len(toolMsg.Content) > 0 {
 				a.appendToolMessage(toolMsg)
 			}
@@ -946,13 +1107,17 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				sink(EvDone{})
 				return err
 			}
-			_ = hadError
+			if batchStats.clientCalls > 0 {
+				if batchStats.allErrors {
+					consecutiveAllErrors++
+				} else {
+					consecutiveAllErrors = 0
+				}
+			}
 			if endTurn {
 				if a.OnNaturalStop != nil && ctx.Err() == nil {
 					if nudge, done := a.OnNaturalStop(ctx, assistantMsg); !done && strings.TrimSpace(nudge) != "" {
-						if longThinking {
-							a.appendThinkingNudge(sink)
-						}
+						emitStepThinkingNudges()
 						a.appendNudge(nudge, sink)
 						continue
 					}
@@ -964,8 +1129,22 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				sink(EvDone{})
 				return nil
 			}
-			if longThinking {
-				a.appendThinkingNudge(sink)
+			if consecutiveAllErrors >= consecutiveToolErrorStopAt {
+				sink(EvDone{})
+				return fmt.Errorf("%w (%d consecutive all-error tool steps)", ErrConsecutiveToolErrors, consecutiveAllErrors)
+			}
+			emitStepThinkingNudges()
+			if evidenceTracker.observeBatch(batchStats.observations) {
+				a.appendNudge(EvidenceStagnationNudgeText, sink)
+			}
+			if batchStats.clientCalls == 1 && isSingleStepBatchableTool(batchStats.singleToolName) {
+				singleReadSteps++
+			} else if batchStats.clientCalls > 0 {
+				singleReadSteps = 0
+			}
+			if singleReadSteps >= singleReadBatchReminderThreshold && !batchReminderSent {
+				batchReminderSent = true
+				a.appendNudge(BatchingReminderText, sink)
 			}
 			discardedSinceNudge += discardedChars
 			if discardedSinceNudge >= discardedTextNudgeThreshold {
@@ -1017,7 +1196,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			continue
 		}
 
-		// Terminal stop (end, length, error, aborted).
+		// Terminal stop (end, error, aborted).
 		if ctx.Err() != nil || stop == provider.StopAborted {
 			sink(EvDone{})
 			if a.PersistentTurns {
@@ -1039,9 +1218,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		answeredViaMessageTool := a.CompletionTool == "" && lastBatchHadMessageUser
 		if !hasText && !completedInTurn && !answeredViaMessageTool && nudges < maxContinueNudges {
 			nudges++
-			if longThinking {
-				a.appendThinkingNudge(sink)
-			}
+			emitStepThinkingNudges()
 			a.appendNudge(ContinueNudgeText, sink)
 			continue
 		}
@@ -1059,9 +1236,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			if completionNudgeText != "" {
 				completionNudges++
 				discardedSinceNudge = 0
-				if longThinking {
-					a.appendThinkingNudge(sink)
-				}
+				emitStepThinkingNudges()
 				a.appendNudge(completionNudgeText, sink)
 				continue
 			}
@@ -1069,9 +1244,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 
 		if a.OnNaturalStop != nil && ctx.Err() == nil {
 			if nudge, done := a.OnNaturalStop(ctx, assistantMsg); !done && strings.TrimSpace(nudge) != "" {
-				if longThinking {
-					a.appendThinkingNudge(sink)
-				}
+				emitStepThinkingNudges()
 				a.appendNudge(nudge, sink)
 				continue
 			}
@@ -1126,6 +1299,10 @@ func (a *Agent) appendThinkingNudge(sink func(AgentEvent)) {
 	a.appendNudgeWithMeta(LongThinkingNudgeText, map[string]string{"thinking_nudge": "true"}, sink)
 }
 
+func (a *Agent) appendCumulativeThinkingNudge(sink func(AgentEvent)) {
+	a.appendNudgeWithMeta(CumulativeThinkingNudgeText, map[string]string{"thinking_nudge": "true"}, sink)
+}
+
 // longThinkingThreshold returns the active per-step thinking threshold.
 // Zero selects DefaultLongThinkingNudgeAfter; negative disables the nudge.
 func (a *Agent) longThinkingThreshold() time.Duration {
@@ -1138,9 +1315,28 @@ func (a *Agent) longThinkingThreshold() time.Duration {
 	return d
 }
 
+// cumulativeThinkingThreshold returns the active per-turn cumulative thinking
+// window. Zero selects DefaultCumulativeThinkingNudgeAfter; negative disables.
+func (a *Agent) cumulativeThinkingThreshold() time.Duration {
+	a.mu.Lock()
+	d := a.CumulativeThinkingNudgeAfter
+	a.mu.Unlock()
+	if d == 0 {
+		return DefaultCumulativeThinkingNudgeAfter
+	}
+	return d
+}
+
 func (a *Agent) exceededLongThinking(thinkingTime time.Duration) bool {
 	threshold := a.longThinkingThreshold()
 	return threshold > 0 && thinkingTime >= threshold
+}
+
+func (a *Agent) effectiveRequestSessionIDLocked() string {
+	if ck := strings.TrimSpace(a.CacheKey); ck != "" {
+		return ck
+	}
+	return a.SessionID
 }
 
 const maxRepetitionLoopRetries = 3
@@ -1226,6 +1422,7 @@ func sleepRetry(ctx context.Context, d time.Duration) error {
 }
 
 func (a *Agent) dropLastAssistantMessage() {
+	a.CancelSpeculativeFold()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if n := len(a.messages); n > 0 && a.messages[n-1].Role == provider.RoleAssistant {
@@ -1430,16 +1627,16 @@ func (a *Agent) BuildContextLocked() []provider.Message {
 // oneTurn calls the LLM once, forwards events, returns the stop reason
 // and the assembled assistant message (already appended to the transcript).
 func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, error) {
-	stop, msg, discarded, _, err := a.oneTurnStep(ctx, sink)
+	stop, msg, discarded, _, _, err := a.oneTurnStep(ctx, sink)
 	return stop, msg, discarded, err
 }
 
 // oneTurnStep executes a single provider request and also returns the measured
-// thinking duration for that step.
-func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, time.Duration, error) {
+// thinking duration and whether a moderate paraphrase reasoning warning fired.
+func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, time.Duration, bool, error) {
 	if a.BeforeRequest != nil {
 		if err := a.BeforeRequest(ctx); err != nil {
-			return provider.StopError, provider.Message{}, 0, 0, err
+			return provider.StopError, provider.Message{}, 0, 0, false, err
 		}
 	}
 	a.prepareWireImagesWithProgress(ctx, func(string) {
@@ -1448,12 +1645,13 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		}
 	})
 	if err := ctx.Err(); err != nil {
-		return provider.StopAborted, provider.Message{}, 0, 0, err
+		return provider.StopAborted, provider.Message{}, 0, 0, false, err
 	}
 	var req provider.Request
+	reqCompactCount := 0
 	for {
 		if err := a.prepareStart(ctx); err != nil {
-			return provider.StopError, provider.Message{}, 0, 0, err
+			return provider.StopError, provider.Message{}, 0, 0, false, err
 		}
 		a.mu.Lock()
 		// A reset can also arrive after runLoop's preparation, for example
@@ -1462,6 +1660,9 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		if a.BeforeStart != nil && !a.startCurrentLocked() {
 			a.mu.Unlock()
 			continue
+		}
+		if a.compactionState != nil {
+			reqCompactCount = a.compactionState.Count
 		}
 		req = provider.Request{
 			Model:  a.Model,
@@ -1474,7 +1675,7 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 			Tools:        a.Tools.Specs(),
 			Reasoning:    a.Reasoning,
 			MaxTokens:    a.MaxTokens,
-			SessionID:    a.SessionID,
+			SessionID:    a.effectiveRequestSessionIDLocked(),
 			MaxToolCalls: a.MaxToolCalls,
 		}
 		if a.RequestMessages != nil {
@@ -1492,17 +1693,20 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 
 	stream, err := a.Client.Stream(reqCtx, req)
 	if err != nil {
-		return provider.StopError, provider.Message{}, 0, 0, err
+		return provider.StopError, provider.Message{}, 0, 0, false, err
 	}
 
 	messageID := provider.NewMessageID()
 	sink(EvAssistantStart{ID: messageID})
 
 	var (
-		stop     provider.StopReason
-		finalErr error
-		finalMsg provider.Message
-		loopErr  error
+		stop          provider.StopReason
+		finalErr      error
+		finalMsg      provider.Message
+		loopErr       error
+		stepMaxInput  int
+		reqEstTokens  int
+		reqEstValid   bool
 	)
 	gotDone := false
 	var thinkingStart time.Time
@@ -1552,6 +1756,14 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		case provider.EventToolEnd:
 			sink(EvToolUseEnd{ID: e.ID})
 		case provider.EventUsage:
+			if totalInput := e.Usage.InputTokens + e.Usage.CacheReadTokens + e.Usage.CacheWriteTokens; totalInput > stepMaxInput {
+				stepMaxInput = totalInput
+				if !reqEstValid {
+					reqEstTokens = provider.ContextTokens(req.System, req.Tools, req.Messages)
+					reqEstValid = true
+				}
+				a.recordProviderContextCalibration(reqEstTokens, totalInput, reqCompactCount)
+			}
 			a.mu.Lock()
 			cum := a.cost.Add(e.Usage)
 			onUsage := a.OnUsage
@@ -1607,6 +1819,24 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		finalMsg.Meta = meta
 	}
 
+	// On StopLength, sanitize any truncated/invalid JSON in ToolCallBlock.Arguments
+	// BEFORE appending to transcript/WAL so WAL json.Marshal never fails and
+	// replay stays valid JSON (runLoop refuses to execute StopLength tool calls).
+	if stop == provider.StopLength {
+		for i, c := range finalMsg.Content {
+			if tc, ok := c.(provider.ToolCallBlock); ok && !tc.Server {
+				if len(tc.Arguments) == 0 || !json.Valid(tc.Arguments) {
+					safe, _ := json.Marshal(map[string]any{
+						"_truncated": true,
+						"_raw_bytes": len(tc.Arguments),
+					})
+					tc.Arguments = safe
+					finalMsg.Content[i] = tc
+				}
+			}
+		}
+	}
+
 	// Append assistant message to transcript. Aborted turns (Esc / Ctrl+C)
 	// produce partial content. Preserve visible text and reasoning, removing
 	// only unfinished calls so the next request has no unmatched tool_use.
@@ -1626,7 +1856,7 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		// can block termination. When OnNaturalStop is configured, defer stamping
 		// turn_completed until after OnNaturalStop approves stopping so a crash
 		// mid-continuation never causes Continue() to exit prematurely.
-		if a.PersistentTurns && finalErr == nil && ctx.Err() == nil && stop != provider.StopToolUse && strings.TrimSpace(extractText(finalMsg)) != "" {
+		if a.PersistentTurns && finalErr == nil && ctx.Err() == nil && stop != provider.StopToolUse && stop != provider.StopLength && strings.TrimSpace(extractText(finalMsg)) != "" {
 			if a.CompletionTool == "" && a.OnNaturalStop == nil {
 				meta := map[string]string{}
 				for key, value := range finalMsg.Meta {
@@ -1652,7 +1882,8 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 		}
 	}
 
-	return stop, finalMsg, discardedChars, thinkingTime, finalErr
+	paraphraseWarned, _ := guard.ParaphraseWarning()
+	return stop, finalMsg, discardedChars, thinkingTime, paraphraseWarned, finalErr
 }
 
 // executeTools runs every tool call in the assistant message and returns
@@ -1667,56 +1898,413 @@ func (a *Agent) executeTools(ctx context.Context, msg provider.Message, sink fun
 // and whether any successful call requested ending the turn cleanly after the
 // batch completes.
 func (a *Agent) executeToolsBatch(ctx context.Context, msg provider.Message, sink func(AgentEvent)) (provider.Message, bool, bool) {
+	toolMsg, hadError, endTurn, _ := a.executeToolsBatchWithStats(ctx, msg, 0, sink)
+	return toolMsg, hadError, endTurn
+}
+
+type toolObservation struct {
+	name            string
+	digitNormKey    string
+	evidenceHash    string
+	isError         bool
+	isReadOrSearch  bool
+}
+
+type toolBatchStats struct {
+	clientCalls    int
+	allErrors      bool
+	singleToolName string
+	observations   []toolObservation
+}
+
+type waveItem struct {
+	tc    provider.ToolCallBlock
+	class string
+	paths []string
+}
+
+type preparedToolCall struct {
+	tc          provider.ToolCallBlock
+	tool        Tool
+	args        json.RawMessage
+	summaryCall bool
+	repairNote  string
+}
+
+func extractClientToolCalls(msg provider.Message) []provider.ToolCallBlock {
+	var calls []provider.ToolCallBlock
+	for _, c := range msg.Content {
+		if tc, ok := c.(provider.ToolCallBlock); ok && !tc.Server {
+			calls = append(calls, tc)
+		}
+	}
+	return calls
+}
+
+func (a *Agent) synthesizeStopLengthToolErrors(calls []provider.ToolCallBlock, sink func(AgentEvent)) {
+	var results []provider.Content
+	now := time.Now()
+	for _, tc := range calls {
+		res := ToolResult{
+			StartedAt: now.UnixMilli(),
+			Content:   []provider.Content{provider.TextBlock{Text: StopLengthTruncatedToolMsg}},
+			IsError:   true,
+		}
+		res.Content = WrapToolResultContent(res)
+		trb := provider.ToolResultBlock{
+			StartedAt: res.StartedAt,
+			CallID:    tc.ID,
+			Content:   res.Content,
+			IsError:   true,
+		}
+		results = append(results, trb)
+		if a.PersistentTurns {
+			a.appendToolMessage(provider.Message{
+				Role:    provider.RoleTool,
+				Content: []provider.Content{trb},
+				Time:    time.Now(),
+			})
+		}
+		if sink != nil {
+			sink(EvToolResult{ID: tc.ID, Result: res})
+		}
+	}
+	if !a.PersistentTurns && len(results) > 0 {
+		a.appendToolMessage(provider.Message{
+			Role:    provider.RoleTool,
+			Content: results,
+			Time:    time.Now(),
+		})
+	}
+}
+
+func (a *Agent) isNearContextLimitForStopLength() bool {
+	a.mu.Lock()
+	win := a.contextWindow
+	a.mu.Unlock()
+	win = a.EffectiveContextWindow(win)
+	if win <= 0 {
+		return false
+	}
+	used := a.CalibratedContextTokens()
+	return used >= win*75/100
+}
+
+func (a *Agent) classifyToolCall(tc provider.ToolCallBlock) (string, []string) {
+	a.mu.Lock()
+	reg := a.Tools
+	a.mu.Unlock()
+
+	cleanName, _ := stripToolNameJunk(tc.Name, reg)
+	if cleanName == summaryToolName || a.isCompletionCall(cleanName) {
+		return ToolConcurrencyExclusive, nil
+	}
+	tool, err := reg.Get(cleanName)
+	if err != nil {
+		return ToolConcurrencyExclusive, nil
+	}
+	classifier, ok := tool.(ToolConcurrencyClassifier)
+	if !ok {
+		return ToolConcurrencyExclusive, nil
+	}
+
+	args := tc.Arguments
+	if rep, rerr := RepairToolCall(tc.Name, tc.Arguments, reg); rerr == nil && len(rep.Args) > 0 {
+		args = rep.Args
+	}
+	cls := classifier.ToolConcurrencyClass(args)
+	if cls != ToolConcurrencyRead && cls != ToolConcurrencyWritePath {
+		return ToolConcurrencyExclusive, nil
+	}
+
+	var paths []string
+	if tp, ok := tool.(ToolTargetPathProvider); ok {
+		rawPaths := tp.ToolTargetPaths(args)
+		seen := make(map[string]bool, len(rawPaths))
+		for _, rp := range rawPaths {
+			cp := canonicalToolTargetPath(rp)
+			if cp != "" && !seen[cp] {
+				seen[cp] = true
+				paths = append(paths, cp)
+			}
+		}
+		sort.Strings(paths)
+	}
+	if cls == ToolConcurrencyWritePath && len(paths) == 0 {
+		return ToolConcurrencyExclusive, nil
+	}
+	return cls, paths
+}
+
+func (a *Agent) partitionToolWaves(calls []provider.ToolCallBlock) [][]waveItem {
+	var waves [][]waveItem
+	var cur []waveItem
+	curHasWrite := false
+	curHasWildcardRead := false
+
+	flush := func() {
+		if len(cur) > 0 {
+			waves = append(waves, cur)
+			cur = nil
+			curHasWrite = false
+			curHasWildcardRead = false
+		}
+	}
+
+	for _, tc := range calls {
+		cls, paths := a.classifyToolCall(tc)
+		item := waveItem{tc: tc, class: cls, paths: paths}
+		if cls == ToolConcurrencyExclusive {
+			flush()
+			waves = append(waves, []waveItem{item})
+			continue
+		}
+		isWrite := cls == ToolConcurrencyWritePath
+		isWildcardRead := cls == ToolConcurrencyRead && len(paths) == 0
+		// Do not run whole-tree reads (e.g. search/glob) concurrently with
+		// write_path mutations in the same wave.
+		if (isWrite && curHasWildcardRead) || (isWildcardRead && curHasWrite) {
+			flush()
+		}
+		cur = append(cur, item)
+		if isWrite {
+			curHasWrite = true
+		}
+		if isWildcardRead {
+			curHasWildcardRead = true
+		}
+	}
+	flush()
+	return waves
+}
+
+func (a *Agent) executeToolsBatchWithStats(ctx context.Context, msg provider.Message, priorConsecutiveErrors int, sink func(AgentEvent)) (provider.Message, bool, bool, toolBatchStats) {
+	calls := extractClientToolCalls(msg)
+	if len(calls) == 0 {
+		return provider.Message{
+			Role: provider.RoleTool,
+			Time: time.Now(),
+		}, false, false, toolBatchStats{}
+	}
+
 	var results []provider.Content
 	var addedTools []string
 	hadError := false
+	allErrors := true
 	endTurn := false
+	settledCount := 0
+	var observations []toolObservation
 
-	for _, c := range msg.Content {
-		tc, ok := c.(provider.ToolCallBlock)
-		if !ok || tc.Server {
-			continue
-		}
-		var res ToolResult
-		if err := ctx.Err(); err != nil {
-			// The turn is cancelled: do not start another side effect. Still
-			// emit a result per call so the persisted transcript keeps one
-			// tool_result for every tool_use (providers reject orphans).
-			res = ToolResult{
-				StartedAt: time.Now().UnixMilli(),
-				Content:   []provider.Content{provider.TextBlock{Text: "aborted: " + err.Error()}},
-				IsError:   true,
-			}
-			res.Content = WrapToolResultContent(res)
-		} else {
-			res = a.runOneTool(ctx, tc, sink)
-		}
+	settle := func(tc provider.ToolCallBlock, resolvedName string, res ToolResult) bool {
+		settledCount++
 		if res.IsError {
 			hadError = true
-		} else if res.EndTurn {
-			endTurn = true
+		} else {
+			allErrors = false
+			if res.EndTurn {
+				endTurn = true
+			}
 		}
-		results = append(results, provider.ToolResultBlock{
-			StartedAt: res.StartedAt, DurationMs: res.DurationMs,
-			CallID:  tc.ID,
-			Content: res.Content,
-			IsError: res.IsError,
-			Details: res.Details,
-		})
+		// Attach the step-3 consecutive-error diagnostic reminder directly onto
+		// the final ToolResultBlock of the failing batch so all providers
+		// receive it in-band without inserting a synthetic mid-turn RoleUser.
+		if settledCount == len(calls) && allErrors && priorConsecutiveErrors+1 == consecutiveToolErrorWarnAt {
+			res.Content = append(res.Content, provider.TextBlock{Text: ConsecutiveToolErrorNudgeText})
+		}
+		nameForStats := resolvedName
+		if nameForStats == "" {
+			nameForStats = tc.Name
+		}
+		observations = append(observations, buildToolObservation(nameForStats, tc.Arguments, res))
+
+		trb := provider.ToolResultBlock{
+			StartedAt:  res.StartedAt,
+			DurationMs: res.DurationMs,
+			CallID:     tc.ID,
+			Content:    res.Content,
+			IsError:    res.IsError,
+			Details:    res.Details,
+		}
+		results = append(results, trb)
 		for _, name := range res.ActivateTools {
 			if _, err := a.Tools.Get(name); err == nil && !containsString(addedTools, name) {
 				addedTools = append(addedTools, name)
 			}
 		}
 		if a.PersistentTurns {
-			// Commit each result before starting another tool. A crash in a later
-			// tool cannot erase an earlier completed action from recovery context.
-			a.appendToolMessage(provider.Message{Role: provider.RoleTool,
-				Content: []provider.Content{results[len(results)-1]}, Time: time.Now(), AddedToolNames: addedTools})
+			// Commit each result in exact original call index order so WAL
+			// recovery stays deterministic.
+			a.appendToolMessage(provider.Message{
+				Role:           provider.RoleTool,
+				Content:        []provider.Content{trb},
+				Time:           time.Now(),
+				AddedToolNames: append([]string(nil), addedTools...),
+			})
 		}
-		sink(EvToolResult{ID: tc.ID, Result: res, Details: res.Details})
-		if a.PersistentTurns && !res.IsError && a.isCompletionCall(tc.Name) {
+		if sink != nil {
+			sink(EvToolResult{ID: tc.ID, Result: res, Details: res.Details})
+		}
+		return a.PersistentTurns && !res.IsError && a.isCompletionCall(nameForStats)
+	}
+
+	waves := a.partitionToolWaves(calls)
+	for _, wave := range waves {
+		// Single-call fast path: zero goroutine/channel overhead.
+		if len(wave) == 1 {
+			tc := wave[0].tc
+			var res ToolResult
+			resolvedName := tc.Name
+			if err := ctx.Err(); err != nil {
+				res = abortedToolResult(err)
+			} else {
+				prep, earlyRes, ok := a.preflightTool(ctx, tc)
+				if !ok {
+					res = earlyRes
+				} else {
+					resolvedName = prep.tc.Name
+					res = a.executePreparedTool(ctx, prep, sink)
+				}
+			}
+			if settle(tc, resolvedName, res) {
+				break
+			}
+			continue
+		}
+
+		// Multi-call parallel wave:
+		// Phase A: Sequential preflight (repair, summary gate, loop guard,
+		// BeforeToolExecute / approval prompts) in exact call index order 0..k-1.
+		preps := make([]preparedToolCall, len(wave))
+		ready := make([]bool, len(wave))
+		waveResults := make([]ToolResult, len(wave))
+		resolvedNames := make([]string, len(wave))
+
+		for i, item := range wave {
+			resolvedNames[i] = item.tc.Name
+			if err := ctx.Err(); err != nil {
+				waveResults[i] = abortedToolResult(err)
+				continue
+			}
+			prep, earlyRes, ok := a.preflightTool(ctx, item.tc)
+			if !ok {
+				waveResults[i] = earlyRes
+				continue
+			}
+			resolvedNames[i] = prep.tc.Name
+			preps[i] = prep
+			ready[i] = true
+		}
+
+		// Phase B: Concurrent execution with bounded worker semaphore and
+		// per-canonical-path DAG dependencies preserving read/write ordering.
+		waveCtx, cancelWave := context.WithCancel(ctx)
+		var sinkMu sync.Mutex
+		safeSink := func(ev AgentEvent) {
+			if sink == nil {
+				return
+			}
+			sinkMu.Lock()
+			sink(ev)
+			sinkMu.Unlock()
+		}
+
+		sem := make(chan struct{}, maxParallelTools)
+		lastWrite := map[string]chan struct{}{}
+		readsSinceWrite := map[string][]chan struct{}{}
+		doneChans := make([]chan struct{}, len(wave))
+		deps := make([][]chan struct{}, len(wave))
+
+		for i, item := range wave {
+			if !ready[i] {
+				continue
+			}
+			doneChans[i] = make(chan struct{})
+			depSeen := map[chan struct{}]bool{}
+			addDep := func(ch chan struct{}) {
+				if ch != nil && !depSeen[ch] {
+					depSeen[ch] = true
+					deps[i] = append(deps[i], ch)
+				}
+			}
+			for _, p := range item.paths {
+				if item.class == ToolConcurrencyWritePath {
+					addDep(lastWrite[p])
+					for _, rch := range readsSinceWrite[p] {
+						addDep(rch)
+					}
+					lastWrite[p] = doneChans[i]
+					readsSinceWrite[p] = nil
+				} else {
+					addDep(lastWrite[p])
+					readsSinceWrite[p] = append(readsSinceWrite[p], doneChans[i])
+				}
+			}
+		}
+
+		var wg sync.WaitGroup
+		for i := range wave {
+			if !ready[i] {
+				continue
+			}
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				defer close(doneChans[idx])
+
+				// Wait on earlier overlapping path operations before acquiring a
+				// semaphore slot so waiting calls cannot starve the worker pool.
+				for _, dep := range deps[idx] {
+					select {
+					case <-dep:
+					case <-waveCtx.Done():
+						waveResults[idx] = abortedToolResult(waveCtx.Err())
+						return
+					}
+				}
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-waveCtx.Done():
+					waveResults[idx] = abortedToolResult(waveCtx.Err())
+					return
+				}
+
+				if err := waveCtx.Err(); err != nil {
+					waveResults[idx] = abortedToolResult(err)
+					return
+				}
+				res := a.executePreparedTool(waveCtx, preps[idx], safeSink)
+				waveResults[idx] = res
+				if ctx.Err() != nil {
+					cancelWave()
+				}
+			}(i)
+		}
+		wg.Wait()
+		cancelWave()
+
+		// Phase C: Deterministic settlement in exact original model call order.
+		stopBatch := false
+		for i, item := range wave {
+			if settle(item.tc, resolvedNames[i], waveResults[i]) {
+				stopBatch = true
+				break
+			}
+		}
+		if stopBatch {
 			break
+		}
+	}
+
+	stats := toolBatchStats{
+		clientCalls:  len(calls),
+		allErrors:    len(calls) > 0 && allErrors,
+		observations: observations,
+	}
+	if len(calls) == 1 {
+		stats.singleToolName = calls[0].Name
+		if len(observations) == 1 && observations[0].name != "" {
+			stats.singleToolName = observations[0].name
 		}
 	}
 
@@ -1725,7 +2313,20 @@ func (a *Agent) executeToolsBatch(ctx context.Context, msg provider.Message, sin
 		Content:        results,
 		Time:           time.Now(),
 		AddedToolNames: addedTools,
-	}, hadError, endTurn
+	}, hadError, endTurn, stats
+}
+
+func abortedToolResult(err error) ToolResult {
+	if err == nil {
+		err = context.Canceled
+	}
+	res := ToolResult{
+		StartedAt: time.Now().UnixMilli(),
+		Content:   []provider.Content{provider.TextBlock{Text: "aborted: " + err.Error()}},
+		IsError:   true,
+	}
+	res.Content = WrapToolResultContent(res)
+	return res
 }
 
 // resetSummaryGate restarts the turn's summary availability: the tool is
@@ -1838,11 +2439,12 @@ const (
 	toolLoopMaxInWindow = 2
 )
 
-// toolLoopExempt names polling/coordination tools whose identical repetition is
-// the intended use (reading or waiting on background jobs, subagents, or swarm).
+// toolLoopExempt names polling/coordination and bookkeeping tools whose
+// repeated invocations are normal operational behavior.
 func toolLoopExempt(name string) bool {
 	switch name {
-	case "bg_check", "bg_await",
+	case "todo", "summary",
+		"bg_check", "bg_await",
 		"manage_subagents", "await_subagents",
 		"read_board", "swarm_wait", "swarm":
 		return true
@@ -1850,34 +2452,176 @@ func toolLoopExempt(name string) bool {
 	return false
 }
 
-func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, sink func(AgentEvent)) ToolResult {
+// canonicalToolLoopKey produces a key-order-independent canonical signature for
+// tool loop detection (recursively sorting JSON object keys and normalizing
+// whitespace). Falls back cleanly to trimmed raw arguments when invalid JSON.
+func canonicalToolLoopKey(name string, args json.RawMessage) string {
+	trimmed := bytes.TrimSpace(args)
+	if len(trimmed) == 0 {
+		return name + ":{}"
+	}
+	var val any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&val); err == nil {
+		if canon, merr := json.Marshal(val); merr == nil {
+			return name + ":" + string(canon)
+		}
+	}
+	return name + ":" + string(trimmed)
+}
+
+// digitNormalizedToolKey collapses runs of ASCII digits in a canonical tool key
+// for soft stagnation detection when paired with identical output evidence.
+func digitNormalizedToolKey(name string, args json.RawMessage) string {
+	base := canonicalToolLoopKey(name, args)
+	var b strings.Builder
+	b.Grow(len(base))
+	inDigits := false
+	for i := 0; i < len(base); i++ {
+		c := base[i]
+		if c >= '0' && c <= '9' {
+			if !inDigits {
+				b.WriteByte('#')
+				inDigits = true
+			}
+			continue
+		}
+		inDigits = false
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func isReadOrSearchTool(name string) bool {
+	switch name {
+	case "read", "search", "glob", "inspect", "session_history":
+		return true
+	}
+	return false
+}
+
+func isSingleStepBatchableTool(name string) bool {
+	switch name {
+	case "read", "search", "glob", "bash", "inspect":
+		return true
+	}
+	return false
+}
+
+func buildToolObservation(name string, args json.RawMessage, res ToolResult) toolObservation {
+	var body strings.Builder
+	for _, c := range res.Content {
+		if tb, ok := c.(provider.TextBlock); ok {
+			body.WriteString(tb.Text)
+		}
+	}
+	text := strings.TrimSpace(body.String())
+	if env, ok := ParseToolEnvelope(text); ok {
+		text = strings.TrimSpace(env.Body)
+	}
+	normText := strings.Join(strings.Fields(text), " ")
+	sum := sha256.Sum256([]byte(normText))
+	return toolObservation{
+		name:           name,
+		digitNormKey:   digitNormalizedToolKey(name, args),
+		evidenceHash:   hex.EncodeToString(sum[:8]),
+		isError:        res.IsError,
+		isReadOrSearch: isReadOrSearchTool(name),
+	}
+}
+
+// evidenceVelocityTracker detects consecutive read/search calls producing the
+// exact same normalized output hash (e.g. tweaking grep flags repeatedly on an
+// empty query) and returns true once per stagnation streak to emit a gentle
+// non-blocking nudge.
+type evidenceVelocityTracker struct {
+	lastHash     string
+	lastDigitKey string
+	sameHashRun  int
+	sameDigitRun int
+}
+
+func (e *evidenceVelocityTracker) observeBatch(obs []toolObservation) bool {
+	if len(obs) == 0 {
+		return false
+	}
+	nudged := false
+	for _, o := range obs {
+		if !o.isReadOrSearch {
+			// Non-scouting action (edit/write/bash/etc.): reset stagnation streak.
+			e.lastHash = ""
+			e.lastDigitKey = ""
+			e.sameHashRun = 0
+			e.sameDigitRun = 0
+			continue
+		}
+		if o.evidenceHash == e.lastHash && o.evidenceHash != "" {
+			e.sameHashRun++
+		} else {
+			e.lastHash = o.evidenceHash
+			e.sameHashRun = 1
+		}
+		if o.digitNormKey == e.lastDigitKey && o.evidenceHash == e.lastHash && o.digitNormKey != "" {
+			e.sameDigitRun++
+		} else {
+			e.lastDigitKey = o.digitNormKey
+			e.sameDigitRun = 1
+		}
+		if e.sameHashRun >= evidenceStagnationThreshold || e.sameDigitRun >= evidenceStagnationThreshold {
+			nudged = true
+			e.sameHashRun = 0
+			e.sameDigitRun = 0
+		}
+	}
+	return nudged
+}
+
+func (a *Agent) preflightTool(ctx context.Context, tc provider.ToolCallBlock) (preparedToolCall, ToolResult, bool) {
+	a.mu.Lock()
+	reg := a.Tools
+	a.mu.Unlock()
+
+	// Centralized pre-validation repair (strip stray XML tags from tool names,
+	// escape raw control chars in strings, trim trailing junk after root `}`,
+	// schema-guided coercion, and refuse unterminated/truncated strings).
+	repaired, repairErr := RepairToolCall(tc.Name, tc.Arguments, reg)
+	if repairErr != nil {
+		return preparedToolCall{}, ToolResult{
+			Content: []provider.Content{provider.TextBlock{Text: repairErr.Error()}},
+			IsError: true,
+		}, false
+	}
+	tc.Name = repaired.Name
+	tc.Arguments = repaired.Args
+	repairNote := repaired.Note()
+
 	summaryCall := tc.Name == summaryToolName
 
 	// Summary gate: the tool is unusable until a progress notice arms it, and
 	// after a second unanswered notice every other tool is on hold. Checked
-	// first so the model always sees the actionable message instead of a side
-	// effect, and so a refused call never feeds the loop detector. Without a
-	// summary tool in the registry the gate never engages.
+	// before side effects and loop detection so refused calls never feed the
+	// loop detector.
 	if a.hasSummaryTool() {
 		if summaryCall {
 			if !a.summaryAllowed() {
-				return ToolResult{
+				return preparedToolCall{}, ToolResult{
 					Content: []provider.Content{provider.TextBlock{Text: SummaryGateClosedText}},
 					IsError: true,
-				}
+				}, false
 			}
 		} else if a.summaryHoldActive() {
-			return ToolResult{
+			return preparedToolCall{}, ToolResult{
 				Content: []provider.Content{provider.TextBlock{
 					Text: SummaryGateBlockPrefix + " Call the summary tool now (for_user, for_me); every other tool is blocked until the progress summary is recorded.",
 				}},
 				IsError: true,
-			}
+			}, false
 		}
 	}
 
 	if !toolLoopExempt(tc.Name) {
-		callKey := tc.Name + ":" + string(tc.Arguments)
+		callKey := canonicalToolLoopKey(tc.Name, tc.Arguments)
 		a.mu.Lock()
 		seen := 0
 		for _, k := range a.recentToolKeys {
@@ -1892,41 +2636,38 @@ func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, sink 
 		a.mu.Unlock()
 
 		if seen >= toolLoopMaxInWindow {
-			return ToolResult{
+			return preparedToolCall{}, ToolResult{
 				Content: []provider.Content{provider.TextBlock{
 					Text: fmt.Sprintf("Loop prevention: tool %q was already called %d times with identical arguments within the last %d tool calls. Stop repeating the same call. Inspect previous outputs (for background jobs, read the finished job with bg_check) and change strategy.", tc.Name, seen, toolLoopWindow),
 				}},
 				IsError: true,
-			}
+			}, false
 		}
 	}
 
-	tool, err := a.Tools.Get(tc.Name)
+	tool, err := reg.Get(tc.Name)
 	if err != nil {
-		return ToolResult{
+		return preparedToolCall{}, ToolResult{
 			Content: []provider.Content{provider.TextBlock{Text: err.Error()}},
 			IsError: true,
-		}
+		}, false
 	}
 
 	args := tc.Arguments
 
 	// Intercept hook: an extension or other guard can refuse the
 	// call before any side effect happens, OR rewrite the args
-	// seen by the tool. The model sees the reason as the tool
-	// error, learns from it, and (typically) proposes a different
-	// action; rewrites are invisible to the model (they apply only
-	// to the execution).
+	// seen by the tool.
 	if a.BeforeToolExecute != nil {
 		allowed, reason, modified := a.BeforeToolExecute(tc)
 		if !allowed {
 			if reason == "" {
 				reason = "tool call refused by extension guard"
 			}
-			return ToolResult{
+			return preparedToolCall{}, ToolResult{
 				Content: []provider.Content{provider.TextBlock{Text: reason}},
 				IsError: true,
-			}
+			}, false
 		}
 		if len(modified) > 0 && json.Valid(modified) {
 			args = modified
@@ -1940,15 +2681,30 @@ func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, sink 
 	// Spend the notice's single summary use only now: a call refused by the
 	// intercept hook never reaches the tool, so it must not consume it.
 	if summaryCall && !a.takeSummaryCredit() {
-		return ToolResult{
+		return preparedToolCall{}, ToolResult{
 			Content: []provider.Content{provider.TextBlock{Text: SummaryGateClosedText}},
 			IsError: true,
-		}
+		}, false
 	}
+
+	return preparedToolCall{
+		tc:          tc,
+		tool:        tool,
+		args:        args,
+		summaryCall: summaryCall,
+		repairNote:  repairNote,
+	}, ToolResult{}, true
+}
+
+func (a *Agent) executePreparedTool(ctx context.Context, prep preparedToolCall, sink func(AgentEvent)) ToolResult {
+	tc := prep.tc
+	args := prep.args
 
 	// Recover panics so a buggy tool does not crash the agent.
 	started := time.Now()
-	sink(EvToolExecutionStart{ID: tc.ID, StartedAt: started.UnixMilli(), Name: tc.Name, Args: args})
+	if sink != nil {
+		sink(EvToolExecutionStart{ID: tc.ID, StartedAt: started.UnixMilli(), Name: tc.Name, Args: args})
+	}
 	var res ToolResult
 	func() {
 		defer func() {
@@ -1959,8 +2715,10 @@ func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, sink 
 				}
 			}
 		}()
-		out, err := tool.Execute(WithToolCallID(ctx, tc.ID), args, func(text string) {
-			sink(EvToolProgress{ID: tc.ID, Text: text})
+		out, err := prep.tool.Execute(WithToolCallID(ctx, tc.ID), args, func(text string) {
+			if sink != nil {
+				sink(EvToolProgress{ID: tc.ID, Text: text})
+			}
 		})
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
@@ -1991,17 +2749,85 @@ func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, sink 
 	// single use: hand the credit back so the model can retry. A recorded
 	// summary lifts any hold right away, so later calls in the same batch
 	// run normally.
-	if summaryCall {
+	if prep.summaryCall {
 		if res.IsError {
 			a.restoreSummaryCredit()
 		} else {
 			a.clearSummaryGate()
 		}
 	}
+	if prep.repairNote != "" {
+		res.Content = append(res.Content, provider.TextBlock{Text: prep.repairNote})
+	}
 	// Single choke point: every result body is pure tool content wrapped in
 	// the <tool_result> envelope (type=error only for tool misuse).
 	res.Content = WrapToolResultContent(res)
 	return res
+}
+
+func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, sink func(AgentEvent)) ToolResult {
+	prep, earlyRes, ok := a.preflightTool(ctx, tc)
+	if !ok {
+		return earlyRes
+	}
+	return a.executePreparedTool(ctx, prep, sink)
+}
+
+// recordProviderContextCalibration anchors context estimation to the provider's
+// actual reported input tokens and updates underestimateFactor = clamp(actual/est, 1.0, 3.0).
+func (a *Agent) recordProviderContextCalibration(estTokens, actualInputTokens, compactCount int) {
+	if actualInputTokens <= 0 || estTokens <= 0 {
+		return
+	}
+	factor := float64(actualInputTokens) / float64(estTokens)
+	if factor < 1.0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
+		factor = 1.0
+	} else if factor > 3.0 {
+		factor = 3.0
+	}
+	a.mu.Lock()
+	a.lastReportedInputTokens = actualInputTokens
+	a.lastReportedEstTokens = estTokens
+	a.lastReportedCompactCount = compactCount
+	if estTokens >= 500 || a.underestimateFactor == 0 {
+		a.underestimateFactor = factor
+	}
+	if a.compactionState != nil {
+		a.compactionState.LastReportedInputTokens = actualInputTokens
+		a.compactionState.LastReportedEstTokens = estTokens
+		a.compactionState.UnderestimateFactor = a.underestimateFactor
+	}
+	a.mu.Unlock()
+}
+
+// CalibratedContextTokens estimates the current projected wire context tokens,
+// anchored to the provider's last reported total input tokens plus any trailing
+// delta scaled by the calibrated underestimateFactor in [1.0, 3.0].
+func (a *Agent) CalibratedContextTokens() int {
+	system, tools, msgs := a.ContextSnapshot()
+	curEst := provider.ContextTokens(system, tools, msgs)
+
+	a.mu.Lock()
+	reportedInput := a.lastReportedInputTokens
+	reportedEst := a.lastReportedEstTokens
+	reportedCompact := a.lastReportedCompactCount
+	factor := a.underestimateFactor
+	curCompact := 0
+	if a.compactionState != nil {
+		curCompact = a.compactionState.Count
+		if factor == 0 && a.compactionState.UnderestimateFactor >= 1.0 {
+			factor = a.compactionState.UnderestimateFactor
+		}
+		if reportedInput == 0 && a.compactionState.LastReportedInputTokens > 0 {
+			reportedInput = a.compactionState.LastReportedInputTokens
+			reportedEst = a.compactionState.LastReportedEstTokens
+			reportedCompact = curCompact
+		}
+	}
+	a.mu.Unlock()
+
+	sameEpoch := reportedInput > 0 && reportedCompact == curCompact
+	return CalibratedContextTokensEstimate(curEst, reportedInput, reportedEst, factor, sameEpoch)
 }
 
 // extractText concatenates all TextBlock content in a message. Used

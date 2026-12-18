@@ -7,11 +7,54 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
 	"indirect/indirect-code-daemon/packages/provider"
 )
+
+const (
+	// ToolConcurrencyRead allows concurrent execution with other read tools.
+	ToolConcurrencyRead = "read"
+	// ToolConcurrencyWritePath allows concurrent execution across disjoint
+	// canonical paths (serialized per canonical path via ToolTargetPaths).
+	ToolConcurrencyWritePath = "write_path"
+	// ToolConcurrencyExclusive forces a strict serial barrier.
+	ToolConcurrencyExclusive = "exclusive"
+)
+
+// ToolConcurrencyClassifier is an optional structural interface tools may
+// implement (zero cross-package imports required).
+// Returning "read" allows concurrent execution with other "read" tools;
+// "write_path" allows concurrent execution across disjoint canonical paths
+// (serialized per path via ToolTargetPaths); "" or "exclusive" forms a
+// serial barrier.
+type ToolConcurrencyClassifier interface {
+	ToolConcurrencyClass(args json.RawMessage) string
+}
+
+// ToolTargetPathProvider is an optional structural interface tools may
+// implement to report the filesystem paths an invocation reads or modifies so
+// parallel waves serialize overlapping path operations deterministically.
+type ToolTargetPathProvider interface {
+	ToolTargetPaths(args json.RawMessage) []string
+}
+
+// canonicalToolTargetPath normalizes a target path reported by
+// ToolTargetPathProvider for deterministic cross-platform path-lock matching.
+func canonicalToolTargetPath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	p = filepath.ToSlash(filepath.Clean(p))
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return p
+}
 
 // Tool is a capability the agent can invoke.
 type Tool interface {
