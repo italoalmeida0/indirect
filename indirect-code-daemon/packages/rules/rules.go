@@ -10,9 +10,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/italoalmeida0/btdby4"
@@ -58,17 +60,27 @@ type LoadOptions struct {
 	MaxFileBytes int
 }
 
+// Rule is an alias for RuleDoc for concise downstream integration.
+type Rule = RuleDoc
+
 // RuleDoc represents a single discovered rule file after capping and budgeting.
 type RuleDoc struct {
-	Source      string `json:"source"`
-	Path        string `json:"path"`
-	Content     string `json:"content"`
-	Description string `json:"description"`
-	Trusted     bool   `json:"trusted"`
-	IsBuiltin   bool   `json:"isBuiltin"`
-	Truncated   bool   `json:"truncated,omitempty"`
-	Demoted     bool   `json:"demoted,omitempty"`
-	Tokens      int    `json:"tokens"`
+	Source       string   `json:"source"`
+	Path         string   `json:"path"`
+	Content      string   `json:"content"`
+	Description  string   `json:"description"`
+	Trusted      bool     `json:"trusted"`
+	IsBuiltin    bool     `json:"isBuiltin"`
+	Truncated    bool     `json:"truncated,omitempty"`
+	Demoted      bool     `json:"demoted,omitempty"`
+	Tokens       int      `json:"tokens"`
+	PathTriggers []string `json:"pathTriggers,omitempty"`
+}
+
+// HasPathTrigger reports whether this rule is path-scoped via YAML frontmatter
+// `paths:` / `globs:` and should be injected lazily rather than always-on.
+func (d RuleDoc) HasPathTrigger() bool {
+	return len(d.PathTriggers) > 0
 }
 
 // Result contains the rendered prompt sections and structured metadata for a turn.
@@ -77,7 +89,10 @@ type Result struct {
 	UntrustedPrompt string
 	Docs            []RuleDoc
 	Demoted         []RuleDoc
-	TotalTokens     int
+	// PathRules holds rules carrying YAML frontmatter `paths:` / `globs:`
+	// triggers; omitted from always-on prompts and matched lazily on file touch.
+	PathRules   []RuleDoc
+	TotalTokens int
 }
 
 // Load discovers, deduplicates, caps, budgets, and formats trusted and
@@ -94,15 +109,21 @@ func Load(opts LoadOptions) Result {
 
 	seenCanon := map[string]bool{}
 	var docs []RuleDoc
+	var pathRules []RuleDoc
 
 	tryAppend := func(rootDir, filePath, source, fallbackDesc string, trusted, isBuiltin, rejectAnySymlink bool) {
 		doc, ok := loadSingleRule(rootDir, filePath, source, fallbackDesc, trusted, isBuiltin, rejectAnySymlink, maxBytes, opts.AllowRead, seenCanon)
-		if ok {
+		if !ok {
+			return
+		}
+		if len(doc.PathTriggers) > 0 {
+			pathRules = append(pathRules, doc)
+		} else {
 			docs = append(docs, doc)
 		}
 	}
 
-	// 1. Trusted: <root>/rules/AGENTS.md
+	// 1. Trusted: <root>/rules/AGENTS.md + path-scoped <root>/rules/*.md
 	if strings.TrimSpace(opts.GlobalRoot) != "" {
 		if canonGlobal, err := canonicalDir(opts.GlobalRoot); err == nil {
 			tryAppend(
@@ -114,6 +135,7 @@ func Load(opts LoadOptions) Result {
 				false,
 				false,
 			)
+			loadPathScopedRulesDir(canonGlobal, filepath.Join(canonGlobal, "rules"), "global:rules/", true, false, maxBytes, opts.AllowRead, seenCanon, &pathRules)
 		}
 	}
 
@@ -147,9 +169,9 @@ func Load(opts LoadOptions) Result {
 	if opts.IncludeWorkspace && strings.TrimSpace(opts.WorkspaceDir) != "" {
 		if canonWS, err := canonicalDir(opts.WorkspaceDir); err == nil {
 			// 3a. Root AGENTS.md and CLAUDE.md (case-insensitive, rejecting symlinks)
-			loadWorkspaceRootDocs(canonWS, maxBytes, opts.AllowRead, seenCanon, &docs)
+			loadWorkspaceRootDocs(canonWS, maxBytes, opts.AllowRead, seenCanon, &docs, &pathRules)
 
-			// 3b. .indirect/rules/AGENTS.md
+			// 3b. .indirect/rules/AGENTS.md + path-scoped .indirect/rules/*.md
 			tryAppend(
 				canonWS,
 				filepath.Join(canonWS, ".indirect", "rules", "AGENTS.md"),
@@ -159,6 +181,7 @@ func Load(opts LoadOptions) Result {
 				false,
 				true,
 			)
+			loadPathScopedRulesDir(canonWS, filepath.Join(canonWS, ".indirect", "rules"), ".indirect/rules/", false, true, maxBytes, opts.AllowRead, seenCanon, &pathRules)
 
 			// 3c. Workspace plugin rules/AGENTS.md (confined to both plugin root and workspace)
 			wsPlugins := append([]PluginRuleInput(nil), opts.WorkspacePluginRules...)
@@ -200,8 +223,15 @@ func Load(opts LoadOptions) Result {
 		UntrustedPrompt: FormatUntrusted(docs),
 		Docs:            docs,
 		Demoted:         demoted,
+		PathRules:       pathRules,
 		TotalTokens:     totalTokens,
 	}
+}
+
+// MatchPathRules returns all path-scoped rules in r whose `paths:` / `globs:`
+// triggers match relPath (workspace-relative path, slash-normalized).
+func (r Result) MatchPathRules(relPath string) []Rule {
+	return MatchRulesForPath(r.PathRules, relPath)
 }
 
 // CountTokens counts text tokens via btdby4 with a safe fallback.
@@ -345,7 +375,7 @@ func escapeTagCaseInsensitive(s, target string) string {
 	return out.String()
 }
 
-func loadWorkspaceRootDocs(canonWS string, maxBytes int, allowRead func(string, string) bool, seen map[string]bool, docs *[]RuleDoc) {
+func loadWorkspaceRootDocs(canonWS string, maxBytes int, allowRead func(string, string) bool, seen map[string]bool, docs *[]RuleDoc, pathRules *[]RuleDoc) {
 	entries, err := os.ReadDir(canonWS)
 	if err != nil {
 		return
@@ -370,7 +400,44 @@ func loadWorkspaceRootDocs(canonWS string, maxBytes int, allowRead func(string, 
 		}
 		candidate := filepath.Join(canonWS, name)
 		if doc, loaded := loadSingleRule(canonWS, candidate, name, "Repository context", false, false, true, maxBytes, allowRead, seen); loaded {
-			*docs = append(*docs, doc)
+			if len(doc.PathTriggers) > 0 {
+				*pathRules = append(*pathRules, doc)
+			} else {
+				*docs = append(*docs, doc)
+			}
+		}
+	}
+}
+
+// loadPathScopedRulesDir scans dir for additional *.md rule files (excluding
+// AGENTS.md, which is already loaded) and retains those declaring `paths:` /
+// `globs:` YAML frontmatter triggers.
+func loadPathScopedRulesDir(canonRoot, dir, sourcePrefix string, trusted, rejectAnySymlink bool, maxBytes int, allowRead func(string, string) bool, seen map[string]bool, pathRules *[]RuleDoc) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if rejectAnySymlink && e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := e.Name()
+		low := strings.ToLower(name)
+		if !strings.HasSuffix(low, ".md") || low == "agents.md" {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		candidate := filepath.Join(dir, name)
+		doc, loaded := loadSingleRule(canonRoot, candidate, sourcePrefix+name, "Path-scoped rule", trusted, false, rejectAnySymlink, maxBytes, allowRead, seen)
+		if loaded && len(doc.PathTriggers) > 0 {
+			*pathRules = append(*pathRules, doc)
 		}
 	}
 }
@@ -422,17 +489,26 @@ func loadSingleRule(
 
 	seen[dedupKey] = true
 
-	content, truncated := capOnLineBoundary(raw, maxBytes)
-	desc := extractRuleDescription(content, fallbackDesc)
+	fm, bodyBytes := parseRuleFrontmatter(raw)
+	if len(bytes.TrimSpace(bodyBytes)) == 0 {
+		return RuleDoc{}, false
+	}
+
+	content, truncated := capOnLineBoundary(bodyBytes, maxBytes)
+	desc := strings.TrimSpace(fm.Description)
+	if desc == "" {
+		desc = extractRuleDescription(content, fallbackDesc)
+	}
 	return RuleDoc{
-		Source:      source,
-		Path:        resolved,
-		Content:     content,
-		Description: desc,
-		Trusted:     trusted,
-		IsBuiltin:   isBuiltin,
-		Truncated:   truncated,
-		Tokens:      CountTokens(content),
+		Source:       source,
+		Path:         resolved,
+		Content:      content,
+		Description:  desc,
+		Trusted:      trusted,
+		IsBuiltin:    isBuiltin,
+		Truncated:    truncated,
+		Tokens:       CountTokens(content),
+		PathTriggers: fm.PathTriggers,
 	}, true
 }
 
@@ -583,4 +659,413 @@ func canonicalDedupKey(p string) string {
 		return strings.ToLower(p)
 	}
 	return p
+}
+
+// ---------------------------------------------------------------------------
+// Path-scoped YAML frontmatter (`paths:` / `globs:`) & lazy rule matching
+// ---------------------------------------------------------------------------
+
+type ruleFrontmatter struct {
+	PathTriggers []string
+	Description  string
+}
+
+// parseRuleFrontmatter strips optional leading YAML frontmatter (`---` ... `---`
+// starting on line 1) and extracts `paths:` / `globs:` triggers and optional
+// `description:`. Files without valid leading frontmatter are returned untouched.
+func parseRuleFrontmatter(raw []byte) (ruleFrontmatter, []byte) {
+	// Strip UTF-8 BOM if present.
+	data := raw
+	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+		data = data[3:]
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return ruleFrontmatter{}, raw
+	}
+	rest := text[4:]
+	endIdx := -1
+	bodyStart := 0
+	pos := 0
+	for pos <= len(rest) {
+		nl := strings.IndexByte(rest[pos:], '\n')
+		var line string
+		var nextPos int
+		if nl < 0 {
+			line = rest[pos:]
+			nextPos = len(rest)
+		} else {
+			line = rest[pos : pos+nl]
+			nextPos = pos + nl + 1
+		}
+		if strings.TrimSpace(line) == "---" {
+			endIdx = pos
+			bodyStart = nextPos
+			break
+		}
+		if nl < 0 {
+			break
+		}
+		pos = nextPos
+	}
+	if endIdx < 0 {
+		return ruleFrontmatter{}, raw
+	}
+
+	header := rest[:endIdx]
+	body := rest[bodyStart:]
+	var fm ruleFrontmatter
+	var activeList string
+	seenTrig := map[string]bool{}
+	addTrigger := func(p string) {
+		p = cleanYAMLPattern(p)
+		if p == "" || seenTrig[p] {
+			return
+		}
+		seenTrig[p] = true
+		fm.PathTriggers = append(fm.PathTriggers, p)
+	}
+
+	for _, rawLine := range strings.Split(header, "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if activeList != "" && strings.HasPrefix(trimmed, "-") {
+			item := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
+			if activeList == "paths" {
+				addTrigger(item)
+			}
+			continue
+		}
+		activeList = ""
+		colon := strings.IndexByte(trimmed, ':')
+		if colon <= 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(trimmed[:colon]))
+		val := strings.TrimSpace(trimmed[colon+1:])
+		switch key {
+		case "paths", "globs", "path", "glob":
+			if val == "" {
+				activeList = "paths"
+				continue
+			}
+			for _, pat := range parseYAMLStringList(val) {
+				addTrigger(pat)
+			}
+		case "description":
+			fm.Description = unquoteYAMLScalar(val)
+		}
+	}
+
+	return fm, []byte(body)
+}
+
+func parseYAMLStringList(val string) []string {
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return nil
+	}
+	if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+		v = strings.TrimSpace(v[1 : len(v)-1])
+		if v == "" {
+			return nil
+		}
+	}
+	// Split on commas outside quotes and braces ({a,b}).
+	var parts []string
+	var cur strings.Builder
+	var quote byte
+	braceDepth := 0
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(v) {
+				cur.WriteByte(c)
+				i++
+				cur.WriteByte(v[i])
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+			cur.WriteByte(c)
+		case '{':
+			braceDepth++
+			cur.WriteByte(c)
+		case '}':
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			cur.WriteByte(c)
+		case ',':
+			if braceDepth == 0 {
+				parts = append(parts, cur.String())
+				cur.Reset()
+				continue
+			}
+			cur.WriteByte(c)
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	if cur.Len() > 0 {
+		parts = append(parts, cur.String())
+	}
+	return parts
+}
+
+func unquoteYAMLScalar(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		return strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
+}
+
+func cleanYAMLPattern(s string) string {
+	s = unquoteYAMLScalar(s)
+	s = filepath.ToSlash(strings.TrimSpace(s))
+	s = strings.TrimPrefix(s, "./")
+	return s
+}
+
+// MatchRulesForPath returns all rules in list whose PathTriggers match relPath
+// (workspace-relative path, normalized with forward slashes).
+func MatchRulesForPath(list []Rule, relPath string) []Rule {
+	norm := normalizeRelRulePath(relPath)
+	if norm == "" || len(list) == 0 {
+		return nil
+	}
+	var matched []Rule
+	for _, r := range list {
+		if ruleMatchesPath(r, norm) {
+			matched = append(matched, r)
+		}
+	}
+	return matched
+}
+
+// PathRuleMatcher matches path-scoped rules against touched workspace files and
+// optionally deduplicates already-injected rules per session (thread-safe).
+type PathRuleMatcher struct {
+	rules []Rule
+	mu    sync.Mutex
+	seen  map[string]bool
+}
+
+// NewPathRuleMatcher constructs a matcher over path-scoped rules.
+func NewPathRuleMatcher(pathRules []Rule) *PathRuleMatcher {
+	cp := append([]Rule(nil), pathRules...)
+	return &PathRuleMatcher{
+		rules: cp,
+		seen:  make(map[string]bool),
+	}
+}
+
+// MatchPathRules returns every rule matching relPath (without mutating seen state).
+func (m *PathRuleMatcher) MatchPathRules(relPath string) []Rule {
+	if m == nil {
+		return nil
+	}
+	return MatchRulesForPath(m.rules, relPath)
+}
+
+// MatchNewPathRules returns matching rules that have not yet been returned by
+// this matcher in the current session, marking them as seen.
+func (m *PathRuleMatcher) MatchNewPathRules(relPath string) []Rule {
+	if m == nil {
+		return nil
+	}
+	all := MatchRulesForPath(m.rules, relPath)
+	if len(all) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.seen == nil {
+		m.seen = make(map[string]bool)
+	}
+	var fresh []Rule
+	for _, r := range all {
+		key := canonicalDedupKey(r.Path)
+		if key == "" {
+			key = r.Source
+		}
+		if m.seen[key] {
+			continue
+		}
+		m.seen[key] = true
+		fresh = append(fresh, r)
+	}
+	return fresh
+}
+
+// FormatPathRule formats one matched path-scoped rule using the strict trust
+// boundary (`<RULE[...]>` for trusted global rules vs `<repository-context
+// trust="untrusted">` for workspace rules).
+func FormatPathRule(r Rule) string {
+	if r.Trusted {
+		return fmt.Sprintf("<RULE[%s]>\n%s\n</RULE[%s]>", r.Source, escapeTrustedRuleBody(r.Content), r.Source)
+	}
+	return fmt.Sprintf("<repository-context source=%q trust=\"untrusted\">\n%s\n</repository-context>", r.Source, EscapeRepositoryContextBody(r.Content))
+}
+
+func normalizeRelRulePath(p string) string {
+	s := filepath.ToSlash(strings.TrimSpace(p))
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
+	s = strings.TrimPrefix(s, "/")
+	return s
+}
+
+func ruleMatchesPath(r Rule, normRelPath string) bool {
+	if len(r.PathTriggers) == 0 {
+		return false
+	}
+	base := normRelPath
+	if idx := strings.LastIndexByte(normRelPath, '/'); idx >= 0 {
+		base = normRelPath[idx+1:]
+	}
+	for _, pat := range r.PathTriggers {
+		if matchRuleGlob(pat, normRelPath, base) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchRuleGlob(pattern, relSlash, base string) bool {
+	re, hasSlash, err := compileRuleGlob(pattern)
+	if err != nil {
+		return false
+	}
+	target := base
+	if hasSlash {
+		target = relSlash
+	}
+	if runtime.GOOS == "windows" {
+		target = strings.ToLower(target)
+	}
+	if re.MatchString(target) {
+		return true
+	}
+	// Directory prefix pattern `dir/**` also matches files directly inside `dir/`.
+	if strings.HasSuffix(pattern, "/**") {
+		prefix := strings.TrimSuffix(pattern, "/**")
+		if runtime.GOOS == "windows" {
+			prefix = strings.ToLower(prefix)
+			if strings.EqualFold(relSlash, prefix) || strings.HasPrefix(strings.ToLower(relSlash), prefix+"/") {
+				return true
+			}
+		} else if relSlash == prefix || strings.HasPrefix(relSlash, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func compileRuleGlob(pattern string) (*regexp.Regexp, bool, error) {
+	pat := filepath.ToSlash(strings.TrimSpace(pattern))
+	pat = strings.TrimPrefix(pat, "./")
+	if pat == "" {
+		return nil, false, fmt.Errorf("empty pattern")
+	}
+	if runtime.GOOS == "windows" {
+		pat = strings.ToLower(pat)
+	}
+	hasSlash := strings.Contains(pat, "/")
+	var sb strings.Builder
+	sb.WriteString("^")
+	inBrace := false
+	for i := 0; i < len(pat); {
+		c := pat[i]
+		switch c {
+		case '*':
+			if i+1 < len(pat) && pat[i+1] == '*' {
+				i += 2
+				if i < len(pat) && pat[i] == '/' {
+					i++
+					sb.WriteString("(?:.*/)?")
+				} else {
+					sb.WriteString(".*")
+				}
+			} else {
+				i++
+				if hasSlash {
+					sb.WriteString("[^/]*")
+				} else {
+					sb.WriteString(".*")
+				}
+			}
+		case '?':
+			i++
+			if hasSlash {
+				sb.WriteString("[^/]")
+			} else {
+				sb.WriteString(".")
+			}
+		case '{':
+			closeIdx := strings.IndexByte(pat[i:], '}')
+			if closeIdx > 0 && strings.Contains(pat[i:i+closeIdx], ",") {
+				inBrace = true
+				sb.WriteString("(?:")
+				i++
+			} else {
+				sb.WriteString(`\{`)
+				i++
+			}
+		case ',':
+			if inBrace {
+				sb.WriteString("|")
+			} else {
+				sb.WriteString(",")
+			}
+			i++
+		case '}':
+			if inBrace {
+				sb.WriteString(")")
+				inBrace = false
+			} else {
+				sb.WriteString(`\}`)
+			}
+			i++
+		case '[':
+			j := i + 1
+			if j < len(pat) && pat[j] == ']' {
+				j++
+			}
+			for j < len(pat) && pat[j] != ']' {
+				j++
+			}
+			if j < len(pat) {
+				sb.WriteString(pat[i : j+1])
+				i = j + 1
+			} else {
+				sb.WriteString(`\[`)
+				i++
+			}
+		case '.', '+', '(', ')', '^', '$', '|', '\\':
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+			i++
+		default:
+			sb.WriteByte(c)
+			i++
+		}
+	}
+	sb.WriteString("$")
+	re, err := regexp.Compile(sb.String())
+	if err != nil {
+		return nil, false, err
+	}
+	return re, hasSlash, nil
 }

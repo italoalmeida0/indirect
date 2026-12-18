@@ -13,8 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/provider"
@@ -77,6 +80,16 @@ type ReadTool struct {
 	// BrainDir is the absolute path of the per-session private workspace.
 	// Scratch-space reads are never tracked: they are not user-facing changes.
 	BrainDir string
+	// FileTracker optionally records files read during this session so
+	// WriteTool can guard against overwriting unread existing files.
+	FileTracker *FileTracker
+	// NestedAgents, when wired, lazily discovers nested AGENTS.md files along
+	// ancestor directories between workspace root and each read file's directory
+	// (deduplicated per session).
+	NestedAgents *NestedAgentsTracker
+	// OnNestedAgents, when set, receives newly discovered nested AGENTS.md
+	// documents instead of appending them directly to the read result.
+	OnNestedAgents func(docs []NestedAgentsDoc)
 	// PDFIngest, when set, handles PDF files natively (detected by %PDF- magic
 	// bytes) into a content-addressed read-only cache of Markdown, extracted
 	// images, and rendered page PNGs instead of browser conversion.
@@ -112,6 +125,21 @@ func (t *ReadTool) Description() string {
 }
 func (t *ReadTool) Schema() json.RawMessage { return json.RawMessage(readSchema) }
 
+func (t *ReadTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+
+func (t *ReadTool) ToolTargetPaths(raw json.RawMessage) []string {
+	var a struct {
+		Path string `json:"path"`
+	}
+	if err := unmarshalArgs(raw, &a); err != nil || strings.TrimSpace(a.Path) == "" {
+		return nil
+	}
+	if p := canonicalTargetPath(t.CWD, a.Path); p != "" {
+		return []string{p}
+	}
+	return nil
+}
+
 func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a readArgs
 	if err := unmarshalArgs(raw, &a); err != nil {
@@ -131,6 +159,11 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 
 	info, err := os.Stat(path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if suggestions := suggestSiblingFiles(path, t.Sandbox); len(suggestions) > 0 {
+				return core.ToolResult{}, fmt.Errorf("%w (Did you mean: %s?)", err, strings.Join(suggestions, ", "))
+			}
+		}
 		return core.ToolResult{}, err
 	}
 	if info.IsDir() {
@@ -401,8 +434,22 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	// Change tracking: first sighting of this path in the turn snapshots
 	// the full content (not the offset/limit window). Scratch-space and
 	// extra read-only root reads are never tracked: they are not user-facing changes.
-	if t.Changes != nil && !IsBrainPath(t.BrainDir, path) && !(t.Sandbox != nil && t.Sandbox.IsScratchPath(path)) && !t.Sandbox.IsUnderReadOnlyExtra(path) {
+	isWorkspaceFile := !IsBrainPath(t.BrainDir, path) && !(t.Sandbox != nil && t.Sandbox.IsScratchPath(path)) && !t.Sandbox.IsUnderReadOnlyExtra(path)
+	if t.Changes != nil && isWorkspaceFile {
 		t.Changes.NoteRead(path, string(data))
+	}
+	if t.FileTracker != nil {
+		t.FileTracker.MarkRead(path)
+	}
+	var nestedAgentsNote string
+	if isWorkspaceFile && t.NestedAgents != nil {
+		if docs := t.NestedAgents.Discover(path); len(docs) > 0 {
+			if t.OnNestedAgents != nil {
+				t.OnNestedAgents(docs)
+			} else {
+				nestedAgentsNote = formatNestedAgentsContext(docs)
+			}
+		}
 	}
 
 	textContent := string(data)
@@ -425,10 +472,59 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	startLineDisplay := startLine + 1
 	if totalFileLines == 0 {
 		if a.Offset > 1 {
-			return core.ToolResult{}, fmt.Errorf("Offset %d is beyond end of file (0 lines total)", a.Offset)
+			note := fmt.Sprintf("Offset %d is beyond end of file (%s has 0 lines total).", a.Offset, shown)
+			contentBlocks := []provider.Content{provider.TextBlock{Text: note}}
+			if nestedAgentsNote != "" {
+				contentBlocks = append(contentBlocks, provider.TextBlock{Text: nestedAgentsNote})
+			}
+			return core.ToolResult{
+				Content: contentBlocks,
+				Attrs: []core.Attr{
+					{Key: "eof", Value: "true"},
+					{Key: "total_lines", Value: "0"},
+				},
+				Details: map[string]any{
+					"display":     LinePrefixNotice,
+					"path":        path,
+					"start_line":  1,
+					"total_lines": 0,
+					"past_eof":    true,
+				},
+			}, nil
 		}
 	} else if startLine >= totalFileLines {
-		return core.ToolResult{}, fmt.Errorf("Offset %d is beyond end of file (%d lines total)", a.Offset, totalFileLines)
+		tailStart := max(0, totalFileLines-10)
+		tailCount := totalFileLines - tailStart
+		var nb strings.Builder
+		fmt.Fprintf(&nb, "Offset %d is beyond end of file (%s has %d lines total). Showing last %d line%s (%d-%d):\n",
+			a.Offset, shown, totalFileLines, tailCount, pluralS(tailCount), tailStart+1, totalFileLines)
+		for i := tailStart; i < totalFileLines; i++ {
+			fmt.Fprintf(&nb, "%d: %s\n", i+1, allLines[i])
+		}
+		note := strings.TrimRight(nb.String(), "\n")
+		contentBlocks := []provider.Content{provider.TextBlock{Text: note}}
+		if nestedAgentsNote != "" {
+			contentBlocks = append(contentBlocks, provider.TextBlock{Text: nestedAgentsNote})
+		}
+		var disp strings.Builder
+		disp.WriteString(LinePrefixNotice)
+		for i := tailStart; i < totalFileLines; i++ {
+			fmt.Fprintf(&disp, "%d:%s\n", i+1, allLines[i])
+		}
+		return core.ToolResult{
+			Content: contentBlocks,
+			Attrs: []core.Attr{
+				{Key: "eof", Value: "true"},
+				{Key: "page", Value: fmt.Sprintf("%d-%d/%d", tailStart+1, totalFileLines, totalFileLines)},
+			},
+			Details: map[string]any{
+				"display":     disp.String(),
+				"path":        path,
+				"start_line":  tailStart + 1,
+				"total_lines": totalFileLines,
+				"past_eof":    true,
+			},
+		}, nil
 	}
 
 	var selectedContent string
@@ -499,8 +595,12 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	if progress != nil {
 		progress(display)
 	}
+	contentBlocks := []provider.Content{provider.TextBlock{Text: outputText}}
+	if nestedAgentsNote != "" {
+		contentBlocks = append(contentBlocks, provider.TextBlock{Text: nestedAgentsNote})
+	}
 	return core.ToolResult{
-		Content: []provider.Content{provider.TextBlock{Text: outputText}},
+		Content: contentBlocks,
 		Attrs:   attrs,
 		Details: map[string]any{
 			"display":         display,
@@ -855,4 +955,294 @@ func looksBinary(b []byte) bool {
 		}
 	}
 	return false
+}
+
+const (
+	maxSiblingScanEntries = 200
+	maxSiblingSuggestions = 3
+	maxNestedAgentsBytes  = 24_000
+)
+
+// suggestSiblingFiles scans the parent directory of missingPath (up to 200
+// entries) and returns up to 3 closest Levenshtein matches so typoed paths
+// recover in a single turn.
+func suggestSiblingFiles(missingPath string, sb *Sandbox) []string {
+	parent := filepath.Dir(missingPath)
+	base := filepath.Base(missingPath)
+	if parent == "" || base == "" || base == "." || base == string(filepath.Separator) {
+		return nil
+	}
+	if sb != nil {
+		if err := sb.CheckReadPath(parent); err != nil {
+			return nil
+		}
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	if len(entries) > maxSiblingScanEntries {
+		entries = entries[:maxSiblingScanEntries]
+	}
+	baseLower := strings.ToLower(base)
+	baseRunes := []rune(baseLower)
+	maxDist := max(3, len(baseRunes)/2)
+
+	type candidate struct {
+		name string
+		dist int
+	}
+	var cands []candidate
+	for _, e := range entries {
+		name := e.Name()
+		if name == ".git" || name == "" {
+			continue
+		}
+		if sb != nil {
+			if err := sb.CheckWalkedReadEntry(filepath.Join(parent, name), e); err != nil {
+				continue
+			}
+		}
+		low := strings.ToLower(name)
+		d := levenshteinRunes(baseRunes, []rune(low))
+		isSub := len(baseLower) >= 3 && (strings.Contains(low, baseLower) || strings.Contains(baseLower, low))
+		if d <= maxDist || isSub {
+			if isSub && d > maxDist {
+				d = maxDist
+			}
+			display := name
+			if e.IsDir() {
+				display += "/"
+			}
+			cands = append(cands, candidate{name: display, dist: d})
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].dist != cands[j].dist {
+			return cands[i].dist < cands[j].dist
+		}
+		return cands[i].name < cands[j].name
+	})
+	limit := min(len(cands), maxSiblingSuggestions)
+	out := make([]string, limit)
+	for i := 0; i < limit; i++ {
+		out[i] = cands[i].name
+	}
+	return out
+}
+
+func levenshteinRunes(a, b []rune) int {
+	la, lb := len(a), len(b)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			del := prev[j] + 1
+			ins := cur[j-1] + 1
+			sub := prev[j-1] + cost
+			m := del
+			if ins < m {
+				m = ins
+			}
+			if sub < m {
+				m = sub
+			}
+			cur[j] = m
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
+}
+
+// NestedAgentsDoc represents a subdirectory AGENTS.md file discovered lazily
+// when reading a file deeper inside a workspace.
+type NestedAgentsDoc struct {
+	Path      string `json:"path"`
+	RelPath   string `json:"relPath"`
+	Content   string `json:"content"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// NestedAgentsTracker lazily discovers nested AGENTS.md files along ancestor
+// directories strictly between WorkspaceRoot and a read file's directory,
+// deduplicating across the session. Thread-safe for concurrent read waves.
+type NestedAgentsTracker struct {
+	WorkspaceRoot string
+	MaxBytes      int
+	mu            sync.Mutex
+	seen          map[string]bool
+}
+
+// NewNestedAgentsTracker returns a session-scoped nested AGENTS.md tracker.
+func NewNestedAgentsTracker(workspaceRoot string) *NestedAgentsTracker {
+	return &NestedAgentsTracker{
+		WorkspaceRoot: workspaceRoot,
+		MaxBytes:      maxNestedAgentsBytes,
+		seen:          make(map[string]bool),
+	}
+}
+
+// Discover walks ancestor directories strictly between WorkspaceRoot and the
+// directory containing targetPath (shallowest first), returning any newly
+// discovered AGENTS.md documents not yet returned in this session.
+func (tr *NestedAgentsTracker) Discover(targetPath string) []NestedAgentsDoc {
+	if tr == nil || strings.TrimSpace(tr.WorkspaceRoot) == "" || strings.TrimSpace(targetPath) == "" {
+		return nil
+	}
+	canonRoot, err := canonical(tr.WorkspaceRoot)
+	if err != nil {
+		return nil
+	}
+	targetDir := filepath.Dir(targetPath)
+	canonDir, err := canonical(targetDir)
+	if err != nil {
+		return nil
+	}
+	rel, err := filepath.Rel(canonRoot, canonDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil
+	}
+	maxBytes := tr.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = maxNestedAgentsBytes
+	}
+
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	cur := canonRoot
+	var discovered []NestedAgentsDoc
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		entries, rerr := os.ReadDir(cur)
+		if rerr != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if !strings.EqualFold(e.Name(), "agents.md") {
+				continue
+			}
+			cand := filepath.Join(cur, e.Name())
+			lfi, lerr := os.Lstat(cand)
+			if lerr != nil || lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
+				continue
+			}
+			resolved, serr := filepath.EvalSymlinks(cand)
+			if serr != nil {
+				continue
+			}
+			resolved = filepath.Clean(resolved)
+			if !isUnder(canonRoot, resolved) {
+				continue
+			}
+			key := fileTrackerKey(resolved)
+			tr.mu.Lock()
+			if tr.seen == nil {
+				tr.seen = make(map[string]bool)
+			}
+			already := tr.seen[key]
+			if !already {
+				tr.seen[key] = true
+			}
+			tr.mu.Unlock()
+			if already {
+				continue
+			}
+			f, oerr := os.Open(resolved)
+			if oerr != nil {
+				continue
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+			_ = f.Close()
+			if readErr != nil || len(bytes.TrimSpace(raw)) == 0 {
+				continue
+			}
+			content, truncated := capNestedAgentsContent(raw, maxBytes)
+			relDoc, _ := filepath.Rel(canonRoot, resolved)
+			discovered = append(discovered, NestedAgentsDoc{
+				Path:      resolved,
+				RelPath:   filepath.ToSlash(relDoc),
+				Content:   content,
+				Truncated: truncated,
+			})
+			break
+		}
+	}
+	return discovered
+}
+
+func capNestedAgentsContent(raw []byte, maxBytes int) (string, bool) {
+	if len(raw) <= maxBytes {
+		return strings.TrimSpace(string(raw)), false
+	}
+	cut := raw[:maxBytes]
+	for len(cut) > 0 && !utf8.Valid(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	if idx := bytes.LastIndexByte(cut, '\n'); idx > 0 {
+		cut = cut[:idx]
+	}
+	return strings.TrimRight(string(cut), " \t\r\n") + "\n\n[... truncated ...]", true
+}
+
+func formatNestedAgentsContext(docs []NestedAgentsDoc) string {
+	if len(docs) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for i, d := range docs {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		escaped := escapeClosingRepoContext(d.Content)
+		fmt.Fprintf(&sb, "<repository-context source=%q trust=\"untrusted\">\n%s\n</repository-context>", d.RelPath, escaped)
+	}
+	return sb.String()
+}
+
+func escapeClosingRepoContext(s string) string {
+	const target = "</repository-context"
+	n := len(target)
+	if len(s) < n {
+		return s
+	}
+	var out strings.Builder
+	last := 0
+	for i := 0; i <= len(s)-n; {
+		if strings.EqualFold(s[i:i+n], target) {
+			out.WriteString(s[last:i])
+			out.WriteString("&lt;")
+			out.WriteString(s[i+1 : i+n])
+			i += n
+			last = i
+			continue
+		}
+		i++
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
 }

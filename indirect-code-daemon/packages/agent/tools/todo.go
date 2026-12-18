@@ -26,6 +26,8 @@ func (*TodoTool) Description() string {
 func (*TodoTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"items":{"type":"array","maxItems":100,"items":{"type":"object","properties":{"id":{"type":"string","description":"Unique task identifier."},"text":{"type":"string","description":"Task description."},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"Task status."}},"required":["id","text","status"]}}},"required":["items"]}`)
 }
+
+func (*TodoTool) ToolConcurrencyClass(json.RawMessage) string { return "exclusive" }
 func (t *TodoTool) Execute(ctx context.Context, raw json.RawMessage, _ func(string)) (core.ToolResult, error) {
 	var req struct {
 		Items []TodoItem `json:"items"`

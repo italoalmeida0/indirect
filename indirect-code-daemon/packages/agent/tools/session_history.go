@@ -130,6 +130,8 @@ func (t *SessionHistoryTool) Schema() json.RawMessage {
 	return json.RawMessage(sessionHistorySchema)
 }
 
+func (t *SessionHistoryTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+
 func (t *SessionHistoryTool) Execute(ctx context.Context, raw json.RawMessage, _ func(string)) (core.ToolResult, error) {
 	if err := ctx.Err(); err != nil {
 		return core.ToolResult{}, err

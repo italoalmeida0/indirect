@@ -59,6 +59,8 @@ const fetchURLSchema = `{"type":"object","required":["url"],"properties":{"url":
 
 func (t *FetchURLTool) Schema() json.RawMessage { return json.RawMessage(fetchURLSchema) }
 
+func (t *FetchURLTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+
 func (t *FetchURLTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a FetchURLArgs
 	if err := unmarshalArgs(raw, &a); err != nil {

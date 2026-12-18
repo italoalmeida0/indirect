@@ -185,10 +185,31 @@ func buildArrivalSpillPreview(fullText, spillPath string) (string, int, int) {
 	totalLines := countLogicalLines(fullText)
 	footer := fmt.Sprintf("[Full output saved to %s (%d lines, %d bytes) — use read/search on this file if more lines are needed]",
 		spillPath, totalLines, totalBytes)
+	return buildDiagnosticPreviewWithFooter(fullText, footer), totalLines, totalBytes
+}
 
+// BuildDiagnosticPreview constructs a compact (~4KB–6KB) inline diagnostic
+// preview for finished background job output (reusing arrival_spill's head +
+// error/fail/panic/traceback middle extraction + tail logic). Short outputs
+// within the inline preview budget are returned verbatim with the optional footer.
+func BuildDiagnosticPreview(fullText, footer string) string {
 	trimmed := strings.TrimSuffix(fullText, "\n")
 	if trimmed == "" {
-		return footer, totalLines, totalBytes
+		return footer
+	}
+	if len(trimmed) <= arrivalSpillMaxPreviewBytes-len(footer)-4 && countLogicalLines(trimmed) <= arrivalSpillHeadLines+arrivalSpillTailLines {
+		if footer == "" {
+			return trimmed
+		}
+		return trimmed + "\n\n" + footer
+	}
+	return buildDiagnosticPreviewWithFooter(fullText, footer)
+}
+
+func buildDiagnosticPreviewWithFooter(fullText, footer string) string {
+	trimmed := strings.TrimSuffix(fullText, "\n")
+	if trimmed == "" {
+		return footer
 	}
 	lines := strings.Split(trimmed, "\n")
 	n := len(lines)
@@ -207,9 +228,11 @@ func buildArrivalSpillPreview(fullText, spillPath string) (string, int, int) {
 		sb.WriteString(head)
 		fmt.Fprintf(&sb, "\n… [%d bytes omitted on line 1] …\n", omitted)
 		sb.WriteString(tail)
-		sb.WriteString("\n\n")
-		sb.WriteString(footer)
-		return enforcePreviewCeiling(sb.String(), footer), totalLines, totalBytes
+		if footer != "" {
+			sb.WriteString("\n\n")
+			sb.WriteString(footer)
+		}
+		return enforcePreviewCeiling(sb.String(), footer)
 	}
 
 	headEnd := arrivalSpillHeadLines
@@ -269,10 +292,12 @@ func buildArrivalSpillPreview(fullText, spillPath string) (string, int, int) {
 			}
 			sb.WriteString(tailRendered)
 		}
-		if sb.Len() > 0 {
-			sb.WriteString("\n\n")
+		if footer != "" {
+			if sb.Len() > 0 {
+				sb.WriteString("\n\n")
+			}
+			sb.WriteString(footer)
 		}
-		sb.WriteString(footer)
 		return sb.String()
 	}
 
@@ -284,7 +309,7 @@ func buildArrivalSpillPreview(fullText, spillPath string) (string, int, int) {
 	if len(candidate) > arrivalSpillMaxPreviewBytes {
 		candidate = renderPass(76, 3000, 750, 2100)
 	}
-	return enforcePreviewCeiling(candidate, footer), totalLines, totalBytes
+	return enforcePreviewCeiling(candidate, footer)
 }
 
 func renderHeadLines(lines []string, lineCap, budget int) (string, int) {

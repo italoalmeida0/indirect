@@ -41,18 +41,21 @@ type BashTool struct {
 
 type bashArgs struct {
 	Command     string `json:"command"`
-	Summary     string `json:"summary"`
+	Summary     string `json:"summary,omitempty"`
 	Description string `json:"description,omitempty"`
+	Background  bool   `json:"background,omitempty"`
 }
 
-const bashSchema = `{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"summary":{"type":"string","description":"Required brief 2-5 word noun phrase describing the command task (use parameter name 'summary', capitalized like a sentence). Examples: 'Git status check', 'Unit test execution', 'Package build', 'Dev server startup'."}},"required":["command","summary"]}`
+const bashSchema = `{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"summary":{"type":"string","description":"Optional brief 2-5 word noun phrase describing the command task (auto-derived from command if omitted). Examples: 'Git status check', 'Unit test execution', 'Package build', 'Dev server startup'."},"background":{"type":"boolean","description":"When true, detaches a long-running command (such as a dev server) into a background job immediately instead of waiting for auto-backgrounding."}},"required":["command"]}`
 
 func (t *BashTool) Name() string { return "bash" }
 func (t *BashTool) Description() string {
 	dur := humanDuration(AutoBackgroundAfter)
-	return fmt.Sprintf("Execute a POSIX/bash-compatible shell command (embedded cross-platform unish builtins plus host binaries on PATH across Linux, macOS, and Windows) in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). There is no timeout: if the command still runs after %s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel). Child processes spawned with `&` or `detached: true` are terminated by runner KillTree when the command exits. To keep a dev server running, launch it directly in the foreground (it auto-backgrounds cleanly after %s so you can test against it and stop it later with bg_cancel), or supervise the server and test run together in a single foreground command/script.", dur, dur)
+	return fmt.Sprintf("Execute a POSIX/bash-compatible shell command (embedded cross-platform unish builtins plus host binaries on PATH across Linux, macOS, and Windows) in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). There is no timeout: if the command still runs after %s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel). Child processes spawned with `&` or `detached: true` are terminated by runner KillTree when the command exits. To keep a dev server running, pass `background: true` for instant backgrounding or launch it directly in the foreground (it auto-backgrounds cleanly after %s so you can test against it and stop it later with bg_cancel), or supervise the server and test run together in a single foreground command/script.", dur, dur)
 }
 func (t *BashTool) Schema() json.RawMessage { return json.RawMessage(bashSchema) }
+
+func (t *BashTool) ToolConcurrencyClass(json.RawMessage) string { return "exclusive" }
 
 func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a bashArgs
@@ -67,7 +70,7 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 		summary = normalizeTaskSummary(a.Description)
 	}
 	if summary == "" {
-		return core.ToolResult{}, fmt.Errorf("summary is required: provide a brief 2-5 word noun phrase describing the command task")
+		summary = deriveCommandSummary(a.Command)
 	}
 	if s := currentShell(); s.path == "" {
 		return core.ToolResult{}, fmt.Errorf("terminal unavailable: no usable shell on this host (bash, unish, zsh and sh all failed their startup probe)")
@@ -272,17 +275,7 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 		}
 		return res, nil
 	}
-	select {
-	case waitErr := <-waitCh:
-		<-done
-		return finishSync(waitErr)
-	case <-ctx.Done():
-		// Turn cancelled before the threshold: keep legacy behavior (the
-		// watcher above kills the process group; Wait reports the kill).
-		waitErr := <-waitCh
-		<-done
-		return finishSync(waitErr)
-	case <-bgTimer.C():
+	if a.Background && t.Slow != nil {
 		select {
 		case waitErr := <-waitCh:
 			<-done
@@ -292,6 +285,29 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			<-done
 			return finishSync(waitErr)
 		default:
+		}
+	} else {
+		select {
+		case waitErr := <-waitCh:
+			<-done
+			return finishSync(waitErr)
+		case <-ctx.Done():
+			// Turn cancelled before the threshold: keep legacy behavior (the
+			// watcher above kills the process group; Wait reports the kill).
+			waitErr := <-waitCh
+			<-done
+			return finishSync(waitErr)
+		case <-bgTimer.C():
+			select {
+			case waitErr := <-waitCh:
+				<-done
+				return finishSync(waitErr)
+			case <-ctx.Done():
+				waitErr := <-waitCh
+				<-done
+				return finishSync(waitErr)
+			default:
+			}
 		}
 	}
 	if t.Slow == nil {

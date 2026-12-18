@@ -67,6 +67,8 @@ const webSearchSchema = `{"type":"object","required":["query"],"properties":{"qu
 
 func (t *SearchWebTool) Schema() json.RawMessage { return json.RawMessage(webSearchSchema) }
 
+func (t *SearchWebTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+
 func (t *SearchWebTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a WebSearchArgs
 	if err := unmarshalArgs(raw, &a); err != nil {

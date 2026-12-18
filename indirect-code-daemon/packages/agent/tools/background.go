@@ -23,7 +23,7 @@ func autoBackgroundAfter() time.Duration {
 			return d
 		}
 	}
-	return 10 * time.Second
+	return 45 * time.Second
 }
 
 // BgLabelMax mirrors the daemon's job label rule: the first 300
@@ -43,6 +43,66 @@ func normalizeTaskSummary(s string) string {
 		s = string(r[:BgSummaryMax])
 	}
 	return s
+}
+
+// deriveCommandSummary builds a concise fallback task summary from a shell
+// command when the caller omitted `summary` and `description`.
+func deriveCommandSummary(cmd string) string {
+	const maxLen = 60
+	for _, rawLine := range strings.Split(cmd, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		norm := normalizeTaskSummary(line)
+		if norm == "" {
+			continue
+		}
+		if r := []rune(norm); len(r) > maxLen {
+			return strings.TrimSpace(string(r[:maxLen-1])) + "…"
+		}
+		return norm
+	}
+	return "Shell command"
+}
+
+// deriveScriptSummary builds a concise fallback task summary from JavaScript
+// source code when the caller omitted `summary` and `description`.
+func deriveScriptSummary(code string, readonly bool) string {
+	const maxLen = 60
+	for _, rawLine := range strings.Split(code, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "//") {
+			comment := normalizeTaskSummary(strings.TrimPrefix(line, "//"))
+			if comment != "" {
+				if r := []rune(comment); len(r) > maxLen {
+					return strings.TrimSpace(string(r[:maxLen-1])) + "…"
+				}
+				return comment
+			}
+			continue
+		}
+		norm := normalizeTaskSummary(line)
+		if norm == "" {
+			continue
+		}
+		prefix := "Run script: "
+		if readonly {
+			prefix = "Read-only script: "
+		}
+		full := prefix + norm
+		if r := []rune(full); len(r) > maxLen {
+			return strings.TrimSpace(string(r[:maxLen-1])) + "…"
+		}
+		return full
+	}
+	if readonly {
+		return "Read-only script"
+	}
+	return "JavaScript execution"
 }
 
 // ClipLabel keeps the first BgLabelMax characters (+ … when cut).

@@ -148,6 +148,29 @@ func (t *InspectImagesTool) Schema() json.RawMessage {
 	return json.RawMessage(inspectImagesSchema)
 }
 
+func (t *InspectImagesTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+
+func (t *InspectImagesTool) ToolTargetPaths(raw json.RawMessage) []string {
+	var a struct {
+		Paths []string `json:"paths"`
+	}
+	if err := unmarshalArgs(raw, &a); err != nil || len(a.Paths) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(a.Paths))
+	out := make([]string, 0, len(a.Paths))
+	for _, rawP := range a.Paths {
+		if p := canonicalTargetPath(t.CWD, rawP); p != "" {
+			k := fileTrackerKey(p)
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
 type resolvedImageTarget struct {
 	absPath     string
 	displayHint string

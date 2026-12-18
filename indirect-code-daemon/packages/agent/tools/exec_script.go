@@ -17,13 +17,22 @@ import (
 )
 
 type ExecScriptArgs struct {
-	// Code is the JavaScript snippet to execute in the Node.js runtime.
+	// Code is the JavaScript snippet to execute in the Node.js runtime (or
+	// in-process read-only programmatic mode when using `tools.*` / `readonly: true`).
 	Code string `json:"code"`
-	// Summary is a brief 2-5 word noun phrase describing the script task.
-	Summary string `json:"summary"`
+	// Summary is an optional brief 2-5 word noun phrase describing the script task.
+	// Auto-derived from code when omitted.
+	Summary string `json:"summary,omitempty"`
 	// Description is accepted as a fallback alias for Summary when callers pass
 	// `description` instead of `summary`.
 	Description string `json:"description,omitempty"`
+	// ReadOnly forces execution in the fast in-process read-only JavaScript
+	// sandbox exposing the `tools` global (`tools.read`, `tools.search`,
+	// `tools.glob`, `tools.inspect`, `tools.session_history`) with zero OS/shell access.
+	ReadOnly bool `json:"readonly,omitempty"`
+	// Background detaches a long-running script (e.g. a dev server) to a
+	// background job immediately instead of waiting for AutoBackgroundAfter.
+	Background bool `json:"background,omitempty"`
 	// Stdin feeds text into the process standard input.
 	Stdin string `json:"stdin,omitempty"`
 	// Env adds extra environment variables (SANDBOX-safe keys only).
@@ -37,8 +46,10 @@ type ExecScriptArgs struct {
 }
 
 // ExecScriptTool executes JavaScript code in the daemon's Node.js runtime with
-// the built-in global $ shell helper. Like BashTool it is a command-execution
-// tool: the frontend renders it as a terminal card, it participates in approval
+// the built-in global $ shell helper, or in fast in-process read-only
+// programmatic mode exposing the `tools` global (`tools.read`/`search`/`glob`/
+// `inspect`/`session_history`). Like BashTool it is a command-execution tool:
+// the frontend renders it as a terminal card, it participates in approval
 // review, and the sandbox permission prompt covers it. There is deliberately NO
 // timeout parameter: like bash, a run still going after AutoBackgroundAfter
 // detaches into a background job.
@@ -56,23 +67,43 @@ type ExecScriptTool struct {
 	// foreground synchronous outputs exceeding 20KB spill losslessly to
 	// <BrainDir>/tool-<callID>.log while returning a compact inline preview.
 	BrainDir string
+	// FileTracker optionally records files read during in-process PTC calls.
+	FileTracker *FileTracker
+	// PTC configures the in-process read-only programmatic tool-calling engine.
+	// When nil, default read-only tools are built lazily from CWD/Sandbox/BrainDir.
+	PTC *PTCOptions
+	// ReadOnlyMode forces every exec_script call on this tool instance through
+	// the in-process read-only PTC engine (e.g. in Plan mode).
+	ReadOnlyMode bool
 }
 
 func (t *ExecScriptTool) Name() string { return "exec_script" }
 
 func (t *ExecScriptTool) Description() string {
 	dur := humanDuration(AutoBackgroundAfter)
-	return fmt.Sprintf("Execute JavaScript (`code`) in Node.js (supports ES module `import`, CommonJS `require`, and top-level `await`), with optional `stdin`, `env`, and `work_dir`. "+
-		"In addition to standard Node.js APIs, a global `$` shell helper is built in: ``await $`cmd` `` (with `.text()`, `.json()`, `.lines()`, `.nothrow()`, `.cwd(dir)`, `.env(vars)`, `.stdin(input)`) and `$.sync(\"cmd\")`. "+
+	return fmt.Sprintf("Execute JavaScript (`code`) in Node.js (supports ES module `import`, CommonJS `require`, and top-level `await`), with optional `summary`, `readonly`, `background`, `stdin`, `env`, and `work_dir`. "+
+		"For fast multi-file read/search/audit scripts, pass `readonly: true` or use the built-in `tools` global (`tools.read`, `tools.search`, `tools.glob`, `tools.inspect`, `tools.session_history`, plus `print(...)`/`console.log(...)` and `return value`): read-only `tools.*` scripts run in-process with zero subprocess overhead and no OS/shell access. "+
+		"In full Node.js mode, a global `$` shell helper is built in: ``await $`cmd` `` (with `.text()`, `.json()`, `.lines()`, `.nothrow()`, `.cwd(dir)`, `.env(vars)`, `.stdin(input)`) and `$.sync(\"cmd\")`. "+
 		"Returns stdout and stderr, truncated to last 2000 lines or 50KB (whichever is hit first); a non-zero exit code is reported in the output without failing the tool call. "+
 		"There is no timeout: if the script still runs after %s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel). "+
 		"Child processes spawned with `&` or `detached: true` are terminated by runner KillTree when the script exits. "+
-		"To keep a dev server running, launch it directly in the foreground (it auto-backgrounds cleanly after %s so you can test against it and stop it later with bg_cancel), or supervise the server and test run together in a single foreground script.", dur, dur)
+		"To keep a dev server running, pass `background: true` for instant backgrounding or launch it directly in the foreground (it auto-backgrounds cleanly after %s so you can test against it and stop it later with bg_cancel), or supervise the server and test run together in a single foreground script.", dur, dur)
 }
 
-const execScriptSchema = `{"type":"object","properties":{"code":{"type":"string","description":"JavaScript code to execute in Node.js (supports ES import, CommonJS require, top-level await, and the global $ shell helper)."},"summary":{"type":"string","description":"Required brief 2-5 word noun phrase describing the script task (use parameter name 'summary', capitalized like a sentence). Examples: 'JSON data parsing', 'API response check', 'Package build', 'Dev server startup'."},"stdin":{"type":"string","description":"Text piped to process.stdin."},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Extra environment variables."},"work_dir":{"type":"string","description":"Working directory (defaults to the current working directory)."}},"required":["code","summary"]}`
+const execScriptSchema = `{"type":"object","properties":{"code":{"type":"string","description":"JavaScript code to execute. Supports fast in-process read-only mode via the built-in 'tools' global (tools.read, tools.search, tools.glob, tools.inspect, tools.session_history) or full Node.js mode (ES import, CommonJS require, top-level await, and the global $ shell helper)."},"summary":{"type":"string","description":"Optional brief 2-5 word noun phrase describing the script task (auto-derived from code if omitted). Examples: 'JSON data parsing', 'API response check', 'Package build', 'Dev server startup'."},"readonly":{"type":"boolean","description":"When true, runs in-process in read-only programmatic mode with the 'tools' global (tools.read/search/glob/inspect/session_history) and no OS/shell access."},"background":{"type":"boolean","description":"When true, detaches a long-running script (such as a dev server) into a background job immediately instead of waiting for auto-backgrounding."},"stdin":{"type":"string","description":"Text piped to process.stdin."},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Extra environment variables."},"work_dir":{"type":"string","description":"Working directory (defaults to the current working directory)."}},"required":["code"]}`
 
 func (t *ExecScriptTool) Schema() json.RawMessage { return json.RawMessage(execScriptSchema) }
+
+func (t *ExecScriptTool) ToolConcurrencyClass(raw json.RawMessage) string {
+	var a ExecScriptArgs
+	if err := unmarshalArgs(raw, &a); err != nil {
+		return "exclusive"
+	}
+	if t.shouldRoutePTC(a) {
+		return "read"
+	}
+	return "exclusive"
+}
 
 func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a ExecScriptArgs
@@ -89,12 +120,13 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 		}
 		return core.ToolResult{}, fmt.Errorf("exec_script: `code` is required")
 	}
+	isPTC := t.shouldRoutePTC(a)
 	summary := normalizeTaskSummary(a.Summary)
 	if summary == "" {
 		summary = normalizeTaskSummary(a.Description)
 	}
 	if summary == "" {
-		return core.ToolResult{}, fmt.Errorf("exec_script: summary is required: provide a brief 2-5 word noun phrase describing the script task")
+		summary = deriveScriptSummary(code, isPTC)
 	}
 
 	// Resolve the working directory: session CWD by default, jailed when locked.
@@ -109,6 +141,10 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 				return core.ToolResult{}, fmt.Errorf("exec_script: invalid work_dir: %v", err)
 			}
 		}
+	}
+
+	if isPTC {
+		return t.executePTC(ctx, a, dir, progress)
 	}
 
 	if t.Sandbox != nil {
@@ -289,25 +325,37 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 		}
 		return res, nil
 	}
-	select {
-	case out := <-doneCh:
-		return finishSync(out.runErr, nil)
-	case <-ctx.Done():
-		stop()
-		out := <-doneCh
-		return finishSync(out.runErr, ctx.Err())
-	case <-bgTimer.C():
+	if a.Background && t.Slow != nil {
 		select {
 		case out := <-doneCh:
-			return finishSync(out.runErr, ctx.Err())
-		case <-exited:
-			out := <-doneCh
-			return finishSync(out.runErr, ctx.Err())
+			return finishSync(out.runErr, nil)
 		case <-ctx.Done():
 			stop()
 			out := <-doneCh
 			return finishSync(out.runErr, ctx.Err())
 		default:
+		}
+	} else {
+		select {
+		case out := <-doneCh:
+			return finishSync(out.runErr, nil)
+		case <-ctx.Done():
+			stop()
+			out := <-doneCh
+			return finishSync(out.runErr, ctx.Err())
+		case <-bgTimer.C():
+			select {
+			case out := <-doneCh:
+				return finishSync(out.runErr, ctx.Err())
+			case <-exited:
+				out := <-doneCh
+				return finishSync(out.runErr, ctx.Err())
+			case <-ctx.Done():
+				stop()
+				out := <-doneCh
+				return finishSync(out.runErr, ctx.Err())
+			default:
+			}
 		}
 	}
 	if t.Slow == nil {

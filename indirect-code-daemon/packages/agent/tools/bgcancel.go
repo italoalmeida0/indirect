@@ -53,6 +53,8 @@ func (*BgCancelTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string","description":"Background job id — the exact job_id from the detached command's placeholder."}},"required":["job_id"]}`)
 }
 
+func (*BgCancelTool) ToolConcurrencyClass(json.RawMessage) string { return "exclusive" }
+
 func (t *BgCancelTool) Execute(ctx context.Context, raw json.RawMessage, _ func(string)) (core.ToolResult, error) {
 	var a BgCancelArgs
 	if err := unmarshalArgs(raw, &a); err != nil {

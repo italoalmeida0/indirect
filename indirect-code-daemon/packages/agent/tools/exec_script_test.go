@@ -85,13 +85,20 @@ func TestExecScriptValidation(t *testing.T) {
 	dir := t.TempDir()
 	tool := &ExecScriptTool{CWD: dir, Sandbox: NewSandbox(dir)}
 	for name, args := range map[string]any{
-		"empty":           map[string]any{},
-		"whitespace":      map[string]any{"code": "   \n\t  ", "summary": "Whitespace check"},
-		"missing_summary": map[string]any{"code": "console.log(1)"},
-		"blank_summary":   map[string]any{"code": "console.log(1)", "summary": "   \t\n  "},
+		"empty":      map[string]any{},
+		"whitespace": map[string]any{"code": "   \n\t  ", "summary": "Whitespace check"},
 	} {
 		if _, err := tool.Execute(context.Background(), mustJSON(t, args), nil); err == nil {
 			t.Fatalf("%s: expected validation error", name)
+		}
+	}
+	// Omitted or blank summary auto-derives cleanly instead of failing validation.
+	for name, args := range map[string]any{
+		"missing_summary": map[string]any{"code": "console.log(1)"},
+		"blank_summary":   map[string]any{"code": "console.log(1)", "summary": "   \t\n  "},
+	} {
+		if res, err := tool.Execute(context.Background(), mustJSON(t, args), nil); err != nil || strings.TrimSpace(envBody(t, res)) != "1" {
+			t.Fatalf("%s: expected auto-derived summary execution to succeed, got err=%v body=%q", name, err, envBody(t, res))
 		}
 	}
 }
@@ -545,7 +552,7 @@ func TestExecScriptDescriptionAndSchemaContract(t *testing.T) {
 		`$.sync("cmd")`,
 		"last 2000 lines or 50KB (whichever is hit first)",
 		"non-zero exit",
-		"There is no timeout: if the script still runs after 10.0s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel).",
+		"There is no timeout: if the script still runs after 45.0s it automatically moves to the background (you are notified with a job id; read the output with bg_check, wait with bg_await, stop it with bg_cancel).",
 	} {
 		if !strings.Contains(desc, required) {
 			t.Fatalf("Description() missing %q; got:\n%s", required, desc)

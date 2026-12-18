@@ -113,7 +113,9 @@ func TestWidgetSetSchemaVariants(t *testing.T) {
 	}
 }
 
-// bash, exec_script and bg_await all require a unified `summary` argument.
+// bash, exec_script and bg_await all declare a unified `summary` property;
+// bash and exec_script keep `summary` optional (auto-deriving from command/code),
+// while bg_await requires it.
 func TestExecutionAndAwaitToolsRequireSummary(t *testing.T) {
 	for _, tool := range []interface {
 		Name() string
@@ -132,27 +134,30 @@ func TestExecutionAndAwaitToolsRequireSummary(t *testing.T) {
 		if err := json.Unmarshal(tool.Schema(), &shape); err != nil {
 			t.Fatalf("%s schema unmarshal: %v", tool.Name(), err)
 		}
-		if !slices.Contains(shape.Required, "summary") {
-			t.Fatalf("%s must require summary, got required=%v", tool.Name(), shape.Required)
-		}
 		prop, ok := shape.Properties["summary"]
 		if !ok || strings.TrimSpace(prop.Description) == "" {
 			t.Fatalf("%s must declare summary with description", tool.Name())
 		}
 		if tool.Name() == "bg_await" {
+			if !slices.Contains(shape.Required, "summary") {
+				t.Fatalf("bg_await must require summary, got required=%v", shape.Required)
+			}
 			if _, hasReason := shape.Properties["reason"]; hasReason {
 				t.Fatalf("bg_await schema must expose summary, not reason")
 			}
+		} else if slices.Contains(shape.Required, "summary") {
+			t.Fatalf("%s must keep summary optional (auto-derived when omitted), got required=%v", tool.Name(), shape.Required)
 		}
 	}
 
-	bt := &BashTool{CWD: t.TempDir()}
+	// BgAwaitTool still requires a non-empty summary.
+	bg := &BgAwaitTool{}
 	for _, raw := range []string{
-		`{"command":"echo hi"}`,
-		`{"command":"echo hi","summary":"   \n\t  "}`,
+		`{"max_wait_seconds":5,"waiting_for":"bg_1"}`,
+		`{"max_wait_seconds":5,"waiting_for":"bg_1","summary":"   \n\t  "}`,
 	} {
-		if _, err := bt.Execute(context.Background(), json.RawMessage(raw), nil); err == nil {
-			t.Fatalf("bash args %s must fail without non-empty summary", raw)
+		if _, err := bg.Execute(context.Background(), json.RawMessage(raw), nil); err == nil {
+			t.Fatalf("bg_await args %s must fail without non-empty summary", raw)
 		}
 	}
 }

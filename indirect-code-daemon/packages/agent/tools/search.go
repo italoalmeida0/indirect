@@ -87,6 +87,23 @@ const searchSchema = `{"type":"object","required":["pattern"],"properties":{"pat
 
 func (t *SearchTool) Schema() json.RawMessage { return json.RawMessage(searchSchema) }
 
+func (t *SearchTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+
+func (t *SearchTool) ToolTargetPaths(raw json.RawMessage) []string {
+	var a struct {
+		Path string `json:"path"`
+	}
+	_ = unmarshalArgs(raw, &a)
+	scope := strings.TrimSpace(a.Path)
+	if scope == "" {
+		scope = "."
+	}
+	if p := canonicalTargetPath(t.CWD, scope); p != "" {
+		return []string{p}
+	}
+	return nil
+}
+
 func (t *SearchTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a SearchArgs
 	if err := unmarshalArgs(raw, &a); err != nil {

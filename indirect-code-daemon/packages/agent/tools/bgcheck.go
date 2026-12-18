@@ -79,6 +79,8 @@ func (*BgCheckTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string","description":"Background task id — the exact job_id from the detached command's placeholder."},"offset":{"type":"integer","description":"1-indexed first line to read (over total lines); <=0 reads the tail (default)"},"limit":{"type":"integer","description":"Maximum lines to return (default 50, max 500)"}},"required":["job_id"]}`)
 }
 
+func (*BgCheckTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+
 func (t *BgCheckTool) Execute(ctx context.Context, raw json.RawMessage, _ func(string)) (core.ToolResult, error) {
 	var a BgCheckArgs
 	if err := unmarshalArgs(raw, &a); err != nil {

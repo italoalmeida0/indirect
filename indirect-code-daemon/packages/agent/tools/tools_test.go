@@ -218,9 +218,16 @@ func TestReadOffsetBeyondEOF(t *testing.T) {
 	p := filepath.Join(dir, "a.txt")
 	os.WriteFile(p, []byte("1\n2\n"), 0o644)
 	tool := &ReadTool{CWD: dir}
-	_, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{"path": "a.txt", "offset": 99}), nil)
-	if err == nil || !strings.Contains(err.Error(), "Offset 99 is beyond end of file (2 lines total)") {
-		t.Fatalf("want offset error, got %v", err)
+	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{"path": "a.txt", "offset": 99}), nil)
+	if err != nil {
+		t.Fatalf("expected friendly past-EOF note instead of error, got %v", err)
+	}
+	body := envBody(t, res)
+	if !strings.Contains(body, "Offset 99 is beyond end of file") || !strings.Contains(body, "2 lines total") || !strings.Contains(body, "1: 1") || !strings.Contains(body, "2: 2") {
+		t.Fatalf("expected friendly past-EOF note with tail lines, got:\n%s", body)
+	}
+	if envAttr(res, "eof") != "true" || envAttr(res, "next") != "" {
+		t.Fatalf("expected eof=true and empty next attr, got attrs=%+v", res.Attrs)
 	}
 }
 
@@ -625,11 +632,15 @@ func TestReadPaginationTerminates(t *testing.T) {
 	if got := envBody(t, res); got != "4\n5\n" {
 		t.Fatalf("tail page must be complete without notice, got %q", got)
 	}
-	// One past the end errors instead of returning an empty page.
-	if _, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
+	// One past the end returns a friendly EOF note with tail lines and no `next` attr.
+	resEOF, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
 		"path": "a.txt", "offset": 6,
-	}), nil); err == nil {
-		t.Fatal("offset past EOF must error, not return an empty page")
+	}), nil)
+	if err != nil {
+		t.Fatalf("offset past EOF should return friendly EOF note, got err: %v", err)
+	}
+	if envAttr(resEOF, "eof") != "true" || envAttr(resEOF, "next") != "" || !strings.Contains(envBody(t, resEOF), "5 lines total") {
+		t.Fatalf("unexpected past-EOF result: attrs=%+v body=%q", resEOF.Attrs, envBody(t, resEOF))
 	}
 }
 

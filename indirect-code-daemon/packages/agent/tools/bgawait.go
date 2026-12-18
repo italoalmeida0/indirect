@@ -4,16 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
 	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/provider"
 )
+
+// BgAwaitMaxWaitSeconds caps a single bg_await call at 270s (4m30s) so the
+// conversation stays safely under the 5-minute KV-cache TTL while waiting on
+// long-running background jobs.
+const BgAwaitMaxWaitSeconds = 270
 
 // BgAwaitArgs are the model-facing arguments of the bg_await tool.
 type BgAwaitArgs struct {
-	// Seconds to wait (1–3600). The wait ends early — with a notice —
-	// when a background task finishes while sleeping.
+	// Seconds to wait (1–270; larger values are capped at 270s). The wait ends
+	// early — with an inline diagnostic preview — when the background task finishes.
 	MaxWaitSeconds float64 `json:"max_wait_seconds"`
 	// WaitingFor is the bg task id (the job_id from the detached
 	// command's placeholder) this sleep waits on. Required:
@@ -51,8 +59,8 @@ type BgAwaitCheckHost interface {
 
 // BgAwaitTool parks the model for a bounded wait — the "wait for the
 // background task" primitive. It ends early when a background task of the
-// session finishes (the system-reminder delivery lands in context right
-// after), so the model does not need to poll or guess durations.
+// session finishes (returning a concise diagnostic preview inline when available),
+// so the model does not need to poll or spend an extra bg_check round-trip.
 type BgAwaitTool struct {
 	Host      BgAwaitHost
 	SessionID string
@@ -61,20 +69,28 @@ type BgAwaitTool struct {
 func (*BgAwaitTool) Name() string { return "bg_await" }
 
 func (*BgAwaitTool) Description() string {
-	return `Wait for a background task to finish (or for max_wait_seconds to pass). REQUIRED args: waiting_for (the bg task id from the detach placeholder) and summary (≤100 chars describing what you are waiting for, shown in the UI). The wait ends EARLY — with a notice — as soon as one of your background tasks finishes. If the pinned task already finished, bg_await returns immediately (no dead-wait, never fails). Prefer a generous max_wait_seconds: bg_await(300, ...) returns immediately when the task completes after 5s. Use this instead of a terminal sleep command: a shell sleep would itself detach into another background task.`
+	return `Wait for a background task to finish (or for max_wait_seconds to pass, capped at 270s to keep prompt cache warm). REQUIRED args: waiting_for (the bg task id from the detach placeholder) and summary (≤100 chars describing what you are waiting for, shown in the UI). The wait ends EARLY — with an inline diagnostic preview of the finished output — as soon as your background task finishes. If the pinned task already finished, bg_await returns immediately with its diagnostic summary (no dead-wait, never fails). Prefer a generous max_wait_seconds up to 270: bg_await(270, ...) returns immediately when the task completes after 5s. Use this instead of a terminal sleep command: a shell sleep would itself detach into another background task.`
 }
 
 func (*BgAwaitTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"max_wait_seconds":{"type":"number","minimum":1,"maximum":3600,"description":"Upper bound of the wait in seconds (1–3600). Ends early when a background task finishes."},"waiting_for":{"type":"string","description":"Background task id — the exact job_id from the detached command's placeholder. Required."},"summary":{"type":"string","description":"Brief 2-5 word noun phrase describing what you are waiting for (max 100 chars, shown in the UI). Capitalize like a sentence. Some examples: 'Unit test completion', 'Package build finish', 'Dev server startup'. Required.","maxLength":100}},"required":["max_wait_seconds","waiting_for","summary"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"max_wait_seconds":{"type":"number","minimum":1,"maximum":270,"description":"Upper bound of the wait in seconds (1–270; larger values are capped at 270s to stay under KV-cache TTL). Ends early when a background task finishes."},"waiting_for":{"type":"string","description":"Background task id — the exact job_id from the detached command's placeholder. Required."},"summary":{"type":"string","description":"Brief 2-5 word noun phrase describing what you are waiting for (max 100 chars, shown in the UI). Capitalize like a sentence. Some examples: 'Unit test completion', 'Package build finish', 'Dev server startup'. Required.","maxLength":100}},"required":["max_wait_seconds","waiting_for","summary"]}`)
 }
+
+func (*BgAwaitTool) ToolConcurrencyClass(json.RawMessage) string { return "exclusive" }
 
 func (t *BgAwaitTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a BgAwaitArgs
 	if err := unmarshalArgs(raw, &a); err != nil {
 		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
 	}
-	if a.MaxWaitSeconds < 1 || a.MaxWaitSeconds != a.MaxWaitSeconds || a.MaxWaitSeconds > 3600 {
-		return core.ToolResult{}, fmt.Errorf("max_wait_seconds must be between 1 and 3600")
+	if a.MaxWaitSeconds < 1 || math.IsNaN(a.MaxWaitSeconds) || math.IsInf(a.MaxWaitSeconds, 0) {
+		return core.ToolResult{}, fmt.Errorf("max_wait_seconds must be between 1 and %d", BgAwaitMaxWaitSeconds)
+	}
+	effectiveWaitSec := a.MaxWaitSeconds
+	capped := false
+	if effectiveWaitSec > BgAwaitMaxWaitSeconds {
+		effectiveWaitSec = BgAwaitMaxWaitSeconds
+		capped = true
 	}
 	jobID := strings.TrimSpace(a.WaitingFor)
 	if jobID == "" {
@@ -90,7 +106,7 @@ func (t *BgAwaitTool) Execute(ctx context.Context, raw json.RawMessage, progress
 	if summary == "" {
 		return core.ToolResult{}, fmt.Errorf("summary is required: describe in ≤100 chars what you are waiting for")
 	}
-	wait := time.Duration(a.MaxWaitSeconds * float64(time.Second))
+	wait := time.Duration(effectiveWaitSec * float64(time.Second))
 	// Subscribe BEFORE the initial status check: a job that finishes in
 	// the window between BgTaskStatus and the subscription would otherwise
 	// never close wake and bg_await would dead-wait for the full duration.
@@ -105,7 +121,7 @@ func (t *BgAwaitTool) Execute(ctx context.Context, raw json.RawMessage, progress
 	}
 	// Pinned-task shortcut: the wait is justified by a task that is still
 	// running. Unknown/foreign ids warn (never fail); an already-terminal
-	// task returns immediately with a pointer to bg_check.
+	// task returns immediately with an inline diagnostic preview when available.
 	if t.Host != nil {
 		if ch, ok := t.Host.(BgAwaitCheckHost); ok {
 			status, label, found := ch.BgTaskStatus(t.SessionID, jobID)
@@ -118,13 +134,15 @@ func (t *BgAwaitTool) Execute(ctx context.Context, raw json.RawMessage, progress
 				}}, nil
 			}
 			if status != "running" {
-				return core.ToolResult{Attrs: []core.Attr{
+				res := core.ToolResult{Attrs: []core.Attr{
 					{Key: "summary", Value: summary},
 					{Key: "status", Value: "already_" + status},
 					{Key: "job_id", Value: jobID},
 					{Key: "command", Value: label},
 					{Key: "info", Value: fmt.Sprintf("background task %s (%s) already %s — its completion notice is in context above. Use bg_check with job_id %s to read the output.", jobID, label, status, jobID)},
-				}}, nil
+				}}
+				t.attachInlineJobPreview(&res, jobID)
+				return res, nil
 			}
 		}
 	}
@@ -145,21 +163,78 @@ func (t *BgAwaitTool) Execute(ctx context.Context, raw json.RawMessage, progress
 			{Key: "job_id", Value: jobID},
 		}}, nil
 	case <-timer.C:
-		return core.ToolResult{Attrs: []core.Attr{
+		attrs := []core.Attr{
 			{Key: "summary", Value: summary},
 			{Key: "status", Value: "timeout"},
 			{Key: "job_id", Value: jobID},
-			{Key: "waited", Value: humanizeSeconds(a.MaxWaitSeconds)},
-			{Key: "info", Value: fmt.Sprintf("background task %s is still running after %s — its completion notice has not arrived yet. Read what it produced so far with bg_check, or call bg_await again.", jobID, humanizeSeconds(a.MaxWaitSeconds))},
-		}}, nil
+			{Key: "waited", Value: humanizeSeconds(effectiveWaitSec)},
+		}
+		if capped {
+			attrs = append(attrs, core.Attr{Key: "capped_max_wait", Value: strconv.Itoa(BgAwaitMaxWaitSeconds)})
+		}
+		attrs = append(attrs, core.Attr{Key: "info", Value: fmt.Sprintf("background task %s is still running after %s — its completion notice has not arrived yet. Read what it produced so far with bg_check, or call bg_await again.", jobID, humanizeSeconds(effectiveWaitSec))})
+		return core.ToolResult{Attrs: attrs}, nil
 	case <-wake:
-		return core.ToolResult{Attrs: []core.Attr{
+		res := core.ToolResult{Attrs: []core.Attr{
 			{Key: "summary", Value: summary},
 			{Key: "status", Value: "woken_early"},
 			{Key: "job_id", Value: jobID},
 			{Key: "waited", Value: humanizeSeconds(time.Since(start).Seconds())},
 			{Key: "info", Value: "a background task finished — its completion notice is now in context."},
-		}}, nil
+		}}
+		t.attachInlineJobPreview(&res, jobID)
+		return res, nil
+	}
+}
+
+// attachInlineJobPreview reads the finished pinned job's log (when Host also
+// implements BgCheckHost) and attaches a concise arrival_spill-style diagnostic
+// preview directly in ToolResult.Content, eliminating an extra bg_check + read turn.
+func (t *BgAwaitTool) attachInlineJobPreview(res *core.ToolResult, jobID string) {
+	if t == nil || t.Host == nil || res == nil {
+		return
+	}
+	bh, ok := t.Host.(BgCheckHost)
+	if !ok {
+		return
+	}
+	tailRes, err := bh.ReadBackgroundTask(t.SessionID, jobID, 0, 500)
+	if err != nil || !tailRes.Found || tailRes.Status == "running" {
+		return
+	}
+
+	res.Attrs = append(res.Attrs,
+		core.Attr{Key: "job_status", Value: tailRes.Status},
+		core.Attr{Key: "exit", Value: strconv.Itoa(tailRes.ExitCode)},
+	)
+	if tailRes.Total > 0 {
+		res.Attrs = append(res.Attrs, core.Attr{Key: "lines", Value: strconv.FormatInt(tailRes.Total, 10)})
+	}
+
+	if tailRes.Total == 0 || strings.TrimSpace(tailRes.Text) == "" {
+		return
+	}
+
+	fullText := tailRes.Text
+	footer := fmt.Sprintf("[job %s %s (exit %d, %d lines) — call bg_check(job_id=%q) if you need additional lines]",
+		jobID, tailRes.Status, tailRes.ExitCode, tailRes.Total, jobID)
+
+	// If the log was larger than the 500-line tail window, prepend the first 35
+	// lines so BuildDiagnosticPreview shows head + diagnostics + tail cleanly.
+	if tailRes.From > 1 {
+		if headRes, herr := bh.ReadBackgroundTask(t.SessionID, jobID, 1, arrivalSpillHeadLines); herr == nil && headRes.Found && headRes.Text != "" {
+			omitted := tailRes.From - headRes.To - 1
+			if omitted > 0 {
+				fullText = headRes.Text + fmt.Sprintf("\n--- [%d earlier lines omitted (L%d-L%d)] ---\n", omitted, headRes.To+1, tailRes.From-1) + tailRes.Text
+			} else {
+				fullText = headRes.Text + "\n" + tailRes.Text
+			}
+		}
+	}
+
+	preview := BuildDiagnosticPreview(fullText, footer)
+	if preview != "" {
+		res.Content = []provider.Content{provider.TextBlock{Text: preview}}
 	}
 }
 

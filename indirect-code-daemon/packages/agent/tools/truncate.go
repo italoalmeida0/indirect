@@ -142,12 +142,23 @@ func truncateTail(content string, maxLines, maxBytes int) truncationResult {
 		}
 		if outputBytesCount+lineBytes > maxBytes {
 			truncatedBy = "bytes"
-			// Edge case: no lines added yet and this line alone exceeds
-			// maxBytes — take the end of the line (partial).
-			if len(outputLinesArr) == 0 {
-				truncatedLine := truncateStringToBytesFromEnd(line, maxBytes)
+			// Edge case: no non-empty lines added yet (either empty slice or
+			// only trailing blank lines) and this line alone exceeds maxBytes —
+			// take the end of the line (partial) instead of returning empty text.
+			if len(outputLinesArr) == 0 || allEmptyStrings(outputLinesArr) {
+				avail := maxBytes
+				if len(outputLinesArr) > 0 {
+					trailingSepBytes := len(outputLinesArr)
+					if trailingSepBytes > maxBytes/2 {
+						outputLinesArr = nil
+						outputBytesCount = 0
+					} else {
+						avail = maxBytes - trailingSepBytes
+					}
+				}
+				truncatedLine := truncateStringToBytesFromEnd(line, avail)
 				outputLinesArr = append([]string{truncatedLine}, outputLinesArr...)
-				outputBytesCount = len(truncatedLine)
+				outputBytesCount = len(truncatedLine) + max(0, len(outputLinesArr)-1)
 				lastLinePartial = true
 			}
 			break
@@ -168,6 +179,15 @@ func truncateTail(content string, maxLines, maxBytes int) truncationResult {
 		lastLinePartial: lastLinePartial,
 		maxLines:        maxLines, maxBytes: maxBytes,
 	}
+}
+
+func allEmptyStrings(lines []string) bool {
+	for _, l := range lines {
+		if l != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // truncateStringToBytesFromEnd keeps the last maxBytes bytes of str,

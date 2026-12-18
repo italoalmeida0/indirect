@@ -47,6 +47,23 @@ func (t *GlobTool) Description() string {
 }
 func (t *GlobTool) Schema() json.RawMessage { return json.RawMessage(globSchema) }
 
+func (t *GlobTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+
+func (t *GlobTool) ToolTargetPaths(raw json.RawMessage) []string {
+	var a struct {
+		Path string `json:"path"`
+	}
+	_ = unmarshalArgs(raw, &a)
+	scope := strings.TrimSpace(a.Path)
+	if scope == "" {
+		scope = "."
+	}
+	if p := canonicalTargetPath(t.CWD, scope); p != "" {
+		return []string{p}
+	}
+	return nil
+}
+
 func (t *GlobTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	var a globArgs
 	if err := unmarshalArgs(raw, &a); err != nil {

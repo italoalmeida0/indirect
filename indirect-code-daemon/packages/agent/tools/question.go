@@ -46,6 +46,8 @@ func (*QuestionTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"header":{"type":"string","description":"Short label for this step"},"question":{"type":"string","description":"Complete, self-contained question"},"options":{"type":"array","maxItems":8,"items":{"type":"object","properties":{"label":{"type":"string","description":"Display text and returned value of the option."},"description":{"type":"string","description":"Explanation of what choosing this option implies."}},"required":["label"]}},"multiple":{"type":"boolean","default":false,"description":"Allow multiple selections."},"recommend":{"type":"string","description":"Label of the suggested option; shown first with a (Recommended) badge."},"decide_later":{"type":"boolean","default":false,"description":"Offer a 'Decide later (do whatever you think is best)' escape hatch: the user delegates the decision to you."}},"required":["header","question","options"]}}},"required":["questions"]}`)
 }
 
+func (*QuestionTool) ToolConcurrencyClass(json.RawMessage) string { return "exclusive" }
+
 func (r QuestionRequest) Validate() error {
 	if len(r.Questions) < 1 || len(r.Questions) > 4 {
 		return fmt.Errorf("ask between 1 and 4 questions per call (got %d) — split larger sets across calls, or use the todo tool for task tracking instead of questions", len(r.Questions))

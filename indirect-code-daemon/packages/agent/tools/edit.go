@@ -1,16 +1,28 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"go/parser"
+	"go/scanner"
+	"go/token"
 	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"indirect/indirect-code-daemon/internal/durable"
 	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/provider"
+	"indirect/indirect-code-daemon/packages/qjs"
 )
 
 // EditTool edits a single file using exact text replacement: every
@@ -25,6 +37,8 @@ type EditTool struct {
 	// BrainDir is the absolute path of the per-session private workspace.
 	// Scratch-space edits are never tracked: they are not user-facing changes.
 	BrainDir string
+	// FileTracker optionally records edited files for session overwrite tracking.
+	FileTracker *FileTracker
 	// CompactedFileAdvisory optionally returns a concise summary of earlier
 	// compacted eras/decisions touching absPath; appended only when edit target
 	// matching fails (valid edits are never blocked or altered).
@@ -49,6 +63,19 @@ func (t *EditTool) Description() string {
 	return "Edit a single file using exact text replacement. Every edits[].old_text must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes."
 }
 func (t *EditTool) Schema() json.RawMessage { return json.RawMessage(editSchema) }
+
+func (t *EditTool) ToolConcurrencyClass(json.RawMessage) string { return "write_path" }
+
+func (t *EditTool) ToolTargetPaths(raw json.RawMessage) []string {
+	a, err := prepareEditArguments(raw)
+	if err != nil || strings.TrimSpace(a.Path) == "" {
+		return nil
+	}
+	if p := canonicalTargetPath(t.CWD, a.Path); p != "" {
+		return []string{p}
+	}
+	return nil
+}
 
 // Preview validates the edit against current files and returns the diff without writing.
 func (t *EditTool) Preview(ctx context.Context, raw json.RawMessage) (core.ToolResult, error) {
@@ -165,9 +192,10 @@ func (t *EditTool) executeInternal(ctx context.Context, raw json.RawMessage, isP
 		content = content[len(bom):]
 	}
 	originalEnding := detectLineEnding(content)
+	lineEndings := extractLineEndings(content)
 	normalizedContent := normalizeToLF(content)
 
-	baseContent, newContent, err := applyEditsToNormalizedContent(normalizedContent, a.Edits, path)
+	baseContent, newContent, matchedEdits, err := applyEditsWithMatches(normalizedContent, a.Edits, path)
 	if err != nil {
 		if !isScratch && t.CompactedFileAdvisory != nil && isEditTargetMatchFailure(err) {
 			if adv := strings.TrimSpace(t.CompactedFileAdvisory(abs)); adv != "" {
@@ -177,15 +205,18 @@ func (t *EditTool) executeInternal(ctx context.Context, raw json.RawMessage, isP
 		return core.ToolResult{}, err
 	}
 
-	finalContent := bom + restoreLineEndings(newContent, originalEnding)
+	finalContent := bom + reconstructMixedLineEndings(normalizedContent, lineEndings, originalEnding, matchedEdits)
 	if !isPreview {
 		st, statErr := os.Stat(abs)
 		mode := os.FileMode(0o644)
 		if statErr == nil {
 			mode = st.Mode().Perm()
 		}
-		if err := os.WriteFile(abs, []byte(finalContent), mode); err != nil {
+		if err := durable.Replace(abs, bytes.NewReader([]byte(finalContent)), mode); err != nil {
 			return core.ToolResult{}, fmt.Errorf("Could not edit file: %s. %s.", path, err)
+		}
+		if t.FileTracker != nil {
+			t.FileTracker.MarkWritten(abs)
 		}
 	}
 
@@ -193,14 +224,36 @@ func (t *EditTool) executeInternal(ctx context.Context, raw json.RawMessage, isP
 	// by the UI transcript.
 	display := t.renderDisplay(path, baseContent, newContent, len(a.Edits))
 
+	// Post-edit numbered verification snippet (±4 lines around each edited
+	// region) + instant syntax check (<5ms) so the model does not waste an
+	// extra read turn verifying its edit.
+	snippet := buildPostEditSnippet(normalizedContent, newContent, matchedEdits)
+	syntaxWarn := checkEditedSyntax(path, newContent)
+
+	bodyParts := make([]string, 0, 2)
+	if snippet != "" {
+		bodyParts = append(bodyParts, snippet)
+	}
+	if syntaxWarn != "" {
+		bodyParts = append(bodyParts, syntaxWarn)
+	}
+	var resultContent []provider.Content
+	if len(bodyParts) > 0 {
+		resultContent = []provider.Content{provider.TextBlock{Text: strings.Join(bodyParts, "\n")}}
+	}
+
+	attrs := []core.Attr{
+		{Key: "info", Value: fmt.Sprintf("Successfully replaced %d block%s in %s.", len(a.Edits), pluralS(len(a.Edits)), path)},
+		{Key: "path", Value: path},
+		{Key: "edits", Value: fmt.Sprintf("%d", len(a.Edits))},
+	}
+	if syntaxWarn != "" {
+		attrs = append(attrs, core.Attr{Key: "syntax_warning", Value: "true"})
+	}
+
 	return core.ToolResult{
-		// Confirmation is system metadata (info=): the body stays pure
-		// content; the diff is frontend-only (Details.display).
-		Attrs: []core.Attr{
-			{Key: "info", Value: fmt.Sprintf("Successfully replaced %d block%s in %s.", len(a.Edits), pluralS(len(a.Edits)), path)},
-			{Key: "path", Value: path},
-			{Key: "edits", Value: fmt.Sprintf("%d", len(a.Edits))},
-		},
+		Content: resultContent,
+		Attrs:   attrs,
 		Details: map[string]any{
 			"display": display,
 			"diff":    DiffText(baseContent, newContent),
@@ -241,10 +294,94 @@ func normalizeToLF(text string) string {
 
 // restoreLineEndings converts LF back to the original ending.
 func restoreLineEndings(text, ending string) string {
-	if ending == "\r\n" {
+	switch ending {
+	case "\r\n":
 		return strings.ReplaceAll(text, "\n", "\r\n")
+	case "\r":
+		return strings.ReplaceAll(text, "\n", "\r")
+	default:
+		return text
 	}
-	return text
+}
+
+// extractLineEndings records the exact line ending ("\r\n", "\n", "\r", or ""
+// for an unterminated final line) for every line in raw content before LF
+// normalization. Its indices correspond 1:1 with lines in normalizeToLF(content).
+func extractLineEndings(content string) []string {
+	var endings []string
+	i := 0
+	for i < len(content) {
+		switch content[i] {
+		case '\r':
+			if i+1 < len(content) && content[i+1] == '\n' {
+				endings = append(endings, "\r\n")
+				i += 2
+			} else {
+				endings = append(endings, "\r")
+				i++
+			}
+		case '\n':
+			endings = append(endings, "\n")
+			i++
+		default:
+			i++
+		}
+	}
+	// If there is content after the last line ending (or empty string), record "" for it.
+	if len(content) > 0 && content[len(content)-1] != '\n' && content[len(content)-1] != '\r' {
+		endings = append(endings, "")
+	}
+	return endings
+}
+
+// reconstructMixedLineEndings re-applies sorted matchedEdits onto normalizedContent
+// while preserving each untouched line's original line ending ("\r\n", "\n", or "\r")
+// and applying the local region's dominant line ending to newlines inside replacements.
+func reconstructMixedLineEndings(normalizedContent string, lineEndings []string, defaultEnding string, matched []matchedEdit) string {
+	var b strings.Builder
+	b.Grow(len(normalizedContent) + len(lineEndings))
+
+	curLine := 0
+	writeOriginalSpan := func(start, end int) {
+		for i := start; i < end; i++ {
+			if normalizedContent[i] == '\n' {
+				if curLine < len(lineEndings) && lineEndings[curLine] != "" {
+					b.WriteString(lineEndings[curLine])
+				} else {
+					b.WriteByte('\n')
+				}
+				curLine++
+			} else {
+				b.WriteByte(normalizedContent[i])
+			}
+		}
+	}
+
+	pos := 0
+	for _, m := range matched {
+		if m.matchIndex > pos {
+			writeOriginalSpan(pos, m.matchIndex)
+		}
+		matchEnd := m.matchIndex + m.matchLen
+		spanNewlines := strings.Count(normalizedContent[m.matchIndex:matchEnd], "\n")
+		regionEnding := ""
+		for k := curLine; k <= curLine+spanNewlines && k < len(lineEndings); k++ {
+			if lineEndings[k] != "" {
+				regionEnding = lineEndings[k]
+				break
+			}
+		}
+		if regionEnding == "" {
+			regionEnding = defaultEnding
+		}
+		b.WriteString(restoreLineEndings(m.newText, regionEnding))
+		curLine += spanNewlines
+		pos = matchEnd
+	}
+	if pos < len(normalizedContent) {
+		writeOriginalSpan(pos, len(normalizedContent))
+	}
+	return b.String()
 }
 
 // detectLineEnding detects the file ending: the first occurrence wins.
@@ -619,14 +756,266 @@ func getNotFoundError(path string, editIndex, totalEdits int) error {
 	return fmt.Errorf("Could not find edits[%d] in %s. The old_text must match exactly including all whitespace and newlines.", editIndex, path)
 }
 
+const (
+	postEditContextLines = 4
+	postEditMaxLines     = 60
+	postEditMaxBytes     = 4096
+	notFoundMaxLines     = 12
+)
+
+// buildPostEditSnippet builds a compact numbered verification view (±4 lines
+// around each edited region in the new file) so the model immediately sees the
+// resulting lines without spending a follow-up read turn.
+func buildPostEditSnippet(origNormalized, newContent string, matched []matchedEdit) string {
+	if len(matched) == 0 {
+		return ""
+	}
+	newLines := splitLinesForCounting(newContent)
+	if len(newLines) == 0 {
+		return ""
+	}
+	type lineWindow struct {
+		start int // 1-based inclusive
+		end   int // 1-based inclusive
+	}
+	windows := make([]lineWindow, 0, len(matched))
+	lineDelta := 0
+	for _, m := range matched {
+		origStartLine := 1 + strings.Count(origNormalized[:m.matchIndex], "\n")
+		oldNL := strings.Count(origNormalized[m.matchIndex:m.matchIndex+m.matchLen], "\n")
+		newNL := strings.Count(m.newText, "\n")
+
+		newStart := origStartLine + lineDelta
+		newEnd := newStart + newNL
+		// If newText ended with a newline right before an existing line, avoid
+		// extending past the replaced content unless the line itself was added.
+		if strings.HasSuffix(m.newText, "\n") && newEnd > newStart {
+			newEnd--
+		}
+		lineDelta += newNL - oldNL
+
+		ws := max(1, newStart-postEditContextLines)
+		we := min(len(newLines), newEnd+postEditContextLines)
+		if ws > we {
+			ws = max(1, min(len(newLines), newStart))
+			we = ws
+		}
+		if len(windows) > 0 && ws <= windows[len(windows)-1].end+1 {
+			if we > windows[len(windows)-1].end {
+				windows[len(windows)-1].end = we
+			}
+		} else {
+			windows = append(windows, lineWindow{start: ws, end: we})
+		}
+	}
+
+	var sb strings.Builder
+	linesEmitted := 0
+	truncated := false
+	for wi, w := range windows {
+		if wi > 0 {
+			sb.WriteString("...\n")
+		}
+		for ln := w.start; ln <= w.end; ln++ {
+			lineStr := fmt.Sprintf("%d: %s\n", ln, clipSnippetLine(newLines[ln-1], 200))
+			if linesEmitted >= postEditMaxLines || (linesEmitted > 0 && sb.Len()+len(lineStr) > postEditMaxBytes) {
+				truncated = true
+				break
+			}
+			sb.WriteString(lineStr)
+			linesEmitted++
+		}
+		if truncated {
+			break
+		}
+	}
+	if truncated {
+		fmt.Fprintf(&sb, "... [snippet truncated; %d edited region%s]\n", len(windows), pluralS(len(windows)))
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func clipSnippetLine(s string, maxBytes int) string {
+	s = strings.TrimRight(s, "\r")
+	if len(s) <= maxBytes {
+		return s
+	}
+	return snapUTF8Prefix(s, maxBytes) + "…"
+}
+
+var (
+	reQjsSyntaxLine = regexp.MustCompile(`(?m):(\d+)(?::\d+)?\)?$`)
+	reQjsSyntaxMsg  = regexp.MustCompile(`SyntaxError:\s*([^\r\n]+)`)
+)
+
+// checkEditedSyntax runs a fast (<5ms), zero-external-tool syntax check on
+// edited .go, .json, and .js/.mjs files. It never blocks writing — it only
+// returns a crisp warning line when a parse error is detected.
+func checkEditedSyntax(path, content string) string {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".go":
+		return checkGoSyntax(path, content)
+	case ".json":
+		return checkJSONSyntax(content)
+	case ".js", ".mjs":
+		return checkJSSyntax(path, content, ext == ".mjs")
+	default:
+		return ""
+	}
+}
+
+func checkGoSyntax(path, content string) string {
+	fset := token.NewFileSet()
+	_, err := parser.ParseFile(fset, path, content, parser.AllErrors)
+	if err == nil {
+		return ""
+	}
+	var errList scanner.ErrorList
+	if errors.As(err, &errList) && len(errList) > 0 {
+		first := errList[0]
+		if first.Pos.Line > 0 {
+			return fmt.Sprintf("[Syntax warning: line %d: %s]", first.Pos.Line, first.Msg)
+		}
+		return fmt.Sprintf("[Syntax warning: %s]", first.Msg)
+	}
+	return fmt.Sprintf("[Syntax warning: %s]", err.Error())
+}
+
+func checkJSONSyntax(content string) string {
+	b := []byte(content)
+	if json.Valid(b) {
+		return ""
+	}
+	var v any
+	err := json.Unmarshal(b, &v)
+	if err == nil {
+		return ""
+	}
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		off := int(se.Offset)
+		if off < 0 {
+			off = 0
+		}
+		if off > len(content) {
+			off = len(content)
+		}
+		line := 1 + strings.Count(content[:off], "\n")
+		return fmt.Sprintf("[Syntax warning: line %d: %s]", line, se.Error())
+	}
+	return fmt.Sprintf("[Syntax warning: %s]", err.Error())
+}
+
+var errSyntaxCheckStop = errors.New("__syntax_check_stop__")
+
+func checkJSSyntax(path, content string, isMJS bool) string {
+	if len(content) == 0 || len(content) > 512*1024 {
+		return ""
+	}
+	// Neutralize leading hashbang without shifting line numbers.
+	src := content
+	if strings.HasPrefix(src, "#!") {
+		src = "//" + src[2:]
+	}
+	// Appending an import statement at the end forces QuickJS to compile the
+	// entire module syntax FIRST (preserving exact 1-based line numbers) and
+	// then invoke Resolve BEFORE executing a single instruction.
+	probe := src + "\n;import \"skill:__syntax_check_stop__\";\n"
+	resolveCalled := false
+	_, err := qjs.EvalModule(qjs.Module{
+		Name:    filepath.Base(path),
+		Source:  []byte(probe),
+		Timeout: 200 * time.Millisecond,
+		Resolve: func(string) ([]byte, error) {
+			resolveCalled = true
+			return nil, errSyntaxCheckStop
+		},
+	})
+	if resolveCalled || err == nil || errors.Is(err, errSyntaxCheckStop) || errors.Is(err, qjs.ErrTimeout) {
+		return ""
+	}
+	msg := err.Error()
+	// If QuickJS finished syntax parsing and moved on to resolving user imports,
+	// qjs.EvalModule rejects non-`skill:` specifiers via checkSpecifier. Those
+	// link-time errors mean the JS syntax itself compiled cleanly!
+	if strings.Contains(msg, "skills import other skills as") ||
+		strings.Contains(msg, "must be a module name, not a path") ||
+		strings.Contains(msg, "no module name") {
+		return ""
+	}
+	// Classic CommonJS / non-strict .js files may contain top-level `return`,
+	// `with`, or legacy octal literals disallowed in ES modules; do not false-warn.
+	if !isMJS && (strings.Contains(msg, "return not in a function") ||
+		strings.Contains(msg, "with statements are not allowed") ||
+		strings.Contains(msg, "octal")) {
+		return ""
+	}
+	detail := ""
+	if m := reQjsSyntaxMsg.FindStringSubmatch(msg); len(m) == 2 {
+		detail = strings.TrimSpace(m[1])
+	}
+	lineNum := 0
+	for _, rawLn := range strings.Split(msg, "\n") {
+		ln := strings.TrimSpace(rawLn)
+		if ln == "" {
+			continue
+		}
+		if detail == "" && !strings.HasPrefix(ln, "at ") {
+			detail = strings.TrimPrefix(ln, "SyntaxError:")
+			detail = strings.TrimSpace(detail)
+		}
+		if lineNum == 0 {
+			if m := reQjsSyntaxLine.FindStringSubmatch(ln); len(m) == 2 {
+				if n, convErr := strconv.Atoi(m[1]); convErr == nil && n > 0 {
+					lineNum = n
+				}
+			}
+		}
+	}
+	if detail == "" {
+		detail = strings.TrimSpace(msg)
+	}
+	// Clamp line number if it pointed at our synthetic trailing import line.
+	totalOrig := 1 + strings.Count(content, "\n")
+	if lineNum > totalOrig {
+		lineNum = totalOrig
+	}
+	if lineNum > 0 {
+		return fmt.Sprintf("[Syntax warning: line %d: %s]", lineNum, detail)
+	}
+	return fmt.Sprintf("[Syntax warning: %s]", detail)
+}
+
 // notFoundHint appends a nearest-match diagnosis to a not-found error:
-// it reports how many of the old_text's lines exist anywhere in the file
-// and quotes the closest region, so the model can see the file's real
-// bytes instead of guessing again.
-func notFoundHint(content, oldText string) string {
+// 1. First checks whether new_text is ALREADY present in the file (already-applied hint).
+// 2. Otherwise reports how many of old_text's lines exist in the file and returns
+//    up to 12 numbered closest lines around the best fuzzy/LCS match so the model
+//    can copy the real bytes in 1 turn instead of re-reading the file.
+func notFoundHint(content, oldText, newText string) string {
 	if strings.TrimSpace(oldText) == "" || content == "" {
 		return ""
 	}
+	fileLines := strings.Split(content, "\n")
+	if len(fileLines) > 0 && fileLines[len(fileLines)-1] == "" && strings.HasSuffix(content, "\n") {
+		fileLines = fileLines[:len(fileLines)-1]
+	}
+
+	// 1. Check if new_text is already applied in the file.
+	if trimmedNew := strings.TrimSpace(newText); trimmedNew != "" && normalizeForFuzzyMatch(newText) != normalizeForFuzzyMatch(oldText) {
+		alreadyIdx := -1
+		if m := fuzzyFindText(content, newText); m.found {
+			alreadyIdx = m.index
+		} else if idx, _, ok := indentTolerantFind(content, newText); ok {
+			alreadyIdx = idx
+		}
+		if alreadyIdx >= 0 {
+			lineNum := 1 + strings.Count(content[:alreadyIdx], "\n")
+			window := renderNumberedWindow(fileLines, lineNum-1, notFoundMaxLines)
+			return fmt.Sprintf(" Note: new_text is already present in the file at line %d (this edit may already be applied):\n%s", lineNum, window)
+		}
+	}
+
 	lines := strings.Split(strings.Trim(normalizeToLF(oldText), "\n"), "\n")
 	var nonEmpty []string
 	for _, l := range lines {
@@ -647,36 +1036,80 @@ func notFoundHint(content, oldText string) string {
 	if present == 0 {
 		hint = " None of its lines exist in the file"
 	}
-	if excerpt, line := closestLineExcerpt(content, nonEmpty); excerpt != "" {
-		hint += fmt.Sprintf("; the closest text is at line %d: %s", line, excerpt)
+	if bestIdx := closestMatchLineIndex(fileLines, nonEmpty); bestIdx >= 0 {
+		window := renderNumberedWindow(fileLines, bestIdx, notFoundMaxLines)
+		hint += fmt.Sprintf("; the closest text is at line %d:\n%s", bestIdx+1, window)
 	}
-	return hint + ". Re-read the file and copy the exact text from it."
+	return hint + "\nRe-read the file or copy the exact text above to retry."
 }
 
-// closestLineExcerpt returns the file line most similar to any old_text
-// line (longest common substring against the query), trimmed for display.
-func closestLineExcerpt(content string, queryLines []string) (string, int) {
-	fileLines := strings.Split(content, "\n")
+// closestMatchLineIndex returns the 0-based file line index with the strongest
+// fuzzy/LCS match against queryLines (scoring multi-line windows when queryLines
+// has multiple lines). Returns -1 if no reasonable match exists.
+func closestMatchLineIndex(fileLines, queryLines []string) int {
+	if len(fileLines) == 0 || len(queryLines) == 0 {
+		return -1
+	}
+	normQuery := make([]string, len(queryLines))
+	for i, ql := range queryLines {
+		normQuery[i] = strings.TrimSpace(normalizeForFuzzyMatch(ql))
+	}
 	bestScore, bestLine := 0, -1
 	for i, fl := range fileLines {
-		if len(strings.TrimSpace(fl)) < 3 {
+		nfl := strings.TrimSpace(normalizeForFuzzyMatch(fl))
+		if len(nfl) < 3 {
 			continue
 		}
-		for _, ql := range queryLines {
-			s := lcsLength(fl, ql)
-			if s > bestScore {
-				bestScore, bestLine = s, i
+		for qi, nql := range normQuery {
+			if len(nql) < 3 {
+				continue
+			}
+			s := lcsLength(nfl, nql)
+			if s < 3 {
+				continue
+			}
+			// Bonus when neighboring lines in the file also match subsequent query lines.
+			score := s
+			if len(normQuery) > 1 && qi == 0 {
+				limit := min(len(normQuery), 4)
+				for k := 1; k < limit && i+k < len(fileLines); k++ {
+					nk := strings.TrimSpace(normalizeForFuzzyMatch(fileLines[i+k]))
+					if len(nk) >= 3 && len(normQuery[k]) >= 3 {
+						score += lcsLength(nk, normQuery[k]) / 2
+					}
+				}
+			}
+			if score > bestScore {
+				bestScore, bestLine = score, i
 			}
 		}
 	}
 	if bestLine < 0 || bestScore < 3 {
-		return "", 0
+		return -1
 	}
-	excerpt := strings.TrimSpace(fileLines[bestLine])
-	if len(excerpt) > 80 {
-		excerpt = excerpt[:80] + "…"
+	return bestLine
+}
+
+func renderNumberedWindow(fileLines []string, centerIdx, maxLines int) string {
+	if len(fileLines) == 0 || maxLines <= 0 {
+		return ""
 	}
-	return excerpt, bestLine + 1
+	if centerIdx < 0 {
+		centerIdx = 0
+	}
+	if centerIdx >= len(fileLines) {
+		centerIdx = len(fileLines) - 1
+	}
+	start := max(0, centerIdx-4)
+	end := min(len(fileLines), start+maxLines)
+	if end-start < maxLines && start > 0 {
+		start = max(0, end-maxLines)
+	}
+	var sb strings.Builder
+	for i := start; i < end; i++ {
+		fmt.Fprintf(&sb, "%d: %s\n", i+1, clipSnippetLine(fileLines[i], 160))
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }
 
 // lcsLength returns the length of the longest common substring of a and
@@ -744,6 +1177,11 @@ type textReplacement struct {
 // only ever touch the exact bytes the edit targeted — characters outside the
 // matched span keep their original form.
 func applyEditsToNormalizedContent(normalizedContent string, edits []textEdit, path string) (string, string, error) {
+	base, updated, _, err := applyEditsWithMatches(normalizedContent, edits, path)
+	return base, updated, err
+}
+
+func applyEditsWithMatches(normalizedContent string, edits []textEdit, path string) (string, string, []matchedEdit, error) {
 	normalizedEdits := make([]textEdit, len(edits))
 	for i, e := range edits {
 		normalizedEdits[i] = textEdit{
@@ -754,7 +1192,7 @@ func applyEditsToNormalizedContent(normalizedContent string, edits []textEdit, p
 
 	for i, e := range normalizedEdits {
 		if len(e.OldText) == 0 {
-			return "", "", getEmptyOldTextError(path, i, len(normalizedEdits))
+			return "", "", nil, getEmptyOldTextError(path, i, len(normalizedEdits))
 		}
 	}
 
@@ -767,7 +1205,7 @@ func applyEditsToNormalizedContent(normalizedContent string, edits []textEdit, p
 			// re-indented to the file's own whitespace.
 			if idx, ln, ok := indentTolerantFind(normalizedContent, e.OldText); ok {
 				if n := countIndentTolerantOccurrences(normalizedContent, e.OldText); n > 1 {
-					return "", "", getDuplicateError(path, i, len(normalizedEdits), n)
+					return "", "", nil, getDuplicateError(path, i, len(normalizedEdits), n)
 				}
 				matchedEdits = append(matchedEdits, matchedEdit{
 					editIndex:  i,
@@ -777,12 +1215,12 @@ func applyEditsToNormalizedContent(normalizedContent string, edits []textEdit, p
 				})
 				continue
 			}
-			hint := notFoundHint(normalizedContent, e.OldText)
-			return "", "", fmt.Errorf("%s%s", getNotFoundError(path, i, len(normalizedEdits)), hint)
+			hint := notFoundHint(normalizedContent, e.OldText, e.NewText)
+			return "", "", nil, fmt.Errorf("%s%s", getNotFoundError(path, i, len(normalizedEdits)), hint)
 		}
 		occurrences := countOccurrences(normalizedContent, e.OldText)
 		if occurrences > 1 {
-			return "", "", getDuplicateError(path, i, len(normalizedEdits), occurrences)
+			return "", "", nil, getDuplicateError(path, i, len(normalizedEdits), occurrences)
 		}
 		matchedEdits = append(matchedEdits, matchedEdit{
 			editIndex:  i,
@@ -799,7 +1237,7 @@ func applyEditsToNormalizedContent(normalizedContent string, edits []textEdit, p
 		previous := matchedEdits[i-1]
 		current := matchedEdits[i]
 		if previous.matchIndex+previous.matchLen > current.matchIndex {
-			return "", "", fmt.Errorf(
+			return "", "", nil, fmt.Errorf(
 				"edits[%d] and edits[%d] overlap in %s. Merge them into one edit or target disjoint regions.",
 				previous.editIndex, current.editIndex, path)
 		}
@@ -809,9 +1247,9 @@ func applyEditsToNormalizedContent(normalizedContent string, edits []textEdit, p
 	newContent := applyReplacements(normalizedContent, toReplacements(matchedEdits), 0)
 
 	if baseContent == newContent {
-		return "", "", getNoChangeError(path, len(normalizedEdits))
+		return "", "", nil, getNoChangeError(path, len(normalizedEdits))
 	}
-	return baseContent, newContent, nil
+	return baseContent, newContent, matchedEdits, nil
 }
 
 func toReplacements(matched []matchedEdit) []textReplacement {

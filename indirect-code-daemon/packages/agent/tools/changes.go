@@ -1,5 +1,12 @@
 package tools
 
+import (
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+)
+
 // maxSnapshotBytes mirrors filetrack.MaxSnapshotBytes (2MB). Snapshot
 // content beyond this is not stored; the file is only listed.
 const maxSnapshotBytes = 2 << 20
@@ -21,6 +28,117 @@ type ChangeTracker interface {
 	NoteEditBefore(absPath, beforeContent string)
 	NoteBinaryNew(absPath string)
 	NoteBinaryEdit(absPath string, tooLarge bool)
+}
+
+// FileTracker tracks files read or written during a session so tools like
+// WriteTool can guard against blind overwrites of existing unread files.
+// Thread-safe for concurrent tool execution waves.
+type FileTracker struct {
+	mu      sync.RWMutex
+	read    map[string]bool
+	written map[string]bool
+}
+
+// NewFileTracker returns an empty thread-safe session FileTracker.
+func NewFileTracker() *FileTracker {
+	return &FileTracker{
+		read:    make(map[string]bool),
+		written: make(map[string]bool),
+	}
+}
+
+func fileTrackerKey(absPath string) string {
+	p := strings.TrimSpace(absPath)
+	if p == "" {
+		return ""
+	}
+	if canon, err := canonicalOrParent(p); err == nil && canon != "" {
+		p = canon
+	} else {
+		p = filepath.Clean(normalizePlatformPath(p))
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+// MarkRead records that absPath has been read in this session.
+func (ft *FileTracker) MarkRead(absPath string) {
+	if ft == nil {
+		return
+	}
+	k := fileTrackerKey(absPath)
+	if k == "" {
+		return
+	}
+	ft.mu.Lock()
+	if ft.read == nil {
+		ft.read = make(map[string]bool)
+	}
+	ft.read[k] = true
+	ft.mu.Unlock()
+}
+
+// MarkWritten records that absPath was written or edited in this session.
+func (ft *FileTracker) MarkWritten(absPath string) {
+	if ft == nil {
+		return
+	}
+	k := fileTrackerKey(absPath)
+	if k == "" {
+		return
+	}
+	ft.mu.Lock()
+	if ft.written == nil {
+		ft.written = make(map[string]bool)
+	}
+	ft.written[k] = true
+	ft.mu.Unlock()
+}
+
+// WasRead reports whether absPath was read in this session.
+func (ft *FileTracker) WasRead(absPath string) bool {
+	if ft == nil {
+		return false
+	}
+	k := fileTrackerKey(absPath)
+	if k == "" {
+		return false
+	}
+	ft.mu.RLock()
+	ok := ft.read[k]
+	ft.mu.RUnlock()
+	return ok
+}
+
+// WasTouched reports whether absPath was read or written in this session.
+func (ft *FileTracker) WasTouched(absPath string) bool {
+	if ft == nil {
+		return false
+	}
+	k := fileTrackerKey(absPath)
+	if k == "" {
+		return false
+	}
+	ft.mu.RLock()
+	ok := ft.read[k] || ft.written[k]
+	ft.mu.RUnlock()
+	return ok
+}
+
+// canonicalTargetPath resolves p relative to cwd and returns a canonical clean
+// path suitable for ToolTargetPaths per-path concurrency serialization.
+func canonicalTargetPath(cwd, p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	abs := resolvePath(cwd, p)
+	if canon, err := canonicalOrParent(abs); err == nil && canon != "" {
+		return filepath.Clean(canon)
+	}
+	return filepath.Clean(abs)
 }
 
 // IsBrainPath reports whether abs lives under the per-session private

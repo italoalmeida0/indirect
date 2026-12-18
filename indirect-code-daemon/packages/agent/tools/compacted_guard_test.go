@@ -116,8 +116,8 @@ func TestEditToolCompactedFileAdvisoryNeverBlocksValidEditsAndEnrichesFailedMatc
 	if advisoryCalls != 0 {
 		t.Fatalf("CompactedFileAdvisory must not be called on valid edits, called %d times", advisoryCalls)
 	}
-	if got := envBody(t, resOK); got != "" {
-		t.Fatalf("valid edit body must stay empty, got %q", got)
+	if got := envBody(t, resOK); strings.Contains(got, "compacted block") || !strings.Contains(got, "v2-token-format-strict") {
+		t.Fatalf("valid edit body must include verification snippet without compacted advisory, got %q", got)
 	}
 
 	// 2. Failed target-match edit (stale old_text from before compaction): appends advisory + read/session_history hint.

@@ -365,7 +365,8 @@ func TestBashAndExecScriptDescriptionAliasForSummary(t *testing.T) {
 	}
 	t.Cleanup(ClearShellOverride)
 
-	// 1. Schemas still require "summary" and do NOT expose "description" as a schema key.
+	// 1. Schemas expose "summary" (optional on bash/exec_script with auto-derivation,
+	// required on bg_await) and do NOT expose "description" as a schema key.
 	for _, tool := range []interface {
 		Name() string
 		Schema() json.RawMessage
@@ -381,8 +382,14 @@ func TestBashAndExecScriptDescriptionAliasForSummary(t *testing.T) {
 		if err := json.Unmarshal(tool.Schema(), &shape); err != nil {
 			t.Fatalf("%s schema unmarshal: %v", tool.Name(), err)
 		}
-		if !slices.Contains(shape.Required, "summary") {
-			t.Fatalf("%s must keep summary in required, got %v", tool.Name(), shape.Required)
+		if _, hasSummary := shape.Properties["summary"]; !hasSummary {
+			t.Fatalf("%s must expose summary property", tool.Name())
+		}
+		if tool.Name() == "bg_await" && !slices.Contains(shape.Required, "summary") {
+			t.Fatalf("bg_await must keep summary in required, got %v", shape.Required)
+		}
+		if (tool.Name() == "bash" || tool.Name() == "exec_script") && slices.Contains(shape.Required, "summary") {
+			t.Fatalf("%s must keep summary optional (auto-derived when omitted), got required=%v", tool.Name(), shape.Required)
 		}
 		if _, hasDesc := shape.Properties["description"]; hasDesc {
 			t.Fatalf("%s schema should keep summary as primary key, not advertise description", tool.Name())
@@ -440,19 +447,24 @@ func TestBashAndExecScriptDescriptionAliasForSummary(t *testing.T) {
 		t.Fatalf("BashTool label = %q, want %q", capturedLabel, "Fallback on blank summary")
 	}
 
-	// 5. When BOTH `summary` and `description` are missing or whitespace-only, BashTool STILL errors.
+	// 5. When BOTH `summary` and `description` are missing or whitespace-only,
+	// BashTool auto-derives a concise non-empty summary from the command.
 	for _, raw := range []string{
 		`{"command":"echo hi"}`,
 		`{"command":"echo hi","summary":"   "}`,
 		`{"command":"echo hi","description":"   \n\t  "}`,
 		`{"command":"echo hi","summary":"","description":""}`,
 	} {
-		if _, err := bt.Execute(context.Background(), json.RawMessage(raw), nil); err == nil || !strings.Contains(err.Error(), "summary is required") {
-			t.Fatalf("BashTool %s: got err=%v, want 'summary is required'", raw, err)
+		capturedLabel = ""
+		if _, err := bt.Execute(context.Background(), json.RawMessage(raw), nil); err != nil {
+			t.Fatalf("BashTool %s: expected auto-derived summary, got err=%v", raw, err)
+		}
+		if capturedLabel == "" {
+			t.Fatalf("BashTool %s: expected non-empty auto-derived label", raw)
 		}
 	}
 
-	// 6. ExecScriptTool also accepts `description` fallback and still rejects when both are empty.
+	// 6. ExecScriptTool also accepts `description` fallback and auto-derives when omitted/blank.
 	jsCapturedLabel := ""
 	jsTool := &ExecScriptTool{
 		CWD:    ws,
@@ -475,8 +487,12 @@ func TestBashAndExecScriptDescriptionAliasForSummary(t *testing.T) {
 	if jsCapturedLabel != "QuickJS alias check" {
 		t.Fatalf("ExecScriptTool label = %q, want %q", jsCapturedLabel, "QuickJS alias check")
 	}
-	if _, err := jsTool.Execute(context.Background(), json.RawMessage(`{"code":"console.log(1)","description":"   "}`), nil); err == nil || !strings.Contains(err.Error(), "summary is required") {
-		t.Fatalf("ExecScriptTool blank description: got err=%v, want 'summary is required'", err)
+	jsCapturedLabel = ""
+	if _, err := jsTool.Execute(context.Background(), json.RawMessage(`{"code":"console.log(1)","description":"   "}`), nil); err != nil {
+		t.Fatalf("ExecScriptTool blank description: expected auto-derived summary, got err=%v", err)
+	}
+	if jsCapturedLabel == "" {
+		t.Fatal("ExecScriptTool blank description: expected non-empty auto-derived label")
 	}
 
 	// 7. BgAwaitTool also accepts `description` fallback and still rejects when all aliases are empty.

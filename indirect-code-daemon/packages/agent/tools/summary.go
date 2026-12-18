@@ -40,6 +40,8 @@ func (*SummaryTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"for_user":{"type":"string","description":"Progress update written for the user; rendered as a visible text bubble. Minimum 100 characters, around 500."},"for_me":{"type":"string","description":"Private note for your own future reference: what you are doing, next steps, what you already verified. Never shown to the user and never acted on; it only stays in your transcript."}},"required":["for_user","for_me"]}`)
 }
 
+func (*SummaryTool) ToolConcurrencyClass(json.RawMessage) string { return "exclusive" }
+
 func (t *SummaryTool) Execute(ctx context.Context, raw json.RawMessage, _ func(string)) (core.ToolResult, error) {
 	var args SummaryArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
