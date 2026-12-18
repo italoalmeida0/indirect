@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/skills"
 )
 
@@ -411,5 +412,112 @@ func TestBuiltinSkillsFollowDiskParser(t *testing.T) {
 		if _, err := skills.UsableValue(sk, ""); err != nil {
 			t.Fatalf("builtin %q: %v", name, err)
 		}
+	}
+}
+
+// Verifies Pillar 4 execution-discipline, exec_script PTC guidance, staged
+// swarm spawning, anti-polling, and non-paralyzing plan/completion contracts.
+func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
+	list, errs := builtinSkills()
+	if len(errs) > 0 {
+		t.Fatalf("builtin parse errors: %v", errs)
+	}
+
+	// agentic_base stays at 19 permissions (no separate run_code tool) and
+	// every agentic skill inherits exec_script: ask.
+	if _, hasRunCode := list["agentic_base"].Permissions["run_code"]; hasRunCode {
+		t.Fatalf("agentic_base must not grant a separate run_code tool: %+v", list["agentic_base"].Permissions)
+	}
+	for _, name := range []string{"agentic_base", "build", "plan", "learning", "swarm", "swarm_worker"} {
+		if got := list[name].Permissions["exec_script"].Policy; got != skills.PolicyAsk {
+			t.Fatalf("%s must inherit exec_script: ask, got %q", name, got)
+		}
+	}
+
+	// Execution discipline in agentic_base (inherited by build, plan, learning).
+	agenticBody := list["agentic_base"].Body
+	for _, needle := range []string{
+		"PARALLEL BATCHING",
+		"exec_script",
+		"readonly: true",
+		"tools.read",
+		"symbols: true",
+		"verification snippet",
+	} {
+		if !strings.Contains(agenticBody, needle) {
+			t.Fatalf("agentic_base.js missing execution discipline guidance %q", needle)
+		}
+	}
+	if strings.Contains(agenticBody, "run_code") {
+		t.Fatal("agentic_base.js must reference exec_script PTC, not a separate run_code tool")
+	}
+
+	// Build reinforces direct entry, exec_script PTC, and scoped verification.
+	buildBody := list["build"].Body
+	for _, needle := range []string{"parallel", "exec_script", "readonly: true", "targeted tests"} {
+		if !strings.Contains(buildBody, needle) {
+			t.Fatalf("build.js missing guidance %q", needle)
+		}
+	}
+
+	// Plan removes paralysis phrasing and guides concise, decision-complete plans.
+	planBody := list["plan"].Body
+	for _, forbidden := range []string{"nothing is left to inspect", "nothing left to inspect"} {
+		if strings.Contains(planBody, forbidden) {
+			t.Fatalf("plan.js must not contain paralysis wording %q", forbidden)
+		}
+	}
+	for _, needle := range []string{"decision-complete", "readonly: true", "tools.read", "unrequested enterprise boilerplate"} {
+		if !strings.Contains(planBody, needle) {
+			t.Fatalf("plan.js missing guidance %q", needle)
+		}
+	}
+
+	// Swarm coordinator enforces staged waves, faithful scope calibration, and high-impact verification.
+	swarmBody := list["swarm"].Body
+	for _, needle := range []string{
+		"STAGED / PHASED SPAWNING",
+		"Wave 1",
+		"Wave 2",
+		"Wave 3",
+		"FAITHFUL SCOPE CALIBRATION",
+		"real functional, visual, API, security, and architectural defects",
+		"exec_script",
+		"readonly: true",
+	} {
+		if !strings.Contains(swarmBody, needle) {
+			t.Fatalf("swarm.js missing required staged-swarm rule %q", needle)
+		}
+	}
+
+	// Swarm workers enforce parallel batching, native tools, anti-polling, and no duplicate scouting.
+	workerBody := list["swarm_worker"].Body
+	for _, needle := range []string{
+		"Parallel Batching",
+		"readonly: true",
+		"tools.read",
+		"symbols: true",
+		"Never Duplicate Upstream Scouting",
+		"NEVER Poll",
+		"sleep",
+		"swarm_wait",
+	} {
+		if !strings.Contains(workerBody, needle) {
+			t.Fatalf("swarm_worker.js missing required worker discipline rule %q", needle)
+		}
+	}
+
+	// Completion tool removes paralysis phrasing while keeping crisp mode contracts.
+	planDesc := (&tools.FinishEntireRequestTool{Mode: "plan"}).Description()
+	if strings.Contains(planDesc, "nothing left to inspect") || !strings.Contains(planDesc, "decision-complete") {
+		t.Fatalf("plan finish_entire_request description unexpected: %q", planDesc)
+	}
+	learnDesc := (&tools.FinishEntireRequestTool{Mode: "learning"}).Description()
+	if strings.Contains(learnDesc, "nothing left to run") || !strings.Contains(learnDesc, "guiding question") {
+		t.Fatalf("learning finish_entire_request description unexpected: %q", learnDesc)
+	}
+	buildDesc := (&tools.FinishEntireRequestTool{Mode: "build"}).Description()
+	if !strings.Contains(buildDesc, "all requested changes implemented") || !strings.Contains(buildDesc, "final_message_to_user") {
+		t.Fatalf("build finish_entire_request description unexpected: %q", buildDesc)
 	}
 }
