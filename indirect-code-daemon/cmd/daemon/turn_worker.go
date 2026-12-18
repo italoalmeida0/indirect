@@ -18,6 +18,7 @@ import (
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/filetrack"
 	"indirect/indirect-code-daemon/packages/provider"
+	"indirect/indirect-code-daemon/packages/rules"
 	"indirect/indirect-code-daemon/packages/skills"
 )
 
@@ -89,8 +90,13 @@ type workerSnapshot struct {
 	agentProfile    string
 	addedBy         string
 	swarmLeaseEpoch int64
-	depth           int
-	forceReadOnly   bool
+	depth             int
+	forceReadOnly     bool
+	skillEpoch        SkillEpochState
+	seenNestedAgents  []string
+	seenPathRules     []string
+	knownReadFiles    []string
+	knownWrittenFiles []string
 }
 
 // workerEnv are the actor services the worker may call. All are
@@ -148,8 +154,13 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		agentProfile:    act.rec.AgentProfile,
 		addedBy:         act.rec.AddedBy,
 		swarmLeaseEpoch: parseSwarmLeaseEpoch(meta),
-		depth:           act.rec.Depth,
-		forceReadOnly:   isReadOnlySubagent(act.rec),
+		depth:             act.rec.Depth,
+		forceReadOnly:     isReadOnlySubagent(act.rec),
+		skillEpoch:        act.skillEpoch.Clone(),
+		seenNestedAgents:  append([]string(nil), act.seenNestedAgents...),
+		seenPathRules:     append([]string(nil), act.seenPathRules...),
+		knownReadFiles:    append([]string(nil), act.knownReadFiles...),
+		knownWrittenFiles: append([]string(nil), act.knownWrittenFiles...),
 	}
 	rootDir := ""
 	if act.store != nil {
@@ -221,9 +232,26 @@ func determineFinishMode(snap workerSnapshot) string {
 // runTurnWorker executes the agent loop. Terminal: exactly one
 // workerFinishedMsg to env.inbox.
 func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
+	var w *turnBridge
 	finished := func(cancelled bool, errStr, errKind string) {
+		msg := workerFinishedMsg{gen: snap.gen, cancelled: cancelled, err: errStr, errKind: errKind}
+		if w != nil {
+			w.skillMu.Lock()
+			ep := w.skillEpoch.Clone()
+			w.skillMu.Unlock()
+			msg.skillEpoch = &ep
+			if w.nestedAgents != nil {
+				msg.seenNestedAgents = w.nestedAgents.SeenKeys()
+			}
+			if w.pathRuleMatcher != nil {
+				msg.seenPathRules = w.pathRuleMatcher.SeenKeys()
+			}
+			if w.fileTracker != nil {
+				msg.knownReadFiles, msg.knownWrittenFiles = w.fileTracker.Snapshot()
+			}
+		}
 		select {
-		case env.inbox <- Envelope{Payload: workerFinishedMsg{gen: snap.gen, cancelled: cancelled, err: errStr, errKind: errKind}, Epoch: snap.epoch}:
+		case env.inbox <- Envelope{Payload: msg, Epoch: snap.epoch}:
 		case <-env.done:
 		}
 	}
@@ -232,7 +260,7 @@ func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
 		finished(false, "no config", "error")
 		return
 	}
-	w := &turnBridge{env: env, snap: snap, cfg: *cfg, ctx: ctx, lastFoldSig: foldSigOf(snap.compaction)}
+	w = &turnBridge{env: env, snap: snap, cfg: *cfg, ctx: ctx, lastFoldSig: foldSigOf(snap.compaction)}
 	if err := w.run(); err != nil {
 		if ctx.Err() != nil {
 			finished(true, "", "")
@@ -268,8 +296,10 @@ type turnBridge struct {
 	// skillEff is the resolved skill policy for this turn (base mode,
 	// approval mode, tool permissions, ordered skill bodies). skillUses
 	// records use_skill calls to fold/activate at turn end.
-	skillEff  skills.Effective
-	skillUses []skillUseRecord
+	skillMu    sync.Mutex
+	skillEff   skills.Effective
+	skillEpoch SkillEpochState
+	skillUses  []skillUseRecord
 	// skillsSent names the skills whose body a use_skill result of THIS
 	// worker already returned (the actor's InContext echo only arrives at
 	// the next refresh, so two calls in one response would otherwise both
@@ -298,7 +328,11 @@ type turnBridge struct {
 	swarmScratchDir  string
 	mcpCacheDir      string
 	pdfCacheDir      string
-	mcpPromptSection string
+	mcpPromptSection  string
+	fileTracker       *tools.FileTracker
+	nestedAgents      *tools.NestedAgentsTracker
+	pathRuleMatcher   *rules.PathRuleMatcher
+	execScriptTool    *tools.ExecScriptTool
 	exploreTool       *tools.ExploreTool
 	inspectImagesTool *tools.InspectImagesTool
 	agent           *core.Agent
@@ -434,17 +468,84 @@ func (w *turnBridge) run() error {
 		pdfIngestFn = w.ingestPDF
 		pdfRenderFn = w.env.pdfIngest.RenderPage
 	}
+	w.skillEpoch = w.snap.skillEpoch.Clone()
+	ft := tools.NewFileTracker()
+	seedFileTrackerFromSession(ft, w.sessionCWD, w.snap)
+	w.fileTracker = ft
+	var nestedAgents *tools.NestedAgentsTracker
+	if w.sessionCWD != "" && canonicalSessionMode(w.snap.options.Mode) == "agentic" {
+		nestedAgents = tools.NewNestedAgentsTracker(w.sessionCWD)
+		nestedAgents.MarkSeenKeys(w.snap.seenNestedAgents)
+		w.nestedAgents = nestedAgents
+	}
+	w.pathRuleMatcher = rules.NewPathRuleMatcher(nil)
+	w.pathRuleMatcher.MarkSeenKeys(w.snap.seenPathRules)
+
+	readTool := &tools.ReadTool{
+		CWD:              w.sessionCWD,
+		Sandbox:          sb,
+		Changes:          w.tfc.tracker,
+		BrainDir:         brainDir,
+		FileTracker:      ft,
+		NestedAgents:     nestedAgents,
+		PathRulesContext: w.matchPathRulesForAbsPath,
+		PDFIngest:        pdfIngestFn,
+		PDFRenderPage:    pdfRenderFn,
+		Convert:          w.requestConvert,
+	}
+	writeTool := &tools.WriteTool{
+		CWD:                   w.sessionCWD,
+		Sandbox:               sb,
+		Changes:               w.tfc.tracker,
+		BrainDir:              brainDir,
+		FileTracker:           ft,
+		CompactedFileAdvisory: w.compactedFileAdvisory,
+	}
+	editTool := &tools.EditTool{
+		CWD:                   w.sessionCWD,
+		Sandbox:               sb,
+		Changes:               w.tfc.tracker,
+		BrainDir:              brainDir,
+		FileTracker:           ft,
+		CompactedFileAdvisory: w.compactedFileAdvisory,
+		PathRulesContext:      w.matchPathRulesForAbsPath,
+	}
+	globTool := &tools.GlobTool{CWD: w.sessionCWD, Sandbox: sb}
+	searchTool := &tools.SearchTool{CWD: w.sessionCWD, Sandbox: sb}
+	inspectTool := &tools.InspectTool{CWD: w.sessionCWD, Sandbox: sb}
+	sessionHistoryTool := &tools.SessionHistoryTool{Source: w.sessionHistorySnapshot}
+	execScriptTool := &tools.ExecScriptTool{
+		CWD:          w.sessionCWD,
+		Sandbox:      sb,
+		Slow:         w.slowHook(),
+		LogDir:       brainDir,
+		BrainDir:     brainDir,
+		Starter:      runnerStart,
+		FileTracker:  ft,
+		ReadOnlyMode: w.isExecScriptReadOnly(),
+		PTC: &tools.PTCOptions{
+			Read:            readTool,
+			Search:          searchTool,
+			Glob:            globTool,
+			Inspect:         inspectTool,
+			SessionHistory:  sessionHistoryTool,
+			CheckReadPolicy: w.checkPTCReadPolicy,
+			OnToolCalled:    w.onPTCToolCalled,
+			BrainDir:        brainDir,
+		},
+	}
+	w.execScriptTool = execScriptTool
 	baseTools := []core.Tool{
-		&tools.ReadTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, PDFIngest: pdfIngestFn, PDFRenderPage: pdfRenderFn, Convert: w.requestConvert},
-		&tools.WriteTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, CompactedFileAdvisory: w.compactedFileAdvisory},
-		&tools.EditTool{CWD: w.sessionCWD, Sandbox: sb, Changes: w.tfc.tracker, BrainDir: brainDir, CompactedFileAdvisory: w.compactedFileAdvisory},
+		readTool,
+		writeTool,
+		editTool,
 		&tools.BashTool{CWD: w.sessionCWD, Sandbox: sb, Slow: w.slowHook(), LogDir: brainDir, BrainDir: brainDir, Starter: runnerStart},
-		&tools.GlobTool{CWD: w.sessionCWD, Sandbox: sb},
-		&tools.SearchTool{CWD: w.sessionCWD, Sandbox: sb},
-		&tools.InspectTool{CWD: w.sessionCWD, Sandbox: sb},
+		globTool,
+		searchTool,
+		inspectTool,
 		&tools.SearchWebTool{CWD: w.sessionCWD, Sandbox: sb},
 		&tools.FetchURLTool{CWD: w.sessionCWD, Sandbox: sb, BrainDir: fetchBrainDir},
-		&tools.ExecScriptTool{CWD: w.sessionCWD, Sandbox: sb, Slow: w.slowHook(), LogDir: brainDir, BrainDir: brainDir, Starter: runnerStart},
+		execScriptTool,
 	}
 	bgCancelTool := &tools.BgCancelTool{Host: w, SessionID: w.env.actorID}
 	bgCheckTool := &tools.BgCheckTool{Host: w, SessionID: w.env.actorID}
@@ -465,7 +566,6 @@ func (w *turnBridge) run() error {
 		OnSend:    w.onMessageUser,
 	}
 	useSkillTool := &tools.UseSkillTool{Host: w}
-	sessionHistoryTool := &tools.SessionHistoryTool{Source: w.sessionHistorySnapshot}
 	rootCacheKey := effectiveRootSessionID(w.snap, w.env.actorID)
 	exploreTool := &tools.ExploreTool{
 		Client:               w.newSubagentClient(w.modelInfo),
@@ -529,8 +629,10 @@ func (w *turnBridge) run() error {
 
 	initTools := w.effectiveRegistry()
 
-	initSystem := w.buildSystemPrompt(cfg, w.snap.options, brainDir, w.swarmScratchDir)
-	w.agent = core.NewAgent(w.client, w.modelToUse, initSystem, initTools)
+	initParts, _, initRules := w.buildSystemPromptPartsWithRules(cfg, w.snap.options, brainDir, w.swarmScratchDir)
+	w.pathRuleMatcher.UpdateRules(initRules.PathRules)
+	w.agent = core.NewAgent(w.client, w.modelToUse, initParts.Static, initTools)
+	w.agent.SystemDynamic = initParts.Dynamic
 	defer w.agent.CancelSpeculativeFold()
 	w.agent.SessionID = w.env.actorID
 	w.agent.CacheKey = rootCacheKey
@@ -570,14 +672,14 @@ func (w *turnBridge) run() error {
 	w.agent.SeedCost(w.snap.usage)
 	w.agent.SeedCompactionState(w.snap.compaction)
 	w.agent.BeforeToolExecute = w.approveTool
-	// Ephemeral <skill> prefix: prepended to the marked current-turn user
-	// message inside the REQUEST-ONLY list. The persisted transcript never
-	// carries it (built on the fly, not stored in session history). It is
-	// rebuilt on EVERY request from the current skill policy: a skill
-	// loaded via use_skill mid-turn is excluded (its body already rode the
-	// tool_result), and a user activation mid-turn joins the next request.
+	// Ephemeral <skill> prefix: anchored once per compaction epoch via
+	// SkillEpochState on Turn 1 / post-compaction so earlier turns stay
+	// byte-identical for KV caching and mid-epoch skill changes emit only
+	// append-only <skill-update> deltas. Never persisted into session history.
 	w.agent.RequestMessages = func(msgs []provider.Message) []provider.Message {
-		return injectSkillsPrefix(msgs, buildSkillPrefix(w.skillEff))
+		w.skillMu.Lock()
+		defer w.skillMu.Unlock()
+		return InjectSkillsEpoch(&w.skillEpoch, msgs, w.skillEff)
 	}
 	w.agent.SummaryNudgeExtra = w.stateSectionsText
 	w.agent.OnMessageAppended = w.onMessageAppended
@@ -947,8 +1049,14 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		brainDir = w.env.brainDir(w.env.actorID)
 	}
 	effReg := w.effectiveRegistry()
-	system := w.buildSystemPrompt(cfg, rf.options, brainDir, w.swarmScratchDir)
-	w.agent.SetSystem(system)
+	if w.execScriptTool != nil {
+		w.execScriptTool.ReadOnlyMode = w.isExecScriptReadOnly()
+	}
+	parts, _, ruleRes := w.buildSystemPromptPartsWithRules(cfg, rf.options, brainDir, w.swarmScratchDir)
+	if w.pathRuleMatcher != nil {
+		w.pathRuleMatcher.UpdateRules(ruleRes.PathRules)
+	}
+	w.agent.SetSystemParts(parts.Static, parts.Dynamic)
 	w.agent.SetTools(effReg)
 	if isChildSessionKind(w.snap.sessionKind) {
 		w.agent.CompletionTool = ""
@@ -1053,9 +1161,14 @@ func (w *turnBridge) syncSwarmScratchDir() string {
 }
 
 func (w *turnBridge) buildSystemPrompt(cfg DaemonConfig, opts SessionOptions, brainDir, swarmScratchDir string) string {
-	base := systemPromptWithCustomizationsAndScratch(cfg, w.sessionCWD, opts, brainDir, swarmScratchDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
+	parts, _, _ := w.buildSystemPromptPartsWithRules(cfg, opts, brainDir, swarmScratchDir)
+	return parts.Combined()
+}
+
+func (w *turnBridge) buildSystemPromptPartsWithRules(cfg DaemonConfig, opts SessionOptions, brainDir, swarmScratchDir string) (SystemPromptParts, SystemDynamicSnapshot, rules.Result) {
+	parts, snap, ruleRes := BuildSystemPromptPartsWithRules(cfg, w.sessionCWD, opts, brainDir, swarmScratchDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
 	if w.snap.sessionKind != SessionKindSwarmWorker {
-		return base
+		return parts, snap, ruleRes
 	}
 	memberName := w.snap.agentName
 	owner := w.snap.addedBy
@@ -1083,7 +1196,12 @@ func (w *turnBridge) buildSystemPrompt(cfg DaemonConfig, opts SessionOptions, br
 		fmt.Fprintf(&hdr, " Swarm: %q.", title)
 	}
 	fmt.Fprintf(&hdr, " Your owner is @%s.\n", owner)
-	return base + hdr.String()
+	hdrText := hdr.String()
+	parts.Dynamic += hdrText
+	snap.Sections = append(snap.Sections, SystemDynamicSection{Key: "swarm_worker_identity", Content: hdrText})
+	snap.Fingerprint = fingerprintDynamicSections(snap.Sections)
+	parts.DynamicFingerprint = snap.Fingerprint
+	return parts, snap, ruleRes
 }
 
 func (w *turnBridge) effectivePermissionRules() []tools.PermissionRule {
@@ -1198,12 +1316,20 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 		scrubbedRaw := scrubDebugJSONBase64(reqBody, defaultDebugBase64Threshold)
 		scrubbedMsgs := scrubDebugMessages(req.Messages, defaultDebugBase64Threshold)
 		ts := time.Now().UnixMilli()
+		debugSystem := req.System
+		if req.SystemDynamic != "" {
+			if debugSystem != "" {
+				debugSystem = debugSystem + "\n" + req.SystemDynamic
+			} else {
+				debugSystem = req.SystemDynamic
+			}
+		}
 		debugReq := recordSessionDebugPayload(w.env.actorID, SessionDebugPayload{
 			TurnIndex:  w.snap.turnIndex,
 			Step:       w.currentStep,
 			Endpoint:   endpoint,
 			Model:      req.Model,
-			System:     req.System,
+			System:     debugSystem,
 			Reasoning:  req.Reasoning,
 			MaxTokens:  req.MaxTokens,
 			SessionID:  w.env.actorID,
@@ -1482,6 +1608,168 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 	}
 }
 
+func isPlanModeSnapshot(snap workerSnapshot) bool {
+	type modeSkill struct {
+		name     string
+		priority int
+	}
+	var activeModes []modeSkill
+	for name, s := range snap.skills {
+		if s.Active && (name == "plan" || name == "learning" || name == "build" || name == "swarm") {
+			activeModes = append(activeModes, modeSkill{name: name, priority: s.Priority})
+		}
+	}
+	if len(activeModes) > 0 {
+		sort.Slice(activeModes, func(i, j int) bool {
+			if activeModes[i].priority != activeModes[j].priority {
+				return activeModes[i].priority < activeModes[j].priority
+			}
+			return activeModes[i].name < activeModes[j].name
+		})
+		return activeModes[0].name == "plan"
+	}
+	return strings.EqualFold(strings.TrimSpace(snap.options.Mode), "plan") ||
+		strings.EqualFold(strings.TrimSpace(snap.lastMode), "plan")
+}
+
+func (w *turnBridge) isExecScriptReadOnly() bool {
+	return w.snap.forceReadOnly || isPlanModeSnapshot(w.snap)
+}
+
+func resolveSessionPathForTracker(cwd, p string) string {
+	p = tools.NormalizePlatformPath(strings.TrimSpace(p))
+	if p == "" {
+		return ""
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	if cwd == "" {
+		return filepath.Clean(p)
+	}
+	return filepath.Clean(filepath.Join(cwd, p))
+}
+
+func seedFileTrackerFromSession(ft *tools.FileTracker, cwd string, snap workerSnapshot) {
+	if ft == nil {
+		return
+	}
+	ft.Seed(snap.knownReadFiles, snap.knownWrittenFiles)
+	errCalls := make(map[string]bool)
+	for _, m := range snap.messages {
+		for _, c := range m.Content {
+			if tr, ok := c.(provider.ToolResultBlock); ok && tr.IsError && tr.CallID != "" {
+				errCalls[tr.CallID] = true
+			}
+		}
+	}
+	for _, m := range snap.messages {
+		for _, c := range m.Content {
+			tc, ok := c.(provider.ToolCallBlock)
+			if !ok || tc.Server || (tc.ID != "" && errCalls[tc.ID]) {
+				continue
+			}
+			if tc.Name != "read" && tc.Name != "write" && tc.Name != "edit" && tc.Name != "patch" {
+				continue
+			}
+			var a struct {
+				Path string `json:"path"`
+			}
+			if err := json.Unmarshal(tc.Arguments, &a); err != nil || strings.TrimSpace(a.Path) == "" {
+				continue
+			}
+			abs := resolveSessionPathForTracker(cwd, a.Path)
+			if abs == "" {
+				continue
+			}
+			if tc.Name == "read" {
+				ft.MarkRead(abs)
+			} else {
+				ft.MarkWritten(abs)
+			}
+		}
+	}
+	if snap.compaction != nil {
+		for _, p := range snap.compaction.ReadFiles {
+			if abs := resolveSessionPathForTracker(cwd, p); abs != "" {
+				ft.MarkRead(abs)
+			}
+		}
+		for _, p := range snap.compaction.ModifiedFiles {
+			if abs := resolveSessionPathForTracker(cwd, p); abs != "" {
+				ft.MarkWritten(abs)
+			}
+		}
+		for _, b := range snap.compaction.ActiveBlocks() {
+			for _, p := range b.ReadFiles {
+				if abs := resolveSessionPathForTracker(cwd, p); abs != "" {
+					ft.MarkRead(abs)
+				}
+			}
+			for _, p := range b.ModifiedFiles {
+				if abs := resolveSessionPathForTracker(cwd, p); abs != "" {
+					ft.MarkWritten(abs)
+				}
+			}
+		}
+	}
+	for _, tf := range snap.incoming {
+		if abs := resolveSessionPathForTracker(cwd, tf.Path); abs != "" {
+			ft.MarkRead(abs)
+		}
+	}
+}
+
+func (w *turnBridge) matchPathRulesForAbsPath(absPath string) string {
+	if w == nil || w.pathRuleMatcher == nil || strings.TrimSpace(w.sessionCWD) == "" || strings.TrimSpace(absPath) == "" {
+		return ""
+	}
+	if canonicalSessionMode(w.snap.options.Mode) != "agentic" {
+		return ""
+	}
+	wsRoot := filepath.Clean(w.sessionCWD)
+	if canon, err := filepath.EvalSymlinks(wsRoot); err == nil && canon != "" {
+		wsRoot = filepath.Clean(canon)
+	}
+	target := filepath.Clean(absPath)
+	if canon, err := filepath.EvalSymlinks(target); err == nil && canon != "" {
+		target = filepath.Clean(canon)
+	}
+	rel, err := filepath.Rel(wsRoot, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	matched := w.pathRuleMatcher.MatchNewPathRules(filepath.ToSlash(rel))
+	if len(matched) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(matched))
+	for _, r := range matched {
+		if formatted := strings.TrimSpace(rules.FormatPathRule(r)); formatted != "" {
+			parts = append(parts, formatted)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (w *turnBridge) checkPTCReadPolicy(ctx context.Context, toolName string, args json.RawMessage) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	ok, reason := w.checkExploreSubTool(toolName, args)
+	if !ok {
+		if reason == "" {
+			reason = fmt.Sprintf("tool %q is not permitted in read-only script sandbox", toolName)
+		}
+		return fmt.Errorf("%s", reason)
+	}
+	return nil
+}
+
+func (w *turnBridge) onPTCToolCalled(_ context.Context, _ string, _ json.RawMessage, _ core.ToolResult, _ error) {
+	w.heartbeat()
+}
+
 // checkExploreSubTool enforces the parent session's active skill policy
 // (tool/argument denials) and permission policy/access mode on every sub-tool
 // call executed by ExploreTool. Designed to wire directly into
@@ -1494,14 +1782,17 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 	if err != nil {
 		return false, fmt.Sprintf("explore sub-tool %q arguments rejected: %v", tool, err)
 	}
+	w.skillMu.Lock()
+	eff := w.skillEff
+	w.skillMu.Unlock()
 	policyTool := skillPolicyTool(tool)
-	if w.skillEff.ToolDecision(policyTool) == skills.PolicyDeny {
+	if eff.ToolDecision(policyTool) == skills.PolicyDeny {
 		return false, fmt.Sprintf("tool %q is denied by the active skill policy", tool)
 	}
-	if reason := skillsArgRestriction(w.skillEff, tool, canonArgs); reason != "" {
+	if reason := skillsArgRestriction(eff, tool, canonArgs); reason != "" {
 		return false, reason
 	}
-	sp := skillsApproval(w.skillEff, tool, canonArgs)
+	sp := skillsApproval(eff, tool, canonArgs)
 	if sp == skills.PolicyDeny {
 		return false, fmt.Sprintf("tool %q is denied by the active skill policy", tool)
 	}
@@ -1521,7 +1812,7 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 
 	effAccess := effectiveSessionAccess(w.snap.options.Access, w.snap.jailed)
 	evalAccess := effAccess
-	if sp == skills.PolicyYolo && !w.skillEff.AskAutoApprove && evalAccess == "ask" {
+	if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
 		evalAccess = "auto"
 	}
 	var extraRO []string

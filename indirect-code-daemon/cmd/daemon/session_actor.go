@@ -145,6 +145,15 @@ type sessionActor struct {
 	// only sees committed balloons (empty) and the live balloon vanishes.
 	liveIncoming []filetrack.TrackedFile
 
+	// Session-scoped in-memory prompt/context caches preserved across turns
+	// strictly by value copy (snapshotTurn -> workerFinishedMsg) so actor and
+	// worker never share locks.
+	skillEpoch        SkillEpochState
+	seenNestedAgents  []string
+	seenPathRules     []string
+	knownReadFiles    []string
+	knownWrittenFiles []string
+
 	// approvalWaiters correlates workerApprovalReqMsg ids to worker channels.
 	approvalWaiters map[string]chan approvalOutcome
 	questionWaiters map[string]chan questionOutcome
@@ -1452,10 +1461,15 @@ type workerLiveMsg struct {
 
 // workerFinishedMsg is sent by the worker when it exits.
 type workerFinishedMsg struct {
-	gen       int
-	cancelled bool
-	err       string
-	errKind   string
+	gen               int
+	cancelled         bool
+	err               string
+	errKind           string
+	skillEpoch        *SkillEpochState
+	seenNestedAgents  []string
+	seenPathRules     []string
+	knownReadFiles    []string
+	knownWrittenFiles []string
 }
 
 func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
@@ -1464,6 +1478,21 @@ func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
 	}
 	if a.state == stateOrphaned {
 		return // quarantined: the stuck worker's late exit changes nothing
+	}
+	if m.skillEpoch != nil {
+		a.skillEpoch = m.skillEpoch.Clone()
+	}
+	if len(m.seenNestedAgents) > 0 {
+		a.seenNestedAgents = append([]string(nil), m.seenNestedAgents...)
+	}
+	if len(m.seenPathRules) > 0 {
+		a.seenPathRules = append([]string(nil), m.seenPathRules...)
+	}
+	if len(m.knownReadFiles) > 0 {
+		a.knownReadFiles = append([]string(nil), m.knownReadFiles...)
+	}
+	if len(m.knownWrittenFiles) > 0 {
+		a.knownWrittenFiles = append([]string(nil), m.knownWrittenFiles...)
 	}
 	a.cancelRounds = 0
 	a.lastTurnErr = m.err

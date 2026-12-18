@@ -1806,13 +1806,73 @@ func ownsToolCall(msgs []provider.Message, idx int) bool {
 	return hasResult
 }
 
+// hasSignedThinking reports whether m is an assistant message carrying an
+// Anthropic signed thinking or encrypted redacted_thinking block whose chain
+// must stay atomic across tool-use iterations.
+func hasSignedThinking(m provider.Message) bool {
+	if m.Role != provider.RoleAssistant {
+		return false
+	}
+	for _, c := range m.Content {
+		if rb, ok := c.(provider.ReasoningBlock); ok && (rb.Signature != "" || rb.Encrypted != "") {
+			return true
+		}
+	}
+	return false
+}
+
+// signedThinkingToolLoopRange checks ToolLoopAtomicity: when cut falls inside
+// a non-user-boundary assistant/tool sequence that carries signed thinking
+// blocks (ReasoningBlock.Signature != "" or Encrypted != "") alongside tool
+// calls/results, it returns the enclosing atomic span [loopStart, loopEnd) so
+// compaction never slices through an active signed-thinking tool loop.
+func signedThinkingToolLoopRange(msgs []provider.Message, cut int) (loopStart, loopEnd int, inside bool) {
+	if cut <= 0 || cut >= len(msgs) || msgs[cut].Role == provider.RoleUser {
+		return 0, 0, false
+	}
+	segStart := cut
+	for segStart > 0 && msgs[segStart-1].Role != provider.RoleUser {
+		segStart--
+	}
+	segEnd := cut
+	for segEnd < len(msgs) && msgs[segEnd].Role != provider.RoleUser {
+		segEnd++
+	}
+	hasSigned := false
+	hasTool := false
+	for i := segStart; i < segEnd; i++ {
+		if hasSignedThinking(msgs[i]) {
+			hasSigned = true
+		}
+		if isToolCallTail(msgs[i]) || isToolResultHead(msgs[i]) {
+			hasTool = true
+		}
+	}
+	if !hasSigned || !hasTool {
+		return 0, 0, false
+	}
+	loopStart = segStart
+	if segStart > 0 && isUserBoundary(msgs[segStart-1]) {
+		loopStart = segStart - 1
+	}
+	loopEnd = segEnd
+	if cut > loopStart && cut < loopEnd {
+		return loopStart, loopEnd, true
+	}
+	return 0, 0, false
+}
+
 // isPairSafeCut reports whether splitting msgs into msgs[:cut] and msgs[cut:]
 // leaves no ToolResultBlock in msgs[cut:] whose owning ToolCallBlock lies in
-// msgs[:cut], and never cuts inside a contiguous isToolCallTail ->
-// isToolResultHead... group.
+// msgs[:cut], never cuts inside a contiguous isToolCallTail ->
+// isToolResultHead... group, and preserves ToolLoopAtomicity for signed
+// thinking tool loops.
 func isPairSafeCut(msgs []provider.Message, cut int) bool {
 	if cut <= 0 || cut >= len(msgs) {
 		return true
+	}
+	if _, _, inside := signedThinkingToolLoopRange(msgs, cut); inside {
+		return false
 	}
 	if isToolResultHead(msgs[cut]) && !ownsToolCall(msgs, cut) {
 		j := cut - 1
@@ -1854,7 +1914,10 @@ func walkBackPairSafe(msgs []provider.Message, cut int) int {
 	}
 	for cut > 0 {
 		next := cut
-		if cut < len(msgs) && isToolResultHead(msgs[cut]) && !ownsToolCall(msgs, cut) {
+		if loopStart, _, inside := signedThinkingToolLoopRange(msgs, cut); inside && loopStart < next {
+			next = loopStart
+		}
+		if next == cut && cut < len(msgs) && isToolResultHead(msgs[cut]) && !ownsToolCall(msgs, cut) {
 			j := cut - 1
 			for j >= 0 && isToolResultHead(msgs[j]) && !ownsToolCall(msgs, j) {
 				j--
@@ -1904,7 +1967,10 @@ func walkForwardPairSafe(msgs []provider.Message, cut int) int {
 	}
 	for cut < len(msgs) {
 		next := cut
-		if isToolResultHead(msgs[cut]) && !ownsToolCall(msgs, cut) {
+		if _, loopEnd, inside := signedThinkingToolLoopRange(msgs, cut); inside && loopEnd > next {
+			next = loopEnd
+		}
+		if next == cut && isToolResultHead(msgs[cut]) && !ownsToolCall(msgs, cut) {
 			j := cut - 1
 			for j >= 0 && isToolResultHead(msgs[j]) && !ownsToolCall(msgs, j) {
 				j--

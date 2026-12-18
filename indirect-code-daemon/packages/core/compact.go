@@ -258,7 +258,7 @@ func (a *Agent) compactWithOptions(ctx context.Context, opts compactOptions, sin
 	baseMsgIdx := a.baseMsgIdx
 	prevState := a.compactionStateLocked()
 	configuredWindow := a.contextWindow
-	system := a.System
+	system := combineSystemPrompt(a.System, a.SystemDynamic)
 	toolSpecs := a.Tools.Specs()
 	a.mu.Unlock()
 	window := a.EffectiveContextWindow(configuredWindow)
@@ -1123,12 +1123,14 @@ func previewMessageAnchor(chunk []provider.Message, fromStart bool) string {
 type warmForkPrefix struct {
 	model            string
 	system           string
+	systemDynamic    string
 	tools            []provider.Tool
 	baseMsgs         []provider.Message
 	reasoning        string
 	maxTokens        int
 	forkMaxTokens    int
 	sessionID        string
+	cacheKey         string
 	configuredWindow int
 }
 
@@ -1172,12 +1174,14 @@ func (a *Agent) snapshotWarmForkPrefix(extraDigests map[string]string) *warmFork
 	return &warmForkPrefix{
 		model:            a.Model,
 		system:           a.System,
+		systemDynamic:    a.SystemDynamic,
 		tools:            a.Tools.Specs(),
 		baseMsgs:         baseMsgs,
 		reasoning:        reasoning,
 		maxTokens:        maxTokens,
 		forkMaxTokens:    forkMaxTokens,
 		sessionID:        a.effectiveRequestSessionIDLocked(),
+		cacheKey:         a.CacheKey,
 		configuredWindow: a.contextWindow,
 	}
 }
@@ -1215,17 +1219,19 @@ func (a *Agent) runWarmPrefixDirective(ctx context.Context, directive string, ex
 		Meta:    map[string]string{"compaction": "summarizer_fork"},
 	})
 	req := provider.Request{
-		Model:     frozenWarm.model,
-		System:    frozenWarm.system,
-		Messages:  reqMsgs,
-		Tools:     frozenWarm.tools,
-		Reasoning: frozenWarm.reasoning,
-		MaxTokens: frozenWarm.forkMaxTokens,
-		SessionID: frozenWarm.sessionID,
+		Model:         frozenWarm.model,
+		System:        frozenWarm.system,
+		SystemDynamic: frozenWarm.systemDynamic,
+		Messages:      reqMsgs,
+		Tools:         frozenWarm.tools,
+		Reasoning:     frozenWarm.reasoning,
+		MaxTokens:     frozenWarm.forkMaxTokens,
+		SessionID:     frozenWarm.sessionID,
+		CacheKey:      frozenWarm.cacheKey,
 	}
 
 	if effWindow := a.EffectiveContextWindow(frozenWarm.configuredWindow); effWindow > 0 {
-		prefixTokens := provider.ContextTokens(req.System, req.Tools, req.Messages)
+		prefixTokens := provider.ContextTokens(combineSystemPrompt(req.System, req.SystemDynamic), req.Tools, req.Messages)
 		headroom := effWindow - prefixTokens - warmForkSafetyPad(effWindow)
 		if headroom < warmForkRequiredHeadroom(frozenWarm.reasoning, frozenWarm.maxTokens) {
 			return "", false, provider.Usage{}, errWarmForkInsufficientHeadroom
@@ -1475,6 +1481,7 @@ func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delt
 	model := a.Model
 	reasoning := a.Reasoning
 	sessionID := a.effectiveRequestSessionIDLocked()
+	cacheKey := a.CacheKey
 	maxTokens := a.MaxTokens
 	a.mu.Unlock()
 
@@ -1515,6 +1522,8 @@ func (a *Agent) runSummarizer(ctx context.Context, prompt string, sink func(delt
 			MaxTokens: sumMaxTokens,
 			Reasoning: compReasoning,
 			SessionID: sessionID,
+			CacheKey:  cacheKey,
+			NoCache:   true,
 			Messages:  append([]provider.Message(nil), messages...),
 		}
 

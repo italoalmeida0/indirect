@@ -739,7 +739,8 @@ func simulateSessionPromptWithRuntime(
 	}
 
 	swarmScratch := passiveSwarmScratchDir(rootDir, rec.ID, rec.SessionKind, rec.SwarmID, rec.Skills, &eff, nil)
-	system := systemPromptWithCustomizationsAndScratch(dcfg, rec.CWD, opt, brainDir, swarmScratch, rootDir, pa, mcpSection, rec.SessionGrants...)
+	sysParts, _ := BuildSystemPromptParts(dcfg, rec.CWD, opt, brainDir, swarmScratch, rootDir, pa, mcpSection, rec.SessionGrants...)
+	system := sysParts.Combined()
 	toolSpecs := effReg.Specs()
 
 	msgs := cloneMessages(rec.Messages)
@@ -759,14 +760,25 @@ func simulateSessionPromptWithRuntime(
 	}
 	msgs = injectSkillsPrefix(msgs, buildSkillPrefix(eff))
 
+	cacheKey := rec.ID
+	if id := strings.TrimSpace(rec.RootSessionID); id != "" {
+		cacheKey = id
+	} else if rec.SessionKind == SessionKindSwarmWorker && strings.TrimSpace(rec.SwarmID) != "" {
+		cacheKey = strings.TrimSpace(rec.SwarmID)
+	} else if id := strings.TrimSpace(rec.ParentSessionID); id != "" {
+		cacheKey = id
+	}
+
 	req := provider.Request{
-		Model:     modelName,
-		System:    system,
-		Messages:  msgs,
-		Tools:     toolSpecs,
-		Reasoning: rec.Options.Effort,
-		MaxTokens: maxOutputTokens(modelInfo),
-		SessionID: rec.ID,
+		Model:         modelName,
+		System:        sysParts.Static,
+		SystemDynamic: sysParts.Dynamic,
+		Messages:      msgs,
+		Tools:         toolSpecs,
+		Reasoning:     rec.Options.Effort,
+		MaxTokens:     maxOutputTokens(modelInfo),
+		SessionID:     rec.ID,
+		CacheKey:      cacheKey,
 	}
 
 	_, rawBody, err := provider.BuildWireRequest(client, req)

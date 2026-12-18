@@ -939,6 +939,7 @@ func (a *Agent) transcribeImageViaLLM(ctx context.Context, img provider.ImageBlo
 		Tools:     nil,
 		Reasoning: lowAuxiliaryReasoning(reasoning),
 		SessionID: sessionID,
+		NoCache:   true,
 		Messages: []provider.Message{
 			{
 				Role: provider.RoleUser,

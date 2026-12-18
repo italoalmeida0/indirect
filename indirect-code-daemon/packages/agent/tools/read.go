@@ -90,6 +90,9 @@ type ReadTool struct {
 	// OnNestedAgents, when set, receives newly discovered nested AGENTS.md
 	// documents instead of appending them directly to the read result.
 	OnNestedAgents func(docs []NestedAgentsDoc)
+	// PathRulesContext optionally returns formatted path-scoped rules matched
+	// for absPath (deduplicated once per session by the host's PathRuleMatcher).
+	PathRulesContext func(absPath string) string
 	// PDFIngest, when set, handles PDF files natively (detected by %PDF- magic
 	// bytes) into a content-addressed read-only cache of Markdown, extracted
 	// images, and rendered page PNGs instead of browser conversion.
@@ -451,6 +454,10 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			}
 		}
 	}
+	var pathRulesNote string
+	if isWorkspaceFile && t.PathRulesContext != nil {
+		pathRulesNote = strings.TrimSpace(t.PathRulesContext(path))
+	}
 
 	textContent := string(data)
 	// True line count: a trailing newline terminates the last line, it is
@@ -476,6 +483,9 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			contentBlocks := []provider.Content{provider.TextBlock{Text: note}}
 			if nestedAgentsNote != "" {
 				contentBlocks = append(contentBlocks, provider.TextBlock{Text: nestedAgentsNote})
+			}
+			if pathRulesNote != "" {
+				contentBlocks = append(contentBlocks, provider.TextBlock{Text: pathRulesNote})
 			}
 			return core.ToolResult{
 				Content: contentBlocks,
@@ -505,6 +515,9 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 		contentBlocks := []provider.Content{provider.TextBlock{Text: note}}
 		if nestedAgentsNote != "" {
 			contentBlocks = append(contentBlocks, provider.TextBlock{Text: nestedAgentsNote})
+		}
+		if pathRulesNote != "" {
+			contentBlocks = append(contentBlocks, provider.TextBlock{Text: pathRulesNote})
 		}
 		var disp strings.Builder
 		disp.WriteString(LinePrefixNotice)
@@ -598,6 +611,9 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	contentBlocks := []provider.Content{provider.TextBlock{Text: outputText}}
 	if nestedAgentsNote != "" {
 		contentBlocks = append(contentBlocks, provider.TextBlock{Text: nestedAgentsNote})
+	}
+	if pathRulesNote != "" {
+		contentBlocks = append(contentBlocks, provider.TextBlock{Text: pathRulesNote})
 	}
 	return core.ToolResult{
 		Content: contentBlocks,
@@ -1097,6 +1113,42 @@ func NewNestedAgentsTracker(workspaceRoot string) *NestedAgentsTracker {
 		MaxBytes:      maxNestedAgentsBytes,
 		seen:          make(map[string]bool),
 	}
+}
+
+// SeenKeys returns a copy of already-discovered nested AGENTS.md keys so a
+// session actor can persist deduplication across turns without sharing locks.
+func (tr *NestedAgentsTracker) SeenKeys() []string {
+	if tr == nil {
+		return nil
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(tr.seen))
+	for k := range tr.seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// MarkSeenKeys pre-seeds already-discovered nested AGENTS.md keys.
+func (tr *NestedAgentsTracker) MarkSeenKeys(keys []string) {
+	if tr == nil || len(keys) == 0 {
+		return
+	}
+	tr.mu.Lock()
+	if tr.seen == nil {
+		tr.seen = make(map[string]bool, len(keys))
+	}
+	for _, k := range keys {
+		if k != "" {
+			tr.seen[k] = true
+		}
+	}
+	tr.mu.Unlock()
 }
 
 // Discover walks ancestor directories strictly between WorkspaceRoot and the

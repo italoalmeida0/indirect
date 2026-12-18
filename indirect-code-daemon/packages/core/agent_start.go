@@ -28,6 +28,40 @@ func (a *Agent) SetSystem(system string) {
 	a.System = system
 }
 
+// SetSystemDynamic updates the volatile per-turn runtime context block without
+// invalidating the immutable static System block.
+func (a *Agent) SetSystemDynamic(dynamic string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.SystemDynamic = dynamic
+}
+
+// SetSystemParts atomically updates both the immutable static System block and
+// volatile SystemDynamic block. It invalidates BeforeStart preparation only
+// when the static System block changes.
+func (a *Agent) SetSystemParts(static, dynamic string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if static != a.System {
+		a.startGeneration++
+		a.startPrepared = false
+		a.System = static
+	}
+	a.SystemDynamic = dynamic
+}
+
+// combineSystemPrompt joins static and dynamic system blocks for token
+// estimation, mirroring provider/anthropic.go's estimateRequestTokens layout.
+func combineSystemPrompt(static, dynamic string) string {
+	if dynamic == "" {
+		return static
+	}
+	if static == "" {
+		return dynamic
+	}
+	return static + "\n" + dynamic
+}
+
 func (a *Agent) resetStartLocked() {
 	if a.startPrepared && a.System == a.startSystem {
 		a.System = a.startBase

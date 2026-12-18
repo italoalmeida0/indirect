@@ -784,6 +784,7 @@ attemptLoop:
 			MaxTokens: reqMaxTokens,
 			Reasoning: reasoning,
 			SessionID: sessionID,
+			NoCache:   true,
 		})
 		if err != nil {
 			if ctx.Err() != nil {

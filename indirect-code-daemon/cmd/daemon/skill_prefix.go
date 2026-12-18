@@ -70,6 +70,30 @@ type SkillEpochState struct {
 	Entries            []SkillEpochEntry `json:"entries,omitempty"`
 }
 
+// Clone returns a deep copy of s so session actors and turn workers never
+// share mutable slices or maps.
+func (s SkillEpochState) Clone() SkillEpochState {
+	out := SkillEpochState{EpochCompactionKey: s.EpochCompactionKey}
+	if len(s.Entries) == 0 {
+		return out
+	}
+	out.Entries = make([]SkillEpochEntry, len(s.Entries))
+	for i, e := range s.Entries {
+		cp := e
+		if len(e.Snapshot.Order) > 0 {
+			cp.Snapshot.Order = append([]string(nil), e.Snapshot.Order...)
+		}
+		if len(e.Snapshot.Bodies) > 0 {
+			cp.Snapshot.Bodies = make(map[string]string, len(e.Snapshot.Bodies))
+			for k, v := range e.Snapshot.Bodies {
+				cp.Snapshot.Bodies[k] = v
+			}
+		}
+		out.Entries[i] = cp
+	}
+	return out
+}
+
 // SnapshotEffectiveSkills extracts the prefix-eligible active skills (in
 // priority order, excluding skills whose body already rode a use_skill
 // tool_result this turn) and computes a deterministic content fingerprint.

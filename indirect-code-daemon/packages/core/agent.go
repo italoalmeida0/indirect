@@ -202,11 +202,15 @@ func StripLeadingSystemPrompt(text string) string {
 // Agent is a stateful conversation bound to a provider client, a model,
 // and a set of tools.
 type Agent struct {
-	Client    provider.Client
-	Model     string
-	System    string
-	Tools     Registry
-	Reasoning string
+	Client provider.Client
+	Model  string
+	System string
+	// SystemDynamic holds volatile per-turn runtime context emitted as a
+	// separate uncached system block after System so block 0 stays KV-cache
+	// invariant across turns and runtime state changes.
+	SystemDynamic string
+	Tools         Registry
+	Reasoning     string
 
 	// MaxTokens caps the model's output tokens per turn. Zero leaves
 	// the field unset on the provider request, letting each provider
@@ -494,7 +498,7 @@ func (a *Agent) ContextSnapshot() (system string, tools []provider.Tool, message
 		msgs = a.RequestMessages(msgs)
 	}
 	messages = append([]provider.Message(nil), msgs...)
-	return a.System, a.Tools.Specs(), messages
+	return combineSystemPrompt(a.System, a.SystemDynamic), a.Tools.Specs(), messages
 }
 
 // Revision returns a monotonically increasing transcript version.
@@ -1665,8 +1669,9 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 			reqCompactCount = a.compactionState.Count
 		}
 		req = provider.Request{
-			Model:  a.Model,
-			System: a.System,
+			Model:         a.Model,
+			System:        a.System,
+			SystemDynamic: a.SystemDynamic,
 			// Derived request context: BuildContext snapshots the live
 			// transcript and runs the context pipeline (hidden
 			// filter -> prune -> repair -> provider mirror).
@@ -1676,6 +1681,7 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 			Reasoning:    a.Reasoning,
 			MaxTokens:    a.MaxTokens,
 			SessionID:    a.effectiveRequestSessionIDLocked(),
+			CacheKey:     a.CacheKey,
 			MaxToolCalls: a.MaxToolCalls,
 		}
 		if a.RequestMessages != nil {
@@ -1759,7 +1765,7 @@ func (a *Agent) oneTurnStep(ctx context.Context, sink func(AgentEvent)) (provide
 			if totalInput := e.Usage.InputTokens + e.Usage.CacheReadTokens + e.Usage.CacheWriteTokens; totalInput > stepMaxInput {
 				stepMaxInput = totalInput
 				if !reqEstValid {
-					reqEstTokens = provider.ContextTokens(req.System, req.Tools, req.Messages)
+					reqEstTokens = provider.ContextTokens(combineSystemPrompt(req.System, req.SystemDynamic), req.Tools, req.Messages)
 					reqEstValid = true
 				}
 				a.recordProviderContextCalibration(reqEstTokens, totalInput, reqCompactCount)

@@ -43,6 +43,9 @@ type EditTool struct {
 	// compacted eras/decisions touching absPath; appended only when edit target
 	// matching fails (valid edits are never blocked or altered).
 	CompactedFileAdvisory func(absPath string) string
+	// PathRulesContext optionally returns formatted path-scoped rules matched
+	// for absPath (deduplicated once per session by the host's PathRuleMatcher).
+	PathRulesContext func(absPath string) string
 }
 
 // textEdit is one targeted replacement.
@@ -230,12 +233,17 @@ func (t *EditTool) executeInternal(ctx context.Context, raw json.RawMessage, isP
 	snippet := buildPostEditSnippet(normalizedContent, newContent, matchedEdits)
 	syntaxWarn := checkEditedSyntax(path, newContent)
 
-	bodyParts := make([]string, 0, 2)
+	bodyParts := make([]string, 0, 3)
 	if snippet != "" {
 		bodyParts = append(bodyParts, snippet)
 	}
 	if syntaxWarn != "" {
 		bodyParts = append(bodyParts, syntaxWarn)
+	}
+	if !isPreview && !isScratch && t.PathRulesContext != nil {
+		if pr := strings.TrimSpace(t.PathRulesContext(abs)); pr != "" {
+			bodyParts = append(bodyParts, pr)
+		}
 	}
 	var resultContent []provider.Content
 	if len(bodyParts) > 0 {

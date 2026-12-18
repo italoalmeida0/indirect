@@ -875,7 +875,57 @@ func (m *PathRuleMatcher) MatchPathRules(relPath string) []Rule {
 	if m == nil {
 		return nil
 	}
-	return MatchRulesForPath(m.rules, relPath)
+	m.mu.Lock()
+	list := append([]Rule(nil), m.rules...)
+	m.mu.Unlock()
+	return MatchRulesForPath(list, relPath)
+}
+
+// UpdateRules replaces the active rule definitions while preserving already-seen
+// deduplication keys across mid-turn refreshes.
+func (m *PathRuleMatcher) UpdateRules(pathRules []Rule) {
+	if m == nil {
+		return
+	}
+	cp := append([]Rule(nil), pathRules...)
+	m.mu.Lock()
+	m.rules = cp
+	m.mu.Unlock()
+}
+
+// SeenKeys returns a deterministic copy of already-injected rule keys.
+func (m *PathRuleMatcher) SeenKeys() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m.seen))
+	for k := range m.seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// MarkSeenKeys restores previously-injected rule keys across session turns.
+func (m *PathRuleMatcher) MarkSeenKeys(keys []string) {
+	if m == nil || len(keys) == 0 {
+		return
+	}
+	m.mu.Lock()
+	if m.seen == nil {
+		m.seen = make(map[string]bool, len(keys))
+	}
+	for _, k := range keys {
+		if k != "" {
+			m.seen[k] = true
+		}
+	}
+	m.mu.Unlock()
 }
 
 // MatchNewPathRules returns matching rules that have not yet been returned by
@@ -884,7 +934,10 @@ func (m *PathRuleMatcher) MatchNewPathRules(relPath string) []Rule {
 	if m == nil {
 		return nil
 	}
-	all := MatchRulesForPath(m.rules, relPath)
+	m.mu.Lock()
+	list := append([]Rule(nil), m.rules...)
+	m.mu.Unlock()
+	all := MatchRulesForPath(list, relPath)
 	if len(all) == 0 {
 		return nil
 	}

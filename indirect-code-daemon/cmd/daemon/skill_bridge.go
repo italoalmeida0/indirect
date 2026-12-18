@@ -288,7 +288,9 @@ func (w *turnBridge) resolveSkillPolicy() error {
 	if err != nil {
 		return err
 	}
+	w.skillMu.Lock()
 	w.skillEff = eff
+	w.skillMu.Unlock()
 	return nil
 }
 

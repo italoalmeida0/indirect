@@ -127,6 +127,54 @@ func (ft *FileTracker) WasTouched(absPath string) bool {
 	return ok
 }
 
+// Snapshot returns copies of the canonical read and written path keys tracked
+// so far, suitable for handing back to a session actor without sharing locks.
+func (ft *FileTracker) Snapshot() (read, written []string) {
+	if ft == nil {
+		return nil, nil
+	}
+	ft.mu.RLock()
+	defer ft.mu.RUnlock()
+	if len(ft.read) > 0 {
+		read = make([]string, 0, len(ft.read))
+		for k := range ft.read {
+			read = append(read, k)
+		}
+	}
+	if len(ft.written) > 0 {
+		written = make([]string, 0, len(ft.written))
+		for k := range ft.written {
+			written = append(written, k)
+		}
+	}
+	return read, written
+}
+
+// Seed restores previously tracked read and written path keys.
+func (ft *FileTracker) Seed(read, written []string) {
+	if ft == nil || (len(read) == 0 && len(written) == 0) {
+		return
+	}
+	ft.mu.Lock()
+	if ft.read == nil {
+		ft.read = make(map[string]bool, len(read))
+	}
+	for _, p := range read {
+		if k := fileTrackerKey(p); k != "" {
+			ft.read[k] = true
+		}
+	}
+	if ft.written == nil {
+		ft.written = make(map[string]bool, len(written))
+	}
+	for _, p := range written {
+		if k := fileTrackerKey(p); k != "" {
+			ft.written[k] = true
+		}
+	}
+	ft.mu.Unlock()
+}
+
 // canonicalTargetPath resolves p relative to cwd and returns a canonical clean
 // path suitable for ToolTargetPaths per-path concurrency serialization.
 func canonicalTargetPath(cwd, p string) string {

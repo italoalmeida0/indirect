@@ -393,20 +393,14 @@ func systemPromptWithCustomizations(
 	return systemPromptWithCustomizationsAndScratch(cfg, cwd, options, brainDir, "", rootDir, pa, mcpSection, extraRules...)
 }
 
-// SystemDynamic builds the volatile per-turn runtime context sections (CWD,
-// sandbox status, trusted/workspace rules, brain/swarm scratch workspaces, and
-// active MCP servers) alongside a structured snapshot for ComputeSystemDelta.
-func SystemDynamic(
+func loadTurnRules(
 	cfg DaemonConfig,
 	cwd string,
 	options SessionOptions,
-	brainDir string,
-	swarmScratchDir string,
 	rootDir string,
 	pa *pluginsActor,
-	mcpSection string,
 	extraRules ...tools.PermissionRule,
-) (string, SystemDynamicSnapshot) {
+) rules.Result {
 	isAgentic := canonicalSessionMode(options.Mode) == "agentic"
 
 	var permRules []tools.PermissionRule
@@ -462,6 +456,32 @@ func SystemDynamic(
 		}
 	}
 
+	return rules.Load(rules.LoadOptions{
+		GlobalRoot:           rootDir,
+		WorkspaceDir:         cwd,
+		IncludeWorkspace:     isAgentic,
+		TrustedPluginRules:   trustedPluginRules,
+		WorkspacePluginRules: wsPluginRules,
+		AllowRead:            allowRead,
+	})
+}
+
+// SystemDynamicWithRules builds the volatile per-turn runtime context sections
+// alongside the structured snapshot and discovered rules (including path-scoped
+// rules for lazy PathRuleMatcher injection).
+func SystemDynamicWithRules(
+	cfg DaemonConfig,
+	cwd string,
+	options SessionOptions,
+	brainDir string,
+	swarmScratchDir string,
+	rootDir string,
+	pa *pluginsActor,
+	mcpSection string,
+	extraRules ...tools.PermissionRule,
+) (string, SystemDynamicSnapshot, rules.Result) {
+	isAgentic := canonicalSessionMode(options.Mode) == "agentic"
+
 	var sections []SystemDynamicSection
 	addSection := func(key, content string) {
 		if content != "" {
@@ -476,14 +496,7 @@ func SystemDynamic(
 		}
 	}
 
-	ruleRes := rules.Load(rules.LoadOptions{
-		GlobalRoot:           rootDir,
-		WorkspaceDir:         cwd,
-		IncludeWorkspace:     isAgentic,
-		TrustedPluginRules:   trustedPluginRules,
-		WorkspacePluginRules: wsPluginRules,
-		AllowRead:            allowRead,
-	})
+	ruleRes := loadTurnRules(cfg, cwd, options, rootDir, pa, extraRules...)
 	if ruleRes.TrustedPrompt != "" {
 		addSection("trusted_rules", "\n"+ruleRes.TrustedPrompt)
 	}
@@ -502,7 +515,48 @@ func SystemDynamic(
 		Sections:    sections,
 		Fingerprint: fingerprintDynamicSections(sections),
 	}
-	return renderDynamicSections(sections), snap
+	return renderDynamicSections(sections), snap, ruleRes
+}
+
+// SystemDynamic builds the volatile per-turn runtime context sections (CWD,
+// sandbox status, trusted/workspace rules, brain/swarm scratch workspaces, and
+// active MCP servers) alongside a structured snapshot for ComputeSystemDelta.
+func SystemDynamic(
+	cfg DaemonConfig,
+	cwd string,
+	options SessionOptions,
+	brainDir string,
+	swarmScratchDir string,
+	rootDir string,
+	pa *pluginsActor,
+	mcpSection string,
+	extraRules ...tools.PermissionRule,
+) (string, SystemDynamicSnapshot) {
+	dyn, snap, _ := SystemDynamicWithRules(cfg, cwd, options, brainDir, swarmScratchDir, rootDir, pa, mcpSection, extraRules...)
+	return dyn, snap
+}
+
+// BuildSystemPromptPartsWithRules splits the full turn system prompt into its
+// immutable Static prefix and volatile Dynamic suffix, plus the dynamic
+// snapshot and loaded rules (including path-scoped rules).
+func BuildSystemPromptPartsWithRules(
+	cfg DaemonConfig,
+	cwd string,
+	options SessionOptions,
+	brainDir string,
+	swarmScratchDir string,
+	rootDir string,
+	pa *pluginsActor,
+	mcpSection string,
+	extraRules ...tools.PermissionRule,
+) (SystemPromptParts, SystemDynamicSnapshot, rules.Result) {
+	static := SystemStatic(options.Mode)
+	dynamic, snap, ruleRes := SystemDynamicWithRules(cfg, cwd, options, brainDir, swarmScratchDir, rootDir, pa, mcpSection, extraRules...)
+	return SystemPromptParts{
+		Static:             static,
+		Dynamic:            dynamic,
+		DynamicFingerprint: snap.Fingerprint,
+	}, snap, ruleRes
 }
 
 // BuildSystemPromptParts splits the full turn system prompt into its immutable
@@ -519,13 +573,8 @@ func BuildSystemPromptParts(
 	mcpSection string,
 	extraRules ...tools.PermissionRule,
 ) (SystemPromptParts, SystemDynamicSnapshot) {
-	static := SystemStatic(options.Mode)
-	dynamic, snap := SystemDynamic(cfg, cwd, options, brainDir, swarmScratchDir, rootDir, pa, mcpSection, extraRules...)
-	return SystemPromptParts{
-		Static:             static,
-		Dynamic:            dynamic,
-		DynamicFingerprint: snap.Fingerprint,
-	}, snap
+	parts, snap, _ := BuildSystemPromptPartsWithRules(cfg, cwd, options, brainDir, swarmScratchDir, rootDir, pa, mcpSection, extraRules...)
+	return parts, snap
 }
 
 func systemPromptWithCustomizationsAndScratch(
