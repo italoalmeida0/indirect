@@ -2,16 +2,23 @@
 
 **Self-hosted AI platform for a team or a single person.** One Bun process
 provides an **LLM API gateway**, its dashboard, and the relay for **Indirect
-Code**, a coding-agent workspace whose daemon runs on the user's own machines.
+Code**, a full coding-agent workspace whose daemon runs on the user's own
+machines.
 
-- **Gateway** — OpenAI-, Anthropic- and Responses-compatible APIs in front of
-  one or more upstream providers, with per-user `gw_` keys, USD budgets,
-  model routing, failover and exact usage accounting.
-- **Dashboard** — usage analytics, keys, plans, financial projects, users,
-  audit, providers, model registry, backups and operational metrics.
-- **Indirect Code** — a coding agent in the same dashboard. A small Go daemon
-  on the user's host owns projects, sessions, transcripts and files; the
-  gateway only relays the browser ↔ daemon connection.
+- **Gateway** — OpenAI-, Anthropic- and Responses-compatible APIs with
+  cross-protocol translation, open-source model tool-call recovery, per-user
+  `gw_` keys, USD budgets (monthly, weekly and 5-hour windows), model routing,
+  failover and exact usage accounting.
+- **Dashboard** — usage analytics, keys, plans, financial projects, financial
+  policies, users, audit, providers, model registry, backups and operational
+  metrics.
+- **Indirect Code** — a browser coding-agent workspace backed by a single
+  self-contained Go binary on the user's host (`unish` shell, QuickJS, PDFium
+  WASM). Supports multi-agent Subagents and Swarm Mode, MCP servers, plugins,
+  composable ES-module skills, offline PDF/vision tools, Generative UI widgets,
+  and local browser voice dictation. The host owns all projects, sessions,
+  transcripts and files; the gateway only relays the browser ↔ daemon
+  connection.
 - **Simple to run** — Bun + SQLite. No Redis, Postgres, queue or separate
   services. Optional SMTP, Google sign-in and corporate OIDC integration.
 
@@ -39,16 +46,19 @@ administrator. Then add a provider under **Admin → Providers**, sync its model
 list, and invite users.
 
 `PUBLIC_URL` must be the URL users and Indirect Code hosts can reach: the
-Indirect Code pairing command and email links are built from it.
+Indirect Code pairing command, MCP OAuth callback/metadata and email links are
+built from it.
 
 To build the image directly from this repository instead of a local checkout,
 use `docker build -f Dockerfile.github -t indirect .`.
 
 ## Quick start (from source)
 
-Requirements: Bun 1.4 (CI pins 1.4.2). Building the Indirect Code daemon also
-needs Go 1.26 and downloads the pinned zig toolchain automatically; Docker users
-need neither.
+Requirements: **Bun 1.4.4** (pinned in CI and Docker). Building the Indirect
+Code daemon also needs **Go 1.26.11** and `CGO_ENABLED=1` (for the prebuilt
+`quickjs-ng` static archives); the build scripts resolve and SHA-256-verify the
+pinned **Zig 0.17.0** toolchain automatically (`bun run toolchains:vendor`
+prefetches toolchains for offline builds). Docker users need neither Go nor Zig.
 
 ```bash
 bun install
@@ -58,7 +68,7 @@ bun start                     # http://localhost:3000
 ```
 
 `bun run build` also cross-builds the daemon for Linux, macOS and Windows
-(amd64/arm64). `bun run build:daemon` builds only the current host's daemon.
+(`amd64`/`arm64`). `bun run build:daemon` builds only the current host's daemon.
 For development, `bun run dev` serves the backend on `:3000` and
 `bun run dev:web` serves the SPA with live reload on `:5700`.
 
@@ -96,20 +106,24 @@ router mode, the upstream catalog in pass-through mode.
   Models (`/openai/v1/...` or `/v1/...`).
 - Anthropic-compatible: Messages, token counting and Models
   (`/anthropic/v1/...` or `/v1/...`).
-- One registered model can serve all three surfaces: the gateway translates
-  between OpenAI, Anthropic and Responses when the upstream provider speaks
-  another protocol.
-- SSE streams are relayed incrementally with backpressure and cancellation,
-  never buffered. Request bytes are preserved except for the OpenAI streaming
-  `stream_options.include_usage` hint, injected only when the client did not
-  send it.
-- Token accounting keeps input, cached input, cache writes and output separate.
-  Pricing is frozen onto each request when it is admitted, so later registry
-  edits never reprice settled usage.
-- Errors keep the envelope of the client protocol (OpenAI, Anthropic or
-  Responses). Failover attempts are exposed as `x-gateway-attempts`; retryable
-  limits carry `Retry-After`. Token counting is free and does not consume
-  allowance.
+- One registered model can serve all three surfaces: a unified Gateway IR
+  translates between OpenAI Chat, OpenAI Responses and Anthropic Messages —
+  including reasoning efforts and multimodal `tool_result` images — when the
+  upstream provider speaks another protocol.
+- SSE streams are relayed incrementally with backpressure, keepalive pings and
+  cancellation, never buffered. Request bodies support up to 32 MiB by default
+  (`LIMIT_PROXY_BODY_BYTES`) for multimodal payloads; bytes stay untouched
+  except for the OpenAI streaming `stream_options.include_usage` hint, injected
+  only when the client did not send it.
+- Token accounting keeps input, cached input, cache writes and output separate
+  (with `btdby4-wasm` synchronous fallback estimation only when an upstream
+  reports all-zero usage on non-empty output). Pricing is frozen onto each
+  request when admitted, so later registry edits never reprice settled usage.
+- Upstream error bodies pass through byte-for-byte only when they are
+  same-protocol JSON; cross-protocol or non-JSON bodies (HTML interstitials,
+  plain-text banners) are re-enveloped to match the client's protocol. Failover
+  attempts are exposed as `x-gateway-attempts`; retryable limits carry
+  `Retry-After`. Token counting is free and does not consume allowance.
 - Per-IP, per-key and per-account buckets, a bounded admission queue, and a
   per-provider/capability circuit breaker protect the process and upstreams.
 
@@ -125,8 +139,12 @@ router mode, the upstream catalog in pass-through mode.
   pricing and metadata.
 - Registry entries carry context/output limits, modalities, pricing, reasoning
   efforts, aliases and an ordered **failover chain** of provider/model targets.
-  Per-model tool-call modes (`native`, `fallback`, `workaround`, `own`) recover
-  tool calls that some upstreams leak as markup text.
+- Per-model **tool-call recovery modes** (`native`, `fallback` [default],
+  `workaround`, `own`) handle open-source upstreams that leak tool calls as
+  markup: `fallback` passively recovers Xiaomi XML, MiniMax `<invoke>`,
+  Hermes/Qwen JSON, DeepSeek DSML and fenced ```` ```tool_call ```` blocks
+  without touching native `tool_calls`; `workaround` and `own` actively deliver
+  tool schemas in-band for models with unreliable native function calling.
 - **Routing mode** switches the proxy between `passthrough` (model names
   forwarded untouched, the default) and `router` (strict: unknown models 404,
   aliases rewrite to the registered upstream id, and `/v1/models` is served
@@ -155,20 +173,22 @@ with a project.
   ceilings. Admissions reserve account, key, project and cost-center holds
   atomically; a request settles against the scopes captured when it was
   admitted, so renaming or reorganizing never reclassifies history.
-- Admission and settlement use integer nanodollars and BigInt arithmetic; an
-  unspent hold is released and an actual cost is charged exactly once. Pending
-  holds survive crashes and are recovered conservatively.
+- Admission and settlement use integer nanodollars and BigInt arithmetic, with
+  bounded image-token reservations and exact reconciliation for client-cancelled
+  (`499`) and upstream-interrupted (`502`) streams. Pending holds survive
+  crashes and are recovered conservatively.
 - Administrators can grant one-off weekly/session resets that the user redeems
   explicitly. A reset never changes monthly spend, key caps or renewal times.
 - Financial visibility is configurable per installation and per user (`usd`,
   `percent` or `hidden`), independently from model-price visibility. A finite
   plan whose amounts are hidden is still finite and is not rendered as
-  unlimited.
+  unlimited. A sanitized quota endpoint (`/api/indirect-code/quota`) lets
+  connected daemons inspect allowance status without exposing hidden amounts.
 
 ### Usage analytics
 
-- Date-bounded charts, comparisons, breakdowns, filters and a per-request
-  history with the same window and filters.
+- Date-bounded charts, heatmaps, comparisons, breakdowns, filters and a
+  per-request history with the same window and filters.
 - Ingestion writes events and minute/hour/day/month rollups in one SQLite
   transaction. Long ranges read monthly/daily aggregates; detailed events are
   retained for `USAGE_EVENT_RETENTION_DAYS` (default 400) while daily and
@@ -188,8 +208,9 @@ with a project.
 - Roles: `admin`, `project_manager` and `user`. Project managers only act on
   the financial scopes where they hold a manager membership; out-of-scope
   reads and writes return 404.
-- Password login with PBKDF2-SHA256 password hashing, optional TOTP 2FA with
-  anti-replay, single-use recovery codes, Google sign-in, session listing and
+- Password login with PBKDF2-SHA256 hashing, optional TOTP 2FA with
+  anti-replay, single-use recovery codes, step-up verification for sensitive
+  password/2FA/credential changes, Google sign-in, session listing and
   revocation, brute-force lockouts and no account enumeration in errors.
 - Corporate OIDC sign-in with authorization code + PKCE, nonce/state binding,
   issuer/audience/signature validation and bounded JWKS/discovery fetching.
@@ -209,9 +230,15 @@ with a project.
 - `gw_` keys are stored as SHA-256 hashes for lookup, with an encrypted copy
   when the owner or an administrator is allowed to reveal them; every reveal is
   audited.
-- Strict CSP, nosniff and frame headers on every response, a
-  path-traversal-protected static server, an origin allow-list and request-body
-  caps.
+- Strict CSP, `nosniff` and frame headers on every response, a
+  path-traversal-protected static server with precompressed Brotli/gzip LRU
+  caching, an origin allow-list and request-body caps.
+- Centralized SSRF-safe external fetching (`server/safe-fetch.ts`) with DNS
+  pre-resolution, loopback/RFC1918/link-local/metadata IP blocking and redirect
+  re-validation, plus a Web Push endpoint vendor allowlist (`PUSH_EXTRA_HOSTS`).
+- Live WebSocket relay authorization revalidates browser sessions and daemon
+  owner status continuously, propagating revocations and account lockouts
+  immediately.
 - Forwarding headers are honored only from explicitly trusted proxy CIDRs
   (`TRUST_PROXY` + `TRUSTED_PROXY_CIDRS`); the edge must overwrite client
   headers.
@@ -224,13 +251,13 @@ with a project.
 The admin area covers organization-wide settings:
 
 - **Providers** — base URLs, auth styles, keys, connection test and model sync.
-- **Models** — registry CRUD, aliases, failover chains, pricing, capabilities,
-  model policies and routing mode.
-- **Users / Plans / All keys / Audit** — account lifecycle, password resets,
-  2FA resets, session revocation, plan assignment and financial-project
-  association.
-- **Organization** — financial visibility defaults, corporate authentication,
-  operations/backups and bulk import.
+- **Models** — registry CRUD, aliases, failover chains, tool-call recovery
+  modes, pricing, capabilities, model policies and routing mode.
+- **Users / Plans / Financial policies / All keys / Audit** — account
+  lifecycle, password and 2FA resets, session revocation, plan assignment,
+  financial visibility overrides and financial-project association.
+- **Organization** — installation-wide financial defaults, corporate
+  authentication, operations/backups and bulk import.
 - **Global stats** — cross-user usage and model/provider breakdowns.
 - **Operations** — backups (list/create/verify/delete), backup status and
   operational metrics.
@@ -248,9 +275,9 @@ The admin area covers organization-wide settings:
 Indirect Code is an agent workspace in the dashboard (`#/code`). The agent does
 not run in the gateway: each machine runs `indirect-code-daemon`, a single Go
 binary that owns its projects, sessions, transcripts, configuration and files.
-The browser reaches that daemon through the gateway's WebSocket relay. The
-daemon only makes outbound connections, so the host needs no open inbound
-ports.
+The browser reaches that daemon through the gateway's compressed WebSocket
+relay. The daemon only makes outbound connections, so the host needs no open
+inbound ports.
 
 ### Connecting a host
 
@@ -262,73 +289,175 @@ registers the host with a persistent daemon token and a dedicated gateway API
 key, so agent traffic is metered and billed like any other key. Disconnecting a
 host revokes that access; the host's files stay on the host.
 
-### Workspace and agent
+### Modes and workspace UX
 
-- **Modes** — Build (implement and validate), Plan (explore and plan without
-  edits), Talk (conversational research with no workspace access) and Learning
-  (guided hints rather than direct answers). Modes are skills; custom skills
-  can define their own mode.
-- **Sessions and projects** — multiple hosts, projects and conversations,
-  session search, pinned sessions, rename/delete, attachments and previews,
-  fork, undo, edit-and-resend and a message queue while a turn is running.
-- **Agent tools** — file read/write/edit, glob and search, `bash`, `exec_script`,
-  URL fetch, web search, todo lists, questions back to the user and background
-  jobs. Tool calls can require approval (safe mode) or run auto-approved; an
-  optional jail confines filesystem tools to the session directory.
-- **Background work** — a command still running after 10 seconds moves to the
-  background automatically; the agent (and the user) can check, await or cancel
-  it. Background jobs survive reconnect; after a restart the daemon re-adopts
-  live processes from pidfiles and never re-runs a completed job.
-- **Context** — automatic and manual compaction summarises older turns to stay
-  within the model context. Manual `/compact` and `/clear` commands are
-  available, and the context meter shows current usage.
-- **Models and reasoning** — the model picker lists the gateway registry
-  (subject to the user's model policy) and exposes reasoning-effort levels.
-- **Notifications** — turn-finished notifications in the browser, including Web
-  Push when no tab is open. The dashboard ships a web app manifest and service
-  worker, and supports light, dark, high-contrast and system themes.
+- **Modes** — five built-in modes defined as skills: **Build** (implement and
+  validate), **Plan** (read-only exploration and planning), **Learning**
+  (guided Socratic hints, read-only), **Swarm** (multi-agent coordinator over a
+  shared board) and **Talk** (conversational research + Generative UI, no
+  workspace access). Custom skills can define additional modes.
+- **Sessions and projects** — multiple hosts, projects and conversations;
+  cross-session LSM-BM25F full-text search; pinned sessions; cross-device
+  unread attention watermarks; inline turn file-change diffs
+  (`TurnChangesBalloon`); `@` file mentions; fork, edit-and-resend and
+  regenerate; and mid-turn message staging with three delivery modes (`queue`,
+  `steer` on next step, or `interrupt`).
+- **Slash commands** — `/auto`, `/ask`, `/full` (with `/jail` and `/unjail`
+  aliases), `/compact`, `/clear`, `/plugins`, `/mcp`, `/skills`, `/model`,
+  `/reasoning`, `/help`, plus commands registered by installed plugins.
+- **Models, reasoning and appearance** — the model picker lists the gateway
+  registry (subject to the user's model policy) with 7 reasoning-effort levels
+  (`none`, `minimum`, `low`, `medium`, `high`, `xhigh`, `max`). Supports light,
+  dark, high-contrast and system themes across 8 accent colors, configurable
+  conversation width, browser back-navigation history, PWA installability and
+  Web Push turn-finished notifications.
 
-### Skills and generative UI
+### Agent tools, PDF/vision and context
 
-- Skills are JavaScript ES modules stored on the host. Built-ins cover the four
-  modes and generative UI; users can add modules under the slot's `skills/`
-  directory. A module composes another by importing it (`import base from
-  "skill:..."`) and spreading/concatenating it. Skill code runs in a restricted
-  QuickJS sandbox with no file, process, network or dynamic-code access.
-- **Generative UI widgets** let the agent render interactive TSX/React widgets
-  inside the transcript. Widget source is linted server-side (compile, import
-  audit, smoke render) and mounted in a sandboxed `allow-scripts` iframe with an
-  opaque origin. Widget state persists only when the widget explicitly saves it.
-  Linting uses a pinned browser downloaded under `DATA_DIR/obscura` on first
-  use; `OBSCURA_PATH` and `OBSCURA_ARCHIVE` support offline installs.
+- **Workspace, web and script tools** — `read`, `write`, `edit`, `glob`,
+  `search`, `inspect` (structured tree with sizes, line counts and git status),
+  `bash` (embedded `unish`), `exec_script` (embedded QuickJS with `$` shell
+  helper), `fetch_url`, `search_web`, `todo`, `question`, `use_skill` and
+  background job controls (`bg_check`, `bg_await`, `bg_cancel`).
+- **Native offline PDF ingestion and vision** — reading a PDF (up to 250 MiB)
+  uses an embedded **PDFium WASM** engine (`wazero`) to extract Markdown,
+  embedded images and rendered page PNGs into a content-addressed read-only
+  cache (`pdf_cache/`), transcribing visual/scanned pages with a vision
+  subagent. `read` supports full-resolution **image region zoom** and high-DPI
+  (up to 600 DPI) **PDF vector region zoom**. `inspect_images` batches up to 64
+  images, crops or PDF pages inside an isolated vision subagent with labeled
+  3×3 comparison contact sheets. The dashboard provides a fullscreen zoom/pan
+  `ImageLightbox` and client-side Office document conversion (`pandoc.wasm` for
+  `.docx`/`.odt`/`.epub`/`.rtf`/`.ipynb`).
+- **KV-cache-aligned context management** — automatic and manual compaction use
+  an append-only **LSM FoldBlock** pipeline (Tier-1 ~45K-token blocks and
+  Tier-2 rollups) with deterministic Tombstone headers, monotonic `ViewLatch`
+  tool-output pruning to preserve upstream KV-cache prefix hits, lossless
+  arrival spill (>20 KiB) to `brain/`, and a sliding visual digest window for
+  images. Paired with `session_history` (BM25 search + raw turn recall),
+  `explore` (in-process read-only research subagent) and an interactive Context
+  Meter showing token mix and cache hit rate.
 
-### Host data and updates
+### Multi-agent orchestration (Subagents & Swarm Mode)
 
-- Daemon data lives under `~/.indirect-code`: `slots/slot-a|b/` (binary,
-  sessions, `config.json`, `projects.json`), `brain/`, `logs/` and `external/`.
-  Nothing there is stored by the gateway.
-- The daemon updates itself from the gateway's `/r/` manifest into the inactive
-  A/B slot; sessions and configuration move with the slot. Auto-update is on by
-  default and can be disabled per host. Turn WALs are replayed after a crash,
-  and the updater is crash-recoverable.
-- Gateway backups can optionally include daemon directories
-  (`BACKUP_INCLUDE_DAEMON` / `BACKUP_DAEMON_DIRS`), but the daemon remains the
-  owner of that data.
+- **Subagents** — the `subagents` skill provides `invoke_subagent`,
+  `send_message`, `await_subagents`, `manage_subagents` and `message_user` with
+  built-in `general`, `explore` (read-only) and `self` profiles (or any
+  installed skill), up to nesting depth 2. Supports three workspace isolation
+  modes: `inherit` (shared directory), `share` (detached git worktree) and
+  `branch` (isolated local git clone). Child sessions appear live in the
+  dashboard with full-screen inspection, approval handling and direct
+  model/skill editing.
+- **Swarm Mode** — coordinates persistent worker agents (plus an internal
+  read-only stall monitor) over a durable append-only message board
+  (`board.jsonl`, channels, `@mention` wake routing, shared `swarm_plan`,
+  `$SWARM_SCRATCH` and live model hot-swap via `swarm`, `post_message`,
+  `read_board`, `swarm_wait`, `swarm_plan`). Includes a 4-tab **Swarm Panel**
+  (**Overview**, **Board**, **Members** and **Graph** replay visualization).
+
+### Extensibility: Skills, MCP, Plugins and Rules
+
+- **Skills** — JavaScript ES modules stored under `<slot>/skills/` (polled for
+  live reload) alongside built-in modules covering the five modes, subagents,
+  swarm and Generative UI. Modules compose one another with standard imports
+  (`import base from "skill:..."`) and spread/concatenation, evaluated inside a
+  restricted zero-I/O QuickJS sandbox with no file, process, network or
+  dynamic-code access. Managed directly in the dashboard's **Skills Manager**
+  (CRUD, icon picker, live JS preview, per-skill usable overrides).
+- **MCP (Model Context Protocol)** — built-in pure-Go client supporting
+  **stdio** and **Streamable HTTP** transports, lazy schema caching
+  (`call_mcp_tool`, `mcp_tool_schema`, `list_resources`, `read_resource`) or
+  eager preloading, per-tool allow/deny policies, SSRF guards and full **OAuth
+  2.1 + PKCE** (CIMD, Dynamic Client Registration and manual clients) via the
+  gateway's stateless `/api/indirect-code/mcp/oauth/callback` and
+  `client-metadata.json` endpoints.
+- **Plugins and always-on rules** — `plugin.json` packages bundle skills,
+  `mcp_config.json` servers, `rules/AGENTS.md`, secrets/variables and slash
+  commands; installable globally or per-workspace from a local directory, HTTPS
+  Git repository or archive. Always-on `AGENTS.md` rules load with trusted
+  global vs untrusted repository separation and a 20,000-token budget.
+
+### Generative UI
+
+- Interactive TSX/React widgets rendered inline in the transcript via
+  header-only `generative_ui` fences (`widget_id:`, `placeholder:`, `state:`),
+  with source stored in the session widget store via `widget_set`,
+  `widget_list`, `widget_lint`, `widget_read` and `widget_edit` (available by
+  default in Talk and opt-in via `generative_ui_agentic` in agentic modes, plus
+  11 built-in domain craft subskills).
+- Every `widget_set` runs server-side linting (`POST /api/indirect-code/gen-ui/lint`):
+  sucrase + source-map compilation → AST sandbox-escape audit → smoke render
+  and optional test execution inside an isolated pinned **Obscura `0.2.5`**
+  stealth browser (auto-downloaded with SHA-256 verification into
+  `DATA_DIR/obscura`; `OBSCURA_PATH` and `OBSCURA_ARCHIVE` support offline
+  installs), returning original-source code frames on errors.
+- Sandboxed `allow-scripts` opaque-origin iframes ship 7 vendored offline ESM
+  libraries (`d3`, `gsap`, `chart.js`, `three`, `leaflet`, `cannon-es`,
+  `matter-js`), an SSRF-protected image proxy (`/api/indirect-code/gen-ui/img`),
+  an **embedded AI SDK** (`window.__gu.ai` routed through the gateway's billing
+  and model policy), dynamic composer attachments (`window.__gu.attach`), and
+  explicit `window.__gu.saveState()` persistence.
+
+### Local voice dictation
+
+- Push-to-dictate directly in the composer runs **100% locally in the browser**
+  using `AudioWorklet` + Web Worker + `onnxruntime-web` WASM with **Parakeet
+  TDT 0.6B v3** (`parakeet.js`).
+- The gateway downloads the quantized ONNX weights once at boot into
+  `DATA_DIR/voice-models/parakeet-tdt-0.6b-v3/` and serves them same-origin
+  (`/api/indirect-code/voice/model/:file`), cached in browser IndexedDB — zero
+  cloud audio uploads and zero runtime HuggingFace dependency in browser CSP.
+  Supports offline provisioning (`INDIRECT_VOICE_MODEL_DIR`) or opt-out
+  (`INDIRECT_SKIP_VOICE_MODEL_DOWNLOAD=1`).
+
+### Sandbox, permissions and daemon runtime
+
+- **Single multi-call binary** — ships for Linux, macOS and Windows
+  (`amd64`/`arm64`), ~30–36 MiB per platform, with **static glibc-free Linux
+  musl binaries** verified on bare Alpine. Embeds **`unish v1.2.0`** (`--sh` /
+  `--sh-c`), **`quickjs-ng 0.18.0`** (`--js`), and **PDFium WASM** directly —
+  no host bash, Node.js or Python installation required.
+- **Unified 3-tier access and runtime jail** — sessions run in `auto`
+  (sandboxed default: auto-runs safe edits/dev commands, asks on outside paths,
+  secrets, network or destructive operations), `ask` (sandboxed, prompts before
+  writes/commands/network) or `full` (unrestricted). Pre-tool AST shell
+  classification (`mvdan.cc/sh/v3`) and runtime `unish` + QuickJS hooks enforce
+  workspace/brain/tmp confinement, protected subpaths (`.git/hooks`,
+  `.git/config`, `.env*`, `.indirect`, `.vscode`, SSH/private keys), SSRF
+  blocks and global/session permission rules (`exec`, `fs_read`, `fs_write`,
+  `net`, `tool`, `mcp`, `Deny > Allow`). Mid-execution prompts route over
+  authenticated loopback IPC, pausing the 10-second `AutoBackgroundAfter` timer.
+- **Crash-safe runners and actor supervision** — every `bash`/`exec_script`
+  runs in a self-copied `--runner` process backed by durable
+  `runners/<jobId>.state.json` and `disposition` files, GC-exempt
+  `runners/out/` logs copied to `brain/` on completion, and full process-tree
+  reaping (`KillTree`). After a restart, the daemon re-adopts live runners from
+  state files and replays turn WALs without re-running completed jobs.
+- **Storage and A/B updates** — daemon data lives under `~/.indirect-code`:
+  `slots/slot-a|b/` (binary, tiered segmented v2 `sessions/` with seekable
+  Zstandard cold frames, `blobs/sha256/` CAS store, `search/` LSM-BM25F index,
+  `skills/`, `config.json`, `projects.json`, `mcp_oauth_tokens.json`), plus
+  root `brain/`, `logs/`, `runners/`, `plugins/`, `plugin_data/`, `mcp/`,
+  `rules/`, `swarms/` and `pdf_cache/`. Isolated subagent/swarm checkouts live
+  under the OS user cache dir (`<UserCacheDir>/ic-sw/`). Auto-updates install
+  into the inactive A/B slot from `/r/` with SHA-256 verification and automatic
+  rollback.
 
 ## Architecture
 
 ```
 OpenAI/Anthropic clients ── gw_ key ──▶ gateway ── real provider key ──▶ upstream providers
                                          │
-browser ── HTTP + WebSocket ─────────────┤  dashboard, REST API, relay
+browser ── HTTP + WS (deflate) ──────────┤  dashboard, REST API, gen-ui/voice, relay
                                          │
 Indirect Code daemon ── outbound WS ─────┘  projects, sessions, files stay on the host
 ```
 
 The gateway is a single Bun process with one SQLite database in `DATA_DIR`.
-It serves the proxy surfaces, the dashboard REST API and the built SolidJS SPA,
-and relays WebSocket frames between an authenticated browser session and a
-paired daemon. The relay does not persist transcript content.
+It serves the proxy surfaces, the dashboard REST API, static/voice/gen-ui
+endpoints and the built SolidJS SPA, and relays selectively compressed
+(`permessage-deflate`) WebSocket frames between an authenticated browser
+session and a paired daemon. The relay does not persist transcript content.
 
 **Financial projects are not Indirect Code projects.** A financial project is a
 gateway billing/access scope; an Indirect Code project is a directory and
@@ -339,12 +468,12 @@ not share storage or lifecycle.
 
 | Path | Contents |
 | --- | --- |
-| `server/` | Bun gateway: proxy, protocol translation, auth, billing, analytics, audit, relay, backups |
-| `web/` | SolidJS + Tailwind dashboard and the Indirect Code workspace |
-| `indirect-code-daemon/` | Indirect Code Go daemon (agent, sessions, runner, skills, widgets) |
-| `docs/` | Gateway billing, analytics, enterprise and capacity/validation guides |
+| `server/` | Bun gateway: IR proxy, tool-call recovery, auth/OIDC, billing, analytics, audit, relay, gen-ui lint/AI/image proxy, voice model hosting, SSRF fetch, backups |
+| `web/` | SolidJS + Tailwind v4 dashboard, design system (`web/src/ds/`) and Indirect Code workspace (Swarm, Subagents, MCP/Plugins/Skills, Voice, Lightbox) |
+| `indirect-code-daemon/` | Multi-call Go daemon: actor runtime, tools, `unish` jail, QuickJS skills/`exec_script`, runners, Subagents, Swarm, MCP, Plugins, Rules, PDFium WASM, `sessionstore`, `searchindex` |
+| `docs/` | Gateway billing, analytics, enterprise, capacity/validation guides and design system reference |
 | `test/` | Unit, black-box integration, security and contract tests |
-| `scripts/` | Build/release, benchmark, fixture and browser-regression scripts |
+| `scripts/` | Build/release, Zig toolchain resolution, benchmark, fixture and Playwright browser-regression scripts |
 | `plugins/` | Solid, Tailwind and Iconify build plugins |
 | `build.ts` | Production SPA build; stages daemon releases under `dist/r/` |
 
@@ -359,27 +488,40 @@ operator docs cover every environment knob.
 | --- | --- |
 | `INDIRECT_SECRET` | Required in production: 32+ random bytes; signs JWTs and encrypts provider credentials. Preserve it across upgrades. `INDIRECT_SECRET_FILE` reads it from a file. |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | First-admin bootstrap; only used when no active administrator exists. Password must be at least 10 characters. |
-| `PUBLIC_URL` | Absolute public URL of the dashboard; used for email links and the Indirect Code pairing URL. |
-| `DATA_DIR` | Directory for `gateway.db`, the development secret, backups and downloaded tooling. Default `./data`; mount it as a volume in Docker. |
-| `PORT` / `HOST` | HTTP listen port and interface (default `3000` / `0.0.0.0`). |
+| `PUBLIC_URL` | Absolute public URL of the dashboard; used for email links, Indirect Code pairing and MCP OAuth callback/CIMD metadata. |
+| `DATA_DIR` | Directory for `gateway.db`, the development secret, backups, Obscura and voice weights. Default `./data`; mount it as a volume in Docker. |
+| `PORT` / `HOST` / `STATIC_DIR` | HTTP listen port/interface (default `3000` / `0.0.0.0`) and optional built SPA directory override. |
 | `TRUST_PROXY` / `TRUSTED_PROXY_CIDRS` | Honor forwarding headers only from these proxy peers. |
 | `ALLOWED_ORIGINS` | CORS allow-list for the dashboard API (mainly for `dev:web`). |
 | `GOOGLE_CLIENT_ID` | Enables Google sign-in; empty disables it. |
 | `SMTP_*` | Invite, reset and security emails; when unset, no mail is sent and invite/reset links are returned to the administrator for copying. |
-| `GATEWAY_METRICS_TOKEN` | Optional read-only bearer token for `GET /api/admin/metrics`. |
-| `BACKUP_*` | Backup directory, schedule, retention and optional daemon inclusion. |
+| `GATEWAY_METRICS_TOKEN` | Optional read-only bearer token (32+ chars) for `GET /api/admin/metrics`. |
+| `FINANCIAL_DEFAULT_BUDGET` / `FINANCIAL_DEFAULT_SHOW_PRICES` | Installation-level financial visibility defaults (`usd` \| `percent` \| `hidden`, `true` \| `false`). |
+| `OBSCURA_PATH` / `OBSCURA_ARCHIVE` | Offline binary or release archive path for the Obscura `0.2.5` Generative UI lint browser. |
+| `INDIRECT_VOICE_MODEL_DIR` / `INDIRECT_SKIP_VOICE_MODEL_DOWNLOAD` | Local directory for pre-provisioned Parakeet v3 ONNX weights, or `1` to skip boot download. |
+| `PUSH_EXTRA_HOSTS` | Extra allowed Web Push endpoint hostnames/patterns beyond default browser push vendors. |
+| `BACKUP_*` / `INDIRECT_CODE_DATA_DIRS` | Backup directory, schedule, retention and optional daemon directories. |
 | `USAGE_EVENT_RETENTION_DAYS` / `AUDIT_RETENTION_DAYS` | Detailed usage days (default 400; daily/monthly totals remain) and audit days (default 0 = retain indefinitely). |
+| `UPSTREAM_TIMEOUT_*` / `PROXY_STREAM_IDLE_MS` / `LIMIT_PROXY_BODY_BYTES` | Proxy timeouts (120s/60s/180s), failover attempt cap (8) and request body cap (default 32 MiB). |
+| `SQLITE_BUSY_TIMEOUT_MS` / `SQLITE_BOOT_LOCK_TIMEOUT_MS` | SQLite lock busy timeout (25 ms) and boot migration lock timeout (120 s). |
 | `ANALYTICS_*`, `LIMIT_*`, `DEFAULT_KEY_*` | Analytics workers/deadlines, rate limits, concurrency and admission tuning. |
+| `ZIG` / `INDIRECT_TOOLCHAIN_DIR` | Build-only overrides for the pinned Zig `0.17.0` cgo toolchain. |
 
 ## Deployment
 
 - Terminate TLS at a reverse proxy (Caddy, nginx, Cloudflare) and set
-  `PUBLIC_URL` to the HTTPS origin. To honor forwarded IP/origin headers, set
-  `TRUST_PROXY=true` and list only the real proxy peers in
-  `TRUSTED_PROXY_CIDRS`; the edge must overwrite client-supplied headers.
+  `PUBLIC_URL` to the HTTPS origin (required for Web Push and MCP OAuth CIMD).
+  To honor forwarded IP/origin headers, set `TRUST_PROXY=true` and list only
+  the real proxy peers in `TRUSTED_PROXY_CIDRS`; the edge must overwrite
+  client-supplied headers.
 - Persist `DATA_DIR` and `INDIRECT_SECRET`. The secret decrypts provider
   credentials and signs sessions; changing or losing it makes existing
   encrypted values unreadable. In Docker, mount `/data` as a volume.
+- On first boot, the gateway automatically fetches the pinned Obscura lint
+  browser (~stealth build) and Parakeet v3 ONNX voice weights into `DATA_DIR`.
+  For air-gapped deployments, pre-provision them via `OBSCURA_PATH` /
+  `OBSCURA_ARCHIVE` and `INDIRECT_VOICE_MODEL_DIR` (or set
+  `INDIRECT_SKIP_VOICE_MODEL_DOWNLOAD=1`).
 - `GET /api/health` is liveness; `GET /api/ready` is readiness. Point the
   container/load-balancer probes at them; both bypass the public IP bucket.
 - Backups are produced from the admin UI or built-in schedule and stored under
@@ -397,52 +539,55 @@ operator docs cover every environment knob.
 
 ## Development
 
-Prerequisites: Bun 1.4 (CI pins 1.4.2); Go 1.26 and the pinned zig toolchain for
-daemon builds; Playwright/Chromium for the external browser regressions (the
-financial UI script runs under Node 22). CGO is required for daemon builds.
+Prerequisites: **Bun 1.4.4**; **Go 1.26.11** and the pinned **Zig 0.17.0**
+toolchain (`CGO_ENABLED=1`) for daemon builds; Playwright/Chromium for the
+external browser regressions (the financial UI script runs under Node 22).
 
 ```bash
 bun run lint                  # ESLint + unused-export check
 bun run typecheck             # tsc --noEmit
 bun test                      # unit, black-box integration and security suites
 bun run build:web             # production SPA build
+bun run build:daemon          # build current host daemon via pinned Zig
+bun run toolchains:vendor     # prefetch Zig toolchains for offline builds
 bun run bench                 # direct-vs-proxied load benchmark
 bun run fake-upstream         # standalone fake provider on :3399
 
 cd indirect-code-daemon
-CGO_ENABLED=1 go test ./...   # daemon suites (needs Go 1.26 + zig)
+CGO_ENABLED=1 go test ./...   # daemon suites (needs Go 1.26.11 + Zig 0.17.0)
 ```
 
-`test/openrouter-integration.test.ts` also ships a live OpenRouter smoke suite
+`test/openrouter-integration.test.ts` ships a live OpenRouter smoke suite
 (real catalog, streaming and non-streaming inference, rejected-credential
 handling). It runs when `OPENROUTER_API_KEY` is present, which Bun loads from
 the gitignored `.env`; `OPENROUTER_BASE_URL` overrides the API root and
-`OPENROUTER_TEST_MODEL` the smoke model (default: the free `openrouter/free`
-alias). Without a key those tests skip, so `bun test` stays offline. CI runs
-the suite from the repository's `OPENROUTER_API_KEY` secret and the matching
-`OPENROUTER_BASE_URL`/`OPENROUTER_TEST_MODEL` variables. Never commit the key.
+`OPENROUTER_TEST_MODEL` the smoke model (default: `openrouter/free`). Without a
+key those tests skip, so `bun test` stays offline. Never commit the key.
 
-Browser UI checks are external Playwright scripts (for example
-`scripts/test-indirect-transcript-ui.ts` and `scripts/test-gateway-billing-ui.ts`).
-They need a built SPA, a Playwright installation and a Chromium binary, passed
-through `PLAYWRIGHT_MODULE` and `CHROMIUM_PATH`. Full-stack Indirect Code
-scenarios (background turns, compaction) additionally need `dist/`, the daemon
-binary and `META_API_KEY`; run them manually when affected.
+Browser UI checks are external Playwright scripts (such as
+`scripts/test-indirect-transcript-ui.ts`, `scripts/test-indirect-swarm-ui.ts`,
+`scripts/test-indirect-plugins-ui.ts` and `scripts/test-gateway-billing-ui.ts`).
+They require a built SPA, a Playwright installation and a Chromium binary via
+`PLAYWRIGHT_MODULE` and `CHROMIUM_PATH`. Full-stack real-model scenarios
+(background turns, compaction, Generative UI) additionally require the daemon
+binary and an upstream API key.
 
 ### CI and releases
 
-`.github/workflows/ci.yml` runs the gateway gates plus the daemon suite natively
-on Linux, macOS and Windows (amd64/arm64), a musl/glibc-free proof of the Linux
-artifacts and the race detector. `.github/workflows/enterprise-qualification.yml`
-is a separate, manual capacity gate; its results are documented in
-[`docs/gateway-enterprise-checklist.md`](docs/gateway-enterprise-checklist.md)
-and passing it is not implied by ordinary CI.
+`.github/workflows/ci.yml` runs the gateway gates, 11 Playwright UI regression
+suites, daemon protocol lifecycle tests, native Go suites across all 6
+OS/architecture targets (`linux`, `darwin`, `windows` × `amd64`, `arm64`),
+real executable A/B update and rollback tests (`test-indirect-handoff-e2e.ts`),
+a Linux static musl/glibc-free + embedded `--sh-c` proof on bare Alpine, and
+the Go race detector. `.github/workflows/enterprise-qualification.yml` is a
+separate, manual capacity gate whose results are documented in
+[`docs/gateway-enterprise-checklist.md`](docs/gateway-enterprise-checklist.md).
 
 Releases are tag-driven: `vX.Y.Z` for the gateway and `ind-vX.Y.Z` for
-Indirect Code. The release workflow runs the full CI gate,
-builds and verifies the daemon artifacts for every supported platform, publishes
-a GitHub Release, and commits the refreshed `indirect-code-daemon/dist/` back to
-`main`; gateways serve those assets at `/r/` for host installs and updates.
+Indirect Code. The release workflow runs the full CI gate, builds and verifies
+the daemon artifacts for every supported platform, publishes a GitHub Release,
+and commits the refreshed `indirect-code-daemon/dist/` back to `main`; gateways
+serve those assets at `/r/` for host installs and updates.
 
 ## Documentation
 
@@ -454,9 +599,11 @@ a GitHub Release, and commits the refreshed `indirect-code-daemon/dist/` back to
   corporate auth, bulk import, audit, metrics, backups and offline restore.
 - [Enterprise validation checklist](docs/gateway-enterprise-checklist.md) —
   capacity and qualification evidence and remaining scenarios.
+- [Design system](docs/design-system.md) — SolidJS UI tokens, themes, accents
+  and WAAPI spring motion architecture.
 - [AGENTS.md](AGENTS.md) — architecture invariants, daemon contracts and
   contributor notes.
 
 ## License
 
-MIT
+[MIT](LICENSE)

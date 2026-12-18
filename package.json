@@ -2,6 +2,7 @@
   "name": "indirect",
   "version": "2.3.3",
   "description": "LLM API gateway with a personal dashboard and a Code agent workspace.",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "NODE_ENV=development bun run --watch server/index.ts",
