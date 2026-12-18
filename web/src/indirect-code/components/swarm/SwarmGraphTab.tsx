@@ -7,18 +7,18 @@ import { SessionCtx, SwarmCtx } from "../../ctx";
 import {
   buildGraphSnapshotAtSeq,
   flatTopHexPoints,
-  memberInitials,
   type DerivedWorkstreamStatus,
   type HiveCellNode,
   type MentionGraphNode,
 } from "../../utils/swarmTools";
 import { NeuralMatrixLoader } from "../LiveIndicators";
+import { SwarmBeeAvatar, SwarmBeeSvg, normalizeSwarmBeeState } from "./SwarmBeeAvatar";
 
 type GraphMode = "hive" | "mentions";
 
 const SPEEDS = [0.5, 1, 2, 4] as const;
 const HEX_RADIUS = 50;
-const COORD_HALF_W = 44;
+const COORD_HALF_W = 54;
 const COORD_HALF_H = 16;
 const WORKER_RADIUS = 19;
 
@@ -613,8 +613,8 @@ export function SwarmGraphTab() {
                         {/* Completion mini-ring inside top of hex: completed arcs ALWAYS teal/green */}
                         <circle
                           cx={cell.x}
-                          cy={cell.y - 14}
-                          r="12"
+                          cy={cell.y - 18}
+                          r="11"
                           fill="var(--surface)"
                           stroke="var(--border)"
                           stroke-width="2"
@@ -623,37 +623,86 @@ export function SwarmGraphTab() {
                           <circle
                             data-hive-progress-arc={cell.id}
                             cx={cell.x}
-                            cy={cell.y - 14}
-                            r="12"
+                            cy={cell.y - 18}
+                            r="11"
                             fill="none"
                             stroke={progressArcColor()}
                             stroke-width="2"
                             stroke-linecap="round"
-                            stroke-dasharray={`${(2 * Math.PI * 12).toFixed(1)}`}
-                            stroke-dashoffset={`${(2 * Math.PI * 12 * (1 - Math.max(0, Math.min(1, cell.completionRatio)))).toFixed(1)}`}
-                            transform={`rotate(-90 ${cell.x} ${cell.y - 14})`}
+                            stroke-dasharray={`${(2 * Math.PI * 11).toFixed(1)}`}
+                            stroke-dashoffset={`${(2 * Math.PI * 11 * (1 - Math.max(0, Math.min(1, cell.completionRatio)))).toFixed(1)}`}
+                            transform={`rotate(-90 ${cell.x} ${cell.y - 18})`}
                           />
                         </Show>
                         <text
                           x={cell.x}
-                          y={cell.y - 10.5}
+                          y={cell.y - 14.8}
                           text-anchor="middle"
                           fill="var(--foreground)"
-                          font-size="8.5"
+                          font-size="8.2"
                           font-weight="500"
                           font-family="var(--font-code)"
                         >
                           {cell.totalCount > 0 ? `${cell.doneCount}/${cell.totalCount}` : `${Math.round(progressDash() >= 0 ? cell.completionRatio * 100 : 0)}%`}
                         </text>
 
-                        {/* Cell title: ALL wrapped lines render at identical font-size, weight 500, primary ink */}
+                        {/* Cell title + Queen/worker bees balanced inside hex geometry */}
                         {(() => {
                           const [line1, line2] = wrapHexTitle(cell.title, 13);
+                          if (cell.isCoordinator) {
+                            return (
+                              <>
+                                <text
+                                  x={cell.x}
+                                  y={cell.y + 6}
+                                  text-anchor="middle"
+                                  fill="var(--foreground)"
+                                  font-size="9.2"
+                                  font-weight="500"
+                                  font-family="var(--font-body)"
+                                >
+                                  {line1}
+                                </text>
+                                <SwarmBeeSvg
+                                  name="coordinator"
+                                  isCoordinator
+                                  state={normalizeSwarmBeeState(cell.status)}
+                                  x={cell.x - 14}
+                                  y={cell.y + 9}
+                                  size={28}
+                                  decorative
+                                />
+                              </>
+                            );
+                          }
+
+                          const totalWorkers = cell.workers.length;
+                          const overflow = totalWorkers > 4 ? totalWorkers - 3 : 0;
+                          const shownWorkers = overflow > 0 ? cell.workers.slice(0, 3) : cell.workers;
+                          const beeSize =
+                            totalWorkers <= 1
+                              ? 22
+                              : totalWorkers === 2
+                                ? 20
+                                : totalWorkers === 3
+                                  ? 18
+                                  : 15;
+                          const step =
+                            totalWorkers === 2
+                              ? 20
+                              : totalWorkers === 3
+                                ? 16
+                                : 13;
+                          const rowShiftX = overflow > 0 ? -6 : 0;
+                          const beeY =
+                            (line2 ? cell.y + 15.5 : cell.y + 13.5) +
+                            Math.round((22 - beeSize) * 0.4);
+
                           return (
                             <>
                               <text
                                 x={cell.x}
-                                y={line2 ? cell.y + 6.5 : cell.y + 10.5}
+                                y={line2 ? cell.y + 2.5 : cell.y + 6.5}
                                 text-anchor="middle"
                                 fill="var(--foreground)"
                                 font-size="9.2"
@@ -665,7 +714,7 @@ export function SwarmGraphTab() {
                               <Show when={line2}>
                                 <text
                                   x={cell.x}
-                                  y={cell.y + 17.5}
+                                  y={cell.y + 12.5}
                                   text-anchor="middle"
                                   fill="var(--foreground)"
                                   font-size="9.2"
@@ -675,27 +724,38 @@ export function SwarmGraphTab() {
                                   {line2}
                                 </text>
                               </Show>
+                              <For each={shownWorkers}>
+                                {(w, idx) => {
+                                  const count = shownWorkers.length;
+                                  const cx = cell.x + rowShiftX + (idx() - (count - 1) / 2) * step;
+                                  return (
+                                    <SwarmBeeSvg
+                                      name={w.name}
+                                      state={normalizeSwarmBeeState(w.state)}
+                                      x={cx - beeSize / 2}
+                                      y={beeY}
+                                      size={beeSize}
+                                      decorative
+                                    />
+                                  );
+                                }}
+                              </For>
+                              <Show when={overflow > 0}>
+                                <text
+                                  x={cell.x + 21}
+                                  y={beeY + beeSize * 0.72}
+                                  text-anchor="middle"
+                                  fill="var(--text-secondary)"
+                                  font-size="8"
+                                  font-weight="500"
+                                  font-family="var(--font-code)"
+                                >
+                                  +{overflow}
+                                </text>
+                              </Show>
                             </>
                           );
                         })()}
-
-                        {/* Worker indicator dots along bottom of hex */}
-                        <For each={cell.workers.slice(0, 4)}>
-                          {(w, idx) => {
-                            const count = Math.min(cell.workers.length, 4);
-                            const offset = (idx() - (count - 1) / 2) * 11;
-                            return (
-                              <circle
-                                cx={cell.x + offset}
-                                cy={cell.y + 28}
-                                r="3.2"
-                                fill={`var(${w.toneVar})`}
-                                stroke="var(--surface)"
-                                stroke-width="1.2"
-                              />
-                            );
-                          }}
-                        </For>
                       </g>
                     );
                   }}
@@ -826,18 +886,16 @@ export function SwarmGraphTab() {
                                 stroke={selected() ? "var(--accent)" : `var(${node.toneVar})`}
                                 stroke-width={selected() ? "2.25" : "1.5"}
                               />
-                              <text
-                                data-mention-avatar={node.name}
-                                x={node.x}
-                                y={node.y + 3.5}
-                                text-anchor="middle"
-                                fill="var(--foreground)"
-                                font-size="9.5"
-                                font-weight="500"
-                                font-family="var(--font-code)"
-                              >
-                                {memberInitials(node.name)}
-                              </text>
+                              <g data-mention-avatar={node.name}>
+                                <SwarmBeeSvg
+                                  name={node.name}
+                                  state={normalizeSwarmBeeState(node.status)}
+                                  x={node.x - 13}
+                                  y={node.y - 13}
+                                  size={26}
+                                  decorative
+                                />
+                              </g>
                               <text
                                 data-mention-label={node.name}
                                 x={labelPos!.x}
@@ -876,9 +934,18 @@ export function SwarmGraphTab() {
                             stroke={selected() ? "var(--accent)" : `var(${node.toneVar})`}
                             stroke-width={selected() ? "2.25" : "1.5"}
                           />
+                          <SwarmBeeSvg
+                            name="coordinator"
+                            isCoordinator
+                            state={normalizeSwarmBeeState(node.status)}
+                            x={node.x - 45}
+                            y={node.y - 10}
+                            size={20}
+                            decorative
+                          />
                           <text
                             data-mention-label={node.name}
-                            x={node.x}
+                            x={node.x + 10}
                             y={node.y + 3.5}
                             text-anchor="middle"
                             fill="var(--foreground)"
@@ -919,11 +986,14 @@ export function SwarmGraphTab() {
               {(node) => (
                 <div data-graph-detail-card="mentions" class="rc-swarm-card shrink-0 px-3 py-2.5 space-y-1.5">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      <span
-                        class="h-2 w-2 rounded-full shrink-0"
-                        style={{ background: `var(${node().toneVar})` }}
-                        aria-hidden="true"
+                    <div class="flex items-center gap-2 min-w-0">
+                      <SwarmBeeAvatar
+                        name={node().name}
+                        isCoordinator={node().role === "coordinator"}
+                        state={normalizeSwarmBeeState(node().status)}
+                        variant="tile"
+                        size="md"
+                        showStatusDot
                       />
                       <span class="text-xs font-medium text-fg truncate">{node().name}</span>
                       <Badge tone={mentionNodeStatusBadge(node()).tone} size="sm">
@@ -985,7 +1055,17 @@ export function SwarmGraphTab() {
           {(cell) => (
             <div data-graph-detail-card="hive" class="rc-swarm-card shrink-0 px-3 py-2.5 space-y-2">
               <div class="flex items-center justify-between gap-2 flex-wrap">
-                <div class="flex items-center gap-1.5 min-w-0">
+                <div class="flex items-center gap-2 min-w-0">
+                  <Show when={cell().isCoordinator}>
+                    <SwarmBeeAvatar
+                      name="coordinator"
+                      isCoordinator
+                      state={normalizeSwarmBeeState(cell().status)}
+                      variant="tile"
+                      size="md"
+                      showStatusDot
+                    />
+                  </Show>
                   <span class="text-xs font-medium text-fg truncate">{cell().title}</span>
                   <Badge tone={statusBadgeMeta(cell().status).tone} size="sm" dot>
                     {statusBadgeMeta(cell().status).label}
@@ -1027,10 +1107,11 @@ export function SwarmGraphTab() {
                             data-rc-tip="Already open in main view"
                             class="inline-flex items-center gap-1 rounded-inner border border-accent/35 bg-accent-subtle/60 px-1.5 py-0.5 text-2xs text-fg select-none cursor-default"
                           >
-                            <span
-                              class="h-1.5 w-1.5 rounded-full shrink-0"
-                              style={{ background: `var(${w.toneVar})` }}
-                              aria-hidden="true"
+                            <SwarmBeeAvatar
+                              name={w.name}
+                              state={normalizeSwarmBeeState(w.state)}
+                              variant="inline"
+                              size="xs"
                             />
                             <span class="font-medium text-fg">{w.name}</span>
                             <span class="text-accent font-medium">Viewing</span>
@@ -1045,10 +1126,11 @@ export function SwarmGraphTab() {
                           onClick={() => swarm.inspectMember(w.name)}
                           class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 text-2xs text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                         >
-                          <span
-                            class="h-1.5 w-1.5 rounded-full shrink-0"
-                            style={{ background: `var(${w.toneVar})` }}
-                            aria-hidden="true"
+                          <SwarmBeeAvatar
+                            name={w.name}
+                            state={normalizeSwarmBeeState(w.state)}
+                            variant="inline"
+                            size="xs"
                           />
                           <span>{w.name}</span>
                         </button>
@@ -1137,6 +1219,14 @@ export function SwarmGraphTab() {
             {(latest) => (
               <div class="flex items-center gap-1.5 text-2xs text-fg-muted min-w-0">
                 <span class="font-mono text-fg-secondary tabular-nums shrink-0">#{latest().seq}</span>
+                <SwarmBeeAvatar
+                  name={latest().agent}
+                  state={normalizeSwarmBeeState(
+                    mentionNodeByLower().get(latest().agent.toLowerCase())?.status,
+                  )}
+                  variant="inline"
+                  size="xs"
+                />
                 <span class="font-medium text-fg-secondary shrink-0">{latest().agent}</span>
                 <span class="truncate min-w-0 flex-1">{latest().preview}</span>
               </div>

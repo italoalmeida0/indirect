@@ -8,10 +8,12 @@ import {
   classifyBoardMessage,
   formatBoardTimestamp,
   parseBoardMessageBody,
+  swarmMemberStatusMeta,
   type ClassifiedBoardKind,
 } from "../../utils/swarmTools";
 import { FloatMenu } from "../FloatMenu";
 import { NeuralMatrixLoader } from "../LiveIndicators";
+import { SwarmBeeAvatar, type SwarmBeeState } from "./SwarmBeeAvatar";
 
 type BoardKindFilter = "all" | "brief" | "done" | "stall";
 
@@ -55,19 +57,27 @@ function renderBoardText(
     const followedByPunct = /^[,.;:!?)]$/.test(nextChar);
     if (token.startsWith("@")) {
       const target = token.slice(1);
+      const isChannel = token.startsWith("@#");
+      const isAll = target.toLowerCase() === "all";
+      const showBee = !isChannel && !isAll;
       parts.push(
         <button
           type="button"
           data-swarm-mention-pill={token}
-          data-rc-tip={token.startsWith("@#") ? `Filter channel ${target}` : `Filter by ${target}`}
+          data-rc-tip={isChannel ? `Filter channel ${target}` : `Filter by ${target}`}
           onClick={(e) => {
             e.stopPropagation();
             onClickMention(token);
           }}
-          class="inline rounded-inner border border-border-subtle bg-surface-subtle px-1 py-0 font-mono text-2xs font-medium hover:border-border-strong transition-colors cursor-pointer align-baseline"
+          class={
+            showBee
+              ? "inline-flex items-center gap-0.5 rounded-inner border border-border-subtle bg-surface-subtle pl-0.5 pr-1 py-0 font-mono text-2xs font-medium hover:border-border-strong transition-colors cursor-pointer align-middle"
+              : "inline rounded-inner border border-border-subtle bg-surface-subtle px-1 py-0 font-mono text-2xs font-medium hover:border-border-strong transition-colors cursor-pointer align-baseline"
+          }
           style={{ color: `var(${authorToneVar(target.replace(/^#/, ""))})` }}
         >
-          {token}
+          {showBee ? <SwarmBeeAvatar name={target} state="idle" variant="inline" size="xs" /> : null}
+          <span>{token}</span>
         </button>,
       );
     } else if (token.startsWith("#")) {
@@ -146,6 +156,20 @@ export function SwarmBoardTab() {
   let feedEl: HTMLDivElement | undefined;
 
   const snap = () => swarm.activeSwarm();
+  const memberBeeStateByLower = createMemo(() => {
+    const map = new Map<string, SwarmBeeState>();
+    for (const m of snap()?.members ?? []) {
+      const st: SwarmBeeState = m.killed
+        ? "killed"
+        : m.lastError
+          ? "error"
+          : swarmMemberStatusMeta(m).effectiveState;
+      map.set(m.name.toLowerCase(), st);
+    }
+    return map;
+  });
+  const beeStateFor = (agent: string): SwarmBeeState =>
+    memberBeeStateByLower().get(agent.trim().toLowerCase()) ?? "idle";
   const channels = createMemo(() => snap()?.channels ?? []);
   const extraChannels = createMemo(() =>
     channels().filter((ch) => ch.name.toLowerCase() !== "main"),
@@ -358,7 +382,17 @@ export function SwarmBoardTab() {
                     : "border-border bg-surface-subtle text-fg-secondary hover:bg-surface-muted hover:text-fg"
                 }`}
               >
-                <Iconify icon="lucide:user" size={11} class="shrink-0 text-fg-muted" />
+                <Show
+                  when={authorFilter() !== "all"}
+                  fallback={<Iconify icon="lucide:user" size={11} class="shrink-0 text-fg-muted" />}
+                >
+                  <SwarmBeeAvatar
+                    name={authorFilter()}
+                    state={beeStateFor(authorFilter())}
+                    variant="inline"
+                    size="xs"
+                  />
+                </Show>
                 <span class="truncate max-w-20">
                   {authorFilter() === "all" ? "Author" : authorFilter()}
                 </span>
@@ -403,10 +437,11 @@ export function SwarmBoardTab() {
                         }}
                         class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-surface-muted cursor-pointer"
                       >
-                        <span
-                          class="h-2 w-2 rounded-full shrink-0"
-                          style={{ background: `var(${authorToneVar(author)})` }}
-                          aria-hidden="true"
+                        <SwarmBeeAvatar
+                          name={author}
+                          state={beeStateFor(author)}
+                          variant="inline"
+                          size="xs"
                         />
                         <span class={`truncate flex-1 ${authorFilter() === author ? "font-medium text-fg" : "text-fg-secondary"}`}>
                           {author}
@@ -634,6 +669,12 @@ export function SwarmBoardTab() {
                             class="flex items-center gap-2 px-2 py-1 text-2xs text-fg-muted"
                           >
                             <span class="font-mono tabular-nums">#{msg.seq}</span>
+                            <SwarmBeeAvatar
+                              name={msg.agent}
+                              state={beeStateFor(msg.agent)}
+                              variant="inline"
+                              size="xs"
+                            />
                             <span class="font-medium text-fg-secondary">{msg.agent}</span>
                             <span class="truncate flex-1">{controlRowText(msg)}</span>
                             <Show when={msg.time}>
@@ -652,10 +693,11 @@ export function SwarmBoardTab() {
                             <span class="inline-flex items-center rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px font-mono text-2xs font-medium text-fg-secondary tabular-nums shrink-0">
                               #{msg.seq}
                             </span>
-                            <span
-                              class="h-2 w-2 rounded-full shrink-0"
-                              style={{ background: `var(${toneVar()})` }}
-                              aria-hidden="true"
+                            <SwarmBeeAvatar
+                              name={msg.agent}
+                              state={beeStateFor(msg.agent)}
+                              variant="tile"
+                              size="sm"
                             />
                             <button
                               type="button"

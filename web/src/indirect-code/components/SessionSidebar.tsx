@@ -4,6 +4,7 @@ import { timeAgo } from "../utils/format";
 import { sessionTimeLabel } from "../paths";
 import type { SessionSummary } from "../types";
 import { attentionKindToTone, RadialSpokeSpinner, UnreadDot } from "./LiveIndicators";
+import { SwarmBeeAvatar, type SwarmBeeState } from "./swarm/SwarmBeeAvatar";
 
 export function SessionStopButton(props: {
   sessionId: string;
@@ -106,6 +107,13 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
     Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
   const swarmNeedsAttention = () =>
     Boolean(swarmSummary()?.stalled || (swarmSummary()?.needsYou ?? 0) > 0);
+  const swarmBeeState = (): SwarmBeeState => {
+    if (swarmNeedsAttention()) return "error";
+    const sum = swarmSummary();
+    if (!sum) return "idle";
+    if (sum.working > 0) return "working";
+    return sum.active ? "waiting" : "idle";
+  };
   const tooltipText = () => {
     if (isRenaming() || menuOpen()) return undefined;
     if (isTalk() || !s.cwd) return s.title;
@@ -307,7 +315,13 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
                       : "border-border-subtle bg-surface-subtle text-fg-muted"
                 }`}
               >
-                <Iconify icon="lucide:network" size={10} class="shrink-0" />
+                <SwarmBeeAvatar
+                  name="coordinator"
+                  isCoordinator
+                  state={swarmBeeState()}
+                  variant="inline"
+                  size="xs"
+                />
                 <span>
                   {swarmSummary()!.active
                     ? `${swarmSummary()!.working}/${swarmSummary()!.total}`

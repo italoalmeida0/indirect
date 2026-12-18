@@ -9,6 +9,7 @@
 @import "./src/styles/inventory.css";
 @import "./src/styles/agents.css";
 @import "./src/styles/swarm.css";
+@import "./src/indirect-code/styles/swarm-bee.css";
 @import "./src/styles/billing.css";
 @import "./src/styles/admin.css";
 

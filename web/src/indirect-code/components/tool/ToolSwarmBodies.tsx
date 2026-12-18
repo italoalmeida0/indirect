@@ -9,8 +9,10 @@ import {
   parseSwarmToolView,
   parseSwarmWaitView,
   shortModelLabel,
+  swarmMemberStatusMeta,
   swarmWorkspaceMeta,
 } from "../../utils/swarmTools";
+import { SwarmBeeAvatar, type SwarmBeeState } from "../swarm/SwarmBeeAvatar";
 import type { ToolPartProps } from "./toolUnitModel";
 
 const SWARM_ACTION_LABELS: Record<string, string> = {
@@ -82,6 +84,33 @@ export function ToolSwarmBodies(props: ToolPartProps) {
     return sw.members.some((m) => m.name === name && m.role !== "coordinator");
   };
 
+  const memberStateByLower = createMemo(() => {
+    const map = new Map<string, SwarmBeeState>();
+    const sw = props.ctx.swarmState?.();
+    if (!sw) return map;
+    for (const m of sw.members) {
+      map.set(
+        m.name.toLowerCase(),
+        m.killed ? "killed" : m.lastError ? "error" : swarmMemberStatusMeta(m).effectiveState,
+      );
+    }
+    return map;
+  });
+
+  const beeStateOf = (name: string, fallback: SwarmBeeState = "idle"): SwarmBeeState =>
+    memberStateByLower().get(name.trim().toLowerCase()) ?? fallback;
+
+  const selfAgentName = createMemo(() => {
+    const s = props.ctx.activeSession?.();
+    const sw = props.ctx.swarmState?.();
+    if (s && sw) {
+      const member = sw.members.find((m) => m.conversationId === s.id);
+      if (member) return member.name;
+    }
+    if (s?.kind === "swarm_worker" && s.agentName) return s.agentName;
+    return "coordinator";
+  });
+
   return (
     <>
       {/* swarm management tool */}
@@ -97,7 +126,13 @@ export function ToolSwarmBodies(props: ToolPartProps) {
               class="rc-swarm-tool-card overflow-visible min-w-0 max-w-full"
             >
               <div class="bg-surface-subtle border-b border-border-subtle px-3 py-2 flex items-center gap-1.5 flex-wrap min-w-0">
-                <Iconify icon="lucide:network" size={12} class="text-accent shrink-0" />
+                <SwarmBeeAvatar
+                  name="coordinator"
+                  isCoordinator
+                  state={props.m.running() ? "working" : view().error ? "error" : "idle"}
+                  variant="inline"
+                  size="xs"
+                />
                 <span class="text-xs font-medium text-fg shrink-0">{actionLabel()}</span>
                 <Show when={view().title}>
                   <span class="text-xs text-fg-secondary truncate min-w-0">“{view().title}”</span>
@@ -105,12 +140,13 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                 <For each={view().names}>
                   {(workerName) => (
                     <span
-                      class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg shrink-0"
+                      class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface pl-1 pr-1.5 py-px font-mono text-2xs text-fg shrink-0"
                     >
-                      <span
-                        class="h-1.5 w-1.5 rounded-full shrink-0"
-                        style={{ background: `var(${authorToneVar(workerName)})` }}
-                        aria-hidden="true"
+                      <SwarmBeeAvatar
+                        name={workerName}
+                        state={view().action === "kill" ? "killed" : beeStateOf(workerName, "idle")}
+                        variant="inline"
+                        size="xs"
                       />
                       <span>{workerName}</span>
                     </span>
@@ -234,14 +270,23 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                   </span>
                 </Show>
                 <For each={view().mentions.slice(0, 4)}>
-                  {(mention) => (
-                    <span
-                      class="inline-flex items-center rounded-inner border border-border-subtle bg-surface px-1.5 py-px font-mono text-2xs font-medium shrink-0"
-                      style={{ color: `var(${authorToneVar(mention.slice(1))})` }}
-                    >
-                      {mention}
-                    </span>
-                  )}
+                  {(mention) => {
+                    const target = mention.slice(1);
+                    const showBee = !mention.startsWith("@#") && target.toLowerCase() !== "all";
+                    return (
+                      <span
+                        class={`inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface ${
+                          showBee ? "pl-1 pr-1.5" : "px-1.5"
+                        } py-px font-mono text-2xs font-medium shrink-0`}
+                        style={{ color: `var(${authorToneVar(target.replace(/^#/, ""))})` }}
+                      >
+                        <Show when={showBee}>
+                          <SwarmBeeAvatar name={target} state="idle" variant="inline" size="xs" />
+                        </Show>
+                        <span>{mention}</span>
+                      </span>
+                    );
+                  }}
                 </For>
                 <Show when={view().seq && props.ctx.jumpToSwarmSeq}>
                   <button
@@ -320,11 +365,19 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                       >
                         #{row.seq}
                       </button>
-                      <span
-                        class="font-medium text-2xs shrink-0"
-                        style={{ color: `var(${authorToneVar(row.agent)})` }}
-                      >
-                        {row.agent}
+                      <span class="inline-flex items-center gap-1 shrink-0">
+                        <SwarmBeeAvatar
+                          name={row.agent}
+                          state={beeStateOf(row.agent, "idle")}
+                          variant="inline"
+                          size="xs"
+                        />
+                        <span
+                          class="font-medium text-2xs"
+                          style={{ color: `var(${authorToneVar(row.agent)})` }}
+                        >
+                          {row.agent}
+                        </span>
                       </span>
                       <span class="text-fg-secondary truncate min-w-0 flex-1">{row.text}</span>
                     </div>
@@ -353,7 +406,12 @@ export function ToolSwarmBodies(props: ToolPartProps) {
             data-tool-swarm="swarm_wait"
             class="px-3 py-1.5 bg-surface flex items-center gap-2 flex-wrap text-xs text-fg-muted min-w-0"
           >
-            <Iconify icon="lucide:moon" size={12} class="text-fg-muted shrink-0" />
+            <SwarmBeeAvatar
+              name={selfAgentName()}
+              state={view().error ? "error" : "waiting"}
+              variant="inline"
+              size="sm"
+            />
             <span>
               Parked on board after{" "}
               <span class="font-mono text-fg-secondary tabular-nums">#{view().since}</span>

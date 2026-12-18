@@ -22,8 +22,10 @@ import { IndirectBrand } from "./components/IndirectBrand";
 import { HostCard } from "./components/HostCard";
 import { NeuralMatrixLoader, UnreadDot } from "./components/LiveIndicators";
 import { SwarmPane } from "./components/swarm/SwarmPane";
+import { SwarmBeeAvatar, type SwarmBeeState } from "./components/swarm/SwarmBeeAvatar";
 import { elapsedLabel } from "./utils/format";
 import { subagentStatusMeta, workspaceBadgeMeta } from "./utils/subagentTools";
+import { swarmMemberStatusMeta } from "./utils/swarmTools";
 import { projectForDirectory } from "./paths";
 import { createMobileFlag } from "./utils/mobileFlag";
 import { useIndirectCodeDocumentScope } from "./utils/documentScope";
@@ -267,6 +269,22 @@ function WorkspaceHeader() {
         !activeSwarmMember()!.killed &&
         !session.activeSession()?.swarmKilled,
     );
+  const childSwarmBeeState = (): SwarmBeeState => {
+    if (childKilled()) return "killed";
+    const member = activeSwarmMember();
+    if (member) {
+      if (member.lastError) return "error";
+      return swarmMemberStatusMeta(member).effectiveState;
+    }
+    return running() ? "working" : "waiting";
+  };
+  const headerSwarmBeeState = (): SwarmBeeState => {
+    if (swarmStalled() || swarmNeedsYou() > 0) return "error";
+    if (swarmWorking() > 0) return "working";
+    const sw = activeSwarm();
+    if (sw) return sw.phase === "closed" ? "idle" : "waiting";
+    return sessionSwarmSummary()?.active ? "waiting" : "idle";
+  };
   const showSubagentsPill = () => activeSubs().length > 0 && !isSwarmWorkerView();
 
   const toggleSwarmPane = () => {
@@ -340,11 +358,19 @@ function WorkspaceHeader() {
               <span class="hidden sm:inline truncate">{parentTitle()}</span>
             </button>
             <span class="hidden sm:inline text-xs text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
-            <Iconify
-              icon={isSwarmWorkerView() ? "lucide:network" : "lucide:git-fork"}
-              size={12}
-              class="shrink-0 text-accent"
-            />
+            <Show
+              when={isSwarmWorkerView()}
+              fallback={<Iconify icon="lucide:git-fork" size={12} class="shrink-0 text-accent" />}
+            >
+              <SwarmBeeAvatar
+                name={childTitle()}
+                isCoordinator={activeSwarmMember()?.role === "coordinator"}
+                state={childSwarmBeeState()}
+                variant="inline"
+                size="sm"
+                showStatusDot
+              />
+            </Show>
             <span
               data-child-header-title
               class="min-w-0 truncate text-[12.5px] font-medium text-fg select-none"
@@ -449,7 +475,13 @@ function WorkspaceHeader() {
                 : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
             }`}
           >
-            <Iconify icon="lucide:network" size={12} class="text-accent shrink-0" />
+            <SwarmBeeAvatar
+              name="coordinator"
+              isCoordinator
+              state={headerSwarmBeeState()}
+              variant="inline"
+              size="xs"
+            />
             <span class="hidden sm:inline">Swarm</span>
             <span class="tabular-nums font-mono text-fg">
               {swarmWorking()}/{swarmTotal()}

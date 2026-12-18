@@ -23,7 +23,6 @@ const {
   hexAxialSpiral,
   isSwarmToolName,
   memberDeliveredDone,
-  memberInitials,
   parseBoardMessageBody,
   parsePostMessageView,
   parseReadBoardView,
@@ -268,12 +267,6 @@ describe("Swarm tool registration, parsers & TarnavMarkdown swarm: links", () =>
     expect(classifyBoardMessage({ seq: 4, agent: "c", kind: "control", text: "", time: "" })).toBe("control");
     expect(authorToneVar("coordinator")).toBe("--accent");
     expect(authorToneVar("ui-author")).toBe(authorToneVar("ui-author"));
-
-    expect(memberInitials("ui-author")).toBe("UA");
-    expect(memberInitials("ui-helper")).toBe("UH");
-    expect(memberInitials("api-author")).toBe("AA");
-    expect(memberInitials("legacy-migrator")).toBe("LM");
-    expect(memberInitials("verifier")).toBe("VE");
 
     const parsedDone = parseBoardMessageBody(
       "@ui-author [done] Verified tokens. Screenshot: C:/work/shots/board.png | Filtered board stream",
@@ -836,5 +829,21 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
 
     const sidebarSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/WorkspaceSidebar.tsx"), "utf8");
     expect(sidebarSrc).toContain("liveSwarmSummary:");
+
+    // Animated Swarm Bee mascot wired into stylesheet, Swarm tabs, transcript, header, and sidebar
+    const twCss = readFileSync(path.join(ROOT, "web/style.tailwindcss.css"), "utf8");
+    expect(twCss).toContain('@import "./src/indirect-code/styles/swarm-bee.css";');
+    expect(graphSrc).toContain("<SwarmBeeSvg");
+    expect(graphSrc).toContain("<SwarmBeeAvatar");
+    expect(membersSrc).toContain("<SwarmBeeAvatar");
+    expect(boardSrc).toContain("<SwarmBeeAvatar");
+    expect(overviewSrc).toContain("<SwarmBeeAvatar");
+    expect(paneSrc).toContain("<SwarmBeeAvatar");
+    const toolSwarmSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/tool/ToolSwarmBodies.tsx"), "utf8");
+    expect(toolSwarmSrc).toContain("<SwarmBeeAvatar");
+    const pageSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/IndirectCodePage.tsx"), "utf8");
+    expect(pageSrc).toContain("<SwarmBeeAvatar");
+    const sessSidebarSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/SessionSidebar.tsx"), "utf8");
+    expect(sessSidebarSrc).toContain("<SwarmBeeAvatar");
   });
 });

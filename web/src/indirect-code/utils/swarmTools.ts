@@ -245,17 +245,6 @@ export function parseBoardMessageBody(
   return { text: cleaned, screenshots };
 }
 
-/** Computes crisp 2-letter word-initial avatars (`ui-author` -> `UA`, `legacy-migrator` -> `LM`). */
-export function memberInitials(name: string): string {
-  const clean = (name || "").trim();
-  if (!clean) return "??";
-  const parts = clean.split(/[-_\s]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]![0]!}${parts[1]![0]!}`.toUpperCase();
-  }
-  return clean.slice(0, 2).toUpperCase();
-}
-
 export function formatBoardTimestamp(iso: string): string {
   if (!iso) return "";
   const parsed = Date.parse(iso);

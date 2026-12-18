@@ -6,7 +6,6 @@ import { press } from "../../../ds/motion/press";
 import { ComposerCtx, HostCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { SwarmMember } from "../../types";
 import {
-  authorToneVar,
   shortModelLabel,
   swarmMemberStatusMeta,
   swarmWorkspaceMeta,
@@ -14,6 +13,7 @@ import {
 import { FloatMenu } from "../FloatMenu";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 import { ModelPickerBody } from "../ModelPickerBody";
+import { SwarmBeeAvatar } from "./SwarmBeeAvatar";
 
 interface MemberTreeEntry {
   member: SwarmMember;
@@ -113,7 +113,12 @@ function MemberRow(props: {
 
   const statusMeta = () => swarmMemberStatusMeta(props.member);
   const wsMeta = () => swarmWorkspaceMeta(props.member.workspaceMode);
-  const toneVar = () => authorToneVar(props.member.name);
+  const beeState = () =>
+    props.member.killed
+      ? "killed"
+      : props.member.lastError
+        ? "error"
+        : statusMeta().effectiveState;
   const isCurrentlyViewing = () =>
     Boolean(props.member.conversationId && props.member.conversationId === session?.activeSessionId?.());
   const canInspect = () =>
@@ -171,11 +176,14 @@ function MemberRow(props: {
     >
       {/* Top row: identity + run state + actions */}
       <div class="flex items-center gap-2 flex-wrap min-w-0">
-        <div class="flex items-center gap-1.5 min-w-0 flex-1">
-          <span
-            class="h-2 w-2 rounded-full shrink-0"
-            style={{ background: `var(${toneVar()})` }}
-            aria-hidden="true"
+        <div class="flex items-center gap-2 min-w-0 flex-1">
+          <SwarmBeeAvatar
+            name={props.member.name}
+            isCoordinator={props.member.role === "coordinator"}
+            state={beeState()}
+            variant="tile"
+            size="md"
+            showStatusDot
           />
           <span class="text-xs font-medium text-fg truncate">{props.member.name}</span>
           <Show when={props.member.role === "coordinator"}>

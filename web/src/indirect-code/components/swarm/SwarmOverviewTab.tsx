@@ -11,11 +11,13 @@ import {
   deriveSwarmProgress,
   formatBoardTimestamp,
   shortModelLabel,
+  swarmMemberStatusMeta,
   type DerivedSwarmThread,
   type DerivedWorkstreamStatus,
 } from "../../utils/swarmTools";
 import { tryParseArgs } from "../../utils/tools";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
+import { SwarmBeeAvatar, type SwarmBeeState } from "./SwarmBeeAvatar";
 
 function compactApprovalPreview(pa: PendingApproval): string {
   if (pa.target && pa.target.trim()) return pa.target.trim();
@@ -91,6 +93,14 @@ function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) 
   const url = () => swarm?.screenshotUrl(props.shot.path);
   const loading = () => swarm?.screenshotLoading(props.shot.path) ?? false;
   const error = () => swarm?.screenshotError(props.shot.path) || "";
+  const shotBeeState = (): SwarmBeeState => {
+    const target = props.shot.agent.trim().toLowerCase();
+    const member = swarm?.activeSwarm()?.members.find((m) => m.name.toLowerCase() === target);
+    if (!member) return "idle";
+    if (member.killed) return "killed";
+    if (member.lastError) return "error";
+    return swarmMemberStatusMeta(member).effectiveState;
+  };
 
   createEffect(() => {
     if (props.shot.path && swarm) {
@@ -146,10 +156,11 @@ function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) 
         </p>
         <div class="flex items-center justify-between gap-1 text-2xs text-fg-muted">
           <span class="inline-flex items-center gap-1 min-w-0 truncate">
-            <span
-              class="h-1.5 w-1.5 rounded-full shrink-0"
-              style={{ background: `var(${authorToneVar(props.shot.agent)})` }}
-              aria-hidden="true"
+            <SwarmBeeAvatar
+              name={props.shot.agent}
+              state={shotBeeState()}
+              variant="inline"
+              size="xs"
             />
             <span class="truncate">{props.shot.agent}</span>
           </span>
@@ -275,36 +286,26 @@ function ThreadGroupCard(props: {
                       : canInspect()
                         ? `Inspect ${worker.name}`
                         : worker.name;
+                const beeState = (): SwarmBeeState => {
+                  if (worker.member?.killed) return "killed";
+                  if (needsApproval() || worker.outcome === "blocked" || worker.member?.lastError) {
+                    return "error";
+                  }
+                  if (isWorking()) return "working";
+                  if (worker.outcome === "stopped") return "stopped";
+                  if (worker.outcome === "waiting") return "waiting";
+                  return "idle";
+                };
                 const chipContent = () => (
                   <>
-                    <Show
-                      when={isWorking()}
-                      fallback={
-                        <Show
-                          when={needsApproval()}
-                          fallback={
-                            <span
-                              class="h-1.5 w-1.5 rounded-full shrink-0"
-                              style={{
-                                background:
-                                  worker.outcome === "done"
-                                    ? "var(--success)"
-                                    : worker.outcome === "stopped"
-                                      ? "var(--warning)"
-                                      : worker.outcome === "blocked"
-                                        ? "var(--danger)"
-                                        : `var(${authorToneVar(worker.name)})`,
-                              }}
-                              aria-hidden="true"
-                            />
-                          }
-                        >
-                          <UnreadDot size="sm" tone="warning" />
-                        </Show>
-                      }
-                    >
-                      <NeuralMatrixLoader size={10} class="text-accent shrink-0" />
-                    </Show>
+                    <SwarmBeeAvatar
+                      name={worker.name}
+                      isCoordinator={worker.member?.role === "coordinator"}
+                      state={beeState()}
+                      variant="inline"
+                      size="xs"
+                      showStatusDot
+                    />
                     <span class="font-medium text-fg">{worker.name}</span>
                     <span class={chipLabelClass()}>{chipLabel()}</span>
                   </>
@@ -680,10 +681,11 @@ export function SwarmOverviewTab() {
                       >
                         <div class="flex items-center gap-1.5 min-w-0 text-xs">
                           <Iconify icon="lucide:shield-alert" size={13} class="text-warning shrink-0" />
-                          <span
-                            class="h-1.5 w-1.5 rounded-full shrink-0"
-                            style={{ background: `var(${authorToneVar(workerLabel())})` }}
-                            aria-hidden="true"
+                          <SwarmBeeAvatar
+                            name={workerLabel()}
+                            state="error"
+                            variant="inline"
+                            size="sm"
                           />
                           <span class="font-medium text-fg shrink-0">{workerLabel()}</span>
                           <span class="rounded-inner border border-border-subtle bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary shrink-0">
@@ -771,6 +773,13 @@ export function SwarmOverviewTab() {
                       <Iconify icon="lucide:triangle-alert" size={13} class="text-warning shrink-0" />
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-1.5 text-xs">
+                          <SwarmBeeAvatar
+                            name={member.name}
+                            isCoordinator={member.role === "coordinator"}
+                            state="error"
+                            variant="inline"
+                            size="sm"
+                          />
                           <span class="font-medium text-fg">{member.name}</span>
                           <span class="text-2xs text-fg-muted truncate">
                             {shortModelLabel(member.model, member.modelDisplayName, composer?.models?.())}
