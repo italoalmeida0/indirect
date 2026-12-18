@@ -98,47 +98,62 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
     mcp;
   const others = Math.max(0, units.length - accounted);
 
-  const parts: string[] = [];
+  type SummaryBucket = { label: string; count: number; order: number };
+  const buckets: SummaryBucket[] = [];
+  const push = (label: string, bucketCount: number) => {
+    if (bucketCount > 0) {
+      buckets.push({ label, count: bucketCount, order: buckets.length });
+    }
+  };
+
   const exploreParts: string[] = [];
   if (files > 0) exploreParts.push(plural(files, "file"));
   if (searches > 0) exploreParts.push(plural(searches, "search", "searches"));
   if (inspections > 0) exploreParts.push(plural(inspections, "directory", "directories"));
-  if (exploreParts.length > 0) parts.push(`Explored ${exploreParts.join(", ")}`);
+  const exploreTotal = files + searches + inspections;
+  if (exploreTotal > 0) push(`Explored ${exploreParts.join(", ")}`, exploreTotal);
 
-  if (commands > 0) parts.push(`Ran ${plural(commands, "command")}`);
-  if (waits > 0) parts.push("Waited");
-  if (edits > 0) parts.push(`Made ${plural(edits, "edit")}`);
-  if (questions > 0) parts.push(`Asked ${plural(questions, "question")}`);
-  if (webSearches > 0) parts.push(`Ran ${plural(webSearches, "web search", "web searches")}`);
-  if (webPages > 0) parts.push(`Fetched ${plural(webPages, "page")}`);
-  if (bgChecks > 0) parts.push(`Checked ${plural(bgChecks, "job")}`);
-  if (bgCancels > 0) parts.push(`Stopped ${plural(bgCancels, "job")}`);
-  if (todoWrites > 0) parts.push("Updated task plan");
-  if (todoReads > 0) parts.push("Checked task plan");
-  if (skills > 0) parts.push(`Loaded ${plural(skills, "skill")}`);
-  if (widgetUpdates > 0) parts.push(`Updated ${plural(widgetUpdates, "widget")}`);
-  if (widgetLints > 0) parts.push(`Linted ${plural(widgetLints, "widget")}`);
-  if (widgetInspects > 0) parts.push(`Inspected ${plural(widgetInspects, "widget")}`);
-  if (summaries > 0) parts.push(`Recorded ${plural(summaries, "summary", "summaries")}`);
-  if (userMessages > 0) parts.push(`Sent ${plural(userMessages, "message")}`);
-  if (finishes > 0) parts.push("Completed response");
-  if (historyLookups > 0) parts.push(`Checked history${historyLookups > 1 ? ` (${historyLookups})` : ""}`);
-  if (explorations > 0) parts.push(`Investigated ${plural(explorations, "area")}`);
-  if (imageInspections > 0) parts.push(`Inspected images${imageInspections > 1 ? ` (${imageInspections})` : ""}`);
-  if (subagentSpawns > 0) parts.push(`Delegated ${plural(subagentSpawns, "subagent")}`);
-  if (subagentMessages > 0) parts.push(`Messaged ${plural(subagentMessages, "subagent")}`);
-  if (subagentWaits > 0) parts.push("Awaited subagents");
-  if (subagentManages > 0) parts.push("Managed subagents");
-  if (swarmOps > 0) parts.push(`Coordinated swarm${swarmOps > 1 ? ` (${swarmOps})` : ""}`);
-  if (swarmPosts > 0) parts.push(`Posted ${plural(swarmPosts, "board update")}`);
-  if (swarmReads > 0) parts.push(`Read board${swarmReads > 1 ? ` (${swarmReads})` : ""}`);
-  if (swarmPlans > 0) parts.push("Updated swarm plan");
-  if (swarmWaits > 0) parts.push("Waited on board");
-  if (mcp > 0) parts.push(`Used ${plural(mcp, "MCP tool")}`);
-  if (others > 0) parts.push(plural(others, "call"));
-  if ((extra?.texts || 0) > 0) parts.push(plural(extra!.texts!, "note"));
-  if (parts.length === 0) return (extra?.thoughts || 0) > 0 ? "Thinking" : "Tools";
-  return parts.join(" · ");
+  if (commands > 0) push(`Ran ${plural(commands, "command")}`, commands);
+  if (waits > 0) push("Waited", waits);
+  if (edits > 0) push(`Made ${plural(edits, "edit")}`, edits);
+  if (questions > 0) push(`Asked ${plural(questions, "question")}`, questions);
+  if (webSearches > 0) push(`Ran ${plural(webSearches, "web search", "web searches")}`, webSearches);
+  if (webPages > 0) push(`Fetched ${plural(webPages, "page")}`, webPages);
+  if (bgChecks > 0) push(`Checked ${plural(bgChecks, "job")}`, bgChecks);
+  if (bgCancels > 0) push(`Stopped ${plural(bgCancels, "job")}`, bgCancels);
+  if (todoWrites > 0) push("Updated task plan", todoWrites);
+  if (todoReads > 0) push("Checked task plan", todoReads);
+  if (skills > 0) push(`Loaded ${plural(skills, "skill")}`, skills);
+  if (widgetUpdates > 0) push(`Updated ${plural(widgetUpdates, "widget")}`, widgetUpdates);
+  if (widgetLints > 0) push(`Linted ${plural(widgetLints, "widget")}`, widgetLints);
+  if (widgetInspects > 0) push(`Inspected ${plural(widgetInspects, "widget")}`, widgetInspects);
+  if (summaries > 0) push(`Recorded ${plural(summaries, "summary", "summaries")}`, summaries);
+  if (userMessages > 0) push(`Sent ${plural(userMessages, "message")}`, userMessages);
+  if (finishes > 0) push("Completed response", finishes);
+  if (historyLookups > 0) push(`Checked history${historyLookups > 1 ? ` (${historyLookups})` : ""}`, historyLookups);
+  if (explorations > 0) push(`Investigated ${plural(explorations, "area")}`, explorations);
+  if (imageInspections > 0) push(`Inspected images${imageInspections > 1 ? ` (${imageInspections})` : ""}`, imageInspections);
+  if (subagentSpawns > 0) push(`Delegated ${plural(subagentSpawns, "subagent")}`, subagentSpawns);
+  if (subagentMessages > 0) push(`Messaged ${plural(subagentMessages, "subagent")}`, subagentMessages);
+  if (subagentWaits > 0) push("Awaited subagents", subagentWaits);
+  if (subagentManages > 0) push("Managed subagents", subagentManages);
+  if (swarmOps > 0) push(`Coordinated swarm${swarmOps > 1 ? ` (${swarmOps})` : ""}`, swarmOps);
+  if (swarmPosts > 0) push(`Posted ${plural(swarmPosts, "board update")}`, swarmPosts);
+  if (swarmReads > 0) push(`Read board${swarmReads > 1 ? ` (${swarmReads})` : ""}`, swarmReads);
+  if (swarmPlans > 0) push("Updated swarm plan", swarmPlans);
+  if (swarmWaits > 0) push("Waited on board", swarmWaits);
+  if (mcp > 0) push(`Used ${plural(mcp, "MCP tool")}`, mcp);
+  if (others > 0) push(plural(others, "call"), others);
+  if ((extra?.texts || 0) > 0) push(plural(extra!.texts!, "note"), extra!.texts!);
+  if (buckets.length === 0) return (extra?.thoughts || 0) > 0 ? "Thinking" : "Tools";
+
+  const selected =
+    buckets.length > 3
+      ? [...buckets]
+          .sort((a, b) => b.count - a.count || a.order - b.order)
+          .slice(0, 3)
+      : buckets;
+  return selected.map((b) => b.label).join(" · ");
 }
 export function toolRowKey(msgId: string, u: ToolUnit, fallback: number) {
   return `${msgId}:${u.call?.toolId || u.result?.toolId || "u" + fallback}`;

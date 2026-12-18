@@ -381,6 +381,17 @@
     min-width: 30px;
   }
 
+  .rc-swarm-pane-inner [data-swarm-retired-toggle] {
+    position: relative;
+    min-height: 32px;
+  }
+
+  .rc-swarm-pane-inner [data-swarm-retired-toggle]::after {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
+
   .rc-swarm-pane-inner :is(input[type="text"], input[type="search"], input[type="number"], select) {
     min-height: 44px;
   }

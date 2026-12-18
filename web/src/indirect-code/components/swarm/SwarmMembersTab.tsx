@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Badge } from "../../../ds/components/controls";
-import { ConfirmButton } from "../../../ds/components/overlay";
+import { Collapse, ConfirmButton } from "../../../ds/components/overlay";
 import { press } from "../../../ds/motion/press";
 import { ComposerCtx, HostCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
 import type { SwarmMember } from "../../types";
@@ -16,35 +16,30 @@ import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
 import { ModelPickerBody } from "../ModelPickerBody";
 import { SwarmAntAvatar } from "./SwarmAntAvatar";
 
-interface MemberTreeEntry {
+export interface MemberTreeEntry {
   member: SwarmMember;
   depth: number;
 }
 
-function buildMemberHierarchy(members: readonly SwarmMember[]): {
+export interface MemberHierarchy {
   coordinator: SwarmMember | null;
-  workers: MemberTreeEntry[];
+  working: MemberTreeEntry[];
+  waiting: MemberTreeEntry[];
+  retired: MemberTreeEntry[];
   monitor: SwarmMember | null;
-} {
-  let coordinator: SwarmMember | null = null;
-  let monitor: SwarmMember | null = null;
-  const workerList: SwarmMember[] = [];
+}
 
-  for (const m of members) {
-    if (m.role === "coordinator") coordinator = m;
-    else if (m.role === "monitor") monitor = m;
-    else workerList.push(m);
-  }
-
+function orderTierMembers(tierMembers: readonly SwarmMember[]): MemberTreeEntry[] {
   const byLower = new Map<string, SwarmMember>();
-  for (const w of workerList) byLower.set(w.name.toLowerCase(), w);
+  for (const w of tierMembers) byLower.set(w.name.toLowerCase(), w);
 
   const childrenByParent = new Map<string, SwarmMember[]>();
   const roots: SwarmMember[] = [];
 
-  for (const w of workerList) {
+  for (const w of tierMembers) {
+    const selfKey = w.name.toLowerCase();
     const parentKey = (w.addedBy || "").trim().toLowerCase();
-    if (parentKey && parentKey !== "coordinator" && byLower.has(parentKey)) {
+    if (parentKey && parentKey !== "coordinator" && parentKey !== selfKey && byLower.has(parentKey)) {
       const list = childrenByParent.get(parentKey) ?? [];
       list.push(w);
       childrenByParent.set(parentKey, list);
@@ -66,9 +61,44 @@ function buildMemberHierarchy(members: readonly SwarmMember[]): {
 
   for (const r of roots) walk(r, 0);
   // Defensive pass for any orphan cycle
-  for (const w of workerList) walk(w, 0);
+  for (const w of tierMembers) walk(w, 0);
 
-  return { coordinator, workers: ordered, monitor };
+  return ordered;
+}
+
+export function buildMemberHierarchy(members: readonly SwarmMember[]): MemberHierarchy {
+  let coordinator: SwarmMember | null = null;
+  let monitor: SwarmMember | null = null;
+  const workingList: SwarmMember[] = [];
+  const waitingList: SwarmMember[] = [];
+  const retiredList: SwarmMember[] = [];
+
+  for (const m of members) {
+    if (m.role === "coordinator") {
+      coordinator = m;
+      continue;
+    }
+    if (m.role === "monitor") {
+      monitor = m;
+      continue;
+    }
+    const meta = swarmMemberStatusMeta(m);
+    if (m.killed || meta.effectiveState === "killed") {
+      retiredList.push(m);
+    } else if (meta.effectiveState === "working") {
+      workingList.push(m);
+    } else {
+      waitingList.push(m);
+    }
+  }
+
+  return {
+    coordinator,
+    working: orderTierMembers(workingList),
+    waiting: orderTierMembers(waitingList),
+    retired: orderTierMembers(retiredList),
+    monitor,
+  };
 }
 
 function MemberRow(props: {
@@ -437,25 +467,80 @@ export function SwarmMembersTab() {
   const swarm = useContext(SwarmCtx);
   if (!swarm) return null;
 
+  const [retiredOpen, setRetiredOpen] = createSignal(false);
+  let prevSwarmId: string | null = null;
   const snap = () => swarm.activeSwarm();
+
+  createEffect(() => {
+    const id = snap()?.swarmId ?? null;
+    if (prevSwarmId && id && id !== prevSwarmId) {
+      setRetiredOpen(false);
+    }
+    prevSwarmId = id;
+  });
+
   const hierarchy = createMemo(() => buildMemberHierarchy(snap()?.members ?? []));
   const coordName = createMemo(() => hierarchy().coordinator?.name ?? null);
-  const workerNames = createMemo(
-    () => hierarchy().workers.map((entry) => entry.member.name),
+  const workingNames = createMemo(
+    () => hierarchy().working.map((entry) => entry.member.name),
     undefined,
     { equals: arrayShallowEqual },
   );
+  const waitingNames = createMemo(
+    () => hierarchy().waiting.map((entry) => entry.member.name),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+  const retiredNames = createMemo(
+    () => hierarchy().retired.map((entry) => entry.member.name),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+  const totalWorkerCount = () =>
+    workingNames().length + waitingNames().length + retiredNames().length;
   const entryByName = createMemo(() => {
     const map = new Map<string, MemberTreeEntry>();
-    for (const entry of hierarchy().workers) {
-      map.set(entry.member.name, entry);
-    }
+    const h = hierarchy();
+    for (const entry of h.working) map.set(entry.member.name, entry);
+    for (const entry of h.waiting) map.set(entry.member.name, entry);
+    for (const entry of h.retired) map.set(entry.member.name, entry);
     return map;
   });
 
   const toggleModelMenu = (memberName: string, open: boolean) => {
     swarm.setModelSwitcherMember(open ? memberName : null);
   };
+
+  const renderTierList = (names: () => string[]) => (
+    <div class="space-y-2">
+      <For each={names()}>
+        {(name) => {
+          const entry = () => entryByName().get(name);
+          return (
+            <Show when={entry()}>
+              {(resolved) => (
+                <div
+                  class={resolved().depth > 0 ? "pl-3 border-l border-border" : undefined}
+                  style={
+                    resolved().depth > 1
+                      ? { "margin-left": `${(resolved().depth - 1) * 0.75}rem` }
+                      : undefined
+                  }
+                >
+                  <MemberRow
+                    member={resolved().member}
+                    depth={resolved().depth}
+                    isModelMenuOpen={swarm.modelSwitcherMember() === name}
+                    onToggleModelMenu={(open) => toggleModelMenu(name, open)}
+                  />
+                </div>
+              )}
+            </Show>
+          );
+        }}
+      </For>
+    </div>
+  );
 
   return (
     <Show when={snap()}>
@@ -478,52 +563,86 @@ export function SwarmMembersTab() {
           )}
         </Show>
 
-        {/* Workers & nested Helpers */}
-        <section class="space-y-1.5">
-          <div class="flex items-center justify-between px-0.5">
-            <h4 class="text-2xs font-medium text-fg-muted">Workers</h4>
-            <span class="font-mono text-2xs text-fg-muted tabular-nums">
-              {workerNames().length}
-            </span>
-          </div>
-          <Show
-            when={workerNames().length > 0}
-            fallback={
+        {/* Workers grouped by Working -> Waiting -> collapsible Retired */}
+        <Show
+          when={totalWorkerCount() > 0}
+          fallback={
+            <section class="space-y-1.5">
+              <div class="flex items-center justify-between px-0.5">
+                <h4 class="text-2xs font-medium text-fg-muted">Workers</h4>
+                <span class="font-mono text-2xs text-fg-muted tabular-nums">0</span>
+              </div>
               <div class="rc-swarm-card px-3.5 py-3 text-xs text-fg-muted">
                 No workers spawned yet.
               </div>
-            }
-          >
-            <div class="space-y-2">
-              <For each={workerNames()}>
-                {(name) => {
-                  const entry = () => entryByName().get(name);
-                  return (
-                    <Show when={entry()}>
-                      {(resolved) => (
-                        <div
-                          class={resolved().depth > 0 ? "pl-3 border-l border-border" : undefined}
-                          style={
-                            resolved().depth > 1
-                              ? { "margin-left": `${(resolved().depth - 1) * 0.75}rem` }
-                              : undefined
-                          }
-                        >
-                          <MemberRow
-                            member={resolved().member}
-                            depth={resolved().depth}
-                            isModelMenuOpen={swarm.modelSwitcherMember() === name}
-                            onToggleModelMenu={(open) => toggleModelMenu(name, open)}
-                          />
-                        </div>
-                      )}
-                    </Show>
-                  );
-                }}
-              </For>
-            </div>
+            </section>
+          }
+        >
+          <Show when={workingNames().length > 0}>
+            <section data-swarm-member-tier="working" class="space-y-1.5">
+              <div class="flex items-center justify-between px-0.5">
+                <h4 class="text-2xs font-medium text-fg-muted">Working</h4>
+                <span
+                  data-swarm-tier-count="working"
+                  class="font-mono text-2xs text-fg-muted tabular-nums"
+                >
+                  {workingNames().length}
+                </span>
+              </div>
+              {renderTierList(workingNames)}
+            </section>
           </Show>
-        </section>
+
+          <Show when={waitingNames().length > 0}>
+            <section data-swarm-member-tier="waiting" class="space-y-1.5">
+              <div class="flex items-center justify-between px-0.5">
+                <h4 class="text-2xs font-medium text-fg-muted">Waiting</h4>
+                <span
+                  data-swarm-tier-count="waiting"
+                  class="font-mono text-2xs text-fg-muted tabular-nums"
+                >
+                  {waitingNames().length}
+                </span>
+              </div>
+              {renderTierList(waitingNames)}
+            </section>
+          </Show>
+
+          <Show when={retiredNames().length > 0}>
+            <section data-swarm-member-tier="retired" class="space-y-1.5">
+              <button
+                type="button"
+                ref={press}
+                data-swarm-retired-toggle
+                aria-expanded={retiredOpen()}
+                onClick={() => setRetiredOpen((v) => !v)}
+                class="group/retired flex w-full items-center justify-between gap-2 rounded-control border border-border-subtle bg-surface/60 px-2.5 py-1.5 text-2xs font-medium text-fg-muted hover:border-border hover:bg-surface hover:text-fg transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                <span class="inline-flex items-center gap-1.5">
+                  <Iconify
+                    icon="lucide:chevron-right"
+                    size={12}
+                    class={`shrink-0 text-fg-muted group-hover/retired:text-fg transition-transform duration-150 ${
+                      retiredOpen() ? "rotate-90 text-fg" : ""
+                    }`}
+                  />
+                  <span>Retired</span>
+                </span>
+                <span
+                  data-swarm-tier-count="retired"
+                  class="font-mono text-2xs text-fg-muted tabular-nums"
+                >
+                  {retiredNames().length}
+                </span>
+              </button>
+              <Collapse open={retiredOpen()}>
+                <div class="pt-0.5">
+                  {renderTierList(retiredNames)}
+                </div>
+              </Collapse>
+            </section>
+          </Show>
+        </Show>
 
         {/* Monitor (read-only watch) */}
         <Show when={hierarchy().monitor}>

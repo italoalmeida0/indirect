@@ -386,9 +386,13 @@ describe("subagentTools, DAEMON_BUILTIN_TOOLS, toolSummary, and specialTitle", (
       { call: { type: "tool_call", toolId: "4", toolName: "await_subagents" } },
       { call: { type: "tool_call", toolId: "5", toolName: "manage_subagents" } },
     ]);
+    // More than 3 distinct buckets caps to top 3 by count (tie-broken by canonical order)
     expect(title).toBe(
-      "Delegated 2 subagents · Messaged 1 subagent · Awaited subagents · Managed subagents",
+      "Delegated 2 subagents · Messaged 1 subagent · Awaited subagents",
     );
+    expect(
+      specialTitle([{ call: { type: "tool_call", toolId: "5", toolName: "manage_subagents" } }]),
+    ).toBe("Managed subagents");
   });
 
   test("parses invoke/send/await/manage views and isolated workspace badges", () => {

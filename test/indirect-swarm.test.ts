@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeAll, describe, expect, mock, test } from "bun:test";
+import { transformAsync } from "@babel/core";
+import tsPreset from "@babel/preset-typescript";
+import solidPreset from "babel-preset-solid";
 import type { DaemonCommand, DaemonMessage } from "../web/src/indirect-code/daemon-protocol";
 import type {
   SwarmBoardMessage,
@@ -47,10 +51,16 @@ const ROOT = path.join(import.meta.dir, "..");
 let clientMod: {
   createRoot: typeof import("solid-js").createRoot;
   createSignal: typeof import("solid-js").createSignal;
+  createMemo: typeof import("solid-js").createMemo;
+  mapArray: typeof import("solid-js").mapArray;
   createSwarm: typeof import("../web/src/indirect-code/hooks/useSwarm").createSwarm;
   createBlobUrlCache: typeof import("../web/src/indirect-code/utils/blobUrlCache").createBlobUrlCache;
   normalizeSwarmSnapshot: typeof import("../web/src/indirect-code/hooks/useSwarm").normalizeSwarmSnapshot;
   swarmScreenshotCacheKey: typeof import("../web/src/indirect-code/hooks/useSwarm").swarmScreenshotCacheKey;
+};
+let membersSsrMod: {
+  buildMemberHierarchy: typeof import("../web/src/indirect-code/components/swarm/SwarmMembersTab").buildMemberHierarchy;
+  renderMembersTabSsr: (snap: SwarmStateSnapshot) => string;
 };
 
 beforeAll(async () => {
@@ -67,7 +77,7 @@ beforeAll(async () => {
           build.onResolve({ filter: /__client_swarm_entry__\.ts$/ }, () => ({ path: entryPath }));
           build.onLoad({ filter: /__client_swarm_entry__\.ts$/ }, () => ({
             contents: `
-              export { createRoot, createSignal } from "solid-js";
+              export { createRoot, createSignal, createMemo, mapArray } from "solid-js";
               export { createSwarm, normalizeSwarmSnapshot, swarmScreenshotCacheKey } from "./hooks/useSwarm";
               export { createBlobUrlCache } from "./utils/blobUrlCache";
             `,
@@ -84,6 +94,82 @@ beforeAll(async () => {
   const js = await res.outputs[0]!.text();
   clientMod = await import(
     `data:text/javascript;base64,${Buffer.from(js, "utf8").toString("base64")}`
+  );
+
+  // SSR bundle for SwarmMembersTab tiering & buildMemberHierarchy unit tests
+  const membersEntryPath = path.join(ROOT, "web", "src", "indirect-code", "__ssr_swarm_members_entry__.tsx");
+  const membersEntryCode = `
+    import { renderToString } from "solid-js/web";
+    import { SwarmCtx } from "./ctx";
+    import { SwarmMembersTab, buildMemberHierarchy } from "./components/swarm/SwarmMembersTab";
+    export { buildMemberHierarchy };
+    export function renderMembersTabSsr(snap) {
+      const mockSwarm = {
+        activeSwarm: () => snap,
+        modelSwitcherMember: () => null,
+        setModelSwitcherMember: () => {},
+        inspectMember: () => {},
+        killMember: async () => true,
+        switchModel: async () => true,
+      };
+      return renderToString(() => (
+        <SwarmCtx.Provider value={mockSwarm}>
+          <SwarmMembersTab />
+        </SwarmCtx.Provider>
+      ));
+    }
+  `;
+  const membersBuild = await Bun.build({
+    entrypoints: [membersEntryPath],
+    target: "bun",
+    format: "esm",
+    plugins: [
+      {
+        name: "solid-ssr-swarm-members",
+        setup(build) {
+          build.onResolve({ filter: /^virtual:icons$/ }, () => ({ path: "virtual:icons", namespace: "virt" }));
+          build.onLoad({ filter: /.*/, namespace: "virt" }, () => ({
+            contents: "export const registry = {};",
+            loader: "js",
+          }));
+          build.onResolve({ filter: /__ssr_swarm_members_entry__\.tsx$/ }, () => ({ path: membersEntryPath }));
+          build.onLoad({ filter: /__ssr_swarm_members_entry__\.tsx$/ }, async () => {
+            const out = await transformAsync(membersEntryCode, {
+              filename: membersEntryPath,
+              presets: [
+                [solidPreset, { generate: "ssr", hydratable: false }],
+                [tsPreset, { isTSX: true, allExtensions: true }],
+              ],
+              babelrc: false,
+              configFile: false,
+            });
+            return { contents: out?.code ?? membersEntryCode, loader: "js" };
+          });
+          build.onLoad({ filter: /\.(js|ts)x$/ }, async (args) => {
+            if (args.path.endsWith("__ssr_swarm_members_entry__.tsx")) return undefined;
+            const code = await readFile(args.path, "utf8");
+            const out = await transformAsync(code, {
+              filename: args.path,
+              presets: [
+                [solidPreset, { generate: "ssr", hydratable: false }],
+                [tsPreset, { isTSX: true, allExtensions: true }],
+              ],
+              sourceMaps: false,
+              babelrc: false,
+              configFile: false,
+            });
+            return { contents: out?.code ?? code, loader: "js" };
+          });
+        },
+      },
+    ],
+  });
+  if (!membersBuild.success || membersBuild.outputs.length === 0) {
+    throw new Error(`Failed to bundle SSR SwarmMembersTab harness: ${JSON.stringify(membersBuild.logs)}`);
+  }
+  const membersJs = await membersBuild.outputs[0]!.text();
+  membersSsrMod = await import(
+    `data:text/javascript;base64,${Buffer.from(membersJs, "utf8").toString("base64")}`
   );
 });
 
@@ -180,19 +266,62 @@ describe("Swarm tool registration, parsers & TarnavMarkdown swarm: links", () =>
       }),
     ).toMatchObject({ icon: "lucide:moon", verb: "Waiting on board", target: "after #14", stat: "mentions" });
 
-    const title = specialTitle([
+    const titleA = specialTitle([
       { call: { type: "tool_call", toolName: "swarm" } },
       { call: { type: "tool_call", toolName: "post_message" } },
       { call: { type: "tool_call", toolName: "read_board" } },
+    ]);
+    expect(titleA).toBe("Coordinated swarm · Posted 1 board update · Read board");
+
+    const titleB = specialTitle([
       { call: { type: "tool_call", toolName: "swarm_plan" } },
       { call: { type: "tool_call", toolName: "swarm_wait" } },
     ]);
-    expect(title).toContain("Coordinated swarm");
-    expect(title).toContain("Posted 1 board update");
-    expect(title).toContain("Read board");
-    expect(title).toContain("Updated swarm plan");
-    expect(title).toContain("Waited on board");
-    expect(title).not.toContain("call");
+    expect(titleB).toBe("Updated swarm plan · Waited on board");
+    expect(titleA).not.toContain("call");
+    expect(titleB).not.toContain("call");
+  });
+
+  test("specialTitle caps collapsed turn activity summary to top 3 highest-count buckets while preserving <=3 canonical order", () => {
+    const mk = (toolName: string, n = 1) =>
+      Array.from({ length: n }, () => ({ call: { type: "tool_call" as const, toolName } }));
+
+    // 7 distinct activity buckets: must select ONLY top 3 highest-count buckets ordered descending
+    const busyTurn = [
+      ...mk("read", 26),
+      ...mk("bash", 148),
+      ...mk("edit", 5),
+      ...mk("swarm", 1),
+      ...mk("post_message", 1),
+      ...mk("read_board", 11),
+      ...mk("swarm_wait", 1),
+    ];
+    expect(specialTitle(busyTurn)).toBe("Ran 148 commands · Explored 26 files · Read board (11)");
+
+    // <= 3 buckets preserves existing canonical order even when a later bucket has a larger count
+    expect(specialTitle([...mk("read", 1), ...mk("bash", 12), ...mk("edit", 3)])).toBe(
+      "Explored 1 file · Ran 12 commands · Made 3 edits",
+    );
+
+    // Tie-breaking on equal counts uses canonical order
+    const tiedFive = [
+      ...mk("swarm", 1),
+      ...mk("post_message", 1),
+      ...mk("read_board", 1),
+      ...mk("swarm_plan", 1),
+      ...mk("swarm_wait", 1),
+    ];
+    expect(specialTitle(tiedFive)).toBe("Coordinated swarm · Posted 1 board update · Read board");
+
+    // Non-numbered labels carry their real call counts so high-frequency waits beat smaller buckets
+    const waitHeavyTurn = [
+      ...mk("read", 2),
+      ...mk("edit", 4),
+      ...mk("read_board", 3),
+      ...mk("swarm_wait", 9),
+      ...mk("todowrite", 6),
+    ];
+    expect(specialTitle(waitHeavyTurn)).toBe("Waited on board · Updated task plan · Made 4 edits");
   });
 
   test("tool card parsers extract structured Swarm args and details", () => {
@@ -978,7 +1107,13 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(membersSrc).toContain("!props.member.killed && Boolean(pendingApprovalForMember() || props.member.hasPendingApproval)");
     expect(membersSrc).toContain('const isWorking = () => statusMeta().effectiveState === "working"');
     expect(membersSrc).not.toContain('props.member.role !== "coordinator" && statusMeta().effectiveState === "working"');
-    expect(membersSrc).toContain("workerNames()");
+    expect(membersSrc).toContain("workingNames()");
+    expect(membersSrc).toContain("waitingNames()");
+    expect(membersSrc).toContain("retiredNames()");
+    expect(membersSrc).toContain("data-swarm-retired-toggle");
+    expect(membersSrc).toContain("aria-expanded={retiredOpen()}");
+    expect(membersSrc).toContain("const [retiredOpen, setRetiredOpen] = createSignal(false)");
+    expect(membersSrc).toContain("lucide:chevron-right");
     expect(membersSrc).toContain("entryByName()");
     expect(membersSrc).toContain("equals: arrayShallowEqual");
 
@@ -1017,5 +1152,166 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(pageSrc).toContain("<SwarmAntAvatar");
     const sessSidebarSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/SessionSidebar.tsx"), "utf8");
     expect(sessSidebarSrc).toContain("<SwarmAntAvatar");
+  });
+});
+
+describe("SwarmMembersTab tiers (Working -> Waiting -> collapsible Retired) & keyed stability", () => {
+  test("buildMemberHierarchy splits workers into Working, Waiting, and Retired tiers and restricts helper indentation to same-tier parents", () => {
+    const members: SwarmMember[] = [
+      makeMember({ name: "coordinator", role: "coordinator", runState: "working" }),
+      makeMember({ name: "monitor", role: "monitor", runState: "waiting" }),
+      // Working root + same-tier working helper -> helper gets depth 1
+      makeMember({ name: "ui-author", runState: "working" }),
+      makeMember({ name: "ui-helper", runState: "working", addedBy: "ui-author" }),
+      // Waiting worker with activeBgCount > 0 -> effectiveState is "working", lands in Working tier
+      makeMember({ name: "bg-runner", runState: "waiting", activeBgCount: 1, activeBgLabel: "bun test" }),
+      // Waiting root + working helper -> cross-tier helper gets depth 0 in Working!
+      makeMember({ name: "api-author", runState: "waiting" }),
+      makeMember({ name: "api-helper", runState: "working", addedBy: "api-author" }),
+      // Stopped non-killed worker -> Waiting tier; helper whose parent is waiting -> depth 1
+      makeMember({ name: "qa-stopped", runState: "stopped" }),
+      makeMember({ name: "wait-helper", runState: "waiting", addedBy: "api-author" }),
+      // Killed workers -> Retired tier; same-tier killed helper -> depth 1; waiting helper of killed parent -> depth 0
+      makeMember({ name: "old-author", runState: "killed", killed: true }),
+      makeMember({ name: "old-helper", runState: "killed", killed: true, addedBy: "old-author" }),
+      makeMember({ name: "orphan-wait", runState: "waiting", addedBy: "old-author" }),
+    ];
+
+    const h = membersSsrMod.buildMemberHierarchy(members);
+    expect(h.coordinator?.name).toBe("coordinator");
+    expect(h.monitor?.name).toBe("monitor");
+
+    expect(h.working.map((e) => [e.member.name, e.depth])).toEqual([
+      ["ui-author", 0],
+      ["ui-helper", 1],
+      ["bg-runner", 0],
+      ["api-helper", 0],
+    ]);
+    expect(h.waiting.map((e) => [e.member.name, e.depth])).toEqual([
+      ["api-author", 0],
+      ["wait-helper", 1],
+      ["qa-stopped", 0],
+      ["orphan-wait", 0],
+    ]);
+    expect(h.retired.map((e) => [e.member.name, e.depth])).toEqual([
+      ["old-author", 0],
+      ["old-helper", 1],
+    ]);
+  });
+
+  test("SwarmMembersTab SSR renders Coordinator -> Working -> Waiting -> collapsed Retired toggle with zero retired rows mounted by default, and keeps empty state for 0 workers", () => {
+    const snap = makeSnapshot({
+      members: [
+        makeMember({ name: "coordinator", role: "coordinator", runState: "working" }),
+        makeMember({ name: "ui-author", runState: "working" }),
+        makeMember({ name: "qa-wait", runState: "waiting" }),
+        makeMember({ name: "api-done", runState: "killed", killed: true }),
+        makeMember({ name: "verifier-done", runState: "killed", killed: true }),
+      ],
+    });
+
+    const html = membersSsrMod.renderMembersTabSsr(snap);
+    const coordIdx = html.indexOf('data-swarm-member-row="coordinator"');
+    const workingTierIdx = html.indexOf('data-swarm-member-tier="working"');
+    const waitingTierIdx = html.indexOf('data-swarm-member-tier="waiting"');
+    const retiredTierIdx = html.indexOf('data-swarm-member-tier="retired"');
+
+    expect(coordIdx).toBeGreaterThan(-1);
+    expect(workingTierIdx).toBeGreaterThan(coordIdx);
+    expect(waitingTierIdx).toBeGreaterThan(workingTierIdx);
+    expect(retiredTierIdx).toBeGreaterThan(waitingTierIdx);
+
+    // Active rows rendered in their tiers; retired rows hidden by default behind aria-expanded="false" toggle
+    expect(html).toContain('data-swarm-member-row="ui-author"');
+    expect(html).toContain('data-swarm-member-row="qa-wait"');
+    expect(html).toContain("data-swarm-retired-toggle");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('data-swarm-tier-count="working"');
+    expect(html).toContain('data-swarm-tier-count="waiting"');
+    expect(html).toContain('data-swarm-tier-count="retired"');
+    expect(html).not.toContain('data-swarm-member-row="api-done"');
+    expect(html).not.toContain('data-swarm-member-row="verifier-done"');
+
+    // Empty state preserved when 0 non-coordinator workers exist
+    const emptySnap = makeSnapshot({
+      members: [makeMember({ name: "coordinator", role: "coordinator", runState: "waiting" })],
+    });
+    const emptyHtml = membersSsrMod.renderMembersTabSsr(emptySnap);
+    expect(emptyHtml).toContain("No workers spawned yet.");
+    expect(emptyHtml).not.toContain('data-swarm-member-tier="working"');
+    expect(emptyHtml).not.toContain('data-swarm-member-tier="waiting"');
+    expect(emptyHtml).not.toContain("data-swarm-retired-toggle");
+  });
+
+  test("tiered workingNames/waitingNames/retiredNames memos with arrayShallowEqual preserve MemberRow mounts across board updates", () => {
+    let dispose!: () => void;
+    clientMod.createRoot((d) => {
+      dispose = d;
+      const [snap, setSnap] = clientMod.createSignal(
+        makeSnapshot({
+          members: [
+            makeMember({ name: "coordinator", role: "coordinator", runState: "working", lastReadSeq: 5 }),
+            makeMember({ name: "ui-author", runState: "working", lastReadSeq: 5 }),
+            makeMember({ name: "qa-1", runState: "waiting", lastReadSeq: 5 }),
+            makeMember({ name: "api-old", runState: "killed", killed: true, lastReadSeq: 5 }),
+          ],
+        }),
+      );
+
+      const hierarchy = clientMod.createMemo(() => membersSsrMod.buildMemberHierarchy(snap().members));
+      const workingNames = clientMod.createMemo(
+        () => hierarchy().working.map((e) => e.member.name),
+        undefined,
+        { equals: arrayShallowEqual },
+      );
+      const waitingNames = clientMod.createMemo(
+        () => hierarchy().waiting.map((e) => e.member.name),
+        undefined,
+        { equals: arrayShallowEqual },
+      );
+      const retiredNames = clientMod.createMemo(
+        () => hierarchy().retired.map((e) => e.member.name),
+        undefined,
+        { equals: arrayShallowEqual },
+      );
+      const entryByName = clientMod.createMemo(() => {
+        const map = new Map<string, ReturnType<typeof hierarchy>["working"][number]>();
+        const h = hierarchy();
+        for (const e of [...h.working, ...h.waiting, ...h.retired]) map.set(e.member.name, e);
+        return map;
+      });
+
+      let mounts = 0;
+      const mkTier = (names: () => string[]) =>
+        clientMod.mapArray(names, (name) => {
+          mounts++;
+          return { name, lastReadSeq: () => entryByName().get(name)?.member.lastReadSeq ?? 0 };
+        });
+
+      const workingRows = mkTier(workingNames);
+      const waitingRows = mkTier(waitingNames);
+      const retiredRows = mkTier(retiredNames);
+
+      const w0 = workingRows()[0]!;
+      const wt0 = waitingRows()[0]!;
+      const r0 = retiredRows()[0]!;
+      expect(mounts).toBe(3);
+
+      // Push a new board post cloning all members with updated lastReadSeq -> ZERO remounts!
+      setSnap(
+        makeSnapshot({
+          headSeq: 6,
+          members: snap().members.map((m) => ({ ...m, lastReadSeq: 6 })),
+        }),
+      );
+      expect(mounts).toBe(3);
+      expect(workingRows()[0]).toBe(w0);
+      expect(waitingRows()[0]).toBe(wt0);
+      expect(retiredRows()[0]).toBe(r0);
+      expect(w0.lastReadSeq()).toBe(6);
+      expect(wt0.lastReadSeq()).toBe(6);
+      expect(r0.lastReadSeq()).toBe(6);
+    });
+    dispose();
   });
 });

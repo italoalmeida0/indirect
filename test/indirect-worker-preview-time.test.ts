@@ -28,6 +28,21 @@ let createEffect: typeof import("solid-js")["createEffect"];
 let createReconciledRenderBlocks: typeof import("../web/src/indirect-code/hooks/createReconciledRenderBlocks")["createReconciledRenderBlocks"];
 let createChildInspector: typeof import("../web/src/indirect-code/hooks/useChildInspector")["createChildInspector"];
 let useRelativeNow: typeof import("../web/src/indirect-code/utils/format")["useRelativeNow"];
+let renderUserMsgActionsSsr: (props: {
+  timestamp?: number;
+  now?: () => number;
+  showFork?: boolean;
+  showCopy?: boolean;
+  showEdit?: boolean;
+}) => string;
+let renderAssistantMsgActionsSsr: (props: {
+  timestamp?: number;
+  now?: () => number;
+  duration?: string;
+  showFork?: boolean;
+  showCopy?: boolean;
+  showRegenerate?: boolean;
+}) => string;
 
 const SAVED_GLOBAL_KEYS = [
   "document",
@@ -148,6 +163,100 @@ beforeAll(async () => {
   createReconciledRenderBlocks = mod.createReconciledRenderBlocks;
   createChildInspector = mod.createChildInspector;
   useRelativeNow = mod.useRelativeNow;
+
+  // SSR bundle for MsgActions DOM order & hover-container verification
+  const ssrEntryPath = join(ROOT, "web/src/indirect-code/__ssr_msg_actions_entry__.tsx");
+  const ssrEntryCode = `
+    import { renderToString } from "solid-js/web";
+    import { UserMsgActions, AssistantMsgActions } from "./components/MsgActions";
+    export function renderUserMsgActionsSsr(opts) {
+      return renderToString(() => (
+        <UserMsgActions
+          forking={false}
+          canFork={true}
+          showFork={opts.showFork}
+          showCopy={opts.showCopy !== false}
+          showEdit={opts.showEdit}
+          copied={false}
+          timestamp={opts.timestamp}
+          now={opts.now}
+          onFork={() => {}}
+          onCopy={() => {}}
+          onEdit={() => {}}
+        />
+      ));
+    }
+    export function renderAssistantMsgActionsSsr(opts) {
+      return renderToString(() => (
+        <AssistantMsgActions
+          forking={false}
+          canFork={true}
+          showFork={opts.showFork}
+          showCopy={opts.showCopy !== false}
+          showRegenerate={opts.showRegenerate}
+          copied={false}
+          duration={opts.duration}
+          timestamp={opts.timestamp}
+          now={opts.now}
+          onFork={() => {}}
+          onCopy={() => {}}
+          onRegenerate={() => {}}
+        />
+      ));
+    }
+  `;
+  const ssrRes = await Bun.build({
+    entrypoints: [ssrEntryPath],
+    target: "bun",
+    format: "esm",
+    plugins: [
+      {
+        name: "solid-ssr-msg-actions-harness",
+        setup(build) {
+          build.onResolve({ filter: /^virtual:icons$/ }, () => ({ path: "virtual:icons", namespace: "virt" }));
+          build.onLoad({ filter: /.*/, namespace: "virt" }, () => ({
+            contents: "export const registry = {};",
+            loader: "js",
+          }));
+          build.onResolve({ filter: /__ssr_msg_actions_entry__\.tsx$/ }, () => ({ path: ssrEntryPath }));
+          build.onLoad({ filter: /__ssr_msg_actions_entry__\.tsx$/ }, async () => {
+            const out = await transformAsync(ssrEntryCode, {
+              filename: ssrEntryPath,
+              presets: [
+                [solidPreset, { generate: "ssr", hydratable: false }],
+                [tsPreset, { isTSX: true, allExtensions: true }],
+              ],
+              babelrc: false,
+              configFile: false,
+            });
+            return { contents: out?.code ?? ssrEntryCode, loader: "js" };
+          });
+          build.onLoad({ filter: /\.(js|ts)x$/ }, async (args) => {
+            if (args.path.endsWith("__ssr_msg_actions_entry__.tsx")) return undefined;
+            const code = await readFile(args.path, "utf8");
+            const out = await transformAsync(code, {
+              filename: args.path,
+              presets: [
+                [solidPreset, { generate: "ssr", hydratable: false }],
+                [tsPreset, { isTSX: true, allExtensions: true }],
+              ],
+              sourceMaps: false,
+              babelrc: false,
+              configFile: false,
+            });
+            return { contents: out?.code ?? code, loader: "js" };
+          });
+        },
+      },
+    ],
+  });
+  if (!ssrRes.success || ssrRes.outputs.length === 0) {
+    throw new Error(`Failed to bundle SSR MsgActions harness: ${JSON.stringify(ssrRes.logs)}`);
+  }
+  const ssrJs = await ssrRes.outputs[0]!.text();
+  const ssrMod = await import(`data:text/javascript;base64,${Buffer.from(ssrJs, "utf8").toString("base64")}`);
+  renderUserMsgActionsSsr = ssrMod.renderUserMsgActionsSsr;
+  renderAssistantMsgActionsSsr = ssrMod.renderAssistantMsgActionsSsr;
 });
 
 afterEach(() => {
@@ -749,15 +858,79 @@ describe("Part A — createReconciledRenderBlocks & useChildInspector parity", (
     expect(msgActionsSrc).toContain("data-rc-tip={exactTime() || undefined}");
     expect(msgActionsSrc).not.toMatch(/\btitle=/);
 
-    // Flush-edge timestamp alignment: User places actions left of flush-right timestamp;
-    // Assistant places flush-left metadata before hover-fading actions.
+    // Hover-only timestamps live strictly INSIDE .rc-message-actions (no outer always-visible wrapper):
+    // User: [timestamp] -> [Fork/Copy/Edit] with mr-1.5 spacing and -mr-1.5 flush-right edge alignment;
+    // Assistant: [Fork/Copy/Regenerate] -> [duration · timestamp] with ml-1.5 spacing and -ml-1.5 flush-left alignment.
     const userFnIdx = msgActionsSrc.indexOf("export function UserMsgActions");
     const asstFnIdx = msgActionsSrc.indexOf("export function AssistantMsgActions");
     const userBody = msgActionsSrc.slice(userFnIdx, asstFnIdx);
     const asstBody = msgActionsSrc.slice(asstFnIdx);
     expect(userBody.indexOf("rc-message-actions")).toBeGreaterThan(-1);
     expect(userBody.indexOf("rc-message-actions")).toBeLessThan(userBody.indexOf("data-msg-timestamp"));
-    expect(asstBody.indexOf("data-msg-timestamp")).toBeGreaterThan(-1);
-    expect(asstBody.indexOf("data-msg-timestamp")).toBeLessThan(asstBody.indexOf("rc-message-actions"));
+    expect(userBody.indexOf("data-msg-timestamp")).toBeLessThan(userBody.indexOf("<MsgIconBtn"));
+    expect(userBody).toContain("-mr-1.5");
+    expect(userBody).toContain("mr-1.5");
+
+    expect(asstBody.indexOf("rc-message-actions")).toBeGreaterThan(-1);
+    expect(asstBody.indexOf("rc-message-actions")).toBeLessThan(asstBody.indexOf("<MsgIconBtn"));
+    expect(asstBody.lastIndexOf("<MsgIconBtn")).toBeLessThan(asstBody.indexOf("data-turn-duration"));
+    expect(asstBody.indexOf("data-turn-duration")).toBeLessThan(asstBody.indexOf("data-msg-timestamp"));
+    expect(asstBody).toContain("-ml-1.5");
+    expect(asstBody).toContain("ml-1.5");
+
+    // SSR markup verification: root element IS .rc-message-actions (no outer wrapper) and exact child order holds
+    const fixedNow = Date.parse("2026-12-18T14:00:00Z");
+    const twoHoursAgo = fixedNow - 2 * 60 * 60 * 1000;
+    const oneHourAgo = fixedNow - 1 * 60 * 60 * 1000;
+
+    const userHtml = renderUserMsgActionsSsr({ timestamp: twoHoursAgo, now: () => fixedNow });
+    expect(userHtml.trimStart()).toMatch(/^<div[^>]*class="[^"]*rc-message-actions[^"]*-mr-1\.5[^"]*"/);
+    const userTsIdx = userHtml.indexOf("data-msg-timestamp");
+    const userForkIdx = userHtml.indexOf('aria-label="Fork conversation from here"');
+    const userCopyIdx = userHtml.indexOf('aria-label="Copy"');
+    const userEditIdx = userHtml.indexOf('aria-label="Edit and resend"');
+    expect(userTsIdx).toBeGreaterThan(-1);
+    expect(userTsIdx).toBeLessThan(userForkIdx);
+    expect(userForkIdx).toBeLessThan(userCopyIdx);
+    expect(userCopyIdx).toBeLessThan(userEditIdx);
+    expect(userHtml).toContain("2h ago");
+    expect(userHtml).toContain(`data-rc-tip="${formatExactTimestamp(twoHoursAgo)}"`);
+
+    const asstHtml = renderAssistantMsgActionsSsr({
+      timestamp: oneHourAgo,
+      now: () => fixedNow,
+      duration: "12s",
+    });
+    expect(asstHtml.trimStart()).toMatch(/^<div[^>]*class="[^"]*rc-message-actions[^"]*-ml-1\.5[^"]*"/);
+    const asstForkIdx = asstHtml.indexOf('aria-label="Fork conversation from here"');
+    const asstCopyIdx = asstHtml.indexOf('aria-label="Copy"');
+    const asstRegenIdx = asstHtml.indexOf('aria-label="Regenerate response"');
+    const asstDurIdx = asstHtml.indexOf("data-turn-duration");
+    const asstTsIdx = asstHtml.indexOf("data-msg-timestamp");
+    expect(asstForkIdx).toBeGreaterThan(-1);
+    expect(asstForkIdx).toBeLessThan(asstCopyIdx);
+    expect(asstCopyIdx).toBeLessThan(asstRegenIdx);
+    expect(asstRegenIdx).toBeLessThan(asstDurIdx);
+    expect(asstDurIdx).toBeLessThan(asstTsIdx);
+    expect(asstHtml).toContain("12s");
+    expect(asstHtml).toContain("·");
+    expect(asstHtml).toContain("1h ago");
+
+    // Assistant with timestamp only (no duration, no dot separator)
+    const asstTimeOnlyHtml = renderAssistantMsgActionsSsr({
+      timestamp: oneHourAgo,
+      now: () => fixedNow,
+    });
+    expect(asstTimeOnlyHtml.trimStart()).toMatch(/^<div[^>]*class="[^"]*rc-message-actions[^"]*-ml-1\.5[^"]*"/);
+    expect(asstTimeOnlyHtml).toContain("data-msg-timestamp");
+    expect(asstTimeOnlyHtml).not.toContain("data-turn-duration");
+    expect(asstTimeOnlyHtml).not.toContain(">·<");
+
+    // Assistant with duration only (no timestamp, no dot separator)
+    const asstDurOnlyHtml = renderAssistantMsgActionsSsr({ duration: "8s" });
+    expect(asstDurOnlyHtml.trimStart()).toMatch(/^<div[^>]*class="[^"]*rc-message-actions[^"]*-ml-1\.5[^"]*"/);
+    expect(asstDurOnlyHtml).toContain("data-turn-duration");
+    expect(asstDurOnlyHtml).not.toContain("data-msg-timestamp");
+    expect(asstDurOnlyHtml).not.toContain(">·<");
   });
 });

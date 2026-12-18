@@ -45,7 +45,7 @@ export interface MsgActionState {
   onCopy: () => void;
 }
 
-/** Hover actions + subtle flush-right timestamp for user bubbles (fork/copy/edit + timestamp). */
+/** Hover actions + relative timestamp for user bubbles (timestamp + fork/copy/edit). */
 export function UserMsgActions(props: MsgActionState & { showEdit?: boolean; onEdit: () => void }) {
   const showFork = () => props.showFork !== false;
   const showEdit = () => props.showEdit !== false;
@@ -61,38 +61,38 @@ export function UserMsgActions(props: MsgActionState & { showEdit?: boolean; onE
   };
   return (
     <Show when={hasButtons() || Boolean(relTime())}>
-      <div class="flex items-center justify-end gap-1.5 mt-1">
-        <Show when={hasButtons()}>
-          <div class={`rc-message-actions flex items-center gap-0.5 transition-opacity ${relTime() ? "" : "-mr-1.5"}`}>
-            <Show when={showFork()}>
-              <MsgIconBtn tip="Fork conversation from here" icon="lucide:git-branch" compact disabled={props.forking || !props.canFork} onClick={props.onFork} />
-            </Show>
-            <Show when={props.showCopy}>
-              <MsgIconBtn tip="Copy" icon="lucide:copy" compact copied={props.copied} onClick={props.onCopy} />
-            </Show>
-            <Show when={showEdit()}>
-              <MsgIconBtn tip="Edit and resend" icon="lucide:pencil" compact onClick={props.onEdit} />
-            </Show>
-          </div>
-        </Show>
+      <div
+        class={`rc-message-actions flex items-center justify-end gap-0.5 mt-1 transition-opacity ${
+          hasButtons() ? "-mr-1.5" : ""
+        }`}
+      >
         <Show when={relTime()}>
           {(label) => (
             <span
               data-msg-timestamp
               data-rc-tip={exactTime() || undefined}
               aria-label={exactTime() ? `Sent ${exactTime()}` : undefined}
-              class="text-2xs text-fg-muted tabular-nums select-none mr-0.5"
+              class={`text-2xs text-fg-muted tabular-nums select-none ${hasButtons() ? "mr-1.5" : ""}`}
             >
               {label()}
             </span>
           )}
+        </Show>
+        <Show when={showFork()}>
+          <MsgIconBtn tip="Fork conversation from here" icon="lucide:git-branch" compact disabled={props.forking || !props.canFork} onClick={props.onFork} />
+        </Show>
+        <Show when={props.showCopy}>
+          <MsgIconBtn tip="Copy" icon="lucide:copy" compact copied={props.copied} onClick={props.onCopy} />
+        </Show>
+        <Show when={showEdit()}>
+          <MsgIconBtn tip="Edit and resend" icon="lucide:pencil" compact onClick={props.onEdit} />
         </Show>
       </div>
     </Show>
   );
 }
 
-/** Flush-left subtle metadata + hover actions for assistant bubbles (duration · relative time + fork/copy/regenerate). */
+/** Hover actions + turn duration / relative timestamp for assistant bubbles (fork/copy/regenerate + duration · relative time). */
 export function AssistantMsgActions(props: MsgActionState & { showRegenerate?: boolean; onRegenerate: () => void; duration?: string }) {
   const showFork = () => props.showFork !== false;
   const showRegenerate = () => props.showRegenerate !== false;
@@ -109,9 +109,26 @@ export function AssistantMsgActions(props: MsgActionState & { showRegenerate?: b
   const hasMeta = () => Boolean(props.duration || relTime());
   return (
     <Show when={hasButtons() || hasMeta()}>
-      <div class="flex items-center gap-1.5 mt-1">
+      <div
+        class={`rc-message-actions flex items-center gap-0.5 mt-1 transition-opacity ${
+          hasButtons() ? "-ml-1.5" : ""
+        }`}
+      >
+        <Show when={showFork()}>
+          <MsgIconBtn tip="Fork conversation from here" icon="lucide:git-branch" disabled={props.forking || !props.canFork} onClick={props.onFork} />
+        </Show>
+        <Show when={props.showCopy}>
+          <MsgIconBtn tip="Copy" icon="lucide:copy" copied={props.copied} onClick={props.onCopy} />
+        </Show>
+        <Show when={showRegenerate()}>
+          <MsgIconBtn tip="Regenerate response" icon="lucide:rotate-cw" onClick={props.onRegenerate} />
+        </Show>
         <Show when={hasMeta()}>
-          <div class="flex items-center gap-1.5 text-2xs text-fg-muted tabular-nums select-none">
+          <span
+            class={`inline-flex items-center gap-1.5 text-2xs text-fg-muted tabular-nums select-none ${
+              hasButtons() ? "ml-1.5" : ""
+            }`}
+          >
             <Show when={props.duration}>
               <span
                 data-turn-duration
@@ -137,20 +154,7 @@ export function AssistantMsgActions(props: MsgActionState & { showRegenerate?: b
                 </span>
               )}
             </Show>
-          </div>
-        </Show>
-        <Show when={hasButtons()}>
-          <div class={`rc-message-actions flex items-center gap-0.5 transition-opacity ${hasMeta() ? "" : "-ml-1.5"}`}>
-            <Show when={showFork()}>
-              <MsgIconBtn tip="Fork conversation from here" icon="lucide:git-branch" disabled={props.forking || !props.canFork} onClick={props.onFork} />
-            </Show>
-            <Show when={props.showCopy}>
-              <MsgIconBtn tip="Copy" icon="lucide:copy" copied={props.copied} onClick={props.onCopy} />
-            </Show>
-            <Show when={showRegenerate()}>
-              <MsgIconBtn tip="Regenerate response" icon="lucide:rotate-cw" onClick={props.onRegenerate} />
-            </Show>
-          </div>
+          </span>
         </Show>
       </div>
     </Show>
