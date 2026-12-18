@@ -88,14 +88,40 @@ export function archiveUrl(h: HostZig): string {
   return `${DIST}/${h.archive}`;
 }
 
-function cacheRoot(): string {
-  if (process.env.INDIRECT_TOOLCHAIN_DIR) return process.env.INDIRECT_TOOLCHAIN_DIR;
+function indirectCacheBase(): string {
   const base =
     process.env.XDG_CACHE_HOME ??
     (process.platform === "win32"
       ? (process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"))
       : join(homedir(), ".cache"));
-  return join(base, "indirect-code", "toolchains");
+  return join(base, "indirect-code");
+}
+
+function cacheRoot(): string {
+  if (process.env.INDIRECT_TOOLCHAIN_DIR) return process.env.INDIRECT_TOOLCHAIN_DIR;
+  return join(indirectCacheBase(), "toolchains");
+}
+
+/**
+ * Per-triple persistent Zig cache directories so compiled musl / mingw-w64 /
+ * compiler-rt sysroot objects stay warm across rebuilds AND parallel cross
+ * builds never contend on a shared Zig cache lock (especially on Windows NTFS).
+ */
+export function zigCacheEnv(
+  triple: string,
+  opts: { isolate?: boolean } = {},
+): { ZIG_GLOBAL_CACHE_DIR: string; ZIG_LOCAL_CACHE_DIR: string } {
+  const base = process.env.INDIRECT_ZIG_CACHE_DIR ?? join(indirectCacheBase(), "zig-cache");
+  const safeTriple = triple.replace(/[^A-Za-z0-9_.-]/g, "_");
+  const globalDir = !opts.isolate && process.env.ZIG_GLOBAL_CACHE_DIR
+    ? process.env.ZIG_GLOBAL_CACHE_DIR
+    : join(base, safeTriple);
+  const localDir = !opts.isolate && process.env.ZIG_LOCAL_CACHE_DIR
+    ? process.env.ZIG_LOCAL_CACHE_DIR
+    : join(base, "local", safeTriple);
+  mkdirSync(globalDir, { recursive: true });
+  mkdirSync(localDir, { recursive: true });
+  return { ZIG_GLOBAL_CACHE_DIR: globalDir, ZIG_LOCAL_CACHE_DIR: localDir };
 }
 
 /** Where `toolchains:vendor` puts archives: in the repo, out of git. */

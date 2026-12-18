@@ -10,7 +10,7 @@
 import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { $ } from "bun";
-import { ensureZig } from "./indirect-zig";
+import { ensureZig, zigCacheEnv } from "./indirect-zig";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DAEMON_DIR = path.join(ROOT, "indirect-code-daemon");
@@ -33,13 +33,16 @@ const triple = hostTriple();
 mkdirSync(path.join(DAEMON_DIR, "bin"), { recursive: true });
 
 const version = process.env.INDIRECT_VERSION?.replace(/^v/, "") ?? "";
-const ldflags = ["-s", "-w", version ? `-X main.Version=${version}` : ""].filter(Boolean).join(" ");
+const debug = process.env.INDIRECT_DEBUG === "1";
+const ldflags = [debug ? "" : "-s", debug ? "" : "-w", version ? `-X main.Version=${version}` : ""].filter(Boolean).join(" ");
+const zigCache = zigCacheEnv(triple);
 
-console.log(`==> building daemon for ${process.platform}/${process.arch} (zig target ${triple})`);
+console.log(`==> building daemon for ${process.platform}/${process.arch} (zig target ${triple}${debug ? ", debug" : ""})`);
+const buildArgs = ["go", "build", "-trimpath", ...(ldflags ? ["-ldflags", ldflags] : []), "-o", OUT, "./cmd/daemon"];
 const result =
-  await $`go build -trimpath -ldflags ${ldflags} -o ${OUT} ./cmd/daemon`
+  await $`${buildArgs}`
     .cwd(DAEMON_DIR)
-    .env({ ...process.env, CGO_ENABLED: "1", CC: `${zig} cc -target ${triple}` })
+    .env({ ...process.env, ...zigCache, CGO_ENABLED: "1", CC: `${zig} cc -target ${triple}` })
     .nothrow();
 if (result.exitCode !== 0) {
   console.error(result.stderr.toString());

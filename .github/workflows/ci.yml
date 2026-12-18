@@ -1,8 +1,9 @@
 name: CI
 
 # Cross-platform CI for indirect:
-#   - gateway: Bun-side gates on Linux only (lint, typecheck, unit+integration
-#     tests, SPA build sanity).
+#   - gateway: Bun-side gates on Linux only (lint, typecheck, design-token
+#     hygiene, sharded unit+integration tests, SPA build sanity, parallelized
+#     browser regressions, daemon protocol).
 #   - daemon: Go gates NATIVE on every OS/arch we ship — linux amd64/arm64,
 #     windows amd64/arm64, macos amd64/arm64 (the daemon/launcher ship for all
 #     six; killslot/spawn/pidalive/process-stop have OS variants), so every PR
@@ -39,14 +40,15 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      - name: Lint
-        run: bun run lint
-
-      - name: Typecheck
-        run: bun run typecheck
 
       - uses: actions/setup-go@v7
         with:
@@ -57,46 +59,90 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/indirect-code/toolchains
-          key: indirect-zig-${{ runner.os }}-${{ runner.arch }}
+          key: indirect-zig-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts') }}
+          restore-keys: indirect-zig-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Build daemon for integration tests
-        # Downloads (and caches) the pinned zig toolchain: the daemon links
-        # QuickJS through cgo, so a bare `go build` is no longer enough.
-        run: bun run build:daemon
+      - name: Cache zig sysroot objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/indirect-code/zig-cache
+          key: indirect-zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts', 'indirect-code-daemon/go.sum') }}
+          restore-keys: |
+            indirect-zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts') }}-
+            indirect-zig-cache-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Unit + integration tests
+      - name: Cache Obscura lint browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/indirect-code/obscura-data
+          key: indirect-obscura-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/routes/obscura.ts') }}
+
+      - name: Static checks and daemon build (parallel)
+        # Lint, typecheck, design-token hygiene, and host daemon build have
+        # disjoint outputs and run concurrently across the 4-core runner.
+        run: |
+          set -euo pipefail
+          bun run lint &
+          p_lint=$!
+          bun run typecheck &
+          p_tsc=$!
+          bun scripts/check-design-tokens.ts &
+          p_tokens=$!
+          bun run build:daemon &
+          p_daemon=$!
+          status=0
+          wait "$p_lint" || status=1
+          wait "$p_tsc" || status=1
+          wait "$p_tokens" || status=1
+          wait "$p_daemon" || status=1
+          exit "$status"
+
+      - name: Unit + integration tests (sharded parallel)
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1' }}
           OPENROUTER_TEST_MODEL: ${{ vars.OPENROUTER_TEST_MODEL || '~deepseek/deepseek-flash-latest' }}
-        run: bun test
+        run: bun scripts/test-bun-parallel.ts
 
       - name: SPA build sanity
         run: bun run build:web
 
-      - name: Transcript browser regressions
-        run: |
-          mkdir -p "$RUNNER_TEMP/transcript-browser"
-          bun add --cwd "$RUNNER_TEMP/transcript-browser" playwright@1.63.0
-          bun "$RUNNER_TEMP/transcript-browser/node_modules/playwright/cli.js" install --with-deps chromium
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-transcript-ui.ts
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-composer-ui.ts
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-bg-session-ui.ts
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-flow-regressions-ui.ts
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-settings-ui.ts
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-mode-skills-ui.ts
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-skills-flow-ui.ts
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-office-ui.ts
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-indirect-voice-ui.ts
+      - name: Cache Playwright and Chromium
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/indirect-code/playwright-pkg
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-1.63.0
 
-      - name: Enterprise administration browser regressions (production SPA)
+      - name: Install Playwright Chromium
+        run: |
+          set -euo pipefail
+          PW_DIR="$HOME/.cache/indirect-code/playwright-pkg"
+          if [ ! -f "$PW_DIR/node_modules/playwright/index.mjs" ]; then
+            mkdir -p "$PW_DIR"
+            bun add --cwd "$PW_DIR" playwright@1.63.0
+          fi
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            bun "$PW_DIR/node_modules/playwright/cli.js" install --with-deps chromium
+          else
+            bun "$PW_DIR/node_modules/playwright/cli.js" install-deps chromium
+          fi
+
+      - name: Browser regressions and daemon protocol (parallel)
         env:
           SMTP_HOST: ""
           BACKUP_INCLUDE_DAEMON: "false"
           BACKUP_INTERVAL_MINUTES: "0"
         run: |
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.mjs" bun scripts/test-gateway-enterprise-ui.ts --samples=12 --dir="$RUNNER_TEMP/enterprise-ui" --report="$RUNNER_TEMP/enterprise-ui/frontend-report.json"
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/transcript-browser/node_modules/playwright/index.js" BUN_BIN="$(command -v bun)" node --experimental-strip-types scripts/test-gateway-financial-ui.ts
+          PW_DIR="$HOME/.cache/indirect-code/playwright-pkg"
+          PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright/index.mjs" \
+            bun scripts/run-browser-gates.ts \
+              --include-protocol \
+              --enterprise-samples=12 \
+              --enterprise-dir="$RUNNER_TEMP/enterprise-ui" \
+              --enterprise-report="$RUNNER_TEMP/enterprise-ui/frontend-report.json"
 
       - name: Enterprise browser evidence
         if: always()
@@ -109,9 +155,6 @@ jobs:
             ${{ runner.temp }}/enterprise-ui/frontend-report.json
             ${{ runner.temp }}/enterprise-ui/ui-screenshots/*.png
             tmp/gateway-financial-ui/*.png
-
-      - name: Daemon protocol and turn lifecycle
-        run: bun scripts/test-indirect-daemon-protocol.ts
 
   daemon:
     name: Daemon (${{ matrix.name }})
@@ -161,6 +204,16 @@ jobs:
         with:
           version: 0.17.0
 
+      - name: Cache zig sysroot objects
+        if: runner.os != 'macOS'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/indirect-code/zig-cache
+          key: indirect-zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts', 'indirect-code-daemon/go.sum') }}
+          restore-keys: |
+            indirect-zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts') }}-
+            indirect-zig-cache-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Select the cgo toolchain
         # Explicit bash: the Windows runner defaults to pwsh and this is a
         # POSIX shell snippet.
@@ -177,7 +230,15 @@ jobs:
           esac
           echo "CGO_ENABLED=1" >> "$GITHUB_ENV"
           if [ "$RUNNER_OS" != "macOS" ]; then
+            zig_cache="$HOME/.cache/indirect-code/zig-cache"
+            mkdir -p "$zig_cache/$triple" "$zig_cache/local/$triple"
+            if command -v cygpath >/dev/null 2>&1; then
+              zig_cache="$(cygpath -m "$zig_cache")"
+            fi
             echo "CC=zig cc -target $triple" >> "$GITHUB_ENV"
+            echo "INDIRECT_ZIG_CACHE_DIR=$zig_cache" >> "$GITHUB_ENV"
+            echo "ZIG_GLOBAL_CACHE_DIR=$zig_cache/$triple" >> "$GITHUB_ENV"
+            echo "ZIG_LOCAL_CACHE_DIR=$zig_cache/local/$triple" >> "$GITHUB_ENV"
           fi
 
       - name: Vet
@@ -197,19 +258,45 @@ jobs:
         with:
           bun-version: "1.4.4"
 
-      - name: Real executable update and rollback
+      - name: Build E2E daemon binaries (9.9.8 and 9.9.9) once
         working-directory: .
         run: |
-          bun scripts/test-indirect-handoff-e2e.ts
-          bun scripts/test-indirect-handoff-e2e.ts --rollback
+          set -euo pipefail
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          mkdir -p indirect-code-daemon/bin
+          go build -C indirect-code-daemon -trimpath -ldflags "-s -w -X main.daemonVersion=9.9.8 -X main.launcherVersion=9.9.8" -o "bin/handoff-old$ext" ./cmd/daemon
+          go build -C indirect-code-daemon -trimpath -ldflags "-s -w -X main.daemonVersion=9.9.9 -X main.launcherVersion=9.9.9" -o "bin/handoff-new$ext" ./cmd/daemon
+          echo "E2E_OLD_BIN=indirect-code-daemon/bin/handoff-old$ext" >> "$GITHUB_ENV"
+          echo "E2E_NEW_BIN=indirect-code-daemon/bin/handoff-new$ext" >> "$GITHUB_ENV"
 
-      - name: Native Stop and follow-up protocol
+      - name: Real executable update and rollback (parallel)
         working-directory: .
         run: |
-          go build -C indirect-code-daemon -o bin/protocol-fixture.exe ./cmd/daemon
+          set -euo pipefail
+          OLD_DAEMON_BINARY="$E2E_OLD_BIN" NEW_DAEMON_BINARY="$E2E_NEW_BIN" bun scripts/test-indirect-handoff-e2e.ts &
+          p_fwd=$!
+          OLD_DAEMON_BINARY="$E2E_OLD_BIN" NEW_DAEMON_BINARY="$E2E_NEW_BIN" bun scripts/test-indirect-handoff-e2e.ts --rollback &
+          p_rb=$!
+          status=0
+          wait "$p_fwd" || status=1
+          wait "$p_rb" || status=1
+          exit "$status"
+
+      - name: Native Stop and follow-up protocol (3x parallel)
+        working-directory: .
+        run: |
+          set -euo pipefail
+          pids=()
           for iteration in 1 2 3; do
-            DAEMON_BINARY="indirect-code-daemon/bin/protocol-fixture.exe" bun scripts/test-indirect-daemon-protocol.ts
+            DAEMON_BINARY="$E2E_NEW_BIN" bun scripts/test-indirect-daemon-protocol.ts &
+            pids+=($!)
           done
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
 
   daemon-musl:
     name: Daemon (linux amd64 musl + glibc-free proof)
@@ -217,6 +304,20 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+
+      # Setup Go BEFORE the Alpine container so host GOMODCACHE + persistent
+      # musl GOCACHE can be mounted directly into golang:1.26-alpine.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: indirect-code-daemon/go.mod
+          cache-dependency-path: indirect-code-daemon/go.sum
+
+      - name: Cache musl Go build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/indirect-code/musl-gocache
+          key: musl-gocache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('indirect-code-daemon/go.sum') }}
+          restore-keys: musl-gocache-${{ runner.os }}-${{ runner.arch }}-
 
       # 1) Full Go suite on a musl userland: the daemon must build and pass
       #    its tests against musl libc + busybox (golang:alpine), not only on
@@ -226,7 +327,13 @@ jobs:
           # build-base is required now that the daemon links QuickJS through
           # cgo; the archive is musl-built, so Alpine's own toolchain is the
           # exact match for it.
-          docker run --rm -v "$PWD:/src" -w /src/indirect-code-daemon golang:1.26-alpine \
+          mkdir -p "$HOME/.cache/indirect-code/musl-gocache" "$(go env GOMODCACHE)"
+          docker run --rm \
+            -v "$PWD:/src" \
+            -v "$(go env GOMODCACHE):/go/pkg/mod" \
+            -v "$HOME/.cache/indirect-code/musl-gocache:/root/.cache/go-build" \
+            -w /src/indirect-code-daemon \
+            golang:1.26-alpine \
             sh -c "apk add --no-cache git build-base >/dev/null && CGO_ENABLED=1 go vet ./... && CGO_ENABLED=1 go test ./... -count=1 -timeout 900s"
 
       # 2) Build the REAL shipped artifacts — same script the release uses
@@ -236,11 +343,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: indirect-code-daemon/go.mod
-          cache-dependency-path: indirect-code-daemon/go.sum
 
       - name: Cache the pinned zig toolchain
         uses: actions/cache@v4
@@ -252,6 +354,15 @@ jobs:
             scripts/toolchains
           key: indirect-zig-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts') }}
           restore-keys: indirect-zig-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache zig sysroot objects (all cross targets)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/indirect-code/zig-cache
+          key: indirect-zig-cross-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts', 'indirect-code-daemon/go.sum') }}
+          restore-keys: |
+            indirect-zig-cross-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts') }}-
+            indirect-zig-cross-cache-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build release artifacts (all targets)
         run: bun run build:daemon:all

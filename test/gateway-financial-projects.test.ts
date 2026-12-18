@@ -54,7 +54,7 @@ async function llm(base: string, token: string, model = "economy", extra: Record
   return fetch(`${base}${route}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ model, messages: [{ role: "user", content: "hello" }], max_tokens: 32, ...extra }) });
 }
 
-test("manager scope, financial visibility, membership and audit remain bounded", async () => {
+test.concurrent("manager scope, financial visibility, membership and audit remain bounded", async () => {
   const { gateway, admin } = await stack({ FINANCIAL_DEFAULT_BUDGET: "hidden", FINANCIAL_DEFAULT_SHOW_PRICES: "false" });
   const base = gateway.base, root = admin.accessToken;
   let manager = await createUser(base, root, "manager@enterprise.test");
@@ -85,12 +85,19 @@ test("manager scope, financial visibility, membership and audit remain bounded",
   const key = await request(base, "/api/keys", { token: employee.accessToken, body: { name: "project key", projectId: project.id } });
   expect(key.data.key.projectId).toBe(project.id);
   expect((await llm(base, key.data.token)).status).toBe(200);
-  await Bun.sleep(1200);
-  const report = await request(base, `/api/projects/${project.id}/usage`, { token: manager.accessToken });
+  let report = await request(base, `/api/projects/${project.id}/usage`, { token: manager.accessToken });
+  {
+    const end = Date.now() + 5000;
+    while (report.data?.usage?.requests !== 1 && Date.now() < end) {
+      await Bun.sleep(25);
+      report = await request(base, `/api/projects/${project.id}/usage`, { token: manager.accessToken });
+    }
+  }
   expect(report.response.status).toBe(200); expect(report.data.usage.requests).toBe(1); expect(report.data.usage.costUsd).toBeUndefined();
   const adminReport = await request(base, `/api/projects/${project.id}/usage`, { token: root });
   expect(adminReport.data.usage.requests).toBe(1); expect(adminReport.data.usage.costUsd).toBeGreaterThan(0);
   const sql = new Database(path.join(gateway.dir, "gateway.db"));
+  sql.exec("PRAGMA busy_timeout = 5000");
   try {
     expect((await request(base, `/api/projects/${project.id}/members/${stranger.user.id}`, { token: manager.accessToken, method: "DELETE" })).response.status).toBe(200);
     sql.exec("CREATE TRIGGER fail_project_audit BEFORE INSERT ON audit_log WHEN NEW.action='project.member_set' BEGIN SELECT RAISE(ABORT, 'audit failure'); END");
@@ -107,7 +114,7 @@ test("manager scope, financial visibility, membership and audit remain bounded",
   } finally { sql.close(); }
 }, 90_000);
 
-test("project grants combine with personal public model policy without alias, stale-ID or fallback bypass", async () => {
+test.concurrent("project grants combine with personal public model policy without alias, stale-ID or fallback bypass", async () => {
   const { gateway, admin, hits, firstId } = await stack();
   const base = gateway.base, root = admin.accessToken;
   const user = await createUser(base, root, "model-member@enterprise.test");
@@ -155,7 +162,7 @@ test("project grants combine with personal public model policy without alias, st
   expect((await llm(base, personalKey, "economy")).status).toBe(200);
 }, 90_000);
 
-test("shared budgets reserve atomically and retain in-flight project and cost-center attribution", async () => {
+test.concurrent("shared budgets reserve atomically and retain in-flight project and cost-center attribution", async () => {
   const { gateway, admin, hits } = await stack();
   const base = gateway.base, root = admin.accessToken;
   const one = await createUser(base, root, "budget-one@enterprise.test");
@@ -190,9 +197,13 @@ test("shared budgets reserve atomically and retain in-flight project and cost-ce
   expect((await request(base, `/api/keys/${key1.key.id}`, { token: one.accessToken, method: "PATCH", body: { projectId: p2.id } })).response.status).toBe(200);
   expect((await request(base, `/api/projects/${p1.id}`, { token: root, method: "PATCH", body: { costCenterId: c2.id, status: "archived" } })).response.status).toBe(200);
   expect((await pending).status).toBe(200);
-  await Bun.sleep(1200);
   const sql = new Database(path.join(gateway.dir, "gateway.db"));
+  sql.exec("PRAGMA busy_timeout = 5000");
   try {
+    await waitUntil(() => {
+      const row = sql.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM usage_events WHERE key_id=?").get(key1.key.id);
+      return (row?.n ?? 0) >= 1 && sql.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM usage_outbox").get()!.n === 0;
+    }, "usage outbox did not flush");
     const rows = sql.query<{ project_id: string; cost_center_id: string; state: string }, [string]>("SELECT project_id,cost_center_id,state FROM billing_reservations WHERE key_id=? ORDER BY created_at").all(key1.key.id);
     expect(rows.at(-1)).toEqual({ project_id: p1.id, cost_center_id: c1.id, state: "settled" });
     const history = sql.query<{ project_id: string; cost_center_id: string }, [string]>("SELECT project_id,cost_center_id FROM usage_events WHERE key_id=? ORDER BY id DESC LIMIT 1").get(key1.key.id);
@@ -209,7 +220,7 @@ test("shared budgets reserve atomically and retain in-flight project and cost-ce
   expect((await llm(base, key1.token)).status).toBe(200);
 }, 90_000);
 
-test("populated pre-enterprise database migrates without rebuilding users or changing old ledger attribution", () => {
+test.concurrent("populated pre-enterprise database migrates without rebuilding users or changing old ledger attribution", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "indirect-project-migration-"));
   const boot = () => Bun.spawnSync([process.execPath, "-e", 'import "./server/db.ts";'], { cwd: path.join(import.meta.dir, ".."), env: { ...process.env, NODE_ENV: "test", DATA_DIR: dir }, stdout: "pipe", stderr: "pipe" });
   let sql: Database | undefined;

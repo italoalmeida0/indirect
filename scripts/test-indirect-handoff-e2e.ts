@@ -9,9 +9,9 @@
 // Run: bun scripts/test-indirect-handoff-e2e.ts [--rollback]. Builds its fixtures.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { DAEMON_BIN, PLAT, IS_WIN, buildBin, killAll, killProc } from "./indirect-e2e-win";
@@ -26,7 +26,7 @@ const hasSessionOnDisk = (slotDir: string, id: string) =>
 
 async function main() {
   const rollback = process.argv.includes("--rollback");
-  const work = join(tmpdir(), `handoff-e2e-${Date.now()}`);
+  const work = mkdtempSync(join(tmpdir(), `handoff-e2e-${rollback ? "rb" : "fwd"}-`));
   const root = join(work, "root");
   const mirror = join(work, "mirror");
   mkdirSync(join(root, "slots", "slot-a", "bin"), { recursive: true });
@@ -35,12 +35,17 @@ async function main() {
 
   // Versioned builds: old=9.9.8, new=9.9.9 (numeric: the brutal path requires strictly-newer).
   // One multi-call executable per version, stamped for both roles.
-  // OLD_DAEMON_BINARY can exercise an actually installed prior release.
+  // OLD_DAEMON_BINARY / NEW_DAEMON_BINARY allow CI and callers to build
+  // 9.9.8 and 9.9.9 once and run forward + --rollback handoffs in parallel.
   const build = (pkg: string, ver: string, out: string, vvar: string | string[]) =>
     buildBin(pkg, ver, out, vvar, DAEMON_DIR);
   const both = ["daemonVersion", "launcherVersion"];
-  const oldBin = process.env.OLD_DAEMON_BINARY || build("./cmd/daemon", "9.9.8", join(work, "app-old"), both);
-  const newBin = build("./cmd/daemon", "9.9.9", join(work, "app-new"), both);
+  const oldBin = process.env.OLD_DAEMON_BINARY
+    ? resolve(process.env.OLD_DAEMON_BINARY)
+    : build("./cmd/daemon", "9.9.8", join(work, "app-old"), both);
+  const newBin = process.env.NEW_DAEMON_BINARY
+    ? resolve(process.env.NEW_DAEMON_BINARY)
+    : build("./cmd/daemon", "9.9.9", join(work, "app-new"), both);
   const daemonAsset = `indirect-code-${PLAT}${IS_WIN ? ".exe" : ""}`;
 
   // Mirror serves the new app + manifest 9.9.9 (ONE artifact, ONE field).
@@ -148,15 +153,16 @@ async function main() {
   proc.stderr.on("data", (d) => (out += d.toString()));
   const waitConnect = async (n: number, ms: number) => {
     const t0 = Date.now();
-    while (connects.length < n && Date.now() - t0 < ms) await sleep(200);
+    while (connects.length < n && Date.now() - t0 < ms) await sleep(50);
     assert(connects.length >= n, `expected ${n} connects, got ${connects.length}`);
   };
   try {
     await waitConnect(1, 20000);
     console.log("old daemon connected");
 
-    // Wait for boot check to see 9.9.9, then trigger handoff like Update now.
-    await sleep(3000);
+    // Wait for boot check to observe 9.9.9, then trigger handoff like Update now.
+    const bootCheckStart = Date.now();
+    while (!sawUpdate && Date.now() - bootCheckStart < 10000) await sleep(100);
     assert(daemonSock, "daemon socket open");
     daemonSock.send(JSON.stringify({ type: "daemon_update_apply" }));
     if (rollback) {
@@ -165,7 +171,7 @@ async function main() {
     }
     console.log("apply sent; waiting for updater (?updating=1 reconnect)...");
     const t0 = Date.now();
-    while (updatingConnects.length < 1 && !sawFailed && Date.now() - t0 < 60000) await sleep(500);
+    while (updatingConnects.length < 1 && !sawFailed && Date.now() - t0 < 60000) await sleep(100);
     assert(
       updatingConnects.length >= 1,
       `updater reconnected with ?updating=1 (owns host); connects=${connects.length} disconnects=${disconnects} ` +
@@ -197,12 +203,19 @@ async function main() {
     // lands), THEN the new daemon (--update-end) commits active, connects,
     // kills the waiter and reports update_done.
     const tProm = Date.now();
-    while ((disconnects < 1 || connects.length < 2 || !sawDone) && Date.now() - tProm < 120000) await sleep(500);
+    while ((disconnects < 1 || connects.length < 2 || !sawDone) && Date.now() - tProm < 120000) await sleep(100);
     assert(disconnects >= 1, "old daemon disconnected (SIGKILLed by updater)");
     assert(connects.length >= 2, `new daemon connected (connects=${connects.length})`);
     assert(sawDone && sawDone.version === "9.9.9", `expected update_done 9.9.9, got ${JSON.stringify(sawDone)} (sawFailed=${JSON.stringify(sawFailed)}): ${out}`);
-    console.log("new daemon connected + update_done; settling...");
-    await sleep(5000);
+    console.log("new daemon connected + update_done; waiting for slot-a cleanup...");
+    const settleStart = Date.now();
+    while (Date.now() - settleStart < 10000) {
+      const curActive = existsSync(join(root, "slots", "active"))
+        ? readFileSync(join(root, "slots", "active"), "utf8").trim()
+        : "";
+      if (curActive === "b" && !existsSync(join(root, "slots", "slot-a"))) break;
+      await sleep(100);
+    }
     const active = readFileSync(join(root, "slots", "active"), "utf8").trim();
     assert.equal(active, "b", `active slot = ${active}`);
     assert(hasSessionOnDisk(join(root, "slots", "slot-b"), "s1"), "session in new slot");
@@ -219,9 +232,9 @@ async function main() {
     // killed the real VPS daemon).
     killAll(work);
     killProc(proc);
-    await sleep(500);
+    await sleep(150);
     gw.stop(true);
-    rmSync(work, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
   console.log("PASS: brutal update 9.9.8 -> 9.9.9 (updating, SIGKILL, promote, cleanup)");
 }

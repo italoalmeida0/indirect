@@ -11,6 +11,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, copyFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { zigCacheEnv } from "./indirect-zig";
 
 export const IS_WIN = process.platform === "win32";
 
@@ -89,10 +90,12 @@ export function buildBin(pkg: string, ver: string, out: string, vvar: string | s
   const vars = Array.isArray(vvar) ? vvar : [vvar];
   const ldflags = ["-s", "-w", ...vars.map((v) => `-X main.${v}=${ver}`)].join(" ");
   const cc = process.env.CC || defaultCgoCompiler();
+  const tripleMatch = cc ? /-target\s+([^\s]+)/.exec(cc) : null;
+  const zigCache = tripleMatch ? zigCacheEnv(tripleMatch[1]!) : {};
   execFileSync(GO_BIN, ["build", "-trimpath", "-ldflags", ldflags, "-o", finalOut, pkg], {
     cwd: daemonDir,
     stdio: "pipe",
-    env: { ...process.env, CGO_ENABLED: "1", ...(cc ? { CC: cc } : {}) },
+    env: { ...process.env, ...zigCache, CGO_ENABLED: "1", ...(cc ? { CC: cc } : {}) },
   });
   return finalOut;
 }

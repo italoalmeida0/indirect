@@ -160,7 +160,7 @@ async function boot() {
   for (;;) {
     try { const r = await fetch(`${GW}/api/health`); if (r.ok) break; } catch {}
     if (Date.now() - t0 > 20000) throw new Error("gateway never came up");
-    await Bun.sleep(150);
+    await Bun.sleep(50);
   }
   const login: any = await (await fetch(`${GW}/api/auth/login`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -228,7 +228,7 @@ async function boot() {
       const h: any = await (await fetch(`${GW}/api/indirect-code/hosts`, { headers: { Authorization: `Bearer ${jwt}` } })).json();
       const f = (h.hosts || []).find((x: any) => x.name === "Compact E2E" && x.status === "online");
       if (f) hostId = f.id;
-      else await Bun.sleep(300);
+      else await Bun.sleep(100);
     }
   }
   assert(hostId, "daemon host never came online");
@@ -236,9 +236,9 @@ async function boot() {
   return { jwt, login, hostId, ws, send, workDir, events, gw: GW, auth };
 }
 
-async function openSessionPage(ctx: any, sessionId: string, shot: string) {
-  const browser = await chromium.launch({ executablePath: await resolveChrome(), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
-  const page = await browser.newPage();
+async function openSessionPage(browser: any, ctx: any, sessionId: string, shot: string) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   page.on("pageerror", (e: Error) => pageErrors.push(String(e).slice(0, 300)));
@@ -251,16 +251,16 @@ async function openSessionPage(ctx: any, sessionId: string, shot: string) {
     hid: ctx.hostId, sid: sessionId,
   });
   await page.goto(`${GW}/#/code`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(3000);
-  if ((await page.locator("[data-transcript-id]").count()) === 0) {
+  const mounted = await page.waitForSelector("[data-transcript-id]", { timeout: 6000 }).catch(() => null);
+  if (!mounted && (await page.locator("[data-transcript-id]").count()) === 0) {
     // On a cold IndexedDB profile, initial restore can fire before the first
     // relay pull finishes; reloading re-applies addInitScript over the synced mirror.
     await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector("[data-transcript-id]", { timeout: 20000 }).catch(() => {});
   }
-  await page.waitForSelector("[data-transcript-id]", { timeout: 20000 }).catch(() => {});
-  await page.waitForTimeout(2000);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   await page.screenshot({ path: shot, fullPage: false });
-  return { browser, page, pageErrors, consoleErrors };
+  return { context, page, pageErrors, consoleErrors };
 }
 
 const KNOWN_CONSOLE_NOISE = [/Content Security Policy.*accounts\.google\.com/i, /gsi\/client/i];
@@ -293,7 +293,7 @@ async function waitForIdle(ctx: any, sessionId: string, timeoutMs = 300000, expe
   const t0 = Date.now();
   let lastStatus = "";
   for (;;) {
-    await Bun.sleep(3000);
+    await Bun.sleep(500);
     const data: any = await ctx.send({ type: "get_session", sessionId });
     const st = data?.session?.status;
     if (st !== lastStatus) { lastStatus = st; log("turn", `status=${st} after ${Math.round((Date.now() - t0) / 1000)}s`); }
@@ -313,7 +313,7 @@ async function waitForIdle(ctx: any, sessionId: string, timeoutMs = 300000, expe
 async function waitForCompaction(ctx: any, sessionId: string, timeoutMs = 180000) {
   const t0 = Date.now();
   for (;;) {
-    await Bun.sleep(2500);
+    await Bun.sleep(500);
     const data: any = await ctx.send({ type: "get_session", sessionId });
     if (data?.session?.compaction?.previousSummary) return data;
     assert(Date.now() - t0 < timeoutMs, "compaction never landed");
@@ -364,8 +364,8 @@ async function seedHeavyHistory(ctx: any, sessionId: string, turns = 3, opts?: {
   }
 }
 
-async function checkBalloonState(ctx: any, sessionId: string, shot: string, where: string) {
-  const { browser, page, pageErrors, consoleErrors } = await openSessionPage(ctx, sessionId, shot);
+async function checkBalloonState(browser: any, ctx: any, sessionId: string, shot: string, where: string) {
+  const { context, page, pageErrors, consoleErrors } = await openSessionPage(browser, ctx, sessionId, shot);
   try {
     // The balloon anchors above the first kept block (likely above the
     // fold): scroll the chat container to top so it mounts in the window.
@@ -379,7 +379,8 @@ async function checkBalloonState(ctx: any, sessionId: string, shot: string, wher
       }
       window.scrollTo(0, 0);
     });
-    await page.waitForTimeout(1500);
+    const balloonEl = page.locator("text=Context Compacted").first();
+    await balloonEl.waitFor({ timeout: 10000 }).catch(() => {});
     const state = await page.evaluate(() => {
       const body = document.body.innerHTML || "";
       const text = document.body.textContent || "";
@@ -395,10 +396,9 @@ async function checkBalloonState(ctx: any, sessionId: string, shot: string, wher
       };
     });
     // Screenshot the balloon itself for visual confirmation.
-    const balloonEl = page.locator("text=Context Compacted").first();
     if (await balloonEl.count()) {
       await balloonEl.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(500);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     }
     await page.screenshot({ path: shot, fullPage: false });
     log(where, `balloon=${state.balloonVisible} summaryBubble=${state.hasSummaryBubble} tagLeak=${state.hasSystemTagLeak}`);
@@ -409,12 +409,12 @@ async function checkBalloonState(ctx: any, sessionId: string, shot: string, wher
     assertNoPageErrors(pageErrors, consoleErrors, where);
     return state;
   } finally {
-    await browser.close();
+    await context.close();
   }
 }
 
 // A. manual /compact
-async function scenarioManual(ctx: any) {
+async function scenarioManual(browser: any, ctx: any) {
   log("test", "scenario A: manual /compact");
   const sessionId = await createAgenticSession(ctx, "e2e compact manual");
   await seedHistory(ctx, sessionId, 3);
@@ -425,7 +425,7 @@ async function scenarioManual(ctx: any) {
   assert(comp?.previousSummary?.length > 50, "previousSummary missing/short");
   assert.equal(comp?.count, 1, `count should be 1, got ${comp?.count}`);
   log("test", `compacted: count=${comp.count} keepFrom=${comp.keepFrom} summary=${comp.previousSummary.slice(0, 100)}…`);
-  await checkBalloonState(ctx, sessionId, path.join(tmpdir(), "cmp-manual.png"), "manual");
+  await checkBalloonState(browser, ctx, sessionId, path.join(tmpdir(), "cmp-manual.png"), "manual");
   // The turn keeps working after compaction.
   ctx.ws.send(JSON.stringify({
     type: "prompt", hostId: ctx.hostId, sessionId, model: MODEL,
@@ -437,7 +437,7 @@ async function scenarioManual(ctx: any) {
 }
 
 // B. proactive auto-compact via low threshold
-async function scenarioAuto(ctx: any) {
+async function scenarioAuto(browser: any, ctx: any) {
   log("test", "scenario B: proactive auto-compact");
   const sessionId = await createAgenticSession(ctx, "e2e compact auto");
   // Threshold 70: with the small window the daemon's own heuristic
@@ -450,7 +450,7 @@ async function scenarioAuto(ctx: any) {
     const comp = data?.session?.compaction;
     assert(comp?.previousSummary, "auto compaction never fired");
     log("test", `auto-compacted: count=${comp.count} keepFrom=${comp.keepFrom}`);
-    await checkBalloonState(ctx, sessionId, path.join(tmpdir(), "cmp-auto.png"), "auto");
+    await checkBalloonState(browser, ctx, sessionId, path.join(tmpdir(), "cmp-auto.png"), "auto");
     log("test", "scenario B PASS");
   } finally {
     // Disable proactive auto-compaction so later scenarios (chain/overflow)
@@ -463,7 +463,7 @@ async function scenarioAuto(ctx: any) {
 }
 
 // C. chain: second compaction on top of the first
-async function scenarioChain(ctx: any) {
+async function scenarioChain(browser: any, ctx: any) {
   log("test", "scenario C: compaction chain");
   const sessionId = await createAgenticSession(ctx, "e2e compact chain");
   await seedHistory(ctx, sessionId, 3);
@@ -476,7 +476,7 @@ async function scenarioChain(ctx: any) {
   ctx.ws.send(JSON.stringify({ type: "prompt", hostId: ctx.hostId, sessionId, model: MODEL, text: "/compact" }));
   const t0 = Date.now();
   for (;;) {
-    await Bun.sleep(2500);
+    await Bun.sleep(500);
     const data: any = await ctx.send({ type: "get_session", sessionId });
     const comp = data?.session?.compaction;
     if (comp?.count >= 2) {
@@ -487,7 +487,7 @@ async function scenarioChain(ctx: any) {
     }
     assert(Date.now() - t0 < 180000, "second compaction never landed");
   }
-  await checkBalloonState(ctx, sessionId, path.join(tmpdir(), "cmp-chain.png"), "chain");
+  await checkBalloonState(browser, ctx, sessionId, path.join(tmpdir(), "cmp-chain.png"), "chain");
   log("test", "scenario C PASS");
 }
 
@@ -503,7 +503,7 @@ async function scenarioChain(ctx: any) {
 // (armed via admin hook — the real 1M Meta window would never fire).
 // The daemon must compact mid-turn and retry cleanly; the user sees the
 // turn complete plus the dedicated balloon, no duplicate bubble.
-async function scenarioOverflow(ctx: any) {
+async function scenarioOverflow(browser: any, ctx: any) {
   log("test", "scenario E: reactive overflow");
   const cfgOff: any = await ctx.send({ type: "update_config", settings: { auto_compact_threshold: 0 } });
   assert(cfgOff?.success, `update_config(0) failed: ${JSON.stringify(cfgOff)}`);
@@ -532,23 +532,28 @@ async function scenarioOverflow(ctx: any) {
   const comp = data?.session?.compaction;
   assert(comp?.previousSummary?.length > 50, "reactive compaction missing");
   log("test", `recovered: count=${comp.count} keepFrom=${comp.keepFrom}`);
-  await checkBalloonState(ctx, sessionId, path.join(tmpdir(), "cmp-overflow.png"), "overflow");
+  await checkBalloonState(browser, ctx, sessionId, path.join(tmpdir(), "cmp-overflow.png"), "overflow");
   log("test", "scenario E PASS");
 }
 
 const only = (process.argv[2] || "").toLowerCase();
 const runAll = !only || only === "all";
+let sharedBrowser: any;
 try {
   const ctx = await boot();
-  if (runAll || only === "manual" || only === "a") await scenarioManual(ctx);
-  if (runAll || only === "auto" || only === "b") await scenarioAuto(ctx);
-  if (runAll || only === "chain" || only === "c") await scenarioChain(ctx);
-  if (runAll || only === "overflow" || only === "e") await scenarioOverflow(ctx);
+  sharedBrowser = await chromium.launch({ executablePath: await resolveChrome(), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  if (runAll || only === "manual" || only === "a") await scenarioManual(sharedBrowser, ctx);
+  if (runAll || only === "auto" || only === "b") await scenarioAuto(sharedBrowser, ctx);
+  if (runAll || only === "chain" || only === "c") await scenarioChain(sharedBrowser, ctx);
+  if (runAll || only === "overflow" || only === "e") await scenarioOverflow(sharedBrowser, ctx);
   console.log("\n=== RESULT ===\nPASS: indirect compaction E2E complete");
 } catch (e) {
   console.error(`\n=== RESULT ===\nFAIL: ${e instanceof Error ? e.stack || e.message : e}`);
   process.exitCode = 1;
 } finally {
+  if (sharedBrowser) {
+    try { await sharedBrowser.close(); } catch {}
+  }
   for (const p of procs) {
     try { p.kill(); } catch {}
   }

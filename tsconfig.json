@@ -8,6 +8,8 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".cache/tsc/tsconfig.tsbuildinfo",
     "strict": true,
     "skipLibCheck": true,
     "jsx": "preserve",

@@ -16,7 +16,10 @@ import { isRetryableSqliteError } from "./sqlite-retry";
 const usageReader = !isMainThread && workerData?.usageReader === true;
 export const db = new Database(path.join(DATA_DIR, "gateway.db"), usageReader ? { readonly: true } : { create: true });
 
-if (!usageReader) db.exec("PRAGMA journal_mode = WAL");
+if (!usageReader) {
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA synchronous = NORMAL");
+}
 db.exec("PRAGMA foreign_keys = ON");
 db.exec(`PRAGMA busy_timeout = ${LIMITS.sqliteBusyTimeoutMs}`);
 

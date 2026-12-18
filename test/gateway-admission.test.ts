@@ -16,7 +16,7 @@ async function sitUntilQueue(base: string, depth: number, timeout = 5000): Promi
   }
 }
 
-test("account ceilings span keys, preserve capacity for other users, and leave stricter key caps effective", async () => {
+test.concurrent("account ceilings span keys, preserve capacity for other users, and leave stricter key caps effective", async () => {
   const held: Array<() => void> = [];
   const upstream = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
     if (req.method === "GET") return Response.json({ data: [{ id: "mock" }] });
@@ -111,7 +111,7 @@ test("account ceilings span keys, preserve capacity for other users, and leave s
   }
 }, 60000);
 
-test("default credential limits permit 40 simultaneous employees behind one office IP", async () => {
+test.concurrent("default credential limits permit 40 simultaneous employees behind one office IP", async () => {
   const gateway = await startGateway();
   const sql = new Database(path.join(gateway.dir, "gateway.db"));
   try {
@@ -137,7 +137,7 @@ test("default credential limits permit 40 simultaneous employees behind one offi
   }
 }, 60000);
 
-test("forwarded addresses require an explicitly trusted peer and a trusted hop chain", async () => {
+test.concurrent("forwarded addresses require an explicitly trusted peer and a trusted hop chain", async () => {
   const gateway = await startGateway({ TRUST_PROXY: "true", TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128,10.0.0.0/8", LIMIT_IP_PER_MIN: "2" });
   try {
     const get = (forwarded: string, route = "/api/absent") => request(gateway.base, route, { headers: { "X-Forwarded-For": forwarded } });
@@ -156,7 +156,7 @@ test("forwarded addresses require an explicitly trusted peer and a trusted hop c
   } finally { await gateway.stop(); }
 }, 90_000);
 
-test("untrusted peers cannot spoof buckets, and early proxy 429s use protocol envelopes", async () => {
+test.concurrent("untrusted peers cannot spoof buckets, and early proxy 429s use protocol envelopes", async () => {
   const direct = await startGateway({ TRUST_PROXY: "true", TRUSTED_PROXY_CIDRS: "10.0.0.0/8", LIMIT_IP_PER_MIN: "2" });
   try {
     for (const ip of ["198.51.100.1", "198.51.100.2"]) expect((await request(direct.base, "/api/absent", { headers: { "X-Forwarded-For": ip } })).response.status).toBe(401);
@@ -180,11 +180,11 @@ test("untrusted peers cannot spoof buckets, and early proxy 429s use protocol en
   } finally { await proxy.stop(); }
 }, 60000);
 
-test("an empty CIDR prefix is rejected at startup", async () => {
+test.concurrent("an empty CIDR prefix is rejected at startup", async () => {
   await expect(startGateway({ TRUST_PROXY: "true", TRUSTED_PROXY_CIDRS: "127.0.0.1/" })).rejects.toThrow("Invalid TRUSTED_PROXY_CIDRS entry");
 }, 90_000);
 
-test("16 keys of one account cannot exceed the account ceiling while another account still gets through", async () => {
+test.concurrent("16 keys of one account cannot exceed the account ceiling while another account still gets through", async () => {
   const held: Array<() => void> = [];
   const upstream = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
     if (req.method === "GET") return Response.json({ data: [{ id: "mock" }] });
@@ -255,7 +255,7 @@ test("16 keys of one account cannot exceed the account ceiling while another acc
   }
 }, 90000);
 
-test("the admission queue absorbs a burst inside the deadline and rejects beyond it", async () => {
+test.concurrent("the admission queue absorbs a burst inside the deadline and rejects beyond it", async () => {
   const held: Array<() => void> = [];
   const upstream = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
     if (req.method === "GET") return Response.json({ data: [{ id: "mock" }] });
@@ -343,7 +343,7 @@ test("the admission queue absorbs a burst inside the deadline and rejects beyond
   }
 }, 90000);
 
-test("health and readiness are never rate limited under a saturated IP bucket", async () => {
+test.concurrent("health and readiness are never rate limited under a saturated IP bucket", async () => {
   // A tiny shared bucket: three requests exhaust it, every later one is 429 —
   // except the two probe endpoints, which must always answer.
   const gateway = await startGateway({ LIMIT_IP_PER_MIN: "3" });
@@ -381,7 +381,7 @@ test("health and readiness are never rate limited under a saturated IP bucket", 
   } finally { await gateway.stop(); }
 }, 60000);
 
-test("the admission queue never leaks a slot after aborts, errors or stream ends", async () => {
+test.concurrent("the admission queue never leaks a slot after aborts, errors or stream ends", async () => {
   const gates: Array<() => void> = [];
   const encoder = new TextEncoder();
   let failNext = false;

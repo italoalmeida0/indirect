@@ -34,13 +34,18 @@ export interface BinaryReport {
   dylibs?: string[];
 }
 
-// verifyDaemonBinary inspects one built artifact. It throws BinaryError on
-// any violation.
-export function verifyDaemonBinary(path: string, goos: string, goarch: string): BinaryReport {
-  const buf = readFileSync(path);
+// verifyDaemonBinaryBuffer inspects an already-loaded artifact buffer so callers
+// that also hash the file only read it once. Throws BinaryError on any violation.
+export function verifyDaemonBinaryBuffer(path: string, buf: Buffer, goos: string, goarch: string): BinaryReport {
   if (goos === "linux") return verifyELF(path, buf, goarch);
   if (goos === "darwin") return verifyMachO(path, buf, goarch);
   return verifyPE(path, buf, goarch);
+}
+
+// verifyDaemonBinary inspects one built artifact. It throws BinaryError on
+// any violation.
+export function verifyDaemonBinary(path: string, goos: string, goarch: string): BinaryReport {
+  return verifyDaemonBinaryBuffer(path, readFileSync(path), goos, goarch);
 }
 
 function verifyELF(path: string, buf: Buffer, goarch: string): BinaryReport {

@@ -25,7 +25,7 @@ scripts/toolchains/
 !indirect-code-daemon/dist/indirect-code-*
 !indirect-code-daemon/dist/indirect-code-install.*
 !indirect-code-daemon/dist/SHA256SUMS.txt
-.cache/iconify/
+.cache/
 /tmp
 # Editors / IDEs
 .vscode/

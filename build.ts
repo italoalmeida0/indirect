@@ -7,6 +7,8 @@ import {
   readdirSync,
   readFileSync as readFileSyncImpl,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync as writeFileSyncImpl,
 } from "fs";
 import path from "path";
@@ -19,6 +21,74 @@ import { vendorGenUiLibs } from "./scripts/vendor-gen-ui-libs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(ROOT, "dist");
+
+/** Copy `src` to `dst` only when size or mtime differ, preserving mtime so
+ *  multi-hundred-MiB static payloads (dist/r/, pandoc.wasm, vendor/ort/) are
+ *  not wiped and rewritten on every warm build. */
+function syncFile(src: string, dst: string): boolean {
+  const srcStat = statSync(src);
+  if (existsSync(dst)) {
+    try {
+      const dstStat = statSync(dst);
+      if (
+        dstStat.isFile() &&
+        dstStat.size === srcStat.size &&
+        Math.abs(dstStat.mtimeMs - srcStat.mtimeMs) <= 2
+      ) {
+        return false;
+      }
+    } catch {}
+  }
+  mkdirSync(path.dirname(dst), { recursive: true });
+  cpSync(src, dst, { force: true });
+  try {
+    utimesSync(dst, srcStat.atime, srcStat.mtime);
+  } catch {}
+  return true;
+}
+
+/** Recursively sync all files under `srcDir` into `dstDir`, recording every
+ *  destination path into `expectedFiles` so stale files can be pruned cleanly. */
+function syncDir(srcDir: string, dstDir: string, expectedFiles: Set<string>): { total: number; copied: number } {
+  let total = 0;
+  let copied = 0;
+  if (!existsSync(srcDir)) return { total, copied };
+  mkdirSync(dstDir, { recursive: true });
+  for (const entry of readdirSync(srcDir)) {
+    const s = path.join(srcDir, entry);
+    const d = path.join(dstDir, entry);
+    const st = statSync(s);
+    if (st.isDirectory()) {
+      const sub = syncDir(s, d, expectedFiles);
+      total += sub.total;
+      copied += sub.copied;
+    } else if (st.isFile()) {
+      total++;
+      expectedFiles.add(path.resolve(d));
+      if (syncFile(s, d)) copied++;
+    }
+  }
+  return { total, copied };
+}
+
+/** Remove any stale files (and newly empty directories) under `dir` whose
+ *  resolved path is not in `expectedFiles` (skipping freshly rebuilt `skipDirs`). */
+function pruneStale(dir: string, expectedFiles: Set<string>, skipDirs: Set<string>): void {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir)) {
+    const full = path.resolve(dir, entry);
+    if (skipDirs.has(full)) continue;
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      pruneStale(full, expectedFiles, skipDirs);
+      try {
+        if (readdirSync(full).length === 0) rmSync(full, { recursive: true, force: true });
+      } catch {}
+    } else if (!expectedFiles.has(full)) {
+      rmSync(full, { force: true });
+    }
+  }
+}
 
 /** Static import closure of the entry chunk (never the lazy route chunks):
  *  exactly what a first paint needs. */
@@ -45,40 +115,102 @@ function entryStaticChunks(dir: string, entry: string): string[] {
 }
 
 async function build() {
-  if (existsSync(distDir)) rmSync(distDir, { recursive: true, force: true });
   mkdirSync(distDir, { recursive: true });
+  const assetsDir = path.join(distDir, "assets");
+  const workersDir = path.join(distDir, "workers");
+  // Clean only the freshly emitted bundle dirs so stale content-hashed chunks
+  // never linger, while keeping unchanged multi-hundred-MiB static assets warm.
+  rmSync(assetsDir, { recursive: true, force: true });
+  rmSync(workersDir, { recursive: true, force: true });
+  mkdirSync(assetsDir, { recursive: true });
+  mkdirSync(workersDir, { recursive: true });
 
-  console.log("[build] Bundling dashboard SPA...");
+  const ortWasmOnlyPlugin: import("bun").BunPlugin = {
+    name: "ort-wasm-only",
+    setup(b) {
+      const wasmEntry = path.join(ROOT, "node_modules", "onnxruntime-web", "dist", "ort.wasm.bundle.min.mjs");
+      b.onResolve({ filter: /^onnxruntime-web$/ }, () => ({ path: wasmEntry }));
+    },
+  };
+
+  console.log("[build] Bundling dashboard SPA, workers, and vendored widget libs in parallel...");
   // Entry is the SCRIPT, not index.html. Bun's HTML entrypoint with
   // `splitting: true` emits an entry chunk that does not contain the module
   // the script tag pointed at (the document ended up booting an unrelated
   // shared chunk and the app never mounted). A JS entry produces a stable
   // `index.js` plus per-route chunks; the HTML shell is assembled below with
   // the hashed CSS/JS names injected.
-  const result = await Bun.build({
-    entrypoints: [path.join(ROOT, "web", "src", "boot.tsx")],
-    outdir: path.join(distDir, "assets"),
-    target: "browser",
-    minify: true,
-    // Route-level `lazy(() => import(...))` only becomes a separate request
-    // when the bundler is allowed to split; without this every route ships in
-    // the entry chunk and the split is a no-op.
-    splitting: true,
-    // Every output is content-addressed. A FIXED entry name collides with the
-    // CSS that is emitted alongside it (same base name, different extension),
-    // so the entry is hashed too and resolved from result.outputs below.
-    naming: { entry: "[name]-[hash].[ext]", chunk: "chunk-[hash].[ext]", asset: "[name]-[hash].[ext]" },
-    // No source maps in the published bundle: dist/ is served to the public
-    // internet; a linked .map would expose the whole frontend source.
-    sourcemap: "none",
-    plugins: [iconifyPlugin, tailwindPlugin, solidPlugin],
-  });
+  const [result, workerResult, voiceWorkerResult, voiceWorkletResult] = await Promise.all([
+    Bun.build({
+      entrypoints: [path.join(ROOT, "web", "src", "boot.tsx")],
+      outdir: assetsDir,
+      target: "browser",
+      minify: true,
+      // Route-level `lazy(() => import(...))` only becomes a separate request
+      // when the bundler is allowed to split; without this every route ships in
+      // the entry chunk and the split is a no-op.
+      splitting: true,
+      // Every output is content-addressed. A FIXED entry name collides with the
+      // CSS that is emitted alongside it (same base name, different extension),
+      // so the entry is hashed too and resolved from result.outputs below.
+      naming: { entry: "[name]-[hash].[ext]", chunk: "chunk-[hash].[ext]", asset: "[name]-[hash].[ext]" },
+      // No source maps in the published bundle: dist/ is served to the public
+      // internet; a linked .map would expose the whole frontend source.
+      sourcemap: "none",
+      plugins: [iconifyPlugin, tailwindPlugin, solidPlugin],
+    }),
+    // History normalize worker (standalone, outside the SPA bundle).
+    Bun.build({
+      entrypoints: [path.join(ROOT, "web", "src", "indirect-code", "transcript", "history-worker.ts")],
+      outdir: workersDir,
+      target: "browser",
+      minify: true,
+      sourcemap: "none",
+      plugins: [solidPlugin],
+    }),
+    // Voice ASR worker & AudioWorklet capture processor (standalone, outside the
+    // SPA bundle so zero voice/ORT/Parakeet bytes enter the initial preload graph).
+    Bun.build({
+      entrypoints: [path.join(ROOT, "web", "src", "indirect-code", "voice", "voice-worker.ts")],
+      outdir: workersDir,
+      target: "browser",
+      minify: true,
+      sourcemap: "none",
+      plugins: [ortWasmOnlyPlugin],
+    }),
+    Bun.build({
+      entrypoints: [path.join(ROOT, "web", "src", "indirect-code", "voice", "voice-worklet.ts")],
+      outdir: workersDir,
+      target: "browser",
+      minify: true,
+      sourcemap: "none",
+    }),
+    // Generative UI sandbox libraries (d3, gsap, chart.js, three...) inlined
+    // into widget frames — fingerprint-cached and parallelized.
+    vendorGenUiLibs(),
+  ]);
 
   if (!result.success) {
     console.error("[build] failed:");
     for (const log of result.logs) console.error(log);
     process.exit(1);
   }
+  if (!workerResult.success) {
+    console.error("[build] worker failed:");
+    for (const log of workerResult.logs) console.error(log);
+    process.exit(1);
+  }
+  if (!voiceWorkerResult.success) {
+    console.error("[build] voice worker failed:");
+    for (const log of voiceWorkerResult.logs) console.error(log);
+    process.exit(1);
+  }
+  if (!voiceWorkletResult.success) {
+    console.error("[build] voice worklet failed:");
+    for (const log of voiceWorkletResult.logs) console.error(log);
+    process.exit(1);
+  }
+
   const emitted = result.outputs.map((output) => path.basename(output.path));
 
   const assetPath = (file: string) => `/assets/${path.basename(file)}`;
@@ -99,11 +231,14 @@ async function build() {
   const styleFile = path.basename(emittedStyle.path);
   // Every chunk the entry statically imports is needed for first paint; ask
   // the browser to fetch them in parallel with the entry instead of after it.
-  const preload = entryStaticChunks(path.join(distDir, "assets"), entryFile).map(assetPath);
+  const preload = entryStaticChunks(assetsDir, entryFile).map(assetPath);
+
+  const expectedFiles = new Set<string>();
 
   // Assemble the document from the source shell: the hashed bundle names are
   // only known after the build, and the inline pre-paint scripts must survive
-  // byte-for-byte (their sha256 hashes are pinned in the CSP).
+  // byte-for-byte (their sha256 hashes are pinned in the CSP). Also inject
+  // the PWA install surface behind <!--PWA-HEAD--> in one pass.
   {
     const sourceHtml = readFileSyncImpl(path.join(ROOT, "web", "index.html"), "utf8");
     const withoutAssets = sourceHtml
@@ -118,69 +253,23 @@ async function build() {
       ...preload.map((href) => `<link rel="modulepreload" crossorigin href="${href}" />`),
       `<script type="module" crossorigin src="${assetPath(entryFile)}"></script>`,
     ].join("\n    ");
-    const document = withoutAssets.replace("</head>", `    ${head}\n  </head>`);
-    if (!document.includes(assetPath(entryFile)) || !document.includes(assetPath(styleFile))) {
+    const withAssets = withoutAssets.replace("</head>", `    ${head}\n  </head>`);
+    if (!withAssets.includes(assetPath(entryFile)) || !withAssets.includes(assetPath(styleFile))) {
       console.error("[build] could not inject the built assets into index.html");
       process.exit(1);
     }
-    writeFileSyncImpl(path.join(distDir, "index.html"), document);
-  }
-
-  // History normalize worker (standalone, outside the SPA bundle): the
-  // transcript instantiates it via a static URL so large history blocks
-  // parse off the main thread.
-  console.log("[build] Bundling history worker...");
-  const workerResult = await Bun.build({
-    entrypoints: [path.join(ROOT, "web", "src", "indirect-code", "transcript", "history-worker.ts")],
-    outdir: path.join(distDir, "workers"),
-    target: "browser",
-    minify: true,
-    sourcemap: "none",
-    plugins: [solidPlugin],
-  });
-  if (!workerResult.success) {
-    console.error("[build] worker failed:");
-    for (const log of workerResult.logs) console.error(log);
-    process.exit(1);
-  }
-
-  // Voice ASR worker & AudioWorklet capture processor (standalone, outside the
-  // SPA bundle so zero voice/ORT/Parakeet bytes enter the initial preload graph).
-  // Alias bare "onnxruntime-web" (referenced inside parakeet.js's unused
-  // backend.js) to the WASM-only bundle so JSEP/WebGPU runtime (~413 KB) is
-  // never pulled into voice-worker.js.
-  console.log("[build] Bundling voice worker and AudioWorklet...");
-  const ortWasmOnlyPlugin: import("bun").BunPlugin = {
-    name: "ort-wasm-only",
-    setup(build) {
-      const wasmEntry = path.join(ROOT, "node_modules", "onnxruntime-web", "dist", "ort.wasm.bundle.min.mjs");
-      build.onResolve({ filter: /^onnxruntime-web$/ }, () => ({ path: wasmEntry }));
-    },
-  };
-  const voiceWorkerResult = await Bun.build({
-    entrypoints: [path.join(ROOT, "web", "src", "indirect-code", "voice", "voice-worker.ts")],
-    outdir: path.join(distDir, "workers"),
-    target: "browser",
-    minify: true,
-    sourcemap: "none",
-    plugins: [ortWasmOnlyPlugin],
-  });
-  if (!voiceWorkerResult.success) {
-    console.error("[build] voice worker failed:");
-    for (const log of voiceWorkerResult.logs) console.error(log);
-    process.exit(1);
-  }
-  const voiceWorkletResult = await Bun.build({
-    entrypoints: [path.join(ROOT, "web", "src", "indirect-code", "voice", "voice-worklet.ts")],
-    outdir: path.join(distDir, "workers"),
-    target: "browser",
-    minify: true,
-    sourcemap: "none",
-  });
-  if (!voiceWorkletResult.success) {
-    console.error("[build] voice worklet failed:");
-    for (const log of voiceWorkletResult.logs) console.error(log);
-    process.exit(1);
+    if (!withAssets.includes("<!--PWA-HEAD-->")) {
+      console.error("[build] PWA placeholder missing in dist/index.html");
+      process.exit(1);
+    }
+    const pwaHead = [
+      '<link rel="manifest" href="/manifest.webmanifest" />',
+      '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />',
+    ].join("\n    ");
+    const distHtml = path.join(distDir, "index.html");
+    writeFileSyncImpl(distHtml, withAssets.replace("<!--PWA-HEAD-->", pwaHead));
+    expectedFiles.add(path.resolve(distHtml));
+    console.log("[build] PWA head injected into dist/index.html");
   }
 
   // Self-hosted ONNX Runtime Web WASM runtime (emitted to dist/vendor/ort/,
@@ -190,24 +279,28 @@ async function build() {
     const ortDestDir = path.join(distDir, "vendor", "ort");
     const ortFiles = ["ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.mjs"] as const;
     mkdirSync(ortDestDir, { recursive: true });
+    let ortCopied = 0;
     for (const file of ortFiles) {
       const src = path.join(ortSrcDir, file);
       if (!existsSync(src)) {
         throw new Error(`Missing ${src}: run \`bun install\` to restore onnxruntime-web`);
       }
-      cpSync(src, path.join(ortDestDir, file));
+      const dst = path.join(ortDestDir, file);
+      expectedFiles.add(path.resolve(dst));
+      if (syncFile(src, dst)) ortCopied++;
     }
-    console.log(`[build] onnxruntime-web WASM runtime -> dist/vendor/ort/ (${ortFiles.length} files)`);
+    console.log(
+      `[build] onnxruntime-web WASM runtime -> dist/vendor/ort/ (${ortFiles.length} files, ${ortCopied} updated)`,
+    );
   }
 
-  // Generative UI sandbox libraries (d3, gsap, chart.js, three...) inlined
-  // into widget frames.
-  console.log("[build] Vendoring generative UI sandbox libraries...");
-  await vendorGenUiLibs();
   // Static legal pages + any other public assets (served as-is by the backend).
-  if (existsSync(path.join(ROOT, "web", "public"))) {
-    cpSync(path.join(ROOT, "web", "public"), distDir, { recursive: true });
+  const webPublic = path.join(ROOT, "web", "public");
+  if (existsSync(webPublic)) {
+    const pubSync = syncDir(webPublic, distDir, expectedFiles);
+    console.log(`[build] web/public -> dist/ (${pubSync.total} files, ${pubSync.copied} updated)`);
   }
+
   // Daemon releases into dist/r/ (public static: <gateway>/r/...).
   // Gateway-first updates/installs with zero new endpoints — static.ts
   // already hardens traversal/MIME/cache. No GitHub dependency.
@@ -218,13 +311,16 @@ async function build() {
     mkdirSync(dest, { recursive: true });
 
     let rCount = 0;
-    const copied = new Set<string>();
+    let rCopied = 0;
+    const seen = new Set<string>();
 
     if (existsSync(staged)) {
       for (const f of readdirSync(staged)) {
         if (/^(indirect-(code|launcher)-|versions\.json|SHA256SUMS\.txt|indirect-code-install\.)/.test(f)) {
-          cpSync(path.join(staged, f), path.join(dest, f));
-          copied.add(f);
+          const dst = path.join(dest, f);
+          expectedFiles.add(path.resolve(dst));
+          if (syncFile(path.join(staged, f), dst)) rCopied++;
+          seen.add(f);
           rCount++;
         }
       }
@@ -232,15 +328,17 @@ async function build() {
 
     if (existsSync(daemonDist)) {
       for (const f of readdirSync(daemonDist)) {
-        if (!copied.has(f) && /^(indirect-(code|launcher)-|versions\.json|SHA256SUMS\.txt|indirect-code-install\.)/.test(f)) {
-          cpSync(path.join(daemonDist, f), path.join(dest, f));
+        if (!seen.has(f) && /^(indirect-(code|launcher)-|versions\.json|SHA256SUMS\.txt|indirect-code-install\.)/.test(f)) {
+          const dst = path.join(dest, f);
+          expectedFiles.add(path.resolve(dst));
+          if (syncFile(path.join(daemonDist, f), dst)) rCopied++;
           rCount++;
         }
       }
     }
 
     if (rCount > 0) {
-      console.log(`[build] daemon releases -> dist/r/ (${rCount} files)`);
+      console.log(`[build] daemon releases -> dist/r/ (${rCount} files, ${rCopied} updated)`);
     }
   }
 
@@ -248,29 +346,14 @@ async function build() {
   // from the site root so its scope covers the whole dashboard.
   const swSrc = path.join(ROOT, "web", "push-sw.js");
   if (existsSync(swSrc)) {
-    cpSync(swSrc, path.join(distDir, "push-sw.js"));
+    const swDst = path.join(distDir, "push-sw.js");
+    expectedFiles.add(path.resolve(swDst));
+    syncFile(swSrc, swDst);
     console.log("[build] push-sw.js -> dist/ (turn-end push for closed tabs)");
   }
 
-  // PWA install surface: Bun's HTML bundler resolves <link href> as build
-  // inputs, so the manifest/apple-touch links live behind a <!--PWA-HEAD-->
-  // placeholder in web/index.html and are injected here (same absolute
-  // paths the dev server serves from web/public/).
-  {
-    const { readFileSync, writeFileSync } = await import("fs");
-    const distHtml = path.join(distDir, "index.html");
-    const pwaHead = [
-      '<link rel="manifest" href="/manifest.webmanifest" />',
-      '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />',
-    ].join("\n    ");
-    const html = readFileSync(distHtml, "utf-8");
-    if (!html.includes("<!--PWA-HEAD-->")) {
-      console.error("[build] PWA placeholder missing in dist/index.html");
-      process.exit(1);
-    }
-    writeFileSync(distHtml, html.replace("<!--PWA-HEAD-->", pwaHead));
-    console.log("[build] PWA head injected into dist/index.html");
-  }
+  // Prune any stale static files removed from web/public, vendor/ort, or dist/r.
+  pruneStale(distDir, expectedFiles, new Set([path.resolve(assetsDir), path.resolve(workersDir)]));
 
   // The versioned public asset is copied above, including in clean CI builds.
   if (!existsSync(path.join(distDir, "pandoc.wasm"))) {

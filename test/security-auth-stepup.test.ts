@@ -18,7 +18,7 @@ function decodeJwtJti(token: string): string {
   return (JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as { jti: string }).jti;
 }
 
-test("4.1 2FA initial setup and disable enforce step-up and block passwordless replacement bypass", async () => {
+test.concurrent("4.1 2FA initial setup and disable enforce step-up and block passwordless replacement bypass", async () => {
   const gw = await startGateway(baseEnv);
   const sql = new Database(path.join(gw.dir, "gateway.db"));
   try {
@@ -112,7 +112,7 @@ test("4.1 2FA initial setup and disable enforce step-up and block passwordless r
   }
 }, 30_000);
 
-test("4.2 password change/creation and Google link/unlink enforce TOTP and fresh-session step-up", async () => {
+test.concurrent("4.2 password change/creation and Google link/unlink enforce TOTP and fresh-session step-up", async () => {
   const gw = await startGateway(baseEnv);
   const sql = new Database(path.join(gw.dir, "gateway.db"));
   try {
@@ -263,7 +263,7 @@ test("4.2 password change/creation and Google link/unlink enforce TOTP and fresh
   }
 }, 30_000);
 
-test("4.3 refresh token rotation preserves original session created_at and does not reset OIDC step-up window", async () => {
+test.concurrent("4.3 refresh token rotation preserves original session created_at and does not reset OIDC step-up window", async () => {
   const idp = await startMockOidc("ES256");
   const gw = await startGateway(baseEnv);
   const sql = new Database(path.join(gw.dir, "gateway.db"));
@@ -339,7 +339,7 @@ test("4.3 refresh token rotation preserves original session created_at and does 
   }
 }, 30_000);
 
-test("4.4 reset-2fa and 2fa/disable clear sso_exempt and requiresSso enforces MFA+recovery codes defense-in-depth", async () => {
+test.concurrent("4.4 reset-2fa and 2fa/disable clear sso_exempt and requiresSso enforces MFA+recovery codes defense-in-depth", async () => {
   const idp = await startMockOidc("ES256");
   const gw = await startGateway(baseEnv);
   const sql = new Database(path.join(gw.dir, "gateway.db"));
@@ -546,7 +546,7 @@ test("4.4 reset-2fa and 2fa/disable clear sso_exempt and requiresSso enforces MF
   }
 }, 45_000);
 
-test("4.5 pending password_tokens are invalidated on password change, admin send-reset, and reset confirm", async () => {
+test.concurrent("4.5 pending password_tokens are invalidated on password change, admin send-reset, and reset confirm", async () => {
   const gw = await startGateway(baseEnv);
   try {
     const admin = await login(gw.base, "admin@enterprise.test");

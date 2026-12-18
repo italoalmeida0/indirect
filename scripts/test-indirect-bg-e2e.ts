@@ -100,7 +100,7 @@ async function boot(): Promise<{ jwt: string; login: any; hostId: string; ws: We
   for (;;) {
     try { const r = await fetch(`${GW}/api/health`); if (r.ok) break; } catch {}
     if (Date.now() - t0 > 20000) throw new Error("gateway never came up");
-    await Bun.sleep(150);
+    await Bun.sleep(50);
   }
   const login: any = await (await fetch(`${GW}/api/auth/login`, {
     method: "POST", headers: { "content-type": "application/json" },
@@ -159,7 +159,7 @@ async function boot(): Promise<{ jwt: string; login: any; hostId: string; ws: We
       const h: any = await (await fetch(`${GW}/api/indirect-code/hosts`, { headers: { Authorization: `Bearer ${jwt}` } })).json();
       const f = (h.hosts || []).find((x: any) => x.name === "E2E Daemon" && x.status === "online");
       if (f) hostId = f.id;
-      else await Bun.sleep(300);
+      else await Bun.sleep(100);
     }
   }
   assert(hostId, "daemon host never came online");
@@ -167,12 +167,9 @@ async function boot(): Promise<{ jwt: string; login: any; hostId: string; ws: We
   return { jwt, login, hostId, ws, send, workDir, bgSnapshot } as any;
 }
 
-async function openSessionPage(ctx: any, sessionId: string) {
-  const browser = await chromium.launch({
-    executablePath: await resolveChrome(),
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
-  });
-  const page = await browser.newPage();
+async function openSessionPage(browser: any, ctx: any, sessionId: string) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   page.on("pageerror", (e: Error) => pageErrors.push(String(e).slice(0, 300)));
@@ -185,21 +182,33 @@ async function openSessionPage(ctx: any, sessionId: string) {
     hid: ctx.hostId, sid: sessionId,
   });
   await page.goto(`${GW}/#/code`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(8000);
+  // Wait deterministically for the session transcript / bg task UI to mount.
+  await page
+    .locator('[data-toolseg], [data-bg-stop], [data-bg-archive-toggle], button:has-text("Explored"), button:has-text("command")')
+    .first()
+    .waitFor({ timeout: 20000 });
   // Open the turn aggregate, then every tool row (row toggles are divs).
-  await page.evaluate(() => {
+  const clickedAgg = await page.evaluate(() => {
+    let clicked = 0;
     for (const b of [...document.querySelectorAll("button")]) {
-      if (/Explored|command/i.test(b.textContent || "")) { try { (b as HTMLElement).click(); } catch {} }
+      if (/Explored|command/i.test(b.textContent || "")) { try { (b as HTMLElement).click(); clicked++; } catch {} }
     }
+    return clicked;
   });
-  await page.waitForTimeout(2500);
-  await page.evaluate(() => {
+  if (clickedAgg > 0) {
+    await page.locator("[data-toolseg]").first().waitFor({ timeout: 10000 }).catch(() => {});
+  }
+  const clickedRow = await page.evaluate(() => {
+    let clicked = 0;
     for (const h of [...document.querySelectorAll("[data-toolseg] div.group\\/tool")]) {
-      try { (h as HTMLElement).click(); } catch {}
+      try { (h as HTMLElement).click(); clicked++; } catch {}
     }
+    return clicked;
   });
-  await page.waitForTimeout(2000);
-  return { browser, page, pageErrors, consoleErrors };
+  if (clickedRow > 0) {
+    await page.locator("[data-toolseg] pre").first().waitFor({ timeout: 5000 }).catch(() => {});
+  }
+  return { context, page, pageErrors, consoleErrors };
 }
 
 // Google GSI (auth widget) trips a CSP console error on every page load —
@@ -214,7 +223,7 @@ function assertNoPageErrors(pageErrors: string[], consoleErrors: string[], where
 // A. finish flow: detach -> bg_await(waiting_for+reason) -> bg_check read.
 // The tool row keeps the detach placeholder; the output lives in the
 // session BgTask (bg card + bg_check), with full runner logs retained on disk.
-async function scenarioFinish(ctx: any) {
+async function scenarioFinish(browser: any, ctx: any) {
   log("test", "scenario A: finish flow");
   const created: any = await ctx.send({ type: "create_session", cwd: ctx.workDir, title: "e2e bg finish", model: MODEL });
   const sessionId = created?.session?.id;
@@ -225,7 +234,7 @@ async function scenarioFinish(ctx: any) {
   }));
   const t0 = Date.now();
   for (;;) {
-    await Bun.sleep(3000);
+    await Bun.sleep(500);
     const data: any = await ctx.send({ type: "get_session", sessionId });
     const txt = JSON.stringify(data?.session?.messages || []);
     if (txt.includes("DONE-GAMMA") && data?.session?.status !== "running") break;
@@ -239,7 +248,7 @@ async function scenarioFinish(ctx: any) {
   assert(Number(task.totalLines || 0) > 0, "task must report totalLines");
   // Runner paths remain internal; the session exposes its display tail.
   assert(!task.logPath, "session must not expose runner log paths");
-  const { browser, page, pageErrors, consoleErrors } = await openSessionPage(ctx, sessionId);
+  const { context, page, pageErrors, consoleErrors } = await openSessionPage(browser, ctx, sessionId);
   try {
     const rows: any[] = await page.evaluate(() => [...document.querySelectorAll("[data-toolseg]")].map((s) => ({
       text: (s.textContent || ""),
@@ -253,6 +262,7 @@ async function scenarioFinish(ctx: any) {
     const card: string = await page.evaluate(() => document.body.textContent || "");
     assert(/Background tasks/.test(card), "bg card missing");
     const archive = page.locator("[data-bg-archive-toggle]");
+    await archive.waitFor({ timeout: 10000 });
     assert.equal(await archive.count(), 1, "archive toggle missing after finish");
     assert.equal(await page.locator(`[data-bg-row="${task.id}"]`).count(), 0, "finished task remained in running view");
     await archive.click();
@@ -264,14 +274,14 @@ async function scenarioFinish(ctx: any) {
     assertNoPageErrors(pageErrors, consoleErrors, "finish flow");
     log("test", "scenario A PASS");
   } finally {
-    await browser.close();
+    await context.close();
   }
 }
 
 // B. manual cancel: while a job runs, the dashboard Stop button is
 // clicked. The AI must get a cancellation notice pointing at bg_check,
 // the session task goes cancelled, and the row keeps the placeholder.
-async function scenarioCancel(ctx: any) {
+async function scenarioCancel(browser: any, ctx: any) {
   log("test", "scenario B: manual cancel");
   const created: any = await ctx.send({ type: "create_session", cwd: ctx.workDir, title: "e2e bg cancel", model: MODEL });
   const sessionId = created?.session?.id;
@@ -284,7 +294,7 @@ async function scenarioCancel(ctx: any) {
   {
     const t0 = Date.now();
     while (!jobId && Date.now() - t0 < 90000) {
-      await Bun.sleep(2000);
+      await Bun.sleep(500);
       const tasks = await ctx.bgSnapshot(sessionId);
       const j = tasks.find((x: any) => x.status === "running");
       if (j) jobId = j.id;
@@ -292,18 +302,18 @@ async function scenarioCancel(ctx: any) {
   }
   assert(jobId, "job never detached");
   log("test", `detached ${jobId}`);
-  const { browser, page, pageErrors, consoleErrors } = await openSessionPage(ctx, sessionId);
+  const { context, page, pageErrors, consoleErrors } = await openSessionPage(browser, ctx, sessionId);
   try {
     const stop = page.locator("[data-bg-stop]");
+    await stop.first().waitFor({ timeout: 10000 });
     assert.equal(await stop.count(), 1, "expected exactly one Stop button while the job runs");
     await stop.first().click();
-    await page.waitForTimeout(8000);
     // Wire-side: the cancellation notice reached the AI's context…
     let noticed = false;
     {
       const t0 = Date.now();
       while (!noticed && Date.now() - t0 < 60000) {
-        await Bun.sleep(2500);
+        await Bun.sleep(500);
         const data: any = await ctx.send({ type: "get_session", sessionId });
         const txt = JSON.stringify(data?.session?.messages || []);
         if (txt.includes("cancelled by the user") && txt.includes("bg_check")) noticed = true;
@@ -315,8 +325,9 @@ async function scenarioCancel(ctx: any) {
     const job = tasks.find((x: any) => x.id === jobId);
     assert.equal(job?.status, "cancelled", `job status: ${job?.status}`);
     const archive = page.locator("[data-bg-archive-toggle]");
+    await archive.waitFor({ timeout: 15000 });
     assert.equal(await archive.count(), 1, "archive toggle missing after cancel");
-    await page.waitForFunction((id) => !document.querySelector(`[data-bg-row="${id}"]`), jobId);
+    await page.waitForFunction((id: string) => !document.querySelector(`[data-bg-row="${id}"]`), jobId);
     await archive.click();
     const archivedRow = page.locator(`[data-bg-row="${jobId}"]`);
     assert.equal(await archivedRow.locator('[data-bg-status][aria-label="Cancelled"]').count(), 1, "cancelled task status icon missing");
@@ -331,20 +342,28 @@ async function scenarioCancel(ctx: any) {
     assertNoPageErrors(pageErrors, consoleErrors, "manual cancel");
     log("test", "scenario B PASS");
   } finally {
-    await browser.close();
+    await context.close();
   }
 }
 
 const only = (process.argv[2] || "").toLowerCase();
+let sharedBrowser: any;
 try {
   const ctx = await boot();
-  if (!only || only === "finish" || only === "a") await scenarioFinish(ctx);
-  if (!only || only === "cancel" || only === "b") await scenarioCancel(ctx);
+  sharedBrowser = await chromium.launch({
+    executablePath: await resolveChrome(),
+    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  });
+  if (!only || only === "finish" || only === "a") await scenarioFinish(sharedBrowser, ctx);
+  if (!only || only === "cancel" || only === "b") await scenarioCancel(sharedBrowser, ctx);
   console.log("\n=== RESULT ===\nPASS: indirect background E2E complete");
 } catch (e) {
   console.error(`\n=== RESULT ===\nFAIL: ${e instanceof Error ? e.stack || e.message : e}`);
   process.exitCode = 1;
 } finally {
+  if (sharedBrowser) {
+    try { await sharedBrowser.close(); } catch {}
+  }
   for (const p of procs) {
     try { p.kill(); } catch {}
   }

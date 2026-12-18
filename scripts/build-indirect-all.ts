@@ -16,10 +16,11 @@
 // linker, so no QuickJS source or C compiler for it is required.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { $ } from "bun";
-import { ensureZig, macosFrameworkDir, macosLinkStubDir } from "./indirect-zig";
-import { verifyDaemonBinary } from "./verify-daemon-binary";
+import { ensureZig, macosFrameworkDir, macosLinkStubDir, zigCacheEnv } from "./indirect-zig";
+import { verifyDaemonBinaryBuffer } from "./verify-daemon-binary";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DAEMON_DIR = path.join(ROOT, "indirect-code-daemon");
@@ -71,9 +72,22 @@ const TARGETS: Target[] = [
 const zig = await ensureZig();
 const frameworkDir = macosFrameworkDir(DAEMON_DIR);
 
-for (const target of TARGETS) {
+function parseConcurrency(): number {
+  const raw = process.env.INDIRECT_BUILD_CONCURRENCY ?? process.env.INDIRECT_BUILD_JOBS;
+  if (raw) {
+    const n = Number.parseInt(raw, 10);
+    if (Number.isFinite(n) && n >= 1) return Math.min(TARGETS.length, n);
+  }
+  return Math.min(TARGETS.length, Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2))));
+}
+
+const concurrency = parseConcurrency();
+console.log(`==> Cross-building ${TARGETS.length} targets (concurrency=${concurrency})`);
+
+async function buildTarget(target: Target): Promise<{ name: string; hash: string }> {
   const ext = target.goos === "windows" ? ".exe" : "";
   const name = `indirect-code-${target.goos}-${target.goarch}${ext}`;
+  const outPath = path.join(OUT, name);
   // On Windows hosts, Go's cmd/link updateMachoOutFile (machoRewriteUuid)
   // keeps a.out open via defer while calling os.Remove + os.Rename(a.out~,
   // a.out), which NTFS rejects with ERROR_ACCESS_DENIED. Clearing -buildid=
@@ -82,6 +96,7 @@ for (const target of TARGETS) {
   const ldflags = `${daemonLdflags} -linkmode ${target.linkmode}${hostDarwinFix}`;
   const env: Record<string, string> = {
     ...process.env,
+    ...zigCacheEnv(target.triple, { isolate: true }),
     CGO_ENABLED: "1",
     GOOS: target.goos,
     GOARCH: target.goarch,
@@ -102,25 +117,48 @@ for (const target of TARGETS) {
   // vcs.modified=true), making "did the release change?" impossible to answer
   // and the committed dist churn on every unrelated commit. The version the
   // updater reads is stamped by -X main.Version below.
-  const args = ["go", "build", "-trimpath", "-buildvcs=false", "-ldflags", ldflags, "-o", path.join(OUT, name)];
+  const args = ["go", "build", "-trimpath", "-buildvcs=false", "-ldflags", ldflags, "-o", outPath];
   if (target.tags) args.push("-tags", target.tags);
   args.push("./cmd/daemon");
   const result = await $`${args}`.cwd(DAEMON_DIR).env(env).nothrow();
   if (result.exitCode !== 0) {
-    console.error(result.stderr.toString());
+    console.error(`[${name}] ${result.stderr.toString()}`);
     throw new Error(`build failed for ${name}`);
   }
-  // The engine is linked late from a prebuilt archive: assert it actually
-  // landed in the artifact, in the format and static flavor the platform
-  // requires (see scripts/verify-daemon-binary.ts).
-  const report = verifyDaemonBinary(path.join(OUT, name), target.goos, target.goarch);
+  // Single-pass read: verify object format/static linking/engine symbols AND
+  // compute SHA256 from the same buffer instead of reading 196 MiB twice.
+  const content = readFileSync(outPath);
+  const report = verifyDaemonBinaryBuffer(outPath, content, target.goos, target.goarch);
+  const hash = createHash("sha256").update(content).digest("hex");
   const extra =
     target.goos === "linux"
       ? "statically linked"
       : target.goos === "darwin"
         ? `${report.engineSymbols} engine symbols, frameworks: ${(report.dylibs ?? []).length}`
         : "PE";
-  console.log(`    ok: ${report.format}/${report.machine} (${extra})`);
+  console.log(`    ok [${name}]: ${report.format}/${report.machine} (${extra})`);
+  return { name, hash };
+}
+
+const builtHashes = new Map<string, string>();
+{
+  let nextIdx = 0;
+  let firstErr: unknown = null;
+  const worker = async () => {
+    while (firstErr === null) {
+      const idx = nextIdx++;
+      if (idx >= TARGETS.length) return;
+      try {
+        const res = await buildTarget(TARGETS[idx]!);
+        builtHashes.set(res.name, res.hash);
+      } catch (err) {
+        if (firstErr === null) firstErr = err;
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  if (firstErr !== null) throw firstErr;
 }
 
 // 2. Prune any deprecated versioned copies and legacy launcher duplicates
@@ -132,15 +170,15 @@ for (const fn of readdirSync(OUT)) {
   }
 }
 
-// 3. Compute SHA256 sums natively
+// 3. Compute SHA256 sums natively (reusing hashes already computed during
+//    single-pass target verification; only auxiliary files are read here).
 const sums: Record<string, string> = {};
 const allFiles = readdirSync(OUT).sort();
 const sumsLines: string[] = [];
 
 for (const fn of allFiles) {
   if (fn.startsWith("indirect-code-") || fn.startsWith("indirect-launcher-")) {
-    const content = readFileSync(path.join(OUT, fn));
-    const hash = createHash("sha256").update(content).digest("hex");
+    const hash = builtHashes.get(fn) ?? createHash("sha256").update(readFileSync(path.join(OUT, fn))).digest("hex");
     sums[fn] = hash;
     sumsLines.push(`${hash}  ${fn}`);
   }

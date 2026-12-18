@@ -126,6 +126,7 @@ test("live ingestion updates sub-day rollups atomically and retries a failed flu
   } });
   const gateway = await startGateway();
   const sql = new Database(path.join(gateway.dir, "gateway.db"));
+  sql.exec("PRAGMA busy_timeout = 5000");
   const scalar = (table: string, keyId: string) => {
     const query = sql.prepare<{ n: number }, [string]>(`SELECT COALESCE(SUM(${table === "usage_events" ? "1" : "reqs"}),0) AS n FROM ${table} WHERE key_id = ?`);
     try { return query.get(keyId)!.n; } finally { query.finalize(); }
@@ -151,7 +152,7 @@ test("live ingestion updates sub-day rollups atomically and retries a failed flu
 
     sql.exec("CREATE TRIGGER test_minute_failure BEFORE INSERT ON usage_minute_rollups BEGIN SELECT RAISE(ABORT, 'test rollup failure'); END");
     response = await send(); expect(response.status).toBe(200); await response.text();
-    await Bun.sleep(1300);
+    await Bun.sleep(200);
     expect(scalar("usage_events", keyId)).toBe(2);
     expect(scalar("usage_hour_rollups", keyId)).toBe(2);
     sql.exec("DROP TRIGGER test_minute_failure");

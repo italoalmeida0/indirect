@@ -1,12 +1,21 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { ensureObscuraBrowser } from "../server/routes/obscura";
 import { runWidgetLint } from "../server/routes/widget-lint";
 import { compileJsxModule } from "../web/src/indirect-code/components/generative-ui/jsx-compile";
 
+let prevLintConcurrency: string | undefined;
+
 beforeAll(async () => {
+  prevLintConcurrency = process.env.GEN_UI_LINT_CONCURRENCY;
+  process.env.GEN_UI_LINT_CONCURRENCY = prevLintConcurrency || "4";
   await ensureObscuraBrowser();
 }, 120_000);
+
+afterAll(() => {
+  if (prevLintConcurrency === undefined) delete process.env.GEN_UI_LINT_CONCURRENCY;
+  else process.env.GEN_UI_LINT_CONCURRENCY = prevLintConcurrency;
+});
 
 /**
  * Black-box tests for the gateway widget lint pipeline (the widget_set /
@@ -14,7 +23,7 @@ beforeAll(async () => {
  * render → optional test code. Every phase must fail with a message the
  * agent can act on — never a silent pass.
  */
-describe("widget lint pipeline (gateway)", () => {
+describe.concurrent("widget lint pipeline (gateway)", () => {
   const goodWidget = `export default function App({ amount = 0 }) {
   const [n, setN] = useState(amount);
   return <div className="gu-root"><button onClick={() => setN(n + 1)}>{n}</button></div>;
@@ -327,7 +336,7 @@ export default function App() {
  * construction, program compile/link, draw calls) and that genuine GLSL
  * bugs fail the lint instead of being waved through.
  */
-describe("widget lint 3D / WebGL support", () => {
+describe.concurrent("widget lint 3D / WebGL support", () => {
   test("a three.js widget renders in the lint browser and is reported as exercised", async () => {
     const src = `import { useRef, useEffect } from "react";
 import * as THREE from "three";
@@ -491,7 +500,7 @@ export default function App() { return <div className="gu-root" />; }`;
  * mis-measure in the smoke render. The SVG metrics polyfill restores the
  * API from the canvas measurer; these tests prove label measuring works.
  */
-describe("widget lint SVG text metrics (charts)", () => {
+describe.concurrent("widget lint SVG text metrics (charts)", () => {
   test("SVG label measurement works in the lint browser", async () => {
     const src = `import { useEffect, useRef } from "react";
 
@@ -596,7 +605,7 @@ export default function App() {
  * requestFullscreen and video.requestVideoFrameCallback — widget code that
  * calls them from handlers/loops must not crash the smoke render.
  */
-describe("widget lint browser API shims", () => {
+describe.concurrent("widget lint browser API shims", () => {
   test("games-style calls (vibrate / fullscreen / video frame callback) do not crash", async () => {
     const src = `import { useEffect, useRef } from "react";
 
@@ -711,7 +720,7 @@ describe("widget audit blocks sandbox escapes", () => {
   });
 });
 
-describe("widget lint upgraded runtime & shims (3D addons, audio, pointer capture, React parity, storage)", () => {
+describe.concurrent("widget lint upgraded runtime & shims (3D addons, audio, pointer capture, React parity, storage)", () => {
   test("Three.js OrbitControls, RoomEnvironment, RoundedBoxGeometry & MeshPhysicalMaterial transmission pass lint", async () => {
     const src = `import { useEffect, useRef } from "react";
 import * as THREE from "three";

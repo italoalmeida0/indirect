@@ -47,9 +47,9 @@ beforeAll(async () => {
     return Response.json({ id: "chat_test", model: "billing-model", choices: [{ message: { role: "assistant", content: "Hi" }, finish_reason: "stop" }], usage });
   } });
   const port = await findFreePort(); base = `http://127.0.0.1:${port}`;
-  gateway = Bun.spawn([process.execPath, "server/index.ts"], { cwd: path.join(import.meta.dir, ".."), env: { ...process.env, DATA_DIR: dir, PORT: String(port), NODE_ENV: "test", ADMIN_EMAIL: "billing-admin@example.com", ADMIN_PASSWORD: password, GATEWAY_SECRET: "b".repeat(64) }, stdout: "ignore", stderr: "inherit" });
+  gateway = Bun.spawn([process.execPath, "server/index.ts"], { cwd: path.join(import.meta.dir, ".."), env: { ...process.env, DATA_DIR: dir, PORT: String(port), NODE_ENV: "test", USAGE_FLUSH_DELAY_MS: "25", ADMIN_EMAIL: "billing-admin@example.com", ADMIN_PASSWORD: password, GATEWAY_SECRET: "b".repeat(64) }, stdout: "ignore", stderr: "inherit" });
   const deadline = Date.now() + 20000;
-  while (true) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {} if (Date.now() > deadline) throw new Error("Billing gateway did not start"); await Bun.sleep(100); }
+  while (true) { try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {} if (Date.now() > deadline) throw new Error("Billing gateway did not start"); await Bun.sleep(20); }
   admin = (await request("/api/auth/login", "", { email: "billing-admin@example.com", password })).data.accessToken;
   const made = await request("/api/admin/users", admin, { email: "billing-user@example.com", name: "Billing User", sendInvite: true });
   userId = made.data.user.id;
@@ -87,10 +87,10 @@ describe("USD plans and enforcement over HTTP", () => {
     await request("/api/admin/models/billing-model", admin, { pricing: { prompt: .000002, completion: .000006, input_cache_reads: .0000002, input_cache_writes: .000004 } }, "PATCH");
     expect((await status()).windows[0].spentUsd).toBeCloseTo(.000154, 9);
     let event: any;
-    for (let i = 0; i < 40; i++) {
-      await Bun.sleep(100);
+    for (let i = 0; i < 200; i++) {
       event = sql.query<any, [string]>("SELECT cost_in_nanos, cost_cache_nanos, cost_out_nanos FROM usage_events WHERE key_id = ? ORDER BY id DESC LIMIT 1").get(keyId);
       if (event) break;
+      await Bun.sleep(20);
     }
     expect(event).toEqual({ cost_in_nanos: 60000, cost_cache_nanos: 4000, cost_out_nanos: 90000 });
     await request("/api/admin/models/billing-model", admin, { pricing: { prompt: .000001, completion: .000003, input_cache_reads: .0000001, input_cache_writes: .000002 } }, "PATCH");

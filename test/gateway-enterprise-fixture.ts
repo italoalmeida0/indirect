@@ -1,5 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { findFreePort } from "./free-port";
 
@@ -7,10 +7,29 @@ const root = path.join(import.meta.dir, "..");
 export const testSecret = "enterprise-regression-secret-0123456789";
 export const testPassword = "enterprise-test-password-123";
 
+function detectCachedObscura(): string | undefined {
+  if (process.env.OBSCURA_PATH?.trim()) return process.env.OBSCURA_PATH.trim();
+  const binName = process.platform === "win32" ? "obscura.exe" : "obscura";
+  const cacheBase =
+    process.env.XDG_CACHE_HOME ??
+    (process.platform === "win32"
+      ? (process.env.LOCALAPPDATA ?? path.join(homedir(), "AppData", "Local"))
+      : path.join(homedir(), ".cache"));
+  for (const cand of [
+    path.join(root, ".tools", "obscura", binName),
+    path.join(cacheBase, "indirect-code", "obscura-data", "obscura", binName),
+    path.join(root, "data", "test", "obscura", binName),
+  ]) {
+    if (existsSync(cand)) return cand;
+  }
+  return undefined;
+}
+
 export async function startGateway(env: Record<string, string> = {}, existingDir?: string) {
   const dir = existingDir ?? mkdtempSync(path.join(tmpdir(), "indirect-enterprise-test-"));
   const port = await findFreePort();
   const base = `http://127.0.0.1:${port}`;
+  const cachedObscura = detectCachedObscura();
   const proc = Bun.spawn([process.execPath, "server/index.ts"], {
     cwd: root,
     env: {
@@ -19,7 +38,10 @@ export async function startGateway(env: Record<string, string> = {}, existingDir
       GATEWAY_SECRET: testSecret, ADMIN_EMAIL: "admin@enterprise.test", ADMIN_PASSWORD: testPassword,
       TRUST_PROXY: "false", TRUSTED_PROXY_CIDRS: "", LIMIT_IP_PER_MIN: "30000",
       LIMIT_AUTH_PER_MIN: "1000", LIMIT_USER_RPM: "600", LIMIT_USER_CONCURRENCY: "32",
-      LIMIT_GLOBAL_CONCURRENCY: "256", DEFAULT_KEY_CONCURRENCY: "16", ...env,
+      LIMIT_GLOBAL_CONCURRENCY: "256", DEFAULT_KEY_CONCURRENCY: "16", USAGE_FLUSH_DELAY_MS: "25",
+      INDIRECT_SKIP_VOICE_MODEL_DOWNLOAD: "1",
+      ...(cachedObscura ? { OBSCURA_PATH: cachedObscura } : {}),
+      ...env,
     },
     stdout: "ignore", stderr: "pipe",
   });
@@ -30,7 +52,7 @@ export async function startGateway(env: Record<string, string> = {}, existingDir
       if (proc.exitCode !== null) throw new Error(`Gateway exited: ${await log}`);
       try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {}
       if (Date.now() > until) throw new Error("Gateway did not start");
-      await Bun.sleep(100);
+      await Bun.sleep(20);
     }
   } catch (error) {
     proc.kill();

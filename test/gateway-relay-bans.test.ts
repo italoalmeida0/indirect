@@ -250,7 +250,7 @@ test("ban, unban and deletion reauthorize the daemon token without remote-kill f
 }, 60000);
 
 test("a daemon revalidates its owner on inbound frames and a client rechecks its session row", async () => {
-  const gateway = await startGateway();
+  const gateway = await startGateway({ RELAY_RECHECK_WINDOW_MS: "100" });
   const sockets: WebSocket[] = [];
   const link = async (route: string) => { const sock = await connect(gateway.base, route); sockets.push(sock.ws); return sock; };
   const sql = new Database(path.join(gateway.dir, "gateway.db"));
@@ -278,7 +278,7 @@ test("a daemon revalidates its owner on inbound frames and a client rechecks its
     expect(daemon.messages.some((m) => m.type === "shutdown")).toBe(false);
 
     // The client's next frame rechecks the session row: the owner is banned.
-    await Bun.sleep(1100); // past the throttled recheck window
+    await Bun.sleep(150); // past the throttled recheck window
     try { aliceClient.ws.send(JSON.stringify({ type: "probe", hostId: aliceHost.hostId, id: 701 })); } catch {}
     await closedImmediately(aliceClient, "out-of-band banned client");
     expect((await aliceClient.closed).reason).toBe("session_revoked");

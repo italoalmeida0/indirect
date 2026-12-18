@@ -138,22 +138,22 @@ test("relay sockets follow session revocation, account status, and host ownershi
 }, 60000);
 
 test("relay enforces sliding session expiry and keeps sessions extended by authenticated activity", async () => {
-  const gateway = await startGateway();
+  const gateway = await startGateway({ RELAY_RECHECK_WINDOW_MS: "100" });
   const sql = new Database(path.join(gateway.dir, "gateway.db"));
   const sockets: WebSocket[] = [];
   try {
     const admin = await login(gateway.base, "admin@enterprise.test");
     const user = await createUser(gateway.base, admin.accessToken, "expiry@enterprise.test");
     const jti = JSON.parse(Buffer.from(user.accessToken.split(".")[1]!, "base64url").toString()).jti;
-    sql.run("UPDATE sessions SET expires_at = ?, last_used_at = ? WHERE jti = ?", [Date.now() + 1500, Date.now() - 120_000, jti]);
+    sql.run("UPDATE sessions SET expires_at = ?, last_used_at = ? WHERE jti = ?", [Date.now() + 500, Date.now() - 120_000, jti]);
     const kept = await socket(gateway.base, clientPath(user.accessToken)); sockets.push(kept.ws);
     expect((await request(gateway.base, "/api/me", { token: user.accessToken })).response.status).toBe(200);
-    await Bun.sleep(1800);
+    await Bun.sleep(650);
     expect(kept.ws.readyState).toBe(WebSocket.OPEN);
 
     const expiring = await login(gateway.base, "expiry@enterprise.test");
     const expiringJti = JSON.parse(Buffer.from(expiring.accessToken.split(".")[1]!, "base64url").toString()).jti;
-    sql.run("UPDATE sessions SET expires_at = ? WHERE jti = ?", [Date.now() + 800, expiringJti]);
+    sql.run("UPDATE sessions SET expires_at = ? WHERE jti = ?", [Date.now() + 200, expiringJti]);
     const short = await socket(gateway.base, clientPath(expiring.accessToken)); sockets.push(short.ws);
     await closed(short.ws);
     expect(kept.ws.readyState).toBe(WebSocket.OPEN);

@@ -15,7 +15,7 @@
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { verifyDaemonBinary } from "./verify-daemon-binary";
+import { verifyDaemonBinary, verifyDaemonBinaryBuffer } from "./verify-daemon-binary";
 
 export const EXPECTED_PLATFORMS = [
   "linux-amd64",
@@ -47,7 +47,11 @@ function sha256(buf: Buffer): string {
 
 // verifyDist enforces the release contract. Throws DistError on any
 // violation; returns a small report on success.
-export function verifyDist(distDir: string, expectedVersion?: string) {
+export function verifyDist(
+  distDir: string,
+  expectedVersion?: string,
+  opts?: { verifyBinaries?: boolean },
+) {
   if (!existsSync(distDir)) bad(`dist dir missing: ${distDir}`);
 
   // 1. Manifest: single-artifact contract (exactly the daemon field).
@@ -82,7 +86,9 @@ export function verifyDist(distDir: string, expectedVersion?: string) {
   }
 
   // 3. Checksums: SHA256SUMS.txt and the manifest must agree with the
-  //    real bytes of every shipped binary.
+  //    real bytes of every shipped binary. Read each file ONCE: hash,
+  //    optional stamped-version check, and optional binary-format inspection
+  //    all operate on the same buffer.
   const sumsPath = join(distDir, "SHA256SUMS.txt");
   if (!existsSync(sumsPath)) bad("SHA256SUMS.txt missing");
   const sums: Record<string, string> = {};
@@ -92,16 +98,27 @@ export function verifyDist(distDir: string, expectedVersion?: string) {
     if (!m) bad(`unparseable SHA256SUMS line: ${JSON.stringify(line)}`);
     sums[m[2]] = m[1];
   }
+  const verifiedHashes = new Map<string, string>();
   for (const plat of EXPECTED_PLATFORMS) {
     const name = assets[plat];
-    const buf = readFileSync(join(distDir, name));
+    const filePath = join(distDir, name);
+    const buf = readFileSync(filePath);
     const hash = sha256(buf);
     if (sums[name] !== hash) bad(`SHA256SUMS mismatch for ${name}`);
     if (daemon.sums?.[name] !== hash) bad(`versions.json sums mismatch for ${name}`);
+    verifiedHashes.set(name, hash);
     // Stamped version: the release binary must embed the release version
     // (build-indirect-all stamps it via ldflags on both role versions).
     if (expectedVersion && !buf.includes(Buffer.from(expectedVersion))) {
       bad(`${name} does not embed version ${expectedVersion} (stale binary?)`);
+    }
+    if (opts?.verifyBinaries) {
+      const [goos, goarch] = plat.split("-");
+      try {
+        verifyDaemonBinaryBuffer(filePath, buf, goos!, goarch!);
+      } catch (e) {
+        bad(`${name}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
   }
   for (const key of auxiliary) {
@@ -109,9 +126,16 @@ export function verifyDist(distDir: string, expectedVersion?: string) {
     const hash = sha256(readFileSync(join(distDir, name)));
     if (sums[name] !== hash) bad(`SHA256SUMS mismatch for ${name}`);
     if (daemon.sums?.[name] !== hash) bad(`versions.json sums mismatch for ${name}`);
+    verifiedHashes.set(name, hash);
   }
-  // Every listed sum must match the file on disk (catches stale leftovers).
+  // Every listed sum must match the file on disk (catches stale leftovers),
+  // reusing already-verified hashes without re-reading the binaries.
   for (const [name, hash] of Object.entries(sums)) {
+    const known = verifiedHashes.get(name);
+    if (known !== undefined) {
+      if (known !== hash) bad(`checksum mismatch for ${name}`);
+      continue;
+    }
     const p = join(distDir, name);
     if (!existsSync(p)) bad(`SHA256SUMS lists missing file: ${name}`);
     if (sha256(readFileSync(p)) !== hash) bad(`checksum mismatch for ${name}`);
@@ -155,8 +179,7 @@ if (import.meta.main) {
   const [, , distArg, versionArg] = process.argv;
   const distDir = distArg ?? "indirect-code-daemon/dist";
   try {
-    const rep = verifyDist(distDir, versionArg);
-    verifyDistBinaries(distDir);
+    const rep = verifyDist(distDir, versionArg, { verifyBinaries: true });
     console.log(
       `verify-release-dist: OK v${rep.version} — ${rep.checked} platform assets verified (${distDir})`,
     );

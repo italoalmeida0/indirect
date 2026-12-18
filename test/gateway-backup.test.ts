@@ -18,7 +18,7 @@ afterAll(async () => {
   for (const gateway of gateways) for (let i = 0; i < 5; i++) { try { await gateway.stop(); break; } catch { await Bun.sleep(150); } }
 });
 
-test("a backup is consistent, verifiable and keeps the credential secret", async () => {
+test.concurrent("a backup is consistent, verifiable and keeps the credential secret", async () => {
   const gateway = await startGateway({ BACKUP_INTERVAL_MINUTES: "0" });
   gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");
@@ -68,7 +68,7 @@ test("a backup is consistent, verifiable and keeps the credential secret", async
   expect(verified.data.verification.ok).toBe(true);
 }, 90_000);
 
-test("a tampered snapshot fails verification instead of passing silently", async () => {
+test.concurrent("a tampered snapshot fails verification instead of passing silently", async () => {
   const gateway = await startGateway({ BACKUP_INTERVAL_MINUTES: "0" });
   gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");
@@ -102,7 +102,7 @@ test("a tampered snapshot fails verification instead of passing silently", async
   expect(healthySummary.error).toBeUndefined();
 }, 90_000);
 
-test("retention keeps the configured number of snapshots", async () => {
+test.concurrent("retention keeps the configured number of snapshots", async () => {
   const gateway = await startGateway({ BACKUP_INTERVAL_MINUTES: "0", BACKUP_KEEP_DAILY: "2", BACKUP_KEEP_WEEKLY: "1" });
   gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");
@@ -118,7 +118,7 @@ test("retention keeps the configured number of snapshots", async () => {
   expect(listed.data.status.lastAttemptOk).toBe(true);
 }, 120_000);
 
-test("concurrent backup requests have bounded workers and release capacity after completion", async () => {
+test.concurrent("concurrent backup requests have bounded workers and release capacity after completion", async () => {
   const gateway = await startGateway({ BACKUP_INTERVAL_MINUTES: "0" });
   gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");
@@ -134,7 +134,7 @@ test("concurrent backup requests have bounded workers and release capacity after
   expect(status.data.status.lastAttemptOk).toBe(true);
 }, 90_000);
 
-test("backup filesystem changes require a durable audit intent before they begin", async () => {
+test.concurrent("backup filesystem changes require a durable audit intent before they begin", async () => {
   const gateway = await startGateway({ BACKUP_INTERVAL_MINUTES: "0" });
   gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");

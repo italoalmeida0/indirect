@@ -10,7 +10,9 @@ test("a long external SQLite writer does not crash or freeze the gateway and que
     upstreamHits++;
     return Response.json({ id: "test", model: "mock", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } });
   } });
-  const gateway = await startGateway();
+  // Keep the default 1000ms flush window so BEGIN IMMEDIATE acquires the write
+  // lock before the first request's buffered usage flushes.
+  const gateway = await startGateway({ USAGE_FLUSH_DELAY_MS: "1000" });
   const sql = new Database(path.join(gateway.dir, "gateway.db"));
   let locked = false;
   const scalar = (statement: string) => {

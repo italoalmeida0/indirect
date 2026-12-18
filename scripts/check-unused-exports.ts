@@ -54,10 +54,12 @@ interface ExportItem {
 const exportRegex = /^export\s+(?:async\s+)?(function|const|let|var|type|interface|class)\s+([A-Za-z0-9_$]+)/gm;
 
 const allExports: ExportItem[] = [];
+const prodContents: { file: string; content: string }[] = [];
 
 for (const file of prodFiles) {
-  if (IGNORED_EXPORT_FILES.has(file) || file.endsWith(".d.ts")) continue;
   const content = readFileSync(file, "utf8");
+  prodContents.push({ file, content });
+  if (IGNORED_EXPORT_FILES.has(file) || file.endsWith(".d.ts")) continue;
   const lines = content.split(/\r?\n/);
   let match;
   exportRegex.lastIndex = 0;
@@ -73,22 +75,95 @@ for (const file of prodFiles) {
   }
 }
 
-// Pre-read all file contents into memory once for speed
-const prodContents = prodFiles.map((file) => ({ file, content: readFileSync(file, "utf8") }));
 const prodScriptContents = prodScriptFiles.map((file) => ({ file, content: readFileSync(file, "utf8") }));
 const testContents = [...testFiles, ...testScriptFiles].map((file) => ({ file, content: readFileSync(file, "utf8") }));
+
+// Single-pass O(total bytes) identifier index matching JS `\bname\b` semantics.
+// In JavaScript regexes `\w` is `[A-Za-z0-9_]`, so for every export name without
+// `$`, maximal `[A-Za-z0-9_]+` tokens match `\b${name}\b` identically. Any rare
+// `$`-containing name falls back to the exact regex so behavior stays 100% identical.
+const WORD_RE = /[A-Za-z0-9_]+/g;
+const indexedNames = new Set<string>();
+for (const exp of allExports) {
+  if (!exp.name.includes("$")) indexedNames.add(exp.name);
+}
+
+const prodTokenCounts = new Map<string, number>();
+for (const { content } of prodContents) {
+  WORD_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = WORD_RE.exec(content)) !== null) {
+    const tok = m[0];
+    if (indexedNames.has(tok)) {
+      prodTokenCounts.set(tok, (prodTokenCounts.get(tok) ?? 0) + 1);
+    }
+  }
+}
+
+// Only names with <= 1 occurrence across all production files (i.e. only their
+// own declaration) need to be checked against operator scripts and tests.
+const uncheckedNames = new Set<string>();
+for (const name of indexedNames) {
+  if ((prodTokenCounts.get(name) ?? 0) <= 1) uncheckedNames.add(name);
+}
+
+const prodScriptTokens = new Set<string>();
+if (uncheckedNames.size > 0) {
+  for (const { content } of prodScriptContents) {
+    WORD_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = WORD_RE.exec(content)) !== null) {
+      const tok = m[0];
+      if (uncheckedNames.has(tok)) {
+        prodScriptTokens.add(tok);
+        uncheckedNames.delete(tok);
+        if (uncheckedNames.size === 0) break;
+      }
+    }
+    if (uncheckedNames.size === 0) break;
+  }
+}
+
+const testTokens = new Set<string>();
+if (uncheckedNames.size > 0) {
+  for (const { content } of testContents) {
+    WORD_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = WORD_RE.exec(content)) !== null) {
+      const tok = m[0];
+      if (uncheckedNames.has(tok)) {
+        testTokens.add(tok);
+        uncheckedNames.delete(tok);
+        if (uncheckedNames.size === 0) break;
+      }
+    }
+    if (uncheckedNames.size === 0) break;
+  }
+}
 
 const deadExports: ExportItem[] = [];
 const testOnlyDeadExports: ExportItem[] = [];
 
 for (const exp of allExports) {
+  if (!exp.name.includes("$")) {
+    // 1 occurrence in prodFiles is the declaration itself; any count > 1 means
+    // another local prod reference or cross-file prod reference exists.
+    if ((prodTokenCounts.get(exp.name) ?? 0) > 1 || prodScriptTokens.has(exp.name)) continue;
+    if (!testTokens.has(exp.name)) {
+      deadExports.push(exp);
+    } else if (!exp.isTestHook) {
+      testOnlyDeadExports.push(exp);
+    }
+    continue;
+  }
+
+  // Exact fallback for rare `$`-containing export names.
   const wordRegex = new RegExp(`\\b${exp.name}\\b`, "g");
   let prodUses = 0;
 
   for (const { file, content } of prodContents) {
     const count = (content.match(wordRegex) || []).length;
     if (file === exp.file) {
-      // 1 occurrence is the declaration itself. Any additional occurrence is a local prod use.
       if (count > 1) prodUses += count - 1;
     } else {
       prodUses += count;
@@ -98,6 +173,7 @@ for (const exp of allExports) {
 
   if (prodUses === 0) {
     for (const { content } of prodScriptContents) {
+      wordRegex.lastIndex = 0;
       if (wordRegex.test(content)) {
         prodUses++;
         break;

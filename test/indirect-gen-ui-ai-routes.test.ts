@@ -95,7 +95,13 @@ describe("gen-ui embedded AI routes (/api/indirect-code/gen-ui/ai/*)", () => {
                   })}\n\n`,
                 ),
               );
-              await Bun.sleep(4000);
+              await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 4000);
+                req.signal.addEventListener("abort", () => {
+                  clearTimeout(timer);
+                  resolve();
+                }, { once: true });
+              });
               try {
                 controller.enqueue(enc.encode("data: [DONE]\n\n"));
                 controller.close();

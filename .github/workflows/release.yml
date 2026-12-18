@@ -58,6 +58,13 @@ jobs:
         with:
           bun-version: "1.4.4"
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Resolve version
         id: ver
         run: |
@@ -86,7 +93,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/indirect-code/toolchains
-          key: indirect-zig-${{ runner.os }}-${{ runner.arch }}
+          key: indirect-zig-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts') }}
+          restore-keys: indirect-zig-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache zig sysroot objects (all cross targets)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/indirect-code/zig-cache
+          key: indirect-zig-cross-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts', 'indirect-code-daemon/go.sum') }}
+          restore-keys: |
+            indirect-zig-cross-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/indirect-zig.ts') }}-
+            indirect-zig-cross-cache-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build multi-call app (all platforms)
         run: bun ./scripts/build-indirect-all.ts "${{ steps.ver.outputs.version }}"

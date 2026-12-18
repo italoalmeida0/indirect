@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, mkdirSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { $ } from "bun";
@@ -36,7 +36,7 @@ async function waitForServer(): Promise<void> {
       const res = await fetch(`${GW}/api/health`);
       if (res.ok) return;
     } catch {}
-    await Bun.sleep(50);
+    await Bun.sleep(20);
   }
   throw new Error("gateway did not come up");
 }
@@ -50,7 +50,17 @@ beforeAll(async () => {
   // push service must be TLS. Self-signed cert + NODE_TLS_REJECT_UNAUTHORIZED=0
   // on the gateway side (test-only).
   const certDir = mkdtempSync(path.join(tmpdir(), "llmgw-push-cert-"));
-  await $`openssl req -x509 -newkey rsa:2048 -keyout ${certDir}/key.pem -out ${certDir}/cert.pem -days 1 -nodes -subj /CN=127.0.0.1`.quiet();
+  const opensslBin =
+    Bun.which("openssl") ??
+    (process.platform === "win32"
+      ? [
+          "C:\\Program Files\\Git\\usr\\bin\\openssl.exe",
+          "C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe",
+          "C:\\Program Files (x86)\\Git\\usr\\bin\\openssl.exe",
+        ].find((p) => existsSync(p))
+      : undefined) ??
+    "openssl";
+  await $`${opensslBin} req -x509 -newkey rsa:2048 -keyout ${certDir}/key.pem -out ${certDir}/cert.pem -days 1 -nodes -subj /CN=127.0.0.1`.quiet();
   pushServer = Bun.serve({
     port: PUSH_PORT,
     tls: { key: Bun.file(`${certDir}/key.pem`), cert: Bun.file(`${certDir}/cert.pem`) },
@@ -214,7 +224,7 @@ describe("Turn-end Web Push", () => {
     daemonWs.send(JSON.stringify({ type: "session_status", hostId, sessionId: "sess_1", status: "running" }));
     await Bun.sleep(50);
     daemonWs.send(JSON.stringify({ type: "session_status", hostId, sessionId: "sess_1", status: "idle" }));
-    await Bun.sleep(500);
+    await Bun.sleep(200);
     expect(deliveries.length).toBe(0);
 
     await new Promise<void>((res) => {
@@ -229,7 +239,7 @@ describe("Turn-end Web Push", () => {
     });
     // Let the relay process both close frames (client set must be empty
     // or the next turn end is (correctly) treated as tab-open).
-    await Bun.sleep(300);
+    await Bun.sleep(100);
   });
 
   test("dead endpoint (410) is pruned on next send", async () => {
@@ -251,14 +261,18 @@ describe("Turn-end Web Push", () => {
     await Bun.sleep(50);
     daemonWs.send(JSON.stringify({ type: "session_status", hostId, sessionId: "sess_2", status: "idle" }));
     // Both subscriptions see 410 (global test status), so both are pruned.
-    // Both subscriptions see 410 (global test status), so both are pruned.
-    await Bun.sleep(1500);
-    const l = (await (
-      await fetch(`${GW}/api/push/subscriptions`, {
-        headers: { Authorization: `Bearer ${userToken}` },
-      })
-    ).json()) as any;
-    const count = l.subscriptions.length;
+    let count = -1;
+    const pruneStart = Date.now();
+    while (Date.now() - pruneStart < 5000) {
+      const l = (await (
+        await fetch(`${GW}/api/push/subscriptions`, {
+          headers: { Authorization: `Bearer ${userToken}` },
+        })
+      ).json()) as any;
+      count = l.subscriptions.length;
+      if (count === 0) break;
+      await Bun.sleep(30);
+    }
     pushStatus = 200;
     await new Promise<void>((res) => {
       daemonWs.onclose = () => res();

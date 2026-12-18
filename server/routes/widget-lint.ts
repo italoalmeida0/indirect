@@ -73,9 +73,22 @@ export class WidgetLintBusyError extends Error {
 const LINT_TIMEOUT_S = 30;
 /** Extra test code gets a tighter budget so a hanging test can't stall. */
 const TEST_TIMEOUT_S = 10;
-/** Bounded Obscura concurrency: at most 2 processes running and 8 waiting. */
-const MAX_CONCURRENT_OBSCURA = 2;
-const MAX_OBSCURA_QUEUE = 8;
+/** Bounded Obscura concurrency: production defaults to 2 active and 8 queued.
+ *  Tests may raise concurrency via GEN_UI_LINT_CONCURRENCY (clamped 1..8). */
+const DEFAULT_MAX_CONCURRENT_OBSCURA = 2;
+const DEFAULT_MAX_OBSCURA_QUEUE = 8;
+
+function maxConcurrentObscura(): number {
+  const raw = Number.parseInt(process.env.GEN_UI_LINT_CONCURRENCY ?? "", 10);
+  return Number.isFinite(raw) && raw >= 1 ? Math.min(8, raw) : DEFAULT_MAX_CONCURRENT_OBSCURA;
+}
+
+function maxObscuraQueue(maxConcurrent = maxConcurrentObscura()): number {
+  return process.env.GEN_UI_LINT_CONCURRENCY
+    ? Math.max(DEFAULT_MAX_OBSCURA_QUEUE, maxConcurrent * 8)
+    : DEFAULT_MAX_OBSCURA_QUEUE;
+}
+
 /** Cap on obscura polling retries to prevent tight spawn loops on broken runs. */
 const MAX_OBSCURA_ATTEMPTS = 20;
 const OBSCURA_RETRY_DELAY_MS = 150;
@@ -96,6 +109,8 @@ function acquireObscuraSlot(signal?: AbortSignal): Promise<() => void> {
   if (signal?.aborted) {
     return Promise.reject(new Error("lint aborted"));
   }
+  const maxConcurrent = maxConcurrentObscura();
+  const maxQueue = maxObscuraQueue(maxConcurrent);
   const makeRelease = () => {
     let released = false;
     return () => {
@@ -110,11 +125,11 @@ function acquireObscuraSlot(signal?: AbortSignal): Promise<() => void> {
       }
     };
   };
-  if (activeObscura < MAX_CONCURRENT_OBSCURA) {
+  if (activeObscura < maxConcurrent) {
     activeObscura++;
     return Promise.resolve(makeRelease());
   }
-  if (obscuraQueue.length >= MAX_OBSCURA_QUEUE) {
+  if (obscuraQueue.length >= maxQueue) {
     return Promise.reject(new WidgetLintBusyError());
   }
   return new Promise<() => void>((resolve, reject) => {
@@ -139,11 +154,12 @@ function acquireObscuraSlot(signal?: AbortSignal): Promise<() => void> {
 
 /** @test-hook Observability hook for the Obscura concurrency limiter. */
 export function widgetLintConcurrencyStats() {
+  const maxConcurrent = maxConcurrentObscura();
   return {
     active: activeObscura,
     queued: obscuraQueue.length,
-    maxConcurrent: MAX_CONCURRENT_OBSCURA,
-    maxQueue: MAX_OBSCURA_QUEUE,
+    maxConcurrent,
+    maxQueue: maxObscuraQueue(maxConcurrent),
   };
 }
 

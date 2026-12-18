@@ -865,7 +865,7 @@ describe("Plan 3.5: Proxy & Relay resilience fixes", () => {
 // ============================================================================
 
 describe("Plan 3.6: indirect-code/models filtering & manifest X-Forwarded-Host trust", () => {
-  test("black-box: GET /api/indirect-code/models enforces model_policies, project scope, and showModelPrices", async () => {
+  test.concurrent("black-box: GET /api/indirect-code/models enforces model_policies, project scope, and showModelPrices", async () => {
     const gw = await startGateway(baseEnv);
     gateways.push(gw);
     const admin = await login(gw.base, "admin@enterprise.test");
@@ -976,7 +976,7 @@ describe("Plan 3.6: indirect-code/models filtering & manifest X-Forwarded-Host t
     expect(aModels.find((m) => m.id === "secret-m")?.pricing?.prompt).toBe(0.000005);
   }, 30_000);
 
-  test("black-box: /manifest.webmanifest ignores untrusted X-Forwarded-* and validates trusted X-Forwarded-*", async () => {
+  test.concurrent("black-box: /manifest.webmanifest ignores untrusted X-Forwarded-* and validates trusted X-Forwarded-*", async () => {
     // 1. TRUST_PROXY=false -> forwarded headers ignored.
     const gwUntrusted = await startGateway({ ...baseEnv, TRUST_PROXY: "false" });
     gateways.push(gwUntrusted);

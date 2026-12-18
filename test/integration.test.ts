@@ -44,7 +44,17 @@ async function waitFor(url: string, timeoutMs = 15_000): Promise<void> {
       if (r.ok) return;
     } catch {}
     if (Date.now() > deadline) throw new Error(`timeout waiting for ${url}`);
-    await Bun.sleep(100);
+    await Bun.sleep(20);
+  }
+}
+
+async function waitUntilAsync<T>(probe: () => Promise<T>, check: (val: T) => boolean, message: string, timeoutMs = 5_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const val = await probe();
+    if (check(val)) return val;
+    if (Date.now() > deadline) throw new Error(message);
+    await Bun.sleep(25);
   }
 }
 
@@ -125,6 +135,7 @@ beforeAll(async () => {
     ADMIN_PASSWORD: ADMIN_PW,
     LIMIT_IP_PER_MIN: "100000",
     LIMIT_AUTH_PER_MIN: "100000",
+    USAGE_FLUSH_DELAY_MS: "25",
     STATIC_DIR: staticDir,
   });
   await waitFor(`${GW}/api/health`);
@@ -593,8 +604,11 @@ describe("gateway end-to-end", () => {
     const msgStart = JSON.parse(startLine!.slice(5)).message;
     expect(msgStart.usage.cache_read_input_tokens).toBe(7);
 
-    await Bun.sleep(1500); // let the usage buffer flush
-    const ev = await api(`/api/usage/events?key_id=${keyId}&limit=10`, { token: userToken });
+    const ev = await waitUntilAsync(
+      () => api(`/api/usage/events?key_id=${keyId}&limit=10`, { token: userToken }),
+      (r) => r.status === 200 && Array.isArray(r.json?.events) && r.json.events.length === 3,
+      "timed out waiting for cached usage events flush",
+    );
     expect(ev.status).toBe(200);
     expect(ev.json.events).toHaveLength(3);
 
@@ -673,8 +687,11 @@ describe("gateway end-to-end", () => {
   });
 
   test("usage accounting shows up for the user", async () => {
-    await Bun.sleep(1500); // let the usage buffer flush
-    const r = await api("/api/usage/summary", { token: userToken });
+    const r = await waitUntilAsync(
+      () => api("/api/usage/summary", { token: userToken }),
+      (res) => res.status === 200 && (res.json?.summary?.total?.reqs ?? 0) >= 4,
+      "timed out waiting for user usage summary flush",
+    );
     expect(r.status).toBe(200);
     expect(r.json.summary.total.reqs).toBeGreaterThanOrEqual(4);
     expect(r.json.summary.total.in_tok + r.json.summary.total.out_tok).toBeGreaterThan(0);
@@ -1024,8 +1041,11 @@ describe("gateway end-to-end", () => {
     const response = await llm("/v1/chat/completions", gatewayKey, { model: "fake-llm-1", messages: [{ role: "user", content: "range cache invalidation probe" }] });
     expect(response.status).toBe(200);
     await response.text();
-    await Bun.sleep(1500);
-    const after = await api(`/api/usage/filter-options?${params}`, { token: userToken });
+    const after = await waitUntilAsync(
+      () => api(`/api/usage/filter-options?${params}`, { token: userToken }),
+      (res) => (res.json?.options?.find((o: any) => o.value === "fake-llm-1")?.count ?? 0) === count + 1,
+      "timed out waiting for range facet cache flush",
+    );
     expect(after.json.options.find((o: any) => o.value === "fake-llm-1").count).toBe(count + 1);
   });
 
@@ -1401,9 +1421,11 @@ describe("gateway end-to-end", () => {
     expect(res.status).toBe(200);
     const del = await api(`/api/keys/${delKey.id}?hard=true`, { token: userToken, method: "DELETE" });
     expect(del.status).toBe(200);
-    await Bun.sleep(1500); // usage buffer flush
-
-    const ev = await api(`/api/usage/events?limit=500`, { token: userToken });
+    const ev = await waitUntilAsync(
+      () => api(`/api/usage/events?limit=500`, { token: userToken }),
+      (res) => res.status === 200 && Array.isArray(res.json?.events) && res.json.events.some((e: any) => e.key_id === delKey.id),
+      "timed out waiting for hard-deleted key usage flush",
+    );
     expect(ev.status).toBe(200);
     // No row may be dropped by the joins: returned slice == server-side total.
     expect(ev.json.total).toBeLessThanOrEqual(500);

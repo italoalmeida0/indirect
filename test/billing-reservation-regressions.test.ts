@@ -83,6 +83,7 @@ beforeAll(async () => {
   for (const id of ["bounds-denied", "bounds-fallback", "bounds-charged", "bounds-timeout", "bounds-all-fail"]) await model(id, [providerA, providerB], 0, 0.0001);
   expect((await request(gateway.base, "/api/admin/settings", { token: admin.accessToken, method: "PATCH", body: { routingMode: "router" } })).response.status).toBe(200);
   sql = new Database(path.join(gateway.dir, "gateway.db"));
+  sql.exec("PRAGMA busy_timeout = 5000");
 }, 60_000);
 
 afterAll(async () => {

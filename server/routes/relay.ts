@@ -39,11 +39,14 @@ const clientExpiryTimers = new WeakMap<ServerWebSocket<WsData>, ReturnType<typeo
  * backup — so an already-open socket cannot outlive its session row by a
  * full access-token lifetime. One primary-key read per socket per second.
  */
-const CLIENT_RECHECK_MS = 1000;
+const CLIENT_RECHECK_MS = (() => {
+  const raw = Number.parseInt(process.env.RELAY_RECHECK_WINDOW_MS ?? "", 10);
+  return Number.isFinite(raw) && raw >= 20 && raw <= 60_000 ? raw : 1000;
+})();
 
 /** A daemon revalidates its host row + token at most once per second. The
  *  owner's account status is checked on every inbound frame instead. */
-const DAEMON_REVALIDATE_MS = 1000;
+const DAEMON_REVALIDATE_MS = CLIENT_RECHECK_MS;
 
 interface DaemonTokenRow {
   id: string;

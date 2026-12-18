@@ -38,6 +38,24 @@ const ADMIN_PW = "audit-admin-pass-1";
 let gwProc: ReturnType<typeof Bun.spawn>;
 let upServer: ReturnType<typeof Bun.serve> | null = null;
 let dataDir: string;
+const slowArrivedWaiters: Array<() => void> = [];
+let slowArrivals = 0;
+
+function waitForSlowArrival(targetCount: number, timeoutMs = 5_000): Promise<void> {
+  if (slowArrivals >= targetCount) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`slow request #${targetCount} never reached upstream`)), timeoutMs);
+    const check = () => {
+      if (slowArrivals >= targetCount) {
+        clearTimeout(timer);
+        resolve();
+      } else {
+        slowArrivedWaiters.push(check);
+      }
+    };
+    slowArrivedWaiters.push(check);
+  });
+}
 
 // ---------------------------------------------------------------- fake upstream
 
@@ -82,7 +100,17 @@ function startMiniUpstream() {
             { status: 500 },
           );
         }
-        if (body.slow) await Bun.sleep(3000);
+        if (body.slow) {
+          slowArrivals++;
+          slowArrivedWaiters.splice(0).forEach((fn) => fn());
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 3000);
+            req.signal.addEventListener("abort", () => {
+              clearTimeout(timer);
+              resolve();
+            }, { once: true });
+          });
+        }
         return Response.json({
           id: "chatcmpl-mini",
           object: "chat.completion",
@@ -151,7 +179,7 @@ async function waitFor(url: string, timeoutMs = 15_000): Promise<void> {
       if (r.ok) return;
     } catch {}
     if (Date.now() > deadline) throw new Error(`timeout waiting for ${url}`);
-    await Bun.sleep(100);
+    await Bun.sleep(20);
   }
 }
 
@@ -672,8 +700,10 @@ describe("security audit", () => {
     await okRes.text();
 
     // abort 6 slow requests mid-flight (client timeout / rage-quit pattern)
+    const baseSlow = slowArrivals;
     for (let i = 0; i < 6; i++) {
       const c = new AbortController();
+      const arrived = waitForSlowArrival(baseSlow + i + 1);
       const p = fetch(`${GW}/v1/chat/completions`, {
         method: "POST",
         headers: {
@@ -684,10 +714,10 @@ describe("security audit", () => {
         body: JSON.stringify({ model: "mini-1", slow: true, messages: [] }),
         signal: c.signal,
       });
-      await Bun.sleep(250);
+      await arrived;
       c.abort();
       await p.catch(() => {});
-      await Bun.sleep(150);
+      await Bun.sleep(30);
     }
 
     // pre-fix this was a 503 for ~30s (breaker counted client disconnects);

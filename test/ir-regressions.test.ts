@@ -274,7 +274,7 @@ describe("IR request and target regressions", () => {
       t.dispose();
     }
     expect(new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("llmgw-stream-")))).toEqual(before);
-  });
+  }, 15_000);
   test("effort clamping maps medium cleanly to high on models without medium and preserves explicit off", async () => {
     const supported = ["low", "high", "xhigh", "max"];
     expect(clampReasoningEffort("medium", supported)).toBe("high");

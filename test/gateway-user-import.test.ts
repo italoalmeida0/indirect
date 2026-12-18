@@ -9,7 +9,7 @@ afterAll(async () => { for (const gateway of gateways) await gateway.stop(); });
 const preview = (base: string, token: string, rows: unknown[]) => request(base, "/api/admin/users/import/preview", { token, body: { format: "json", content: JSON.stringify(rows) } });
 const commit = (base: string, token: string, batchId: string) => request(base, "/api/admin/users/import/commit", { token, body: { batchId } });
 
-test("import preview is inert and concurrent commits create scoped accounts exactly once without invitations", async () => {
+test.concurrent("import preview is inert and concurrent commits create scoped accounts exactly once without invitations", async () => {
   const gateway = await startGateway({ SMTP_HOST: "" }); gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");
   const ordinary = await createUser(gateway.base, admin.accessToken, "import-existing@enterprise.test");
@@ -47,7 +47,7 @@ test("import preview is inert and concurrent commits create scoped accounts exac
   } finally { sql.close(); }
 }, 60_000);
 
-test("import validates CSV, duplicate rows, references, privileges and hard byte/row bounds", async () => {
+test.concurrent("import validates CSV, duplicate rows, references, privileges and hard byte/row bounds", async () => {
   const gateway = await startGateway({ SMTP_HOST: "" }); gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");
   const user = await createUser(gateway.base, admin.accessToken, "import-permission@enterprise.test");
@@ -72,7 +72,7 @@ test("import validates CSV, duplicate rows, references, privileges and hard byte
   expect(unknown.response.status).toBe(400);
 }, 60_000);
 
-test("import commit revalidates references, rolls back audit faults and binds previews to their administrator", async () => {
+test.concurrent("import commit revalidates references, rolls back audit faults and binds previews to their administrator", async () => {
   const gateway = await startGateway({ SMTP_HOST: "" }); gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");
   const second = await createUser(gateway.base, admin.accessToken, "import-other-admin@enterprise.test");
@@ -100,7 +100,7 @@ test("import commit revalidates references, rolls back audit faults and binds pr
   } finally { sql.close(); }
 }, 60_000);
 
-test("import previews bind subjects and policy to the reviewed issuer while committed results remain immutable", async () => {
+test.concurrent("import previews bind subjects and policy to the reviewed issuer while committed results remain immutable", async () => {
   const first = await startMockOidc("ES256"), second = await startMockOidc("ES256");
   const gateway = await startGateway({ SMTP_HOST: "", OIDC_ALLOW_HTTP_LOOPBACK: "true" }); gateways.push(gateway);
   const sql = new Database(path.join(gateway.dir, "gateway.db"));
@@ -145,7 +145,7 @@ test("import previews bind subjects and policy to the reviewed issuer while comm
   } finally { sql.close(); await first.stop(); await second.stop(); }
 }, 60_000);
 
-test("identical import content can be reviewed again after its invalid references are repaired", async () => {
+test.concurrent("identical import content can be reviewed again after its invalid references are repaired", async () => {
   const gateway = await startGateway({ SMTP_HOST: "" }); gateways.push(gateway);
   const admin = await login(gateway.base, "admin@enterprise.test");
   const project = await request(gateway.base, "/api/projects", { token: admin.accessToken, body: { code: "REPAIRED", name: "Repaired reference", kind: "project" } });

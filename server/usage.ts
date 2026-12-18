@@ -94,7 +94,12 @@ const flushInBackground = guardedMaintenance("usage flush", async () => {
   },
 });
 
-function scheduleFlush(delay = 1_000): void {
+const USAGE_FLUSH_DELAY_MS = (() => {
+  const raw = Number.parseInt(process.env.USAGE_FLUSH_DELAY_MS ?? "", 10);
+  return Number.isFinite(raw) && raw >= 5 && raw <= 60_000 ? raw : 1_000;
+})();
+
+function scheduleFlush(delay = USAGE_FLUSH_DELAY_MS): void {
   const due = Date.now() + delay;
   if (flushTimer && due >= flushDueAt) return;
   if (flushTimer) clearTimeout(flushTimer);
@@ -109,17 +114,17 @@ export function utcDate(ts: number): string {
 
 export function recordUsage(ev: UsageEvent): void {
   enqueueUsage(ev);
-  scheduleFlush(queuedUsage() >= 100 && !retryPending ? 0 : 1_000);
+  scheduleFlush(queuedUsage() >= 100 && !retryPending ? 0 : USAGE_FLUSH_DELAY_MS);
 }
 
 /** Wake after a reservation transaction enqueues a completed event. */
-export function wakeUsageOutbox(): void { scheduleFlush(queuedUsage() >= 100 && !retryPending ? 0 : 1_000); }
+export function wakeUsageOutbox(): void { scheduleFlush(queuedUsage() >= 100 && !retryPending ? 0 : USAGE_FLUSH_DELAY_MS); }
 
 /** Restart delivery after a crash; periodic polling also picks up recovered
  * reservations and writes from a different gateway process. */
 export function startUsageOutbox(): void {
   if (queuedUsage()) scheduleFlush(0);
-  const timer = setInterval(() => { if (queuedUsage()) scheduleFlush(0); }, 1_000);
+  const timer = setInterval(() => { if (queuedUsage()) scheduleFlush(0); }, USAGE_FLUSH_DELAY_MS);
   timer.unref();
 }
 

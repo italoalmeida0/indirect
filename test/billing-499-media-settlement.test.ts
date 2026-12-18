@@ -231,6 +231,7 @@ beforeAll(async () => {
     (await request(gateway.base, "/api/admin/settings", { token: admin.accessToken, method: "PATCH", body: { routingMode: "router" } })).response.status,
   ).toBe(200);
   sql = new Database(path.join(gateway.dir, "gateway.db"));
+  sql.exec("PRAGMA busy_timeout = 5000");
 }, 60_000);
 
 afterAll(async () => {
