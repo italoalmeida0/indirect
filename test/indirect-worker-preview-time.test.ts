@@ -748,5 +748,16 @@ describe("Part A — createReconciledRenderBlocks & useChildInspector parity", (
     expect(msgActionsSrc).toContain("data-turn-duration");
     expect(msgActionsSrc).toContain("data-rc-tip={exactTime() || undefined}");
     expect(msgActionsSrc).not.toMatch(/\btitle=/);
+
+    // Flush-edge timestamp alignment: User places actions left of flush-right timestamp;
+    // Assistant places flush-left metadata before hover-fading actions.
+    const userFnIdx = msgActionsSrc.indexOf("export function UserMsgActions");
+    const asstFnIdx = msgActionsSrc.indexOf("export function AssistantMsgActions");
+    const userBody = msgActionsSrc.slice(userFnIdx, asstFnIdx);
+    const asstBody = msgActionsSrc.slice(asstFnIdx);
+    expect(userBody.indexOf("rc-message-actions")).toBeGreaterThan(-1);
+    expect(userBody.indexOf("rc-message-actions")).toBeLessThan(userBody.indexOf("data-msg-timestamp"));
+    expect(asstBody.indexOf("data-msg-timestamp")).toBeGreaterThan(-1);
+    expect(asstBody.indexOf("data-msg-timestamp")).toBeLessThan(asstBody.indexOf("rc-message-actions"));
   });
 });
