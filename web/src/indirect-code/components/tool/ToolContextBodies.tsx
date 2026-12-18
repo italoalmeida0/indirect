@@ -3,6 +3,11 @@ import { Icon as Iconify } from "../../../components/icon";
 import { compactTokens } from "../../context";
 import { FileIcon } from "../../presentation";
 import {
+  formatInspectImagesSummaryStat,
+  latestToolProgress,
+  parseInspectImagesView,
+} from "../../transcript";
+import {
   latestExploreProgress,
   parseExploreView,
   parseSessionHistoryView,
@@ -51,6 +56,16 @@ export function ToolContextBodies(props: ToolPartProps) {
   const exploreView = createMemo(() => {
     if (props.m.name() !== "explore") return null;
     return parseExploreView(props.m.args(), props.m.rawOutput(), mergedDetails());
+  });
+
+  const inspectImagesView = createMemo(() => {
+    if (props.m.name() !== "inspect_images") return null;
+    return parseInspectImagesView(props.m.args(), props.m.output(), mergedDetails());
+  });
+
+  const inspectImagesStat = createMemo(() => {
+    if (props.m.name() !== "inspect_images" || !props.u.result || props.u.result.isError) return "";
+    return formatInspectImagesSummaryStat(mergedDetails()) || "";
   });
 
   const historyView = createMemo(() => {
@@ -129,6 +144,96 @@ export function ToolContextBodies(props: ToolPartProps) {
                 <div class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words">
                   <StreamingMarkdown basic={false} noNestedScroll>
                     {view().synthesis || "No findings returned."}
+                  </StreamingMarkdown>
+                </div>
+              </Show>
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      <Show when={props.m.name() === "inspect_images" && inspectImagesView()}>
+        {(view) => (
+          <div data-tool-context="inspect-images" class="overflow-visible min-w-0 max-w-full">
+            <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <Iconify icon="lucide:images" size={13} class="shrink-0 text-accent" />
+                <span class="text-xs font-medium text-fg-secondary">
+                  {!props.u.result && props.active ? "Inspecting images…" : "Image inspection"}
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap font-mono text-2xs text-fg-muted tabular-nums ml-auto">
+                <Show when={inspectImagesStat()}>
+                  <span>{inspectImagesStat()}</span>
+                </Show>
+                <Show when={props.u.result && !props.u.result.isError && (view().contactSheets ?? 0) > 0}>
+                  <span class="rounded-xs border border-border bg-surface px-1.5 py-px">
+                    {view().contactSheets} {view().contactSheets === 1 ? "contact sheet" : "contact sheets"}
+                  </span>
+                </Show>
+              </div>
+            </div>
+
+            <Show when={view().prompt || view().glob || view().paths.length > 0}>
+              <div class="border-b border-border-subtle bg-surface px-3 py-2 space-y-1.5 min-w-0">
+                <Show when={view().prompt}>
+                  <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
+                    {view().prompt}
+                  </p>
+                </Show>
+                <Show when={view().glob || view().paths.length > 0}>
+                  <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <Show when={view().glob}>
+                      {(globPattern) => (
+                        <span class="inline-flex items-center gap-1 min-w-0 max-w-full rounded-xs border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary">
+                          <Iconify icon="lucide:search" size={11} class="shrink-0 text-fg-muted" />
+                          <span class="truncate">{globPattern()}</span>
+                        </span>
+                      )}
+                    </Show>
+                    <For each={view().paths.slice(0, 6)}>
+                      {(p) => (
+                        <span class="inline-flex items-center gap-1 min-w-0 max-w-full rounded-xs border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary">
+                          <FileIcon path={p} size={12} />
+                          <span class="truncate">{p}</span>
+                        </span>
+                      )}
+                    </For>
+                    <Show when={view().paths.length > 6}>
+                      <span class="rounded-xs border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-muted tabular-nums">
+                        +{view().paths.length - 6} more
+                      </span>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+
+            <Show
+              when={!props.u.result?.isError}
+              fallback={
+                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                  {props.m.rawOutput() || String(props.m.mergedEnv()?.error || "Image inspection failed.")}
+                </div>
+              }
+            >
+              <Show
+                when={Boolean(props.u.result)}
+                fallback={
+                  <div class="px-3 py-2 flex items-center gap-2 text-xs text-fg-muted min-w-0">
+                    <Show when={props.active}>
+                      <span class="w-3.5 h-3.5 ui-spinner text-accent shrink-0" />
+                    </Show>
+                    <span class="font-mono truncate">
+                      {latestToolProgress(props.m.prog()) ||
+                        (props.active ? "Inspecting images…" : "Image inspection did not complete.")}
+                    </span>
+                  </div>
+                }
+              >
+                <div class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words">
+                  <StreamingMarkdown basic={false} noNestedScroll>
+                    {view().report || "No findings returned."}
                   </StreamingMarkdown>
                 </div>
               </Show>

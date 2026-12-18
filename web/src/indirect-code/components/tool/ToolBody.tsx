@@ -14,6 +14,7 @@ import type { ToolPartProps } from "./toolUnitModel";
 /** Tools whose body is wrapped prose/cards rather than unwrapped horizontal code/terminal output. */
 const WRAPPED_TOOL_BODIES: ReadonlySet<string> = new Set([
   "explore",
+  "inspect_images",
   "session_history",
   "summary",
   "message_user",

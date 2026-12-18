@@ -39,6 +39,7 @@ export const DAEMON_BUILTIN_TOOLS = [
   "finish_entire_request",
   "session_history",
   "explore",
+  "inspect_images",
   "invoke_subagent",
   "send_message",
   "await_subagents",

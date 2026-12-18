@@ -50,6 +50,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const finishes = count("finish_entire_request");
   const historyLookups = count("session_history");
   const explorations = count("explore");
+  const imageInspections = count("inspect_images");
   const subagentSpawns = count("invoke_subagent");
   const subagentMessages = count("send_message");
   const subagentWaits = count("await_subagents");
@@ -84,6 +85,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
     finishes +
     historyLookups +
     explorations +
+    imageInspections +
     subagentSpawns +
     subagentMessages +
     subagentWaits +
@@ -122,6 +124,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   if (finishes > 0) parts.push("Completed response");
   if (historyLookups > 0) parts.push(`Checked history${historyLookups > 1 ? ` (${historyLookups})` : ""}`);
   if (explorations > 0) parts.push(`Investigated ${plural(explorations, "area")}`);
+  if (imageInspections > 0) parts.push(`Inspected images${imageInspections > 1 ? ` (${imageInspections})` : ""}`);
   if (subagentSpawns > 0) parts.push(`Delegated ${plural(subagentSpawns, "subagent")}`);
   if (subagentMessages > 0) parts.push(`Messaged ${plural(subagentMessages, "subagent")}`);
   if (subagentWaits > 0) parts.push("Awaited subagents");

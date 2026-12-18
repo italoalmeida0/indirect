@@ -876,23 +876,114 @@ export function parseImageReadDetails(input: {
   };
 }
 
+const DEFAULT_TOOL_PROGRESS_MARKER =
+  /(?:PDF\s*·\s*|Inspecting\s+(?:\d+\s+)?images?(?:\s*·\s*|\b))/g;
+
 /**
- * Extracts the latest status label from a streamed `tool_progress` buffer for
- * `read` calls (e.g. native PDF ingestion). `EvToolProgress` concatenates
- * chunks directly (`"PDF · rendering 1/48PDF · transcribing 13-18/48"`), so
- * slice from the final `PDF · ` marker when present and otherwise fall back to
- * the last non-empty line.
+ * Extracts the latest non-empty status label from a streamed `tool_progress`
+ * buffer, ignoring empty heartbeat chunks. `EvToolProgress` concatenates
+ * chunks directly without a separator, so when a repeated status prefix
+ * matches `marker` (e.g. `"PDF · "` or `"Inspecting 24 images · "`), slice
+ * from the final occurrence before taking the last non-empty line.
  */
-export function latestReadProgress(raw?: string): string {
+export function latestToolProgress(
+  raw?: string,
+  marker: RegExp = DEFAULT_TOOL_PROGRESS_MARKER,
+): string {
   const s = typeof raw === "string" ? raw : "";
   if (!s.trim()) return "";
-  const matches = Array.from(s.matchAll(/PDF\s*·\s*/g));
-  const tail = matches.length > 0 ? s.slice(matches[matches.length - 1]!.index ?? 0) : s;
+  const flags = marker.flags.includes("g") ? marker.flags : `${marker.flags}g`;
+  const re = new RegExp(marker.source, flags);
+  let lastIdx = -1;
+  for (const m of s.matchAll(re)) {
+    if (m.index !== undefined) lastIdx = m.index;
+  }
+  const tail = lastIdx >= 0 ? s.slice(lastIdx) : s;
   const lines = tail
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   return lines.length > 0 ? lines[lines.length - 1]! : "";
+}
+
+/**
+ * Extracts the latest status label from a streamed `tool_progress` buffer for
+ * `read` calls (e.g. native PDF ingestion).
+ */
+export function latestReadProgress(raw?: string): string {
+  return latestToolProgress(raw, /PDF\s*·\s*/g);
+}
+
+export interface InspectImagesView {
+  prompt: string;
+  paths: string[];
+  glob?: string;
+  contactSheetArg?: boolean;
+  imagesCount?: number;
+  batches?: number;
+  contactSheets?: number;
+  report: string;
+}
+
+/**
+ * Parses `inspect_images` call arguments, live `toolDetails`, and durable
+ * `<tool_result>` envelope attributes into a single presentation model.
+ */
+export function parseInspectImagesView(
+  args: any,
+  rawOutput: string,
+  details?: any,
+): InspectImagesView {
+  const env = (details?.env || {}) as Record<string, string>;
+  const prompt =
+    (typeof args?.prompt === "string" && args.prompt.trim()) ||
+    (typeof details?.prompt === "string" && details.prompt.trim()) ||
+    "";
+  const paths = Array.isArray(args?.paths)
+    ? args.paths.map((p: unknown) => String(p ?? "").trim()).filter(Boolean)
+    : [];
+  const glob = typeof args?.glob === "string" && args.glob.trim() ? args.glob.trim() : undefined;
+  const contactSheetArg =
+    typeof args?.contact_sheet === "boolean" ? args.contact_sheet : undefined;
+
+  const imagesCount =
+    posInt(details?.images_count) ??
+    posInt(details?.images) ??
+    posInt(env.images) ??
+    posInt(env.images_count);
+  const batches = posInt(details?.batches) ?? posInt(env.batches);
+  const contactSheets = posInt(details?.contact_sheets) ?? posInt(env.contact_sheets);
+  const report = String(rawOutput || "").trim();
+
+  return {
+    prompt,
+    paths,
+    ...(glob ? { glob } : {}),
+    ...(contactSheetArg !== undefined ? { contactSheetArg } : {}),
+    ...(imagesCount !== undefined ? { imagesCount } : {}),
+    ...(batches !== undefined ? { batches } : {}),
+    ...(contactSheets !== undefined ? { contactSheets } : {}),
+    report,
+  };
+}
+
+export function formatInspectImagesSummaryStat(details: any): string | undefined {
+  const env = details?.env;
+  const imagesCount =
+    posInt(details?.images_count) ??
+    posInt(details?.images) ??
+    posInt(env?.images) ??
+    posInt(env?.images_count);
+  const batches = posInt(details?.batches) ?? posInt(env?.batches);
+
+  const parts: string[] = [];
+  if (imagesCount !== undefined) {
+    parts.push(`${imagesCount} ${imagesCount === 1 ? "image" : "images"}`);
+  }
+  if (batches !== undefined && batches > 1) {
+    parts.push(`${batches} batches`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 function isPdfIngestRead(details: any): boolean {
@@ -1506,6 +1597,29 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         icon: "lucide:compass",
         verb: u.result ? "Explored" : "Exploring",
         target: task ? (task.length > 90 ? task.slice(0, 90) + "…" : task) : "codebase",
+        ...(stat ? { stat } : {}),
+      };
+    }
+    case "inspect_images": {
+      const { cleanRes, mergedDetails } = unwrapToolSummaryInput(res, details);
+      const view = parseInspectImagesView(args, bodyWithoutFooter(cleanRes), mergedDetails);
+      const promptText = view.prompt.replace(/\s+/g, " ").trim();
+      const fallbackTarget = view.glob
+        ? view.glob
+        : view.paths.length === 1
+          ? baseNameOf(view.paths[0]) || view.paths[0]!
+          : view.paths.length > 1
+            ? `${view.paths.length} paths`
+            : "images";
+      const rawTarget = promptText || fallbackTarget;
+      const stat =
+        u.result && !u.result.isError
+          ? formatInspectImagesSummaryStat(mergedDetails)
+          : undefined;
+      return {
+        icon: "lucide:images",
+        verb: u.result ? "Inspected images" : "Inspecting images",
+        target: rawTarget.length > 90 ? rawTarget.slice(0, 90) + "…" : rawTarget,
         ...(stat ? { stat } : {}),
       };
     }

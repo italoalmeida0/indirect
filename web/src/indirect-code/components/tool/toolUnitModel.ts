@@ -204,6 +204,7 @@ const footer = (): FooterFact[] => {
       n === "exec_script" ||
       n === "python" ||
       n === "explore" ||
+      n === "inspect_images" ||
       n === "invoke_subagent" ||
       n === "await_subagents" ||
       isMcpToolName(n));
@@ -331,6 +332,7 @@ const elapsed = () => {
     n !== "exec_script" &&
     n !== "python" &&
     n !== "explore" &&
+    n !== "inspect_images" &&
     n !== "await_subagents" &&
     !isMcpToolName(n)
   ) {
