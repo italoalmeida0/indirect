@@ -99,3 +99,36 @@ func TestBrainAndSwarmScratchInstructionsDocumentEnvVars(t *testing.T) {
 		t.Fatalf("talk system prompt must NOT include brain or swarm scratch sections:\n%s", talkSys)
 	}
 }
+
+func TestLocalFileLinksDirectiveInSystemPrompt(t *testing.T) {
+	t.Parallel()
+	agenticStatic := SystemStatic("agentic")
+	if !strings.Contains(agenticStatic, inlineImagesDirective) {
+		t.Fatalf("SystemStatic(agentic) missing inlineImagesDirective:\n%s", agenticStatic)
+	}
+	if !strings.Contains(agenticStatic, localFileLinksDirective) {
+		t.Fatalf("SystemStatic(agentic) missing localFileLinksDirective:\n%s", agenticStatic)
+	}
+	for _, want := range []string{
+		"Local file links:",
+		"[filename](path/to/file.ext)",
+		"[filename](path/to/file.ext#L10-L25)",
+		"$BRAIN_DIR",
+		"$SWARM_SCRATCH",
+		"pdf_cache",
+	} {
+		if !strings.Contains(agenticStatic, want) {
+			t.Fatalf("SystemStatic(agentic) missing %q:\n%s", want, agenticStatic)
+		}
+	}
+
+	agenticPrompt := sessionSystemPrompt(DaemonConfig{}, t.TempDir(), SessionOptions{Mode: "agentic", Access: "auto"})
+	if !strings.Contains(agenticPrompt, localFileLinksDirective) {
+		t.Fatalf("sessionSystemPrompt(agentic) missing localFileLinksDirective:\n%s", agenticPrompt)
+	}
+
+	talkStatic := SystemStatic("talk")
+	if strings.Contains(talkStatic, "Local file links:") || strings.Contains(talkStatic, "Inline images:") {
+		t.Fatalf("SystemStatic(talk) must NOT include local file links or inline images directives:\n%s", talkStatic)
+	}
+}

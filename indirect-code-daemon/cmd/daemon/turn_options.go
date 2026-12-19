@@ -126,6 +126,9 @@ const toolResultsEnvelope = "Tool results: every tool result arrives wrapped in 
 // inlineImagesDirective documents inline local image embedding for agentic modes.
 const inlineImagesDirective = "Inline images: When showing screenshots, diagrams, charts, or visual results to the user in a reply, you may embed local PNG/JPEG/WebP/GIF images from the workspace, $BRAIN_DIR, $SWARM_SCRATCH, or pdf_cache using standard Markdown `![short caption](path/to/image.png)` (rendered inline with fullscreen zoom/pan).\n"
 
+// localFileLinksDirective documents clickable local file links for agentic modes.
+const localFileLinksDirective = "Local file links: When referencing files you created, edited, or inspected in the workspace, $BRAIN_DIR, $SWARM_SCRATCH, or pdf_cache in your final reply, you may link them with standard Markdown `[filename](path/to/file.ext)` or `[filename](path/to/file.ext#L10-L25)` so the user can click to open them directly in the built-in viewer.\n"
+
 // SystemPromptParts separates the immutable static protocol prefix (shared
 // byte-identically across turns, access toggles, MCP/rule changes, and child
 // sessions) from volatile per-turn runtime context so system block 0 never
@@ -190,6 +193,7 @@ func SystemStatic(mode string) string {
 	prompt.WriteString(systemDirectives)
 	prompt.WriteString(toolResultsEnvelope)
 	prompt.WriteString(inlineImagesDirective)
+	prompt.WriteString(localFileLinksDirective)
 	return prompt.String()
 }
 

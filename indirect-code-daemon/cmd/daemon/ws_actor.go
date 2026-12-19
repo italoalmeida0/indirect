@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+var errOutboxStalled = errors.New("outbound websocket queue stalled")
 
 // wsActor is the single socket writer. Everyone sends outbound events; the
 // actor writes them in order. A slow client never stalls a session.
@@ -113,6 +117,75 @@ func (w *wsActor) emit(ev any) bool {
 			w.markResync(sid)
 		}
 		return false
+	}
+}
+
+// emitPaced enqueues ev without ever silently dropping frames, pausing while
+// the outbound queue exceeds maxDepth so bulk transfers (like chunked file
+// reads) leave headroom for live session/control traffic. Returns ctx.Err() if
+// ctx is cancelled or errOutboxStalled if the queue fails to drain within
+// timeout.
+func (w *wsActor) emitPaced(ctx context.Context, ev any, maxDepth int, timeout time.Duration) error {
+	if w == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	capOut := cap(w.outbound)
+	if capOut <= 0 {
+		select {
+		case w.outbound <- ev:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	highWater := maxDepth
+	if highWater <= 0 || highWater >= capOut {
+		if capOut > 1 {
+			highWater = capOut - 1
+		} else {
+			highWater = 1
+		}
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	// Fast path: room is immediately available below highWater.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if len(w.outbound) < highWater {
+		select {
+		case w.outbound <- ev:
+			return nil
+		default:
+		}
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if len(w.outbound) < highWater {
+			select {
+			case w.outbound <- ev:
+				return nil
+			default:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return errOutboxStalled
+		case <-tick.C:
+		}
 	}
 }
 

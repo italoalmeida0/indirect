@@ -57,9 +57,12 @@ type wsServer struct {
 	mcpOpSem chan struct{}
 	// swarmShotSem bounds concurrent off-lane get_swarm_screenshot reads.
 	swarmShotSem chan struct{}
-	// sessionImgSem bounds concurrent off-lane get_session_image and get_attachment reads.
+	// sessionImgSem bounds concurrent off-lane get_session_image, get_attachment, and browse_project_files reads.
 	sessionImgSem chan struct{}
 	mediaSemOnce  sync.Once
+	// fileReadSem bounds concurrent off-lane get_session_file reads (including chunked streaming).
+	fileReadSem     chan struct{}
+	fileReadSemOnce sync.Once
 	// resyncFlush single-flights the V2-002 gap-recovery flusher.
 	resyncFlush atomic.Bool
 	// lanes dispatch per-session command lanes + the host lane (V2-006).
@@ -91,6 +94,21 @@ type wsServer struct {
 	mediaQueue       []func()
 	mediaDispatching bool
 	mediaBusy        atomic.Uint64
+
+	fileReadMu          sync.Mutex
+	fileReadQueue       []func()
+	fileReadDispatching bool
+	fileReadBusy        atomic.Uint64
+
+	fileReadCancelMu    sync.Mutex
+	fileReadCancels     map[string]fileReadCancelEntry
+	fileReadTokenSeq    uint64
+	fileReadEmitTimeout time.Duration
+}
+
+type fileReadCancelEntry struct {
+	token  uint64
+	cancel context.CancelFunc
 }
 
 type blobReq struct {
@@ -119,8 +137,10 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 		installSem:   make(chan struct{}, pluginInstallMaxConcurrent),
 		skillValSem:  make(chan struct{}, skillValidateMaxConcurrent),
 		mcpOpSem:      make(chan struct{}, 8),
-		swarmShotSem:  make(chan struct{}, 4),
-		sessionImgSem: make(chan struct{}, 4),
+		swarmShotSem:    make(chan struct{}, 4),
+		sessionImgSem:   make(chan struct{}, 4),
+		fileReadSem:     make(chan struct{}, 4),
+		fileReadCancels: map[string]fileReadCancelEntry{},
 	}
 	if sessions != nil && sessions.onPurge == nil {
 		sessions.onPurge = s.deleteLane
@@ -148,6 +168,15 @@ func (s *wsServer) mediaSem() chan struct{} {
 		}
 	})
 	return s.sessionImgSem
+}
+
+func (s *wsServer) fileReadSemChan() chan struct{} {
+	s.fileReadSemOnce.Do(func() {
+		if s.fileReadSem == nil {
+			s.fileReadSem = make(chan struct{}, 4)
+		}
+	})
+	return s.fileReadSem
 }
 
 func (s *wsServer) deleteLane(sid string) {
@@ -637,6 +666,71 @@ func (s *wsServer) dispatch(raw []byte) {
 			}
 			if req.RequestID != "" {
 				ev["requestId"] = req.RequestID
+			}
+			s.emit(ev)
+		})
+		return
+	}
+	if base.Type == "browse_project_files" {
+		var req struct {
+			RequestID  string `json:"requestId"`
+			ProjectID  string `json:"projectId"`
+			SessionID  string `json:"sessionId"`
+			Path       string `json:"path"`
+			ShowHidden bool   `json:"showHidden"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		s.enqueueMediaRead(func() {
+			s.onBrowseProjectFiles(req.RequestID, req.ProjectID, req.SessionID, req.Path, req.ShowHidden)
+		}, func() {
+			s.emit(map[string]any{
+				"type":      "project_files",
+				"hostId":    s.host(),
+				"requestId": req.RequestID,
+				"root":      "",
+				"rootName":  "",
+				"path":      "",
+				"relPath":   "",
+				"parent":    "",
+				"entries":   []projectFileEntry{},
+				"truncated": false,
+				"error":     "Host busy",
+			})
+		})
+		return
+	}
+	if base.Type == "cancel_file_read" {
+		var req struct {
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		s.cancelFileRead(req.RequestID)
+		return
+	}
+	if base.Type == "get_session_file" {
+		var req struct {
+			RequestID string `json:"requestId"`
+			SessionID string `json:"sessionId"`
+			ProjectID string `json:"projectId"`
+			Path      string `json:"path"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		ctx, token := s.registerFileReadCancel(req.RequestID)
+		s.enqueueFileRead(func() {
+			defer s.finishFileReadCancel(req.RequestID, token)
+			s.onGetSessionFileWithContext(ctx, req.RequestID, req.SessionID, req.ProjectID, req.Path)
+		}, func() {
+			s.finishFileReadCancel(req.RequestID, token)
+			ev := map[string]any{
+				"type":      "session_file_data",
+				"hostId":    s.host(),
+				"requestId": req.RequestID,
+				"sessionId": req.SessionID,
+				"path":      req.Path,
+				"error":     "Host busy",
+			}
+			if req.ProjectID != "" {
+				ev["projectId"] = req.ProjectID
 			}
 			s.emit(ev)
 		})
@@ -1457,6 +1551,36 @@ func (s *wsServer) handleRaw(raw []byte) {
 		}
 		_ = json.Unmarshal(raw, &req)
 		s.onGetSessionImage(req.RequestID, req.SessionID, req.Path)
+
+	case "browse_project_files":
+		var req struct {
+			RequestID  string `json:"requestId"`
+			ProjectID  string `json:"projectId"`
+			SessionID  string `json:"sessionId"`
+			Path       string `json:"path"`
+			ShowHidden bool   `json:"showHidden"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		s.onBrowseProjectFiles(req.RequestID, req.ProjectID, req.SessionID, req.Path, req.ShowHidden)
+
+	case "get_session_file":
+		var req struct {
+			RequestID string `json:"requestId"`
+			SessionID string `json:"sessionId"`
+			ProjectID string `json:"projectId"`
+			Path      string `json:"path"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		ctx, token := s.registerFileReadCancel(req.RequestID)
+		defer s.finishFileReadCancel(req.RequestID, token)
+		s.onGetSessionFileWithContext(ctx, req.RequestID, req.SessionID, req.ProjectID, req.Path)
+
+	case "cancel_file_read":
+		var req struct {
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		s.cancelFileRead(req.RequestID)
 
 	case "get_widget":
 		var req struct {

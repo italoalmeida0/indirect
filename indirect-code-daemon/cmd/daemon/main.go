@@ -715,18 +715,28 @@ func (l *link) setConn(conn *websocket.Conn) {
 // dropConn invalidates the current connection (write error path, V2-002).
 func (l *link) dropConn() {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	hadConn := l.conn != nil
 	if l.conn != nil {
 		_ = l.conn.Close()
 		l.conn = nil
+	}
+	srv := l.server
+	l.mu.Unlock()
+	if hadConn && srv != nil {
+		srv.cancelAllFileReads()
 	}
 }
 
 func (l *link) clearConn(conn *websocket.Conn) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.conn == conn {
+	cleared := l.conn == conn
+	if cleared {
 		l.conn = nil
+	}
+	srv := l.server
+	l.mu.Unlock()
+	if cleared && srv != nil {
+		srv.cancelAllFileReads()
 	}
 }
 
