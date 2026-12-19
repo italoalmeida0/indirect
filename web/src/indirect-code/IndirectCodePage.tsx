@@ -2036,24 +2036,37 @@ export default function IndirectCodePage() {
     if (swarm.handleMessage(msg)) return;
     if (goal.handleMessage(msg)) return;
     if ((msg as { type?: string }).type === "system_notice") {
-      const sn = msg as { text?: unknown; message?: unknown; level?: unknown };
-      const text =
+      const sn = msg as { sessionId?: unknown; text?: unknown; message?: unknown; level?: unknown };
+      const noticeSid = typeof sn.sessionId === "string" ? sn.sessionId.trim() : "";
+      if (noticeSid && noticeSid !== activeSessionId()) {
+        return;
+      }
+      const rawText =
         typeof sn.text === "string" && sn.text.trim()
           ? sn.text.trim()
           : typeof sn.message === "string" && sn.message.trim()
             ? sn.message.trim()
             : "";
-      if (text) {
+      if (rawText) {
+        const text = rawText
+          .replace(/^#{1,6}\s+/gm, "")
+          .replace(/\*\*([^*]+)\*\*/g, "$1")
+          .replace(/`([^`]+)`/g, "$1")
+          .replace(/\r?\n+/g, " · ")
+          .replace(/\s{2,}/g, " ")
+          .trim();
         const level = typeof sn.level === "string" ? sn.level.toLowerCase() : "";
         const kind: "ok" | "err" =
           level === "warn" ||
           level === "warning" ||
           level === "error" ||
           level === "err" ||
-          /\b(?:timed out|cancelled|failed)\b/i.test(text)
+          /\b(?:timed out|cancelled|canceled|failed|blocked|stopped as blocked|maximum Judge round limit)\b/i.test(
+            text,
+          )
             ? "err"
             : "ok";
-        notice.toast(text, kind);
+        if (text) notice.toast(text, kind);
       }
       return;
     }

@@ -153,6 +153,7 @@ export interface NotifySession {
   parentSessionId?: string;
   options?: { mode?: string };
   skills?: Record<string, { priority?: number; active?: boolean }>;
+  goal?: { id?: string; phase?: string };
 }
 
 /** Optional skill lookup so turn-end silencing reads daemon `silentNotify` metadata. */
@@ -246,6 +247,9 @@ export function createTurnNotify(opts: {
   const lastGoalPhase = new Map<string, string>();
   /** Already-notified Goal terminal transitions, keyed `hostId:sessionId:goalId:rev:phase`. */
   const notifiedGoalTransitions = new Set<string>();
+  /** Timestamp of recent Goal terminal notification per `hostId:sessionId` to suppress trailing "Turn finished" duplicates. */
+  const recentGoalTerminalAt = new Map<string, number>();
+  const GOAL_TERMINAL_DEDUP_MS = 5_000;
   /** Pending fatal error per turn (cleared when a `retry` shows it continues). */
   const pendingFatal = new Map<string, string>();
   /** Watchdog timers for stalled-after-error turns. */
@@ -525,6 +529,11 @@ export function createTurnNotify(opts: {
           : phase === "blocked"
             ? "goal_blocked"
             : "goal_time_limited";
+      // Consume the in-flight turn marker so an immediately following `session_status: idle`
+      // does not emit a redundant "Turn finished" notification alongside the Goal notification.
+      running.delete(key);
+      clearFatal(key);
+      recentGoalTerminalAt.set(key, Date.now());
       const { hostName, title } = resolveNames(hostId, sessionId);
       showNotification({ hostId, sessionId, title, hostName, disposition });
       return true;
@@ -539,6 +548,7 @@ export function createTurnNotify(opts: {
       if (isChildEnvelope(hostId, m, sessionId)) return false;
       const key = `${hostId}:${sessionId}`;
       if (ev.type === "turn_start") {
+        recentGoalTerminalAt.delete(key);
         running.set(key, "done");
         return true;
       }
@@ -593,6 +603,21 @@ export function createTurnNotify(opts: {
         if (disposition === undefined) return false;
         running.delete(key);
         clearFatal(key);
+        if (disposition === "done") {
+          // Suppress intermediate "Turn finished" notifications while a Goal Mode
+          // session is active/clarifying (between autonomous Judge rounds or just
+          // before settling) or right after a Goal terminal notification fired.
+          const liveGoalPhase =
+            lastGoalPhase.get(key) ?? findSession(hostId, m.sessionId)?.goal?.phase?.trim().toLowerCase();
+          if (liveGoalPhase === "active" || liveGoalPhase === "clarifying") {
+            return false;
+          }
+          const lastTermAt = recentGoalTerminalAt.get(key);
+          if (lastTermAt !== undefined && Date.now() - lastTermAt <= GOAL_TERMINAL_DEDUP_MS) {
+            recentGoalTerminalAt.delete(key);
+            return false;
+          }
+        }
         const { hostName, title } = resolveNames(hostId, m.sessionId);
         showNotification({ hostId, sessionId: m.sessionId, title, hostName, disposition });
         return true;
@@ -629,6 +654,7 @@ export function createTurnNotify(opts: {
     for (const t of fatalTimers.values()) clearTimeout(t);
     fatalTimers.clear();
     pendingFatal.clear();
+    recentGoalTerminalAt.clear();
   }
 
   if (getOwner()) {

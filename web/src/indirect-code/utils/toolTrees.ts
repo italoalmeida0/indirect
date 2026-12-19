@@ -293,7 +293,7 @@ export interface InspectSymbolOutline {
 }
 
 const SINGLE_FILE_UNSUPPORTED_RE =
-  /^(?:\[[^\]]*\]\s+)?(.+?)\s+\(([^,()]+),\s*(\d+)\s+lines?\)\s+(?:—|--|-)\s+symbol outline not supported for\s+(\S+)\s*$/;
+  /^(?:\[[^\]]*\]\s+)?(.+?)\s+\(([^,()]+),\s*(\d+)\s+lines?\)\s+(?:—|--|-)\s+symbol outline not supported for(?:\s+(\S+))?\s*$/;
 const SINGLE_FILE_SYMBOLS_HEAD_RE =
   /^(?:\[[^\]]*\]\s+)?(.+?)\s+\(([^,()]+),\s*(\d+)\s+lines?\)\s+(?:—|--|-)\s+(\d+)\s+symbols?:\s*$/;
 const DIR_SYMBOLS_FILE_HEAD_RE =
@@ -337,7 +337,7 @@ export function parseInspectSymbols(
           lines: Number(unsup[3]),
           symbolCount: 0,
           symbols: [],
-          unsupportedExt: unsup[4]!.trim(),
+          unsupportedExt: unsup[4]?.trim() || "this file type",
         },
       ],
       truncated: false,

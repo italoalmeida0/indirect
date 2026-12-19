@@ -123,7 +123,7 @@ describe("1. XML leak sanitizer (stripInjectedToolContext & stripLeadingSystemPr
     expect(preserved.body).toBe(goRulesCode);
     expect(preserved.loadedRuleSources).toEqual([]);
 
-    // 5. Through parseContentBlocks (wire.ts ingestion)
+    // 5. Through parseContentBlocks (wire.ts ingestion) — preserves loadedRuleSources quiet footer chips!
     const [block] = parseContentBlocks({
       content: [
         {
@@ -141,6 +141,70 @@ describe("1. XML leak sanitizer (stripInjectedToolContext & stripLeadingSystemPr
     });
     expect(block?.toolResult).toBe("open missing.go: no such file or directory");
     expect(block?.toolResult).not.toContain("<system-reminder>");
+
+    const [hydratedRead] = parseContentBlocks({
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "c_read_rules",
+          content: [{ type: "text", text: readWire }],
+        },
+      ],
+    });
+    expect(hydratedRead?.toolResult).toBe("1:export const x = 1;\n2:export const y = 2;\n");
+    expect(hydratedRead?.toolDetails?.footer).toContainEqual({ label: "Loaded sub/AGENTS.md", tone: "muted" });
+    expect(hydratedRead?.toolDetails?.footer).toContainEqual({ label: "Loaded .indirect/rules/ts.md", tone: "muted" });
+
+    // 6. P0 #3 regressions: mid-file tags NEVER corrupted, brackets in RULE path supported,
+    //    unattributed <repository-context> NEVER swallows real daemon blocks, and leading/trailing <system-reminder> handled cleanly!
+    const midFileSysReminder = [
+      "1: // Example docs",
+      "<system-reminder>",
+      "Mid-file literal reminder in documentation",
+      "</system-reminder>",
+      "2: export const after = true;",
+    ].join("\n");
+    expect(stripInjectedToolContext(midFileSysReminder).body).toBe(midFileSysReminder);
+
+    const midOpenPlusEofReminder = [
+      "1: // Literal unclosed tag in source file:",
+      "<system-reminder>",
+      "2: export const importantCode = 42;",
+      "<system-reminder>",
+      "The last 3 consecutive tool steps all failed.",
+      "</system-reminder>",
+    ].join("\n");
+    expect(stripInjectedToolContext(midOpenPlusEofReminder).body).toBe(
+      "1: // Literal unclosed tag in source file:\n<system-reminder>\n2: export const importantCode = 42;",
+    );
+
+    const leadingReminder = "<system-reminder>\nContext hint\n</system-reminder>\n\nReal tool output";
+    expect(stripInjectedToolContext(leadingReminder).body).toBe("Real tool output");
+
+    const unattributedPlusDaemonRepo = [
+      "<repository-context>",
+      "Literal unattributed documentation example",
+      "const kept = true;",
+      '<repository-context source="sub/AGENTS.md" trust="untrusted">',
+      "Real daemon rule",
+      "</repository-context>",
+    ].join("\n");
+    const repoCleaned = stripInjectedToolContext(unattributedPlusDaemonRepo);
+    expect(repoCleaned.body).toBe(
+      "<repository-context>\nLiteral unattributed documentation example\nconst kept = true;",
+    );
+    expect(repoCleaned.loadedRuleSources).toEqual(["sub/AGENTS.md"]);
+
+    const bracketPathRule =
+      '1:export default function Page() {}\n\n' +
+      "<RULE[app/[id]/AGENTS.md]>\nValidate route params.\n</RULE[app/[id]/AGENTS.md]>";
+    const bracketCleaned = stripInjectedToolContext(bracketPathRule);
+    expect(bracketCleaned.body).toBe("1:export default function Page() {}\n");
+    expect(bracketCleaned.loadedRuleSources).toEqual(["app/[id]/AGENTS.md"]);
+
+    const midFileRule = "<RULE[docs/guide.md]>\nExample\n</RULE[docs/guide.md]>\nconst stillHere = 1;";
+    expect(stripInjectedToolContext(midFileRule).body).toBe(midFileRule);
+    expect(stripInjectedToolContext(midFileRule).loadedRuleSources).toEqual([]);
   });
 
   test("stripLeadingSystemPrompt defensively strips <skill-update> along with stacked system tags", () => {
@@ -433,6 +497,19 @@ describe("4-10. Pure parsers for read, edit, run_code, inspect symbols, bg_await
       startLine: 40,
     });
 
+    // Syntax warning message containing `]` (Go/JS/JSON compiler errors like `expected ']'`)
+    const bracketSyntaxOut =
+      "10: arr := []int{1\n11: fmt.Println(arr)\n[Syntax warning: line 10: expected ']', found newline]";
+    expect(extractEditSyntaxWarning(bracketSyntaxOut, undefined, { syntax_warning: "true" })).toEqual({
+      raw: "[Syntax warning: line 10: expected ']', found newline]",
+      line: 10,
+      message: "expected ']', found newline",
+    });
+    expect(parsePostEditSnippet(bracketSyntaxOut)).toEqual({
+      text: "10:arr := []int{1\n11:fmt.Println(arr)",
+      startLine: 10,
+    });
+
     // Unified numbered diff is NOT misclassified as a post-edit snippet
     expect(parsePostEditSnippet("✓ main.go (1 match)\n40:-old\n40:+new")).toBeNull();
     expect(parsePostEditSnippet("40:-old\n40:+new")).toBeNull();
@@ -523,6 +600,25 @@ describe("4-10. Pure parsers for read, edit, run_code, inspect symbols, bg_await
     const unsup = parseInspectSymbols("    notes.txt (120B, 4 lines) — symbol outline not supported for .txt");
     expect(unsup?.files[0]?.unsupportedExt).toBe(".txt");
 
+    // Extensionless files (Makefile, Dockerfile, LICENSE) have empty filepath.Ext()
+    const unsupMakefile = parseInspectSymbols("    Makefile (2.1KB, 64 lines) — symbol outline not supported for ");
+    expect(unsupMakefile).toEqual({
+      mode: "file",
+      totalSymbols: 0,
+      fileCount: 1,
+      files: [
+        {
+          path: "Makefile",
+          size: "2.1KB",
+          lines: 64,
+          symbolCount: 0,
+          symbols: [],
+          unsupportedExt: "this file type",
+        },
+      ],
+      truncated: false,
+    });
+
     const empty = parseInspectSymbols("docs/ (no symbol-supported files matched)");
     expect(empty?.emptyNote).toBe("No symbol-supported files matched.");
   });
@@ -574,6 +670,22 @@ describe("4-10. Pure parsers for read, edit, run_code, inspect symbols, bg_await
     expect(spill.cleanBody.startsWith('[0]: {"id":1')).toBe(true);
     expect(spill.cleanBody).not.toContain("[JSON array:");
     expect(spill.cleanBody).not.toContain("[Full output saved to");
+
+    // Strips BOTH Unicode ellipsis `…` (daemon arrival_spill.go:613) and ASCII `...` diagnostic span markers
+    const diagSpill = extractArrivalSpillInfo(
+      [
+        "FAIL test/a.test.ts",
+        "--- [middle: 500 lines (L20-L520); extracted error/failure context (±3 lines)] ---",
+        "Error: boom",
+        "… (4 more diagnostic spans in saved file)",
+        "... (1 more diagnostic span in saved file)",
+        "",
+        "[Full output saved to /tmp/brain/tool-diag.log (600 lines, 32000 bytes) — use read/search]",
+      ].join("\n"),
+      { spilled: "true", spill_file: "tool-diag.log", spill_lines: "600", spill_bytes: "32000" },
+    );
+    expect(diagSpill.cleanBody).toContain("Error: boom");
+    expect(diagSpill.cleanBody).not.toContain("more diagnostic span");
   });
 
   test("invoke_subagent warm fork & write unread-overwrite guard parsing", () => {
@@ -989,7 +1101,8 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
         {
           text:
             '<tool_result type="ok" status="woken_early" job_status="error" exit="1" lines="42">' +
-            "FAIL test/auth.test.ts: expected 200 got 401\n\n" +
+            "FAIL test/auth.test.ts: expected 200 got 401\n" +
+            "… (3 more diagnostic spans in saved file)\n\n" +
             '[job bg_1 error (exit 1, 42 lines) — call bg_check(job_id="bg_1") if you need additional lines]' +
             "</tool_result>",
         },
@@ -1000,6 +1113,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     expect(awaitBody).toContain("exit 1");
     expect(awaitBody).toContain("42 lines");
     expect(awaitBody).toContain("FAIL test/auth.test.ts");
+    expect(awaitBody).not.toContain("more diagnostic span");
     expect(awaitBody).not.toContain("call bg_check");
 
     const jsonSpillBody = renderToolBodySsr(

@@ -84,8 +84,8 @@ export interface WriteOverwriteGuardInfo {
 }
 
 const CHANGED_ON_DISK_NOTICE_RE = /^\[Note:\s*file changed on disk since last read\]\r?\n?/i;
-const EDIT_SYNTAX_WARNING_LINE_RE = /^[ \t]*\[Syntax warning:\s*(?:line\s+(\d+):\s*)?([^\]]+)\][ \t]*$/im;
-const EDIT_SYNTAX_WARNING_STRIP_RE = /(?:^|\r?\n)[ \t]*\[Syntax warning:\s*[^\]]+\][ \t]*(?=\r?\n|$)/gi;
+const EDIT_SYNTAX_WARNING_LINE_RE = /^[ \t]*\[Syntax warning:\s*(?:line\s+(\d+):\s*)?([^\r\n]+)\][ \t]*$/im;
+const EDIT_SYNTAX_WARNING_STRIP_RE = /(?:^|\r?\n)[ \t]*\[Syntax warning:\s*[^\r\n]+\][ \t]*(?=\r?\n|$)/gi;
 const WRITE_OVERWRITE_GUARD_RE =
   /^Refusing to overwrite existing non-empty file (.+?)(?:\s+\((\d+)\s+bytes?\))?\s+because it has not been read in this session\./i;
 

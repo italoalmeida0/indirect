@@ -1,12 +1,22 @@
 import { createSignal, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
+import { formatExactTimestamp } from "../utils/format";
 import { DisclosureBody } from "./Disclosure";
 import type { GoalDeliveryEvent } from "../types";
 
 export interface GoalEventPillProps {
   event: GoalDeliveryEvent;
   timestamp?: number;
+}
+
+function formatPillClock(ts?: number): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return "";
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
 }
 
 function isUrgentMilestone(key?: string): boolean {
@@ -76,6 +86,9 @@ export function GoalEventPill(props: GoalEventPillProps) {
 
   const meta = () => pillMeta(props.event);
   const missingItems = () => props.event.missingItems ?? [];
+  const clockLabel = () => formatPillClock(props.timestamp);
+  const exactTimestamp = () =>
+    props.timestamp && props.timestamp > 0 ? formatExactTimestamp(props.timestamp) : "";
   const hasExpandableDetails = () => {
     const ev = props.event;
     if (ev.kind === "judge_continue") {
@@ -95,10 +108,19 @@ export function GoalEventPill(props: GoalEventPillProps) {
           when={hasExpandableDetails()}
           fallback={
             <div
+              data-rc-tip={exactTimestamp() || undefined}
               class={`inline-flex items-center gap-1.5 max-w-full rounded-pill border px-2.5 py-1 text-2xs ${meta().pillCls}`}
             >
               <Iconify icon={meta().icon} size={11} class={`shrink-0 ${meta().iconCls}`} />
               <span class="font-medium truncate">{props.event.title}</span>
+              <Show when={clockLabel()}>
+                <span
+                  data-goal-event-time
+                  class="hidden sm:inline font-mono text-2xs text-fg-muted/75 tabular-nums shrink-0"
+                >
+                  {clockLabel()}
+                </span>
+              </Show>
             </div>
           }
         >
@@ -106,6 +128,7 @@ export function GoalEventPill(props: GoalEventPillProps) {
             type="button"
             ref={press}
             aria-expanded={expanded()}
+            data-rc-tip={exactTimestamp() || undefined}
             onClick={() => setExpanded((v) => !v)}
             class={`inline-flex items-center gap-1.5 max-w-full rounded-pill border px-2.5 py-1 text-2xs transition-colors cursor-pointer ${meta().pillCls}`}
           >
@@ -119,6 +142,14 @@ export function GoalEventPill(props: GoalEventPillProps) {
             <Show when={props.event.kind === "updated" && props.event.userUpdate}>
               <span class="hidden sm:inline text-fg-muted truncate max-w-[16rem]">
                 · {props.event.userUpdate}
+              </span>
+            </Show>
+            <Show when={clockLabel()}>
+              <span
+                data-goal-event-time
+                class="hidden sm:inline font-mono text-2xs text-fg-muted/75 tabular-nums shrink-0"
+              >
+                {clockLabel()}
               </span>
             </Show>
             <Iconify
@@ -144,9 +175,16 @@ export function GoalEventPill(props: GoalEventPillProps) {
                     </span>
                   </Show>
                 </div>
-                <span class="inline-flex items-center rounded-pill border border-[color-mix(in_oklab,var(--info)_32%,var(--border))] bg-info-subtle px-1.5 py-px text-2xs font-medium text-info">
-                  Continue
-                </span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <Show when={clockLabel()}>
+                    <span class="font-mono text-2xs text-fg-muted tabular-nums">
+                      {clockLabel()}
+                    </span>
+                  </Show>
+                  <span class="inline-flex items-center rounded-pill border border-[color-mix(in_oklab,var(--info)_32%,var(--border))] bg-info-subtle px-1.5 py-px text-2xs font-medium text-info">
+                    Continue
+                  </span>
+                </div>
               </div>
               <Show when={props.event.reason}>
                 <p class="text-xs text-fg leading-snug break-words">{props.event.reason}</p>

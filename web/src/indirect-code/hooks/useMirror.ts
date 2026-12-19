@@ -283,6 +283,54 @@ export function areMcpServerListsEqual(a: McpServerSummary[], b: McpServerSummar
   return true;
 }
 
+export interface SessionTitleOverride {
+  title: string;
+  baseTitle: string;
+}
+
+/**
+ * Reconciles transient `session_renamed` title overrides against an authoritative
+ * SignalDB session snapshot.
+ *
+ * - When `baseTitle === ""` (event arrived before the session existed in the mirror),
+ *   ONLY empty or `"New conversation"` placeholder titles may be replaced; any
+ *   non-placeholder authoritative title wins cleanly and prunes the override.
+ * - Once the mirror matches `ov.title` or advances to a distinct non-placeholder
+ *   title, the override is returned in `pruneKeys` so stale overrides never linger.
+ */
+export function reconcileSessionTitleOverrides(
+  hid: string,
+  list: SessionSummary[],
+  overrides: Record<string, SessionTitleOverride>,
+): { sessions: SessionSummary[]; pruneKeys: string[] } {
+  if (Object.keys(overrides).length === 0) return { sessions: list, pruneKeys: [] };
+  let changed = false;
+  const pruneKeys: string[] = [];
+  const out = list.map((s) => {
+    const key = `${hid}:${s.id}`;
+    const ov = overrides[key];
+    if (!ov) return s;
+    const isPlaceholder = s.title === "" || s.title === "New conversation";
+    // Authoritative mirror caught up to the renamed title: mirror wins & prune.
+    if (s.title === ov.title) {
+      pruneKeys.push(key);
+      return s;
+    }
+    const matchesPrior =
+      ov.baseTitle === ""
+        ? isPlaceholder
+        : s.title === ov.baseTitle || isPlaceholder;
+    if (!matchesPrior) {
+      // Authoritative mirror has a distinct non-placeholder title: mirror wins & prune.
+      pruneKeys.push(key);
+      return s;
+    }
+    changed = true;
+    return { ...s, title: ov.title };
+  });
+  return { sessions: changed ? out : list, pruneKeys };
+}
+
 /** SignalDB mirror (sessions/projects/config per host). The page never
  * owns this data — the daemon does (extracted verbatim from RemoteCodePage). */
 export function createMirror(opts: {
@@ -301,9 +349,9 @@ export function createMirror(opts: {
   // Fast transient title overrides from `session_renamed` WS events so
   // auto-title / explicit rename renders instantaneously before the debounced
   // 300ms `change: sessions` mirror pull arrives. Automatically yields to any
-  // newer authoritative mirrored title.
+  // newer authoritative mirrored title and prunes settled entries.
   const [titleOverrides, setTitleOverrides] = createSignal<
-    Record<string, { title: string; baseTitle: string }>
+    Record<string, SessionTitleOverride>
   >({});
 
   function patchSessionTitle(hostId: string, sessionId: string, title: string) {
@@ -330,26 +378,36 @@ export function createMirror(opts: {
     });
   }
 
+  function schedulePruneOverrides(
+    keys: string[],
+    snapshot: Record<string, SessionTitleOverride>,
+  ) {
+    if (keys.length === 0) return;
+    queueMicrotask(() => {
+      setTitleOverrides((prev) => {
+        let next: Record<string, SessionTitleOverride> | null = null;
+        for (const k of keys) {
+          if (k in prev && prev[k] === snapshot[k]) {
+            if (!next) next = { ...prev };
+            delete next[k];
+          }
+        }
+        return next ?? prev;
+      });
+    });
+  }
+
   function applyTitleOverrides(hid: string, list: SessionSummary[]): SessionSummary[] {
     const overrides = titleOverrides();
-    if (Object.keys(overrides).length === 0) return list;
-    let changed = false;
-    const out = list.map((s) => {
-      const ov = overrides[`${hid}:${s.id}`];
-      if (!ov) return s;
-      // Once the authoritative mirror reflects the renamed title or a newer
-      // distinct title, the mirror wins cleanly.
-      if (s.title === ov.title) return s;
-      const matchesPrior =
-        s.title === ov.baseTitle ||
-        s.title === "" ||
-        s.title === "New conversation" ||
-        ov.baseTitle === "";
-      if (!matchesPrior) return s;
-      changed = true;
-      return { ...s, title: ov.title };
-    });
-    return changed ? out : list;
+    const { sessions: nextSessions, pruneKeys } = reconcileSessionTitleOverrides(
+      hid,
+      list,
+      overrides,
+    );
+    if (pruneKeys.length > 0) {
+      schedulePruneOverrides(pruneKeys, overrides);
+    }
+    return nextSessions;
   }
 
   // Compare complete summaries structurally (avoids multi-MB JSON.stringify):

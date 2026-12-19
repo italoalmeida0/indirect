@@ -464,7 +464,8 @@ export function createComposer(opts: {
     let isGoalControlSubcmd = false;
     if (isGoalCmd) {
       const goalArg = text.slice("/goal".length).trim();
-      if (!goalArg && pendingAttachments().length === 0) {
+      const isGoalStatusCmd = /^status$/i.test(goalArg);
+      if ((!goalArg || isGoalStatusCmd) && pendingAttachments().length === 0) {
         if (opts.onGoalZeroArg?.()) {
           setInputPrompt("");
           return;

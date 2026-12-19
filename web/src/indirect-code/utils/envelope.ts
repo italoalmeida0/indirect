@@ -82,9 +82,6 @@ export interface StrippedToolContext {
   loadedRuleSources: string[];
 }
 
-const INJECTED_TOOL_BLOCK_RE =
-  /^[ \t]*(?:<system-reminder>[\s\S]*?<\/system-reminder>|<repository-context\b([^>]*)>[\s\S]*?<\/repository-context\s*>|<RULE\[([^\]]+)\]>[\s\S]*?<\/RULE\[[^\]]+\]>)[ \t]*$/gim;
-
 function unescapeGoDoubleQuoted(raw: string): string {
   return raw.replace(/\\(["\\ntr])/g, (_m, ch: string) => {
     switch (ch) {
@@ -100,106 +97,232 @@ function unescapeGoDoubleQuoted(raw: string): string {
   });
 }
 
+function isLineStart(s: string, idx: number): boolean {
+  let i = idx - 1;
+  while (i >= 0 && (s[i] === " " || s[i] === "\t")) i--;
+  return i < 0 || s[i] === "\n";
+}
+
+function lineStartIndex(s: string, idx: number): number {
+  let i = idx;
+  while (i > 0 && s[i - 1] !== "\n") i--;
+  return i;
+}
+
+function findLastCloseRepoTagEnd(lower: string, beforeIdx: number): number {
+  let pos = beforeIdx;
+  while (pos > 0) {
+    const idx = lower.lastIndexOf("</repository-context", pos - 1);
+    if (idx < 0) return -1;
+    let j = idx + "</repository-context".length;
+    while (j < beforeIdx && (lower[j] === " " || lower[j] === "\t")) j++;
+    if (j < beforeIdx && lower[j] === ">") {
+      return j + 1;
+    }
+    pos = idx;
+  }
+  return -1;
+}
+
 /**
- * Strips daemon-injected synthetic XML blocks that can ride inside `tool_result`
- * bodies (e.g. `<system-reminder>` error nudges, `<repository-context>` nested
- * `AGENTS.md` / untrusted repo rules, and `<RULE[...]>` trusted path rules) so
- * they never leak into error banners or `<CodeBlock>` contents (live or on WAL
- * reload). Also returns deduplicated loaded rule source names for quiet footer
- * metadata.
+ * Peels one daemon-injected block from the tail of `slice` (which has already
+ * been trimmed of trailing whitespace). Tail-anchored backward search guarantees:
+ *  - Mid-file source/docs mentioning these tags are NEVER touched.
+ *  - Unattributed literal `<repository-context>` tags NEVER swallow real blocks.
+ *  - `<RULE[...]>` matches its exact closing tag so paths like `app/[id]/AGENTS.md` work.
+ *  - Literal `<system-reminder>` earlier in a file NEVER swallows code up to an EOF nudge.
+ */
+function peelTrailingInjectedBlock(
+  slice: string,
+  lower: string,
+): { start: number; source?: string } | null {
+  const len = slice.length;
+  if (len === 0) return null;
+
+  // 1. Trailing </system-reminder>
+  const sysCloseLen = "</system-reminder>".length;
+  if (len >= sysCloseLen && lower.endsWith("</system-reminder>")) {
+    const closePos = len - sysCloseLen;
+    const closeAtLineStart = isLineStart(slice, closePos);
+    const closeLineStart = lineStartIndex(slice, closePos);
+    const prevClose = lower.lastIndexOf("</system-reminder>", closePos - 1);
+    const searchFloor = prevClose >= 0 ? prevClose + sysCloseLen : 0;
+    let pos = closePos;
+    while (pos >= searchFloor) {
+      const openIdx = lower.lastIndexOf("<system-reminder>", pos - 1);
+      if (openIdx < searchFloor) break;
+      if (isLineStart(slice, openIdx)) {
+        const openLineStart = lineStartIndex(slice, openIdx);
+        if (closeAtLineStart || openLineStart === closeLineStart) {
+          return { start: openLineStart };
+        }
+      }
+      pos = openIdx;
+    }
+    return null;
+  }
+
+  // 2. Trailing </repository-context\s*>
+  const repoCloseMatch = /<\/repository-context[ \t]*>$/i.exec(slice);
+  if (repoCloseMatch) {
+    const closePos = repoCloseMatch.index;
+    const closeAtLineStart = isLineStart(slice, closePos);
+    const closeLineStart = lineStartIndex(slice, closePos);
+    const prevCloseEnd = findLastCloseRepoTagEnd(lower, closePos);
+    const searchFloor = prevCloseEnd >= 0 ? prevCloseEnd : 0;
+    let pos = closePos;
+    while (pos >= searchFloor) {
+      const openIdx = lower.lastIndexOf("<repository-context", pos - 1);
+      if (openIdx < searchFloor) break;
+      const afterTag = openIdx + "<repository-context".length;
+      const nextCh = slice[afterTag];
+      if (
+        isLineStart(slice, openIdx) &&
+        (nextCh === " " || nextCh === "\t" || nextCh === "\r" || nextCh === "\n" || nextCh === ">")
+      ) {
+        const gtIdx = slice.indexOf(">", afterTag);
+        if (gtIdx >= 0 && gtIdx < closePos) {
+          const attrs = slice.slice(afterTag, gtIdx);
+          if (/\b(?:source|trust)\s*=/i.test(attrs)) {
+            const openLineStart = lineStartIndex(slice, openIdx);
+            if (closeAtLineStart || openLineStart === closeLineStart) {
+              const srcMatch = /\bsource\s*=\s*"((?:\\.|[^"\\])*)"/i.exec(attrs);
+              const source = srcMatch?.[1] ? unescapeGoDoubleQuoted(srcMatch[1]) : undefined;
+              return { start: openLineStart, source };
+            }
+          }
+        }
+      }
+      pos = openIdx;
+    }
+    return null;
+  }
+
+  // 3. Trailing </RULE[source]>
+  if (slice.endsWith("]>")) {
+    const lastLineStart = slice.lastIndexOf("\n") + 1;
+    const closeRel = lower.slice(lastLineStart).lastIndexOf("</rule[");
+    if (closeRel >= 0) {
+      const closePos = lastLineStart + closeRel;
+      const closeAtLineStart = isLineStart(slice, closePos);
+      const rawSource = slice.slice(closePos + "</RULE[".length, len - 2);
+      if (rawSource && !rawSource.includes("\r") && !rawSource.includes("\n")) {
+        const openTagLower = `<rule[${rawSource.toLowerCase()}]>`;
+        const closeTagLower = `</rule[${rawSource.toLowerCase()}]>`;
+        const prevClose = lower.lastIndexOf(closeTagLower, closePos - 1);
+        const searchFloor = prevClose >= 0 ? prevClose + closeTagLower.length : 0;
+        let pos = closePos;
+        while (pos >= searchFloor) {
+          const openIdx = lower.lastIndexOf(openTagLower, pos - 1);
+          if (openIdx < searchFloor) break;
+          if (isLineStart(slice, openIdx)) {
+            const openLineStart = lineStartIndex(slice, openIdx);
+            if (closeAtLineStart || openLineStart === lastLineStart) {
+              return { start: openLineStart, source: rawSource };
+            }
+          }
+          pos = openIdx;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Strips daemon-injected synthetic XML blocks that can ride at the edges of
+ * `tool_result` bodies (`<repository-context>` nested `AGENTS.md` / untrusted
+ * repo rules and `<RULE[...]>` trusted path rules iteratively from the tail,
+ * plus standalone `<system-reminder>` blocks at the leading/trailing edge) so
+ * they never leak into error banners or `<CodeBlock>` contents while preserving
+ * mid-file source code verbatim. Also returns deduplicated loaded rule source
+ * names in original document order for quiet footer metadata.
  */
 export function stripInjectedToolContext(body: string): StrippedToolContext {
   if (typeof body !== "string" || !body) {
     return { body: body || "", loadedRuleSources: [] };
   }
+  const lowerFull = body.toLowerCase();
   if (
-    !body.includes("<system-reminder") &&
-    !body.includes("<repository-context") &&
-    !body.includes("<RULE[") &&
-    !body.includes("<SYSTEM-REMINDER") &&
-    !body.includes("<REPOSITORY-CONTEXT") &&
-    !body.includes("<rule[")
+    !lowerFull.includes("<system-reminder>") &&
+    !lowerFull.includes("<repository-context") &&
+    !lowerFull.includes("<rule[")
   ) {
     return { body, loadedRuleSources: [] };
   }
 
-  const spans: Array<{ start: number; end: number }> = [];
+  // Pass 1: peel daemon-injected blocks iteratively from the tail.
+  let tailCut = body.length;
+  let strippedTail = false;
+  const tailSourcesReversed: string[] = [];
+
+  while (tailCut > 0) {
+    let trimmedEnd = tailCut;
+    while (
+      trimmedEnd > 0 &&
+      (body[trimmedEnd - 1] === " " ||
+        body[trimmedEnd - 1] === "\t" ||
+        body[trimmedEnd - 1] === "\r" ||
+        body[trimmedEnd - 1] === "\n")
+    ) {
+      trimmedEnd--;
+    }
+    if (trimmedEnd === 0) break;
+
+    const peeled = peelTrailingInjectedBlock(
+      body.slice(0, trimmedEnd),
+      lowerFull.slice(0, trimmedEnd),
+    );
+    if (!peeled) break;
+
+    strippedTail = true;
+    if (peeled.source) {
+      tailSourcesReversed.push(peeled.source);
+    }
+    tailCut = peeled.start;
+  }
+
+  let out = body;
+  if (strippedTail) {
+    // Consume the single line break that introduced the stripped tail cluster
+    // (preserving any preceding content trailing newline cleanly).
+    let cut = tailCut;
+    if (cut >= 2 && body[cut - 2] === "\r" && body[cut - 1] === "\n") {
+      cut -= 2;
+    } else if (cut >= 1 && body[cut - 1] === "\n") {
+      cut -= 1;
+    }
+    out = body.slice(0, cut);
+  }
+
+  // Pass 2: peel standalone leading <system-reminder>...</system-reminder> blocks.
+  let leadCursor = 0;
+  let strippedLead = false;
+  while (leadCursor < out.length) {
+    const sub = out.slice(leadCursor);
+    const m = /^[ \t]*<system-reminder>([\s\S]*?)<\/system-reminder>[ \t]*(?:\r?\n|$)/i.exec(sub);
+    if (!m) break;
+    // Reject if the inner text contains another opening <system-reminder>,
+    // preventing an unclosed literal tag at line 1 from swallowing content up to a later block.
+    if (/<system-reminder>/i.test(m[1] || "")) break;
+    leadCursor += m[0].length;
+    strippedLead = true;
+    while (leadCursor < out.length && (out[leadCursor] === "\r" || out[leadCursor] === "\n")) {
+      leadCursor++;
+    }
+  }
+  if (strippedLead) {
+    out = out.slice(leadCursor);
+  }
+
   const loadedRuleSources: string[] = [];
   const seenSources = new Set<string>();
-  const addSource = (src?: string) => {
-    const clean = (src || "").trim();
-    if (!clean || clean === "repository-rules-index" || seenSources.has(clean)) return;
+  for (let i = tailSourcesReversed.length - 1; i >= 0; i--) {
+    const clean = (tailSourcesReversed[i] || "").trim();
+    if (!clean || clean === "repository-rules-index" || seenSources.has(clean)) continue;
     seenSources.add(clean);
     loadedRuleSources.push(clean);
-  };
-
-  INJECTED_TOOL_BLOCK_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = INJECTED_TOOL_BLOCK_RE.exec(body)) !== null) {
-    const matched = m[0];
-    const repoAttrs = m[1];
-    const ruleSource = m[2];
-    if (repoAttrs !== undefined) {
-      // Only strip daemon-injected <repository-context> tags carrying source= or trust=.
-      if (!/\b(?:source|trust)\s*=/i.test(repoAttrs)) {
-        continue;
-      }
-      const srcMatch = /\bsource\s*=\s*"((?:\\.|[^"\\])*)"/i.exec(repoAttrs);
-      if (srcMatch?.[1]) {
-        addSource(unescapeGoDoubleQuoted(srcMatch[1]));
-      }
-    } else if (ruleSource !== undefined) {
-      addSource(ruleSource);
-    }
-    spans.push({ start: m.index, end: m.index + matched.length });
-  }
-
-  if (spans.length === 0) {
-    return { body, loadedRuleSources };
-  }
-
-  // Merge adjacent injected blocks separated only by blank lines/whitespace into one cluster.
-  const clusters: Array<{ start: number; end: number }> = [];
-  for (const sp of spans) {
-    const prev = clusters[clusters.length - 1];
-    if (prev && /^[ \t\r\n]*$/.test(body.slice(prev.end, sp.start))) {
-      prev.end = sp.end;
-    } else {
-      clusters.push({ ...sp });
-    }
-  }
-
-  let out = "";
-  let cursor = 0;
-  for (let i = 0; i < clusters.length; i++) {
-    let start = clusters[i]!.start;
-    let end = clusters[i]!.end;
-
-    // If only trailing whitespace/newlines remain after the final cluster, absorb them.
-    if (i === clusters.length - 1 && /^[ \t\r\n]*$/.test(body.slice(end))) {
-      end = body.length;
-    }
-
-    if (start === 0) {
-      // Leading cluster: also consume any blank-line separator before real body text.
-      const leadSep = /^(?:\r?\n)+/.exec(body.slice(end));
-      if (leadSep) end += leadSep[0].length;
-    } else {
-      // Non-leading cluster: consume the single line break that introduced the cluster.
-      if (start >= 2 && body[start - 2] === "\r" && body[start - 1] === "\n") {
-        start -= 2;
-      } else if (start >= 1 && body[start - 1] === "\n") {
-        start -= 1;
-      }
-    }
-
-    if (start > cursor) {
-      out += body.slice(cursor, start);
-    }
-    cursor = Math.max(cursor, end);
-  }
-  if (cursor < body.length) {
-    out += body.slice(cursor);
   }
 
   return { body: out, loadedRuleSources };

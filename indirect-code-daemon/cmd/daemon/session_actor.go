@@ -790,7 +790,7 @@ func (a *sessionActor) handleData(env Envelope) {
 				_ = a.search.UpdateSessionMeta(a.id, a.rec.Title, a.rec.CWD, a.rec.UpdatedAt)
 			}
 			a.pingChange()
-			a.emit(map[string]any{"type": "session_renamed", "sessionId": a.id, "title": title, "auto": true})
+			a.emit(map[string]any{"type": "session_renamed", "hostId": a.hostID(), "sessionId": a.id, "title": title, "auto": true})
 		}
 	case tickFlushMsg:
 		if a.wal != nil {
@@ -1153,7 +1153,7 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 		if a.search != nil {
 			_ = a.search.UpdateSessionMeta(a.id, a.rec.Title, a.rec.CWD, time.Now().UnixMilli())
 		}
-		a.emit(map[string]any{"type": "session_renamed", "sessionId": a.id, "title": t, "auto": true})
+		a.emit(map[string]any{"type": "session_renamed", "hostId": a.hostID(), "sessionId": a.id, "title": t, "auto": true})
 	}
 	prevSeen, prevKind := a.rec.SeenSeq, a.rec.AttentionKind
 	a.markUserSeen()

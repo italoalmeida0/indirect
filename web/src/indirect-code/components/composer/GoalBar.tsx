@@ -47,6 +47,29 @@ function phaseBadgeTone(phase: GoalPhase, wrapUpRequested?: boolean): string {
   }
 }
 
+function splitStripPhaseLabel(
+  phase: GoalPhase,
+  wrapUpRequested?: boolean,
+): { main: string; suffix?: string } {
+  switch (phase) {
+    case "clarifying":
+      return { main: "Clarifying", suffix: " goal" };
+    case "active":
+      return wrapUpRequested ? { main: "Wrapping up" } : { main: "Active", suffix: " goal" };
+    case "paused":
+      return { main: "Paused", suffix: " goal" };
+    case "blocked":
+      return { main: "Goal blocked" };
+    case "time_limited":
+      return { main: "Time limit", suffix: " reached" };
+    case "complete":
+      return { main: "Goal complete" };
+  }
+}
+
+const GOAL_EXTEND_30M_MS = 30 * 60_000;
+const GOAL_EXTEND_1H_MS = 60 * 60_000;
+
 function judgeVerdictMeta(verdict: string): { label: string; cls: string } {
   switch (verdict.toLowerCase()) {
     case "complete":
@@ -158,7 +181,7 @@ export function GoalBar() {
   const [editPrompt, setEditPrompt] = createSignal("");
   const [editTime, setEditTime] = createSignal("");
   const [clearDeadlineDraft, setClearDeadlineDraft] = createSignal(false);
-  const [progressExpanded, setProgressExpanded] = createSignal(false);
+  const [progressOverride, setProgressOverride] = createSignal<boolean | null>(null);
 
   let containerRef: HTMLDivElement | undefined;
   let editInputRef: HTMLInputElement | undefined;
@@ -226,7 +249,7 @@ export function GoalBar() {
     const gid = goal()?.id || "";
     if (gid !== lastGoalId) {
       lastGoalId = gid;
-      setProgressExpanded(false);
+      setProgressOverride(null);
     }
   });
 
@@ -279,10 +302,14 @@ export function GoalBar() {
       {(g) => {
         const glyph = () => phaseGlyph(g().phase, g().wrapUpRequested);
         const labelText = () => goalPhaseLabel(g().phase, g().wrapUpRequested);
+        const stripLabel = () => splitStripPhaseLabel(g().phase, g().wrapUpRequested);
         const labelTone = () => phaseBadgeTone(g().phase, g().wrapUpRequested);
         const criteria = () => g().completionCriteria ?? [];
         const progressNotes = () => g().progressNotes ?? [];
         const judgeHistory = () => g().judgeHistory ?? [];
+        const isProgressOpen = () =>
+          progressOverride() ?? (progressNotes().length <= 3 && judgeHistory().length === 0);
+        const isExtendingDeadline = () => hasDeadline() || g().phase === "time_limited";
         const canSubmitEdit = () =>
           !isBusy() &&
           connected() &&
@@ -351,7 +378,7 @@ export function GoalBar() {
                 </div>
 
                 {/* Drawer Scrollable Body */}
-                <div class="max-h-72 overflow-y-auto overscroll-contain p-3 space-y-3 select-text">
+                <div class="max-h-80 overflow-y-auto overscroll-contain px-3 pt-3 pb-3 space-y-3 select-text">
                   <Show when={goalCtx?.mutationError()}>
                     <div
                       role="alert"
@@ -435,21 +462,21 @@ export function GoalBar() {
                             type="button"
                             ref={press}
                             disabled={isBusy() || !connected()}
-                            onClick={() => void goalCtx!.extendGoal("30m")}
+                            onClick={() => void goalCtx!.extendGoal(GOAL_EXTEND_30M_MS)}
                             data-goal-quick-extend="30m"
                             class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface px-2 py-0.5 font-mono text-2xs font-medium text-fg-secondary hover:border-border-strong hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
                           >
-                            +30m
+                            {isExtendingDeadline() ? "+30m" : "Set 30m"}
                           </button>
                           <button
                             type="button"
                             ref={press}
                             disabled={isBusy() || !connected()}
-                            onClick={() => void goalCtx!.extendGoal("1h")}
+                            onClick={() => void goalCtx!.extendGoal(GOAL_EXTEND_1H_MS)}
                             data-goal-quick-extend="1h"
                             class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface px-2 py-0.5 font-mono text-2xs font-medium text-fg-secondary hover:border-border-strong hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
                           >
-                            +1h
+                            {isExtendingDeadline() ? "+1h" : "Set 1h"}
                           </button>
                           <Show when={hasDeadline()}>
                             <button
@@ -495,20 +522,21 @@ export function GoalBar() {
                     <div class="space-y-1.5">
                       <button
                         type="button"
-                        onClick={() => setProgressExpanded((v) => !v)}
-                        aria-expanded={progressExpanded()}
+                        onClick={() => setProgressOverride(!isProgressOpen())}
+                        aria-expanded={isProgressOpen()}
+                        data-goal-progress-toggle
                         class="flex w-full items-center gap-1.5 text-2xs font-medium text-fg-muted hover:text-fg transition-colors cursor-pointer"
                       >
                         <Iconify
                           icon="lucide:chevron-right"
                           size={11}
-                          class={`shrink-0 transition-transform duration-150 ${progressExpanded() ? "rotate-90" : ""}`}
+                          class={`shrink-0 transition-transform duration-150 ${isProgressOpen() ? "rotate-90" : ""}`}
                         />
                         <span>Progress checkpoints</span>
                         <span class="font-mono tabular-nums">({progressNotes().length})</span>
                       </button>
-                      <Show when={progressExpanded() || progressNotes().length <= 3}>
-                        <ul class="space-y-1 border-l border-border pl-2.5 ml-1">
+                      <Show when={isProgressOpen()}>
+                        <ul data-goal-progress-list class="space-y-1 border-l border-border pl-2.5 ml-1">
                           <For each={progressNotes()}>
                             {(note) => (
                               <li class="text-xs text-fg-secondary leading-snug break-words">
@@ -557,7 +585,7 @@ export function GoalBar() {
                         <span>Edit</span>
                       </button>
                     </Show>
-                    <Show when={g().phase === "active"}>
+                    <Show when={g().phase === "active" || g().phase === "clarifying"}>
                       <button
                         type="button"
                         ref={press}
@@ -601,7 +629,7 @@ export function GoalBar() {
               data-goal-bar
               data-goal-phase={g().phase}
               data-goal-wrapup={g().wrapUpRequested ? "true" : undefined}
-              class="rc-goal-bar h-9 flex items-center gap-2 px-2.5 rounded-panel border transition-colors"
+              class="rc-goal-bar h-9 flex items-center gap-2 px-2.5 rounded-panel border overflow-hidden transition-colors"
             >
               <Show
                 when={goalCtx?.editing()}
@@ -625,7 +653,10 @@ export function GoalBar() {
                         </Show>
                       </span>
                       <span class={`text-[13px] font-medium shrink-0 ${labelTone()}`}>
-                        {labelText()}
+                        {stripLabel().main}
+                        <Show when={stripLabel().suffix}>
+                          <span class="hidden min-[420px]:inline">{stripLabel().suffix}</span>
+                        </Show>
                       </span>
                       <Show when={objectiveText()}>
                         <span class="text-xs text-fg-muted/50 shrink-0 select-none" aria-hidden="true">·</span>
@@ -640,31 +671,33 @@ export function GoalBar() {
                     </button>
 
                     {/* Live Countdown & Judge Round Badges */}
-                    <div class="flex items-center gap-1.5 shrink-0">
-                      <Show when={showCountdownInStrip()}>
-                        <span
-                          data-goal-countdown
-                          data-rc-tip={`Deadline ${formatDeadlineClock(g().deadlineAt!)}`}
-                          class={`inline-flex items-center gap-1 rounded-inner border px-1.5 py-0.5 font-mono text-2xs leading-none tabular-nums shrink-0 ${
-                            deadlineWarning()
-                              ? "border-[color-mix(in_oklab,var(--warning)_38%,var(--border))] bg-warning-subtle text-warning"
-                              : "border-border-subtle bg-surface-subtle text-fg-secondary"
-                          }`}
-                        >
-                          <Iconify icon="lucide:clock" size={10} class="shrink-0" />
-                          <span>{formatGoalRemaining(remainingMs())}</span>
-                        </span>
-                      </Show>
-                      <Show when={judgeRounds() > 0}>
-                        <span
-                          data-goal-rounds
-                          data-rc-tip={`Judge round ${judgeRounds()} of ${maxRounds()}`}
-                          class="hidden sm:inline-flex items-center font-mono text-2xs text-fg-muted tabular-nums shrink-0"
-                        >
-                          R{judgeRounds()}
-                        </span>
-                      </Show>
-                    </div>
+                    <Show when={showCountdownInStrip() || judgeRounds() > 0}>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <Show when={showCountdownInStrip()}>
+                          <span
+                            data-goal-countdown
+                            data-rc-tip={`Deadline ${formatDeadlineClock(g().deadlineAt!)}`}
+                            class={`inline-flex items-center gap-1 rounded-inner border px-1.5 py-0.5 font-mono text-2xs leading-none tabular-nums shrink-0 ${
+                              deadlineWarning()
+                                ? "border-[color-mix(in_oklab,var(--warning)_38%,var(--border))] bg-warning-subtle text-warning"
+                                : "border-border-subtle bg-surface-subtle text-fg-secondary"
+                            }`}
+                          >
+                            <Iconify icon="lucide:clock" size={10} class="shrink-0" />
+                            <span>{formatGoalRemaining(remainingMs())}</span>
+                          </span>
+                        </Show>
+                        <Show when={judgeRounds() > 0}>
+                          <span
+                            data-goal-rounds
+                            data-rc-tip={`Judge round ${judgeRounds()} of ${maxRounds()}`}
+                            class="hidden sm:inline-flex items-center font-mono text-2xs text-fg-muted tabular-nums shrink-0"
+                          >
+                            R{judgeRounds()}
+                          </span>
+                        </Show>
+                      </div>
+                    </Show>
 
                     {/* Right Icon Actions (28px targets, zero reflow across phases) */}
                     <div class="flex items-center gap-0.5 shrink-0">
@@ -691,7 +724,7 @@ export function GoalBar() {
                           type="button"
                           ref={press}
                           disabled={isBusy() || !connected()}
-                          onClick={() => void goalCtx!.extendGoal("30m")}
+                          onClick={() => void goalCtx!.extendGoal(GOAL_EXTEND_30M_MS)}
                           data-goal-extend-30m
                           data-rc-tip="Extend deadline by 30 minutes"
                           aria-label="Extend goal deadline by 30 minutes"
@@ -717,8 +750,8 @@ export function GoalBar() {
                         </button>
                       </Show>
 
-                      {/* Pause (active) / Resume (paused or blocked) */}
-                      <Show when={g().phase === "active"}>
+                      {/* Pause (active or clarifying) / Resume (paused or blocked) */}
+                      <Show when={g().phase === "active" || g().phase === "clarifying"}>
                         <button
                           type="button"
                           ref={press}
@@ -820,11 +853,41 @@ export function GoalBar() {
                         goalCtx!.closeEdit();
                       }
                     }}
-                    placeholder={hasDeadline() ? "Time (e.g. 1h)" : "Duration"}
+                    placeholder={
+                      clearDeadlineDraft()
+                        ? "No limit"
+                        : hasDeadline()
+                          ? "Time (e.g. 1h)"
+                          : "Duration"
+                    }
                     aria-label="Goal time budget"
                     data-goal-edit-time
-                    class="w-20 sm:w-24 h-6 shrink-0 rounded-inner border border-border bg-surface-subtle px-1.5 font-mono text-2xs text-fg outline-none focus:border-info placeholder:text-fg-muted select-text"
+                    class="w-20 sm:w-24 h-6 shrink-0 rounded-inner border border-border bg-surface-subtle px-1.5 font-mono text-2xs text-fg outline-none focus:border-info placeholder:text-fg-muted disabled:opacity-50 select-text"
                   />
+                  <Show when={hasDeadline()}>
+                    <button
+                      type="button"
+                      ref={press}
+                      disabled={isBusy()}
+                      aria-pressed={clearDeadlineDraft()}
+                      onClick={() => {
+                        const next = !clearDeadlineDraft();
+                        setClearDeadlineDraft(next);
+                        if (next) setEditTime("");
+                      }}
+                      data-goal-edit-clear-deadline
+                      data-rc-tip={clearDeadlineDraft() ? "Keep current deadline" : "Clear deadline"}
+                      aria-label={clearDeadlineDraft() ? "Keep current deadline" : "Clear deadline"}
+                      class={`inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-inner border px-1.5 text-2xs transition-colors cursor-pointer disabled:opacity-40 ${
+                        clearDeadlineDraft()
+                          ? "border-[color-mix(in_oklab,var(--warning)_40%,var(--border))] bg-warning-subtle text-warning"
+                          : "border-border bg-surface-subtle text-fg-muted hover:border-border-strong hover:text-fg"
+                      }`}
+                    >
+                      <Iconify icon="lucide:timer-off" size={11} class="shrink-0" />
+                      <span class="hidden sm:inline">{clearDeadlineDraft() ? "Clearing" : "Clear"}</span>
+                    </button>
+                  </Show>
                   <button
                     type="submit"
                     ref={press}

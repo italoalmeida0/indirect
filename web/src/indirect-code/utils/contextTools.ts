@@ -659,7 +659,7 @@ export function extractArrivalSpillInfo(
   const cleanBody = bodySlice
     .replace(/(?:\r?\n)*--- \[(?:middle|tail):[^\]]+\] ---(?:\r?\n)*/g, "\n…\n")
     .replace(/(?:\r?\n)*--- \[\d+ middle elements? omitted[^\]]*\] ---(?:\r?\n)*/gi, "\n…\n")
-    .replace(/(?:\r?\n)*\.\.\. \(\d+ more diagnostic span(?:\(s\)|s?) in saved file\)(?:\r?\n)*/gi, "\n")
+    .replace(/(?:\r?\n)*(?:…|\.\.\.) \(\d+ more diagnostic span(?:\(s\)|s?) in saved file\)(?:\r?\n)*/gi, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trimEnd();
 

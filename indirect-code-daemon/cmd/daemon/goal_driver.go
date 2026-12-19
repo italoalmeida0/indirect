@@ -817,7 +817,7 @@ func (a *sessionActor) finalizeGoalActivation(act *pendingGoalActivation, def *g
 			if a.search != nil {
 				_ = a.search.UpdateSessionMeta(a.id, a.rec.Title, a.rec.CWD, nowMs)
 			}
-			a.emit(map[string]any{"type": "session_renamed", "sessionId": a.id, "title": t, "auto": true})
+			a.emit(map[string]any{"type": "session_renamed", "hostId": a.hostID(), "sessionId": a.id, "title": t, "auto": true})
 		}
 		a.markUserSeen()
 		a.goalInitReminder = initReminder

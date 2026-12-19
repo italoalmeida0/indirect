@@ -1,5 +1,5 @@
 import type { ContentBlock } from "../types";
-import { stripToolEnvelopeDetailed, footerFromAttrs } from "./envelope";
+import { stripToolEnvelopeDetailed } from "./envelope";
 
 export function prettyArgs(v: any): string {
   if (v == null) return "";
@@ -9,15 +9,6 @@ export function prettyArgs(v: any): string {
   } catch {
     return String(v);
   }
-}
-
-export function toolResultText(c: any): string {
-  return stripToolEnvelopeDetailed(rawToolResultText(c)).body;
-}
-
-/** Envelope facts of a raw tool result ({} for legacy results). */
-export function toolResultEnvAttrs(c: any): Record<string, string> {
-  return stripToolEnvelopeDetailed(rawToolResultText(c)).attrs;
 }
 
 export interface ToolResultImageBlock {
@@ -161,9 +152,10 @@ export function parseContentBlocks(m: any): ContentBlock[] {
       typeof c.call_id === "string" ||
       (typeof c.tool_use_id === "string" && c.content !== undefined)
     ) {
-      const envAttrs = toolResultEnvAttrs(c);
+      const stripped = stripToolEnvelopeDetailed(rawToolResultText(c));
+      const envAttrs = stripped.attrs;
       const details = parseToolDetails(c.details);
-      const footer = footerFromAttrs(envAttrs);
+      const footer = stripped.footer;
       const resultImages = extractToolResultImages(c);
       const primaryImg = resultImages[0];
       const baseDetails =
@@ -187,12 +179,13 @@ export function parseContentBlocks(m: any): ContentBlock[] {
         }
       }
       const hasEnv = Object.keys(envAttrs).length > 0;
+      const hasFooter = footer.length > 0;
       const mergedDetails =
-        hasEnv
+        hasEnv || hasFooter
           ? {
               ...baseDetails,
               ...(envAttrs.truncated === "true" ? { truncated: true, ...(envAttrs.page ? { page: envAttrs.page } : {}) } : {}),
-              env: envAttrs,
+              ...(hasEnv ? { env: envAttrs } : {}),
               footer: [...(Array.isArray((details as any)?.footer) ? (details as any).footer : []), ...footer],
             }
           : resultImages.length > 0
@@ -201,7 +194,7 @@ export function parseContentBlocks(m: any): ContentBlock[] {
       blocks.push({
         type: "tool_result",
         toolId: c.tool_use_id || c.call_id || c.id,
-        toolResult: toolResultText(c),
+        toolResult: stripped.body,
         toolStartedAt:c.started_at, toolDurationMs:c.started_at ? (c.duration_ms || 0) : undefined,
         isError: !!(c.is_error ?? c.isError ?? c.is_error === true),
         ...(primaryImg?.blobSha256 ? { imageSha256: primaryImg.blobSha256 } : {}),

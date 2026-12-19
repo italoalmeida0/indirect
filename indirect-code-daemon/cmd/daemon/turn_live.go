@@ -350,6 +350,7 @@ type compactionWirePayload struct {
 	Blocks            []core.FoldBlock  `json:"blocks,omitempty"`
 	NextBlockSeq      int               `json:"nextBlockSeq,omitempty"`
 	PrunedBefore      int               `json:"prunedBefore,omitempty"`
+	PinnedInitialGoal string            `json:"pinnedInitialGoal,omitempty"`
 	ImageDigestCount  int               `json:"imageDigestCount,omitempty"`
 	EvictedImageCount int               `json:"evictedImageCount,omitempty"`
 	LearnedMaxImages  *int              `json:"learnedMaxImages,omitempty"`
@@ -376,6 +377,7 @@ func compactionPayload(cs *core.CompactionState) any {
 		Blocks:            cs.Blocks,
 		NextBlockSeq:      cs.NextBlockSeq,
 		PrunedBefore:      cs.PrunedBefore,
+		PinnedInitialGoal: cs.PinnedInitialGoal,
 		ImageDigestCount:  len(cs.ImageDigests),
 		EvictedImageCount: evictedCount,
 		LearnedMaxImages:  cs.LearnedMaxImages,

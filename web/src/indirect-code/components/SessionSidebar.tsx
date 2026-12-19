@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, Show, useContext } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { timeAgo } from "../utils/format";
 import {
@@ -96,6 +96,43 @@ export interface SessionRowCtx {
 const LONG_PRESS_MS = 420;
 const LONG_PRESS_MOVE_PX = 8;
 
+// Single shared lightweight 30s tick for inactive sidebar rows showing live Goal countdown chips.
+// Active ONLY while >= 1 inactive row renders a bounded live Goal chip; zero timers otherwise.
+const [sidebarGoalNow, setSidebarGoalNow] = createSignal(Date.now());
+let sidebarGoalClockRefs = 0;
+let sidebarGoalClockTimer: ReturnType<typeof setInterval> | null = null;
+let sidebarGoalClockVis: (() => void) | null = null;
+
+function acquireSidebarGoalClock(): () => void {
+  sidebarGoalClockRefs++;
+  if (sidebarGoalClockRefs === 1) {
+    setSidebarGoalNow(Date.now());
+    sidebarGoalClockTimer = setInterval(() => setSidebarGoalNow(Date.now()), 30_000);
+    if (typeof document !== "undefined") {
+      sidebarGoalClockVis = () => {
+        if (!document.hidden) setSidebarGoalNow(Date.now());
+      };
+      document.addEventListener("visibilitychange", sidebarGoalClockVis);
+    }
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    sidebarGoalClockRefs = Math.max(0, sidebarGoalClockRefs - 1);
+    if (sidebarGoalClockRefs === 0) {
+      if (sidebarGoalClockTimer !== null) {
+        clearInterval(sidebarGoalClockTimer);
+        sidebarGoalClockTimer = null;
+      }
+      if (sidebarGoalClockVis && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", sidebarGoalClockVis);
+        sidebarGoalClockVis = null;
+      }
+    }
+  };
+}
+
 export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   const isOverlay = () => (ctx.isOverlay ? ctx.isOverlay() : ctx.isMobile());
   const isActive = () => s.id === ctx.activeSessionId();
@@ -117,10 +154,31 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
     if (!g || ctx.selectionMode()) return false;
     return g.phase !== "complete" || isUnread();
   };
+  const hasInactiveLiveGoalDeadline = () => {
+    const g = goalSummary();
+    return Boolean(
+      !isActive() &&
+        showGoalChip() &&
+        g &&
+        (g.phase === "active" || g.phase === "clarifying") &&
+        typeof g.deadlineAt === "number" &&
+        g.deadlineAt > 0,
+    );
+  };
+  createEffect(() => {
+    if (!hasInactiveLiveGoalDeadline()) return;
+    const release = acquireSidebarGoalClock();
+    onCleanup(release);
+  });
   const goalRemainingMs = () => {
     const g = goalSummary();
     if (!g?.deadlineAt || g.deadlineAt <= 0) return 0;
-    const now = s.id === ctx.activeSessionId() && goalCtx ? goalCtx.nowMs() : Date.now();
+    const now =
+      s.id === ctx.activeSessionId() && goalCtx
+        ? goalCtx.nowMs()
+        : hasInactiveLiveGoalDeadline()
+          ? sidebarGoalNow()
+          : Date.now();
     return Math.max(0, g.deadlineAt - now);
   };
   const goalChipTone = () => {
@@ -150,6 +208,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   const swarmSummary = () => ctx.liveSwarmSummary?.(s) ?? s.swarmSummary;
   const hasSwarmRollup = () =>
     Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
+  const hasGoalSiblingBadge = () => hasSwarmRollup() || subagentRunningCount() > 0;
   const swarmNeedsAttention = () =>
     Boolean(swarmSummary()?.stalled || (swarmSummary()?.needsYou ?? 0) > 0);
   const swarmAntState = (): SwarmAntState => {
@@ -344,16 +403,18 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
               <span
                 data-session-goal={s.id}
                 data-goal-phase={goalSummary()!.phase}
+                data-goal-compact={hasGoalSiblingBadge() ? "true" : undefined}
                 data-rc-tip={goalChipTip()}
-                class={`inline-flex items-center gap-0.5 rounded-inner border px-1 py-px text-2xs tabular-nums shrink-0 ${goalChipTone()}`}
+                class={`inline-flex items-center gap-0.5 rounded-inner border ${hasGoalSiblingBadge() ? "px-1 py-0.5" : "px-1 py-px"} text-2xs tabular-nums shrink-0 ${goalChipTone()}`}
               >
                 <Iconify
                   icon={goalSummary()!.phase === "complete" ? "lucide:check" : "lucide:target"}
-                  size={10}
+                  size={hasGoalSiblingBadge() ? 11 : 10}
                   class="shrink-0"
                 />
                 <Show
                   when={
+                    !hasGoalSiblingBadge() &&
                     (goalSummary()!.phase === "active" || goalSummary()!.phase === "clarifying") &&
                     (goalSummary()!.deadlineAt ?? 0) > 0
                   }

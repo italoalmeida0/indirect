@@ -2250,3 +2250,51 @@ func TestGoalWrapUpHidesGoalToolAndRejectsMutatingOps(t *testing.T) {
 		t.Fatalf("rejected wrap-up goal ops mutated GoalState: %+v", g)
 	}
 }
+
+// ---- 14. Wire Parity: CompactionState.PinnedInitialGoal & session_renamed hostId ----
+
+func TestCompactionPayloadAndSessionRenamedWireParity(t *testing.T) {
+	t.Parallel()
+
+	// 1. compactionPayload MUST project PinnedInitialGoal onto the wire JSON payload.
+	cs := &core.CompactionState{
+		PreviousSummary:   "Earlier work summary",
+		PinnedInitialGoal: "Ship Goal Mode with zero wire drift",
+		Count:             2,
+	}
+	raw, err := json.Marshal(compactionPayload(cs))
+	if err != nil {
+		t.Fatalf("marshal compactionPayload: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal compactionPayload: %v", err)
+	}
+	if got, _ := decoded["pinnedInitialGoal"].(string); got != cs.PinnedInitialGoal {
+		t.Fatalf("compactionPayload pinnedInitialGoal = %q, want %q (json=%s)", got, cs.PinnedInitialGoal, string(raw))
+	}
+
+	// 2. session_renamed emitted during instant provisional title on prompt MUST include hostId.
+	h := newSwarmTestHarness(t, t.TempDir(), func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		appendWorkerUserMsg(env, snap, snap.prompt, snap.promptMeta)
+		appendWorkerAssistantMsg(env, snap, provider.Message{
+			Role:    provider.RoleAssistant,
+			Content: []provider.Content{provider.TextBlock{Text: "ok"}},
+		})
+		finishWorkerMsg(env, snap, "", "")
+	})
+	sid := "sess_rename_hostid"
+	rec := createGoalTestSession(t, h, sid, false)
+	rec.Title = "New conversation"
+	rec.TitleSource = ""
+	if err := newDiskStore(h.dataDir).writeMetaV2(rec.ID, recordMeta(rec)); err != nil {
+		t.Fatalf("write meta: %v", err)
+	}
+	h.server.onPrompt(sid, "Refactor authentication token rotation cleanly", nil, "", false, nil, "", "req_rename_1")
+	ev := h.waitEvent(5*time.Second, func(ev map[string]any) bool {
+		return ev["type"] == "session_renamed" && ev["sessionId"] == sid
+	})
+	if hostID, _ := ev["hostId"].(string); hostID == "" {
+		t.Fatalf("expected non-empty hostId on session_renamed event, got %+v", ev)
+	}
+}

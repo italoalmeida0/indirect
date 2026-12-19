@@ -149,17 +149,52 @@ export function createGoal(opts: {
     );
   });
 
+  /** Lightweight 15s tick while viewing a paused/blocked goal with a future deadline so countdowns stay accurate. */
+  const hasPassiveDeadline = createMemo(() => {
+    const g = activeGoal();
+    return Boolean(
+      g &&
+        (g.phase === "paused" || g.phase === "blocked") &&
+        typeof g.deadlineAt === "number" &&
+        g.deadlineAt > nowMs(),
+    );
+  });
+
   const remainingMs = createMemo(() => {
     const g = activeGoal();
     if (!g?.deadlineAt || g.deadlineAt <= 0) return 0;
     return Math.max(0, g.deadlineAt - nowMs());
   });
 
+  // Refresh clock immediately whenever the viewed session or goal state changes.
   createEffect(() => {
-    if (!hasLiveDeadline()) return;
+    opts.getSessionId();
+    const g = activeGoal();
+    void g?.id;
+    void g?.phase;
+    void g?.deadlineAt;
+    void g?.revision;
+    void g?.wrapUpRequested;
     setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    onCleanup(() => clearInterval(timer));
+  });
+
+  createEffect(() => {
+    const live = hasLiveDeadline();
+    const passive = !live && hasPassiveDeadline();
+    if (!live && !passive) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), live ? 1000 : 15_000);
+    const onVis =
+      typeof document !== "undefined"
+        ? () => {
+            if (!document.hidden) setNowMs(Date.now());
+          }
+        : null;
+    if (onVis) document.addEventListener("visibilitychange", onVis);
+    onCleanup(() => {
+      clearInterval(timer);
+      if (onVis) document.removeEventListener("visibilitychange", onVis);
+    });
   });
 
   // Reset edit mode, details drawer, and inline error when session or goal.id changes.
@@ -256,7 +291,7 @@ export function createGoal(opts: {
         const err = "Goal command timed out";
         finishPending(requestId, { ok: false, error: err });
         if (!cmdOpts?.silentError) {
-          setMutationError(err);
+          if (sid === opts.getSessionId()) setMutationError(err);
           opts.toast(err, "err");
         }
       }, GOAL_CMD_TIMEOUT_MS);
@@ -275,7 +310,7 @@ export function createGoal(opts: {
         const err = e instanceof Error ? e.message : "Could not send goal command";
         finishPending(requestId, { ok: false, error: err });
         if (!cmdOpts?.silentError) {
-          setMutationError(err);
+          if (sid === opts.getSessionId()) setMutationError(err);
           opts.toast(err, "err");
         }
       }
@@ -286,11 +321,28 @@ export function createGoal(opts: {
     prompt?: string;
     timeSpec?: string;
     clearDeadline?: boolean;
+    deadlineAt?: number;
+    totalDurationMs?: number;
     attachmentIds?: string[];
   }): Promise<GoalMutationResult> {
     const prompt = (params.prompt ?? "").trim();
     const timeSpec = (params.timeSpec ?? "").trim();
     const clearDeadline = Boolean(params.clearDeadline);
+    const deadlineAt =
+      !clearDeadline &&
+      !timeSpec &&
+      typeof params.deadlineAt === "number" &&
+      Number.isFinite(params.deadlineAt) &&
+      params.deadlineAt > 0
+        ? Math.floor(params.deadlineAt)
+        : 0;
+    const totalDurationMs =
+      deadlineAt > 0 &&
+      typeof params.totalDurationMs === "number" &&
+      Number.isFinite(params.totalDurationMs) &&
+      params.totalDurationMs > 0
+        ? Math.floor(params.totalDurationMs)
+        : 0;
     const model = opts.getModel?.() || "";
     const sessionOptions = opts.getOptions?.();
     return dispatchGoalCommand("set", (sessionId, requestId) => ({
@@ -300,6 +352,8 @@ export function createGoal(opts: {
       ...(prompt ? { prompt } : {}),
       ...(timeSpec ? { timeSpec } : {}),
       ...(clearDeadline ? { clearDeadline: true } : {}),
+      ...(deadlineAt > 0 ? { deadlineAt } : {}),
+      ...(totalDurationMs > 0 ? { totalDurationMs } : {}),
       ...(params.attachmentIds?.length ? { attachmentIds: params.attachmentIds } : {}),
       ...(model ? { model } : {}),
       ...(sessionOptions
@@ -339,8 +393,25 @@ export function createGoal(opts: {
     );
   }
 
-  function extendGoal(timeSpec: string): Promise<GoalMutationResult> {
-    return setGoal({ timeSpec });
+  function extendGoal(deltaMs: number): Promise<GoalMutationResult> {
+    if (!Number.isFinite(deltaMs) || deltaMs <= 0) {
+      return Promise.resolve({ ok: false, error: "Invalid goal duration" });
+    }
+    const g = activeGoal();
+    const now = Date.now();
+    const existingDeadline =
+      g && typeof g.deadlineAt === "number" && Number.isFinite(g.deadlineAt) && g.deadlineAt > 0
+        ? g.deadlineAt
+        : 0;
+    const base = Math.max(now, existingDeadline);
+    const newDeadlineAt = base + deltaMs;
+    const newTotalDurationMs =
+      existingDeadline > now
+        ? (g?.totalDurationMs && g.totalDurationMs > 0
+            ? g.totalDurationMs
+            : Math.max(deltaMs, existingDeadline - (g?.createdAt || now))) + deltaMs
+        : deltaMs;
+    return setGoal({ deadlineAt: newDeadlineAt, totalDurationMs: newTotalDurationMs });
   }
 
   function removeDeadline(): Promise<GoalMutationResult> {
@@ -362,7 +433,19 @@ export function createGoal(opts: {
   }
 
   function openDetails() {
-    if (!activeGoal()) return;
+    const g = activeGoal();
+    if (!g) return;
+    if (g.phase === "complete") {
+      const sid = opts.getSessionId();
+      if (sid) {
+        setDismissedCompleteKeys((prev) => {
+          if (!(sid in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[sid];
+          return copy;
+        });
+      }
+    }
     setEditing(false);
     setDrawerOpen(true);
   }
@@ -435,12 +518,15 @@ export function createGoal(opts: {
     }
 
     if (msg.type === "error" && typeof msg.requestId === "string" && pendingReqs.has(msg.requestId)) {
+      const reqSessionId = pendingReqs.get(msg.requestId)?.sessionId || "";
       const errText =
         typeof msg.message === "string" && msg.message.trim()
           ? msg.message.trim()
           : "Goal command failed";
       finishPending(msg.requestId, { ok: false, error: errText });
-      setMutationError(errText);
+      if (reqSessionId === opts.getSessionId()) {
+        setMutationError(errText);
+      }
       return true;
     }
 

@@ -1709,30 +1709,45 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
 .rc-composer-goal-wrap {
   --rc-goal-angle: 0deg;
   position: relative;
+  transition: box-shadow var(--duration-fast) var(--ease-standard);
 }
 
-/* Crisp blue resting & focus border on composer (and docked queue shelf) when Goal is active/clarifying */
+/* Crisp blue resting & focus border on composer (and docked queue shelf) when Goal is active/clarifying.
+   Focus ring lives on the unified wrapper so a docked queue shelf + composer never paints an interior seam stripe. */
 .rc-composer-goal-wrap[data-goal-active="true"] .rc-composer {
   border-color: color-mix(in oklab, var(--info) 66%, var(--border-strong));
-}
-.rc-composer-goal-wrap[data-goal-active="true"] .rc-composer:focus-within {
-  border-color: color-mix(in oklab, var(--info) 85%, var(--border-strong));
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--info) 16%, transparent);
 }
 .rc-composer-goal-wrap[data-goal-active="true"] [data-composer-queue-shelf] {
   border-color: color-mix(in oklab, var(--info) 66%, var(--border-strong));
 }
-.rc-composer-goal-wrap[data-goal-active="true"] .rc-composer[data-queue-docked="true"] {
+.rc-composer-goal-wrap[data-goal-active="true"]:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--info) 16%, transparent);
+}
+.rc-composer-goal-wrap[data-goal-active="true"]:focus-within .rc-composer {
+  border-color: color-mix(in oklab, var(--info) 85%, var(--border-strong));
+  box-shadow: none;
+}
+.rc-composer-goal-wrap[data-goal-active="true"]:focus-within [data-composer-queue-shelf] {
+  border-color: color-mix(in oklab, var(--info) 85%, var(--border-strong));
+}
+.rc-composer-goal-wrap[data-goal-active="true"] .rc-composer[data-queue-docked="true"],
+.rc-composer-goal-wrap[data-goal-active="true"]:focus-within .rc-composer[data-queue-docked="true"] {
   border-top-color: color-mix(in oklab, var(--info) 28%, var(--border));
 }
+.rc-composer[data-queue-docked="true"]:focus-within {
+  box-shadow: none;
+}
+.rc-composer-goal-wrap[data-queue-docked="true"]:not([data-goal-active="true"]):focus-within {
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 12%, transparent);
+}
 
-/* Primary rotating outer comet ring — masked strictly to a 2px outer perimeter border,
-   so it NEVER paints over composer background, voice aurora, or causes any layout shift. */
+/* Primary rotating outer comet ring — integer inset masked strictly to a 2px outer perimeter border,
+   so it NEVER paints over composer background, voice aurora, or causes any layout shift or subpixel seam. */
 .rc-composer-goal-beam {
   --rc-goal-angle: 0deg;
   position: absolute;
-  inset: -1.5px;
-  border-radius: calc(var(--radius-surface) + 1.5px);
+  inset: -2px;
+  border-radius: calc(var(--radius-surface) + 2px);
   padding: 2px;
   pointer-events: none;
   z-index: 12;
@@ -1755,7 +1770,6 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
     linear-gradient(rgb(0 0 0) 0 0);
   mask-composite: exclude;
   animation: rc-goal-orbit 3.8s linear infinite;
-  will-change: background;
 }
 
 /* Subtle rotating outer ambient aura hugging the comet head */
@@ -1786,11 +1800,23 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
   filter: blur(6px);
 }
 
-/* High-contrast theme: crisp solid blue border, zero blurred halo */
+/* High-contrast theme: crisp solid blue outer frame, zero animated beam or blurred halo */
+:root[data-theme="high-contrast"] .rc-composer-goal-wrap[data-goal-active="true"] {
+  box-shadow: 0 0 0 1px var(--info);
+}
+:root[data-theme="high-contrast"] .rc-composer-goal-wrap[data-goal-active="true"]:focus-within {
+  box-shadow: 0 0 0 2px var(--info);
+}
 :root[data-theme="high-contrast"] .rc-composer-goal-wrap[data-goal-active="true"] .rc-composer,
 :root[data-theme="high-contrast"] .rc-composer-goal-wrap[data-goal-active="true"] [data-composer-queue-shelf] {
   border-color: var(--info);
-  box-shadow: 0 0 0 1px var(--info);
+  box-shadow: none;
+}
+:root[data-theme="high-contrast"] .rc-composer-goal-wrap[data-goal-active="true"] .rc-composer[data-queue-docked="true"] {
+  border-top-color: var(--border-strong);
+}
+:root[data-theme="high-contrast"] .rc-composer-goal-beam {
+  display: none;
 }
 :root[data-theme="high-contrast"] .rc-composer-goal-halo {
   display: none;

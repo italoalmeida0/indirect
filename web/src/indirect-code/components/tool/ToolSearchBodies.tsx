@@ -154,6 +154,7 @@ function cleanBgAwaitPreviewBody(raw: string): string {
     .replace(BG_AWAIT_JOB_TRAILER_RE, "")
     .replace(/(?:\r?\n)*--- \[\d+ earlier lines omitted[^\]]*\] ---(?:\r?\n)*/gi, "\n…\n")
     .replace(/(?:\r?\n)*--- \[(?:middle|tail):[^\]]+\] ---(?:\r?\n)*/g, "\n…\n")
+    .replace(/(?:\r?\n)*(?:…|\.\.\.) \(\d+ more diagnostic span(?:\(s\)|s?) in saved file\)(?:\r?\n)*/gi, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trimEnd();
 }
