@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"indirect/indirect-code-daemon/internal/durable"
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/provider"
+	"indirect/indirect-code-daemon/packages/runner"
 	"indirect/indirect-code-daemon/packages/skills"
 )
 
@@ -1751,5 +1753,476 @@ func TestGoalWSCommandsAndClarificationCancel(t *testing.T) {
 	})
 	if cur := readActorGoal(t, h.sup, sid); cur != nil {
 		t.Fatalf("expected nil Goal after clear_goal, got %+v", cur)
+	}
+}
+
+// ---- 12. Crash Auto-Recovery Across F6 outcomeUnknown Lockout (Bug #1 Regression) ----
+
+func TestGoalCrashRecoveryAcrossOutcomeUnknownLockout(t *testing.T) {
+	t.Parallel()
+
+	seedCrashedInlineTurn := func(t *testing.T, root, dataDir, workDir, sid string, goal *core.GoalState, preMarkF6 bool) (oldScope, jobID, brainLog string) {
+		t.Helper()
+		st := newDiskStore(dataDir)
+		nowMs := time.Now().UnixMilli()
+		turnStart := nowMs - 5_000
+		rec := &SessionRecord{
+			ID:        sid,
+			CWD:       workDir,
+			Title:     "Crashed Inline Turn",
+			Model:     "claude-sonnet-4-6",
+			Status:    "idle",
+			CreatedAt: turnStart - 1_000,
+			UpdatedAt: turnStart - 1_000,
+			Options:   SessionOptions{Mode: "agentic", Effort: "medium", Access: "auto"},
+			Skills:    map[string]skills.SessionSkill{"build": {Priority: 1, Active: true}},
+			Goal:      goal,
+		}
+		if err := st.saveSessionSync(rec); err != nil {
+			t.Fatalf("save base session: %v", err)
+		}
+		hdr := &walHeader{
+			ExecutionScope: "crashed-turn-scope-seed",
+			TurnIndex:      1,
+			StartedAt:      turnStart,
+			Model:          rec.Model,
+			Prompt:         "Run stage 1 and stage 2",
+		}
+		ww, err := st.openWAL(sid, hdr)
+		if err != nil {
+			t.Fatalf("openWAL: %v", err)
+		}
+		userMsg := provider.Message{
+			ID:        provider.NewMessageID(),
+			Role:      provider.RoleUser,
+			Content:   []provider.Content{provider.TextBlock{Text: "Run stage 1 and stage 2"}},
+			TurnIndex: 1,
+		}
+		asstMsg := provider.Message{
+			ID:   provider.NewMessageID(),
+			Role: provider.RoleAssistant,
+			Content: []provider.Content{
+				provider.ToolCallBlock{
+					ID:        "call_crashed_bash_1",
+					Name:      "bash",
+					Arguments: json.RawMessage(`{"command":"sleep 25 && echo STAGE1_DONE"}`),
+				},
+			},
+			TurnIndex: 1,
+		}
+		for _, m := range []provider.Message{userMsg, asstMsg} {
+			if err := appendWALEvent(ww, walMsgEvent(m)); err != nil {
+				t.Fatalf("appendWALEvent: %v", err)
+			}
+		}
+		if err := ww.close(); err != nil {
+			t.Fatalf("close WAL: %v", err)
+		}
+
+		oldScope = executionHash(fmt.Sprintf("%s:%d:%d:%s", sid, hdr.TurnIndex, hdr.StartedAt, hdr.ExecutionScope))
+		jobID = oldScope + "_" + executionHash("call_crashed_bash_1")
+		recPath := executionReceiptPath(root, sid, jobID)
+		rawRec, _ := json.Marshal(executionReceipt{
+			Version:     1,
+			ID:          jobID,
+			Fingerprint: executionHash("bash\x00" + workDir + "\x00" + `{"command":"sleep 25 && echo STAGE1_DONE"}`),
+			Phase:       "prepared",
+		})
+		if err := durable.Write(recPath, rawRec); err != nil {
+			t.Fatalf("write prepared receipt: %v", err)
+		}
+		outLog := filepath.Join(runner.OutDir(root), runner.OutName(sid, jobID, turnStart))
+		brainLog = filepath.Join(dataDir, "brain", sid, "bg_bash__"+jobID+".log")
+		if err := os.MkdirAll(filepath.Dir(outLog), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outLog, []byte("STAGE1_PARTIAL_BEFORE_CRASH\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if preMarkF6 {
+			code := -1
+			end := nowMs - 500
+			seedRunnerArtifacts(t, root, sid, jobID, runner.DispInline, &runner.State{
+				JobID:          jobID,
+				SessionID:      sid,
+				Kind:           "bash",
+				StartedAt:      turnStart,
+				LogPath:        outLog,
+				BrainPath:      brainLog,
+				Status:         runner.StatusKilled,
+				ExitCode:       &code,
+				EndedAt:        &end,
+				OutcomeUnknown: true,
+			})
+		} else {
+			deadPID, deadIdent, _ := spawnReceiptChild(t, true)
+			seedRunnerArtifacts(t, root, sid, jobID, runner.DispInline, &runner.State{
+				JobID:           jobID,
+				SessionID:       sid,
+				Kind:            "bash",
+				PID:             deadPID,
+				ProcessIdentity: deadIdent,
+				StartedAt:       turnStart,
+				LogPath:         outLog,
+				BrainPath:       brainLog,
+				Status:          runner.StatusRunning,
+			})
+		}
+		return oldScope, jobID, brainLog
+	}
+
+	for _, tc := range []struct {
+		name      string
+		preMarkF6 bool
+	}{
+		{name: "active_goal_recovers_after_f6_outcome_unknown", preMarkF6: true},
+		{name: "active_goal_recovers_before_f6_runs_race_free", preMarkF6: false},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, dataDir := runnerTestRoot(t)
+			workDir := t.TempDir()
+			nowMs := time.Now().UnixMilli()
+			sid := "sess_goal_f6_recover_" + tc.name
+
+			goal := &core.GoalState{
+				ID:                 "goal_f6_1",
+				Revision:           2,
+				Phase:              core.GoalPhaseActive,
+				PausedByHuman:      false,
+				Objective:          "Complete stage 1 and stage 2 reliably",
+				CompletionCriteria: []string{"stage1.txt created", "stage2.txt created"},
+				DeadlineAt:         nowMs + int64(time.Hour/time.Millisecond),
+				TotalDurationMs:    int64(time.Hour / time.Millisecond),
+				MaxJudgeRounds:     40,
+			}
+			oldScope, _, brainLog := seedCrashedInlineTurn(t, root, dataDir, workDir, sid, goal, tc.preMarkF6)
+
+			type recoveryCapture struct {
+				snap     workerSnapshot
+				newScope string
+				writes   int
+				writeErr error
+			}
+			captured := make(chan recoveryCapture, 1)
+
+			h := newGoalBootHarnessAt(t, dataDir, workDir, func(_ context.Context, modelID string) (provider.Client, provider.Model, string) {
+				return &scriptedProvider{
+					steps: []func(req provider.Request) ([]provider.Event, error){
+						func(req provider.Request) ([]provider.Event, error) {
+							return goalToolCallEvents("j1", submitGoalVerdictToolName, map[string]any{
+								"verdict": "complete",
+								"reason":  "Recovered cleanly after crash.",
+							}), nil
+						},
+					},
+				}, provider.Model{ID: modelID, Reasoning: true}, modelID
+			}, nil, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+				hdr, herr := env.store.readWALHeader(sid)
+				newScope := ""
+				if herr == nil && hdr != nil {
+					newScope = executionHash(fmt.Sprintf("%s:%d:%d:%s", sid, hdr.TurnIndex, hdr.StartedAt, hdr.ExecutionScope))
+				}
+				writes := 0
+				wt := &recordedTool{
+					Tool:  &receiptTestTool{func() { writes++ }},
+					root:  env.store.rootDir(),
+					sid:   sid,
+					scope: newScope,
+					cwd:   workDir,
+				}
+				_, werr := wt.Execute(core.WithToolCallID(ctx, "call_recovery_write"), json.RawMessage(`{"path":"stage2.txt"}`), nil)
+				select {
+				case captured <- recoveryCapture{snap: snap, newScope: newScope, writes: writes, writeErr: werr}:
+				default:
+				}
+				appendWorkerUserMsg(env, snap, snap.prompt, snap.promptMeta)
+				appendWorkerAssistantMsg(env, snap, provider.Message{
+					Role:    provider.RoleAssistant,
+					Content: []provider.Content{provider.TextBlock{Text: "Verified workspace and completed both stages."}},
+				})
+				finishWorkerMsg(env, snap, "", "")
+			})
+
+			var capRes recoveryCapture
+			select {
+			case capRes = <-captured:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("timed out waiting for Goal auto-recovery turn after F6 crash")
+			}
+
+			if capRes.snap.resume {
+				t.Fatalf("expected fresh recovery turn (resume=false), got resume=true")
+			}
+			if capRes.snap.turnIndex != 2 {
+				t.Fatalf("expected recovery turn index 2 after closing crashed turn 1, got %d", capRes.snap.turnIndex)
+			}
+			if capRes.snap.promptMeta["goal_delivery"] != "boot_recover" {
+				t.Fatalf("expected goal_delivery=boot_recover, got %+v", capRes.snap.promptMeta)
+			}
+			if !strings.Contains(capRes.snap.prompt, "[Goal Auto-Recovery After Daemon Restart]") {
+				t.Fatalf("missing Goal Auto-Recovery header in prompt: %q", capRes.snap.prompt)
+			}
+			if !strings.Contains(capRes.snap.prompt, goal.Objective) {
+				t.Fatalf("missing Goal Objective in recovery prompt: %q", capRes.snap.prompt)
+			}
+			if !strings.Contains(capRes.snap.prompt, brainLog) {
+				t.Fatalf("expected partial brain log path %q in recovery prompt, got %q", brainLog, capRes.snap.prompt)
+			}
+			if b, err := os.ReadFile(brainLog); err != nil || !strings.Contains(string(b), "STAGE1_PARTIAL_BEFORE_CRASH") {
+				t.Fatalf("partial log not copied to brainLog %s: got %q (err=%v)", brainLog, string(b), err)
+			}
+			if capRes.newScope == "" || capRes.newScope == oldScope {
+				t.Fatalf("expected brand-new executionScope distinct from crashed scope %s, got %q", oldScope, capRes.newScope)
+			}
+			if capRes.writeErr != nil || capRes.writes != 1 {
+				t.Fatalf("mutation in fresh Goal recovery executionScope must succeed: writes=%d err=%v", capRes.writes, capRes.writeErr)
+			}
+
+			// Old crashed scope remains locked out (crash contract preserved).
+			oldWrites := 0
+			oldWT := &recordedTool{
+				Tool:  &receiptTestTool{func() { oldWrites++ }},
+				root:  root,
+				sid:   sid,
+				scope: oldScope,
+				cwd:   workDir,
+			}
+			if _, err := oldWT.Execute(core.WithToolCallID(context.Background(), "call_old_scope"), json.RawMessage(`{"path":"dup.txt"}`), nil); err == nil || !strings.Contains(err.Error(), "unknown outcome") {
+				t.Fatalf("old crashed scope must remain locked out for audit/safety, got err=%v", err)
+			}
+			if oldWrites != 0 {
+				t.Fatalf("old crashed scope must not execute mutations: %d", oldWrites)
+			}
+
+			h.waitFor(5*time.Second, "recovered goal completes cleanly via Judge", func() bool {
+				g := readActorGoal(t, h.sup, sid)
+				return g != nil && g.Phase == core.GoalPhaseComplete
+			})
+		})
+	}
+
+	t.Run("non_goal_f6_outcome_unknown_preserves_lockout_contract", func(t *testing.T) {
+		t.Parallel()
+		root, dataDir := runnerTestRoot(t)
+		workDir := t.TempDir()
+		sid := "sess_nongoal_f6_lockout"
+		oldScope, _, _ := seedCrashedInlineTurn(t, root, dataDir, workDir, sid, nil, true)
+
+		// Verify inspectGoalScopeCrashLockout detects it, but non-goal sessions
+		// stay on the normal WAL resume path (routeCold does NOT close the turn
+		// or grant a fresh executionScope for non-goal sessions).
+		if info := inspectGoalScopeCrashLockout(root, sid, oldScope); !info.lockedOut {
+			t.Fatalf("expected inspectGoalScopeCrashLockout to flag F6 lockout")
+		}
+		st := newDiskStore(dataDir)
+		rec, _, err := st.loadSessionHotFused(sid, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hdr, ww := turnResumeCandidate(rec, st, sid)
+		if hdr == nil || ww == nil {
+			t.Fatalf("non-goal WAL must remain resumable by turnResumeCandidate")
+		}
+		_ = ww.close()
+
+		// Non-goal mutations inside the crashed scope MUST still fail with unknownExecution!
+		writes := 0
+		wt := &recordedTool{Tool: &receiptTestTool{func() { writes++ }}, root: root, sid: sid, scope: oldScope, cwd: workDir}
+		if _, err := wt.Execute(core.WithToolCallID(context.Background(), "call_nongoal_mut"), json.RawMessage(`{"path":"x.txt"}`), nil); err == nil || !strings.Contains(err.Error(), "unknown outcome") {
+			t.Fatalf("non-goal session must remain locked out by F6 OutcomeUnknown receipt, got err=%v", err)
+		}
+		if writes != 0 {
+			t.Fatalf("non-goal mutation executed despite F6 OutcomeUnknown lockout: %d", writes)
+		}
+	})
+
+	t.Run("resumed_goal_turn_mid_turn_lockout_fallback_relaunches_fresh_scope", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		nowMs := time.Now().UnixMilli()
+		sid := "sess_goal_midturn_lockout_fallback"
+
+		var turnCount atomic.Int32
+		relaunchSnap := make(chan workerSnapshot, 1)
+		h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+			n := turnCount.Add(1)
+			if n == 1 {
+				// Simulate a WAL-resumed Goal turn hitting unknownExecution mid-turn.
+				env.inbox <- Envelope{
+					SessionID: sid,
+					Epoch:     snap.epoch,
+					Payload: workerFinishedMsg{
+						gen:       snap.gen,
+						cancelled: true,
+						goalCrashLockout: &goalCrashLockoutInfo{
+							lockedOut:   true,
+							jobIDs:      []string{"scope0_job1"},
+							partialLogs: []string{filepath.Join(workDir, "partial.log")},
+						},
+					},
+				}
+				return
+			}
+			select {
+			case relaunchSnap <- snap:
+			default:
+			}
+			appendWorkerUserMsg(env, snap, snap.prompt, snap.promptMeta)
+			appendWorkerAssistantMsg(env, snap, provider.Message{
+				Role:    provider.RoleAssistant,
+				Content: []provider.Content{provider.TextBlock{Text: "Recovered via fallback turn."}},
+			})
+			finishWorkerMsg(env, snap, "", "")
+		})
+		h.sup.setTestGoalClientFn(func(_ context.Context, modelID string) (provider.Client, provider.Model, string) {
+			return &scriptedProvider{
+				steps: []func(req provider.Request) ([]provider.Event, error){
+					func(req provider.Request) ([]provider.Event, error) {
+						return goalToolCallEvents("j1", submitGoalVerdictToolName, map[string]any{
+							"verdict": "complete",
+							"reason":  "Fallback recovery completed.",
+						}), nil
+					},
+				},
+			}, provider.Model{ID: modelID, Reasoning: true}, modelID
+		})
+
+		rec := createGoalTestSession(t, h, sid, false)
+		rec.Goal = &core.GoalState{
+			ID:                 "goal_fallback_1",
+			Revision:           1,
+			Phase:              core.GoalPhaseActive,
+			Objective:          "Recover from mid-resume runner crash",
+			CompletionCriteria: []string{"Recovered cleanly"},
+			DeadlineAt:         nowMs + int64(time.Hour/time.Millisecond),
+			TotalDurationMs:    int64(time.Hour / time.Millisecond),
+			MaxJudgeRounds:     40,
+		}
+		if err := newDiskStore(h.dataDir).writeMetaV2(rec.ID, recordMeta(rec)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Route and trigger initial turn; turn 1 returns goalCrashLockout -> turn 2 must auto-launch!
+		_ = h.sup.route(sid, false)
+		select {
+		case snap := <-relaunchSnap:
+			if snap.promptMeta["goal_delivery"] != "boot_recover" {
+				t.Fatalf("expected goal_delivery=boot_recover on fallback relaunch, got %+v", snap.promptMeta)
+			}
+			if !strings.Contains(snap.prompt, "[Goal Auto-Recovery After Daemon Restart]") || !strings.Contains(snap.prompt, "partial.log") {
+				t.Fatalf("fallback relaunch prompt missing recovery details: %q", snap.prompt)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for fallback Goal crash recovery relaunch")
+		}
+		h.waitFor(5*time.Second, "fallback recovered goal completes", func() bool {
+			g := readActorGoal(t, h.sup, sid)
+			return g != nil && g.Phase == core.GoalPhaseComplete
+		})
+	})
+}
+
+// ---- 13. Forced Deadline Wrap-Up Hides `goal` Tool & Rejects Mutating Ops (Bug #2 Regression) ----
+
+func TestGoalWrapUpHidesGoalToolAndRejectsMutatingOps(t *testing.T) {
+	t.Parallel()
+	useBuiltinSkillRegistry(t)
+
+	workDir := t.TempDir()
+	w := &turnBridge{
+		sessionCWD: workDir,
+		snap: workerSnapshot{
+			sessionKind: "",
+			goalActive:  true,
+			goalWrapUp:  false,
+			options:     SessionOptions{Mode: "agentic", Access: "auto"},
+			skills:      map[string]skills.SessionSkill{"build": {Priority: 1, Active: true}},
+		},
+		reg: core.NewRegistry(
+			&tools.ReadTool{CWD: workDir},
+			&tools.GoalTool{},
+		),
+	}
+	if err := w.resolveSkillPolicy(); err != nil {
+		t.Fatalf("resolveSkillPolicy: %v", err)
+	}
+
+	// 1. Before wrap-up: goal tool IS advertised (and recorded in SentToolCatalog).
+	regBefore := w.effectiveRegistry()
+	if _, ok := regBefore["goal"]; !ok {
+		t.Fatalf("expected goal tool visible while active and not wrapping up")
+	}
+
+	// 2. During forced deadline wrap-up (goalWrapUp=true): goal tool MUST be hidden
+	//    and hard-stripped even from the monotonic SentToolCatalog!
+	w.snap.goalWrapUp = true
+	regWrapUp := w.effectiveRegistry()
+	if _, ok := regWrapUp["goal"]; ok {
+		t.Fatalf("goal tool MUST be hidden during forced deadline wrap-up (goalWrapUp=true)")
+	}
+
+	// 3. Defensively reject mutating goal ops in sessionActor.onGoalTool when WrapUpRequested==true.
+	h := newSwarmTestHarness(t, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	sid := "sess_goal_wrapup_guard"
+	nowMs := time.Now().UnixMilli()
+	rec := createGoalTestSession(t, h, sid, false)
+	rec.Goal = &core.GoalState{
+		ID:                 "goal_wrapup_guard",
+		Revision:           5,
+		Phase:              core.GoalPhaseActive,
+		WrapUpRequested:    true,
+		Objective:          "Report deadline wrap-up cleanly",
+		CompletionCriteria: []string{"Final report delivered"},
+		DeadlineAt:         nowMs - 1_000,
+		TotalDurationMs:    60_000,
+		MaxJudgeRounds:     40,
+	}
+	if err := newDiskStore(h.dataDir).writeMetaV2(rec.ID, recordMeta(rec)); err != nil {
+		t.Fatal(err)
+	}
+
+	route := h.sup.route(sid, false)
+	callGoalTool := func(req tools.GoalToolRequest) goalToolRes {
+		reply := make(chan any, 1)
+		route.Inbox <- Envelope{
+			SessionID: sid,
+			Payload:   goalToolReqMsg{req: req, Reply: reply},
+		}
+		select {
+		case r := <-reply:
+			return r.(goalToolRes)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for goal tool op %s", req.Op)
+			return goalToolRes{}
+		}
+	}
+
+	// Mutating ops MUST be rejected without polluting GoalState fields!
+	for _, req := range []tools.GoalToolRequest{
+		{Op: "blocked", Reason: "ran out of time", NeedsHuman: true},
+		{Op: "complete", Summary: "claiming done anyway"},
+		{Op: "progress", Note: "late note"},
+	} {
+		res := callGoalTool(req)
+		if res.err == "" {
+			t.Fatalf("expected mutating goal op %q to be rejected during WrapUpRequested=true, got %+v", req.Op, res)
+		}
+	}
+
+	// Read-only op="get" stays allowed (used internally by CompactionExtraContext).
+	getRes := callGoalTool(tools.GoalToolRequest{Op: "get"})
+	if getRes.err != "" || getRes.resp.Details["objective"] != "Report deadline wrap-up cleanly" {
+		t.Fatalf("expected read-only goal op='get' to remain allowed during wrap-up, got %+v", getRes)
+	}
+
+	// Verify GoalState was NOT polluted by any rejected mutating op.
+	g := readActorGoal(t, h.sup, sid)
+	if g.AgentBlockedReason != "" || g.AgentBlockedNeedsHuman || g.ConsecutiveBlockAttempts != 0 ||
+		g.AgentClaimedComplete || g.AgentCompleteSummary != "" || len(g.ProgressNotes) != 0 || g.Revision != 5 {
+		t.Fatalf("rejected wrap-up goal ops mutated GoalState: %+v", g)
 	}
 }

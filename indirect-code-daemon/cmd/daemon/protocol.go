@@ -639,7 +639,9 @@ type goalJudgeResultMsg struct {
 
 // goalBootRecoverMsg triggers crash auto-recovery for an active, non-human-paused
 // goal on daemon boot / cold load.
-type goalBootRecoverMsg struct{}
+type goalBootRecoverMsg struct {
+	crashLockout *goalCrashLockoutInfo
+}
 
 // goalCompactionReanchorMsg asks sessionActor for the 1-shot post-compaction
 // goal re-anchor reminder (returning "" if already sent for CompactionRev).

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"indirect/indirect-code-daemon/internal/durable"
+	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/processutil"
 	"indirect/indirect-code-daemon/packages/provider"
@@ -860,4 +861,150 @@ func TestToolReceiptLiveRunnerStillBlocks(t *testing.T) {
 			t.Fatalf("write executed despite zero-pid non-terminal state: %d", writes)
 		}
 	})
+}
+
+func TestToolReceiptReadOnlyRunCodeBypassesOutcomeUnknownLockout(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	workDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workDir, "probe.txt"), []byte("hello-readonly-ptc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scope := executionHash("turn-f6-lockout")
+	id := scope + "_" + executionHash("crashed-bash-call")
+	path := executionReceiptPath(root, "s1", id)
+	rawRec, _ := json.Marshal(executionReceipt{Version: 1, ID: id, Fingerprint: executionHash("bash\x00\x00{}"), Phase: "prepared"})
+	if err := durable.Write(path, rawRec); err != nil {
+		t.Fatal(err)
+	}
+	code := -1
+	end := time.Now().UnixMilli()
+	seedRunnerArtifacts(t, root, "s1", id, runner.DispInline, &runner.State{
+		JobID:          id,
+		SessionID:      "s1",
+		Kind:           "bash",
+		Status:         runner.StatusKilled,
+		ExitCode:       &code,
+		EndedAt:        &end,
+		OutcomeUnknown: true,
+	})
+
+	// 1. Mutating tools (write + non-readonly run_code) MUST remain locked out.
+	writes := 0
+	writeTool := &recordedTool{Tool: &receiptTestTool{func() { writes++ }}, root: root, sid: "s1", scope: scope}
+	if _, err := writeTool.Execute(core.WithToolCallID(context.Background(), "call-write"), json.RawMessage(`{"path":"x.txt"}`), nil); err == nil || !strings.Contains(err.Error(), "unknown outcome") {
+		t.Fatalf("expected write to remain locked out by OutcomeUnknown receipt, got err=%v", err)
+	}
+	if writes != 0 {
+		t.Fatalf("write must not execute under OutcomeUnknown lockout, ran %d times", writes)
+	}
+
+	mutatingRuns := 0
+	stubRunCode := &recordedTool{
+		Tool: &namedReceiptTestTool{
+			name: "run_code",
+			exec: func(_ context.Context, _ json.RawMessage) (core.ToolResult, error) {
+				mutatingRuns++
+				return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "ok"}}}, nil
+			},
+		},
+		root: root, sid: "s1", scope: scope,
+	}
+	if _, err := stubRunCode.Execute(core.WithToolCallID(context.Background(), "call-mut-js"), json.RawMessage(`{"code":"console.log(1)"}`), nil); err == nil || !strings.Contains(err.Error(), "unknown outcome") {
+		t.Fatalf("expected non-readonly run_code to remain locked out, got err=%v", err)
+	}
+	if mutatingRuns != 0 {
+		t.Fatalf("non-readonly run_code must not execute under lockout, ran %d times", mutatingRuns)
+	}
+	// Duplicate/case-colliding readonly keys must fail closed (never bypass lockout).
+	if _, err := stubRunCode.Execute(core.WithToolCallID(context.Background(), "call-collide-js"), json.RawMessage(`{"code":"console.log(1)","readonly":true,"ReadOnly":false}`), nil); err == nil || !strings.Contains(err.Error(), "unknown outcome") {
+		t.Fatalf("expected case-colliding readonly key to fail closed under lockout, got err=%v", err)
+	}
+
+	// 2. run_code({readonly: true}) and legacy exec_script({readonly: true}) MUST bypass lockout.
+	res, err := stubRunCode.Execute(core.WithToolCallID(context.Background(), "call-ro-js"), json.RawMessage(`{"code":"return 42;","readonly":true}`), nil)
+	if err != nil || resultText(res) != "ok" {
+		t.Fatalf("run_code({readonly:true}) must NOT be locked out by OutcomeUnknown receipt: res=%+v err=%v", res, err)
+	}
+	if mutatingRuns != 1 {
+		t.Fatalf("expected readonly run_code to execute once, got %d", mutatingRuns)
+	}
+
+	legacyRuns := 0
+	legacyExecScript := &recordedTool{
+		Tool: &namedReceiptTestTool{
+			name: "exec_script",
+			exec: func(_ context.Context, _ json.RawMessage) (core.ToolResult, error) {
+				legacyRuns++
+				return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "legacy-ok"}}}, nil
+			},
+		},
+		root: root, sid: "s1", scope: scope,
+	}
+	if res, err := legacyExecScript.Execute(core.WithToolCallID(context.Background(), "call-ro-legacy"), json.RawMessage(`{"code":"return 1;","readonly":true}`), nil); err != nil || resultText(res) != "legacy-ok" || legacyRuns != 1 {
+		t.Fatalf("legacy exec_script({readonly:true}) must NOT be locked out: res=%+v err=%v runs=%d", res, err, legacyRuns)
+	}
+
+	// 3. Real *tools.ExecScriptTool with readonly:true executes in-process PTC cleanly despite OutcomeUnknown lockout.
+	realPTC := &recordedTool{
+		Tool: &tools.ExecScriptTool{
+			CWD:     workDir,
+			Sandbox: tools.NewSandbox(workDir),
+		},
+		root: root, sid: "s1", scope: scope, cwd: workDir,
+	}
+	ptcRes, err := realPTC.Execute(core.WithToolCallID(context.Background(), "call-real-ptc"), json.RawMessage(`{"code":"return tools.read('probe.txt').trim();","readonly":true}`), nil)
+	if err != nil || ptcRes.IsError || !strings.Contains(resultText(ptcRes), "hello-readonly-ptc") {
+		t.Fatalf("real ExecScriptTool({readonly:true}) failed under OutcomeUnknown lockout: res=%+v err=%v", ptcRes, err)
+	}
+	// Non-readonly call on real ExecScriptTool (uses Node/OS API) MUST still be locked out!
+	if _, err := realPTC.Execute(core.WithToolCallID(context.Background(), "call-real-mut"), json.RawMessage(`{"code":"import fs from 'node:fs'; fs.writeFileSync('x','1');"}`), nil); err == nil || !strings.Contains(err.Error(), "unknown outcome") {
+		t.Fatalf("real mutating ExecScriptTool call must still be locked out, got err=%v", err)
+	}
+}
+
+func TestRunnerAdoptF6CopiesPartialLogToBrain(t *testing.T) {
+	t.Parallel()
+	root, dataDir := runnerTestRoot(t)
+	deadPID, deadIdent, _ := spawnReceiptChild(t, true)
+
+	jobID := "scope1234567890ab_call1234567890ab"
+	outLog := filepath.Join(runner.OutDir(root), runner.OutName("sess1", jobID, time.Now().UnixMilli()))
+	brainLog := filepath.Join(dataDir, "brain", "sess1", "bg_bash__"+jobID+".log")
+	if err := os.MkdirAll(filepath.Dir(outLog), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outLog, []byte("partial stdout before crash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seedRunnerArtifacts(t, root, "sess1", jobID, runner.DispInline, &runner.State{
+		JobID:           jobID,
+		SessionID:       "sess1",
+		Kind:            "bash",
+		PID:             deadPID,
+		ProcessIdentity: deadIdent,
+		StartedAt:       time.Now().Add(-5 * time.Second).UnixMilli(),
+		LogPath:         outLog,
+		BrainPath:       brainLog,
+		Status:          runner.StatusRunning,
+	})
+
+	b := newBGSupervisor(dataDir)
+	b.adoptRunners()
+
+	st, err := runner.ReadState(runner.StatePath(root, jobID))
+	if err != nil {
+		t.Fatalf("read F6 state: %v", err)
+	}
+	if st.Status != runner.StatusKilled || !st.OutcomeUnknown || !st.OutputReady {
+		t.Fatalf("expected F6 killed + OutcomeUnknown + OutputReady, got %+v", st)
+	}
+	got, err := os.ReadFile(brainLog)
+	if err != nil || string(got) != "partial stdout before crash\n" {
+		t.Fatalf("expected partial log copied to BrainPath %s, got %q (err=%v)", brainLog, string(got), err)
+	}
+	// Inline disposition must still stay silent (no background wake-up notice).
+	if n := b.notices[jobID]; n != nil {
+		t.Fatalf("dead inline runner must not emit background notice: %+v", n)
+	}
 }

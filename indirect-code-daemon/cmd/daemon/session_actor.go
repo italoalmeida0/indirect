@@ -211,11 +211,12 @@ type sessionActor struct {
 	goalOpCancel         context.CancelFunc
 	goalPendingAct       *pendingGoalActivation
 	goalPendingReminders []string
-	goalPendingWrapUp    bool
-	goalInWrapUpTurn     bool
-	goalJudgeInFlight    bool
-	goalInitReminder     string
-	lastTurnCompact      bool
+	goalPendingWrapUp       bool
+	goalInWrapUpTurn        bool
+	goalJudgeInFlight       bool
+	goalInitReminder        string
+	pendingGoalCrashLockout *goalCrashLockoutInfo
+	lastTurnCompact         bool
 	goalClock            func() time.Time
 	goalClientFn         goalProviderFn
 
@@ -537,7 +538,7 @@ func (a *sessionActor) handleData(env Envelope) {
 				sessionGrants: append([]tools.PermissionRule(nil), a.rec.SessionGrants...),
 				swarmID:       a.rec.SwarmID,
 				goalActive:    a.hasActiveGoal(),
-				goalWrapUp:    a.goalInWrapUpTurn,
+				goalWrapUp:    a.isGoalWrapUp(),
 			}:
 				a.pendingContext = nil
 				a.workerInStep = true
@@ -598,7 +599,7 @@ func (a *sessionActor) handleData(env Envelope) {
 	case goalJudgeResultMsg:
 		a.onGoalJudgeResult(m)
 	case goalBootRecoverMsg:
-		a.onGoalBootRecover()
+		a.onGoalBootRecover(m)
 	case goalCompactionReanchorMsg:
 		a.onGoalCompactionReanchor(m)
 	case turnBalloonMsg:
@@ -1529,6 +1530,7 @@ type workerFinishedMsg struct {
 	readLedger        []tools.ReadLedgerEntry
 	hasCacheBaseline  bool
 	cacheBaseline     core.CacheBaseline
+	goalCrashLockout  *goalCrashLockoutInfo
 }
 
 func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
@@ -1538,6 +1540,7 @@ func (a *sessionActor) onWorkerFinished(m workerFinishedMsg) {
 	if a.state == stateOrphaned {
 		return // quarantined: the stuck worker's late exit changes nothing
 	}
+	a.pendingGoalCrashLockout = m.goalCrashLockout
 	if m.skillEpoch != nil {
 		a.skillEpoch = m.skillEpoch.Clone()
 	}

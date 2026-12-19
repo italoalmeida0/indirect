@@ -426,8 +426,9 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 	}
 
 	// Goal Mode tool: strictly conditional — visible ONLY on root/main sessions
-	// while a goal is active (never on subagents, Swarm workers, or non-goal sessions).
-	if !isChildSessionKind(w.snap.sessionKind) && w.snap.goalActive {
+	// while a goal is active and NOT in forced deadline wrap-up (never on
+	// subagents, Swarm workers, non-goal sessions, or WrapUpRequested turns).
+	if !isChildSessionKind(w.snap.sessionKind) && w.snap.goalActive && !w.snap.goalWrapUp {
 		if gt, ok := w.reg["goal"]; ok {
 			reg["goal"] = gt
 		}
@@ -436,7 +437,7 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 	}
 
 	catalogHardDenied := func(toolName string) bool {
-		if toolName == "goal" && (!w.snap.goalActive || isChildSessionKind(w.snap.sessionKind)) {
+		if toolName == "goal" && (!w.snap.goalActive || w.snap.goalWrapUp || isChildSessionKind(w.snap.sessionKind)) {
 			return true
 		}
 		return mcpHardDenied(toolName)

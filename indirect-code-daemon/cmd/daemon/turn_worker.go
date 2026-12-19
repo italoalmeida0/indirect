@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"indirect/indirect-code-daemon/packages/filetrack"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/rules"
+	"indirect/indirect-code-daemon/packages/runner"
 	"indirect/indirect-code-daemon/packages/skills"
 )
 
@@ -185,7 +187,7 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		readLedger:        cloneReadLedgerEntries(act.readLedger),
 		cacheBaseline:     act.cacheBaseline,
 		goalActive:        act.hasActiveGoal(),
-		goalWrapUp:        act.goalInWrapUpTurn,
+		goalWrapUp:        act.isGoalWrapUp(),
 	}
 	rootDir := ""
 	if act.store != nil {
@@ -280,6 +282,14 @@ func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
 				msg.hasCacheBaseline = true
 				msg.cacheBaseline = w.agent.CacheBaseline()
 			}
+			w.fatalMu.Lock()
+			if w.goalCrashLockout != nil {
+				cp := *w.goalCrashLockout
+				cp.jobIDs = append([]string(nil), cp.jobIDs...)
+				cp.partialLogs = append([]string(nil), cp.partialLogs...)
+				msg.goalCrashLockout = &cp
+			}
+			w.fatalMu.Unlock()
 		}
 		select {
 		case env.inbox <- Envelope{Payload: msg, Epoch: snap.epoch}:
@@ -294,6 +304,10 @@ func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
 	w = &turnBridge{env: env, snap: snap, cfg: *cfg, ctx: ctx, lastFoldSig: foldSigOf(snap.compaction)}
 	if err := w.run(); err != nil {
 		if ctx.Err() != nil {
+			finished(true, "", "")
+			return
+		}
+		if errors.Is(err, errGoalResumeScopeLockout) {
 			finished(true, "", "")
 			return
 		}
@@ -376,9 +390,10 @@ type turnBridge struct {
 	modelInfo       provider.Model
 	lastModelFetch  time.Time
 	nowFunc         func() time.Time
-	fatalMu         sync.Mutex
-	fatalErr        error
-	turnCancel      context.CancelFunc
+	fatalMu          sync.Mutex
+	fatalErr         error
+	goalCrashLockout *goalCrashLockoutInfo
+	turnCancel       context.CancelFunc
 	eventMu         sync.Mutex
 	reg             core.Registry
 	tfc             *turnFileChanges
@@ -659,9 +674,13 @@ func (w *turnBridge) run() error {
 		// core.ToolConcurrencyClassifier so crash-recovery execution receipts
 		// stay strictly serialized per scope directory, while unwrapped
 		// read-only tools run in full parallel waves.
+		var onUnknownExec func(jobID string)
+		if w.snap.resume && !isChildSessionKind(w.snap.sessionKind) && w.snap.goalActive && !w.snap.goalWrapUp {
+			onUnknownExec = w.noteGoalResumeCrashLockout
+		}
 		for _, name := range []string{"bash", "run_code", "write", "edit"} {
 			if tool, ok := w.reg[name]; ok {
-				w.reg[name] = &recordedTool{Tool: tool, root: w.env.store.rootDir(), sid: w.env.actorID, scope: scope, cwd: w.sessionCWD}
+				w.reg[name] = &recordedTool{Tool: tool, root: w.env.store.rootDir(), sid: w.env.actorID, scope: scope, cwd: w.sessionCWD, onUnknownExecution: onUnknownExec}
 			}
 		}
 	}
@@ -989,6 +1008,54 @@ func (w *turnBridge) noteModelFetch() {
 	w.modelMu.Lock()
 	w.lastModelFetch = ts
 	w.modelMu.Unlock()
+}
+
+var errGoalResumeScopeLockout = errors.New("goal resume turn locked out by interrupted execution scope")
+
+func (w *turnBridge) noteGoalResumeCrashLockout(jobID string) {
+	info := goalCrashLockoutInfo{lockedOut: true}
+	info.jobIDs = appendUniqueNonEmpty(info.jobIDs, jobID)
+	root := w.env.rootDir
+	if root == "" && w.env.store != nil {
+		root = w.env.store.rootDir()
+	}
+	if root != "" && jobID != "" {
+		if st, err := runner.ReadState(runner.StatePath(root, jobID)); err == nil && st != nil && st.SessionID == w.env.actorID && st.JobID == jobID {
+			if copyPartialLogToBrain(st) && !st.OutputReady {
+				st.OutputReady = true
+				_ = runner.WriteState(root, st)
+			}
+			if st.BrainPath != "" {
+				if fi, serr := os.Stat(st.BrainPath); serr == nil && !fi.IsDir() {
+					info.partialLogs = appendUniqueNonEmpty(info.partialLogs, st.BrainPath)
+				}
+			}
+			if len(info.partialLogs) == 0 && st.LogPath != "" {
+				if fi, serr := os.Stat(st.LogPath); serr == nil && !fi.IsDir() {
+					info.partialLogs = appendUniqueNonEmpty(info.partialLogs, st.LogPath)
+				}
+			}
+		}
+		if len(info.partialLogs) == 0 {
+			if outLog := findRunnerOutLog(root, w.env.actorID, jobID); outLog != "" {
+				info.partialLogs = appendUniqueNonEmpty(info.partialLogs, outLog)
+			}
+		}
+	}
+	w.fatalMu.Lock()
+	if w.goalCrashLockout == nil {
+		cp := info
+		w.goalCrashLockout = &cp
+	} else {
+		for _, j := range info.jobIDs {
+			w.goalCrashLockout.jobIDs = appendUniqueNonEmpty(w.goalCrashLockout.jobIDs, j)
+		}
+		for _, p := range info.partialLogs {
+			w.goalCrashLockout.partialLogs = appendUniqueNonEmpty(w.goalCrashLockout.partialLogs, p)
+		}
+	}
+	w.fatalMu.Unlock()
+	_ = w.failTurn(errGoalResumeScopeLockout)
 }
 
 func (w *turnBridge) failTurn(err error) error {

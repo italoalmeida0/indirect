@@ -431,6 +431,44 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	if qChanged {
 		sortQueueByDelivery(rec.Queue)
 	}
+	var goalCrashRecovery *goalCrashLockoutInfo
+	goalCrashClosed := false
+	if resumeHeader != nil && !isChildSession(rec) && rec.Goal != nil && rec.Goal.IsActive() && !rec.Goal.WrapUpRequested {
+		scope := executionHash(fmt.Sprintf("%s:%d:%d:%s", id, resumeHeader.TurnIndex, resumeHeader.StartedAt, resumeHeader.ExecutionScope))
+		if info := inspectGoalScopeCrashLockout(st.rootDir(), id, scope); info.lockedOut {
+			rec.TurnSeq = max(rec.TurnSeq, resumeHeader.TurnIndex)
+			act.endTurnSkills()
+			rec.Messages = stripSkillArtifactsWithCompactionAt(rec.Messages, rec.HotBaseMsgIdx, rec.TurnSeq, rec.Compaction)
+			rec.TotalTurns = max(rec.TotalTurns, rec.TurnSeq)
+			rec.TotalMsgs = rec.globalMsgCount()
+			rec.Status = "idle"
+			rec.ApprovalDeadlineUnix = 0
+			if rec.Turn == nil {
+				rec.Turn = &TurnActivity{StartedAt: resumeHeader.StartedAt}
+			}
+			rec.Turn.Status = "cancelled"
+			if rec.Turn.EndedAt == 0 {
+				rec.Turn.EndedAt = time.Now().UnixMilli()
+			}
+			if cerr := st.commitWAL(id, rec, resumeWAL); cerr == nil {
+				trace("goal.recover.crash_scope_closed", map[string]any{
+					"sid":         id,
+					"turn":        resumeHeader.TurnIndex,
+					"scope":       scope,
+					"jobs":        info.jobIDs,
+					"partialLogs": info.partialLogs,
+				})
+				cp := info
+				goalCrashRecovery = &cp
+			} else {
+				trace("goal.recover.crash_scope_commit_failed", map[string]any{"sid": id, "error": cerr.Error()})
+				act.persistErr = cerr
+			}
+			resumeHeader = nil
+			resumeWAL = nil
+			goalCrashClosed = true
+		}
+	}
 	if resumeHeader != nil {
 		if qChanged {
 			_ = appendWALEvent(resumeWAL, walEvent{Type: walTypeQueue, Queue: rec.Queue})
@@ -452,7 +490,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 		act.resumeSnap = newResumeSnapshot(rec, resumeHeader)
 		// enterAwait reuses this deadline, including already-expired waits.
 		// Clearing it here would silently grant a fresh timeout on restart.
-	} else {
+	} else if !goalCrashClosed {
 		statusChanged := false
 		if rec.Status == "running" {
 			rec.Status = "idle"
@@ -551,7 +589,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	s.mu.Unlock()
 	if !isChildSession(rec) && rec.Goal != nil && rec.Goal.IsActive() {
 		select {
-		case h.inbox <- Envelope{SessionID: id, Payload: goalBootRecoverMsg{}}:
+		case h.inbox <- Envelope{SessionID: id, Payload: goalBootRecoverMsg{crashLockout: goalCrashRecovery}}:
 		default:
 		}
 	}

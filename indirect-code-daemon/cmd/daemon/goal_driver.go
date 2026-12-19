@@ -59,6 +59,10 @@ func (a *sessionActor) hasActiveGoal() bool {
 	return a != nil && a.rec != nil && !isChildSession(a.rec) && a.rec.Goal != nil && a.rec.Goal.IsActive()
 }
 
+func (a *sessionActor) isGoalWrapUp() bool {
+	return a != nil && (a.goalInWrapUpTurn || (a.rec != nil && a.rec.Goal != nil && a.rec.Goal.WrapUpRequested))
+}
+
 func (a *sessionActor) hasGoalInProgress() bool {
 	if a == nil || a.rec == nil || isChildSession(a.rec) {
 		return false
@@ -878,6 +882,11 @@ func (a *sessionActor) onGoalTool(m goalToolReqMsg) {
 	nowMs := now.UnixMilli()
 	op := strings.ToLower(strings.TrimSpace(m.req.Op))
 
+	if (g.WrapUpRequested || a.goalInWrapUpTurn) && op != "get" {
+		reply(tools.GoalToolResponse{}, "goal deadline has expired and forced final wrap-up is in progress; mutating goal ops are disabled — conclude with your final status report now")
+		return
+	}
+
 	switch op {
 	case "get":
 		details := map[string]any{
@@ -1176,6 +1185,8 @@ func (a *sessionActor) launchGoalWrapUpTurn() {
 // ---- Turn Completion Hook & Goal Judge ----
 
 func (a *sessionActor) onGoalTurnFinished(ok bool, cancelReason, turnErr string) {
+	crashLockout := a.pendingGoalCrashLockout
+	a.pendingGoalCrashLockout = nil
 	if a.closing || a.persistErr != nil || a.rec == nil || isChildSession(a.rec) || a.rec.Goal == nil {
 		a.goalInWrapUpTurn = false
 		a.goalPendingWrapUp = false
@@ -1202,6 +1213,18 @@ func (a *sessionActor) onGoalTurnFinished(ok bool, cancelReason, turnErr string)
 		if a.state == stateIdle {
 			a.launchGoalWrapUpTurn()
 		}
+		return
+	}
+
+	// 2b. WAL-resumed Goal turn hit an outcomeUnknown crash lockout -> close out
+	//     the dead scope cleanly and relaunch in a fresh executionScope.
+	if crashLockout != nil && crashLockout.lockedOut && g.IsActive() && !g.WrapUpRequested && a.state == stateIdle {
+		if g.HasDeadline() && a.goalNow().UnixMilli() >= g.DeadlineAt {
+			a.onGoalDeadlineExpired()
+			return
+		}
+		a.armGoalTimers()
+		a.launchGoalCrashRecoveryTurn(crashLockout)
 		return
 	}
 
@@ -1497,7 +1520,7 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 // onGoalBootRecover executes crash auto-recovery for an active, non-human-paused
 // goal on daemon boot / cold spawn. Human pause priority is absolute: if
 // PausedByHuman == true or Phase != "active", it does nothing.
-func (a *sessionActor) onGoalBootRecover() {
+func (a *sessionActor) onGoalBootRecover(m goalBootRecoverMsg) {
 	if a.closing || a.persistErr != nil || a.rec == nil || isChildSession(a.rec) {
 		return
 	}
@@ -1523,21 +1546,45 @@ func (a *sessionActor) onGoalBootRecover() {
 	if a.state != stateIdle {
 		return
 	}
-	// If adopted live runners or active Swarm workers are already running, stay
-	// parked cleanly and let their completion wake the session.
-	if len(runningBgTasks(a.rec.BgTasks)) > 0 {
-		return
-	}
-	if a.swarms != nil {
-		st := a.swarms.SwarmGoalStatus(a.id)
-		if st.HasSwarm && st.IsOpen && st.WorkingWorkers > 0 {
+	crashedMidTool := m.crashLockout != nil && m.crashLockout.lockedOut
+	if !crashedMidTool {
+		// If adopted live runners or active Swarm workers are already running, stay
+		// parked cleanly and let their completion wake the session.
+		if len(runningBgTasks(a.rec.BgTasks)) > 0 {
 			return
+		}
+		if a.swarms != nil {
+			st := a.swarms.SwarmGoalStatus(a.id)
+			if st.HasSwarm && st.IsOpen && st.WorkingWorkers > 0 {
+				return
+			}
 		}
 	}
 
+	a.launchGoalCrashRecoveryTurn(m.crashLockout)
+}
+
+func (a *sessionActor) launchGoalCrashRecoveryTurn(lockout *goalCrashLockoutInfo) {
+	if a.closing || a.persistErr != nil || a.rec == nil || isChildSession(a.rec) || a.state != stateIdle {
+		return
+	}
+	g := a.rec.Goal
+	if g == nil || !g.IsActive() || g.WrapUpRequested {
+		return
+	}
+	now := a.goalNow()
 	recoverPrompt := core.FormatGoalPostCompactionReminder(g, now)
 	recoverPrompt = strings.Replace(recoverPrompt, "[Goal Re-Anchor After Context Compaction]", "[Goal Auto-Recovery After Daemon Restart]", 1)
-	recoverPrompt = appendSystemReminderNote(recoverPrompt, "The daemon restarted while this Goal was active. Inspect current workspace state and resume progress toward all remaining completion criteria.")
+	if lockout != nil && lockout.lockedOut {
+		note := "The daemon crashed and restarted mid-tool execution; the interrupted turn was closed cleanly and a fresh turn with a new execution scope has been opened."
+		if len(lockout.partialLogs) > 0 {
+			note += fmt.Sprintf(" Partial output log(s) from before the crash: %s.", strings.Join(lockout.partialLogs, ", "))
+		}
+		note += " Verify current workspace state (and read the partial log if relevant) before repeating any side effects, then continue cleanly toward all remaining completion criteria."
+		recoverPrompt = appendSystemReminderNote(recoverPrompt, note)
+	} else {
+		recoverPrompt = appendSystemReminderNote(recoverPrompt, "The daemon restarted while this Goal was active. Inspect current workspace state and resume progress toward all remaining completion criteria.")
+	}
 	_ = a.startTurnWithMetaOpts(recoverPrompt, nil, "", map[string]string{"goal_delivery": "boot_recover"}, false)
 }
 

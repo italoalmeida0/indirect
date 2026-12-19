@@ -53,6 +53,24 @@ func repairTerminalCopy(root string, st *runner.State) error {
 	return runner.WriteState(root, st)
 }
 
+// copyPartialLogToBrain best-effort copies a dead runner's output log to
+// BrainPath if the output log exists and BrainPath is set and not already
+// present with a matching size, so partial output before the crash stays
+// inspectable by the agent and user.
+func copyPartialLogToBrain(st *runner.State) bool {
+	if st == nil || st.LogPath == "" || st.BrainPath == "" {
+		return false
+	}
+	src, err := os.Stat(st.LogPath)
+	if err != nil || src.IsDir() {
+		return false
+	}
+	if dst, err := os.Stat(st.BrainPath); err == nil && !dst.IsDir() && dst.Size() == src.Size() {
+		return true
+	}
+	return durable.Copy(st.LogPath, st.BrainPath) == nil
+}
+
 // rootDir resolves <root> from the supervisor's data dir (the slot).
 func (b *bgSupervisor) rootDir() string { return newDiskStore(b.dataDir).rootDir() }
 
@@ -153,6 +171,9 @@ func (b *bgSupervisor) adoptRunners() {
 			// group from the durable identity — a hard-killed runner must
 			// never leave the command running while the state says killed.
 			reapStoredCommandWithGrace(st, b.reapGrace)
+			if copyPartialLogToBrain(st) {
+				st.OutputReady = true
+			}
 			code := -1
 			end := now
 			st.Status, st.ExitCode, st.EndedAt = runner.StatusKilled, &code, &end
@@ -375,6 +396,9 @@ func (b *bgSupervisor) watchAdopted(jobID string, st *runner.State) {
 				// Recycled PID: process is alive but belongs to an unrelated binary.
 				// The runner is gone; treat as crashed instead of infinite loop.
 				reapStoredCommandWithGrace(cur, b.reapGrace)
+				if copyPartialLogToBrain(cur) {
+					cur.OutputReady = true
+				}
 				code := -1
 				end := time.Now().UnixMilli()
 				cur.Status, cur.ExitCode, cur.EndedAt = runner.StatusKilled, &code, &end
@@ -395,6 +419,9 @@ func (b *bgSupervisor) watchAdopted(jobID string, st *runner.State) {
 			// F6 mid-watch: crash, not a silent hang. The state records
 			// the failure before the notice leaves.
 			reapStoredCommandWithGrace(cur, b.reapGrace)
+			if copyPartialLogToBrain(cur) {
+				cur.OutputReady = true
+			}
 			code := -1
 			end := time.Now().UnixMilli()
 			cur.Status, cur.ExitCode, cur.EndedAt = runner.StatusKilled, &code, &end

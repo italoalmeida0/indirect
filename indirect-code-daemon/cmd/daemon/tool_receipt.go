@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"indirect/indirect-code-daemon/internal/durable"
+	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/processutil"
 	"indirect/indirect-code-daemon/packages/provider"
@@ -72,9 +74,46 @@ func executionReceiptPath(root, sid, id string) string {
 type recordedTool struct {
 	core.Tool
 	root, sid, scope, cwd string
+	onUnknownExecution    func(jobID string)
 }
 
-func (t *recordedTool) Execute(ctx context.Context, args json.RawMessage, progress func(string)) (core.ToolResult, error) {
+// isReadOnlyCall reports whether a recordedTool invocation is a pure read-only
+// in-process PTC script (`run_code` / legacy `exec_script` with `readonly: true`
+// or pure read-only PTC routing). Such calls never spawn runners or mutate
+// disk/processes, so they must not be blocked by unknown-execution lockouts.
+func (t *recordedTool) isReadOnlyCall(args json.RawMessage) bool {
+	name := t.Name()
+	if name != "run_code" && name != "exec_script" {
+		return false
+	}
+	if es, ok := t.Tool.(*tools.ExecScriptTool); ok && es != nil {
+		return es.ToolConcurrencyClass(args) == "read"
+	}
+	canon, _, err := core.CanonicalizeToolArgsForTool(name, args)
+	if err != nil {
+		return false
+	}
+	var a struct {
+		ReadOnly bool `json:"readonly"`
+	}
+	if err := json.Unmarshal(canon, &a); err != nil {
+		return false
+	}
+	return a.ReadOnly
+}
+
+func (t *recordedTool) Execute(ctx context.Context, args json.RawMessage, progress func(string)) (res core.ToolResult, err error) {
+	if t.isReadOnlyCall(args) {
+		return t.Tool.Execute(ctx, args, progress)
+	}
+	defer func() {
+		if err != nil && t.onUnknownExecution != nil {
+			var uerr unknownExecutionError
+			if errors.As(err, &uerr) {
+				t.onUnknownExecution(uerr.ID)
+			}
+		}
+	}()
 	callID := core.ToolCallID(ctx)
 	if callID == "" {
 		return core.ToolResult{}, fmt.Errorf("missing tool invocation identity")
@@ -213,8 +252,16 @@ finalize:
 	return result, nil
 }
 
+type unknownExecutionError struct {
+	ID string
+}
+
+func (e unknownExecutionError) Error() string {
+	return fmt.Sprintf("execution %s has an unknown outcome; it may already have changed files or external state. Read its logs and verify effects. Automatic mutations in this turn are paused; start a new user turn only after deciding whether to retry", e.ID)
+}
+
 func unknownExecution(id string) error {
-	return fmt.Errorf("execution %s has an unknown outcome; it may already have changed files or external state. Read its logs and verify effects. Automatic mutations in this turn are paused; start a new user turn only after deciding whether to retry", id)
+	return unknownExecutionError{ID: id}
 }
 
 func completeReceipt(path string, rec *executionReceipt, result core.ToolResult) error {
@@ -543,4 +590,151 @@ func pruneOldExecutionScopes(root, sid, currentScope string) {
 	for i := 0; i < len(cands)-maxRetainedScopes; i++ {
 		_ = os.RemoveAll(filepath.Join(sidDir, cands[i].name))
 	}
+}
+
+type goalCrashLockoutInfo struct {
+	lockedOut   bool
+	jobIDs      []string
+	partialLogs []string
+}
+
+func appendUniqueNonEmpty(dst []string, val string) []string {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return dst
+	}
+	for _, existing := range dst {
+		if existing == val {
+			return dst
+		}
+	}
+	return append(dst, val)
+}
+
+// inspectGoalScopeCrashLockout checks whether a WAL-resumed turn's execution
+// scope holds any unresolved receipt that would lock out mutations with
+// unknownExecution (e.g. an F6 dead inline runner marked OutcomeUnknown=true, a
+// dead non-terminal runner racing ahead of adoptRunners, a crashed non-runner
+// mutating tool like write/edit, or a corrupt receipt).
+//
+// Live runners and cleanly finished/retired runners are NOT treated as lockouts
+// so normal WAL resume continues uninterrupted.
+func inspectGoalScopeCrashLockout(root, sid, scope string) goalCrashLockoutInfo {
+	var info goalCrashLockoutInfo
+	if root == "" || !validSessionID(sid) || !validExecutionHex(scope) {
+		return info
+	}
+	scopeDir := filepath.Join(root, "executions", sid, scope)
+	entries, err := os.ReadDir(scopeDir)
+	if err != nil {
+		return info
+	}
+	collectPartialLog := func(st *runner.State, jobID string) {
+		if st != nil && st.SessionID == sid && st.JobID == jobID {
+			if copyPartialLogToBrain(st) && !st.OutputReady {
+				st.OutputReady = true
+				_ = runner.WriteState(root, st)
+			}
+			if st.BrainPath != "" {
+				if fi, serr := os.Stat(st.BrainPath); serr == nil && !fi.IsDir() {
+					info.partialLogs = appendUniqueNonEmpty(info.partialLogs, st.BrainPath)
+					return
+				}
+			}
+			if st.LogPath != "" {
+				if fi, serr := os.Stat(st.LogPath); serr == nil && !fi.IsDir() {
+					info.partialLogs = appendUniqueNonEmpty(info.partialLogs, st.LogPath)
+					return
+				}
+			}
+		}
+		if outLog := findRunnerOutLog(root, sid, jobID); outLog != "" {
+			info.partialLogs = appendUniqueNonEmpty(info.partialLogs, outLog)
+		}
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(scopeDir, entry.Name()))
+		var rec executionReceipt
+		if err != nil || json.Unmarshal(raw, &rec) != nil {
+			info.lockedOut = true
+			info.jobIDs = appendUniqueNonEmpty(info.jobIDs, strings.TrimSuffix(entry.Name(), ".json"))
+			continue
+		}
+		if rec.Phase == "completed" {
+			continue
+		}
+		st, stateErr := runner.ReadState(runner.StatePath(root, rec.ID))
+		if stateErr != nil {
+			if os.IsNotExist(stateErr) {
+				if _, launchErr := os.Stat(runnerLaunchPath(root, rec.ID)); os.IsNotExist(launchErr) && findRunnerOutLog(root, sid, rec.ID) != "" {
+					continue
+				}
+			}
+			info.lockedOut = true
+			info.jobIDs = appendUniqueNonEmpty(info.jobIDs, rec.ID)
+			collectPartialLog(nil, rec.ID)
+			continue
+		}
+		if st.SessionID != sid || st.JobID != rec.ID || st.OutcomeUnknown {
+			info.lockedOut = true
+			info.jobIDs = appendUniqueNonEmpty(info.jobIDs, rec.ID)
+			collectPartialLog(st, rec.ID)
+			continue
+		}
+		if !st.Terminal() {
+			if runnerProcessAlive(st) {
+				continue
+			}
+			waitDeadRunnerRecheck(st)
+			st2, err2 := runner.ReadState(runner.StatePath(root, rec.ID))
+			if err2 != nil {
+				if os.IsNotExist(err2) {
+					if _, launchErr := os.Stat(runnerLaunchPath(root, rec.ID)); os.IsNotExist(launchErr) && (st.BrainPath != "" || st.LogPath != "" || findRunnerOutLog(root, sid, rec.ID) != "") {
+						continue
+					}
+				}
+				info.lockedOut = true
+				info.jobIDs = appendUniqueNonEmpty(info.jobIDs, rec.ID)
+				collectPartialLog(st, rec.ID)
+				continue
+			}
+			if st2.SessionID != sid || st2.JobID != rec.ID || st2.OutcomeUnknown {
+				info.lockedOut = true
+				info.jobIDs = appendUniqueNonEmpty(info.jobIDs, rec.ID)
+				collectPartialLog(st2, rec.ID)
+				continue
+			}
+			if !st2.Terminal() && !runnerProcessAlive(st2) {
+				// Dead non-terminal runner racing ahead of bgSupervisor.adoptRunners (F6):
+				// reap command group, preserve partial log, and finalize state idempotently
+				// with F6 so recovery does not depend on boot goroutine ordering.
+				reapStoredCommand(st2)
+				if copyPartialLogToBrain(st2) {
+					st2.OutputReady = true
+				}
+				code := -1
+				end := time.Now().UnixMilli()
+				st2.Status, st2.ExitCode, st2.EndedAt = runner.StatusKilled, &code, &end
+				st2.OutcomeUnknown = true
+				_ = runner.WriteState(root, st2)
+				info.lockedOut = true
+				info.jobIDs = appendUniqueNonEmpty(info.jobIDs, rec.ID)
+				collectPartialLog(st2, rec.ID)
+				continue
+			}
+			st = st2
+		}
+		if st.Terminal() && !st.OutcomeUnknown {
+			if err := repairTerminalCopy(root, st); err != nil {
+				info.lockedOut = true
+				info.jobIDs = appendUniqueNonEmpty(info.jobIDs, rec.ID)
+				collectPartialLog(st, rec.ID)
+			}
+		}
+	}
+	return info
 }
