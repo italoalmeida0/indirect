@@ -82,7 +82,9 @@ function parseConcurrency(): number {
 }
 
 const concurrency = parseConcurrency();
-console.log(`==> Cross-building ${TARGETS.length} targets (concurrency=${concurrency})`);
+const perWorkerProcs = Math.max(2, Math.floor(availableParallelism() / concurrency));
+const buildStartMs = Date.now();
+console.log(`==> Cross-building ${TARGETS.length} targets (concurrency=${concurrency}, go -p=${perWorkerProcs})`);
 
 async function buildTarget(target: Target): Promise<{ name: string; hash: string }> {
   const ext = target.goos === "windows" ? ".exe" : "";
@@ -110,6 +112,7 @@ async function buildTarget(target: Target): Promise<{ name: string; hash: string
     const linkStubDir = macosLinkStubDir(DAEMON_DIR, target.goarch);
     env.CGO_LDFLAGS = `-F${frameworkDir} -L${linkStubDir} -Wl,-undefined,dynamic_lookup`;
   }
+  const targetStartMs = Date.now();
   console.log(`==> ${name} (multi-call: boot + worker)`);
   // -buildvcs=false: the artifacts are committed to the repo, so their bytes
   // must depend on SOURCE and toolchain only. With VCS stamping on, every
@@ -117,7 +120,7 @@ async function buildTarget(target: Target): Promise<{ name: string; hash: string
   // vcs.modified=true), making "did the release change?" impossible to answer
   // and the committed dist churn on every unrelated commit. The version the
   // updater reads is stamped by -X main.Version below.
-  const args = ["go", "build", "-trimpath", "-buildvcs=false", "-ldflags", ldflags, "-o", outPath];
+  const args = ["go", "build", "-p", String(perWorkerProcs), "-trimpath", "-buildvcs=false", "-ldflags", ldflags, "-o", outPath];
   if (target.tags) args.push("-tags", target.tags);
   args.push("./cmd/daemon");
   const result = await $`${args}`.cwd(DAEMON_DIR).env(env).nothrow();
@@ -136,7 +139,8 @@ async function buildTarget(target: Target): Promise<{ name: string; hash: string
       : target.goos === "darwin"
         ? `${report.engineSymbols} engine symbols, frameworks: ${(report.dylibs ?? []).length}`
         : "PE";
-  console.log(`    ok [${name}]: ${report.format}/${report.machine} (${extra})`);
+  const elapsedS = ((Date.now() - targetStartMs) / 1000).toFixed(1);
+  console.log(`    ok [${name}]: ${report.format}/${report.machine} (${extra}) in ${elapsedS}s`);
   return { name, hash };
 }
 
@@ -212,6 +216,7 @@ writeFileSync(path.join(OUT, "versions.json"), JSON.stringify(manifest, null, 2)
 console.log("==> versions.json:", version);
 
 // 5. Sizes summary
+console.log(`==> total cross-build time: ${((Date.now() - buildStartMs) / 1000).toFixed(1)}s`);
 console.log("==> sizes:");
 for (const fn of readdirSync(OUT)) {
   const st = statSync(path.join(OUT, fn));

@@ -403,16 +403,18 @@ func normalizeMissingSignature(missing []string, reason string) string {
 }
 
 type goalJudgeInput struct {
-	Goal            *core.GoalState
-	AgentSummary    string
-	Metrics         goalTurnMetrics
-	CWD             string
-	BrainDir        string
-	SwarmScratchDir string
-	AccessMode      string
-	EffectiveRules  []tools.PermissionRule
-	ExtraRO         []string
-	Now             time.Time
+	Goal             *core.GoalState
+	AgentSummary     string
+	Metrics          goalTurnMetrics
+	CWD              string
+	BrainDir         string
+	SwarmScratchDir  string
+	AccessMode       string
+	EffectiveRules   []tools.PermissionRule
+	ExtraRO          []string
+	Now              time.Time
+	RedactText       func(string) string
+	RedactToolResult func(core.ToolResult) core.ToolResult
 }
 
 func buildGoalJudgePrompt(in goalJudgeInput) string {
@@ -511,9 +513,15 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 	if now.IsZero() {
 		now = time.Now()
 	}
+	redactStr := func(s string) string {
+		if s == "" || in.RedactText == nil {
+			return s
+		}
+		return in.RedactText(s)
+	}
 	baseRec := core.GoalJudgeRecord{
 		At:           now.UnixMilli(),
-		AgentSummary: truncateGoalText(in.AgentSummary, 1000),
+		AgentSummary: truncateGoalText(redactStr(in.AgentSummary), 1000),
 	}
 	if client == nil || in.Goal == nil {
 		baseRec.Verdict = "continue"
@@ -565,6 +573,9 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 	judgeAgent.SessionID = sessionID
 	judgeAgent.CompletionTool = "" // Uses submit_goal_verdict (EndTurn: true) with default auto tool_choice.
 	judgeAgent.DisableSummaryTool = true
+	if in.RedactText != nil || in.RedactToolResult != nil {
+		judgeAgent.SetRedactors(in.RedactText, in.RedactToolResult)
+	}
 
 	var (
 		stepMu       sync.Mutex
@@ -669,7 +680,7 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 		return "<system-reminder>You must conclude by calling submit_goal_verdict with verdict (complete, continue, blocked, or wait) and a factual reason.</system-reminder>", false
 	}
 
-	prompt := buildGoalJudgePrompt(in)
+	prompt := redactStr(buildGoalJudgePrompt(in))
 	err := judgeAgent.Prompt(judgeCtx, prompt, nil, func(core.AgentEvent) {})
 	if ctx.Err() != nil {
 		return baseRec, ctx.Err()
@@ -680,7 +691,7 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 		// Fail-safe: never silently approve completion when Judge failed to submit a verdict.
 		baseRec.Verdict = "continue"
 		if err != nil {
-			baseRec.Reason = fmt.Sprintf("Goal Judge could not verify completion (%v)", err)
+			baseRec.Reason = redactStr(fmt.Sprintf("Goal Judge could not verify completion (%v)", err))
 		} else {
 			baseRec.Reason = "Goal Judge did not submit a structured verdict; verify all completion criteria explicitly."
 		}
@@ -700,9 +711,15 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 	checkedMu.Unlock()
 
 	baseRec.Verdict = captured.Verdict
-	baseRec.Reason = captured.Reason
-	baseRec.Feedback = captured.Feedback
-	baseRec.MissingItems = captured.MissingItems
+	baseRec.Reason = redactStr(captured.Reason)
+	baseRec.Feedback = redactStr(captured.Feedback)
+	if len(captured.MissingItems) > 0 {
+		redactedMissing := make([]string, len(captured.MissingItems))
+		for i, item := range captured.MissingItems {
+			redactedMissing[i] = redactStr(item)
+		}
+		baseRec.MissingItems = redactedMissing
+	}
 	baseRec.CheckedFiles = mergedChecked
 	return baseRec, nil
 }

@@ -1301,7 +1301,7 @@ export function encodeIRToAnthropic(
   } else if (supportsThinking && effort && budget >= 1024 && !["required", "named"].includes(ir.toolChoice.mode)) {
     if (adaptiveTarget) {
       const adaptiveEffort = effort === "minimum" ? "low" : effort;
-      out.thinking = { type: "enabled" };
+      out.thinking = { type: "adaptive" };
       out.output_config = { effort: adaptiveEffort };
     } else {
       out.thinking = { type: "enabled", budget_tokens: budget };

@@ -775,8 +775,8 @@ html.mobile .rc-mode-trigger-pill:active,
   .rc-composer-voice-cancel::after {
     content: "";
     position: absolute;
-    left: -3px;
-    right: -3px;
+    left: -4px;
+    right: -4px;
     top: 50%;
     height: 44px;
     transform: translateY(-50%);
@@ -2275,6 +2275,8 @@ html:not(.mobile) .rc-session-row[data-row-state="idle"]:hover,
 
   .rc-composer-toolbar .rc-composer-send,
   .rc-composer-toolbar .rc-composer-voice,
+  .rc-composer-toolbar .rc-composer-voice-confirm,
+  .rc-composer-toolbar .rc-composer-voice-cancel,
   .rc-composer-toolbar .rc-composer-stop {
     width: 1.75rem;
     height: 1.75rem;

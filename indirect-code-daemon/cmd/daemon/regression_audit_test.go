@@ -17,6 +17,8 @@ import (
 func TestStaleWorkerWALAppendRejectedAfterQuarantine(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
+	defer close(release)
+	capturedCh := make(chan struct{})
 	var oldEnv workerEnv
 	var oldSnap workerSnapshot
 	var capMu sync.Mutex
@@ -27,6 +29,7 @@ func TestStaleWorkerWALAppendRejectedAfterQuarantine(t *testing.T) {
 			// Capture ONLY the first (pre-quarantine) incarnation; the
 			// recovery turn re-invokes this stub and must not overwrite it.
 			oldEnv, oldSnap, captured = env, snap, true
+			close(capturedCh)
 		}
 		capMu.Unlock()
 		<-release // ignores ctx
@@ -38,6 +41,11 @@ func TestStaleWorkerWALAppendRejectedAfterQuarantine(t *testing.T) {
 	act.inbox <- Envelope{Payload: userPromptMsg{Text: "work", Reply: r1}}
 	if res := (<-r1).(promptResult); !res.Accepted {
 		t.Fatalf("not accepted: %+v", res)
+	}
+	select {
+	case <-capturedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial worker incarnation to start")
 	}
 
 	// Quarantine through the real ladder.
@@ -79,7 +87,6 @@ func TestStaleWorkerWALAppendRejectedAfterQuarantine(t *testing.T) {
 			}
 		}
 	}
-	close(release)
 }
 
 // TestApprovalTimeoutKeepsBackloggedMail (B2): the timeout path must not

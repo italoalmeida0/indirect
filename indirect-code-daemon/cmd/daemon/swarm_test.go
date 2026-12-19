@@ -159,6 +159,7 @@ func newSwarmTestHarnessAt(t *testing.T, dataDir, workDir string, workerFn func(
 		h.wg.Add(1)
 		go child.run(&h.wg)
 	}
+	h.swarms.waitBoot()
 	t.Cleanup(func() {
 		h.shutdown()
 	})

@@ -131,6 +131,7 @@ func newGoalBootHarnessAt(
 		h.wg.Add(1)
 		go child.run(&h.wg)
 	}
+	h.swarms.waitBoot()
 	t.Cleanup(func() {
 		h.shutdown()
 	})
@@ -1517,7 +1518,11 @@ func TestGoalPostCompactionOneShotReanchorInDaemon(t *testing.T) {
 	t.Parallel()
 
 	h := newSwarmTestHarness(t, t.TempDir(), func(snap workerSnapshot, env workerEnv, ctx context.Context) {
-		finishWorkerMsg(env, snap, "", "")
+		<-ctx.Done()
+		env.inbox <- Envelope{
+			Payload: workerFinishedMsg{gen: snap.gen, cancelled: true},
+			Epoch:   snap.epoch,
+		}
 	})
 	sid := "sess_goal_reanchor"
 	nowMs := time.Now().UnixMilli()

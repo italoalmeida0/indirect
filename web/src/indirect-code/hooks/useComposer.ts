@@ -75,6 +75,7 @@ export function createComposer(opts: {
   onGoalZeroArg?: () => boolean;
   /** Prompt/turn gate: prompts to unlock the encrypted secrets vault if text references `$[SECRET:...]$` while locked. */
   ensureSecretsUnlocked?: (text: string) => Promise<boolean>;
+  onSecretsLockedReject?: (hostId: string, sessionId: string, retry: () => void) => void;
 }) {
   const [inputPrompt, setInputPromptValue] = createSignal("");
   let currentSid: string | null = null;
@@ -639,7 +640,10 @@ export function createComposer(opts: {
       if (inputPrompt().trim() === text) setInputPrompt("");
       for (const p of pending) attachments.removePendingAttachment(p.key);
     } catch (error) {
-      if (error instanceof SilentPromptAbortError) return;
+      if (error instanceof SilentPromptAbortError) {
+        opts.onSecretsLockedReject?.(hostId, sid, () => void sendPrompt());
+        return;
+      }
       if (
         !opts.isDisposed() &&
         opts.getHostId() === hostId &&
@@ -750,7 +754,10 @@ export function createComposer(opts: {
         if (promptReply?.id === requestId) promptReply = null;
       }
     } catch (error) {
-      if (error instanceof SilentPromptAbortError) return;
+      if (error instanceof SilentPromptAbortError) {
+        opts.onSecretsLockedReject?.(hostId, sid, () => void sendWidgetPrompt(rawText));
+        return;
+      }
       if (
         !opts.isDisposed() &&
         opts.getHostId() === hostId &&

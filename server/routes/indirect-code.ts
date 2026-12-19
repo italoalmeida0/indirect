@@ -706,10 +706,20 @@ export async function handleIndirectCodeRestRoute(
   }
 
   // GET /api/indirect-code/hosts/:id/vault-recovery/status
+  const SSO_VAULT_RECOVERY_MAX_AGE_MS = 5 * 60 * 1000;
+  const decodeHostIdParam = (raw: string): string | null => {
+    try {
+      const decoded = decodeURIComponent(raw).trim();
+      return decoded.length > 0 ? decoded : null;
+    } catch {
+      return null;
+    }
+  };
   const recoveryStatusMatch = /^\/api\/indirect-code\/hosts\/([^/]+)\/vault-recovery\/status$/.exec(path);
   if (recoveryStatusMatch && req.method === "GET") {
     const { user, session } = await requireAuth(req);
-    const hostId = decodeURIComponent(recoveryStatusMatch[1]!).trim();
+    const hostId = decodeHostIdParam(recoveryStatusMatch[1]!);
+    if (!hostId) return err(400, "invalid host id", req);
     const host = db
       .prepare<RemoteHostRow, [string, string]>(
         "SELECT id, user_id FROM remote_hosts WHERE id = ? AND user_id = ?",
@@ -726,6 +736,7 @@ export async function handleIndirectCodeRestRoute(
     const hasPassword = Boolean(user.password_hash);
     const hasGoogle = Boolean(user.google_id && GOOGLE_CLIENT_ID);
     const hasSsoSession = !hasPassword && !hasGoogle && session.auth_method === "oidc";
+    const ssoFresh = hasSsoSession && Date.now() - session.created_at <= SSO_VAULT_RECOVERY_MAX_AGE_MS;
     const res = json(
       {
         success: true,
@@ -736,6 +747,7 @@ export async function handleIndirectCodeRestRoute(
           google: hasGoogle,
           googleClientId: hasGoogle ? GOOGLE_CLIENT_ID : null,
           sso: hasSsoSession,
+          ssoFresh,
           totpRequired: Boolean(user.totp_secret),
         },
       },
@@ -749,7 +761,8 @@ export async function handleIndirectCodeRestRoute(
   const recoveryRetrieveMatch = /^\/api\/indirect-code\/hosts\/([^/]+)\/vault-recovery\/retrieve$/.exec(path);
   if (recoveryRetrieveMatch && req.method === "POST") {
     const { user, session } = await requireAuth(req);
-    const hostId = decodeURIComponent(recoveryRetrieveMatch[1]!).trim();
+    const hostId = decodeHostIdParam(recoveryRetrieveMatch[1]!);
+    if (!hostId) return err(400, "invalid host id", req);
     const host = db
       .prepare<RemoteHostRow, [string, string]>(
         "SELECT id, user_id FROM remote_hosts WHERE id = ? AND user_id = ?",
@@ -811,6 +824,18 @@ export async function handleIndirectCodeRestRoute(
       if (user.password_hash || (user.google_id && GOOGLE_CLIENT_ID) || session.auth_method !== "oidc") {
         return err(400, "Use your account password or Google sign-in to verify identity", req);
       }
+      if (Date.now() - session.created_at > SSO_VAULT_RECOVERY_MAX_AGE_MS) {
+        audit("remote_host.vault_recovery_failed", {
+          actorId: user.id,
+          target: host.id,
+          meta: { method: "sso", reason: "stale_sso_session" },
+        });
+        return err(
+          401,
+          "Recent SSO login required for vault recovery. Sign out and sign back in with SSO to verify your identity.",
+          req,
+        );
+      }
     } else {
       return err(400, "Unsupported verification method", req);
     }
@@ -858,7 +883,6 @@ export async function handleIndirectCodeRestRoute(
       return err(500, "Stored vault recovery key could not be decrypted", req);
     }
 
-    bruteforceClear(bfScope);
     inImmediateTx(() => {
       if (usedTotpCode && user.totp_secret) {
         consumeDurableTotp(user.totp_secret, usedTotpCode);
@@ -874,6 +898,7 @@ export async function handleIndirectCodeRestRoute(
         meta: { method, keyId: rec.key_id },
       });
     });
+    bruteforceClear(bfScope);
 
     const res = json({ success: true, recoveryKey, keyId: rec.key_id }, { req });
     res.headers.set("Cache-Control", "no-store");

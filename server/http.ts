@@ -57,6 +57,7 @@ export function baseHeaders(req?: Request, isHtml = false): Headers {
         "frame-src 'self' https://accounts.google.com/gsi/",
         "connect-src 'self' https://accounts.google.com/gsi/ https://api.iconify.design",
         "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
         "style-src 'self' 'unsafe-inline'",
         "font-src 'self' data:",
         "base-uri 'none'",

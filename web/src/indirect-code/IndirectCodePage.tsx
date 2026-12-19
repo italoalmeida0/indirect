@@ -1140,10 +1140,16 @@ export default function IndirectCodePage() {
 
   const [secretUnlockRequest, setSecretUnlockRequest] = createSignal<SecretVaultUnlockRequest | null>(null);
   let secretUnlockResolver: ((unlocked: boolean) => void) | null = null;
+  let pendingSecretRetry: { hostId: string; sessionId: string; run: () => void } | null = null;
+
+  function registerSecretRetry(hostId: string, sessionId: string, run: () => void) {
+    pendingSecretRetry = { hostId, sessionId, run };
+  }
 
   function dismissSecretUnlockLocal() {
     const resolve = secretUnlockResolver;
     secretUnlockResolver = null;
+    pendingSecretRetry = null;
     setSecretUnlockRequest(null);
     if (resolve) resolve(false);
   }
@@ -1151,14 +1157,24 @@ export default function IndirectCodePage() {
   function handleSecretUnlockSucceeded() {
     const resolve = secretUnlockResolver;
     secretUnlockResolver = null;
+    const retry = pendingSecretRetry;
+    pendingSecretRetry = null;
     setSecretUnlockRequest(null);
     if (resolve) resolve(true);
+    if (
+      retry &&
+      retry.hostId === untrack(() => hosts.activeHostId()) &&
+      retry.sessionId === untrack(() => activeSessionId())
+    ) {
+      queueMicrotask(() => retry.run());
+    }
   }
 
   function handleSecretUnlockCancelled() {
     const req = untrack(secretUnlockRequest);
     const resolve = secretUnlockResolver;
     secretUnlockResolver = null;
+    pendingSecretRetry = null;
     setSecretUnlockRequest(null);
     if (req?.reason === "tool" && relay.wsOpen()) {
       relay.send({
@@ -1216,6 +1232,7 @@ export default function IndirectCodePage() {
       pendingDiscardReloadSid = sid;
     },
     ensureSecretsUnlocked,
+    onSecretsLockedReject: registerSecretRetry,
   });
 
   const daemonUpdate = createDaemonUpdate({
@@ -1428,6 +1445,7 @@ export default function IndirectCodePage() {
       return true;
     },
     ensureSecretsUnlocked,
+    onSecretsLockedReject: registerSecretRetry,
   });
 
   // Mobile = the pre-paint html.mobile flag (web/index.html script): the
@@ -1543,6 +1561,7 @@ export default function IndirectCodePage() {
     secretsConfigured: () => mirror.configDoc()?.secretsConfigured,
     secretsLocked: () => mirror.configDoc()?.secretsLocked,
     secretsCount: () => mirror.configDoc()?.secretsCount ?? 0,
+    secretsRev: () => mirror.configDoc()?.secretsRev,
     refreshConfig: () => mirror.dataLayer.storeFor(hosts.activeHostId()).syncAll(),
     toast: notice.toast,
   });

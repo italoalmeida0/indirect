@@ -199,9 +199,12 @@ type subagentSupervisor struct {
 	notify func(string)
 	hostID func() string
 
-	inbox   chan Envelope
-	control chan any
-	done    chan struct{}
+	inbox    chan Envelope
+	control  chan any
+	stopping chan struct{}
+	done     chan struct{}
+	bootDone chan struct{}
+	bgWG     sync.WaitGroup
 
 	// Actor-owned state (only accessed on run() goroutine).
 	children        map[string]*subagentRecord
@@ -223,7 +226,9 @@ func newSubagentSupervisor(dataDir string, cfg *configCell, sessions *sessionSup
 		bg:              bg,
 		inbox:           make(chan Envelope, inboxCap),
 		control:         make(chan any, controlCap),
+		stopping:        make(chan struct{}),
 		done:            make(chan struct{}),
+		bootDone:        make(chan struct{}),
 		children:        map[string]*subagentRecord{},
 		outbox:          map[string][]*subagentOutboxEntry{},
 		outboxDraining:  map[string]bool{},
@@ -257,6 +262,16 @@ func (s *subagentSupervisor) outboxPath(parentID string) string {
 		return ""
 	}
 	return filepath.Join(brain, "subagent_outbox.json")
+}
+
+func (s *subagentSupervisor) waitBoot() {
+	if s == nil || s.bootDone == nil {
+		return
+	}
+	select {
+	case <-s.bootDone:
+	case <-s.done:
+	}
 }
 
 func (s *subagentSupervisor) run(wg *sync.WaitGroup) {
@@ -302,12 +317,21 @@ func (s *subagentSupervisor) handleControl(msg any) bool {
 	case subagentPingMsg:
 		m.Reply <- infraHealth{Alive: true, QueueDepth: len(s.inbox), Jobs: len(s.children)}
 	case shutdownMsg:
+		select {
+		case <-s.stopping:
+		default:
+			close(s.stopping)
+		}
+		s.bgWG.Wait()
 		return true
 	}
 	return false
 }
 
 func (s *subagentSupervisor) boot() {
+	if s.bootDone != nil {
+		defer close(s.bootDone)
+	}
 	st := newDiskStore(s.dataDir)
 	for _, id := range st.listSessionIDs() {
 		meta, err := st.readMeta(id)
@@ -1029,15 +1053,20 @@ func (s *subagentSupervisor) kickOutboxDrainLocked(parentID string) {
 	for i, e := range list {
 		batch[i] = *e
 	}
+	s.bgWG.Add(1)
 	go func(pid string, items []subagentOutboxEntry) {
+		defer s.bgWG.Done()
 		defer func() {
 			select {
 			case s.inbox <- Envelope{Payload: subagentOutboxDrainDoneMsg{ParentID: pid}}:
+			case <-s.stopping:
 			case <-s.done:
 			}
 		}()
 		for _, item := range items {
 			select {
+			case <-s.stopping:
+				return
 			case <-s.done:
 				return
 			default:
@@ -1053,6 +1082,13 @@ func (s *subagentSupervisor) kickOutboxDrainLocked(parentID string) {
 }
 
 func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry) bool {
+	select {
+	case <-s.stopping:
+		return false
+	case <-s.done:
+		return false
+	default:
+	}
 	if s.sessions == nil || s.sessions.isDeleted(e.ParentSessionID) {
 		s.AckOutbox(e.ParentSessionID, e.ID)
 		return true
@@ -1079,6 +1115,8 @@ func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry) bool {
 	select {
 	case res.Inbox <- Envelope{SessionID: e.ParentSessionID, Payload: msg}:
 		return true
+	case <-s.stopping:
+		return false
 	case <-s.done:
 		return false
 	case <-time.After(replyTimeout):

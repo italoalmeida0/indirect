@@ -2189,3 +2189,163 @@ func TestSecretsGatewayAccountRecoveryAndLegacyV2(t *testing.T) {
 		t.Fatalf("expected upgraded envelope version 3, got %d", upgradedEnv.Version)
 	}
 }
+
+func TestSecretsDiffReviewRegressions(t *testing.T) {
+	withFastSecretsKDF(t)
+
+	// 1. Go/TS NormalizeSecretName parity for digit followed by uppercase letter.
+	for _, tc := range [][2]string{
+		{"oauth2Token", "OAUTH2_TOKEN"},
+		{"s3BucketName", "S3_BUCKET_NAME"},
+		{"v2ApiKey", "V2_API_KEY"},
+	} {
+		got, err := NormalizeSecretName(tc[0])
+		if err != nil || got != tc[1] {
+			t.Fatalf("NormalizeSecretName(%q) = %q, %v; want %q", tc[0], got, err, tc[1])
+		}
+	}
+
+	// 2. Pinned secrets survive mid-tool vault Lock(), value edit, and Reset(),
+	//    and monotonic Revision() increments even when count stays identical.
+	const rawSecret = "sk_pinned_inflight_9988776655"
+	store := newSecretsStore(t.TempDir())
+	if _, err := store.Setup("vault-pass-123"); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if _, err := store.SetSecrets([]SecretEntry{{Name: "API_TOKEN", Value: rawSecret, Ask: false}}); err != nil {
+		t.Fatalf("SetSecrets: %v", err)
+	}
+	rev1 := store.Revision()
+	if _, err := store.SetSecrets([]SecretEntry{{Name: "API_TOKEN", Value: rawSecret, Ask: true}}); err != nil {
+		t.Fatalf("SetSecrets (edit ask): %v", err)
+	}
+	rev2 := store.Revision()
+	if rev2 <= rev1 {
+		t.Fatalf("expected Revision() to advance on ask-only edit: rev1=%d rev2=%d", rev1, rev2)
+	}
+
+	w := &turnBridge{env: workerEnv{secrets: store}}
+	w.pinSubstitutedSecrets([]SecretEntry{{Name: "API_TOKEN", Value: rawSecret}})
+
+	// Lock vault while tool is in flight: pinned redaction must STILL scrub rawSecret!
+	store.Lock()
+	if got := w.redactSecretString("output=" + rawSecret); strings.Contains(got, rawSecret) || !strings.Contains(got, "$[SECRET:API_TOKEN]$") {
+		t.Fatalf("mid-tool Lock leaked pinned secret: %q", got)
+	}
+	tr := w.redactToolResult(core.ToolResult{
+		Content: []provider.Content{provider.TextBlock{Text: "token=" + rawSecret}},
+	})
+	if tb := tr.Content[0].(provider.TextBlock).Text; strings.Contains(tb, rawSecret) || !strings.Contains(tb, "$[SECRET:API_TOKEN]$") {
+		t.Fatalf("mid-tool Lock leaked pinned secret in ToolResult: %q", tb)
+	}
+	// Reset vault while tool is in flight: pinned redaction still scrubs!
+	if err := store.Reset(); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	if got := w.redactSecretString("post-reset=" + rawSecret); strings.Contains(got, rawSecret) {
+		t.Fatalf("mid-tool Reset leaked pinned secret: %q", got)
+	}
+	w.clearPinnedSecrets()
+	if w.hasPinnedSecrets() {
+		t.Fatal("clearPinnedSecrets did not clear pinned entries")
+	}
+
+	// 3. Goal Judge redacts secret values read from brain/ runner logs AND verdict fields.
+	if _, err := store.Setup("vault-pass-456"); err != nil {
+		t.Fatalf("Setup #2: %v", err)
+	}
+	if _, err := store.SetSecrets([]SecretEntry{{Name: "RUNNER_SECRET", Value: rawSecret}}); err != nil {
+		t.Fatalf("SetSecrets #2: %v", err)
+	}
+	workDir := t.TempDir()
+	brainDir := t.TempDir()
+	logPath := filepath.Join(brainDir, "job1.log")
+	if err := os.WriteFile(logPath, []byte("runner output: "+rawSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var seenByJudgeLLM string
+	client := &scriptedProvider{
+		steps: []func(req provider.Request) ([]provider.Event, error){
+			func(req provider.Request) ([]provider.Event, error) {
+				return goalToolCallEvents("j1", "read", map[string]any{"path": logPath}), nil
+			},
+			func(req provider.Request) ([]provider.Event, error) {
+				b, _ := json.Marshal(req.Messages)
+				seenByJudgeLLM = string(b)
+				return goalToolCallEvents("j2", submitGoalVerdictToolName, map[string]any{
+					"verdict":       "continue",
+					"reason":        "saw " + rawSecret,
+					"feedback":      "check " + rawSecret,
+					"missing_items": []string{"fix " + rawSecret},
+				}), nil
+			},
+		},
+	}
+	verdict, err := runGoalJudge(context.Background(), client, provider.Model{ID: "test-m", ContextWindow: 100000, MaxOutput: 4096}, "test-m", "sess_judge_sec", goalJudgeInput{
+		Goal:             &core.GoalState{ID: "g1", Phase: core.GoalPhaseActive, Objective: "Ship safely", CompletionCriteria: []string{"No leaks"}},
+		AgentSummary:     "summary with " + rawSecret,
+		CWD:              workDir,
+		BrainDir:         brainDir,
+		AccessMode:       "auto",
+		Now:              time.Now(),
+		RedactText:       store.RedactText,
+		RedactToolResult: store.RedactToolResult,
+	})
+	if err != nil {
+		t.Fatalf("runGoalJudge: %v", err)
+	}
+	if strings.Contains(seenByJudgeLLM, rawSecret) {
+		t.Fatalf("Goal Judge sent raw secret from brain log to LLM provider: %s", seenByJudgeLLM)
+	}
+	if !strings.Contains(seenByJudgeLLM, "$[SECRET:RUNNER_SECRET]$") {
+		t.Fatalf("Goal Judge did not receive redacted placeholder for brain log: %s", seenByJudgeLLM)
+	}
+	for label, val := range map[string]string{
+		"AgentSummary": verdict.AgentSummary,
+		"Reason":       verdict.Reason,
+		"Feedback":     verdict.Feedback,
+		"MissingItems": strings.Join(verdict.MissingItems, ","),
+	} {
+		if strings.Contains(val, rawSecret) {
+			t.Fatalf("Goal Judge verdict.%s leaked raw secret: %q", label, val)
+		}
+	}
+
+	// 4. get_session_file redacts secrets from brain/ runner logs over the relay.
+	h := newWSHarness(t)
+	h.server.secrets = store
+	sid := "sess_brain_redact"
+	bDir := newDiskStore(h.dir).brainDir(sid)
+	if err := os.MkdirAll(bDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brainLog := filepath.Join(bDir, "cmd.log")
+	if err := os.WriteFile(brainLog, []byte("secret_line="+rawSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := &SessionRecord{
+		ID:          sid,
+		CWD:         workDir,
+		Title:       "Brain Redact",
+		Status:      "idle",
+		Model:       "m",
+		Options:     SessionOptions{Mode: "agentic", Access: "auto"},
+		SessionKind: SessionKindMain,
+	}
+	if err := newDiskStore(h.dir).saveSessionSync(rec); err != nil {
+		t.Fatal(err)
+	}
+	h.send(map[string]any{
+		"type":      "get_session_file",
+		"requestId": "req-brain-log",
+		"sessionId": sid,
+		"path":      brainLog,
+	})
+	ev, _ := waitEventTimeout(t, h, 0, 5*time.Second, func(m map[string]any) bool {
+		return m["type"] == "session_file_data" && m["requestId"] == "req-brain-log"
+	})
+	txt, _ := ev["text"].(string)
+	if strings.Contains(txt, rawSecret) || !strings.Contains(txt, "$[SECRET:RUNNER_SECRET]$") {
+		t.Fatalf("get_session_file brain log leaked raw secret: %+v", ev)
+	}
+}

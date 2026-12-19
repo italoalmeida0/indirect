@@ -38,6 +38,7 @@ describe("CSP inline script hashes", () => {
   const workerSrc = directives.find((s) => s.startsWith("worker-src ")) || "";
   const connectSrc = directives.find((s) => s.startsWith("connect-src ")) || "";
   const imgSrc = directives.find((s) => s.startsWith("img-src ")) || "";
+  const mediaSrc = directives.find((s) => s.startsWith("media-src ")) || "";
 
   test("script-src never falls back to unsafe-inline or unsafe-eval and stays free of external CDNs", () => {
     expect(scriptSrc).not.toContain("'unsafe-inline'");
@@ -59,10 +60,12 @@ describe("CSP inline script hashes", () => {
     expect(connectSrc).not.toContain("cdn.jsdelivr.net");
   });
 
-  test("img-src allows blob: ObjectURLs for CAS transcript images", () => {
+  test("img-src and media-src allow blob: ObjectURLs for transcript images and file viewer audio/video", () => {
     expect(imgSrc).toContain("'self'");
     expect(imgSrc).toContain("data:");
     expect(imgSrc).toContain("blob:");
+    expect(mediaSrc).toContain("'self'");
+    expect(mediaSrc).toContain("blob:");
   });
 
   test("every inline script in web/index.html is allowlisted by hash", () => {

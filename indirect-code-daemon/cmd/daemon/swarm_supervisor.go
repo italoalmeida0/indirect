@@ -46,9 +46,10 @@ type swarmSupervisor struct {
 	notify func(string)
 	hostID func() string
 
-	inbox   chan Envelope
-	control chan any
-	done    chan struct{}
+	inbox    chan Envelope
+	control  chan any
+	done     chan struct{}
+	bootDone chan struct{}
 
 	actorsMu      sync.RWMutex
 	actors        map[string]*swarmActor // swarmID (= coordinatorSessionID) -> actor
@@ -73,6 +74,7 @@ func newSwarmSupervisor(dataDir string, cfg *configCell, sessions *sessionSuperv
 		inbox:         make(chan Envelope, inboxCap),
 		control:       make(chan any, controlCap),
 		done:          make(chan struct{}),
+		bootDone:      make(chan struct{}),
 		actors:        map[string]*swarmActor{},
 		purgingSwarms: map[string]bool{},
 		rollups:       map[string]*SwarmRollup{},
@@ -191,10 +193,26 @@ func (s *swarmSupervisor) shutdownActors() {
 	}
 }
 
+// waitBoot blocks until boot() has finished loading persisted swarms from disk
+// (or the supervisor shuts down). Callers starting run() should await waitBoot
+// before serving requests so boot never races with ensureSwarmForCoordinator.
+func (s *swarmSupervisor) waitBoot() {
+	if s == nil || s.bootDone == nil {
+		return
+	}
+	select {
+	case <-s.bootDone:
+	case <-s.done:
+	}
+}
+
 // boot scans <root>/swarms/*/state.json, recovers torn board.jsonl tails, marks
 // previously "working" members as "stopped" (zero surprise LLM spend on boot),
 // preserves all cursors/boards, and marks RestartNoticePending if swarm was open.
 func (s *swarmSupervisor) boot() {
+	if s.bootDone != nil {
+		defer close(s.bootDone)
+	}
 	swarmsRoot := filepath.Join(s.rootDir(), "swarms")
 	entries, err := os.ReadDir(swarmsRoot)
 	if err != nil {
@@ -207,6 +225,13 @@ func (s *swarmSupervisor) boot() {
 		swarmID := e.Name()
 		if sessionPurged(s.dataDir, swarmID) {
 			_ = os.RemoveAll(filepath.Join(swarmsRoot, swarmID))
+			continue
+		}
+		s.actorsMu.RLock()
+		_, alreadyLoaded := s.actors[swarmID]
+		purging := s.purgingSwarms[swarmID]
+		s.actorsMu.RUnlock()
+		if alreadyLoaded || purging {
 			continue
 		}
 		stPath := swarmStatePath(s.rootDir(), swarmID)
@@ -249,10 +274,14 @@ func (s *swarmSupervisor) boot() {
 		if st.Phase == swarmPhaseOpen && (hadWorking || hasLiveWorkers) {
 			st.RestartNoticePending = true
 		}
-		_ = saveSwarmDiskState(stPath, st)
 
-		act := newSwarmActor(s, s.rootDir(), st, board, plan)
 		s.actorsMu.Lock()
+		if _, exists := s.actors[swarmID]; exists || s.purgingSwarms[swarmID] {
+			s.actorsMu.Unlock()
+			continue
+		}
+		_ = saveSwarmDiskState(stPath, st)
+		act := newSwarmActor(s, s.rootDir(), st, board, plan)
 		s.actors[swarmID] = act
 		s.actorsMu.Unlock()
 		act.publishRollup()

@@ -39,6 +39,7 @@ interface RecoveryStatusResponse {
     google?: boolean;
     googleClientId?: string | null;
     sso?: boolean;
+    ssoFresh?: boolean;
     totpRequired?: boolean;
   };
 }
@@ -88,8 +89,9 @@ export function SecretVaultForgotControls(props: {
   const [showNewPw, setShowNewPw] = createSignal(false);
   const [applyingRecovery, setApplyingRecovery] = createSignal(false);
 
-  let googleBtnHost: HTMLDivElement | undefined;
+  const [googleBtnHost, setGoogleBtnHost] = createSignal<HTMLDivElement | undefined>(undefined);
   let googleRenderedForClientId = "";
+  let googleRenderedHost: HTMLDivElement | undefined;
 
   function stopCountdown() {
     if (timer !== undefined) {
@@ -112,6 +114,7 @@ export function SecretVaultForgotControls(props: {
     setShowNewPw(false);
     setApplyingRecovery(false);
     googleRenderedForClientId = "";
+    googleRenderedHost = undefined;
   }
 
   function closePanel() {
@@ -190,15 +193,23 @@ export function SecretVaultForgotControls(props: {
     }
   }
 
-  // Mount Google Sign-In button lazily when Google method is available in Step 1
+  // Mount Google Sign-In button lazily when Google method is available in Step 1.
+  // Track recLoading() AND the signal-backed host element so mounting the host
+  // div after the async status fetch settles reliably triggers GSI rendering.
   createEffect(() => {
-    const isRecoverStep1 = panel() === "recover" && !recoveryKey();
+    const hostEl = googleBtnHost();
+    const isRecoverStep1 = panel() === "recover" && !recLoading() && !recoveryKey();
     const status = recStatus();
     const clientId = status?.available && status.methods?.google ? status.methods.googleClientId : null;
-    if (!isRecoverStep1 || !clientId || !googleBtnHost) return;
-    if (googleRenderedForClientId === clientId) return;
+    if (!isRecoverStep1 || !clientId || !hostEl) {
+      googleRenderedForClientId = "";
+      googleRenderedHost = undefined;
+      return;
+    }
+    if (googleRenderedForClientId === clientId && googleRenderedHost === hostEl) return;
     googleRenderedForClientId = clientId;
-    void renderGoogleButton(googleBtnHost, clientId, (idToken) => {
+    googleRenderedHost = hostEl;
+    void renderGoogleButton(hostEl, clientId, (idToken) => {
       const needTotp = Boolean(recStatus()?.methods?.totpRequired);
       const code = totpCode().trim();
       if (needTotp && !code) {
@@ -211,6 +222,8 @@ export function SecretVaultForgotControls(props: {
         ...(code ? { totpCode: code } : {}),
       });
     }).catch(() => {
+      googleRenderedForClientId = "";
+      googleRenderedHost = undefined;
       setRecError("Could not load Google sign-in button.");
     });
   });
@@ -460,6 +473,12 @@ export function SecretVaultForgotControls(props: {
                 </div>
               </Show>
 
+              <Show when={recStatus()?.methods?.sso && recStatus()?.methods?.ssoFresh === false}>
+                <div class="rounded-lg border border-warning/30 bg-warning-subtle px-2.5 py-1.5 text-2xs text-warning leading-relaxed">
+                  Recent SSO sign-in required for vault recovery. Sign out and sign back in with SSO to verify your identity.
+                </div>
+              </Show>
+
               <Show when={recStatus()?.methods?.password || recStatus()?.methods?.sso}>
                 <Button
                   type="submit"
@@ -468,7 +487,8 @@ export function SecretVaultForgotControls(props: {
                   loading={verifying()}
                   disabled={
                     verifying() ||
-                    (Boolean(recStatus()?.methods?.password) && !acctPassword())
+                    (Boolean(recStatus()?.methods?.password) && !acctPassword()) ||
+                    (!recStatus()?.methods?.password && recStatus()?.methods?.ssoFresh === false)
                   }
                   class="w-full justify-center"
                   data-secret-recover-verify
@@ -487,7 +507,7 @@ export function SecretVaultForgotControls(props: {
                 </Show>
                 <div
                   ref={(el) => {
-                    googleBtnHost = el;
+                    setGoogleBtnHost(el);
                   }}
                   data-secret-recover-google
                   class="flex justify-center"

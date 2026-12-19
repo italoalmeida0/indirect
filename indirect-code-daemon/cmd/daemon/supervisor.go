@@ -127,6 +127,7 @@ type sessionSupervisor struct {
 	testStartWorker  func(snap workerSnapshot, env workerEnv, ctx context.Context)
 	testGoalClientFn goalProviderFn
 	testGoalClock    func() time.Time
+	bgWG             sync.WaitGroup
 }
 
 func (s *sessionSupervisor) setTestGoalClientFn(fn goalProviderFn) {
@@ -292,7 +293,11 @@ func (s *sessionSupervisor) boot() error {
 		}
 	}
 	if len(activeGoalIDs) > 0 {
-		go s.recoverActiveGoals(activeGoalIDs)
+		s.bgWG.Add(1)
+		go func() {
+			defer s.bgWG.Done()
+			s.recoverActiveGoals(activeGoalIDs)
+		}()
 	}
 	return nil
 }
@@ -962,7 +967,11 @@ func (s *sessionSupervisor) shutdownAll() {
 		}(id)
 	}
 	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
+	go func() {
+		wg.Wait()
+		s.bgWG.Wait()
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):

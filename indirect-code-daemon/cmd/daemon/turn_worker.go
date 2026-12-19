@@ -303,6 +303,7 @@ func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
 		return
 	}
 	w = &turnBridge{env: env, snap: snap, cfg: *cfg, ctx: ctx, lastFoldSig: foldSigOf(snap.compaction)}
+	defer w.clearPinnedSecrets()
 	if err := w.run(); err != nil {
 		if ctx.Err() != nil || w.vaultCancelled.Load() {
 			finished(true, "", "")
@@ -393,6 +394,8 @@ type turnBridge struct {
 	nowFunc         func() time.Time
 	fatalMu          sync.Mutex
 	fatalErr         error
+	pinnedSecretsMu  sync.RWMutex
+	pinnedSecrets    []SecretEntry
 	goalCrashLockout *goalCrashLockoutInfo
 	turnCancel       context.CancelFunc
 	vaultCancelled   atomic.Bool
@@ -1831,6 +1834,8 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 							return false, denyReason, nil
 						}
 					}
+					w.pinSubstitutedSecrets(matched)
+					w.syncSecretRedactors()
 					execArgs = subArgs
 				}
 			}
@@ -1847,12 +1852,64 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 	}
 }
 
+func (w *turnBridge) pinSubstitutedSecrets(entries []SecretEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	w.pinnedSecretsMu.Lock()
+	for _, e := range entries {
+		if e.Value == "" {
+			continue
+		}
+		dup := false
+		for _, cur := range w.pinnedSecrets {
+			if cur.Name == e.Name && cur.Value == e.Value {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			w.pinnedSecrets = append(w.pinnedSecrets, SecretEntry{Name: e.Name, Value: e.Value, Ask: e.Ask})
+		}
+	}
+	w.pinnedSecretsMu.Unlock()
+}
+
+func (w *turnBridge) snapshotPinnedSecrets() []SecretEntry {
+	w.pinnedSecretsMu.RLock()
+	if len(w.pinnedSecrets) == 0 {
+		w.pinnedSecretsMu.RUnlock()
+		return nil
+	}
+	out := make([]SecretEntry, len(w.pinnedSecrets))
+	copy(out, w.pinnedSecrets)
+	w.pinnedSecretsMu.RUnlock()
+	return out
+}
+
+func (w *turnBridge) hasPinnedSecrets() bool {
+	w.pinnedSecretsMu.RLock()
+	has := len(w.pinnedSecrets) > 0
+	w.pinnedSecretsMu.RUnlock()
+	return has
+}
+
+func (w *turnBridge) clearPinnedSecrets() {
+	if w == nil {
+		return
+	}
+	w.pinnedSecretsMu.Lock()
+	clear(w.pinnedSecrets)
+	w.pinnedSecrets = nil
+	w.pinnedSecretsMu.Unlock()
+}
+
 func (w *turnBridge) syncSecretRedactors() {
 	var rt func(string) string
 	var rr func(core.ToolResult) core.ToolResult
-	if w.env.secrets != nil && w.env.secrets.Count() > 0 {
-		rt = w.env.secrets.RedactText
-		rr = w.env.secrets.RedactToolResult
+	if (w.env.secrets != nil && w.env.secrets.Count() > 0) || w.hasPinnedSecrets() {
+		rt = w.redactSecretString
+		rr = w.redactToolResult
 	}
 	if w.agent != nil {
 		w.agent.SetRedactors(rt, rr)
@@ -1860,17 +1917,22 @@ func (w *turnBridge) syncSecretRedactors() {
 }
 
 func (w *turnBridge) redactSecretString(s string) string {
-	if s == "" || w.env.secrets == nil {
+	if s == "" {
 		return s
 	}
-	return w.env.secrets.RedactText(s)
+	pinned := w.snapshotPinnedSecrets()
+	if w.env.secrets == nil && len(pinned) == 0 {
+		return s
+	}
+	return w.env.secrets.RedactTextWithPinned(s, pinned)
 }
 
 func (w *turnBridge) redactToolResult(res core.ToolResult) core.ToolResult {
-	if w.env.secrets == nil {
+	pinned := w.snapshotPinnedSecrets()
+	if w.env.secrets == nil && len(pinned) == 0 {
 		return res
 	}
-	return w.env.secrets.RedactToolResult(res)
+	return w.env.secrets.RedactToolResultWithPinned(res, pinned)
 }
 
 func (w *turnBridge) cancelTurnForVaultLocked() {

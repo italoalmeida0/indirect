@@ -524,9 +524,9 @@ export function PreviewModal() {
                         class="flex items-center justify-between gap-2 border-b border-warning/25 bg-warning-subtle/60 px-4 py-1.5 text-2xs text-warning shrink-0"
                       >
                         <span>
-                          Showing first {formatFileSize(f().size)}
-                          {f().totalBytes ? ` of ${formatFileSize(f().totalBytes)}` : ""} — Download
-                          for full file
+                          Preview truncated to first {formatFileSize(f().size)}
+                          {f().totalBytes ? ` of ${formatFileSize(f().totalBytes)}` : ""} (viewer
+                          limit) — open locally on the host to inspect the full file
                         </span>
                       </div>
                     </Show>

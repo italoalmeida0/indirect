@@ -2074,6 +2074,7 @@ func (s *wsServer) onPull(id json.RawMessage, collection string) {
 			"secretsConfigured":        secConfigured,
 			"secretsLocked":            secLocked,
 			"secretsCount":             secCount,
+			"secretsRev":               s.secretsStore().Revision(),
 			"secretsRecoveryAvailable": s.secretsStore().RecoveryAvailable(),
 		}}, "")
 	case "plugins":

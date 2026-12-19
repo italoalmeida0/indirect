@@ -421,8 +421,11 @@ func buildPTCWrapperScript(userCode, nonce string) (string, error) {
       }
     } catch (_) {}
     const dropGlobals = [
-      "__qjs_builtins", "__qjs_require", "require", "process", "$",
+      "__qjs_builtins", "__qjs_require", "__qjs_cjs_main_args",
+      "require", "module", "exports", "__filename", "__dirname",
+      "process", "$",
       "fetch", "WebSocket", "Headers", "Request", "Response", "FormData",
+      "BroadcastChannel", "MessageChannel", "MessagePort",
       "setTimeout", "setInterval", "setImmediate",
       "clearTimeout", "clearInterval", "clearImmediate",
       "queueMicrotask", "scheduler", "performance", "PerformanceObserver",

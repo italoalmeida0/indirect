@@ -257,6 +257,8 @@ export interface RcConfig {
   secretsLocked?: boolean;
   /** Count of configured host secrets (count only; never names or values). */
   secretsCount?: number;
+  /** Monotonic vault state/content revision for cross-tab cache invalidation. */
+  secretsRev?: number;
   name?: string;
 }
 

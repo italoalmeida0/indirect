@@ -206,11 +206,15 @@ func (r *root) bootActors() {
 	go r.watchdogLoop()
 
 	for _, child := range []interface{ run(*sync.WaitGroup) }{
-		r.projects, r.ws, r.bgSup, r.subagents, r.swarms, r.mcpSup, r.plugins, r.sessionSup,
+		r.projects, r.ws, r.bgSup, r.subagents, r.swarms, r.mcpSup, r.plugins,
 	} {
 		r.wg.Add(1)
 		go child.run(&r.wg)
 	}
+	r.subagents.waitBoot()
+	r.swarms.waitBoot()
+	r.wg.Add(1)
+	go r.sessionSup.run(&r.wg)
 
 	r.maint = startMaintenanceWorker(r.rootDir(), r.dataDir, r.sessionSup, r.sessionSup.searchRef(), r.pdfIngest)
 }

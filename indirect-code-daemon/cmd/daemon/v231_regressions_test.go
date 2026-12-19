@@ -25,6 +25,9 @@ func TestSubagentUntruncatedTenThousandLineResultAndTranscript(t *testing.T) {
 	cfg.store(dcfg)
 	bg := newBGSupervisor(dataDir)
 	ss := newSessionSupervisor(dataDir, &cfg, nil, bg)
+	ss.testStartWorker = func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	}
 	subSup := newSubagentSupervisor(dataDir, &cfg, ss, bg)
 	ss.subagents = subSup
 
@@ -33,8 +36,10 @@ func TestSubagentUntruncatedTenThousandLineResultAndTranscript(t *testing.T) {
 	go ss.run(&wg)
 	go bg.run(&wg)
 	go subSup.run(&wg)
+	subSup.waitBoot()
 	t.Cleanup(func() {
 		subSup.control <- shutdownMsg{}
+		<-subSup.done
 		bg.control <- shutdownMsg{}
 		ss.control <- shutdownMsg{}
 		wg.Wait()
@@ -237,6 +242,9 @@ func TestSubagentMessageUserParentDeliveryAndDedup(t *testing.T) {
 	cfg.store(dcfg)
 	bg := newBGSupervisor(dataDir)
 	ss := newSessionSupervisor(dataDir, &cfg, nil, bg)
+	ss.testStartWorker = func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	}
 	subSup := newSubagentSupervisor(dataDir, &cfg, ss, bg)
 	ss.subagents = subSup
 
@@ -245,8 +253,10 @@ func TestSubagentMessageUserParentDeliveryAndDedup(t *testing.T) {
 	go ss.run(&wg)
 	go bg.run(&wg)
 	go subSup.run(&wg)
+	subSup.waitBoot()
 	t.Cleanup(func() {
 		subSup.control <- shutdownMsg{}
+		<-subSup.done
 		bg.control <- shutdownMsg{}
 		ss.control <- shutdownMsg{}
 		wg.Wait()
@@ -381,6 +391,7 @@ func TestSwarmUntruncatedPinnedPrefixAndWorkerTranscript(t *testing.T) {
 	go ss.run(&wg)
 	go bg.run(&wg)
 	go swSup.run(&wg)
+	swSup.waitBoot()
 	t.Cleanup(func() {
 		swSup.control <- shutdownMsg{}
 		bg.control <- shutdownMsg{}

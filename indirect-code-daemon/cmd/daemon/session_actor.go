@@ -1173,6 +1173,9 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 			turnMeta["swarm_id"] = m.SwarmID
 		}
 	}
+	if a.goalJudgeInFlight {
+		a.cancelGoalOp()
+	}
 	applyTurnOptionsAndAccess(a.rec, &a.jailed, m.YOLO, m.Options)
 	if err := a.startTurnWithMetaOpts(promptText, m.AttachmentIDs, m.Model, turnMeta, false); err != nil {
 		a.rec.SeenSeq, a.rec.AttentionKind = prevSeen, prevKind
@@ -2307,6 +2310,9 @@ func (a *sessionActor) applyDiscardAndResend(m discardAndResendMsg) {
 	}
 	previous := cloneRecord(a.rec)
 	prevJailed := a.jailed
+	if a.goalJudgeInFlight {
+		a.cancelGoalOp()
+	}
 	applyTurnOptionsAndAccess(a.rec, &a.jailed, m.YOLO, m.Options)
 	a.markUserSeen()
 	globalCut := a.rec.HotBaseMsgIdx + idx
@@ -2412,6 +2418,9 @@ func (a *sessionActor) onTruncateAndRun(m truncateAndRunMsg) {
 	}
 	previous := cloneRecord(a.rec)
 	prevJailed := a.jailed
+	if a.goalJudgeInFlight {
+		a.cancelGoalOp()
+	}
 	applyTurnOptionsAndAccess(a.rec, &a.jailed, m.YOLO, m.Options)
 	a.markUserSeen()
 	localKeep := keep - a.rec.HotBaseMsgIdx

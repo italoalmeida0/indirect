@@ -721,6 +721,9 @@ func (s *wsServer) onGetSessionFileWithContext(ctx context.Context, requestID, s
 		if truncated {
 			raw = trimIncompleteUTF8Tail(raw)
 		}
+		if cls.IsText && resolved.RootKind == "brain" && s.secretsStore().Count() > 0 {
+			raw = []byte(s.secretsStore().RedactText(string(raw)))
+		}
 		sum := sha256.Sum256(raw)
 		shaHex := hex.EncodeToString(sum[:])
 
@@ -773,6 +776,22 @@ func (s *wsServer) onGetSessionFileWithContext(ctx context.Context, requestID, s
 	}
 
 	// Chunked streaming path (> 1.5 MiB).
+	var chunkSrc io.Reader = f
+	if cls.IsText && resolved.RootKind == "brain" && s.secretsStore().Count() > 0 {
+		// Redact bounded brain/ logs before chunking so no secret split across
+		// a 256 KiB chunk boundary can bypass redaction over the relay.
+		raw, rerr := io.ReadAll(io.LimitReader(f, streamBytes))
+		if rerr != nil {
+			sendErr(fmt.Sprintf("read file: %v", rerr), false)
+			return
+		}
+		if truncated {
+			raw = trimIncompleteUTF8Tail(raw)
+		}
+		raw = []byte(s.secretsStore().RedactText(string(raw)))
+		streamBytes = int64(len(raw))
+		chunkSrc = bytes.NewReader(raw)
+	}
 	chunkSize := int64(sessionFileChunkSize)
 	totalChunks := int((streamBytes + chunkSize - 1) / chunkSize)
 	if totalChunks < 1 {
@@ -860,7 +879,7 @@ func (s *wsServer) onGetSessionFileWithContext(ctx context.Context, requestID, s
 		if remaining < chunkSize {
 			want = int(remaining)
 		}
-		n, rerr := io.ReadFull(f, buf[:want])
+		n, rerr := io.ReadFull(chunkSrc, buf[:want])
 		if rerr != nil && rerr != io.EOF && rerr != io.ErrUnexpectedEOF {
 			emitTerminalChunk(chunkIdx, false, fmt.Sprintf("read chunk: %v", rerr), "")
 			return

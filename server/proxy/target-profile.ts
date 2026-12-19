@@ -487,11 +487,17 @@ export function normalizeForTarget(
       out = "thinking" in rest ? rest : { ...rest, thinking: { type: "disabled" } };
     } else if (isAnthropicAdaptiveTarget(upstreamModel ?? "")) {
       // Adaptive Anthropic models (Claude 4.6+) control reasoning depth via
-      // output_config.effort and deprecate/reject manual budget_tokens: keep
-      // output_config and strip any dual-encoded budget_tokens.
-      if (hasBudget) {
+      // thinking: { type: "adaptive" } + output_config.effort and deprecate/reject
+      // manual budget_tokens or type: "enabled" without budget_tokens.
+      if (thinking.type === "enabled" || hasBudget) {
         const { budget_tokens: _dropBudget, ...cleanThinking } = thinking;
-        out = { ...out, thinking: cleanThinking };
+        out = {
+          ...out,
+          thinking: {
+            ...cleanThinking,
+            ...(thinking.type === "enabled" ? { type: "adaptive" } : {}),
+          },
+        };
       }
     } else if (thinking.type === "enabled" && hasBudget) {
       // Dual-encoded clients (manual budget + adaptive tier): a non-adaptive

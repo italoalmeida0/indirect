@@ -483,7 +483,7 @@ describe("proxy Anthropic→OpenAI translation (in-process)", () => {
     const { decodeToIR, encodeIR } = await import("../server/proxy/gateway-ir");
     const { normalizeAttemptBody } = await import("../server/proxy/target-profile");
 
-    // Adaptive Claude 4.6 strips conflicting dual-encoded budget_tokens while keeping output_config.effort
+    // Adaptive Claude 4.6 normalizes dual-encoded enabled+budget_tokens to adaptive while keeping output_config.effort
     const adaptiveNorm = normalizeAttemptBody(
       {
         model: "claude-opus-4-6",
@@ -493,20 +493,33 @@ describe("proxy Anthropic→OpenAI translation (in-process)", () => {
       },
       { via: "anthropic", upstreamModel: "claude-opus-4-6" },
     ) as any;
-    expect(adaptiveNorm.thinking).toEqual({ type: "enabled" });
+    expect(adaptiveNorm.thinking).toEqual({ type: "adaptive" });
     expect(adaptiveNorm.output_config).toEqual({ effort: "high" });
+
+    // Adaptive Claude 4.7 also converts budget-less type:"enabled" to type:"adaptive"
+    const adaptive47 = normalizeAttemptBody(
+      {
+        model: "claude-opus-4-7",
+        thinking: { type: "enabled" },
+        output_config: { effort: "high" },
+        messages: [],
+      },
+      { via: "anthropic", upstreamModel: "claude-opus-4-7" },
+    ) as any;
+    expect(adaptive47.thinking).toEqual({ type: "adaptive" });
+    expect(adaptive47.output_config).toEqual({ effort: "high" });
 
     // Clean adaptive form without budget_tokens survives unchanged on any Anthropic target
     const cleanAdaptive = normalizeAttemptBody(
       {
         model: "custom-model",
-        thinking: { type: "enabled" },
+        thinking: { type: "adaptive" },
         output_config: { effort: "high" },
         messages: [],
       },
       { via: "anthropic", upstreamModel: "custom-model" },
     ) as any;
-    expect(cleanAdaptive.thinking).toEqual({ type: "enabled" });
+    expect(cleanAdaptive.thinking).toEqual({ type: "adaptive" });
     expect(cleanAdaptive.output_config).toEqual({ effort: "high" });
 
     // Chat -> Anthropic targeting Claude 4.6 emits clean adaptive effort without budget_tokens
@@ -517,7 +530,7 @@ describe("proxy Anthropic→OpenAI translation (in-process)", () => {
       messages: [{ role: "user", content: "solve" }],
     });
     const anth46 = encodeIR("anthropic", ir, "claude-sonnet-4-6") as any;
-    expect(anth46.thinking).toEqual({ type: "enabled" });
+    expect(anth46.thinking).toEqual({ type: "adaptive" });
     expect(anth46.output_config).toEqual({ effort: "high" });
 
     // is_error tool_result strips images on Anthropic egress

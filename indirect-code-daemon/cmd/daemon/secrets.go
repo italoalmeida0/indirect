@@ -207,6 +207,7 @@ type secretsSnapshot struct {
 	configured        bool
 	locked            bool
 	recoveryAvailable bool
+	rev               uint64
 	entries           []SecretEntry
 	byName            map[string]SecretEntry
 	redactOrdered     []SecretEntry // non-empty values sorted longest-first
@@ -245,6 +246,7 @@ type secretsStore struct {
 	recoveryAvailable bool
 	recoveryClient    secretsRecoveryClient
 	entries           []SecretEntry
+	rev               uint64
 	snap              atomic.Pointer[secretsSnapshot]
 
 	waitersMu sync.Mutex
@@ -301,10 +303,12 @@ func (s *secretsStore) ensureRecoveryClient(rc secretsRecoveryClient) {
 }
 
 func (s *secretsStore) publishLocked() {
+	s.rev++
 	snap := &secretsSnapshot{
 		configured:        s.configured,
 		locked:            s.locked,
 		recoveryAvailable: s.configured && s.recoveryAvailable,
+		rev:               s.rev,
 	}
 	if s.configured && !s.locked && len(s.entries) > 0 {
 		entries := make([]SecretEntry, len(s.entries))
@@ -352,6 +356,17 @@ func (s *secretsStore) Status() (configured bool, locked bool, count int) {
 func (s *secretsStore) RecoveryAvailable() bool {
 	snap := s.snapshot()
 	return snap != nil && snap.configured && snap.recoveryAvailable
+}
+
+// Revision returns a monotonic revision incremented on every vault state/content
+// change (setup, unlock, lock, edit, reset, recovery) so other browser tabs
+// reconcile even when secret count stays unchanged.
+func (s *secretsStore) Revision() uint64 {
+	snap := s.snapshot()
+	if snap == nil {
+		return 0
+	}
+	return snap.rev
 }
 
 // Count returns the number of active unlocked secrets (0 when locked or unconfigured).
@@ -467,9 +482,10 @@ func NormalizeSecretName(raw string) (string, error) {
 		if isUpper && i > 0 {
 			prev := s[i-1]
 			prevLower := prev >= 'a' && prev <= 'z'
+			prevDigit := prev >= '0' && prev <= '9'
 			prevUpper := prev >= 'A' && prev <= 'Z'
 			nextLower := i+1 < len(s) && s[i+1] >= 'a' && s[i+1] <= 'z'
-			if prevLower || (prevUpper && nextLower) {
+			if prevLower || prevDigit || (prevUpper && nextLower) {
 				writeUnderscore()
 			}
 		}
@@ -903,6 +919,48 @@ func (s *secretsStore) applyUnlockedStateLocked(st *decodedVaultState) {
 	s.publishLocked()
 }
 
+// provisionAndCommitRecoverySlot pushes a fresh Slot 2 recovery key to the
+// gateway WITHOUT holding s.mu, then atomically re-persists secrets.json with
+// the new Slot 2 if the vault is still unlocked on the same DEK.
+func (s *secretsStore) provisionAndCommitRecoverySlot(dekCopy []byte) {
+	defer clear(dekCopy)
+	s.mu.Lock()
+	rc := s.recoveryClient
+	s.mu.Unlock()
+	if rc == nil || len(dekCopy) != secretsKeyBytes {
+		return
+	}
+	rotID, rotNonce, rotCT, ok := provisionRecoverySlot(context.Background(), rc, dekCopy)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.configured || s.locked || s.version != secretsVaultVersion || !bytes.Equal(s.key, dekCopy) {
+		clear(rotNonce)
+		clear(rotCT)
+		return
+	}
+	encoded, err := marshalV3Envelope(s.key, s.salt, s.iterations, s.pwWrapNonce, s.pwWrapCT, rotID, rotNonce, rotCT, s.entries)
+	if err != nil {
+		clear(rotNonce)
+		clear(rotCT)
+		return
+	}
+	if err := writeSecretsFileAtomic(s.path, encoded); err != nil {
+		clear(rotNonce)
+		clear(rotCT)
+		return
+	}
+	clear(s.recoveryWrapNonce)
+	clear(s.recoveryWrapCT)
+	s.recoveryKeyID = rotID
+	s.recoveryWrapNonce = rotNonce
+	s.recoveryWrapCT = rotCT
+	s.recoveryAvailable = true
+	s.publishLocked()
+}
+
 // Setup initializes a new encrypted empty v3 vault with a random 32-byte DEK,
 // wraps DEK under password (Slot 1) and best-effort gateway recovery key
 // (Slot 2), and leaves the vault unlocked in RAM. Fails if a vault already
@@ -915,7 +973,12 @@ func (s *secretsStore) Setup(password string) ([]SecretEntry, error) {
 		return nil, fmt.Errorf("Vault password must be at least %d characters", minVaultPasswordLen)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	muHeld := true
+	defer func() {
+		if muHeld {
+			s.mu.Unlock()
+		}
+	}()
 
 	if s.configured {
 		return nil, errors.New("Secrets vault is already configured")
@@ -952,15 +1015,12 @@ func (s *secretsStore) Setup(password string) ([]SecretEntry, error) {
 		return nil, err
 	}
 
-	recID, recNonce, recCT, hasRec := provisionRecoverySlot(context.Background(), s.recoveryClient, dek)
-	encoded, err := marshalV3Envelope(dek, salt, iters, pwNonce, pwCT, recID, recNonce, recCT, []SecretEntry{})
+	encoded, err := marshalV3Envelope(dek, salt, iters, pwNonce, pwCT, "", nil, nil, []SecretEntry{})
 	if err != nil {
 		clear(dek)
 		clear(salt)
 		clear(pwNonce)
 		clear(pwCT)
-		clear(recNonce)
-		clear(recCT)
 		return nil, err
 	}
 	if err := writeSecretsFileAtomic(s.path, encoded); err != nil {
@@ -968,10 +1028,9 @@ func (s *secretsStore) Setup(password string) ([]SecretEntry, error) {
 		clear(salt)
 		clear(pwNonce)
 		clear(pwCT)
-		clear(recNonce)
-		clear(recCT)
 		return nil, err
 	}
+	dekCopy := append([]byte(nil), dek...)
 	s.applyUnlockedStateLocked(&decodedVaultState{
 		version:           secretsVaultVersion,
 		entries:           []SecretEntry{},
@@ -980,11 +1039,12 @@ func (s *secretsStore) Setup(password string) ([]SecretEntry, error) {
 		iterations:        iters,
 		pwWrapNonce:       pwNonce,
 		pwWrapCT:          pwCT,
-		recoveryKeyID:     recID,
-		recoveryWrapNonce: recNonce,
-		recoveryWrapCT:    recCT,
-		recoveryAvailable: hasRec,
+		recoveryAvailable: false,
 	})
+	muHeld = false
+	s.mu.Unlock()
+
+	s.provisionAndCommitRecoverySlot(dekCopy)
 	return []SecretEntry{}, nil
 }
 
@@ -1275,7 +1335,12 @@ func (s *secretsStore) ChangePassword(currentPassword, newPassword string) ([]Se
 		return nil, fmt.Errorf("New vault password must be at least %d characters", minVaultPasswordLen)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	muHeld := true
+	defer func() {
+		if muHeld {
+			s.mu.Unlock()
+		}
+	}()
 
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
@@ -1299,6 +1364,7 @@ func (s *secretsStore) ChangePassword(currentPassword, newPassword string) ([]Se
 	recNonce := decoded.recoveryWrapNonce
 	recCT := decoded.recoveryWrapCT
 	hasRec := decoded.recoveryAvailable
+	upgradedFromLegacy := false
 	if decoded.version == secretsVaultVersion {
 		dek = decoded.key
 		decoded.key = nil
@@ -1307,13 +1373,18 @@ func (s *secretsStore) ChangePassword(currentPassword, newPassword string) ([]Se
 		clear(decoded.pwWrapNonce)
 		clear(decoded.pwWrapCT)
 	} else {
-		// Upgrade legacy v2 vault to v3 with a fresh random DEK + best-effort Slot 2.
+		// Upgrade legacy v2 vault to v3 with a fresh random DEK + best-effort Slot 2
+		// provisioned outside s.mu after committing Slot 1.
 		decoded.clearSensitive()
 		dek = make([]byte, secretsKeyBytes)
 		if _, err := rand.Read(dek); err != nil {
 			return nil, err
 		}
-		recID, recNonce, recCT, hasRec = provisionRecoverySlot(context.Background(), s.recoveryClient, dek)
+		recID = ""
+		recNonce = nil
+		recCT = nil
+		hasRec = false
+		upgradedFromLegacy = true
 	}
 
 	newSalt := make([]byte, secretsSaltBytes)
@@ -1360,6 +1431,10 @@ func (s *secretsStore) ChangePassword(currentPassword, newPassword string) ([]Se
 		clear(recCT)
 		return nil, err
 	}
+	var dekCopy []byte
+	if upgradedFromLegacy {
+		dekCopy = append([]byte(nil), dek...)
+	}
 	s.applyUnlockedStateLocked(&decodedVaultState{
 		version:           secretsVaultVersion,
 		entries:           decoded.entries,
@@ -1375,6 +1450,12 @@ func (s *secretsStore) ChangePassword(currentPassword, newPassword string) ([]Se
 	})
 	out := make([]SecretEntry, len(decoded.entries))
 	copy(out, decoded.entries)
+	muHeld = false
+	s.mu.Unlock()
+
+	if upgradedFromLegacy {
+		s.provisionAndCommitRecoverySlot(dekCopy)
+	}
 	return out, nil
 }
 
@@ -1398,7 +1479,12 @@ func (s *secretsStore) Recover(recoveryKeyB64, newPassword string) ([]SecretEntr
 	defer clear(recKey)
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	muHeld := true
+	defer func() {
+		if muHeld {
+			s.mu.Unlock()
+		}
+	}()
 
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
@@ -1469,18 +1555,11 @@ func (s *secretsStore) Recover(recoveryKeyB64, newPassword string) ([]SecretEntr
 		return nil, err
 	}
 
-	// Rotate Slot 2 to a brand-new recovery key on the gateway. If gateway push
-	// fails during recovery, keep the existing Slot 2 intact so recovery is never lost.
-	nextRecID := strings.TrimSpace(env.RecoveryKeyID)
-	nextRecNonce := oldRecNonce
-	nextRecCT := oldRecCT
-	if rotID, rotNonce, rotCT, ok := provisionRecoverySlot(context.Background(), s.recoveryClient, dek); ok {
-		nextRecID = rotID
-		nextRecNonce = rotNonce
-		nextRecCT = rotCT
-	}
-
-	encoded, err := marshalV3Envelope(dek, newSalt, iters, newPWNonce, newPWCT, nextRecID, nextRecNonce, nextRecCT, entries)
+	// Commit the password-rewrapped v3 vault FIRST while preserving existing
+	// Slot 2 so a disk failure or crash can never strand recovery behind a
+	// rotated gateway key; rotate Slot 2 outside s.mu immediately afterward.
+	oldRecID := strings.TrimSpace(env.RecoveryKeyID)
+	encoded, err := marshalV3Envelope(dek, newSalt, iters, newPWNonce, newPWCT, oldRecID, oldRecNonce, oldRecCT, entries)
 	if err != nil {
 		clear(dek)
 		clear(newSalt)
@@ -1495,6 +1574,7 @@ func (s *secretsStore) Recover(recoveryKeyB64, newPassword string) ([]SecretEntr
 		clear(newPWCT)
 		return nil, err
 	}
+	dekCopy := append([]byte(nil), dek...)
 	s.applyUnlockedStateLocked(&decodedVaultState{
 		version:           secretsVaultVersion,
 		entries:           entries,
@@ -1503,13 +1583,17 @@ func (s *secretsStore) Recover(recoveryKeyB64, newPassword string) ([]SecretEntr
 		iterations:        iters,
 		pwWrapNonce:       newPWNonce,
 		pwWrapCT:          newPWCT,
-		recoveryKeyID:     nextRecID,
-		recoveryWrapNonce: nextRecNonce,
-		recoveryWrapCT:    nextRecCT,
-		recoveryAvailable: nextRecID != "",
+		recoveryKeyID:     oldRecID,
+		recoveryWrapNonce: oldRecNonce,
+		recoveryWrapCT:    oldRecCT,
+		recoveryAvailable: oldRecID != "",
 	})
 	out := make([]SecretEntry, len(entries))
 	copy(out, entries)
+	muHeld = false
+	s.mu.Unlock()
+
+	s.provisionAndCommitRecoverySlot(dekCopy)
 	return out, nil
 }
 
@@ -1979,9 +2063,52 @@ func redactAnyWithSnap(v any, snap *secretsSnapshot) (any, bool) {
 	}
 }
 
+func mergeSecretsSnapshot(live *secretsSnapshot, pinned []SecretEntry) *secretsSnapshot {
+	if len(pinned) == 0 {
+		return live
+	}
+	var base []SecretEntry
+	if live != nil {
+		base = live.redactOrdered
+	}
+	seenVal := make(map[string]bool, len(base)+len(pinned))
+	merged := make([]SecretEntry, 0, len(base)+len(pinned))
+	for _, e := range base {
+		if e.Value == "" || seenVal[e.Value] {
+			continue
+		}
+		seenVal[e.Value] = true
+		merged = append(merged, e)
+	}
+	for _, e := range pinned {
+		if e.Value == "" || seenVal[e.Value] {
+			continue
+		}
+		seenVal[e.Value] = true
+		merged = append(merged, e)
+	}
+	if len(merged) == 0 {
+		return live
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		if len(merged[i].Value) != len(merged[j].Value) {
+			return len(merged[i].Value) > len(merged[j].Value)
+		}
+		return merged[i].Name < merged[j].Name
+	})
+	return &secretsSnapshot{redactOrdered: merged}
+}
+
 // RedactText redacts any active unlocked secret value in s back to $[SECRET:NAME]$.
 func (s *secretsStore) RedactText(text string) string {
 	return redactTextWithSnap(text, s.snapshot())
+}
+
+// RedactTextWithPinned redacts using both live unlocked secrets and pinned
+// in-flight secrets captured at tool approval time so mid-tool lock/reset/edits
+// can never leak already-substituted credentials.
+func (s *secretsStore) RedactTextWithPinned(text string, pinned []SecretEntry) string {
+	return redactTextWithSnap(text, mergeSecretsSnapshot(s.snapshot(), pinned))
 }
 
 const secretRedactionOutputNote = "\n\n[Note: Secret value(s) in this tool output were automatically redacted to `$[SECRET:NAME]$` placeholders by the runtime so raw credentials never leave the user's machine. Pass `$[SECRET:NAME]$` verbatim in tool arguments — the runtime substitutes the real value locally at execution time.]"
@@ -1992,7 +2119,16 @@ const secretRedactionOutputNote = "\n\n[Note: Secret value(s) in this tool outpu
 // concise one-line note explaining the automatic runtime redaction (zero note
 // when nothing was redacted). Zero-overhead no-op when no unlocked secrets exist.
 func (s *secretsStore) RedactToolResult(res core.ToolResult) core.ToolResult {
-	snap := s.snapshot()
+	return redactToolResultWithSnap(res, s.snapshot())
+}
+
+// RedactToolResultWithPinned redacts res against both live unlocked secrets
+// and pinned in-flight substituted secrets.
+func (s *secretsStore) RedactToolResultWithPinned(res core.ToolResult, pinned []SecretEntry) core.ToolResult {
+	return redactToolResultWithSnap(res, mergeSecretsSnapshot(s.snapshot(), pinned))
+}
+
+func redactToolResultWithSnap(res core.ToolResult, snap *secretsSnapshot) core.ToolResult {
 	if snap == nil || len(snap.redactOrdered) == 0 {
 		return res
 	}

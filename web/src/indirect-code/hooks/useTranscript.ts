@@ -173,6 +173,7 @@ export function createTranscript(opts: {
   onDiscardResendOrRegenerate?: (sessionId: string) => void;
   onForkKind?: (kind: "resend" | "regenerate" | "fork") => void;
   ensureSecretsUnlocked?: (text: string) => Promise<boolean>;
+  onSecretsLockedReject?: (hostId: string, sessionId: string, retry: () => void) => void;
 }) {
   const [editingAttachments, setEditingAttachments] = createSignal<StoredAttachment[]>([]);
   const editAttachments = createAttachmentDraft({ ...opts, additionalCount: () => editingAttachments().length });
@@ -1478,9 +1479,7 @@ export function createTranscript(opts: {
       forkHostId = host;
       forkSessionId = sid;
       forkEditPending = false;
-      setForking(true);
-      opts.onForkKind?.("regenerate");
-      opts.send({
+      const cmd: DaemonCommand = {
         type: "fork_and_resend",
         sessionId: sid,
         requestId: forkRequestId,
@@ -1490,7 +1489,11 @@ export function createTranscript(opts: {
         yolo: turnWire.yolo,
         ...(turnWire.options ? { options: turnWire.options } : {}),
         attachmentIds: userMsg?.attachments?.map((a) => a.id),
-      });
+      };
+      forkLastCmd = cmd;
+      setForking(true);
+      opts.onForkKind?.("regenerate");
+      opts.send(cmd);
       return;
     }
     // ATOMIC discard&resend (empty text = regenerate: the daemon reuses
@@ -1500,8 +1503,7 @@ export function createTranscript(opts: {
     resendSessionId = sid;
     resendEditSource = null;
     resendEditFingerprint = "";
-    opts.onForkKind?.("regenerate");
-    opts.send({
+    const resendCmd: DaemonCommand = {
       type: "discard_and_resend",
       sessionId: sid,
       requestId: resendRequestId,
@@ -1511,7 +1513,10 @@ export function createTranscript(opts: {
       yolo: turnWire.yolo,
       ...(turnWire.options ? { options: turnWire.options } : {}),
       attachmentIds: userMsg?.attachments?.map((a) => a.id),
-    });
+    };
+    resendLastCmd = resendCmd;
+    opts.onForkKind?.("regenerate");
+    opts.send(resendCmd);
     setSessionStatus("running");
   }
 
@@ -1523,6 +1528,12 @@ export function createTranscript(opts: {
     if (!resendRequestId || msg.requestId !== resendRequestId || msg.sessionId !== resendSessionId ||
       opts.getSessionId() !== resendSessionId || (msg.hostId !== undefined && msg.hostId !== resendHostId) ||
       opts.getHostId() !== resendHostId) return;
+    const savedCmd = resendLastCmd;
+    const savedHost = resendHostId;
+    const savedSid = resendSessionId;
+    const savedEditSource = resendEditSource;
+    const savedEditFp = resendEditFingerprint;
+    resendLastCmd = null;
     if (msg.ok) {
       if (resendEditSource && editSource === resendEditSource && editingMsgIdx() === resendEditSource.idx &&
         editFingerprint() === resendEditFingerprint) cancelEditMsg();
@@ -1539,7 +1550,21 @@ export function createTranscript(opts: {
     resendHostId = "";
     resendSessionId = "";
     setSessionStatus("idle");
-    if (msg.code !== "secrets_locked") {
+    if (msg.code === "secrets_locked" && savedCmd) {
+      opts.onSecretsLockedReject?.(savedHost, savedSid, () => {
+        if (opts.getHostId() !== savedHost || opts.getSessionId() !== savedSid || !opts.isOpen() || sessionStatus() === "running") return;
+        const retryId = crypto.randomUUID();
+        resendRequestId = retryId;
+        resendHostId = savedHost;
+        resendSessionId = savedSid;
+        resendEditSource = savedEditSource;
+        resendEditFingerprint = savedEditFp;
+        const retryCmd = { ...savedCmd, requestId: retryId } as DaemonCommand;
+        resendLastCmd = retryCmd;
+        opts.send(retryCmd);
+        if (savedCmd.type === "discard_and_resend") setSessionStatus("running");
+      });
+    } else if (msg.code !== "secrets_locked") {
       opts.toast(msg.error || "Could not resend the message", "err");
     }
   }
@@ -1548,6 +1573,8 @@ export function createTranscript(opts: {
   let resendSessionId = "";
   let resendEditSource: typeof editSource = null;
   let resendEditFingerprint = "";
+  let resendLastCmd: DaemonCommand | null = null;
+  let forkLastCmd: DaemonCommand | null = null;
   let editSource: { host: string; sid: string; idx: number; source: string } | null = null;
   function editDraftPrefix() {
     return `llmgw-edit:${opts.getHostId()}:${opts.getSessionId()}:`;
@@ -1782,9 +1809,7 @@ export function createTranscript(opts: {
         forkEditPending = true;
         forkEditSource = source;
         forkEditFingerprint = editFingerprint();
-        setForking(true);
-        opts.onForkKind?.("resend");
-        opts.send({
+        const forkCmd: DaemonCommand = {
           type: "fork_session",
           sessionId: sid,
           index: targetRawIdx,
@@ -1794,7 +1819,11 @@ export function createTranscript(opts: {
           yolo: turnWire.yolo,
           ...(turnWire.options ? { options: turnWire.options } : {}),
           attachmentIds,
-        });
+        };
+        forkLastCmd = forkCmd;
+        setForking(true);
+        opts.onForkKind?.("resend");
+        opts.send(forkCmd);
         return;
       }
       // ATOMIC discard&resend: the daemon cuts + inserts + starts in one
@@ -1806,7 +1835,7 @@ export function createTranscript(opts: {
       resendSessionId = sid;
       resendEditSource = source;
       resendEditFingerprint = editFingerprint();
-      opts.send({
+      const resendCmd: DaemonCommand = {
         type: "discard_and_resend",
         sessionId: sid,
         requestId: resendRequestId,
@@ -1816,7 +1845,9 @@ export function createTranscript(opts: {
         yolo: turnWire.yolo,
         ...(turnWire.options ? { options: turnWire.options } : {}),
         attachmentIds,
-      });
+      };
+      resendLastCmd = resendCmd;
+      opts.send(resendCmd);
       setSessionStatus("running");
       return;
     }
@@ -1827,7 +1858,7 @@ export function createTranscript(opts: {
     resendSessionId = sid;
     resendEditSource = source;
     resendEditFingerprint = editFingerprint();
-    opts.send({
+    const editCmd: DaemonCommand = {
       type: "edit_message",
       sessionId: sid,
       requestId: resendRequestId,
@@ -1838,7 +1869,9 @@ export function createTranscript(opts: {
       ...(turnWire.options ? { options: turnWire.options } : {}),
       regenerate: false,
       attachmentIds,
-    });
+    };
+    resendLastCmd = editCmd;
+    opts.send(editCmd);
     } catch (e) { if (opts.getHostId() === host && opts.getSessionId() === sid) opts.toast(e instanceof Error ? e.message : "Could not save message", "err"); }
     finally { setSavingEdit(false); }
   }
@@ -2062,15 +2095,37 @@ export function createTranscript(opts: {
     forkEditPending = false;
     forkEditSource = null;
     forkEditFingerprint = "";
+    forkLastCmd = null;
     return true;
   }
   function noteForkAndResendResult(msg: any): boolean {
     if (!forkAckMatches(msg)) return false;
     setForking(false);
     const origin = forkEditSource;
+    const savedCmd = forkLastCmd;
+    const savedHost = forkHostId;
+    const savedSid = forkSessionId;
+    const savedEditPending = forkEditPending;
+    const savedEditFp = forkEditFingerprint;
+    forkLastCmd = null;
     if (msg?.ok && forkEditPending && origin && origin === editSource &&
       editingMsgIdx() === origin.idx && editFingerprint() === forkEditFingerprint) cancelEditMsg();
-    if (!msg?.ok && msg?.code !== "secrets_locked") {
+    if (!msg?.ok && msg?.code === "secrets_locked" && savedCmd) {
+      opts.onSecretsLockedReject?.(savedHost, savedSid, () => {
+        if (opts.getHostId() !== savedHost || opts.getSessionId() !== savedSid || !opts.isOpen() || sessionStatus() === "running") return;
+        const retryId = crypto.randomUUID();
+        forkRequestId = retryId;
+        forkHostId = savedHost;
+        forkSessionId = savedSid;
+        forkEditPending = savedEditPending;
+        forkEditSource = origin;
+        forkEditFingerprint = savedEditFp;
+        const retryCmd = { ...savedCmd, requestId: retryId } as DaemonCommand;
+        forkLastCmd = retryCmd;
+        setForking(true);
+        opts.send(retryCmd);
+      });
+    } else if (!msg?.ok && msg?.code !== "secrets_locked") {
       opts.toast(msg.error || "Could not fork and resend", "err");
     }
     forkRequestId = "";

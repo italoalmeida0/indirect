@@ -205,8 +205,8 @@ func TestAnthropicAdaptiveEffortWithoutConflictingBudgetTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := wire.(*anthRequest)
-	if req.Thinking == nil || req.Thinking.Type != "enabled" || req.Thinking.BudgetTokens != 0 {
-		t.Fatalf("adaptive Claude 4.6 must emit enabled without budget_tokens: %+v", req.Thinking)
+	if req.Thinking == nil || req.Thinking.Type != "adaptive" || req.Thinking.BudgetTokens != 0 {
+		t.Fatalf("adaptive Claude 4.6 must emit adaptive without budget_tokens: %+v", req.Thinking)
 	}
 	if req.OutputConfig == nil || req.OutputConfig.Effort != "high" {
 		t.Fatalf("adaptive Claude 4.6 missing output_config.effort=high: %+v", req.OutputConfig)

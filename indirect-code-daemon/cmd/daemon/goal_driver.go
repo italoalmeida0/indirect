@@ -1324,17 +1324,26 @@ func (a *sessionActor) startGoalJudgeLocked(swarmSummary string) {
 	if pdfDir := a.pdfCacheDir(); pdfDir != "" {
 		extraRO = append(extraRO, pdfDir)
 	}
+	var redactText func(string) string
+	var redactToolResult func(core.ToolResult) core.ToolResult
+	if a.secrets != nil {
+		redactText = a.secrets.RedactText
+		redactToolResult = a.secrets.RedactToolResult
+		agentSummary = a.secrets.RedactText(agentSummary)
+	}
 	judgeIn := goalJudgeInput{
-		Goal:            goalSnap,
-		AgentSummary:    agentSummary,
-		Metrics:         metrics,
-		CWD:             a.rec.CWD,
-		BrainDir:        a.brainDir(),
-		SwarmScratchDir: a.passiveSwarmScratchDir(),
-		AccessMode:      accessMode,
-		EffectiveRules:  rules,
-		ExtraRO:         extraRO,
-		Now:             a.goalNow(),
+		Goal:             goalSnap,
+		AgentSummary:     agentSummary,
+		Metrics:          metrics,
+		CWD:              a.rec.CWD,
+		BrainDir:         a.brainDir(),
+		SwarmScratchDir:  a.passiveSwarmScratchDir(),
+		AccessMode:       accessMode,
+		EffectiveRules:   rules,
+		ExtraRO:          extraRO,
+		Now:              a.goalNow(),
+		RedactText:       redactText,
+		RedactToolResult: redactToolResult,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

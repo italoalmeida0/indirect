@@ -225,4 +225,18 @@ describe("Gateway split-trust host vault recovery endpoints", () => {
     });
     expect(retAfter.status).toBe(404);
   });
+
+  test("malformed percent-encoded hostId returns 400 (never 500)", async () => {
+    const statusRes = await fetch(`${GW}/api/indirect-code/hosts/%E0%A4%A/vault-recovery/status`, {
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    expect(statusRes.status).toBe(400);
+
+    const retrieveRes = await fetch(`${GW}/api/indirect-code/hosts/%E0%A4%A/vault-recovery/retrieve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ method: "password", password: ADMIN_PW }),
+    });
+    expect(retrieveRes.status).toBe(400);
+  });
 });

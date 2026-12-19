@@ -1026,4 +1026,49 @@ describe("Addons → Secrets wiring & Lucide icon hygiene", () => {
     });
     disposeRoot();
   });
+
+  test("usePlugins fails closed on key exchange errors/malformed keys without plaintext downgrade", async () => {
+    const sent: DaemonCommand[] = [];
+    let disposeRoot = () => {};
+
+    await new Promise<void>((resolve, reject) => {
+      createRoot((dispose) => {
+        disposeRoot = dispose;
+        (async () => {
+          const domain = createPlugins({
+            send: (cmd) => {
+              sent.push(cmd);
+              if (cmd.type === "secrets_key_exchange") {
+                queueMicrotask(() => {
+                  // Simulate corrupted/tampered daemonPub — must fail closed, never downgrade!
+                  domain.handleMessage({
+                    type: "secrets_key_exchange_ok",
+                    hostId: "host-1",
+                    requestId: cmd.requestId,
+                    exchangeId: "ex-bad",
+                    daemonPub: "not-a-valid-p256-key",
+                  });
+                });
+              }
+            },
+            isOpen: () => true,
+            isHostOnline: () => true,
+            getHostId: () => "host-1",
+            plugins: () => [],
+            mcps: () => [],
+            secretsConfigured: () => true,
+            secretsLocked: () => true,
+            toast: () => {},
+          });
+
+          const res = await domain.unlockSecretsVault("do-not-downgrade-pw");
+          expect(res.ok).toBe(false);
+          // Plaintext secrets_unlock must NEVER be emitted!
+          expect(sent.some((c) => c.type === "secrets_unlock")).toBe(false);
+          expect(JSON.stringify(sent)).not.toContain("do-not-downgrade-pw");
+        })().then(resolve, reject);
+      });
+    });
+    disposeRoot();
+  });
 });

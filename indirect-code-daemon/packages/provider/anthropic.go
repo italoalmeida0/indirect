@@ -365,8 +365,9 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 			out.OutputConfig = &anthOutputConfig{Effort: AnthropicAdaptiveEffort(level)}
 			if isAnthropicAdaptiveModel(req.Model) || isAnthropicAdaptiveModel(m.ID) {
 				// Adaptive-effort models (Claude 4.6+) control reasoning depth
-				// via output_config.effort without conflicting budget_tokens.
-				out.Thinking = &anthThinking{Type: "enabled"}
+				// via thinking: { type: "adaptive" } + output_config.effort
+				// without manual budget_tokens.
+				out.Thinking = &anthThinking{Type: "adaptive"}
 			} else {
 				out.Thinking = &anthThinking{Type: "enabled", BudgetTokens: budget}
 			}

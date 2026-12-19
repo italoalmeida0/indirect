@@ -60,6 +60,7 @@ export function PdfViewer(props: PdfViewerProps) {
   const pageSlotEls = new Map<number, HTMLDivElement>();
   const pageCanvasEls = new Map<number, HTMLCanvasElement>();
   const activeRenderTasks = new Map<number, RenderTask>();
+  const pageRenderSeq = new Map<number, number>();
   const renderedScaleByPage = new Map<number, number>();
   const pageBaseSizes = new Map<number, { width: number; height: number }>();
 
@@ -161,12 +162,21 @@ export function PdfViewer(props: PdfViewerProps) {
       return;
     }
 
+    const seq = (pageRenderSeq.get(pageNum) ?? 0) + 1;
+    pageRenderSeq.set(pageNum, seq);
+
     const prevTask = activeRenderTasks.get(pageNum);
     if (prevTask) {
+      activeRenderTasks.delete(pageNum);
       try {
         prevTask.cancel();
       } catch {}
-      activeRenderTasks.delete(pageNum);
+      try {
+        await prevTask.promise;
+      } catch {}
+      if (gen !== loadGeneration || currentDoc !== doc || pageRenderSeq.get(pageNum) !== seq) {
+        return;
+      }
     }
 
     let page: PDFPageProxy;
@@ -175,7 +185,9 @@ export function PdfViewer(props: PdfViewerProps) {
     } catch {
       return;
     }
-    if (gen !== loadGeneration || currentDoc !== doc) return;
+    if (gen !== loadGeneration || currentDoc !== doc || pageRenderSeq.get(pageNum) !== seq) {
+      return;
+    }
 
     const baseVp = page.getViewport({ scale: 1 });
     pageBaseSizes.set(pageNum, { width: baseVp.width, height: baseVp.height });

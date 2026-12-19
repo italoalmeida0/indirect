@@ -745,6 +745,7 @@ export function createPlugins(opts: {
   secretsConfigured?: () => boolean | undefined;
   secretsLocked?: () => boolean | undefined;
   secretsCount?: () => number;
+  secretsRev?: () => number | undefined;
   refreshConfig?: () => Promise<void>;
   toast: (message: string, kind?: "ok" | "err") => void;
 }) {
@@ -844,11 +845,19 @@ export function createPlugins(opts: {
     });
   }
 
-  // Reconcile cross-tab vault state & count changes from the config mirror.
+  // Reconcile cross-tab vault state, count, and revision changes from the config mirror.
+  let lastSeenSecretsRev: number | undefined;
   createEffect(
     on(
-      () => [opts.secretsConfigured?.(), opts.secretsLocked?.(), opts.secretsCount?.()] as const,
-      ([cfgConfigured, cfgLocked, cfgCount]) => {
+      () => [
+        opts.secretsConfigured?.(),
+        opts.secretsLocked?.(),
+        opts.secretsCount?.(),
+        opts.secretsRev?.(),
+      ] as const,
+      ([cfgConfigured, cfgLocked, cfgCount, cfgRev]) => {
+        const revChanged = cfgRev !== undefined && lastSeenSecretsRev !== undefined && cfgRev !== lastSeenSecretsRev;
+        if (cfgRev !== undefined) lastSeenSecretsRev = cfgRev;
         if (untrack(secretsSaving)) return;
         // If another client locked or reset the vault, immediately wipe decrypted RAM entries.
         if (cfgLocked === true && untrack(secretsLoaded) && !untrack(secretsVaultLocked)) {
@@ -871,6 +880,7 @@ export function createPlugins(opts: {
         }
         if (!untrack(secretsLoaded)) return;
         if (
+          revChanged ||
           (cfgConfigured !== undefined && cfgConfigured !== untrack(secretsVaultConfigured)) ||
           (cfgLocked !== undefined && cfgLocked !== untrack(secretsVaultLocked)) ||
           (cfgCount !== undefined && !untrack(secretsVaultLocked) && cfgCount !== untrack(secrets).length)
@@ -2291,15 +2301,17 @@ export function createPlugins(opts: {
         return session;
       } catch (err) {
         const msg = err instanceof Error ? err.message : "";
-        // Graceful fallback only if the daemon/mock doesn't implement key exchange yet.
+        // Graceful fallback ONLY if an explicit daemon error reply reports key
+        // exchange is unimplemented. NEVER downgrade or latch on timeouts
+        // ("did not respond"), bad daemon keys, or WebCrypto errors (fail closed).
         if (
-          /unknown|unsupported|not implemented|did not respond/i.test(msg) &&
+          /^(?:unknown command|unsupported|not implemented)/i.test(msg.trim()) &&
           opts.getHostId() === hostId
         ) {
           secretsSealedUnsupportedHost = hostId;
           return null;
         }
-        return null;
+        throw err instanceof Error ? err : new Error(msg || "Encrypted secrets channel failed");
       } finally {
         if (secretsTransportInFlight === task) {
           secretsTransportInFlight = null;
