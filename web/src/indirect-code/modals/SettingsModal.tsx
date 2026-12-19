@@ -1,10 +1,11 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show, useContext } from "solid-js";
+import { Button } from "../../ds/components/button";
 import { Badge } from "../../ds/components/controls";
 import { press } from "../../ds/motion/press";
 import { reducedMotion } from "../../ds/motion/reduced";
 import { Btn, Modal } from "../../ui";
 import { Icon as Iconify } from "../../components/icon";
-import { useHost, useModal } from "../ctx";
+import { SessionCtx, useHost, useModal } from "../ctx";
 import { validateProxyUrl } from "../hooks/useSettings";
 
 import { SettingsGeneralSection } from "./SettingsGeneral";
@@ -20,8 +21,11 @@ const SETTINGS_SECTIONS = [
 export function SettingsModal() {
   const m = useModal();
   const hosts = useHost();
+  const session = useContext(SessionCtx);
   const hostObj = () => hosts.activeHost?.() ?? null;
   const hostStatus = () => hostObj()?.status || "offline";
+  const hostOnline = () =>
+    hostStatus() === "online" && (typeof hosts.wsOpen === "function" ? hosts.wsOpen() : true);
   const [bodyEl, setBodyEl] = createSignal<HTMLDivElement | undefined>(undefined);
   const [activeSection, setActiveSection] = createSignal<string>(SETTINGS_SECTIONS[0].id);
 
@@ -86,6 +90,30 @@ export function SettingsModal() {
     m.cancelSettings();
   };
 
+  const openHarnessAssistant = () => {
+    if (m.savingSettings() || !hostOnline()) return;
+    const proceed = () => {
+      m.cancelSettings();
+      session?.createHarnessAssistantSession?.("settings");
+    };
+    if (m.settingsDirty() && typeof m.showConfirm === "function") {
+      void m
+        .showConfirm({
+          title: "Discard unsaved changes?",
+          message:
+            "Your host setting changes have not been saved yet. Discard them and open Harness Assistant?",
+          confirmText: "Discard",
+          cancelText: "Keep editing",
+          danger: true,
+        })
+        .then((ok) => {
+          if (ok) proceed();
+        });
+      return;
+    }
+    proceed();
+  };
+
   return (
     <Modal
       open={m.showConfigModal()}
@@ -95,10 +123,24 @@ export function SettingsModal() {
       bodyRef={setBodyEl}
       onClose={requestClose}
       footer={
-        <div class="flex w-full items-center justify-between gap-3 flex-wrap">
-          <Show when={m.settingsDirty()}>
-            <span class="text-2xs text-fg-muted">Unsaved host changes</span>
-          </Show>
+        <div class="flex w-full items-center justify-between gap-2.5 flex-wrap">
+          <div class="flex items-center gap-2.5 min-w-0 flex-wrap">
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={!hostOnline() || m.savingSettings()}
+              onClick={openHarnessAssistant}
+              data-harness-assistant-trigger="settings"
+              data-rc-tip="Open a Harness Assistant session to configure host settings or troubleshoot sessions"
+              class="rounded-lg"
+            >
+              <Iconify icon="lucide:wrench" size={13} class="text-accent shrink-0" />
+              <span>Harness Assistant</span>
+            </Button>
+            <Show when={m.settingsDirty()}>
+              <span class="text-2xs text-fg-muted">Unsaved host changes</span>
+            </Show>
+          </div>
           <div class="flex items-center gap-2 ml-auto">
             <Btn
               variant="outline"

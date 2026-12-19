@@ -4,6 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"indirect/indirect-code-daemon/packages/provider"
@@ -467,4 +470,68 @@ const skillNoticeMetaKey = "skill_notice"
 // skillFoldPlaceholder is the folded body of a persisted use_skill result.
 func skillFoldPlaceholder(name string) string {
 	return "<skill id=\"" + name + "\" loaded and active>"
+}
+
+func inferSlotName(rootDir, dataDir string) string {
+	if dataDir == "" {
+		return ""
+	}
+	cleanData := filepath.Clean(dataDir)
+	if strings.EqualFold(filepath.Base(filepath.Dir(cleanData)), "slots") {
+		return filepath.Base(cleanData)
+	}
+	if rootDir != "" && pathSamePlatform(rootDir, cleanData) {
+		return "root"
+	}
+	return filepath.Base(cleanData)
+}
+
+// buildHarnessContext formats the dynamic runtime <harness_context> block
+// injected ONLY into harness_assistant sessions (via SystemDynamic so the
+// static prompt prefix stays KV-cache invariant). Never includes bearer tokens
+// or secrets.
+func buildHarnessContext(rootDir, dataDir, slot string, ipcRunning bool, ipcAddr string, skillErrCount int) string {
+	if rootDir == "" && dataDir == "" {
+		return ""
+	}
+	if rootDir == "" {
+		rootDir = newDiskStore(dataDir).rootDir()
+	}
+	if dataDir == "" {
+		dataDir = rootDir
+	}
+	if slot == "" {
+		slot = inferSlotName(rootDir, dataDir)
+	}
+	exePath, _ := os.Executable()
+	ipcStatus := "offline"
+	if ipcRunning {
+		if ipcAddr != "" {
+			ipcStatus = fmt.Sprintf("online (%s, pre-authenticated via env)", ipcAddr)
+		} else {
+			ipcStatus = "online (pre-authenticated via env)"
+		}
+	}
+	var b strings.Builder
+	b.WriteString("<harness_context>\n")
+	fmt.Fprintf(&b, "platform: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&b, "daemon_version: %s\n", daemonVersion)
+	if slot != "" {
+		fmt.Fprintf(&b, "active_slot: %s\n", slot)
+	}
+	if exePath != "" {
+		fmt.Fprintf(&b, "indirect_bin: %s\n", exePath)
+	}
+	fmt.Fprintf(&b, "admin_ipc: %s\n", ipcStatus)
+	fmt.Fprintf(&b, "skill_errors: %d\n", skillErrCount)
+	b.WriteString("paths:\n")
+	fmt.Fprintf(&b, "  root: %s\n", filepath.Clean(rootDir))
+	fmt.Fprintf(&b, "  slot: %s\n", filepath.Clean(dataDir))
+	fmt.Fprintf(&b, "  skills: %s\n", filepath.Join(dataDir, "skills"))
+	fmt.Fprintf(&b, "  plugins: %s\n", filepath.Join(dataDir, "plugins"))
+	fmt.Fprintf(&b, "  sessions: %s\n", filepath.Join(dataDir, "sessions"))
+	fmt.Fprintf(&b, "  logs: %s\n", filepath.Join(rootDir, "logs"))
+	fmt.Fprintf(&b, "  backups: %s\n", filepath.Join(dataDir, "backups"))
+	b.WriteString("</harness_context>")
+	return b.String()
 }

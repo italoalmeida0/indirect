@@ -11,6 +11,7 @@ import type { TranscriptRenderCtx } from "./TranscriptBlocks";
 import { AssistantTurnContent } from "./TranscriptBlocks";
 import { HistoryView } from "./HistoryView";
 import { PluginsView } from "./plugins/PluginsView";
+import { HarnessAssistantHero } from "./HarnessAssistantHero";
 import { ApprovalCard } from "./ApprovalCard";
 import { QuestionPanel } from "./QuestionModal";
 import { QueueCard } from "./QueueCard";
@@ -21,6 +22,7 @@ import { parseSwarmHref } from "../utils/swarmTools";
 import { Btn } from "../../ui";
 import { TurnChangesBalloon } from "./TurnChangesBalloon";
 import { blockTimestamp, blockTurnDuration, mapBalloonsToBlocks } from "../transcript";
+import { isHarnessAssistantSession } from "../store/sessions";
 import type { RenderBlock } from "../types";
 
 const INLINE_USER_CODE_RE = /(?<!`)`([^`\n]+)`(?!`)/g;
@@ -179,6 +181,20 @@ export function TranscriptView() {
   const compaction = () => t.sessionCompaction();
   const shouldShowCompactionBalloon = () =>
     Boolean(compaction()?.previousSummary || compaction()?.pinnedInitialGoal);
+  const isHarnessAssistant = createMemo(
+    () =>
+      !s.draftMode() &&
+      !isChildView() &&
+      (Boolean(s.isHarnessAssistant?.()) || isHarnessAssistantSession(s.activeSession?.())),
+  );
+  const showHarnessHero = createMemo(
+    () =>
+      isHarnessAssistant() &&
+      t.messages().length === 0 &&
+      t.sessionStatus() !== "running" &&
+      !t.historyHasOlder() &&
+      !shouldShowCompactionBalloon(),
+  );
   const firstKeptBlockIdx = createMemo(() => {
     const cp = compaction();
     if (!cp) return -1;
@@ -741,6 +757,11 @@ export function TranscriptView() {
   }}
   class="pt-6 pb-8 space-y-5"
 >
+  <Show when={showHarnessHero()}>
+    <div class="py-8 sm:py-14">
+      <HarnessAssistantHero />
+    </div>
+  </Show>
   {/* Conversation Messages.
       buildRenderBlocks fuses consecutive assistant messages that
       are tool-only into one "series" block. Index bookkeeping

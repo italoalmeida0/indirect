@@ -35,10 +35,51 @@ import {
 
 export type SessionAttentionKind = "approval" | "question" | "completed" | "error" | "cancelled" | "";
 
-export type SessionKind = "main" | "subagent" | "swarm_worker";
+export type SessionKind = "main" | "subagent" | "swarm_worker" | "harness_assistant";
 
 export function isChildSessionKind(kind: unknown): boolean {
   return kind === "subagent" || kind === "swarm_worker";
+}
+
+interface HarnessAssistantSessionLike {
+  kind?: unknown;
+  sessionKind?: unknown;
+  session_kind?: unknown;
+  skills?: Record<string, { priority?: number; active?: boolean } | undefined> | null;
+  options?: {
+    skills?: ReadonlyArray<{ name?: string } | string> | null;
+  } | null;
+}
+
+/** True when a session record or summary belongs to Harness Assistant (by kind or active primary skill). */
+export function isHarnessAssistantSession(
+  s: HarnessAssistantSessionLike | null | undefined,
+): boolean {
+  if (!s || typeof s !== "object") return false;
+  const kind = s.kind ?? s.sessionKind ?? s.session_kind;
+  if (kind === "harness_assistant") return true;
+  if (s.skills && typeof s.skills === "object") {
+    let best: { name: string; priority: number } | undefined;
+    for (const [name, st] of Object.entries(s.skills)) {
+      if (!st || typeof st !== "object" || !st.active) continue;
+      const priority = typeof st.priority === "number" ? st.priority : 0;
+      if (
+        !best ||
+        priority < best.priority ||
+        (priority === best.priority && name < best.name)
+      ) {
+        best = { name, priority };
+      }
+    }
+    if (best) return best.name === "harness_assistant";
+  }
+  const optSkills = s.options?.skills;
+  if (Array.isArray(optSkills) && optSkills.length > 0) {
+    const first = optSkills[0];
+    const firstName = typeof first === "string" ? first : first?.name;
+    if (firstName === "harness_assistant") return true;
+  }
+  return false;
 }
 
 export interface SessionSubagentCount {
@@ -368,7 +409,14 @@ interface RawSessionRow {
 }
 
 function normalizeSessionKind(raw: unknown): SessionKind | undefined {
-  if (raw === "main" || raw === "subagent" || raw === "swarm_worker") return raw;
+  if (
+    raw === "main" ||
+    raw === "subagent" ||
+    raw === "swarm_worker" ||
+    raw === "harness_assistant"
+  ) {
+    return raw;
+  }
   return undefined;
 }
 

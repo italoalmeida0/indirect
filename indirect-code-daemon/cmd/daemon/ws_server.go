@@ -388,6 +388,14 @@ func (s *wsServer) buildSessionDataOpts(sid, requestID string, q historyQuery) (
 	}
 }
 
+func (s *wsServer) isHarnessAssistantSessionID(sid string) bool {
+	if s == nil || !validSessionID(sid) || s.dataDir == "" {
+		return false
+	}
+	meta, err := newDiskStore(s.dataDir).readMeta(sid)
+	return err == nil && isHarnessAssistantSession(meta.SessionKind)
+}
+
 func (s *wsServer) error(sessionID, requestID, msg string) {
 	s.emit(map[string]any{"type": "error", "hostId": s.host(), "sessionId": sessionID, "requestId": requestID, "message": msg})
 }
@@ -825,9 +833,9 @@ func (s *wsServer) dispatch(raw []byte) {
 	// back by `pull config`): enqueue that half on the host lane AT
 	// ADMISSION so later host reads are ordered after it (read-after-write
 	// across lanes). The actor half rides the session lane below.
-	// Child/worker sessions never overwrite host-wide lastSelection so tweaking
-	// a subagent's or Swarm worker's model/effort/access never hijacks new chats.
-	if base.Type == "configure_session" && !s.sessions.isChildSessionID(sid) {
+	// Child/worker and harness_assistant sessions never overwrite host-wide
+	// lastSelection so tweaking their model/effort/access never hijacks new chats.
+	if base.Type == "configure_session" && !s.sessions.isChildSessionID(sid) && !s.isHarnessAssistantSessionID(sid) {
 		s.hostLane.pushFn(func() {
 			var req struct {
 				Model   string         `json:"model"`
@@ -1143,19 +1151,30 @@ func (s *wsServer) handleRaw(raw []byte) {
 
 	case "create_session":
 		var req struct {
-			Options   SessionOptions `json:"options"`
-			RequestID string         `json:"requestId"`
-			CWD       string         `json:"cwd"`
-			Title     string         `json:"title"`
-			Model     string         `json:"model"`
-			YOLO      bool           `json:"yolo"`
+			Options          SessionOptions `json:"options"`
+			RequestID        string         `json:"requestId"`
+			CWD              string         `json:"cwd"`
+			Title            string         `json:"title"`
+			Model            string         `json:"model"`
+			YOLO             bool           `json:"yolo"`
+			SessionKind      string         `json:"sessionKind"`
+			HarnessAssistant bool           `json:"harnessAssistant"`
 		}
 		_ = json.Unmarshal(raw, &req)
 		if req.YOLO && strings.TrimSpace(req.Options.Access) == "" {
 			req.Options.Access = "full"
 		}
-		if s.admin.createSession(req.CWD, req.Title, req.Model, req.Options, req.RequestID) {
-			_ = s.rememberSelection(req.Model, req.Options)
+		sessionKind := strings.TrimSpace(req.SessionKind)
+		if sessionKind == "" && req.HarnessAssistant {
+			sessionKind = SessionKindHarnessAssist
+		}
+		if !isHarnessAssistantSession(sessionKind) {
+			sessionKind = ""
+		}
+		if s.admin.createSessionWithKind(req.CWD, req.Title, req.Model, req.Options, sessionKind, req.RequestID) {
+			if !isHarnessAssistantSession(sessionKind) {
+				_ = s.rememberSelection(req.Model, req.Options)
+			}
 		}
 
 	case "delete_session":

@@ -43,6 +43,191 @@ type Sandbox struct {
 	activeCallGrants []PermissionRule
 	approver         MidExecApprover
 	onApprovalWait   func(waiting bool)
+
+	// HarnessAssistant enables scoped harness-administration allowances while
+	// keeping IsHardBlockedDaemonSecretPath unconditionally denied.
+	HarnessAssistant bool
+	// AllowedLoopbackPorts lists explicit loopback ports (127.0.0.1 / ::1 / localhost)
+	// permitted for outbound OpNetConnect (e.g. local daemon admin IPC for harness_assistant).
+	AllowedLoopbackPorts []int
+	// BlockedLoopbackPorts lists loopback ports unconditionally denied in ALL access modes
+	// (e.g. local daemon admin IPC port for normal sessions).
+	BlockedLoopbackPorts []int
+	// ExtraEnv holds daemon-injected environment variables merged into bash and
+	// exec_script child processes AFTER env scrubbing (never logged in traces or outputs).
+	ExtraEnv map[string]string
+}
+
+// SetHarnessAssistant marks whether this sandbox belongs to a harness_assistant session.
+func (s *Sandbox) SetHarnessAssistant(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.policyMu.Lock()
+	s.HarnessAssistant = enabled
+	s.policyMu.Unlock()
+}
+
+// IsHarnessAssistant reports whether this sandbox belongs to a harness_assistant session.
+func (s *Sandbox) IsHarnessAssistant() bool {
+	if s == nil {
+		return false
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	return s.HarnessAssistant
+}
+
+func appendUniquePort(ports []int, port int) []int {
+	if port <= 0 {
+		return ports
+	}
+	for _, p := range ports {
+		if p == port {
+			return ports
+		}
+	}
+	return append(ports, port)
+}
+
+// AllowLoopbackPort registers a loopback port explicitly permitted for outbound connections.
+func (s *Sandbox) AllowLoopbackPort(port int) {
+	if s == nil || port <= 0 {
+		return
+	}
+	s.policyMu.Lock()
+	s.AllowedLoopbackPorts = appendUniquePort(s.AllowedLoopbackPorts, port)
+	s.policyMu.Unlock()
+}
+
+// AllowedLoopbackPortsCopy returns a defensive copy of AllowedLoopbackPorts.
+func (s *Sandbox) AllowedLoopbackPortsCopy() []int {
+	if s == nil {
+		return nil
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	if len(s.AllowedLoopbackPorts) == 0 {
+		return nil
+	}
+	return append([]int(nil), s.AllowedLoopbackPorts...)
+}
+
+// BlockLoopbackPort registers a loopback port unconditionally denied in ALL access modes.
+func (s *Sandbox) BlockLoopbackPort(port int) {
+	if s == nil || port <= 0 {
+		return
+	}
+	s.policyMu.Lock()
+	s.BlockedLoopbackPorts = appendUniquePort(s.BlockedLoopbackPorts, port)
+	s.policyMu.Unlock()
+}
+
+// BlockedLoopbackPortsCopy returns a defensive copy of BlockedLoopbackPorts.
+func (s *Sandbox) BlockedLoopbackPortsCopy() []int {
+	if s == nil {
+		return nil
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	if len(s.BlockedLoopbackPorts) == 0 {
+		return nil
+	}
+	return append([]int(nil), s.BlockedLoopbackPorts...)
+}
+
+// SetExtraEnv replaces the daemon-injected ExtraEnv map on s.
+func (s *Sandbox) SetExtraEnv(env map[string]string) {
+	if s == nil {
+		return
+	}
+	s.policyMu.Lock()
+	if len(env) == 0 {
+		s.ExtraEnv = nil
+	} else {
+		cp := make(map[string]string, len(env))
+		for k, v := range env {
+			if strings.TrimSpace(k) != "" {
+				cp[k] = v
+			}
+		}
+		s.ExtraEnv = cp
+	}
+	s.policyMu.Unlock()
+}
+
+// SetExtraEnvVar sets a single daemon-injected ExtraEnv key on s.
+func (s *Sandbox) SetExtraEnvVar(k, v string) {
+	if s == nil || strings.TrimSpace(k) == "" {
+		return
+	}
+	s.policyMu.Lock()
+	if s.ExtraEnv == nil {
+		s.ExtraEnv = make(map[string]string)
+	}
+	s.ExtraEnv[k] = v
+	s.policyMu.Unlock()
+}
+
+// ExtraEnvCopy returns a defensive copy of ExtraEnv.
+func (s *Sandbox) ExtraEnvCopy() map[string]string {
+	if s == nil {
+		return nil
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	if len(s.ExtraEnv) == 0 {
+		return nil
+	}
+	cp := make(map[string]string, len(s.ExtraEnv))
+	for k, v := range s.ExtraEnv {
+		cp[k] = v
+	}
+	return cp
+}
+
+// mergeExtraEnv merges daemon-injected ExtraEnv entries into env AFTER scrubbing,
+// overwriting any matching key (case-insensitively on Windows) and rejecting
+// dangerous loader or internal __INDIRECT_* keys. Values are never logged.
+func mergeExtraEnv(env []string, extra map[string]string) []string {
+	if len(extra) == 0 {
+		return env
+	}
+	normKey := func(k string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	out := make([]string, 0, len(env)+len(extra))
+	idxByKey := make(map[string]int, len(env)+len(extra))
+	for _, kv := range env {
+		idx := strings.IndexByte(kv, '=')
+		if idx <= 0 {
+			continue
+		}
+		nk := normKey(kv[:idx])
+		if pos, exists := idxByKey[nk]; exists {
+			out[pos] = kv
+		} else {
+			idxByKey[nk] = len(out)
+			out = append(out, kv)
+		}
+	}
+	for k, v := range extra {
+		k = strings.TrimSpace(k)
+		if !validEnvKey(k) || isBlockedExecScriptEnvKey(k) {
+			continue
+		}
+		nk := normKey(k)
+		if pos, exists := idxByKey[nk]; exists {
+			out[pos] = k + "=" + v
+		} else {
+			idxByKey[nk] = len(out)
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
 }
 
 // SetInteractivePolicy configures interactive 3-tier access mode ("ask" | "auto" | "full")
@@ -162,12 +347,15 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 	extraRoots := append([]string(nil), s.extraRoots...)
 	scratchRoots := append([]string(nil), s.scratchRoots...)
 	extraRO := append([]string(nil), s.extraReadOnlyRoots...)
+	harnessAssistant := s.HarnessAssistant
+	allowedPorts := append([]int(nil), s.AllowedLoopbackPorts...)
+	blockedPorts := append([]int(nil), s.BlockedLoopbackPorts...)
 	s.policyMu.RUnlock()
 
 	locked := s.Locked()
 	projRO := s.ProjectReadOnly()
 	protectedDaemonRoots := ProtectedDaemonRoots()
-	if !interactive && !locked && !projRO && len(extraRO) == 0 && len(scratchRoots) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
+	if !interactive && !locked && !projRO && !harnessAssistant && len(extraRO) == 0 && len(scratchRoots) == 0 && len(allowedPorts) == 0 && len(blockedPorts) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
 		return nil
 	}
 	if !interactive {
@@ -192,6 +380,9 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 		AccessMode:           mode,
 		Rules:                rules,
 		CallGrants:           callGrants,
+		HarnessAssistant:     harnessAssistant,
+		AllowedLoopbackPorts: allowedPorts,
+		BlockedLoopbackPorts: blockedPorts,
 	}
 }
 
@@ -554,6 +745,15 @@ func (s *Sandbox) CheckPath(path string) error {
 	}
 	path = normalizePlatformPath(path)
 	sensTarget, sensErr := canonicalOrParent(path)
+	if isAdminIPCFilePath(path) || (sensErr == nil && isAdminIPCFilePath(sensTarget)) {
+		return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path", path)
+	}
+	inExtraAny := s.isUnderExtraRootRaw(path) || (sensErr == nil && s.isUnderExtraRoot(sensTarget))
+	inReadOnlyAny := s.isUnderReadOnlyExtraRaw(path) || (sensErr == nil && s.isUnderReadOnlyExtra(sensTarget))
+	if (s.IsHarnessAssistant() || inExtraAny || inReadOnlyAny) &&
+		(IsHardBlockedDaemonSecretPath(path) || (sensErr == nil && IsHardBlockedDaemonSecretPath(sensTarget))) {
+		return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path", path)
+	}
 	if s.isUnderReadOnlyExtraRaw(path) && (sensErr != nil || !s.isUnderReadOnlyExtra(sensTarget)) {
 		return fmt.Errorf("permission denied: path %q escapes read-only root", path)
 	}

@@ -10,6 +10,7 @@ import type {
   PermissionRule,
 } from "./utils/settingsValidation";
 import type { QueuedMessage, TodoItem } from "./viewTypes";
+import type { SessionKind } from "./store/sessions";
 
 export type {
   AccessMode,
@@ -103,7 +104,7 @@ export type DaemonCommand = CommandBase &
   | { type: "fork_and_resend"; sessionId: string; requestId?: string; turnId: number; text: string; model: string; yolo: boolean; options?: WireSessionOptions; attachmentIds?: string[] }
   | { type: "regenerate"; sessionId: string; index: number; text?: string; model: string; yolo: boolean; options?: WireSessionOptions }
   | { type: "edit_message"; sessionId: string; requestId?: string; index: number; text: string; model: string; yolo: boolean; options?: WireSessionOptions; regenerate: boolean; attachmentIds?: string[] }
-  | { type: "create_session"; requestId: string; cwd: string; title: string; model: string; yolo?: boolean; options: WireSessionOptions }
+  | { type: "create_session"; requestId: string; cwd: string; title: string; model: string; yolo?: boolean; sessionKind?: "harness_assistant"; options: WireSessionOptions }
   | { type: "delete_session"; sessionId: string }
   | { type: "rename_session"; sessionId: string; title: string }
   | { type: "toggle_pin"; sessionId: string }
@@ -513,7 +514,7 @@ export type DaemonEvent = EventBase &
     | { type: "goal_data"; requestId?: string; sessionId?: string; op?: string; goal?: WireRecord | null; message?: string }
     | { type: "session_truncated"; sessionId?: string; keepIndex?: number }
     | { type: "session_content"; sessionId?: string; requestId?: string; page?: boolean; direction?: "older" | "newer" | "around"; history?: HistoryWire; fileBalloons?: WireRecord[]; messages?: unknown[]; compaction?: unknown }
-    | { type: "session_status"; sessionId?: string; status?: string; turn?: WireRecord; parentSessionId?: string; rootSessionId?: string; sessionKind?: string }
+    | { type: "session_status"; sessionId?: string; status?: string; turn?: WireRecord; parentSessionId?: string; rootSessionId?: string; sessionKind?: SessionKind | (string & {}) }
     | { type: "subagent_registered"; sessionId?: string; subagent?: WireRecord }
     | { type: "subagent_update"; sessionId?: string; subagent?: WireRecord }
     | { type: "subagent_finished"; sessionId?: string; subagent?: WireRecord }
@@ -632,7 +633,7 @@ export type DaemonEvent = EventBase &
     | { type: "convert_request"; sessionId?: string; requestId: string; filename: string; data: string }
     | { type: "convert_resolved"; sessionId?: string; requestId: string }
     | { type: "session_queue"; sessionId?: string; queue: QueuedMessage[] }
-    | { type: "agent_event"; sessionId?: string; event?: AgentEvent; parentSessionId?: string; rootSessionId?: string; sessionKind?: string }
+    | { type: "agent_event"; sessionId?: string; event?: AgentEvent; parentSessionId?: string; rootSessionId?: string; sessionKind?: SessionKind | (string & {}) }
     | { type: "system_notice"; sessionId?: string; text?: string; message?: string; level?: string }
     | { type: "session_deleted"; sessionId?: string }
     | { type: "bg_output"; jobId?: string; sessionId?: string; text?: string; from?: number; fromByte?: number; total?: number; totalBytes?: number; seq?: number }

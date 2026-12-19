@@ -59,6 +59,8 @@ function areSessionSkillsEqual(
   return true;
 }
 
+// Top-level visible user sessions ("main", omitted, and "harness_assistant").
+// Only "subagent" and "swarm_worker" are hidden child sessions.
 function isMainSession(s: SessionSummary): boolean {
   return !isChildSessionKind(s.kind);
 }

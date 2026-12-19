@@ -115,6 +115,11 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	if jailSpec != nil && jailSpec.AccessMode != "full" {
 		env = scrubJailedDaemonEnv(env)
 	}
+	if t.Sandbox != nil {
+		if extraEnv := t.Sandbox.ExtraEnvCopy(); len(extraEnv) > 0 {
+			env = mergeExtraEnv(env, extraEnv)
+		}
+	}
 	bgTimer := newPauseableTimer(AutoBackgroundAfter)
 	defer bgTimer.Stop()
 	proc, err := startWith(runCtx, t.Starter, ExecSpec{

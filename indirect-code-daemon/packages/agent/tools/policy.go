@@ -742,6 +742,95 @@ func ProtectedDaemonRoots() []string {
 	return append([]string(nil), protectedDaemonRoots...)
 }
 
+// IsHardBlockedDaemonSecretPath reports whether targetPath touches an
+// ALWAYS-forbidden daemon credential, key, vault, IPC token, or slot config
+// path (checked on both the raw lexical path and the canonical symlink-resolved
+// target). Even harness_assistant sessions with ExtraRoots inside <daemonRoot>
+// and/or "full" access mode are unconditionally denied access to these paths.
+func IsHardBlockedDaemonSecretPath(targetPath string) bool {
+	return IsHardBlockedDaemonSecretPathWithRoots(targetPath, nil)
+}
+
+// IsHardBlockedDaemonSecretPathWithRoots is IsHardBlockedDaemonSecretPath plus
+// optional extra daemon roots (propagated via RuntimeJailSpec in child processes).
+func IsHardBlockedDaemonSecretPathWithRoots(targetPath string, extraDaemonRoots []string) bool {
+	if strings.TrimSpace(targetPath) == "" {
+		return false
+	}
+	normTarget := normalizePlatformPath(targetPath)
+	if isHardBlockedDaemonSecretPathLexical(normTarget, extraDaemonRoots) {
+		return true
+	}
+	if normTarget != targetPath && isHardBlockedDaemonSecretPathLexical(targetPath, extraDaemonRoots) {
+		return true
+	}
+	if canon, err := canonicalizeForPolicy(normTarget); err == nil && canon != "" {
+		if isHardBlockedDaemonSecretPathLexical(canon, extraDaemonRoots) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHardBlockedDaemonSecretPathLexical(p string, extraDaemonRoots []string) bool {
+	p = normalizePlatformPath(p)
+	slash := filepath.ToSlash(filepath.Clean(p))
+	lower := strings.ToLower(slash)
+	base := path.Base(lower)
+	switch base {
+	case "secrets.json", "secrets.enc", "secrets_transport.key",
+		"mcp_secrets.json", "mcp_oauth_tokens.json", "admin-ipc.json":
+		return true
+	}
+	for _, ext := range []string{".key", ".pem", ".p12", ".pfx"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "/mcp_pids/") || strings.HasSuffix(lower, "/mcp_pids") {
+		return true
+	}
+	if base == "config.json" {
+		if strings.Contains(lower, "/.indirect-code/") || strings.Contains(lower, "/slots/") {
+			return true
+		}
+		protectedDaemonRootsMu.RLock()
+		roots := append([]string(nil), protectedDaemonRoots...)
+		protectedDaemonRootsMu.RUnlock()
+		for _, r := range roots {
+			if isUnder(r, p) {
+				return true
+			}
+		}
+		for _, r := range extraDaemonRoots {
+			if strings.TrimSpace(r) != "" && isUnder(r, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isAdminIPCFilePath reports whether targetPath (raw or symlink-resolved)
+// points to the local daemon admin IPC descriptor (admin-ipc.json), which
+// carries the daemon's admin bearer token and is ALWAYS denied in every session.
+func isAdminIPCFilePath(targetPath string) bool {
+	if strings.TrimSpace(targetPath) == "" {
+		return false
+	}
+	check := func(p string) bool {
+		slash := filepath.ToSlash(filepath.Clean(normalizePlatformPath(p)))
+		return strings.EqualFold(path.Base(slash), "admin-ipc.json")
+	}
+	if check(targetPath) {
+		return true
+	}
+	if canon, err := canonicalizeForPolicy(normalizePlatformPath(targetPath)); err == nil && canon != "" {
+		return check(canon)
+	}
+	return false
+}
+
 // IsSensitiveDaemonPath reports whether targetPath touches daemon-internal
 // state or credentials (<daemonRoot>, mcp_secrets.json, mcp_oauth_tokens.json,
 // mcp_pids, runners, or slot config files) over which writes are always denied
@@ -780,7 +869,7 @@ func isSensitiveDaemonPathLexical(p string, extraRoots []string) bool {
 	lower := strings.ToLower(slash)
 	base := path.Base(lower)
 	switch base {
-	case "mcp_secrets.json", "mcp_oauth_tokens.json", "secrets_transport.key":
+	case "mcp_secrets.json", "mcp_oauth_tokens.json", "secrets_transport.key", "admin-ipc.json", "secrets.enc":
 		return true
 	case "config.json", "projects.json", "secrets.json":
 		if strings.Contains(lower, "/slots/") || strings.Contains(lower, "/.indirect-code/") {
@@ -1937,13 +2026,39 @@ func EvaluateFSCheckWithRoots(
 	}
 	globTailTraversal := hasGlobTailTraversal(rawPath) || hasGlobTailTraversal(resolvedPath)
 
-	// 0. Extra strictly read-only roots (e.g. <daemonRoot>/mcp/):
+	// -1. Local daemon admin IPC descriptor (admin-ipc.json) is ALWAYS denied
+	//     in every session and access mode.
+	if isAdminIPCFilePath(resolvedPath) || (rawPath != "" && isAdminIPCFilePath(rawPath)) {
+		return PolicyEvaluation{
+			Verdict:         VerdictDeny,
+			sensitiveDaemon: true,
+			Meta: ToolApprovalMeta{
+				Capability: capKind,
+				Target:     resolvedPath,
+				Reason:     fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", nonEmpty(rawPath, resolvedPath)),
+			},
+		}
+	}
+
+	// 0. Extra strictly read-only roots (e.g. <daemonRoot>/mcp/, <daemonRoot>/logs/):
+	//    - Hard-blocked daemon secret paths are NEVER exempted by extra roots.
 	//    - Symlink escaping out of extraReadOnlyRoots -> VerdictDeny
 	//    - Any write under extraReadOnlyRoots -> HARD VerdictDeny in ALL modes
 	//    - Read under extraReadOnlyRoots -> VerdictAllow unless explicit fs_read Deny/Ask
 	if len(extraReadOnlyRoots) > 0 {
 		inExtraRORaw := isLexicallyUnderRoots(resolvedPath, extraReadOnlyRoots...)
 		inExtraROCanon := !globTailTraversal && isAllowedInRoots(resolvedPath, extraReadOnlyRoots...)
+		if (inExtraRORaw || inExtraROCanon) && (IsHardBlockedDaemonSecretPath(resolvedPath) || (rawPath != "" && IsHardBlockedDaemonSecretPath(rawPath))) {
+			return PolicyEvaluation{
+				Verdict:         VerdictDeny,
+				sensitiveDaemon: true,
+				Meta: ToolApprovalMeta{
+					Capability: capKind,
+					Target:     resolvedPath,
+					Reason:     fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", nonEmpty(rawPath, resolvedPath)),
+				},
+			}
+		}
 		if inExtraRORaw && !inExtraROCanon {
 			return PolicyEvaluation{
 				Verdict: VerdictDeny,
@@ -2002,6 +2117,17 @@ func EvaluateFSCheckWithRoots(
 
 	inExtraScratchLex := len(extraScratchRoots) > 0 && isLexicallyUnderRoots(resolvedPath, extraScratchRoots...)
 	inExtraScratchCanon := !globTailTraversal && len(extraScratchRoots) > 0 && isAllowedInRoots(resolvedPath, extraScratchRoots...)
+	if (inExtraScratchLex || inExtraScratchCanon) && (IsHardBlockedDaemonSecretPath(resolvedPath) || (rawPath != "" && IsHardBlockedDaemonSecretPath(rawPath))) {
+		return PolicyEvaluation{
+			Verdict:         VerdictDeny,
+			sensitiveDaemon: true,
+			Meta: ToolApprovalMeta{
+				Capability: capKind,
+				Target:     resolvedPath,
+				Reason:     fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", nonEmpty(rawPath, resolvedPath)),
+			},
+		}
+	}
 	if inExtraScratchLex && !inExtraScratchCanon {
 		return PolicyEvaluation{
 			Verdict: VerdictDeny,

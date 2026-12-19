@@ -46,7 +46,7 @@ func summaryFromMeta(meta metaLine) SessionSummary {
 	opts := meta.Options
 	opts.Access = effectiveSessionAccess(opts.Access, meta.Jailed)
 	kind := ""
-	if isChildSessionKind(meta.SessionKind) {
+	if isChildSessionKind(meta.SessionKind) || isHarnessAssistantSession(meta.SessionKind) {
 		kind = meta.SessionKind
 	}
 	return SessionSummary{ID: meta.ID, CWD: resolvePath(meta.CWD), Title: meta.Title,
@@ -229,7 +229,24 @@ func (a *sessionAdmin) purgeSession(id string) error {
 	return nil
 }
 
+// stampHarnessSessionPayload adds explicit "kind" / "sessionKind" markers to
+// session_data / session_created payloads for harness_assistant sessions so
+// clients immediately recognize them without modifying turn_live.go.
+func stampHarnessSessionPayload(payload map[string]any, rec *SessionRecord) map[string]any {
+	if payload == nil || !isHarnessAssistantRecord(rec) {
+		return payload
+	}
+	payload["kind"] = SessionKindHarnessAssist
+	payload["sessionKind"] = SessionKindHarnessAssist
+	return payload
+}
+
 func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOptions, requestID string) bool {
+	return a.createSessionWithKind(cwd, title, model, options, "", requestID)
+}
+
+func (a *sessionAdmin) createSessionWithKind(cwd, title, model string, options SessionOptions, sessionKind string, requestID string) bool {
+	isHarness := isHarnessAssistantSession(strings.TrimSpace(sessionKind))
 	if strings.TrimSpace(options.Access) == "" {
 		if cfg := a.cfg.load(); cfg != nil {
 			switch strings.ToLower(strings.TrimSpace(cfg.Settings.DefaultAccess)) {
@@ -246,7 +263,9 @@ func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOp
 			options.Access = "auto"
 		}
 	}
-	if strings.TrimSpace(options.Mode) == "" {
+	if isHarness {
+		options.Mode = "agentic"
+	} else if strings.TrimSpace(options.Mode) == "" {
 		inferredMode := ""
 		for _, choice := range options.Skills {
 			name := strings.TrimSpace(choice.Name)
@@ -281,9 +300,12 @@ func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOp
 		}
 	}
 	norm := normalizedOptions(options)
+	if isHarness {
+		norm.Mode = "agentic"
+	}
 
 	cwd = strings.TrimSpace(cwd)
-	if norm.Mode == "talk" {
+	if isHarness || norm.Mode == "talk" {
 		home, _ := os.UserHomeDir()
 		cwd = home
 	} else if cwd == "" || cwd == "~" {
@@ -325,51 +347,92 @@ func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOp
 	// Enforce at most ONE active base: true skill matching norm.Mode (pinned
 	// at priority 1), followed by enabled add-ons in client order.
 	recSkills := map[string]skills.SessionSkill{}
-	var baseChoice *SkillChoice
-	var addons []SkillChoice
-	seenChoice := map[string]bool{}
-	for _, choice := range options.Skills {
-		name := strings.TrimSpace(choice.Name)
-		if name == "" || seenChoice[name] {
-			continue
+	if isHarness {
+		addonSkills := map[string]skills.SessionSkill{}
+		seenChoice := map[string]bool{}
+		addonPrio := 1
+		for _, choice := range options.Skills {
+			name := strings.TrimSpace(choice.Name)
+			if name == "" || name == "harness_assistant" || seenChoice[name] {
+				continue
+			}
+			sk, ok := skillRegistry().get(name)
+			if !ok || sk.Base {
+				continue
+			}
+			if usable, err := skills.UsableValue(sk, ""); err != nil || usable == "never" {
+				continue
+			}
+			seenChoice[name] = true
+			addonSkills[name] = skills.SessionSkill{Priority: addonPrio, Active: true, Usable: choice.Usable}
+			addonPrio++
 		}
-		sk, ok := skillRegistry().get(name)
-		if !ok {
-			continue
+		normAddons := skillRegistry().normalizeSessionSkills(addonSkills)
+		recSkills["harness_assistant"] = skills.SessionSkill{Priority: 1, Active: true, Usable: "never"}
+		addonNames := make([]string, 0, len(normAddons))
+		for name := range normAddons {
+			if name != "harness_assistant" {
+				addonNames = append(addonNames, name)
+			}
 		}
-		if usable, err := skills.UsableValue(sk, ""); err != nil || usable == "never" {
-			continue // never: base-only, invisible even to the user
+		sortSkillsByNamePriority(normAddons, addonNames)
+		prio := 2
+		for _, name := range addonNames {
+			st := normAddons[name]
+			st.Priority = prio
+			recSkills[name] = st
+			prio++
 		}
-		seenChoice[name] = true
-		if sk.Base {
-			if baseChoice != nil || !skillModeMatches(sk, norm.Mode) {
+	} else {
+		var baseChoice *SkillChoice
+		var addons []SkillChoice
+		seenChoice := map[string]bool{}
+		for _, choice := range options.Skills {
+			name := strings.TrimSpace(choice.Name)
+			if name == "" || name == "harness_assistant" || seenChoice[name] {
+				continue
+			}
+			sk, ok := skillRegistry().get(name)
+			if !ok {
+				continue
+			}
+			if usable, err := skills.UsableValue(sk, ""); err != nil || usable == "never" {
+				continue // never: base-only, invisible even to the user
+			}
+			seenChoice[name] = true
+			if sk.Base {
+				if baseChoice != nil || !skillModeMatches(sk, norm.Mode) {
+					continue
+				}
+				c := choice
+				c.Name = name
+				baseChoice = &c
 				continue
 			}
 			c := choice
 			c.Name = name
-			baseChoice = &c
-			continue
+			addons = append(addons, c)
 		}
-		c := choice
-		c.Name = name
-		addons = append(addons, c)
+		prio := 1
+		if baseChoice != nil {
+			recSkills[baseChoice.Name] = skills.SessionSkill{Priority: prio, Active: true, Usable: baseChoice.Usable}
+			prio++
+		}
+		for _, c := range addons {
+			recSkills[c.Name] = skills.SessionSkill{Priority: prio, Active: true, Usable: c.Usable}
+			prio++
+		}
+		recSkills = skillRegistry().normalizeSessionSkills(recSkills)
 	}
-	prio := 1
-	if baseChoice != nil {
-		recSkills[baseChoice.Name] = skills.SessionSkill{Priority: prio, Active: true, Usable: baseChoice.Usable}
-		prio++
-	}
-	for _, c := range addons {
-		recSkills[c.Name] = skills.SessionSkill{Priority: prio, Active: true, Usable: c.Usable}
-		prio++
-	}
-	recSkills = skillRegistry().normalizeSessionSkills(recSkills)
 	rec := &SessionRecord{
 		Options: norm, ID: sessID, CWD: cwd,
 		Title: title, TitleSource: titleSource, Model: model,
 		Status: "idle", Jailed: norm.Access == "ask" || norm.Access == "auto",
 		CreatedAt: now, UpdatedAt: now,
 		Skills: recSkills,
+	}
+	if isHarness {
+		rec.SessionKind = SessionKindHarnessAssist
 	}
 	st := newDiskStore(a.dataDir)
 	if err := st.writeMetaV2(rec.ID, recordMeta(rec)); err != nil {
@@ -381,7 +444,8 @@ func (a *sessionAdmin) createSession(cwd, title, model string, options SessionOp
 	} else if eng := getSearchEngine(a.dataDir); eng != nil {
 		_ = eng.UpdateSessionMeta(rec.ID, rec.Title, rec.CWD, rec.UpdatedAt)
 	}
-	a.emit(map[string]any{"type": "session_created", "requestId": requestID, "hostId": a.host(), "session": sessionPayloadPaged(rec, 0)})
+	payload := stampHarnessSessionPayload(sessionPayloadPaged(rec, 0), rec)
+	a.emit(map[string]any{"type": "session_created", "requestId": requestID, "hostId": a.host(), "session": payload})
 	if a.onEvent != nil {
 		a.onEvent("sessions")
 	}

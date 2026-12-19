@@ -2,6 +2,7 @@ import { createSignal, getOwner, onCleanup } from "solid-js";
 import type { DaemonMessage } from "../daemon-protocol";
 import type { RemoteHostDto } from "../../api";
 import type { ActivePresence } from "../utils/activePresence";
+import { isChildSessionKind, type SessionKind } from "../store/sessions";
 
 /**
  * Turn-end browser notification (Camada A: at least one tab open).
@@ -149,7 +150,7 @@ export interface NotifySession {
   id: string;
   title: string;
   hostId?: string;
-  kind?: "main" | "subagent" | "swarm_worker";
+  kind?: SessionKind;
   parentSessionId?: string;
   options?: { mode?: string };
   skills?: Record<string, { priority?: number; active?: boolean }>;
@@ -420,12 +421,12 @@ export function createTurnNotify(opts: {
 
   function isChildEnvelope(hostId: string, msg: Record<string, unknown>, sessionId: string): boolean {
     const kind = msg.sessionKind ?? msg.session_kind;
-    if (kind === "subagent" || kind === "swarm_worker") return true;
+    if (isChildSessionKind(kind)) return true;
     const parentId = msg.parentSessionId ?? msg.parent_session_id;
     if (typeof parentId === "string" && parentId.trim() !== "") return true;
     if (opts.isChildSession?.(hostId, sessionId)) return true;
     const found = findSession(hostId, sessionId);
-    if (found && (found.kind === "subagent" || found.kind === "swarm_worker" || Boolean(found.parentSessionId))) {
+    if (found && (isChildSessionKind(found.kind) || Boolean(found.parentSessionId))) {
       return true;
     }
     return false;

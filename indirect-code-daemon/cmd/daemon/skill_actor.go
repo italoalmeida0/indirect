@@ -106,9 +106,17 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 	// Child/worker sessions keep their internal profile skill (usable: "never",
 	// e.g. subagent_general, subagent_explore, swarm_worker, swarm_monitor)
 	// locked at the head of priority order while freely toggling add-on skills.
+	// Harness Assistant sessions similarly lock "harness_assistant" at priority 1
+	// and never allow switching to any other base: true skill.
 	childSession := isChildSession(a.rec)
+	harnessSession := isHarnessAssistantRecord(a.rec)
 	isMonitor := isSwarmMonitorProfile(a.rec.AgentRole, a.rec.AgentProfile, a.rec.Skills)
 	protectedInternal := map[string]bool{}
+	if harnessSession {
+		a.rec.Options.Mode = "agentic"
+		protectedInternal["harness_assistant"] = true
+		ensureHarnessAssistantSkillLocked(a.rec)
+	}
 	if childSession {
 		if a.rec.AgentProfile != "" {
 			if _, exists := a.rec.Skills[a.rec.AgentProfile]; exists {
@@ -197,8 +205,14 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 	activatedBase := ""
 	for _, name := range setNames {
 		upd := m.Set[name]
-		if childSession && protectedInternal[name] {
+		if !harnessSession && name == "harness_assistant" {
+			continue // harness_assistant can never be activated on non-harness sessions
+		}
+		if (childSession || harnessSession) && protectedInternal[name] {
 			upd.Active = true
+			if harnessSession && name == "harness_assistant" {
+				upd.Usable = "never"
+			}
 		}
 		if isMonitor && name != "swarm_monitor" {
 			continue // swarm_monitor cannot activate or attach any add-on skills
@@ -233,8 +247,8 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 				}
 			}
 		}
-		if childSession && upd.Active && sk.Base {
-			continue // child/worker sessions cannot switch to top-level base modes
+		if (childSession || harnessSession) && upd.Active && sk.Base && !protectedInternal[name] {
+			continue // child/worker and harness_assistant sessions cannot switch to other base modes
 		}
 		if name == "subagents" && upd.Active && (childSession || targetSwarmActive) {
 			continue // child sessions and swarm coordinators cannot activate subagents add-on
@@ -372,17 +386,27 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 			}
 		}
 	}
-	if childSession && len(protectedInternal) > 0 {
+	if (childSession || harnessSession) && len(protectedInternal) > 0 {
 		pinned := make([]string, 0, len(protectedInternal))
 		others := make([]string, 0, len(a.rec.Skills))
 		for name, st := range a.rec.Skills {
 			if protectedInternal[name] {
 				if !st.Active {
 					st.Active = true
-					a.rec.Skills[name] = st
 				}
+				if harnessSession && name == "harness_assistant" {
+					st.Usable = "never"
+				}
+				a.rec.Skills[name] = st
 				pinned = append(pinned, name)
 			} else {
+				if harnessSession && st.Active && isBaseSkill(name) {
+					st.Active = false
+					st.ByAI = false
+					st.Once = false
+					st.InContext = false
+					a.rec.Skills[name] = st
+				}
 				others = append(others, name)
 			}
 		}
@@ -434,7 +458,48 @@ func (a *sessionActor) onSkillsUpdate(m skillsUpdateMsg) {
 	a.pruneUnsatisfiedGatedSkills(true)
 	a.saveSkills()
 	// Complete snapshot back to the client (same shape as the mirror pull).
-	a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+	a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
+}
+
+// ensureHarnessAssistantSkillLocked guarantees a harness_assistant session
+// always keeps "harness_assistant" active at priority 1 with usable="never"
+// and no competing base: true skill active.
+func ensureHarnessAssistantSkillLocked(rec *SessionRecord) {
+	if !isHarnessAssistantRecord(rec) {
+		return
+	}
+	if rec.Skills == nil {
+		rec.Skills = map[string]skills.SessionSkill{}
+	}
+	st := rec.Skills["harness_assistant"]
+	st.Active = true
+	st.Priority = 1
+	st.Usable = "never"
+	st.ByAI = false
+	st.Once = false
+	rec.Skills["harness_assistant"] = st
+	others := make([]string, 0, len(rec.Skills))
+	for name, cur := range rec.Skills {
+		if name == "harness_assistant" {
+			continue
+		}
+		if sk, ok := skillRegistry().getLoaded(name); ok && sk.Base && cur.Active {
+			cur.Active = false
+			cur.ByAI = false
+			cur.Once = false
+			cur.InContext = false
+			rec.Skills[name] = cur
+		}
+		others = append(others, name)
+	}
+	sortSkillsByNamePriority(rec.Skills, others)
+	prio := 2
+	for _, name := range others {
+		cur := rec.Skills[name]
+		cur.Priority = prio
+		rec.Skills[name] = cur
+		prio++
+	}
 }
 
 // pruneUnsatisfiedGatedSkills deactivates any currently active gated subskill

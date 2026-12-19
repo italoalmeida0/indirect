@@ -256,6 +256,18 @@ export function PluginsView() {
           ? "Add secret"
           : "Install";
 
+  const assistantCtaLabel = () =>
+    activeTab() === "secrets" ? "Assistant" : "Create";
+
+  const assistantCtaTip = () =>
+    activeTab() === "mcps"
+      ? "Open Harness Assistant to install, configure, or troubleshoot MCP servers"
+      : activeTab() === "skills"
+        ? "Open Harness Assistant to create or fix custom JS skills"
+        : activeTab() === "secrets"
+          ? "Open Harness Assistant to help set up secrets or troubleshoot placeholders"
+          : "Open Harness Assistant to create, validate, or troubleshoot plugins";
+
   const refreshTooltip = () =>
     activeTab() === "mcps"
       ? "Refresh MCP servers"
@@ -385,6 +397,20 @@ export function PluginsView() {
                 class={p.refreshingAll() ? "animate-spin" : ""}
               />
             </button>
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={!hostOnline()}
+              onClick={() => s.createHarnessAssistantSession?.(activeTab())}
+              data-harness-assistant-trigger="addons"
+              data-rc-tip={assistantCtaTip()}
+              aria-label={assistantCtaTip()}
+              labelKey={assistantCtaLabel()}
+              class="rounded-lg"
+            >
+              <Iconify icon="lucide:wrench" size={12} class="text-accent shrink-0" />
+              <span>{assistantCtaLabel()}</span>
+            </Button>
             <Button
               variant="primary"
               size="xs"

@@ -244,8 +244,8 @@ type SessionRecord struct {
 	SeenSeq       int64  `json:"seenSeq,omitempty"`
 	AttentionKind string `json:"attentionKind,omitempty"`
 
-	// Additive multi-agent / subagent / swarm metadata (empty = regular "main" session).
-	SessionKind     string `json:"sessionKind,omitempty"`     // "" | "main" | "subagent" | "swarm_worker"
+	// Additive multi-agent / subagent / swarm / harness-assistant metadata (empty = regular "main" session).
+	SessionKind     string `json:"sessionKind,omitempty"`     // "" | "main" | "subagent" | "swarm_worker" | "harness_assistant"
 	ParentSessionID string `json:"parentSessionId,omitempty"` // direct parent session ID
 	RootSessionID   string `json:"rootSessionId,omitempty"`   // root user session ID
 	SwarmID         string `json:"swarmId,omitempty"`         // owning swarm ID (Phase 2)
@@ -389,6 +389,14 @@ func isChildSessionKind(kind string) bool {
 
 func isChildSession(rec *SessionRecord) bool {
 	return rec != nil && isChildSessionKind(rec.SessionKind)
+}
+
+func isHarnessAssistantSession(kind string) bool {
+	return kind == SessionKindHarnessAssist
+}
+
+func isHarnessAssistantRecord(rec *SessionRecord) bool {
+	return rec != nil && isHarnessAssistantSession(rec.SessionKind)
 }
 
 // SubagentRollup summarizes active/total/attention-needed subagents on a parent session.

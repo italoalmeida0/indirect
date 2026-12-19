@@ -1,4 +1,4 @@
-import type { RcMcpServer, RcPlugin, RcProject, RcSession } from "./store/sessions";
+import type { RcMcpServer, RcPlugin, RcProject, RcSession, SessionKind } from "./store/sessions";
 import type {
   AccessMode,
   ApprovalDecision,
@@ -16,7 +16,10 @@ export type {
   PermissionCapability,
   PermissionEffect,
   PermissionRule,
+  SessionKind,
 };
+
+export type HarnessStarterSource = "plugins" | "mcps" | "skills" | "secrets" | "settings";
 
 /**
  * Interfaces

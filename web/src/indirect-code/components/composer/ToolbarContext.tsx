@@ -9,7 +9,7 @@ import { FloatMenu } from "../FloatMenu";
 import { MenuItem } from "../MenuItem";
 import { SkillIcon } from "../SkillIcon";
 import { canShowSetGoalAction } from "../../utils/goalEvents";
-import { isChildSessionKind } from "../../store/sessions";
+import { isChildSessionKind, isHarnessAssistantSession } from "../../store/sessions";
 import {
   allBaseSkillNames,
   baseMode,
@@ -172,10 +172,19 @@ export function ToolbarContext() {
   const [draftAgentMode, setDraftAgentMode] = createSignal<string>("");
   const [isEditing, setIsEditing] = createSignal(false);
 
-  const isMenuOpen = () => c.modeMenuOpen();
   const effectiveSelectedSkills = () => (isEditing() ? draftSkills() : c.selectedSkills());
   const effectiveSkillUsables = () => (isEditing() ? draftUsables() : (c.skillUsables?.() ?? {}));
   const effectiveAgentMode = () => (isEditing() ? draftAgentMode() : c.agentMode());
+  const isChildSession = () => Boolean(s.isChildView?.());
+  const isHarnessAssistant = createMemo<boolean>(() => {
+    if (s.draftMode() || isChildSession()) return false;
+    if (s.isHarnessAssistant?.()) return true;
+    return (
+      isHarnessAssistantSession(s.activeSession?.()) ||
+      effectiveSelectedSkills()[0] === "harness_assistant"
+    );
+  });
+  const isMenuOpen = () => !isHarnessAssistant() && c.modeMenuOpen();
 
   const arraysEqual = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
   const recordsEqual = (a: Record<string, string>, b: Record<string, string>) => {
@@ -216,6 +225,10 @@ export function ToolbarContext() {
 
   function applyDraft() {
     if (!isEditing()) return;
+    if (isHarnessAssistant()) {
+      setIsEditing(false);
+      return;
+    }
     if (editingSession !== s.activeSessionId?.()) {
       setIsEditing(false);
       return;
@@ -249,7 +262,6 @@ export function ToolbarContext() {
   const skillsLoaded = () => Boolean(m.skillsLoaded?.());
   const allBaseNames = createMemo(() => allBaseSkillNames(savedCatalog()));
   const isBaseEntry = (name: string) => isBaseSkill(savedCatalog()[name]) || allBaseNames().has(name);
-  const isChildSession = () => Boolean(s.isChildView?.());
 
   const activeChildProfileName = () => {
     const explicit = (s.activeSession?.()?.agentProfile || "").trim();
@@ -304,7 +316,7 @@ export function ToolbarContext() {
 
   /** Enabled base skills for the current session/draft, purely metadata-driven. */
   const baseSkills = createMemo<SkillConfig[]>(() => {
-    if (isChildSession() || !skillsLoaded()) return [];
+    if (isChildSession() || isHarnessAssistant() || !skillsLoaded()) return [];
     const locked = s.draftMode() ? undefined : baseMode(effectiveAgentMode());
     return effectiveBaseSkills(savedCatalog(), locked);
   });
@@ -318,7 +330,7 @@ export function ToolbarContext() {
     reason: "Disabled" | "Removed";
     icon?: string;
   } | null>(() => {
-    if (isChildSession() || s.draftMode() || !skillsLoaded()) return null;
+    if (isChildSession() || isHarnessAssistant() || s.draftMode() || !skillsLoaded()) return null;
     const sel0 = effectiveSelectedSkills()[0];
     if (!sel0) return null;
     if (baseSkills().some((sk) => sk.name === sel0)) return null;
@@ -379,6 +391,7 @@ export function ToolbarContext() {
    * goes first in the active order (lowest priority number) and atomically
    * replaces any other active base skill (including disabled/removed ones). */
   function chooseBaseSkill(name: string) {
+    if (isHarnessAssistant()) return;
     if (isEditing() && editingSession !== s.activeSessionId?.()) {
       c.setModeMenuOpen(false);
       return;
@@ -455,6 +468,7 @@ export function ToolbarContext() {
    * order under the primary base/profile skill; hidden gated subskills stay
    * preserved at the tail; unused rows are ignored. */
   function reorderAdditional(ids: string[]) {
+    if (isHarnessAssistant()) return;
     const saved = savedCatalog();
     const unavail = unavailablePrimary()?.name;
     const isPrimary = (n: string) => isBaseEntry(n) || n === unavail || isInternalChildProfile(n);
@@ -474,7 +488,7 @@ export function ToolbarContext() {
   }
 
   function toggleAdditional(name: string) {
-    if (isInternalChildProfile(name) || isIncompatibleAdditionalSkill(name)) return;
+    if (isHarnessAssistant() || isInternalChildProfile(name) || isIncompatibleAdditionalSkill(name)) return;
     const saved = savedCatalog();
     if (isEditing()) {
       const sel = draftSkills();
@@ -497,6 +511,7 @@ export function ToolbarContext() {
    * "inherit" — no override on the wire — so a session never round-trips
    * to a value the daemon would echo back differently. */
   function cycleSkillUsable(name: string, defaultUsable?: string) {
+    if (isHarnessAssistant()) return;
     if (originalUsable(defaultUsable) !== "ask") return;
     const order = ["ask", "yolo", "deny"];
     const idx = order.indexOf(shownUsable(name));
@@ -1278,6 +1293,27 @@ export function ToolbarContext() {
 </div>
 
 <div class="rc-mode-trigger flex shrink-0">
+  <Show
+    when={!isHarnessAssistant()}
+    fallback={
+      <div
+        role="status"
+        data-mode-locked="harness_assistant"
+        data-rc-tip="Mode is locked for Harness Assistant sessions"
+        aria-label="Mode is locked for Harness Assistant sessions"
+        class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle/75 px-2 text-xs font-medium text-fg-secondary select-none cursor-default"
+      >
+        <Iconify icon="lucide:wrench" size={13} class="text-accent shrink-0" />
+        <Show
+          when={!ui.isMobile()}
+          fallback={<span class="sr-only">Harness Assistant</span>}
+        >
+          <span class="hidden sm:inline text-fg truncate max-w-[10rem]">Harness Assistant</span>
+        </Show>
+        <Iconify icon="lucide:lock" size={11} class="shrink-0 text-fg-muted opacity-65" />
+      </div>
+    }
+  >
   <button
     type="button"
     ref={(el) => {
@@ -1412,6 +1448,7 @@ export function ToolbarContext() {
       </Show>
     </div>
   </FloatMenu>
+  </Show>
 </div>
 
 <Show when={!approvalSelectorHidden()}>

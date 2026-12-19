@@ -20,8 +20,8 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 26 {
-		t.Fatalf("embedded builtin files = %d, want 26", len(entries))
+	if len(entries) != 27 {
+		t.Fatalf("embedded builtin files = %d, want 27", len(entries))
 	}
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".js") {
@@ -33,11 +33,12 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("builtin parse errors: %v", errs)
 	}
-	if len(list) != 26 {
-		t.Fatalf("parsed builtins = %d, want 26: %v", len(list), list)
+	if len(list) != 27 {
+		t.Fatalf("parsed builtins = %d, want 27: %v", len(list), list)
 	}
 	for _, name := range []string{
 		"agentic_base", "talk_base", "talk", "build", "plan", "learning", "swarm",
+		"harness_assistant",
 		"generative_ui", "generative_ui_agentic", "generative_ui_talk",
 		"genui_games", "genui_visualizers", "genui_dashboards", "genui_engineering",
 		"genui_ai_apps", "genui_forms", "genui_science", "genui_spatial",
@@ -90,6 +91,10 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	learning := list["learning"]
 	if !learning.Base || learning.Order != 30 || learning.Icon != "lucide:graduation-cap" || learning.DisplayName != "" || !learning.SilentNotify {
 		t.Fatalf("learning base metadata drifted: %+v", learning)
+	}
+	harnessAssist := list["harness_assistant"]
+	if harnessAssist.Base || harnessAssist.Order != 90 || harnessAssist.Icon != "lucide:wrench" || harnessAssist.DisplayName != "Harness Assistant" || harnessAssist.Usable != "never" || harnessAssist.Mode != "agentic" || !strings.Contains(harnessAssist.Body, "INDIRECT_BIN") {
+		t.Fatalf("harness_assistant builtin metadata drifted: %+v", harnessAssist)
 	}
 	gen := list["generative_ui"]
 	if gen.Usable != "never" || gen.Permissions["widget_set"].Policy != skills.PolicyYolo || !strings.HasPrefix(gen.Body, "# Interactive widgets (generative_ui)") || !containsStr(gen.Provides, "generative_ui") {

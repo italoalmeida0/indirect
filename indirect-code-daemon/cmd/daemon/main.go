@@ -76,6 +76,9 @@ func main() {
 			return
 		}
 	}
+	if ok, code := maybeRunCLI(os.Args[1:]); ok {
+		os.Exit(code)
+	}
 	if workerMode(os.Args[1:]) {
 		daemonMain()
 		return
@@ -443,6 +446,9 @@ func daemonMain() {
 	}
 
 	root.bootActors()
+	if _, ipcErr := startAdminIPCServer(root.server, root.rootDir(), dataDir, *slotFlag); ipcErr != nil {
+		fmt.Printf("[WARN] admin IPC server failed to start: %v\n", ipcErr)
+	}
 	// Skill files are hand-edited: watch the directory so changes apply
 	// without a restart (reload + "config" ping to the clients).
 	root.startSkillWatcher()
@@ -486,6 +492,7 @@ func daemonMain() {
 		err := lk.connectLoop(context.Background())
 		if err != nil {
 			if errors.Is(err, errDaemonRevoked) {
+				stopActiveAdminIPC(root.rootDir())
 				root.removePidFile()
 				os.Exit(0)
 			}
@@ -889,6 +896,7 @@ func (r *root) removePidFile() {
 
 func (r *root) shutdown(reason string) {
 	fmt.Println("[SHUTDOWN]", reason)
+	stopActiveAdminIPC(r.rootDir())
 	r.stopSkillWatcher()
 	r.stopMaintenance()
 	// Ordered, awaited shutdown: session commits (commitWAL per resident)

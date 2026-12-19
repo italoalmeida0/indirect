@@ -1,5 +1,5 @@
 import { createContext, useContext, type JSX } from "solid-js";
-import type { ChatMessage, McpServerSummary, PluginSummary, PluginsRouteState, Project, SessionSummary } from "./types";
+import type { ChatMessage, HarnessStarterSource, McpServerSummary, PluginSummary, PluginsRouteState, Project, SessionSummary } from "./types";
 import type { WorkspaceStatus } from "./viewTypes";
 import type { Hosts } from "./hooks/useHosts";
 import type { Relay } from "./hooks/useRelay";
@@ -45,6 +45,9 @@ export interface SessionCtxValue extends Projects {
   activeSession: () => SessionSummary | null;
   currentProject: () => Project | null | undefined;
   activeSessionId: () => string;
+  isHarnessAssistant?: () => boolean;
+  harnessStarterSource?: () => HarnessStarterSource;
+  createHarnessAssistantSession?: (source?: HarnessStarterSource) => void;
   isChildView?: () => boolean;
   rootSessionId?: () => string;
   parentSession?: () => SessionSummary | null;

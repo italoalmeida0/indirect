@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -93,6 +95,9 @@ func subagentToolsForbidden(sessionKind, agentRole, agentProfile string, active 
 }
 
 func isSkillForbiddenForSession(skillName, sessionKind string, active map[string]skills.SessionSkill) bool {
+	if skillName == "harness_assistant" && !isHarnessAssistantSession(sessionKind) {
+		return true
+	}
 	if active["swarm_monitor"].Active {
 		return skillName != "swarm_monitor"
 	}
@@ -106,6 +111,145 @@ func isSkillForbiddenForSession(skillName, sessionKind string, active map[string
 		active["subagent_explore"].Active ||
 		active["swarm_worker"].Active ||
 		active["swarm_monitor"].Active
+}
+
+// harnessExtraPaths returns the scoped writable ExtraRoots and read-only
+// ReadOnlyExtraRoots granted to a harness_assistant session. All hard-blocked
+// secrets/credentials/slot config.json files remain unconditionally denied.
+func harnessExtraPaths(rootDir, dataDir string) (writable []string, readOnly []string) {
+	if rootDir == "" && dataDir != "" {
+		rootDir = newDiskStore(dataDir).rootDir()
+	}
+	addUnique := func(dst *[]string, p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		for _, cur := range *dst {
+			if pathSamePlatform(cur, clean) {
+				return
+			}
+		}
+		*dst = append(*dst, clean)
+	}
+	if dataDir != "" {
+		addUnique(&writable, filepath.Join(dataDir, "skills"))
+		addUnique(&writable, filepath.Join(dataDir, "plugins"))
+		addUnique(&writable, filepath.Join(dataDir, "sessions"))
+		addUnique(&writable, filepath.Join(dataDir, "backups"))
+	}
+	if rootDir != "" {
+		addUnique(&writable, filepath.Join(rootDir, "plugins"))
+		addUnique(&writable, filepath.Join(rootDir, "brain"))
+		addUnique(&readOnly, filepath.Join(rootDir, "logs"))
+	}
+	return writable, readOnly
+}
+
+// harnessHardBlockedToolPath inspects common path-bearing tool arguments for a
+// harness_assistant session so pre-tool approval immediately returns VerdictDeny
+// (never prompting) when targeting hard-blocked secret/config files.
+func harnessHardBlockedToolPath(tool string, args json.RawMessage, cwd string) string {
+	switch tool {
+	case "read", "write", "edit", "patch", "glob", "search", "inspect", "inspect_images", "widget_set":
+	default:
+		return ""
+	}
+	var m map[string]any
+	if len(args) == 0 || json.Unmarshal(args, &m) != nil {
+		return ""
+	}
+	checkVal := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return ""
+		}
+		if tools.IsHardBlockedDaemonSecretPath(raw) {
+			return raw
+		}
+		cand := tools.NormalizePlatformPath(raw)
+		if !filepath.IsAbs(cand) && cwd != "" {
+			cand = filepath.Join(cwd, cand)
+		}
+		if tools.IsHardBlockedDaemonSecretPath(cand) {
+			return raw
+		}
+		return ""
+	}
+	for _, key := range []string{"path", "file_path", "dir", "workdir", "src_file"} {
+		if v, ok := m[key].(string); ok {
+			if hit := checkVal(v); hit != "" {
+				return hit
+			}
+		}
+	}
+	if list, ok := m["paths"].([]any); ok {
+		for _, item := range list {
+			if v, ok := item.(string); ok {
+				if hit := checkVal(v); hit != "" {
+					return hit
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (w *turnBridge) harnessDirs() (rootDir, dataDir string) {
+	if w.env.store != nil {
+		dataDir = w.env.store.dataDir
+		rootDir = w.env.store.rootDir()
+	}
+	if rootDir == "" {
+		rootDir = w.env.rootDir
+	}
+	if dataDir == "" {
+		dataDir = rootDir
+	}
+	return rootDir, dataDir
+}
+
+func (w *turnBridge) configureHarnessSandbox() {
+	if w == nil || w.sandbox == nil {
+		return
+	}
+	rootDir, dataDir := w.harnessDirs()
+	ipc := currentAdminIPCInfo(rootDir)
+	if isHarnessAssistantSession(w.snap.sessionKind) {
+		w.sandbox.SetHarnessAssistant(true)
+		writable, readOnly := harnessExtraPaths(rootDir, dataDir)
+		for _, p := range writable {
+			w.sandbox.AllowExtra(p)
+		}
+		for _, p := range readOnly {
+			w.sandbox.AllowReadOnlyExtra(p)
+		}
+		extraEnv := map[string]string{}
+		if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+			extraEnv[envIndirectBin] = exe
+		}
+		if dataDir != "" {
+			extraEnv[envIndirectDataDir] = dataDir
+		}
+		if rootDir != "" {
+			extraEnv[envIndirectRootDir] = rootDir
+		}
+		if ipc.Running && ipc.Port > 0 {
+			w.sandbox.AllowLoopbackPort(ipc.Port)
+			if ipc.Addr != "" {
+				extraEnv[envAdminIPCAddr] = ipc.Addr
+			}
+			if ipc.Token != "" {
+				extraEnv[envAdminIPCToken] = ipc.Token
+			}
+		}
+		w.sandbox.SetExtraEnv(extraEnv)
+		return
+	}
+	if ipc.Running && ipc.Port > 0 {
+		w.sandbox.BlockLoopbackPort(ipc.Port)
+	}
 }
 
 func hardDeniedToolReason(
@@ -280,11 +424,12 @@ func (w *turnBridge) RecordSkillUse(name string, once bool) string {
 // drives the tool list, the approval gate and the ephemeral prefix; the
 // MODE is the session's own mode (snapshot options, frontend-derived).
 func (w *turnBridge) resolveSkillPolicy() error {
+	w.configureHarnessSandbox()
 	eff, err := skills.ResolveWithOptions(
 		w.sessionSkillStore(),
 		w.snap.skills,
 		w.snap.options.Mode,
-		skills.ResolveOptions{AllowInternalNever: isChildSessionKind(w.snap.sessionKind)},
+		skills.ResolveOptions{AllowInternalNever: isChildSessionKind(w.snap.sessionKind) || isHarnessAssistantSession(w.snap.sessionKind)},
 	)
 	if err != nil {
 		return err
@@ -416,6 +561,23 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 	} else {
 		w.mcpPromptSection = ""
 		w.setEagerBindings(nil)
+	}
+
+	if isHarnessAssistantSession(w.snap.sessionKind) {
+		rootDir, dataDir := w.harnessDirs()
+		ipc := currentAdminIPCInfo(rootDir)
+		slot := ipc.Slot
+		if slot == "" {
+			slot = inferSlotName(rootDir, dataDir)
+		}
+		hc := buildHarnessContext(rootDir, dataDir, slot, ipc.Running, ipc.Addr, len(skillFileErrorsListing()))
+		if hc != "" {
+			if strings.TrimSpace(w.mcpPromptSection) != "" {
+				w.mcpPromptSection = strings.TrimRight(w.mcpPromptSection, "\n") + "\n\n" + hc
+			} else {
+				w.mcpPromptSection = hc
+			}
+		}
 	}
 
 	if t, ok := reg["use_skill"].(*tools.UseSkillTool); ok {

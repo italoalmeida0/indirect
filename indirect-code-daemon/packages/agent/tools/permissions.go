@@ -135,6 +135,15 @@ func (s *Sandbox) CheckReadPath(path string) error {
 	path = normalizePlatformPath(path)
 	if s != nil {
 		target, tErr := canonicalOrParent(path)
+		if isAdminIPCFilePath(path) || (tErr == nil && isAdminIPCFilePath(target)) {
+			return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path", path)
+		}
+		inReadOnlyAny := s.isUnderReadOnlyExtraRaw(path) || (tErr == nil && s.isUnderReadOnlyExtra(target))
+		inExtraAny := s.isUnderExtraRootRaw(path) || (tErr == nil && s.isUnderExtraRoot(target))
+		if (s.IsHarnessAssistant() || inExtraAny || inReadOnlyAny) &&
+			(IsHardBlockedDaemonSecretPath(path) || (tErr == nil && IsHardBlockedDaemonSecretPath(target))) {
+			return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path", path)
+		}
 		if s.isUnderReadOnlyExtraRaw(path) && (tErr != nil || !s.isUnderReadOnlyExtra(target)) {
 			return fmt.Errorf("permission denied: path %q escapes read-only root", path)
 		}
@@ -230,6 +239,13 @@ func (s *Sandbox) CheckWalkedReadEntry(path string, d os.DirEntry) error {
 	if d != nil && d.Type()&os.ModeSymlink != 0 {
 		return s.CheckReadPath(path)
 	}
+	if isAdminIPCFilePath(path) {
+		return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path", path)
+	}
+	if isHardBlockedDaemonSecretPathLexical(path, nil) &&
+		(s.IsHarnessAssistant() || s.isUnderExtraRoot(path) || s.isUnderReadOnlyExtra(path)) {
+		return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path", path)
+	}
 	if isSensitiveDaemonPathLexical(path, nil) && !s.isUnderExtraRoot(path) && !s.isUnderReadOnlyExtra(path) {
 		if !s.hasActiveCallReadGrant(path, path) {
 			return fmt.Errorf("permission denied: reading protected daemon path %q requires explicit one-time approval", path)
@@ -279,6 +295,15 @@ func (s *Sandbox) CheckWritePath(path string) error {
 	path = normalizePlatformPath(path)
 	if s != nil {
 		target, tErr := canonicalOrParent(path)
+		if isAdminIPCFilePath(path) || (tErr == nil && isAdminIPCFilePath(target)) {
+			return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path and cannot be modified", path)
+		}
+		inReadOnlyAny := s.isUnderReadOnlyExtraRaw(path) || (tErr == nil && s.isUnderReadOnlyExtra(target))
+		inExtraAny := s.isUnderExtraRootRaw(path) || (tErr == nil && s.isUnderExtraRoot(target))
+		if (s.IsHarnessAssistant() || inExtraAny || inReadOnlyAny) &&
+			(IsHardBlockedDaemonSecretPath(path) || (tErr == nil && IsHardBlockedDaemonSecretPath(target))) {
+			return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path and cannot be modified", path)
+		}
 		if s.isUnderReadOnlyExtraRaw(path) || (tErr == nil && s.isUnderReadOnlyExtra(target)) {
 			return fmt.Errorf("permission denied: %q is inside a read-only root and cannot be modified", path)
 		}

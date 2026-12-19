@@ -23,7 +23,7 @@ import { HostCard } from "./components/HostCard";
 import { NeuralMatrixLoader, UnreadDot } from "./components/LiveIndicators";
 import { SwarmPane } from "./components/swarm/SwarmPane";
 import { SwarmAntAvatar, type SwarmAntState } from "./components/swarm/SwarmAntAvatar";
-import { elapsedLabel } from "./utils/format";
+import { elapsedLabel, normalizeEffort } from "./utils/format";
 import { subagentStatusMeta, workspaceBadgeMeta } from "./utils/subagentTools";
 import { swarmMemberStatusMeta } from "./utils/swarmTools";
 import { projectForDirectory } from "./paths";
@@ -64,8 +64,8 @@ import {
   type ComposerCtxValue, type HostCtxValue, type ModalCtxValue,
   type SessionCtxValue, type SubagentsCtxValue, type TranscriptCtxValue, type UICtxValue,
 } from "./ctx";
-import type { PluginScope, PluginsRouteState, SessionSummary, SubagentStatus } from "./types";
-import { parseDaemonMessage, type DaemonMessage } from "./daemon-protocol";
+import type { HarnessStarterSource, PluginScope, PluginsRouteState, SessionSummary, SubagentStatus } from "./types";
+import { parseDaemonMessage, type DaemonMessage, type WireSessionOptions } from "./daemon-protocol";
 import { createNotice } from "./hooks/useNotice";
 import { createTurnNotify } from "./hooks/useTurnNotify";
 import { createPushSubscription } from "./hooks/usePushSubscription";
@@ -94,7 +94,7 @@ import { createSettings } from "./hooks/useSettings";
 import { createPlugins } from "./hooks/usePlugins";
 import { createSessionAttention, type LiveSessionAttentionOverlay } from "./hooks/useSessionAttention";
 import { createActivePresence } from "./utils/activePresence";
-import { isChildSessionKind, normalizeAttentionKind, normalizeSession, type SessionKind } from "./store/sessions";
+import { isChildSessionKind, isHarnessAssistantSession, normalizeAttentionKind, normalizeSession, type SessionKind } from "./store/sessions";
 import { allBaseSkillNames, baseMode, effectiveBaseSkills } from "./utils/modeSkills";
 import { createVoiceController } from "./voice/useVoice";
 import { VoiceProvider } from "./voice/VoiceContext";
@@ -973,9 +973,16 @@ export default function IndirectCodePage() {
   const [draftMode, setDraftMode] = createSignal(true);
   const [creatingSession, setCreatingSession] = createSignal(false);
   let creationRequestId = "";
+  let pendingCreateKind: "normal" | "harness_assistant" = "normal";
+  let pendingHarnessSource: HarnessStarterSource = "settings";
   const [activeSessionId, setActiveSessionId] = createSignal<string>("");
   const [activeChildSession, setActiveChildSession] = createSignal<SessionSummary | null>(null);
   const [activeChildParentId, setActiveChildParentId] = createSignal<string>("");
+  const [liveCreatedSession, setLiveCreatedSession] = createSignal<SessionSummary | null>(null);
+  const [harnessStarterState, setHarnessStarterState] = createSignal<{
+    sessionId: string;
+    source: HarnessStarterSource;
+  } | null>(null);
   let subscribedChildSid = "";
   let restoredHostId = "";
   let restoreTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -1060,6 +1067,7 @@ export default function IndirectCodePage() {
       transcript.clearForkRequest();
       transcript.setForking(false);
       pendingDiscardReloadSid = null;
+      pendingCreateKind = "normal";
       setCreatingSession(false);
       projects.setFolderLoading(false);
       projects.setCreatingProject(false);
@@ -1104,7 +1112,8 @@ export default function IndirectCodePage() {
     if (!sid) return null;
     return (
       mirror.sessions().find((s) => s.id === sid) ??
-      (activeChildSession()?.id === sid ? activeChildSession() : null)
+      (activeChildSession()?.id === sid ? activeChildSession() : null) ??
+      (liveCreatedSession()?.id === sid ? liveCreatedSession() : null)
     );
   });
 
@@ -1284,6 +1293,34 @@ export default function IndirectCodePage() {
     );
   });
 
+  const isHarnessAssistant = createMemo<boolean>(() => {
+    if (draftMode() || isChildView()) return false;
+    return isHarnessAssistantSession(activeSession());
+  });
+
+  const harnessStarterSource = createMemo<HarnessStarterSource>(() => {
+    const sid = activeSessionId();
+    const st = harnessStarterState();
+    if (sid && st && st.sessionId === sid) return st.source;
+    return "settings";
+  });
+
+  createEffect(() => {
+    const live = liveCreatedSession();
+    if (!live) return;
+    if (activeSessionId() !== live.id || mirror.sessions().some((s) => s.id === live.id)) {
+      setLiveCreatedSession(null);
+    }
+  });
+
+  createEffect(() => {
+    const st = harnessStarterState();
+    if (!st) return;
+    if (activeSessionId() !== st.sessionId || transcript.messages().length > 0) {
+      setHarnessStarterState(null);
+    }
+  });
+
   function ensureChildSubscribed(sid: string, force = false) {
     if (!sid || !relay.wsOpen()) return;
     if (subscribedChildSid && subscribedChildSid !== sid) {
@@ -1342,6 +1379,7 @@ export default function IndirectCodePage() {
    * still decides. */
   function lockedSessionMode(): "agentic" | "talk" | undefined {
     if (draftMode() || !activeSessionId()) return undefined;
+    if (isHarnessAssistant()) return "agentic";
     return baseMode(activeSession()?.options?.mode || options.agentMode());
   }
   const options = createSessionOptions({
@@ -1370,6 +1408,7 @@ export default function IndirectCodePage() {
     getSavedSelection: () => mirror.configDoc()?.lastSelection,
     getDefaultAccess: () => resolveDefaultAccess(mirror.configDoc()?.settings),
     isChildSession: () => isChildView(),
+    isHarnessAssistantSession: () => isHarnessAssistant(),
     causalPullClock: {
       nextClock: () => ++causalClock,
       confirmedClock: (collection) => confirmedPullClocks[collection],
@@ -1928,6 +1967,7 @@ export default function IndirectCodePage() {
     batch(() => {
       setActiveChildSession(null);
       setActiveChildParentId("");
+      setLiveCreatedSession(null);
       setDraftMode(false);
     });
     transcript.resetForSession();
@@ -2065,6 +2105,7 @@ export default function IndirectCodePage() {
     transcript.beginLoad(cid);
     batch(() => {
       setDraftMode(false);
+      setLiveCreatedSession(null);
       setActiveChildParentId(parentId);
       setActiveChildSession(optimistic);
       setActiveSessionId(cid);
@@ -2118,6 +2159,8 @@ export default function IndirectCodePage() {
     batch(() => {
       setActiveChildSession(null);
       setActiveChildParentId("");
+      setLiveCreatedSession(null);
+      setHarnessStarterState(null);
       setDraftMode(true);
     });
     if (!opts?.preserveView) setMainView("chat");
@@ -2162,6 +2205,7 @@ export default function IndirectCodePage() {
       return;
     }
     if (creatingSession()) return;
+    pendingCreateKind = "normal";
     setCreatingSession(true);
     creationRequestId = crypto.randomUUID();
     const sessOpts = options.sessionOptions();
@@ -2172,6 +2216,71 @@ export default function IndirectCodePage() {
       title: "",
       model: options.activeModel(),
       yolo: sessOpts.access === "full",
+      options: sessOpts,
+    });
+  }
+
+  function createHarnessAssistantSession(source?: HarnessStarterSource) {
+    activePresence.noteActivity();
+    if (!hosts.activeHostId()) {
+      notice.toast("Connect a host first", "err");
+      return;
+    }
+    if (!relay.wsOpen() || !isHostOnline()) {
+      notice.toast("Host is offline. Reconnect before opening Harness Assistant.", "err");
+      return;
+    }
+    if (creatingSession()) return;
+    if (settings.showConfigModal()) {
+      settings.cancelSettings();
+    }
+    closeMenus();
+    if (mainView() !== "chat") {
+      setMainView("chat");
+    }
+    if (overlaySidebar()) {
+      setSidebarOpen(false);
+    }
+
+    const starterSource: HarnessStarterSource = source ?? "settings";
+    pendingCreateKind = "harness_assistant";
+    pendingHarnessSource = starterSource;
+
+    const homeProject = mirror.projects().find((p) => p.protected);
+    const homePath = homeProject?.path || "~";
+
+    const remembered = options.getLastLocalSelection() || mirror.configDoc()?.lastSelection;
+    const catalog = gatewayModels();
+    const currentModel = options.activeModel();
+    const model =
+      (currentModel && (catalog.length === 0 || catalog.some((m) => m.id === currentModel))
+        ? currentModel
+        : "") ||
+      (remembered?.model && catalog.some((m) => m.id === remembered.model) ? remembered.model : "") ||
+      catalog[0]?.id ||
+      "";
+    const effort = normalizeEffort(options.effort() || remembered?.effort || "") || "medium";
+    const access =
+      options.approvalMode() === "yolo"
+        ? resolveDefaultAccess(mirror.configDoc()?.settings)
+        : options.accessMode();
+    const sessOpts: WireSessionOptions = {
+      effort,
+      mode: "agentic",
+      skills: [{ name: "harness_assistant" }],
+      access,
+    };
+
+    setCreatingSession(true);
+    creationRequestId = crypto.randomUUID();
+    relay.send({
+      type: "create_session",
+      requestId: creationRequestId,
+      cwd: homePath,
+      title: "",
+      model,
+      yolo: access === "full",
+      sessionKind: "harness_assistant",
       options: sessOpts,
     });
   }
@@ -2420,19 +2529,96 @@ export default function IndirectCodePage() {
         if (!creatingSession() || msg.requestId !== creationRequestId) break;
         const r = msg.session;
         if (!r?.id) break;
+        const wasHarnessCreate =
+          pendingCreateKind === "harness_assistant" || isHarnessAssistantSession(r);
+        const starterSrc = pendingHarnessSource;
+        pendingCreateKind = "normal";
+        const hid = hosts.activeHostId();
+        const prevSessionId = untrack(activeSessionId);
         closeMenus();
         options.setEffortPreviewing(false);
         setCreatingSession(false);
+        if (wasHarnessCreate) {
+          if (voice.isActive()) voice.cancel();
+          else voice.clearReveal();
+          childInspector.close();
+          swarm.closePane();
+          options.resetPendingChoice();
+          transcript.resetForSession();
+          if (prevSessionId && prevSessionId !== r.id) {
+            invalidateWidgetSources(prevSessionId);
+          }
+          turnChanges.reset();
+          composer.clearAttachments();
+          const normalized = normalizeSession(
+            {
+              ...r,
+              kind:
+                (r as any).kind ??
+                (r as any).sessionKind ??
+                (r as any).session_kind ??
+                "harness_assistant",
+              options: {
+                ...(r.options || {}),
+                mode: "agentic",
+              },
+              skills: r.skills ?? {
+                harness_assistant: { priority: 0, active: true, usable: "inherit" },
+              },
+            },
+            hid,
+          );
+          batch(() => {
+            setActiveChildSession(null);
+            setActiveChildParentId("");
+            setLiveCreatedSession(normalized);
+            setDraftMode(false);
+            setLiveSessionAttention(null);
+            setActiveSessionId(r.id);
+            setHarnessStarterState({ sessionId: r.id, source: starterSrc });
+          });
+          if (mainView() !== "chat") setMainView("chat");
+          try {
+            if (hid) localStorage.setItem(`llmgw-rc-session:${hid}`, r.id);
+          } catch {}
+          if (normalized.model) options.setActiveModel(normalized.model);
+          options.applyOptions(
+            normalized.options || {
+              effort: options.effort(),
+              mode: "agentic",
+              access: resolveDefaultAccess(mirror.configDoc()?.settings),
+            },
+          );
+          options.applyApprovalMode(normalized.approvalMode);
+          options.applySessionSkills(normalized.skills);
+          const homeProj = mirror.projects().find((p) => p.protected);
+          if (homeProj) {
+            if (projects.sidebarView() !== "projects") {
+              projects.setSidebarView("projects");
+            }
+            if (!projects.isProjectExpanded(homeProj)) {
+              projects.toggleProjectExpanded(homeProj.id);
+            }
+          }
+          if (hid) {
+            mirror.dataLayer.storeFor(hid).syncAll().catch((e) => console.warn("[rc-sync] syncAll:", e));
+          }
+          transcript.beginLoad(r.id);
+          transcript.fetchSession(r.id);
+          requestAnimationFrame(() => {
+            document.querySelector<HTMLTextAreaElement>("#rc-composer")?.focus();
+          });
+          break;
+        }
         setDraftMode(false);
         setLiveSessionAttention(null);
         const firstDraft = composer.inputPrompt();
         setActiveSessionId(r.id);
         try {
-          const hid = hosts.activeHostId();
           if (hid) localStorage.setItem(`llmgw-rc-session:${hid}`, r.id);
         } catch {}
         composer.setInputPrompt(firstDraft);
-        try { localStorage.removeItem(`llmgw-draft:${hosts.activeHostId()}:new`); } catch {}
+        try { localStorage.removeItem(`llmgw-draft:${hid}:new`); } catch {}
         options.applyOptions(options.getLastLocalSelection() || r.options);
         if (r.approvalMode) options.applyApprovalMode(r.approvalMode);
         options.applySessionSkills(r.skills);
@@ -2581,6 +2767,8 @@ export default function IndirectCodePage() {
             if (inferredRoot && !untrack(activeChildParentId)) {
               setActiveChildParentId(inferredRoot);
             }
+          } else if (!mirror.sessions().some((s) => s.id === sid)) {
+            setLiveCreatedSession(normalizeSession(r, msg.hostId || hosts.activeHostId()));
           }
           const rawAttSeq = (r as any).attentionSeq ?? (r as any).attention_seq;
           const rawSeenSeq = (r as any).seenSeq ?? (r as any).seen_seq;
@@ -2849,7 +3037,10 @@ export default function IndirectCodePage() {
           )
         )
           break;
-        if (msg.requestId === creationRequestId) { setCreatingSession(false); }
+        if (msg.requestId === creationRequestId) {
+          pendingCreateKind = "normal";
+          setCreatingSession(false);
+        }
         if (projects.isFolderRequest(msg.requestId)) { projects.noteFolderRequestFailed(); projects.setFolderLoading(false); projects.setFolderError(msg.message || "Could not browse folders"); break; }
         if (msg.replyTo === "browse_project_files" || projectFiles.isProjectFilesRequest(msg.requestId)) {
           if (msg.message === "Remote host is offline") hosts.markActiveHostOffline();
@@ -2887,7 +3078,10 @@ export default function IndirectCodePage() {
         // replyTo is emitted by the GATEWAY relay on its offline/updating
         // errors (relay.ts:222,246) — the daemon's own error emitter has no
         // replyTo (audit bug 51 is daemon-side only).
-        if (msg.replyTo === "create_session") setCreatingSession(false);
+        if (msg.replyTo === "create_session") {
+          pendingCreateKind = "normal";
+          setCreatingSession(false);
+        }
         if (msg.message === "Remote host is offline") {
           hosts.markActiveHostOffline();
           if (msg.replyTo === "browse_folders") { projects.noteFolderRequestFailed(); projects.setFolderLoading(false); projects.setFolderError("The host went offline. Reconnect to browse its folders."); }
@@ -3189,8 +3383,11 @@ export default function IndirectCodePage() {
         options.resetSkillState();
         transcript.clearForkRequest(); transcript.setForking(false);
         setDraftMode(true);
+        pendingCreateKind = "normal";
         setCreatingSession(false);
         creationRequestId = "";
+        setLiveCreatedSession(null);
+        setHarnessStarterState(null);
         turnChanges.reset();
         transcript.resetForSession();
         transcript.resetCaches();
@@ -3554,6 +3751,9 @@ export default function IndirectCodePage() {
     activeSession,
     currentProject,
     activeSessionId,
+    isHarnessAssistant,
+    harnessStarterSource,
+    createHarnessAssistantSession,
     isChildView,
     rootSessionId,
     parentSession,

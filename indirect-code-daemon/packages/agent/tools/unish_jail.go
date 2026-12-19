@@ -96,6 +96,9 @@ type RuntimeJailSpec struct {
 	Rules                []PermissionRule `json:"rules,omitempty"`
 	CallGrants           []PermissionRule `json:"callGrants,omitempty"`
 	ControlPort          int              `json:"controlPort,omitempty"`
+	HarnessAssistant     bool             `json:"harnessAssistant,omitempty"`
+	AllowedLoopbackPorts []int            `json:"allowedLoopbackPorts,omitempty"`
+	BlockedLoopbackPorts []int            `json:"blockedLoopbackPorts,omitempty"`
 }
 
 // MidExecApprovalReq carries a mid-execution capability prompt from a running
@@ -134,9 +137,12 @@ type PolicyRuntime struct {
 	onceGrants           map[string]bool
 	writableRoots        []string
 	readableRoots        []string
+	extraRoots           []string
 	extraScratchRoots    []string
 	extraReadOnlyRoots   []string
 	protectedDaemonRoots []string
+	allowedLoopbackPorts map[int]bool
+	blockedLoopbackPorts map[int]bool
 }
 
 // PolicyCapabilityHook implements unish.CapabilityHook with full argv-aware
@@ -184,10 +190,22 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 	combinedRules = append(combinedRules, spec.CallGrants...)
 
 	rt := &PolicyRuntime{
-		spec:       spec,
-		approver:   approver,
-		liveRules:  combinedRules,
-		onceGrants: make(map[string]bool),
+		spec:                 spec,
+		approver:             approver,
+		liveRules:            combinedRules,
+		onceGrants:           make(map[string]bool),
+		allowedLoopbackPorts: make(map[int]bool),
+		blockedLoopbackPorts: make(map[int]bool),
+	}
+	for _, p := range spec.BlockedLoopbackPorts {
+		if p > 0 {
+			rt.blockedLoopbackPorts[p] = true
+		}
+	}
+	for _, p := range spec.AllowedLoopbackPorts {
+		if p > 0 && p != spec.ControlPort && !rt.blockedLoopbackPorts[p] {
+			rt.allowedLoopbackPorts[p] = true
+		}
 	}
 
 	var roots []string
@@ -232,10 +250,13 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 		addRootAndCanon(&roots, spec.Workspace, false)
 		addRootAndCanon(&writableRoots, spec.Workspace, false)
 	}
+	var extraRoots []string
 	for _, er := range spec.ExtraRoots {
 		addRootAndCanon(&roots, er, false)
 		addRootAndCanon(&writableRoots, er, false)
+		addRootAndCanon(&extraRoots, er, false)
 	}
+	rt.extraRoots = extraRoots
 	var extraScratchRoots []string
 	for _, sr := range spec.ExtraScratchRoots {
 		addRootAndCanon(&roots, sr, false)
@@ -433,6 +454,45 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 			},
 		)
 	}
+	// Always block explicitly listed loopback ports (such as the local daemon
+	// admin IPC port in normal sessions) in ALL access modes.
+	for _, bp := range spec.BlockedLoopbackPorts {
+		if bp <= 0 {
+			continue
+		}
+		netRules = append(netRules,
+			unish.NetRule{
+				CIDR:     "127.0.0.0/8",
+				Ports:    []int{bp},
+				Decision: unish.DecisionDeny,
+				Reason:   "daemon admin IPC port is restricted",
+			},
+			unish.NetRule{
+				CIDR:     "::1/128",
+				Ports:    []int{bp},
+				Decision: unish.DecisionDeny,
+				Reason:   "daemon admin IPC port is restricted",
+			},
+			unish.NetRule{
+				HostPattern: "localhost",
+				Ports:       []int{bp},
+				Decision:    unish.DecisionDeny,
+				Reason:      "daemon admin IPC port is restricted",
+			},
+			unish.NetRule{
+				HostPattern: "0.0.0.0",
+				Ports:       []int{bp},
+				Decision:    unish.DecisionDeny,
+				Reason:      "daemon admin IPC port is restricted",
+			},
+			unish.NetRule{
+				HostPattern: "::",
+				Ports:       []int{bp},
+				Decision:    unish.DecisionDeny,
+				Reason:      "daemon admin IPC port is restricted",
+			},
+		)
+	}
 	// Always block cloud instance metadata endpoints against SSRF.
 	netRules = append(netRules,
 		unish.NetRule{
@@ -461,6 +521,30 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 			Reason:      "cloud metadata endpoint is blocked",
 		},
 	)
+	// Honor daemon-populated AllowedLoopbackPorts strictly for 127.0.0.1 / ::1 / localhost
+	// (never overriding ControlPort or BlockedLoopbackPorts).
+	for _, ap := range spec.AllowedLoopbackPorts {
+		if ap <= 0 || ap == spec.ControlPort || rt.blockedLoopbackPorts[ap] {
+			continue
+		}
+		netRules = append(netRules,
+			unish.NetRule{
+				CIDR:     "127.0.0.1/32",
+				Ports:    []int{ap},
+				Decision: unish.DecisionAllow,
+			},
+			unish.NetRule{
+				CIDR:     "::1/128",
+				Ports:    []int{ap},
+				Decision: unish.DecisionAllow,
+			},
+			unish.NetRule{
+				HostPattern: "localhost",
+				Ports:       []int{ap},
+				Decision:    unish.DecisionAllow,
+			},
+		)
+	}
 
 	var cfg unish.JailConfig
 	if jailed {
@@ -780,15 +864,103 @@ func (rt *PolicyRuntime) isLexicallyUnderExtraReadOnlyRoot(p string) bool {
 	return isLexicallyUnderRoots(p, rt.extraReadOnlyRoots...)
 }
 
+func (rt *PolicyRuntime) isUnderExtraRoot(p string) bool {
+	if len(rt.extraRoots) == 0 || strings.TrimSpace(p) == "" {
+		return false
+	}
+	for _, er := range rt.extraRoots {
+		if isUnderCleanOSPath(er, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func (rt *PolicyRuntime) isLexicallyUnderExtraRoot(p string) bool {
+	if len(rt.spec.ExtraRoots) == 0 && len(rt.extraRoots) == 0 {
+		return false
+	}
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	roots := make([]string, 0, len(rt.spec.ExtraRoots)+len(rt.extraRoots))
+	roots = append(roots, rt.spec.ExtraRoots...)
+	roots = append(roots, rt.extraRoots...)
+	return isLexicallyUnderRoots(p, roots...)
+}
+
+// isHardBlockedDaemonSecretTarget enforces IsHardBlockedDaemonSecretPath BEFORE
+// any ExtraRoots / ReadOnlyExtraRoots / brain allowances so credential, vault,
+// key, admin-ipc.json, and slot config.json files are NEVER reachable even in
+// HarnessAssistant or "full" mode. Normal sessions targeting workspace certs
+// outside ExtraRoots retain their existing approval behavior.
+func (rt *PolicyRuntime) isHardBlockedDaemonSecretTarget(lexAbs, tCanon string) bool {
+	if isAdminIPCFilePath(lexAbs) || isAdminIPCFilePath(tCanon) {
+		return true
+	}
+	isHard := (lexAbs != "" && IsHardBlockedDaemonSecretPathWithRoots(lexAbs, rt.protectedDaemonRoots)) ||
+		(tCanon != "" && IsHardBlockedDaemonSecretPathWithRoots(tCanon, rt.protectedDaemonRoots))
+	if !isHard {
+		return false
+	}
+	if rt.spec.HarnessAssistant {
+		return true
+	}
+	if rt.isUnderExtraRoot(tCanon) || rt.isLexicallyUnderExtraRoot(lexAbs) ||
+		rt.isUnderExtraReadOnlyRoot(tCanon) || rt.isLexicallyUnderExtraReadOnlyRoot(lexAbs) ||
+		rt.isUnderBrainOrTmp(tCanon) || rt.isLexicallyUnderBrainOrTmp(lexAbs) {
+		return true
+	}
+	return false
+}
+
+func isStrictLoopbackHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	return h == "127.0.0.1" || h == "::1" || h == "localhost"
+}
+
+func (rt *PolicyRuntime) isBlockedLoopbackPort(port int) bool {
+	return port > 0 && (port == rt.spec.ControlPort || rt.blockedLoopbackPorts[port])
+}
+
+func (rt *PolicyRuntime) isAllowedLoopbackPort(host string, port int, resolvedIP string) bool {
+	if port <= 0 || !rt.allowedLoopbackPorts[port] || rt.isBlockedLoopbackPort(port) {
+		return false
+	}
+	if strings.TrimSpace(host) == "" && strings.TrimSpace(resolvedIP) == "" {
+		return false
+	}
+	if strings.TrimSpace(host) != "" && !isStrictLoopbackHost(host) {
+		return false
+	}
+	if strings.TrimSpace(resolvedIP) != "" && !isStrictLoopbackHost(resolvedIP) {
+		return false
+	}
+	return true
+}
+
+func isHarnessAdminEnvKey(k string) bool {
+	switch strings.ToUpper(strings.TrimSpace(k)) {
+	case "INDIRECT_BIN", "INDIRECT_DATA_DIR", "INDIRECT_ROOT_DIR",
+		"INDIRECT_ADMIN_IPC_ADDR", "INDIRECT_ADMIN_IPC_TOKEN":
+		return true
+	}
+	return false
+}
+
 // isSensitiveDaemonTarget reports whether lexAbs or tCanon touches protected
 // daemon state outside the session's brain/tmp dir and extraReadOnlyRoots
 // (<daemonRoot>/mcp/). Exemption requires BOTH lexical path and canonical
-// target inside brain/tmp or extraReadOnlyRoots so symlinks placed at sensitive
-// daemon paths pointing into brain/tmp/mcp cannot bypass daemon protection.
+// target inside brain/tmp or extraReadOnlyRoots (or HarnessAssistant ExtraRoots)
+// so symlinks placed at sensitive daemon paths cannot bypass daemon protection.
 func (rt *PolicyRuntime) isSensitiveDaemonTarget(lexAbs, tCanon string) bool {
+	if rt.isHardBlockedDaemonSecretTarget(lexAbs, tCanon) {
+		return true
+	}
 	inBrainBoth := tCanon != "" && lexAbs != "" && rt.isUnderBrainOrTmp(tCanon) && rt.isLexicallyUnderBrainOrTmp(lexAbs)
 	inExtraROBoth := tCanon != "" && lexAbs != "" && rt.isUnderExtraReadOnlyRoot(tCanon) && rt.isLexicallyUnderExtraReadOnlyRoot(lexAbs)
-	if inBrainBoth || inExtraROBoth {
+	inHarnessExtraBoth := rt.spec.HarnessAssistant && tCanon != "" && lexAbs != "" && rt.isUnderExtraRoot(tCanon) && rt.isLexicallyUnderExtraRoot(lexAbs)
+	if inBrainBoth || inExtraROBoth || inHarnessExtraBoth {
 		return false
 	}
 	if lexAbs != "" && IsSensitiveDaemonPathWithRoots(lexAbs, rt.protectedDaemonRoots) {
@@ -960,6 +1132,11 @@ func (rt *PolicyRuntime) checkHardBlockedNet(host string, port int, resolvedIP s
 			return "runner control port is restricted"
 		}
 	}
+	if port > 0 && rt.blockedLoopbackPorts[port] {
+		if isLoopbackOrUnspecifiedHost(host) || (resolvedIP != "" && isLoopbackOrUnspecifiedHost(resolvedIP)) {
+			return "daemon admin IPC port is restricted"
+		}
+	}
 	if rt.spec.AccessMode != "full" {
 		if host != "" && strings.HasSuffix(normalizeHostForSSRF(host), ".localhost") {
 			return fmt.Sprintf("subdomain %q under .localhost is blocked", host)
@@ -988,6 +1165,9 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 	case unish.OpRead, unish.OpList, unish.OpStat, unish.OpChdir:
 		rawTarget := nonEmptyStr(req.Path, req.RawPath)
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
+		if req.Op != unish.OpStat && rt.isHardBlockedDaemonSecretTarget(lexAbs, tCanon) {
+			return unish.DecisionDeny, nil
+		}
 		if rt.isExtraReadOnlyEscape(lexAbs, tCanon) || rt.isScratchEscape(lexAbs, tCanon) {
 			return unish.DecisionDeny, nil
 		}
@@ -1059,6 +1239,9 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 		rawTarget := nonEmptyStr(req.Path, req.RawPath)
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
 		target := nonEmptyStr(tCanon, rawTarget)
+		if rt.isHardBlockedDaemonSecretTarget(lexAbs, tCanon) {
+			return unish.DecisionDeny, nil
+		}
 		if rt.isUnderExtraReadOnlyRoot(lexAbs) || rt.isUnderExtraReadOnlyRoot(tCanon) {
 			return unish.DecisionDeny, nil
 		}
@@ -1115,6 +1298,9 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 		} else if eff == "allow" {
 			return unish.DecisionAllow, nil
 		}
+		if req.Op == unish.OpNetConnect && rt.isAllowedLoopbackPort(req.Host, req.Port, req.ResolvedIP) {
+			return unish.DecisionAllow, nil
+		}
 		prop, ok := ProposeNetRule(req.Host)
 		reason := "Outbound network request requires approval"
 		if req.Op == unish.OpNetListen {
@@ -1165,6 +1351,18 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 	case unish.OpRead, unish.OpList, unish.OpStat, unish.OpChdir:
 		rawTarget := nonEmptyStr(req.Path, req.RawPath)
 		lexAbs, tCanon, canonDiffers := rt.resolveTargetPaths(rawTarget, req.WorkDir)
+		if req.Op != unish.OpStat && rt.isHardBlockedDaemonSecretTarget(lexAbs, tCanon) {
+			return &unish.AccessDenialError{
+				Op:     req.Op,
+				Target: rawTarget,
+				Reason: "accessing protected daemon secret path is not allowed",
+			}
+		}
+		if req.Op == unish.OpStat && rt.spec.HarnessAssistant && tCanon != "" {
+			if selfExe, eerr := os.Executable(); eerr == nil && selfExe != "" && sameBinaryPath(tCanon, selfExe) {
+				return nil
+			}
+		}
 		if rt.isExtraReadOnlyEscape(lexAbs, tCanon) {
 			return &unish.AccessDenialError{
 				Op:     req.Op,
@@ -1295,6 +1493,14 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 		linkLex, linkCanon, linkDiffers := "", "", false
 		if req.TargetPath != "" {
 			linkLex, linkCanon, linkDiffers = rt.resolveTargetPaths(req.TargetPath, req.WorkDir)
+		}
+		if rt.isHardBlockedDaemonSecretTarget(lexAbs, tCanon) ||
+			(req.TargetPath != "" && rt.isHardBlockedDaemonSecretTarget(linkLex, linkCanon)) {
+			return &unish.AccessDenialError{
+				Op:     req.Op,
+				Target: rawTarget,
+				Reason: "modifying protected daemon secret path is not allowed",
+			}
 		}
 		if rt.isUnderExtraReadOnlyRoot(lexAbs) || rt.isUnderExtraReadOnlyRoot(tCanon) ||
 			(req.TargetPath != "" && (rt.isUnderExtraReadOnlyRoot(linkLex) || rt.isUnderExtraReadOnlyRoot(linkCanon))) {
@@ -1462,6 +1668,9 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				}
 			}
 		}
+		if req.Op == unish.OpNetConnect && rt.isAllowedLoopbackPort(req.Host, req.Port, req.ResolvedIP) {
+			return nil
+		}
 		return rt.jail.CheckAccess(ctx, req)
 
 	default:
@@ -1610,7 +1819,7 @@ func (rt *PolicyRuntime) PrepareEnv(env []string) []string {
 			continue
 		}
 		if jailed {
-			if isDangerousLoaderEnv(upper) || isDaemonSecretEnvKey(k) {
+			if isDangerousLoaderEnv(upper) || (isDaemonSecretEnvKey(k) && !(rt.spec.HarnessAssistant && isHarnessAdminEnvKey(k))) {
 				continue
 			}
 			v = sanitizeProxyEnvVal(k, v)
@@ -1754,6 +1963,15 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 			Reason: "runner control port is restricted",
 		}
 	}
+	for _, bp := range rt.spec.BlockedLoopbackPorts {
+		if bp > 0 && argvTargetsControlPort(argv, bp) {
+			return &unish.AccessDenialError{
+				Op:     unish.OpExec,
+				Target: nonEmptyStr(strings.Join(argv, " "), binPath),
+				Reason: "daemon admin IPC port is restricted",
+			}
+		}
+	}
 	// Prevent writable-root binary spoofing (`PATH="$PWD:$PATH" git` or `./git`):
 	// if the resolved binary lives inside a writable root (workspace, tmpDir, brainDir),
 	// evaluate it as a local path binary rather than crediting a bare system basename!
@@ -1761,9 +1979,98 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 		argv[0] = binPath
 	}
 	workDir := nonEmptyStr(req.WorkDir, rt.spec.Workspace)
+	if binPath != "" {
+		binLex, binCanon, _ := rt.resolveTargetPaths(binPath, workDir)
+		if rt.isHardBlockedDaemonSecretTarget(binLex, binCanon) {
+			return &unish.AccessDenialError{
+				Op:     unish.OpExec,
+				Target: binPath,
+				Reason: "executing protected daemon secret path is not allowed",
+			}
+		}
+	}
+	if rt.spec.HarnessAssistant && len(argv) > 1 {
+		for _, arg := range argv[1:] {
+			cand := strings.TrimSpace(arg)
+			if cand == "" {
+				continue
+			}
+			if eq := strings.IndexByte(cand, '='); eq > 0 && strings.HasPrefix(cand, "-") {
+				cand = strings.TrimSpace(cand[eq+1:])
+			}
+			if strings.HasPrefix(strings.ToLower(cand), "file://") {
+				if u, uerr := url.Parse(cand); uerr == nil && u.Path != "" {
+					cand = u.Path
+				}
+			}
+			aLex, aCanon, _ := rt.resolveTargetPaths(cand, workDir)
+			if rt.isHardBlockedDaemonSecretTarget(aLex, aCanon) {
+				return &unish.AccessDenialError{
+					Op:     unish.OpExec,
+					Target: nonEmptyStr(strings.Join(argv, " "), binPath),
+					Reason: "accessing protected daemon secret path is not allowed",
+				}
+			}
+		}
+	}
 	evalMode := rt.spec.AccessMode
 	if evalMode == "" {
 		evalMode = "auto"
+	}
+	// In HarnessAssistant mode, allow invoking the live daemon CLI binary
+	// ($INDIRECT_BIN <subcommand> ...) directly without hitting the generic
+	// sensitive-daemon-path check, while forbidding internal daemon role flags.
+	if rt.spec.HarnessAssistant && binPath != "" && len(argv) >= 1 {
+		if selfExe, eerr := os.Executable(); eerr == nil && selfExe != "" && (sameBinaryPath(binPath, selfExe) || (len(argv) > 0 && sameBinaryPath(argv[0], selfExe))) {
+			internalFlag := false
+			if len(argv) >= 2 {
+				switch argv[1] {
+				case "--worker", "--runner", "--update-start", "--update-end", "--sh", "--sh-c", "--js", "--js-exec-direct":
+					internalFlag = true
+				}
+			}
+			if !internalFlag {
+				rawCmdStr := normalizeExecString(strings.Join(argv, " "))
+				baseCmdStr := normalizeExecString(strings.Join(append([]string{baseProgName(binPath)}, argv[1:]...), " "))
+				if eff, r := MatchRules(rules, "exec", rawCmdStr, rt.spec.Workspace); eff == "deny" {
+					return &unish.AccessDenialError{
+						Op:     unish.OpExec,
+						Target: rawCmdStr,
+						Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
+					}
+				}
+				if baseCmdStr != "" && baseCmdStr != rawCmdStr {
+					if eff, r := MatchRules(rules, "exec", baseCmdStr, rt.spec.Workspace); eff == "deny" {
+						return &unish.AccessDenialError{
+							Op:     unish.OpExec,
+							Target: rawCmdStr,
+							Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
+						}
+					}
+				}
+				if eff, r := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "deny" {
+					return &unish.AccessDenialError{
+						Op:     unish.OpExec,
+						Target: rawCmdStr,
+						Reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern),
+					}
+				}
+				if evalMode == "full" || evalMode == "auto" {
+					return nil
+				}
+				if eff, _ := MatchRules(rules, "exec", rawCmdStr, rt.spec.Workspace); eff == "allow" {
+					return nil
+				}
+				if baseCmdStr != "" {
+					if eff, _ := MatchRules(rules, "exec", baseCmdStr, rt.spec.Workspace); eff == "allow" {
+						return nil
+					}
+				}
+				if eff, _ := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "allow" {
+					return nil
+				}
+			}
+		}
 	}
 	// Only direct qjs child-process spawns (which always pass through buildExecCmd +
 	// ExtraChildEnv and propagate __INDIRECT_RUNTIME_JAIL_SPEC) may auto-allow selfExe
@@ -1814,7 +2121,13 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 			}
 		}
 	}
-	ev, explicitAllow := EvaluateExecArgvWithRoots(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots, rt.spec.ExtraScratchRoots)
+	evalScratchRoots := rt.spec.ExtraScratchRoots
+	if rt.spec.HarnessAssistant && len(rt.spec.ExtraRoots) > 0 {
+		evalScratchRoots = make([]string, 0, len(rt.spec.ExtraScratchRoots)+len(rt.spec.ExtraRoots))
+		evalScratchRoots = append(evalScratchRoots, rt.spec.ExtraScratchRoots...)
+		evalScratchRoots = append(evalScratchRoots, rt.spec.ExtraRoots...)
+	}
+	ev, explicitAllow := EvaluateExecArgvWithRoots(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots, evalScratchRoots)
 	if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
 		toolAllowed := false
 		if req.Command != "run_code" && req.Command != "exec_script" {
@@ -2018,7 +2331,7 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 				continue
 			}
 			if rt.spec.AccessMode != "full" {
-				if isDangerousLoaderEnv(upper) || isDaemonSecretEnvKey(k) {
+				if isDangerousLoaderEnv(upper) || (isDaemonSecretEnvKey(k) && !(rt.spec.HarnessAssistant && isHarnessAdminEnvKey(k))) {
 					continue
 				}
 				v = sanitizeProxyEnvVal(k, v)

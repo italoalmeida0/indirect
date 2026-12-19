@@ -692,7 +692,10 @@ func (a *sessionActor) handleData(env Envelope) {
 		}
 		lockedMode := a.rec.Options.Mode
 		nextOpts := normalizedOptions(m.Options)
-		if lockedMode != "" {
+		if isHarnessAssistantRecord(a.rec) {
+			nextOpts.Mode = "agentic"
+			ensureHarnessAssistantSkillLocked(a.rec)
+		} else if lockedMode != "" {
 			nextOpts.Mode = canonicalSessionMode(lockedMode)
 		}
 		a.rec.Options = nextOpts
@@ -713,7 +716,7 @@ func (a *sessionActor) handleData(env Envelope) {
 		// v1 parity: configuring a session acks with the updated snapshot so
 		// the composer reflects the new options immediately. v2 dropped this
 		// and clients saw stale options until the next turn.
-		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
 	case queueSendNowMsg:
 		a.onQueueSendNow(m)
 	case queueCancelSendMsg:
@@ -761,7 +764,7 @@ func (a *sessionActor) handleData(env Envelope) {
 			break
 		}
 		a.pingChange()
-		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
 		a.emit(map[string]any{"type": "notice", "hostId": a.hostID(), "sessionId": a.id, "message": accessModeNotice(targetAccess, m.Command)})
 	case attachUploadMsg:
 		m.Reply <- a.onAttachUpload(m)
@@ -1311,10 +1314,17 @@ func applyTurnOptionsAndAccess(rec *SessionRecord, actorJailed *bool, yolo bool,
 	hasExplicitAccess := options != nil && strings.TrimSpace(options.Access) != ""
 	if options != nil {
 		nextOpts := normalizedOptions(*options)
-		if prevMode != "" {
+		if isHarnessAssistantRecord(rec) {
+			nextOpts.Mode = "agentic"
+		} else if prevMode != "" {
 			nextOpts.Mode = canonicalSessionMode(prevMode)
 		}
 		rec.Options = nextOpts
+	} else if isHarnessAssistantRecord(rec) {
+		rec.Options.Mode = "agentic"
+	}
+	if isHarnessAssistantRecord(rec) {
+		ensureHarnessAssistantSkillLocked(rec)
 	}
 	if !hasExplicitAccess {
 		if yolo {
@@ -1686,7 +1696,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 	// metadata + last two turns + history cursor — the client merges by id),
 	// then session_status idle (drives the Stop button + turn notify).
 	// turn_finished is kept for compat with v2-only listeners.
-	snapshot := completionPayload(a.rec)
+	snapshot := stampHarnessSessionPayload(completionPayload(a.rec), a.rec)
 	hostID := a.hostID()
 	if b := lastBalloon(a.rec); b != nil {
 		a.emit(map[string]any{
@@ -3438,7 +3448,7 @@ func (a *sessionActor) onRead(m readReqMsg) {
 			AroundTurn:   m.AroundTurn,
 			AroundMsgIdx: m.AroundMsgIdx,
 		})
-		p := sessionPayloadWithBlock(a.rec, block)
+		p := stampHarnessSessionPayload(sessionPayloadWithBlock(a.rec, block), a.rec)
 		for k, v := range a.clientOverlay() {
 			p[k] = v
 		}
@@ -3737,7 +3747,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 		}
 		store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
 		eff, err := skills.ResolveWithOptions(store, a.rec.Skills, options.Mode, skills.ResolveOptions{
-			AllowInternalNever: isChildSession(a.rec),
+			AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec),
 		})
 		if err != nil {
 			m.reply <- approvalOutcome{reason: "skill policy: " + err.Error()}
@@ -3885,6 +3895,21 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				var extraScratch []string
 				if scratchDir := a.swarmScratchDirWithEff(&eff); scratchDir != "" {
 					extraScratch = []string{scratchDir}
+				}
+				if isHarnessAssistantRecord(a.rec) {
+					if blocked := harnessHardBlockedToolPath(m.tool, m.args, a.rec.CWD); blocked != "" {
+						m.reply <- approvalOutcome{
+							approved: false,
+							decision: "deny",
+							reason:   fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", blocked),
+						}
+						return
+					}
+					if a.store != nil {
+						hw, hro := harnessExtraPaths(a.store.rootDir(), a.store.dataDir)
+						extraScratch = append(extraScratch, hw...)
+						extraRO = append(extraRO, hro...)
+					}
 				}
 				eval := tools.EvaluateToolCallWithRoots(m.tool, m.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, extraRO, extraScratch)
 				switch eval.Verdict {

@@ -45,6 +45,7 @@ import type {
   ApprovalDecision, ApprovalRuleScope, ChatMessage, CompactionState, PendingApproval, PermissionCapability, PermissionRule, RenderBlock, SessionUsage, ToolUnit,
 } from "../types";
 import { normalizePermissionRule } from "../utils/settingsValidation";
+import { isChildSessionKind } from "../store/sessions";
 import { createAttachmentDraft } from "./useAttachmentDraft";
 import { createMentions } from "./useMentions";
 import type { StoredAttachment, TodoItem, TurnActivity } from "../viewTypes";
@@ -89,7 +90,7 @@ export function normalizePendingApproval(raw: any, sessionMeta?: any): PendingAp
   const isChildMeta =
     sessionMeta &&
     typeof sessionMeta === "object" &&
-    (sessionMeta.kind === "subagent" || sessionMeta.kind === "swarm_worker");
+    isChildSessionKind(sessionMeta.kind ?? sessionMeta.sessionKind ?? sessionMeta.session_kind);
   const strField = (...vals: unknown[]): string | undefined => {
     for (const v of vals) {
       if (typeof v === "string" && v.trim()) return v.trim();

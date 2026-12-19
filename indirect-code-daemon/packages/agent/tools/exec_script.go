@@ -199,6 +199,12 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	argv := append([]string{exePath}, a.Args...)
 	bgTimer := newPauseableTimer(AutoBackgroundAfter)
 	defer bgTimer.Stop()
+	scriptEnv := execScriptEnv(a.Env)
+	if t.Sandbox != nil {
+		if extraEnv := t.Sandbox.ExtraEnvCopy(); len(extraEnv) > 0 {
+			scriptEnv = mergeExtraEnv(scriptEnv, extraEnv)
+		}
+	}
 	proc, err := startWith(bgCtx, t.Starter, ExecSpec{
 		JobID:         core.ExecutionID(ctx),
 		Kind:          "run_code",
@@ -206,7 +212,7 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 		Label:         summary,
 		Argv:          argv,
 		CWD:           dir,
-		Env:           execScriptEnv(a.Env),
+		Env:           scriptEnv,
 		Stdin:         a.Stdin,
 		Code:          a.Code,
 		ShellPath:     sh.path,
