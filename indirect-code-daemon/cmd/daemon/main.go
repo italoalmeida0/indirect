@@ -312,7 +312,8 @@ func daemonMain() {
 		expectSHAFlag   = flag.String("expect-sha256", "", "Expected SHA-256 of verified new app binary (--update-start only)")
 		parentPidFlag   = flag.Int("parent-pid", 0, "PID of the daemon waiting to be killed")
 		appFlag         = flag.String("app-path", "", "Verified new app binary (--update-start only)")
-		slotFlag        = flag.String("slot", "", "Active slot id (a|b), informational: passed by the boot role; dataDir already points at the slot")
+		slotFlag         = flag.String("slot", "", "Active slot id (a|b), informational: passed by the boot role; dataDir already points at the slot")
+		vaultHandoffFlag = flag.Bool("vault-handoff-stdin", false, "internal: receive ephemeral vault wrap key over stdin pipe during self-update")
 	)
 	// Registered so flag.Parse accepts the multi-call routing flag.
 	flag.Bool("worker", false, "internal: worker role (multi-call binary routing)")
@@ -338,15 +339,18 @@ func daemonMain() {
 	}
 	if *updateStartFlag {
 		os.Exit(runUpdateStart(dataDir, configPath, updateStartParams{
-			root:          *rootDirFlag,
-			fromSlot:      *fromSlotFlag,
-			toSlot:        *toSlotFlag,
-			expectVersion: *expectVerFlag,
-			expectSHA256:  *expectSHAFlag,
-			appPath:       *appFlag,
-			parentPid:     *parentPidFlag,
+			root:              *rootDirFlag,
+			fromSlot:          *fromSlotFlag,
+			toSlot:            *toSlotFlag,
+			expectVersion:     *expectVerFlag,
+			expectSHA256:      *expectSHAFlag,
+			appPath:           *appFlag,
+			parentPid:         *parentPidFlag,
+			vaultHandoffStdin: *vaultHandoffFlag,
 		}))
 	}
+	vaultHandoffKey := receiveVaultHandoffSplit(*vaultHandoffFlag, os.Stdin)
+	defer clear(vaultHandoffKey)
 	if *updateEndFlag {
 		updateEndInfo = &updateEndParams{
 			root:          *rootDirFlag,
@@ -370,6 +374,7 @@ func daemonMain() {
 	}
 	root := newRoot(dataDir)
 	root.configPath = configPath
+	root.vaultHandoffKey = vaultHandoffKey
 	if *connectFlag != "" {
 		_ = root.loadConfig()
 		fmt.Println("Pairing ...")
@@ -724,6 +729,7 @@ func (l *link) dropConn() {
 	l.mu.Unlock()
 	if hadConn && srv != nil {
 		srv.cancelAllFileReads()
+		srv.clearSecretsTransport()
 	}
 }
 
@@ -737,6 +743,7 @@ func (l *link) clearConn(conn *websocket.Conn) {
 	l.mu.Unlock()
 	if cleared && srv != nil {
 		srv.cancelAllFileReads()
+		srv.clearSecretsTransport()
 	}
 }
 

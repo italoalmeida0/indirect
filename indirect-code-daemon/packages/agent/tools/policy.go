@@ -780,9 +780,9 @@ func isSensitiveDaemonPathLexical(p string, extraRoots []string) bool {
 	lower := strings.ToLower(slash)
 	base := path.Base(lower)
 	switch base {
-	case "mcp_secrets.json", "mcp_oauth_tokens.json":
+	case "mcp_secrets.json", "mcp_oauth_tokens.json", "secrets_transport.key":
 		return true
-	case "config.json", "projects.json":
+	case "config.json", "projects.json", "secrets.json":
 		if strings.Contains(lower, "/slots/") || strings.Contains(lower, "/.indirect-code/") {
 			return true
 		}

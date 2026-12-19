@@ -44,8 +44,11 @@ func bootMain() {
 	// Intercept BEFORE flag.Parse(), which would exit on unknown flags.
 	for _, a := range os.Args[1:] {
 		if a == "--update" {
+			handoffKey := receiveVaultHandoffSplit(hasVaultHandoffFlag(os.Args[1:]), os.Stdin)
 			rootDir, fromSlot, toSlot, expectVersion, oldVersion, failFile, doneFile, parentPid := parseUpdateFlags(os.Args[1:])
-			os.Exit(runUpdate(rootDir, fromSlot, toSlot, expectVersion, oldVersion, failFile, doneFile, parentPid))
+			code := runUpdateWithVaultKey(rootDir, fromSlot, toSlot, expectVersion, oldVersion, failFile, doneFile, parentPid, handoffKey)
+			clear(handoffKey)
+			os.Exit(code)
 		}
 	}
 	flag.Parse()

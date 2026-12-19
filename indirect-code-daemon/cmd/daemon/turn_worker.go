@@ -137,6 +137,7 @@ type workerEnv struct {
 	plugins   *pluginsActor
 	mcpSup    *mcpSupervisor
 	pdfIngest *pdfIngestService
+	secrets   *secretsStore
 	rootDir   string
 	hostID    func() string
 	brainDir  func(sessionID string) string
@@ -210,7 +211,7 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 	cfgRef, store := act.cfgRef(), act.store
 	env := workerEnv{
 		cfg: cfgRef, store: store, emit: emitFn, inbox: inbox,
-		actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup, pdfIngest: act.pdfIngest,
+		actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup, pdfIngest: act.pdfIngest, secrets: act.secrets,
 		rootDir:  rootDir,
 		done:     done,
 		hostID:   func() string { return cfgRef.load().HostID },
@@ -303,7 +304,7 @@ func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
 	}
 	w = &turnBridge{env: env, snap: snap, cfg: *cfg, ctx: ctx, lastFoldSig: foldSigOf(snap.compaction)}
 	if err := w.run(); err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || w.vaultCancelled.Load() {
 			finished(true, "", "")
 			return
 		}
@@ -318,7 +319,7 @@ func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
 		finished(false, err.Error(), kind)
 		return
 	}
-	finished(ctx.Err() != nil, "", "")
+	finished(ctx.Err() != nil || w.vaultCancelled.Load(), "", "")
 }
 
 // turnBridge holds per-turn execution state: agent, hooks, tracker.
@@ -394,6 +395,7 @@ type turnBridge struct {
 	fatalErr         error
 	goalCrashLockout *goalCrashLockoutInfo
 	turnCancel       context.CancelFunc
+	vaultCancelled   atomic.Bool
 	eventMu         sync.Mutex
 	reg             core.Registry
 	tfc             *turnFileChanges
@@ -493,6 +495,7 @@ func (w *turnBridge) run() error {
 	}
 	swarmScratchDir := w.syncSwarmScratchDir()
 	w.tfc = beginTurnTracking(w.sessionCWD, w.snap.turnIndex, brainDir, swarmScratchDir)
+	w.tfc.redact = w.redactSecretString
 	if len(w.snap.incoming) > 0 {
 		w.tfc.tracker = filetrack.RestoreTurnTracker(dropBrainTracked(w.snap.incoming, brainDir, swarmScratchDir))
 	}
@@ -505,7 +508,7 @@ func (w *turnBridge) run() error {
 	// Tests and headless workers without a store keep the direct path.
 	var runnerStart tools.Starter
 	if w.env.store != nil {
-		runnerStart = runnerStarter(w.env.store.rootDir(), w.env.actorID, brainDir)
+		runnerStart = runnerStarterWithRedactor(w.env.store.rootDir(), w.env.actorID, brainDir, w.redactSecretString)
 	}
 
 	fetchBrainDir := ""
@@ -633,6 +636,8 @@ func (w *turnBridge) run() error {
 		PDFRenderPage:        pdfRenderFn,
 		OnUsage:              w.onSubagentUsage,
 		BeforeSubTool:        w.checkExploreSubTool,
+		RedactText:           w.redactSecretString,
+		RedactToolResult:     w.redactToolResult,
 	}
 	w.exploreTool = exploreTool
 	inspectImagesTool := &tools.InspectImagesTool{
@@ -680,7 +685,7 @@ func (w *turnBridge) run() error {
 		}
 		for _, name := range []string{"bash", "run_code", "write", "edit"} {
 			if tool, ok := w.reg[name]; ok {
-				w.reg[name] = &recordedTool{Tool: tool, root: w.env.store.rootDir(), sid: w.env.actorID, scope: scope, cwd: w.sessionCWD, onUnknownExecution: onUnknownExec}
+				w.reg[name] = &recordedTool{Tool: tool, root: w.env.store.rootDir(), sid: w.env.actorID, scope: scope, cwd: w.sessionCWD, onUnknownExecution: onUnknownExec, redactResult: w.redactToolResult}
 			}
 		}
 	}
@@ -772,6 +777,7 @@ func (w *turnBridge) run() error {
 	w.agent.OnReadLedgerReset = ft.ResetReadLedger
 	w.agent.OnCacheMissAnomaly = w.onCacheMissAnomaly
 	w.agent.BeforeToolExecute = w.approveTool
+	w.syncSecretRedactors()
 	// Ephemeral <skill> prefix: anchored once per compaction epoch via
 	// SkillEpochState on Turn 1 / post-compaction so earlier turns stay
 	// byte-identical for KV caching and mid-epoch skill changes emit only
@@ -841,6 +847,13 @@ func (w *turnBridge) run() error {
 		turnErr = w.agent.Continue(turnCtx, sink)
 	} else {
 		fullPrompt, images := buildTurnPrompt(w.snap.attachments, w.snap.prompt, w.snap.attachIDs, w.snap.options.Mode)
+		if secHint := buildSecretHintReminder(fullPrompt, w.env.secrets); secHint != "" {
+			if sysBlock == "" {
+				sysBlock = secHint
+			} else {
+				sysBlock = sysBlock + "\n\n" + secHint
+			}
+		}
 		if sysBlock != "" {
 			if fullPrompt == "" {
 				fullPrompt = sysBlock
@@ -1229,6 +1242,7 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	}
 	w.agent.SetSystemParts(parts.Static, parts.Dynamic)
 	w.agent.SetTools(effReg)
+	w.syncSecretRedactors()
 	if isChildSessionKind(w.snap.sessionKind) {
 		w.agent.CompletionTool = ""
 		w.agent.DisableSummaryTool = true
@@ -1495,7 +1509,7 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 				debugSystem = req.SystemDynamic
 			}
 		}
-		debugReq := recordSessionDebugPayload(w.env.actorID, SessionDebugPayload{
+		debugPayload := SessionDebugPayload{
 			TurnIndex:  w.snap.turnIndex,
 			Step:       w.currentStep,
 			Endpoint:   endpoint,
@@ -1508,7 +1522,11 @@ func (w *turnBridge) wrapClient(c provider.Client) provider.Client {
 			Messages:   scrubbedMsgs,
 			RawPayload: scrubbedRaw,
 			Timestamp:  ts,
-		})
+		}
+		if w.env.secrets != nil && w.env.secrets.Count() > 0 {
+			debugPayload = redactDebugPayloadWithSecrets(debugPayload, w.env.secrets)
+		}
+		debugReq := recordSessionDebugPayload(w.env.actorID, debugPayload)
 
 		w.emit(map[string]any{
 			"type":      "agent_event",
@@ -1637,8 +1655,10 @@ func (w *turnBridge) midExecApprove(ctx context.Context, req tools.MidExecApprov
 	if toolName == "" {
 		toolName = "bash"
 	}
+	redactedTarget := w.redactSecretString(req.Target)
+	redactedReason := w.redactSecretString(req.Reason)
 	if len(toolArgs) == 0 {
-		raw, _ := json.Marshal(map[string]any{"capability": req.Capability, "target": req.Target})
+		raw, _ := json.Marshal(map[string]any{"capability": req.Capability, "target": redactedTarget})
 		toolArgs = raw
 	}
 	var id string
@@ -1648,20 +1668,31 @@ func (w *turnBridge) midExecApprove(ctx context.Context, req tools.MidExecApprov
 		id = "rt_" + randomID8()
 	}
 
+	canAllowSession := req.CanAllowSession
+	canAllowAlways := req.CanAllowAlways
 	var propCopy *tools.PermissionRule
 	if req.ProposedRule != nil {
 		cp := *req.ProposedRule
-		propCopy = &cp
+		redPat := w.redactSecretString(cp.Pattern)
+		cp.Label = w.redactSecretString(cp.Label)
+		if redPat != cp.Pattern {
+			// Never propose persisting a permission rule whose pattern contained a raw secret.
+			propCopy = nil
+			canAllowSession = false
+			canAllowAlways = false
+		} else {
+			propCopy = &cp
+		}
 	}
 	meta := &tools.ToolApprovalMeta{
 		Capability:      req.Capability,
-		Target:          req.Target,
-		Reason:          req.Reason,
+		Target:          redactedTarget,
+		Reason:          redactedReason,
 		Risk:            req.Risk,
 		AccessMode:      req.AccessMode,
 		ProposedRule:    propCopy,
-		CanAllowSession: req.CanAllowSession,
-		CanAllowAlways:  req.CanAllowAlways,
+		CanAllowSession: canAllowSession,
+		CanAllowAlways:  canAllowAlways,
 	}
 
 	ch := make(chan approvalOutcome, 1)
@@ -1769,13 +1800,189 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 			}
 			return false, "User rejected tool execution", nil
 		}
+		execArgs := canonArgs
+		if w.env.secrets != nil && !isSecretSubstitutionExemptTool(call.Name) {
+			snap := w.env.secrets.snapshot()
+			if snap != nil && snap.configured && snap.locked {
+				if lockedNames := extractAnySecretPlaceholders(string(canonArgs)); len(lockedNames) > 0 {
+					unlocked, cancelReason := w.waitForVaultUnlock(call.Name, lockedNames)
+					if !unlocked {
+						return false, cancelReason, nil
+					}
+					snap = w.env.secrets.snapshot()
+				}
+			}
+			w.syncSecretRedactors()
+			if snap != nil && len(snap.entries) > 0 {
+				subArgs, matched, subErr := substituteSecretsInJSON(canonArgs, snap)
+				if subErr != nil {
+					return false, fmt.Sprintf("invalid tool arguments: %v", subErr), nil
+				}
+				if len(matched) > 0 {
+					var askPlaceholders []string
+					for _, sec := range matched {
+						if sec.Ask {
+							askPlaceholders = append(askPlaceholders, formatSecretPlaceholder(sec.Name))
+						}
+					}
+					if len(askPlaceholders) > 0 {
+						allowed, denyReason := w.askSecretApproval(id, call.Name, canonArgs, mcpBinding, askPlaceholders)
+						if !allowed {
+							return false, denyReason, nil
+						}
+					}
+					execArgs = subArgs
+				}
+			}
+		} else {
+			w.syncSecretRedactors()
+		}
 		if w.sandbox != nil {
 			w.sandbox.UpdateRules(out.effectiveRules)
 		}
-		w.setActiveApprovalTool(id, call.Name, call.Arguments, out.callGrants)
-		return true, "", canonArgs
+		w.setActiveApprovalTool(id, call.Name, canonArgs, out.callGrants)
+		return true, "", execArgs
 	case <-w.ctx.Done():
 		return false, "Turn cancelled", nil
+	}
+}
+
+func (w *turnBridge) syncSecretRedactors() {
+	var rt func(string) string
+	var rr func(core.ToolResult) core.ToolResult
+	if w.env.secrets != nil && w.env.secrets.Count() > 0 {
+		rt = w.env.secrets.RedactText
+		rr = w.env.secrets.RedactToolResult
+	}
+	if w.agent != nil {
+		w.agent.SetRedactors(rt, rr)
+	}
+}
+
+func (w *turnBridge) redactSecretString(s string) string {
+	if s == "" || w.env.secrets == nil {
+		return s
+	}
+	return w.env.secrets.RedactText(s)
+}
+
+func (w *turnBridge) redactToolResult(res core.ToolResult) core.ToolResult {
+	if w.env.secrets == nil {
+		return res
+	}
+	return w.env.secrets.RedactToolResult(res)
+}
+
+func (w *turnBridge) cancelTurnForVaultLocked() {
+	w.vaultCancelled.Store(true)
+	w.fatalMu.Lock()
+	cancel := w.turnCancel
+	w.fatalMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (w *turnBridge) waitForVaultUnlock(toolName string, secretNames []string) (bool, string) {
+	if w.ctx.Err() != nil {
+		return false, "Turn cancelled"
+	}
+	unlockReqID, ch, cleanup := w.env.secrets.RegisterUnlockWaiter(w.env.actorID, toolName, secretNames)
+	defer cleanup()
+	if unlockReqID == "" {
+		// Vault was already unlocked concurrently before registration.
+		return true, ""
+	}
+	const unlockWaitWindow = 15 * time.Minute
+	w.declareWait("secrets_unlock", time.Now().Add(unlockWaitWindow))
+	defer w.declareWait("", time.Time{})
+
+	w.emit(map[string]any{
+		"type":        "secrets_unlock_required",
+		"hostId":      w.cfg.HostID,
+		"sessionId":   w.env.actorID,
+		"requestId":   unlockReqID,
+		"reason":      "tool",
+		"toolName":    toolName,
+		"secretNames": secretNames,
+	})
+
+	hbTick := time.NewTicker(15 * time.Second)
+	defer hbTick.Stop()
+	for {
+		select {
+		case outcome := <-ch:
+			if outcome == "unlocked" {
+				return true, ""
+			}
+			w.cancelTurnForVaultLocked()
+			return false, "Secrets vault remained locked; cancelled by user"
+		case <-hbTick.C:
+			w.heartbeat()
+			w.declareWait("secrets_unlock", time.Now().Add(unlockWaitWindow))
+		case <-w.ctx.Done():
+			w.emit(map[string]any{
+				"type":      "secrets_unlock_resolved",
+				"hostId":    w.cfg.HostID,
+				"sessionId": w.env.actorID,
+				"requestId": unlockReqID,
+				"outcome":   "cancelled",
+			})
+			return false, "Turn cancelled"
+		}
+	}
+}
+
+func (w *turnBridge) askSecretApproval(baseCallID, toolName string, origArgs json.RawMessage, mcpBinding *mcpToolBinding, askPlaceholders []string) (bool, string) {
+	if w.ctx.Err() != nil {
+		return false, "Turn cancelled"
+	}
+	if w.env.inbox == nil {
+		return false, "Secret usage denied by user"
+	}
+	target := strings.Join(askPlaceholders, ", ")
+	noun := "secret"
+	if len(askPlaceholders) > 1 {
+		noun = "secrets"
+	}
+	reason := fmt.Sprintf("Tool %q requested %s %s (ask mode enabled)", toolName, noun, target)
+	secretCallID := baseCallID + "__secret"
+	meta := &tools.ToolApprovalMeta{
+		Capability:      "secret",
+		Target:          target,
+		Reason:          reason,
+		Risk:            "high",
+		AccessMode:      effectiveSessionAccess(w.snap.options.Access, w.snap.jailed),
+		CanAllowSession: false,
+		CanAllowAlways:  false,
+	}
+	ch := make(chan approvalOutcome, 1)
+	select {
+	case w.env.inbox <- w.stamp(workerApprovalReqMsg{
+		gen:          w.snap.gen,
+		id:           secretCallID,
+		callID:       secretCallID,
+		tool:         toolName,
+		args:         origArgs,
+		meta:         meta,
+		mcpBinding:   mcpBinding,
+		secretPrompt: true,
+		reply:        ch,
+	}):
+	case <-w.ctx.Done():
+		return false, "Turn cancelled"
+	}
+	select {
+	case out := <-ch:
+		if out.stale || w.ctx.Err() != nil {
+			return false, "Turn cancelled"
+		}
+		if !out.approved {
+			return false, "Secret usage denied by user"
+		}
+		return true, ""
+	case <-w.ctx.Done():
+		return false, "Turn cancelled"
 	}
 }
 
@@ -2286,14 +2493,15 @@ func (w *turnBridge) slowHook() tools.SlowHook {
 			}
 			return id, "", func(string) {}, finish
 		}
-		displayLabel := strings.TrimSpace(process.Label)
+		safeCmd := w.redactSecretString(cmd)
+		displayLabel := w.redactSecretString(strings.TrimSpace(process.Label))
 		if displayLabel == "" {
-			displayLabel = cmd
+			displayLabel = safeCmd
 		}
 		logPath := process.LogPath
 		reply := make(chan any, 1)
 		select {
-		case w.env.bg.inbox <- Envelope{Payload: bgRegisterMsg{Kind: kind, SessionID: w.env.actorID, Label: displayLabel, Command: cmd, LogPath: logPath, BrainLog: process.BrainLog, StderrPath: process.StderrPath, NoDedupe: process.NoDedupe, PID: process.PID, JobID: process.JobID, StartedAt: process.StartedAt, Stop: process.Stop, Reply: reply}}:
+		case w.env.bg.inbox <- Envelope{Payload: bgRegisterMsg{Kind: kind, SessionID: w.env.actorID, Label: displayLabel, Command: safeCmd, LogPath: logPath, BrainLog: process.BrainLog, StderrPath: process.StderrPath, NoDedupe: process.NoDedupe, PID: process.PID, JobID: process.JobID, StartedAt: process.StartedAt, Stop: process.Stop, Reply: reply}}:
 		case <-w.ctx.Done():
 			if process.Stop != nil {
 				process.Stop()
@@ -2338,14 +2546,14 @@ func (w *turnBridge) slowHook() tools.SlowHook {
 		if startedAt <= 0 {
 			startedAt = time.Now().UnixMilli() - 10000
 		}
-		send(bgTaskRegisterMsg{JobID: id, Kind: kind, Label: displayLabel, Command: cmd, StartedAt: startedAt})
+		send(bgTaskRegisterMsg{JobID: id, Kind: kind, Label: displayLabel, Command: safeCmd, StartedAt: startedAt})
 		stream := func(chunk string) {
 			if chunk == "" {
 				return
 			}
 			// Session-first: the chunk lands in the BgTask (RAM + WAL);
 			// the actor emits the numbered bg_output for the live card.
-			send(bgTaskChunkMsg{JobID: id, Text: chunk})
+			send(bgTaskChunkMsg{JobID: id, Text: w.redactSecretString(chunk)})
 		}
 		var once sync.Once
 		finish := func(result string, isError bool, exitCode int) {
@@ -2361,7 +2569,7 @@ func (w *turnBridge) slowHook() tools.SlowHook {
 				send(bgTaskFinishMsg{JobID: id, Status: status, ExitCode: exitCode})
 				jobStop()
 				select {
-				case w.env.bg.inbox <- Envelope{Payload: bgFinishMsg{JobID: id, Status: status, Result: result, ExitCode: exitCode}}:
+				case w.env.bg.inbox <- Envelope{Payload: bgFinishMsg{JobID: id, Status: status, Result: w.redactSecretString(result), ExitCode: exitCode}}:
 				case <-w.env.bg.done:
 				}
 			})
@@ -2715,7 +2923,8 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		event := map[string]any{"type": "tool_result", "id": e.ID, "content": contentStr, "isError": e.Result.IsError, "startedAt": e.Result.StartedAt, "durationMs": e.Result.DurationMs}
 		if w.tfc != nil && w.tfc.tracker.Count() > 0 {
 			broadcastLiveChanges(w.emit, w.cfg.HostID, w.env.actorID, w.tfc)
-			w.sendInbox(walAppendMsg{ev: walEvent{Type: walTypeIncoming, Incoming: dropBrainTracked(w.tfc.tracker.Snapshot(), "", w.tfc.scratchDirs...)}})
+			incoming := dropBrainTracked(w.tfc.tracker.Snapshot(), "", w.tfc.scratchDirs...)
+			w.sendInbox(walAppendMsg{ev: walEvent{Type: walTypeIncoming, Incoming: redactTrackedFiles(incoming, w.redactSecretString)}})
 		}
 		if e.Details != nil {
 			if raw, err := json.Marshal(e.Details); err == nil {
@@ -2781,7 +2990,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		evMap := map[string]any{"type": "turn_end", "stop": string(e.Stop)}
 		if fatal := w.fatalTurnErr(); fatal != nil {
 			evMap["error"] = fatal.Error()
-		} else if w.ctx.Err() != nil {
+		} else if w.ctx.Err() != nil || w.vaultCancelled.Load() {
 			evMap["cancelled"] = true
 		} else if e.Err != nil {
 			evMap["error"] = e.Err.Error()

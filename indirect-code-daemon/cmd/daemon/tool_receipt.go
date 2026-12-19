@@ -75,6 +75,7 @@ type recordedTool struct {
 	core.Tool
 	root, sid, scope, cwd string
 	onUnknownExecution    func(jobID string)
+	redactResult          func(core.ToolResult) core.ToolResult
 }
 
 // isReadOnlyCall reports whether a recordedTool invocation is a pure read-only
@@ -250,6 +251,9 @@ func (t *recordedTool) Execute(ctx context.Context, args json.RawMessage, progre
 finalize:
 	if runErr != nil {
 		result = core.ToolResult{IsError: true, Content: []provider.Content{provider.TextBlock{Text: runErr.Error()}}}
+	}
+	if t.redactResult != nil {
+		result = t.redactResult(result)
 	}
 	if err := completeReceipt(path, &rec, result); err != nil {
 		return core.ToolResult{}, unknownExecution(id)

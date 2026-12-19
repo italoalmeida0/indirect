@@ -114,6 +114,7 @@ type sessionActor struct {
 	plugins    *pluginsActor
 	mcpSup     *mcpSupervisor
 	pdfIngest  *pdfIngestService
+	secrets    *secretsStore
 	supCfg     *configCell             // supervisor-owned config; worker reads via load()
 	onEvent    func(collection string) // change ping fan-out (notifyChange)
 
@@ -956,7 +957,7 @@ func (a *sessionActor) emit(ev any) {
 				stampChildApprovalProvenance(m, a.rec)
 				a.wsSend(ev)
 				return
-			case "approval_resolved":
+			case "approval_resolved", "secrets_unlock_required", "secrets_unlock_resolved":
 				m["parentSessionId"] = a.rec.ParentSessionID
 				m["rootSessionId"] = rootSID
 				m["sessionKind"] = a.rec.SessionKind
@@ -2320,7 +2321,7 @@ func (a *sessionActor) applyDiscardAndResend(m discardAndResendMsg) {
 	a.pruneOrphanAttachments(ids)
 	// Insert the new user row in the boundary's place (same turn number:
 	// a re-run of that turn, like a tool retry — numbering stays stable).
-	row := a.externalizeMsg(seededUserMessage(a.rec, text, ids))
+	row := a.externalizeMsg(seededUserMessage(a.rec, text, ids, a.secrets))
 	row.TurnIndex = m.TurnID
 	a.rec.Messages = append(a.rec.Messages, row)
 	a.rec.TotalTurns = m.TurnID
@@ -2425,7 +2426,7 @@ func (a *sessionActor) onTruncateAndRun(m truncateAndRunMsg) {
 	// uploads); without them pruning would delete the files the row inlines.
 	a.pruneOrphanAttachments(ids)
 	// Insert the new user row (same turn number: a re-run of that turn).
-	row := a.externalizeMsg(seededUserMessage(a.rec, text, ids))
+	row := a.externalizeMsg(seededUserMessage(a.rec, text, ids, a.secrets))
 	row.TurnIndex = a.nextTurnAfterPrefix()
 	insertStart := len(a.rec.Messages)
 	a.rec.Messages = append(a.rec.Messages, row)
@@ -2654,7 +2655,7 @@ func (a *sessionActor) applyForkAndResend(m forkAndResendMsg) {
 	}
 	newTurn := max(forkRec.TurnSeq, forkRec.TotalTurns) + 1
 	firstMsgIdx := forkRec.globalMsgCount()
-	row := a.externalizeMsg(seededUserMessage(forkRec, text, ids))
+	row := a.externalizeMsg(seededUserMessage(forkRec, text, ids, a.secrets))
 	row.TurnIndex = newTurn
 	forkRec.Messages = append(forkRec.Messages, row)
 	forkRec.TurnSeq = newTurn
@@ -2695,11 +2696,20 @@ func (a *sessionActor) applyForkAndResend(m forkAndResendMsg) {
 // opening-message construction. Seeded turns call Continue, which bypasses
 // the worker's buildTurnPrompt path, so the durable row must already contain
 // attachment text/images and any current date/mode directives.
-func seededUserMessage(rec *SessionRecord, text string, ids []string) provider.Message {
+func seededUserMessage(rec *SessionRecord, text string, ids []string, secrets ...*secretsStore) provider.Message {
 	options := normalizedOptions(rec.Options)
 	snap := workerSnapshot{options: options, todos: append([]tools.TodoItem(nil), rec.Todos...), bgTasks: runningBgTasks(rec.BgTasks)}
 	fullText, images := buildTurnPrompt(rec.Attachments, text, ids, options.Mode)
 	sysBlock := buildTurnSystemDirectives(&snap, time.Now())
+	if len(secrets) > 0 && secrets[0] != nil {
+		if secHint := buildSecretHintReminder(fullText, secrets[0]); secHint != "" {
+			if sysBlock == "" {
+				sysBlock = secHint
+			} else {
+				sysBlock = sysBlock + "\n\n" + secHint
+			}
+		}
+	}
 	rec.LastDate, rec.LastMode = snap.lastDate, snap.lastMode
 	content := make([]provider.Content, 0, 1+len(images))
 	if sysBlock != "" {
@@ -3460,6 +3470,9 @@ func (a *sessionActor) onRead(m readReqMsg) {
 		}
 		if a.state != stateIdle && a.state != statePersist && len(a.liveIncoming) > 0 {
 			files := filetrack.PreviewChanged(dropBrainTracked(append([]filetrack.TrackedFile(nil), a.liveIncoming...), brainDir, swarmScratch), a.rec.CWD)
+			if a.secrets != nil {
+				files = redactChangedFiles(files, a.secrets.RedactText)
+			}
 			if len(files) > 0 {
 				out["live"] = map[string]any{"turnIndex": a.rec.TurnSeq, "files": files}
 			}
@@ -3658,7 +3671,18 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 	effectiveRules := a.effectivePermissionRules()
 
 	var reqMeta *tools.ToolApprovalMeta
-	if m.midExec {
+	if m.secretPrompt {
+		// Ask-mode secrets ALWAYS prompt the user regardless of access mode
+		// (even in "full" / YOLO mode) and never accept persistent grants.
+		if m.meta != nil {
+			cp := *m.meta
+			cp.CanAllowSession = false
+			cp.CanAllowAlways = false
+			cp.ProposedRule = nil
+			cp.AlternateRule = nil
+			reqMeta = &cp
+		}
+	} else if m.midExec {
 		if m.meta != nil {
 			cp := *m.meta
 			reqMeta = &cp

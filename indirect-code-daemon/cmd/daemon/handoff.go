@@ -194,7 +194,9 @@ func (d *DaemonServer) runHandoff(version string) {
 	// recovery resumes the turns), takes over the pidfile + relay in
 	// "update" state, copies our slot, and runs the new app. We keep
 	// serving until the SIGKILL lands.
-	if err := spawnUpdateStart(d.rootDir(), sl.active, sl.inactive, version, appPath, expectedSHA); err != nil {
+	handoffKey := d.exportVaultKeyForUpdate()
+	defer clear(handoffKey)
+	if err := spawnUpdateStartWithVaultKey(d.rootDir(), sl.active, sl.inactive, version, appPath, expectedSHA, handoffKey); err != nil {
 		fail(fmt.Sprintf("spawn updater: %v", err))
 		return
 	}
@@ -398,7 +400,7 @@ func (d *DaemonServer) copyToSlot(sl slotLayout, inactiveDir string) error {
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	for _, name := range []string{"blobs", "projects.json", "config.json", "storage_version.json", "skills", "mcp_secrets.json", "mcp_oauth_tokens.json"} {
+	for _, name := range []string{"blobs", "projects.json", "config.json", "secrets.json", "secrets_transport.key", "storage_version.json", "skills", "mcp_secrets.json", "mcp_oauth_tokens.json"} {
 		s, err := os.Stat(filepath.Join(src, name))
 		if err != nil {
 			if os.IsNotExist(err) {

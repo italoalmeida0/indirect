@@ -393,15 +393,16 @@ type workerRefreshResult struct {
 // workerApprovalReqMsg: worker blocked in approveTool or mid-execution runner IPC;
 // actor moves to awaitingApproval, emits tool_approval_request, arms the 15-min timer.
 type workerApprovalReqMsg struct {
-	gen        int
-	id         string
-	tool       string
-	args       json.RawMessage
-	callID     string
-	meta       *tools.ToolApprovalMeta
-	mcpBinding *mcpToolBinding
-	midExec    bool
-	reply      chan approvalOutcome
+	gen          int
+	id           string
+	tool         string
+	args         json.RawMessage
+	callID       string
+	meta         *tools.ToolApprovalMeta
+	mcpBinding   *mcpToolBinding
+	midExec      bool
+	secretPrompt bool
+	reply        chan approvalOutcome
 }
 
 // workerQuestionReqMsg: same for the question tool.

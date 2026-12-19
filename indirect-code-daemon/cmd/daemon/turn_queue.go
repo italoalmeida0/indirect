@@ -236,6 +236,13 @@ func (a *sessionActor) buildQueuedUserMessage(q QueuedMessage) provider.Message 
 	snap := workerSnapshot{options: options, lastDate: a.rec.LastDate, lastMode: a.rec.LastMode, todos: append([]tools.TodoItem(nil), a.rec.Todos...), bgTasks: runningBgTasks(a.rec.BgTasks)}
 	fullText, images := buildTurnPrompt(a.rec.Attachments, q.Text, q.AttachmentIDs, options.Mode)
 	sysBlock := buildTurnSystemDirectives(&snap, time.Now())
+	if secHint := buildSecretHintReminder(fullText, a.secrets); secHint != "" {
+		if sysBlock == "" {
+			sysBlock = secHint
+		} else {
+			sysBlock = sysBlock + "\n\n" + secHint
+		}
+	}
 	a.rec.LastDate, a.rec.LastMode = snap.lastDate, snap.lastMode
 	content := []provider.Content{}
 	if sysBlock != "" {

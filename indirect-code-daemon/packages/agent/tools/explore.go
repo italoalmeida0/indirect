@@ -72,6 +72,11 @@ type ExploreTool struct {
 	// enforcing parent skill tool decisions or argument restrictions). Returning
 	// allowed=false rejects the sub-tool call with reason.
 	BeforeSubTool func(tool string, args json.RawMessage) (allowed bool, reason string)
+
+	// RedactText and RedactToolResult optionally scrub sensitive values from
+	// sub-tool progress chunks, errors, and outputs inside the explore subagent.
+	RedactText       func(string) string
+	RedactToolResult func(core.ToolResult) core.ToolResult
 }
 
 const exploreSchema = `{"type":"object","required":["task"],"properties":{"task":{"type":"string","description":"Concrete codebase or session-history research question to investigate."},"focus_paths":{"type":"array","items":{"type":"string"},"description":"Optional file or directory paths to prioritize first."}}}`
@@ -119,6 +124,8 @@ func (t *ExploreTool) Execute(ctx context.Context, raw json.RawMessage, progress
 	sub.MaxTokens = t.MaxTokens
 	sub.SessionID = t.SessionID
 	sub.CompletionTool = "" // Conversational synthesis; never require finish_entire_request.
+	sub.RedactText = t.RedactText
+	sub.RedactToolResult = t.RedactToolResult
 
 	currentStep := 0
 	turnsUsed := 0

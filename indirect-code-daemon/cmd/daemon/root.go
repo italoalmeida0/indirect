@@ -33,8 +33,10 @@ type root struct {
 	projects   *projectsActor
 	plugins    *pluginsActor
 	mcpSup     *mcpSupervisor
-	pdfIngest  *pdfIngestService
-	server     *wsServer
+	pdfIngest       *pdfIngestService
+	secrets         *secretsStore
+	vaultHandoffKey []byte
+	server          *wsServer
 	admin      *sessionAdmin
 	maint      *maintenanceWorker
 	wg         sync.WaitGroup
@@ -100,12 +102,20 @@ func (r *root) bootActors() {
 	r.mcpSup = newMCPSupervisor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg, r.bgSup.ActiveControlPorts)
 	r.plugins = newPluginsActor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg)
 	r.pdfIngest = newPDFIngestService(r.rootDir(), newWazeroPDFBackend(filepath.Join(r.rootDir(), "cache", "wazero-pdf")))
+	r.secrets = newSecretsStore(r.configPathDir())
+	r.secrets.SetRecoveryClient(newGatewayRecoveryClient(&r.cfg))
+	if len(r.vaultHandoffKey) == secretsKeyBytes {
+		_ = r.secrets.UnlockWithKey(r.vaultHandoffKey)
+		clear(r.vaultHandoffKey)
+		r.vaultHandoffKey = nil
+	}
 	r.sessionSup = newSessionSupervisor(r.dataDir, &r.cfg, r.ws, r.bgSup)
 	r.subagents = newSubagentSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
 	r.swarms = newSwarmSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
 	r.sessionSup.plugins = r.plugins
 	r.sessionSup.mcpSup = r.mcpSup
 	r.sessionSup.pdfIngest = r.pdfIngest
+	r.sessionSup.secrets = r.secrets
 	r.sessionSup.subagents = r.subagents
 	r.sessionSup.swarms = r.swarms
 
@@ -185,6 +195,8 @@ func (r *root) bootActors() {
 	r.server.configDir = r.configPathDir()
 	r.server.plugins = r.plugins
 	r.server.mcpSup = r.mcpSup
+	r.server.secrets = r.secrets
+	r.server.secretsTransport = newSecretsTransportStore(r.configPathDir())
 	r.server.subagents = r.subagents
 	r.server.swarms = r.swarms
 	r.server.onRemoteKill = r.shutdown

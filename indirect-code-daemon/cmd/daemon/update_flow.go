@@ -303,6 +303,10 @@ func cleanInactiveSlot(root, active, inactive, ownDir string) error {
 // manifest target, appPath is the verified new app binary, and expectedSHA
 // is its verified SHA-256 hex digest.
 func spawnUpdateStart(root, active, inactive, version, appPath, expectedSHA string) error {
+	return spawnUpdateStartWithVaultKey(root, active, inactive, version, appPath, expectedSHA, nil)
+}
+
+func spawnUpdateStartWithVaultKey(root, active, inactive, version, appPath, expectedSHA string, vaultKey []byte) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -330,6 +334,10 @@ func spawnUpdateStart(root, active, inactive, version, appPath, expectedSHA stri
 	if envGateway != "" {
 		cmd.Env = append(os.Environ(), "INDIRECT_REPO_RAW="+envGateway)
 	}
+	if len(vaultKey) == secretsKeyBytes {
+		closePipe, _ := attachVaultHandoffSplit(cmd, vaultKey)
+		defer closePipe()
+	}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	// Detached: the parent keeps serving (and dies by SIGKILL, never by
 	// waiting on this child).
@@ -343,6 +351,7 @@ func spawnUpdateStart(root, active, inactive, version, appPath, expectedSHA stri
 type updateStartParams struct {
 	root, fromSlot, toSlot, expectVersion, expectSHA256, appPath string
 	parentPid                                                    int
+	vaultHandoffStdin                                            bool
 	stopServing                                                  func()
 }
 
@@ -351,6 +360,8 @@ type updateStartParams struct {
 // "update" state, copies its own slot into the update slot, runs the new
 // updater and watches the fail/done signals. Returns the process exit code.
 func runUpdateStart(dataDir, cfgPath string, p updateStartParams) int {
+	handoffKey := receiveVaultHandoffSplit(p.vaultHandoffStdin, os.Stdin)
+	defer clear(handoffKey)
 	logf := func(format string, args ...any) {
 		fmt.Printf("[UPDATE-START] "+format+"\n", args...)
 	}
@@ -441,6 +452,10 @@ func runUpdateStart(dataDir, cfgPath string, p updateStartParams) int {
 		cmd.Env = append(os.Environ(), "INDIRECT_GATEWAY="+gatewayBaseURL(server))
 	} else {
 		cmd.Env = os.Environ()
+	}
+	if len(handoffKey) == secretsKeyBytes {
+		closePipe, _ := attachVaultHandoffSplit(cmd, handoffKey)
+		defer closePipe()
 	}
 	if err := cmd.Start(); err != nil {
 		return updateStartFail(server, nil, p, fmt.Sprintf("updater start: %v", err), logf)

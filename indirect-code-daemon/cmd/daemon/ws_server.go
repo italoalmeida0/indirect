@@ -43,9 +43,12 @@ type wsServer struct {
 	subagents *subagentSupervisor
 	swarms    *swarmSupervisor
 	projects  *projectsActor
-	plugins  *pluginsActor
-	mcpSup   *mcpSupervisor
-	admin    *sessionAdmin
+	plugins          *pluginsActor
+	mcpSup           *mcpSupervisor
+	secretsMu        sync.Mutex
+	secrets          *secretsStore
+	secretsTransport *secretsTransportStore
+	admin            *sessionAdmin
 	ws       *wsActor
 	root     *root
 	// installSem bounds concurrent off-lane plugin_install workers.
@@ -124,9 +127,20 @@ type convertOutcome struct {
 }
 
 func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, bg *bgSupervisor, projects *projectsActor, admin *sessionAdmin, ws *wsActor) *wsServer {
+	var secStore *secretsStore
+	if sessions != nil && sessions.secrets != nil {
+		secStore = sessions.secrets
+		secStore.ensureRecoveryClient(newGatewayRecoveryClient(cfg))
+	} else {
+		secStore = newSecretsStore(dataDir)
+		secStore.SetRecoveryClient(newGatewayRecoveryClient(cfg))
+		if sessions != nil {
+			sessions.secrets = secStore
+		}
+	}
 	s := &wsServer{
 		dataDir: dataDir, configDir: dataDir, cfg: cfg, sessions: sessions, bg: bg,
-		projects: projects, admin: admin, ws: ws,
+		projects: projects, secrets: secStore, secretsTransport: newSecretsTransportStore(dataDir), admin: admin, ws: ws,
 		debounce:      map[string]*time.Timer{},
 		debounceSince: map[string]time.Time{},
 		debounceGen:   map[string]uint64{},
@@ -756,7 +770,7 @@ func (s *wsServer) dispatch(raw []byte) {
 		})
 		return
 	}
-	if base.SessionID == "" || base.Type == "cancel" {
+	if base.SessionID == "" || base.Type == "cancel" || base.Type == "secrets_unlock_cancel" {
 		// Host lane: host-level commands plus CANCELLATION — a cancel must
 		// never queue behind the very command it exists to stop (V2-006);
 		// its work is a control-lane send, which cannot block on the session.
@@ -1003,6 +1017,17 @@ func (s *wsServer) handleRaw(raw []byte) {
 			return
 		}
 		s.emit(ev)
+		for _, pending := range s.secretsStore().PendingUnlocksForSession(req.SessionID) {
+			s.emit(map[string]any{
+				"type":        "secrets_unlock_required",
+				"hostId":      s.host(),
+				"sessionId":   pending.SessionID,
+				"requestId":   pending.RequestID,
+				"reason":      "tool",
+				"toolName":    pending.ToolName,
+				"secretNames": pending.SecretNames,
+			})
+		}
 
 	case "get_history":
 		var req struct {
@@ -1652,6 +1677,39 @@ func (s *wsServer) handleRaw(raw []byte) {
 	case "update_config":
 		s.onUpdateConfig(raw)
 
+	case "get_secrets":
+		s.onGetSecrets(raw)
+
+	case "secrets_setup":
+		s.onSecretsSetup(raw)
+
+	case "secrets_unlock":
+		s.onSecretsUnlock(raw)
+
+	case "secrets_lock":
+		s.onSecretsLock(raw)
+
+	case "secrets_change_password":
+		s.onSecretsChangePassword(raw)
+
+	case "secrets_reset":
+		s.onSecretsReset(raw)
+
+	case "secrets_recover":
+		s.onSecretsRecover(raw)
+
+	case "set_secrets":
+		s.onSetSecrets(raw)
+
+	case "secrets_unlock_cancel":
+		s.onSecretsUnlockCancel(raw)
+
+	case "secrets_key_exchange":
+		s.onSecretsKeyExchange(raw)
+
+	case "secrets_sealed":
+		s.onSecretsSealed(raw)
+
 	case "plugin_install", "plugin_set_enabled", "plugin_uninstall", "plugin_set_variables",
 		"plugin_validate", "plugin_refresh", "get_plugin_detail", "get_plugin_logo",
 		"set_workspace_trust",
@@ -1773,6 +1831,29 @@ func (s *wsServer) handleRaw(raw []byte) {
 
 func (s *wsServer) onPrompt(sessionID, text string, attachmentIDs []string, model string, yolo bool, options *SessionOptions, midTurnDelivery, requestID string) {
 	text = core.SanitizeUserText(text)
+	if s.secretsStore().IsLocked() {
+		if names := extractAnySecretPlaceholders(text); len(names) > 0 {
+			s.emit(map[string]any{
+				"type":        "secrets_unlock_required",
+				"hostId":      s.host(),
+				"sessionId":   sessionID,
+				"requestId":   requestID,
+				"reason":      "prompt",
+				"secretNames": names,
+			})
+			s.emit(map[string]any{
+				"type":      "error",
+				"hostId":    s.host(),
+				"sessionId": sessionID,
+				"requestId": requestID,
+				"replyTo":   "prompt",
+				"code":      "secrets_locked",
+				"error":     "Secrets vault is locked",
+				"message":   "Secrets vault is locked",
+			})
+			return
+		}
+	}
 	res := s.sessions.route(sessionID, false)
 	if res.Error != "" {
 		s.error(sessionID, requestID, "Session not found")
@@ -1981,14 +2062,19 @@ func (s *wsServer) onPull(id json.RawMessage, collection string) {
 			last = cfg.LastSelection
 			name = cfg.Name
 		}
+		secConfigured, secLocked, secCount := s.secretsStore().Status()
 		reply([]map[string]any{{
 			"id": "daemon", "revision": configRevision(cfg),
 			"settings": settings, "lastSelection": last,
 			"mcpServers": map[string]any{}, "skills": skillsListing(),
-			"skillErrors":     skillLoadErrors(),
-			"skillFileErrors": skillFileErrorsListing(),
-			"skillTemplates":  skillTemplatesListing(),
-			"name":            name,
+			"skillErrors":       skillLoadErrors(),
+			"skillFileErrors":   skillFileErrorsListing(),
+			"skillTemplates":    skillTemplatesListing(),
+			"name":              name,
+			"secretsConfigured":        secConfigured,
+			"secretsLocked":            secLocked,
+			"secretsCount":             secCount,
+			"secretsRecoveryAvailable": s.secretsStore().RecoveryAvailable(),
 		}}, "")
 	case "plugins":
 		if s.plugins == nil {
@@ -2220,6 +2306,28 @@ func (s *wsServer) onEditMessage(sessionID, requestID string, index int, text, m
 // ALWAYS answers the client (discard_and_resend_result): no silent
 // returns — a failure keeps the user's edit text on screen.
 func (s *wsServer) onDiscardAndResend(sessionID, requestID string, msg discardAndResendMsg) {
+	if s.secretsStore().IsLocked() {
+		if names := extractAnySecretPlaceholders(msg.Text); len(names) > 0 {
+			s.emit(map[string]any{
+				"type":        "secrets_unlock_required",
+				"hostId":      s.host(),
+				"sessionId":   sessionID,
+				"requestId":   requestID,
+				"reason":      "prompt",
+				"secretNames": names,
+			})
+			s.emit(map[string]any{
+				"type":      "discard_and_resend_result",
+				"hostId":    s.host(),
+				"sessionId": sessionID,
+				"requestId": requestID,
+				"ok":        false,
+				"code":      "secrets_locked",
+				"error":     "Secrets vault is locked",
+			})
+			return
+		}
+	}
 	res := s.sessions.route(sessionID, false)
 	if res.Error != "" {
 		s.emit(map[string]any{"type": "discard_and_resend_result", "hostId": s.host(), "sessionId": sessionID, "requestId": requestID, "ok": false, "error": res.Error})
@@ -2243,6 +2351,28 @@ func (s *wsServer) onDiscardAndResend(sessionID, requestID string, msg discardAn
 
 // onForkAndResend routes fork&resend and ALWAYS answers (fork_and_resend_result).
 func (s *wsServer) onForkAndResend(sessionID, requestID string, msg forkAndResendMsg) {
+	if s.secretsStore().IsLocked() {
+		if names := extractAnySecretPlaceholders(msg.Text); len(names) > 0 {
+			s.emit(map[string]any{
+				"type":        "secrets_unlock_required",
+				"hostId":      s.host(),
+				"sessionId":   sessionID,
+				"requestId":   requestID,
+				"reason":      "prompt",
+				"secretNames": names,
+			})
+			s.emit(map[string]any{
+				"type":      "fork_and_resend_result",
+				"hostId":    s.host(),
+				"sessionId": sessionID,
+				"requestId": requestID,
+				"ok":        false,
+				"code":      "secrets_locked",
+				"error":     "Secrets vault is locked",
+			})
+			return
+		}
+	}
 	res := s.sessions.route(sessionID, false)
 	if res.Error != "" {
 		s.emit(map[string]any{"type": "fork_and_resend_result", "hostId": s.host(), "sessionId": sessionID, "requestId": requestID, "ok": false, "error": res.Error})
@@ -3107,6 +3237,474 @@ func (s *wsServer) onUpdateConfig(raw []byte) {
 	s.cfg.store(&next)
 	s.emit(map[string]any{"type": "config_updated", "requestId": req.RequestID, "hostId": s.host(), "success": true, "revision": configRevision(&next)})
 	s.notifyChange("config")
+}
+
+func (s *wsServer) secretsStore() *secretsStore {
+	s.secretsMu.Lock()
+	defer s.secretsMu.Unlock()
+	if s.secrets != nil {
+		return s.secrets
+	}
+	dir := s.configDir
+	if dir == "" {
+		dir = s.dataDir
+	}
+	st := newSecretsStore(dir)
+	st.SetRecoveryClient(newGatewayRecoveryClient(s.cfg))
+	s.secrets = st
+	if s.sessions != nil && s.sessions.secrets == nil {
+		s.sessions.secrets = st
+	}
+	return st
+}
+
+func (s *wsServer) secretsTransportStore() *secretsTransportStore {
+	s.secretsMu.Lock()
+	defer s.secretsMu.Unlock()
+	if s.secretsTransport != nil {
+		return s.secretsTransport
+	}
+	dir := s.configDir
+	if dir == "" {
+		dir = s.dataDir
+	}
+	st := newSecretsTransportStore(dir)
+	s.secretsTransport = st
+	return st
+}
+
+func (s *wsServer) clearSecretsTransport() {
+	if s == nil {
+		return
+	}
+	s.secretsMu.Lock()
+	tr := s.secretsTransport
+	s.secretsMu.Unlock()
+	if tr != nil {
+		tr.ClearAll()
+	}
+}
+
+func (s *wsServer) emitSecretsData(requestID string, configured, locked, recoveryAvailable bool, entries []SecretEntry, errMsg string) {
+	count := 0
+	if configured && !locked {
+		count = len(entries)
+	}
+	ev := map[string]any{
+		"type":              "secrets_data",
+		"hostId":            s.host(),
+		"requestId":         requestID,
+		"configured":        configured,
+		"locked":            locked,
+		"recoveryAvailable": configured && recoveryAvailable,
+		"count":             count,
+		"error":             errMsg,
+	}
+	if configured && !locked {
+		if entries == nil {
+			entries = []SecretEntry{}
+		}
+		ev["secrets"] = entries
+	}
+	s.emit(ev)
+}
+
+func (s *wsServer) emitUnlockResolved(woken []secretUnlockSnapshot, outcome string) {
+	for _, w := range woken {
+		s.emit(map[string]any{
+			"type":      "secrets_unlock_resolved",
+			"hostId":    s.host(),
+			"sessionId": w.SessionID,
+			"requestId": w.RequestID,
+			"outcome":   outcome,
+		})
+	}
+}
+
+type secretsOpResult struct {
+	configured        bool
+	locked            bool
+	recoveryAvailable bool
+	entries           []SecretEntry
+	errMsg            string
+	changed           bool
+	woken             []secretUnlockSnapshot
+	wakeOutcome       string
+	clearTransport    bool
+	resetTransport    bool
+}
+
+func (s *wsServer) executeSecretsOp(op, password, currentPassword, newPassword, recoveryKey string, secrets []SecretEntry) secretsOpResult {
+	store := s.secretsStore()
+	switch op {
+	case "get_secrets":
+		cfg, locked, entries := store.State()
+		return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: entries}
+	case "secrets_setup":
+		entries, err := store.Setup(password)
+		if err != nil {
+			cfg, locked, cur := store.State()
+			return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: cur, errMsg: err.Error()}
+		}
+		return secretsOpResult{configured: true, locked: false, recoveryAvailable: store.RecoveryAvailable(), entries: entries, changed: true}
+	case "secrets_unlock":
+		entries, err := store.Unlock(password)
+		if err != nil {
+			cfg, locked, cur := store.State()
+			return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: cur, errMsg: err.Error()}
+		}
+		woken := store.WakeAllWaiters("unlocked")
+		return secretsOpResult{configured: true, locked: false, recoveryAvailable: store.RecoveryAvailable(), entries: entries, changed: true, woken: woken, wakeOutcome: "unlocked"}
+	case "secrets_lock":
+		store.Lock()
+		cfg, locked, entries := store.State()
+		return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: entries, changed: true, clearTransport: true}
+	case "secrets_change_password":
+		entries, err := store.ChangePassword(currentPassword, newPassword)
+		if err != nil {
+			cfg, locked, cur := store.State()
+			return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: cur, errMsg: err.Error()}
+		}
+		return secretsOpResult{configured: true, locked: false, recoveryAvailable: store.RecoveryAvailable(), entries: entries, changed: true}
+	case "secrets_recover":
+		entries, err := store.Recover(recoveryKey, newPassword)
+		if err != nil {
+			cfg, locked, cur := store.State()
+			return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: cur, errMsg: err.Error()}
+		}
+		woken := store.WakeAllWaiters("unlocked")
+		return secretsOpResult{configured: true, locked: false, recoveryAvailable: store.RecoveryAvailable(), entries: entries, changed: true, woken: woken, wakeOutcome: "unlocked"}
+	case "secrets_reset":
+		if err := store.Reset(); err != nil {
+			cfg, locked, cur := store.State()
+			return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: cur, errMsg: err.Error()}
+		}
+		woken := store.WakeAllWaiters("reset")
+		return secretsOpResult{configured: false, locked: false, recoveryAvailable: false, changed: true, woken: woken, wakeOutcome: "reset", resetTransport: true}
+	case "set_secrets":
+		saved, err := store.SetSecrets(secrets)
+		if err != nil {
+			cfg, locked, cur := store.State()
+			return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: cur, errMsg: err.Error()}
+		}
+		return secretsOpResult{configured: true, locked: false, recoveryAvailable: store.RecoveryAvailable(), entries: saved, changed: true}
+	default:
+		cfg, locked, cur := store.State()
+		return secretsOpResult{configured: cfg, locked: locked, recoveryAvailable: store.RecoveryAvailable(), entries: cur, errMsg: "Unsupported secrets operation"}
+	}
+}
+
+func (s *wsServer) applySecretsPostEffects(res secretsOpResult, broadcastStatusOnly bool) {
+	if res.resetTransport {
+		s.secretsTransportStore().ResetKey()
+	} else if res.clearTransport {
+		s.clearSecretsTransport()
+	}
+	if len(res.woken) > 0 && res.wakeOutcome != "" {
+		s.emitUnlockResolved(res.woken, res.wakeOutcome)
+	}
+	if broadcastStatusOnly && (res.clearTransport || res.resetTransport) && res.errMsg == "" {
+		// Notify other open browser tabs of lock/reset immediately without secrets array.
+		s.emitSecretsData("", res.configured, res.locked, res.recoveryAvailable, nil, "")
+	}
+	if res.changed {
+		s.notifyChange("config")
+	}
+}
+
+func (s *wsServer) onGetSecrets(raw []byte) {
+	var req struct {
+		RequestID string `json:"requestId"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	res := s.executeSecretsOp("get_secrets", "", "", "", "", nil)
+	s.emitSecretsData(req.RequestID, res.configured, res.locked, res.recoveryAvailable, res.entries, res.errMsg)
+}
+
+func (s *wsServer) onSecretsSetup(raw []byte) {
+	var req struct {
+		RequestID string `json:"requestId"`
+		Password  string `json:"password"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		store := s.secretsStore()
+		configured, locked, entries := store.State()
+		s.emitSecretsData(req.RequestID, configured, locked, store.RecoveryAvailable(), entries, "Invalid request")
+		return
+	}
+	res := s.executeSecretsOp("secrets_setup", req.Password, "", "", "", nil)
+	s.emitSecretsData(req.RequestID, res.configured, res.locked, res.recoveryAvailable, res.entries, res.errMsg)
+	s.applySecretsPostEffects(res, false)
+}
+
+func (s *wsServer) onSecretsUnlock(raw []byte) {
+	var req struct {
+		RequestID string `json:"requestId"`
+		Password  string `json:"password"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		store := s.secretsStore()
+		configured, locked, entries := store.State()
+		s.emitSecretsData(req.RequestID, configured, locked, store.RecoveryAvailable(), entries, "Invalid request")
+		return
+	}
+	res := s.executeSecretsOp("secrets_unlock", req.Password, "", "", "", nil)
+	s.emitSecretsData(req.RequestID, res.configured, res.locked, res.recoveryAvailable, res.entries, res.errMsg)
+	s.applySecretsPostEffects(res, false)
+}
+
+func (s *wsServer) onSecretsLock(raw []byte) {
+	var req struct {
+		RequestID string `json:"requestId"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	res := s.executeSecretsOp("secrets_lock", "", "", "", "", nil)
+	s.emitSecretsData(req.RequestID, res.configured, res.locked, res.recoveryAvailable, res.entries, res.errMsg)
+	s.applySecretsPostEffects(res, false)
+}
+
+func (s *wsServer) onSecretsChangePassword(raw []byte) {
+	var req struct {
+		RequestID       string `json:"requestId"`
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		store := s.secretsStore()
+		configured, locked, entries := store.State()
+		s.emitSecretsData(req.RequestID, configured, locked, store.RecoveryAvailable(), entries, "Invalid request")
+		return
+	}
+	res := s.executeSecretsOp("secrets_change_password", "", req.CurrentPassword, req.NewPassword, "", nil)
+	s.emitSecretsData(req.RequestID, res.configured, res.locked, res.recoveryAvailable, res.entries, res.errMsg)
+	s.applySecretsPostEffects(res, false)
+}
+
+func (s *wsServer) onSecretsRecover(raw []byte) {
+	var req struct {
+		RequestID   string `json:"requestId"`
+		RecoveryKey string `json:"recoveryKey"`
+		NewPassword string `json:"newPassword"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		store := s.secretsStore()
+		configured, locked, entries := store.State()
+		s.emitSecretsData(req.RequestID, configured, locked, store.RecoveryAvailable(), entries, "Invalid request")
+		return
+	}
+	res := s.executeSecretsOp("secrets_recover", "", "", req.NewPassword, req.RecoveryKey, nil)
+	s.emitSecretsData(req.RequestID, res.configured, res.locked, res.recoveryAvailable, res.entries, res.errMsg)
+	s.applySecretsPostEffects(res, false)
+}
+
+func (s *wsServer) onSecretsReset(raw []byte) {
+	var req struct {
+		RequestID string `json:"requestId"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	res := s.executeSecretsOp("secrets_reset", "", "", "", "", nil)
+	s.emitSecretsData(req.RequestID, res.configured, res.locked, res.recoveryAvailable, res.entries, res.errMsg)
+	s.applySecretsPostEffects(res, false)
+}
+
+func (s *wsServer) onSetSecrets(raw []byte) {
+	var req struct {
+		RequestID string        `json:"requestId"`
+		Secrets   []SecretEntry `json:"secrets"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		store := s.secretsStore()
+		configured, locked, cur := store.State()
+		s.emitSecretsData(req.RequestID, configured, locked, store.RecoveryAvailable(), cur, "Invalid secrets payload")
+		return
+	}
+	res := s.executeSecretsOp("set_secrets", "", "", "", "", req.Secrets)
+	s.emitSecretsData(req.RequestID, res.configured, res.locked, res.recoveryAvailable, res.entries, res.errMsg)
+	s.applySecretsPostEffects(res, false)
+}
+
+func (s *wsServer) onSecretsUnlockCancel(raw []byte) {
+	var req struct {
+		RequestID string `json:"requestId"`
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(raw, &req)
+	woken := s.secretsStore().CancelUnlockWaiters(req.RequestID, req.SessionID)
+	if len(woken) > 0 {
+		s.emitUnlockResolved(woken, "cancelled")
+		return
+	}
+	if req.RequestID != "" || req.SessionID != "" {
+		s.emit(map[string]any{
+			"type":      "secrets_unlock_resolved",
+			"hostId":    s.host(),
+			"sessionId": req.SessionID,
+			"requestId": req.RequestID,
+			"outcome":   "cancelled",
+		})
+	}
+}
+
+func (s *wsServer) onSecretsKeyExchange(raw []byte) {
+	var req struct {
+		RequestID string `json:"requestId"`
+		ClientPub string `json:"clientPub"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		s.emit(map[string]any{
+			"type":      "error",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"replyTo":   "secrets_key_exchange",
+			"error":     "Invalid key exchange request",
+			"message":   "Invalid key exchange request",
+		})
+		return
+	}
+	exchangeID, daemonPub, err := s.secretsTransportStore().Exchange(req.ClientPub)
+	if err != nil {
+		s.emit(map[string]any{
+			"type":      "error",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"replyTo":   "secrets_key_exchange",
+			"error":     err.Error(),
+			"message":   err.Error(),
+		})
+		return
+	}
+	s.emit(map[string]any{
+		"type":       "secrets_key_exchange_ok",
+		"hostId":     s.host(),
+		"requestId":  req.RequestID,
+		"exchangeId": exchangeID,
+		"daemonPub":  daemonPub,
+	})
+}
+
+func (s *wsServer) onSecretsSealed(raw []byte) {
+	var req struct {
+		RequestID  string `json:"requestId"`
+		ExchangeID string `json:"exchangeId"`
+		Nonce      string `json:"nonce"`
+		Ciphertext string `json:"ciphertext"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		s.emit(map[string]any{
+			"type":      "error",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"replyTo":   "secrets_sealed",
+			"error":     "Invalid sealed request",
+			"message":   "Invalid sealed request",
+		})
+		return
+	}
+	tKey, ok := s.secretsTransportStore().LookupKey(req.ExchangeID)
+	if !ok {
+		s.emit(map[string]any{
+			"type":      "error",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"replyTo":   "secrets_sealed",
+			"code":      "secrets_exchange_expired",
+			"error":     "Secrets transport session expired",
+			"message":   "Secrets transport session expired",
+		})
+		return
+	}
+	defer clear(tKey)
+
+	plain, err := decryptSealedSecretsRPC(tKey, req.ExchangeID, req.Nonce, req.Ciphertext)
+	if err != nil {
+		s.emit(map[string]any{
+			"type":      "error",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"replyTo":   "secrets_sealed",
+			"code":      "secrets_sealed_invalid",
+			"error":     "Failed to decrypt sealed secrets request",
+			"message":   "Failed to decrypt sealed secrets request",
+		})
+		return
+	}
+	defer clear(plain)
+
+	var inner struct {
+		Op              string        `json:"op"`
+		Password        string        `json:"password"`
+		CurrentPassword string        `json:"currentPassword"`
+		NewPassword     string        `json:"newPassword"`
+		RecoveryKey     string        `json:"recoveryKey"`
+		Secrets         []SecretEntry `json:"secrets"`
+	}
+	if err := json.Unmarshal(plain, &inner); err != nil {
+		s.emit(map[string]any{
+			"type":      "error",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"replyTo":   "secrets_sealed",
+			"error":     "Invalid sealed secrets payload",
+			"message":   "Invalid sealed secrets payload",
+		})
+		return
+	}
+
+	res := s.executeSecretsOp(inner.Op, inner.Password, inner.CurrentPassword, inner.NewPassword, inner.RecoveryKey, inner.Secrets)
+	count := 0
+	if res.configured && !res.locked {
+		count = len(res.entries)
+	}
+	respPayload := map[string]any{
+		"op":                inner.Op,
+		"configured":        res.configured,
+		"locked":            res.locked,
+		"recoveryAvailable": res.configured && res.recoveryAvailable,
+		"count":             count,
+		"error":             res.errMsg,
+	}
+	if res.configured && !res.locked {
+		entries := res.entries
+		if entries == nil {
+			entries = []SecretEntry{}
+		}
+		respPayload["secrets"] = entries
+	}
+	respPlain, err := json.Marshal(respPayload)
+	if err != nil {
+		s.emit(map[string]any{
+			"type":      "error",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"replyTo":   "secrets_sealed",
+			"error":     "Failed to encode sealed response",
+			"message":   "Failed to encode sealed response",
+		})
+		return
+	}
+	defer clear(respPlain)
+
+	outNonce, outCT, err := encryptSealedSecretsRPC(tKey, req.ExchangeID, respPlain)
+	if err != nil {
+		s.emit(map[string]any{
+			"type":      "error",
+			"hostId":    s.host(),
+			"requestId": req.RequestID,
+			"replyTo":   "secrets_sealed",
+			"error":     "Failed to encrypt sealed response",
+			"message":   "Failed to encrypt sealed response",
+		})
+		return
+	}
+	s.emit(map[string]any{
+		"type":       "secrets_sealed_data",
+		"hostId":     s.host(),
+		"requestId":  req.RequestID,
+		"exchangeId": req.ExchangeID,
+		"nonce":      outNonce,
+		"ciphertext": outCT,
+	})
+	s.applySecretsPostEffects(res, true)
 }
 
 // rememberSelection persists the last explicit model/options choice as the

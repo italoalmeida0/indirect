@@ -36,6 +36,14 @@ import (
 func runUpdate(
 	rootDir, fromSlot, toSlot, expectVersion, oldVersion, failFile, doneFile, parentPid string,
 ) int {
+	return runUpdateWithVaultKey(rootDir, fromSlot, toSlot, expectVersion, oldVersion, failFile, doneFile, parentPid, nil)
+}
+
+func runUpdateWithVaultKey(
+	rootDir, fromSlot, toSlot, expectVersion, oldVersion, failFile, doneFile, parentPid string,
+	handoffKey []byte,
+) int {
+	defer clear(handoffKey)
 	toDir := filepath.Join(rootDir, "slots", "slot-"+toSlot)
 	logsDir := filepath.Join(rootDir, "logs")
 	_ = os.MkdirAll(logsDir, 0o700)
@@ -104,6 +112,10 @@ func runUpdate(
 		"--parent-pid", parentPid,
 	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if len(handoffKey) == secretsKeyBytes {
+		closePipe, _ := attachVaultHandoffSplit(cmd, handoffKey)
+		defer closePipe()
+	}
 	if err := cmd.Start(); err != nil {
 		return fail(fmt.Sprintf("start new daemon: %v", err))
 	}

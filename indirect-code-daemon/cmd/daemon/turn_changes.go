@@ -22,6 +22,10 @@ type turnFileChanges struct {
 	// This is defense-in-depth on top of the tools skipping scratch paths
 	// at tracking time.
 	scratchDirs []string
+	// redact optionally scrubs active secret values from emitted/persisted
+	// unified file diffs so writing a substituted secret to disk never leaks
+	// raw secret bytes over WS or into SessionRecord.FileBalloons.
+	redact func(string) string
 }
 
 func compactScratchDirs(brainDir string, extra ...string) []string {
@@ -116,7 +120,8 @@ func previewIncoming(tfc *turnFileChanges) []filetrack.ChangedFile {
 	if tfc == nil {
 		return nil
 	}
-	return filetrack.PreviewChanged(dropBrainTracked(tfc.tracker.Snapshot(), "", tfc.scratchDirs...), tfc.cwd)
+	files := filetrack.PreviewChanged(dropBrainTracked(tfc.tracker.Snapshot(), "", tfc.scratchDirs...), tfc.cwd)
+	return redactChangedFiles(files, tfc.redact)
 }
 
 // finishTurnTracking builds the final changed list and resets incoming.
@@ -128,6 +133,7 @@ func finishTurnTracking(tfc *turnFileChanges, messageIndex int) *filetrack.TurnC
 		return nil
 	}
 	files := filetrack.BuildChanged(dropBrainTracked(tfc.tracker.Snapshot(), "", tfc.scratchDirs...), tfc.cwd)
+	files = redactChangedFiles(files, tfc.redact)
 	tfc.tracker.Reset()
 	if len(files) == 0 {
 		return nil

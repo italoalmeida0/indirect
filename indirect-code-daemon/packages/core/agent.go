@@ -242,6 +242,16 @@ type Agent struct {
 	// malformed modifiedArgs is ignored.
 	BeforeToolExecute func(call provider.ToolCallBlock) (allowed bool, reason string, modifiedArgs json.RawMessage)
 
+	// RedactText, if set, scrubs sensitive values (such as configured secret
+	// values) from live tool progress chunks, tool errors, and emitted
+	// tool-start args. Nil when no secrets are active (zero-overhead fast path).
+	RedactText func(string) string
+
+	// RedactToolResult, if set, scrubs sensitive values from the final
+	// ToolResult (Content text blocks, Attrs, and Details) before wrapping,
+	// persistence, or UI emission. Nil when no secrets are active.
+	RedactToolResult func(ToolResult) ToolResult
+
 	// BeforeStart replaces the complete system prompt once per runtime session
 	// or explicit prompt/model reset, before any turn starts. It is not called
 	// for ordinary follow-up messages or tool-loop steps.
@@ -2825,29 +2835,126 @@ func (a *Agent) preflightTool(ctx context.Context, tc provider.ToolCallBlock) (p
 	}, ToolResult{}, true
 }
 
+// SetRedactors updates the optional text and ToolResult redaction hooks safely
+// under the agent mutex. Pass nil for both to enable the zero-overhead fast path.
+func (a *Agent) SetRedactors(redactText func(string) string, redactResult func(ToolResult) ToolResult) {
+	a.mu.Lock()
+	a.RedactText = redactText
+	a.RedactToolResult = redactResult
+	a.mu.Unlock()
+}
+
+func redactJSONValueStrings(v any, redact func(string) string) (any, bool) {
+	switch x := v.(type) {
+	case string:
+		r := redact(x)
+		return r, r != x
+	case []any:
+		var out []any
+		changed := false
+		for i, elem := range x {
+			nv, c := redactJSONValueStrings(elem, redact)
+			if c {
+				if !changed {
+					out = make([]any, len(x))
+					copy(out, x)
+					changed = true
+				}
+				out[i] = nv
+			}
+		}
+		if !changed {
+			return x, false
+		}
+		return out, true
+	case map[string]any:
+		var out map[string]any
+		changed := false
+		for k, val := range x {
+			nv, c := redactJSONValueStrings(val, redact)
+			if c {
+				if !changed {
+					out = make(map[string]any, len(x))
+					for ok, ov := range x {
+						out[ok] = ov
+					}
+					changed = true
+				}
+				out[k] = nv
+			}
+		}
+		if !changed {
+			return x, false
+		}
+		return out, true
+	default:
+		return v, false
+	}
+}
+
+func redactRawJSONArgs(raw json.RawMessage, redact func(string) string) json.RawMessage {
+	if redact == nil || len(raw) == 0 {
+		return raw
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return json.RawMessage(redact(string(raw)))
+	}
+	nv, changed := redactJSONValueStrings(parsed, redact)
+	if !changed {
+		return raw
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(nv); err != nil {
+		return raw
+	}
+	return json.RawMessage(bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}))
+}
+
 func (a *Agent) executePreparedTool(ctx context.Context, prep preparedToolCall, sink func(AgentEvent)) ToolResult {
 	tc := prep.tc
 	args := prep.args
 
+	a.mu.Lock()
+	redactText := a.RedactText
+	redactResult := a.RedactToolResult
+	a.mu.Unlock()
+
 	// Recover panics so a buggy tool does not crash the agent.
 	started := time.Now()
 	if sink != nil {
-		sink(EvToolExecutionStart{ID: tc.ID, StartedAt: started.UnixMilli(), Name: tc.Name, Args: args})
+		eventArgs := args
+		if redactText != nil && len(eventArgs) > 0 {
+			eventArgs = redactRawJSONArgs(eventArgs, redactText)
+		}
+		sink(EvToolExecutionStart{ID: tc.ID, StartedAt: started.UnixMilli(), Name: tc.Name, Args: eventArgs})
 	}
 	var res ToolResult
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
+				msg := fmt.Sprintf("panic: %v", r)
+				if redactText != nil {
+					msg = redactText(msg)
+				}
 				res = ToolResult{
-					Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("panic: %v", r)}},
+					Content: []provider.Content{provider.TextBlock{Text: msg}},
 					IsError: true,
 				}
 			}
 		}()
 		if schema := prep.tool.Schema(); len(schema) > 0 {
 			if verr := ValidateRequiredToolArgs(tc.Name, args, schema); verr != nil {
+				msg := verr.Error()
+				if redactText != nil {
+					msg = redactText(msg)
+				}
 				res = ToolResult{
-					Content: []provider.Content{provider.TextBlock{Text: verr.Error()}},
+					Content: []provider.Content{provider.TextBlock{Text: msg}},
 					IsError: true,
 				}
 				return
@@ -2855,32 +2962,59 @@ func (a *Agent) executePreparedTool(ctx context.Context, prep preparedToolCall, 
 		}
 		out, err := prep.tool.Execute(WithToolCallID(ctx, tc.ID), args, func(text string) {
 			if sink != nil {
+				if redactText != nil && text != "" {
+					text = redactText(text)
+				}
 				sink(EvToolProgress{ID: tc.ID, Text: text})
 			}
 		})
 		if err != nil {
+			errMsg := err.Error()
+			if redactText != nil && errMsg != "" {
+				errMsg = redactText(errMsg)
+			}
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				res = ToolResult{
-					Content: []provider.Content{provider.TextBlock{Text: "aborted: " + err.Error()}},
+					Content: []provider.Content{provider.TextBlock{Text: "aborted: " + errMsg}},
 					IsError: true,
 				}
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				res = ToolResult{
-					Content: []provider.Content{provider.TextBlock{Text: "timed out: " + err.Error()}},
+					Content: []provider.Content{provider.TextBlock{Text: "timed out: " + errMsg}},
 					IsError: true,
 				}
 				return
 			}
 			res = ToolResult{
-				Content: []provider.Content{provider.TextBlock{Text: err.Error()}},
+				Content: []provider.Content{provider.TextBlock{Text: errMsg}},
 				IsError: true,
 			}
 			return
 		}
 		res = out
 	}()
+	if redactResult != nil {
+		res = redactResult(res)
+	} else if redactText != nil && len(res.Content) > 0 {
+		var copied []provider.Content
+		for i, c := range res.Content {
+			if tb, ok := c.(provider.TextBlock); ok {
+				if r := redactText(tb.Text); r != tb.Text {
+					if copied == nil {
+						copied = make([]provider.Content, len(res.Content))
+						copy(copied, res.Content)
+					}
+					tb.Text = r
+					copied[i] = tb
+				}
+			}
+		}
+		if copied != nil {
+			res.Content = copied
+		}
+	}
 	res.StartedAt = started.UnixMilli()
 	res.DurationMs = time.Since(started).Milliseconds()
 	// When ReadLedger suppresses a duplicate read and offers a 1-shot retry

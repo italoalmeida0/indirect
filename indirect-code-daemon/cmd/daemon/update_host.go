@@ -85,6 +85,13 @@ func (d *DaemonServer) rootDir() string {
 
 func (d *DaemonServer) loadConfig() error { return d.root.loadConfig() }
 
+func (d *DaemonServer) exportVaultKeyForUpdate() []byte {
+	if d == nil || d.root == nil || d.root.secrets == nil {
+		return nil
+	}
+	return d.root.secrets.ExportKeyForUpdate()
+}
+
 // sessionsDir is canonical: the daemon runs with dataDir = the slot dir
 // (<root>/slots/slot-a|b), so sessions live at <slot>/sessions.
 func (d *DaemonServer) sessionsDir() string { return filepath.Join(d.dataDir, "sessions") }

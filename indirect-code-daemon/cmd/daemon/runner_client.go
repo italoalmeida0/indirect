@@ -103,8 +103,12 @@ func ensureRunnerBinary(root string) (string, error) {
 // runnerStarter builds the tools.Starter the daemon injects: every
 // command (bash AND run_code) runs through the crash-only runner.
 func runnerStarter(root, sessionID, brainDir string) tools.Starter {
+	return runnerStarterWithRedactor(root, sessionID, brainDir, nil)
+}
+
+func runnerStarterWithRedactor(root, sessionID, brainDir string, redact func(string) string) tools.Starter {
 	return func(ctx context.Context, spec tools.ExecSpec) (*tools.Proc, error) {
-		return startRunnerWithContext(ctx, root, sessionID, brainDir, spec)
+		return startRunnerWithContextRedacted(ctx, root, sessionID, brainDir, spec, redact)
 	}
 }
 
@@ -112,6 +116,10 @@ func runnerStarter(root, sessionID, brainDir string) tools.Starter {
 // tool-visible handle. The identity exists from THIS moment (state file
 // + out naming), before any Slow() registration.
 func startRunnerWithContext(ctx context.Context, root, sessionID, brainDir string, spec tools.ExecSpec) (*tools.Proc, error) {
+	return startRunnerWithContextRedacted(ctx, root, sessionID, brainDir, spec, nil)
+}
+
+func startRunnerWithContextRedacted(ctx context.Context, root, sessionID, brainDir string, spec tools.ExecSpec, redact func(string) string) (*tools.Proc, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -189,6 +197,10 @@ func startRunnerWithContext(ctx context.Context, root, sessionID, brainDir strin
 	displayLabel := tools.ClipLabel(strings.TrimSpace(spec.Label))
 	if displayLabel == "" {
 		displayLabel = cmdPreview
+	}
+	if redact != nil {
+		cmdPreview = redact(cmdPreview)
+		displayLabel = redact(displayLabel)
 	}
 	rs := runner.Spec{
 		JobID: jobID, SessionID: sessionID, Kind: spec.Kind, Label: displayLabel, Command: cmdPreview,
