@@ -57,6 +57,7 @@
     "marked": "^18.2.1",
     "matter-js": "^0.20.0",
     "nodemailer": "^10.6.0",
+    "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "solid-ag-grid": "^0.0.230",
     "solid-charts": "0.0.2",
