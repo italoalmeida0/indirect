@@ -10,6 +10,7 @@ import type { PluginsRouteState } from "../../types";
 import { PluginsTab } from "./PluginsTab";
 import { McpServersTab } from "./McpServersTab";
 import { SkillsTab } from "./SkillsTab";
+import { SecretsTab } from "./SecretsTab";
 import { PluginDetailDrawer } from "./PluginDetailDrawer";
 import { McpServerDetailDrawer } from "./McpServerDetailDrawer";
 import { SkillDetailDrawer } from "./SkillDetailDrawer";
@@ -213,12 +214,16 @@ export function PluginsView() {
       ).length,
   );
 
+  const secretsUnlocked = () => p.secretsConfigured() && !p.secretsLocked();
+
   const handleRefreshAll = () => {
     if (!hostOnline()) return;
     if (activeTab() === "mcps") {
       void p.refreshMcpServer();
     } else if (activeTab() === "skills") {
       void p.refreshSkills();
+    } else if (activeTab() === "secrets") {
+      void p.refreshSecrets();
     } else {
       void p.refreshPlugins(activeWorkspacePath());
     }
@@ -234,18 +239,31 @@ export function PluginsView() {
       p.openEditSkillModal({ mode: "create" });
       return;
     }
+    if (activeTab() === "secrets") {
+      if (!secretsUnlocked()) return;
+      p.requestAddSecret();
+      return;
+    }
     p.openInstallPluginModal();
   };
 
   const primaryCtaLabel = () =>
-    activeTab() === "mcps" ? "Add" : activeTab() === "skills" ? "New skill" : "Install";
+    activeTab() === "mcps"
+      ? "Add"
+      : activeTab() === "skills"
+        ? "New skill"
+        : activeTab() === "secrets"
+          ? "Add secret"
+          : "Install";
 
   const refreshTooltip = () =>
     activeTab() === "mcps"
       ? "Refresh MCP servers"
       : activeTab() === "skills"
         ? "Refresh skills"
-        : "Refresh plugins";
+        : activeTab() === "secrets"
+          ? "Refresh secrets"
+          : "Refresh plugins";
 
   return (
     <div class="rc-inventory flex-1 min-w-0 overflow-y-auto">
@@ -256,7 +274,7 @@ export function PluginsView() {
             <Tabs
               id="rc-plugins-tabs"
               variant="line"
-              label="Plugins sections"
+              label="Addons sections"
               value={activeTab()}
               onChange={(next) => {
                 setAttentionFilterOnly(false);
@@ -322,6 +340,31 @@ export function PluginsView() {
                     </span>
                   ),
                 },
+                {
+                  value: "secrets" as const,
+                  label: (
+                    <span class="inline-flex items-center gap-1 sm:gap-1.5">
+                      <span>Secrets</span>
+                      <Show
+                        when={p.secretsConfigured() && p.secretsLocked()}
+                        fallback={
+                          <Show when={p.secretsCount() > 0}>
+                            <span class="text-2xs text-fg-muted tabular-nums">
+                              {p.secretsCount()}
+                            </span>
+                          </Show>
+                        }
+                      >
+                        <Iconify
+                          icon="lucide:lock"
+                          size={11}
+                          class="text-fg-muted shrink-0"
+                          aria-hidden="true"
+                        />
+                      </Show>
+                    </span>
+                  ),
+                },
               ]}
             />
           </div>
@@ -345,7 +388,7 @@ export function PluginsView() {
             <Button
               variant="primary"
               size="xs"
-              disabled={!hostOnline()}
+              disabled={!hostOnline() || (activeTab() === "secrets" && !secretsUnlocked())}
               onClick={handlePrimaryCta}
               aria-label={primaryCtaLabel()}
               labelKey={primaryCtaLabel()}
@@ -354,7 +397,16 @@ export function PluginsView() {
               <Iconify icon="lucide:plus" size={12} />
               <Show
                 when={activeTab() === "skills"}
-                fallback={<span>{primaryCtaLabel()}</span>}
+                fallback={
+                  <Show
+                    when={activeTab() === "secrets"}
+                    fallback={<span>{primaryCtaLabel()}</span>}
+                  >
+                    <span>
+                      Add<span class="hidden sm:inline"> secret</span>
+                    </span>
+                  </Show>
+                }
               >
                 <span>
                   New<span class="hidden sm:inline"> skill</span>
@@ -404,6 +456,13 @@ export function PluginsView() {
           <SkillsTab
             hostOnline={hostOnline}
             onGoCreate={() => p.openEditSkillModal({ mode: "create" })}
+          />
+        </TabPanel>
+
+        <TabPanel id="rc-plugins-tabs" value="secrets" active={activeTab()}>
+          <SecretsTab
+            hostOnline={hostOnline}
+            active={() => activeTab() === "secrets"}
           />
         </TabPanel>
       </div>

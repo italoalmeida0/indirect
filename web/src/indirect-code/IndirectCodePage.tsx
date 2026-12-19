@@ -144,9 +144,21 @@ function WorkspaceHeader() {
   const rootId = () => session.rootSessionId?.() || session.activeSessionId();
   const pluginsTab = () => ui.pluginsRoute?.().tab ?? "plugins";
   const pluginsTitle = () =>
-    pluginsTab() === "mcps" ? "MCP" : pluginsTab() === "skills" ? "Skills" : "Plugins";
+    pluginsTab() === "mcps"
+      ? "MCP"
+      : pluginsTab() === "skills"
+        ? "Skills"
+        : pluginsTab() === "secrets"
+          ? "Secrets"
+          : "Plugins";
   const pluginsHeaderIcon = () =>
-    pluginsTab() === "mcps" ? "lucide:plug" : pluginsTab() === "skills" ? "lucide:sparkles" : "lucide:puzzle";
+    pluginsTab() === "mcps"
+      ? "lucide:plug"
+      : pluginsTab() === "skills"
+        ? "lucide:sparkles"
+        : pluginsTab() === "secrets"
+          ? "lucide:key-round"
+          : "lucide:puzzle";
   const title = () => isHistory() ? "Conversation history"
     : isPlugins() ? pluginsTitle()
     : session.draftMode() ? "New conversation" : session.activeSession()?.title || "Conversation";
@@ -1461,6 +1473,9 @@ export default function IndirectCodePage() {
     skillErrors: () => settings.skillErrors(),
     skillFileErrors: () => settings.skillFileErrors(),
     skillTemplates: () => settings.skillTemplates(),
+    secretsConfigured: () => mirror.configDoc()?.secretsConfigured,
+    secretsLocked: () => mirror.configDoc()?.secretsLocked,
+    secretsCount: () => mirror.configDoc()?.secretsCount ?? 0,
     refreshConfig: () => mirror.dataLayer.storeFor(hosts.activeHostId()).syncAll(),
     toast: notice.toast,
   });
@@ -2170,6 +2185,19 @@ export default function IndirectCodePage() {
     // The relay fans out every host; foreground events belong to the selected host only.
     if (msg.type !== "host_status" && msg.hostId && msg.hostId !== hosts.activeHostId()) return;
     if (settings.handleSettingsMessage(msg)) return;
+    if (
+      msg.type === "error" &&
+      msg.message === "Remote host is offline" &&
+      (msg.replyTo === "get_secrets" ||
+        msg.replyTo === "set_secrets" ||
+        msg.replyTo === "secrets_setup" ||
+        msg.replyTo === "secrets_unlock" ||
+        msg.replyTo === "secrets_lock" ||
+        msg.replyTo === "secrets_change_password" ||
+        msg.replyTo === "secrets_reset")
+    ) {
+      hosts.markActiveHostOffline();
+    }
     if (plugins.handleMessage(msg)) return;
     // Intercept inspected-child session_data/session_content/agent_event/session_status
     // BEFORE transcript.noteSessionDataRequestGuard so parent transcript never touches them.
@@ -2815,7 +2843,9 @@ export default function IndirectCodePage() {
         if (params.get("view") === "plugins") {
           const tabParam = params.get("tab");
           const tab: PluginsRouteState["tab"] =
-            tabParam === "mcps" || tabParam === "skills" ? tabParam : "plugins";
+            tabParam === "mcps" || tabParam === "skills" || tabParam === "secrets"
+              ? tabParam
+              : "plugins";
           const serverId = params.get("server") || undefined;
           const pluginDir = params.get("plugin") || undefined;
           const scopeParam = params.get("scope");

@@ -1,7 +1,7 @@
 export type MidTurnDelivery = "queue" | "steer" | "interrupt";
 export type AccessMode = "ask" | "auto" | "full";
 export type PermissionEffect = "allow" | "ask" | "deny";
-export type PermissionCapability = "exec" | "fs_read" | "fs_write" | "net" | "tool" | "mcp";
+export type PermissionCapability = "exec" | "fs_read" | "fs_write" | "net" | "tool" | "mcp" | "secret";
 export type ApprovalDecision = "once" | "session" | "always" | "deny";
 export type ApprovalRuleScope = "tool" | "server";
 
@@ -63,7 +63,8 @@ export function normalizePermissionCapability(
     value === "fs_write" ||
     value === "net" ||
     value === "tool" ||
-    value === "mcp"
+    value === "mcp" ||
+    value === "secret"
   ) {
     return value;
   }

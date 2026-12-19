@@ -188,6 +188,8 @@ function capabilityBadgeMeta(
       return { label: "Tool", icon: "lucide:wrench" };
     case "mcp":
       return { label: "MCP tool", icon: "lucide:plug" };
+    case "secret":
+      return { label: "Secret access", icon: "lucide:key-round" };
     default:
       return { label: "Permission check", icon: "lucide:shield-alert" };
   }
@@ -208,6 +210,8 @@ function formatProposedRuleScope(rule: PermissionRule): string {
       return `Scope: ${effect} tool "${rule.pattern}"`;
     case "mcp":
       return `Scope: ${effect} mcp(${rule.pattern})`;
+    case "secret":
+      return `Scope: ${effect} secret "${rule.pattern}"`;
   }
 }
 
@@ -359,6 +363,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
           pa.accessMode ?? (props.accessMode?.() === "auto" ? "auto" : "ask");
         const autoBadgeLabel = (() => {
           const lowerReason = (pa.reason || "").toLowerCase();
+          if (pa.capability === "secret") {
+            return "Auto · Secret";
+          }
           if (
             (pa.capability === "fs_read" || pa.capability === "fs_write") &&
             !lowerReason.includes("secret") &&
@@ -373,21 +380,28 @@ export function ApprovalCard(props: ApprovalCardProps) {
         const headerIcon =
           isHighRisk
             ? "lucide:shield-alert"
-            : pa.capability === "mcp" || isMcpCall
-              ? "lucide:plug"
-              : pa.capability === "net"
-                ? "lucide:globe"
-                : pa.capability === "fs_read" || pa.capability === "fs_write"
-                  ? "lucide:folder-lock"
-                  : pa.capability === "exec"
-                    ? "lucide:terminal"
-                    : "lucide:shield-alert";
+            : pa.capability === "secret"
+              ? "lucide:key-round"
+              : pa.capability === "mcp" || isMcpCall
+                ? "lucide:plug"
+                : pa.capability === "net"
+                  ? "lucide:globe"
+                  : pa.capability === "fs_read" || pa.capability === "fs_write"
+                    ? "lucide:folder-lock"
+                    : pa.capability === "exec"
+                      ? "lucide:terminal"
+                      : "lucide:shield-alert";
         const headerIconClass = isHighRisk
           ? "text-danger shrink-0"
           : pa.capability === "net" || pa.capability === "mcp" || isMcpCall
             ? "text-accent shrink-0"
             : "text-warning shrink-0";
-        const headerTitle = pa.capability ? "Review permission request" : "Review tool call";
+        const headerTitle =
+          pa.capability === "secret"
+            ? "Use secret"
+            : pa.capability
+              ? "Review permission request"
+              : "Review tool call";
         const hasCallout = Boolean(pa.capability || pa.target || pa.reason);
         const capMeta = capabilityBadgeMeta(pa.capability, pa.reason);
         const showAllowAlways =
@@ -462,7 +476,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   fallback={<span class="text-xs font-medium text-fg shrink-0">{headerTitle}</span>}
                 >
                   <span class="text-xs font-medium text-fg shrink-0 sm:hidden">
-                    Permission request
+                    {pa.capability === "secret" ? "Use secret" : "Permission request"}
                   </span>
                   <span class="hidden sm:inline text-xs font-medium text-fg shrink-0">
                     {headerTitle}
@@ -545,7 +559,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         <Show when={pa.target}>
                           <code
                             data-approval-target
-                            class="font-mono text-xs text-fg break-words [overflow-wrap:anywhere] min-w-0"
+                            class={
+                              pa.capability === "secret"
+                                ? "inline-flex items-center rounded-inner border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs text-fg break-words [overflow-wrap:anywhere] min-w-0"
+                                : "font-mono text-xs text-fg break-words [overflow-wrap:anywhere] min-w-0"
+                            }
                           >
                             {pa.target}
                           </code>

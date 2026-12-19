@@ -106,6 +106,7 @@ body:has(.rc-inspector) .ui-toast-region .ui-toast-ok:has(~ .ui-toast-ok) {
 /* Keep interactive controls, cards & segmented trays crisp in Light Mode. */
 :root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .rc-inventory-input,
 :root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector) .rc-filter-btn:not([data-active="true"]),
+:root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector) .rc-vault-btn:not([data-active="true"]),
 :root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-button-secondary,
 :root:not([data-theme="dark"]):not([data-theme="high-contrast"]) :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-segmented {
   border-color: color-mix(in oklab, var(--foreground) 15%, transparent);
@@ -630,6 +631,11 @@ button.rc-status-pill {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.rc-secrets-raw-blurred {
+  filter: blur(5px);
+  user-select: none;
 }
 
 .rc-inventory-footer {

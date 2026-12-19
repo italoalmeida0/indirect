@@ -30,6 +30,12 @@ export type {
  * daemon. `parseDaemonMessage` is the only place touching `JSON.parse`.
  */
 
+export interface SecretEntry {
+  name: string;
+  value: string;
+  ask: boolean;
+}
+
 export interface CommandBase {
   hostId?: string;
   requestId?: string;
@@ -338,6 +344,13 @@ export type DaemonCommand = CommandBase &
       name?: string;
       stem?: string;
     }
+  | { type: "get_secrets"; requestId: string }
+  | { type: "secrets_setup"; requestId: string; password: string }
+  | { type: "secrets_unlock"; requestId: string; password: string }
+  | { type: "secrets_lock"; requestId: string }
+  | { type: "secrets_change_password"; requestId: string; currentPassword: string; newPassword: string }
+  | { type: "secrets_reset"; requestId: string }
+  | { type: "set_secrets"; requestId: string; secrets: SecretEntry[] }
     | {
         type: "update_config";
         expectedRevision?: string;
@@ -636,6 +649,14 @@ export type DaemonEvent = EventBase &
     | { type: "skill_validation_result"; requestId?: string; ok?: boolean; stem?: string; errors?: string[]; warnings?: string[]; skill?: WireRecord }
     | { type: "skill_action_result"; requestId?: string; action?: string; name?: string; stem?: string; pluginDir?: string; enabled?: boolean; ok?: boolean; warnings?: string[]; error?: string; errors?: string[] }
     | { type: "skill_detail"; requestId?: string; name?: string; stem?: string; detail?: WireRecord; error?: string }
+    | {
+        type: "secrets_data";
+        requestId?: string;
+        configured?: boolean;
+        locked?: boolean;
+        secrets?: SecretEntry[];
+        error?: string;
+      }
     | { type: "error"; id?: number; requestId?: string; sessionId?: string; message?: string; replyTo?: string }
   );
 

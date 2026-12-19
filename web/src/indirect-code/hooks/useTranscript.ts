@@ -66,7 +66,8 @@ export function normalizePendingApproval(raw: any, sessionMeta?: any): PendingAp
     rawCap === "fs_write" ||
     rawCap === "net" ||
     rawCap === "tool" ||
-    rawCap === "mcp"
+    rawCap === "mcp" ||
+    rawCap === "secret"
       ? rawCap
       : undefined;
   const rawRisk = String(raw.risk ?? "").trim().toLowerCase();

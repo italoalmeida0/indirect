@@ -808,7 +808,7 @@ export interface McpServerDetail {
 }
 
 export interface PluginsRouteState {
-  tab: "plugins" | "mcps" | "skills";
+  tab: "plugins" | "mcps" | "skills" | "secrets";
   pluginTab?: "skills" | "mcps";
   pluginDir?: string;
   pluginScope?: PluginScope;

@@ -251,6 +251,12 @@ export interface RcConfig {
   skillFileErrors?: SkillFileErrorEntry[];
   /** Base-only (usable:"never") skill templates available for JS imports. */
   skillTemplates?: SkillTemplateEntry[];
+  /** Whether the host has an encrypted secrets vault configured on disk. */
+  secretsConfigured?: boolean;
+  /** Whether the configured host secrets vault is currently locked. */
+  secretsLocked?: boolean;
+  /** Count of configured host secrets (count only; never names or values). */
+  secretsCount?: number;
   name?: string;
 }
 
@@ -862,6 +868,19 @@ export function createDataLayer(opts: {
   }
 
   function normalizeConfig(c: any, hostId: string): RcConfig {
+    const rawSecretsConfigured = c.secretsConfigured ?? c.secrets_configured;
+    const secretsConfigured =
+      typeof rawSecretsConfigured === "boolean" ? rawSecretsConfigured : undefined;
+    const rawSecretsLocked = c.secretsLocked ?? c.secrets_locked;
+    const secretsLocked =
+      typeof rawSecretsLocked === "boolean" ? rawSecretsLocked : undefined;
+    const rawSecretsCount = c.secretsCount ?? c.secrets_count;
+    const secretsCount =
+      typeof rawSecretsCount === "number" &&
+      Number.isFinite(rawSecretsCount) &&
+      rawSecretsCount >= 0
+        ? Math.floor(rawSecretsCount)
+        : undefined;
     return {
       id: c.id || "daemon",
       revision: c.revision,
@@ -873,6 +892,9 @@ export function createDataLayer(opts: {
       skillErrors: Array.isArray(c.skillErrors) ? c.skillErrors.filter((e: unknown) => typeof e === "string") : [],
       skillFileErrors: normalizeSkillFileErrors(c.skillFileErrors ?? c.skill_file_errors),
       skillTemplates: normalizeSkillTemplates(c.skillTemplates ?? c.skill_templates),
+      ...(secretsConfigured !== undefined ? { secretsConfigured } : {}),
+      ...(secretsLocked !== undefined ? { secretsLocked } : {}),
+      ...(secretsCount !== undefined ? { secretsCount } : {}),
       name: c.name,
     };
   }

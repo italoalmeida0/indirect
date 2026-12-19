@@ -3,10 +3,11 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  on,
   onCleanup,
   untrack,
 } from "solid-js";
-import type { DaemonCommand, DaemonMessage } from "../daemon-protocol";
+import type { DaemonCommand, DaemonMessage, SecretEntry } from "../daemon-protocol";
 import { findParentPlugin } from "../components/plugins/pluginHelpers";
 import type {
   McpConfigKeyValue,
@@ -679,6 +680,39 @@ interface PendingRpc<T = any> {
   hostId: string;
 }
 
+interface SecretsVaultPayload {
+  configured: boolean;
+  locked: boolean;
+  secrets: SecretEntry[];
+}
+
+const SECRETS_RPC_TYPES = new Set([
+  "get_secrets",
+  "set_secrets",
+  "secrets_setup",
+  "secrets_unlock",
+  "secrets_lock",
+  "secrets_change_password",
+  "secrets_reset",
+]);
+
+function normalizeSecretsList(raw: unknown): SecretEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SecretEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (!name) continue;
+    out.push({
+      name,
+      value: typeof rec.value === "string" ? rec.value : "",
+      ask: Boolean(rec.ask),
+    });
+  }
+  return out;
+}
+
 export function createPlugins(opts: {
   send: (payload: DaemonCommand) => void;
   isOpen: () => boolean;
@@ -690,6 +724,9 @@ export function createPlugins(opts: {
   skillErrors?: () => string[];
   skillFileErrors?: () => SkillFileErrorEntry[];
   skillTemplates?: () => SkillTemplateEntry[];
+  secretsConfigured?: () => boolean | undefined;
+  secretsLocked?: () => boolean | undefined;
+  secretsCount?: () => number;
   refreshConfig?: () => Promise<void>;
   toast: (message: string, kind?: "ok" | "err") => void;
 }) {
@@ -752,6 +789,54 @@ export function createPlugins(opts: {
   const [skillDetails, setSkillDetails] = createSignal<Record<string, SkillDetail>>({});
   const [skillDetailLoading, setSkillDetailLoading] = createSignal<Record<string, boolean>>({});
   const [skillDetailErrors, setSkillDetailErrors] = createSignal<Record<string, string>>({});
+
+  // Host encrypted secrets vault state (decrypted entries live only in memory
+  // while unlocked; wiped immediately on lock, reset, or host switch).
+  const [secrets, setSecrets] = createSignal<SecretEntry[]>([]);
+  const [secretsVaultConfigured, setSecretsVaultConfigured] = createSignal(false);
+  const [secretsVaultLocked, setSecretsVaultLocked] = createSignal(false);
+  const [secretsLoaded, setSecretsLoaded] = createSignal(false);
+  const [secretsLoading, setSecretsLoading] = createSignal(false);
+  const [secretsSaving, setSecretsSaving] = createSignal(false);
+  const [secretsError, setSecretsError] = createSignal("");
+  const [secretAddTrigger, setSecretAddTrigger] = createSignal(0);
+  let activeSecretsFetchReqId = "";
+
+  // Reconcile cross-tab vault state & count changes from the config mirror.
+  createEffect(
+    on(
+      () => [opts.secretsConfigured?.(), opts.secretsLocked?.(), opts.secretsCount?.()] as const,
+      ([cfgConfigured, cfgLocked, cfgCount]) => {
+        if (untrack(secretsSaving)) return;
+        // If another client locked or reset the vault, immediately wipe decrypted RAM entries.
+        if (cfgLocked === true && untrack(secretsLoaded) && !untrack(secretsVaultLocked)) {
+          batch(() => {
+            setSecrets([]);
+            setSecretsVaultConfigured(cfgConfigured ?? true);
+            setSecretsVaultLocked(true);
+          });
+          return;
+        }
+        if (cfgConfigured === false && untrack(secretsLoaded) && untrack(secretsVaultConfigured)) {
+          batch(() => {
+            setSecrets([]);
+            setSecretsVaultConfigured(false);
+            setSecretsVaultLocked(false);
+          });
+          return;
+        }
+        if (!untrack(secretsLoaded)) return;
+        if (
+          (cfgConfigured !== undefined && cfgConfigured !== untrack(secretsVaultConfigured)) ||
+          (cfgLocked !== undefined && cfgLocked !== untrack(secretsVaultLocked)) ||
+          (cfgCount !== undefined && !untrack(secretsVaultLocked) && cfgCount !== untrack(secrets).length)
+        ) {
+          setSecretsLoaded(false);
+        }
+      },
+      { defer: true },
+    ),
+  );
 
   // Lazy logo data URLs keyed by `${hostId}:${scope}:${workspacePath}:${dir}:${logoHash}`
   const [logoDataUrls, setLogoDataUrls] = createSignal<Record<string, string>>({});
@@ -2097,6 +2182,175 @@ export function createPlugins(opts: {
     }
   }
 
+  function applySecretsVaultPayload(payload: SecretsVaultPayload) {
+    const unlocked = payload.configured && !payload.locked;
+    batch(() => {
+      setSecretsVaultConfigured(payload.configured);
+      setSecretsVaultLocked(payload.configured ? payload.locked : false);
+      setSecrets(unlocked ? payload.secrets : []);
+      setSecretsLoaded(true);
+      setSecretsError("");
+      setSecretsLoading(false);
+      setSecretsSaving(false);
+    });
+  }
+
+  async function fetchSecrets(fetchOpts?: { silent?: boolean }): Promise<SecretsVaultPayload | null> {
+    if (!opts.isOpen() || !opts.isHostOnline()) {
+      if (!fetchOpts?.silent) {
+        const msg = "Reconnect the host to load secrets";
+        setSecretsError(msg);
+        opts.toast(msg, "err");
+      }
+      return null;
+    }
+    const { requestId, promise } = startRpc<SecretsVaultPayload>();
+    const hostId = opts.getHostId();
+    activeSecretsFetchReqId = requestId;
+    setSecretsLoading(true);
+    setSecretsError("");
+    opts.send({ type: "get_secrets", requestId });
+    try {
+      const payload = await promise;
+      if (activeSecretsFetchReqId !== requestId || opts.getHostId() !== hostId) return payload;
+      applySecretsVaultPayload(payload);
+      return payload;
+    } catch (err) {
+      if (activeSecretsFetchReqId !== requestId || opts.getHostId() !== hostId) return null;
+      const msg = err instanceof Error ? err.message : "Could not load secrets";
+      batch(() => {
+        setSecretsError(msg);
+        setSecretsLoading(false);
+      });
+      if (!fetchOpts?.silent) opts.toast(msg, "err");
+      return null;
+    }
+  }
+
+  async function runSecretsMutation(
+    buildCmd: (requestId: string) => DaemonCommand,
+    successMessage: string,
+    fallbackErr: string,
+    toastOnError = true,
+  ): Promise<{ ok: boolean; secrets?: SecretEntry[]; error?: string }> {
+    if (!requireOnline()) {
+      return { ok: false, error: "Host is offline" };
+    }
+    const { requestId, promise } = startRpc<SecretsVaultPayload>();
+    const hostId = opts.getHostId();
+    setSecretsSaving(true);
+    setSecretsError("");
+    opts.send(buildCmd(requestId));
+    try {
+      const payload = await promise;
+      if (opts.getHostId() !== hostId) return { ok: true, secrets: payload.secrets };
+      activeSecretsFetchReqId = "";
+      applySecretsVaultPayload(payload);
+      opts.toast(successMessage, "ok");
+      void opts.refreshConfig?.();
+      return { ok: true, secrets: payload.secrets };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : fallbackErr;
+      if (opts.getHostId() === hostId) {
+        batch(() => {
+          setSecretsError(msg);
+          setSecretsSaving(false);
+        });
+      }
+      if (toastOnError) opts.toast(msg, "err");
+      return { ok: false, error: msg };
+    }
+  }
+
+  async function setupSecretsVault(password: string): Promise<{ ok: boolean; error?: string }> {
+    return runSecretsMutation(
+      (requestId) => ({ type: "secrets_setup", requestId, password }),
+      "Encrypted vault created",
+      "Could not create secrets vault",
+      false,
+    );
+  }
+
+  async function unlockSecretsVault(
+    password: string,
+  ): Promise<{ ok: boolean; secrets?: SecretEntry[]; error?: string }> {
+    return runSecretsMutation(
+      (requestId) => ({ type: "secrets_unlock", requestId, password }),
+      "Secrets vault unlocked",
+      "Could not unlock secrets vault",
+      false,
+    );
+  }
+
+  async function lockSecretsVault(): Promise<{ ok: boolean; error?: string }> {
+    return runSecretsMutation(
+      (requestId) => ({ type: "secrets_lock", requestId }),
+      "Secrets vault locked",
+      "Could not lock secrets vault",
+      true,
+    );
+  }
+
+  async function changeSecretsPassword(
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    return runSecretsMutation(
+      (requestId) => ({
+        type: "secrets_change_password",
+        requestId,
+        currentPassword,
+        newPassword,
+      }),
+      "Vault password updated",
+      "Could not update vault password",
+      false,
+    );
+  }
+
+  async function resetSecretsVault(): Promise<{ ok: boolean; error?: string }> {
+    return runSecretsMutation(
+      (requestId) => ({ type: "secrets_reset", requestId }),
+      "Secrets vault reset",
+      "Could not reset secrets vault",
+      true,
+    );
+  }
+
+  async function saveSecrets(
+    nextSecrets: SecretEntry[],
+    successMessage?: string,
+  ): Promise<{ ok: boolean; secrets?: SecretEntry[]; error?: string }> {
+    return runSecretsMutation(
+      (requestId) => ({
+        type: "set_secrets",
+        requestId,
+        secrets: nextSecrets.map((s) => ({
+          name: s.name,
+          value: s.value,
+          ask: Boolean(s.ask),
+        })),
+      }),
+      successMessage || "Secrets saved",
+      "Could not save secrets",
+      true,
+    );
+  }
+
+  async function refreshSecrets(): Promise<void> {
+    if (!requireOnline()) return;
+    setRefreshingAll(true);
+    try {
+      await fetchSecrets();
+    } finally {
+      setRefreshingAll(false);
+    }
+  }
+
+  function requestAddSecret(): void {
+    setSecretAddTrigger((n) => n + 1);
+  }
+
   function handleMessage(msg: DaemonMessage): boolean {
     if (msg.hostId && msg.hostId !== opts.getHostId()) return false;
     switch (msg.type) {
@@ -2218,6 +2472,27 @@ export function createPlugins(opts: {
         const detail = normalizeSkillDetail(msg.detail);
         return settleRpc(msg.requestId, detail, detail ? undefined : "Skill details unavailable");
       }
+      case "secrets_data": {
+        if (msg.error) {
+          return settleRpc(msg.requestId, null, msg.error);
+        }
+        const hasSecretsArray = Array.isArray(msg.secrets);
+        const list = hasSecretsArray ? normalizeSecretsList(msg.secrets) : untrack(secrets);
+        const configured =
+          typeof msg.configured === "boolean" ? msg.configured : hasSecretsArray && list.length > 0;
+        const locked = typeof msg.locked === "boolean" ? msg.locked : false;
+        const payload: SecretsVaultPayload = {
+          configured,
+          locked: configured ? locked : false,
+          secrets: configured && !locked ? list : [],
+        };
+        if (settleRpc(msg.requestId, payload)) return true;
+        if (!msg.requestId) {
+          applySecretsVaultPayload(payload);
+          return true;
+        }
+        return false;
+      }
       case "folders": {
         if (!activeFolderReqId || msg.requestId !== activeFolderReqId) return false;
         setPluginFolderLoading(false);
@@ -2253,7 +2528,30 @@ export function createPlugins(opts: {
           return true;
         }
         if (msg.requestId && pendingRpcs.has(msg.requestId)) {
-          return settleRpc(msg.requestId, null, msg.message || "Request failed");
+          const isSecretsOffline =
+            msg.message === "Remote host is offline" &&
+            typeof msg.replyTo === "string" &&
+            SECRETS_RPC_TYPES.has(msg.replyTo);
+          return settleRpc(
+            msg.requestId,
+            null,
+            isSecretsOffline
+              ? "The host went offline. Reconnect to manage secrets."
+              : msg.message || "Request failed",
+          );
+        }
+        if (typeof msg.replyTo === "string" && SECRETS_RPC_TYPES.has(msg.replyTo)) {
+          activeSecretsFetchReqId = "";
+          batch(() => {
+            setSecretsLoading(false);
+            setSecretsSaving(false);
+            setSecretsError(
+              msg.message === "Remote host is offline"
+                ? "The host went offline. Reconnect to manage secrets."
+                : msg.message || "Secrets request failed",
+            );
+          });
+          return true;
         }
         return false;
       }
@@ -2277,6 +2575,7 @@ export function createPlugins(opts: {
     logoFailed.clear();
     const hadFolderReq = Boolean(activeFolderReqId);
     activeFolderReqId = "";
+    activeSecretsFetchReqId = "";
     batch(() => {
       setPendingPluginToggles({});
       setPendingMcpToggles({});
@@ -2287,6 +2586,8 @@ export function createPlugins(opts: {
       setPluginDetailLoading({});
       setMcpDetailLoading({});
       setSkillDetailLoading({});
+      setSecretsLoading(false);
+      setSecretsSaving(false);
       setPluginFolderLoading(false);
       if (hadFolderReq && untrack(showPluginFolderModal)) {
         setPluginFolderError("Host disconnected. Reconnect to browse folders.");
@@ -2309,6 +2610,7 @@ export function createPlugins(opts: {
     logoReqMap.clear();
     clearOAuthState();
     closePluginFolderBrowser();
+    activeSecretsFetchReqId = "";
     batch(() => {
       setPendingPluginToggles({});
       setPendingMcpToggles({});
@@ -2326,6 +2628,13 @@ export function createPlugins(opts: {
       setSkillDetails({});
       setSkillDetailLoading({});
       setSkillDetailErrors({});
+      setSecrets([]);
+      setSecretsVaultConfigured(false);
+      setSecretsVaultLocked(false);
+      setSecretsLoaded(false);
+      setSecretsLoading(false);
+      setSecretsSaving(false);
+      setSecretsError("");
       setLogoDataUrls({});
       setShowInstallPluginModal(false);
       setMcpModal(null);
@@ -2343,6 +2652,19 @@ export function createPlugins(opts: {
   });
 
   // --- Attention & summary rollup memos (all getters declared above!) ---
+  const secretsConfigured = () =>
+    secretsLoaded() ? secretsVaultConfigured() : (opts.secretsConfigured?.() ?? false);
+  const secretsLocked = () =>
+    secretsConfigured()
+      ? secretsLoaded()
+        ? secretsVaultLocked()
+        : (opts.secretsLocked?.() ?? false)
+      : false;
+  const secretsCount = () => {
+    if (secretsConfigured() && secretsLocked()) return 0;
+    return secretsLoaded() ? secrets().length : (opts.secretsCount?.() ?? 0);
+  };
+
   const skillErrorCount = createMemo(() => {
     const fileErrs = skillFileErrorsGetter();
     return fileErrs.length > 0 ? fileErrs.length : skillErrorsGetter().length;
@@ -2439,6 +2761,25 @@ export function createPlugins(opts: {
     skillFileErrors: skillFileErrorsGetter,
     skillTemplates: skillTemplatesGetter,
     skillErrorCount,
+    secrets,
+    secretsConfigured,
+    secretsLocked,
+    secretsCount,
+    secretsLoaded,
+    secretsLoading,
+    secretsSaving,
+    secretsError,
+    secretAddTrigger,
+    fetchSecrets,
+    setupSecretsVault,
+    unlockSecretsVault,
+    lockSecretsVault,
+    changeSecretsPassword,
+    resetSecretsVault,
+    saveSecrets,
+    refreshSecrets,
+    requestAddSecret,
+    toast: opts.toast,
     isPluginEnabled,
     isPluginToggling,
     isMcpEnabled,
