@@ -58,6 +58,7 @@ import { SettingsModal } from "./modals/SettingsModal";
 import { InstallPluginModal } from "./modals/InstallPluginModal";
 import { EditMcpServerModal } from "./modals/EditMcpServerModal";
 import { EditSkillModal } from "./modals/EditSkillModal";
+import { StartGoalModal } from "./modals/StartGoalModal";
 import {
   RemoteCodeProvider,
   type ComposerCtxValue, type HostCtxValue, type ModalCtxValue,
@@ -3420,6 +3421,7 @@ export default function IndirectCodePage() {
       showInstallPluginModal: plugins.showInstallPluginModal(),
       showEditMcpModal: plugins.mcpModal() !== null,
       showEditSkillModal: plugins.editingSkill() !== null,
+      showStartGoalModal: goal.startModalOpen(),
       showPluginFolderModal: plugins.showPluginFolderModal(),
       showProjectFilesModal: projectFiles.showProjectFilesModal(),
       projectFilesNavDepth: projectFiles.projectFilesNavStack().length,
@@ -3490,6 +3492,7 @@ export default function IndirectCodePage() {
       closeInstallPluginModal: () => plugins.closeInstallPluginModal(),
       closeEditMcpModal: () => plugins.closeEditMcpModal(),
       closeEditSkillModal: () => plugins.closeEditSkillModal(),
+      closeStartGoalModal: () => goal.closeStartModal(),
       closePluginFolderModal: () => plugins.closePluginFolderBrowser(),
       closeProjectFilesModal: () => projectFiles.closeProjectFiles(),
       stepBackProjectFilesFolder: () => {
@@ -3585,6 +3588,11 @@ export default function IndirectCodePage() {
       activePresence.noteActivity();
       voice.clearReveal();
       return composer.sendPrompt();
+    },
+    sendGoalPrompt: (text: string, sendOpts?: { prefilledDraft?: string }) => {
+      activePresence.noteActivity();
+      voice.clearReveal();
+      return composer.sendGoalPrompt(text, sendOpts);
     },
     activeModel: options.activeModel,
     activeModelName,
@@ -3729,6 +3737,7 @@ export default function IndirectCodePage() {
       <InstallPluginModal />
       <EditMcpServerModal />
       <EditSkillModal />
+      <StartGoalModal />
       <UpdateFreezeOverlay />
     </WorkspaceShell>
     </RemoteCodeProvider>

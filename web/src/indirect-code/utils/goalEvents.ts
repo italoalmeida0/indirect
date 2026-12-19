@@ -488,3 +488,268 @@ export function parseGoalDeliveryEvent(rawMsg: any): GoalDeliveryEvent | null {
       return parseResume(rawText);
   }
 }
+
+// ---- Start Goal modal helpers (exact parity with Go core.ParseGoalCommand) ----
+
+export const GOAL_TIME_PRESETS = [
+  { id: "none", label: "No limit", mono: false },
+  { id: "30m", label: "30m", mono: true },
+  { id: "1h", label: "1h", mono: true },
+  { id: "2h", label: "2h", mono: true },
+  { id: "4h", label: "4h", mono: true },
+  { id: "custom", label: "Custom", mono: false },
+] as const;
+
+export type GoalTimePresetId = (typeof GOAL_TIME_PRESETS)[number]["id"];
+
+export type GoalTimeValidation =
+  | {
+      ok: true;
+      kind: "duration" | "datetime";
+      normalized: string;
+      durationMs: number;
+      deadlineAt?: number;
+    }
+  | { ok: false; error: string };
+
+const GOAL_DURATION_TOKEN_RE = /^(?:\d+(?:\.\d+)?[dhms])+$/i;
+const GOAL_DURATION_PART_RE = /(\d+(?:\.\d+)?)([dhms])/gi;
+const GOAL_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const GOAL_TIME_ONLY_RE = /^\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?$/;
+const GOAL_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})([T ])(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|([+-])(\d{2}):(\d{2}))?$/;
+const GOAL_MAX_DURATION_SEC = 365 * 86400;
+
+function daysInUtcMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/**
+ * Validates a Goal time limit string with 100% parity against Go's
+ * `core.ParseGoalDuration` and `core.ParseGoalTimeSpec`:
+ *  - Relative durations: `30s`, `45m`, `1h`, `1h30m`, `2d`, `1d12h`, `1.5h`
+ *    (unique d/h/m/s units, > 0, <= 365d).
+ *  - Absolute future date-time: `2026-12-19T18:00Z`, `2026-12-19 18:00`, etc.
+ */
+export function validateGoalTimeSpec(raw: string, nowMs = Date.now()): GoalTimeValidation {
+  const s = (raw || "").trim();
+  if (!s) {
+    return { ok: false, error: "Enter a duration (e.g. 45m, 1h30m, 2d)" };
+  }
+
+  if (GOAL_DURATION_TOKEN_RE.test(s)) {
+    const seen = new Set<string>();
+    let totalSec = 0;
+    GOAL_DURATION_PART_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = GOAL_DURATION_PART_RE.exec(s)) !== null) {
+      const val = Number(m[1]);
+      if (!Number.isFinite(val) || val < 0) {
+        return { ok: false, error: "Invalid duration (examples: 45m, 1h30m, 2d)" };
+      }
+      const unit = m[2]!.toLowerCase();
+      if (seen.has(unit)) {
+        return { ok: false, error: `Duplicate unit "${unit}" in duration` };
+      }
+      seen.add(unit);
+      switch (unit) {
+        case "d":
+          totalSec += val * 86400;
+          break;
+        case "h":
+          totalSec += val * 3600;
+          break;
+        case "m":
+          totalSec += val * 60;
+          break;
+        case "s":
+          totalSec += val;
+          break;
+      }
+    }
+    if (totalSec <= 0) {
+      return { ok: false, error: "Duration must be greater than zero" };
+    }
+    if (totalSec > GOAL_MAX_DURATION_SEC) {
+      return { ok: false, error: "Duration exceeds the 365d maximum" };
+    }
+    const durationMs = Math.round(totalSec * 1000);
+    if (durationMs <= 0) {
+      return { ok: false, error: "Duration must be greater than zero" };
+    }
+    return {
+      ok: true,
+      kind: "duration",
+      normalized: s.toLowerCase(),
+      durationMs,
+    };
+  }
+
+  const dt = GOAL_DATETIME_RE.exec(s);
+  if (dt) {
+    const year = Number(dt[1]);
+    const month = Number(dt[2]);
+    const day = Number(dt[3]);
+    const sep = dt[4]!;
+    const hour = Number(dt[5]);
+    const minute = Number(dt[6]);
+    const second = dt[7] ? Number(dt[7]) : 0;
+    const frac = dt[8];
+    const tz = dt[9];
+    const tzSign = dt[10];
+    const tzHour = dt[11] ? Number(dt[11]) : 0;
+    const tzMin = dt[12] ? Number(dt[12]) : 0;
+
+    // Go only accepts fractional seconds in RFC3339Nano (T separator + timezone).
+    const fracAllowed = !frac || (sep === "T" && Boolean(tz));
+    const dateValid =
+      fracAllowed &&
+      month >= 1 &&
+      month <= 12 &&
+      day >= 1 &&
+      day <= daysInUtcMonth(year, month) &&
+      hour <= 23 &&
+      minute <= 59 &&
+      second <= 59 &&
+      tzHour <= 23 &&
+      tzMin <= 59;
+
+    if (dateValid) {
+      const fracMs = frac ? Math.round(Number(`0.${frac}`) * 1000) : 0;
+      let deadlineAt: number;
+      if (tz) {
+        let utcMs = Date.UTC(year, month - 1, day, hour, minute, second, fracMs);
+        if (tz !== "Z") {
+          const offsetMs = (tzHour * 60 + tzMin) * 60_000;
+          utcMs = tzSign === "+" ? utcMs - offsetMs : utcMs + offsetMs;
+        }
+        deadlineAt = utcMs;
+      } else {
+        deadlineAt = new Date(year, month - 1, day, hour, minute, second, 0).getTime();
+      }
+      const durationMs = deadlineAt - nowMs;
+      if (!Number.isFinite(durationMs) || durationMs <= 0) {
+        return { ok: false, error: "Deadline must be in the future" };
+      }
+      return {
+        ok: true,
+        kind: "datetime",
+        normalized: s,
+        durationMs,
+        deadlineAt,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    error: "Invalid time limit (examples: 45m, 1h30m, 2d)",
+  };
+}
+
+function peelGoalToken(raw: string): [token: string, tail: string] {
+  const s = raw.replace(/^[ \t\r\n]+/, "");
+  if (!s) return ["", ""];
+  if (s[0] === '"' || s[0] === "'") {
+    const q = s[0];
+    const end = s.indexOf(q, 1);
+    if (end >= 1) {
+      return [s.slice(1, end), s.slice(end + 1).replace(/^[ \t]+/, "")];
+    }
+  }
+  const idx = s.search(/[ \t\r\n]/);
+  if (idx < 0) return [s, ""];
+  return [s.slice(0, idx), s.slice(idx).replace(/^[ \t]+/, "")];
+}
+
+function looksLikeLeadingGoalTimeToken(tok: string): boolean {
+  if (!tok) return false;
+  if (GOAL_DURATION_TOKEN_RE.test(tok)) return true;
+  if (
+    tok.length >= 16 &&
+    tok[4] === "-" &&
+    tok[7] === "-" &&
+    (tok[10] === "T" || tok[10] === "t")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function objectiveNeedsExplicitNoTime(objective: string): boolean {
+  const trimmed = objective.trim();
+  if (!trimmed) return false;
+  const fields = trimmed.split(/\s+/);
+  if (fields.length === 1 && /^(?:pause|resume|clear|status)$/i.test(fields[0]!)) {
+    return true;
+  }
+  const [firstTok, afterFirst] = peelGoalToken(trimmed);
+  const firstLower = firstTok.toLowerCase();
+  if (
+    firstLower === "--time" ||
+    firstLower === "--until-time" ||
+    firstLower.startsWith("--time=") ||
+    firstLower.startsWith("--until-time=")
+  ) {
+    return true;
+  }
+  if (GOAL_DATE_ONLY_RE.test(firstTok)) {
+    const [maybeTime] = peelGoalToken(afterFirst);
+    if (GOAL_TIME_ONLY_RE.test(maybeTime)) {
+      return true;
+    }
+  }
+  return looksLikeLeadingGoalTimeToken(firstTok);
+}
+
+/**
+ * Constructs a `/goal ...` slash command from modal inputs, safely escaping
+ * objectives whose leading token would otherwise be parsed as a duration,
+ * date-time, flag, or control subcommand by Go's `core.ParseGoalCommand`.
+ */
+export function buildGoalSlashCommand(opts: {
+  objective: string;
+  timeSpec?: string;
+  clearExistingDeadline?: boolean;
+}): string {
+  const objective = (opts.objective || "").trim();
+  if (!objective) return "";
+  const rawSpec = (opts.timeSpec || "").trim();
+  if (rawSpec) {
+    const formattedSpec = GOAL_DURATION_TOKEN_RE.test(rawSpec)
+      ? rawSpec.toLowerCase()
+      : rawSpec;
+    return `/goal ${formattedSpec} ${objective}`;
+  }
+  if (opts.clearExistingDeadline || objectiveNeedsExplicitNoTime(objective)) {
+    return `/goal --time none ${objective}`;
+  }
+  return `/goal ${objective}`;
+}
+
+/** True when GoalBar currently holds a live goal (active, clarifying, paused, or blocked). */
+export function hasLiveGoalInBar(phase: GoalPhase | null | undefined): boolean {
+  return (
+    phase === "clarifying" ||
+    phase === "active" ||
+    phase === "paused" ||
+    phase === "blocked"
+  );
+}
+
+/**
+ * Visibility predicate for the "Set goal" action inside the composer `+` menu:
+ * available only in root agentic sessions (never Talk mode or child/subagent/
+ * swarm-worker views) and only when no live goal is already shown in GoalBar.
+ */
+export function canShowSetGoalAction(opts: {
+  mode: string | undefined;
+  isChildSession: boolean;
+  draftMode?: boolean;
+  goalPhase?: GoalPhase | null;
+}): boolean {
+  if (opts.isChildSession) return false;
+  if ((opts.mode || "").trim().toLowerCase() === "talk") return false;
+  if (!opts.draftMode && hasLiveGoalInBar(opts.goalPhase)) return false;
+  return true;
+}

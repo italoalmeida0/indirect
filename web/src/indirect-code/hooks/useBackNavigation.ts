@@ -54,6 +54,7 @@ export interface NavProjectionState {
   showInstallPluginModal?: boolean;
   showEditMcpModal?: boolean;
   showEditSkillModal?: boolean;
+  showStartGoalModal?: boolean;
   showPluginFolderModal?: boolean;
   showProjectFilesModal?: boolean;
   projectFilesNavDepth?: number;
@@ -108,6 +109,7 @@ export interface NavLayerActions {
   closeInstallPluginModal?: () => void;
   closeEditMcpModal?: () => void;
   closeEditSkillModal?: () => void;
+  closeStartGoalModal?: () => void;
   closePluginFolderModal?: () => void;
   closeProjectFilesModal?: () => void;
   stepBackProjectFilesFolder?: () => void;
@@ -341,6 +343,12 @@ export function projectNavLayers(
     stack.push({
       key: "modal:edit-skill",
       pop: () => actions.closeEditSkillModal!(),
+    });
+  }
+  if (state.showStartGoalModal && actions.closeStartGoalModal) {
+    stack.push({
+      key: "modal:start-goal",
+      pop: () => actions.closeStartGoalModal!(),
     });
   }
   if (state.showPluginFolderModal && actions.closePluginFolderModal) {

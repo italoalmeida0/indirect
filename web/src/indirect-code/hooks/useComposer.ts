@@ -194,6 +194,11 @@ export function createComposer(opts: {
     normalizeMidTurnSend(opts.getDefaultMidTurnSend?.());
 
   let submissionEpoch = 0;
+  let pendingCreateGoal: {
+    hostId: string;
+    text: string;
+    prefilledDraft?: string;
+  } | null = null;
   let promptReply: {
     id: string;
     resolve: (res: AcceptedReply) => void;
@@ -231,6 +236,7 @@ export function createComposer(opts: {
     return true;
   }
   onCleanup(() => {
+    pendingCreateGoal = null;
     promptReply?.reject(
       new Error("Conversation closed before prompt confirmation"),
     );
@@ -239,6 +245,7 @@ export function createComposer(opts: {
 
   function clearAttachments() {
     submissionEpoch++;
+    pendingCreateGoal = null;
     promptReply?.reject(
       new Error("Conversation changed before prompt confirmation"),
     );
@@ -248,6 +255,7 @@ export function createComposer(opts: {
 
   createEffect(() => {
     if (!opts.isOpen() || !opts.isHostOnline()) {
+      pendingCreateGoal = null;
       attachments.cancelUploads();
       promptReply?.reject(
         new Error(
@@ -424,6 +432,18 @@ export function createComposer(opts: {
   }
 
   async function sendPrompt() {
+    if (
+      pendingCreateGoal &&
+      opts.getSessionId() &&
+      opts.getHostId() === pendingCreateGoal.hostId
+    ) {
+      const staged = pendingCreateGoal;
+      pendingCreateGoal = null;
+      await sendGoalPrompt(staged.text, {
+        prefilledDraft: staged.prefilledDraft,
+      });
+      return;
+    }
     if (sending()) return;
     if (attachments.preparingAttachments()) {
       opts.toast("Wait for files to finish extracting", "err");
@@ -551,6 +571,7 @@ export function createComposer(opts: {
         return;
     }
     if (!sid) {
+      pendingCreateGoal = null;
       opts.onBeginConversation();
       return;
     }
@@ -655,6 +676,179 @@ export function createComposer(opts: {
         );
         opts.t.fetchSession(sid);
       }
+    } finally {
+      setSending(false);
+    }
+  }
+
+  /**
+   * Sends a `/goal ...` command constructed by StartGoalModal through the same
+   * admission, attachment upload, secrets-unlock, and draft-mode session
+   * creation pipeline as `sendPrompt`. Preserves the composer draft on cancel
+   * or failure and clears it on acceptance only when it matches `prefilledDraft`.
+   */
+  async function sendGoalPrompt(
+    commandText: string,
+    goalOpts?: { prefilledDraft?: string },
+  ): Promise<boolean> {
+    const text = commandText.trim();
+    if (!text) return false;
+    if (sending()) return false;
+    if (attachments.preparingAttachments()) {
+      opts.toast("Wait for files to finish extracting", "err");
+      return false;
+    }
+    if (opts.isWorkspaceBlocked()) {
+      opts.checkWorkspace();
+      return false;
+    }
+    if (!opts.isOpen() || !opts.isHostOnline()) {
+      opts.toast("Reconnect the host before sending a message", "err");
+      return false;
+    }
+    if (opts.isCreatingSession()) return false;
+    if (!opts.getModel()) {
+      opts.toast("Configure a compatible model in the gateway first", "err");
+      return false;
+    }
+    const sid = opts.getSessionId();
+    const hostId = opts.getHostId();
+    flushDraft();
+    if (opts.ensureSecretsUnlocked) {
+      const unlocked = await opts.ensureSecretsUnlocked(text);
+      if (!unlocked) return false;
+      if (
+        opts.isDisposed() ||
+        opts.getHostId() !== hostId ||
+        opts.getSessionId() !== sid ||
+        !opts.isOpen() ||
+        !opts.isHostOnline()
+      ) {
+        return false;
+      }
+    }
+    if (!sid) {
+      pendingCreateGoal = {
+        hostId,
+        text,
+        prefilledDraft: goalOpts?.prefilledDraft,
+      };
+      opts.onBeginConversation();
+      if (!opts.isCreatingSession() && !opts.getSessionId()) {
+        pendingCreateGoal = null;
+        return false;
+      }
+      return true;
+    }
+
+    let attachmentIds: string[] = [];
+    const pending = pendingAttachments();
+    const epoch = submissionEpoch;
+    if (pending.some((a) => a.loading)) {
+      opts.toast("Wait for files to finish extracting", "err");
+      return false;
+    }
+    setSending(true);
+    try {
+      if (pending.length > 0) {
+        try {
+          attachmentIds = await Promise.all(
+            pending.map((a) => uploadOneAttachment(sid, a)),
+          );
+        } catch (e: any) {
+          if (opts.getHostId() === hostId && opts.getSessionId() === sid) {
+            opts.toast(e?.message || "Attachment upload failed", "err");
+          }
+          return false;
+        }
+      }
+      if (
+        epoch !== submissionEpoch ||
+        opts.isDisposed() ||
+        opts.getHostId() !== hostId ||
+        opts.getSessionId() !== sid ||
+        !opts.isOpen() ||
+        !opts.isHostOnline()
+      ) {
+        return false;
+      }
+      if (
+        pending.some((a) => !pendingAttachments().some((p) => p.key === a.key))
+      ) {
+        return false;
+      }
+      const model = opts.getModel();
+      const options = opts.getOptions();
+      const cleanText = sanitizeUserText(text);
+      const delivery = defaultMidTurnSend();
+      const requestId = crypto.randomUUID();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const accepted = new Promise<AcceptedReply>((resolve, reject) => {
+        promptReply = { id: requestId, resolve, reject };
+        timer = setTimeout(
+          () =>
+            notePromptReply(
+              requestId,
+              "Prompt confirmation timed out. Check the conversation before sending again.",
+            ),
+          15000,
+        );
+      });
+      opts.t.transcriptScroll.pin();
+      try {
+        opts.send({
+          type: "prompt",
+          requestId,
+          sessionId: sid,
+          text: cleanText,
+          model,
+          yolo: options.access === "full",
+          options,
+          attachmentIds,
+          midTurnDelivery: delivery,
+        });
+        await accepted;
+      } finally {
+        clearTimeout(timer);
+        if (promptReply?.id === requestId) promptReply = null;
+      }
+      if (
+        epoch !== submissionEpoch ||
+        opts.isDisposed() ||
+        opts.getHostId() !== hostId ||
+        opts.getSessionId() !== sid
+      ) {
+        return false;
+      }
+      if (
+        goalOpts?.prefilledDraft &&
+        inputPrompt().trim() === goalOpts.prefilledDraft.trim()
+      ) {
+        setInputPrompt("");
+      }
+      for (const p of pending) attachments.removePendingAttachment(p.key);
+      return true;
+    } catch (error) {
+      if (error instanceof SilentPromptAbortError) {
+        opts.onSecretsLockedReject?.(
+          hostId,
+          sid,
+          () => void sendGoalPrompt(commandText, goalOpts),
+        );
+        return true;
+      }
+      if (
+        !opts.isDisposed() &&
+        opts.getHostId() === hostId &&
+        opts.getSessionId() === sid
+      ) {
+        opts.toast(
+          error instanceof Error ? error.message : "Could not send message",
+          "err",
+        );
+        opts.t.fetchSession(sid);
+      }
+      return false;
     } finally {
       setSending(false);
     }
@@ -792,6 +986,7 @@ export function createComposer(opts: {
     pickSlash,
     dismissSlash: () => setSlashDismissed(inputPrompt()),
     sendPrompt,
+    sendGoalPrompt,
     sendWidgetPrompt,
     notePromptReply,
   };

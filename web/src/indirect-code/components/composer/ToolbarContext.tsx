@@ -4,10 +4,12 @@ import { Skeleton } from "../../../ds/components/controls";
 import { createGlide } from "../../../ds/motion/glide";
 import { press } from "../../../ds/motion/press";
 import { attachSortable } from "../../../sortable";
-import { PluginsCtx, useComposerCtx, useModal, useSession, useUI } from "../../ctx";
+import { GoalCtx, PluginsCtx, useComposerCtx, useModal, useSession, useUI } from "../../ctx";
 import { FloatMenu } from "../FloatMenu";
 import { MenuItem } from "../MenuItem";
 import { SkillIcon } from "../SkillIcon";
+import { canShowSetGoalAction } from "../../utils/goalEvents";
+import { isChildSessionKind } from "../../store/sessions";
 import {
   allBaseSkillNames,
   baseMode,
@@ -160,6 +162,7 @@ export function ToolbarContext() {
   const s = useSession();
   const ui = useUI();
   const plugins = useContext(PluginsCtx);
+  const goal = useContext(GoalCtx);
 
   // Local draft state while the Mode & skills popover is open: avoids lag/stutter
   // by committing base-mode switches immediately and flushing additional-skill
@@ -1164,6 +1167,16 @@ export function ToolbarContext() {
     isChildSession() ? childRoleMeta().icon : (unavailablePrimary()?.icon ?? currentBaseSpec()?.icon);
   const triggerFallbackIcon = () =>
     c.agentMode() === "talk" ? "lucide:message-circle" : "lucide:layers";
+  const currentGoalMode = () => (c.pendingMode ? c.pendingMode() : baseMode(c.agentMode()));
+  const canShowSetGoal = () =>
+    Boolean(goal) &&
+    canShowSetGoalAction({
+      mode: currentGoalMode(),
+      isChildSession:
+        isChildSession() || isChildSessionKind(s.activeSession?.()?.kind),
+      draftMode: s.draftMode(),
+      goalPhase: goal?.visibleGoal?.()?.phase ?? goal?.activeGoal?.()?.phase ?? null,
+    });
 
   return (
 <>
@@ -1240,6 +1253,22 @@ export function ToolbarContext() {
     >
       <span>Actions</span>
     </MenuItem>
+    <Show when={canShowSetGoal()}>
+      <div role="separator" class="my-1 border-t border-border-subtle" />
+      <MenuItem
+        icon="lucide:target"
+        iconClass="text-accent shrink-0"
+        onClick={() => {
+          c.setAddContextOpen(false);
+          goal?.openStartModal();
+        }}
+      >
+        <span data-add-context-set-goal class="flex-1 min-w-0 truncate text-fg font-medium">
+          Set goal
+        </span>
+        <span class="font-mono text-2xs text-fg-muted shrink-0">/goal</span>
+      </MenuItem>
+    </Show>
   </FloatMenu>
 </div>
 

@@ -42,6 +42,7 @@ export function createGoal(opts: {
   const [pendingOp, setPendingOp] = createSignal<string | null>(null);
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
+  const [startModalOpen, setStartModalOpen] = createSignal(false);
   const [mutationError, setMutationError] = createSignal("");
   const [nowMs, setNowMs] = createSignal(Date.now());
 
@@ -207,6 +208,7 @@ export function createGoal(opts: {
       lastScopeKey = key;
       setDrawerOpen(false);
       setEditing(false);
+      setStartModalOpen(false);
       setMutationError("");
     }
   });
@@ -470,6 +472,14 @@ export function createGoal(opts: {
     setMutationError("");
   }
 
+  function openStartModal() {
+    setStartModalOpen(true);
+  }
+
+  function closeStartModal() {
+    setStartModalOpen(false);
+  }
+
   /** Resolves live GoalSummary for any session row (live WS state takes precedence over mirror). */
   function goalSummaryFor(
     sessionId: string,
@@ -566,6 +576,7 @@ export function createGoal(opts: {
     setDismissedCompleteKeys({});
     setDrawerOpen(false);
     setEditing(false);
+    setStartModalOpen(false);
     setMutationError("");
   }
 
@@ -592,6 +603,9 @@ export function createGoal(opts: {
     setDrawerOpen,
     editing,
     setEditing,
+    startModalOpen,
+    openStartModal,
+    closeStartModal,
     mutationError,
     setMutationError,
     isCompletedDismissed,
