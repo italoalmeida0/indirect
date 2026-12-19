@@ -148,11 +148,12 @@ function JudgeHistoryCard(props: { rec: GoalJudgeRecord; maxRounds: number }) {
 }
 
 /**
- * Docked Goal Mode bar directly above the composer/queue stack.
+ * Tucked Goal Mode tab rising directly from behind the composer's top edge.
  *
- * Strictly fixed 36px (h-9) single-row strip across all phases and inline edit
- * mode, with an upward-anchored details drawer (`position: absolute`) so toggling
- * Goal phases or inspecting details shifts `.rc-composer` by 0.0px.
+ * Strictly fixed 30px visible single-row strip (+ hidden `--radius-surface`
+ * tuck apron behind `.rc-composer`) across all phases and inline edit mode,
+ * with an upward-anchored details drawer (`position: absolute; z-30`) so
+ * toggling Goal phases or inspecting details shifts `.rc-composer` by 0.0px.
  */
 export function GoalBar() {
   const goalCtx = useContext(GoalCtx);
@@ -299,7 +300,7 @@ export function GoalBar() {
           <div
             ref={containerRef}
             data-goal-bar-container
-            class="relative mb-1.5"
+            class="rc-goal-bar-container"
           >
             {/* Inline mutation error alert (anchored above the fixed 36px bar; never shifts composer) */}
             <Show when={goalCtx?.mutationError() && !goalCtx?.drawerOpen()}>
@@ -604,302 +605,312 @@ export function GoalBar() {
               </section>
             </Show>
 
-            {/* Fixed 36px (h-9) Single-Line Docked Goal Bar */}
+            {/* Tucked 30px Single-Line Goal Tab Emerging From Behind Composer */}
             <div
               data-goal-bar
               data-goal-phase={g().phase}
               data-goal-wrapup={g().wrapUpRequested ? "true" : undefined}
-              class="rc-goal-bar h-9 flex items-center gap-1.5 min-[480px]:gap-2 px-2 min-[480px]:px-2.5 rounded-panel border overflow-hidden transition-colors"
+              class="rc-goal-bar overflow-hidden transition-colors"
             >
-              <Show
-                when={goalCtx?.editing()}
-                fallback={
-                  <>
-                    {/* Left/Center clickable strip opening details drawer */}
-                    <button
-                      type="button"
-                      onClick={() => goalCtx!.toggleDetails()}
-                      aria-expanded={goalCtx?.drawerOpen() ?? false}
-                      aria-label={objectiveText() ? `${labelText()}: ${objectiveText()}` : labelText()}
-                      data-goal-details-trigger
-                      class="flex-1 min-w-0 h-full flex items-center gap-1.5 min-[480px]:gap-2 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring rounded-md"
-                    >
-                      <span
-                        data-goal-phase-icon
-                        data-rc-tip={labelText()}
-                        class="relative inline-flex items-center justify-center shrink-0"
-                      >
-                        <Iconify icon={glyph().icon} size={14} class={`shrink-0 ${glyph().tone}`} />
-                        <Show when={g().phase === "clarifying"}>
-                          <span
-                            aria-hidden="true"
-                            class="rc-goal-live-dot absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-info"
-                          />
-                        </Show>
-                      </span>
-                      <span
-                        data-goal-phase-label
-                        class={`text-[13px] font-medium shrink-0 ${labelTone()} ${
-                          objectiveText() ? "hidden min-[480px]:inline" : "inline"
-                        }`}
-                      >
-                        {labelText()}
-                      </span>
-                      <Show when={objectiveText()}>
-                        <span class="hidden min-[480px]:inline text-xs text-fg-muted/50 shrink-0 select-none" aria-hidden="true">·</span>
-                        <span
-                          data-goal-objective
-                          data-rc-tip={objectiveText().length > 48 ? objectiveText() : undefined}
-                          class="flex-1 min-w-0 truncate text-xs text-fg-secondary"
-                        >
-                          {objectiveText()}
-                        </span>
-                      </Show>
-                    </button>
-
-                    {/* Live Countdown & Judge Round Badges */}
-                    <Show when={showCountdownInStrip() || judgeRounds() > 0}>
-                      <div class="flex items-center gap-1 min-[480px]:gap-1.5 shrink-0">
-                        <Show when={showCountdownInStrip()}>
-                          <span
-                            data-goal-countdown
-                            data-rc-tip={`Deadline ${formatDeadlineClock(g().deadlineAt!)}`}
-                            class={`inline-flex items-center gap-1 rounded-inner border px-1.5 py-0.5 font-mono text-2xs leading-none tabular-nums shrink-0 ${
-                              deadlineWarning()
-                                ? "border-[color-mix(in_oklab,var(--warning)_38%,var(--border))] bg-warning-subtle text-warning"
-                                : "border-border-subtle bg-surface-subtle text-fg-secondary"
-                            }`}
-                          >
-                            <Iconify icon="lucide:clock" size={10} class="hidden min-[480px]:inline-flex shrink-0" />
-                            <span class="min-[480px]:hidden">{formatGoalCompactRemaining(remainingMs())}</span>
-                            <span class="hidden min-[480px]:inline">{formatGoalRemaining(remainingMs())}</span>
-                          </span>
-                        </Show>
-                        <Show when={judgeRounds() > 0}>
-                          <span
-                            data-goal-rounds
-                            data-rc-tip={`Judge round ${judgeRounds()} of ${maxRounds()}`}
-                            class="hidden sm:inline-flex items-center font-mono text-2xs text-fg-muted tabular-nums shrink-0"
-                          >
-                            R{judgeRounds()}
-                          </span>
-                        </Show>
-                      </div>
-                    </Show>
-
-                    {/* Right Icon Actions (compact on mobile, 28px targets on >=480px, zero reflow across phases) */}
-                    <div class="flex items-center gap-0.5 shrink-0">
+              <div
+                data-goal-bar-strip
+                class="h-[30px] flex items-center gap-1.5 min-[480px]:gap-2 px-3 min-[480px]:px-3.5"
+              >
+                <Show
+                  when={goalCtx?.editing()}
+                  fallback={
+                    <>
+                      {/* Left/Center clickable strip opening details drawer */}
                       <button
                         type="button"
-                        ref={press}
                         onClick={() => goalCtx!.toggleDetails()}
                         aria-expanded={goalCtx?.drawerOpen() ?? false}
-                        data-goal-toggle-details
-                        data-rc-tip={goalCtx?.drawerOpen() ? "Hide details" : "Goal details"}
-                        aria-label={goalCtx?.drawerOpen() ? "Hide goal details" : "Show goal details"}
-                        class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
+                        aria-label={objectiveText() ? `${labelText()}: ${objectiveText()}` : labelText()}
+                        data-goal-details-trigger
+                        class="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring rounded-md"
                       >
-                        <Iconify
-                          icon="lucide:chevron-up"
-                          size={13}
-                          class={`transition-transform duration-150 ${goalCtx?.drawerOpen() ? "rotate-180 text-fg" : ""}`}
-                        />
+                        <span
+                          data-goal-phase-icon
+                          data-rc-tip={labelText()}
+                          class="relative inline-flex items-center justify-center shrink-0 text-[var(--rc-goal-tab-fg)]"
+                        >
+                          <Iconify icon={glyph().icon} size={13} class="shrink-0" />
+                          <Show when={g().phase === "clarifying"}>
+                            <span
+                              aria-hidden="true"
+                              class="rc-goal-live-dot absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--rc-goal-tab-fg)]"
+                            />
+                          </Show>
+                        </span>
+                        <span
+                          data-goal-phase-label
+                          class={`text-xs font-medium tracking-[-0.01em] shrink-0 text-[var(--rc-goal-tab-fg)] ${
+                            objectiveText() ? "hidden min-[480px]:inline" : "inline"
+                          }`}
+                        >
+                          {labelText()}
+                        </span>
+                        <Show when={objectiveText()}>
+                          <span
+                            class="hidden min-[480px]:inline text-xs text-[var(--rc-goal-tab-muted)] opacity-60 shrink-0 select-none"
+                            aria-hidden="true"
+                          >
+                            ·
+                          </span>
+                          <span
+                            data-goal-objective
+                            data-rc-tip={objectiveText().length > 48 ? objectiveText() : undefined}
+                            class="flex-1 min-w-0 truncate text-xs font-medium text-[var(--rc-goal-tab-fg)] opacity-90"
+                          >
+                            {objectiveText()}
+                          </span>
+                        </Show>
                       </button>
 
-                      {/* time_limited: +30m quick extend (never a dead Resume button!) */}
-                      <Show when={g().phase === "time_limited"}>
-                        <button
-                          type="button"
-                          ref={press}
-                          disabled={isBusy() || !connected()}
-                          onClick={() => void goalCtx!.extendGoal(GOAL_EXTEND_30M_MS)}
-                          data-goal-extend-30m
-                          data-rc-tip="Extend deadline by 30 minutes"
-                          aria-label="Extend goal deadline by 30 minutes"
-                          class="inline-flex h-6.5 min-[480px]:h-7 shrink-0 items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--warning)_35%,var(--border))] bg-warning-subtle px-1.5 min-[480px]:px-2 font-mono text-2xs font-medium text-warning tabular-nums hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
-                        >
-                          +30m
-                        </button>
+                      {/* Live Countdown & Judge Round Badges */}
+                      <Show when={showCountdownInStrip() || judgeRounds() > 0}>
+                        <div class="flex items-center gap-1 min-[480px]:gap-1.5 shrink-0">
+                          <Show when={showCountdownInStrip()}>
+                            <span
+                              data-goal-countdown
+                              data-rc-tip={`Deadline ${formatDeadlineClock(g().deadlineAt!)}`}
+                              class={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums shrink-0 ${
+                                deadlineWarning() && g().phase === "active" && !g().wrapUpRequested
+                                  ? "border border-[color-mix(in_oklab,var(--warning)_45%,var(--border))] bg-warning-subtle text-warning"
+                                  : "rc-goal-bar-chip"
+                              }`}
+                            >
+                              <Iconify icon="lucide:clock" size={10} class="hidden min-[480px]:inline-flex shrink-0" />
+                              <span class="min-[480px]:hidden">{formatGoalCompactRemaining(remainingMs())}</span>
+                              <span class="hidden min-[480px]:inline">{formatGoalRemaining(remainingMs())}</span>
+                            </span>
+                          </Show>
+                          <Show when={judgeRounds() > 0}>
+                            <span
+                              data-goal-rounds
+                              data-rc-tip={`Judge round ${judgeRounds()} of ${maxRounds()}`}
+                              class="hidden sm:inline-flex items-center font-mono text-[11px] font-medium text-[var(--rc-goal-tab-muted)] tabular-nums shrink-0"
+                            >
+                              R{judgeRounds()}
+                            </span>
+                          </Show>
+                        </div>
                       </Show>
 
-                      {/* Inline Edit (all non-complete phases) */}
-                      <Show when={g().phase !== "complete"}>
+                      {/* Right Icon Actions (sleek 22px controls centered inside the 30px tab) */}
+                      <div class="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
                           ref={press}
-                          disabled={isBusy() || !connected()}
-                          onClick={() => goalCtx!.openEdit()}
-                          data-goal-edit
-                          data-rc-tip="Edit goal"
-                          aria-label="Edit goal"
-                          class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
+                          onClick={() => goalCtx!.toggleDetails()}
+                          aria-expanded={goalCtx?.drawerOpen() ?? false}
+                          data-goal-toggle-details
+                          data-rc-tip={goalCtx?.drawerOpen() ? "Hide details" : "Goal details"}
+                          aria-label={goalCtx?.drawerOpen() ? "Hide goal details" : "Show goal details"}
+                          class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md cursor-pointer"
                         >
-                          <Iconify icon="lucide:pencil" size={13} />
+                          <Iconify
+                            icon="lucide:chevron-up"
+                            size={12}
+                            class={`transition-transform duration-150 ${goalCtx?.drawerOpen() ? "rotate-180 text-[var(--rc-goal-tab-fg)]" : ""}`}
+                          />
                         </button>
-                      </Show>
 
-                      {/* Pause (active or clarifying) / Resume (paused or blocked) */}
-                      <Show when={g().phase === "active" || g().phase === "clarifying"}>
-                        <button
-                          type="button"
-                          ref={press}
-                          disabled={isBusy() || !connected()}
-                          onClick={() => void goalCtx!.pauseGoal()}
-                          data-goal-pause
-                          data-rc-tip="Pause goal"
-                          aria-label="Pause goal"
-                          class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
-                        >
-                          <Iconify icon="lucide:pause" size={13} />
-                        </button>
-                      </Show>
-                      <Show when={g().phase === "paused" || g().phase === "blocked"}>
-                        <button
-                          type="button"
-                          ref={press}
-                          disabled={isBusy() || !connected()}
-                          onClick={() => void goalCtx!.resumeGoal()}
-                          data-goal-resume
-                          data-rc-tip="Resume goal"
-                          aria-label="Resume goal"
-                          class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-info hover:bg-info-subtle disabled:opacity-40 transition-colors cursor-pointer"
-                        >
-                          <Iconify icon="lucide:play" size={13} />
-                        </button>
-                      </Show>
-
-                      {/* Clear / Dismiss */}
-                      <Show
-                        when={g().phase === "complete"}
-                        fallback={
+                        {/* time_limited: +30m quick extend (never a dead Resume button!) */}
+                        <Show when={g().phase === "time_limited"}>
                           <button
                             type="button"
                             ref={press}
                             disabled={isBusy() || !connected()}
-                            onClick={() => void goalCtx!.clearGoal()}
-                            data-goal-clear
-                            data-rc-tip="Clear goal"
-                            aria-label="Clear goal"
-                            class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-danger-subtle hover:text-danger disabled:opacity-40 transition-colors cursor-pointer"
+                            onClick={() => void goalCtx!.extendGoal(GOAL_EXTEND_30M_MS)}
+                            data-goal-extend-30m
+                            data-rc-tip="Extend deadline by 30 minutes"
+                            aria-label="Extend goal deadline by 30 minutes"
+                            class="rc-goal-bar-chip inline-flex h-[22px] shrink-0 items-center justify-center rounded-full px-2 font-mono text-[11px] font-medium tabular-nums hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
                           >
-                            <Iconify icon="lucide:x" size={13} />
+                            +30m
                           </button>
-                        }
-                      >
-                        <button
-                          type="button"
-                          ref={press}
-                          onClick={() => goalCtx!.dismissCompleted()}
-                          data-goal-dismiss
-                          data-rc-tip="Dismiss"
-                          aria-label="Dismiss completed goal"
-                          class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
+                        </Show>
+
+                        {/* Inline Edit (all non-complete phases) */}
+                        <Show when={g().phase !== "complete"}>
+                          <button
+                            type="button"
+                            ref={press}
+                            disabled={isBusy() || !connected()}
+                            onClick={() => goalCtx!.openEdit()}
+                            data-goal-edit
+                            data-rc-tip="Edit goal"
+                            aria-label="Edit goal"
+                            class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-40 cursor-pointer"
+                          >
+                            <Iconify icon="lucide:pencil" size={12} />
+                          </button>
+                        </Show>
+
+                        {/* Pause (active or clarifying) / Resume (paused or blocked) */}
+                        <Show when={g().phase === "active" || g().phase === "clarifying"}>
+                          <button
+                            type="button"
+                            ref={press}
+                            disabled={isBusy() || !connected()}
+                            onClick={() => void goalCtx!.pauseGoal()}
+                            data-goal-pause
+                            data-rc-tip="Pause goal"
+                            aria-label="Pause goal"
+                            class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-40 cursor-pointer"
+                          >
+                            <Iconify icon="lucide:pause" size={12} />
+                          </button>
+                        </Show>
+                        <Show when={g().phase === "paused" || g().phase === "blocked"}>
+                          <button
+                            type="button"
+                            ref={press}
+                            disabled={isBusy() || !connected()}
+                            onClick={() => void goalCtx!.resumeGoal()}
+                            data-goal-resume
+                            data-rc-tip="Resume goal"
+                            aria-label="Resume goal"
+                            class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-40 cursor-pointer"
+                          >
+                            <Iconify icon="lucide:play" size={12} />
+                          </button>
+                        </Show>
+
+                        {/* Clear / Dismiss */}
+                        <Show
+                          when={g().phase === "complete"}
+                          fallback={
+                            <button
+                              type="button"
+                              ref={press}
+                              disabled={isBusy() || !connected()}
+                              onClick={() => void goalCtx!.clearGoal()}
+                              data-goal-clear
+                              data-rc-tip="Clear goal"
+                              aria-label="Clear goal"
+                              class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-40 cursor-pointer"
+                            >
+                              <Iconify icon="lucide:x" size={12} />
+                            </button>
+                          }
                         >
-                          <Iconify icon="lucide:x" size={13} />
-                        </button>
-                      </Show>
-                    </div>
-                  </>
-                }
-              >
-                {/* In-Place 36px Inline Edit Mode */}
-                <form
-                  onSubmit={(e) => void submitInlineEdit(e)}
-                  class="flex-1 min-w-0 h-full flex items-center gap-1.5"
+                          <button
+                            type="button"
+                            ref={press}
+                            onClick={() => goalCtx!.dismissCompleted()}
+                            data-goal-dismiss
+                            data-rc-tip="Dismiss"
+                            aria-label="Dismiss completed goal"
+                            class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md cursor-pointer"
+                          >
+                            <Iconify icon="lucide:x" size={12} />
+                          </button>
+                        </Show>
+                      </div>
+                    </>
+                  }
                 >
-                  <Iconify icon="lucide:target" size={14} class="shrink-0 text-info" />
-                  <input
-                    ref={editInputRef}
-                    type="text"
-                    value={editPrompt()}
-                    disabled={isBusy()}
-                    onInput={(e) => setEditPrompt(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        goalCtx!.closeEdit();
+                  {/* In-Place 30px Inline Edit Mode */}
+                  <form
+                    onSubmit={(e) => void submitInlineEdit(e)}
+                    class="flex-1 min-w-0 h-full flex items-center gap-1.5"
+                  >
+                    <Iconify icon="lucide:target" size={13} class="shrink-0 text-[var(--rc-goal-tab-fg)]" />
+                    <input
+                      ref={editInputRef}
+                      type="text"
+                      value={editPrompt()}
+                      disabled={isBusy()}
+                      onInput={(e) => setEditPrompt(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          goalCtx!.closeEdit();
+                        }
+                      }}
+                      placeholder="Update goal objective…"
+                      aria-label="Goal objective"
+                      data-goal-edit-input
+                      class="rc-goal-bar-input flex-1 min-w-0 h-[22px] bg-transparent text-xs font-medium outline-none select-text"
+                    />
+                    <input
+                      type="text"
+                      value={clearDeadlineDraft() ? "" : editTime()}
+                      disabled={isBusy() || clearDeadlineDraft()}
+                      onInput={(e) => {
+                        setClearDeadlineDraft(false);
+                        setEditTime(e.currentTarget.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          goalCtx!.closeEdit();
+                        }
+                      }}
+                      placeholder={
+                        clearDeadlineDraft()
+                          ? "No limit"
+                          : hasDeadline()
+                            ? "Time (e.g. 1h)"
+                            : "Duration"
                       }
-                    }}
-                    placeholder="Update goal objective…"
-                    aria-label="Goal objective"
-                    data-goal-edit-input
-                    class="flex-1 min-w-0 h-7 bg-transparent text-xs text-fg outline-none placeholder:text-fg-muted select-text"
-                  />
-                  <input
-                    type="text"
-                    value={clearDeadlineDraft() ? "" : editTime()}
-                    disabled={isBusy() || clearDeadlineDraft()}
-                    onInput={(e) => {
-                      setClearDeadlineDraft(false);
-                      setEditTime(e.currentTarget.value);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        goalCtx!.closeEdit();
-                      }
-                    }}
-                    placeholder={
-                      clearDeadlineDraft()
-                        ? "No limit"
-                        : hasDeadline()
-                          ? "Time (e.g. 1h)"
-                          : "Duration"
-                    }
-                    aria-label="Goal time budget"
-                    data-goal-edit-time
-                    class="w-16 min-[480px]:w-20 sm:w-24 h-6 shrink-0 rounded-inner border border-border bg-surface-subtle px-1.5 font-mono text-2xs text-fg outline-none focus:border-info placeholder:text-fg-muted disabled:opacity-50 select-text"
-                  />
-                  <Show when={hasDeadline()}>
+                      aria-label="Goal time budget"
+                      data-goal-edit-time
+                      class="rc-goal-bar-chip rc-goal-bar-input w-16 min-[480px]:w-20 sm:w-24 h-[21px] shrink-0 rounded-full px-2 font-mono text-[11px] outline-none disabled:opacity-50 select-text"
+                    />
+                    <Show when={hasDeadline()}>
+                      <button
+                        type="button"
+                        ref={press}
+                        disabled={isBusy()}
+                        aria-pressed={clearDeadlineDraft()}
+                        onClick={() => {
+                          const next = !clearDeadlineDraft();
+                          setClearDeadlineDraft(next);
+                          if (next) setEditTime("");
+                        }}
+                        data-goal-edit-clear-deadline
+                        data-rc-tip={clearDeadlineDraft() ? "Keep current deadline" : "Clear deadline"}
+                        aria-label={clearDeadlineDraft() ? "Keep current deadline" : "Clear deadline"}
+                        class={`inline-flex h-[21px] shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                          clearDeadlineDraft()
+                            ? "rc-goal-bar-save"
+                            : "rc-goal-bar-chip opacity-85 hover:opacity-100"
+                        }`}
+                      >
+                        <Iconify icon="lucide:timer-off" size={11} class="shrink-0" />
+                        <span class="hidden sm:inline">{clearDeadlineDraft() ? "Clearing" : "Clear"}</span>
+                      </button>
+                    </Show>
+                    <button
+                      type="submit"
+                      ref={press}
+                      disabled={!canSubmitEdit()}
+                      data-goal-edit-save
+                      data-rc-tip="Save goal"
+                      aria-label="Save goal"
+                      class="rc-goal-bar-save inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-35 transition-opacity cursor-pointer disabled:cursor-default"
+                    >
+                      <Iconify icon="lucide:check" size={12} />
+                    </button>
                     <button
                       type="button"
                       ref={press}
-                      disabled={isBusy()}
-                      aria-pressed={clearDeadlineDraft()}
-                      onClick={() => {
-                        const next = !clearDeadlineDraft();
-                        setClearDeadlineDraft(next);
-                        if (next) setEditTime("");
-                      }}
-                      data-goal-edit-clear-deadline
-                      data-rc-tip={clearDeadlineDraft() ? "Keep current deadline" : "Clear deadline"}
-                      aria-label={clearDeadlineDraft() ? "Keep current deadline" : "Clear deadline"}
-                      class={`inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-inner border px-1.5 text-2xs transition-colors cursor-pointer disabled:opacity-40 ${
-                        clearDeadlineDraft()
-                          ? "border-[color-mix(in_oklab,var(--warning)_40%,var(--border))] bg-warning-subtle text-warning"
-                          : "border-border bg-surface-subtle text-fg-muted hover:border-border-strong hover:text-fg"
-                      }`}
+                      onClick={() => goalCtx!.closeEdit()}
+                      data-goal-edit-cancel
+                      data-rc-tip="Cancel"
+                      aria-label="Cancel editing goal"
+                      class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md cursor-pointer"
                     >
-                      <Iconify icon="lucide:timer-off" size={11} class="shrink-0" />
-                      <span class="hidden sm:inline">{clearDeadlineDraft() ? "Clearing" : "Clear"}</span>
+                      <Iconify icon="lucide:x" size={12} />
                     </button>
-                  </Show>
-                  <button
-                    type="submit"
-                    ref={press}
-                    disabled={!canSubmitEdit()}
-                    data-goal-edit-save
-                    data-rc-tip="Save goal"
-                    aria-label="Save goal"
-                    class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-info hover:bg-info-subtle disabled:opacity-35 transition-colors cursor-pointer disabled:cursor-default"
-                  >
-                    <Iconify icon="lucide:check" size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    ref={press}
-                    onClick={() => goalCtx!.closeEdit()}
-                    data-goal-edit-cancel
-                    data-rc-tip="Cancel"
-                    aria-label="Cancel editing goal"
-                    class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
-                  >
-                    <Iconify icon="lucide:x" size={14} />
-                  </button>
-                </form>
-              </Show>
+                  </form>
+                </Show>
+              </div>
             </div>
           </div>
         );

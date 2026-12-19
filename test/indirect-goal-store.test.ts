@@ -1080,7 +1080,7 @@ describe("Goal Mode CSS & Component 10/10 craft invariants", () => {
     expect(turns[0]!.assistantBlocks.map((b) => b.id)).toEqual(["a1", "g_judge", "a2"]);
   });
 
-  test("GoalBar enforces fixed 36px height, progressOverride collapse, clarifying pause, clear deadline toggle, mobile icon-only phase badge, clean decluttered SessionSidebar, and resizable sidebar", () => {
+  test("GoalBar enforces tucked 30px tab height, progressOverride collapse, clarifying pause, clear deadline toggle, mobile icon-only phase badge, clean decluttered SessionSidebar, and resizable sidebar", () => {
     const goalBar = readWeb("indirect-code/components/composer/GoalBar.tsx");
     const goalPill = readWeb("indirect-code/components/GoalEventPill.tsx");
     const composer = readWeb("indirect-code/components/Composer.tsx");
@@ -1090,7 +1090,10 @@ describe("Goal Mode CSS & Component 10/10 craft invariants", () => {
     const page = readWeb("indirect-code/IndirectCodePage.tsx");
     const codeCss = readWeb("styles/code.css");
 
-    expect(goalBar).toContain("h-9");
+    expect(goalBar).toContain("h-[30px]");
+    expect(goalBar).toContain("data-goal-bar-strip");
+    expect(codeCss).toContain("height: calc(30px + var(--radius-surface))");
+    expect(codeCss).toContain("rc-goal-emerge");
     expect(goalBar).toContain("overflow-hidden");
     expect(goalBar).toContain("data-goal-phase-icon");
     expect(goalBar).toContain("hidden min-[480px]:inline");

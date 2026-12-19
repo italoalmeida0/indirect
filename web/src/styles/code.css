@@ -1710,50 +1710,248 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
   }
 }
 
+@keyframes rc-goal-emerge {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .rc-goal-live-dot {
   animation: rc-goal-pulse 1.5s var(--ease-in-out) infinite;
 }
 
-/* Docked fixed-height 36px Goal bar phase surfaces */
-.rc-goal-bar {
-  height: 36px;
-  min-height: 36px;
-  background: var(--surface-subtle);
-  border-color: var(--border);
+/* Tucked 30px Goal tab emerging smoothly from behind the composer's top curve.
+   The container occupies an exact 30px in layout flow while .rc-goal-bar extends
+   downward by --radius-surface behind .rc-composer (z-10), filling the rounded
+   corner voids with zero seam and 0.0px composer shift across phases/edit/drawer. */
+.rc-goal-bar-container {
+  position: relative;
+  height: 30px;
 }
+
+.rc-goal-bar {
+  --rc-goal-tab-solid: var(--surface-muted);
+  --rc-goal-tab-bg: var(--surface-muted);
+  --rc-goal-tab-fg: var(--foreground);
+  --rc-goal-tab-muted: var(--text-secondary);
+  --rc-goal-tab-chip-bg: var(--surface);
+  --rc-goal-tab-chip-border: var(--border);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--foreground) 10%, transparent);
+  --rc-goal-tab-border: var(--border-strong);
+
+  position: relative;
+  z-index: 1;
+  height: calc(30px + var(--radius-surface));
+  min-height: calc(30px + var(--radius-surface));
+  padding-bottom: var(--radius-surface);
+  border-top-left-radius: var(--radius-surface);
+  border-top-right-radius: var(--radius-surface);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  background: var(--rc-goal-tab-bg);
+  border: 1px solid var(--rc-goal-tab-border);
+  border-bottom: 0;
+  color: var(--rc-goal-tab-fg);
+  animation: rc-goal-emerge 240ms var(--ease-enter) backwards;
+}
+
+/* Active / Clarifying — luminous sky blue tab (dark ink on dark theme, white ink on light theme) */
 .rc-goal-bar[data-goal-phase="active"],
 .rc-goal-bar[data-goal-phase="clarifying"] {
-  background: color-mix(in oklab, var(--info) 7%, var(--surface));
-  border-color: color-mix(in oklab, var(--info) 38%, var(--border));
+  --rc-goal-tab-solid: var(--info);
+  --rc-goal-tab-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--info) 94%, var(--foreground)) 0%,
+    var(--info) 58%,
+    color-mix(in oklab, var(--info) 78%, var(--background)) 100%
+  );
+  --rc-goal-tab-fg: color-mix(in oklab, var(--background) 92%, var(--info));
+  --rc-goal-tab-muted: color-mix(in oklab, var(--background) 68%, var(--info));
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 13%, transparent);
+  --rc-goal-tab-chip-border: color-mix(in oklab, var(--background) 22%, transparent);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 15%, transparent);
+  --rc-goal-tab-border: color-mix(in oklab, var(--info) 86%, var(--foreground));
 }
+
+/* Wrap-up / Blocked / Time-limited — vivid amber tab */
 .rc-goal-bar[data-goal-phase="active"][data-goal-wrapup="true"],
 .rc-goal-bar[data-goal-phase="blocked"],
 .rc-goal-bar[data-goal-phase="time_limited"] {
-  background: color-mix(in oklab, var(--warning) 8%, var(--surface));
-  border-color: color-mix(in oklab, var(--warning) 40%, var(--border));
-}
-.rc-goal-bar[data-goal-phase="complete"] {
-  background: color-mix(in oklab, var(--success) 8%, var(--surface));
-  border-color: color-mix(in oklab, var(--success) 38%, var(--border));
-}
-.rc-goal-bar[data-goal-phase="paused"] {
-  background: var(--surface-subtle);
-  border-color: var(--border-strong);
+  --rc-goal-tab-solid: var(--warning);
+  --rc-goal-tab-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--warning) 94%, var(--foreground)) 0%,
+    var(--warning) 58%,
+    color-mix(in oklab, var(--warning) 78%, var(--background)) 100%
+  );
+  --rc-goal-tab-fg: color-mix(in oklab, var(--background) 92%, var(--warning));
+  --rc-goal-tab-muted: color-mix(in oklab, var(--background) 68%, var(--warning));
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 13%, transparent);
+  --rc-goal-tab-chip-border: color-mix(in oklab, var(--background) 22%, transparent);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 15%, transparent);
+  --rc-goal-tab-border: color-mix(in oklab, var(--warning) 86%, var(--foreground));
 }
 
+/* Complete — vivid green tab */
+.rc-goal-bar[data-goal-phase="complete"] {
+  --rc-goal-tab-solid: var(--success);
+  --rc-goal-tab-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--success) 94%, var(--foreground)) 0%,
+    var(--success) 58%,
+    color-mix(in oklab, var(--success) 78%, var(--background)) 100%
+  );
+  --rc-goal-tab-fg: color-mix(in oklab, var(--background) 92%, var(--success));
+  --rc-goal-tab-muted: color-mix(in oklab, var(--background) 68%, var(--success));
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 13%, transparent);
+  --rc-goal-tab-chip-border: color-mix(in oklab, var(--background) 22%, transparent);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 15%, transparent);
+  --rc-goal-tab-border: color-mix(in oklab, var(--success) 86%, var(--foreground));
+}
+
+/* Paused — calm recessed neutral slate tab */
+.rc-goal-bar[data-goal-phase="paused"] {
+  --rc-goal-tab-solid: var(--surface-muted);
+  --rc-goal-tab-bg: linear-gradient(
+    180deg,
+    var(--surface-muted) 0%,
+    color-mix(in oklab, var(--surface-muted) 86%, var(--background)) 100%
+  );
+  --rc-goal-tab-fg: var(--foreground);
+  --rc-goal-tab-muted: var(--text-secondary);
+  --rc-goal-tab-chip-bg: var(--surface);
+  --rc-goal-tab-chip-border: var(--border);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--foreground) 9%, transparent);
+  --rc-goal-tab-border: var(--border-strong);
+}
+
+/* Light theme tuning: rich saturated fills with crisp white (--background) ink & frosted chips */
+:root[data-theme="light"] .rc-goal-bar[data-goal-phase="active"],
+:root[data-theme="light"] .rc-goal-bar[data-goal-phase="clarifying"],
+:root:not([data-theme]) .rc-goal-bar[data-goal-phase="active"],
+:root:not([data-theme]) .rc-goal-bar[data-goal-phase="clarifying"] {
+  --rc-goal-tab-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--info) 96%, var(--background)) 0%,
+    var(--info) 58%,
+    color-mix(in oklab, var(--info) 86%, var(--foreground)) 100%
+  );
+  --rc-goal-tab-fg: var(--background);
+  --rc-goal-tab-muted: color-mix(in oklab, var(--background) 82%, transparent);
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-chip-border: color-mix(in oklab, var(--background) 30%, transparent);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-border: color-mix(in oklab, var(--info) 86%, var(--foreground));
+}
+:root[data-theme="light"] .rc-goal-bar[data-goal-phase="active"][data-goal-wrapup="true"],
+:root[data-theme="light"] .rc-goal-bar[data-goal-phase="blocked"],
+:root[data-theme="light"] .rc-goal-bar[data-goal-phase="time_limited"],
+:root:not([data-theme]) .rc-goal-bar[data-goal-phase="active"][data-goal-wrapup="true"],
+:root:not([data-theme]) .rc-goal-bar[data-goal-phase="blocked"],
+:root:not([data-theme]) .rc-goal-bar[data-goal-phase="time_limited"] {
+  --rc-goal-tab-solid: color-mix(in oklab, var(--warning) 84%, var(--foreground));
+  --rc-goal-tab-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--warning) 88%, var(--foreground)) 0%,
+    color-mix(in oklab, var(--warning) 82%, var(--foreground)) 100%
+  );
+  --rc-goal-tab-fg: var(--background);
+  --rc-goal-tab-muted: color-mix(in oklab, var(--background) 82%, transparent);
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-chip-border: color-mix(in oklab, var(--background) 30%, transparent);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-border: color-mix(in oklab, var(--warning) 78%, var(--foreground));
+}
+:root[data-theme="light"] .rc-goal-bar[data-goal-phase="complete"],
+:root:not([data-theme]) .rc-goal-bar[data-goal-phase="complete"] {
+  --rc-goal-tab-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--success) 96%, var(--background)) 0%,
+    color-mix(in oklab, var(--success) 88%, var(--foreground)) 100%
+  );
+  --rc-goal-tab-fg: var(--background);
+  --rc-goal-tab-muted: color-mix(in oklab, var(--background) 82%, transparent);
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-chip-border: color-mix(in oklab, var(--background) 30%, transparent);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-border: color-mix(in oklab, var(--success) 84%, var(--foreground));
+}
+
+/* High-contrast theme: solid high-contrast surface + pure black ink (>11:1 AAA) */
 :root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="active"],
 :root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="clarifying"] {
-  background: var(--surface);
-  border-color: var(--info);
+  --rc-goal-tab-solid: var(--info);
+  --rc-goal-tab-bg: var(--info);
+  --rc-goal-tab-fg: var(--background);
+  --rc-goal-tab-muted: var(--background);
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 14%, transparent);
+  --rc-goal-tab-chip-border: var(--background);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-border: var(--info);
 }
+:root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="active"][data-goal-wrapup="true"],
 :root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="blocked"],
 :root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="time_limited"] {
-  background: var(--surface);
-  border-color: var(--warning);
+  --rc-goal-tab-solid: var(--warning);
+  --rc-goal-tab-bg: var(--warning);
+  --rc-goal-tab-fg: var(--background);
+  --rc-goal-tab-muted: var(--background);
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 14%, transparent);
+  --rc-goal-tab-chip-border: var(--background);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-border: var(--warning);
 }
 :root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="complete"] {
-  background: var(--surface);
-  border-color: var(--success);
+  --rc-goal-tab-solid: var(--success);
+  --rc-goal-tab-bg: var(--success);
+  --rc-goal-tab-fg: var(--background);
+  --rc-goal-tab-muted: var(--background);
+  --rc-goal-tab-chip-bg: color-mix(in oklab, var(--background) 14%, transparent);
+  --rc-goal-tab-chip-border: var(--background);
+  --rc-goal-tab-hover: color-mix(in oklab, var(--background) 18%, transparent);
+  --rc-goal-tab-border: var(--success);
+}
+:root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="paused"] {
+  --rc-goal-tab-solid: var(--surface);
+  --rc-goal-tab-bg: var(--surface);
+  --rc-goal-tab-fg: var(--foreground);
+  --rc-goal-tab-muted: var(--foreground);
+  --rc-goal-tab-chip-bg: var(--surface);
+  --rc-goal-tab-chip-border: var(--foreground);
+  --rc-goal-tab-hover: var(--surface-muted);
+  --rc-goal-tab-border: var(--foreground);
+}
+
+.rc-goal-bar-btn {
+  color: var(--rc-goal-tab-muted);
+  transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+}
+.rc-goal-bar-btn:hover:not(:disabled) {
+  background: var(--rc-goal-tab-hover);
+  color: var(--rc-goal-tab-fg);
+}
+
+.rc-goal-bar-chip {
+  background: var(--rc-goal-tab-chip-bg);
+  border: 1px solid var(--rc-goal-tab-chip-border);
+  color: var(--rc-goal-tab-fg);
+}
+
+.rc-goal-bar-input {
+  color: var(--rc-goal-tab-fg);
+}
+.rc-goal-bar-input::placeholder {
+  color: var(--rc-goal-tab-muted);
+}
+
+.rc-goal-bar-save {
+  background: var(--rc-goal-tab-fg);
+  color: var(--rc-goal-tab-solid);
 }
 
 /* Declare --rc-goal-angle as a regular custom property so check-design-tokens.ts
@@ -1761,6 +1959,7 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
 .rc-composer-goal-wrap {
   --rc-goal-angle: 0deg;
   position: relative;
+  z-index: 10;
   transition: box-shadow var(--duration-fast) var(--ease-standard);
 }
 
@@ -1876,6 +2075,7 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
 
 /* Static crisp blue border fallback for both OS reduced-motion and in-app toggle */
 @media (prefers-reduced-motion: reduce) {
+  .rc-goal-bar,
   .rc-composer-goal-beam,
   .rc-composer-goal-halo,
   .rc-goal-live-dot {
@@ -1889,6 +2089,7 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
   }
 }
 
+:root[data-reduced-motion="reduce"] .rc-goal-bar,
 :root[data-reduced-motion="reduce"] .rc-composer-goal-beam,
 :root[data-reduced-motion="reduce"] .rc-composer-goal-halo,
 :root[data-reduced-motion="reduce"] .rc-goal-live-dot {
