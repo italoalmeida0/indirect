@@ -277,7 +277,7 @@ export function SwarmMarkdownBody(props: {
         when={props.mentionUniverse}
         fallback={
           <StreamingMarkdown
-            basic
+            compact
             streaming={false}
             active={true}
             noNestedScroll={props.noNestedScroll}
@@ -381,7 +381,7 @@ export function SwarmMarkdownBody(props: {
       class="min-w-0"
     >
       <StreamingMarkdown
-        basic
+        compact
         streaming={false}
         active={true}
         noNestedScroll={props.noNestedScroll}

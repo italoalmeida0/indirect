@@ -1695,7 +1695,12 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const { cleanRes, mergedDetails } = unwrapToolSummaryInput(res, details);
       const view = parseGoalToolView(args, bodyWithoutFooter(cleanRes), mergedDetails, Boolean(u.result?.isError));
       const clip = (s?: string) => {
-        const clean = (s || "").replace(/\s+/g, " ").trim();
+        const clean = (s || "")
+          .replace(/#{1,6}\s+/g, "")
+          .replace(/\*\*([^*]+)\*\*/g, "$1")
+          .replace(/`([^`]+)`/g, "$1")
+          .replace(/\s+/g, " ")
+          .trim();
         return clean.length > 80 ? clean.slice(0, 80) + "…" : clean;
       };
       switch (view.op) {
@@ -2116,7 +2121,12 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       };
     }
     case "post_message": {
-      const text = String(args.text || details?.text || "").replace(/\s+/g, " ").trim();
+      const text = String(args.text || details?.text || "")
+        .replace(/#{1,6}\s+/g, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim();
       const seqNum = Number(details?.seq);
       const stat = u.result?.isError
         ? "Failed"

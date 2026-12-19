@@ -680,7 +680,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                     }
                   >
                     <div class="px-3 py-2 text-xs leading-relaxed text-fg article-body rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words">
-                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">{articleMd()}</StreamingMarkdown>
+                      <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">{articleMd()}</StreamingMarkdown>
                     </div>
                   </Show>
                 </Show>

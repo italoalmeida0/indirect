@@ -1253,7 +1253,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     );
     expect(postHtml).toContain("data-swarm-post-body");
     expect(postHtml).toContain("max-h-64 overflow-y-auto");
-    expect(postHtml).toContain('data-ssr-md-mode="basic"');
+    expect(postHtml).toContain('data-ssr-md-mode="compact"');
     expect(postHtml).not.toContain("line-clamp-4");
 
     const briefHtml = renderToolBodySsr(
@@ -1266,7 +1266,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     );
     expect(briefHtml).toContain("data-swarm-brief-body");
     expect(briefHtml).toContain("max-h-64 overflow-y-auto");
-    expect(briefHtml).toContain('data-ssr-md-mode="basic"');
+    expect(briefHtml).toContain('data-ssr-md-mode="compact"');
     expect(briefHtml).not.toContain("line-clamp-3");
 
     const readBoardHtml = renderToolBodySsr(
@@ -1284,7 +1284,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     );
     expect(readBoardHtml).toContain("data-swarm-read-board-rows");
     expect(readBoardHtml).toContain("max-h-72 overflow-y-auto");
-    expect(readBoardHtml).toContain('data-ssr-md-mode="basic"');
+    expect(readBoardHtml).toContain('data-ssr-md-mode="compact"');
 
     // 2. SwarmBoardTab: long post gets bounded scroll + expand toggle while preserving real-roster mentions
     const longBoardText = Array.from({ length: 14 }, (_, i) => `- Step ${i + 1}: verified @ui-author & @theme`).join("\n");
@@ -1327,14 +1327,14 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     );
     expect(inspectHtml).toContain("data-inspect-images-prompt");
     expect(inspectHtml).toContain("data-inspect-images-report");
-    expect(inspectHtml.match(/data-ssr-md-mode="basic"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(inspectHtml.match(/data-ssr-md-mode="compact"/g)?.length).toBeGreaterThanOrEqual(2);
 
     const exploreHtml = renderToolBodySsr(
       mkUnit("explore", { task: "Audit `ToolUnitHeader.tsx`" }, { text: "### Findings\n- Clean." }),
       { running: false, active: false },
     );
     expect(exploreHtml).toContain("data-explore-task");
-    expect(exploreHtml.match(/data-ssr-md-mode="basic"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(exploreHtml.match(/data-ssr-md-mode="compact"/g)?.length).toBeGreaterThanOrEqual(2);
 
     // 4. ToolSubagentBodies: invoke_subagent prompt/summary, send_message, await_subagents
     const subInvokeHtml = renderToolBodySsr(
@@ -1350,7 +1350,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     expect(subInvokeHtml).toContain("max-h-64 overflow-y-auto");
     expect(subInvokeHtml).toContain("max-h-80 overflow-y-auto");
     expect(subInvokeHtml).not.toContain("line-clamp-2");
-    expect(subInvokeHtml.match(/data-ssr-md-mode="basic"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(subInvokeHtml.match(/data-ssr-md-mode="compact"/g)?.length).toBeGreaterThanOrEqual(2);
 
     const sendMsgHtml = renderToolBodySsr(
       mkUnit("send_message", { sessionId: "sub_2", message: "## Follow-up\n- Also check mobile" }, { text: "Delivered" }),
@@ -1358,7 +1358,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     );
     expect(sendMsgHtml).toContain("data-subagent-message");
     expect(sendMsgHtml).toContain("max-h-64 overflow-y-auto");
-    expect(sendMsgHtml).toContain('data-ssr-md-mode="basic"');
+    expect(sendMsgHtml).toContain('data-ssr-md-mode="compact"');
 
     const awaitSubHtml = renderToolBodySsr(
       mkUnit("await_subagents", { sessionIds: ["sub_2"] }, { text: "## Results\n- Done" }),
@@ -1366,7 +1366,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     );
     expect(awaitSubHtml).toContain("data-subagent-await-summary");
     expect(awaitSubHtml).toContain("max-h-80 overflow-y-auto");
-    expect(awaitSubHtml).toContain('data-ssr-md-mode="basic"');
+    expect(awaitSubHtml).toContain('data-ssr-md-mode="compact"');
 
     // 5. ToolGoalBody & CompactionBalloon & GoalEventPill
     const goalCompleteHtml = renderToolBodySsr(
@@ -1378,7 +1378,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
       { running: false, active: false },
     );
     expect(goalCompleteHtml).toContain("max-h-64 overflow-y-auto");
-    expect(goalCompleteHtml).toContain('data-ssr-md-mode="basic"');
+    expect(goalCompleteHtml).toContain('data-ssr-md-mode="compact"');
 
     const compactHtml = renderCompactionSsr({
       defaultExpanded: true,
@@ -1390,7 +1390,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     });
     expect(compactHtml).toContain("max-h-48 overflow-y-auto");
     expect(compactHtml).toContain("max-h-64 overflow-y-auto");
-    expect(compactHtml).toContain('data-ssr-md-mode="basic"');
+    expect(compactHtml).toContain('data-ssr-md-mode="compact"');
 
     const pillHtml = renderGoalEventPillSsr({
       kind: "judge_continue",
@@ -1411,7 +1411,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     );
     expect(mcpProseHtml).toContain("data-mcp-prose-output");
     expect(mcpProseHtml).toContain("max-h-72 overflow-y-auto");
-    expect(mcpProseHtml).toContain('data-ssr-md-mode="basic"');
+    expect(mcpProseHtml).toContain('data-ssr-md-mode="compact"');
 
     const mcpJsonHtml = renderToolBodySsr(
       mkUnit(
@@ -1442,7 +1442,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
       { running: false, active: false },
     );
     expect(questionHtml).toContain("max-h-80 overflow-y-auto");
-    expect(questionHtml.match(/data-ssr-md-mode="basic"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(questionHtml.match(/data-ssr-md-mode="compact"/g)?.length).toBeGreaterThanOrEqual(2);
   });
 
   test("decorateBoardMarkdownDom upgrades real-roster @mentions and bounded #seq in text nodes while skipping code/pre and bogus tokens", () => {

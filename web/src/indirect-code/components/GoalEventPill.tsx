@@ -190,7 +190,7 @@ export function GoalEventPill(props: GoalEventPillProps) {
               <div class="max-h-64 overflow-y-auto overscroll-contain space-y-2 min-w-0">
                 <Show when={props.event.reason}>
                   <div class="rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
-                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
                       {props.event.reason!}
                     </StreamingMarkdown>
                   </div>
@@ -203,7 +203,7 @@ export function GoalEventPill(props: GoalEventPillProps) {
                         {(item) => (
                           <li class="[overflow-wrap:anywhere] break-words leading-snug">
                             <div class="rc-markdown text-xs leading-snug">
-                              <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-snug">
+                              <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-snug">
                                 {item}
                               </StreamingMarkdown>
                             </div>
@@ -215,7 +215,7 @@ export function GoalEventPill(props: GoalEventPillProps) {
                 </Show>
                 <Show when={props.event.feedback}>
                   <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
                       {props.event.feedback!}
                     </StreamingMarkdown>
                   </div>
@@ -227,21 +227,21 @@ export function GoalEventPill(props: GoalEventPillProps) {
               <div class="max-h-64 overflow-y-auto overscroll-contain space-y-2 min-w-0">
                 <Show when={props.event.userUpdate}>
                   <div class="rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
-                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
                       {props.event.userUpdate!}
                     </StreamingMarkdown>
                   </div>
                 </Show>
                 <Show when={props.event.guidance}>
                   <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
                       {props.event.guidance!}
                     </StreamingMarkdown>
                   </div>
                 </Show>
                 <Show when={props.event.detail}>
                   <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
                       {props.event.detail!}
                     </StreamingMarkdown>
                   </div>
@@ -250,7 +250,7 @@ export function GoalEventPill(props: GoalEventPillProps) {
                   <div class="space-y-0.5 text-2xs text-fg-muted leading-snug [overflow-wrap:anywhere] break-words">
                     <span class="font-medium text-fg-muted">Objective</span>
                     <div class="rc-markdown text-xs text-fg-secondary leading-snug">
-                      <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-snug">
+                      <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-snug">
                         {props.event.objective!}
                       </StreamingMarkdown>
                     </div>

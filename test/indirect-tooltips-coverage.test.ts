@@ -184,9 +184,11 @@ describe("Indirect Code tooltip coverage & zero native HTML title attributes", (
     expect(sidebarToggle).toContain('data-rc-tip-placement="bottom"');
 
     const page = readIc("IndirectCodePage.tsx");
-    expect(page).toContain("data-rc-tip={`Conversation history (${shortcutLabel})`}");
-    expect(page).toContain('data-rc-tip="New conversation"');
+    expect(page).toContain("data-project-files-trigger");
+    expect(page).toContain('data-rc-tip={`Browse project files · ${project()!.path}`}');
     expect(page).toContain('data-rc-tip-placement="bottom"');
+    // Top workspace header keeps maximum space for the active session (history/plugins/new live in the sidebar)
+    expect(page).not.toContain('aria-label="Start new conversation"');
 
     const hostCard = readIc("components/HostCard.tsx");
     const switchHostMatches = hostCard.match(/data-rc-tip="Switch host"/g) ?? [];

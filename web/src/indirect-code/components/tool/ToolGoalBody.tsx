@@ -88,7 +88,7 @@ export function ToolGoalBody(props: ToolPartProps) {
             </div>
             <Show when={view().note || view().summary || view().reason}>
               <div class="max-h-48 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                   {(view().note || view().summary || view().reason)!}
                 </StreamingMarkdown>
               </div>
@@ -135,13 +135,13 @@ export function ToolGoalBody(props: ToolPartProps) {
             <Show when={view().objective}>
               <div class="border-b border-border-subtle bg-surface px-3 py-2 max-h-64 overflow-y-auto overscroll-contain space-y-1.5 min-w-0">
                 <div class="rc-markdown text-xs font-medium text-fg leading-snug [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs font-medium leading-snug">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs font-medium leading-snug">
                     {view().objective!}
                   </StreamingMarkdown>
                 </div>
                 <Show when={view().notes}>
                   <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                       {view().notes!}
                     </StreamingMarkdown>
                   </div>
@@ -160,7 +160,7 @@ export function ToolGoalBody(props: ToolPartProps) {
                           {idx() + 1}.
                         </span>
                         <div class="rc-markdown min-w-0 flex-1 text-xs leading-snug [overflow-wrap:anywhere] break-words">
-                          <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                          <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
                             {criterion}
                           </StreamingMarkdown>
                         </div>
@@ -184,7 +184,7 @@ export function ToolGoalBody(props: ToolPartProps) {
                           #{idx() + 1}
                         </span>
                         <div class="rc-markdown min-w-0 flex-1 text-xs leading-snug [overflow-wrap:anywhere] break-words">
-                          <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                          <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
                             {entry}
                           </StreamingMarkdown>
                         </div>
@@ -214,14 +214,14 @@ export function ToolGoalBody(props: ToolPartProps) {
                   <div class="max-h-64 overflow-y-auto overscroll-contain space-y-1.5 min-w-0">
                     <Show when={judge().reason}>
                       <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                        <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                        <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                           {judge().reason!}
                         </StreamingMarkdown>
                       </div>
                     </Show>
                     <Show when={judge().feedback && judge().feedback !== judge().reason}>
                       <div class="rc-markdown text-xs text-fg-muted leading-relaxed [overflow-wrap:anywhere] break-words">
-                        <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                        <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                           {judge().feedback!}
                         </StreamingMarkdown>
                       </div>
@@ -232,7 +232,7 @@ export function ToolGoalBody(props: ToolPartProps) {
                           {(item) => (
                             <li class="[overflow-wrap:anywhere] break-words">
                               <div class="rc-markdown text-xs leading-snug">
-                                <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                                <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
                                   {item}
                                 </StreamingMarkdown>
                               </div>
@@ -273,7 +273,7 @@ export function ToolGoalBody(props: ToolPartProps) {
             <div class="bg-surface px-3 py-2 space-y-1 min-w-0">
               <Show when={view().note}>
                 <div class="max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().note!}
                   </StreamingMarkdown>
                 </div>
@@ -297,7 +297,7 @@ export function ToolGoalBody(props: ToolPartProps) {
             <div class="bg-surface px-3 py-2 space-y-1.5 min-w-0">
               <Show when={view().summary}>
                 <div class="max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().summary!}
                   </StreamingMarkdown>
                 </div>
@@ -348,7 +348,7 @@ export function ToolGoalBody(props: ToolPartProps) {
             <div class="bg-surface px-3 py-2 space-y-1.5 min-w-0">
               <Show when={view().reason}>
                 <div class="max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().reason!}
                   </StreamingMarkdown>
                 </div>

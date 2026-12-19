@@ -108,7 +108,7 @@ export function ToolContextBodies(props: ToolPartProps) {
                     data-explore-task
                     class="rc-markdown text-xs text-fg-secondary leading-relaxed min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
                   >
-                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                       {view().task!}
                     </StreamingMarkdown>
                   </div>
@@ -151,7 +151,7 @@ export function ToolContextBodies(props: ToolPartProps) {
                 }
               >
                 <div class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().synthesis || "No findings returned."}
                   </StreamingMarkdown>
                 </div>
@@ -218,7 +218,7 @@ export function ToolContextBodies(props: ToolPartProps) {
                     data-inspect-images-prompt
                     class="rc-markdown text-xs text-fg-secondary leading-relaxed min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
                   >
-                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                       {view().prompt!}
                     </StreamingMarkdown>
                   </div>
@@ -277,7 +277,7 @@ export function ToolContextBodies(props: ToolPartProps) {
                   data-inspect-images-report
                   class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
                 >
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().report || "No findings returned."}
                   </StreamingMarkdown>
                 </div>
@@ -549,7 +549,7 @@ export function ToolContextBodies(props: ToolPartProps) {
             data-tool-context="summary"
             class="px-3 py-2 text-xs leading-relaxed text-fg-secondary rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
           >
-            <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+            <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
               {String(props.m.args().for_user || props.m.output() || "").trim() ||
                 (!props.u.result
                   ? props.active
@@ -574,7 +574,7 @@ export function ToolContextBodies(props: ToolPartProps) {
             data-tool-context="message-user"
             class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
           >
-            <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+            <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
               {String(props.m.args().message || props.m.output() || "").trim() ||
                 (!props.u.result
                   ? props.active
@@ -599,7 +599,7 @@ export function ToolContextBodies(props: ToolPartProps) {
             data-tool-context="finish-entire-request"
             class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
           >
-            <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+            <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
               {String(props.m.args().final_message_to_user || props.m.output() || "").trim() ||
                 (!props.u.result
                   ? props.active

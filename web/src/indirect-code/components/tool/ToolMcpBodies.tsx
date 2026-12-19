@@ -285,7 +285,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
                   </Show>
                   <Show when={res.description}>
                     <div class="rc-markdown text-2xs text-fg-muted leading-snug [overflow-wrap:anywhere] break-words">
-                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
+                      <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
                         {res.description!}
                       </StreamingMarkdown>
                     </div>
@@ -392,7 +392,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
                   data-mcp-prose-output
                   class="px-3 py-2 bg-surface max-h-72 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
                 >
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {outputText()}
                   </StreamingMarkdown>
                 </div>

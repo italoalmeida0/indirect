@@ -411,7 +411,7 @@ function EraTimelineSection(props: {
                 hasMetaRows() ? "border-t border-border-subtle pt-2" : ""
               }`}
             >
-              <StreamingMarkdown basic streaming={false} active={props.open} noNestedScroll class="text-xs leading-relaxed">
+              <StreamingMarkdown compact streaming={false} active={props.open} noNestedScroll class="text-xs leading-relaxed">
                 {eraSummary()}
               </StreamingMarkdown>
             </div>
@@ -665,7 +665,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
                 <span>Initial goal</span>
               </div>
               <div class="rc-markdown text-xs text-fg leading-relaxed max-h-48 overflow-y-auto overscroll-contain [overflow-wrap:anywhere] break-words">
-                <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
                   {pinnedInitialGoal()}
                 </StreamingMarkdown>
               </div>
@@ -697,7 +697,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
                 }
               >
                 <div class="rc-markdown text-xs max-h-64 overflow-y-auto overscroll-contain border-t border-border-subtle pt-2.5">
-                  <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
                     {cleanedSummary()}
                   </StreamingMarkdown>
                 </div>

@@ -12,7 +12,7 @@ import {
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
-import { useUI, useHost, useSession, HostCtx, ModalCtx, TranscriptCtx, PluginsCtx, SubagentsCtx, SwarmCtx } from "./ctx";
+import { useUI, useHost, useSession, HostCtx, ModalCtx, TranscriptCtx, SubagentsCtx, SwarmCtx } from "./ctx";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { Icon as Iconify } from "../components/icon";
 import { ConfirmButton } from "../ds/components/overlay";
@@ -113,14 +113,6 @@ function createNarrowViewportFlag(): () => boolean {
   return narrow;
 }
 
-function isApplePlatform(): boolean {
-  try {
-    return typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
-  } catch {
-    return false;
-  }
-}
-
 function HeaderSubagentStatusGlyph(props: { status: SubagentStatus; size?: number }) {
   const meta = () => subagentStatusMeta(props.status);
   return (
@@ -140,10 +132,8 @@ function WorkspaceHeader() {
   const host = useContext(HostCtx);
   const modal = useContext(ModalCtx);
   const transcript = useContext(TranscriptCtx);
-  const plugins = useContext(PluginsCtx);
   const subagents = useContext(SubagentsCtx);
   const swarm = useContext(SwarmCtx);
-  const shortcutLabel = isApplePlatform() ? "⌘K" : "Ctrl+K";
   const [subMenuOpen, setSubMenuOpen] = createSignal(false);
   let subPillRef: HTMLButtonElement | undefined;
 
@@ -654,51 +644,6 @@ function WorkspaceHeader() {
           </div>
         </Show>
 
-        <Show when={!ui.sidebarOpen()}>
-          <div class={`ml-auto shrink-0 items-center gap-0.5 ${isChild() ? "hidden sm:flex" : "flex"}`}>
-            <button
-              type="button"
-              onClick={() => ui.setHistoryView?.(!isHistory())}
-              class={`ui-icon-button h-7 w-7 rounded-lg ${isHistory() ? "bg-surface-muted text-fg" : "text-fg-muted hover:bg-surface-muted hover:text-fg"}`}
-              data-rc-tip={`Conversation history (${shortcutLabel})`}
-              data-rc-tip-placement="bottom"
-              aria-label="Conversation history"
-            >
-              <Iconify icon="lucide:history" size={14} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (isPlugins()) ui.setPluginsView?.(false);
-                else ui.openPluginsView?.();
-              }}
-              class={`ui-icon-button relative h-7 w-7 rounded-lg ${isPlugins() ? "bg-surface-muted text-fg" : "text-fg-muted hover:bg-surface-muted hover:text-fg"}`}
-              data-rc-tip={plugins && plugins.attentionTone() !== "none" ? `Plugins (${plugins.attentionLabel()})` : "Plugins"}
-              data-rc-tip-placement="bottom"
-              aria-label="Plugins"
-            >
-              <Iconify icon="lucide:puzzle" size={14} />
-              <Show when={plugins && (plugins.attentionTone() === "danger" || plugins.attentionTone() === "warning")}>
-                <span
-                  aria-hidden="true"
-                  class={`pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 rounded-full ring-2 ring-background ${
-                    plugins!.attentionTone() === "danger" ? "bg-danger" : "bg-warning"
-                  }`}
-                />
-              </Show>
-            </button>
-            <button
-              type="button"
-              onClick={() => session.startNewConversation?.()}
-              class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
-              data-rc-tip="New conversation"
-              data-rc-tip-placement="bottom"
-              aria-label="Start new conversation"
-            >
-              <Iconify icon="lucide:square-pen" size={14} />
-            </button>
-          </div>
-        </Show>
       </div>
     </header>
   );

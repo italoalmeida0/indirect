@@ -385,7 +385,7 @@ function ThreadGroupCard(props: {
                       {worker.name}
                     </span>
                     <div class="rc-markdown min-w-0 flex-1 text-2xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
+                      <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
                         {worker.taskLine!}
                       </StreamingMarkdown>
                     </div>
@@ -528,7 +528,7 @@ export function SwarmOverviewTab() {
               </div>
               <Show when={progress()!.goalLine}>
                 <div class="max-h-32 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
                     {progress()!.goalLine!}
                   </StreamingMarkdown>
                 </div>
@@ -635,7 +635,7 @@ export function SwarmOverviewTab() {
               >
                 <div class="space-y-2 mt-0.5">
                   <div class="max-h-48 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                    <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
                       {stall().text}
                     </StreamingMarkdown>
                   </div>
@@ -696,7 +696,7 @@ export function SwarmOverviewTab() {
                   <div class="flex items-start gap-2">
                     <Iconify icon="lucide:message-square" size={13} class="text-accent mt-0.5 shrink-0" />
                     <div class="max-h-56 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-snug [overflow-wrap:anywhere] break-words min-w-0 flex-1">
-                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                      <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
                         {ask()}
                       </StreamingMarkdown>
                     </div>

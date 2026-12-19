@@ -174,7 +174,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                   data-subagent-prompt
                   class="border-b border-border-subtle bg-surface px-3 py-2 min-w-0 max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words"
                 >
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().prompt!}
                   </StreamingMarkdown>
                 </div>
@@ -236,7 +236,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                   data-subagent-summary
                   class="px-3 py-2 bg-surface max-h-80 overflow-y-auto overscroll-contain text-xs leading-relaxed text-fg-secondary rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
                 >
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().summary!}
                   </StreamingMarkdown>
                 </div>
@@ -320,7 +320,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                 data-subagent-message
                 class="px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words"
               >
-                <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                   {view().message}
                 </StreamingMarkdown>
               </div>
@@ -387,7 +387,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                   data-subagent-await-summary
                   class="px-3 py-2 bg-surface max-h-80 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words"
                 >
-                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().summary!}
                   </StreamingMarkdown>
                 </div>
@@ -454,7 +454,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                   when={view().action === "transcript"}
                   fallback={
                     <div class="border-t border-border-subtle px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                      <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                         {view().summary!}
                       </StreamingMarkdown>
                     </div>

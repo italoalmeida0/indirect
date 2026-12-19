@@ -61,7 +61,7 @@ export function ToolQuestionBodies(props: ToolPartProps) {
                   </div>
                   <Show when={q.question}>
                     <div class="mt-1 rc-markdown text-xs leading-relaxed text-fg-secondary min-w-0 [overflow-wrap:anywhere] break-words">
-                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                      <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                         {q.question}
                       </StreamingMarkdown>
                     </div>
@@ -86,7 +86,7 @@ export function ToolQuestionBodies(props: ToolPartProps) {
                               <span class="block font-medium">{o.label}</span>
                               <Show when={o.description}>
                                 <div class="mt-0.5 rc-markdown text-2xs leading-snug text-fg-muted min-w-0 [overflow-wrap:anywhere] break-words">
-                                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
+                                  <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
                                     {o.description!}
                                   </StreamingMarkdown>
                                 </div>

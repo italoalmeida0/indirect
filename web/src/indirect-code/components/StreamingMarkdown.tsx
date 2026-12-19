@@ -28,7 +28,10 @@ export function StreamingMarkdown(props: {
   streaming?: boolean;
   active?: boolean;
   class?: string;
+  /** Thinking-only minimal parser (headings, lists, code; leaves emphasis/tables/links literal). */
   basic?: boolean;
+  /** Compact lightweight Markdown for tool/board/goal prose: renders bold/italic/lists/code/tables/links while skipping Generative UI widget overhead. */
+  compact?: boolean;
   /** Disable inner code-fence / table scroll containers when mounted inside a scrolling ToolBody. */
   noNestedScroll?: boolean;
   /** Optional explicit session scope for local Markdown image hydration. */
@@ -36,13 +39,13 @@ export function StreamingMarkdown(props: {
   /** Optional handler when a local Markdown file link is clicked. */
   onOpenLocalFile?: (ref: LocalFileLinkRef) => void;
 }) {
-  // Basic mode (thinking/reasoning disclosures, tool & board prose) never mounts
-  // widgets: skip Generative UI context reads, store allocation, and segment splits.
-  if (props.basic) {
+  // Basic (thinking) and compact (tool/board/goal prose) never mount Generative
+  // UI widgets: skip widget context reads, store allocation, and segment splits.
+  if (props.basic || props.compact) {
     return (
       <TarnavMarkdown
         embedded
-        mode="basic"
+        mode={props.basic ? "basic" : "compact"}
         streaming={props.streaming}
         active={props.active}
         class={

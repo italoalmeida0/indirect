@@ -238,7 +238,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                   when={view().action === "transcript"}
                   fallback={
                     <div class="px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                      <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                         {view().summary!}
                       </StreamingMarkdown>
                     </div>
@@ -449,7 +449,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
             </Show>
             <Show when={!view().error && view().rawSummary}>
               <div class="px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                   {view().rawSummary!}
                 </StreamingMarkdown>
               </div>
@@ -527,7 +527,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
               <div class="px-3 py-2 bg-surface space-y-1.5 min-w-0">
                 <Show when={view().goalLine}>
                   <div class="max-h-40 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
-                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                       {view().goalLine!}
                     </StreamingMarkdown>
                   </div>
