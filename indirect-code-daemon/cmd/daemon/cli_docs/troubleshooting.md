@@ -67,4 +67,4 @@ indirect-code doctor --fix --json
 ### IPC `unanswered` vs. offline lock
 
 - If a mutating CLI command fails with `code: "ipc_unanswered"`, the live daemon accepted the request before timing out or disconnecting. **Do not blindly retry** — run `status`, `config show`, or `sessions inspect` first to verify whether the mutation applied.
-- Stale `<root>/admin-ipc.json` or `<root>/cli-offline.lock` left by a hard-killed process are detected automatically via PID liveness (`processutil.Alive`) and cleaned safely by `doctor --fix`.
+- Stale `<root>/admin-ipc.json` or `<root>/cli-offline.lock` left by a hard-killed process are detected automatically via PID liveness and process identity (`processutil.Matches` / `processutil.Alive`) and cleaned safely by `doctor --fix` (without copying `admin-ipc.json` into `backups/`).

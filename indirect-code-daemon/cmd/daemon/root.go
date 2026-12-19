@@ -99,7 +99,25 @@ func (r *root) bootActors() {
 	r.ws = newWSActor()
 	r.bgSup = newBGSupervisor(r.dataDir)
 	r.projects = newProjectsActor(r.dataDir)
-	r.mcpSup = newMCPSupervisor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg, r.bgSup.ActiveControlPorts)
+	activeControlPorts := func() map[int]struct{} {
+		var base map[int]struct{}
+		if r.bgSup != nil {
+			base = r.bgSup.ActiveControlPorts()
+		}
+		ipc := currentAdminIPCInfo(r.rootDir())
+		if len(base) == 0 && (!ipc.Running || ipc.Port <= 0) {
+			return nil
+		}
+		out := make(map[int]struct{}, len(base)+1)
+		for p := range base {
+			out[p] = struct{}{}
+		}
+		if ipc.Running && ipc.Port > 0 {
+			out[ipc.Port] = struct{}{}
+		}
+		return out
+	}
+	r.mcpSup = newMCPSupervisor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg, activeControlPorts)
 	r.plugins = newPluginsActor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg)
 	r.pdfIngest = newPDFIngestService(r.rootDir(), newWazeroPDFBackend(filepath.Join(r.rootDir(), "cache", "wazero-pdf")))
 	r.secrets = newSecretsStore(r.configPathDir())

@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/italoalmeida0/unish/pkg/unish"
 	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/skills"
 )
 
@@ -743,5 +746,447 @@ func TestAdminIPCServer_AuthConfigRedactionSkillsAndSelfFencingCleanup(t *testin
 	ipc2.Close()
 	if _, err := os.Stat(descPath); !os.IsNotExist(err) {
 		t.Fatalf("expected Close() to remove owned %s, stat err=%v", adminIPCFileName, err)
+	}
+}
+
+func TestHarnessAssistant_SelfExecRunnerRejectionAndAllowedCLIExe(t *testing.T) {
+	wsDir := t.TempDir()
+	daemonRoot := t.TempDir()
+	brainDir := filepath.Join(daemonRoot, "brain", "sess_cli_test")
+	binDir := t.TempDir()
+	if err := os.MkdirAll(brainDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a distinct fake daemon CLI binary path separate from os.Executable()
+	// (simulating production --runner where os.Executable() is the runner copy).
+	allowedCLI := filepath.Join(binDir, "indirect-code-daemon-real")
+	if runtime.GOOS == "windows" {
+		allowedCLI += ".exe"
+	}
+	if err := os.WriteFile(allowedCLI, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	selfExe, err := os.Executable()
+	if err != nil || selfExe == "" {
+		t.Fatalf("os.Executable failed: %v", err)
+	}
+
+	// 1. OpStat & OpExec allowlist/denylist across ask/auto/full modes.
+	for _, mode := range []string{"ask", "auto", "full"} {
+		sb := tools.NewSandbox(wsDir)
+		sb.SetHarnessAssistant(true)
+		sb.SetAllowedCLIExe(allowedCLI)
+		sb.SetInteractivePolicy(mode, nil)
+
+		spec := sb.BuildRuntimeJail(brainDir)
+		if spec == nil {
+			t.Fatalf("mode=%s BuildRuntimeJail returned nil", mode)
+		}
+		if spec.AllowedCLIExe == "" {
+			t.Fatalf("mode=%s BuildRuntimeJail dropped AllowedCLIExe", mode)
+		}
+		rt, err := tools.NewPolicyRuntime(*spec, nil, nil)
+		if err != nil {
+			t.Fatalf("mode=%s NewPolicyRuntime: %v", mode, err)
+		}
+
+		// OpStat on AllowedCLIExe succeeds even though it differs from os.Executable().
+		if err := rt.Hook().CheckAccess(context.Background(), unish.AccessRequest{
+			Op:      unish.OpStat,
+			Path:    allowedCLI,
+			RawPath: allowedCLI,
+		}); err != nil {
+			t.Fatalf("mode=%s OpStat(AllowedCLIExe) failed: %v", mode, err)
+		}
+
+		// Internal role flags anywhere before `--`, bare invocation, and unknown subcommands
+		// MUST be hard-denied in ALL access modes (including "full")!
+		deniedInvocations := [][]string{
+			{allowedCLI},
+			{allowedCLI, "--runner-command"},
+			{allowedCLI, "--runner"},
+			{allowedCLI, "status", "--runner"},
+			{allowedCLI, "status", "--runner-command"},
+			{allowedCLI, "--json", "--runner-command"},
+			{allowedCLI, "--worker"},
+			{allowedCLI, "--slot", "slot-a"},
+			{allowedCLI, "--sh-c", "id"},
+			{allowedCLI, "--js", "-e", "1"},
+			{allowedCLI, "--js-exec-direct", "1"},
+			{allowedCLI, "--stop"},
+			{allowedCLI, "-stop"},
+			{allowedCLI, "--connect"},
+			{allowedCLI, "--update-start"},
+			{allowedCLI, "--version"},
+			{allowedCLI, "-version"},
+			{allowedCLI, "bogus-subcmd"},
+			{allowedCLI, "--unknown-flag", "status"},
+			// Runner copy (os.Executable()) with internal role flags MUST also be hard-denied!
+			{selfExe, "--runner-command"},
+			{selfExe, "status", "--runner"},
+			{selfExe, "--worker"},
+		}
+		for _, argv := range deniedInvocations {
+			if err := rt.Hook().CheckAccess(context.Background(), unish.AccessRequest{
+				Op:     unish.OpExec,
+				Binary: argv[0],
+				Path:   argv[0],
+				Argv:   argv,
+			}); err == nil {
+				t.Fatalf("mode=%s OpExec(%v) unexpectedly succeeded; want hard deny", mode, argv)
+			}
+		}
+
+		// Read-only CLI subcommand on AllowedCLIExe succeeds in auto & full (and fails closed without approver in ask).
+		roErr := rt.Hook().CheckAccess(context.Background(), unish.AccessRequest{
+			Op:     unish.OpExec,
+			Binary: allowedCLI,
+			Path:   allowedCLI,
+			Argv:   []string{allowedCLI, "--json", "status"},
+		})
+		if mode == "ask" {
+			if roErr == nil {
+				t.Fatalf("mode=ask OpExec(status) unexpectedly allowed without approver")
+			}
+		} else if roErr != nil {
+			t.Fatalf("mode=%s OpExec(AllowedCLIExe --json status) failed: %v", mode, roErr)
+		}
+
+		// Runner copy (os.Executable(), distinct from AllowedCLIExe) MUST NOT receive
+		// the HarnessAssistant AllowedCLIExe allowance in auto mode!
+		if mode == "auto" {
+			if err := rt.Hook().CheckAccess(context.Background(), unish.AccessRequest{
+				Op:     unish.OpExec,
+				Binary: selfExe,
+				Path:   selfExe,
+				Argv:   []string{selfExe, "status"},
+			}); err == nil {
+				t.Fatalf("mode=auto OpExec(selfExe status) unexpectedly allowed runner copy instead of AllowedCLIExe")
+			}
+		}
+	}
+
+	// 2. Pre-tool shell classifier parity (read-only allow, mutating ask + CallGrants no double-prompt, internal deny).
+	opts := tools.ToolPolicyOptions{
+		HarnessAssistant: true,
+		AllowedCLIExe:    allowedCLI,
+	}
+	for _, roCmd := range []string{
+		`"$INDIRECT_BIN" status --json`,
+		`"$INDIRECT_BIN" paths`,
+		`"$INDIRECT_BIN" doctor --dry-run --json`,
+		`"$INDIRECT_BIN" config show --json`,
+		`"$INDIRECT_BIN" config validate`,
+		`"$INDIRECT_BIN" sessions list --json`,
+		`"$INDIRECT_BIN" sessions inspect s1`,
+		`"$INDIRECT_BIN" plugins list`,
+		`"$INDIRECT_BIN" plugins validate ./p`,
+		`"$INDIRECT_BIN" mcp list`,
+		`"$INDIRECT_BIN" skills list`,
+		`"$INDIRECT_BIN" skills builtin`,
+		`"$INDIRECT_BIN" projects list`,
+		`"$INDIRECT_BIN" logs`,
+		`"$INDIRECT_BIN" docs skills`,
+	} {
+		ev := tools.EvaluateShellCommandWithOptions(roCmd, wsDir, wsDir, brainDir, "auto", false, nil, opts)
+		if ev.Verdict != tools.VerdictAllow {
+			t.Fatalf("read-only harness CLI %q: got %v (%s), want VerdictAllow", roCmd, ev.Verdict, ev.Meta.Reason)
+		}
+	}
+
+	for _, mutCmd := range []string{
+		`"$INDIRECT_BIN" doctor --fix`,
+		`"$INDIRECT_BIN" config set reasoning high`,
+		`"$INDIRECT_BIN" config unset reasoning`,
+		`"$INDIRECT_BIN" sessions repair s1`,
+		`"$INDIRECT_BIN" sessions delete s1`,
+		`"$INDIRECT_BIN" plugins install ./p`,
+		`"$INDIRECT_BIN" plugins reload`,
+		`"$INDIRECT_BIN" mcp add srv --command echo`,
+		`"$INDIRECT_BIN" mcp test srv`,
+		`"$INDIRECT_BIN" skills create demo --file demo.js`,
+		`"$INDIRECT_BIN" skills delete demo`,
+		`"$INDIRECT_BIN" projects add /tmp/proj`,
+	} {
+		ev := tools.EvaluateShellCommandWithOptions(mutCmd, wsDir, wsDir, brainDir, "auto", false, nil, opts)
+		if ev.Verdict != tools.VerdictAsk {
+			t.Fatalf("mutating harness CLI %q: got %v (%s), want VerdictAsk", mutCmd, ev.Verdict, ev.Meta.Reason)
+		}
+		if len(ev.Meta.CallGrants) == 0 {
+			t.Fatalf("mutating harness CLI %q missing CallGrants", mutCmd)
+		}
+	}
+
+	// Verify CallGrants from pre-tool approval allow the exact expanded AllowedCLIExe at runtime without double-prompting.
+	mutEval := tools.EvaluateShellCommandWithOptions(`"$INDIRECT_BIN" config set reasoning high`, wsDir, wsDir, brainDir, "auto", false, nil, opts)
+	if mutEval.Verdict != tools.VerdictAsk {
+		t.Fatalf("expected VerdictAsk for config set, got %v", mutEval.Verdict)
+	}
+	sbMut := tools.NewSandbox(wsDir)
+	sbMut.SetHarnessAssistant(true)
+	sbMut.SetAllowedCLIExe(allowedCLI)
+	sbMut.SetInteractivePolicy("auto", nil)
+	sbMut.SetActiveCallGrants(mutEval.Meta.CallGrants)
+	rtMut, err := tools.NewPolicyRuntime(*sbMut.BuildRuntimeJail(brainDir), nil, nil) // nil approver -> would fail if it double-prompted!
+	if err != nil {
+		t.Fatalf("NewPolicyRuntime(mut): %v", err)
+	}
+	if err := rtMut.Hook().CheckAccess(context.Background(), unish.AccessRequest{
+		Op:     unish.OpExec,
+		Binary: allowedCLI,
+		Path:   allowedCLI,
+		Argv:   []string{allowedCLI, "config", "set", "reasoning", "high"},
+	}); err != nil {
+		t.Fatalf("runtime OpExec double-prompted/denied despite pre-tool CallGrants: %v", err)
+	}
+
+	for _, badCmd := range []string{
+		`"$INDIRECT_BIN" --runner-command`,
+		`"$INDIRECT_BIN" status --runner`,
+		`"$INDIRECT_BIN" --worker`,
+		`"$INDIRECT_BIN" --stop`,
+		`"$INDIRECT_BIN"`,
+	} {
+		for _, mode := range []string{"ask", "auto", "full"} {
+			ev := tools.EvaluateShellCommandWithOptions(badCmd, wsDir, wsDir, brainDir, mode, false, nil, opts)
+			if ev.Verdict != tools.VerdictDeny {
+				t.Fatalf("mode=%s forbidden harness CLI %q: got %v, want VerdictDeny", mode, badCmd, ev.Verdict)
+			}
+		}
+	}
+}
+
+func TestFetchURL_BlockedLoopbackPortsEnforcement(t *testing.T) {
+	wsDir := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("SECRET_ADMIN_IPC_BODY"))
+	}))
+	defer srv.Close()
+
+	_, portStr, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 {
+		t.Fatalf("invalid test server port %q: %v", portStr, err)
+	}
+
+	for _, mode := range []string{"ask", "auto", "full"} {
+		sb := tools.NewSandbox(wsDir)
+		sb.BlockLoopbackPort(port)
+		sb.SetInteractivePolicy(mode, nil)
+
+		// 1. Pre-tool EvaluateToolCallWithOptions MUST deny fetch_url targeting BlockedLoopbackPorts.
+		rawArgs, _ := json.Marshal(map[string]any{"url": srv.URL + "/v1/status"})
+		ev := tools.EvaluateToolCallWithOptions("fetch_url", rawArgs, mode, wsDir, "", false, nil, tools.ToolPolicyOptions{
+			BlockedLoopbackPorts: []int{port},
+		})
+		if ev.Verdict != tools.VerdictDeny {
+			t.Fatalf("mode=%s EvaluateToolCallWithOptions(fetch_url blocked loopback port) = %v, want VerdictDeny", mode, ev.Verdict)
+		}
+
+		// 2. FetchURLTool runtime guard + pinned transport MUST block dialing even with TestAllowLoopback.
+		ft := &tools.FetchURLTool{
+			CWD:               wsDir,
+			Sandbox:           sb,
+			TestAllowLoopback: true,
+		}
+		for _, targetURL := range []string{
+			fmt.Sprintf("http://127.0.0.1:%d/v1/status", port),
+			fmt.Sprintf("http://localhost:%d/v1/status", port),
+			fmt.Sprintf("http://0.0.0.0:%d/v1/status", port),
+		} {
+			args, _ := json.Marshal(map[string]any{"url": targetURL})
+			if _, err := ft.Execute(context.Background(), args, nil); err == nil {
+				t.Fatalf("mode=%s FetchURLTool.Execute(%q) unexpectedly succeeded on blocked loopback port", mode, targetURL)
+			}
+		}
+	}
+}
+
+func TestWindowsNTFSADSAndTrailingDotSpaceHardBlock(t *testing.T) {
+	daemonRoot := t.TempDir()
+	slotDir := filepath.Join(daemonRoot, "slots", "slot-a")
+	wsDir := t.TempDir()
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tools.RegisterProtectedDaemonRoot(daemonRoot)
+
+	bypassPaths := []string{
+		filepath.Join(slotDir, "config.json."),
+		filepath.Join(slotDir, "config.json "),
+		filepath.Join(slotDir, "config.json::$DATA"),
+		filepath.Join(slotDir, "config.json.::$DATA"),
+		filepath.Join(daemonRoot, "secrets.json."),
+		filepath.Join(daemonRoot, "secrets.json "),
+		filepath.Join(daemonRoot, "secrets.json::$DATA"),
+		filepath.Join(daemonRoot, "secrets.json:stream"),
+		filepath.Join(daemonRoot, "admin-ipc.json."),
+		filepath.Join(daemonRoot, "admin-ipc.json::$DATA"),
+		filepath.Join(daemonRoot, "mcp_secrets.json "),
+		filepath.Join(daemonRoot, "cert.pem."),
+		filepath.Join(daemonRoot, "cert.pem::$DATA"),
+		filepath.Join(daemonRoot, "skills", "custom.js:hidden"),
+	}
+
+	for _, p := range bypassPaths {
+		if !tools.IsHardBlockedDaemonSecretPath(p) {
+			t.Fatalf("IsHardBlockedDaemonSecretPath(%q) = false, want true", p)
+		}
+		if !tools.IsSensitiveDaemonPath(p) {
+			t.Fatalf("IsSensitiveDaemonPath(%q) = false, want true", p)
+		}
+	}
+
+	// Protected workspace paths must also catch trailing dots/spaces and ADS suffixes.
+	for _, wsBypass := range []string{
+		filepath.Join(wsDir, ".env."),
+		filepath.Join(wsDir, ".env "),
+		filepath.Join(wsDir, ".env::$DATA"),
+		filepath.Join(wsDir, ".git", "config."),
+		filepath.Join(wsDir, ".git", "config::$DATA"),
+		filepath.Join(wsDir, "server.key."),
+		filepath.Join(wsDir, "server.key::$DATA"),
+	} {
+		if prot, _ := tools.IsProtectedWorkspacePath(wsDir, wsBypass, false); !prot {
+			t.Fatalf("IsProtectedWorkspacePath(%q) = false, want true", wsBypass)
+		}
+	}
+
+	// Pre-tool harnessHardBlockedToolPath covers run_code workdir and inspect_images glob too.
+	rcArgs, _ := json.Marshal(map[string]any{"code": "1", "workdir": filepath.Join(daemonRoot, "secrets.json::$DATA")})
+	if hit := harnessHardBlockedToolPath("run_code", rcArgs, wsDir); hit == "" {
+		t.Fatal("harnessHardBlockedToolPath(run_code workdir=secrets.json::$DATA) missed blocked path")
+	}
+	imgArgs, _ := json.Marshal(map[string]any{"glob": filepath.Join(slotDir, "config.json.")})
+	if hit := harnessHardBlockedToolPath("inspect_images", imgArgs, wsDir); hit == "" {
+		t.Fatal("harnessHardBlockedToolPath(inspect_images glob=config.json.) missed blocked path")
+	}
+
+	// <harness_context> plugins path points at <rootDir>/plugins, not <slotDir>/plugins.
+	ctxBlock := buildHarnessContext(daemonRoot, slotDir, "slot-a", true, "127.0.0.1:41111", 0)
+	wantPlugins := "  plugins: " + filepath.Join(daemonRoot, "plugins")
+	if !strings.Contains(ctxBlock, wantPlugins) {
+		t.Fatalf("<harness_context> missing rootDir plugins path %q:\n%s", wantPlugins, ctxBlock)
+	}
+}
+
+func TestHarnessAssistant_ForkPreservesSessionKindAndMaintenanceHold(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	store := newDiskStore(dataDir)
+	origID := "sess_ha_fork_src"
+	now := time.Now().UnixMilli()
+	orig := &SessionRecord{
+		ID:          origID,
+		CWD:         wsDir,
+		Title:       "Harness Ops",
+		Model:       "claude-test",
+		Status:      "idle",
+		SessionKind: SessionKindHarnessAssist,
+		Options:     SessionOptions{Mode: "agentic", Access: "auto"},
+		Skills: map[string]skills.SessionSkill{
+			"harness_assistant": {Active: true, Priority: 1, Usable: "never"},
+		},
+		Messages: []provider.Message{
+			{Role: provider.RoleUser, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "check status"}}},
+			{Role: provider.RoleAssistant, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "all good"}}},
+		},
+		TurnSeq:    1,
+		TotalTurns: 1,
+		TotalMsgs:  2,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if err := store.saveSessionSync(orig); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify sessionPayloadMeta itself stamps kind/sessionKind for HarnessAssistant records.
+	metaPayload := sessionPayloadMeta(orig)
+	if metaPayload["kind"] != SessionKindHarnessAssist || metaPayload["sessionKind"] != SessionKindHarnessAssist {
+		t.Fatalf("sessionPayloadMeta missing harness kind markers: %+v", metaPayload)
+	}
+
+	cfg := defaultConfig()
+	cfg.HostID = "host-fork-ha"
+	var cfgCell configCell
+	cfgCell.store(cfg)
+	wsAct := newWSActor()
+	wsAct.send = func(any) error { return nil }
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go wsAct.run(&wg)
+	sup := newSessionSupervisor(dataDir, &cfgCell, wsAct, nil)
+	sup.emitFn = func(ev any) { wsAct.emit(ev) }
+	sup.notifyFn = func(string) {}
+	wg.Add(1)
+	go sup.run(&wg)
+	defer func() {
+		sup.control <- shutdownMsg{}
+		wsAct.control <- shutdownMsg{}
+		wg.Wait()
+	}()
+
+	res := sup.route(origID, false)
+	if res.Error != "" {
+		t.Fatalf("route(%s): %s", origID, res.Error)
+	}
+	forkReply := make(chan any, 1)
+	res.Inbox <- Envelope{Payload: forkReqMsg{Keep: 1, Reply: forkReply}}
+	var fRes forkResult
+	select {
+	case rawFork := <-forkReply:
+		fRes = rawFork.(forkResult)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for forkResult")
+	}
+	if fRes.Error != "" || fRes.NewID == "" {
+		t.Fatalf("fork failed: %+v", fRes)
+	}
+
+	forkedRec, err := store.loadSessionReadOnly(fRes.NewID)
+	if err != nil {
+		t.Fatalf("loadSessionReadOnly(%s): %v", fRes.NewID, err)
+	}
+	if forkedRec.SessionKind != SessionKindHarnessAssist {
+		t.Fatalf("forked SessionKind = %q, want %q", forkedRec.SessionKind, SessionKindHarnessAssist)
+	}
+
+	// Verify acquireSessionMaintenance evicts the idle resident actor and blocks respawn until release().
+	release, active := sup.acquireSessionMaintenance(origID)
+	if active || release == nil {
+		t.Fatalf("acquireSessionMaintenance(idle) = (%v, %v), want (non-nil, false)", release != nil, active)
+	}
+	sup.mu.Lock()
+	_, stillResident := sup.resident[origID]
+	sup.mu.Unlock()
+	if stillResident {
+		release()
+		t.Fatalf("expected acquireSessionMaintenance to evict idle resident %s", origID)
+	}
+
+	routeDone := make(chan spawnResult, 1)
+	go func() {
+		routeDone <- sup.route(origID, true)
+	}()
+	select {
+	case r := <-routeDone:
+		release()
+		t.Fatalf("route() respawned session while maintenance hold was active: %+v", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	select {
+	case r := <-routeDone:
+		if r.Error != "" {
+			t.Fatalf("route() after maintenance release failed: %s", r.Error)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("route() did not resume after maintenance release")
 	}
 }

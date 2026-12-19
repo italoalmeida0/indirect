@@ -411,10 +411,21 @@ func mergeCheckStatus(cur, next string) string {
 	return cur
 }
 
+func isRunnerStateAlive(rSt *runner.State) bool {
+	if rSt == nil || rSt.PID <= 0 {
+		return false
+	}
+	return processutil.Matches(rSt.PID, rSt.ProcessIdentity) || (rSt.ProcessIdentity == "" && processutil.Alive(rSt.PID))
+}
+
 // runDoctorOnDisk executes comprehensive 6-subsystem diagnostics (daemon, config,
 // skills, plugins, mcps, sessions), sorts checks fail -> warning -> ok, and
 // optionally applies safe recommended repairs after creating a timestamped backup.
 func runDoctorOnDisk(rootDir, dataDir, slot string, online bool, liveSkillErrs map[string]string, activeSessionIDs map[string]bool, fix, dryRun bool) doctorReport {
+	return runDoctorOnDiskWithSessionLock(rootDir, dataDir, slot, online, liveSkillErrs, activeSessionIDs, fix, dryRun, nil)
+}
+
+func runDoctorOnDiskWithSessionLock(rootDir, dataDir, slot string, online bool, liveSkillErrs map[string]string, activeSessionIDs map[string]bool, fix, dryRun bool, sessionLock func(id string) (func(), bool)) doctorReport {
 	mode := "offline"
 	if online {
 		mode = "online"
@@ -515,7 +526,7 @@ func runDoctorOnDisk(rootDir, dataDir, slot string, online bool, liveSkillErrs m
 
 		ipcPath := filepath.Join(rootDir, adminIPCFileName)
 		if desc, _, err := readAdminIPCDescriptor(rootDir); err == nil && desc != nil {
-			if !processutil.Alive(desc.PID) && !online {
+			if !isAdminIPCDescriptorAlive(desc) && !online {
 				hasRecommendedFixes = true
 				chk.Status = mergeCheckStatus(chk.Status, "warning")
 				chk.Issues = append(chk.Issues, doctorIssue{
@@ -527,10 +538,9 @@ func runDoctorOnDisk(rootDir, dataDir, slot string, online bool, liveSkillErrs m
 					Fields:      map[string]string{"pid": strconv.Itoa(desc.PID)},
 				})
 				if canMutate {
-					if berr := backupFile(ipcPath, adminIPCFileName); berr == nil {
-						if rerr := os.Remove(ipcPath); rerr == nil {
-							report.AppliedFixes = append(report.AppliedFixes, fmt.Sprintf("removed stale %s (dead pid %d)", adminIPCFileName, desc.PID))
-						}
+					// Security invariant: NEVER copy admin-ipc.json (which holds a bearer token) into backups/.
+					if rerr := os.Remove(ipcPath); rerr == nil {
+						report.AppliedFixes = append(report.AppliedFixes, fmt.Sprintf("removed stale %s (dead pid %d)", adminIPCFileName, desc.PID))
 					}
 				}
 			}
@@ -545,10 +555,32 @@ func runDoctorOnDisk(rootDir, dataDir, slot string, online bool, liveSkillErrs m
 				Recommended: true,
 			})
 			if canMutate {
-				if berr := backupFile(ipcPath, adminIPCFileName); berr == nil {
-					if rerr := os.Remove(ipcPath); rerr == nil {
-						report.AppliedFixes = append(report.AppliedFixes, "removed corrupt "+adminIPCFileName)
-					}
+				// Security invariant: NEVER copy admin-ipc.json into backups/.
+				if rerr := os.Remove(ipcPath); rerr == nil {
+					report.AppliedFixes = append(report.AppliedFixes, "removed corrupt "+adminIPCFileName)
+				}
+			}
+		}
+
+		lockPath := filepath.Join(rootDir, adminIPCOfflineLockName)
+		if staleLock, holderPID, reason := isOfflineLockStale(lockPath); staleLock {
+			hasRecommendedFixes = true
+			chk.Status = mergeCheckStatus(chk.Status, "warning")
+			fields := map[string]string{"path": lockPath}
+			if holderPID > 0 {
+				fields["pid"] = strconv.Itoa(holderPID)
+			}
+			chk.Issues = append(chk.Issues, doctorIssue{
+				Severity:    "warning",
+				Code:        "stale_offline_lock",
+				Cause:       reason,
+				Remedy:      "Reap stale cli-offline.lock (automatic with --fix).",
+				Recommended: true,
+				Fields:      fields,
+			})
+			if canMutate {
+				if rerr := reapStaleOfflineLock(lockPath); rerr == nil {
+					report.AppliedFixes = append(report.AppliedFixes, "removed stale "+adminIPCOfflineLockName)
 				}
 			}
 		}
@@ -931,7 +963,9 @@ func runDoctorOnDisk(rootDir, dataDir, slot string, online bool, liveSkillErrs m
 					PID      int    `json:"pid"`
 					Identity string `json:"identity"`
 				}
-				dead := json.Unmarshal(raw, &rec) != nil || rec.PID <= 0 || !processutil.Matches(rec.PID, rec.Identity)
+				uerr := json.Unmarshal(raw, &rec)
+				alive := uerr == nil && rec.PID > 0 && (processutil.Matches(rec.PID, rec.Identity) || (rec.Identity == "" && processutil.Alive(rec.PID)))
+				dead := !alive
 				if dead {
 					hasRecommendedFixes = true
 					chk.Status = mergeCheckStatus(chk.Status, "warning")
@@ -1015,18 +1049,12 @@ func runDoctorOnDisk(rootDir, dataDir, slot string, online bool, liveSkillErrs m
 					})
 				} else {
 					chk.Status = mergeCheckStatus(chk.Status, "fail")
-					rec := !active
-					if rec {
-						hasRecommendedFixes = true
-						hasSafeRepair = true
-						repairReq.DropCorruptTail = true
-					}
 					chk.Issues = append(chk.Issues, doctorIssue{
 						Severity:    "error",
 						Code:        "session_wal_corrupt",
-						Cause:       fmt.Sprintf("session %s WAL has %d corrupt line(s)", sid, rep.WALCorruptLines),
-						Remedy:      fmt.Sprintf("Repair session WAL with 'indirect-code sessions repair %s'.", sid),
-						Recommended: rec,
+						Cause:       fmt.Sprintf("session %s WAL has %d corrupt line(s) including interior corruption (not auto-fixable)", sid, rep.WALCorruptLines),
+						Remedy:      fmt.Sprintf("Back up with 'indirect-code sessions backup %s' and inspect %s.wal.jsonl manually.", sid, sid),
+						Recommended: false,
 						Fields:      map[string]string{"sessionId": sid},
 					})
 				}
@@ -1066,13 +1094,32 @@ func runDoctorOnDisk(rootDir, dataDir, slot string, online bool, liveSkillErrs m
 			}
 
 			if canMutate && hasSafeRepair && !active {
-				if _, berr := ensureBackupDir(); berr == nil {
-					rres := repairSessionOnDisk(rootDir, dataDir, sid, false, repairReq)
-					if rres.OK && rres.Changed {
-						for _, act := range rres.Actions {
-							report.AppliedFixes = append(report.AppliedFixes, fmt.Sprintf("session %s: %s", sid, act))
+				applySessionRepair := func() {
+					if _, berr := ensureBackupDir(); berr == nil {
+						rres := repairSessionOnDisk(rootDir, dataDir, sid, false, repairReq)
+						if rres.OK && rres.Changed {
+							for _, act := range rres.Actions {
+								report.AppliedFixes = append(report.AppliedFixes, fmt.Sprintf("session %s: %s", sid, act))
+							}
 						}
 					}
+				}
+				if sessionLock != nil {
+					release, nowActive := sessionLock(sid)
+					if nowActive {
+						if release != nil {
+							release()
+						}
+					} else {
+						func() {
+							if release != nil {
+								defer release()
+							}
+							applySessionRepair()
+						}()
+					}
+				} else {
+					applySessionRepair()
 				}
 			}
 		}
@@ -1103,8 +1150,7 @@ func runDoctorOnDisk(rootDir, dataDir, slot string, online bool, liveSkillErrs m
 			}
 		}
 		for _, rSt := range states {
-			alive := processutil.Matches(rSt.PID, rSt.ProcessIdentity)
-			if alive {
+			if isRunnerStateAlive(rSt) {
 				continue
 			}
 			isOrphanDead := !rSt.Terminal() || (rSt.SessionID != "" && !knownSessions[rSt.SessionID] && !truncated)
@@ -1458,7 +1504,11 @@ func (c *cliContext) runDoctor(args []string) int {
 			}
 		}
 		if len(rep.AppliedFixes) > 0 {
-			c.printf("Applied fixes (backup: %s):\n", rep.BackupDir)
+			if rep.BackupDir != "" {
+				c.printf("Applied fixes (backup: %s):\n", rep.BackupDir)
+			} else {
+				c.println("Applied fixes:")
+			}
 			for _, f := range rep.AppliedFixes {
 				c.printf("  - %s\n", f)
 			}
@@ -1487,8 +1537,22 @@ func (c *cliContext) runDoctor(args []string) int {
 	}
 
 	if fix && !dryRun {
+		lockPath := filepath.Join(c.paths.RootDir, adminIPCOfflineLockName)
+		hadStaleLock, _, _ := isOfflineLockStale(lockPath)
 		return c.withOfflineWriteLock(func() int {
 			rep := runDoctorOnDisk(c.paths.RootDir, c.paths.DataDir, c.paths.Slot, false, nil, nil, true, false)
+			if hadStaleLock {
+				already := false
+				for _, f := range rep.AppliedFixes {
+					if strings.Contains(f, adminIPCOfflineLockName) {
+						already = true
+						break
+					}
+				}
+				if !already {
+					rep.AppliedFixes = append([]string{"removed stale " + adminIPCOfflineLockName}, rep.AppliedFixes...)
+				}
+			}
 			return renderReport(rep)
 		})
 	}

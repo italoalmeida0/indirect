@@ -272,12 +272,22 @@ func readAdminIPCDescriptor(rootDir string) (*adminIPCDescriptor, string, error)
 	return &desc, path, nil
 }
 
+// isAdminIPCDescriptorAlive verifies that desc refers to a currently running
+// process matching its recorded ProcessIdentity (falling back to PID liveness
+// only for legacy descriptors without ProcessIdentity).
+func isAdminIPCDescriptorAlive(desc *adminIPCDescriptor) bool {
+	if desc == nil || desc.PID <= 0 {
+		return false
+	}
+	return processutil.Matches(desc.PID, desc.ProcessIdentity) || (desc.ProcessIdentity == "" && processutil.Alive(desc.PID))
+}
+
 // discoverAdminIPC resolves an online Admin IPC client:
 //  1. Environment variables INDIRECT_ADMIN_IPC_ADDR + INDIRECT_ADMIN_IPC_TOKEN
 //     (used by harness_assistant sessions where admin-ipc.json is sandbox-blocked),
 //     unless an explicit --data-dir targets a different installation.
-//  2. <root>/admin-ipc.json, strictly verifying descriptor PID liveness BEFORE
-//     ever constructing a client or sending the bearer token.
+//  2. <root>/admin-ipc.json, strictly verifying descriptor PID + ProcessIdentity
+//     BEFORE ever constructing a client or sending the bearer token.
 func discoverAdminIPC(paths cliResolvedPaths, explicitDataDir bool) (*adminIPCClient, *adminIPCDescriptor, error) {
 	envAddr := strings.TrimSpace(os.Getenv(envAdminIPCAddr))
 	envTok := strings.TrimSpace(os.Getenv(envAdminIPCToken))
@@ -315,9 +325,9 @@ func discoverAdminIPC(paths cliResolvedPaths, explicitDataDir bool) (*adminIPCCl
 	if desc.Version != adminIPCVersion || desc.PID <= 0 || strings.TrimSpace(desc.Addr) == "" || strings.TrimSpace(desc.Token) == "" {
 		return nil, desc, &ipcCallError{Kind: "never_connected", Err: fmt.Errorf("invalid admin-ipc.json descriptor")}
 	}
-	// Security invariant: verify PID liveness BEFORE dialing with the bearer token.
-	if !processutil.Alive(desc.PID) {
-		return nil, desc, &ipcCallError{Kind: "never_connected", Err: fmt.Errorf("daemon pid %d in admin-ipc.json is not alive", desc.PID)}
+	// Security invariant: verify PID + ProcessIdentity BEFORE dialing with the bearer token.
+	if !isAdminIPCDescriptorAlive(desc) {
+		return nil, desc, &ipcCallError{Kind: "never_connected", Err: fmt.Errorf("daemon pid %d in admin-ipc.json is not alive or identity mismatched", desc.PID)}
 	}
 	cl, err := newAdminIPCClient(desc.Addr, desc.Token, desc, false)
 	if err != nil {
@@ -407,8 +417,20 @@ func (cl *adminIPCClient) doJSON(ctx context.Context, method, path string, reqBo
 
 	if resp.StatusCode >= 400 {
 		var apiErr adminIPCError
-		if json.Unmarshal(rawResp, &apiErr) == nil && apiErr.Error != "" {
+		if json.Unmarshal(rawResp, &apiErr) == nil && (apiErr.Error != "" || apiErr.Code != "" || len(apiErr.Findings) > 0) {
 			apiErr.OK = false
+			if strings.TrimSpace(apiErr.Error) == "" {
+				apiErr.Error = http.StatusText(resp.StatusCode)
+			}
+			if strings.TrimSpace(apiErr.Code) == "" {
+				if resp.StatusCode == http.StatusConflict {
+					apiErr.Code = "conflict"
+				} else if resp.StatusCode == http.StatusNotFound {
+					apiErr.Code = "not_found"
+				} else {
+					apiErr.Code = "ipc_error"
+				}
+			}
 			if apiErr.ExitCode == 0 {
 				apiErr.ExitCode = defaultExitCodeForHTTPStatus(resp.StatusCode, apiErr.Code)
 			}
@@ -463,9 +485,48 @@ func defaultExitCodeForHTTPStatus(status int, code string) int {
 }
 
 type offlineLockPayload struct {
-	PID       int    `json:"pid"`
-	Nonce     string `json:"nonce"`
-	CreatedAt int64  `json:"createdAt"`
+	PID             int    `json:"pid"`
+	ProcessIdentity string `json:"processIdentity,omitempty"`
+	Nonce           string `json:"nonce"`
+	CreatedAt       int64  `json:"createdAt"`
+}
+
+// isOfflineLockStale inspects <rootDir>/cli-offline.lock and reports whether it
+// belongs to a dead/mismatched process or is a corrupt lock older than the grace age.
+func isOfflineLockStale(lockPath string) (stale bool, holderPID int, reason string) {
+	raw, rerr := os.ReadFile(lockPath)
+	if rerr != nil {
+		return false, 0, ""
+	}
+	var cur offlineLockPayload
+	if json.Unmarshal(raw, &cur) == nil && cur.PID > 0 {
+		holderPID = cur.PID
+		alive := processutil.Matches(cur.PID, cur.ProcessIdentity) || (cur.ProcessIdentity == "" && processutil.Alive(cur.PID))
+		if !alive {
+			return true, holderPID, fmt.Sprintf("stale %s references dead pid %d", adminIPCOfflineLockName, cur.PID)
+		}
+		return false, holderPID, ""
+	}
+	if fi, serr := os.Stat(lockPath); serr == nil && time.Since(fi.ModTime()) > cliStaleLockCorruptAge {
+		return true, 0, fmt.Sprintf("corrupt %s older than %s", adminIPCOfflineLockName, cliStaleLockCorruptAge)
+	}
+	return false, 0, ""
+}
+
+// reapStaleOfflineLock atomically renames lockPath aside to a unique stale name
+// before deleting it, avoiding TOCTOU unlinking of a concurrent CLI's fresh lock.
+func reapStaleOfflineLock(lockPath string) error {
+	stalePath := lockPath + ".stale." + randomID8() + randomID8()
+	if err := os.Rename(lockPath, stalePath); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := os.Remove(stalePath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // acquireOfflineLock acquires an exclusive cross-platform lock file at
@@ -483,10 +544,12 @@ func acquireOfflineLock(rootDir string, timeout time.Duration) (func(), error) {
 	}
 	lockPath := filepath.Join(rootDir, adminIPCOfflineLockName)
 	nonce := randomID8() + randomID8()
+	procID, _ := processutil.Identity(os.Getpid())
 	payload, _ := json.Marshal(offlineLockPayload{
-		PID:       os.Getpid(),
-		Nonce:     nonce,
-		CreatedAt: time.Now().UnixMilli(),
+		PID:             os.Getpid(),
+		ProcessIdentity: procID,
+		Nonce:           nonce,
+		CreatedAt:       time.Now().UnixMilli(),
 	})
 
 	deadline := time.Now().Add(timeout)
@@ -517,24 +580,12 @@ func acquireOfflineLock(rootDir string, timeout time.Duration) (func(), error) {
 		}
 
 		// Inspect existing lock for stale owner.
-		stale := false
-		holderPID := 0
-		if raw, rerr := os.ReadFile(lockPath); rerr == nil {
-			var cur offlineLockPayload
-			if json.Unmarshal(raw, &cur) == nil && cur.PID > 0 {
-				holderPID = cur.PID
-				if !processutil.Alive(cur.PID) {
-					stale = true
-				}
-			} else if fi, serr := os.Stat(lockPath); serr == nil && time.Since(fi.ModTime()) > cliStaleLockCorruptAge {
-				stale = true
-			}
-		} else if os.IsNotExist(rerr) {
+		if _, serr := os.Stat(lockPath); os.IsNotExist(serr) {
 			continue
 		}
-
+		stale, holderPID, _ := isOfflineLockStale(lockPath)
 		if stale {
-			_ = os.Remove(lockPath)
+			_ = reapStaleOfflineLock(lockPath)
 			continue
 		}
 		if time.Now().After(deadline) {
@@ -545,6 +596,43 @@ func acquireOfflineLock(rootDir string, timeout time.Duration) (func(), error) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func (c *cliContext) failWithFindings(exitCode int, code, msg, nextStep string, findings []any) int {
+	if len(findings) == 0 {
+		return c.fail(exitCode, code, msg, nextStep)
+	}
+	if exitCode == 0 {
+		exitCode = 1
+	}
+	cleanMsg := redactSecretLine(msg)
+	if c.jsonMode {
+		env := adminIPCError{
+			OK:       false,
+			Code:     code,
+			Error:    cleanMsg,
+			NextStep: nextStep,
+			ExitCode: exitCode,
+			Findings: findings,
+		}
+		_ = c.writeJSON(env)
+		if c.brokenPipe {
+			return 0
+		}
+		return exitCode
+	}
+	_, _ = fmt.Fprintf(c.stderr, "Error (%s): %s\n", code, cleanMsg)
+	for _, f := range findings {
+		if fm, ok := f.(map[string]any); ok {
+			_, _ = fmt.Fprintf(c.stderr, "  - [%v] %v (%v): %v\n", fm["severity"], fm["code"], fm["file"], fm["message"])
+		} else {
+			_, _ = fmt.Fprintf(c.stderr, "  - %v\n", f)
+		}
+	}
+	if nextStep != "" {
+		_, _ = fmt.Fprintf(c.stderr, "Next: %s\n", nextStep)
+	}
+	return exitCode
 }
 
 // handleIPCErrorOrFallback inspects an IPC call error for a CLI command:
@@ -576,13 +664,35 @@ func (c *cliContext) handleIPCErrorOrFallback(err error, allowOffline bool) (fal
 		)
 	}
 	if ie.APIError != nil {
+		errCode := strings.TrimSpace(ie.APIError.Code)
+		if errCode == "" {
+			if ie.StatusCode == http.StatusConflict {
+				errCode = "conflict"
+			} else if ie.StatusCode == http.StatusNotFound {
+				errCode = "not_found"
+			} else {
+				errCode = "ipc_error"
+			}
+		}
 		code := ie.APIError.ExitCode
 		if code == 0 {
-			code = defaultExitCodeForHTTPStatus(ie.StatusCode, ie.APIError.Code)
+			code = defaultExitCodeForHTTPStatus(ie.StatusCode, errCode)
 		}
-		return false, c.fail(code, ie.APIError.Code, ie.APIError.Error, ie.APIError.NextStep)
+		return false, c.failWithFindings(code, errCode, ie.APIError.Error, ie.APIError.NextStep, ie.APIError.Findings)
 	}
 	return false, c.fail(1, "ipc_error", ie.Error(), "")
+}
+
+func probeTCPAlive(addr string, timeout time.Duration) bool {
+	if strings.TrimSpace(addr) == "" {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // withOfflineWriteLock wraps offline mutations with <root>/cli-offline.lock and
@@ -595,8 +705,22 @@ func (c *cliContext) withOfflineWriteLock(fn func() int) int {
 	defer unlock()
 
 	// Re-check for a newly started live daemon so offline writes never race it.
-	if cl, _, derr := discoverAdminIPC(c.paths, c.explicitDataDir); derr == nil && cl != nil {
-		return c.fail(2, "daemon_online", "a live daemon became active while acquiring the offline lock", "Re-run the command so it executes safely through the live daemon IPC.")
+	if cl, desc, derr := discoverAdminIPC(c.paths, c.explicitDataDir); derr == nil && cl != nil {
+		daemonAlive := false
+		if cl.fromEnv {
+			// Env IPC vars can outlive a shut-down daemon; probe TCP and check
+			// admin-ipc.json liveness before refusing offline fallback.
+			if probeTCPAlive(cl.addr, 500*time.Millisecond) {
+				daemonAlive = true
+			} else if diskDesc, _, rerr := readAdminIPCDescriptor(c.paths.RootDir); rerr == nil && isAdminIPCDescriptorAlive(diskDesc) {
+				daemonAlive = true
+			}
+		} else if desc != nil && isAdminIPCDescriptorAlive(desc) {
+			daemonAlive = true
+		}
+		if daemonAlive {
+			return c.fail(2, "daemon_online", "a live daemon became active while acquiring the offline lock", "Re-run the command so it executes safely through the live daemon IPC.")
+		}
 	}
 	return fn()
 }

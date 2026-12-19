@@ -28,16 +28,17 @@ const (
 // adminIPCDescriptor is written atomically (0600) to <root>/admin-ipc.json by
 // the live worker daemon and removed on clean exit only if still owned by this PID.
 type adminIPCDescriptor struct {
-	Version       int    `json:"version"`
-	PID           int    `json:"pid"`
-	OwnerID       string `json:"ownerId"`
-	Slot          string `json:"slot"`
-	DataDir       string `json:"dataDir"`
-	RootDir       string `json:"rootDir"`
-	DaemonVersion string `json:"daemonVersion"`
-	Addr          string `json:"addr"`
-	Token         string `json:"token"`
-	StartedAt     int64  `json:"startedAt"`
+	Version         int    `json:"version"`
+	PID             int    `json:"pid"`
+	ProcessIdentity string `json:"processIdentity,omitempty"`
+	OwnerID         string `json:"ownerId"`
+	Slot            string `json:"slot"`
+	DataDir         string `json:"dataDir"`
+	RootDir         string `json:"rootDir"`
+	DaemonVersion   string `json:"daemonVersion"`
+	Addr            string `json:"addr"`
+	Token           string `json:"token"`
+	StartedAt       int64  `json:"startedAt"`
 }
 
 // adminIPCError is the canonical error envelope returned by admin IPC routes
@@ -48,6 +49,7 @@ type adminIPCError struct {
 	Error    string `json:"error"`
 	NextStep string `json:"nextStep,omitempty"`
 	ExitCode int    `json:"exitCode,omitempty"`
+	Findings []any  `json:"findings,omitempty"`
 }
 
 // doctorIssue describes a single concrete finding inside a doctorCheck.
@@ -125,14 +127,15 @@ type sessionRepairRequest struct {
 
 // sessionRepairResult summarizes what a repair changed (or would change under DryRun).
 type sessionRepairResult struct {
-	OK           bool     `json:"ok"`
-	SessionID    string   `json:"sessionId"`
-	DryRun       bool     `json:"dryRun"`
-	Changed      bool     `json:"changed"`
-	BackupDir    string   `json:"backupDir,omitempty"`
-	Actions      []string `json:"actions,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	NextStep     string   `json:"nextStep,omitempty"`
+	OK        bool     `json:"ok"`
+	Code      string   `json:"code,omitempty"`
+	SessionID string   `json:"sessionId"`
+	DryRun    bool     `json:"dryRun"`
+	Changed   bool     `json:"changed"`
+	BackupDir string   `json:"backupDir,omitempty"`
+	Actions   []string `json:"actions,omitempty"`
+	Error     string   `json:"error,omitempty"`
+	NextStep  string   `json:"nextStep,omitempty"`
 }
 
 // Shared cross-file function signatures implemented in cli_doctor.go / cli_sessions.go

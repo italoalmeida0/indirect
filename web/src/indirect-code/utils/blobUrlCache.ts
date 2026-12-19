@@ -355,6 +355,11 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
         affectedKeys.add(key);
       }
     }
+    for (const key of [...keySignals.keys()]) {
+      if (key.startsWith(sessionImgPrefix)) {
+        affectedKeys.add(key);
+      }
+    }
     let removed = 0;
     if (entries.size > 0) {
       for (const [key, entry] of [...entries.entries()]) {

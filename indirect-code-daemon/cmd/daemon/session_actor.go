@@ -676,7 +676,7 @@ func (a *sessionActor) handleData(env Envelope) {
 	case configureMsg:
 		if killed, msg := a.isKilledChild(); killed {
 			a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
-			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
 			break
 		}
 		a.touch()
@@ -734,7 +734,7 @@ func (a *sessionActor) handleData(env Envelope) {
 	case jailMsg:
 		if killed, msg := a.isKilledChild(); killed {
 			a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
-			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
 			break
 		}
 		a.touch()
@@ -1827,7 +1827,7 @@ func (a *sessionActor) doCancel(reason string) {
 	}
 	if a.state == stateIdle || a.state == statePersist {
 		if a.state == stateIdle && (reason == "subagent_killed" || reason == "swarm_killed") && a.rec != nil {
-			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
 		}
 		return
 	}
@@ -2131,7 +2131,7 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 		if notifiedConfig && a.onEvent != nil {
 			a.onEvent("config")
 		}
-		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
 		if decision == "session" && grantedRule != nil && isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent && a.rec.ParentSessionID != "" {
 			a.subagents.OnChildSessionGrant(a.id, a.rec.ParentSessionID, *grantedRule)
 		}
@@ -3131,6 +3131,7 @@ func (a *sessionActor) newForkSkeleton(newID, title string, now int64) *SessionR
 	rec := &SessionRecord{
 		ID: newID, CWD: resolvePath(a.rec.CWD),
 		Title: title, TitleSource: "manual", Model: a.rec.Model,
+		SessionKind: a.rec.SessionKind,
 		Options: normalizedOptionsWithJail(a.rec.Options, jailed), Status: "idle", Jailed: jailed,
 		CreatedAt: now, UpdatedAt: now,
 		LastDate: a.rec.LastDate, LastMode: a.rec.LastMode,
@@ -3896,6 +3897,10 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				if scratchDir := a.swarmScratchDirWithEff(&eff); scratchDir != "" {
 					extraScratch = []string{scratchDir}
 				}
+				policyOpts := tools.ToolPolicyOptions{
+					ExtraReadOnlyRoots: extraRO,
+					ExtraScratchRoots:  extraScratch,
+				}
 				if isHarnessAssistantRecord(a.rec) {
 					if blocked := harnessHardBlockedToolPath(m.tool, m.args, a.rec.CWD); blocked != "" {
 						m.reply <- approvalOutcome{
@@ -3905,13 +3910,32 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 						}
 						return
 					}
+					policyOpts.HarnessAssistant = true
+					if exe, eerr := os.Executable(); eerr == nil && strings.TrimSpace(exe) != "" {
+						policyOpts.AllowedCLIExe = exe
+					}
 					if a.store != nil {
 						hw, hro := harnessExtraPaths(a.store.rootDir(), a.store.dataDir)
-						extraScratch = append(extraScratch, hw...)
-						extraRO = append(extraRO, hro...)
+						policyOpts.ExtraScratchRoots = append(policyOpts.ExtraScratchRoots, hw...)
+						policyOpts.ExtraReadOnlyRoots = append(policyOpts.ExtraReadOnlyRoots, hro...)
+					}
+				} else {
+					rootDir := ""
+					if a.store != nil {
+						rootDir = a.store.rootDir()
+					}
+					if ipc := currentAdminIPCInfo(rootDir); ipc.Running && ipc.Port > 0 {
+						policyOpts.BlockedLoopbackPorts = append(policyOpts.BlockedLoopbackPorts, ipc.Port)
+					}
+					if a.bg != nil {
+						for p := range a.bg.ActiveControlPorts() {
+							if p > 0 {
+								policyOpts.BlockedLoopbackPorts = append(policyOpts.BlockedLoopbackPorts, p)
+							}
+						}
 					}
 				}
-				eval := tools.EvaluateToolCallWithRoots(m.tool, m.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, extraRO, extraScratch)
+				eval := tools.EvaluateToolCallWithOptions(m.tool, m.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, policyOpts)
 				switch eval.Verdict {
 				case tools.VerdictDeny:
 					reason := eval.Meta.Reason
@@ -4975,7 +4999,7 @@ func (a *sessionActor) onSwarmModelSwitch(m swarmModelSwitchMsg) {
 			return
 		}
 		a.pingChange()
-		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": sessionPayloadPaged(a.rec, 0)})
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
 	}
 	if m.ResumeTurn {
 		if a.state != stateIdle {

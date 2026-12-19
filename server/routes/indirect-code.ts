@@ -3,7 +3,7 @@ import { requireAuth } from "../auth";
 import { insertPreparedKey, markKeyRevoked, prepareKey } from "../keys";
 import { b64uDecode, b64uEncode, decryptSecret, encryptSecret, randomToken, sha256Hex, timingSafeEq, totpVerify, verifyPassword } from "../crypto";
 import { bruteforceClear, bruteforceFail, bruteforceLocked, consumeTotpCode, dropKeyLimiter } from "../ratelimit";
-import { ApiError, err, hasControlCharacters, json, rateLimitError, readJsonBody, v } from "../http";
+import { ApiError, baseHeaders, err, hasControlCharacters, json, rateLimitError, readJsonBody, v } from "../http";
 import { GATEWAY_SECRET, GOOGLE_CLIENT_ID, LIMITS, PUBLIC_URL } from "../config";
 import { verifyGoogleIdToken } from "../google";
 import { consumeDurableTotp, recoveryCodeHash } from "../auth-policy";
@@ -33,6 +33,7 @@ interface FileStreamTicketPayload {
   v: 1;
   u: string;
   j: string;
+  fam?: string;
   h: string;
   f: string;
   s?: string;
@@ -65,6 +66,7 @@ function verifyFileStreamTicket(raw: string): FileStreamTicketPayload | null {
       !parsed.u ||
       typeof parsed.j !== "string" ||
       !parsed.j ||
+      (parsed.fam !== undefined && typeof parsed.fam !== "string") ||
       typeof parsed.h !== "string" ||
       !parsed.h ||
       typeof parsed.f !== "string" ||
@@ -98,8 +100,13 @@ function parseByteRangeHeader(raw: string | null): ParsedByteRange {
     return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
   }
   const spec = trimmed.slice(6).trim();
-  if (!spec || spec.includes(",")) {
+  if (!spec) {
     return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  }
+  if (spec.includes(",")) {
+    // RFC 9110: multi-range requests fall back to serving the full representation (200)
+    // instead of rejecting with 416.
+    return { hasRange: false, start: 0, end: -1, suffix: 0 };
   }
   const dash = spec.indexOf("-");
   if (dash < 0) {
@@ -142,15 +149,39 @@ const SAFE_INLINE_MEDIA_TYPES = new Set([
   "image/gif",
   "image/bmp",
   "image/avif",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/ogg",
+  "video/x-matroska",
+  "audio/mpeg",
+  "audio/wav",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/flac",
+  "audio/aac",
+  "audio/opus",
 ]);
 
 function safeStreamContentType(rawMime: string, isDownload: boolean): string {
   if (isDownload) return "application/octet-stream";
   const base = (rawMime || "").split(";")[0]!.trim().toLowerCase();
-  if (base.startsWith("video/") || base.startsWith("audio/") || SAFE_INLINE_MEDIA_TYPES.has(base)) {
+  if (SAFE_INLINE_MEDIA_TYPES.has(base)) {
     return base;
   }
   return "application/octet-stream";
+}
+
+function sanitizeStreamHeaderValue(raw: string, maxLen = 128): string {
+  const input = raw || "";
+  let out = "";
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 32 && code !== 127) {
+      out += input[i];
+    }
+  }
+  return out.trim().slice(0, maxLen);
 }
 
 function safeDownloadFilename(name: string): string {
@@ -1073,6 +1104,7 @@ export async function handleIndirectCodeRestRoute(
       v: 1,
       u: user.id,
       j: session.jti,
+      fam: session.family || session.jti,
       h: host.id,
       f: filePath,
       ...(sessionId ? { s: sessionId } : {}),
@@ -1099,39 +1131,64 @@ export async function handleIndirectCodeRestRoute(
   // <video> and <audio> start immediately and seek without buffering the whole file.
   const fileStreamMatch = /^\/api\/indirect-code\/hosts\/([^/]+)\/file-stream$/.exec(path);
   if (fileStreamMatch && (req.method === "GET" || req.method === "HEAD")) {
+    const headOnly = req.method === "HEAD";
+    const streamBaseHeaders = (): Headers => {
+      const h = baseHeaders(req);
+      h.set("Referrer-Policy", "no-referrer");
+      h.set("Cache-Control", "private, no-store");
+      return h;
+    };
+    const streamErr = (
+      status: number,
+      message: string,
+      extraHeaders?: Record<string, string>,
+    ): Response => {
+      const h = streamBaseHeaders();
+      if (extraHeaders) {
+        for (const [k, val] of Object.entries(extraHeaders)) {
+          h.set(k, val);
+        }
+      }
+      if (status === 429 && !h.has("Retry-After")) {
+        h.set("Retry-After", "2");
+      }
+      if (headOnly) {
+        h.set("X-Stream-Error", encodeURIComponent((message || "Could not stream file").slice(0, 240)));
+        return new Response(null, { status, headers: h });
+      }
+      if (status === 416) {
+        return new Response(null, { status: 416, headers: h });
+      }
+      h.set("Content-Type", "application/json; charset=utf-8");
+      return new Response(JSON.stringify({ success: false, error: message }), { status, headers: h });
+    };
+
     const hostId = decodeHostIdParam(fileStreamMatch[1]!);
-    if (!hostId) return err(400, "invalid host id", req);
+    if (!hostId) return streamErr(400, "invalid host id");
 
     const rawTicket = url.searchParams.get("t") || "";
     const ticket = verifyFileStreamTicket(rawTicket);
     if (!ticket || ticket.h !== hostId) {
-      return err(401, "Invalid or expired file stream ticket", req);
+      return streamErr(401, "Invalid or expired file stream ticket");
     }
-    if (!isSessionUsableForStream(ticket.u, ticket.j)) {
-      return err(401, "Session expired or revoked", req);
+    if (!isSessionUsableForStream(ticket.u, ticket.j, ticket.fam)) {
+      return streamErr(401, "Session expired or revoked");
     }
     const host = db
       .prepare<RemoteHostRow, [string, string]>(
         "SELECT id, user_id FROM remote_hosts WHERE id = ? AND user_id = ?",
       )
       .get(hostId, ticket.u);
-    if (!host) return err(404, "host not found", req);
+    if (!host) return streamErr(404, "host not found");
 
     const isDownload = url.searchParams.get("download") === "1";
     const parsedRange = isDownload
       ? { hasRange: false, start: 0, end: -1, suffix: 0 }
       : parseByteRangeHeader(req.headers.get("range"));
     if (parsedRange.invalid) {
-      return new Response(null, {
-        status: 416,
-        headers: {
-          "Accept-Ranges": "bytes",
-          "Cache-Control": "private, no-store",
-        },
-      });
+      return streamErr(416, "Invalid byte range", { "Accept-Ranges": "bytes" });
     }
 
-    const headOnly = req.method === "HEAD";
     const { head, stream } = await openDaemonFileRangeStream({
       hostId: host.id,
       userId: ticket.u,
@@ -1147,39 +1204,28 @@ export async function handleIndirectCodeRestRoute(
     });
 
     if (head.status === 416) {
-      return new Response(null, {
-        status: 416,
-        headers: {
-          "Accept-Ranges": "bytes",
-          "Content-Range": `bytes */${head.totalBytes}`,
-          "Cache-Control": "private, no-store",
-        },
+      return streamErr(416, head.error || "Range not satisfiable", {
+        "Accept-Ranges": "bytes",
+        "Content-Range": `bytes */${head.totalBytes}`,
       });
     }
     if (head.error || head.status >= 400) {
       const status = head.status >= 400 && head.status < 600 ? head.status : 502;
-      if (headOnly) {
-        return new Response(null, {
-          status,
-          headers: {
-            "Cache-Control": "private, no-store",
-            "X-Stream-Error": encodeURIComponent((head.error || "Could not stream file").slice(0, 240)),
-          },
-        });
-      }
-      return err(status, head.error || "Could not stream file", req);
+      return streamErr(status, head.error || "Could not stream file");
     }
 
-    const headers = new Headers();
+    const headers = streamBaseHeaders();
     headers.set("Content-Type", safeStreamContentType(head.mediaType, isDownload));
-    headers.set("Accept-Ranges", "bytes");
+    if (!isDownload) {
+      headers.set("Accept-Ranges", "bytes");
+    }
     headers.set("Content-Length", String(head.length));
-    headers.set("Cache-Control", "private, no-store");
-    headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Content-Security-Policy", "sandbox");
     headers.set("X-File-Total-Bytes", String(head.totalBytes));
-    if (head.kind) headers.set("X-File-Kind", head.kind);
-    if (head.mediaType) headers.set("X-File-Media-Type", head.mediaType.split(";")[0]!.trim());
+    const safeKind = sanitizeStreamHeaderValue(head.kind, 64);
+    if (safeKind) headers.set("X-File-Kind", safeKind);
+    const safeMediaType = sanitizeStreamHeaderValue((head.mediaType || "").split(";")[0] || "", 128);
+    if (safeMediaType) headers.set("X-File-Media-Type", safeMediaType);
     if (head.name) headers.set("X-File-Name", encodeURIComponent(head.name));
     if (head.relPath) headers.set("X-File-Rel-Path", encodeURIComponent(head.relPath));
     if (head.modTimeMs > 0) headers.set("X-File-Mod-Time", String(head.modTimeMs));

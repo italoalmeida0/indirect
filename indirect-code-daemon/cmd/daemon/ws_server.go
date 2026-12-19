@@ -153,7 +153,7 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 		mcpOpSem:      make(chan struct{}, 8),
 		swarmShotSem:    make(chan struct{}, 4),
 		sessionImgSem:   make(chan struct{}, 4),
-		fileReadSem:     make(chan struct{}, 4),
+		fileReadSem:     make(chan struct{}, 6),
 		fileReadCancels: map[string]fileReadCancelEntry{},
 	}
 	if sessions != nil && sessions.onPurge == nil {

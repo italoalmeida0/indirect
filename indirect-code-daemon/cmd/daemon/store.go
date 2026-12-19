@@ -285,6 +285,17 @@ func computeHotWindowStartEntry(entries []sessionstore.TurnEntry, comp *core.Com
 // loadSession loads a full session record (hydrating CAS images for callers/tests
 // that inspect full frozen transcripts).
 func (s *diskStore) loadSession(id string) (*SessionRecord, error) {
+	return s.loadSessionInternal(id, false)
+}
+
+// loadSessionReadOnly loads a full session record without mutating disk (skips
+// saveSessionSync write-back on legacy widget migration so read-only CLI
+// inspections and doctor --dry-run never modify session files).
+func (s *diskStore) loadSessionReadOnly(id string) (*SessionRecord, error) {
+	return s.loadSessionInternal(id, true)
+}
+
+func (s *diskStore) loadSessionInternal(id string, readOnly bool) (*SessionRecord, error) {
 	if !validSessionID(id) {
 		return nil, fmt.Errorf("invalid session id")
 	}
@@ -327,7 +338,7 @@ func (s *diskStore) loadSession(id string) (*SessionRecord, error) {
 			}
 		}
 		ensureTranscriptIDs(rec)
-		if migrateLegacyWidgets(rec) {
+		if migrateLegacyWidgets(rec) && !readOnly {
 			if err := s.saveSessionSync(rec); err != nil {
 				return nil, fmt.Errorf("widget migration: %w", err)
 			}
@@ -350,7 +361,7 @@ func (s *diskStore) loadSession(id string) (*SessionRecord, error) {
 	}
 	rec.TotalTurns = len(lines)
 	rec.TotalMsgs = len(rec.Messages)
-	if migrateLegacyWidgets(rec) {
+	if migrateLegacyWidgets(rec) && !readOnly {
 		if err := s.saveSessionSync(rec); err != nil {
 			return nil, fmt.Errorf("widget migration: %w", err)
 		}
@@ -484,7 +495,17 @@ func (s *diskStore) loadSessionHotFused(id string, migrateColdLegacy bool) (*Ses
 // loadSessionFused loads the frozen session and, when a WAL exists, replays
 // it on top without mutating legacy .jsonl fixtures on disk.
 func (s *diskStore) loadSessionFused(id string) (*SessionRecord, *walHeader, error) {
-	rec, err := s.loadSession(id)
+	return s.loadSessionFusedInternal(id, false)
+}
+
+// loadSessionFusedReadOnly is loadSessionFused without any disk write-back on
+// legacy widget migration.
+func (s *diskStore) loadSessionFusedReadOnly(id string) (*SessionRecord, *walHeader, error) {
+	return s.loadSessionFusedInternal(id, true)
+}
+
+func (s *diskStore) loadSessionFusedInternal(id string, readOnly bool) (*SessionRecord, *walHeader, error) {
+	rec, err := s.loadSessionInternal(id, readOnly)
 	if err != nil {
 		return nil, nil, err
 	}

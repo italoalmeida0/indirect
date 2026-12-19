@@ -15,6 +15,13 @@ Protected pairing and trust fields **cannot** be edited via `config set` or `con
 - `daemon_token`, `api_key`, `host_id`, `gateway_url`, `trusted_workspaces`.
 - Re-pair a host with `indirect-code --connect <pairing-url>` instead.
 
+### Harness Assistant Scoped Token Restrictions
+
+In-app `harness_assistant` sessions authenticate to the local Admin IPC server using a **scoped assistant token** (distinct from the host-local admin token stored in `<root>/admin-ipc.json`). Requests using the scoped assistant token cannot modify security or permission settings:
+
+- `permission_rules`, `default_access`, `jail_by_default`, and `trusted_workspaces` return HTTP `403` (`forbidden_for_assistant`) when called with the assistant token.
+- Ask the user to change security/permission settings directly in **Host Settings** or from a local terminal CLI session.
+
 ## Editable Config Keys
 
 Settings keys can be passed with or without the `settings.` prefix (for example, `settings.reasoning` or `reasoning`).

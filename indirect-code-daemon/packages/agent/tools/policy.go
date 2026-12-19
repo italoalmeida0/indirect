@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -594,9 +595,91 @@ func IsProtectedWorkspacePath(workspace, target string, forWrite bool) (bool, st
 	return false, ""
 }
 
+// normalizeWindowsSecretBase strips Windows NTFS Alternate Data Stream
+// suffixes (`:stream`, `::$DATA`) and Win32 trailing dots/ASCII spaces
+// (`config.json.`, `secrets.json `) from a single path segment.
+func normalizeWindowsSecretBase(seg string) string {
+	if seg == "" || seg == "." || seg == ".." {
+		return seg
+	}
+	if len(seg) == 2 && isASCIIAlpha(seg[0]) && seg[1] == ':' {
+		return seg
+	}
+	if idx := strings.IndexByte(seg, ':'); idx >= 0 {
+		seg = seg[:idx]
+	}
+	return strings.TrimRight(seg, ". ")
+}
+
+// hasWindowsADS reports whether p contains an NTFS Alternate Data Stream
+// separator (`:`) anywhere after an optional drive-letter or `\\?\` prefix.
+func hasWindowsADS(p string) bool {
+	s := strings.TrimSpace(p)
+	if s == "" || strings.Contains(s, "://") {
+		return false
+	}
+	if preLen := windowsVerbatimPrefixLen(s); preLen > 0 {
+		s = s[preLen:]
+	} else if len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':' {
+		s = s[2:]
+	}
+	return strings.IndexByte(s, ':') >= 0
+}
+
+// normalizeSecretSlashPath normalizes separators, strips any `\\?\` verbatim
+// prefix, and applies normalizeWindowsSecretBase to every non-drive segment so
+// NTFS ADS (`config.json::$DATA`) and trailing dot/space (`secrets.json. `)
+// bypasses are caught consistently on both Windows and POSIX tests.
+func normalizeSecretSlashPath(p string) (normSlash string, normLower string, normBase string) {
+	p = normalizePlatformPath(p)
+	if strings.HasPrefix(p, `\\?\`) {
+		if len(p) >= 8 && strings.EqualFold(p[4:8], `UNC\`) {
+			p = `\\` + p[8:]
+		} else {
+			p = p[4:]
+		}
+	}
+	slashed := strings.ReplaceAll(p, `\`, `/`)
+	cleaned := path.Clean(slashed)
+	if cleaned == "." {
+		return ".", ".", "."
+	}
+	hasLeadingSlash := strings.HasPrefix(cleaned, "/")
+	parts := strings.Split(cleaned, "/")
+	out := make([]string, 0, len(parts))
+	for i, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		if i == 0 && len(seg) == 2 && isASCIIAlpha(seg[0]) && seg[1] == ':' {
+			out = append(out, seg)
+			continue
+		}
+		norm := normalizeWindowsSecretBase(seg)
+		if norm == "" {
+			norm = seg
+		}
+		out = append(out, norm)
+	}
+	if hasLeadingSlash {
+		normSlash = "/" + strings.Join(out, "/")
+	} else {
+		normSlash = strings.Join(out, "/")
+	}
+	if normSlash == "" {
+		normSlash = cleaned
+	}
+	normLower = strings.ToLower(normSlash)
+	normBase = path.Base(normLower)
+	return normSlash, normLower, normBase
+}
+
 func checkProtectedSlashPath(slashPath string, forWrite bool) (bool, string) {
-	lowerSlash := strings.ToLower(slashPath)
-	base := path.Base(lowerSlash)
+	_, lowerSlash, base := normalizeSecretSlashPath(slashPath)
+	ads := hasWindowsADS(slashPath)
+	if (runtime.GOOS == "windows" && ads) || strings.Contains(strings.ToLower(slashPath), "::$data") {
+		return true, fmt.Sprintf("Accessing Windows alternate data stream path %q requires approval", path.Base(slashPath))
+	}
 
 	// Check .git/hooks and .git/config anywhere in path components.
 	if strings.Contains(lowerSlash, "/.git/hooks/") || strings.HasSuffix(lowerSlash, "/.git/hooks") {
@@ -619,7 +702,7 @@ func checkProtectedSlashPath(slashPath string, forWrite bool) (bool, string) {
 	}
 
 	if base == ".env" || strings.HasPrefix(base, ".env.") {
-		if !forWrite && IsSafeEnvTemplateName(base) {
+		if !forWrite && !ads && IsSafeEnvTemplateName(base) {
 			return false, ""
 		}
 		if forWrite {
@@ -772,11 +855,30 @@ func IsHardBlockedDaemonSecretPathWithRoots(targetPath string, extraDaemonRoots 
 	return false
 }
 
+func isUnderDaemonRootLexical(rawP, normSlash, normLower string, extraDaemonRoots []string) bool {
+	if strings.Contains(normLower, "/.indirect-code/") || strings.HasSuffix(normLower, "/.indirect-code") || strings.Contains(normLower, "/slots/") {
+		return true
+	}
+	normOS := filepath.FromSlash(normSlash)
+	protectedDaemonRootsMu.RLock()
+	roots := append([]string(nil), protectedDaemonRoots...)
+	protectedDaemonRootsMu.RUnlock()
+	for _, r := range roots {
+		if isUnder(r, rawP) || isUnder(r, normOS) {
+			return true
+		}
+	}
+	for _, r := range extraDaemonRoots {
+		if strings.TrimSpace(r) != "" && (isUnder(r, rawP) || isUnder(r, normOS)) {
+			return true
+		}
+	}
+	return false
+}
+
 func isHardBlockedDaemonSecretPathLexical(p string, extraDaemonRoots []string) bool {
 	p = normalizePlatformPath(p)
-	slash := filepath.ToSlash(filepath.Clean(p))
-	lower := strings.ToLower(slash)
-	base := path.Base(lower)
+	normSlash, lower, base := normalizeSecretSlashPath(p)
 	switch base {
 	case "secrets.json", "secrets.enc", "secrets_transport.key",
 		"mcp_secrets.json", "mcp_oauth_tokens.json", "admin-ipc.json":
@@ -791,21 +893,13 @@ func isHardBlockedDaemonSecretPathLexical(p string, extraDaemonRoots []string) b
 		return true
 	}
 	if base == "config.json" {
-		if strings.Contains(lower, "/.indirect-code/") || strings.Contains(lower, "/slots/") {
+		if isUnderDaemonRootLexical(p, normSlash, lower, extraDaemonRoots) {
 			return true
 		}
-		protectedDaemonRootsMu.RLock()
-		roots := append([]string(nil), protectedDaemonRoots...)
-		protectedDaemonRootsMu.RUnlock()
-		for _, r := range roots {
-			if isUnder(r, p) {
-				return true
-			}
-		}
-		for _, r := range extraDaemonRoots {
-			if strings.TrimSpace(r) != "" && isUnder(r, p) {
-				return true
-			}
+	}
+	if hasWindowsADS(p) {
+		if strings.Contains(strings.ToLower(p), "::$data") || isUnderDaemonRootLexical(p, normSlash, lower, extraDaemonRoots) {
+			return true
 		}
 	}
 	return false
@@ -819,8 +913,8 @@ func isAdminIPCFilePath(targetPath string) bool {
 		return false
 	}
 	check := func(p string) bool {
-		slash := filepath.ToSlash(filepath.Clean(normalizePlatformPath(p)))
-		return strings.EqualFold(path.Base(slash), "admin-ipc.json")
+		_, _, base := normalizeSecretSlashPath(p)
+		return base == "admin-ipc.json"
 	}
 	if check(targetPath) {
 		return true
@@ -865,9 +959,7 @@ func IsSensitiveDaemonPathWithRoots(targetPath string, extraRoots []string) bool
 // on already-canonicalized non-symlink entries).
 func isSensitiveDaemonPathLexical(p string, extraRoots []string) bool {
 	p = normalizePlatformPath(p)
-	slash := filepath.ToSlash(filepath.Clean(p))
-	lower := strings.ToLower(slash)
-	base := path.Base(lower)
+	normSlash, lower, base := normalizeSecretSlashPath(p)
 	switch base {
 	case "mcp_secrets.json", "mcp_oauth_tokens.json", "secrets_transport.key", "admin-ipc.json", "secrets.enc":
 		return true
@@ -881,16 +973,17 @@ func isSensitiveDaemonPathLexical(p string, extraRoots []string) bool {
 			return true
 		}
 	}
+	normOS := filepath.FromSlash(normSlash)
 	protectedDaemonRootsMu.RLock()
 	roots := append([]string(nil), protectedDaemonRoots...)
 	protectedDaemonRootsMu.RUnlock()
 	for _, r := range roots {
-		if isUnder(r, p) {
+		if isUnder(r, p) || isUnder(r, normOS) {
 			return true
 		}
 	}
 	for _, r := range extraRoots {
-		if strings.TrimSpace(r) != "" && isUnder(r, p) {
+		if strings.TrimSpace(r) != "" && (isUnder(r, p) || isUnder(r, normOS)) {
 			return true
 		}
 	}
@@ -1684,6 +1777,17 @@ func EvaluateToolCallWithExtraRO(
 	return EvaluateToolCallWithRoots(toolName, rawArgs, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, nil)
 }
 
+// ToolPolicyOptions carries optional session-scoped policy extensions for
+// pre-tool evaluation (extra read-only/scratch roots, blocked loopback ports,
+// and HarnessAssistant CLI binary awareness).
+type ToolPolicyOptions struct {
+	ExtraReadOnlyRoots   []string
+	ExtraScratchRoots    []string
+	BlockedLoopbackPorts []int
+	HarnessAssistant     bool
+	AllowedCLIExe        string
+}
+
 // EvaluateToolCallWithRoots is EvaluateToolCall with optional strictly
 // read-only extra roots (e.g. <daemonRoot>/mcp/) and writable extra scratch
 // roots (e.g. <daemonRoot>/swarms/<swarmId>/scratch).
@@ -1698,6 +1802,26 @@ func EvaluateToolCallWithRoots(
 	extraReadOnlyRoots []string,
 	extraScratchRoots []string,
 ) PolicyEvaluation {
+	return EvaluateToolCallWithOptions(toolName, rawArgs, accessMode, workspace, brainDir, projectReadOnly, rules, ToolPolicyOptions{
+		ExtraReadOnlyRoots: extraReadOnlyRoots,
+		ExtraScratchRoots:  extraScratchRoots,
+	})
+}
+
+// EvaluateToolCallWithOptions is EvaluateToolCallWithRoots extended with
+// BlockedLoopbackPorts and HarnessAssistant CLI options.
+func EvaluateToolCallWithOptions(
+	toolName string,
+	rawArgs json.RawMessage,
+	accessMode string,
+	workspace string,
+	brainDir string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	opts ToolPolicyOptions,
+) PolicyEvaluation {
+	extraReadOnlyRoots := opts.ExtraReadOnlyRoots
+	extraScratchRoots := opts.ExtraScratchRoots
 	canonicalTool := canonicalPolicyToolName(toolName)
 
 	// Check explicit tool-level rule first if any (Deny > Ask > Allow).
@@ -1796,11 +1920,11 @@ func EvaluateToolCallWithRoots(
 
 	case "fetch_url":
 		rawURL := strArg("url")
-		return evaluateFetchURLCheck(rawURL, accessMode, workspace, rules)
+		return evaluateFetchURLCheck(rawURL, accessMode, workspace, rules, opts.BlockedLoopbackPorts)
 
 	case "bash":
 		cmd := strArg("command")
-		return EvaluateShellCommandWithRoots(cmd, workspace, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+		return EvaluateShellCommandWithOptions(cmd, workspace, workspace, brainDir, accessMode, projectReadOnly, rules, opts)
 
 	case "run_code":
 		wd := strArg("work_dir")
@@ -2388,7 +2512,7 @@ func EvaluateFSCheckWithRoots(
 	}
 }
 
-func evaluateFetchURLCheck(rawURL, accessMode, workspace string, rules []PermissionRule) PolicyEvaluation {
+func evaluateFetchURLCheck(rawURL, accessMode, workspace string, rules []PermissionRule, blockedLoopbackPorts []int) PolicyEvaluation {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" {
 		if accessMode == "full" || accessMode == "auto" {
@@ -2410,6 +2534,25 @@ func evaluateFetchURLCheck(rawURL, accessMode, workspace string, rules []Permiss
 				Target:     nonEmpty(u.Host, rawHost),
 				Reason:     fmt.Sprintf("Cloud metadata endpoint %q is blocked", rawHost),
 			},
+		}
+	}
+
+	// 1.5. Blocked loopback ports (runner control port / local daemon admin IPC port)
+	// are ALWAYS hard-blocked in every mode (including "auto" and "full").
+	if rawHost != "" && len(blockedLoopbackPorts) > 0 && isLoopbackOrUnspecifiedHostForPortBlock(rawHost) {
+		if pNum, perr := strconv.Atoi(urlEffectivePort(u)); perr == nil && pNum > 0 {
+			for _, bp := range blockedLoopbackPorts {
+				if bp > 0 && bp == pNum {
+					return PolicyEvaluation{
+						Verdict: VerdictDeny,
+						Meta: ToolApprovalMeta{
+							Capability: "net",
+							Target:     nonEmpty(u.Host, rawHost),
+							Reason:     fmt.Sprintf("Loopback port %d is restricted", pNum),
+						},
+					}
+				}
+			}
 		}
 	}
 

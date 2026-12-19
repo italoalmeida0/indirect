@@ -71,8 +71,11 @@ export function baseHeaders(req?: Request, isHtml = false): Headers {
     h.set("Access-Control-Allow-Origin", cors);
     h.set("Vary", "Origin");
     h.set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
-    h.set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-api-key");
-    h.set("Access-Control-Expose-Headers", "Retry-After, X-Request-Id, X-Gateway-Usage, X-Gateway-Queue, X-Financial-Policy");
+    h.set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-api-key, Range");
+    h.set(
+      "Access-Control-Expose-Headers",
+      "Retry-After, X-Request-Id, X-Gateway-Usage, X-Gateway-Queue, X-Financial-Policy, Content-Range, Accept-Ranges, X-File-Total-Bytes, X-File-Kind, X-File-Media-Type, X-File-Name, X-File-Rel-Path, X-File-Mod-Time, X-Stream-Error",
+    );
     h.set("Access-Control-Max-Age", "600");
   }
   return h;

@@ -235,16 +235,35 @@ func looksLikeHTML(body []byte) bool {
 	return strings.HasPrefix(s, "<!doctype html") || strings.HasPrefix(s, "<html")
 }
 
-// guardURL validates both host and port against SSRF, metadata, and runner control-port rules.
+func isBlockedLoopbackPortNumber(port int, controlPort int, sb *Sandbox) (bool, string) {
+	if port <= 0 {
+		return false, ""
+	}
+	if controlPort > 0 && port == controlPort {
+		return true, "runner control port blocked"
+	}
+	if sb != nil {
+		for _, bp := range sb.BlockedLoopbackPortsCopy() {
+			if bp > 0 && port == bp {
+				return true, "daemon admin IPC port blocked"
+			}
+		}
+	}
+	return false, ""
+}
+
+// guardURL validates both host and port against SSRF, metadata, and runner/admin control-port rules.
 func (t *FetchURLTool) guardURL(u *url.URL) error {
 	if u == nil {
 		return fmt.Errorf("fetch_url: invalid URL")
 	}
 	host := u.Hostname()
 	port := urlEffectivePort(u)
-	if t.ControlPort > 0 && port != "" {
-		if pNum, err := strconv.Atoi(port); err == nil && pNum == t.ControlPort && isLoopbackOrUnspecifiedHost(host) {
-			return fmt.Errorf("fetch_url: runner control port blocked")
+	if port != "" {
+		if pNum, err := strconv.Atoi(port); err == nil && isLoopbackOrUnspecifiedHostForPortBlock(host) {
+			if blocked, reason := isBlockedLoopbackPortNumber(pNum, t.ControlPort, t.Sandbox); blocked {
+				return fmt.Errorf("fetch_url: %s", reason)
+			}
 		}
 	}
 	return t.guardHostPort(host, port)
@@ -253,6 +272,13 @@ func (t *FetchURLTool) guardURL(u *url.URL) error {
 func (t *FetchURLTool) guardHostPort(host, port string) error {
 	if isCloudMetadataHost(host) {
 		return fmt.Errorf("fetch_url: cloud metadata blocked")
+	}
+	if port != "" {
+		if pNum, err := strconv.Atoi(port); err == nil && isLoopbackOrUnspecifiedHostForPortBlock(host) {
+			if blocked, reason := isBlockedLoopbackPortNumber(pNum, t.ControlPort, t.Sandbox); blocked {
+				return fmt.Errorf("fetch_url: %s", reason)
+			}
+		}
 	}
 	if t.Sandbox != nil {
 		target := host
@@ -305,8 +331,10 @@ func newPinnedHTTPTransport(timeoutSec int, sb *Sandbox, controlPort int, testAl
 			return nil, fmt.Errorf("fetch_url: cloud metadata blocked")
 		}
 		pNum, _ := strconv.Atoi(port)
-		if controlPort > 0 && pNum == controlPort && isLoopbackOrUnspecifiedHost(host) {
-			return nil, fmt.Errorf("fetch_url: runner control port blocked")
+		if isLoopbackOrUnspecifiedHostForPortBlock(host) {
+			if blocked, reason := isBlockedLoopbackPortNumber(pNum, controlPort, sb); blocked {
+				return nil, fmt.Errorf("fetch_url: %s", reason)
+			}
 		}
 		var rules []PermissionRule
 		var wsRoot string
@@ -349,8 +377,10 @@ func newPinnedHTTPTransport(timeoutSec int, sb *Sandbox, controlPort int, testAl
 			if isCloudMetadataAddr(ip) {
 				return nil, fmt.Errorf("fetch_url: cloud metadata IP blocked (%s)", ip)
 			}
-			if controlPort > 0 && pNum == controlPort && (ip.IsLoopback() || ip.IsUnspecified()) {
-				return nil, fmt.Errorf("fetch_url: runner control port blocked")
+			if ip.IsLoopback() || ip.IsUnspecified() {
+				if blocked, reason := isBlockedLoopbackPortNumber(pNum, controlPort, sb); blocked {
+					return nil, fmt.Errorf("fetch_url: %s", reason)
+				}
 			}
 			if len(rules) > 0 {
 				if eff, r := matchNetRulesHostPort(rules, ip.String(), port, wsRoot); eff == "deny" {
@@ -554,6 +584,13 @@ func isLoopbackOrUnspecifiedHost(host string) bool {
 		return true
 	}
 	return false
+}
+
+func isLoopbackOrUnspecifiedHostForPortBlock(host string) bool {
+	if isLoopbackOrUnspecifiedHost(host) {
+		return true
+	}
+	return strings.HasSuffix(normalizeHostForSSRF(host), ".localhost")
 }
 
 func isPrivateOrReservedAddr(addr netip.Addr) bool {

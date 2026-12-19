@@ -8,12 +8,15 @@ The daemon owns all session state on disk under `<slot>/sessions/`. The browser 
 
 ```text
 <slot>/sessions/<sessionId>/
-  meta.json        # O(1) session metadata (status, title, options, skills, widgets, bgTasks, goal)
-  manifest.json    # warm/cold segment manifest
-  turn.idx         # fixed-record turn index for random-access history pagination
-  warm-*.jsonl     # active/recent turn segments
-  cold-*.zst       # compressed seekable Zstandard archive segments
-  attachments/     # user-uploaded attachments
+  meta.json             # O(1) session metadata (status, title, options, skills, widgets, bgTasks, goal)
+  manifest.json         # warm/cold segment manifest
+  turn.idx              # fixed-record turn index for random-access history pagination
+  seg-NNNNNN.turns      # warm-tier uncompressed turn segment records
+  seg-NNNNNN.diffs      # warm-tier file-change balloon diff records
+  seg-NNNNNN.turns.zst  # cold-tier seekable Zstandard compressed turn archive
+  seg-NNNNNN.diffs.zst  # cold-tier seekable Zstandard compressed diff archive
+  seg-NNNNNN.fidx       # cold-tier frame index for random-access seeks
+  attachments/          # user-uploaded attachments
 ```
 
 Inline images are externalized to `<slot>/blobs/` (content-addressed SHA-256 blobs).
@@ -68,8 +71,8 @@ Safety invariants:
 - **Refuses active sessions**: if the session has an active turn in the daemon, repair exits with code `2` and instructs you to stop/cancel the turn first.
 - **Automatic backup**: non-dry-run repairs always call backup before mutating any file.
 - **Repair actions**:
-  - `--drop-corrupt-tail`: strips torn or unparseable trailing WAL lines atomically.
-  - `--close-dangling-tools`: appends deterministic synthetic `tool_result` error blocks (`TOOL_OUTCOME_UNKNOWN — session repaired; verify external state before retrying`) so upstream LLM APIs never reject orphaned `tool_use` blocks.
+  - `--drop-corrupt-tail`: strips only a corrupt final trailing WAL line (`walTornTail`) atomically; refuses silent skipping when interior WAL lines are corrupt.
+  - `--close-dangling-tools`: detects unresolved tool calls after the latest compaction boundary and inserts synthetic `tool_result` error blocks (`TOOL_OUTCOME_UNKNOWN — session repaired; verify external state before retrying`) immediately after their originating assistant message so upstream LLM APIs never reject orphaned `tool_use` blocks.
   - `--reset-status`: resets stuck `"running"` status to `"idle"` and clears stale turn/approval deadlines.
   - When no specific repair flags are passed, all three safe repairs are evaluated.
 

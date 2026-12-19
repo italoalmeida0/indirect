@@ -68,6 +68,7 @@ export function PdfViewer(props: PdfViewerProps) {
 
   let currentDoc: PDFDocumentProxy | null = null;
   let currentLoadingTask: PDFDocumentLoadingTask | null = null;
+  let currentRangeTransport: { abort(): void } | null = null;
   let intersectionObserver: IntersectionObserver | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let loadGeneration = 0;
@@ -112,7 +113,14 @@ export function PdfViewer(props: PdfViewerProps) {
   }
 
   function destroyDocument() {
+    if (currentRangeTransport) {
+      try {
+        currentRangeTransport.abort();
+      } catch {}
+      currentRangeTransport = null;
+    }
     cancelAllRenders();
+    pageRenderSeq.clear();
     renderedScaleByPage.clear();
     pageBaseSizes.clear();
     if (currentLoadingTask) {
@@ -326,6 +334,7 @@ export function PdfViewer(props: PdfViewerProps) {
           const resolvedUrl =
             typeof window !== "undefined" ? new URL(url, window.location.href).href : url;
           if (typeof totalBytes === "number" && Number.isFinite(totalBytes) && totalBytes > 0) {
+            const knownTotalBytes = totalBytes;
             class HttpPdfRangeTransport extends pdfjs.PDFDataRangeTransport {
               private controllers = new Set<AbortController>();
               private aborted = false;
@@ -334,7 +343,7 @@ export function PdfViewer(props: PdfViewerProps) {
                 if (this.aborted || gen !== loadGeneration) return;
                 const ac = new AbortController();
                 this.controllers.add(ac);
-                const inclusiveEnd = Math.max(begin, end - 1);
+                const inclusiveEnd = Math.min(knownTotalBytes - 1, Math.max(begin, end - 1));
                 void fetch(resolvedUrl, {
                   headers: { Range: `bytes=${begin}-${inclusiveEnd}` },
                   signal: ac.signal,
@@ -342,6 +351,13 @@ export function PdfViewer(props: PdfViewerProps) {
                   .then(async (res) => {
                     if (!res.ok) {
                       throw new Error(`Could not load PDF range (HTTP ${res.status})`);
+                    }
+                    const ct = (res.headers.get("content-type") || "").split(";")[0]!.trim().toLowerCase();
+                    if (ct === "text/html") {
+                      throw new Error("Could not load PDF range (unexpected HTML response)");
+                    }
+                    if (!(res.status === 206 || (res.status === 200 && begin === 0))) {
+                      throw new Error(`Could not load PDF range (unexpected HTTP ${res.status})`);
                     }
                     const chunk = new Uint8Array(await res.arrayBuffer());
                     if (!this.aborted && gen === loadGeneration) {
@@ -352,10 +368,11 @@ export function PdfViewer(props: PdfViewerProps) {
                     if (this.aborted || ac.signal.aborted || gen !== loadGeneration) return;
                     const msg =
                       rangeErr instanceof Error ? rangeErr.message : "Could not load PDF range.";
+                    loadGeneration++;
                     setError(msg);
                     setLoading(false);
                     this.abort();
-                    void currentLoadingTask?.destroy().catch(() => {});
+                    destroyDocument();
                   })
                   .finally(() => {
                     this.controllers.delete(ac);
@@ -372,6 +389,7 @@ export function PdfViewer(props: PdfViewerProps) {
             }
 
             const rangeTransport = new HttpPdfRangeTransport(totalBytes, null);
+            currentRangeTransport = rangeTransport;
             loadingTask = pdfjs.getDocument({
               range: rangeTransport,
               rangeChunkSize: 262144,

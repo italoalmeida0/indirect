@@ -61,6 +61,26 @@ func EvaluateShellCommandWithRoots(
 	extraReadOnlyRoots []string,
 	extraScratchRoots []string,
 ) PolicyEvaluation {
+	return EvaluateShellCommandWithOptions(cmd, cwd, workspace, brainDir, accessMode, projectReadOnly, rules, ToolPolicyOptions{
+		ExtraReadOnlyRoots: extraReadOnlyRoots,
+		ExtraScratchRoots:  extraScratchRoots,
+	})
+}
+
+// EvaluateShellCommandWithOptions is EvaluateShellCommandWithRoots extended with
+// HarnessAssistant / AllowedCLIExe awareness and BlockedLoopbackPorts.
+func EvaluateShellCommandWithOptions(
+	cmd string,
+	cwd string,
+	workspace string,
+	brainDir string,
+	accessMode string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	opts ToolPolicyOptions,
+) PolicyEvaluation {
+	extraReadOnlyRoots := opts.ExtraReadOnlyRoots
+	extraScratchRoots := opts.ExtraScratchRoots
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
 		if accessMode == "ask" {
@@ -110,6 +130,7 @@ func EvaluateShellCommandWithRoots(
 		rules:              rules,
 		extraReadOnlyRoots: extraReadOnlyRoots,
 		extraScratchRoots:  extraScratchRoots,
+		policyOpts:         opts,
 	}
 	st.initScriptScratchVars(prog)
 	st.walkStmts(prog.Stmts)
@@ -235,6 +256,8 @@ type shellWalkState struct {
 	rules               []PermissionRule
 	extraReadOnlyRoots  []string
 	extraScratchRoots   []string
+	policyOpts          ToolPolicyOptions
+	taintedIndirectBin  bool
 	trustedVars         map[string]string
 	sensitiveVarTargets map[string]sensitiveVarInfo
 	deny                *PolicyEvaluation
@@ -246,7 +269,7 @@ type shellWalkState struct {
 }
 
 func (s *shellWalkState) initScriptScratchVars(prog *syntax.File) {
-	initial := make(map[string]string, 2)
+	initial := make(map[string]string, 3)
 	if v := formatScratchEnvPath(s.brainDir); v != "" {
 		initial["BRAIN_DIR"] = v
 	}
@@ -256,14 +279,18 @@ func (s *shellWalkState) initScriptScratchVars(prog *syntax.File) {
 			break
 		}
 	}
+	if s.policyOpts.HarnessAssistant && strings.TrimSpace(s.policyOpts.AllowedCLIExe) != "" {
+		initial["INDIRECT_BIN"] = strings.TrimSpace(s.policyOpts.AllowedCLIExe)
+	}
 
-	tainted := make(map[string]bool, 2)
+	tainted := make(map[string]bool, 3)
 	taintBoth := func() {
 		tainted["BRAIN_DIR"] = true
 		tainted["SWARM_SCRATCH"] = true
+		tainted["INDIRECT_BIN"] = true
 	}
 	taintName := func(name string) {
-		if name == "BRAIN_DIR" || name == "SWARM_SCRATCH" {
+		if name == "BRAIN_DIR" || name == "SWARM_SCRATCH" || name == "INDIRECT_BIN" {
 			tainted[name] = true
 		}
 	}
@@ -345,7 +372,9 @@ func (s *shellWalkState) initScriptScratchVars(prog *syntax.File) {
 					return true
 				}
 				if rawDyn[0] {
-					taintBoth()
+					if !(s.policyOpts.HarnessAssistant && isPlainParamWord(x.Args[0], "INDIRECT_BIN")) {
+						taintBoth()
+					}
 					return true
 				}
 				// Unwrap env / command / builtin to inspect variable-mutating commands.
@@ -488,6 +517,7 @@ func (s *shellWalkState) initScriptScratchVars(prog *syntax.File) {
 		})
 	}
 
+	s.taintedIndirectBin = tainted["INDIRECT_BIN"]
 	if len(initial) > 0 {
 		trusted := make(map[string]string, len(initial))
 		for k, v := range initial {
@@ -983,6 +1013,26 @@ func wordsToArgvWithVars(words []*syntax.Word, vars map[string]string) ([]string
 	return argv, dynamic
 }
 
+func isPlainParamWord(w *syntax.Word, wantName string) bool {
+	if w == nil || len(w.Parts) != 1 {
+		return false
+	}
+	switch p := w.Parts[0].(type) {
+	case *syntax.ParamExp:
+		name, ok := isPlainParamExp(p)
+		return ok && name == wantName
+	case *syntax.DblQuoted:
+		if len(p.Parts) != 1 {
+			return false
+		}
+		if pe, ok := p.Parts[0].(*syntax.ParamExp); ok {
+			name, ok2 := isPlainParamExp(pe)
+			return ok2 && name == wantName
+		}
+	}
+	return false
+}
+
 func isPlainParamExp(pe *syntax.ParamExp) (string, bool) {
 	if pe == nil || pe.Param == nil || pe.Param.Value == "" {
 		return "", false
@@ -1091,7 +1141,7 @@ func (s *shellWalkState) evalCall(argv []string, dynamic []bool) {
 
 	s.callCount++
 	s.callArgvs = append(s.callArgvs, argv)
-	ev, explicitAllow := EvaluateExecArgvWithRoots(argv, dynamic, s.cwd, s.workspace, s.brainDir, s.accessMode, s.projectReadOnly, s.rules, s.extraReadOnlyRoots, s.extraScratchRoots)
+	ev, explicitAllow := evaluateExecArgvCore(argv, dynamic, s.cwd, s.workspace, s.brainDir, s.accessMode, s.projectReadOnly, s.rules, s.policyOpts, s.taintedIndirectBin)
 	s.recordEval(ev, explicitAllow)
 }
 
@@ -1142,8 +1192,215 @@ func EvaluateExecArgvWithRoots(
 	extraReadOnlyRoots []string,
 	extraScratchRoots []string,
 ) (PolicyEvaluation, bool) {
-	ev, explicit := evaluateExecArgvCore(argv, dynamic, cwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
-	return ev, explicit
+	return EvaluateExecArgvWithOptions(argv, dynamic, cwd, workspace, brainDir, accessMode, projectReadOnly, rules, ToolPolicyOptions{
+		ExtraReadOnlyRoots: extraReadOnlyRoots,
+		ExtraScratchRoots:  extraScratchRoots,
+	})
+}
+
+// EvaluateExecArgvWithOptions is EvaluateExecArgvWithRoots extended with
+// HarnessAssistant / AllowedCLIExe options.
+func EvaluateExecArgvWithOptions(
+	argv []string,
+	dynamic []bool,
+	cwd string,
+	workspace string,
+	brainDir string,
+	accessMode string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	opts ToolPolicyOptions,
+) (PolicyEvaluation, bool) {
+	return evaluateExecArgvCore(argv, dynamic, cwd, workspace, brainDir, accessMode, projectReadOnly, rules, opts, false)
+}
+
+func isInternalDaemonRoleFlag(arg string) bool {
+	s := strings.TrimSpace(arg)
+	if !strings.HasPrefix(s, "-") {
+		return false
+	}
+	if eq := strings.IndexByte(s, '='); eq > 0 {
+		s = s[:eq]
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(s, "-"), "-")
+	switch name {
+	case "runner", "runner-command", "worker", "slot",
+		"update-start", "update-end", "update",
+		"sh", "sh-c", "js", "js-exec-direct",
+		"connect", "stop", "check-only", "migrate-only", "verify-only",
+		"version":
+		return true
+	}
+	return false
+}
+
+func hasInternalDaemonRoleFlagBeforeDashDash(args []string) (string, bool) {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if isInternalDaemonRoleFlag(a) {
+			return a, true
+		}
+	}
+	return "", false
+}
+
+var allowedHarnessCLISubcommands = map[string]bool{
+	"help":     true,
+	"cli-help": true,
+	"status":   true,
+	"paths":    true,
+	"doctor":   true,
+	"config":   true,
+	"sessions": true,
+	"session":  true,
+	"plugins":  true,
+	"plugin":   true,
+	"mcp":      true,
+	"skills":   true,
+	"skill":    true,
+	"projects": true,
+	"project":  true,
+	"logs":     true,
+	"docs":     true,
+}
+
+// classifyHarnessCLIArgs validates a HarnessAssistant daemon CLI invocation
+// against the internal role flag denylist (anywhere before `--`) and the strict
+// positive CLI subcommand allowlist, and reports whether the subcommand/action
+// is read-only (auto-allowed in "auto" mode) or mutating (requires confirmation).
+func classifyHarnessCLIArgs(args []string, dyn []bool) (subcmd string, action string, readOnly bool, denyReason string) {
+	if badFlag, found := hasInternalDaemonRoleFlagBeforeDashDash(args); found {
+		return "", "", false, fmt.Sprintf("internal daemon role flag %q is forbidden", badFlag)
+	}
+	if len(args) == 0 {
+		return "", "", false, "invoking daemon binary without a CLI subcommand is not allowed"
+	}
+	isDyn := func(i int) bool {
+		return i >= 0 && i < len(dyn) && dyn[i]
+	}
+	if len(args) == 1 && !isDyn(0) && (args[0] == "-h" || args[0] == "--help") {
+		return "help", "", true, ""
+	}
+	idx := 0
+	for idx < len(args) {
+		if isDyn(idx) {
+			// Dynamic token before subcommand (pre-tool AST): ask, never auto-allow;
+			// runtime unish OpExec validates the concrete expanded args before exec.
+			return "", "", false, ""
+		}
+		a := args[idx]
+		switch {
+		case a == "--json" || a == "-json" || a == "-h" || a == "--help":
+			idx++
+		case a == "--data-dir" || a == "-data-dir":
+			if idx+1 >= len(args) {
+				return "", "", false, "missing value for --data-dir"
+			}
+			idx += 2
+		case strings.HasPrefix(a, "--data-dir=") || strings.HasPrefix(a, "-data-dir="):
+			idx++
+		case strings.HasPrefix(a, "-"):
+			return "", "", false, fmt.Sprintf("unsupported daemon flag %q before CLI subcommand", a)
+		default:
+			goto foundSubcmd
+		}
+	}
+	return "", "", false, "invoking daemon binary without a CLI subcommand is not allowed"
+
+foundSubcmd:
+	sub := strings.ToLower(strings.TrimSpace(args[idx]))
+	if !allowedHarnessCLISubcommands[sub] {
+		return "", "", false, fmt.Sprintf("disallowed daemon CLI subcommand %q", args[idx])
+	}
+	rest := args[idx+1:]
+	restDyn := innerDynOffset(dyn, idx+1)
+	isRestDyn := func(i int) bool {
+		return i >= 0 && i < len(restDyn) && restDyn[i]
+	}
+
+	switch sub {
+	case "help", "cli-help", "status", "paths", "logs", "docs":
+		return sub, "", true, ""
+	case "doctor":
+		for i, a := range rest {
+			if isRestDyn(i) {
+				return "doctor", "", false, ""
+			}
+			lower := strings.ToLower(strings.TrimSpace(a))
+			if lower == "--fix" || lower == "-fix" || strings.HasPrefix(lower, "--fix=") || strings.HasPrefix(lower, "-fix=") {
+				return "doctor", "--fix", false, ""
+			}
+		}
+		return "doctor", "", true, ""
+	}
+
+	// Grouped subcommands: inspect the first positional action token.
+	sawHelp := false
+	actIdx := -1
+	for i := 0; i < len(rest); i++ {
+		if isRestDyn(i) {
+			return sub, "", false, ""
+		}
+		a := rest[i]
+		if a == "--" {
+			break
+		}
+		switch {
+		case a == "-h" || a == "--help":
+			sawHelp = true
+		case a == "--json" || a == "-json":
+		case a == "--data-dir" || a == "-data-dir":
+			i++
+		case strings.HasPrefix(a, "--data-dir=") || strings.HasPrefix(a, "-data-dir="):
+		case strings.HasPrefix(a, "-"):
+			// Unknown leading flag before action; stay conservative unless help.
+			return sub, "", false, ""
+		default:
+			actIdx = i
+			goto foundAction
+		}
+	}
+	if sawHelp || len(rest) == 0 {
+		return sub, "help", true, ""
+	}
+	return sub, "", false, ""
+
+foundAction:
+	act := strings.ToLower(strings.TrimSpace(rest[actIdx]))
+	switch sub {
+	case "config":
+		return sub, act, act == "show" || act == "get" || act == "validate" || act == "help", ""
+	case "sessions", "session":
+		return sub, act, act == "list" || act == "show" || act == "inspect" || act == "backup" || act == "export" || act == "help", ""
+	case "plugins", "plugin":
+		return sub, act, act == "list" || act == "show" || act == "validate" || act == "help", ""
+	case "mcp":
+		return sub, act, act == "list" || act == "show" || act == "help", ""
+	case "skills", "skill":
+		return sub, act, act == "list" || act == "show" || act == "builtin" || act == "validate" || act == "help", ""
+	case "projects", "project":
+		return sub, act, act == "list" || act == "help", ""
+	}
+	return sub, act, false, ""
+}
+
+func isHarnessCLIBinaryToken(arg0 string, opts ToolPolicyOptions, taintedIndirectBin bool) bool {
+	if !opts.HarnessAssistant || strings.TrimSpace(arg0) == "" {
+		return false
+	}
+	if opts.AllowedCLIExe != "" && sameBinaryPath(arg0, opts.AllowedCLIExe) {
+		return true
+	}
+	if !taintedIndirectBin {
+		trimmed := strings.TrimSpace(arg0)
+		switch trimmed {
+		case "$INDIRECT_BIN", "${INDIRECT_BIN}", `"$INDIRECT_BIN"`, `"${INDIRECT_BIN}"`:
+			return true
+		}
+	}
+	return false
 }
 
 func evaluateExecArgvCore(
@@ -1155,9 +1412,11 @@ func evaluateExecArgvCore(
 	accessMode string,
 	projectReadOnly bool,
 	rules []PermissionRule,
-	extraReadOnlyRoots []string,
-	extraScratchRoots []string,
+	opts ToolPolicyOptions,
+	taintedIndirectBin bool,
 ) (PolicyEvaluation, bool) {
+	extraReadOnlyRoots := opts.ExtraReadOnlyRoots
+	extraScratchRoots := opts.ExtraScratchRoots
 	if len(argv) == 0 {
 		return PolicyEvaluation{Verdict: VerdictAllow}, false
 	}
@@ -1198,7 +1457,7 @@ func evaluateExecArgvCore(
 		// Inspect static words inside `env -S` for ProjectReadOnly or explicit deny rules first.
 		splitWords := strings.Fields(envWrap.splitValue)
 		if len(splitWords) > 0 {
-			subEv, _ := evaluateExecArgvCore(splitWords, nil, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+			subEv, _ := evaluateExecArgvCore(splitWords, nil, effectiveCwd, workspace, brainDir, accessMode, projectReadOnly, rules, opts, taintedIndirectBin)
 			if subEv.Verdict == VerdictDeny {
 				return subEv, false
 			}
@@ -1240,6 +1499,190 @@ func evaluateExecArgvCore(
 	}
 	isLocalNonSystemBin := strings.ContainsAny(innerArgv[0], `/\`) && !isStandardSystemBinaryPath(innerArgv[0])
 
+	// 0. HarnessAssistant CLI ($INDIRECT_BIN / AllowedCLIExe) classification:
+	//    - Hard-deny internal daemon role flags (--runner, --runner-command, --worker,
+	//      --stop, etc.), bare invocations, and non-allowlisted subcommands in ALL modes.
+	//    - Auto-allow allowlisted read-only subcommands in "auto" mode.
+	//    - Prompt cleanly (VerdictAsk with expanded AllowedCLIExe CallGrants) for
+	//      mutating subcommands so approving once never double-prompts at runtime.
+	if isHarnessCLIBinaryToken(innerArgv[0], opts, taintedIndirectBin) {
+		subcmd, action, readOnly, denyReason := classifyHarnessCLIArgs(innerArgv[1:], innerDynOffset(innerDyn, 1))
+		if denyReason != "" {
+			return PolicyEvaluation{
+				Verdict: VerdictDeny,
+				Meta: ToolApprovalMeta{
+					Capability: "exec",
+					Target:     rawCmdStr,
+					Reason:     denyReason,
+				},
+			}, false
+		}
+		// Never allow CLI arguments targeting hard-blocked daemon secret files.
+		for _, arg := range innerArgv[1:] {
+			cand := strings.TrimSpace(arg)
+			if cand == "" {
+				continue
+			}
+			if eq := strings.IndexByte(cand, '='); eq > 0 && strings.HasPrefix(cand, "-") {
+				cand = strings.TrimSpace(cand[eq+1:])
+			}
+			lowerCand := strings.ToLower(cand)
+			if strings.Contains(lowerCand, "://") {
+				if strings.HasPrefix(lowerCand, "file://") {
+					if u, uerr := url.Parse(cand); uerr == nil && u.Path != "" {
+						cand = u.Path
+					}
+				} else {
+					continue
+				}
+			}
+			resolvedCand := resolvePathForPolicy(effectiveCwd, expandHomePrefix(cand))
+			if IsHardBlockedDaemonSecretPath(cand) || IsHardBlockedDaemonSecretPath(resolvedCand) {
+				return PolicyEvaluation{
+					Verdict:         VerdictDeny,
+					sensitiveDaemon: true,
+					Meta: ToolApprovalMeta{
+						Capability: "fs_read",
+						Target:     cand,
+						Reason:     fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", cand),
+					},
+				}, false
+			}
+		}
+
+		// Build candidate command strings (expanded AllowedCLIExe + slash form + raw)
+		// for rule matching and runtime CallGrants parity.
+		var cmdCandidates []string
+		addCand := func(s string) {
+			s = normalizeExecString(s)
+			if s == "" {
+				return
+			}
+			for _, cur := range cmdCandidates {
+				if cur == s {
+					return
+				}
+			}
+			cmdCandidates = append(cmdCandidates, s)
+		}
+		addCand(rawCmdStr)
+		if opts.AllowedCLIExe != "" {
+			addCand(strings.Join(append([]string{opts.AllowedCLIExe}, innerArgv[1:]...), " "))
+			addCand(strings.Join(append([]string{filepath.ToSlash(filepath.Clean(opts.AllowedCLIExe))}, innerArgv[1:]...), " "))
+		}
+		if baseCmdStr != "" {
+			addCand(baseCmdStr)
+		}
+		if origRawCmd != "" {
+			addCand(origRawCmd)
+		}
+
+		explicitAsk := false
+		explicitAskPat := ""
+		explicitAllow := false
+		for _, cand := range cmdCandidates {
+			eff, r := MatchRules(rules, "exec", cand, workspace)
+			switch eff {
+			case "deny":
+				return denyExec(rawCmdStr, r), false
+			case "ask":
+				explicitAsk = true
+				explicitAskPat = r.Pattern
+			case "allow":
+				if !usedWrapper {
+					explicitAllow = true
+				}
+			}
+		}
+
+		if projectReadOnly && !readOnly {
+			return PolicyEvaluation{
+				Verdict: VerdictDeny,
+				Meta: ToolApprovalMeta{
+					Capability: "fs_write",
+					Target:     rawCmdStr,
+					Reason:     fmt.Sprintf("Read-only mode does not permit mutating Harness CLI command %q", strings.TrimSpace(subcmd+" "+action)),
+				},
+			}, false
+		}
+
+		if dangerousEnvVar != "" && accessMode != "full" {
+			return askNonPersistable("exec", origRawCmd, fmt.Sprintf("Setting dangerous execution environment variable %q requires approval", dangerousEnvVar), "high", accessMode, ""), false
+		}
+
+		var cliGrants []PermissionRule
+		if subcmd != "" {
+			addGrant := func(pat string) {
+				pat = normalizeExecString(pat)
+				if pat == "" {
+					return
+				}
+				for _, cur := range cliGrants {
+					if cur.Pattern == pat {
+						return
+					}
+				}
+				cliGrants = append(cliGrants, PermissionRule{Effect: "allow", Kind: "exec", Pattern: pat})
+			}
+			addGrant(rawCmdStr)
+			if opts.AllowedCLIExe != "" {
+				addGrant(strings.Join(append([]string{opts.AllowedCLIExe}, innerArgv[1:]...), " "))
+				addGrant(strings.Join(append([]string{filepath.ToSlash(filepath.Clean(opts.AllowedCLIExe))}, innerArgv[1:]...), " "))
+			}
+		}
+
+		if !explicitAsk && accessMode == "full" {
+			return PolicyEvaluation{
+				Verdict: VerdictAllow,
+				Meta:    ToolApprovalMeta{CallGrants: cliGrants},
+			}, true
+		}
+		if !explicitAsk && explicitAllow {
+			return PolicyEvaluation{
+				Verdict: VerdictAllow,
+				Meta:    ToolApprovalMeta{CallGrants: cliGrants},
+			}, true
+		}
+		if !explicitAsk && readOnly && subcmd != "" && accessMode == "auto" {
+			return PolicyEvaluation{
+				Verdict: VerdictAllow,
+				Meta:    ToolApprovalMeta{CallGrants: cliGrants},
+			}, false
+		}
+
+		label := strings.TrimSpace(subcmd + " " + action)
+		reason := fmt.Sprintf("Harness CLI command %q requires confirmation", label)
+		risk := "medium"
+		if explicitAsk {
+			reason = fmt.Sprintf("Permission rule %q requires confirmation before running %s", explicitAskPat, rawCmdStr)
+		} else if subcmd == "" {
+			reason = "Dynamic Harness CLI command requires confirmation"
+			risk = "high"
+		} else if !readOnly {
+			reason = fmt.Sprintf("Harness CLI mutation %q requires confirmation", label)
+			if action == "delete" || action == "repair" || action == "--fix" || subcmd == "config" {
+				risk = "high"
+			}
+		} else if accessMode == "ask" {
+			reason = "Ask for approval mode requires confirmation before running Harness CLI"
+			risk = "low"
+		}
+		return PolicyEvaluation{
+			Verdict: VerdictAsk,
+			Meta: ToolApprovalMeta{
+				Capability:      "exec",
+				Target:          rawCmdStr,
+				Reason:          reason,
+				Risk:            risk,
+				AccessMode:      accessMode,
+				ProposedRule:    nil,
+				CanAllowSession: false,
+				CanAllowAlways:  false,
+				CallGrants:      cliGrants,
+			},
+		}, false
+	}
+
 	// Handle `sh -c <lit>` / `bash -c <lit>` / `unish -c <lit>`: inspect inner script
 	// first for hard Deny (e.g. ProjectReadOnly or Deny rules), and require explicit
 	// one-shot approval before spawning a subshell binary outside full mode!
@@ -1249,7 +1692,7 @@ func evaluateExecArgvCore(
 			if accessMode == "full" {
 				subMode = "full"
 			}
-			sub := EvaluateShellCommandWithRoots(script, effectiveCwd, workspace, brainDir, subMode, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+			sub := EvaluateShellCommandWithOptions(script, effectiveCwd, workspace, brainDir, subMode, projectReadOnly, rules, opts)
 			if sub.Verdict == VerdictDeny {
 				return sub, false
 			}

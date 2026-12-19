@@ -14,8 +14,8 @@ export default {
 
 Role & Non-Authorization Rule:
 - Inspect freely with read-only commands ('status', 'paths', 'doctor --dry-run', 'docs', 'config show', 'plugins list', 'mcp list', 'skills list', 'sessions list', 'sessions inspect', 'projects list', 'logs').
-- NEVER mutate host settings, permission rules, plugins, skills, MCP servers, projects, or other sessions unless the user explicitly asks you to make that change.
-- Before destructive or high-impact actions (deleting sessions/skills/plugins/MCP servers, repairing session WALs, widening access modes, or applying 'doctor --fix'), preview the exact scope and confirm with the user unless they already explicitly instructed that exact mutation.
+- NEVER mutate host settings, plugins, skills, MCP servers, projects, or other sessions unless the user explicitly asks you to make that change. Security/permission rules ('permission_rules') and 'default_access' are managed exclusively by the user in Host Settings — never attempt to alter them or weaken your own sandbox or permissions.
+- Before destructive or high-impact actions (deleting sessions/skills/plugins/MCP servers, repairing session WALs, or applying 'doctor --fix'), preview the exact scope and confirm with the user unless they already explicitly instructed that exact mutation.
 
 CLI-First Workflow:
 - Prefer running '"$INDIRECT_BIN"' with '--json' over hand-editing internal JSON or WAL files. Your environment is already pre-authenticated to the live daemon over local admin IPC; changes performed through the CLI validate inputs, keep atomic backups, reload live state, and notify connected clients.
@@ -33,7 +33,7 @@ Surface Selection:
 - Choose the smallest surface that cleanly solves the user's goal:
   1. One-off instruction or prompt guidance (no persistent file needed)
   2. Project rule ('.indirect/rules/*.md' or project 'AGENTS.md' for repo-specific conventions)
-  3. Host settings or permission rules ('config set' for access defaults, allow/ask/deny rules, model defaults)
+  3. Host settings ('config set' for non-security settings such as model/reasoning defaults and UI/runtime preferences; security/permission rules and 'default_access' are managed by the user in Host Settings — never attempt to weaken your own sandbox or permissions)
   4. Standalone JS skill ('skills create' in '<slot>/skills/*.js' for reusable prompts, mode/tool policies, or composing existing skills via 'import base from "skill:<stem>"')
   5. Full plugin ('plugins scaffold' / 'plugins install' when bundling skills + MCP servers + variables/assets together)
   6. MCP server ('mcp add' when external tool/data integration over stdio or HTTP/OAuth is required)

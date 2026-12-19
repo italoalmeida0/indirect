@@ -32,9 +32,10 @@ const (
 	sessionFileTextMaxBytes        = 4 << 20     // 4 MiB UTF-8 preview ceiling
 	sessionFileBinaryMaxBytes      = 100 << 20   // 100 MiB hard binary ceiling
 	sessionFileOutboxHighWater     = 16          // max queued frames before pacing
-	sessionFileRangeChunkSize      = 256 * 1024  // 256 KiB raw (~341 KiB base64) for low-latency Range streaming
-	sessionFileRangeDefaultWindow  = 4 << 20     // 4 MiB default slice for open-ended Range: bytes=N-
-	sessionFileRangeMaxWindow      = 8 << 20     // 8 MiB ceiling per single Range response
+	sessionFileRangeChunkSize       = 256 * 1024        // 256 KiB raw (~341 KiB base64) for low-latency Range streaming
+	sessionFileRangeDefaultWindow   = 4 << 20           // 4 MiB default slice for open-ended Range: bytes=N-
+	sessionFileRangeMaxWindow       = 8 << 20           // 8 MiB ceiling per single Range response
+	sessionFileRangeMaxFullDownload = 256 * 1024 * 1024 // 256 MiB ceiling for non-Range full downloads
 )
 
 type projectFileEntry struct {
@@ -720,9 +721,9 @@ func (s *wsServer) onGetSessionFileRangeWithContext(ctx context.Context, req ses
 	}
 	cls := classifySessionFile(resolved.EvalTarget, sniffBuf[:sniffN], totalBytes)
 
-	// Never bypass secret redaction for brain/ text logs via raw range reads.
-	if cls.IsText && resolved.RootKind == "brain" {
-		sendHeadErr(403, "use get_session_file for brain text files", totalBytes, false)
+	// Never bypass secret redaction for brain/ text, binary, or SVG files via raw range reads.
+	if resolved.RootKind == "brain" && !(cls.RasterMIME != "" || cls.Kind == "pdf" || cls.Kind == "video" || cls.Kind == "audio") {
+		sendHeadErr(403, "use get_session_file for brain files", totalBytes, false)
 		return
 	}
 
@@ -744,14 +745,15 @@ func (s *wsServer) onGetSessionFileRangeWithContext(ctx context.Context, req ses
 		partial = false
 	} else if req.HasRange {
 		if req.Suffix > 0 {
-			rangeStart = totalBytes - req.Suffix
-			if rangeStart < 0 {
-				rangeStart = 0
+			want := req.Suffix
+			if want > totalBytes {
+				want = totalBytes
 			}
+			if want > sessionFileRangeMaxWindow {
+				want = sessionFileRangeMaxWindow
+			}
+			rangeStart = totalBytes - want
 			rangeEnd = totalBytes - 1
-			if rangeEnd-rangeStart+1 > sessionFileRangeMaxWindow {
-				rangeEnd = rangeStart + sessionFileRangeMaxWindow - 1
-			}
 		} else {
 			if req.Start < 0 || req.Start >= totalBytes {
 				sendHeadErr(416, "range not satisfiable", totalBytes, false)
@@ -778,6 +780,10 @@ func (s *wsServer) onGetSessionFileRangeWithContext(ctx context.Context, req ses
 		partial = true
 		httpStatus = 206
 	} else {
+		if !req.HeadOnly && totalBytes > sessionFileRangeMaxFullDownload {
+			sendHeadErr(413, "file exceeds 256 MiB direct download limit; copy locally on the host", totalBytes, false)
+			return
+		}
 		rangeStart = 0
 		rangeEnd = totalBytes - 1
 		length = totalBytes
@@ -864,11 +870,12 @@ func (s *wsServer) onGetSessionFileRangeWithContext(ctx context.Context, req ses
 			return
 		}
 		if n == 0 {
-			emitTerminal(chunkIdx, false, "")
+			emitTerminal(chunkIdx, false, "file truncated during read")
 			return
 		}
 		remaining -= int64(n)
-		isFinal := remaining <= 0 || rerr == io.EOF || rerr == io.ErrUnexpectedEOF
+		truncatedMidRead := remaining > 0 && (rerr == io.EOF || rerr == io.ErrUnexpectedEOF)
+		isFinal := remaining <= 0
 		chunkEv := map[string]any{
 			"type":       "session_file_range_chunk",
 			"hostId":     s.host(),
@@ -886,6 +893,10 @@ func (s *wsServer) onGetSessionFileRangeWithContext(ctx context.Context, req ses
 			return
 		}
 		chunkIdx++
+		if truncatedMidRead {
+			emitTerminal(chunkIdx, false, "file truncated during read")
+			return
+		}
 		if isFinal {
 			return
 		}
@@ -1540,6 +1551,8 @@ func videoMediaTypeByExt(ext string) string {
 		return "video/quicktime"
 	case ".ogv":
 		return "video/ogg"
+	case ".mkv":
+		return "video/x-matroska"
 	default:
 		return ""
 	}

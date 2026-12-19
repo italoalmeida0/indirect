@@ -24,6 +24,7 @@ import (
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/mcp"
 	"indirect/indirect-code-daemon/packages/plugins"
+	"indirect/indirect-code-daemon/packages/processutil"
 	"indirect/indirect-code-daemon/packages/skills"
 )
 
@@ -36,12 +37,13 @@ const (
 // callers (such as turnBridge configuring HarnessAssistant sandbox env/ports
 // and normal session loopback port blocks) without modifying root.go.
 type adminIPCInfo struct {
-	Running bool
-	Addr    string
-	Port    int
-	Token   string
-	Slot    string
-	RootDir string
+	Running        bool
+	Addr           string
+	Port           int
+	Token          string
+	AssistantToken string
+	Slot           string
+	RootDir        string
 }
 
 var (
@@ -102,12 +104,13 @@ func currentAdminIPCInfo(rootDir string) adminIPCInfo {
 		return adminIPCInfo{}
 	}
 	return adminIPCInfo{
-		Running: true,
-		Addr:    srv.addr,
-		Port:    srv.port,
-		Token:   srv.token,
-		Slot:    srv.slot,
-		RootDir: srv.rootDir,
+		Running:        true,
+		Addr:           srv.addr,
+		Port:           srv.port,
+		Token:          srv.token,
+		AssistantToken: srv.assistantToken,
+		Slot:           srv.slot,
+		RootDir:        srv.rootDir,
 	}
 }
 
@@ -129,15 +132,16 @@ func stopActiveAdminIPC(rootDir string) {
 // adminIPCServer serves authenticated local loopback JSON administrative APIs
 // for the `indirect-code` CLI and Harness Assistant sessions.
 type adminIPCServer struct {
-	rootDir   string
-	dataDir   string
-	configDir string
-	slot      string
-	ownerID   string
-	token     string
-	addr      string
-	port      int
-	startedAt int64
+	rootDir        string
+	dataDir        string
+	configDir      string
+	slot           string
+	ownerID        string
+	token          string
+	assistantToken string
+	addr           string
+	port           int
+	startedAt      int64
 
 	server    *wsServer
 	ln        net.Listener
@@ -188,6 +192,10 @@ func startAdminIPCServer(ws *wsServer, rootDir, dataDir, slot string) (*adminIPC
 	if err != nil {
 		return nil, fmt.Errorf("generate admin IPC token: %w", err)
 	}
+	assistantToken, err := randomHexBytes(32)
+	if err != nil {
+		return nil, fmt.Errorf("generate admin IPC assistant token: %w", err)
+	}
 	ownerID, err := randomHexBytes(16)
 	if err != nil {
 		return nil, fmt.Errorf("generate admin IPC owner id: %w", err)
@@ -205,17 +213,18 @@ func startAdminIPCServer(ws *wsServer, rootDir, dataDir, slot string) (*adminIPC
 
 	now := time.Now().UnixMilli()
 	srv := &adminIPCServer{
-		rootDir:   filepath.Clean(rootDir),
-		dataDir:   filepath.Clean(dataDir),
-		configDir: filepath.Clean(configDir),
-		slot:      slot,
-		ownerID:   ownerID,
-		token:     token,
-		addr:      fmt.Sprintf("127.0.0.1:%d", tcpAddr.Port),
-		port:      tcpAddr.Port,
-		startedAt: now,
-		server:    ws,
-		ln:        ln,
+		rootDir:        filepath.Clean(rootDir),
+		dataDir:        filepath.Clean(dataDir),
+		configDir:      filepath.Clean(configDir),
+		slot:           slot,
+		ownerID:        ownerID,
+		token:          token,
+		assistantToken: assistantToken,
+		addr:           fmt.Sprintf("127.0.0.1:%d", tcpAddr.Port),
+		port:           tcpAddr.Port,
+		startedAt:      now,
+		server:         ws,
+		ln:             ln,
 	}
 	srv.httpSrv = &http.Server{
 		Handler:           srv,
@@ -225,17 +234,19 @@ func startAdminIPCServer(ws *wsServer, rootDir, dataDir, slot string) (*adminIPC
 		IdleTimeout:       60 * time.Second,
 	}
 
+	procIdentity, _ := processutil.Identity(os.Getpid())
 	desc := adminIPCDescriptor{
-		Version:       adminIPCVersion,
-		PID:           os.Getpid(),
-		OwnerID:       srv.ownerID,
-		Slot:          srv.slot,
-		DataDir:       srv.dataDir,
-		RootDir:       srv.rootDir,
-		DaemonVersion: daemonVersion,
-		Addr:          srv.addr,
-		Token:         srv.token,
-		StartedAt:     srv.startedAt,
+		Version:         adminIPCVersion,
+		PID:             os.Getpid(),
+		ProcessIdentity: procIdentity,
+		OwnerID:         srv.ownerID,
+		Slot:            srv.slot,
+		DataDir:         srv.dataDir,
+		RootDir:         srv.rootDir,
+		DaemonVersion:   daemonVersion,
+		Addr:            srv.addr,
+		Token:           srv.token,
+		StartedAt:       srv.startedAt,
 	}
 	rawDesc, err := json.MarshalIndent(desc, "", "  ")
 	if err != nil {
@@ -379,6 +390,30 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// splitEscapedPathAfter parses path segments from r.URL.EscapedPath() after
+// prefix before unescaping each segment once (preventing double-unescaping
+// and encoded-slash segment splits).
+func splitEscapedPathAfter(r *http.Request, prefix string) ([]string, bool) {
+	ep := r.URL.EscapedPath()
+	if !strings.HasPrefix(ep, prefix) {
+		return nil, false
+	}
+	rest := strings.TrimPrefix(ep, prefix)
+	if rest == "" {
+		return nil, false
+	}
+	rawParts := strings.Split(rest, "/")
+	out := make([]string, len(rawParts))
+	for i, rp := range rawParts {
+		u, err := url.PathUnescape(rp)
+		if err != nil {
+			return nil, false
+		}
+		out[i] = u
+	}
+	return out, true
+}
+
 func (s *adminIPCServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackRemoteAddr(r.RemoteAddr) {
 		s.writeError(w, http.StatusForbidden, "forbidden", "admin IPC accepts loopback connections only", "")
@@ -391,7 +426,9 @@ func (s *adminIPCServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gotTok := auth[len(bearerPrefix):]
-	if subtle.ConstantTimeCompare([]byte(gotTok), []byte(s.token)) != 1 {
+	isAdmin := len(s.token) > 0 && subtle.ConstantTimeCompare([]byte(gotTok), []byte(s.token)) == 1
+	isAssistant := !isAdmin && len(s.assistantToken) > 0 && subtle.ConstantTimeCompare([]byte(gotTok), []byte(s.assistantToken)) == 1
+	if !isAdmin && !isAssistant {
 		s.writeError(w, http.StatusUnauthorized, "unauthorized", "invalid bearer token", "")
 		return
 	}
@@ -427,7 +464,7 @@ func (s *adminIPCServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case http.MethodGet:
 			s.handleGetConfig(w, r)
 		case http.MethodPost, http.MethodPatch:
-			s.handlePostConfig(w, r)
+			s.handlePostConfig(w, r, isAssistant)
 		default:
 			s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET or POST required", "")
 		}
@@ -436,7 +473,7 @@ func (s *adminIPCServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/v1/sessions" || strings.HasPrefix(p, "/v1/sessions/"):
 		s.routeSessions(w, r)
 	case p == "/v1/plugins" || strings.HasPrefix(p, "/v1/plugins/"):
-		s.routePlugins(w, r)
+		s.routePlugins(w, r, isAssistant)
 	case p == "/v1/mcps" || strings.HasPrefix(p, "/v1/mcps/"):
 		s.routeMCPs(w, r)
 	case p == "/v1/skills" || strings.HasPrefix(p, "/v1/skills/"):
@@ -455,15 +492,17 @@ func (s *adminIPCServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *adminIPCServer) safePathsMap() map[string]string {
 	return map[string]string{
 		"root":        s.rootDir,
-		"dataDir":     s.dataDir,
-		"slotDir":     s.dataDir,
+		"slot":        s.dataDir,
+		"config":      filepath.Join(s.configDir, "config.json"),
+		"sessions":    filepath.Join(s.dataDir, "sessions"),
 		"skills":      filepath.Join(s.dataDir, "skills"),
 		"plugins":     filepath.Join(s.rootDir, "plugins"),
-		"slotPlugins": filepath.Join(s.dataDir, "plugins"),
-		"sessions":    filepath.Join(s.dataDir, "sessions"),
 		"logs":        filepath.Join(s.rootDir, "logs"),
 		"backups":     filepath.Join(s.dataDir, "backups"),
 		"brain":       filepath.Join(s.rootDir, "brain"),
+		"dataDir":     s.dataDir,
+		"slotDir":     s.dataDir,
+		"slotPlugins": filepath.Join(s.dataDir, "plugins"),
 		"mcpConfig":   filepath.Join(s.rootDir, "mcp_config.json"),
 	}
 }
@@ -648,7 +687,19 @@ func (s *adminIPCServer) handleDoctor(w http.ResponseWriter, r *http.Request, de
 		}
 	}
 
-	rep := runDoctorOnDisk(
+	var sessionLock func(id string) (func(), bool)
+	if fix && !dryRun && s.server != nil {
+		if s.server.cfg != nil {
+			mu := s.server.cfg.writeLock()
+			mu.Lock()
+			defer mu.Unlock()
+		}
+		if s.server.sessions != nil {
+			sessionLock = s.server.sessions.acquireSessionMaintenance
+		}
+	}
+
+	rep := runDoctorOnDiskWithSessionLock(
 		s.rootDir,
 		s.dataDir,
 		s.slot,
@@ -657,6 +708,7 @@ func (s *adminIPCServer) handleDoctor(w http.ResponseWriter, r *http.Request, de
 		s.activeRunningSessionIDs(),
 		fix,
 		dryRun,
+		sessionLock,
 	)
 	if fix && !dryRun && s.server != nil {
 		skillRegistry().reload()
@@ -746,7 +798,20 @@ func unsetSettingsKey(dst *HarnessSettings, key string) error {
 	return nil
 }
 
-func (s *adminIPCServer) handlePostConfig(w http.ResponseWriter, r *http.Request) {
+func isAssistantForbiddenConfigKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	k = strings.TrimPrefix(k, "settings.")
+	switch k {
+	case "permission_rules", "permissionrules",
+		"default_access", "defaultaccess",
+		"jail_by_default", "jailbydefault",
+		"trusted_workspaces", "trustedworkspaces":
+		return true
+	}
+	return false
+}
+
+func (s *adminIPCServer) handlePostConfig(w http.ResponseWriter, r *http.Request, isAssistant bool) {
 	if s.server == nil || s.server.cfg == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "unavailable", "daemon config unavailable", "")
 		return
@@ -759,12 +824,6 @@ func (s *adminIPCServer) handlePostConfig(w http.ResponseWriter, r *http.Request
 	if len(raw) == 0 {
 		s.writeError(w, http.StatusBadRequest, "empty_patch", "settings patch is required", "")
 		return
-	}
-	for k := range raw {
-		if forbiddenAdminConfigFields[strings.ToLower(strings.TrimSpace(k))] {
-			s.writeError(w, http.StatusBadRequest, "forbidden_field", fmt.Sprintf("field %q cannot be modified via admin IPC", k), "")
-			return
-		}
 	}
 
 	var expectedRev *string
@@ -789,8 +848,46 @@ func (s *adminIPCServer) handlePostConfig(w http.ResponseWriter, r *http.Request
 			patch[k] = v
 		}
 	}
+
+	if isAssistant {
+		const assistantNext = "Ask the user to change security/permission settings directly in Host Settings."
+		for k := range raw {
+			if isAssistantForbiddenConfigKey(k) {
+				s.writeError(w, http.StatusForbidden, "forbidden_for_assistant", fmt.Sprintf("setting %q cannot be modified by the Harness Assistant", k), assistantNext)
+				return
+			}
+		}
+		for k := range patch {
+			if isAssistantForbiddenConfigKey(k) {
+				s.writeError(w, http.StatusForbidden, "forbidden_for_assistant", fmt.Sprintf("setting %q cannot be modified by the Harness Assistant", k), assistantNext)
+				return
+			}
+		}
+		for _, k := range unsetKeys {
+			if isAssistantForbiddenConfigKey(k) {
+				s.writeError(w, http.StatusForbidden, "forbidden_for_assistant", fmt.Sprintf("setting %q cannot be modified by the Harness Assistant", k), assistantNext)
+				return
+			}
+		}
+	}
+
+	for k := range raw {
+		lk := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(k)), "settings.")
+		if forbiddenAdminConfigFields[lk] {
+			s.writeError(w, http.StatusBadRequest, "forbidden_field", fmt.Sprintf("field %q cannot be modified via admin IPC", k), "")
+			return
+		}
+	}
 	for k := range patch {
-		if forbiddenAdminConfigFields[strings.ToLower(strings.TrimSpace(k))] {
+		lk := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(k)), "settings.")
+		if forbiddenAdminConfigFields[lk] {
+			s.writeError(w, http.StatusBadRequest, "forbidden_field", fmt.Sprintf("field %q cannot be modified via admin IPC", k), "")
+			return
+		}
+	}
+	for _, k := range unsetKeys {
+		lk := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(k)), "settings.")
+		if forbiddenAdminConfigFields[lk] {
 			s.writeError(w, http.StatusBadRequest, "forbidden_field", fmt.Sprintf("field %q cannot be modified via admin IPC", k), "")
 			return
 		}
@@ -815,22 +912,48 @@ func (s *adminIPCServer) handlePostConfig(w http.ResponseWriter, r *http.Request
 	if len(cur.Settings.PermissionRules) > 0 {
 		next.Settings.PermissionRules = append([]tools.PermissionRule(nil), cur.Settings.PermissionRules...)
 	}
-	if nameVal, ok := raw["name"].(string); ok {
-		trimmed := strings.TrimSpace(nameVal)
-		if trimmed != "" {
-			next.Name = trimmed
+	for _, k := range unsetKeys {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		switch lk {
+		case "auto_update", "autoupdate":
+			next.AutoUpdate = nil
+		case "name":
+			next.Name = ""
+		default:
+			if err := unsetSettingsKey(&next.Settings, strings.TrimPrefix(lk, "settings.")); err != nil {
+				s.writeError(w, http.StatusBadRequest, "invalid_setting", err.Error(), "")
+				return
+			}
 		}
 	}
-	if au, ok := raw["auto_update"].(bool); ok {
-		v := au
-		next.AutoUpdate = &v
-	} else if au, ok := raw["autoUpdate"].(bool); ok {
-		v := au
-		next.AutoUpdate = &v
+	if rawName, exists := raw["name"]; exists {
+		if rawName == nil {
+			next.Name = ""
+		} else if nameVal, ok := rawName.(string); ok {
+			next.Name = strings.TrimSpace(nameVal)
+		} else {
+			s.writeError(w, http.StatusBadRequest, "invalid_setting", "name must be a string or null", "")
+			return
+		}
 	}
-	for _, k := range unsetKeys {
-		if err := unsetSettingsKey(&next.Settings, k); err != nil {
-			s.writeError(w, http.StatusBadRequest, "invalid_setting", err.Error(), "")
+	if rawAU, exists := raw["auto_update"]; exists {
+		if rawAU == nil {
+			next.AutoUpdate = nil
+		} else if au, ok := rawAU.(bool); ok {
+			v := au
+			next.AutoUpdate = &v
+		} else {
+			s.writeError(w, http.StatusBadRequest, "invalid_setting", "auto_update must be a boolean or null", "")
+			return
+		}
+	} else if rawAU, exists := raw["autoUpdate"]; exists {
+		if rawAU == nil {
+			next.AutoUpdate = nil
+		} else if au, ok := rawAU.(bool); ok {
+			v := au
+			next.AutoUpdate = &v
+		} else {
+			s.writeError(w, http.StatusBadRequest, "invalid_setting", "autoUpdate must be a boolean or null", "")
 			return
 		}
 	}
@@ -903,6 +1026,20 @@ func (s *adminIPCServer) routeProjects(w http.ResponseWriter, r *http.Request) {
 					s.writeError(w, http.StatusBadRequest, "project_create_failed", err.Error(), "")
 					return
 				}
+				if m, ok := res.(map[string]any); ok {
+					if typ, _ := m["type"].(string); typ == "error" {
+						msg, _ := m["message"].(string)
+						if strings.TrimSpace(msg) == "" {
+							msg = "failed to create project"
+						}
+						s.writeError(w, http.StatusBadRequest, "project_create_failed", msg, "")
+						return
+					}
+					if proj, exists := m["project"]; exists && proj != nil {
+						s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": proj})
+						return
+					}
+				}
 				s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": res})
 			case <-time.After(replyTimeout):
 				s.writeError(w, http.StatusGatewayTimeout, "timeout", "project create timed out", "")
@@ -913,12 +1050,12 @@ func (s *adminIPCServer) routeProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawID := strings.TrimPrefix(p, "/v1/projects/")
-	id, err := url.PathUnescape(rawID)
-	if err != nil || strings.TrimSpace(id) == "" || strings.Contains(id, "/") {
+	parts, ok := splitEscapedPathAfter(r, "/v1/projects/")
+	if !ok || len(parts) != 1 || strings.TrimSpace(parts[0]) == "" || strings.Contains(parts[0], "/") {
 		s.writeError(w, http.StatusBadRequest, "invalid_id", "invalid project id", "")
 		return
 	}
+	id := parts[0]
 	if r.Method != http.MethodDelete {
 		s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "DELETE required", "")
 		return
@@ -936,6 +1073,23 @@ func (s *adminIPCServer) routeProjects(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusBadRequest, "project_delete_failed", err.Error(), "")
 			return
 		}
+		if m, ok := res.(map[string]any); ok {
+			if typ, _ := m["type"].(string); typ == "error" {
+				msg, _ := m["message"].(string)
+				if strings.TrimSpace(msg) == "" {
+					msg = "failed to delete project"
+				}
+				status := http.StatusBadRequest
+				code := "project_delete_failed"
+				lowMsg := strings.ToLower(msg)
+				if strings.Contains(lowMsg, "cannot be deleted") || strings.Contains(lowMsg, "protected") || strings.EqualFold(id, "home") {
+					status = http.StatusForbidden
+					code = "project_protected"
+				}
+				s.writeError(w, status, code, msg, "")
+				return
+			}
+		}
 		s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "deleted": true})
 	case <-time.After(replyTimeout):
 		s.writeError(w, http.StatusGatewayTimeout, "timeout", "project delete timed out", "")
@@ -951,29 +1105,83 @@ func (s *adminIPCServer) routeSessions(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required", "")
 			return
 		}
-		summaries := listSessionSummaries(s.dataDir)
+		q := r.URL.Query()
+		statusFilter := strings.ToLower(strings.TrimSpace(q.Get("status")))
+		includeAll := parseQueryBool(q.Get("all"))
+		limit := 0
+		if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+			n, err := strconv.Atoi(rawLimit)
+			if err != nil || n < 0 {
+				s.writeError(w, http.StatusBadRequest, "invalid_argument", "limit must be a non-negative integer", "")
+				return
+			}
+			limit = n
+		}
+
+		st := newDiskStore(s.dataDir)
+		var summaries []SessionSummary
+		if includeAll {
+			for _, id := range st.listSessionIDs() {
+				meta, merr := st.readMeta(id)
+				if merr != nil || meta.ID == "" || meta.ID != id {
+					continue
+				}
+				summaries = append(summaries, summaryFromMeta(meta))
+			}
+			sort.Slice(summaries, func(i, j int) bool { return summaries[i].UpdatedAt > summaries[j].UpdatedAt })
+		} else {
+			summaries = listSessionSummaries(s.dataDir)
+		}
+
 		activeMap := s.activeRunningSessionIDs()
 		items := make([]map[string]any, 0, len(summaries))
 		for _, sm := range summaries {
+			if statusFilter != "" && strings.ToLower(sm.Status) != statusFilter {
+				continue
+			}
 			row := sessionListItem(sm)
 			row["active"] = activeMap[sm.ID]
+			if _, walErr := os.Stat(st.walPath(sm.ID)); walErr == nil {
+				row["walExists"] = true
+			}
 			items = append(items, row)
 		}
-		s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sessions": items})
+		total := len(items)
+		if limit > 0 && len(items) > limit {
+			items = items[:limit]
+		}
+		s.writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"mode":     "online",
+			"total":    total,
+			"sessions": items,
+		})
 		return
 	}
 
-	rest := strings.TrimPrefix(p, "/v1/sessions/")
-	parts := strings.Split(rest, "/")
-	id, err := url.PathUnescape(parts[0])
-	if err != nil || !validSessionID(id) {
-		s.writeError(w, http.StatusBadRequest, "invalid_id", fmt.Sprintf("invalid session id %q", parts[0]), "")
+	parts, ok := splitEscapedPathAfter(r, "/v1/sessions/")
+	if !ok || len(parts) == 0 || !validSessionID(parts[0]) {
+		rawID := ""
+		if len(parts) > 0 {
+			rawID = parts[0]
+		}
+		s.writeError(w, http.StatusBadRequest, "invalid_id", fmt.Sprintf("invalid session id %q", rawID), "")
 		return
 	}
+	id := parts[0]
 
 	if len(parts) == 1 {
 		switch r.Method {
 		case http.MethodGet:
+			limit := 20
+			if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+				n, err := strconv.Atoi(rawLimit)
+				if err != nil || n < 0 {
+					s.writeError(w, http.StatusBadRequest, "invalid_argument", "limit must be a non-negative integer", "")
+					return
+				}
+				limit = n
+			}
 			st := newDiskStore(s.dataDir)
 			meta, merr := st.readMeta(id)
 			if merr != nil || meta.ID == "" {
@@ -983,11 +1191,55 @@ func (s *adminIPCServer) routeSessions(w http.ResponseWriter, r *http.Request) {
 			active := s.isSessionActive(id)
 			row := sessionListItem(summaryFromMeta(meta))
 			row["active"] = active
+
+			safeMsgs := []cliSafeMessage{}
+			totalMsgs := 0
+			start := 0
+			title, cwd, status, model, sessMode, sessKind := meta.Title, resolvePath(meta.CWD), meta.Status, meta.Model, meta.Options.Mode, meta.SessionKind
+			if rec, _, lerr := loadSessionBestEffort(st, id); lerr == nil && rec != nil {
+				totalMsgs = len(rec.Messages)
+				if limit > 0 && len(rec.Messages) > limit {
+					start = len(rec.Messages) - limit
+				}
+				safeMsgs = make([]cliSafeMessage, 0, len(rec.Messages)-start)
+				for _, m := range rec.Messages[start:] {
+					safeMsgs = append(safeMsgs, sanitizeMessageForCLI(m, 2000))
+				}
+				if rec.Title != "" {
+					title = rec.Title
+				}
+				if rec.CWD != "" {
+					cwd = rec.CWD
+				}
+				if rec.Status != "" {
+					status = rec.Status
+				}
+				if rec.Model != "" {
+					model = rec.Model
+				}
+				if rec.Options.Mode != "" {
+					sessMode = rec.Options.Mode
+				}
+				if rec.SessionKind != "" {
+					sessKind = rec.SessionKind
+				}
+			}
+
 			s.writeJSON(w, http.StatusOK, map[string]any{
-				"ok":      true,
-				"id":      id,
-				"active":  active,
-				"session": row,
+				"ok":           true,
+				"mode":         "online",
+				"id":           id,
+				"active":       active,
+				"title":        title,
+				"cwd":          cwd,
+				"status":       status,
+				"model":        model,
+				"sessionMode":  sessMode,
+				"sessionKind":  sessKind,
+				"totalMsgs":    totalMsgs,
+				"shownFromIdx": start,
+				"messages":     safeMsgs,
+				"session":      row,
 			})
 		case http.MethodDelete:
 			if s.server == nil || s.server.admin == nil {
@@ -1053,27 +1305,39 @@ func (s *adminIPCServer) routeSessions(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusBadRequest, "invalid_json", err.Error(), "")
 			return
 		}
-		active := s.isSessionActive(id)
+		var active bool
+		if !req.DryRun && s.server != nil && s.server.sessions != nil {
+			var release func()
+			release, active = s.server.sessions.acquireSessionMaintenance(id)
+			if release != nil {
+				defer release()
+			}
+		} else {
+			active = s.isSessionActive(id)
+		}
 		if active {
 			res := repairSessionOnDisk(s.rootDir, s.dataDir, id, true, req)
+			if res.Code == "" {
+				res.Code = "session_active"
+			}
 			s.writeJSON(w, http.StatusConflict, res)
 			return
 		}
-		// Evict any idle resident actor before mutating disk so its RAM cache
-		// cannot overwrite repaired files or serve stale data to clients.
-		if !req.DryRun && s.server != nil && s.server.sessions != nil {
-			s.server.sessions.passivate(id)
-		}
 		res := repairSessionOnDisk(s.rootDir, s.dataDir, id, false, req)
 		if res.Changed && !req.DryRun && s.server != nil {
-			if s.server.sessions != nil {
-				s.server.sessions.passivate(id)
-			}
 			s.server.notifyChange("sessions")
 		}
 		status := http.StatusOK
 		if !res.OK && res.Error != "" {
+			if res.Code == "" {
+				res.Code = "repair_failed"
+			}
 			status = http.StatusBadRequest
+			if res.Code == "session_active" {
+				status = http.StatusConflict
+			} else if res.Code == "session_not_found" {
+				status = http.StatusNotFound
+			}
 		}
 		s.writeJSON(w, status, res)
 
@@ -1103,7 +1367,7 @@ func (s *adminIPCServer) findResolvedPluginByID(id string) *resolvedPlugin {
 	return nil
 }
 
-func (s *adminIPCServer) routePlugins(w http.ResponseWriter, r *http.Request) {
+func (s *adminIPCServer) routePlugins(w http.ResponseWriter, r *http.Request, isAssistant bool) {
 	if s.server == nil || s.server.plugins == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "unavailable", "plugins subsystem unavailable", "")
 		return
@@ -1152,17 +1416,16 @@ func (s *adminIPCServer) routePlugins(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required", "")
 			return
 		}
-		s.handlePluginInstall(w, r)
+		s.handlePluginInstall(w, r, isAssistant)
 		return
 	}
 
-	rest := strings.TrimPrefix(p, "/v1/plugins/")
-	parts := strings.Split(rest, "/")
-	id, err := url.PathUnescape(parts[0])
-	if err != nil || strings.TrimSpace(id) == "" {
+	parts, ok := splitEscapedPathAfter(r, "/v1/plugins/")
+	if !ok || len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
 		s.writeError(w, http.StatusBadRequest, "invalid_id", "invalid plugin id", "")
 		return
 	}
+	id := parts[0]
 	rp := s.findResolvedPluginByID(id)
 	if rp == nil {
 		s.writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("plugin %q not found", id), "")
@@ -1359,7 +1622,24 @@ func (s *adminIPCServer) routePlugins(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *adminIPCServer) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
+func pluginHasHooksOrStdioMCP(pl *plugins.Plugin) bool {
+	if pl == nil {
+		return false
+	}
+	if pl.Hooks != nil && (pl.Hooks.HandlerCount > 0 || pl.Hooks.Groups > 0) {
+		return true
+	}
+	if pl.MCPConfig != nil {
+		for _, srv := range pl.MCPConfig.MCPServers {
+			if srv.Transport() == "stdio" || strings.TrimSpace(srv.Command) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *adminIPCServer) handlePluginInstall(w http.ResponseWriter, r *http.Request, isAssistant bool) {
 	var body struct {
 		SourceType    string `json:"sourceType"`
 		Source        string `json:"source"`
@@ -1494,6 +1774,11 @@ func (s *adminIPCServer) handlePluginInstall(w http.ResponseWriter, r *http.Requ
 	}
 
 	en := true
+	nextStep := ""
+	if isAssistant && pluginHasHooksOrStdioMCP(res.Plugin) {
+		en = false
+		nextStep = "Plugin installed disabled for safety because it defines hooks or stdio MCP servers. Ask the user to review and enable it in Addons."
+	}
 	now := time.Now().UnixMilli()
 	digest := ""
 	if res.Plugin != nil {
@@ -1523,7 +1808,11 @@ func (s *adminIPCServer) handlePluginInstall(w http.ResponseWriter, r *http.Requ
 	out := map[string]any{
 		"ok":       true,
 		"dir":      res.Dir,
+		"enabled":  en,
 		"findings": findings,
+	}
+	if nextStep != "" {
+		out["nextStep"] = nextStep
 	}
 	if rp := s.server.lookupResolvedPlugin(scope, canonWS, res.Dir); rp != nil {
 		out["plugin"] = rp.toWirePluginRecord(s.server.hostID())
@@ -1660,13 +1949,12 @@ func (s *adminIPCServer) routeMCPs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rest := strings.TrimPrefix(p, "/v1/mcps/")
-	parts := strings.Split(rest, "/")
-	id, err := url.PathUnescape(parts[0])
-	if err != nil || strings.TrimSpace(id) == "" {
+	parts, ok := splitEscapedPathAfter(r, "/v1/mcps/")
+	if !ok || len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
 		s.writeError(w, http.StatusBadRequest, "invalid_id", "invalid MCP server id", "")
 		return
 	}
+	id := parts[0]
 
 	if len(parts) == 1 {
 		switch r.Method {
@@ -1797,6 +2085,15 @@ func (s *adminIPCServer) handleMCPUpsert(w http.ResponseWriter, r *http.Request,
 		existingCfg, hasExisting = existingDoc.MCPServers[serverName]
 	}
 
+	if r.Method == http.MethodPatch && !hasExisting {
+		s.writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("MCP server %q not found", serverName), "")
+		return
+	}
+	if createOnly, _ := raw["createOnly"].(bool); createOnly && hasExisting {
+		s.writeError(w, http.StatusConflict, "already_exists", fmt.Sprintf("MCP server %q already exists (use 'indirect-code mcp update %s')", serverName, serverName), "")
+		return
+	}
+
 	parseCfg := make(map[string]any, len(rawCfg))
 	if r.Method == http.MethodPatch && hasExisting {
 		// Partial PATCH update: seed existing fields before overlaying supplied keys.
@@ -1822,6 +2119,25 @@ func (s *adminIPCServer) handleMCPUpsert(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	for k, v := range rawCfg {
+		if r.Method == http.MethodPatch && hasExisting && (k == "env" || k == "headers") {
+			if patchMap, ok := v.(map[string]any); ok {
+				merged := map[string]any{}
+				if prevSub, ok := parseCfg[k].(map[string]any); ok {
+					for pk, pv := range prevSub {
+						merged[pk] = pv
+					}
+				}
+				for pk, pv := range patchMap {
+					if pv == nil {
+						delete(merged, pk)
+					} else {
+						merged[pk] = pv
+					}
+				}
+				parseCfg[k] = merged
+				continue
+			}
+		}
 		parseCfg[k] = v
 	}
 	clearOAuth := false
@@ -2286,12 +2602,12 @@ func (s *adminIPCServer) routeSkills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawKey := strings.TrimPrefix(p, "/v1/skills/")
-	key, err := url.PathUnescape(rawKey)
-	if err != nil || strings.TrimSpace(key) == "" || strings.Contains(key, "/") {
+	parts, ok := splitEscapedPathAfter(r, "/v1/skills/")
+	if !ok || len(parts) != 1 || strings.TrimSpace(parts[0]) == "" || strings.Contains(parts[0], "/") {
 		s.writeError(w, http.StatusBadRequest, "invalid_id", "invalid skill name or stem", "")
 		return
 	}
+	key := parts[0]
 	switch r.Method {
 	case http.MethodGet:
 		s.handleSkillShow(w, key)
@@ -2375,23 +2691,27 @@ func (s *adminIPCServer) handleSkillShow(w http.ResponseWriter, key string) {
 	builtins, _ := builtinSkills()
 	baseMap, enabledPlugins, disabledPlugins, disabledMask := skillRegistry().allLoadedSnapshots()
 	var (
-		sk     skills.Skill
-		found  bool
-		source string
+		sk      skills.Skill
+		found   bool
+		source  string
+		enabled bool
 	)
 	if v, ok := baseMap[key]; ok {
 		sk, found = v, true
 		if _, isB := builtins[key]; isB {
 			source = "builtin"
+			enabled = true
 		} else if v.PluginDir != "" {
 			source = "plugin"
+			enabled = !disabledMask[key]
 		} else {
 			source = "global"
+			enabled = !disabledMask[key]
 		}
 	} else if v, ok := enabledPlugins[key]; ok {
-		sk, found, source = v, true, "plugin"
+		sk, found, source, enabled = v, true, "plugin", !disabledMask[key]
 	} else if v, ok := disabledPlugins[key]; ok {
-		sk, found, source = v, true, "plugin"
+		sk, found, source, enabled = v, true, "plugin", false
 	}
 	if !found {
 		for k, v := range baseMap {
@@ -2399,8 +2719,10 @@ func (s *adminIPCServer) handleSkillShow(w http.ResponseWriter, key string) {
 				sk, found = v, true
 				if _, isB := builtins[k]; isB {
 					source = "builtin"
+					enabled = true
 				} else {
 					source = "global"
+					enabled = !disabledMask[k]
 				}
 				break
 			}
@@ -2441,7 +2763,7 @@ func (s *adminIPCServer) handleSkillShow(w http.ResponseWriter, key string) {
 			"icon":        sk.Icon,
 			"order":       sk.Order,
 			"source":      source,
-			"enabled":     !disabledMask[sk.Name],
+			"enabled":     enabled,
 			"permissions": sk.Permissions,
 			"body":        sk.Body,
 			"sourceCode":  srcCode,

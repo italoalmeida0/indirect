@@ -222,6 +222,7 @@ export function createTranscript(opts: {
   const editAttachments = createAttachmentDraft({ ...opts, additionalCount: () => editingAttachments().length });
   const [savingEdit, setSavingEdit] = createSignal(false);
   const [messages, setMessages] = createSignal<ChatMessage[]>([]);
+  const [sessionLoaded, setSessionLoaded] = createSignal(false);
   const [sessionStatus, setSessionStatus] = createSignal<"idle" | "running">("idle");
   const [sessionCompaction, setSessionCompaction] = createSignal<CompactionState | null>(null);
   const [turnActivity, setTurnActivity] = createSignal<TurnActivity | null>(null);
@@ -1013,6 +1014,7 @@ export function createTranscript(opts: {
   }
   /** Marks the session whose next full snapshot triggers initial scroll. */
   function beginLoad(sessionId: string, targetMsgIdx?: number) {
+    setSessionLoaded(false);
     initialScrollSession = sessionId;
     pendingScrollMsgIdx = typeof targetMsgIdx === "number" ? targetMsgIdx : null;
   }
@@ -1120,6 +1122,7 @@ export function createTranscript(opts: {
     ) {
       batch(() => {
         overlay?.applyMetadata?.();
+        setSessionLoaded(true);
         if (compaction !== undefined) {
           setSessionCompaction(compaction);
           setCompactingText("");
@@ -1171,6 +1174,7 @@ export function createTranscript(opts: {
     replaceNextSnapshot = false;
     batch(() => {
       overlay?.applyMetadata?.();
+      setSessionLoaded(true);
       if (isAroundSnapshot) {
         setMessages(orderedMessages(tail));
         setSealedBlocks(buildSealList([], rawMsgs, history));
@@ -1264,6 +1268,7 @@ export function createTranscript(opts: {
    * the options domain; workspace in the workspace domain — the page composes). */
   function applySnapshot(sid: string, r: any, onApplied?:()=>void, snapOpts?: { requestId?: string }) {
     const applyMetadata = () => {
+    setSessionLoaded(true);
     if (r.workspace) setWorkspaceSnapshot(r.workspace);
     setSessionStatus(r.status === "running" ? "running" : "idle");
     setSessionCompaction(r.compaction ?? null);
@@ -2225,6 +2230,7 @@ export function createTranscript(opts: {
     resetHistory();
     reconciled.reset();
     setMessages([]);
+    setSessionLoaded(false);
     setSessionCompaction(null);
     setCompactingText("");
     setSessionStatus("idle");
@@ -2255,6 +2261,7 @@ export function createTranscript(opts: {
   }
   function pushUserMessage(msg: ChatMessage) {
     lastAppliedTranscriptSig = null;
+    setSessionLoaded(true);
     const interned = sharedBlobUrlCache.internMessages([msg], opts.getSessionId())[0] || msg;
     setMessages((prev) => [...prev, interned]);
   }
@@ -2283,7 +2290,7 @@ export function createTranscript(opts: {
 
   return {
     // state
-    messages, sessionStatus, setSessionStatus, turnActivity,
+    messages, sessionLoaded, setSessionLoaded, sessionStatus, setSessionStatus, turnActivity,
     todos, todosOpen, toggleTodosOpen, applyTodosOpenFromRemote, turnClock, turnLabel, turnHint,
     compactingText, clearCompacting,
     sessionCompaction,

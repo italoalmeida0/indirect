@@ -18,13 +18,23 @@ export function HarnessAssistantHero() {
 
   const applyStarter = (chip: HarnessStarterChip) => {
     c.setInputPrompt(chip.prompt);
-    try {
-      const el = document.querySelector<HTMLTextAreaElement>("#rc-composer");
-      if (el) {
-        el.focus();
-        el.setSelectionRange(chip.prompt.length, chip.prompt.length);
-      }
-    } catch {}
+    if (ui.composerCollapsed?.()) {
+      ui.setComposerCollapsed?.(false);
+    }
+    const focusComposer = () => {
+      try {
+        const el = document.querySelector<HTMLTextAreaElement>("#rc-composer");
+        if (el) {
+          el.focus();
+          el.setSelectionRange(chip.prompt.length, chip.prompt.length);
+        }
+      } catch {}
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(focusComposer);
+    } else {
+      focusComposer();
+    }
   };
 
   return (

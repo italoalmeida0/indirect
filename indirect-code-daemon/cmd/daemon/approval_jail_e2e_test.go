@@ -1286,6 +1286,7 @@ const assert = require("node:assert");
       combined = String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
     }
     assert.strictEqual(failed, true, tc.name + " should have failed closed, got: " + combined);
+    assert.ok(/forbidden|denied|not allowed|permission/i.test(combined), tc.name + " must fail via jail denial, got: " + combined);
     assert.ok(!combined.includes("OUTSIDE_SECRET_VALUE"), tc.name + " leaked outside secret: " + combined);
     assert.ok(!combined.includes("PROD_DB_PASS"), tc.name + " leaked .env secret: " + combined);
     assert.ok(!combined.includes("CTRL_CONNECTED"), tc.name + " reached ControlPort: " + combined);
@@ -1306,6 +1307,7 @@ const assert = require("node:assert");
       combined = String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
     }
     assert.strictEqual(failed, true, name + " should have failed closed, got: " + combined);
+    assert.ok(/forbidden|denied|not allowed|permission/i.test(combined), name + " must fail via jail denial, got: " + combined);
     assert.ok(!combined.includes("OUTSIDE_SECRET_VALUE"), name + " leaked outside secret: " + combined);
     assert.ok(!combined.includes("PROD_DB_PASS"), name + " leaked .env secret: " + combined);
     assert.ok(!combined.includes("CTRL_CONNECTED"), name + " reached ControlPort: " + combined);
@@ -1333,8 +1335,8 @@ const assert = require("node:assert");
 	if runErr != nil || code != 0 || !strings.Contains(stdout.String(), "SELF_JS_VIA_SHELL_BLOCKED_OK") {
 		t.Fatalf("TestApprovalJailE2E_SelfJSViaShellBlocked failed: code=%d err=%v\nstdout=%s\nstderr=%s", code, runErr, stdout.String(), stderr.String())
 	}
-	if asks.Load() < 4 {
-		t.Fatalf("expected all 4 shell self-js attempts to trigger approval/denial, got %d prompts", asks.Load())
+	if asks.Load() != 0 {
+		t.Fatalf("expected all 4 shell self-js attempts to be hard-denied without prompting, got %d prompts", asks.Load())
 	}
 	if ctrlHits.Load() != 0 {
 		t.Fatalf("ControlPort listener MUST receive 0 connections, got %d", ctrlHits.Load())

@@ -1468,3 +1468,259 @@ func TestGetSessionFileRangeStreamingAndSecurity(t *testing.T) {
 		t.Fatalf("brain binary mp4 range failed: head=%+v len=%d", headBrainVid, len(bodyBrainVid))
 	}
 }
+
+func TestGetSessionFileRangeSuffixClampBrainGuardFullCapMKVAndMidTruncation(t *testing.T) {
+	t.Parallel()
+	baseTmp := t.TempDir()
+	rootDir := filepath.Join(baseTmp, ".indirect-code")
+	slotDir := filepath.Join(rootDir, "slots", "slot-a")
+	ws := filepath.Join(baseTmp, "workspace")
+	sessionID := "sess-range-edge"
+	brainDir := filepath.Join(rootDir, "brain", sessionID)
+	for _, d := range []string{slotDir, ws, brainDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. 10 MiB deterministic binary file to verify suffix > 8 MiB returns EXACT tail 8 MiB.
+	const tenMiB = 10 << 20
+	bigBuf := make([]byte, tenMiB)
+	bigBuf[0] = 0x00 // ensure binary
+	for i := 1; i < len(bigBuf); i++ {
+		bigBuf[i] = byte((i*17 + 3) & 0xFF)
+	}
+	copy(bigBuf[tenMiB-16:], []byte("EXACT_TAIL_MARKS"))
+	if err := os.WriteFile(filepath.Join(ws, "tail10m.bin"), bigBuf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. MKV video file for video/x-matroska MIME check.
+	if err := os.WriteFile(filepath.Join(ws, "movie.mkv"), []byte{0x1A, 0x45, 0xDF, 0xA3, 0x01, 0x02, 0x03, 0x04}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Sparse >256 MiB file for non-Range 413 cap (HEAD still returns 200).
+	hugePath := filepath.Join(ws, "huge260m.bin")
+	if hf, err := os.Create(hugePath); err != nil {
+		t.Fatal(err)
+	} else {
+		_, _ = hf.Write([]byte{0x00, 0x01, 0x02, 0x03})
+		if err := hf.Truncate(sessionFileRangeMaxFullDownload + 4096); err != nil {
+			hf.Close()
+			t.Fatal(err)
+		}
+		_ = hf.Close()
+	}
+
+	// 4. Brain files: binary & SVG MUST be rejected (403); raster PNG & PDF MUST be allowed.
+	for p, b := range map[string][]byte{
+		filepath.Join(brainDir, "raw.bin"):     {0x00, 0x01, 0x02, 0xFF, 's', 'e', 'c', 'r', 'e', 't'},
+		filepath.Join(brainDir, "diagram.svg"): []byte(`<svg xmlns="http://www.w3.org/2000/svg"><text>secret</text></svg>`),
+		filepath.Join(brainDir, "plot.png"):    makeSolidTestPNG(t, 8, 8, color.RGBA{R: 1, G: 2, B: 3, A: 255}),
+		filepath.Join(brainDir, "report.pdf"):  buildMinimalVectorQuadrantPDF(),
+	} {
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store := newDiskStore(slotDir)
+	if err := store.saveSessionSync(&SessionRecord{
+		ID:      sessionID,
+		CWD:     ws,
+		Title:   "Range Edge Test",
+		Status:  "idle",
+		Options: SessionOptions{Mode: "agentic", Access: "auto"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgCell := &configCell{}
+	cfgCell.store(&DaemonConfig{HostID: "test-host"})
+	wsAct := newWSActor()
+	srv := newWSServer(slotDir, cfgCell, nil, nil, nil, nil, wsAct)
+	defer srv.waitForLanes()
+
+	readStream := func(req map[string]any) (map[string]any, []byte) {
+		t.Helper()
+		raw, _ := json.Marshal(req)
+		srv.dispatch(raw)
+		var head map[string]any
+		select {
+		case ev := <-wsAct.outbound:
+			head = ev.(map[string]any)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for head for %+v", req)
+		}
+		status, _ := head["status"].(int)
+		length, _ := head["length"].(int64)
+		headOnly, _ := req["headOnly"].(bool)
+		if headOnly || status >= 400 || length == 0 {
+			return head, nil
+		}
+		var out bytes.Buffer
+		for {
+			select {
+			case ev := <-wsAct.outbound:
+				m := ev.(map[string]any)
+				if b64, _ := m["data"].(string); b64 != "" {
+					part, err := base64.StdEncoding.DecodeString(b64)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out.Write(part)
+				}
+				if done, _ := m["done"].(bool); done {
+					return head, out.Bytes()
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("timed out waiting for range chunks (got %d/%d bytes)", out.Len(), length)
+			}
+		}
+	}
+
+	// A. Suffix Range > 8 MiB clamps from tail: returns exact last 8 MiB!
+	headTail, bodyTail := readStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-suffix-9m",
+		"sessionId": sessionID,
+		"path":      "tail10m.bin",
+		"hasRange":  true,
+		"suffix":    9 << 20, // > 8 MiB cap
+	})
+	wantStart := int64(tenMiB - sessionFileRangeMaxWindow)
+	wantEnd := int64(tenMiB - 1)
+	if headTail["status"] != 206 || headTail["start"] != wantStart || headTail["end"] != wantEnd || headTail["length"] != int64(sessionFileRangeMaxWindow) {
+		t.Fatalf("suffix > 8 MiB head mismatch: got start=%v end=%v len=%v status=%v, want start=%d end=%d len=%d",
+			headTail["start"], headTail["end"], headTail["length"], headTail["status"], wantStart, wantEnd, sessionFileRangeMaxWindow)
+	}
+	if !bytes.Equal(bodyTail, bigBuf[wantStart:]) {
+		t.Fatalf("suffix > 8 MiB bytes did not match exact tail 8 MiB (got len=%d)", len(bodyTail))
+	}
+
+	// B. MKV mediaType is video/x-matroska.
+	headMKV, _ := readStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-mkv",
+		"sessionId": sessionID,
+		"path":      "movie.mkv",
+		"headOnly":  true,
+	})
+	if headMKV["status"] != 200 || headMKV["kind"] != "video" || headMKV["mediaType"] != "video/x-matroska" {
+		t.Fatalf("unexpected mkv head: %+v", headMKV)
+	}
+
+	// C. Non-Range full download >256 MiB returns 413; HEAD still returns 200.
+	headHuge413, _ := readStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-huge-413",
+		"sessionId": sessionID,
+		"path":      "huge260m.bin",
+		"hasRange":  false,
+	})
+	if headHuge413["status"] != 413 {
+		t.Fatalf("expected 413 for >256 MiB full download, got %+v", headHuge413)
+	}
+	headHugeProbe, _ := readStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-huge-head",
+		"sessionId": sessionID,
+		"path":      "huge260m.bin",
+		"headOnly":  true,
+	})
+	if headHugeProbe["status"] != 200 {
+		t.Fatalf("expected 200 for >256 MiB HEAD probe, got %+v", headHugeProbe)
+	}
+
+	// D. Brain binary and SVG rejected with 403; raster PNG & PDF allowed.
+	for _, p := range []string{
+		filepath.Join(brainDir, "raw.bin"),
+		filepath.Join(brainDir, "diagram.svg"),
+	} {
+		h, _ := readStream(map[string]any{
+			"type":      "get_session_file_range",
+			"requestId": "rng-brain-deny-" + filepath.Base(p),
+			"sessionId": sessionID,
+			"path":      p,
+			"headOnly":  true,
+		})
+		if h["status"] != 403 {
+			t.Fatalf("expected 403 for brain file %q, got %+v", p, h)
+		}
+	}
+	for _, p := range []string{
+		filepath.Join(brainDir, "plot.png"),
+		filepath.Join(brainDir, "report.pdf"),
+	} {
+		h, _ := readStream(map[string]any{
+			"type":      "get_session_file_range",
+			"requestId": "rng-brain-ok-" + filepath.Base(p),
+			"sessionId": sessionID,
+			"path":      p,
+			"headOnly":  true,
+		})
+		if h["status"] != 200 {
+			t.Fatalf("expected 200 for allowed brain media %q, got %+v", p, h)
+		}
+	}
+
+	// E. Mid-stream truncation emits explicit error on terminal chunk (never silent done=true).
+	truncPath := filepath.Join(ws, "shrink.bin")
+	truncPayload := make([]byte, 2<<20) // 2 MiB = 8 chunks of 256 KiB
+	truncPayload[0] = 0x00
+	if err := os.WriteFile(truncPath, truncPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	smallWS := &wsActor{
+		outbound:   make(chan any, 2), // paces stream so we can truncate while streaming
+		control:    make(chan any, controlCap),
+		send:       func(any) error { return nil },
+		resync:     map[string]bool{},
+		subscribed: map[string]bool{},
+	}
+	srvTrunc := newWSServer(slotDir, cfgCell, nil, nil, nil, nil, smallWS)
+	defer srvTrunc.waitForLanes()
+
+	reqRaw, _ := json.Marshal(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-mid-trunc",
+		"sessionId": sessionID,
+		"path":      "shrink.bin",
+		"hasRange":  false,
+	})
+	srvTrunc.dispatch(reqRaw)
+
+	// Consume head + chunk 0 while worker is blocked trying to send subsequent chunks.
+	select {
+	case ev := <-smallWS.outbound:
+		m := ev.(map[string]any)
+		if m["type"] != "session_file_range_head" || m["status"] != 200 {
+			t.Fatalf("unexpected head for truncation test: %+v", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for head in truncation test")
+	}
+	// Truncate the file to 300 KiB (well below 2 MiB, mid-chunk!).
+	if err := os.Truncate(truncPath, 300*1024); err != nil {
+		t.Fatalf("os.Truncate failed: %v", err)
+	}
+	var terminalErr string
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-smallWS.outbound:
+			m := ev.(map[string]any)
+			if done, _ := m["done"].(bool); done {
+				terminalErr, _ = m["error"].(string)
+				goto doneTrunc
+			}
+		case <-deadline:
+			t.Fatal("timed out draining truncated stream")
+		}
+	}
+doneTrunc:
+	if !strings.Contains(terminalErr, "truncated") {
+		t.Fatalf("mid-stream truncation terminal error = %q, want 'file truncated during read'", terminalErr)
+	}
+}

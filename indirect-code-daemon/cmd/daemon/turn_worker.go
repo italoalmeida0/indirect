@@ -436,7 +436,8 @@ func (w *turnBridge) run() error {
 	cfg := w.cfg
 	w.sessionCWD = w.snap.cwd
 	if w.sessionCWD != "" && inspectWorkspace(w.sessionCWD).Status != "available" {
-		w.emit(map[string]any{"type": "session_data", "hostId": cfg.HostID, "session": sessionPayloadPaged(w.recordView(), 0)})
+		rv := w.recordView()
+		w.emit(map[string]any{"type": "session_data", "hostId": cfg.HostID, "session": stampHarnessSessionPayload(sessionPayloadPaged(rv, 0), rv)})
 		return fmt.Errorf("workspace unavailable")
 	}
 	apiBase := gatewayAPIBase(cfg.GatewayURL)
@@ -986,6 +987,7 @@ func (w *turnBridge) extendProviderWaitThrottled() {
 func (w *turnBridge) recordView() *SessionRecord {
 	return &SessionRecord{
 		ID: w.env.actorID, CWD: w.snap.cwd, Title: "", Model: w.modelToUse, Status: "running",
+		SessionKind: w.snap.sessionKind, Skills: cloneSkillsMap(w.snap.skills),
 		Messages: w.snap.messages, Attachments: w.snap.attachments, Options: w.snap.options,
 		Usage: w.snap.usage, Context: w.snap.context,
 		HotBaseTurn: w.snap.hotBaseTurn, HotBaseMsgIdx: w.snap.hotBaseMsgIdx,
@@ -2256,13 +2258,15 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 	if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
 		evalAccess = "auto"
 	}
-	var extraRO []string
-	var extraScratch []string
+	policyOpts := tools.ToolPolicyOptions{}
 	if w.sandbox != nil {
-		extraRO = w.sandbox.ReadOnlyExtraRoots()
-		extraScratch = w.sandbox.ScratchRoots()
+		policyOpts.ExtraReadOnlyRoots = w.sandbox.ReadOnlyExtraRoots()
+		policyOpts.ExtraScratchRoots = w.sandbox.ScratchRoots()
+		policyOpts.BlockedLoopbackPorts = w.sandbox.BlockedLoopbackPortsCopy()
+		policyOpts.HarnessAssistant = w.sandbox.IsHarnessAssistant()
+		policyOpts.AllowedCLIExe = w.sandbox.AllowedCLIExeCopy()
 	}
-	eval := tools.EvaluateToolCallWithRoots(tool, canonArgs, evalAccess, w.sessionCWD, w.brainDir, true, rules, extraRO, extraScratch)
+	eval := tools.EvaluateToolCallWithOptions(tool, canonArgs, evalAccess, w.sessionCWD, w.brainDir, true, rules, policyOpts)
 	switch eval.Verdict {
 	case tools.VerdictAllow:
 		return true, ""

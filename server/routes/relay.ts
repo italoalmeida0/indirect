@@ -50,6 +50,7 @@ export interface DaemonFileRangeHead {
 interface PendingDaemonFileStream {
   requestId: string;
   hostId: string;
+  userId: string;
   daemonWs: ServerWebSocket<WsData>;
   headOnly: boolean;
   headSettled: boolean;
@@ -57,19 +58,44 @@ interface PendingDaemonFileStream {
   resolveHead: (head: DaemonFileRangeHead) => void;
   controller: ReadableStreamDefaultController<Uint8Array> | null;
   pendingChunks: Uint8Array[];
+  queuedBytes: number;
   pendingClose: boolean;
   pendingError: string | null;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
   onAbort?: () => void;
   signal?: AbortSignal;
 }
 
 const FILE_STREAM_HEAD_TIMEOUT_MS = 15_000;
 const FILE_STREAM_CHUNK_TIMEOUT_MS = 30_000;
+const MAX_CONCURRENT_FILE_STREAMS_GLOBAL = 64;
+const MAX_CONCURRENT_FILE_STREAMS_PER_USER = 12;
+const MAX_FILE_STREAM_BUFFER_BYTES = 8 * 1024 * 1024;
 const pendingFileStreams = new Map<string, PendingDaemonFileStream>();
 
+function makeFileStreamErrorHead(status: number, path: string, error: string): DaemonFileRangeHead {
+  return {
+    status,
+    name: "",
+    path,
+    relPath: "",
+    kind: "",
+    mediaType: "application/octet-stream",
+    totalBytes: 0,
+    start: 0,
+    end: -1,
+    length: 0,
+    partial: false,
+    modTimeMs: 0,
+    error,
+  };
+}
+
 function cleanupPendingFileStream(entry: PendingDaemonFileStream): void {
-  clearTimeout(entry.timer);
+  if (entry.timer !== null) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
   pendingFileStreams.delete(entry.requestId);
   if (entry.signal && entry.onAbort) {
     try {
@@ -87,24 +113,12 @@ function sendCancelFileRead(daemonWs: ServerWebSocket<WsData>, requestId: string
 function failPendingFileStream(entry: PendingDaemonFileStream, status: number, message: string): void {
   if (entry.closed) return;
   entry.closed = true;
+  entry.pendingChunks = [];
+  entry.queuedBytes = 0;
   cleanupPendingFileStream(entry);
   if (!entry.headSettled) {
     entry.headSettled = true;
-    entry.resolveHead({
-      status,
-      name: "",
-      path: "",
-      relPath: "",
-      kind: "",
-      mediaType: "application/octet-stream",
-      totalBytes: 0,
-      start: 0,
-      end: -1,
-      length: 0,
-      partial: false,
-      modTimeMs: 0,
-      error: message,
-    });
+    entry.resolveHead(makeFileStreamErrorHead(status, "", message));
   }
   if (entry.controller) {
     try {
@@ -124,9 +138,24 @@ function failDaemonFileStreams(hostId: string, reason: string): void {
   }
 }
 
+function failDaemonFileStreamsBySocket(
+  daemonWs: ServerWebSocket<WsData>,
+  status: number,
+  reason: string,
+): void {
+  for (const entry of [...pendingFileStreams.values()]) {
+    if (entry.daemonWs === daemonWs) {
+      failPendingFileStream(entry, status, reason);
+    }
+  }
+}
+
 function armFileStreamTimer(entry: PendingDaemonFileStream, ms: number, reason: string): void {
-  clearTimeout(entry.timer);
+  if (entry.timer !== null) {
+    clearTimeout(entry.timer);
+  }
   entry.timer = setTimeout(() => {
+    entry.timer = null;
     if (entry.closed) return;
     sendCancelFileRead(entry.daemonWs, entry.requestId);
     failPendingFileStream(entry, 504, reason);
@@ -134,11 +163,15 @@ function armFileStreamTimer(entry: PendingDaemonFileStream, ms: number, reason: 
   entry.timer.unref();
 }
 
-function handleDaemonFileStreamFrame(hostId: string, parsed: Record<string, unknown>): void {
+function handleDaemonFileStreamFrame(
+  ws: ServerWebSocket<WsData>,
+  hostId: string,
+  parsed: Record<string, unknown>,
+): void {
   const reqId = typeof parsed.requestId === "string" ? parsed.requestId : "";
   if (!reqId) return;
   const entry = pendingFileStreams.get(reqId);
-  if (!entry || entry.hostId !== hostId || entry.closed) return;
+  if (!entry || entry.hostId !== hostId || entry.daemonWs !== ws || entry.closed) return;
 
   if (parsed.type === "error") {
     const rawMsg =
@@ -174,6 +207,8 @@ function handleDaemonFileStreamFrame(hostId: string, parsed: Record<string, unkn
     }
     if (entry.headOnly || head.error || head.status >= 400) {
       entry.closed = true;
+      entry.pendingChunks = [];
+      entry.queuedBytes = 0;
       cleanupPendingFileStream(entry);
       if (entry.controller) {
         try {
@@ -197,6 +232,8 @@ function handleDaemonFileStreamFrame(hostId: string, parsed: Record<string, unkn
     }
     if (parsed.cancelled === true) {
       entry.closed = true;
+      entry.pendingChunks = [];
+      entry.queuedBytes = 0;
       cleanupPendingFileStream(entry);
       if (entry.controller) {
         try {
@@ -209,19 +246,42 @@ function handleDaemonFileStreamFrame(hostId: string, parsed: Record<string, unkn
       return;
     }
     if (typeof parsed.data === "string" && parsed.data.length > 0) {
-      const bytes = b64Decode(parsed.data);
+      let bytes: Uint8Array;
+      try {
+        bytes = b64Decode(parsed.data);
+      } catch {
+        sendCancelFileRead(entry.daemonWs, entry.requestId);
+        failPendingFileStream(entry, 502, "Malformed file chunk from host");
+        return;
+      }
       if (bytes.byteLength > 0) {
         if (entry.controller) {
+          if (
+            entry.controller.desiredSize !== null &&
+            entry.controller.desiredSize - bytes.byteLength < -MAX_FILE_STREAM_BUFFER_BYTES
+          ) {
+            sendCancelFileRead(entry.daemonWs, entry.requestId);
+            failPendingFileStream(entry, 504, "File stream consumer stalled");
+            return;
+          }
           try {
             entry.controller.enqueue(bytes);
           } catch {
             entry.closed = true;
+            entry.pendingChunks = [];
+            entry.queuedBytes = 0;
             cleanupPendingFileStream(entry);
             sendCancelFileRead(entry.daemonWs, entry.requestId);
             return;
           }
         } else {
+          if (entry.queuedBytes + bytes.byteLength > MAX_FILE_STREAM_BUFFER_BYTES) {
+            sendCancelFileRead(entry.daemonWs, entry.requestId);
+            failPendingFileStream(entry, 504, "File stream buffer limit exceeded");
+            return;
+          }
           entry.pendingChunks.push(bytes);
+          entry.queuedBytes += bytes.byteLength;
         }
       }
     }
@@ -242,9 +302,25 @@ function handleDaemonFileStreamFrame(hostId: string, parsed: Record<string, unkn
   }
 }
 
-/** Check whether a user session row is still active, unrevoked, and policy-valid. */
-export function isSessionUsableForStream(userId: string, jti: string): boolean {
-  return usableSession(userId, jti, Number.MAX_SAFE_INTEGER) !== null;
+/** Check whether a user session row (or its active refresh-rotation family) is
+ *  still active, unrevoked, unexpired, and policy-valid. */
+export function isSessionUsableForStream(userId: string, jti: string, family?: string): boolean {
+  if (usableSession(userId, jti, Number.MAX_SAFE_INTEGER) !== null) {
+    return true;
+  }
+  const fam = typeof family === "string" ? family.trim() : "";
+  if (!fam) return false;
+  const user = stmts.userById.get(userId);
+  if (!user || user.status !== "active") return false;
+  const now = Date.now();
+  const activeRows = stmtActiveSessionsByFamily.all(userId, fam, now, now);
+  for (const row of activeRows) {
+    try {
+      assertSessionPolicy(user, row);
+      return true;
+    } catch {}
+  }
+  return false;
 }
 
 /**
@@ -266,44 +342,38 @@ export async function openDaemonFileRangeStream(opts: {
   headOnly: boolean;
   signal?: AbortSignal;
 }): Promise<{ head: DaemonFileRangeHead; stream: ReadableStream<Uint8Array> | null }> {
+  if (opts.signal?.aborted) {
+    return {
+      head: makeFileStreamErrorHead(499, opts.path, "Client aborted stream"),
+      stream: null,
+    };
+  }
   if (updatingHosts.has(opts.hostId)) {
     return {
-      head: {
-        status: 503,
-        name: "",
-        path: opts.path,
-        relPath: "",
-        kind: "",
-        mediaType: "application/octet-stream",
-        totalBytes: 0,
-        start: 0,
-        end: -1,
-        length: 0,
-        partial: false,
-        modTimeMs: 0,
-        error: "Remote host is updating",
-      },
+      head: makeFileStreamErrorHead(503, opts.path, "Remote host is updating"),
       stream: null,
     };
   }
   const daemonWs = daemons.get(opts.hostId);
   if (!daemonWs || daemonWs.data.type !== "daemon" || daemonWs.data.userId !== opts.userId || !daemonLive(daemonWs)) {
     return {
-      head: {
-        status: 503,
-        name: "",
-        path: opts.path,
-        relPath: "",
-        kind: "",
-        mediaType: "application/octet-stream",
-        totalBytes: 0,
-        start: 0,
-        end: -1,
-        length: 0,
-        partial: false,
-        modTimeMs: 0,
-        error: "Remote host is offline",
-      },
+      head: makeFileStreamErrorHead(503, opts.path, "Remote host is offline"),
+      stream: null,
+    };
+  }
+  if (pendingFileStreams.size >= MAX_CONCURRENT_FILE_STREAMS_GLOBAL) {
+    return {
+      head: makeFileStreamErrorHead(429, opts.path, "Too many concurrent file streams"),
+      stream: null,
+    };
+  }
+  let userStreamCount = 0;
+  for (const active of pendingFileStreams.values()) {
+    if (active.userId === opts.userId) userStreamCount++;
+  }
+  if (userStreamCount >= MAX_CONCURRENT_FILE_STREAMS_PER_USER) {
+    return {
+      head: makeFileStreamErrorHead(429, opts.path, "Too many concurrent file streams"),
       stream: null,
     };
   }
@@ -317,6 +387,7 @@ export async function openDaemonFileRangeStream(opts: {
   const entry: PendingDaemonFileStream = {
     requestId,
     hostId: opts.hostId,
+    userId: opts.userId,
     daemonWs,
     headOnly: opts.headOnly,
     headSettled: false,
@@ -324,39 +395,60 @@ export async function openDaemonFileRangeStream(opts: {
     resolveHead,
     controller: null,
     pendingChunks: [],
+    queuedBytes: 0,
     pendingClose: false,
     pendingError: null,
-    timer: setTimeout(() => {}, 0),
+    timer: null,
     signal: opts.signal,
   };
 
   const stream = opts.headOnly
     ? null
-    : new ReadableStream<Uint8Array>({
-        start(controller) {
-          entry.controller = controller;
-          if (entry.pendingChunks.length > 0) {
-            for (const c of entry.pendingChunks) {
-              controller.enqueue(c);
+    : new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            entry.controller = controller;
+            if (entry.pendingChunks.length > 0) {
+              const queued = entry.pendingChunks;
+              entry.pendingChunks = [];
+              entry.queuedBytes = 0;
+              for (const c of queued) {
+                try {
+                  controller.enqueue(c);
+                } catch {
+                  entry.closed = true;
+                  entry.controller = null;
+                  cleanupPendingFileStream(entry);
+                  sendCancelFileRead(daemonWs, requestId);
+                  return;
+                }
+              }
             }
+            if (entry.pendingError) {
+              controller.error(new Error(entry.pendingError));
+              entry.controller = null;
+            } else if (entry.pendingClose) {
+              controller.close();
+              entry.controller = null;
+            }
+          },
+          cancel() {
+            if (entry.closed) return;
+            entry.closed = true;
+            entry.controller = null;
             entry.pendingChunks = [];
-          }
-          if (entry.pendingError) {
-            controller.error(new Error(entry.pendingError));
-            entry.controller = null;
-          } else if (entry.pendingClose) {
-            controller.close();
-            entry.controller = null;
-          }
+            entry.queuedBytes = 0;
+            cleanupPendingFileStream(entry);
+            sendCancelFileRead(daemonWs, requestId);
+          },
         },
-        cancel() {
-          if (entry.closed) return;
-          entry.closed = true;
-          entry.controller = null;
-          cleanupPendingFileStream(entry);
-          sendCancelFileRead(daemonWs, requestId);
+        {
+          highWaterMark: 0,
+          size(chunk) {
+            return chunk?.byteLength ?? 0;
+          },
         },
-      });
+      );
 
   if (opts.signal) {
     entry.onAbort = () => {
@@ -364,10 +456,6 @@ export async function openDaemonFileRangeStream(opts: {
       sendCancelFileRead(daemonWs, requestId);
       failPendingFileStream(entry, 499, "Client aborted stream");
     };
-    if (opts.signal.aborted) {
-      entry.onAbort();
-      return { head: await headPromise, stream: null };
-    }
     opts.signal.addEventListener("abort", entry.onAbort, { once: true });
   }
 
@@ -440,6 +528,12 @@ const stmtDaemonOwned = db.prepare<{ id: string }, [string, string, string]>(
 /** O(1) primary-key lookup: the per-frame gate on every daemon socket. */
 const stmtUserStatus = db.prepare<{ status: string }, [string]>(
   "SELECT status FROM users WHERE id = ?",
+);
+/** Active, non-revoked, unexpired sessions in a refresh-rotation family. */
+const stmtActiveSessionsByFamily = db.prepare<SessionRow, [string, string, number, number]>(
+  `SELECT * FROM sessions
+    WHERE user_id = ? AND family = ? AND revoked = 0 AND expires_at > ? AND abs_expires_at > ?
+    ORDER BY last_used_at DESC`,
 );
 
 /** A session row that still authorizes a socket: same user, not revoked,
@@ -807,7 +901,10 @@ export const remoteRelayWsHandlers = {
       const host = stmtDaemonOwned.get(hostId, userId, tokenHash);
       if (!host) { try { ws.close(1008, "account_unavailable"); } catch {} return; }
       const previous = daemons.get(hostId);
-      if (previous && previous !== ws) { try { previous.close(1000, "superseded"); } catch {} }
+      if (previous && previous !== ws) {
+        failDaemonFileStreamsBySocket(previous, 503, "Host reconnected");
+        try { previous.close(1000, "superseded"); } catch {}
+      }
       daemons.set(hostId, ws);
       ws.data.revalidateAt = Date.now() + DAEMON_REVALIDATE_MS;
 
@@ -891,7 +988,7 @@ export const remoteRelayWsHandlers = {
             typeof parsed.requestId === "string" &&
             parsed.requestId.startsWith("fstream_")))
       ) {
-        handleDaemonFileStreamFrame(ws.data.hostId, parsed);
+        handleDaemonFileStreamFrame(ws, ws.data.hostId, parsed);
         return;
       }
       // Message originating from Daemon -> forward to user's web client(s)
@@ -956,6 +1053,8 @@ export const remoteRelayWsHandlers = {
     if (ws.data.type === "daemon") {
       if (unregisterDaemon(ws)) {
         console.log(`[RELAY] Daemon offline: ${ws.data.hostId} (code: ${code})`);
+      } else {
+        failDaemonFileStreamsBySocket(ws, 503, "Remote host went offline");
       }
     } else if (ws.data.type === "client") {
       unregisterClient(ws);
@@ -999,16 +1098,12 @@ export function relayFrameSessionId(parsed: unknown): string {
 export function isChildRelayFrame(parsed: unknown): boolean {
   if (!isRelayRecord(parsed)) return false;
   if (typeof parsed.parentSessionId === "string" && parsed.parentSessionId.length > 0) return true;
-  if (typeof parsed.sessionKind === "string" && parsed.sessionKind.length > 0 && parsed.sessionKind !== "main") {
-    return true;
-  }
+  if (parsed.sessionKind === "subagent" || parsed.sessionKind === "swarm_worker") return true;
   if (parsed.kind === "subagent" || parsed.kind === "swarm_worker") return true;
   const session = parsed.session;
   if (isRelayRecord(session)) {
     if (typeof session.parentSessionId === "string" && session.parentSessionId.length > 0) return true;
-    if (typeof session.sessionKind === "string" && session.sessionKind.length > 0 && session.sessionKind !== "main") {
-      return true;
-    }
+    if (session.sessionKind === "subagent" || session.sessionKind === "swarm_worker") return true;
     if (session.kind === "subagent" || session.kind === "swarm_worker") return true;
   }
   return false;

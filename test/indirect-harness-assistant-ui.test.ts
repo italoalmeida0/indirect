@@ -6,9 +6,12 @@ import { transformAsync } from "@babel/core";
 import tsPreset from "@babel/preset-typescript";
 import solidPreset from "babel-preset-solid";
 import { createRoot, createSignal } from "solid-js";
+import { isChildRelayFrame } from "../server/routes/relay";
 import type { DaemonCommand } from "../web/src/indirect-code/daemon-protocol";
+import { createComposer } from "../web/src/indirect-code/hooks/useComposer";
 import { createProjects } from "../web/src/indirect-code/hooks/useProjects";
 import { createSessionOptions } from "../web/src/indirect-code/hooks/useSessionOptions";
+import { createTranscript } from "../web/src/indirect-code/hooks/useTranscript";
 import { createTurnNotify } from "../web/src/indirect-code/hooks/useTurnNotify";
 import {
   isChildSessionKind,
@@ -278,6 +281,65 @@ describe("Harness Assistant session kind propagation & Home visibility", () => {
       disposeRoot();
     }
   });
+
+  test("relay isChildRelayFrame returns false for harness_assistant (preserving Web Push) and true for subagent/swarm_worker", () => {
+    expect(
+      isChildRelayFrame({
+        type: "session_status",
+        sessionId: "ha-1",
+        sessionKind: "harness_assistant",
+        status: "idle",
+      }),
+    ).toBe(false);
+    expect(
+      isChildRelayFrame({
+        type: "agent_event",
+        sessionId: "ha-1",
+        kind: "harness_assistant",
+        event: { type: "turn_end" },
+      }),
+    ).toBe(false);
+    expect(
+      isChildRelayFrame({
+        type: "session_data",
+        session: {
+          id: "ha-1",
+          title: "Harness Assistant",
+          sessionKind: "harness_assistant",
+          kind: "harness_assistant",
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      isChildRelayFrame({
+        type: "session_status",
+        sessionId: "sub-1",
+        sessionKind: "subagent",
+        status: "idle",
+      }),
+    ).toBe(true);
+    expect(
+      isChildRelayFrame({
+        type: "session_status",
+        sessionId: "sw-1",
+        sessionKind: "swarm_worker",
+        status: "idle",
+      }),
+    ).toBe(true);
+    expect(
+      isChildRelayFrame({
+        type: "session_data",
+        session: { id: "sub-1", sessionKind: "subagent" },
+      }),
+    ).toBe(true);
+    expect(
+      isChildRelayFrame({
+        type: "session_data",
+        session: { id: "sw-1", sessionKind: "swarm_worker" },
+      }),
+    ).toBe(true);
+  });
 });
 
 describe("Harness Assistant locked mode & useSessionOptions invariants", () => {
@@ -462,6 +524,7 @@ interface HarnessSsrBundle {
     harness: boolean;
     source?: HarnessStarterSource;
     hasMessages?: boolean;
+    sessionLoaded?: boolean;
   }) => string;
 }
 
@@ -544,6 +607,8 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                   };
                   const transcript = {
                     messages: () => overrides.messages ?? [],
+                    sessionLoaded: () => overrides.sessionLoaded ?? true,
+                    setSessionLoaded: () => {},
                     renderBlocks: () => overrides.renderBlocks ?? [],
                     visibleBlocks: () => overrides.renderBlocks ?? [],
                     lastVisibleBlockId: () => "",
@@ -858,6 +923,7 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                     harness: opts.harness,
                     source: opts.source ?? "settings",
                     activeSession,
+                    sessionLoaded: opts.sessionLoaded ?? true,
                     messages: opts.hasMessages ? [msg] : [],
                     renderBlocks: opts.hasMessages ? [{ kind: "single", id: "b1", turnKey: "t1", msg }] : [],
                   });
@@ -957,6 +1023,7 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
       const html = ssr.renderPluginsViewSsr({ tab: c.tab, online: true });
       expect(html).toContain('data-harness-assistant-trigger="addons"');
       expect(html).toContain('data-glyph="lucide:wrench"');
+      expect(html).toContain(`<span class="hidden sm:inline">${c.expectedAssistantLabel}</span>`);
       expect(html).toContain(`>${c.expectedAssistantLabel}<`);
       expect(html).toContain(c.expectedPrimaryText);
       // Trigger sits immediately before the primary CTA button
@@ -1031,14 +1098,25 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
       harness: true,
       source: "mcps",
       hasMessages: false,
+      sessionLoaded: true,
     });
     expect(emptyHarnessHtml).toContain("data-harness-assistant-hero");
     expect(emptyHarnessHtml).toContain("Install &amp; test an MCP server");
+
+    // Switching to / reloading an existing harness session must NOT flash the empty hero while unloaded.
+    const loadingHarnessHtml = ssr.renderTranscriptEmptySsr({
+      harness: true,
+      source: "mcps",
+      hasMessages: false,
+      sessionLoaded: false,
+    });
+    expect(loadingHarnessHtml).not.toContain("data-harness-assistant-hero");
 
     const nonEmptyHarnessHtml = ssr.renderTranscriptEmptySsr({
       harness: true,
       source: "mcps",
       hasMessages: true,
+      sessionLoaded: true,
     });
     expect(nonEmptyHarnessHtml).not.toContain("data-harness-assistant-hero");
 
@@ -1046,18 +1124,123 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
       harness: false,
       source: "plugins",
       hasMessages: false,
+      sessionLoaded: true,
     });
     expect(emptyNormalHtml).not.toContain("data-harness-assistant-hero");
   });
 });
 
 describe("Harness Assistant wiring & click behavior contracts", () => {
-  test("HarnessAssistantHero chip click fills draft without auto-sending and focuses #rc-composer", () => {
+  test("HarnessAssistantHero chip click fills draft without auto-sending, expands collapsed composer, and focuses #rc-composer", () => {
     const heroSrc = readWeb("web/src/indirect-code/components/HarnessAssistantHero.tsx");
     expect(heroSrc).toContain("c.setInputPrompt(chip.prompt)");
+    expect(heroSrc).toContain("if (ui.composerCollapsed?.())");
+    expect(heroSrc).toContain("ui.setComposerCollapsed?.(false)");
+    expect(heroSrc).toContain("requestAnimationFrame");
     expect(heroSrc).toContain('document.querySelector<HTMLTextAreaElement>("#rc-composer")');
     expect(heroSrc).toContain("el.focus()");
     expect(heroSrc).not.toContain("sendPrompt");
+  });
+
+  test("useComposer /skills shows locked toast in harness_assistant sessions instead of opening mode picker", async () => {
+    const toasts: Array<{ message: string; kind?: string }> = [];
+    let modeMenuOpened = false;
+    let disposeRoot = () => {};
+    const prevDoc = (globalThis as any).document;
+    const prevWin = (globalThis as any).window;
+    const prevRaf = (globalThis as any).requestAnimationFrame;
+    const prevCaf = (globalThis as any).cancelAnimationFrame;
+    if (typeof prevDoc === "undefined") {
+      (globalThis as any).document = {
+        hidden: false,
+        addEventListener() {},
+        removeEventListener() {},
+      };
+    }
+    if (typeof prevRaf === "undefined") {
+      (globalThis as any).requestAnimationFrame = () => 1;
+    }
+    if (typeof prevCaf === "undefined") {
+      (globalThis as any).cancelAnimationFrame = () => {};
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        createRoot(async (dispose) => {
+          disposeRoot = dispose;
+          try {
+            const transcript = createTranscript({
+              send: () => {},
+              isOpen: () => true,
+              getSessionId: () => "ha-1",
+              getHostId: () => "h1",
+              toast: () => {},
+              showChoice: async () => null,
+              onTurnIdle: () => {},
+              onUsageContext: () => {},
+            });
+            expect(transcript.sessionLoaded()).toBe(false);
+            transcript.applySnapshot("ha-1", { id: "ha-1", status: "idle", messages: [] });
+            expect(transcript.sessionLoaded()).toBe(true);
+            transcript.resetForSession();
+            expect(transcript.sessionLoaded()).toBe(false);
+
+            const composer = createComposer({
+              send: () => {},
+              isOpen: () => true,
+              isDisposed: () => false,
+              getSessionId: () => "ha-1",
+              getHostId: () => "h1",
+              getProjectId: () => "home",
+              getModel: () => "gpt-5",
+              getOptions: () => ({
+                effort: "medium",
+                mode: "agentic",
+                skills: [{ name: "harness_assistant" }],
+                access: "auto",
+              }),
+              isSessionRunning: () => false,
+              isWorkspaceBlocked: () => false,
+              checkWorkspace: () => {},
+              isHostOnline: () => true,
+              isHarnessAssistantSession: () => true,
+              toast: (message, kind) => toasts.push({ message, kind }),
+              t: transcript,
+              o: {
+                configureSession: () => {},
+                setActiveModel: () => {},
+                setEffort: () => {},
+                setModeMenuOpen: (open) => {
+                  if (open) modeMenuOpened = true;
+                },
+              },
+              onClearConversation: () => {},
+              onBeginConversation: () => {},
+              isCreatingSession: () => false,
+            });
+
+            composer.setInputPrompt("/skills");
+            await composer.sendPrompt();
+            expect(modeMenuOpened).toBe(false);
+            expect(toasts).toEqual([
+              {
+                message: "Mode and skills are locked for Harness Assistant sessions",
+                kind: "err",
+              },
+            ]);
+            expect(composer.inputPrompt()).toBe("");
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+    } finally {
+      disposeRoot();
+      if (prevDoc === undefined) delete (globalThis as any).document;
+      if (prevWin === undefined) delete (globalThis as any).window;
+      if (prevRaf === undefined) delete (globalThis as any).requestAnimationFrame;
+      if (prevCaf === undefined) delete (globalThis as any).cancelAnimationFrame;
+    }
   });
 
   test("PluginsView & SettingsModal wire triggers cleanly (including dirty discard confirmation in Settings)", () => {
@@ -1088,8 +1271,17 @@ describe("Harness Assistant wiring & click behavior contracts", () => {
       createdSlice.indexOf("if (wasHarnessCreate)"),
       createdSlice.indexOf("const firstDraft = composer.inputPrompt();"),
     );
+    expect(harnessBranch).toContain("if (composerCollapsed())");
+    expect(harnessBranch).toContain("setComposerCollapsed(false)");
+    expect(harnessBranch).toContain("transcript.setSessionLoaded(true)");
     expect(harnessBranch).toContain("break;");
     expect(harnessBranch).not.toContain("sendPrompt()");
+
+    const forkedSlice = pageSrc.slice(
+      pageSrc.indexOf('case "session_forked":'),
+      pageSrc.indexOf('case "session_created":'),
+    );
+    expect(forkedSlice).toContain("setLiveCreatedSession(normalizeSession(msg.session, hosts.activeHostId()))");
   });
 
   test("ToolbarContext blocks base skill and add-on edits while isHarnessAssistant() is true", () => {

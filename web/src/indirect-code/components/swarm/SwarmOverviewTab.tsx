@@ -516,14 +516,24 @@ export function SwarmOverviewTab() {
   });
 
   const screenshots = createMemo(() => snap()?.screenshots ?? []);
+  const keyedScreenshots = createMemo(() => {
+    const seen = new Map<string, number>();
+    return screenshots().map((shot) => {
+      const base = shot.id || `${shot.seq}:${shot.path}`;
+      const count = seen.get(base) ?? 0;
+      seen.set(base, count + 1);
+      const key = count === 0 ? base : `${base}#${count}`;
+      return { key, shot };
+    });
+  });
   const screenshotKeys = createMemo(
-    () => screenshots().map((shot) => shot.id || shot.path),
+    () => keyedScreenshots().map((entry) => entry.key),
     undefined,
     { equals: arrayShallowEqual },
   );
   const screenshotByKey = createMemo(() => {
     const map = new Map<string, SwarmScreenshotRef>();
-    for (const shot of screenshots()) map.set(shot.id || shot.path, shot);
+    for (const entry of keyedScreenshots()) map.set(entry.key, entry.shot);
     return map;
   });
 

@@ -421,7 +421,7 @@ func sessionPayloadMeta(rec *SessionRecord) map[string]any {
 		"seenSeq":       rec.SeenSeq,
 		"attentionKind": rec.AttentionKind,
 	}
-	if isChildSession(rec) {
+	if isChildSession(rec) || isHarnessAssistantRecord(rec) {
 		out["kind"] = rec.SessionKind
 		out["sessionKind"] = rec.SessionKind
 	}

@@ -1467,6 +1467,7 @@ export default function IndirectCodePage() {
     isWorkspaceBlocked: () => workspace.workspaceBlocked(),
     checkWorkspace: () => workspace.checkWorkspace(),
     isHostOnline,
+    isHarnessAssistantSession: () => isHarnessAssistant(),
     toast: notice.toast,
     t: transcript,
     o: {
@@ -1813,7 +1814,7 @@ export default function IndirectCodePage() {
   // preference (not per conversation): whoever runs out of vertical room
   // wants it quiet everywhere until they choose otherwise. New conversations
   // are never collapsible (draftMode).
-  const [composerCollapsed, setComposerCollapsed] = createSignal(
+  const [composerCollapsed, setComposerCollapsedSignal] = createSignal(
     (() => {
       try {
         return localStorage.getItem("llmgw-rc-composer-collapsed") === "1";
@@ -1822,6 +1823,13 @@ export default function IndirectCodePage() {
       }
     })(),
   );
+  const setComposerCollapsed = (v: boolean | ((p: boolean) => boolean)) => {
+    const next = typeof v === "function" ? v(untrack(composerCollapsed)) : v;
+    setComposerCollapsedSignal(next);
+    try {
+      localStorage.setItem("llmgw-rc-composer-collapsed", next ? "1" : "0");
+    } catch {}
+  };
   const voice = createVoiceController({
     getHostId: () => hosts.activeHostId(),
     getSessionId: () => activeSessionId(),
@@ -2517,6 +2525,7 @@ export default function IndirectCodePage() {
         transcript.noteForkSessionResult(msg);
         mirror.dataLayer.storeFor(hosts.activeHostId()).syncAll().catch((e) => console.warn("[rc-sync] syncAll:", e));
         selectSession(msg.session.id);
+        setLiveCreatedSession(normalizeSession(msg.session, hosts.activeHostId()));
         if (msg.session.skills) options.applySessionSkills(msg.session.skills);
         if (msg.resent) {
           transcript.setSessionStatus("running");
@@ -2603,7 +2612,11 @@ export default function IndirectCodePage() {
           if (hid) {
             mirror.dataLayer.storeFor(hid).syncAll().catch((e) => console.warn("[rc-sync] syncAll:", e));
           }
+          if (composerCollapsed()) {
+            setComposerCollapsed(false);
+          }
           transcript.beginLoad(r.id);
+          transcript.setSessionLoaded(true);
           transcript.fetchSession(r.id);
           requestAnimationFrame(() => {
             document.querySelector<HTMLTextAreaElement>("#rc-composer")?.focus();

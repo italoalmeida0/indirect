@@ -324,6 +324,7 @@ export function createReview(opts: {
           ...(req.sessionId ? { sessionId: req.sessionId } : {}),
           ...(req.projectId ? { projectId: req.projectId } : {}),
         },
+        controller.signal,
       );
       if (!isStillCurrent()) return;
 
@@ -333,8 +334,9 @@ export function createReview(opts: {
       });
       if (!isStillCurrent()) return;
 
-      // Legacy daemon without get_session_file_range -> fall back seamlessly to chunked WS transfer.
-      if (headRes.status === 501) {
+      // Legacy daemon without get_session_file_range (explicit 501 or silent-drop 504)
+      // -> fall back seamlessly to chunked WS transfer.
+      if (headRes.status === 501 || headRes.status === 504) {
         cancelActiveStreamProbe();
         sessionFileLoader.openFile(req);
         return;
@@ -412,7 +414,6 @@ export function createReview(opts: {
         } catch {}
       }
 
-      streamProbeController = null;
       setPreviewFileState({
         name: resolvedName,
         mime: mediaType,
@@ -453,6 +454,13 @@ export function createReview(opts: {
         loadError: msg || "Could not open file stream.",
         requestId,
       });
+    } finally {
+      if (streamProbeRequestId === requestId) {
+        streamProbeRequestId = "";
+      }
+      if (streamProbeController === controller) {
+        streamProbeController = null;
+      }
     }
   }
 
@@ -673,6 +681,7 @@ export function createReview(opts: {
     }
     clearTimeout(previewTimer);
     pendingPreview = undefined;
+    cancelActiveStreamProbe();
     sessionFileLoader.cancelActive(true);
     revokeTransientPreviewUrl();
     const bytes = a.dataB64 != null ? base64ToBytes(a.dataB64) : undefined;
@@ -763,6 +772,7 @@ export function createReview(opts: {
 
     clearTimeout(previewTimer);
     pendingPreview = undefined;
+    cancelActiveStreamProbe();
     sessionFileLoader.cancelActive(true);
     if (!cached) {
       if (opts.isOpen() && opts.isHostOnline()) {
@@ -900,6 +910,7 @@ export function createReview(opts: {
     on([opts.getHostId, opts.getSessionId], ([host, sid]) => {
       clearTimeout(previewTimer);
       pendingPreview = undefined;
+      cancelActiveStreamProbe();
       sessionFileLoader.cancelActive(false);
       clearAttachmentFetches();
       revokeTransientLightboxUrls();

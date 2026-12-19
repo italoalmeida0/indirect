@@ -190,6 +190,7 @@ export function TranscriptView() {
   const showHarnessHero = createMemo(
     () =>
       isHarnessAssistant() &&
+      Boolean(t.sessionLoaded?.()) &&
       t.messages().length === 0 &&
       t.sessionStatus() !== "running" &&
       !t.historyHasOlder() &&

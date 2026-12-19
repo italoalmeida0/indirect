@@ -97,6 +97,7 @@ type RuntimeJailSpec struct {
 	CallGrants           []PermissionRule `json:"callGrants,omitempty"`
 	ControlPort          int              `json:"controlPort,omitempty"`
 	HarnessAssistant     bool             `json:"harnessAssistant,omitempty"`
+	AllowedCLIExe        string           `json:"allowedCliExe,omitempty"`
 	AllowedLoopbackPorts []int            `json:"allowedLoopbackPorts,omitempty"`
 	BlockedLoopbackPorts []int            `json:"blockedLoopbackPorts,omitempty"`
 }
@@ -183,6 +184,13 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 			spec.TmpDir = abs
 		}
 		_ = os.MkdirAll(spec.TmpDir, 0o755)
+	}
+	if spec.AllowedCLIExe != "" {
+		spec.AllowedCLIExe = normalizePlatformPath(strings.TrimSpace(spec.AllowedCLIExe))
+		if abs, err := filepath.Abs(spec.AllowedCLIExe); err == nil {
+			spec.AllowedCLIExe = abs
+		}
+		spec.AllowedCLIExe = filepath.Clean(spec.AllowedCLIExe)
 	}
 
 	combinedRules := make([]PermissionRule, 0, len(spec.Rules)+len(spec.CallGrants))
@@ -441,16 +449,16 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 				Reason:      "runner control port is restricted",
 			},
 			unish.NetRule{
-				HostPattern: "0.0.0.0",
-				Ports:       []int{spec.ControlPort},
-				Decision:    unish.DecisionDeny,
-				Reason:      "runner control port is restricted",
+				CIDR:     "0.0.0.0/32",
+				Ports:    []int{spec.ControlPort},
+				Decision: unish.DecisionDeny,
+				Reason:   "runner control port is restricted",
 			},
 			unish.NetRule{
-				HostPattern: "::",
-				Ports:       []int{spec.ControlPort},
-				Decision:    unish.DecisionDeny,
-				Reason:      "runner control port is restricted",
+				CIDR:     "::/128",
+				Ports:    []int{spec.ControlPort},
+				Decision: unish.DecisionDeny,
+				Reason:   "runner control port is restricted",
 			},
 		)
 	}
@@ -480,16 +488,16 @@ func NewPolicyRuntime(spec RuntimeJailSpec, env []string, approver MidExecApprov
 				Reason:      "daemon admin IPC port is restricted",
 			},
 			unish.NetRule{
-				HostPattern: "0.0.0.0",
-				Ports:       []int{bp},
-				Decision:    unish.DecisionDeny,
-				Reason:      "daemon admin IPC port is restricted",
+				CIDR:     "0.0.0.0/32",
+				Ports:    []int{bp},
+				Decision: unish.DecisionDeny,
+				Reason:   "daemon admin IPC port is restricted",
 			},
 			unish.NetRule{
-				HostPattern: "::",
-				Ports:       []int{bp},
-				Decision:    unish.DecisionDeny,
-				Reason:      "daemon admin IPC port is restricted",
+				CIDR:     "::/128",
+				Ports:    []int{bp},
+				Decision: unish.DecisionDeny,
+				Reason:   "daemon admin IPC port is restricted",
 			},
 		)
 	}
@@ -1168,6 +1176,12 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 		if req.Op != unish.OpStat && rt.isHardBlockedDaemonSecretTarget(lexAbs, tCanon) {
 			return unish.DecisionDeny, nil
 		}
+		if req.Op == unish.OpStat && rt.spec.HarnessAssistant && rt.spec.AllowedCLIExe != "" {
+			if (tCanon != "" && sameBinaryPath(tCanon, rt.spec.AllowedCLIExe)) ||
+				(lexAbs != "" && sameBinaryPath(lexAbs, rt.spec.AllowedCLIExe)) {
+				return unish.DecisionAllow, nil
+			}
+		}
 		if rt.isExtraReadOnlyEscape(lexAbs, tCanon) || rt.isScratchEscape(lexAbs, tCanon) {
 			return unish.DecisionDeny, nil
 		}
@@ -1358,8 +1372,9 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				Reason: "accessing protected daemon secret path is not allowed",
 			}
 		}
-		if req.Op == unish.OpStat && rt.spec.HarnessAssistant && tCanon != "" {
-			if selfExe, eerr := os.Executable(); eerr == nil && selfExe != "" && sameBinaryPath(tCanon, selfExe) {
+		if req.Op == unish.OpStat && rt.spec.HarnessAssistant && rt.spec.AllowedCLIExe != "" {
+			if (tCanon != "" && sameBinaryPath(tCanon, rt.spec.AllowedCLIExe)) ||
+				(lexAbs != "" && sameBinaryPath(lexAbs, rt.spec.AllowedCLIExe)) {
 				return nil
 			}
 		}
@@ -1998,9 +2013,14 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 			if eq := strings.IndexByte(cand, '='); eq > 0 && strings.HasPrefix(cand, "-") {
 				cand = strings.TrimSpace(cand[eq+1:])
 			}
-			if strings.HasPrefix(strings.ToLower(cand), "file://") {
-				if u, uerr := url.Parse(cand); uerr == nil && u.Path != "" {
-					cand = u.Path
+			lowerCand := strings.ToLower(cand)
+			if strings.Contains(lowerCand, "://") {
+				if strings.HasPrefix(lowerCand, "file://") {
+					if u, uerr := url.Parse(cand); uerr == nil && u.Path != "" {
+						cand = u.Path
+					}
+				} else {
+					continue
 				}
 			}
 			aLex, aCanon, _ := rt.resolveTargetPaths(cand, workDir)
@@ -2017,60 +2037,147 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 	if evalMode == "" {
 		evalMode = "auto"
 	}
-	// In HarnessAssistant mode, allow invoking the live daemon CLI binary
-	// ($INDIRECT_BIN <subcommand> ...) directly without hitting the generic
-	// sensitive-daemon-path check, while forbidding internal daemon role flags.
-	if rt.spec.HarnessAssistant && binPath != "" && len(argv) >= 1 {
-		if selfExe, eerr := os.Executable(); eerr == nil && selfExe != "" && (sameBinaryPath(binPath, selfExe) || (len(argv) > 0 && sameBinaryPath(argv[0], selfExe))) {
-			internalFlag := false
-			if len(argv) >= 2 {
-				switch argv[1] {
-				case "--worker", "--runner", "--update-start", "--update-end", "--sh", "--sh-c", "--js", "--js-exec-direct":
-					internalFlag = true
+
+	selfExe, _ := os.Executable()
+	matchesAllowedCLI := rt.spec.HarnessAssistant && rt.spec.AllowedCLIExe != "" && binPath != "" &&
+		(sameBinaryPath(binPath, rt.spec.AllowedCLIExe) || (len(argv) > 0 && sameBinaryPath(argv[0], rt.spec.AllowedCLIExe)))
+	matchesSelfExe := selfExe != "" && binPath != "" &&
+		(sameBinaryPath(binPath, selfExe) || (len(argv) > 0 && sameBinaryPath(argv[0], selfExe)))
+
+	// Hard-deny invoking the current daemon/runner executable with internal daemon
+	// role flags (such as --runner-command, --runner, --worker, --sh-c) from shell
+	// in ALL sessions and ALL access modes. Direct qjs --js / --js-exec-direct
+	// spawns are checked separately under allowSelfJS below.
+	if matchesSelfExe && !matchesAllowedCLI {
+		if !allowSelfJS {
+			if badFlag, found := hasInternalDaemonRoleFlagBeforeDashDash(argv[1:]); found {
+				return &unish.AccessDenialError{
+					Op:     unish.OpExec,
+					Target: nonEmptyStr(strings.Join(argv, " "), binPath),
+					Reason: fmt.Sprintf("internal daemon role flag %q is forbidden", badFlag),
 				}
 			}
-			if !internalFlag {
-				rawCmdStr := normalizeExecString(strings.Join(argv, " "))
-				baseCmdStr := normalizeExecString(strings.Join(append([]string{baseProgName(binPath)}, argv[1:]...), " "))
-				if eff, r := MatchRules(rules, "exec", rawCmdStr, rt.spec.Workspace); eff == "deny" {
+		} else {
+			for _, a := range argv[1:] {
+				if a == "--" {
+					break
+				}
+				if a == "--js" || a == "--js-exec-direct" {
+					continue
+				}
+				if isInternalDaemonRoleFlag(a) {
 					return &unish.AccessDenialError{
 						Op:     unish.OpExec,
-						Target: rawCmdStr,
-						Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
+						Target: nonEmptyStr(strings.Join(argv, " "), binPath),
+						Reason: fmt.Sprintf("internal daemon role flag %q is forbidden", a),
 					}
-				}
-				if baseCmdStr != "" && baseCmdStr != rawCmdStr {
-					if eff, r := MatchRules(rules, "exec", baseCmdStr, rt.spec.Workspace); eff == "deny" {
-						return &unish.AccessDenialError{
-							Op:     unish.OpExec,
-							Target: rawCmdStr,
-							Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
-						}
-					}
-				}
-				if eff, r := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "deny" {
-					return &unish.AccessDenialError{
-						Op:     unish.OpExec,
-						Target: rawCmdStr,
-						Reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern),
-					}
-				}
-				if evalMode == "full" || evalMode == "auto" {
-					return nil
-				}
-				if eff, _ := MatchRules(rules, "exec", rawCmdStr, rt.spec.Workspace); eff == "allow" {
-					return nil
-				}
-				if baseCmdStr != "" {
-					if eff, _ := MatchRules(rules, "exec", baseCmdStr, rt.spec.Workspace); eff == "allow" {
-						return nil
-					}
-				}
-				if eff, _ := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "allow" {
-					return nil
 				}
 			}
 		}
+	}
+
+	// In HarnessAssistant mode, match strictly against rt.spec.AllowedCLIExe
+	// (NEVER against the ephemeral --runner copy's os.Executable()), hard-deny
+	// any internal daemon role flag anywhere before `--` and any non-allowlisted
+	// or bare invocation, and enforce read-only vs mutating approval semantics.
+	if matchesAllowedCLI && len(argv) >= 1 {
+		rawCmdStr := normalizeExecString(strings.Join(argv, " "))
+		subcmd, action, readOnly, denyReason := classifyHarnessCLIArgs(argv[1:], nil)
+		if denyReason != "" {
+			return &unish.AccessDenialError{
+				Op:     unish.OpExec,
+				Target: nonEmptyStr(rawCmdStr, binPath),
+				Reason: denyReason,
+			}
+		}
+		slashExe := filepath.ToSlash(filepath.Clean(rt.spec.AllowedCLIExe))
+		slashCmdStr := normalizeExecString(strings.Join(append([]string{slashExe}, argv[1:]...), " "))
+		exactExeCmdStr := normalizeExecString(strings.Join(append([]string{rt.spec.AllowedCLIExe}, argv[1:]...), " "))
+		baseCmdStr := normalizeExecString(strings.Join(append([]string{baseProgName(binPath)}, argv[1:]...), " "))
+		cmdCandidates := []string{rawCmdStr}
+		for _, c := range []string{exactExeCmdStr, slashCmdStr, baseCmdStr} {
+			if c != "" && c != rawCmdStr {
+				cmdCandidates = append(cmdCandidates, c)
+			}
+		}
+		explicitAsk := false
+		explicitAllow := false
+		for _, cand := range cmdCandidates {
+			eff, r := MatchRules(rules, "exec", cand, rt.spec.Workspace)
+			switch eff {
+			case "deny":
+				return &unish.AccessDenialError{
+					Op:     unish.OpExec,
+					Target: rawCmdStr,
+					Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
+				}
+			case "ask":
+				explicitAsk = true
+			case "allow":
+				explicitAllow = true
+			}
+		}
+		if eff, r := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "deny" {
+			return &unish.AccessDenialError{
+				Op:     unish.OpExec,
+				Target: rawCmdStr,
+				Reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern),
+			}
+		}
+		if rt.spec.ProjectReadOnly && !readOnly {
+			return &unish.AccessDenialError{
+				Op:     unish.OpExec,
+				Target: rawCmdStr,
+				Reason: fmt.Sprintf("Read-only mode does not permit mutating Harness CLI command %q", strings.TrimSpace(subcmd+" "+action)),
+			}
+		}
+		if !explicitAsk && evalMode == "full" {
+			return nil
+		}
+		if !explicitAsk && readOnly && evalMode == "auto" {
+			return nil
+		}
+		if !explicitAsk && explicitAllow {
+			return nil
+		}
+		if !explicitAsk && evalMode == "ask" && readOnly {
+			if eff, _ := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "allow" {
+				return nil
+			}
+		}
+		label := strings.TrimSpace(subcmd + " " + action)
+		reason := fmt.Sprintf("Harness CLI command %q requires confirmation", label)
+		risk := "medium"
+		if !readOnly {
+			reason = fmt.Sprintf("Harness CLI mutation %q requires confirmation", label)
+			if action == "delete" || action == "repair" || action == "--fix" || subcmd == "config" {
+				risk = "high"
+			}
+		} else if evalMode == "ask" {
+			reason = "Ask for approval mode requires confirmation before running Harness CLI"
+			risk = "low"
+		}
+		allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
+			Capability:      "exec",
+			Target:          rawCmdStr,
+			Reason:          reason,
+			Risk:            risk,
+			AccessMode:      rt.promptAccessMode(),
+			ProposedRule:    nil,
+			CanAllowSession: false,
+			CanAllowAlways:  false,
+		})
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return &unish.AccessDenialError{
+				Op:     unish.OpExec,
+				Target: rawCmdStr,
+				Reason: "permission denied by user",
+			}
+		}
+		return nil
 	}
 	// Only direct qjs child-process spawns (which always pass through buildExecCmd +
 	// ExtraChildEnv and propagate __INDIRECT_RUNTIME_JAIL_SPEC) may auto-allow selfExe

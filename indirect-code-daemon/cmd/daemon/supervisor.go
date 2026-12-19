@@ -113,6 +113,7 @@ type sessionSupervisor struct {
 	stopping     bool
 	deleted      map[string]bool
 	epochs       map[string]int
+	maintaining  map[string]chan struct{}
 
 	emitFn   func(any)
 	notifyFn func(string)
@@ -167,6 +168,7 @@ func newSessionSupervisor(dataDir string, cfg *configCell, ws *wsActor, bg *bgSu
 		control:      make(chan any, controlCap),
 		maxResidents: maxResidentActors, memoryBudget: sessionMemoryBudget,
 		resident: map[string]*residentEntry{}, deleted: map[string]bool{}, epochs: map[string]int{},
+		maintaining: map[string]chan struct{}{},
 	}
 }
 
@@ -327,6 +329,15 @@ func (s *sessionSupervisor) route(id string, forRead bool) spawnResult {
 		s.mu.Unlock()
 		return spawnResult{Error: "session unavailable"}
 	}
+	if maintCh := s.maintaining[id]; maintCh != nil {
+		s.mu.Unlock()
+		select {
+		case <-maintCh:
+			return s.route(id, forRead)
+		case <-time.After(replyTimeout):
+			return spawnResult{Error: "session is under maintenance"}
+		}
+	}
 	if ent, ok := s.resident[id]; ok {
 		if ent.closing != nil {
 			closing := ent.closing
@@ -367,6 +378,10 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	if s.stopping || s.deleted[id] {
 		s.mu.Unlock()
 		return spawnResult{Error: "session unavailable"}
+	}
+	if s.maintaining[id] != nil {
+		s.mu.Unlock()
+		return spawnResult{Error: "session is under maintenance"}
 	}
 	if ent := s.resident[id]; ent != nil {
 		s.mu.Unlock()
@@ -522,6 +537,20 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	if act.done == nil {
 		act.done = make(chan struct{})
 	}
+	s.mu.Lock()
+	if s.stopping || s.deleted[id] || s.maintaining[id] != nil {
+		maint := s.maintaining[id] != nil
+		s.mu.Unlock()
+		if act.wal != nil {
+			_ = act.wal.close()
+		}
+		close(act.done)
+		if maint {
+			return spawnResult{Error: "session is under maintenance"}
+		}
+		return spawnResult{Error: "session unavailable"}
+	}
+	s.mu.Unlock()
 	resumed := false
 	if act.resumeSnap != nil {
 		snap := act.resumeSnap
@@ -582,15 +611,25 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 		ttl = idleCacheTTL
 	}
 	s.mu.Lock()
-	if s.stopping || s.deleted[id] {
+	if s.stopping || s.deleted[id] || s.maintaining[id] != nil {
+		maint := s.maintaining[id] != nil
 		s.mu.Unlock()
 		if act.cancel != nil {
 			act.cancel()
+		}
+		if act.workerDone != nil {
+			select {
+			case <-act.workerDone:
+			case <-time.After(5 * time.Second):
+			}
 		}
 		if act.wal != nil {
 			_ = act.wal.close()
 		}
 		close(act.done)
+		if maint {
+			return spawnResult{Error: "session is under maintenance"}
+		}
 		return spawnResult{Error: "session unavailable"}
 	}
 	go act.run()
@@ -775,6 +814,163 @@ func (s *sessionSupervisor) passivate(id string) {
 	}
 	s.mu.Unlock()
 	clearSessionDebug(id)
+}
+
+// evictIfIdle synchronously checks whether session id is resident and idle; if
+// idle it passivates and drops the actor from RAM so on-disk maintenance (such
+// as session repair or doctor --fix) never races a live resident actor.
+// Returns:
+//   - (false, false) when id is not resident (already cold on disk)
+//   - (true, false)  when id was resident and idle and has exited cleanly
+//   - (false, true)  when id is actively running/busy or could not be evicted
+func (s *sessionSupervisor) evictIfIdle(id string) (evicted bool, active bool) {
+	if s == nil || !validSessionID(id) {
+		return false, false
+	}
+	for {
+		s.mu.Lock()
+		ent, ok := s.resident[id]
+		if !ok {
+			s.mu.Unlock()
+			return false, false
+		}
+		if ent.closing != nil {
+			closing := ent.closing
+			s.mu.Unlock()
+			select {
+			case <-closing:
+				continue
+			case <-time.After(5 * time.Second):
+				return false, true
+			}
+		}
+		select {
+		case <-ent.handle.done:
+			delete(s.resident, id)
+			s.mu.Unlock()
+			clearSessionDebug(id)
+			return true, false
+		default:
+		}
+		if ent.active != nil && ent.active.Load() {
+			s.mu.Unlock()
+			return false, true
+		}
+		closing := make(chan struct{})
+		ent.closing = closing
+		handle := ent.handle
+		s.mu.Unlock()
+
+		finishClosing := func() {
+			s.mu.Lock()
+			ent.closing = nil
+			close(closing)
+			s.mu.Unlock()
+		}
+
+		reply := make(chan bool, 1)
+		select {
+		case handle.control <- passivateMsg{Reply: reply}:
+		case <-handle.done:
+			s.mu.Lock()
+			if cur, exists := s.resident[id]; exists && cur.handle == handle {
+				delete(s.resident, id)
+			}
+			s.mu.Unlock()
+			finishClosing()
+			clearSessionDebug(id)
+			return true, false
+		case <-time.After(5 * time.Second):
+			finishClosing()
+			return false, true
+		}
+
+		accepted := false
+		select {
+		case ok := <-reply:
+			accepted = ok
+		case <-handle.done:
+			accepted = true
+		case <-time.After(5 * time.Second):
+			finishClosing()
+			return false, true
+		}
+		if !accepted {
+			finishClosing()
+			return false, true
+		}
+
+		select {
+		case <-handle.done:
+			s.mu.Lock()
+			if cur, exists := s.resident[id]; exists && cur.handle == handle {
+				delete(s.resident, id)
+			}
+			s.mu.Unlock()
+			finishClosing()
+			clearSessionDebug(id)
+			trace("sup.evict_if_idle", map[string]any{"sid": id, "ok": true})
+			return true, false
+		case <-time.After(15 * time.Second):
+			finishClosing()
+			trace("sup.evict_if_idle", map[string]any{"sid": id, "ok": false})
+			return false, true
+		}
+	}
+}
+
+// acquireSessionMaintenance atomically verifies that session id is not active,
+// evicts any idle resident actor, and blocks respawns of id until release() is
+// called. When active is true, no hold is kept and release is nil.
+func (s *sessionSupervisor) acquireSessionMaintenance(id string) (release func(), active bool) {
+	if s == nil || !validSessionID(id) {
+		return func() {}, false
+	}
+	var ch chan struct{}
+	for {
+		s.mu.Lock()
+		if s.stopping {
+			s.mu.Unlock()
+			return nil, true
+		}
+		if s.maintaining == nil {
+			s.maintaining = map[string]chan struct{}{}
+		}
+		if existing := s.maintaining[id]; existing != nil {
+			s.mu.Unlock()
+			select {
+			case <-existing:
+				continue
+			case <-time.After(replyTimeout):
+				return nil, true
+			}
+		}
+		ch = make(chan struct{})
+		s.maintaining[id] = ch
+		s.mu.Unlock()
+		break
+	}
+
+	var releaseOnce sync.Once
+	releaseFn := func() {
+		releaseOnce.Do(func() {
+			s.mu.Lock()
+			if s.maintaining[id] == ch {
+				delete(s.maintaining, id)
+			}
+			s.mu.Unlock()
+			close(ch)
+		})
+	}
+
+	// Drain any concurrent cold load so it observes the maintenance fence.
+	s.flights.do(id, func() spawnResult { return spawnResult{Error: "session is under maintenance"} })
+
+	if _, isActive := s.evictIfIdle(id); isActive {
+		releaseFn()
+		return nil, true
+	}
+	return releaseFn, false
 }
 
 // ping asks one resident for its watchdog report (nil = dead).

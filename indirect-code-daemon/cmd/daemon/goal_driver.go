@@ -153,7 +153,7 @@ func (a *sessionActor) persistGoalLocked(clear bool) error {
 		a.emit(map[string]any{
 			"type":    "session_data",
 			"hostId":  a.hostID(),
-			"session": sessionPayloadPaged(a.rec, 0),
+			"session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec),
 		})
 	}
 	return nil

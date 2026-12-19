@@ -55,6 +55,7 @@ export function createComposer(opts: {
   isWorkspaceBlocked: () => boolean;
   checkWorkspace: () => void;
   isHostOnline: () => boolean;
+  isHarnessAssistantSession?: () => boolean;
   toast: (message: string, kind?: "ok" | "err") => void;
   t: Transcript;
   o: {
@@ -410,6 +411,10 @@ export function createComposer(opts: {
       case "/skills":
         // Skills are managed in the Mode & Skills picker; the daemon has no
         // /skills command, so sending it down would start a model turn.
+        if (opts.isHarnessAssistantSession?.()) {
+          opts.toast("Mode and skills are locked for Harness Assistant sessions", "err");
+          return true;
+        }
         opts.o.setModeMenuOpen(true);
         return true;
       case "/plugins":

@@ -47,6 +47,10 @@ type Sandbox struct {
 	// HarnessAssistant enables scoped harness-administration allowances while
 	// keeping IsHardBlockedDaemonSecretPath unconditionally denied.
 	HarnessAssistant bool
+	// AllowedCLIExe holds the exact daemon executable path permitted for
+	// allowlisted CLI subcommand invocation in HarnessAssistant sessions (distinct
+	// from the ephemeral --runner copy's os.Executable()).
+	AllowedCLIExe string `json:"allowedCliExe,omitempty"`
 	// AllowedLoopbackPorts lists explicit loopback ports (127.0.0.1 / ::1 / localhost)
 	// permitted for outbound OpNetConnect (e.g. local daemon admin IPC for harness_assistant).
 	AllowedLoopbackPorts []int
@@ -76,6 +80,34 @@ func (s *Sandbox) IsHarnessAssistant() bool {
 	s.policyMu.RLock()
 	defer s.policyMu.RUnlock()
 	return s.HarnessAssistant
+}
+
+// SetAllowedCLIExe records the exact daemon CLI binary path allowed for
+// HarnessAssistant subcommand execution (distinct from --runner copies).
+func (s *Sandbox) SetAllowedCLIExe(exePath string) {
+	if s == nil {
+		return
+	}
+	p := normalizePlatformPath(strings.TrimSpace(exePath))
+	if p != "" {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		p = filepath.Clean(p)
+	}
+	s.policyMu.Lock()
+	s.AllowedCLIExe = p
+	s.policyMu.Unlock()
+}
+
+// AllowedCLIExeCopy returns a defensive copy of AllowedCLIExe.
+func (s *Sandbox) AllowedCLIExeCopy() string {
+	if s == nil {
+		return ""
+	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	return s.AllowedCLIExe
 }
 
 func appendUniquePort(ports []int, port int) []int {
@@ -348,6 +380,7 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 	scratchRoots := append([]string(nil), s.scratchRoots...)
 	extraRO := append([]string(nil), s.extraReadOnlyRoots...)
 	harnessAssistant := s.HarnessAssistant
+	allowedCLIExe := s.AllowedCLIExe
 	allowedPorts := append([]int(nil), s.AllowedLoopbackPorts...)
 	blockedPorts := append([]int(nil), s.BlockedLoopbackPorts...)
 	s.policyMu.RUnlock()
@@ -355,7 +388,7 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 	locked := s.Locked()
 	projRO := s.ProjectReadOnly()
 	protectedDaemonRoots := ProtectedDaemonRoots()
-	if !interactive && !locked && !projRO && !harnessAssistant && len(extraRO) == 0 && len(scratchRoots) == 0 && len(allowedPorts) == 0 && len(blockedPorts) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
+	if !interactive && !locked && !projRO && !harnessAssistant && allowedCLIExe == "" && len(extraRO) == 0 && len(scratchRoots) == 0 && len(allowedPorts) == 0 && len(blockedPorts) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
 		return nil
 	}
 	if !interactive {
@@ -381,6 +414,7 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 		Rules:                rules,
 		CallGrants:           callGrants,
 		HarnessAssistant:     harnessAssistant,
+		AllowedCLIExe:        allowedCLIExe,
 		AllowedLoopbackPorts: allowedPorts,
 		BlockedLoopbackPorts: blockedPorts,
 	}

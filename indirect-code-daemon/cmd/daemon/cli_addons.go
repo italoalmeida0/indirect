@@ -435,15 +435,27 @@ func (c *cliContext) mutateConfigCommand(key, val string, unset bool) int {
 		var resp map[string]any
 		err := c.ipc.doJSON(context.Background(), "POST", "/v1/config", ipcBody, &resp)
 		if err == nil {
-			if c.jsonMode {
-				return c.writeJSON(map[string]any{
-					"ok":     true,
-					"mode":   "online",
-					"key":    canonKey,
-					"config": resp,
-				})
+			cfgMap, _ := resp["config"].(map[string]any)
+			var newVal any
+			if cfgMap != nil {
+				newVal, _ = lookupConfigPath(cfgMap, canonKey)
 			}
-			c.printf("Updated %s (online).\n", canonKey)
+			if c.jsonMode {
+				out := map[string]any{
+					"ok":    true,
+					"mode":  "online",
+					"key":   canonKey,
+					"value": newVal,
+				}
+				if rev, ok := resp["revision"].(string); ok && rev != "" {
+					out["revision"] = rev
+				}
+				if cfgMap != nil {
+					out["config"] = cfgMap
+				}
+				return c.writeJSON(out)
+			}
+			c.printf("Updated %s = %v (online).\n", canonKey, newVal)
 			return 0
 		}
 		fb, code := c.handleIPCErrorOrFallback(err, true)
@@ -564,12 +576,15 @@ func (c *cliContext) runConfigValidate(args []string) int {
 	}
 	if len(errs) > 0 {
 		if c.jsonMode {
-			return c.writeJSON(map[string]any{
+			if code := c.writeJSON(map[string]any{
 				"ok":     false,
 				"valid":  false,
 				"path":   cfgPath,
 				"errors": errs,
-			})
+			}); code != 0 {
+				return code
+			}
+			return 1
 		}
 		c.printf("Config validation FAILED (%s):\n", cfgPath)
 		for _, e := range errs {
@@ -1203,6 +1218,22 @@ func detectPluginSourceType(src string) string {
 	return "local"
 }
 
+func findingsToAnySlice(findings []plugins.ValidationFinding) []any {
+	if len(findings) == 0 {
+		return nil
+	}
+	out := make([]any, 0, len(findings))
+	for _, f := range findings {
+		out = append(out, map[string]any{
+			"severity": string(f.Severity),
+			"code":     f.Code,
+			"file":     f.File,
+			"message":  f.Message,
+		})
+	}
+	return out
+}
+
 func (c *cliContext) runPluginsInstall(args []string) int {
 	var (
 		src        string
@@ -1262,13 +1293,22 @@ func (c *cliContext) runPluginsInstall(args []string) int {
 	if sourceType == "" {
 		sourceType = detectPluginSourceType(src)
 	}
+	ipcSrc := src
+	if sourceType == "local" || sourceType == "archive" {
+		resolved := resolvePath(src)
+		if abs, aerr := filepath.Abs(resolved); aerr == nil {
+			ipcSrc = abs
+		} else {
+			ipcSrc = resolved
+		}
+	}
 
 	if c.ipc != nil {
 		cl := *c.ipc
 		cl.timeout = cliLongIPCTimeout
 		var resp map[string]any
 		err := cl.doJSON(context.Background(), "POST", "/v1/plugins/install", map[string]any{
-			"source":     src,
+			"source":     ipcSrc,
 			"sourceType": sourceType,
 			"scope":      plugins.ScopeGlobal,
 			"mode":       mode,
@@ -1282,7 +1322,14 @@ func (c *cliContext) runPluginsInstall(args []string) int {
 			if c.jsonMode {
 				return c.writeJSON(resp)
 			}
-			c.printf("Installed plugin %v (online).\n", resp["dir"])
+			if dryRun {
+				c.printf("Dry run: plugin %v validated cleanly (online, no files installed).\n", resp["dir"])
+			} else {
+				c.printf("Installed plugin %v (online).\n", resp["dir"])
+			}
+			if ns, ok := resp["nextStep"].(string); ok && strings.TrimSpace(ns) != "" {
+				c.printf("Next: %s\n", ns)
+			}
 			return 0
 		}
 		fb, code := c.handleIPCErrorOrFallback(err, true)
@@ -1319,7 +1366,7 @@ func (c *cliContext) runPluginsInstall(args []string) int {
 				checkPath = filepath.Join(localPath, filepath.FromSlash(subpath))
 			}
 			if _, f := validatePluginDirFull(checkPath, false); plugins.HasErrorFindings(f) {
-				return c.fail(1, "plugin_validation_failed", "plugin failed validation before install", fmt.Sprintf("Run 'indirect-code plugins validate %s' for details.", checkPath))
+				return c.failWithFindings(1, "plugin_validation_failed", "plugin failed validation before install", fmt.Sprintf("Run 'indirect-code plugins validate %s' for details.", checkPath), findingsToAnySlice(f))
 			}
 			res, err = plugins.InstallLocal(ctx, localPath, opts)
 		case "git":
@@ -1330,7 +1377,11 @@ func (c *cliContext) runPluginsInstall(args []string) int {
 			return c.fail(1, "invalid_source_type", fmt.Sprintf("unsupported sourceType %q (expected local, git, or archive)", sourceType), "")
 		}
 		if err != nil {
-			return c.fail(1, "plugin_install_failed", err.Error(), "")
+			var f []any
+			if res != nil && len(res.Findings) > 0 {
+				f = findingsToAnySlice(res.Findings)
+			}
+			return c.failWithFindings(1, "plugin_install_failed", err.Error(), "", f)
 		}
 
 		if !dryRun {
@@ -2171,33 +2222,22 @@ func (c *cliContext) runMCPUpsert(args []string, isUpdate bool) int {
 
 	if c.ipc != nil {
 		cfgPatch := buildPatchMap()
-		// admin_ipc.go routes both add and update through POST /v1/mcps
-		// (handleMCPUpsert), which requires a complete transport definition.
-		// On partial update (e.g. only --env or --disabled), preserve the
-		// existing command/serverUrl from GET /v1/mcps/{id}.
-		if isUpdate && !hasURL && !hasCmd {
-			var existingResp struct {
-				Server map[string]any `json:"server"`
-			}
-			if gerr := c.ipc.doJSON(context.Background(), "GET", "/v1/mcps/"+url.PathEscape(name), nil, &existingResp); gerr == nil && existingResp.Server != nil {
-				if cmd, ok := existingResp.Server["command"].(string); ok && cmd != "" {
-					cfgPatch["command"] = cmd
-					if existingArgs, ok := existingResp.Server["args"].([]any); ok {
-						cfgPatch["args"] = existingArgs
-					}
-				} else if u, ok := existingResp.Server["url"].(string); ok && u != "" {
-					cfgPatch["serverUrl"] = u
-				}
-			}
-		}
 		reqBody := map[string]any{
 			"serverName": name,
 			"name":       name,
 			"scope":      "global",
 			"config":     cfgPatch,
 		}
+		method := "POST"
+		endpoint := "/v1/mcps"
+		if isUpdate {
+			method = "PATCH"
+			endpoint = "/v1/mcps/" + url.PathEscape(name)
+		} else {
+			reqBody["createOnly"] = true
+		}
 		var resp map[string]any
-		err := c.ipc.doJSON(context.Background(), "POST", "/v1/mcps", reqBody, &resp)
+		err := c.ipc.doJSON(context.Background(), method, endpoint, reqBody, &resp)
 		if err == nil {
 			if c.jsonMode {
 				return c.writeJSON(resp)

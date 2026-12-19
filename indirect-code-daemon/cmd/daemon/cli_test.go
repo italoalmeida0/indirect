@@ -17,6 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/plugins"
+	"indirect/indirect-code-daemon/packages/processutil"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/runner"
 )
@@ -926,4 +930,621 @@ func TestCLIOnlineIPCAndNeverConnectedVsUnanswered(t *testing.T) {
 	}
 	_ = errors.New
 	_ = io.EOF
+}
+
+func TestAdminIPC_ScopedAssistantTokenAndConfigUnset(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	autoUp := true
+	cur := env.cfg.load()
+	next := *cur
+	next.Name = "my-custom-host"
+	next.AutoUpdate = &autoUp
+	if err := saveDaemonConfig(env.dataDir, &next); err != nil {
+		t.Fatal(err)
+	}
+	env.cfg.store(&next)
+
+	ipc, err := startAdminIPCServer(env.server, env.rootDir, env.dataDir, "a")
+	if err != nil {
+		t.Fatalf("startAdminIPCServer: %v", err)
+	}
+	defer ipc.Close()
+
+	// 1. Two distinct tokens: admin token in admin-ipc.json with ProcessIdentity;
+	//    assistant token ONLY in memory (currentAdminIPCInfo), NEVER on disk!
+	if ipc.token == "" || ipc.assistantToken == "" || ipc.token == ipc.assistantToken {
+		t.Fatalf("expected two distinct non-empty tokens")
+	}
+	info := currentAdminIPCInfo(env.rootDir)
+	if !info.Running || info.Token != ipc.token || info.AssistantToken != ipc.assistantToken {
+		t.Fatalf("unexpected currentAdminIPCInfo: %+v", info)
+	}
+	rawDesc, err := os.ReadFile(filepath.Join(env.rootDir, adminIPCFileName))
+	if err != nil {
+		t.Fatalf("read admin-ipc.json: %v", err)
+	}
+	if strings.Contains(string(rawDesc), ipc.assistantToken) {
+		t.Fatalf("SECURITY VIOLATION: assistantToken was written to admin-ipc.json!")
+	}
+	var diskDesc adminIPCDescriptor
+	if err := json.Unmarshal(rawDesc, &diskDesc); err != nil {
+		t.Fatalf("unmarshal admin-ipc.json: %v", err)
+	}
+	if diskDesc.PID != os.Getpid() || diskDesc.Token != ipc.token {
+		t.Fatalf("unexpected admin-ipc.json descriptor: %+v", diskDesc)
+	}
+	if myID, idErr := processutil.Identity(os.Getpid()); idErr == nil && myID != "" && diskDesc.ProcessIdentity != myID {
+		t.Fatalf("admin-ipc.json ProcessIdentity = %q, want %q", diskDesc.ProcessIdentity, myID)
+	}
+
+	baseURL := "http://" + ipc.addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	doReq := func(method, path, token string, body any) (*http.Response, []byte) {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			b, merr := json.Marshal(body)
+			if merr != nil {
+				t.Fatal(merr)
+			}
+			rdr = bytes.NewReader(b)
+		}
+		req, rerr := http.NewRequest(method, baseURL+path, rdr)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, derr := httpClient.Do(req)
+		if derr != nil {
+			t.Fatalf("%s %s failed: %v", method, path, derr)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, b
+	}
+
+	// 2. Scoped assistantToken MUST get 403 forbidden_for_assistant on POST and PATCH
+	//    modifying permission_rules, default_access, jail_by_default, or trusted_workspaces.
+	forbiddenPayloads := []map[string]any{
+		{"settings": map[string]any{"default_access": "full"}},
+		{"settings": map[string]any{"jail_by_default": false}},
+		{"settings": map[string]any{"permission_rules": []tools.PermissionRule{{ID: "r_deny", Effect: "allow", Kind: "exec", Pattern: "echo"}}}},
+		{"trusted_workspaces": map[string]any{}},
+		{"unset": []string{"default_access"}},
+	}
+	for _, method := range []string{"POST", "PATCH"} {
+		for _, payload := range forbiddenPayloads {
+			resp, body := doReq(method, "/v1/config", ipc.assistantToken, payload)
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("assistant %s /v1/config %v: status=%d want 403 body=%s", method, payload, resp.StatusCode, string(body))
+			}
+			var apiErr adminIPCError
+			if err := json.Unmarshal(body, &apiErr); err != nil || apiErr.Code != "forbidden_for_assistant" || !strings.Contains(apiErr.NextStep, "Host Settings") {
+				t.Fatalf("unexpected assistant 403 envelope: %s", string(body))
+			}
+		}
+	}
+
+	// 3. Full adminToken SUCCEEDS changing default_access and permission_rules!
+	resp, body := doReq("POST", "/v1/config", ipc.token, map[string]any{
+		"settings": map[string]any{
+			"default_access": "ask",
+			"permission_rules": []tools.PermissionRule{
+				{ID: "r_read", Effect: "allow", Kind: "tool", Pattern: "read"},
+			},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin POST /v1/config failed: status=%d body=%s", resp.StatusCode, string(body))
+	}
+	if env.cfg.load().Settings.DefaultAccess != "ask" || len(env.cfg.load().Settings.PermissionRules) != 1 {
+		t.Fatalf("admin config update did not persist: %+v", env.cfg.load().Settings)
+	}
+
+	// 4. Scoped assistantToken installing a plugin with hooks or stdio MCP MUST install DISABLED!
+	hookPlugDir := filepath.Join(t.TempDir(), "hook-plug")
+	_, code, out, errOut := runTestCLI(t, "--data-dir", env.rootDir, "plugins", "scaffold", "hook-plug", "--dir", hookPlugDir, "--with-hook", "--json")
+	if code != 0 {
+		t.Fatalf("scaffold hook-plug failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	resp, body = doReq("POST", "/v1/plugins/install", ipc.assistantToken, map[string]any{
+		"source":     hookPlugDir,
+		"sourceType": "local",
+		"scope":      plugins.ScopeGlobal,
+		"mode":       "copy",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("assistant plugin install failed: status=%d body=%s", resp.StatusCode, string(body))
+	}
+	var instResp map[string]any
+	if err := json.Unmarshal(body, &instResp); err != nil {
+		t.Fatal(err)
+	}
+	if instResp["enabled"] != false {
+		t.Fatalf("expected assistant-installed hook plugin to be forced disabled, got %+v", instResp)
+	}
+	if ns, _ := instResp["nextStep"].(string); !strings.Contains(ns, "disabled for safety") {
+		t.Fatalf("expected safety nextStep on assistant hook plugin install, got %q", ns)
+	}
+	if ps, ok := env.cfg.load().Plugins["hook-plug"]; !ok || ps.Enabled == nil || *ps.Enabled {
+		t.Fatalf("expected persisted PluginState.Enabled=false for hook-plug, got %+v", ps)
+	}
+
+	// 5. Online `config set` does NOT double-nest config.config, and `config unset auto_update` / `config unset name` work online!
+	_, code, out, _ = runTestCLI(t, "--data-dir", env.rootDir, "config", "set", "settings.reasoning", "high", "--json")
+	if code != 0 {
+		t.Fatalf("online config set reasoning failed: code=%d out=%s", code, out)
+	}
+	var setResp map[string]any
+	if err := json.Unmarshal([]byte(out), &setResp); err != nil {
+		t.Fatalf("unmarshal config set response: %v out=%s", err, out)
+	}
+	if setResp["value"] != "high" {
+		t.Fatalf("expected top-level value=high, got %+v", setResp)
+	}
+	if cfgSub, ok := setResp["config"].(map[string]any); ok {
+		if _, doubleNested := cfgSub["config"]; doubleNested {
+			t.Fatalf("online config set double-nested config.config: %s", out)
+		}
+	}
+
+	_, code, out, _ = runTestCLI(t, "--data-dir", env.rootDir, "config", "unset", "auto_update", "--json")
+	if code != 0 {
+		t.Fatalf("online config unset auto_update failed: code=%d out=%s", code, out)
+	}
+	if env.cfg.load().AutoUpdate != nil {
+		t.Fatalf("expected AutoUpdate == nil after online unset, got %v", *env.cfg.load().AutoUpdate)
+	}
+
+	_, code, out, _ = runTestCLI(t, "--data-dir", env.rootDir, "config", "unset", "name", "--json")
+	if code != 0 {
+		t.Fatalf("online config unset name failed: code=%d out=%s", code, out)
+	}
+	if env.cfg.load().Name != "" {
+		t.Fatalf("expected Name == \"\" after online unset, got %q", env.cfg.load().Name)
+	}
+}
+
+func TestAdminIPC_ProjectsDeleteHomeAndMCPPatchParity(t *testing.T) {
+	env := newPluginsTestEnv(t)
+	defer env.close()
+
+	ipc, err := startAdminIPCServer(env.server, env.rootDir, env.dataDir, "a")
+	if err != nil {
+		t.Fatalf("startAdminIPCServer: %v", err)
+	}
+	defer ipc.Close()
+
+	baseURL := "http://" + ipc.addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	doReq := func(method, path string, body any) (*http.Response, []byte) {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, baseURL+path, rdr)
+		req.Header.Set("Authorization", "Bearer "+ipc.token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, derr := httpClient.Do(req)
+		if derr != nil {
+			t.Fatalf("%s %s failed: %v", method, path, derr)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, b
+	}
+
+	// 1. DELETE /v1/projects/home MUST return HTTP 4xx error (NOT 200 ok:true)!
+	resp, body := doReq("DELETE", "/v1/projects/home", nil)
+	if resp.StatusCode < 400 {
+		t.Fatalf("DELETE /v1/projects/home returned HTTP %d (expected 4xx error): %s", resp.StatusCode, string(body))
+	}
+	var projErr adminIPCError
+	if err := json.Unmarshal(body, &projErr); err != nil || projErr.OK || projErr.Code == "" {
+		t.Fatalf("expected structured error on DELETE /v1/projects/home, got: %s", string(body))
+	}
+
+	// POST /v1/projects unwraps project object cleanly (no double-wrapping).
+	newProjDir := filepath.Join(t.TempDir(), "alpha")
+	if err := os.MkdirAll(newProjDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = doReq("POST", "/v1/projects", map[string]any{"path": newProjDir, "name": "Alpha"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/projects failed: %d %s", resp.StatusCode, string(body))
+	}
+	var createProjResp struct {
+		OK      bool           `json:"ok"`
+		Project map[string]any `json:"project"`
+	}
+	if err := json.Unmarshal(body, &createProjResp); err != nil || !createProjResp.OK || createProjResp.Project["id"] == nil {
+		t.Fatalf("POST /v1/projects returned double-wrapped or missing project: %s", string(body))
+	}
+
+	// 2. Seed an MCP server with secret env, headers, and timeoutSeconds, then run online `mcp update`!
+	mcpCfgPath := filepath.Join(env.rootDir, "mcp_config.json")
+	seedMCP := map[string]any{
+		"mcpServers": map[string]any{
+			"docs_http": map[string]any{
+				"serverUrl":      "https://user:secretpass@mcp.example.com/mcp?api_key=urlsecret",
+				"headers":        map[string]string{"Authorization": "Bearer super-secret-hdr-999", "X-Keep": "yes"},
+				"env":            map[string]string{"API_TOKEN": "secret-env-val-777", "KEEP_ENV": "alive"},
+				"timeoutSeconds": 45,
+			},
+		},
+	}
+	seedBytes, _ := json.MarshalIndent(seedMCP, "", "  ")
+	if err := os.WriteFile(mcpCfgPath, seedBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = env.server.sendPluginsCall(pluginsRefreshMsg{Notify: false}, 5*time.Second)
+
+	// Online `mcp add` with existing name MUST fail (createOnly: true -> 409 already_exists).
+	_, code, out, _ := runTestCLI(t, "--data-dir", env.rootDir, "--json", "mcp", "add", "docs_http", "--url", "https://other.example.com/mcp")
+	if code == 0 || !strings.Contains(out, "already_exists") {
+		t.Fatalf("expected online mcp add duplicate to fail with already_exists, got code=%d out=%s", code, out)
+	}
+
+	// PATCH on missing server returns 404 not_found.
+	resp, _ = doReq("PATCH", "/v1/mcps/does_not_exist", map[string]any{"config": map[string]any{"timeoutSeconds": 10}})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected PATCH missing MCP server to return 404, got %d", resp.StatusCode)
+	}
+
+	// Online `mcp update` adding one header MUST use PATCH and preserve existing env, headers, URL, and timeoutSeconds WITHOUT writing [REDACTED]!
+	_, code, out, errOut := runTestCLI(t, "--data-dir", env.rootDir, "--json", "mcp", "update", "docs_http", "--header", "X-Added=new-val")
+	if code != 0 {
+		t.Fatalf("online mcp update failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	afterRaw, err := os.ReadFile(mcpCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterStr := string(afterRaw)
+	if strings.Contains(afterStr, "[REDACTED]") || strings.Contains(afterStr, "***@") {
+		t.Fatalf("CRITICAL BUG: online mcp update wrote redacted placeholder to mcp_config.json:\n%s", afterStr)
+	}
+	parsedAfter, _ := plugins.ParseMCPConfig(afterRaw, "mcp_config.json", false)
+	if parsedAfter == nil {
+		t.Fatalf("failed to parse updated mcp_config.json:\n%s", afterStr)
+	}
+	srv := parsedAfter.MCPServers["docs_http"]
+	if srv.TimeoutSeconds != 45 {
+		t.Fatalf("expected timeoutSeconds=45 preserved, got %d", srv.TimeoutSeconds)
+	}
+	if srv.Env["API_TOKEN"] != "secret-env-val-777" || srv.Env["KEEP_ENV"] != "alive" {
+		t.Fatalf("expected existing env preserved, got %+v", srv.Env)
+	}
+	if srv.Headers["Authorization"] != "Bearer super-secret-hdr-999" || srv.Headers["X-Keep"] != "yes" || srv.Headers["X-Added"] != "new-val" {
+		t.Fatalf("expected existing headers preserved + X-Added merged, got %+v", srv.Headers)
+	}
+	if srv.ServerURL != "https://user:secretpass@mcp.example.com/mcp?api_key=urlsecret" {
+		t.Fatalf("expected original serverUrl preserved, got %q", srv.ServerURL)
+	}
+
+	// 3. Online `plugins install` on invalid plugin surfaces structured Findings in CLI --json!
+	badPlugDir := filepath.Join(t.TempDir(), "bad-plug")
+	if err := os.MkdirAll(badPlugDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badPlugDir, "plugin.json"), []byte(`{"name": "INVALID NAME WITH SPACES"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, code, out, _ = runTestCLI(t, "--data-dir", env.rootDir, "plugins", "install", badPlugDir, "--json")
+	if code == 0 {
+		t.Fatalf("expected invalid plugin install to fail, got code=0 out=%s", out)
+	}
+	var badPlugErr adminIPCError
+	if err := json.Unmarshal([]byte(out), &badPlugErr); err != nil || len(badPlugErr.Findings) == 0 {
+		t.Fatalf("expected structured findings on online plugin install failure, got: %s", out)
+	}
+
+	// 4. Online GET /v1/sessions query params (?status=&all=&limit=) and GET /v1/sessions/{id}?limit=1!
+	st := newDiskStore(env.dataDir)
+	now := time.Now().UnixMilli()
+	_ = st.checkpointRecordV2(&SessionRecord{
+		ID: "sess_q_main", Title: "Main Idle", CWD: env.rootDir, Status: "idle",
+		Options: SessionOptions{Mode: "agentic", Access: "auto"},
+		CreatedAt: now, UpdatedAt: now + 100,
+		Messages: []provider.Message{
+			{ID: "m1", Role: provider.RoleUser, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "first"}}},
+			{ID: "m2", Role: provider.RoleAssistant, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "second"}}},
+		},
+	})
+	_ = st.checkpointRecordV2(&SessionRecord{
+		ID: "sess_q_child", Title: "Child Sub", CWD: env.rootDir, Status: "running",
+		SessionKind: SessionKindSubagent,
+		Options:     SessionOptions{Mode: "agentic", Access: "auto"},
+		CreatedAt:   now, UpdatedAt: now + 200,
+	})
+	resp, body = doReq("GET", "/v1/sessions?status=running&all=true&limit=1", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "sess_q_child") || strings.Contains(string(body), "sess_q_main") {
+		t.Fatalf("unexpected GET /v1/sessions?status=running&all=true&limit=1 response: %d %s", resp.StatusCode, string(body))
+	}
+	resp, body = doReq("GET", "/v1/sessions/sess_q_main?limit=1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/sessions/sess_q_main?limit=1 failed: %d %s", resp.StatusCode, string(body))
+	}
+	var showResp struct {
+		OK           bool             `json:"ok"`
+		TotalMsgs    int              `json:"totalMsgs"`
+		ShownFromIdx int              `json:"shownFromIdx"`
+		Messages     []cliSafeMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &showResp); err != nil || !showResp.OK || showResp.TotalMsgs != 2 || showResp.ShownFromIdx != 1 || len(showResp.Messages) != 1 || showResp.Messages[0].ID != "m2" {
+		t.Fatalf("unexpected paginated GET /v1/sessions/{id}?limit=1 response: %+v raw=%s", showResp, string(body))
+	}
+}
+
+func TestCLIRepairDanglingToolPlacementCompactionAndInteriorWAL(t *testing.T) {
+	root := t.TempDir()
+	seedTestConfig(t, root)
+	st := newDiskStore(root)
+	now := time.Now().UnixMilli()
+
+	// 1. Dangling tool call before compaction boundary is ignored; dangling call
+	//    after compaction boundary gets synthetic RoleTool inserted IMMEDIATELY
+	//    after its originating assistant message (NOT at the end of Messages)!
+	sid := "sess_place01"
+	rec := &SessionRecord{
+		ID:        sid,
+		Title:     "Placement Session",
+		CWD:       root,
+		Status:    "idle",
+		Model:     "claude-sonnet-4",
+		Options:   SessionOptions{Mode: "agentic", Access: "auto"},
+		CreatedAt: now,
+		UpdatedAt: now,
+		TurnSeq:   2,
+		Compaction: &core.CompactionState{
+			PreviousSummary: "Summary of turn 1",
+			KeepFrom:        2,
+		},
+		Messages: []provider.Message{
+			{ID: "pre_u", Role: provider.RoleUser, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "old prompt"}}},
+			{
+				ID: "pre_a", Role: provider.RoleAssistant, TurnIndex: 1,
+				Content: []provider.Content{
+					provider.ToolCallBlock{ID: "call_pre_compaction", Name: "bash", Arguments: json.RawMessage(`{}`)},
+				},
+			},
+			{ID: "post_u1", Role: provider.RoleUser, TurnIndex: 2, Content: []provider.Content{provider.TextBlock{Text: "run step"}}},
+			{
+				ID: "post_a1", Role: provider.RoleAssistant, TurnIndex: 2,
+				Content: []provider.Content{
+					provider.ToolCallBlock{ID: "call_post_mid", Name: "bash", Arguments: json.RawMessage(`{"command":"ls"}`)},
+				},
+			},
+			{ID: "post_u2", Role: provider.RoleUser, TurnIndex: 2, Content: []provider.Content{provider.TextBlock{Text: "follow-up message"}}},
+		},
+	}
+	if err := st.checkpointRecordV2(rec); err != nil {
+		t.Fatalf("checkpointRecordV2: %v", err)
+	}
+
+	rep := inspectSessionOnDisk(root, root, sid, false)
+	if len(rep.DanglingToolCalls) != 1 || !strings.Contains(rep.DanglingToolCalls[0], "call_post_mid") {
+		t.Fatalf("expected ONLY post-compaction call_post_mid dangling, got %v", rep.DanglingToolCalls)
+	}
+
+	fixRes := repairSessionOnDisk(root, root, sid, false, sessionRepairRequest{CloseDanglingTools: true})
+	if !fixRes.OK || !fixRes.Changed {
+		t.Fatalf("repairSessionOnDisk failed: %+v", fixRes)
+	}
+	loaded, err := st.loadSession(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Messages) != 6 {
+		t.Fatalf("expected 6 messages after inserting 1 synthetic RoleTool, got %d", len(loaded.Messages))
+	}
+	// Index 3 is post_a1; index 4 MUST be our synthetic RoleTool for call_post_mid; index 5 MUST be post_u2!
+	if loaded.Messages[3].ID != "post_a1" {
+		t.Fatalf("expected index 3 = post_a1, got %s", loaded.Messages[3].ID)
+	}
+	if loaded.Messages[4].Role != provider.RoleTool {
+		t.Fatalf("expected index 4 to be synthetic RoleTool immediately after post_a1, got role=%s id=%s", loaded.Messages[4].Role, loaded.Messages[4].ID)
+	}
+	if loaded.Messages[5].ID != "post_u2" {
+		t.Fatalf("expected index 5 = post_u2 (after synthetic RoleTool), got %s", loaded.Messages[5].ID)
+	}
+	matchedMid := false
+	for _, blk := range loaded.Messages[4].Content {
+		if tr, ok := blk.(provider.ToolResultBlock); ok && tr.CallID == "call_post_mid" {
+			matchedMid = true
+		}
+	}
+	if !matchedMid {
+		t.Fatalf("synthetic RoleTool at index 4 did not close call_post_mid: %+v", loaded.Messages[4].Content)
+	}
+
+	// 2. Interior corrupt WAL line MUST be refused cleanly (never silently dropped)!
+	sidInt := "sess_wal_int01"
+	if err := st.checkpointRecordV2(&SessionRecord{
+		ID: sidInt, Title: "Interior WAL", CWD: root, Status: "running",
+		Options: SessionOptions{Mode: "agentic", Access: "auto"},
+		CreatedAt: now, UpdatedAt: now, TurnSeq: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hdrBytes, _ := json.Marshal(walEvent{V: walVersion, Type: walTypeHeader, Header: &walHeader{TurnIndex: 1, StartedAt: now}})
+	titleBytes, _ := json.Marshal(walEvent{V: walVersion, Type: walTypeTitle, Title: "Later Event"})
+	interiorWAL := bytes.Join([][]byte{hdrBytes, []byte(`{"v":1,"type":"msg",CORRUPT_INTERIOR`), titleBytes}, []byte("\n"))
+	interiorWAL = append(interiorWAL, '\n')
+	walPath := st.walPath(sidInt)
+	if err := os.WriteFile(walPath, interiorWAL, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	intRep := inspectSessionOnDisk(root, root, sidInt, false)
+	if intRep.WALCorruptLines != 1 || intRep.WALTornTail {
+		t.Fatalf("expected 1 interior corrupt WAL line with WALTornTail=false, got %+v", intRep)
+	}
+	intFix := repairSessionOnDisk(root, root, sidInt, false, sessionRepairRequest{DropCorruptTail: true})
+	if intFix.OK || intFix.Code != "wal_interior_corrupt" {
+		t.Fatalf("expected interior WAL repair to be refused with wal_interior_corrupt, got %+v", intFix)
+	}
+	afterWAL, err := os.ReadFile(walPath)
+	if err != nil || !bytes.Equal(afterWAL, interiorWAL) {
+		t.Fatalf("refused interior WAL repair must leave WAL untouched on disk")
+	}
+}
+
+func TestCLIDoctorNoAdminIPCBackupLegacyRunnerAndOfflineLock(t *testing.T) {
+	root := t.TempDir()
+	seedTestConfig(t, root)
+	now := time.Now().UnixMilli()
+
+	// 1. Seed stale admin-ipc.json (dead PID + secret bearer token).
+	staleIPC := adminIPCDescriptor{
+		Version: adminIPCVersion,
+		PID:     999999996,
+		OwnerID: "dead-owner",
+		DataDir: root,
+		RootDir: root,
+		Addr:    "127.0.0.1:49999",
+		Token:   "ipc-bearer-token-must-never-be-backed-up",
+	}
+	rawIPC, _ := json.Marshal(staleIPC)
+	ipcPath := filepath.Join(root, adminIPCFileName)
+	if err := os.WriteFile(ipcPath, rawIPC, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Seed stale cli-offline.lock (dead PID).
+	staleLock, _ := json.Marshal(offlineLockPayload{PID: 999999995, Nonce: "deadnonce", CreatedAt: now})
+	lockPath := filepath.Join(root, adminIPCOfflineLockName)
+	if err := os.WriteFile(lockPath, staleLock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Seed a LIVE legacy runner state file WITHOUT ProcessIdentity (current PID!).
+	liveLegacyRunner := &runner.State{
+		JobID:           "job_live_legacy",
+		SessionID:       "sess_legacy",
+		Kind:            "bash",
+		Label:           "live legacy",
+		PID:             os.Getpid(),
+		ProcessIdentity: "", // legacy state file without ProcessIdentity
+		StartedAt:       now,
+		Status:          runner.StatusRunning,
+		LogPath:         filepath.Join(runner.OutDir(root), "sess_legacy__job_live_legacy__1.log"),
+	}
+	if err := runner.WriteState(root, liveLegacyRunner); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run doctor --fix --json.
+	_, _, fixOut, _ := runTestCLI(t, "--data-dir", root, "doctor", "--fix", "--json")
+	var fixRep doctorReport
+	if err := json.Unmarshal([]byte(fixOut), &fixRep); err != nil {
+		t.Fatalf("unmarshal doctor --fix report: %v out=%s", err, fixOut)
+	}
+
+	// admin-ipc.json MUST be removed AND MUST NEVER be copied into backups/!
+	if _, err := os.Stat(ipcPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale admin-ipc.json to be removed, stat err=%v", err)
+	}
+	backupsRoot := filepath.Join(root, "backups")
+	if _, err := os.Stat(backupsRoot); err == nil {
+		_ = filepath.Walk(backupsRoot, func(p string, info os.FileInfo, werr error) error {
+			if werr == nil && !info.IsDir() && info.Name() == adminIPCFileName {
+				t.Fatalf("SECURITY VIOLATION: doctor --fix copied admin-ipc.json into backups at %s!", p)
+			}
+			return nil
+		})
+	}
+
+	// Live legacy runner (empty ProcessIdentity, alive PID) MUST be preserved!
+	if _, err := os.Stat(runner.StatePath(root, "job_live_legacy")); err != nil {
+		t.Fatalf("doctor --fix erroneously deleted live legacy runner state without ProcessIdentity: %v", err)
+	}
+
+	// Stale cli-offline.lock MUST be reaped!
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale cli-offline.lock to be removed after doctor --fix")
+	}
+
+	// 4. ProcessIdentity mismatch on live PID MUST prevent dialing decoy server!
+	var decoyHits atomic.Int32
+	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decoyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer decoy.Close()
+	mismatchDesc := adminIPCDescriptor{
+		Version:         adminIPCVersion,
+		PID:             os.Getpid(),
+		ProcessIdentity: "wrong-process-identity-from-recycled-pid",
+		OwnerID:         "mismatched",
+		DataDir:         root,
+		RootDir:         root,
+		Addr:            strings.TrimPrefix(decoy.URL, "http://"),
+		Token:           "must-not-be-sent",
+	}
+	rawMis, _ := json.Marshal(mismatchDesc)
+	_ = os.WriteFile(ipcPath, rawMis, 0o600)
+	if cl, _, derr := discoverAdminIPC(cliResolvedPaths{RootDir: root, DataDir: root}, false); derr == nil || cl != nil {
+		t.Fatalf("expected discoverAdminIPC to reject mismatched ProcessIdentity")
+	}
+	if decoyHits.Load() != 0 {
+		t.Fatalf("SECURITY VIOLATION: dialed decoy despite ProcessIdentity mismatch")
+	}
+	_ = os.Remove(ipcPath)
+
+	// 5. Stale INDIRECT_ADMIN_IPC_ADDR env var pointing at a closed port MUST NOT deadlock offline writes!
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+	t.Setenv(envAdminIPCAddr, closedAddr)
+	t.Setenv(envAdminIPCToken, "stale-env-token")
+	t.Setenv(envIndirectRootDir, root)
+	t.Setenv(envIndirectDataDir, root)
+	_, code, out, _ := runTestCLI(t, "--data-dir", root, "config", "set", "settings.reasoning", "low", "--json")
+	if code != 0 || !strings.Contains(out, `"mode": "offline"`) {
+		t.Fatalf("expected offline fallback to succeed despite stale env IPC addr, got code=%d out=%s", code, out)
+	}
+}
+
+func TestCLIConfigValidateJSONExitCode(t *testing.T) {
+	root := t.TempDir()
+	seedTestConfig(t, root)
+
+	// Valid config -> exit 0.
+	_, code, out, _ := runTestCLI(t, "--data-dir", root, "config", "validate", "--json")
+	if code != 0 || !strings.Contains(out, `"valid": true`) {
+		t.Fatalf("expected valid config validate --json to exit 0, got code=%d out=%s", code, out)
+	}
+
+	// Invalid settings -> exit 1!
+	badCfg := defaultConfig()
+	badCfg.Settings.AutoCompactThreshold = 999
+	if err := saveDaemonConfig(root, badCfg); err != nil {
+		t.Fatal(err)
+	}
+	_, code, out, _ = runTestCLI(t, "--data-dir", root, "config", "validate", "--json")
+	if code != 1 || !strings.Contains(out, `"valid": false`) || !strings.Contains(out, `"ok": false`) {
+		t.Fatalf("expected invalid config validate --json to exit 1, got code=%d out=%s", code, out)
+	}
+
+	// Corrupt JSON -> exit 1!
+	if err := os.WriteFile(configFile(root), []byte(`{"name": `), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, code, out, _ = runTestCLI(t, "--data-dir", root, "config", "validate", "--json")
+	if code != 1 || !strings.Contains(out, `"valid": false`) {
+		t.Fatalf("expected corrupt config validate --json to exit 1, got code=%d out=%s", code, out)
+	}
 }

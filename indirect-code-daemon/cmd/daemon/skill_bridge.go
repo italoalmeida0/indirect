@@ -152,7 +152,7 @@ func harnessExtraPaths(rootDir, dataDir string) (writable []string, readOnly []s
 // (never prompting) when targeting hard-blocked secret/config files.
 func harnessHardBlockedToolPath(tool string, args json.RawMessage, cwd string) string {
 	switch tool {
-	case "read", "write", "edit", "patch", "glob", "search", "inspect", "inspect_images", "widget_set":
+	case "read", "write", "edit", "patch", "glob", "search", "inspect", "inspect_images", "widget_set", "run_code", "exec_script":
 	default:
 		return ""
 	}
@@ -177,7 +177,7 @@ func harnessHardBlockedToolPath(tool string, args json.RawMessage, cwd string) s
 		}
 		return ""
 	}
-	for _, key := range []string{"path", "file_path", "dir", "workdir", "src_file"} {
+	for _, key := range []string{"path", "file_path", "filePath", "absolute_path", "dir", "workdir", "work_dir", "src_file", "glob"} {
 		if v, ok := m[key].(string); ok {
 			if hit := checkVal(v); hit != "" {
 				return hit
@@ -191,6 +191,10 @@ func harnessHardBlockedToolPath(tool string, args json.RawMessage, cwd string) s
 					return hit
 				}
 			}
+		}
+	} else if v, ok := m["paths"].(string); ok {
+		if hit := checkVal(v); hit != "" {
+			return hit
 		}
 	}
 	return ""
@@ -227,6 +231,7 @@ func (w *turnBridge) configureHarnessSandbox() {
 		}
 		extraEnv := map[string]string{}
 		if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+			w.sandbox.SetAllowedCLIExe(exe)
 			extraEnv[envIndirectBin] = exe
 		}
 		if dataDir != "" {
@@ -240,8 +245,12 @@ func (w *turnBridge) configureHarnessSandbox() {
 			if ipc.Addr != "" {
 				extraEnv[envAdminIPCAddr] = ipc.Addr
 			}
-			if ipc.Token != "" {
-				extraEnv[envAdminIPCToken] = ipc.Token
+			ipcTok := strings.TrimSpace(ipc.AssistantToken)
+			if ipcTok == "" {
+				ipcTok = strings.TrimSpace(ipc.Token)
+			}
+			if ipcTok != "" {
+				extraEnv[envAdminIPCToken] = ipcTok
 			}
 		}
 		w.sandbox.SetExtraEnv(extraEnv)

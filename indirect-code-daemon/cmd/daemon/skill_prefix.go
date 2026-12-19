@@ -528,7 +528,7 @@ func buildHarnessContext(rootDir, dataDir, slot string, ipcRunning bool, ipcAddr
 	fmt.Fprintf(&b, "  root: %s\n", filepath.Clean(rootDir))
 	fmt.Fprintf(&b, "  slot: %s\n", filepath.Clean(dataDir))
 	fmt.Fprintf(&b, "  skills: %s\n", filepath.Join(dataDir, "skills"))
-	fmt.Fprintf(&b, "  plugins: %s\n", filepath.Join(dataDir, "plugins"))
+	fmt.Fprintf(&b, "  plugins: %s\n", filepath.Join(rootDir, "plugins"))
 	fmt.Fprintf(&b, "  sessions: %s\n", filepath.Join(dataDir, "sessions"))
 	fmt.Fprintf(&b, "  logs: %s\n", filepath.Join(rootDir, "logs"))
 	fmt.Fprintf(&b, "  backups: %s\n", filepath.Join(dataDir, "backups"))

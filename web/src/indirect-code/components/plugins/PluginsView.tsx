@@ -409,7 +409,7 @@ export function PluginsView() {
               class="rounded-lg"
             >
               <Iconify icon="lucide:wrench" size={12} class="text-accent shrink-0" />
-              <span>{assistantCtaLabel()}</span>
+              <span class="hidden sm:inline">{assistantCtaLabel()}</span>
             </Button>
             <Button
               variant="primary"

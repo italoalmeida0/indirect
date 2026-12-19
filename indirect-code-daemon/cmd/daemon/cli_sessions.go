@@ -17,7 +17,6 @@ import (
 
 	"indirect/indirect-code-daemon/internal/durable"
 	"indirect/indirect-code-daemon/packages/core"
-	"indirect/indirect-code-daemon/packages/processutil"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/runner"
 )
@@ -25,13 +24,22 @@ import (
 const repairDanglingToolMessage = "TOOL_OUTCOME_UNKNOWN — session repaired; verify external state before retrying"
 
 type walScanSummary struct {
-	exists          bool
-	lines           int
-	corruptLines    int
-	tornTail        bool
-	interiorCorrupt []int
-	validLines      [][]byte
-	headerValid     bool
+	exists           bool
+	lines            int
+	corruptLines     int
+	tornTail         bool
+	interiorCorrupt  []int
+	validLines       [][]byte
+	prefixValidLines [][]byte
+	headerValid      bool
+}
+
+func formatLineNumbers(nums []int) string {
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func scanWALBytes(data []byte) walScanSummary {
@@ -54,6 +62,7 @@ func scanWALBytes(data []byte) walScanSummary {
 	}
 
 	firstNonEmpty := -1
+	sawCorrupt := false
 	for i, raw := range rawLines {
 		trimmed := bytes.TrimRight(raw, "\r")
 		if len(bytes.TrimSpace(trimmed)) == 0 {
@@ -87,6 +96,7 @@ func scanWALBytes(data []byte) walScanSummary {
 		}
 
 		if !valid {
+			sawCorrupt = true
 			out.corruptLines++
 			if i == lastNonEmpty {
 				out.tornTail = true
@@ -98,22 +108,49 @@ func scanWALBytes(data []byte) walScanSummary {
 		cp := make([]byte, len(trimmed))
 		copy(cp, trimmed)
 		out.validLines = append(out.validLines, cp)
+		if !sawCorrupt {
+			out.prefixValidLines = append(out.prefixValidLines, cp)
+		}
 	}
 	return out
 }
 
 type danglingToolInfo struct {
-	ID      string
-	Name    string
-	Outcome string // "started" | "unknown"
+	ID        string
+	Name      string
+	Outcome   string // "started" | "unknown"
+	MsgIdx    int    // index of originating assistant message in rec.Messages
+	TurnIndex int    // TurnIndex of originating assistant message
+}
+
+func compactionScanStartIdx(rec *SessionRecord) int {
+	if rec == nil || rec.Compaction == nil {
+		return 0
+	}
+	covEnd := rec.Compaction.CoverageEnd()
+	if covEnd <= 0 {
+		return 0
+	}
+	startIdx := covEnd - rec.HotBaseMsgIdx
+	if startIdx < 0 {
+		return 0
+	}
+	if startIdx > len(rec.Messages) {
+		return len(rec.Messages)
+	}
+	return startIdx
 }
 
 func findDanglingToolCalls(rec *SessionRecord, liveRunners []*runner.State) []danglingToolInfo {
 	if rec == nil || len(rec.Messages) == 0 {
 		return nil
 	}
+	startIdx := compactionScanStartIdx(rec)
+	if startIdx >= len(rec.Messages) {
+		return nil
+	}
 	resultIDs := make(map[string]bool)
-	for _, m := range rec.Messages {
+	for _, m := range rec.Messages[startIdx:] {
 		for _, c := range m.Content {
 			if tr, ok := c.(provider.ToolResultBlock); ok && tr.CallID != "" {
 				resultIDs[tr.CallID] = true
@@ -131,7 +168,8 @@ func findDanglingToolCalls(rec *SessionRecord, liveRunners []*runner.State) []da
 
 	var out []danglingToolInfo
 	seen := make(map[string]bool)
-	for _, m := range rec.Messages {
+	for i := startIdx; i < len(rec.Messages); i++ {
+		m := rec.Messages[i]
 		if m.Role != provider.RoleAssistant {
 			continue
 		}
@@ -146,19 +184,21 @@ func findDanglingToolCalls(rec *SessionRecord, liveRunners []*runner.State) []da
 				outcome = "started"
 			}
 			out = append(out, danglingToolInfo{
-				ID:      tc.ID,
-				Name:    tc.Name,
-				Outcome: outcome,
+				ID:        tc.ID,
+				Name:      tc.Name,
+				Outcome:   outcome,
+				MsgIdx:    i,
+				TurnIndex: m.TurnIndex,
 			})
 		}
 	}
 	return out
 }
 
-// loadSessionBestEffort loads a session record plus any valid WAL events
-// (tolerating corrupt/torn WAL lines) for forensic inspection and repair.
+// loadSessionBestEffort loads a session record read-only plus the valid WAL
+// prefix (stopping before any corrupt line) for forensic inspection and repair.
 func loadSessionBestEffort(st *diskStore, sessionID string) (*SessionRecord, *walScanSummary, error) {
-	rec, err := st.loadSession(sessionID)
+	rec, err := st.loadSessionReadOnly(sessionID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -174,8 +214,8 @@ func loadSessionBestEffort(st *diskStore, sessionID string) (*SessionRecord, *wa
 		return rec, nil, rerr
 	}
 	scan := scanWALBytes(data)
-	if len(scan.validLines) > 0 && scan.headerValid {
-		cleanBytes := append(bytes.Join(scan.validLines, []byte("\n")), '\n')
+	if len(scan.prefixValidLines) > 0 && scan.headerValid {
+		cleanBytes := append(bytes.Join(scan.prefixValidLines, []byte("\n")), '\n')
 		if fused, _, werr := replayWAL(rec, cleanBytes); werr == nil && fused != nil {
 			rec = fused
 		}
@@ -281,7 +321,7 @@ func inspectSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon boo
 				rep.Issues = append(rep.Issues, "WAL has a torn or unparseable trailing line")
 			}
 			if len(s.interiorCorrupt) > 0 {
-				rep.Issues = append(rep.Issues, fmt.Sprintf("WAL has %d corrupt interior line(s)", len(s.interiorCorrupt)))
+				rep.Issues = append(rep.Issues, fmt.Sprintf("WAL has %d corrupt interior line(s) at line(s) %s (refuses automatic skipping)", len(s.interiorCorrupt), formatLineNumbers(s.interiorCorrupt)))
 			}
 			if s.lines > 0 && !s.headerValid {
 				rep.Issues = append(rep.Issues, "WAL is missing a valid header on line 1")
@@ -300,7 +340,7 @@ func inspectSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon boo
 			if rSt.Terminal() {
 				continue
 			}
-			if processutil.Matches(rSt.PID, rSt.ProcessIdentity) {
+			if isRunnerStateAlive(rSt) {
 				liveRunners = append(liveRunners, rSt)
 			} else {
 				rep.OrphanRunnerStates = append(rep.OrphanRunnerStates, fmt.Sprintf("%s (pid %d dead, status %s)", rSt.JobID, rSt.PID, rSt.Status))
@@ -340,9 +380,12 @@ func inspectSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon boo
 	}
 
 	if len(rep.Issues) > 0 {
-		if activeInDaemon {
+		switch {
+		case activeInDaemon:
 			rep.NextStep = "Session is currently active in the daemon; stop or cancel the running turn before repairing."
-		} else {
+		case walScan != nil && len(walScan.interiorCorrupt) > 0:
+			rep.NextStep = fmt.Sprintf("WAL has corrupt interior line(s) (%s); back up first with 'indirect-code sessions backup %s' and inspect %s.wal.jsonl manually (automatic repair refuses silent interior drops).", formatLineNumbers(walScan.interiorCorrupt), sessionID, sessionID)
+		default:
 			rep.NextStep = fmt.Sprintf("Run 'indirect-code sessions repair %s --dry-run' to preview safe repairs.", sessionID)
 		}
 	}
@@ -471,11 +514,13 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 	}
 	if !validSessionID(sessionID) {
 		res.OK = false
+		res.Code = "invalid_id"
 		res.Error = fmt.Sprintf("invalid session id %q", sessionID)
 		return res
 	}
 	if activeInDaemon {
 		res.OK = false
+		res.Code = "session_active"
 		res.Error = fmt.Sprintf("session %q is currently active in the daemon", sessionID)
 		res.NextStep = "Stop or cancel the active turn first, then retry repair."
 		return res
@@ -484,6 +529,7 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 	rep := inspectSessionOnDisk(rootDir, dataDir, sessionID, false)
 	if !rep.Exists {
 		res.OK = false
+		res.Code = "session_not_found"
 		res.Error = fmt.Sprintf("session %q not found", sessionID)
 		return res
 	}
@@ -513,20 +559,35 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 		rec             *SessionRecord
 	)
 
-	// 1. Inspect WAL damage.
-	if dropCorruptTail && rep.WALExists {
-		if raw, err := os.ReadFile(walPath); err == nil {
-			scan := scanWALBytes(raw)
-			if scan.corruptLines > 0 || scan.tornTail {
-				if len(scan.validLines) > 0 && scan.headerValid {
-					needWALRewrite = true
-					cleanedWALBytes = append(bytes.Join(scan.validLines, []byte("\n")), '\n')
-					actions = append(actions, fmt.Sprintf("strip %d corrupt/torn line(s) from %s.wal.jsonl", scan.corruptLines, sessionID))
-				} else {
-					needWALRemove = true
-					actions = append(actions, fmt.Sprintf("remove unrecoverable headerless/empty WAL %s.wal.jsonl", sessionID))
-				}
+	// 1. Inspect WAL damage. NEVER silently skip corrupt interior WAL lines.
+	if rep.WALExists {
+		raw, err := os.ReadFile(walPath)
+		if err != nil {
+			res.OK = false
+			res.Code = "wal_read_failed"
+			res.Error = fmt.Sprintf("cannot read WAL %s.wal.jsonl: %v", sessionID, err)
+			return res
+		}
+		scan := scanWALBytes(raw)
+		if len(scan.interiorCorrupt) > 0 {
+			res.OK = false
+			res.Code = "wal_interior_corrupt"
+			res.Error = fmt.Sprintf("WAL %s.wal.jsonl has %d corrupt interior line(s) at line(s) %s; refusing to silently drop interior WAL events", sessionID, len(scan.interiorCorrupt), formatLineNumbers(scan.interiorCorrupt))
+			res.NextStep = fmt.Sprintf("Back up first with 'indirect-code sessions backup %s' and inspect %s.wal.jsonl manually.", sessionID, sessionID)
+			return res
+		}
+		if dropCorruptTail && scan.tornTail {
+			if len(scan.prefixValidLines) > 0 && scan.headerValid {
+				needWALRewrite = true
+				cleanedWALBytes = append(bytes.Join(scan.prefixValidLines, []byte("\n")), '\n')
+				actions = append(actions, fmt.Sprintf("strip torn trailing line from %s.wal.jsonl", sessionID))
+			} else {
+				needWALRemove = true
+				actions = append(actions, fmt.Sprintf("remove unrecoverable headerless/empty WAL %s.wal.jsonl", sessionID))
 			}
+		} else if dropCorruptTail && scan.lines == 0 {
+			needWALRemove = true
+			actions = append(actions, fmt.Sprintf("remove empty WAL %s.wal.jsonl", sessionID))
 		}
 	}
 
@@ -545,6 +606,7 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 		loaded, _, lerr := loadSessionBestEffort(st, sessionID)
 		if lerr != nil {
 			res.OK = false
+			res.Code = "session_load_failed"
 			res.Error = fmt.Sprintf("cannot load session %q for repair: %v", sessionID, lerr)
 			return res
 		}
@@ -556,7 +618,7 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 				for _, d := range danglingTools {
 					ids = append(ids, d.ID)
 				}
-				actions = append(actions, fmt.Sprintf("append %d synthetic TOOL_OUTCOME_UNKNOWN tool_result block(s) for dangling calls: %s", len(danglingTools), strings.Join(ids, ", ")))
+				actions = append(actions, fmt.Sprintf("insert %d synthetic TOOL_OUTCOME_UNKNOWN tool_result block(s) immediately after originating assistant message(s) for dangling calls: %s", len(danglingTools), strings.Join(ids, ", ")))
 			}
 		}
 		if resetStatus {
@@ -586,6 +648,7 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 	backupDir, err := backupSessionOnDisk(dataDir, sessionID)
 	if err != nil {
 		res.OK = false
+		res.Code = "backup_failed"
 		res.Error = fmt.Sprintf("backup failed (no files modified): %v", err)
 		return res
 	}
@@ -596,6 +659,7 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 		if lines, meta, rerr := st.readSessionFile(sessionID); rerr == nil {
 			if werr := st.writeSessionFile(sessionID, lines, meta); werr != nil {
 				res.OK = false
+				res.Code = "repair_failed"
 				res.Error = fmt.Sprintf("rewrite legacy session file: %v", werr)
 				return res
 			}
@@ -608,12 +672,14 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 		if needWALRewrite {
 			if err := writeAtomicFile(walPath, cleanedWALBytes); err != nil {
 				res.OK = false
+				res.Code = "repair_failed"
 				res.Error = fmt.Sprintf("rewrite WAL: %v", err)
 				return res
 			}
 		} else if needWALRemove {
 			if err := os.Remove(walPath); err != nil && !os.IsNotExist(err) {
 				res.OK = false
+				res.Code = "repair_failed"
 				res.Error = fmt.Sprintf("remove corrupt WAL: %v", err)
 				return res
 			}
@@ -622,27 +688,44 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 		// Checkpoint fused record with synthetic dangling-tool results and/or idle status.
 		nowMs := time.Now().UnixMilli()
 		if len(danglingTools) > 0 {
-			blocks := make([]provider.Content, 0, len(danglingTools))
+			byMsg := make(map[int][]danglingToolInfo)
 			for _, d := range danglingTools {
-				blocks = append(blocks, provider.ToolResultBlock{
-					CallID:  d.ID,
-					IsError: true,
-					Content: []provider.Content{
-						provider.TextBlock{Text: repairDanglingToolMessage},
-					},
+				byMsg[d.MsgIdx] = append(byMsg[d.MsgIdx], d)
+			}
+			nowUTC := time.Now().UTC()
+			rebuilt := make([]provider.Message, 0, len(rec.Messages)+len(byMsg))
+			for i, m := range rec.Messages {
+				rebuilt = append(rebuilt, m)
+				group := byMsg[i]
+				if len(group) == 0 {
+					continue
+				}
+				blocks := make([]provider.Content, 0, len(group))
+				for _, d := range group {
+					blocks = append(blocks, provider.ToolResultBlock{
+						CallID:  d.ID,
+						IsError: true,
+						Content: []provider.Content{
+							provider.TextBlock{Text: repairDanglingToolMessage},
+						},
+					})
+				}
+				turnIdx := m.TurnIndex
+				if turnIdx <= 0 {
+					turnIdx = rec.TurnSeq
+				}
+				if turnIdx <= 0 {
+					turnIdx = 1
+				}
+				rebuilt = append(rebuilt, provider.Message{
+					ID:        "repair_" + randomID8(),
+					Role:      provider.RoleTool,
+					Content:   blocks,
+					Time:      nowUTC,
+					TurnIndex: turnIdx,
 				})
 			}
-			turnIdx := rec.TurnSeq
-			if turnIdx <= 0 {
-				turnIdx = 1
-			}
-			rec.Messages = append(rec.Messages, provider.Message{
-				ID:        "repair_" + randomID8(),
-				Role:      provider.RoleTool,
-				Content:   blocks,
-				Time:      time.Now().UTC(),
-				TurnIndex: turnIdx,
-			})
+			rec.Messages = rebuilt
 		}
 		if needStatusReset {
 			rec.Status = "idle"
@@ -658,6 +741,7 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 
 		if err := st.saveSessionSync(rec); err != nil {
 			res.OK = false
+			res.Code = "repair_failed"
 			res.Error = fmt.Sprintf("save repaired session: %v", err)
 			return res
 		}
@@ -665,6 +749,7 @@ func repairSessionOnDisk(rootDir, dataDir, sessionID string, activeInDaemon bool
 		if rep.WALExists {
 			if err := os.Remove(walPath); err != nil && !os.IsNotExist(err) {
 				res.OK = false
+				res.Code = "repair_failed"
 				res.Error = fmt.Sprintf("remove checkpointed WAL: %v", err)
 				return res
 			}
@@ -862,8 +947,20 @@ func (c *cliContext) runSessionsList(args []string) int {
 	}
 
 	if c.ipc != nil {
+		q := url.Values{}
+		if statusFilter != "" {
+			q.Set("status", statusFilter)
+		}
+		if includeChildren {
+			q.Set("all", "true")
+		}
+		q.Set("limit", strconv.Itoa(limit))
+		endpoint := "/v1/sessions"
+		if enc := q.Encode(); enc != "" {
+			endpoint += "?" + enc
+		}
 		var onlineResp map[string]any
-		err := c.ipc.doJSON(context.Background(), "GET", "/v1/sessions", nil, &onlineResp)
+		err := c.ipc.doJSON(context.Background(), "GET", endpoint, nil, &onlineResp)
 		if err == nil && onlineResp != nil {
 			if c.jsonMode {
 				return c.writeJSON(onlineResp)
@@ -995,22 +1092,61 @@ func (c *cliContext) runSessionsShow(args []string) int {
 	}
 
 	if c.ipc != nil {
+		q := url.Values{}
+		q.Set("limit", strconv.Itoa(limit))
 		var onlineResp map[string]any
-		err := c.ipc.doJSON(context.Background(), "GET", "/v1/sessions/"+url.PathEscape(id), nil, &onlineResp)
+		err := c.ipc.doJSON(context.Background(), "GET", "/v1/sessions/"+url.PathEscape(id)+"?"+q.Encode(), nil, &onlineResp)
 		if err == nil && onlineResp != nil {
 			if c.jsonMode {
 				return c.writeJSON(onlineResp)
 			}
-			c.printf("Session %s (online)\n", id)
 			src := onlineResp
-			if nested, ok := onlineResp["session"].(map[string]any); ok && nested != nil {
+			if nested, ok := onlineResp["session"].(map[string]any); ok && nested != nil && src["title"] == nil {
 				src = nested
 			}
+			c.printf("Session: %s (online)\n", id)
 			if title, ok := src["title"].(string); ok {
-				c.printf("  Title:  %s\n", title)
+				c.printf("Title:   %s\n", title)
+			}
+			if cwd, ok := src["cwd"].(string); ok && cwd != "" {
+				c.printf("CWD:     %s\n", cwd)
 			}
 			if status, ok := src["status"].(string); ok {
-				c.printf("  Status: %s\n", status)
+				model, _ := src["model"].(string)
+				mode, _ := src["sessionMode"].(string)
+				c.printf("Status:  %s  Mode: %s  Model: %s\n", status, mode, model)
+			}
+			if rawMsgs, ok := onlineResp["messages"].([]any); ok {
+				totalMsgs := len(rawMsgs)
+				if tm, ok := onlineResp["totalMsgs"].(float64); ok {
+					totalMsgs = int(tm)
+				}
+				c.printf("Messages (%d total, showing %d):\n", totalMsgs, len(rawMsgs))
+				for _, item := range rawMsgs {
+					m, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					c.printf("\n[%v]\n", m["role"])
+					if blks, ok := m["blocks"].([]any); ok {
+						for _, bi := range blks {
+							b, ok := bi.(map[string]any)
+							if !ok {
+								continue
+							}
+							switch fmt.Sprint(b["type"]) {
+							case "tool_call":
+								c.printf("  tool_call %v (%v)\n%v\n", b["toolName"], b["callId"], b["arguments"])
+							case "tool_result":
+								c.printf("  tool_result (%v, isError=%v)\n%v\n", b["callId"], b["isError"], b["text"])
+							case "image":
+								c.printf("  image (%v, %v bytes)\n", b["mimeType"], b["byteLen"])
+							default:
+								c.printf("  (%v)\n%v\n", b["type"], b["text"])
+							}
+						}
+					}
+				}
 			}
 			return 0
 		} else if err != nil {
@@ -1214,8 +1350,11 @@ func (c *cliContext) runSessionsRepair(args []string) int {
 	renderRepair := func(res sessionRepairResult) int {
 		if !res.OK {
 			exitCode := 1
-			code := "repair_failed"
-			if strings.Contains(strings.ToLower(res.Error), "active") {
+			code := strings.TrimSpace(res.Code)
+			if code == "" {
+				code = "repair_failed"
+			}
+			if code == "session_active" || strings.Contains(strings.ToLower(res.Error), "active") {
 				exitCode = 2
 				code = "session_active"
 			}
