@@ -12,6 +12,7 @@ import {
   formatSecretPlaceholder,
   normalizeSecretName,
   parseRawSecretsText,
+  shortSecretValueWarning,
 } from "../../utils/secrets";
 import {
   InventoryConfirmButton,
@@ -334,6 +335,17 @@ export function SecretsTab(props: SecretsTabProps) {
   const rawEntryCount = createMemo(() => {
     const res = parsedRaw();
     return res.ok ? res.entries.length : 0;
+  });
+  const draftShortWarning = createMemo(() => shortSecretValueWarning(draftValue()));
+  const rawShortWarnings = createMemo(() => {
+    const res = parsedRaw();
+    if (!res.ok) return [] as Array<{ name: string; warning: string }>;
+    const out: Array<{ name: string; warning: string }> = [];
+    for (const entry of res.entries) {
+      const w = shortSecretValueWarning(entry.value);
+      if (w) out.push({ name: entry.name, warning: w });
+    }
+    return out;
   });
 
   const setupValidationError = createMemo(() => {
@@ -1042,6 +1054,18 @@ export function SecretsTab(props: SecretsTabProps) {
                             </div>
                           )}
                         </Show>
+                        <Show when={!draftValueError() && draftShortWarning()}>
+                          {(warn) => (
+                            <div
+                              role="status"
+                              data-secret-short-warning
+                              class="flex items-start gap-1.5 text-2xs text-warning"
+                            >
+                              <Iconify icon="lucide:triangle-alert" size={12} class="mt-0.5 shrink-0" />
+                              <span>{warn()}</span>
+                            </div>
+                          )}
+                        </Show>
                       </div>
                     </div>
 
@@ -1354,6 +1378,26 @@ export function SecretsTab(props: SecretsTabProps) {
                           <Iconify icon="lucide:circle-alert" size={13} class="mt-0.5 shrink-0" />
                           <span>
                             <span class="font-mono font-medium">Line {err.line}:</span> {err.message}
+                          </span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+
+                {/* Non-Blocking Short Value Warnings */}
+                <Show when={rawErrors().length === 0 && rawShortWarnings().length > 0}>
+                  <div
+                    role="status"
+                    data-secrets-raw-warnings
+                    class="border-t border-warning/25 bg-warning-subtle/30 px-3.5 py-2 space-y-1"
+                  >
+                    <For each={rawShortWarnings()}>
+                      {(item) => (
+                        <div class="flex items-start gap-2 text-2xs text-warning">
+                          <Iconify icon="lucide:triangle-alert" size={12} class="mt-0.5 shrink-0" />
+                          <span>
+                            <span class="font-mono font-medium">{item.name}:</span> {item.warning}
                           </span>
                         </div>
                       )}

@@ -815,4 +815,16 @@ describe("Addons → Secrets wiring & Lucide icon hygiene", () => {
     }
     expect(bad).toEqual([]);
   });
+
+  test("shortSecretValueWarning warns (non-blocking) for <=2 chars or <=3 ASCII chars only", async () => {
+    const { shortSecretValueWarning } = await import("../web/src/indirect-code/utils/secrets");
+    expect(shortSecretValueWarning("")).toBeNull();
+    expect(shortSecretValueWarning("a")).toContain("Very short value");
+    expect(shortSecretValueWarning("ab")).toContain("Very short value");
+    expect(shortSecretValueWarning("abc")).toContain("Very short value");
+    expect(shortSecretValueWarning("éç")).toContain("Very short value"); // 2 non-ASCII chars still <=2
+    expect(shortSecretValueWarning("éçã")).toBeNull(); // 3 non-ASCII chars -> no warning
+    expect(shortSecretValueWarning("abcd")).toBeNull(); // 4 ASCII chars -> no warning
+    expect(shortSecretValueWarning("sk-live-12345")).toBeNull();
+  });
 });

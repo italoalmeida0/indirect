@@ -78,6 +78,27 @@ export function formatSecretPlaceholder(name: string): string {
 }
 
 /**
+ * Returns a non-blocking warning when a secret value is very short
+ * (<= 2 characters, or <= 3 ASCII characters), because literal reverse
+ * redaction could match common substrings in tool outputs.
+ */
+export function shortSecretValueWarning(value: string): string | null {
+  if (!value) return null;
+  const charCount = Array.from(value).length;
+  let asciiOnly = true;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 127) {
+      asciiOnly = false;
+      break;
+    }
+  }
+  if (charCount <= 2 || (charCount <= 3 && asciiOnly)) {
+    return `Very short value (${charCount} ${charCount === 1 ? "char" : "chars"}) — reverse redaction may match common text in tool outputs.`;
+  }
+  return null;
+}
+
+/**
  * Serializes secret entries to raw text mode:
  * - `ask: false` -> `NAME=VALUE`
  * - `ask: true`  -> `NAME:VALUE`
