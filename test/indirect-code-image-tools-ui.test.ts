@@ -372,6 +372,9 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
   ) => string;
   let renderCompactionBalloonSsr!: (compaction?: CompactionState | null) => string;
   let resolveCompactionViewModel!: typeof ResolveCompactionViewModelFn;
+  let formatLightboxDimensions!: (item: any, naturalW?: number, naturalH?: number) => string;
+  let formatLightboxMime!: (item: any) => string;
+  let formatLightboxBytes!: (item: any) => string;
 
   beforeAll(async () => {
     const compDir = join(process.cwd(), "web", "src", "indirect-code", "components");
@@ -395,7 +398,17 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
                 import { ToolBody } from "./tool/ToolBody";
                 import { useToolUnitModel } from "./tool/toolUnitModel";
                 import { CompactionBalloon, resolveCompactionViewModel } from "./CompactionBalloon";
-                export { resolveCompactionViewModel };
+                import {
+                  formatLightboxBytes,
+                  formatLightboxDimensions,
+                  formatLightboxMime,
+                } from "./ImageLightbox";
+                export {
+                  resolveCompactionViewModel,
+                  formatLightboxBytes,
+                  formatLightboxDimensions,
+                  formatLightboxMime,
+                };
 
                 export function renderToolBodySsr(u, opts) {
                   const ctx = {
@@ -504,9 +517,12 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     renderToolBodySsr = mod.renderToolBodySsr;
     renderCompactionBalloonSsr = mod.renderCompactionBalloonSsr;
     resolveCompactionViewModel = mod.resolveCompactionViewModel;
+    formatLightboxDimensions = mod.formatLightboxDimensions;
+    formatLightboxMime = mod.formatLightboxMime;
+    formatLightboxBytes = mod.formatLightboxBytes;
   });
 
-  test("renders live resized+converted ImageReadCard with thumbnail, savings badge, and zero CodeBlock or nested scrollbars", () => {
+  test("renders clean image-only ImageReadCard preview with zero inline metadata chips, CodeBlock, or nested scrollbars", () => {
     const html = renderToolBodySsr(
       mkReadUnit(
         { path: "screenshots/hero-4k.png" },
@@ -532,14 +548,19 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     expect(html).toContain("data-tool-image-read");
     expect(html).toContain("data-image-preview");
     expect(html).toContain(`src="${SAMPLE_PREVIEW_DATA_URL}"`);
-    expect(html).toContain("max-h-44");
+    expect(html).toContain("rc-image-expand-overlay");
+    expect(html).toContain('aria-label="Open hero-4k.png fullscreen"');
     expect(html).not.toContain("data-image-icon-tile");
-    expect(html).toContain("hero-4k.png");
-    expect(html).toContain("PNG → JPEG");
-    expect(html).toContain("3840×2160 → 1568×882 px");
-    expect(html).toContain("4.6 MB → 142 KB");
-    expect(html).toContain("data-image-savings-badge");
-    expect(html).toContain("-97%");
+    // All inline metadata pills/chips/buttons are intentionally removed from the read body
+    // and surfaced exclusively inside ImageLightbox on fullscreen inspection.
+    expect(html).not.toContain("PNG → JPEG");
+    expect(html).not.toContain("3840×2160 → 1568×882 px");
+    expect(html).not.toContain("4.6 MB → 142 KB");
+    expect(html).not.toContain("data-image-savings-badge");
+    expect(html).not.toContain("data-image-dimensions-pill");
+    expect(html).not.toContain("data-image-wire-size-pill");
+    expect(html).not.toContain("data-image-format-badge");
+    expect(html).not.toContain("data-image-open-fullscreen");
     // Never renders numbered CodeBlock for image reads
     expect(html).not.toContain("rc-code");
     expect(html).not.toContain("Read image file [image/jpeg]");
@@ -548,7 +569,7 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     expect(innerCard).not.toMatch(/\boverflow-(?:auto|scroll|x-auto|y-auto|x-scroll|y-scroll)\b/);
   });
 
-  test("renders small passthrough ImageReadCard without conversion arrow or savings badge", () => {
+  test("renders small passthrough ImageReadCard as a clean image preview without metadata pills", () => {
     const html = renderToolBodySsr(
       mkReadUnit(
         { path: "assets/badge.png" },
@@ -572,15 +593,14 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     );
 
     expect(html).toContain("data-tool-image-read");
-    expect(html).toContain("badge.png");
-    expect(html).toContain(">PNG<");
-    expect(html).toContain("320×180 px");
-    expect(html).toContain("18 KB");
-    expect(html).not.toContain("→");
+    expect(html).toContain("data-image-preview");
+    expect(html).toContain('alt="badge.png"');
+    expect(html).not.toContain("320×180 px");
+    expect(html).not.toContain("18 KB");
     expect(html).not.toContain("data-image-savings-badge");
   });
 
-  test("renders WAL-reloaded attrs-only ImageReadCard with crisp icon tile and zero broken <img>", () => {
+  test("renders WAL-reloaded attrs-only ImageReadCard with clean fallback tile and zero broken <img>", () => {
     const walText =
       `<tool_result type="ok" media="image/jpeg" orig_media="image/png" ` +
       `width="1568" height="882" orig_width="3840" orig_height="2160" ` +
@@ -594,14 +614,12 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     expect(html).toContain("data-tool-image-read");
     expect(html).toContain("data-image-icon-tile");
     expect(html).not.toContain("<img");
-    expect(html).toContain("reloaded.png");
-    expect(html).toContain("PNG → JPEG");
-    expect(html).toContain("3840×2160 → 1568×882 px");
-    expect(html).toContain("4.6 MB → 142 KB");
-    expect(html).toContain("-97%");
+    expect(html).toContain("Preview unavailable");
+    expect(html).not.toContain("data-image-savings-badge");
+    expect(html).not.toContain("data-image-format-badge");
   });
 
-  test("renders legacy text-only image read and surfaces non-redundant daemon hints cleanly", () => {
+  test("renders legacy text-only image read fallback and surfaces omitted image hints cleanly", () => {
     const htmlPlain = renderToolBodySsr(
       mkReadUnit({ path: "legacy/diagram.png" }, { text: "Read image file [image/png]" }),
       { running: false, active: false },
@@ -609,8 +627,7 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     expect(htmlPlain).toContain("data-tool-image-read");
     expect(htmlPlain).toContain("data-image-icon-tile");
     expect(htmlPlain).not.toContain("<img");
-    expect(htmlPlain).toContain("diagram.png");
-    expect(htmlPlain).toContain(">PNG<");
+    expect(htmlPlain).toContain("Preview unavailable");
     expect(htmlPlain).not.toContain("rc-code");
 
     const htmlWithHint = renderToolBodySsr(
@@ -623,7 +640,7 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
       { running: false, active: false },
     );
     expect(htmlWithHint).toContain("data-tool-image-read");
-    expect(htmlWithHint).toContain("WEBP");
+    expect(htmlWithHint).toContain("data-image-icon-tile");
     expect(htmlWithHint).toContain(
       "Image omitted: could not be converted to a supported inline image format.",
     );
@@ -649,9 +666,8 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
       active: true,
     });
     expect(htmlRunning).toContain("data-tool-image-read");
-    expect(htmlRunning).toContain("live-shot.webp");
-    expect(htmlRunning).toContain("WEBP");
     expect(htmlRunning).toContain("Inspecting image…");
+    expect(htmlRunning).not.toContain("data-image-format-badge");
 
     const htmlIncomplete = renderToolBodySsr(mkReadUnit({ path: "ui/live-shot.webp" }), {
       running: false,
@@ -827,7 +843,7 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     expect(preserveTransientToolPreviews([], reloaded)).toBe(reloaded);
   });
 
-  test("renders crop badge, PDF page badge, explicit Open fullscreen button on ImageReadCard, and inspect_images region/pdf_page pills", () => {
+  test("keeps ImageReadCard image-only for PDF/crop reads, forwards structured metadata to ImageLightbox, and preserves inspect_images region/pdf_page pills", async () => {
     const htmlPdfCrop = renderToolBodySsr(
       mkReadUnit(
         { path: "docs/architecture.pdf", page: 3, region: { x1: 0.5, y1: 0, x2: 1, y2: 0.5 } },
@@ -852,12 +868,68 @@ describe("SSR <ToolBody> ImageReadCard & <CompactionBalloon> visual digest chip"
     );
 
     expect(htmlPdfCrop).toContain("data-tool-image-read");
-    expect(htmlPdfCrop).toContain("data-image-open-fullscreen");
-    expect(htmlPdfCrop).toContain("Open fullscreen");
-    expect(htmlPdfCrop).toContain("data-image-pdf-badge");
-    expect(htmlPdfCrop).toContain("p. 3/12 · 300 DPI");
-    expect(htmlPdfCrop).toContain("data-image-crop-badge");
-    expect(htmlPdfCrop).toContain("crop 0.50,0.00–1.00,0.50");
+    expect(htmlPdfCrop).toContain("data-image-preview");
+    expect(htmlPdfCrop).toContain('aria-label="Open architecture.pdf fullscreen"');
+    expect(htmlPdfCrop).toContain("rc-image-expand-overlay");
+    expect(htmlPdfCrop).not.toContain("data-image-open-fullscreen");
+    expect(htmlPdfCrop).not.toContain("data-image-pdf-badge");
+    expect(htmlPdfCrop).not.toContain("data-image-crop-badge");
+
+    // Structured metadata is passed cleanly into ImageLightbox and rendered in its HUD metadata bar.
+    const editBodiesSrc = await readFile(
+      join(process.cwd(), "web/src/indirect-code/components/tool/ToolEditBodies.tsx"),
+      "utf8",
+    );
+    const lightboxSrc = await readFile(
+      join(process.cwd(), "web/src/indirect-code/components/ImageLightbox.tsx"),
+      "utf8",
+    );
+    expect(editBodiesSrc).toContain("origWidth: props.info.origWidth");
+    expect(editBodiesSrc).toContain("origHeight: props.info.origHeight");
+    expect(editBodiesSrc).toContain("origBytes: props.info.origBytes");
+    expect(editBodiesSrc).toContain("pdfBadge: pdfBadge()");
+    expect(editBodiesSrc).toContain("cropBadge: cropBadge()");
+    expect(lightboxSrc).toContain("data-lightbox-meta");
+    expect(lightboxSrc).toContain("data-lightbox-meta-path");
+    expect(lightboxSrc).toContain("data-lightbox-meta-dimensions");
+    expect(lightboxSrc).toContain("data-lightbox-meta-mime");
+    expect(lightboxSrc).toContain("data-lightbox-meta-bytes");
+    expect(lightboxSrc).toContain("data-lightbox-meta-pdf");
+    expect(lightboxSrc).toContain("data-lightbox-meta-crop");
+
+    // Verify ImageLightbox metadata formatters cover resized, converted, savings, and passthrough cases
+    const resizedItem = {
+      id: "img1",
+      title: "hero-4k.png",
+      path: "screenshots/hero-4k.png",
+      mime: "image/jpeg",
+      origMime: "image/png",
+      formatLabel: "JPEG",
+      origFormatLabel: "PNG",
+      width: 1568,
+      height: 882,
+      origWidth: 3840,
+      origHeight: 2160,
+      bytes: 145210,
+      origBytes: 4821900,
+      src: () => SAMPLE_PREVIEW_DATA_URL,
+    };
+    expect(formatLightboxDimensions(resizedItem)).toBe("3840×2160 → 1568×882 px");
+    expect(formatLightboxMime(resizedItem)).toBe("PNG → JPEG");
+    expect(formatLightboxBytes(resizedItem)).toBe("4.6 MB → 142 KB (-97%)");
+
+    const plainItem = {
+      id: "img2",
+      title: "badge.png",
+      mime: "image/png",
+      width: 320,
+      height: 180,
+      bytes: 18432,
+      src: () => SAMPLE_PREVIEW_DATA_URL,
+    };
+    expect(formatLightboxDimensions(plainItem)).toBe("320×180 px");
+    expect(formatLightboxMime(plainItem)).toBe("PNG");
+    expect(formatLightboxBytes(plainItem)).toBe("18 KB");
 
     const inspectUnit: ToolUnit = {
       id: "id_inspect_zoom",

@@ -1080,7 +1080,7 @@ describe("Goal Mode CSS & Component 10/10 craft invariants", () => {
     expect(turns[0]!.assistantBlocks.map((b) => b.id)).toEqual(["a1", "g_judge", "a2"]);
   });
 
-  test("GoalBar enforces fixed 36px height, progressOverride collapse, clarifying pause, clear deadline toggle, compact mobile labels, and zero native title=", () => {
+  test("GoalBar enforces fixed 36px height, progressOverride collapse, clarifying pause, clear deadline toggle, mobile icon-only phase badge, clean decluttered SessionSidebar, and resizable sidebar", () => {
     const goalBar = readWeb("indirect-code/components/composer/GoalBar.tsx");
     const goalPill = readWeb("indirect-code/components/GoalEventPill.tsx");
     const composer = readWeb("indirect-code/components/Composer.tsx");
@@ -1088,10 +1088,13 @@ describe("Goal Mode CSS & Component 10/10 craft invariants", () => {
     const qModal = readWeb("indirect-code/components/QuestionModal.tsx");
     const compaction = readWeb("indirect-code/components/CompactionBalloon.tsx");
     const page = readWeb("indirect-code/IndirectCodePage.tsx");
+    const codeCss = readWeb("styles/code.css");
 
     expect(goalBar).toContain("h-9");
     expect(goalBar).toContain("overflow-hidden");
-    expect(goalBar).toContain("min-[420px]:inline");
+    expect(goalBar).toContain("data-goal-phase-icon");
+    expect(goalBar).toContain("hidden min-[480px]:inline");
+    expect(goalBar).toContain("formatGoalCompactRemaining");
     expect(goalBar).toContain("data-goal-extend-30m");
     expect(goalBar).toContain("data-goal-edit-clear-deadline");
     expect(goalBar).toContain("progressOverride");
@@ -1106,9 +1109,25 @@ describe("Goal Mode CSS & Component 10/10 craft invariants", () => {
     expect(composer).toContain("rc-composer-goal-wrap");
     expect(composer).toContain("rc-composer-goal-beam");
     expect(composer).toContain("rc-composer-goal-halo");
-    expect(sidebar).toContain("data-session-goal={s.id}");
-    expect(sidebar).toContain("data-goal-compact={hasGoalSiblingBadge()");
-    expect(sidebar).toContain("acquireSidebarGoalClock");
+    expect(composer).toContain("min-[480px]:px-4");
+    // Decluttered sidebar rows: zero inline goal/swarm/subagent chips; rich metadata lives in the floating hover card
+    expect(sidebar).not.toContain("data-session-goal={s.id}");
+    expect(sidebar).not.toContain("data-session-swarm={s.id}");
+    expect(sidebar).not.toContain("data-session-subagents={s.id}");
+    expect(sidebar).not.toContain("min-w-[4rem]");
+    expect(sidebar).toContain("rc-session-row-overlay");
+    expect(sidebar).toContain("data-session-hover-card={s.id}");
+    expect(sidebar).toContain("formatSessionUpdated");
+    expect(sidebar).toContain("<Portal>");
+    expect(sidebar).not.toMatch(/\bdata-usal\s*=/);
+    // Desktop resizable sidebar width & handle
+    expect(page).toContain("--rc-sidebar-w");
+    expect(page).toContain("ic:sidebarWidth");
+    expect(page).toContain("data-sidebar-resize-handle");
+    expect(page).toContain("onDblClick={resetSidebarWidth}");
+    expect(codeCss).toContain("--rc-sidebar-w: 268px;");
+    expect(codeCss).toContain(".rc-sidebar-resize-handle");
+    expect(codeCss).toContain(".rc-session-row-overlay");
     expect(goalBar).toContain("max-h-80");
     expect(goalBar).toContain("pb-3");
     expect(qModal).toContain("Clarifying your goal");
@@ -1141,6 +1160,8 @@ describe("Goal Mode CSS & Component 10/10 craft invariants", () => {
                 import { GoalCtx, HostCtx, SessionCtx } from "./ctx";
                 import { GoalBar } from "./components/composer/GoalBar";
                 import { GoalEventPill } from "./components/GoalEventPill";
+                import { formatSessionUpdated, SessionRow } from "./components/SessionSidebar";
+                export { formatSessionUpdated };
 
                 export function renderGoalBarSsr(opts) {
                   const goal = opts.goal;
@@ -1187,6 +1208,32 @@ describe("Goal Mode CSS & Component 10/10 craft invariants", () => {
 
                 export function renderGoalPillSsr(event, timestamp) {
                   return renderToString(() => <GoalEventPill event={event} timestamp={timestamp} />);
+                }
+
+                export function renderDeclutteredSessionRowSsr(session) {
+                  const ctx = {
+                    isMobile: () => false,
+                    isOverlay: () => false,
+                    activeSessionId: () => null,
+                    selectedSessions: () => new Set(),
+                    selectionMode: () => false,
+                    renamingId: () => null,
+                    renameText: () => "",
+                    setRenameText: () => {},
+                    setRenamingId: () => {},
+                    submitRename: () => {},
+                    toggleSessionSelect: () => {},
+                    selectSession: () => {},
+                    setHistoryView: () => {},
+                    closeSidebarOnMobile: () => {},
+                    togglePin: () => {},
+                    deleteSession: () => {},
+                    sessionStatus: () => "idle",
+                    turnActivity: () => null,
+                    cancelTurnForSession: () => {},
+                    isSessionUnread: () => false,
+                  };
+                  return renderToString(() => SessionRow(ctx, session));
                 }
               `;
               const transformed = await transformAsync(entryCode, {
@@ -1332,5 +1379,38 @@ describe("Goal Mode CSS & Component 10/10 craft invariants", () => {
       Date.UTC(2026, 11, 19, 10, 30, 0),
     );
     expect(pillHtml).toContain("data-goal-event-time");
+
+    // 6. GoalBar mobile (<480px) hides "Active goal" text in favor of colored phase icon + tooltip, and shows compact countdown
+    expect(htmlFour).toContain("data-goal-phase-icon");
+    expect(htmlFour).toContain('data-rc-tip="Active goal"');
+    expect(htmlFour).toContain("data-goal-phase-label");
+    expect(htmlFour).toContain("hidden min-[480px]:inline");
+    expect(htmlFour).toContain("min-[480px]:hidden");
+
+    // 7. Decluttered SessionRow omits goal/swarm/subagent/pin chips on the row and uses zero-reflow overlay actions
+    const rowHtml = ssrMod.renderDeclutteredSessionRowSsr({
+      id: "s-clean",
+      hostId: "h1",
+      cwd: "/repo/app",
+      title: "Long conversation title that should never be crowded by secondary badges",
+      pinned: true,
+      status: "idle",
+      createdAt: 1000,
+      updatedAt: Date.now() - 2 * 3600_000,
+      goal: { id: "g1", revision: 1, phase: "active", objective: "Ship", deadlineAt: Date.now() + 3600_000 },
+      swarmSummary: { active: true, working: 2, total: 3, needsYou: 0, stalled: false },
+      subagentCount: { running: 2, total: 2, needsYou: 0 },
+    });
+    expect(rowHtml).toContain("Long conversation title that should never be crowded by secondary badges");
+    expect(rowHtml).toContain("rc-session-row-overlay");
+    expect(rowHtml).not.toContain("data-session-goal");
+    expect(rowHtml).not.toContain("data-session-swarm");
+    expect(rowHtml).not.toContain("data-session-subagents");
+
+    // 8. formatSessionUpdated formats deterministic `Updated DD Mon, HH:MM` labels
+    const sampleDate = new Date(2026, 11, 19, 14, 5, 0).getTime();
+    expect(ssrMod.formatSessionUpdated(sampleDate)).toBe("Updated 19 Dec, 14:05");
+    expect(ssrMod.formatSessionUpdated(0)).toBe("");
+    expect(ssrMod.formatSessionUpdated(Number.NaN)).toBe("");
   });
 });

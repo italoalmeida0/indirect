@@ -4,6 +4,7 @@ import { press } from "../../../ds/motion/press";
 import { CodeBlock, DiffView, stripLinePrefixNotice } from "../CodeBlock";
 import { ModalCtx } from "../../ctx";
 import type { LightboxItem } from "../../hooks/useImageLightbox";
+import type { LightboxImageMeta } from "../ImageLightbox";
 import { FileIcon } from "../../presentation";
 import { sharedBlobUrlCache } from "../../utils/blobUrlCache";
 import { languageForPath } from "../../utils/lang";
@@ -74,16 +75,25 @@ function ImageReadCard(props: {
     const sha = casSha();
     const sid = sessionId();
     const send = props.ctx.send;
-    const item: LightboxItem = {
+    const item: LightboxItem & LightboxImageMeta = {
       id: `read-img:${sha || filePath()}:${props.info.pdfPage || 0}:${cropBadge() || ""}`,
       title: fileName(),
-      ...(props.info.path && props.info.path !== fileName() ? { caption: props.info.path } : {}),
+      ...(props.info.path ? { path: props.info.path } : {}),
       alt: fileName(),
       mime: props.info.media,
+      ...(props.info.origMedia ? { origMime: props.info.origMedia } : {}),
+      ...(props.info.formatLabel ? { formatLabel: props.info.formatLabel } : {}),
+      ...(props.info.origFormatLabel ? { origFormatLabel: props.info.origFormatLabel } : {}),
       bytes: props.info.bytes,
+      ...(props.info.origBytes ? { origBytes: props.info.origBytes } : {}),
       width: props.info.width,
       height: props.info.height,
+      ...(props.info.origWidth ? { origWidth: props.info.origWidth } : {}),
+      ...(props.info.origHeight ? { origHeight: props.info.origHeight } : {}),
+      ...(pdfBadge() ? { pdfBadge: pdfBadge() } : {}),
+      ...(cropBadge() ? { cropBadge: cropBadge() } : {}),
       ...(metaBadge() ? { metaBadge: metaBadge() } : {}),
+      ...(props.info.hints.length > 0 ? { hints: props.info.hints } : {}),
       downloadName: fileName(),
       src: () =>
         (sha ? sharedBlobUrlCache.get(`sha256:${sha}`, sid) : undefined) ||
@@ -109,226 +119,83 @@ function ImageReadCard(props: {
     opener([item], 0);
   };
 
-  const hasSignificantSavings = () => {
-    const b = props.info.bytes;
-    const ob = props.info.origBytes;
-    return b !== undefined && ob !== undefined && b > 0 && ob > b * 1.15;
-  };
-  const savedPercent = () => {
-    const b = props.info.bytes;
-    const ob = props.info.origBytes;
-    if (!b || !ob || ob <= b) return 0;
-    return Math.min(99, Math.max(1, Math.round((1 - b / ob) * 100)));
-  };
-
   return (
     <div data-tool-image-read class="px-3 py-2.5 min-w-0 max-w-full">
       <Show
         when={props.hasResult}
         fallback={
-          <div class="flex items-center gap-2 flex-wrap min-w-0 text-xs">
-            <Show when={props.active}>
+          <div class="flex items-center gap-2 min-w-0 text-xs text-fg-muted">
+            <Show
+              when={props.active}
+              fallback={<Iconify icon="lucide:image" size={14} class="shrink-0 text-fg-muted" />}
+            >
               <span class="ui-spinner text-accent shrink-0" />
             </Show>
-            <FileIcon path={filePath()} size={14} />
-            <span
-              data-rc-tip={props.info.path || undefined}
-              class="font-mono font-medium text-fg truncate min-w-0 max-w-full"
-            >
-              {fileName()}
-            </span>
-            <Show when={props.info.formatLabel}>
-              <span class="rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary shrink-0">
-                {props.info.formatLabel}
-              </span>
-            </Show>
-            <Show when={pdfBadge()}>
-              {(badge) => (
-                <span class="rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary tabular-nums shrink-0">
-                  {badge()}
-                </span>
-              )}
-            </Show>
-            <Show when={cropBadge()}>
-              {(badge) => (
-                <span class="rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary tabular-nums shrink-0">
-                  {badge()}
-                </span>
-              )}
-            </Show>
-            <span class="text-fg-muted">
+            <span class="truncate">
               {props.active ? "Inspecting image…" : "Image read did not complete."}
             </span>
           </div>
         }
       >
-        <div
-          class={
-            thumbUrl()
-              ? "flex flex-col sm:flex-row sm:items-start gap-3 min-w-0 max-w-full"
-              : "flex items-start gap-2.5 min-w-0 max-w-full"
-          }
-        >
-          <Show
-            when={thumbUrl()}
-            fallback={
-              <div
-                data-image-icon-tile
-                class="pt-0.5 shrink-0 flex items-center justify-center"
+        <Show
+          when={thumbUrl()}
+          fallback={
+            <div data-image-icon-tile class="flex items-center gap-2 min-w-0 text-xs text-fg-muted">
+              <Show
+                when={casLoading()}
+                fallback={<Iconify icon="lucide:image" size={15} class="shrink-0 text-fg-muted" />}
               >
-                <Show
-                  when={casLoading()}
-                  fallback={<Iconify icon="lucide:image" size={16} class="text-fg-muted" />}
-                >
-                  <span class="ui-spinner text-accent shrink-0" />
-                </Show>
-              </div>
-            }
-          >
-            {(previewUrl) => (
-              <div
-                data-image-preview
-                class="group/imgthumb relative shrink-0 self-start rounded-inner border border-border bg-surface overflow-hidden max-w-full hover:border-border-strong transition-colors"
-              >
+                <span class="ui-spinner text-accent shrink-0" />
+              </Show>
+              <span class="min-w-0 [overflow-wrap:anywhere] break-words">
+                {casLoading()
+                  ? "Loading image…"
+                  : casError() || props.info.hints[0] || "Preview unavailable"}
+              </span>
+              <Show when={canOpenFullscreen() && !casLoading()}>
                 <button
                   type="button"
                   ref={press}
                   onClick={openFullscreen}
                   aria-label={`Open ${fileName()} fullscreen`}
                   data-rc-tip="Open fullscreen"
-                  class="block max-w-full cursor-zoom-in focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-inner border border-border bg-surface text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                 >
-                  <img
-                    src={previewUrl()}
-                    alt={fileName()}
-                    loading="lazy"
-                    class="max-h-44 max-w-full w-auto object-contain block"
-                  />
-                  <span
-                    aria-hidden="true"
-                    class="rc-image-expand-overlay pointer-events-none absolute top-1.5 right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg shadow-raised backdrop-blur-xs opacity-0 group-hover/imgthumb:opacity-100 group-focus-within/imgthumb:opacity-100 transition-opacity"
-                  >
-                    <Iconify icon="lucide:maximize-2" size={12} />
-                  </span>
-                </button>
-              </div>
-            )}
-          </Show>
-
-          <div class="min-w-0 flex-1 space-y-1.5">
-            <div class="flex items-center justify-between gap-2 min-w-0 flex-wrap">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <FileIcon path={filePath()} size={14} />
-                <span
-                  data-rc-tip={props.info.path || undefined}
-                  class="font-mono text-xs font-medium text-fg truncate min-w-0"
-                >
-                  {fileName()}
-                </span>
-              </div>
-              <Show when={canOpenFullscreen()}>
-                <button
-                  type="button"
-                  ref={press}
-                  data-image-open-fullscreen
-                  onClick={openFullscreen}
-                  data-rc-tip="Open fullscreen viewer"
-                  class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface px-2 py-0.5 text-2xs font-medium text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors shrink-0 cursor-pointer"
-                >
-                  <Iconify icon="lucide:maximize-2" size={11} class="shrink-0" />
-                  <span>Open fullscreen</span>
+                  <Iconify icon="lucide:maximize-2" size={11} />
                 </button>
               </Show>
             </div>
-
-            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-              <span
-                data-image-format-badge
-                class={`inline-flex items-center rounded-xs border px-1.5 py-0.5 font-mono text-2xs font-medium shrink-0 ${
-                  props.info.converted
-                    ? "border-border-subtle bg-accent-subtle text-accent"
-                    : "border-border bg-surface text-fg-secondary"
-                }`}
+          }
+        >
+          {(previewUrl) => (
+            <div
+              data-image-preview
+              class="group/imgthumb relative inline-block align-top rounded-inner border border-border bg-surface overflow-hidden max-w-full hover:border-border-strong transition-colors"
+            >
+              <button
+                type="button"
+                ref={press}
+                onClick={openFullscreen}
+                aria-label={`Open ${fileName()} fullscreen`}
+                data-rc-tip="Open fullscreen"
+                class="block max-w-full cursor-zoom-in focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
-                {props.info.converted && props.info.origFormatLabel
-                  ? `${props.info.origFormatLabel} → ${props.info.formatLabel}`
-                  : props.info.formatLabel}
-              </span>
-
-              <Show when={pdfBadge()}>
-                {(badge) => (
-                  <span
-                    data-image-pdf-badge
-                    class="inline-flex items-center rounded-xs border border-border-subtle bg-info-subtle px-1.5 py-0.5 font-mono text-2xs font-medium text-info tabular-nums shrink-0"
-                  >
-                    {badge()}
-                  </span>
-                )}
-              </Show>
-
-              <Show when={cropBadge()}>
-                {(badge) => (
-                  <span
-                    data-image-crop-badge
-                    class="inline-flex items-center gap-1 rounded-xs border border-border-subtle bg-accent-subtle px-1.5 py-0.5 font-mono text-2xs font-medium text-accent tabular-nums shrink-0"
-                  >
-                    <Iconify icon="lucide:crop" size={10} class="shrink-0" />
-                    <span>{badge()}</span>
-                  </span>
-                )}
-              </Show>
-
-              <Show when={props.info.width && props.info.height}>
+                <img
+                  src={previewUrl()}
+                  alt={fileName()}
+                  loading="lazy"
+                  class="max-h-72 max-w-full w-auto h-auto object-contain block"
+                />
                 <span
-                  data-image-dimensions-pill
-                  class="inline-flex items-center rounded-xs border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs text-fg-secondary tabular-nums shrink-0"
+                  aria-hidden="true"
+                  class="rc-image-expand-overlay pointer-events-none absolute top-2 right-2 inline-flex h-6 w-6 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg shadow-raised backdrop-blur-xs opacity-0 group-hover/imgthumb:opacity-100 group-focus-within/imgthumb:opacity-100 transition-opacity"
                 >
-                  {props.info.resized && props.info.origWidth && props.info.origHeight
-                    ? `${props.info.origWidth}×${props.info.origHeight} → ${props.info.width}×${props.info.height} px`
-                    : `${props.info.width}×${props.info.height} px`}
+                  <Iconify icon="lucide:maximize-2" size={11} />
                 </span>
-              </Show>
-
-              <Show when={props.info.bytes && props.info.bytes > 0}>
-                <span
-                  data-image-wire-size-pill
-                  class="inline-flex items-center gap-1 rounded-xs border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs text-fg-secondary tabular-nums shrink-0"
-                >
-                  <span>
-                    {hasSignificantSavings()
-                      ? `${formatImageBytes(props.info.origBytes!)} → ${formatImageBytes(props.info.bytes!)}`
-                      : formatImageBytes(props.info.bytes!)}
-                  </span>
-                </span>
-              </Show>
-
-              <Show when={hasSignificantSavings() && savedPercent() > 0}>
-                <span
-                  data-image-savings-badge
-                  class="inline-flex items-center rounded-xs border border-border-subtle bg-success-subtle px-1.5 py-0.5 font-mono text-2xs font-medium text-success tabular-nums shrink-0"
-                >
-                  -{savedPercent()}%
-                </span>
-              </Show>
+              </button>
             </div>
-
-            <Show when={casError() && !thumbUrl()}>
-              <div class="text-2xs text-fg-muted">{casError()}</div>
-            </Show>
-
-            <Show when={props.info.hints.length > 0}>
-              <div class="space-y-0.5 pt-0.5">
-                <For each={props.info.hints}>
-                  {(hint) => (
-                    <div class="text-2xs text-fg-muted leading-snug whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-                      {hint}
-                    </div>
-                  )}
-                </For>
-              </div>
-            </Show>
-          </div>
-        </div>
+          )}
+        </Show>
       </Show>
     </div>
   );

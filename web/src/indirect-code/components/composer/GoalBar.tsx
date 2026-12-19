@@ -6,6 +6,7 @@ import { baseNameOf } from "../../transcript";
 import { FileIcon } from "../../presentation";
 import type { GoalJudgeRecord, GoalPhase } from "../../types";
 import {
+  formatGoalCompactRemaining,
   formatGoalRemaining,
   goalPhaseLabel,
   goalRemainingFraction,
@@ -44,26 +45,6 @@ function phaseBadgeTone(phase: GoalPhase, wrapUpRequested?: boolean): string {
       return "text-warning";
     case "complete":
       return "text-success";
-  }
-}
-
-function splitStripPhaseLabel(
-  phase: GoalPhase,
-  wrapUpRequested?: boolean,
-): { main: string; suffix?: string } {
-  switch (phase) {
-    case "clarifying":
-      return { main: "Clarifying", suffix: " goal" };
-    case "active":
-      return wrapUpRequested ? { main: "Wrapping up" } : { main: "Active", suffix: " goal" };
-    case "paused":
-      return { main: "Paused", suffix: " goal" };
-    case "blocked":
-      return { main: "Goal blocked" };
-    case "time_limited":
-      return { main: "Time limit", suffix: " reached" };
-    case "complete":
-      return { main: "Goal complete" };
   }
 }
 
@@ -302,7 +283,6 @@ export function GoalBar() {
       {(g) => {
         const glyph = () => phaseGlyph(g().phase, g().wrapUpRequested);
         const labelText = () => goalPhaseLabel(g().phase, g().wrapUpRequested);
-        const stripLabel = () => splitStripPhaseLabel(g().phase, g().wrapUpRequested);
         const labelTone = () => phaseBadgeTone(g().phase, g().wrapUpRequested);
         const criteria = () => g().completionCriteria ?? [];
         const progressNotes = () => g().progressNotes ?? [];
@@ -629,7 +609,7 @@ export function GoalBar() {
               data-goal-bar
               data-goal-phase={g().phase}
               data-goal-wrapup={g().wrapUpRequested ? "true" : undefined}
-              class="rc-goal-bar h-9 flex items-center gap-2 px-2.5 rounded-panel border overflow-hidden transition-colors"
+              class="rc-goal-bar h-9 flex items-center gap-1.5 min-[480px]:gap-2 px-2 min-[480px]:px-2.5 rounded-panel border overflow-hidden transition-colors"
             >
               <Show
                 when={goalCtx?.editing()}
@@ -640,10 +620,15 @@ export function GoalBar() {
                       type="button"
                       onClick={() => goalCtx!.toggleDetails()}
                       aria-expanded={goalCtx?.drawerOpen() ?? false}
+                      aria-label={objectiveText() ? `${labelText()}: ${objectiveText()}` : labelText()}
                       data-goal-details-trigger
-                      class="flex-1 min-w-0 h-full flex items-center gap-2 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring rounded-md"
+                      class="flex-1 min-w-0 h-full flex items-center gap-1.5 min-[480px]:gap-2 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring rounded-md"
                     >
-                      <span class="relative inline-flex items-center justify-center shrink-0">
+                      <span
+                        data-goal-phase-icon
+                        data-rc-tip={labelText()}
+                        class="relative inline-flex items-center justify-center shrink-0"
+                      >
                         <Iconify icon={glyph().icon} size={14} class={`shrink-0 ${glyph().tone}`} />
                         <Show when={g().phase === "clarifying"}>
                           <span
@@ -652,14 +637,16 @@ export function GoalBar() {
                           />
                         </Show>
                       </span>
-                      <span class={`text-[13px] font-medium shrink-0 ${labelTone()}`}>
-                        {stripLabel().main}
-                        <Show when={stripLabel().suffix}>
-                          <span class="hidden min-[420px]:inline">{stripLabel().suffix}</span>
-                        </Show>
+                      <span
+                        data-goal-phase-label
+                        class={`text-[13px] font-medium shrink-0 ${labelTone()} ${
+                          objectiveText() ? "hidden min-[480px]:inline" : "inline"
+                        }`}
+                      >
+                        {labelText()}
                       </span>
                       <Show when={objectiveText()}>
-                        <span class="text-xs text-fg-muted/50 shrink-0 select-none" aria-hidden="true">·</span>
+                        <span class="hidden min-[480px]:inline text-xs text-fg-muted/50 shrink-0 select-none" aria-hidden="true">·</span>
                         <span
                           data-goal-objective
                           data-rc-tip={objectiveText().length > 48 ? objectiveText() : undefined}
@@ -672,7 +659,7 @@ export function GoalBar() {
 
                     {/* Live Countdown & Judge Round Badges */}
                     <Show when={showCountdownInStrip() || judgeRounds() > 0}>
-                      <div class="flex items-center gap-1.5 shrink-0">
+                      <div class="flex items-center gap-1 min-[480px]:gap-1.5 shrink-0">
                         <Show when={showCountdownInStrip()}>
                           <span
                             data-goal-countdown
@@ -683,8 +670,9 @@ export function GoalBar() {
                                 : "border-border-subtle bg-surface-subtle text-fg-secondary"
                             }`}
                           >
-                            <Iconify icon="lucide:clock" size={10} class="shrink-0" />
-                            <span>{formatGoalRemaining(remainingMs())}</span>
+                            <Iconify icon="lucide:clock" size={10} class="hidden min-[480px]:inline-flex shrink-0" />
+                            <span class="min-[480px]:hidden">{formatGoalCompactRemaining(remainingMs())}</span>
+                            <span class="hidden min-[480px]:inline">{formatGoalRemaining(remainingMs())}</span>
                           </span>
                         </Show>
                         <Show when={judgeRounds() > 0}>
@@ -699,7 +687,7 @@ export function GoalBar() {
                       </div>
                     </Show>
 
-                    {/* Right Icon Actions (28px targets, zero reflow across phases) */}
+                    {/* Right Icon Actions (compact on mobile, 28px targets on >=480px, zero reflow across phases) */}
                     <div class="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
@@ -709,7 +697,7 @@ export function GoalBar() {
                         data-goal-toggle-details
                         data-rc-tip={goalCtx?.drawerOpen() ? "Hide details" : "Goal details"}
                         aria-label={goalCtx?.drawerOpen() ? "Hide goal details" : "Show goal details"}
-                        class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
+                        class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                       >
                         <Iconify
                           icon="lucide:chevron-up"
@@ -728,7 +716,7 @@ export function GoalBar() {
                           data-goal-extend-30m
                           data-rc-tip="Extend deadline by 30 minutes"
                           aria-label="Extend goal deadline by 30 minutes"
-                          class="inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--warning)_35%,var(--border))] bg-warning-subtle px-2 font-mono text-2xs font-medium text-warning tabular-nums hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+                          class="inline-flex h-6.5 min-[480px]:h-7 shrink-0 items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--warning)_35%,var(--border))] bg-warning-subtle px-1.5 min-[480px]:px-2 font-mono text-2xs font-medium text-warning tabular-nums hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
                         >
                           +30m
                         </button>
@@ -744,7 +732,7 @@ export function GoalBar() {
                           data-goal-edit
                           data-rc-tip="Edit goal"
                           aria-label="Edit goal"
-                          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
+                          class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
                         >
                           <Iconify icon="lucide:pencil" size={13} />
                         </button>
@@ -760,7 +748,7 @@ export function GoalBar() {
                           data-goal-pause
                           data-rc-tip="Pause goal"
                           aria-label="Pause goal"
-                          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
+                          class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
                         >
                           <Iconify icon="lucide:pause" size={13} />
                         </button>
@@ -774,7 +762,7 @@ export function GoalBar() {
                           data-goal-resume
                           data-rc-tip="Resume goal"
                           aria-label="Resume goal"
-                          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-info hover:bg-info-subtle disabled:opacity-40 transition-colors cursor-pointer"
+                          class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-info hover:bg-info-subtle disabled:opacity-40 transition-colors cursor-pointer"
                         >
                           <Iconify icon="lucide:play" size={13} />
                         </button>
@@ -792,7 +780,7 @@ export function GoalBar() {
                             data-goal-clear
                             data-rc-tip="Clear goal"
                             aria-label="Clear goal"
-                            class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-danger-subtle hover:text-danger disabled:opacity-40 transition-colors cursor-pointer"
+                            class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-danger-subtle hover:text-danger disabled:opacity-40 transition-colors cursor-pointer"
                           >
                             <Iconify icon="lucide:x" size={13} />
                           </button>
@@ -805,7 +793,7 @@ export function GoalBar() {
                           data-goal-dismiss
                           data-rc-tip="Dismiss"
                           aria-label="Dismiss completed goal"
-                          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
+                          class="inline-flex h-6.5 w-6.5 min-[480px]:h-7 min-[480px]:w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                         >
                           <Iconify icon="lucide:x" size={13} />
                         </button>
@@ -862,7 +850,7 @@ export function GoalBar() {
                     }
                     aria-label="Goal time budget"
                     data-goal-edit-time
-                    class="w-20 sm:w-24 h-6 shrink-0 rounded-inner border border-border bg-surface-subtle px-1.5 font-mono text-2xs text-fg outline-none focus:border-info placeholder:text-fg-muted disabled:opacity-50 select-text"
+                    class="w-16 min-[480px]:w-20 sm:w-24 h-6 shrink-0 rounded-inner border border-border bg-surface-subtle px-1.5 font-mono text-2xs text-fg outline-none focus:border-info placeholder:text-fg-muted disabled:opacity-50 select-text"
                   />
                   <Show when={hasDeadline()}>
                     <button

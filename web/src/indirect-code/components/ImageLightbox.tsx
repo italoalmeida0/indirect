@@ -52,6 +52,74 @@ import {
 import { authorToneVar } from "../utils/swarmTools";
 import { NeuralMatrixLoader } from "./LiveIndicators";
 
+export interface LightboxImageMeta {
+  path?: string;
+  origWidth?: number;
+  origHeight?: number;
+  origMime?: string;
+  origBytes?: number;
+  formatLabel?: string;
+  origFormatLabel?: string;
+  pdfBadge?: string;
+  cropBadge?: string;
+  hints?: readonly string[];
+}
+
+declare module "../hooks/useImageLightbox" {
+  interface LightboxItem {
+    path?: string;
+    origWidth?: number;
+    origHeight?: number;
+    origMime?: string;
+    origBytes?: number;
+    formatLabel?: string;
+    origFormatLabel?: string;
+    pdfBadge?: string;
+    cropBadge?: string;
+    hints?: readonly string[];
+  }
+}
+
+export function formatLightboxDimensions(
+  item: LightboxItem | undefined,
+  naturalW?: number,
+  naturalH?: number,
+): string {
+  const w = naturalW ?? item?.width;
+  const ht = naturalH ?? item?.height;
+  if (!w || !ht) return "";
+  if (
+    item?.origWidth &&
+    item?.origHeight &&
+    (item.origWidth !== w || item.origHeight !== ht)
+  ) {
+    return `${item.origWidth}×${item.origHeight} → ${w}×${ht} px`;
+  }
+  return `${w}×${ht} px`;
+}
+
+export function formatLightboxMime(item: LightboxItem | undefined): string {
+  if (!item) return "";
+  const fmt = item.formatLabel || (item.mime ? formatImageMimeLabel(item.mime) : "");
+  const origFmt =
+    item.origFormatLabel || (item.origMime ? formatImageMimeLabel(item.origMime) : "");
+  if (origFmt && fmt && origFmt !== fmt) {
+    return `${origFmt} → ${fmt}`;
+  }
+  return fmt;
+}
+
+export function formatLightboxBytes(item: LightboxItem | undefined): string {
+  const b = item?.bytes;
+  if (!b || b <= 0) return "";
+  const ob = item?.origBytes;
+  if (ob && ob > b * 1.15) {
+    const pct = Math.min(99, Math.max(1, Math.round((1 - b / ob) * 100)));
+    return `${formatImageBytes(ob)} → ${formatImageBytes(b)} (-${pct}%)`;
+  }
+  return formatImageBytes(b);
+}
+
 export interface ImageLightboxProps {
   open: boolean;
   items: readonly LightboxItem[];
@@ -763,13 +831,27 @@ export function ImageLightbox(props: ImageLightboxProps) {
     onCleanup(() => setRootEl(undefined));
   };
 
+  const activePathText = createMemo(() => {
+    const item = activeItem();
+    const p = item?.path?.trim();
+    return p && p !== item?.title ? p : "";
+  });
+
   const activeDimensions = createMemo(() => {
     const h = hudState();
-    const item = activeItem();
-    const w = h.naturalW ?? item?.width;
-    const ht = h.naturalH ?? item?.height;
-    return w && ht ? `${w}×${ht} px` : "";
+    return formatLightboxDimensions(activeItem(), h.naturalW, h.naturalH);
   });
+
+  const activeMimeText = createMemo(() => formatLightboxMime(activeItem()));
+
+  const activeBytesText = createMemo(() => formatLightboxBytes(activeItem()));
+
+  const activePdfBadge = createMemo(() => activeItem()?.pdfBadge || "");
+  const activeCropBadge = createMemo(() => activeItem()?.cropBadge || "");
+  const activeFallbackMetaBadge = createMemo(() =>
+    !activePdfBadge() && !activeCropBadge() ? activeItem()?.metaBadge || "" : "",
+  );
+  const activeHints = createMemo(() => activeItem()?.hints ?? []);
 
   const activeDownloadSrc = () => {
     const item = activeItem();
@@ -811,7 +893,18 @@ export function ImageLightbox(props: ImageLightboxProps) {
                     <span class="text-sm font-medium text-fg truncate">
                       {activeItem()?.title || "Image"}
                     </span>
-                    <Show when={activeItem()?.metaBadge}>
+                    <Show when={activePathText()}>
+                      {(fullPath) => (
+                        <span
+                          data-lightbox-meta-path
+                          data-rc-tip={fullPath()}
+                          class="hidden sm:inline font-mono text-2xs text-fg-muted truncate min-w-0"
+                        >
+                          {fullPath()}
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={activeFallbackMetaBadge()}>
                       {(badge) => (
                         <span class="hidden sm:inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary shrink-0 tabular-nums">
                           {badge()}
@@ -819,31 +912,55 @@ export function ImageLightbox(props: ImageLightboxProps) {
                       )}
                     </Show>
                   </div>
-                  <div class="flex items-center gap-1.5 flex-wrap text-2xs text-fg-muted tabular-nums min-w-0">
+                  <div
+                    data-lightbox-meta
+                    class="flex items-center gap-1.5 flex-wrap text-2xs text-fg-muted tabular-nums min-w-0"
+                  >
                     <Show when={activeDimensions()}>
-                      <span class="font-mono">{activeDimensions()}</span>
+                      <span data-lightbox-meta-dimensions class="font-mono">{activeDimensions()}</span>
                     </Show>
-                    <Show when={activeItem()?.bytes}>
-                      {(b) => (
+                    <Show when={activeMimeText()}>
+                      {(mime) => (
                         <>
                           <Show when={activeDimensions()}>
                             <span aria-hidden="true">·</span>
                           </Show>
-                          <span class="font-mono">{formatImageBytes(b())}</span>
+                          <span data-lightbox-meta-mime class="font-mono">{mime()}</span>
                         </>
                       )}
                     </Show>
-                    <Show when={activeItem()?.mime}>
-                      {(mime) => (
+                    <Show when={activeBytesText()}>
+                      {(bytes) => (
                         <>
-                          <Show when={activeDimensions() || activeItem()?.bytes}>
+                          <Show when={activeDimensions() || activeMimeText()}>
                             <span aria-hidden="true">·</span>
                           </Show>
-                          <span class="font-mono">{formatImageMimeLabel(mime())}</span>
+                          <span data-lightbox-meta-bytes class="font-mono">{bytes()}</span>
                         </>
                       )}
                     </Show>
-                    <Show when={activeItem()?.metaBadge}>
+                    <Show when={activePdfBadge()}>
+                      {(pdf) => (
+                        <span
+                          data-lightbox-meta-pdf
+                          class="inline-flex items-center rounded-inner border border-border-subtle bg-info-subtle px-1.5 py-px font-mono text-2xs text-info tabular-nums shrink-0"
+                        >
+                          {pdf()}
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={activeCropBadge()}>
+                      {(crop) => (
+                        <span
+                          data-lightbox-meta-crop
+                          class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary tabular-nums shrink-0"
+                        >
+                          <Iconify icon="lucide:crop" size={10} class="shrink-0" />
+                          <span>{crop()}</span>
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={activeFallbackMetaBadge()}>
                       {(badge) => (
                         <span class="sm:hidden font-mono text-fg-secondary">{badge()}</span>
                       )}
@@ -851,7 +968,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                     <Show when={activeItem()?.agent}>
                       {(agent) => (
                         <>
-                          <Show when={activeDimensions() || activeItem()?.bytes || activeItem()?.mime}>
+                          <Show when={activeDimensions() || activeBytesText() || activeMimeText()}>
                             <span aria-hidden="true">·</span>
                           </Show>
                           <span class="inline-flex items-center gap-1 text-fg-secondary">
@@ -1108,6 +1225,13 @@ export function ImageLightbox(props: ImageLightboxProps) {
                   <p class="max-w-2xl text-center text-xs text-fg-secondary leading-snug line-clamp-2 [overflow-wrap:anywhere]">
                     {activeItem()!.caption}
                   </p>
+                </Show>
+                <Show when={!compareMode() && activeHints().length > 0}>
+                  <div class="max-w-2xl text-center text-2xs text-fg-muted leading-snug space-y-0.5">
+                    <For each={activeHints()}>
+                      {(hint) => <p class="[overflow-wrap:anywhere]">{hint}</p>}
+                    </For>
+                  </div>
                 </Show>
 
                 {/* Centered compact zoom pill */}

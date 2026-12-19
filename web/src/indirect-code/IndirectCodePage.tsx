@@ -309,7 +309,7 @@ function WorkspaceHeader() {
 
   return (
     <header class="rc-workspace-header rc-window-header shrink-0 border-b border-border bg-background">
-      <div class="rc-window-content flex h-full min-w-0 items-center gap-2">
+      <div class="rc-window-content flex h-full min-w-0 items-center gap-1.5 min-[480px]:gap-2">
         <Show when={!ui.sidebarOpen()}><SidebarToggle /></Show>
         <div class="flex min-w-0 flex-1 items-center gap-1.5">
           <Show
@@ -320,12 +320,12 @@ function WorkspaceHeader() {
                   <span
                     data-rc-tip={project()!.path}
                     data-rc-tip-placement="bottom"
-                    class="inline-flex max-w-28 sm:max-w-44 shrink-0 items-center gap-1.5 truncate text-[12.5px] text-fg-muted select-none"
+                    class="hidden min-[480px]:inline-flex max-w-28 sm:max-w-44 shrink-0 items-center gap-1.5 truncate text-[12.5px] text-fg-muted select-none"
                   >
                     <Iconify icon="lucide:folder" size={12} class="shrink-0 text-fg-muted" />
                     <span class="truncate">{project()!.name}</span>
                   </span>
-                  <span class="inline text-xs text-fg-muted/50 select-none" aria-hidden="true">/</span>
+                  <span class="hidden min-[480px]:inline text-xs text-fg-muted/50 select-none" aria-hidden="true">/</span>
                 </Show>
                 <Show when={isHistory()}>
                   <Iconify icon="lucide:history" size={13} class="shrink-0 text-fg-muted" />
@@ -337,7 +337,7 @@ function WorkspaceHeader() {
                   {title()}
                 </span>
                 <Show when={running()}>
-                  <span class="inline-flex shrink-0 items-center gap-1.5 pl-1 text-2xs text-fg-muted select-none">
+                  <span class="hidden min-[480px]:inline-flex shrink-0 items-center gap-1.5 pl-1 text-2xs text-fg-muted select-none">
                     <span class="text-fg-muted/60" aria-hidden="true">·</span>
                     <span>Running</span>
                   </span>
@@ -470,7 +470,7 @@ function WorkspaceHeader() {
             }
             data-rc-tip-placement="bottom"
             onClick={toggleSwarmPane}
-            class={`rc-header-swarm-pill inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
+            class={`rc-header-swarm-pill inline-flex shrink-0 items-center gap-1 min-[480px]:gap-1.5 rounded-pill border px-1.5 min-[480px]:px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
               swarm?.paneOpen()
                 ? "border-border-strong bg-surface-muted text-fg"
                 : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
@@ -522,7 +522,7 @@ function WorkspaceHeader() {
                 if (next) ui.closeMenus?.();
                 setSubMenuOpen(next);
               }}
-              class={`rc-header-agent-pill inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
+              class={`rc-header-agent-pill inline-flex shrink-0 items-center gap-1 min-[480px]:gap-1.5 rounded-pill border px-1.5 min-[480px]:px-2 py-0.5 text-2xs font-medium transition-colors cursor-pointer ${
                 subMenuOpen()
                   ? "border-border-strong bg-surface-muted text-fg"
                   : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
@@ -699,15 +699,181 @@ export function WorkspaceShell(props: { children: JSX.Element }) {
   );
 }
 
+const SIDEBAR_WIDTH_STORAGE_KEY = "ic:sidebarWidth";
+const SIDEBAR_WIDTH_DEFAULT = 268;
+const SIDEBAR_WIDTH_MIN = 220;
+const SIDEBAR_WIDTH_MAX = 460;
+
+function maxSidebarWidthForViewport(viewportWidth?: number): number {
+  const vw =
+    typeof viewportWidth === "number" && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? viewportWidth
+      : typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? window.innerWidth
+        : 1440;
+  return Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, Math.floor(vw * 0.45)));
+}
+
+function clampSidebarWidth(width: number, viewportWidth?: number): number {
+  if (!Number.isFinite(width)) return SIDEBAR_WIDTH_DEFAULT;
+  return Math.round(
+    Math.max(SIDEBAR_WIDTH_MIN, Math.min(maxSidebarWidthForViewport(viewportWidth), width)),
+  );
+}
+
+function readPersistedSidebarWidth(): number {
+  try {
+    if (typeof localStorage === "undefined") return SIDEBAR_WIDTH_DEFAULT;
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    if (!raw) return SIDEBAR_WIDTH_DEFAULT;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return SIDEBAR_WIDTH_DEFAULT;
+    return Math.round(Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, parsed)));
+  } catch {
+    return SIDEBAR_WIDTH_DEFAULT;
+  }
+}
+
+function persistSidebarWidth(width: number): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(width)));
+    }
+  } catch {}
+}
+
 /** One layout in browser and installed modes; WCO only changes header insets. */
 export function WorkspaceLayout(props: { sidebar: JSX.Element; children: JSX.Element; rightPane?: JSX.Element }) {
   const ui = useUI();
   const narrowViewport = createNarrowViewportFlag();
   const overlaySidebar = () => ui.isMobile() || narrowViewport();
+  const [preferredWidth, setPreferredWidth] = createSignal(readPersistedSidebarWidth());
+  const [viewportWidth, setViewportWidth] = createSignal(
+    typeof window !== "undefined" && Number.isFinite(window.innerWidth) ? window.innerWidth : 1440,
+  );
+  const [resizing, setResizing] = createSignal(false);
+
+  const effectiveSidebarWidth = () => clampSidebarWidth(preferredWidth(), viewportWidth());
+  const desktopSidebarOpen = () => ui.sidebarOpen() && !overlaySidebar();
+
+  let stopDragListeners: (() => void) | null = null;
+  const finishSidebarResize = (commitWidth?: number) => {
+    stopDragListeners?.();
+    stopDragListeners = null;
+    setResizing(false);
+    if (typeof document !== "undefined") {
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+    }
+    if (typeof commitWidth === "number" && Number.isFinite(commitWidth)) {
+      persistSidebarWidth(commitWidth);
+    }
+  };
+
+  onMount(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => {
+      if (Number.isFinite(window.innerWidth) && window.innerWidth > 0) {
+        setViewportWidth(window.innerWidth);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    onCleanup(() => {
+      window.removeEventListener("resize", onResize);
+      finishSidebarResize();
+    });
+  });
+
+  const startSidebarResize = (e: PointerEvent) => {
+    if (e.button !== 0 || !desktopSidebarOpen() || typeof window === "undefined") return;
+    e.preventDefault();
+    e.stopPropagation();
+    finishSidebarResize();
+
+    const startX = e.clientX;
+    const startW = effectiveSidebarWidth();
+    let latestW = startW;
+
+    setResizing(true);
+    if (typeof document !== "undefined") {
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "col-resize";
+    }
+
+    const onMove = (ev: PointerEvent) => {
+      latestW = clampSidebarWidth(startW + (ev.clientX - startX), viewportWidth());
+      setPreferredWidth(latestW);
+    };
+    const onEnd = () => finishSidebarResize(latestW);
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    stopDragListeners = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+  };
+
+  const resetSidebarWidth = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const clamped = clampSidebarWidth(SIDEBAR_WIDTH_DEFAULT, viewportWidth());
+    setPreferredWidth(clamped);
+    persistSidebarWidth(clamped);
+  };
+
+  const onResizeHandleKeyDown = (e: KeyboardEvent) => {
+    if (!desktopSidebarOpen()) return;
+    const step = e.shiftKey ? 32 : 16;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      const next = clampSidebarWidth(effectiveSidebarWidth() - step, viewportWidth());
+      setPreferredWidth(next);
+      persistSidebarWidth(next);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      const next = clampSidebarWidth(effectiveSidebarWidth() + step, viewportWidth());
+      setPreferredWidth(next);
+      persistSidebarWidth(next);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      const next = clampSidebarWidth(SIDEBAR_WIDTH_DEFAULT, viewportWidth());
+      setPreferredWidth(next);
+      persistSidebarWidth(next);
+    }
+  };
+
+  const sidebarWidthCss = () => (desktopSidebarOpen() ? `${effectiveSidebarWidth()}px` : "0px");
+
   return (
-    <div class="rc-wco-layout flex-1 flex min-h-0 overflow-hidden relative"
-      style={{ "--rc-sidebar-width": ui.sidebarOpen() && !overlaySidebar() ? "16rem" : "0px" }}>
+    <div
+      class="rc-wco-layout flex-1 flex min-h-0 overflow-hidden relative"
+      data-sidebar-resizing={resizing() ? "true" : undefined}
+      style={{
+        "--rc-sidebar-w": sidebarWidthCss(),
+        "--rc-sidebar-width": sidebarWidthCss(),
+      }}
+    >
       {props.sidebar}
+      <Show when={desktopSidebarOpen()}>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-valuemin={SIDEBAR_WIDTH_MIN}
+          aria-valuemax={maxSidebarWidthForViewport(viewportWidth())}
+          aria-valuenow={effectiveSidebarWidth()}
+          tabIndex={0}
+          data-sidebar-resize-handle
+          data-resizing={resizing() ? "true" : undefined}
+          onPointerDown={startSidebarResize}
+          onDblClick={resetSidebarWidth}
+          onKeyDown={onResizeHandleKeyDown}
+          class="rc-sidebar-resize-handle"
+        />
+      </Show>
       <main
         inert={(overlaySidebar() && ui.sidebarOpen()) || undefined}
         class="rc-wco-main flex-1 flex flex-col min-w-0 min-h-0 bg-background relative"
