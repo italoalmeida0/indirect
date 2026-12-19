@@ -1,7 +1,7 @@
 import type { Server, ServerWebSocket } from "bun";
 import { db, stmts, type SessionRow } from "../db";
 import { GATEWAY_SECRET } from "../config";
-import { jwtVerify, sha256Hex } from "../crypto";
+import { b64Decode, jwtVerify, sha256Hex } from "../crypto";
 import { sendTurnPush, type TurnPush } from "../push";
 import { assertSessionPolicy } from "../auth-policy";
 
@@ -30,6 +30,375 @@ export type WsData =
 const daemons = new Map<string, ServerWebSocket<WsData>>();
 const clientsByUserId = new Map<string, Set<ServerWebSocket<WsData>>>();
 const clientExpiryTimers = new WeakMap<ServerWebSocket<WsData>, ReturnType<typeof setTimeout>>();
+
+export interface DaemonFileRangeHead {
+  status: number;
+  name: string;
+  path: string;
+  relPath: string;
+  kind: string;
+  mediaType: string;
+  totalBytes: number;
+  start: number;
+  end: number;
+  length: number;
+  partial: boolean;
+  modTimeMs: number;
+  error: string;
+}
+
+interface PendingDaemonFileStream {
+  requestId: string;
+  hostId: string;
+  daemonWs: ServerWebSocket<WsData>;
+  headOnly: boolean;
+  headSettled: boolean;
+  closed: boolean;
+  resolveHead: (head: DaemonFileRangeHead) => void;
+  controller: ReadableStreamDefaultController<Uint8Array> | null;
+  pendingChunks: Uint8Array[];
+  pendingClose: boolean;
+  pendingError: string | null;
+  timer: ReturnType<typeof setTimeout>;
+  onAbort?: () => void;
+  signal?: AbortSignal;
+}
+
+const FILE_STREAM_HEAD_TIMEOUT_MS = 15_000;
+const FILE_STREAM_CHUNK_TIMEOUT_MS = 30_000;
+const pendingFileStreams = new Map<string, PendingDaemonFileStream>();
+
+function cleanupPendingFileStream(entry: PendingDaemonFileStream): void {
+  clearTimeout(entry.timer);
+  pendingFileStreams.delete(entry.requestId);
+  if (entry.signal && entry.onAbort) {
+    try {
+      entry.signal.removeEventListener("abort", entry.onAbort);
+    } catch {}
+  }
+}
+
+function sendCancelFileRead(daemonWs: ServerWebSocket<WsData>, requestId: string): void {
+  try {
+    daemonWs.send(JSON.stringify({ type: "cancel_file_read", requestId }));
+  } catch {}
+}
+
+function failPendingFileStream(entry: PendingDaemonFileStream, status: number, message: string): void {
+  if (entry.closed) return;
+  entry.closed = true;
+  cleanupPendingFileStream(entry);
+  if (!entry.headSettled) {
+    entry.headSettled = true;
+    entry.resolveHead({
+      status,
+      name: "",
+      path: "",
+      relPath: "",
+      kind: "",
+      mediaType: "application/octet-stream",
+      totalBytes: 0,
+      start: 0,
+      end: -1,
+      length: 0,
+      partial: false,
+      modTimeMs: 0,
+      error: message,
+    });
+  }
+  if (entry.controller) {
+    try {
+      entry.controller.error(new Error(message));
+    } catch {}
+    entry.controller = null;
+  } else {
+    entry.pendingError = message;
+  }
+}
+
+function failDaemonFileStreams(hostId: string, reason: string): void {
+  for (const entry of [...pendingFileStreams.values()]) {
+    if (entry.hostId === hostId) {
+      failPendingFileStream(entry, 503, reason);
+    }
+  }
+}
+
+function armFileStreamTimer(entry: PendingDaemonFileStream, ms: number, reason: string): void {
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    if (entry.closed) return;
+    sendCancelFileRead(entry.daemonWs, entry.requestId);
+    failPendingFileStream(entry, 504, reason);
+  }, ms);
+  entry.timer.unref();
+}
+
+function handleDaemonFileStreamFrame(hostId: string, parsed: Record<string, unknown>): void {
+  const reqId = typeof parsed.requestId === "string" ? parsed.requestId : "";
+  if (!reqId) return;
+  const entry = pendingFileStreams.get(reqId);
+  if (!entry || entry.hostId !== hostId || entry.closed) return;
+
+  if (parsed.type === "error") {
+    const rawMsg =
+      typeof parsed.message === "string"
+        ? parsed.message
+        : typeof parsed.error === "string"
+          ? parsed.error
+          : "Host file stream error";
+    const status = /unknown command|unsupported|not implemented/i.test(rawMsg) ? 501 : 502;
+    failPendingFileStream(entry, status, rawMsg);
+    return;
+  }
+
+  if (parsed.type === "session_file_range_head") {
+    const head: DaemonFileRangeHead = {
+      status: typeof parsed.status === "number" && Number.isFinite(parsed.status) ? parsed.status : 200,
+      name: typeof parsed.name === "string" ? parsed.name : "",
+      path: typeof parsed.path === "string" ? parsed.path : "",
+      relPath: typeof parsed.relPath === "string" ? parsed.relPath : "",
+      kind: typeof parsed.kind === "string" ? parsed.kind : "",
+      mediaType: typeof parsed.mediaType === "string" && parsed.mediaType ? parsed.mediaType : "application/octet-stream",
+      totalBytes: typeof parsed.totalBytes === "number" && Number.isFinite(parsed.totalBytes) ? parsed.totalBytes : 0,
+      start: typeof parsed.start === "number" && Number.isFinite(parsed.start) ? parsed.start : 0,
+      end: typeof parsed.end === "number" && Number.isFinite(parsed.end) ? parsed.end : -1,
+      length: typeof parsed.length === "number" && Number.isFinite(parsed.length) ? parsed.length : 0,
+      partial: parsed.partial === true,
+      modTimeMs: typeof parsed.modTimeMs === "number" && Number.isFinite(parsed.modTimeMs) ? parsed.modTimeMs : 0,
+      error: typeof parsed.error === "string" ? parsed.error : "",
+    };
+    if (!entry.headSettled) {
+      entry.headSettled = true;
+      entry.resolveHead(head);
+    }
+    if (entry.headOnly || head.error || head.status >= 400) {
+      entry.closed = true;
+      cleanupPendingFileStream(entry);
+      if (entry.controller) {
+        try {
+          entry.controller.close();
+        } catch {}
+        entry.controller = null;
+      } else {
+        entry.pendingClose = true;
+      }
+      return;
+    }
+    armFileStreamTimer(entry, FILE_STREAM_CHUNK_TIMEOUT_MS, "Timed out streaming file from host");
+    return;
+  }
+
+  if (parsed.type === "session_file_range_chunk") {
+    const errMsg = typeof parsed.error === "string" ? parsed.error : "";
+    if (errMsg) {
+      failPendingFileStream(entry, 502, errMsg);
+      return;
+    }
+    if (parsed.cancelled === true) {
+      entry.closed = true;
+      cleanupPendingFileStream(entry);
+      if (entry.controller) {
+        try {
+          entry.controller.close();
+        } catch {}
+        entry.controller = null;
+      } else {
+        entry.pendingClose = true;
+      }
+      return;
+    }
+    if (typeof parsed.data === "string" && parsed.data.length > 0) {
+      const bytes = b64Decode(parsed.data);
+      if (bytes.byteLength > 0) {
+        if (entry.controller) {
+          try {
+            entry.controller.enqueue(bytes);
+          } catch {
+            entry.closed = true;
+            cleanupPendingFileStream(entry);
+            sendCancelFileRead(entry.daemonWs, entry.requestId);
+            return;
+          }
+        } else {
+          entry.pendingChunks.push(bytes);
+        }
+      }
+    }
+    if (parsed.done === true) {
+      entry.closed = true;
+      cleanupPendingFileStream(entry);
+      if (entry.controller) {
+        try {
+          entry.controller.close();
+        } catch {}
+        entry.controller = null;
+      } else {
+        entry.pendingClose = true;
+      }
+      return;
+    }
+    armFileStreamTimer(entry, FILE_STREAM_CHUNK_TIMEOUT_MS, "Timed out streaming file from host");
+  }
+}
+
+/** Check whether a user session row is still active, unrevoked, and policy-valid. */
+export function isSessionUsableForStream(userId: string, jti: string): boolean {
+  return usableSession(userId, jti, Number.MAX_SAFE_INTEGER) !== null;
+}
+
+/**
+ * Opens an on-demand byte-range file stream from the user's connected daemon
+ * over the existing relay WebSocket without broadcasting internal chunks to
+ * browser tabs. Cancelling the returned stream or aborting `signal` immediately
+ * notifies the daemon via `cancel_file_read`.
+ */
+export async function openDaemonFileRangeStream(opts: {
+  hostId: string;
+  userId: string;
+  sessionId?: string;
+  projectId?: string;
+  path: string;
+  hasRange: boolean;
+  start: number;
+  end: number;
+  suffix: number;
+  headOnly: boolean;
+  signal?: AbortSignal;
+}): Promise<{ head: DaemonFileRangeHead; stream: ReadableStream<Uint8Array> | null }> {
+  if (updatingHosts.has(opts.hostId)) {
+    return {
+      head: {
+        status: 503,
+        name: "",
+        path: opts.path,
+        relPath: "",
+        kind: "",
+        mediaType: "application/octet-stream",
+        totalBytes: 0,
+        start: 0,
+        end: -1,
+        length: 0,
+        partial: false,
+        modTimeMs: 0,
+        error: "Remote host is updating",
+      },
+      stream: null,
+    };
+  }
+  const daemonWs = daemons.get(opts.hostId);
+  if (!daemonWs || daemonWs.data.type !== "daemon" || daemonWs.data.userId !== opts.userId || !daemonLive(daemonWs)) {
+    return {
+      head: {
+        status: 503,
+        name: "",
+        path: opts.path,
+        relPath: "",
+        kind: "",
+        mediaType: "application/octet-stream",
+        totalBytes: 0,
+        start: 0,
+        end: -1,
+        length: 0,
+        partial: false,
+        modTimeMs: 0,
+        error: "Remote host is offline",
+      },
+      stream: null,
+    };
+  }
+
+  const requestId = `fstream_${crypto.randomUUID()}`;
+  let resolveHead!: (head: DaemonFileRangeHead) => void;
+  const headPromise = new Promise<DaemonFileRangeHead>((resolve) => {
+    resolveHead = resolve;
+  });
+
+  const entry: PendingDaemonFileStream = {
+    requestId,
+    hostId: opts.hostId,
+    daemonWs,
+    headOnly: opts.headOnly,
+    headSettled: false,
+    closed: false,
+    resolveHead,
+    controller: null,
+    pendingChunks: [],
+    pendingClose: false,
+    pendingError: null,
+    timer: setTimeout(() => {}, 0),
+    signal: opts.signal,
+  };
+
+  const stream = opts.headOnly
+    ? null
+    : new ReadableStream<Uint8Array>({
+        start(controller) {
+          entry.controller = controller;
+          if (entry.pendingChunks.length > 0) {
+            for (const c of entry.pendingChunks) {
+              controller.enqueue(c);
+            }
+            entry.pendingChunks = [];
+          }
+          if (entry.pendingError) {
+            controller.error(new Error(entry.pendingError));
+            entry.controller = null;
+          } else if (entry.pendingClose) {
+            controller.close();
+            entry.controller = null;
+          }
+        },
+        cancel() {
+          if (entry.closed) return;
+          entry.closed = true;
+          entry.controller = null;
+          cleanupPendingFileStream(entry);
+          sendCancelFileRead(daemonWs, requestId);
+        },
+      });
+
+  if (opts.signal) {
+    entry.onAbort = () => {
+      if (entry.closed) return;
+      sendCancelFileRead(daemonWs, requestId);
+      failPendingFileStream(entry, 499, "Client aborted stream");
+    };
+    if (opts.signal.aborted) {
+      entry.onAbort();
+      return { head: await headPromise, stream: null };
+    }
+    opts.signal.addEventListener("abort", entry.onAbort, { once: true });
+  }
+
+  pendingFileStreams.set(requestId, entry);
+  armFileStreamTimer(entry, FILE_STREAM_HEAD_TIMEOUT_MS, "Timed out waiting for host file metadata");
+
+  try {
+    daemonWs.send(
+      JSON.stringify({
+        type: "get_session_file_range",
+        requestId,
+        ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        ...(opts.projectId ? { projectId: opts.projectId } : {}),
+        path: opts.path,
+        hasRange: opts.hasRange,
+        start: opts.start,
+        end: opts.end,
+        suffix: opts.suffix,
+        headOnly: opts.headOnly,
+      }),
+    );
+  } catch {
+    failPendingFileStream(entry, 503, "Remote host is offline");
+  }
+
+  const head = await headPromise;
+  if (head.error || head.status >= 400 || opts.headOnly) {
+    return { head, stream: null };
+  }
+  return { head, stream };
+}
 
 /**
  * Revocation is normally pushed into the relay by the mutating route
@@ -203,6 +572,7 @@ function unregisterDaemon(ws: ServerWebSocket<WsData>): boolean {
   if (daemons.get(hostId) !== ws) return false;
   daemons.delete(hostId);
   updatingHosts.delete(hostId);
+  failDaemonFileStreams(hostId, "Remote host went offline");
   try {
     db.prepare("UPDATE remote_hosts SET status = 'offline', last_seen_at = ? WHERE id = ?").run(Date.now(), hostId);
   } catch (error) {
@@ -511,6 +881,19 @@ export const remoteRelayWsHandlers = {
     }
 
     if (ws.data.type === "daemon") {
+      // Intercept internal HTTP Range file-stream frames so they feed the
+      // pending HTTP response directly instead of broadcasting to browser tabs.
+      if (
+        isRelayRecord(parsed) &&
+        (parsed.type === "session_file_range_head" ||
+          parsed.type === "session_file_range_chunk" ||
+          (parsed.type === "error" &&
+            typeof parsed.requestId === "string" &&
+            parsed.requestId.startsWith("fstream_")))
+      ) {
+        handleDaemonFileStreamFrame(ws.data.hostId, parsed);
+        return;
+      }
       // Message originating from Daemon -> forward to user's web client(s)
       const { userId } = ws.data;
       broadcastToUserCompressed(userId, rawStr, shouldCompressRelayEvent(parsed));

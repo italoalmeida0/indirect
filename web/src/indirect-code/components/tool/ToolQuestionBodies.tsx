@@ -8,13 +8,14 @@ import type { ToolPartProps } from "./toolUnitModel";
  * question with its options, the chosen answers highlighted. The live
  * asking happens in QuestionModal; this is the collapsible record. */
 export function ToolQuestionBodies(props: ToolPartProps) {
-  const items = createMemo(() =>
-    parseQuestionQA(
+  const items = createMemo(() => {
+    if (props.m.name() !== "question") return [];
+    return parseQuestionQA(
       props.m.args(),
       props.u.result?.isError ? "" : props.m.output() || "",
       props.u.result?.isError ? undefined : props.u.result?.toolDetails,
-    ),
-  );
+    );
+  });
   const answered = () => Boolean(props.u.result && !props.u.result.isError);
 
   return (

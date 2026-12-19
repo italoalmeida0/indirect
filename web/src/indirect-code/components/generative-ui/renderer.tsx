@@ -368,15 +368,21 @@ export function GenerativeUiWidget(props: {
   });
   createEffect(
     on(
-      // sourceVer bumps on cache invalidation: the effect must re-run so a
-      // dropped cache entry or late widget_data answer is actually picked up.
-      () => [data().id, streaming(), sourceVer()] as const,
-      ([id, stillStreaming]) => {
-        if (!id || stillStreaming || !props.ctx || frozen()) return;
+      // sourceVer bumps on cache invalidation and frozen() flips to false when
+      // the user clicks Load on an initially-frozen duplicate widget: re-run so
+      // the source is actually fetched before finalize() checks !!source().
+      () => [data().id, streaming(), sourceVer(), frozen()] as const,
+      ([id, stillStreaming, , isFrozen]) => {
+        if (!id || stillStreaming || !props.ctx || isFrozen) return;
+        let cancelled = false;
+        onCleanup(() => {
+          cancelled = true;
+        });
         // fetchWidgetSource serves the in-memory cache when present (a
         // version bump only re-runs this for the widget whose entry was
         // dropped — the others resolve from cache, no WS round-trip).
         void fetchWidgetSource(props.ctx!.send, props.ctx!.hostId, props.ctx!.sessionId, id).then((rec) => {
+          if (cancelled) return;
           if (rec?.source) {
             setMissing(false);
             setSource(rec.source);

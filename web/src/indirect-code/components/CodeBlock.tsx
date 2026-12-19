@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, Index, Show, onCleanup } from "solid-js";
 import { useDisclosureActive } from "./Disclosure";
 import { escapeHtml, highlightCode, splitHighlightedLines } from "../utils/lang";
 import { followTail, recordToolScroll, restoreToolScroll } from "../utils/scrollMemory";
@@ -63,32 +63,33 @@ export function CodeBlock(props: {
   const [rows, setRows] = createSignal<CodeRow[] | null>(null);
   const [rawHtml, setRawHtml] = createSignal<string | null>(null);
 
-  const clean = () => {
+  const clean = createMemo(() => {
     const raw = props.text || "";
     if (props.showLineNumbers) return raw;
     // eslint-disable-next-line no-control-regex -- strip terminal ANSI color sequences
     return stripLinePrefixNotice(raw).replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
-  };
+  });
   // Strip a trailing `\r` per line (CRLF file read on a Windows host):
   // it would otherwise leak into highlight/copy and break gutter parsing.
-  const rawLines = () => {
+  const rawLines = createMemo(() => {
     const lines = clean().split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
     // Avoid a stray empty numbered line after a standard POSIX trailing newline.
     if (props.showLineNumbers && lines.length > 1 && lines[lines.length - 1] === "") {
       lines.pop();
     }
     return lines;
-  };
-  const hasGutter = () =>
+  });
+  const hasGutter = createMemo(() =>
     Boolean(props.showLineNumbers) ||
-    Boolean(props.numbered && !props.bare && rawLines().some((l) => /^\d+:/.test(l)));
+    Boolean(props.numbered && !props.bare && rawLines().some((l) => /^\d+:/.test(l))),
+  );
 
-  const gutterWidthClass = () => {
+  const gutterWidthClass = createMemo(() => {
     const count = rawLines().length;
     if (count >= 10000) return "min-w-[3.75rem]";
     if (count >= 1000) return "min-w-[3.25rem]";
     return "min-w-[2.5rem]";
-  };
+  });
 
   const isLineHighlighted = (lineNumber: number): boolean => {
     const hl = props.highlightLines;
@@ -247,20 +248,29 @@ export function CodeBlock(props: {
           <Show
             when={rows() !== null}
             fallback={
-              <For each={rawLines()}>
+              <Index each={rawLines()}>
                 {(line, idx) => {
-                  const m = props.showLineNumbers ? null : line.match(/^(\d+):(.*)$/);
-                  const num = props.showLineNumbers ? String(idx() + 1) : m ? m[1]! : "";
-                  const lineIndex = props.showLineNumbers
-                    ? idx() + 1
-                    : m
-                      ? Number.parseInt(m[1]!, 10)
-                      : idx() + 1;
-                  const content = m ? m[2]! : line;
-                  const highlighted = () => isLineHighlighted(lineIndex);
+                  const parsed = createMemo(() => {
+                    const text = line();
+                    if (props.showLineNumbers) {
+                      return { num: String(idx + 1), lineIndex: idx + 1, content: text };
+                    }
+                    const m = text.match(/^(\d+):(.*)$/);
+                    if (m) {
+                      const n = Number.parseInt(m[1]!, 10);
+                      return {
+                        num: m[1]!,
+                        lineIndex: Number.isFinite(n) ? n : idx + 1,
+                        content: m[2]!,
+                      };
+                    }
+                    return { num: "", lineIndex: idx + 1, content: text };
+                  });
+                  const highlighted = createMemo(() => isLineHighlighted(parsed().lineIndex));
+                  const contentHtml = createMemo(() => escapeHtml(parsed().content || " "));
                   return (
                     <div
-                      data-line-number={num || undefined}
+                      data-line-number={parsed().num || undefined}
                       data-line-highlighted={highlighted() ? "true" : undefined}
                       class={rowClass(highlighted())}
                     >
@@ -269,22 +279,24 @@ export function CodeBlock(props: {
                           highlighted() ? "text-accent font-medium" : ""
                         }`}
                       >
-                        {num}
+                        {parsed().num}
                       </span>
                       {/* eslint-disable-next-line solid/no-innerhtml */}
-                      <code class="tok flex-1" innerHTML={escapeHtml(content || " ")} />
+                      <code class="tok flex-1" innerHTML={contentHtml()} />
                     </div>
                   );
                 }}
-              </For>
+              </Index>
             }
           >
-            <For each={rows()}>
+            <Index each={rows() ?? []}>
               {(r) => {
-                const highlighted = () => isLineHighlighted(r.lineIndex);
+                const lineNum = createMemo(() => r().lineNum);
+                const highlighted = createMemo(() => isLineHighlighted(r().lineIndex));
+                const html = createMemo(() => r().html || " ");
                 return (
                   <div
-                    data-line-number={r.lineNum || undefined}
+                    data-line-number={lineNum() || undefined}
                     data-line-highlighted={highlighted() ? "true" : undefined}
                     class={rowClass(highlighted())}
                   >
@@ -293,14 +305,14 @@ export function CodeBlock(props: {
                         highlighted() ? "text-accent font-medium" : ""
                       }`}
                     >
-                      {r.lineNum}
+                      {lineNum()}
                     </span>
                     {/* eslint-disable-next-line solid/no-innerhtml */}
-                    <code class="tok flex-1" innerHTML={r.html || " "} />
+                    <code class="tok flex-1" innerHTML={html()} />
                   </div>
                 );
               }}
-            </For>
+            </Index>
           </Show>
         </div>
       </Show>

@@ -1,5 +1,5 @@
 import { createMemo, createSignal, onCleanup } from "solid-js";
-import { createDataLayer, isChildSessionKind } from "../store/sessions";
+import { createDataLayer, isChildSessionKind, type RcConfig } from "../store/sessions";
 import type { DaemonCommand } from "../daemon-protocol";
 import { projectsByActivity, compareSessions } from "../paths";
 import type { McpServerSummary, PluginSummary, Project, SessionSummary } from "../types";
@@ -283,6 +283,90 @@ export function areMcpServerListsEqual(a: McpServerSummary[], b: McpServerSummar
   return true;
 }
 
+function areJsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return false;
+  }
+  const aIsArr = Array.isArray(a);
+  if (aIsArr !== Array.isArray(b)) return false;
+  if (aIsArr) {
+    const arrA = a as unknown[];
+    const arrB = b as unknown[];
+    if (arrA.length !== arrB.length) return false;
+    for (let i = 0; i < arrA.length; i++) {
+      if (!areJsonValuesEqual(arrA[i], arrB[i])) return false;
+    }
+    return true;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA);
+  const keysB = Object.keys(recB);
+  let countA = 0;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i]!;
+    const va = recA[k];
+    if (va === undefined) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(recB, k) || !areJsonValuesEqual(va, recB[k])) {
+      return false;
+    }
+  }
+  let countB = 0;
+  for (let i = 0; i < keysB.length; i++) {
+    if (recB[keysB[i]!] !== undefined) countB++;
+  }
+  return countA === countB;
+}
+
+export function areConfigDocsEqual(a: RcConfig | null, b: RcConfig | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.id !== b.id ||
+    a.hostId !== b.hostId ||
+    a.revision !== b.revision ||
+    a.name !== b.name ||
+    a.secretsConfigured !== b.secretsConfigured ||
+    a.secretsLocked !== b.secretsLocked ||
+    a.secretsCount !== b.secretsCount ||
+    a.secretsRev !== b.secretsRev
+  ) {
+    return false;
+  }
+  return areJsonValuesEqual(a, b);
+}
+
+function reuseEqualItems<T>(
+  prev: readonly T[],
+  next: T[],
+  keyOf: (item: T) => string,
+  equals: (a: T, b: T) => boolean,
+): T[] {
+  if (prev.length === 0) return next;
+  if (next.length === 0) return [];
+  const byKey = new Map<string, T>();
+  for (let i = 0; i < prev.length; i++) {
+    const item = prev[i]!;
+    byKey.set(keyOf(item), item);
+  }
+  let sameOrderAndRefs = prev.length === next.length;
+  const out = new Array<T>(next.length);
+  for (let i = 0; i < next.length; i++) {
+    const item = next[i]!;
+    const old = byKey.get(keyOf(item));
+    if (old && equals(old, item)) {
+      out[i] = old;
+      if (sameOrderAndRefs && prev[i] !== old) sameOrderAndRefs = false;
+    } else {
+      out[i] = item;
+      sameOrderAndRefs = false;
+    }
+  }
+  return sameOrderAndRefs ? (prev as T[]) : out;
+}
+
 export interface SessionTitleOverride {
   title: string;
   baseTitle: string;
@@ -412,44 +496,50 @@ export function createMirror(opts: {
 
   // Compare complete summaries structurally (avoids multi-MB JSON.stringify):
   // timestamps alone do not change for every mutation (project rename, session
-  // options, pin/status updates).
-  const sessions = createMemo<SessionSummary[]>(() => {
+  // options, pin/status updates). Also structurally share unchanged per-item
+  // references because SignalDB `.fetch()` deep-clones every doc on any write.
+  const sessions = createMemo<SessionSummary[]>((prev) => {
     const st = store();
-    if (!st) return [];
+    if (!st) return prev.length === 0 ? prev : [];
     const hid = opts.getHostId();
     const rows = st.sessions
       .find({ hostId: hid })
       .fetch()
       .filter(isMainSession)
       .sort(compareSessions);
-    return applyTitleOverrides(hid, rows);
+    const next = applyTitleOverrides(hid, rows);
+    return reuseEqualItems(prev, next, (s) => s.id, areSessionsEqual);
   }, [], { equals: areSessionListsEqual });
-  const projects = createMemo<Project[]>(() => {
+  const projects = createMemo<Project[]>((prev) => {
     const st = store();
-    return st ? projectsByActivity(st.projects.find({ hostId: opts.getHostId() }).fetch(), sessions()) : [];
+    if (!st) return prev.length === 0 ? prev : [];
+    const next = projectsByActivity(st.projects.find({ hostId: opts.getHostId() }).fetch(), sessions());
+    return reuseEqualItems(prev, next, (p) => p.id, areProjectsEqual);
   }, [], { equals: areProjectListsEqual });
-  const configDoc = createMemo(() => {
+  const configDoc = createMemo<RcConfig | null>(() => {
     const st = store();
     if (!st) return null;
     return st.config.find({ hostId: opts.getHostId() }).fetch()[0] ?? null;
-  });
-  const plugins = createMemo<PluginSummary[]>(() => {
+  }, null, { equals: areConfigDocsEqual });
+  const plugins = createMemo<PluginSummary[]>((prev) => {
     const st = store();
-    if (!st) return [];
-    return st.plugins
+    if (!st) return prev.length === 0 ? prev : [];
+    const next = st.plugins
       .find({ hostId: opts.getHostId() })
       .fetch()
       .slice()
       .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.dir.localeCompare(b.dir));
+    return reuseEqualItems(prev, next, (p) => p.id || p.dir, arePluginsEqual);
   }, [], { equals: arePluginListsEqual });
-  const mcps = createMemo<McpServerSummary[]>(() => {
+  const mcps = createMemo<McpServerSummary[]>((prev) => {
     const st = store();
-    if (!st) return [];
-    return st.mcps
+    if (!st) return prev.length === 0 ? prev : [];
+    const next = st.mcps
       .find({ hostId: opts.getHostId() })
       .fetch()
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return reuseEqualItems(prev, next, (m) => m.id, areMcpServersEqual);
   }, [], { equals: areMcpServerListsEqual });
 
   function sessionsForHost(hostId: string): SessionSummary[] {

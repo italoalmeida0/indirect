@@ -1,4 +1,4 @@
-import { createContext, createEffect, createSignal, onCleanup, Show, useContext, type JSX } from "solid-js";
+import { createContext, createEffect, createMemo, createSignal, onCleanup, Show, useContext, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Placement } from "@floating-ui/dom";
 
@@ -46,7 +46,8 @@ export function Menu(props: MenuProps) {
   const [panel, setPanel] = createSignal<HTMLDivElement>();
   const [indicator, setIndicator] = createSignal<HTMLSpanElement>();
   const [target, setTarget] = createSignal<HTMLElement | null>(null);
-  const presence = createPresence(() => props.open, { exit: (el) => cssExit(el, 130) });
+  const isOpen = createMemo(() => Boolean(props.open));
+  const presence = createPresence(isOpen, { exit: (el) => cssExit(el, 130) });
   createGlide({ container: panel, indicator, target });
 
   const items = () => Array.from(panel()?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
@@ -56,12 +57,12 @@ export function Menu(props: MenuProps) {
   };
 
   createEffect(() => {
-    if (!props.open) setTarget(null);
+    if (!isOpen()) setTarget(null);
   });
 
   createEffect(() => {
     const el = panel();
-    if (!props.open || !el) return;
+    if (!isOpen() || !el) return;
     const remove = pushLayer({
       kind: "menu",
       contains: (node) => el.contains(node) || !!props.anchor()?.contains(node),
@@ -97,7 +98,7 @@ export function Menu(props: MenuProps) {
               onCleanup(() => setPanel(undefined));
               // Keyboard users land on the first item.
               requestAnimationFrame(() => {
-                if (props.open && document.activeElement === props.anchor()) {
+                if (isOpen() && document.activeElement === props.anchor()) {
                   const first = items().find((item) => item.getAttribute("aria-disabled") !== "true");
                   if (first && props.anchor()?.matches(":focus-visible")) { first.focus({ preventScroll: true }); setTarget(first); }
                 }
@@ -110,7 +111,7 @@ export function Menu(props: MenuProps) {
             data-layer-managed=""
             data-state={presence.state()}
             tabIndex={-1}
-            class={`ui-popover ui-menu ${props.open ? "" : "pointer-events-none"} ${props.class ?? ""}`}
+            class={`ui-popover ui-menu ${isOpen() ? "" : "pointer-events-none"} ${props.class ?? ""}`}
             onKeyDown={onKeyDown}
             onPointerLeave={() => setTarget(null)}
           >

@@ -314,12 +314,13 @@ export function SwarmPane() {
 
   const snap = () => swarm.activeSwarm();
 
-  const isVisible = () =>
+  const isVisible = createMemo(() =>
     swarm.paneOpen() &&
     Boolean(snap()) &&
     !ui.historyView?.() &&
     !ui.pluginsView?.() &&
-    !(session?.draftMode?.() ?? false);
+    !(session?.draftMode?.() ?? false),
+  );
 
   // Auto-collapse left sidebar on compact desktop (< 1280px) when opening docked SwarmPane
   // so Chat + Composer always preserve >= 420px width.

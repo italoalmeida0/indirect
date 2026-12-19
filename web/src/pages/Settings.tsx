@@ -1,4 +1,4 @@
-import { createSignal, onMount, Show, For, createResource } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import { api, currentSession, setSession, type PublicUser } from "../api";
 import { PageTitle, navigate } from "../chrome";
@@ -61,8 +61,9 @@ export default function SettingsPage() {
   const [totpDisablePassword, setTotpDisablePassword] = createSignal("");
 
   // google link / unlink step-up
-  let googleDiv: HTMLDivElement | undefined;
+  const [googleEl, setGoogleEl] = createSignal<HTMLDivElement | undefined>();
   const [googleClientId, setGoogleClientId] = createSignal<string | null>(null);
+  const googleLinked = createMemo(() => Boolean(me().googleLinked));
   const [pendingGoogleIdToken, setPendingGoogleIdToken] = createSignal<string | null>(null);
   const [googleLinkPassword, setGoogleLinkPassword] = createSignal("");
   const [googleLinkCode, setGoogleLinkCode] = createSignal("");
@@ -105,22 +106,33 @@ export default function SettingsPage() {
   };
 
   onMount(async () => {
-    if (me().googleLinked) return;
     try {
       const cfg = await api<{ googleClientId: string | null }>("GET", "/api/auth/config");
       setGoogleClientId(cfg.googleClientId);
-      if (cfg.googleClientId && googleDiv) {
-        renderGoogleButton(googleDiv, cfg.googleClientId, async (idToken) => {
-          if (me().hasPassword || me().totpEnabled) {
-            setGoogleLinkPassword("");
-            setGoogleLinkCode("");
-            setPendingGoogleIdToken(idToken);
-            return;
-          }
-          await submitGoogleLink(idToken);
-        });
-      }
     } catch {}
+  });
+
+  createEffect(() => {
+    const el = googleEl();
+    const clientId = googleClientId();
+    const linked = googleLinked();
+    if (!el || !clientId || linked) return;
+    const controller = new AbortController();
+    void renderGoogleButton(
+      el,
+      clientId,
+      async (idToken) => {
+        if (me().hasPassword || me().totpEnabled) {
+          setGoogleLinkPassword("");
+          setGoogleLinkCode("");
+          setPendingGoogleIdToken(idToken);
+          return;
+        }
+        await submitGoogleLink(idToken);
+      },
+      { signal: controller.signal },
+    ).catch(() => {});
+    onCleanup(() => controller.abort());
   });
 
   const reloadMe = async () => {
@@ -432,7 +444,13 @@ export default function SettingsPage() {
                   fallback={
                     <Show when={googleClientId()} fallback={<p class="text-xs text-fg-muted">Google sign-in is not configured on this gateway.</p>}>
                       <p class="text-xs text-fg-secondary">Link any Google account to sign in with it — the email does not need to match:</p>
-                      <div ref={googleDiv} class="inline-flex overflow-hidden rounded-full" />
+                      <div
+                        ref={(el) => {
+                          setGoogleEl(el);
+                          onCleanup(() => setGoogleEl((cur) => (cur === el ? undefined : cur)));
+                        }}
+                        class="inline-flex overflow-hidden rounded-full"
+                      />
                     </Show>
                   }
                 >

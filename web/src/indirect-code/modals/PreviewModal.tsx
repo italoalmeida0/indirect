@@ -120,9 +120,27 @@ export function PreviewModal() {
 
   // Own and strictly revoke any Object URL minted from a file's Blob (images, video, audio, SVG).
   const [blobObjectUrl, setBlobObjectUrl] = createSignal<string | undefined>(undefined);
+  const [mediaPlayError, setMediaPlayError] = createSignal("");
+  let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  const clearCopyResetTimer = () => {
+    if (copyResetTimer !== undefined) {
+      clearTimeout(copyResetTimer);
+      copyResetTimer = undefined;
+    }
+  };
+  onCleanup(() => {
+    disposed = true;
+    clearCopyResetTimer();
+  });
+  createEffect(() => {
+    void fileKey();
+    setMediaPlayError("");
+    clearCopyResetTimer();
+  });
   createEffect(() => {
     const f = file();
-    if (!f || f.loading || f.loadError || f.dataUrl) {
+    if (!f || f.loading || f.loadError || f.dataUrl || f.streamUrl) {
       setBlobObjectUrl(undefined);
       return;
     }
@@ -154,6 +172,7 @@ export function PreviewModal() {
   const mediaBlobUrl = createMemo(() => {
     const f = file();
     if (!f || f.loading || f.loadError) return undefined;
+    if (f.streamUrl) return f.streamUrl;
     if (f.dataUrl) return f.dataUrl;
     return blobObjectUrl();
   });
@@ -214,6 +233,7 @@ export function PreviewModal() {
     const f = file();
     if (!f || f.loading || f.loadError) return false;
     return (
+      Boolean(f.downloadUrl) ||
       f.blob != null ||
       f.bytes != null ||
       f.dataB64 != null ||
@@ -221,6 +241,8 @@ export function PreviewModal() {
       Boolean(f.dataUrl)
     );
   });
+
+  const isModalOpen = createMemo(() => Boolean(file()));
 
   const lineCount = createMemo(() => {
     const t = file()?.text;
@@ -269,7 +291,7 @@ export function PreviewModal() {
 
   return (
     <Modal
-      open={!!file()}
+      open={isModalOpen()}
       onClose={closePreview}
       title={file()?.name || "File viewer"}
       width="max-w-5xl"
@@ -403,9 +425,14 @@ export function PreviewModal() {
                       ref={press}
                       onClick={() => {
                         void copyToClipboard(f().text || "").then((ok) => {
+                          if (disposed) return;
                           if (ok) {
+                            clearCopyResetTimer();
                             m.setPreviewCopied(true);
-                            setTimeout(() => m.setPreviewCopied(false), 1500);
+                            copyResetTimer = setTimeout(() => {
+                              copyResetTimer = undefined;
+                              m.setPreviewCopied(false);
+                            }, 1500);
                           } else {
                             toast(
                               "Could not copy automatically. Select the text and copy it manually",
@@ -559,6 +586,8 @@ export function PreviewModal() {
                       {/* PDF Viewer */}
                       <Show when={resolvedKind() === "pdf"}>
                         <PdfViewer
+                          url={f().streamUrl}
+                          totalBytes={f().totalBytes ?? f().size}
                           data={f().bytes}
                           blob={f().blob}
                           name={f().name}
@@ -578,23 +607,40 @@ export function PreviewModal() {
                         </div>
                       </Show>
 
-                      {/* Video Player */}
+                      {/* Video Player (on-demand HTTP Range streaming or local blob fallback) */}
                       <Show when={resolvedKind() === "video"}>
                         <div
                           data-video-viewer
-                          class="flex flex-1 min-h-0 items-center justify-center bg-surface-subtle/50 p-4 sm:p-6"
+                          class="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 bg-surface-subtle/50 p-4 sm:p-6"
                         >
                           <Show
-                            when={mediaBlobUrl()}
+                            when={!mediaPlayError() ? mediaBlobUrl() : undefined}
                             fallback={
-                              <p class="text-xs text-fg-muted">Video stream unavailable.</p>
+                              <div class="flex flex-col items-center gap-2.5 text-center max-w-sm">
+                                <Iconify icon="lucide:film" size={22} class="text-fg-muted" />
+                                <p class="text-xs font-medium text-fg">
+                                  {mediaPlayError() || "Video stream unavailable."}
+                                </p>
+                                <Show when={canDownload()}>
+                                  <Btn variant="outline" size="xs" onClick={m.downloadPreviewFile}>
+                                    <Iconify icon="lucide:download" size={12} />
+                                    <span>Download video</span>
+                                  </Btn>
+                                </Show>
+                              </div>
                             }
                           >
                             {(src) => (
                               <video
                                 controls
                                 playsinline
+                                preload="metadata"
                                 src={src()}
+                                onError={() =>
+                                  setMediaPlayError(
+                                    "This video format could not be played in the browser. Download it to play locally.",
+                                  )
+                                }
                                 class="max-h-full max-w-full rounded-lg outline-none shadow-resting"
                               />
                             )}
@@ -602,7 +648,7 @@ export function PreviewModal() {
                         </div>
                       </Show>
 
-                      {/* Audio Player */}
+                      {/* Audio Player (on-demand HTTP Range streaming or local blob fallback) */}
                       <Show when={resolvedKind() === "audio"}>
                         <div
                           data-audio-viewer
@@ -620,9 +666,26 @@ export function PreviewModal() {
                                   .join(" · ")}
                               </p>
                             </div>
-                            <Show when={mediaBlobUrl()}>
+                            <Show
+                              when={!mediaPlayError() ? mediaBlobUrl() : undefined}
+                              fallback={
+                                <Show when={mediaPlayError()}>
+                                  <p class="text-xs text-danger">{mediaPlayError()}</p>
+                                </Show>
+                              }
+                            >
                               {(src) => (
-                                <audio controls src={src()} class="w-full" />
+                                <audio
+                                  controls
+                                  preload="metadata"
+                                  src={src()}
+                                  onError={() =>
+                                    setMediaPlayError(
+                                      "This audio format could not be played in the browser.",
+                                    )
+                                  }
+                                  class="w-full"
+                                />
                               )}
                             </Show>
                           </div>

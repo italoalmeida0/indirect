@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show, useContext } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, useContext, type JSX } from "solid-js";
 import { handleBackToGatewayClick } from "../../route-nav";
 import { Icon as Iconify } from "../../components/icon";
 import { SegmentedControl } from "../../ds/components/segmented";
@@ -28,6 +28,42 @@ function rollupUnreadTone(list: SessionSummary[], isUnread: (s: SessionSummary) 
     if (item.attentionKind === "error") hasError = true;
   }
   return hasError ? "danger" : "accent";
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function KeyedSessionList(props: {
+  sessions: () => SessionSummary[];
+  fallback?: JSX.Element;
+  renderRow: (session: () => SessionSummary | undefined) => JSX.Element;
+}) {
+  const byId = createMemo(() => {
+    const map = new Map<string, SessionSummary>();
+    for (const item of props.sessions()) {
+      map.set(item.id, item);
+    }
+    return map;
+  });
+  const ids = createMemo(
+    () => props.sessions().map((item) => item.id),
+    [],
+    { equals: sameStringList },
+  );
+  return (
+    <For each={ids()} fallback={props.fallback}>
+      {(id) => {
+        const item = createMemo(() => byId().get(id));
+        return props.renderRow(item);
+      }}
+    </For>
+  );
 }
 
 interface SessionMenuState {
@@ -91,10 +127,25 @@ export function WorkspaceSidebar() {
     setProjectMenu(null);
     setSessionMenu({ sessionId: sess.id, anchor, fallback: sess });
   };
+  const sessionById = createMemo(() => {
+    const map = new Map<string, SessionSummary>();
+    for (const item of s.sessions?.() ?? []) map.set(item.id, item);
+    return map;
+  });
+  const projectById = createMemo(() => {
+    const map = new Map<string, Project>();
+    for (const item of s.projects?.() ?? []) map.set(item.id, item);
+    return map;
+  });
+  const projectIds = createMemo(
+    () => (s.projects?.() ?? []).map((item) => item.id),
+    [],
+    { equals: sameStringList },
+  );
   const resolveMenuSession = (menu: SessionMenuState): SessionSummary =>
-    s.sessions?.().find((item) => item.id === menu.sessionId) ?? menu.fallback;
+    sessionById().get(menu.sessionId) ?? menu.fallback;
   const resolveMenuProject = (menu: ProjectMenuState): Project =>
-    s.projects?.().find((item) => item.id === menu.projectId) ?? menu.fallback;
+    projectById().get(menu.projectId) ?? menu.fallback;
 
   createEffect(() => {
     if (!ui.sidebarOpen()) {
@@ -107,7 +158,7 @@ export function WorkspaceSidebar() {
     }
   });
 
-  const rowCtx = (): SessionRowCtx => ({
+  const rowCtxObj: SessionRowCtx = {
     isMobile: ui.isMobile,
     isOverlay: overlaySidebar,
     activeSessionId: () => s.rootSessionId?.() || s.activeSessionId(),
@@ -180,8 +231,8 @@ export function WorkspaceSidebar() {
     registerLongPressCancel: (cancel) => {
       activeLongPressCancel = cancel;
     },
-  });
-  const renderRow = (sess: SessionSummary) => SessionRow(rowCtx(), sess);
+  };
+  const renderRow = (sess: SessionSummary | (() => SessionSummary | undefined)) => SessionRow(rowCtxObj, sess);
   const renderListToggle = (key: string, count: number) => (
     <Show when={count > 10}>
       <button
@@ -485,12 +536,11 @@ export function WorkspaceSidebar() {
       </div>
       <Show when={(s.sidebarView?.() ?? "projects") === "talk"}>
         <div class="space-y-0.5">
-          <For
-            each={s.visibleSessions("talk", s.talkSessions?.() ?? [])}
+          <KeyedSessionList
+            sessions={() => s.visibleSessions("talk", s.talkSessions?.() ?? [])}
             fallback={<div class="px-2.5 py-2 text-xs text-fg-muted">No talk conversations yet.</div>}
-          >
-            {(sess) => renderRow(sess)}
-          </For>
+            renderRow={renderRow}
+          />
           {renderListToggle("talk", (s.talkSessions?.() ?? []).length)}
         </div>
       </Show>
@@ -510,9 +560,29 @@ export function WorkspaceSidebar() {
         }
       >
        <div class="space-y-1">
-            <For each={s.projects()}>
-              {(p) => {
-                const list = () => s.projectSessions(p.id);
+            <For each={projectIds()}>
+              {(projectId) => {
+                let lastProj: Project | undefined = projectById().get(projectId);
+                const currentProj = createMemo(() => {
+                  const next = projectById().get(projectId);
+                  if (next) lastProj = next;
+                  return next ?? lastProj!;
+                });
+                const p = new Proxy({} as Project, {
+                  get(_target, prop) {
+                    return Reflect.get(currentProj(), prop);
+                  },
+                  has(_target, prop) {
+                    return prop in currentProj();
+                  },
+                  ownKeys() {
+                    return Reflect.ownKeys(currentProj());
+                  },
+                  getOwnPropertyDescriptor(_target, prop) {
+                    return Object.getOwnPropertyDescriptor(currentProj(), prop);
+                  },
+                });
+                const list = () => s.projectSessions(projectId);
                 const activeProj = () => {
                   if (s.draftMode?.()) {
                     const draftProjId = s.currentProject?.()?.id || s.activeProjectId() || s.activeProject()?.id || "";
@@ -609,7 +679,7 @@ export function WorkspaceSidebar() {
                                 setProjectMenu((prev) =>
                                   prev?.projectId === p.id
                                     ? null
-                                    : { projectId: p.id, anchor: e.currentTarget, fallback: p },
+                                    : { projectId: p.id, anchor: e.currentTarget, fallback: currentProj() },
                                 );
                               }}
                               class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-subtle"
@@ -656,16 +726,15 @@ export function WorkspaceSidebar() {
                     </div>
                     <Show when={s.isProjectExpanded(p)}>
                       <div class="ml-[17.5px] mt-0.5 space-y-0.5 border-l border-border pl-2">
-                        <For
-                          each={s.visibleSessions(p.id, list())}
+                        <KeyedSessionList
+                          sessions={() => s.visibleSessions(projectId, list())}
                           fallback={
                             <div class="px-2 py-1 text-2xs text-fg-muted select-none">
                               No conversations yet
                             </div>
                           }
-                        >
-                          {(sess) => renderRow(sess)}
-                        </For>
+                          renderRow={renderRow}
+                        />
                         {renderListToggle(p.id, list().length)}
                       </div>
                     </Show>
@@ -679,9 +748,10 @@ export function WorkspaceSidebar() {
                   Other
                 </div>
                 <div class="space-y-0.5">
-                  <For each={s.visibleSessions("loose", s.looseSessions())}>
-                    {(sess) => renderRow(sess)}
-                  </For>
+                  <KeyedSessionList
+                    sessions={() => s.visibleSessions("loose", s.looseSessions())}
+                    renderRow={renderRow}
+                  />
                   {renderListToggle("loose", s.looseSessions().length)}
                 </div>
               </div>

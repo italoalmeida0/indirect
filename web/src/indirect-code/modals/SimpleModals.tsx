@@ -191,13 +191,30 @@ export function PairModal() {
   const m = useModal();
   const [osTab, setOsTab] = createSignal<"unix" | "windows">(defaultPlatform());
   const [copiedKey, setCopiedKey] = createSignal<"unix" | "windows" | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  const clearCopyTimer = () => {
+    if (copyTimer !== undefined) {
+      clearTimeout(copyTimer);
+      copyTimer = undefined;
+    }
+  };
+  onCleanup(() => {
+    disposed = true;
+    clearCopyTimer();
+  });
 
   const copyCmd = (kind: "unix" | "windows", cmd: string) => {
     setOsTab(kind);
     void copyToClipboard(cmd).then((ok) => {
+      if (disposed) return;
       if (ok) {
+        clearCopyTimer();
         setCopiedKey(kind);
-        setTimeout(() => setCopiedKey((prev) => (prev === kind ? null : prev)), 1600);
+        copyTimer = setTimeout(() => {
+          copyTimer = undefined;
+          setCopiedKey((prev) => (prev === kind ? null : prev));
+        }, 1600);
       } else {
         toast("Could not copy automatically. Select the text and copy it manually", "err");
       }

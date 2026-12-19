@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, onCleanup, Show } from "solid-js";
 import { press } from "../../ds/motion/press";
 import { Btn, Kbd, Modal } from "../../ui";
 import { Icon as Iconify } from "../../components/icon";
@@ -228,7 +228,10 @@ export function NewProjectModal() {
           placeholder="path/to/my-project"
           ref={(el) => {
             if (typeof window !== "undefined" && !window.matchMedia?.("(pointer: coarse)").matches) {
-              setTimeout(() => el?.focus(), 40);
+              const timer = setTimeout(() => {
+                if (el?.isConnected) el.focus();
+              }, 40);
+              onCleanup(() => clearTimeout(timer));
             }
           }}
           onInput={(e) => {

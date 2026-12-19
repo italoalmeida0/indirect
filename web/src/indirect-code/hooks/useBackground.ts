@@ -1,4 +1,5 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { isServer } from "solid-js/web";
 import type { DaemonCommand } from "../daemon-protocol";
 
 /**
@@ -40,6 +41,40 @@ export type Background = ReturnType<typeof createBackground>;
 const OUTPUT_CAP = 96 * 1024;
 /** Stream buffer entries cap (oldest entries pruned first). */
 const JOBS_CAP = 50;
+
+const EMPTY_OUTPUT: Record<string, string> = {};
+
+function sameSessionBgTask(a: SessionBgTask, b: SessionBgTask): boolean {
+  if (a === b) return true;
+  return (
+    a.id === b.id &&
+    a.kind === b.kind &&
+    a.label === b.label &&
+    a.command === b.command &&
+    a.status === b.status &&
+    a.startedAt === b.startedAt &&
+    a.endedAt === b.endedAt &&
+    a.exitCode === b.exitCode &&
+    a.content === b.content &&
+    a.totalLines === b.totalLines &&
+    a.totalBytes === b.totalBytes &&
+    a.seq === b.seq &&
+    a.droppedLines === b.droppedLines &&
+    a.contentFrom === b.contentFrom
+  );
+}
+
+function sameStringRecord(a: Record<string, string>, b: Record<string, string>): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i]!;
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
 
 interface JobLive {
   /** Concatenated live text (fallback for chunks without seq). */
@@ -124,7 +159,26 @@ export function createBackground(opts: {
         seq: typeof t.seq === "number" ? t.seq : undefined,
       });
     }
-    setBySession((prev) => ({ ...prev, [owner]: parsed }));
+    setBySession((prev) => {
+      const existing = prev[owner];
+      if (!existing || existing.length === 0) {
+        if (existing && parsed.length === 0) return prev;
+        return { ...prev, [owner]: parsed };
+      }
+      const byId = new Map(existing.map((item) => [item.id, item]));
+      let allSame = existing.length === parsed.length;
+      const merged = parsed.map((item, idx) => {
+        const old = byId.get(item.id);
+        if (old && sameSessionBgTask(old, item)) {
+          if (existing[idx] !== old) allSame = false;
+          return old;
+        }
+        allSame = false;
+        return item;
+      });
+      if (allSame) return prev;
+      return { ...prev, [owner]: merged };
+    });
     pruneLive(owner, parsed);
     if (parsed.some((t) => t.status === "running")) ensureClock();
     else maybeStopClock();
@@ -298,14 +352,36 @@ export function createBackground(opts: {
     return live.text;
   }
 
-  /** Concatenated live text per job of the OPEN session (tool-row stream). */
-  function output(): Record<string, string> {
-    const sid = opts.getSessionId();
-    const sess = liveBySession()[sid] || {};
+  const outputCache = new WeakMap<Record<string, JobLive>, Record<string, string>>();
+  function buildOutputMap(sess: Record<string, JobLive> | undefined): Record<string, string> {
+    if (!sess) return EMPTY_OUTPUT;
+    const cached = outputCache.get(sess);
+    if (cached) return cached;
+    const entries = Object.entries(sess);
+    if (entries.length === 0) {
+      outputCache.set(sess, EMPTY_OUTPUT);
+      return EMPTY_OUTPUT;
+    }
     const out: Record<string, string> = {};
-    for (const [id, live] of Object.entries(sess)) out[id] = live.text;
+    for (let i = 0; i < entries.length; i++) {
+      const [id, live] = entries[i]!;
+      out[id] = live.text;
+    }
+    outputCache.set(sess, out);
     return out;
   }
+
+  /** Concatenated live text per job of the OPEN session (tool-row stream). */
+  const activeLive = isServer
+    ? () => liveBySession()[opts.getSessionId()]
+    : createMemo(() => liveBySession()[opts.getSessionId()]);
+  const output: () => Record<string, string> = isServer
+    ? () => buildOutputMap(activeLive())
+    : createMemo<Record<string, string>>(
+        () => buildOutputMap(activeLive()),
+        EMPTY_OUTPUT,
+        { equals: sameStringRecord },
+      );
 
   function evictInactiveSessions(activeSid = opts.getSessionId()) {
     setLiveBySession((prev) => {

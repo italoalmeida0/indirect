@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Placement } from "@floating-ui/dom";
 import { anchorFloat } from "../../floating";
@@ -24,10 +24,11 @@ export function FloatMenu(props: {
   children: JSX.Element;
 }) {
   const [panelEl, setPanelEl] = createSignal<HTMLDivElement>();
+  const isOpen = createMemo(() => Boolean(props.open));
 
   createEffect(() => {
     const el = panelEl();
-    if (!props.open || !el) return;
+    if (!isOpen() || !el) return;
     const remove = pushLayer({
       kind: "menu",
       contains: (node) =>
@@ -45,7 +46,7 @@ export function FloatMenu(props: {
   });
 
   return (
-    <Show when={props.open}>
+    <Show when={isOpen()}>
       <Portal>
         <div
           ref={(el) => {

@@ -662,13 +662,35 @@ export function ImageLightbox(props: ImageLightboxProps) {
       : null) ??
     "compact";
 
-  const isOpen = () => props.open && props.items.length > 0;
+  const isOpen = createMemo(() => Boolean(props.open && props.items.length > 0));
   const safeIndex = createMemo(() => {
     const len = props.items.length;
     if (len === 0) return 0;
     return Math.max(0, Math.min(len - 1, Math.floor(props.index)));
   });
   const activeItem = createMemo<LightboxItem | undefined>(() => props.items[safeIndex()]);
+  const filmstripEntries = createMemo(() => {
+    const ids: string[] = [];
+    const byId = new Map<string, LightboxItem>();
+    const seen = new Map<string, number>();
+    for (let i = 0; i < props.items.length; i++) {
+      const item = props.items[i]!;
+      const base = item.id || `__idx:${i}`;
+      const count = seen.get(base) ?? 0;
+      seen.set(base, count + 1);
+      const key = count === 0 ? base : `${base}::${count}`;
+      ids.push(key);
+      byId.set(key, item);
+    }
+    return { ids, byId };
+  });
+  const filmstripIds = createMemo(
+    () => filmstripEntries().ids,
+    [],
+    {
+      equals: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]),
+    },
+  );
 
   const [compareMode, setCompareMode] = createSignal(false);
   const [compareIdx, setCompareIdx] = createSignal(0);
@@ -685,7 +707,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
   let primaryCtrl: ZoomStageControl | null = null;
   let compareCtrl: ZoomStageControl | null = null;
 
-  const canCompare = () => Boolean(props.compareEnabled && props.items.length >= 2);
+  const canCompare = createMemo(() => Boolean(props.compareEnabled && props.items.length >= 2));
   const compareItem = createMemo<LightboxItem | undefined>(() => {
     if (!compareMode() || !canCompare()) return undefined;
     return props.items[compareIdx()];
@@ -1317,11 +1339,20 @@ export function ImageLightbox(props: ImageLightboxProps) {
                 {/* Compact horizontal filmstrip when > 1 item */}
                 <Show when={props.items.length > 1}>
                   <div class="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5 px-1">
-                    <For each={props.items}>
-                      {(item, idx) => {
+                    <For each={filmstripIds()}>
+                      {(itemKey, idx) => {
+                        let lastItem: LightboxItem | undefined = filmstripEntries().byId.get(itemKey);
+                        const currentItem = createMemo(() => {
+                          const next = filmstripEntries().byId.get(itemKey);
+                          if (next) lastItem = next;
+                          return next ?? lastItem!;
+                        });
                         const isSelected = () => idx() === safeIndex();
                         const isCompared = () => compareMode() && idx() === compareIdx();
-                        const thumbUrl = () => item.src() || item.placeholderSrc?.();
+                        const thumbUrl = () => {
+                          const it = currentItem();
+                          return it.src() || it.placeholderSrc?.();
+                        };
                         return (
                           <div
                             data-lightbox-pill-role={
@@ -1347,9 +1378,9 @@ export function ImageLightbox(props: ImageLightboxProps) {
                                 }
                               }}
                               data-rc-tip={
-                                item.seq
-                                  ? `${item.agent || item.title} · #${item.seq}${item.caption ? ` · ${item.caption}` : ""}`
-                                  : item.caption || item.title
+                                currentItem().seq
+                                  ? `${currentItem().agent || currentItem().title} · #${currentItem().seq}${currentItem().caption ? ` · ${currentItem().caption}` : ""}`
+                                  : currentItem().caption || currentItem().title
                               }
                               class="inline-flex items-center gap-1.5 px-2 py-1 cursor-pointer min-w-0"
                             >
@@ -1363,11 +1394,11 @@ export function ImageLightbox(props: ImageLightboxProps) {
                                   />
                                 )}
                               </Show>
-                              <Show when={item.seq && item.seq > 0}>
-                                <span class="font-mono tabular-nums shrink-0">#{item.seq}</span>
+                              <Show when={currentItem().seq && currentItem().seq! > 0}>
+                                <span class="font-mono tabular-nums shrink-0">#{currentItem().seq}</span>
                               </Show>
                               <span class="truncate max-w-44">
-                                {item.caption || item.title}
+                                {currentItem().caption || currentItem().title}
                               </span>
                               <Show when={compareMode() && isSelected()}>
                                 <span

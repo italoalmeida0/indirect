@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, onCleanup, untrack, type Accessor } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type Accessor } from "solid-js";
 
 import type { Controls } from "./animate";
 import { reducedMotion } from "./reduced";
@@ -55,13 +55,17 @@ export interface PresenceOptions {
 }
 
 export function createPresence(open: Accessor<boolean>, opts: PresenceOptions): Presence {
-  const [present, setPresent] = createSignal(open());
+  // Memoize the boolean state so callers passing `() => !!objectSignal()` only
+  // trigger enter/exit transitions on real open/close flips — never when an
+  // object reference updates while staying open (e.g. chunked file progress).
+  const openMemo = createMemo(() => Boolean(open()));
+  const [present, setPresent] = createSignal(openMemo());
   const [closing, setClosing] = createSignal(false);
   let el: HTMLElement | undefined;
   let token = 0;
   let exiting: Controls | undefined;
 
-  createEffect(on(open, (isOpen) => {
+  createEffect(on(openMemo, (isOpen) => {
     const mine = ++token;
     if (isOpen) {
       const wasClosing = closing() || Boolean(exiting);
@@ -70,7 +74,7 @@ export function createPresence(open: Accessor<boolean>, opts: PresenceOptions): 
       exiting = undefined;
       pending?.stop();
       if (!present()) setPresent(true);
-      else if (el) opts.enter?.(el, wasClosing);
+      else if (el && wasClosing) opts.enter?.(el, true);
       return;
     }
     if (!present()) return;
@@ -90,7 +94,11 @@ export function createPresence(open: Accessor<boolean>, opts: PresenceOptions): 
     });
   }, { defer: true }));
 
-  onCleanup(() => { token++; });
+  onCleanup(() => {
+    token++;
+    exiting?.stop();
+    exiting = undefined;
+  });
 
   return {
     present,
@@ -101,7 +109,7 @@ export function createPresence(open: Accessor<boolean>, opts: PresenceOptions): 
       // The ref runs before insertion; enter in a microtask (still before
       // the next paint) once the node is in the document.
       queueMicrotask(() => {
-        if (el === node && open()) opts.enter?.(node, false);
+        if (el === node && openMemo()) opts.enter?.(node, false);
       });
     },
   };

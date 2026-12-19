@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, Show, splitProps, type JSX } from "solid-js";
+import { children, createEffect, createMemo, createSignal, on, Show, splitProps, type JSX } from "solid-js";
 
 import { animate } from "../motion/animate";
 import { createMorphWidth } from "../motion/morph";
@@ -31,11 +31,12 @@ export interface ButtonProps extends Omit<JSX.ButtonHTMLAttributes<HTMLButtonEle
 export function Button(props: ButtonProps) {
   const [local, rest] = splitProps(props, ["variant", "size", "loading", "block", "class", "children", "ref", "labelKey", "type", "disabled"]);
   const [label, setLabel] = createSignal<HTMLSpanElement>();
-  const key = () => {
+  const resolved = children(() => local.children);
+  const key = createMemo(() => {
     if (local.labelKey !== undefined) return local.labelKey;
-    const children = local.children;
-    return typeof children === "string" || typeof children === "number" ? children : undefined;
-  };
+    const content = resolved();
+    return typeof content === "string" || typeof content === "number" ? content : undefined;
+  });
   createMorphWidth(label, key);
   createEffect(on(key, (value, previous) => {
     const el = label();
@@ -57,7 +58,7 @@ export function Button(props: ButtonProps) {
       }}
       class={`ui-button ui-button-${local.variant ?? "primary"} ui-button-${local.size ?? "sm"} ${local.block ? "ui-button-block" : ""} ${local.class ?? ""}`}
     >
-      <span class="ui-button-label" ref={setLabel}>{local.children}</span>
+      <span class="ui-button-label" ref={setLabel}>{resolved()}</span>
       <Show when={local.loading}>
         <span class="ui-button-loader" aria-hidden="true"><span class="ui-spinner" /></span>
       </Show>

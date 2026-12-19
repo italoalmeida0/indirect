@@ -44,6 +44,29 @@ function normShotPath(p: string): string {
 const BOARD_TOKEN_RE =
   /((?:^|[^A-Za-z0-9_.-])@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}(?![A-Za-z0-9_-]|\/)|(?:^|[^A-Za-z0-9_@])#[1-9]\d{0,5}(?![A-Za-z0-9_]))/g;
 
+function extractReferencedSeqs(text: string): number[] {
+  if (!text || !text.includes("#")) return [];
+  const re = /#([1-9]\d{0,5})(?![A-Za-z0-9_])/g;
+  const set = new Set<number>();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const n = Number(m[1]);
+    if (Number.isSafeInteger(n) && n > 0) set.add(n);
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+function highestValidReferencedSeq(seqs: readonly number[], rawHeadSeq: number): number {
+  const maxSeq = Number.isSafeInteger(rawHeadSeq) && rawHeadSeq > 0 ? rawHeadSeq : 0;
+  if (seqs.length === 0 || maxSeq <= 0) return 0;
+  let highest = 0;
+  for (const n of seqs) {
+    if (n <= maxSeq) highest = n;
+    else break;
+  }
+  return highest;
+}
+
 /**
  * Renders board message text with interactive `@mention` pills (restricted to the
  * real Swarm roster / shard prefixes / `@all` / real channels, never `/`-suffixed
@@ -312,15 +335,43 @@ export function SwarmMarkdownBody(props: {
     }
   };
 
+  const hasAt = createMemo(() => props.text.includes("@"));
+  const knownMembers = createMemo(() => {
+    if (!hasAt()) return "";
+    const u = props.mentionUniverse;
+    return u ? Array.from(u.members).sort().join("\0") : "";
+  });
+  const knownGroups = createMemo(() => {
+    if (!hasAt()) return "";
+    const u = props.mentionUniverse;
+    return u ? Array.from(u.groupPrefixes).sort().join("\0") : "";
+  });
+  const knownChannels = createMemo(() => {
+    if (!hasAt()) return "";
+    const u = props.mentionUniverse;
+    return u ? Array.from(u.channels).sort().join("\0") : "";
+  });
+  const referencedSeqs = createMemo(() => extractReferencedSeqs(props.text));
+  const effectiveHeadSeq = createMemo(() =>
+    highestValidReferencedSeq(referencedSeqs(), props.headSeq ?? 0),
+  );
+  const interactiveMentions = createMemo(() => Boolean(props.onClickMention));
+  const interactiveSeqs = createMemo(() => Boolean(props.onClickSeq));
+
   const syncDecorations = () => {
     if (!wrapEl || applying) return;
     applying = true;
     obs?.disconnect();
     try {
-      decorateBoardMarkdownDom(wrapEl, props.mentionUniverse, props.headSeq ?? 0, {
-        interactiveMentions: Boolean(props.onClickMention),
-        interactiveSeqs: Boolean(props.onClickSeq),
-      });
+      decorateBoardMarkdownDom(
+        wrapEl,
+        untrack(() => props.mentionUniverse),
+        untrack(effectiveHeadSeq),
+        {
+          interactiveMentions: untrack(interactiveMentions),
+          interactiveSeqs: untrack(interactiveSeqs),
+        },
+      );
     } finally {
       observeWrap();
       applying = false;
@@ -329,12 +380,20 @@ export function SwarmMarkdownBody(props: {
 
   createEffect(() => {
     void props.text;
-    void props.mentionUniverse;
-    void props.headSeq;
-    void props.onClickMention;
-    void props.onClickSeq;
+    void knownMembers();
+    void knownGroups();
+    void knownChannels();
+    void effectiveHeadSeq();
+    void interactiveMentions();
+    void interactiveSeqs();
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
     syncDecorations();
-    queueMicrotask(syncDecorations);
+    queueMicrotask(() => {
+      if (!cancelled) syncDecorations();
+    });
   });
 
   const handleClick = (e: MouseEvent) => {
@@ -438,7 +497,10 @@ function BoardMessageCard(props: {
   const kind = createMemo(() => classifyBoardMessage(props.msg));
   const toneVar = () => authorToneVar(props.msg.agent);
   const parsed = createMemo(() => parseBoardMessageBody(props.msg.text, kind()));
-  const hasSeqRef = createMemo(() => /#[1-9]/.test(parsed().text));
+  const referencedSeqs = createMemo(() => extractReferencedSeqs(parsed().text));
+  const effectiveHeadSeq = createMemo(() =>
+    highestValidReferencedSeq(referencedSeqs(), props.headSeq()),
+  );
   const [bodyExpanded, setBodyExpanded] = createSignal(false);
   const isLongBody = createMemo(() => {
     const t = parsed().text;
@@ -569,7 +631,7 @@ function BoardMessageCard(props: {
                 <SwarmMarkdownBody
                   text={parsed().text}
                   mentionUniverse={props.mentionUniverse}
-                  headSeq={hasSeqRef() ? props.headSeq() : 0}
+                  headSeq={effectiveHeadSeq()}
                   onClickMention={props.onClickMention}
                   onClickSeq={props.onClickSeq}
                   class="text-xs leading-relaxed"
@@ -682,18 +744,22 @@ export function SwarmBoardTab() {
   const extraChannels = createMemo(() =>
     channels().filter((ch) => ch.name.toLowerCase() !== "main"),
   );
-  const authors = createMemo(() => {
-    const sw = snap();
-    if (!sw) return [];
-    const set = new Set<string>();
-    for (const m of sw.members) set.add(m.name);
-    for (const msg of sw.messages) set.add(msg.agent);
-    return Array.from(set).sort((a, b) => {
-      if (a === "coordinator") return -1;
-      if (b === "coordinator") return 1;
-      return a.localeCompare(b);
-    });
-  });
+  const authors = createMemo(
+    () => {
+      const sw = snap();
+      if (!sw) return [];
+      const set = new Set<string>();
+      for (const m of sw.members) set.add(m.name);
+      for (const msg of sw.messages) set.add(msg.agent);
+      return Array.from(set).sort((a, b) => {
+        if (a === "coordinator") return -1;
+        if (b === "coordinator") return 1;
+        return a.localeCompare(b);
+      });
+    },
+    undefined,
+    { equals: arrayShallowEqual },
+  );
 
   const filteredMessages = createMemo(() => {
     const sw = snap();

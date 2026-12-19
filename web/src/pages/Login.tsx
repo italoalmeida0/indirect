@@ -1,4 +1,4 @@
-import { createSignal, onMount, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 
 import { publicApi, setSession } from "../api";
 import { usal } from "../motion";
@@ -37,7 +37,7 @@ export default function LoginPage() {
   const [googleClientId, setGoogleClientId] = createSignal<string | null>(null);
   const [oidcStart, setOidcStart] = createSignal<string | null>(null);
 
-  let googleDiv: HTMLDivElement | undefined;
+  const [googleEl, setGoogleEl] = createSignal<HTMLDivElement | undefined>();
 
   onMount(async () => {
     const callback = new URLSearchParams(location.search).get("oidc");
@@ -58,28 +58,40 @@ export default function LoginPage() {
       );
       setGoogleClientId(cfg.googleClientId);
       if (cfg.oidcEnabled && cfg.oidcStartUrl?.startsWith("/api/auth/oidc/")) setOidcStart(cfg.oidcStartUrl);
-      if (cfg.googleClientId && googleDiv) {
-        renderGoogleButton(googleDiv, cfg.googleClientId, async (idToken) => {
-          setBusy(true);
-          setError("");
-          try {
-            const j = await publicApi<any>("POST", "/api/auth/google", { idToken });
-            if (j.needs2FA) {
-              setTempToken(j.tempToken);
-              setMode("2fa");
-              return;
-            }
-            enterApp(j);
-          } catch (e) {
-            setError(e instanceof Error ? e.message : "Google sign-in failed");
-          } finally {
-            setBusy(false);
-          }
-        });
-      }
     } catch {
       /* config failure leaves password login usable */
     }
+  });
+
+  createEffect(() => {
+    const el = googleEl();
+    const clientId = googleClientId();
+    const isLogin = mode() === "login";
+    if (!el || !clientId || !isLogin) return;
+    const controller = new AbortController();
+    void renderGoogleButton(
+      el,
+      clientId,
+      async (idToken) => {
+        setBusy(true);
+        setError("");
+        try {
+          const j = await publicApi<any>("POST", "/api/auth/google", { idToken });
+          if (j.needs2FA) {
+            setTempToken(j.tempToken);
+            setMode("2fa");
+            return;
+          }
+          enterApp(j);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "Google sign-in failed");
+        } finally {
+          setBusy(false);
+        }
+      },
+      { signal: controller.signal },
+    ).catch(() => {});
+    onCleanup(() => controller.abort());
   });
 
   const submitLogin = async (e: Event) => {
@@ -240,7 +252,13 @@ export default function LoginPage() {
             <div class="mt-5 pt-5 border-t border-line flex justify-center">
               {/* overflow-hidden + rounded-full clips the GSI iframe's white
                   background that would otherwise peek past the pill corners. */}
-              <div ref={googleDiv} class="inline-flex overflow-hidden rounded-full" />
+              <div
+                ref={(el) => {
+                  setGoogleEl(el);
+                  onCleanup(() => setGoogleEl((cur) => (cur === el ? undefined : cur)));
+                }}
+                class="inline-flex overflow-hidden rounded-full"
+              />
             </div>
           </Show>
         </Card>

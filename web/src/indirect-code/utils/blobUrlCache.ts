@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { batch, createSignal, untrack, type Accessor, type Setter } from "solid-js";
 import type { DaemonCommand } from "../daemon-protocol";
 import type { ChatMessage, ContentBlock } from "../types";
 
@@ -86,14 +86,44 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
   const inFlight = new Map<string, InFlightBlob>();
   const failedShas = new Map<string, string>();
   const sessionImageMeta = new Map<string, Omit<SessionImageEntry, "url">>();
+  const sessionImageEntryCache = new Map<string, SessionImageEntry>();
   const sessionImageInFlight = new Map<string, InFlightSessionImage>();
   const sessionImageErrors = new Map<string, string>();
   const evictedSessions = new Set<string>();
+  const keySignals = new Map<string, [Accessor<number>, Setter<number>]>();
   let currentBytes = 0;
   let reqSeq = 0;
 
   const [version, setVersion] = createSignal(0);
-  const bump = () => setVersion((v) => v + 1);
+  const bumpGlobal = () => setVersion((v) => v + 1);
+
+  function trackKey(key: string) {
+    let sig = keySignals.get(key);
+    if (!sig) {
+      sig = createSignal(0);
+      keySignals.set(key, sig);
+    }
+    sig[0]();
+  }
+
+  function bumpKey(key: string) {
+    const sig = keySignals.get(key);
+    if (sig) sig[1]((v) => v + 1);
+  }
+
+  function evictKeySignal(key: string) {
+    const sig = keySignals.get(key);
+    if (!sig) return;
+    keySignals.delete(key);
+    sig[1]((v) => v + 1);
+  }
+
+  function notifyKey(key: string) {
+    batch(() => {
+      bumpKey(key);
+      bumpGlobal();
+    });
+  }
 
   const sessionImgCacheKey = (sessionId: string, path: string) =>
     `session-img:${sessionId}:${path}`;
@@ -124,22 +154,26 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     entries.set(key, entry);
   }
 
-  function evictToFit(incomingBytes: number) {
+  function evictToFit(incomingBytes: number): string[] {
+    const evicted: string[] = [];
     while (entries.size > 0 && currentBytes + incomingBytes > maxBytes) {
       const oldestKey = entries.keys().next().value;
       if (oldestKey === undefined) break;
       const oldest = entries.get(oldestKey);
       entries.delete(oldestKey);
       sessionImageMeta.delete(oldestKey);
+      sessionImageEntryCache.delete(oldestKey);
+      evicted.push(oldestKey);
       if (oldest) {
         currentBytes = Math.max(0, currentBytes - oldest.bytes);
         safeRevokeEntry(oldest);
       }
     }
+    return evicted;
   }
 
   function get(key: string, sessionId?: string): string | undefined {
-    version();
+    trackKey(key);
     const entry = entries.get(key);
     if (!entry) return undefined;
     if (sessionId) {
@@ -155,12 +189,13 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     return entries.get(key)?.url;
   }
 
-  function putBytes(
+  function putBytesInternal(
     key: string,
     bytes: Uint8Array,
     mediaType = "application/octet-stream",
     sessionId?: string,
-  ): string {
+    notify = true,
+  ): { url: string; evicted: string[] } {
     noteActiveSession(sessionId);
     const existing = entries.get(key);
     if (existing) {
@@ -169,19 +204,68 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
         existing.sessions.add(sessionId);
       }
       touch(key, existing);
-      return existing.url;
+      return { url: existing.url, evicted: [] };
     }
     const byteLength = bytes.byteLength;
-    evictToFit(byteLength);
+    const evicted = evictToFit(byteLength);
     const blob = new Blob([bytes as BlobPart], {
       type: mediaType || "application/octet-stream",
     });
     const url = createUrl(blob);
     const sessions = sessionId ? new Set([sessionId]) : undefined;
     entries.set(key, { url, bytes: byteLength, mediaType, isObjectUrl: true, sessions });
+    sessionImageEntryCache.delete(key);
     currentBytes += byteLength;
-    bump();
-    return url;
+    if (notify) {
+      batch(() => {
+        for (const k of evicted) evictKeySignal(k);
+        bumpKey(key);
+        bumpGlobal();
+      });
+    }
+    return { url, evicted };
+  }
+
+  function putBytes(
+    key: string,
+    bytes: Uint8Array,
+    mediaType = "application/octet-stream",
+    sessionId?: string,
+  ): string {
+    return putBytesInternal(key, bytes, mediaType, sessionId, true).url;
+  }
+
+  function putDataUrlInternal(
+    key: string,
+    dataUrl: string,
+    byteLength: number,
+    mediaType: string,
+    sessionId?: string,
+    notify = true,
+  ): { url: string; evicted: string[] } {
+    noteActiveSession(sessionId);
+    const existing = entries.get(key);
+    if (existing) {
+      if (sessionId) {
+        if (!existing.sessions) existing.sessions = new Set();
+        existing.sessions.add(sessionId);
+      }
+      touch(key, existing);
+      return { url: existing.url, evicted: [] };
+    }
+    const evicted = evictToFit(byteLength);
+    const sessions = sessionId ? new Set([sessionId]) : undefined;
+    entries.set(key, { url: dataUrl, bytes: byteLength, mediaType, isObjectUrl: false, sessions });
+    sessionImageEntryCache.delete(key);
+    currentBytes += byteLength;
+    if (notify) {
+      batch(() => {
+        for (const k of evicted) evictKeySignal(k);
+        bumpKey(key);
+        bumpGlobal();
+      });
+    }
+    return { url: dataUrl, evicted };
   }
 
   function putDataUrl(
@@ -191,6 +275,16 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     mediaType: string,
     sessionId?: string,
   ): string {
+    return putDataUrlInternal(key, dataUrl, byteLength, mediaType, sessionId, true).url;
+  }
+
+  function putBase64Internal(
+    key: string,
+    base64: string,
+    mediaType = "image/jpeg",
+    sessionId?: string,
+    notify = true,
+  ): { url: string; evicted: string[] } {
     noteActiveSession(sessionId);
     const existing = entries.get(key);
     if (existing) {
@@ -199,14 +293,10 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
         existing.sessions.add(sessionId);
       }
       touch(key, existing);
-      return existing.url;
+      return { url: existing.url, evicted: [] };
     }
-    evictToFit(byteLength);
-    const sessions = sessionId ? new Set([sessionId]) : undefined;
-    entries.set(key, { url: dataUrl, bytes: byteLength, mediaType, isObjectUrl: false, sessions });
-    currentBytes += byteLength;
-    bump();
-    return dataUrl;
+    const bytes = base64ToBytes(base64);
+    return putBytesInternal(key, bytes, mediaType, sessionId, notify);
   }
 
   function putBase64(
@@ -215,34 +305,28 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     mediaType = "image/jpeg",
     sessionId?: string,
   ): string {
-    noteActiveSession(sessionId);
-    const existing = entries.get(key);
-    if (existing) {
-      if (sessionId) {
-        if (!existing.sessions) existing.sessions = new Set();
-        existing.sessions.add(sessionId);
-      }
-      touch(key, existing);
-      return existing.url;
-    }
-    const bytes = base64ToBytes(base64);
-    return putBytes(key, bytes, mediaType, sessionId);
+    return putBase64Internal(key, base64, mediaType, sessionId, true).url;
   }
 
   function evict(key: string): boolean {
     const entry = entries.get(key);
     sessionImageMeta.delete(key);
+    sessionImageEntryCache.delete(key);
     if (!entry) return false;
     entries.delete(key);
     currentBytes = Math.max(0, currentBytes - entry.bytes);
     safeRevokeEntry(entry);
-    bump();
+    batch(() => {
+      evictKeySignal(key);
+      bumpGlobal();
+    });
     return true;
   }
 
   function evictSession(sessionId: string): number {
     if (!sessionId) return 0;
     rememberEvictedSession(sessionId);
+    const affectedKeys = new Set<string>();
     let cancelledFlight = false;
     for (const [sha, pending] of [...inFlight.entries()]) {
       if (!pending.sessions.has(sessionId)) continue;
@@ -250,6 +334,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       if (pending.hadSession && pending.sessions.size === 0) {
         clearTimeout(pending.timer);
         inFlight.delete(sha);
+        affectedKeys.add(`sha256:${sha}`);
         cancelledFlight = true;
       }
     }
@@ -258,6 +343,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       if (pending.sessionId !== sessionId) continue;
       clearTimeout(pending.timer);
       sessionImageInFlight.delete(key);
+      affectedKeys.add(key);
       cancelledFlight = true;
       for (const resolve of pending.resolvers) {
         resolve({ ok: false, error: "Session changed" });
@@ -266,29 +352,41 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     for (const key of [...sessionImageErrors.keys()]) {
       if (key.startsWith(sessionImgPrefix)) {
         sessionImageErrors.delete(key);
+        affectedKeys.add(key);
       }
-    }
-    if (entries.size === 0) {
-      if (cancelledFlight) bump();
-      return 0;
     }
     let removed = 0;
-    for (const [key, entry] of [...entries.entries()]) {
-      if (!entry.sessions?.has(sessionId)) continue;
-      entry.sessions.delete(sessionId);
-      if (entry.sessions.size === 0) {
-        entries.delete(key);
-        sessionImageMeta.delete(key);
-        currentBytes = Math.max(0, currentBytes - entry.bytes);
-        safeRevokeEntry(entry);
-        removed++;
+    if (entries.size > 0) {
+      for (const [key, entry] of [...entries.entries()]) {
+        if (!entry.sessions?.has(sessionId)) continue;
+        entry.sessions.delete(sessionId);
+        if (entry.sessions.size === 0) {
+          entries.delete(key);
+          sessionImageMeta.delete(key);
+          sessionImageEntryCache.delete(key);
+          currentBytes = Math.max(0, currentBytes - entry.bytes);
+          safeRevokeEntry(entry);
+          affectedKeys.add(key);
+          removed++;
+        }
       }
     }
-    if (removed > 0 || cancelledFlight) bump();
+    if (removed > 0 || cancelledFlight || affectedKeys.size > 0) {
+      batch(() => {
+        for (const k of affectedKeys) evictKeySignal(k);
+        bumpGlobal();
+      });
+    }
     return removed;
   }
 
   function clear() {
+    const hadState =
+      inFlight.size > 0 ||
+      failedShas.size > 0 ||
+      sessionImageInFlight.size > 0 ||
+      sessionImageErrors.size > 0 ||
+      entries.size > 0;
     for (const pending of inFlight.values()) {
       clearTimeout(pending.timer);
     }
@@ -303,14 +401,21 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     sessionImageInFlight.clear();
     sessionImageErrors.clear();
     sessionImageMeta.clear();
+    sessionImageEntryCache.clear();
     evictedSessions.clear();
-    if (entries.size === 0) return;
     for (const entry of entries.values()) {
       safeRevokeEntry(entry);
     }
     entries.clear();
     currentBytes = 0;
-    bump();
+    const oldSignals = [...keySignals.values()];
+    keySignals.clear();
+    if (hadState || oldSignals.length > 0) {
+      batch(() => {
+        for (const [, set] of oldSignals) set((v) => v + 1);
+        bumpGlobal();
+      });
+    }
   }
 
   function requestBlob(
@@ -340,7 +445,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       if (cur?.requestId === requestId) {
         inFlight.delete(sha256);
         failedShas.set(sha256, "Image request timed out");
-        bump();
+        notifyKey(key);
       }
     }, requestTimeoutMs);
     inFlight.set(sha256, {
@@ -365,7 +470,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
   ): string | undefined {
     if (!sha256) return undefined;
     failedShas.delete(sha256);
-    bump();
+    notifyKey(`sha256:${sha256}`);
     return requestBlob(sha256, send, sessionId);
   }
 
@@ -399,7 +504,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       } else if (!msg.error) {
         failedShas.set(sha, "Image unavailable");
       }
-      bump();
+      notifyKey(`sha256:${sha}`);
       return undefined;
     }
     const sessionsToAttach = new Set<string>();
@@ -421,6 +526,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     failedShas.delete(sha);
     const mediaType = msg.mediaType || msg.mimeType || "image/png";
     const key = `sha256:${sha}`;
+    const alreadyCached = entries.has(key);
     const firstSid = sessionsToAttach.values().next().value;
     let url: string;
     try {
@@ -428,6 +534,9 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     } catch {
       const approxBytes = Math.ceil((msg.data.length * 3) / 4);
       url = putDataUrl(key, `data:${mediaType};base64,${msg.data}`, approxBytes, mediaType, firstSid);
+    }
+    if (pending && alreadyCached) {
+      notifyKey(key);
     }
     if (sessionsToAttach.size > 1) {
       const entry = entries.get(key);
@@ -440,17 +549,19 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
   }
 
   function getSessionImage(sessionId: string, path: string): SessionImageEntry | undefined {
-    version();
     if (!sessionId || !path) return undefined;
     const key = sessionImgCacheKey(sessionId, path);
+    trackKey(key);
     const entry = entries.get(key);
     if (!entry) return undefined;
     noteActiveSession(sessionId);
     if (!entry.sessions) entry.sessions = new Set();
     entry.sessions.add(sessionId);
     touch(key, entry);
+    const cached = sessionImageEntryCache.get(key);
+    if (cached && cached.url === entry.url) return cached;
     const meta = sessionImageMeta.get(key);
-    return {
+    const built: SessionImageEntry = {
       url: entry.url,
       mediaType: meta?.mediaType || entry.mediaType,
       bytes: meta?.bytes ?? entry.bytes,
@@ -458,18 +569,22 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       ...(meta?.height ? { height: meta.height } : {}),
       ...(meta?.sha256 ? { sha256: meta.sha256 } : {}),
     };
+    sessionImageEntryCache.set(key, built);
+    return built;
   }
 
   function getSessionImageError(sessionId: string, path: string): string | undefined {
-    version();
     if (!sessionId || !path) return undefined;
-    return sessionImageErrors.get(sessionImgCacheKey(sessionId, path));
+    const key = sessionImgCacheKey(sessionId, path);
+    trackKey(key);
+    return sessionImageErrors.get(key);
   }
 
   function isSessionImageLoading(sessionId: string, path: string): boolean {
-    version();
     if (!sessionId || !path) return false;
-    return sessionImageInFlight.has(sessionImgCacheKey(sessionId, path));
+    const key = sessionImgCacheKey(sessionId, path);
+    trackKey(key);
+    return sessionImageInFlight.has(key);
   }
 
   function resolveSessionImage(
@@ -484,7 +599,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     noteActiveSession(sessionId);
     const cacheKey = sessionImgCacheKey(sessionId, path);
     if (!opts?.forceRetry) {
-      const cached = getSessionImage(sessionId, path);
+      const cached = untrack(() => getSessionImage(sessionId, path));
       if (cached) return Promise.resolve({ ok: true, entry: cached });
       const prevErr = sessionImageErrors.get(cacheKey);
       if (prevErr) return Promise.resolve({ ok: false, error: prevErr });
@@ -511,7 +626,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
         sessionImageInFlight.delete(cacheKey);
         const err = "Image request timed out";
         sessionImageErrors.set(cacheKey, err);
-        bump();
+        notifyKey(cacheKey);
         for (const r of cur.resolvers) r({ ok: false, error: err });
       }, requestTimeoutMs);
 
@@ -523,7 +638,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
         timer,
         resolvers: [resolve],
       });
-      bump();
+      notifyKey(cacheKey);
       send({
         type: "get_session_image",
         sessionId,
@@ -570,7 +685,7 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       if (errText !== "Host busy") {
         sessionImageErrors.set(cacheKey, errText);
       }
-      bump();
+      notifyKey(cacheKey);
       if (pending) {
         for (const r of pending.resolvers) r({ ok: false, error: errText });
       }
@@ -598,18 +713,32 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       typeof msg.bytes === "number" && Number.isFinite(msg.bytes) && msg.bytes > 0
         ? Math.round(msg.bytes)
         : decoded.byteLength;
-    let url: string;
+    let putRes: { url: string; evicted: string[] };
     const canObjectUrl =
       options.createObjectURL != null ||
       (typeof URL !== "undefined" && typeof URL.createObjectURL === "function");
     if (canObjectUrl) {
       try {
-        url = putBytes(cacheKey, decoded, mediaType, sid);
+        putRes = putBytesInternal(cacheKey, decoded, mediaType, sid, false);
       } catch {
-        url = putDataUrl(cacheKey, `data:${mediaType};base64,${msg.data}`, byteLen, mediaType, sid);
+        putRes = putDataUrlInternal(
+          cacheKey,
+          `data:${mediaType};base64,${msg.data}`,
+          byteLen,
+          mediaType,
+          sid,
+          false,
+        );
       }
     } else {
-      url = putDataUrl(cacheKey, `data:${mediaType};base64,${msg.data}`, byteLen, mediaType, sid);
+      putRes = putDataUrlInternal(
+        cacheKey,
+        `data:${mediaType};base64,${msg.data}`,
+        byteLen,
+        mediaType,
+        sid,
+        false,
+      );
     }
     const width =
       typeof msg.width === "number" && Number.isFinite(msg.width) && msg.width > 0
@@ -627,10 +756,15 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       ...(height ? { height } : {}),
       ...(sha256 ? { sha256 } : {}),
     };
+    const resultEntry: SessionImageEntry = { url: putRes.url, ...meta };
     sessionImageMeta.set(cacheKey, meta);
-    bump();
+    sessionImageEntryCache.set(cacheKey, resultEntry);
+    batch(() => {
+      for (const k of putRes.evicted) evictKeySignal(k);
+      bumpKey(cacheKey);
+      bumpGlobal();
+    });
 
-    const resultEntry: SessionImageEntry = { url, ...meta };
     if (pending) {
       for (const r of pending.resolvers) r({ ok: true, entry: resultEntry });
     }
@@ -681,7 +815,6 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     send?: (cmd: DaemonCommand) => void,
     sessionId?: string,
   ): string | undefined {
-    version();
     if (block.blobKey) {
       const hit = get(block.blobKey, sessionId);
       if (hit) return hit;
@@ -695,11 +828,22 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
       const key = block.imageSha256
         ? `sha256:${block.imageSha256}`
         : block.blobKey || fastInlineBlobKey(block.imageData, mime);
+      trackKey(key);
       try {
-        const url = putBase64(key, block.imageData, mime, sessionId);
+        const res = untrack(() =>
+          putBase64Internal(key, block.imageData!, mime, sessionId, false),
+        );
+        if (res.evicted.length > 0) {
+          queueMicrotask(() => {
+            batch(() => {
+              for (const k of res.evicted) evictKeySignal(k);
+              bumpGlobal();
+            });
+          });
+        }
         block.blobKey = key;
         block.imageData = undefined;
-        return url;
+        return res.url;
       } catch {
         return `data:${mime};base64,${block.imageData}`;
       }
@@ -734,11 +878,11 @@ export function createBlobUrlCache(options: BlobUrlCacheOptions = {}) {
     maxBytes,
     version,
     isLoading: (sha256: string) => {
-      version();
+      trackKey(`sha256:${sha256}`);
       return inFlight.has(sha256);
     },
     blobError: (sha256: string) => {
-      version();
+      trackKey(`sha256:${sha256}`);
       return failedShas.get(sha256);
     },
   };

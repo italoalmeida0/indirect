@@ -1,4 +1,4 @@
-import { createEffect, createResource, createSignal, For, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, on, Show, untrack } from "solid-js";
 import { api, currentFinancialPolicy, currentSession, policyRevision, type FinancialProjectDto, type ProjectMemberDto, type ProjectUsageDto } from "../api";
 import { PageTitle } from "../chrome";
 import { Badge, Btn, Card, CurrencyField, EmptyState, Icons, Input, Modal, ModalNotice, Select, fmtCost, fmtNum, toast } from "../ui";
@@ -39,11 +39,16 @@ export default function ProjectsPage() {
   const readCandidates = () => candidates.error ? undefined : candidates();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  createEffect(() => {
-    policyRevision();
-    void refetch();
-    if (selected()) void refetchUsage();
-  });
+  createEffect(
+    on(
+      policyRevision,
+      () => {
+        void refetch();
+        if (untrack(selected)) void refetchUsage();
+      },
+      { defer: true },
+    ),
+  );
 
   const edit = (item: FinancialProjectDto | "new") => {
     setName(item === "new" ? "" : item.name);

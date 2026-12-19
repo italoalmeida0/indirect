@@ -32,6 +32,9 @@ const (
 	sessionFileTextMaxBytes        = 4 << 20     // 4 MiB UTF-8 preview ceiling
 	sessionFileBinaryMaxBytes      = 100 << 20   // 100 MiB hard binary ceiling
 	sessionFileOutboxHighWater     = 16          // max queued frames before pacing
+	sessionFileRangeChunkSize      = 256 * 1024  // 256 KiB raw (~341 KiB base64) for low-latency Range streaming
+	sessionFileRangeDefaultWindow  = 4 << 20     // 4 MiB default slice for open-ended Range: bytes=N-
+	sessionFileRangeMaxWindow      = 8 << 20     // 8 MiB ceiling per single Range response
 )
 
 type projectFileEntry struct {
@@ -580,6 +583,315 @@ readLoop:
 
 // ---- 2. Universal Confined File Reader with Chunked Streaming ----
 
+type sessionFileRangeRequest struct {
+	RequestID string
+	SessionID string
+	ProjectID string
+	Path      string
+	HasRange  bool
+	Start     int64
+	End       int64 // -1 = open-ended
+	Suffix    int64 // >0 = bytes=-suffix
+	HeadOnly  bool
+}
+
+func (s *wsServer) resolveSessionFileScope(sessionID, projectID string) (projectDir, brainDir, swarmScratch, pdfCacheDir, rootDir string, err error) {
+	sessionID = strings.TrimSpace(sessionID)
+	projectID = strings.TrimSpace(projectID)
+	rootDir, _ = s.daemonRootsForPolicy()
+
+	if sessionID != "" {
+		if s.dataDir == "" {
+			return "", "", "", "", "", fmt.Errorf("session storage unavailable")
+		}
+		if sessionPurged(s.dataDir, sessionID) || (s.sessions != nil && s.sessions.isDeleted(sessionID)) {
+			return "", "", "", "", "", fmt.Errorf("session was deleted")
+		}
+		rec := s.readRecord(sessionID)
+		if rec == nil {
+			return "", "", "", "", "", fmt.Errorf("session not found")
+		}
+		store := newDiskStore(s.dataDir)
+		rootDir = store.rootDir()
+		projectDir = expandLeadingTilde(rec.CWD)
+		if projectDir == "" && projectID != "" {
+			projectDir = s.resolveProjectPath(projectID)
+		}
+		brainDir = store.brainDir(sessionID)
+		swarmScratch = passiveSwarmScratchDir(rootDir, sessionID, rec.SessionKind, rec.SwarmID, rec.Skills, nil, s.swarms)
+		if rootDir != "" {
+			pdfCacheDir = filepath.Join(rootDir, "pdf_cache")
+		}
+		return projectDir, brainDir, swarmScratch, pdfCacheDir, rootDir, nil
+	}
+	if projectID != "" {
+		projectDir = s.resolveProjectPath(projectID)
+		if projectDir == "" {
+			return "", "", "", "", "", fmt.Errorf("project not found")
+		}
+		return projectDir, "", "", "", rootDir, nil
+	}
+	return "", "", "", "", "", fmt.Errorf("sessionId or projectId is required")
+}
+
+func (s *wsServer) onGetSessionFileRangeWithContext(ctx context.Context, req sessionFileRangeRequest) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sendHeadErr := func(status int, errMsg string, totalBytes int64, cancelled bool) {
+		ev := map[string]any{
+			"type":       "session_file_range_head",
+			"hostId":     s.host(),
+			"requestId":  req.RequestID,
+			"sessionId":  req.SessionID,
+			"path":       req.Path,
+			"status":     status,
+			"totalBytes": totalBytes,
+			"error":      errMsg,
+		}
+		if req.ProjectID != "" {
+			ev["projectId"] = req.ProjectID
+		}
+		if cancelled {
+			ev["cancelled"] = true
+		}
+		s.emit(ev)
+	}
+
+	if ctx.Err() != nil {
+		sendHeadErr(499, "cancelled", 0, true)
+		return
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		sendHeadErr(400, "path is required", 0, false)
+		return
+	}
+
+	projectDir, brainDir, swarmScratch, pdfCacheDir, rootDir, err := s.resolveSessionFileScope(req.SessionID, req.ProjectID)
+	if err != nil {
+		status := 404
+		if strings.Contains(strings.ToLower(err.Error()), "required") {
+			status = 400
+		}
+		sendHeadErr(status, err.Error(), 0, false)
+		return
+	}
+
+	resolved, err := resolveAndAuthorizeSessionFile(req.Path, projectDir, brainDir, swarmScratch, pdfCacheDir, rootDir, s.dataDir)
+	if err != nil {
+		msg := err.Error()
+		status := 403
+		if os.IsNotExist(err) || strings.Contains(strings.ToLower(msg), "no such file") || strings.Contains(strings.ToLower(msg), "cannot find") {
+			status = 404
+		}
+		sendHeadErr(status, msg, 0, false)
+		return
+	}
+
+	f, err := os.Open(resolved.EvalTarget)
+	if err != nil {
+		status := 500
+		if os.IsNotExist(err) {
+			status = 404
+		} else if os.IsPermission(err) {
+			status = 403
+		}
+		sendHeadErr(status, fmt.Sprintf("open file: %v", err), 0, false)
+		return
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		sendHeadErr(500, fmt.Sprintf("stat file: %v", err), 0, false)
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		sendHeadErr(400, "path is not a regular file", 0, false)
+		return
+	}
+
+	totalBytes := fi.Size()
+	sniffBuf := make([]byte, sessionFileSniffBytes)
+	sniffN, sniffErr := io.ReadFull(f, sniffBuf)
+	if sniffErr != nil && sniffErr != io.EOF && sniffErr != io.ErrUnexpectedEOF {
+		sendHeadErr(500, fmt.Sprintf("read file: %v", sniffErr), totalBytes, false)
+		return
+	}
+	cls := classifySessionFile(resolved.EvalTarget, sniffBuf[:sniffN], totalBytes)
+
+	// Never bypass secret redaction for brain/ text logs via raw range reads.
+	if cls.IsText && resolved.RootKind == "brain" {
+		sendHeadErr(403, "use get_session_file for brain text files", totalBytes, false)
+		return
+	}
+
+	var (
+		rangeStart int64
+		rangeEnd   int64
+		length     int64
+		partial    bool
+		httpStatus = 200
+	)
+	if totalBytes == 0 {
+		if req.HasRange {
+			sendHeadErr(416, "range not satisfiable", 0, false)
+			return
+		}
+		rangeStart = 0
+		rangeEnd = -1
+		length = 0
+		partial = false
+	} else if req.HasRange {
+		if req.Suffix > 0 {
+			rangeStart = totalBytes - req.Suffix
+			if rangeStart < 0 {
+				rangeStart = 0
+			}
+			rangeEnd = totalBytes - 1
+			if rangeEnd-rangeStart+1 > sessionFileRangeMaxWindow {
+				rangeEnd = rangeStart + sessionFileRangeMaxWindow - 1
+			}
+		} else {
+			if req.Start < 0 || req.Start >= totalBytes {
+				sendHeadErr(416, "range not satisfiable", totalBytes, false)
+				return
+			}
+			rangeStart = req.Start
+			if req.End < 0 {
+				rangeEnd = rangeStart + sessionFileRangeDefaultWindow - 1
+			} else {
+				if req.End < rangeStart {
+					sendHeadErr(416, "range not satisfiable", totalBytes, false)
+					return
+				}
+				rangeEnd = req.End
+				if rangeEnd-rangeStart+1 > sessionFileRangeMaxWindow {
+					rangeEnd = rangeStart + sessionFileRangeMaxWindow - 1
+				}
+			}
+			if rangeEnd >= totalBytes {
+				rangeEnd = totalBytes - 1
+			}
+		}
+		length = rangeEnd - rangeStart + 1
+		partial = true
+		httpStatus = 206
+	} else {
+		rangeStart = 0
+		rangeEnd = totalBytes - 1
+		length = totalBytes
+		partial = false
+		httpStatus = 200
+	}
+
+	if ctx.Err() != nil {
+		sendHeadErr(499, "cancelled", totalBytes, true)
+		return
+	}
+
+	headEv := map[string]any{
+		"type":       "session_file_range_head",
+		"hostId":     s.host(),
+		"requestId":  req.RequestID,
+		"sessionId":  req.SessionID,
+		"path":       resolved.EvalTarget,
+		"relPath":    resolved.RelPath,
+		"name":       filepath.Base(resolved.EvalTarget),
+		"kind":       cls.Kind,
+		"mediaType":  cls.MediaType,
+		"totalBytes": totalBytes,
+		"start":      rangeStart,
+		"end":        rangeEnd,
+		"length":     length,
+		"partial":    partial,
+		"status":     httpStatus,
+		"modTimeMs":  fi.ModTime().UnixMilli(),
+		"error":      "",
+	}
+	if req.ProjectID != "" {
+		headEv["projectId"] = req.ProjectID
+	}
+	if err := s.emitFileFrame(ctx, headEv); err != nil {
+		return
+	}
+	if req.HeadOnly {
+		return
+	}
+
+	emitTerminal := func(chunkIdx int, cancelled bool, errMsg string) {
+		ev := map[string]any{
+			"type":       "session_file_range_chunk",
+			"hostId":     s.host(),
+			"requestId":  req.RequestID,
+			"chunkIndex": chunkIdx,
+			"data":       "",
+			"done":       true,
+		}
+		if cancelled {
+			ev["cancelled"] = true
+		}
+		if errMsg != "" {
+			ev["error"] = errMsg
+		}
+		s.emit(ev)
+	}
+
+	if length == 0 {
+		emitTerminal(0, false, "")
+		return
+	}
+	if _, err := f.Seek(rangeStart, io.SeekStart); err != nil {
+		emitTerminal(0, false, fmt.Sprintf("seek file: %v", err))
+		return
+	}
+
+	buf := make([]byte, sessionFileRangeChunkSize)
+	remaining := length
+	chunkIdx := 0
+	for remaining > 0 {
+		if ctx.Err() != nil {
+			emitTerminal(chunkIdx, true, "")
+			return
+		}
+		want := int(sessionFileRangeChunkSize)
+		if remaining < int64(want) {
+			want = int(remaining)
+		}
+		n, rerr := io.ReadFull(f, buf[:want])
+		if rerr != nil && rerr != io.EOF && rerr != io.ErrUnexpectedEOF {
+			emitTerminal(chunkIdx, false, fmt.Sprintf("read chunk: %v", rerr))
+			return
+		}
+		if n == 0 {
+			emitTerminal(chunkIdx, false, "")
+			return
+		}
+		remaining -= int64(n)
+		isFinal := remaining <= 0 || rerr == io.EOF || rerr == io.ErrUnexpectedEOF
+		chunkEv := map[string]any{
+			"type":       "session_file_range_chunk",
+			"hostId":     s.host(),
+			"requestId":  req.RequestID,
+			"chunkIndex": chunkIdx,
+			"data":       base64.StdEncoding.EncodeToString(buf[:n]),
+			"done":       isFinal,
+		}
+		if err := s.emitFileFrame(ctx, chunkEv); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				emitTerminal(chunkIdx, true, "")
+			} else {
+				emitTerminal(chunkIdx, false, err.Error())
+			}
+			return
+		}
+		chunkIdx++
+		if isFinal {
+			return
+		}
+	}
+}
+
 func (s *wsServer) onGetSessionFileWithContext(ctx context.Context, requestID, sessionID, projectID, rawPath string) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -614,42 +926,9 @@ func (s *wsServer) onGetSessionFileWithContext(ctx context.Context, requestID, s
 	sessionID = strings.TrimSpace(sessionID)
 	projectID = strings.TrimSpace(projectID)
 
-	var projectDir, brainDir, swarmScratch, pdfCacheDir string
-	rootDir, _ := s.daemonRootsForPolicy()
-
-	if sessionID != "" {
-		if s.dataDir == "" {
-			sendErr("session storage unavailable", false)
-			return
-		}
-		if sessionPurged(s.dataDir, sessionID) || (s.sessions != nil && s.sessions.isDeleted(sessionID)) {
-			sendErr("session was deleted", false)
-			return
-		}
-		rec := s.readRecord(sessionID)
-		if rec == nil {
-			sendErr("session not found", false)
-			return
-		}
-		store := newDiskStore(s.dataDir)
-		rootDir = store.rootDir()
-		projectDir = expandLeadingTilde(rec.CWD)
-		if projectDir == "" && projectID != "" {
-			projectDir = s.resolveProjectPath(projectID)
-		}
-		brainDir = store.brainDir(sessionID)
-		swarmScratch = passiveSwarmScratchDir(rootDir, sessionID, rec.SessionKind, rec.SwarmID, rec.Skills, nil, s.swarms)
-		if rootDir != "" {
-			pdfCacheDir = filepath.Join(rootDir, "pdf_cache")
-		}
-	} else if projectID != "" {
-		projectDir = s.resolveProjectPath(projectID)
-		if projectDir == "" {
-			sendErr("project not found", false)
-			return
-		}
-	} else {
-		sendErr("sessionId or projectId is required", false)
+	projectDir, brainDir, swarmScratch, pdfCacheDir, rootDir, err := s.resolveSessionFileScope(sessionID, projectID)
+	if err != nil {
+		sendErr(err.Error(), false)
 		return
 	}
 

@@ -1,4 +1,4 @@
-import { createEffect, For, Show, useContext } from "solid-js";
+import { createEffect, createMemo, For, Show, useContext } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { TarnavMarkdown } from "./TarnavMarkdown";
 import { GenerativeUiWidget } from "./generative-ui/renderer";
@@ -129,11 +129,20 @@ export function StreamingMarkdown(props: {
     if (!sid || !hid || !send) return undefined;
     return { send: send as (payload: { type: "get_widget"; sessionId: string; requestId: string; widgetId: string }) => void, hostId: hid, sessionId: sid };
   };
-  const split = () =>
-    withGenerativeUiSegmentIds(splitGenerativeUiSegments(props.children || ""));
+  const split = createMemo(() =>
+    withGenerativeUiSegmentIds(splitGenerativeUiSegments(props.children || "")),
+  );
   // Duplicate fences for the same widget_id: only the LAST mounts live
   // (earlier duplicates freeze — see frozenDuplicateSegmentIds).
-  const frozenIds = () => frozenDuplicateSegmentIds(split());
+  const frozenIds = createMemo(() => frozenDuplicateSegmentIds(split()), undefined, {
+    equals: (prev, next) => {
+      if (prev.size !== next.size) return false;
+      for (const id of prev) {
+        if (!next.has(id)) return false;
+      }
+      return true;
+    },
+  });
   const [state, setState] = createStore<{ segs: GenerativeUiSegmentWithId[] }>({
     segs: split(),
   });

@@ -53,9 +53,11 @@ interface ActiveFileRead {
   chunkMeta?: ChunkMeta;
   chunks: Map<number, Uint8Array>;
   receivedBytes: number;
+  lastProgressEmitAt: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const PROGRESS_EMIT_INTERVAL_MS = 80;
 
 export function basenameOfPath(rawPath: string): string {
   const clean = (rawPath || "").replace(/[\\/]+$/, "");
@@ -215,6 +217,7 @@ export function createSessionFileLoader(opts: SessionFileLoaderOptions) {
       timer: setTimeout(() => {}, 0),
       chunks: new Map(),
       receivedBytes: 0,
+      lastProgressEmitAt: 0,
     };
     active = entry;
     armTimeout(entry);
@@ -430,6 +433,12 @@ export function createSessionFileLoader(opts: SessionFileLoaderOptions) {
       finalizePayload(cur.req, cur.requestId, meta, { bytes: merged });
       return true;
     }
+
+    const now = Date.now();
+    if (cur.lastProgressEmitAt > 0 && now - cur.lastProgressEmitAt < PROGRESS_EMIT_INTERVAL_MS) {
+      return true;
+    }
+    cur.lastProgressEmitAt = now;
 
     const meta = cur.chunkMeta;
     const name = meta?.name || cur.req.name || basenameOfPath(cur.req.path);

@@ -1,4 +1,4 @@
-import { Show, splitProps, type JSX } from "solid-js";
+import { children, Show, splitProps, type JSX } from "solid-js";
 
 import { shimmerPhaseStyle } from "../motion/shimmer";
 import { Glyph } from "./icon";
@@ -24,6 +24,7 @@ export interface SwitchProps {
  * around it shifts) and lands without overshoot: it reports state.
  */
 export function Switch(props: SwitchProps) {
+  const label = children(() => props.label);
   return (
     <button
       type="button"
@@ -38,7 +39,7 @@ export function Switch(props: SwitchProps) {
       onClick={() => props.onChange(!props.checked)}
     >
       <span class="ui-switch-track" aria-checked={props.checked} aria-hidden="true"><span class="ui-switch-thumb" /></span>
-      <Show when={props.label}><span>{props.label}</span></Show>
+      <Show when={label()}><span>{label()}</span></Show>
     </button>
   );
 }
@@ -57,6 +58,7 @@ export interface CheckboxProps {
 /** A binary choice with a precise, legible state (Arc "Checkbox"). */
 export function Checkbox(props: CheckboxProps) {
   const state = () => (props.checked === "indeterminate" ? "indeterminate" : props.checked ? "checked" : "unchecked");
+  const label = children(() => props.label);
   return (
     <button
       type="button"
@@ -70,7 +72,7 @@ export function Checkbox(props: CheckboxProps) {
       <span class="ui-check" data-state={state()} aria-hidden="true">
         <Glyph icon={state() === "indeterminate" ? "lucide:minus" : "lucide:check"} size={12} strokeWidth={3} />
       </span>
-      <Show when={props.label}><span>{props.label}</span></Show>
+      <Show when={label()}><span>{label()}</span></Show>
     </button>
   );
 }
@@ -139,20 +141,24 @@ export interface AlertProps {
 /** A persistent message that helps people recover or continue (Arc "Alert"). */
 export function Alert(props: AlertProps) {
   const tone = (): AlertTone => (props.tone === "warn" ? "warning" : props.tone === "accent" ? "info" : props.tone ?? "info");
+  const icon = children(() => (props.plain ? undefined : props.icon));
+  const title = children(() => props.title);
+  const content = children(() => props.children);
+  const action = children(() => props.action);
   return (
     <div class={`ui-alert ui-alert-${tone()} ${props.class ?? ""}`} role={tone() === "danger" ? "alert" : "status"}>
       <Show when={!props.plain}>
         <span class="ui-alert-icon" aria-hidden="true">
-          <Show when={props.icon} fallback={<Glyph icon={ALERT_ICONS[tone()]} size={16} />}>
-            {props.icon}
+          <Show when={icon()} fallback={<Glyph icon={ALERT_ICONS[tone()]} size={16} />}>
+            {icon()}
           </Show>
         </span>
       </Show>
       <div class="min-w-0 flex-1">
-        <Show when={props.title}><div class="ui-alert-title">{props.title}</div></Show>
-        <Show when={props.children}><div>{props.children}</div></Show>
+        <Show when={title()}><div class="ui-alert-title">{title()}</div></Show>
+        <Show when={content()}><div>{content()}</div></Show>
       </div>
-      <Show when={props.action}><div class="shrink-0 self-center">{props.action}</div></Show>
+      <Show when={action()}><div class="shrink-0 self-center">{action()}</div></Show>
     </div>
   );
 }
@@ -218,12 +224,13 @@ export interface EmptyStateProps {
 
 /** A useful next step when there is nothing to show yet (Arc "Empty state"). */
 export function EmptyState(props: EmptyStateProps) {
+  const action = children(() => props.action);
   return (
     <div class={`ui-empty ${props.class ?? ""}`}>
       <Show when={props.icon}>{(icon) => <span class="ui-empty-icon"><Glyph icon={icon()} size={22} /></span>}</Show>
       <p class="ui-empty-title">{props.title}</p>
       <Show when={props.hint}><p class="ui-empty-hint">{props.hint}</p></Show>
-      <Show when={props.action}><div class="mt-3">{props.action}</div></Show>
+      <Show when={action()}><div class="mt-3">{action()}</div></Show>
     </div>
   );
 }

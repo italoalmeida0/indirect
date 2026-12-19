@@ -29,6 +29,16 @@ import type { ColDef } from "ag-grid-community";
 import { UserFinancialPolicy } from "./FinancialPolicies";
 import { UserCorporatePolicy } from "./CorporateAuth";
 
+const RBAC_CAPABILITIES: ReadonlyArray<{
+  label: string;
+  check: (role: string) => boolean;
+}> = [
+  { label: "Personal Keys", check: () => true },
+  { label: "Project Members", check: (r) => r === "project_manager" || r === "admin" },
+  { label: "Model Registry", check: (r) => r === "admin" },
+  { label: "Billing & Org", check: (r) => r === "admin" },
+];
+
 export default function AdminUsersPage() {
   const view = createCatalog<AdminUserDto>({ storageKey: "llmgw-grid:admin.users.list", path: "/api/admin/users", result: "users", label: "Users", sort: [
     { value: "name:asc", label: "Name A–Z" }, { value: "email:asc", label: "Email A–Z" }, { value: "createdAt:desc", label: "Newest first" }, { value: "lastLoginAt:desc", label: "Recently active" }, { value: "keyCount:desc", label: "Most API keys" },
@@ -429,26 +439,22 @@ export default function AdminUsersPage() {
             </div>
 
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px]">
-              <For
-                each={[
-                  { label: "Personal Keys", granted: true },
-                  { label: "Project Members", granted: role() === "project_manager" || role() === "admin" },
-                  { label: "Model Registry", granted: role() === "admin" },
-                  { label: "Billing & Org", granted: role() === "admin" },
-                ]}
-              >
-                {(cap) => (
-                  <div
-                    class={`rounded-md border px-2 py-1 flex items-center justify-between gap-1 ${
-                      cap.granted
-                        ? "border-accent/35 bg-surface text-fg"
-                        : "border-line bg-surface/40 text-fg-muted opacity-60"
-                    }`}
-                  >
-                    <span class="truncate font-medium">{cap.label}</span>
-                    <span class="font-mono">{cap.granted ? "✓" : "—"}</span>
-                  </div>
-                )}
+              <For each={RBAC_CAPABILITIES}>
+                {(cap) => {
+                  const granted = () => cap.check(role());
+                  return (
+                    <div
+                      class={`rounded-md border px-2 py-1 flex items-center justify-between gap-1 ${
+                        granted()
+                          ? "border-accent/35 bg-surface text-fg"
+                          : "border-line bg-surface/40 text-fg-muted opacity-60"
+                      }`}
+                    >
+                      <span class="truncate font-medium">{cap.label}</span>
+                      <span class="font-mono">{granted() ? "✓" : "—"}</span>
+                    </div>
+                  );
+                }}
               </For>
             </div>
           </div>
@@ -561,26 +567,22 @@ export default function AdminUsersPage() {
                 </div>
 
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px]">
-                  <For
-                    each={[
-                      { label: "Personal Keys", granted: u().status === "active" },
-                      { label: "Project Members", granted: u().status === "active" && (u().role === "project_manager" || u().role === "admin") },
-                      { label: "Model Registry", granted: u().status === "active" && u().role === "admin" },
-                      { label: "Billing & Org", granted: u().status === "active" && u().role === "admin" },
-                    ]}
-                  >
-                    {(cap) => (
-                      <div
-                        class={`rounded-md border px-2 py-1 flex items-center justify-between gap-1 ${
-                          cap.granted
-                            ? "border-accent/35 bg-surface text-fg"
-                            : "border-line bg-surface/40 text-fg-muted opacity-60"
-                        }`}
-                      >
-                        <span class="truncate font-medium">{cap.label}</span>
-                        <span class="font-mono">{cap.granted ? "✓" : "✕"}</span>
-                      </div>
-                    )}
+                  <For each={RBAC_CAPABILITIES}>
+                    {(cap) => {
+                      const granted = createMemo(() => u().status === "active" && cap.check(u().role));
+                      return (
+                        <div
+                          class={`rounded-md border px-2 py-1 flex items-center justify-between gap-1 ${
+                            granted()
+                              ? "border-accent/35 bg-surface text-fg"
+                              : "border-line bg-surface/40 text-fg-muted opacity-60"
+                          }`}
+                        >
+                          <span class="truncate font-medium">{cap.label}</span>
+                          <span class="font-mono">{granted() ? "✓" : "✕"}</span>
+                        </div>
+                      );
+                    }}
                   </For>
                 </div>
               </div>

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 
 import { animate, type Controls } from "../motion/animate";
@@ -37,7 +37,8 @@ export function Drawer(props: DrawerProps) {
     (typeof document !== "undefined" ? document.querySelector(".rc-app-shell[data-density]")?.getAttribute("data-density") : null) ??
     undefined;
   const [inheritedDensity, setInheritedDensity] = createSignal<string | undefined>(undefined);
-  const presence = createPresence(() => props.open, {
+  const isOpen = createMemo(() => Boolean(props.open));
+  const presence = createPresence(isOpen, {
     enter: (panel, reversing) => {
       if (scrim) animate(scrim, { opacity: "1" }, tween.enter, reversing ? undefined : { from: { opacity: "0" } });
       return animate(
@@ -61,7 +62,7 @@ export function Drawer(props: DrawerProps) {
 
   createEffect(() => {
     const panel = panelEl();
-    if (!props.open || !panel) return;
+    if (!isOpen() || !panel) return;
     const layer: Layer = {
       kind: "drawer",
       contains: (node) => panel.contains(node),
@@ -69,13 +70,13 @@ export function Drawer(props: DrawerProps) {
         // Unmigrated floating menus or inline confirm morphs own Escape first.
         if (hasLegacyFloating()) return false;
         if (panel.querySelector('[data-confirm-phase="confirm"]')) return false;
-        if (!props.open) return false;
+        if (!isOpen()) return false;
         props.onClose();
       },
     };
     const removeLayer = pushLayer(layer);
     const unlock = lockScroll();
-    const release = trapFocus(panel, () => isTopLayer(layer) && props.open);
+    const release = trapFocus(panel, () => isTopLayer(layer) && isOpen());
     onCleanup(() => { removeLayer(); unlock(); release(); });
   });
 
@@ -126,12 +127,12 @@ export function Drawer(props: DrawerProps) {
       <Show when={presence.present()}>
         <Portal>
           <div
-            class={`fixed inset-0 ${props.open ? "" : "pointer-events-none"}`}
+            class={`fixed inset-0 ${isOpen() ? "" : "pointer-events-none"}`}
             data-density={inheritedDensity() ?? readDensity()}
             style={{ "z-index": "var(--z-drawer)" }}
             data-state={presence.state()}
           >
-            <div ref={scrim} class="ui-dialog-scrim" aria-hidden="true" onClick={() => { if (props.open) props.onClose(); }} />
+            <div ref={scrim} class="ui-dialog-scrim" aria-hidden="true" onClick={() => { if (isOpen()) props.onClose(); }} />
             <div
               ref={setup}
               role="dialog"

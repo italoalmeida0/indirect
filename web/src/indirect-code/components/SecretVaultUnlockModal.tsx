@@ -90,8 +90,6 @@ export function SecretVaultForgotControls(props: {
   const [applyingRecovery, setApplyingRecovery] = createSignal(false);
 
   const [googleBtnHost, setGoogleBtnHost] = createSignal<HTMLDivElement | undefined>(undefined);
-  let googleRenderedForClientId = "";
-  let googleRenderedHost: HTMLDivElement | undefined;
 
   function stopCountdown() {
     if (timer !== undefined) {
@@ -113,8 +111,6 @@ export function SecretVaultForgotControls(props: {
     setConfirmVaultPw("");
     setShowNewPw(false);
     setApplyingRecovery(false);
-    googleRenderedForClientId = "";
-    googleRenderedHost = undefined;
   }
 
   function closePanel() {
@@ -196,34 +192,48 @@ export function SecretVaultForgotControls(props: {
   // Mount Google Sign-In button lazily when Google method is available in Step 1.
   // Track recLoading() AND the signal-backed host element so mounting the host
   // div after the async status fetch settles reliably triggers GSI rendering.
+  const googleMountTarget = createMemo<{ el: HTMLDivElement; clientId: string } | null>(
+    () => {
+      const hostEl = googleBtnHost();
+      const isRecoverStep1 = panel() === "recover" && !recLoading() && !recoveryKey();
+      const status = recStatus();
+      const clientId =
+        status?.available && status.methods?.google ? status.methods.googleClientId : null;
+      if (!isRecoverStep1 || !clientId || !hostEl) return null;
+      return { el: hostEl, clientId };
+    },
+    null,
+    {
+      equals: (a, b) =>
+        a === b || (Boolean(a && b) && a!.el === b!.el && a!.clientId === b!.clientId),
+    },
+  );
+
   createEffect(() => {
-    const hostEl = googleBtnHost();
-    const isRecoverStep1 = panel() === "recover" && !recLoading() && !recoveryKey();
-    const status = recStatus();
-    const clientId = status?.available && status.methods?.google ? status.methods.googleClientId : null;
-    if (!isRecoverStep1 || !clientId || !hostEl) {
-      googleRenderedForClientId = "";
-      googleRenderedHost = undefined;
-      return;
-    }
-    if (googleRenderedForClientId === clientId && googleRenderedHost === hostEl) return;
-    googleRenderedForClientId = clientId;
-    googleRenderedHost = hostEl;
-    void renderGoogleButton(hostEl, clientId, (idToken) => {
-      const needTotp = Boolean(recStatus()?.methods?.totpRequired);
-      const code = totpCode().trim();
-      if (needTotp && !code) {
-        setRecError("Enter your two-factor authentication code before verifying with Google.");
-        return;
-      }
-      void retrieveRecoveryKey({
-        method: "google",
-        idToken,
-        ...(code ? { totpCode: code } : {}),
-      });
-    }).catch(() => {
-      googleRenderedForClientId = "";
-      googleRenderedHost = undefined;
+    const target = googleMountTarget();
+    if (!target) return;
+    const ac = new AbortController();
+    onCleanup(() => ac.abort());
+    void renderGoogleButton(
+      target.el,
+      target.clientId,
+      (idToken) => {
+        if (ac.signal.aborted) return;
+        const needTotp = Boolean(recStatus()?.methods?.totpRequired);
+        const code = totpCode().trim();
+        if (needTotp && !code) {
+          setRecError("Enter your two-factor authentication code before verifying with Google.");
+          return;
+        }
+        void retrieveRecoveryKey({
+          method: "google",
+          idToken,
+          ...(code ? { totpCode: code } : {}),
+        });
+      },
+      { signal: ac.signal },
+    ).catch(() => {
+      if (ac.signal.aborted) return;
       setRecError("Could not load Google sign-in button.");
     });
   });
@@ -508,6 +518,9 @@ export function SecretVaultForgotControls(props: {
                 <div
                   ref={(el) => {
                     setGoogleBtnHost(el);
+                    onCleanup(() => {
+                      if (googleBtnHost() === el) setGoogleBtnHost(undefined);
+                    });
                   }}
                   data-secret-recover-google
                   class="flex justify-center"

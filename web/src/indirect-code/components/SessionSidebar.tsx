@@ -134,7 +134,40 @@ const HOVER_PREVIEW_DELAY_MS = 280;
 // Ensure at most one floating hover preview card is visible across all sidebar rows.
 let dismissActiveHoverPreview: (() => void) | null = null;
 
-export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
+export function SessionRow(
+  ctx: SessionRowCtx,
+  sessionInput: SessionSummary | (() => SessionSummary | undefined),
+) {
+  let lastSession: SessionSummary | undefined =
+    typeof sessionInput === "function" ? sessionInput() : sessionInput;
+  const readSession = (): SessionSummary => {
+    if (typeof sessionInput === "function") {
+      const next = sessionInput();
+      if (next) lastSession = next;
+      return next ?? lastSession!;
+    }
+    return sessionInput;
+  };
+  // Reactive proxy lets primitive-ID-keyed <For> rows update fine-grainedly on
+  // mirror updates without unmounting the row, rename input, focus, or hover card.
+  const s: SessionSummary =
+    typeof sessionInput === "function"
+      ? new Proxy({} as SessionSummary, {
+          get(_target, prop) {
+            return Reflect.get(readSession(), prop);
+          },
+          has(_target, prop) {
+            return prop in readSession();
+          },
+          ownKeys() {
+            return Reflect.ownKeys(readSession());
+          },
+          getOwnPropertyDescriptor(_target, prop) {
+            return Object.getOwnPropertyDescriptor(readSession(), prop);
+          },
+        })
+      : sessionInput;
+
   const sessionCtx = useContext(SessionCtx);
   const hostCtx = useContext(HostCtx);
   const goalCtx = useContext(GoalCtx);
@@ -144,7 +177,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   const selected = () => ctx.selectedSessions().has(s.id);
   const menuOpen = () => ctx.contextMenuSessionId?.() === s.id;
   const isRenaming = () => ctx.renamingId() === s.id;
-  const isUnread = () => Boolean(ctx.isSessionUnread?.(s));
+  const isUnread = () => Boolean(ctx.isSessionUnread?.(readSession()));
   const isTalk = () => (s.options?.mode || "").toLowerCase() === "talk";
   const isRunning = () =>
     s.status === "running" || (s.id === ctx.activeSessionId() && ctx.sessionStatus() === "running");
@@ -158,11 +191,11 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
           ? "menu"
           : "idle";
 
-  const liveSubagent = () => ctx.liveSubagentCount?.(s);
+  const liveSubagent = () => ctx.liveSubagentCount?.(readSession());
   const subagentRunningCount = () => liveSubagent()?.running ?? s.subagentCount?.running ?? 0;
   const subagentNeedsYou = () => (liveSubagent()?.needsYou ?? s.subagentCount?.needsYou ?? 0) > 0;
   const goalSummary = () =>
-    ctx.liveGoalSummary?.(s) ?? (goalCtx ? goalCtx.goalSummaryFor(s.id, s.goal) : s.goal);
+    ctx.liveGoalSummary?.(readSession()) ?? (goalCtx ? goalCtx.goalSummaryFor(s.id, s.goal) : s.goal);
   const showGoalMeta = () => {
     const g = goalSummary();
     if (!g) return false;
@@ -186,7 +219,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
     return label;
   };
 
-  const swarmSummary = () => ctx.liveSwarmSummary?.(s) ?? s.swarmSummary;
+  const swarmSummary = () => ctx.liveSwarmSummary?.(readSession()) ?? s.swarmSummary;
   const hasSwarmRollup = () =>
     Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
   const swarmNeedsAttention = () =>
@@ -208,7 +241,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   };
 
   const projectName = () => {
-    const explicit = ctx.projectNameFor?.(s);
+    const explicit = ctx.projectNameFor?.(readSession());
     if (explicit) return explicit;
     if (isTalk()) return "Talk";
     const projects = sessionCtx?.projects?.() ?? [];
@@ -220,7 +253,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   };
 
   const hostLabel = () => {
-    const explicit = ctx.hostLabelFor?.(s);
+    const explicit = ctx.hostLabelFor?.(readSession());
     if (explicit) return explicit;
     if (!hostCtx) return "";
     const matched =
@@ -229,7 +262,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
     return matched?.name || matched?.hostname || "";
   };
 
-  const updatedLabel = () => formatSessionUpdated(sessionTimeLabel(s));
+  const updatedLabel = () => formatSessionUpdated(sessionTimeLabel(readSession()));
 
   const hasPopoverMeta = () =>
     Boolean(s.pinned || showGoalMeta() || hasSwarmRollup() || subagentRunningCount() > 0);
@@ -238,6 +271,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   let rowEl: HTMLDivElement | undefined;
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let longPressTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelRenameTimer: ReturnType<typeof setTimeout> | undefined;
   let startX = 0;
   let startY = 0;
   let longPressActive = false;
@@ -334,8 +368,16 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
     }
   };
 
+  const clearCancelRenameTimer = () => {
+    if (cancelRenameTimer !== undefined) {
+      clearTimeout(cancelRenameTimer);
+      cancelRenameTimer = undefined;
+    }
+  };
+
   onCleanup(() => {
     clearLongPress();
+    clearCancelRenameTimer();
     hidePreview();
   });
 
@@ -354,7 +396,9 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
     cancellingRename = true;
     ctx.setRenameText(s.title);
     ctx.setRenamingId(null);
-    setTimeout(() => {
+    clearCancelRenameTimer();
+    cancelRenameTimer = setTimeout(() => {
+      cancelRenameTimer = undefined;
       cancellingRename = false;
     }, 150);
   };
@@ -385,7 +429,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
           longPressTimer = setTimeout(() => {
             longPressTimer = undefined;
             longPressActive = true;
-            ctx.openContextMenu?.(s, el);
+            ctx.openContextMenu?.(readSession(), el);
           }, LONG_PRESS_MS);
         }}
         onPointerMove={(e) => {
@@ -422,7 +466,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
             longPressActive = true;
             suppressClickUntil = Date.now() + 400;
           }
-          ctx.openContextMenu(s, e.currentTarget);
+          ctx.openContextMenu(readSession(), e.currentTarget);
         }}
         onClick={(e) => {
           hidePreview();
@@ -522,7 +566,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
                             : ""
                         }`}
                       >
-                        {timeAgo(sessionTimeLabel(s))}
+                        {timeAgo(sessionTimeLabel(readSession()))}
                       </span>
                     }
                   >
@@ -543,8 +587,8 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
                   }`}
                 >
                   <UnreadDot
-                    tone={attentionKindToTone(ctx.sessionAttentionKind?.(s) ?? s.attentionKind)}
-                    label={ctx.sessionAttentionLabel?.(s) ?? "Unread update"}
+                    tone={attentionKindToTone(ctx.sessionAttentionKind?.(readSession()) ?? s.attentionKind)}
+                    label={ctx.sessionAttentionLabel?.(readSession()) ?? "Unread update"}
                   />
                 </span>
               </Show>
@@ -557,7 +601,7 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
                   aria-expanded={menuOpen()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    ctx.openContextMenu?.(s, e.currentTarget);
+                    ctx.openContextMenu?.(readSession(), e.currentTarget);
                   }}
                   class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-subtle shrink-0"
                 >
@@ -645,7 +689,13 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
                 }
               }}
               onClick={(e) => e.stopPropagation()}
-              ref={(el) => setTimeout(() => { el?.focus(); el?.select(); }, 30)}
+              ref={(el) => {
+                const timer = setTimeout(() => {
+                  el?.focus();
+                  el?.select();
+                }, 30);
+                onCleanup(() => clearTimeout(timer));
+              }}
             />
             <button
               type="button"
@@ -669,7 +719,9 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
               data-rc-tip="Cancel"
               onPointerDown={(e) => {
                 cancellingRename = true;
-                setTimeout(() => {
+                clearCancelRenameTimer();
+                cancelRenameTimer = setTimeout(() => {
+                  cancelRenameTimer = undefined;
                   cancellingRename = false;
                 }, 250);
                 e.preventDefault();

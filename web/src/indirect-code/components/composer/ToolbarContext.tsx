@@ -1,4 +1,4 @@
-import { batch, createEffect, createSignal, onCleanup, onMount, untrack, useContext, For, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, onCleanup, onMount, untrack, useContext, For, Show } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Skeleton } from "../../../ds/components/controls";
 import { createGlide } from "../../../ds/motion/glide";
@@ -247,7 +247,7 @@ export function ToolbarContext() {
 
   const savedCatalog = () => m.savedSkills?.() ?? {};
   const skillsLoaded = () => Boolean(m.skillsLoaded?.());
-  const allBaseNames = () => allBaseSkillNames(savedCatalog());
+  const allBaseNames = createMemo(() => allBaseSkillNames(savedCatalog()));
   const isBaseEntry = (name: string) => isBaseSkill(savedCatalog()[name]) || allBaseNames().has(name);
   const isChildSession = () => Boolean(s.isChildView?.());
 
@@ -273,17 +273,6 @@ export function ToolbarContext() {
     const profile = (sess?.agentProfile || activeChildProfileName()).toLowerCase();
     const role = (sess?.agentRole || "").toLowerCase();
     return profile === "swarm_monitor" || role === "monitor";
-  };
-
-  const isIncompatibleAdditionalSkill = (name: string): boolean => {
-    if (!name) return false;
-    if (name === "subagents" && (isChildSession() || activeBaseSkillName() === "swarm")) {
-      return true;
-    }
-    if (isMonitorSession() && MONITOR_BLOCKED_ADDONS.has(name)) {
-      return true;
-    }
-    return false;
   };
 
   function childRoleMeta(): { title: string; shortLabel: string; icon: string } {
@@ -314,16 +303,21 @@ export function ToolbarContext() {
   }
 
   /** Enabled base skills for the current session/draft, purely metadata-driven. */
-  function baseSkills(): SkillConfig[] {
+  const baseSkills = createMemo<SkillConfig[]>(() => {
     if (isChildSession() || !skillsLoaded()) return [];
     const locked = s.draftMode() ? undefined : baseMode(effectiveAgentMode());
     return effectiveBaseSkills(savedCatalog(), locked);
-  }
+  });
 
   /** On an existing session whose saved primary base skill was later disabled
    * or deleted, surface a subtle unavailable indicator while allowing the user
    * to switch cleanly to any enabled base skill of the same mode. */
-  function unavailablePrimary(): { name: string; label: string; reason: "Disabled" | "Removed"; icon?: string } | null {
+  const unavailablePrimary = createMemo<{
+    name: string;
+    label: string;
+    reason: "Disabled" | "Removed";
+    icon?: string;
+  } | null>(() => {
     if (isChildSession() || s.draftMode() || !skillsLoaded()) return null;
     const sel0 = effectiveSelectedSkills()[0];
     if (!sel0) return null;
@@ -348,7 +342,26 @@ export function ToolbarContext() {
       };
     }
     return null;
-  }
+  });
+
+  const activeBaseSkillName = createMemo<string>(() => {
+    const sel0 = effectiveSelectedSkills()[0];
+    if (sel0 && baseSkills().some((sk) => sk.name === sel0)) return sel0;
+    if (unavailablePrimary()) return "";
+    const base = baseMode(effectiveAgentMode());
+    return baseSkills().find((sk) => baseMode(sk.mode) === base)?.name ?? baseSkills()[0]?.name ?? "";
+  });
+
+  const isIncompatibleAdditionalSkill = (name: string): boolean => {
+    if (!name) return false;
+    if (name === "subagents" && (isChildSession() || activeBaseSkillName() === "swarm")) {
+      return true;
+    }
+    if (isMonitorSession() && MONITOR_BLOCKED_ADDONS.has(name)) {
+      return true;
+    }
+    return false;
+  };
 
   /** The ASK/YOLO selector is hidden when the primary (lowest-priority)
    * skill has approvalMode "yolo" — derived here from the daemon catalog
@@ -417,7 +430,7 @@ export function ToolbarContext() {
    * profile skills (`usable: "never"`), an existing session's unavailable
    * primary base skill, and conditional gated subskills. Displayed order:
    * selected (session priority order) first, then the rest by name. */
-  function additionalSkills(): string[] {
+  const additionalSkills = createMemo<string[]>(() => {
     const saved = savedCatalog();
     const mode = effectiveAgentMode();
     const unavail = unavailablePrimary()?.name;
@@ -436,7 +449,7 @@ export function ToolbarContext() {
       .filter((n) => !sel.includes(n))
       .sort();
     return [...sel, ...rest];
-  }
+  });
 
   /** Drag-to-sort of the additional list: active visible skills keep their
    * order under the primary base/profile skill; hidden gated subskills stay
@@ -504,14 +517,6 @@ export function ToolbarContext() {
     return !v || v === "inherit" ? "ask" : v;
   }
 
-  function activeBaseSkillName(): string {
-    const sel0 = effectiveSelectedSkills()[0];
-    if (sel0 && baseSkills().some((sk) => sk.name === sel0)) return sel0;
-    if (unavailablePrimary()) return "";
-    const base = baseMode(effectiveAgentMode());
-    return baseSkills().find((sk) => baseMode(sk.mode) === base)?.name ?? baseSkills()[0]?.name ?? "";
-  }
-
   function currentBaseSpec(): SkillConfig | undefined {
     const name = activeBaseSkillName();
     if (!name) return undefined;
@@ -528,7 +533,7 @@ export function ToolbarContext() {
     return c.agentMode() === "talk" ? "Talk" : "Agentic";
   }
 
-  function additionalCount() {
+  const additionalCount = createMemo(() => {
     const saved = savedCatalog();
     const unavail = unavailablePrimary()?.name;
     return effectiveSelectedSkills().filter(
@@ -540,7 +545,7 @@ export function ToolbarContext() {
         !isGatedSkill(saved[name]) &&
         saved[name]?.enabled !== false,
     ).length;
-  }
+  });
 
   function activeAdditionalCount() {
     return additionalCount();

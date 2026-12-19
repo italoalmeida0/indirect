@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, untrack } from "solid-js";
 import { reducedMotion } from "../../ds/motion/reduced";
 import { accent, theme } from "../../ui";
 import { DotMatrixAurora, type AuroraMode } from "./aurora";
@@ -39,19 +39,7 @@ export function VoiceAuroraCanvas(props: {
     setController(aurora);
     untrack(() => props.onBindController?.(aurora));
 
-    let mo: MutationObserver | undefined;
-    if (typeof MutationObserver === "function" && typeof document !== "undefined") {
-      mo = new MutationObserver(() => {
-        aurora.refreshPalette();
-      });
-      mo.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme", "data-accent"],
-      });
-    }
-
     onCleanup(() => {
-      mo?.disconnect();
       untrack(() => props.onBindController?.(null));
       setController(null);
       aurora.destroy();
@@ -79,13 +67,17 @@ export function VoiceAuroraCanvas(props: {
     aurora.setProgress(progress);
   });
 
-  createEffect(() => {
-    const aurora = controller();
-    theme();
-    accent();
-    if (!aurora) return;
-    aurora.refreshPalette();
-  });
+  createEffect(
+    on(
+      [theme, accent],
+      () => {
+        const aurora = untrack(controller);
+        if (!aurora) return;
+        aurora.refreshPalette();
+      },
+      { defer: true },
+    ),
+  );
 
   createEffect(() => {
     const aurora = controller();

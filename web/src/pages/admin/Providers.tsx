@@ -67,6 +67,11 @@ export default function AdminProvidersPage() {
   const [anthropicAuth, setAnthropicAuth] = createSignal<AuthStyle>("x-api-key");
   const [responsesUrl, setResponsesUrl] = createSignal("");
   const [responsesAuth, setResponsesAuth] = createSignal<AuthStyle>("bearer");
+  const protocolDescriptors = [
+    { name: "OpenAI /v1", url: openaiUrl, auth: openaiAuth },
+    { name: "Anthropic /v1", url: anthropicUrl, auth: anthropicAuth },
+    { name: "Responses /v1", url: responsesUrl, auth: responsesAuth },
+  ] as const;
   const [stripParams, setStripParams] = createSignal("");
   const [apiKey, setApiKey] = createSignal("");
   const [priority, setPriority] = createSignal("100");
@@ -610,30 +615,27 @@ export default function AdminProvidersPage() {
 
             {/* 3-Protocol Live Status Strip */}
             <div class="grid grid-cols-3 gap-1.5 pt-1 text-[11px] font-mono">
-              <For
-                each={[
-                  { name: "OpenAI /v1", url: openaiUrl(), auth: openaiAuth() },
-                  { name: "Anthropic /v1", url: anthropicUrl(), auth: anthropicAuth() },
-                  { name: "Responses /v1", url: responsesUrl(), auth: responsesAuth() },
-                ]}
-              >
-                {(proto) => (
-                  <div
-                    class={`rounded-lg border px-2.5 py-1.5 ${
-                      proto.url.trim()
-                        ? "border-accent/40 bg-accent-subtle text-accent-strong"
-                        : "border-line bg-surface/50 text-fg-muted"
-                    }`}
-                  >
-                    <div class="flex items-center justify-between gap-1">
-                      <span class="truncate font-medium">{proto.name}</span>
-                      <span>{proto.url.trim() ? "●" : "○"}</span>
+              <For each={protocolDescriptors}>
+                {(proto) => {
+                  const configured = () => Boolean(proto.url().trim());
+                  return (
+                    <div
+                      class={`rounded-lg border px-2.5 py-1.5 ${
+                        configured()
+                          ? "border-accent/40 bg-accent-subtle text-accent-strong"
+                          : "border-line bg-surface/50 text-fg-muted"
+                      }`}
+                    >
+                      <div class="flex items-center justify-between gap-1">
+                        <span class="truncate font-medium">{proto.name}</span>
+                        <span>{configured() ? "●" : "○"}</span>
+                      </div>
+                      <div class="text-[10px] truncate opacity-80 mt-0.5">
+                        {configured() ? `${proto.auth()}` : "unconfigured"}
+                      </div>
                     </div>
-                    <div class="text-[10px] truncate opacity-80 mt-0.5">
-                      {proto.url.trim() ? `${proto.auth}` : "unconfigured"}
-                    </div>
-                  </div>
-                )}
+                  );
+                }}
               </For>
             </div>
           </div>

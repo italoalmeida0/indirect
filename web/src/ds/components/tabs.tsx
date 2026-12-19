@@ -1,4 +1,4 @@
-import { createEffect, createSignal, createUniqueId, For, on, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show, type JSX } from "solid-js";
 
 import { animate } from "../motion/animate";
 import { createGlide } from "../motion/glide";
@@ -50,6 +50,7 @@ export function Tabs<T extends string>(props: TabsProps<T>) {
     axis: () => (line() ? "x" : "both"),
     target: () => {
       void props.value;
+      void props.items;
       return list()?.querySelector<HTMLElement>('[aria-selected="true"]') ?? null;
     },
   });
@@ -95,7 +96,7 @@ export function Tabs<T extends string>(props: TabsProps<T>) {
 /** Content of one tab; fades in on change (no travel, content swaps in place). */
 export function TabPanel(props: { id?: string; value: string; active: boolean | string; children: JSX.Element; class?: string }) {
   let el: HTMLDivElement | undefined;
-  const isActive = () => (typeof props.active === "boolean" ? props.active : props.active === props.value);
+  const isActive = createMemo(() => (typeof props.active === "boolean" ? props.active : props.active === props.value));
   createEffect(on(isActive, (active) => {
     if (active && el) animate(el, { opacity: "1" }, tween.fast, { from: { opacity: "0" } });
   }, { defer: true }));
@@ -158,14 +159,26 @@ export interface CopyButtonProps {
  */
 export function CopyButton(props: CopyButtonProps) {
   const [state, setState] = createSignal<"idle" | "copied" | "failed">("idle");
-  let timer = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  });
   const run = async () => {
     const raw = props.value ?? props.text ?? "";
     const ok = await copyText(typeof raw === "function" ? raw() : raw);
+    if (disposed) return;
     setState(ok ? "copied" : "failed");
     props.onCopied?.(ok);
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => setState("idle"), 1600);
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      setState("idle");
+    }, 1600);
   };
   const icon = () => (state() === "copied" ? "lucide:check" : state() === "failed" ? "lucide:x" : "lucide:copy");
   const text = () => (state() === "copied" ? "Copied" : state() === "failed" ? "Copy failed" : "Copy");

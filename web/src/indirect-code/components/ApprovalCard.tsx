@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
 import { hasFileIcon } from "../files";
@@ -218,83 +218,109 @@ function formatProposedRuleScope(rule: PermissionRule): string {
 export function ApprovalCard(props: ApprovalCardProps) {
   const jobs = useBackground().sessionJobs;
   return (
-    <Show when={props.pendingApproval()} keyed>
-      {(pa) => {
+    <Show when={props.pendingApproval()?.callId} keyed>
+      {(_callId) => {
+        let lastApproval = props.pendingApproval()!;
+        const pa = createMemo(() => {
+          const next = props.pendingApproval();
+          if (next) lastApproval = next;
+          return next ?? lastApproval;
+        });
         const [writeExpanded, setWriteExpanded] = createSignal(false);
         const [editsExpanded, setEditsExpanded] = createSignal(false);
         const [mcpArgsExpanded, setMcpArgsExpanded] = createSignal(false);
         const [selectedRuleScope, setSelectedRuleScope] = createSignal<ApprovalRuleScope>("tool");
         const [noteOpen, setNoteOpen] = createSignal(false);
         const [denyNote, setDenyNote] = createSignal("");
-        const isChildApproval = Boolean(pa.source || pa.agentName || pa.parentSessionId);
-        const childSourceLabel = pa.source === "swarm" ? "Swarm" : "Subagent";
-        const childAgentLabel = pa.agentName || pa.agentRole || "Agent";
-        const rawArgs = (tryParseArgs(pa.args) ?? {}) as Record<string, unknown>;
-        const name = pa.tool || "tool";
-        const isMcpCall = isMcpToolName(name) || pa.capability === "mcp";
-        const mcpMeta = isMcpCall ? parseMcpCallMeta(name, rawArgs, undefined) : null;
-        const mcpArgsStr = (() => {
-          if (!mcpMeta || mcpMeta.argumentsObj === undefined || mcpMeta.argumentsObj === null) {
+        const isChildApproval = () =>
+          Boolean(pa().source || pa().agentName || pa().parentSessionId);
+        const childSourceLabel = () => (pa().source === "swarm" ? "Swarm" : "Subagent");
+        const childAgentLabel = () => pa().agentName || pa().agentRole || "Agent";
+        const rawArgs = createMemo(
+          () => (tryParseArgs(pa().args) ?? {}) as Record<string, unknown>,
+        );
+        const name = () => pa().tool || "tool";
+        const isMcpCall = () => isMcpToolName(name()) || pa().capability === "mcp";
+        const mcpMeta = createMemo(() =>
+          isMcpCall() ? parseMcpCallMeta(name(), rawArgs(), undefined) : null,
+        );
+        const mcpArgsStr = createMemo(() => {
+          const meta = mcpMeta();
+          if (!meta || meta.argumentsObj === undefined || meta.argumentsObj === null) {
             return "";
           }
-          if (typeof mcpMeta.argumentsObj === "string") return mcpMeta.argumentsObj.trim();
+          if (typeof meta.argumentsObj === "string") return meta.argumentsObj.trim();
           if (
-            typeof mcpMeta.argumentsObj === "object" &&
-            Object.keys(mcpMeta.argumentsObj as Record<string, unknown>).length === 0
+            typeof meta.argumentsObj === "object" &&
+            Object.keys(meta.argumentsObj as Record<string, unknown>).length === 0
           ) {
             return "";
           }
           try {
-            return JSON.stringify(mcpMeta.argumentsObj, null, 2);
+            return JSON.stringify(meta.argumentsObj, null, 2);
           } catch {
-            return String(mcpMeta.argumentsObj);
+            return String(meta.argumentsObj);
           }
-        })();
-        const mcpArgsLines = mcpArgsStr ? mcpArgsStr.split("\n") : [];
-        const hasMcpScopeChoice = Boolean(
-          pa.proposedRule?.kind === "mcp" && pa.alternateRule?.kind === "mcp",
+        });
+        const mcpArgsLines = createMemo(() =>
+          mcpArgsStr() ? mcpArgsStr().split("\n") : [],
         );
+        const hasMcpScopeChoice = () =>
+          Boolean(pa().proposedRule?.kind === "mcp" && pa().alternateRule?.kind === "mcp");
         const activeRule = () =>
-          hasMcpScopeChoice && selectedRuleScope() === "server"
-            ? pa.alternateRule!
-            : pa.proposedRule;
-        const legacyLang =
-          typeof rawArgs.legacy_lang === "string" ? rawArgs.legacy_lang.trim().toLowerCase() : "";
-        const isUnsupportedLegacyPython =
-          name === "python" ||
-          ((name === "run_code" || name === "exec_script") &&
-            (legacyLang === "python" ||
-              legacyLang === "python3" ||
-              (!String(rawArgs.code || "").trim() && Boolean(String(rawArgs.script || "").trim()))));
-        const editList = name === "edit" ? normalizeApprovalEdits(rawArgs) : [];
-        const writeContent =
-          name === "write" && rawArgs.content !== undefined && rawArgs.content !== null
-            ? String(rawArgs.content).replace(/\r\n/g, "\n")
+          hasMcpScopeChoice() && selectedRuleScope() === "server"
+            ? pa().alternateRule!
+            : pa().proposedRule;
+        const legacyLang = () => {
+          const v = rawArgs().legacy_lang;
+          return typeof v === "string" ? v.trim().toLowerCase() : "";
+        };
+        const isUnsupportedLegacyPython = () =>
+          name() === "python" ||
+          ((name() === "run_code" || name() === "exec_script") &&
+            (legacyLang() === "python" ||
+              legacyLang() === "python3" ||
+              (!String(rawArgs().code || "").trim() && Boolean(String(rawArgs().script || "").trim()))));
+        const editList = createMemo(() =>
+          name() === "edit" ? normalizeApprovalEdits(rawArgs()) : [],
+        );
+        const writeContent = createMemo(() => {
+          const args = rawArgs();
+          return name() === "write" && args.content !== undefined && args.content !== null
+            ? String(args.content).replace(/\r\n/g, "\n")
             : "";
-        const writeLines = writeContent.length > 0 ? writeContent.split("\n") : [];
-        const bashCmd = name === "bash" ? String(rawArgs.command || "").replace(/\r\n/g, "\n") : "";
-        const bashDesc =
-          name === "bash"
-            ? scalarText(rawArgs.summary) || scalarText(rawArgs.description)
+        });
+        const writeLines = createMemo(() =>
+          writeContent().length > 0 ? writeContent().split("\n") : [],
+        );
+        const bashCmd = () =>
+          name() === "bash" ? String(rawArgs().command || "").replace(/\r\n/g, "\n") : "";
+        const bashDesc = () =>
+          name() === "bash"
+            ? scalarText(rawArgs().summary) || scalarText(rawArgs().description)
             : "";
-        const scriptSummary =
-          name === "run_code" || name === "exec_script" || name === "python"
-            ? scalarText(rawArgs.summary) || scalarText(rawArgs.description)
+        const scriptSummary = () =>
+          name() === "run_code" || name() === "exec_script" || name() === "python"
+            ? scalarText(rawArgs().summary) || scalarText(rawArgs().description)
             : "";
-        const awaitSummary =
-          name === "bg_await"
-            ? scalarText(rawArgs.summary) || scalarText(rawArgs.reason)
+        const awaitSummary = () =>
+          name() === "bg_await"
+            ? scalarText(rawArgs().summary) || scalarText(rawArgs().reason)
             : "";
-        const envEntries =
-          (name === "run_code" || name === "exec_script" || name === "python") &&
-          rawArgs.env &&
-          typeof rawArgs.env === "object" &&
-          !Array.isArray(rawArgs.env)
-            ? Object.entries(rawArgs.env as Record<string, unknown>)
+        const envEntries = createMemo(() => {
+          const args = rawArgs();
+          return (name() === "run_code" || name() === "exec_script" || name() === "python") &&
+            args.env &&
+            typeof args.env === "object" &&
+            !Array.isArray(args.env)
+            ? Object.entries(args.env as Record<string, unknown>)
             : [];
-        const todoItems = name === "todo" || name === "todowrite" ? extractTodoItems(rawArgs) : [];
-        const isDedicatedTool =
-          isMcpCall ||
+        });
+        const todoItems = createMemo(() =>
+          name() === "todo" || name() === "todowrite" ? extractTodoItems(rawArgs()) : [],
+        );
+        const isDedicatedTool = () =>
+          isMcpCall() ||
           [
             "bash",
             "run_code",
@@ -308,13 +334,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
             "glob",
             "todo",
             "todowrite",
-          ].includes(name);
-        const fallbackTarget = !isDedicatedTool ? resolveFallbackTarget(rawArgs) : "";
-        const fallbackTargetIsPath = Boolean(
-          fallbackTarget && scalarText(rawArgs.path) === fallbackTarget,
-        );
+          ].includes(name());
+        const fallbackTarget = () => (!isDedicatedTool() ? resolveFallbackTarget(rawArgs()) : "");
+        const fallbackTargetIsPath = () =>
+          Boolean(fallbackTarget() && scalarText(rawArgs().path) === fallbackTarget());
         const awaitJob = () => {
-          const id = scalarText(rawArgs.waiting_for);
+          const id = scalarText(rawArgs().waiting_for);
           return id ? jobs().find((j) => j.id === id) : undefined;
         };
         const awaitJobLabel = () => {
@@ -330,7 +355,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           return cmd && cmd !== lbl ? cmd : "";
         };
         const cancelJob = () => {
-          const id = scalarText(rawArgs.job_id);
+          const id = scalarText(rawArgs().job_id);
           return id ? jobs().find((j) => j.id === id) : undefined;
         };
         const cancelJobLabel = () => {
@@ -345,29 +370,32 @@ export function ApprovalCard(props: ApprovalCardProps) {
           const lbl = scalarText(job.label);
           return cmd && cmd !== lbl ? cmd : "";
         };
-        const toolLabel = displayToolName(name);
-        const isMappedToolName = Boolean(TOOL_DISPLAY_NAMES[name]);
-        const showRawArgs = !isMcpCall && hasUnshownArgs(name, rawArgs, pa.args, fallbackTarget);
-        const formattedArgs = (() => {
-          if (Object.keys(rawArgs).length > 0) {
+        const toolLabel = () => displayToolName(name());
+        const isMappedToolName = () => Boolean(TOOL_DISPLAY_NAMES[name()]);
+        const showRawArgs = () =>
+          !isMcpCall() && hasUnshownArgs(name(), rawArgs(), pa().args, fallbackTarget());
+        const formattedArgs = createMemo(() => {
+          const args = rawArgs();
+          if (Object.keys(args).length > 0) {
             try {
-              return JSON.stringify(rawArgs, null, 2);
+              return JSON.stringify(args, null, 2);
             } catch {
               // Fall back to raw string
             }
           }
-          return (pa.args || "").trim();
-        })();
-        const isHighRisk = pa.risk === "high";
-        const effectiveAccess: "ask" | "auto" =
-          pa.accessMode ?? (props.accessMode?.() === "auto" ? "auto" : "ask");
-        const autoBadgeLabel = (() => {
-          const lowerReason = (pa.reason || "").toLowerCase();
-          if (pa.capability === "secret") {
+          return (pa().args || "").trim();
+        });
+        const isHighRisk = () => pa().risk === "high";
+        const effectiveAccess = (): "ask" | "auto" =>
+          pa().accessMode ?? (props.accessMode?.() === "auto" ? "auto" : "ask");
+        const autoBadgeLabel = () => {
+          const cur = pa();
+          const lowerReason = (cur.reason || "").toLowerCase();
+          if (cur.capability === "secret") {
             return "Auto · Secret";
           }
           if (
-            (pa.capability === "fs_read" || pa.capability === "fs_write") &&
+            (cur.capability === "fs_read" || cur.capability === "fs_write") &&
             !lowerReason.includes("secret") &&
             !lowerReason.includes("credential") &&
             !lowerReason.includes("protected") &&
@@ -376,68 +404,75 @@ export function ApprovalCard(props: ApprovalCardProps) {
             return "Auto · Outside workspace";
           }
           return "Auto";
-        })();
-        const headerIcon =
-          isHighRisk
+        };
+        const headerIcon = () => {
+          const cur = pa();
+          return isHighRisk()
             ? "lucide:shield-alert"
-            : pa.capability === "secret"
+            : cur.capability === "secret"
               ? "lucide:key-round"
-              : pa.capability === "mcp" || isMcpCall
+              : cur.capability === "mcp" || isMcpCall()
                 ? "lucide:plug"
-                : pa.capability === "net"
+                : cur.capability === "net"
                   ? "lucide:globe"
-                  : pa.capability === "fs_read" || pa.capability === "fs_write"
+                  : cur.capability === "fs_read" || cur.capability === "fs_write"
                     ? "lucide:folder-lock"
-                    : pa.capability === "exec"
+                    : cur.capability === "exec"
                       ? "lucide:terminal"
                       : "lucide:shield-alert";
-        const headerIconClass = isHighRisk
-          ? "text-danger shrink-0"
-          : pa.capability === "net" || pa.capability === "mcp" || isMcpCall
-            ? "text-accent shrink-0"
-            : "text-warning shrink-0";
-        const headerTitle =
-          pa.capability === "secret"
+        };
+        const headerIconClass = () => {
+          const cur = pa();
+          return isHighRisk()
+            ? "text-danger shrink-0"
+            : cur.capability === "net" || cur.capability === "mcp" || isMcpCall()
+              ? "text-accent shrink-0"
+              : "text-warning shrink-0";
+        };
+        const headerTitle = () => {
+          const cur = pa();
+          return cur.capability === "secret"
             ? "Use secret"
-            : pa.capability
+            : cur.capability
               ? "Review permission request"
               : "Review tool call";
-        const hasCallout = Boolean(pa.capability || pa.target || pa.reason);
-        const capMeta = capabilityBadgeMeta(pa.capability, pa.reason);
-        const showAllowAlways =
-          !isUnsupportedLegacyPython && (pa.canAllowAlways ?? Boolean(pa.proposedRule));
-        const showAllowSession =
-          !isUnsupportedLegacyPython && (pa.canAllowSession ?? Boolean(pa.proposedRule));
-        const showScopedButtons = showAllowAlways || showAllowSession;
-        const totalButtons =
+        };
+        const hasCallout = () => Boolean(pa().capability || pa().target || pa().reason);
+        const capMeta = () => capabilityBadgeMeta(pa().capability, pa().reason);
+        const showAllowAlways = () =>
+          !isUnsupportedLegacyPython() && (pa().canAllowAlways ?? Boolean(pa().proposedRule));
+        const showAllowSession = () =>
+          !isUnsupportedLegacyPython() && (pa().canAllowSession ?? Boolean(pa().proposedRule));
+        const showScopedButtons = () => showAllowAlways() || showAllowSession();
+        const totalButtons = () =>
           1 +
-          (showAllowAlways ? 1 : 0) +
-          (showAllowSession ? 1 : 0) +
-          (!isUnsupportedLegacyPython ? 1 : 0);
+          (showAllowAlways() ? 1 : 0) +
+          (showAllowSession() ? 1 : 0) +
+          (!isUnsupportedLegacyPython() ? 1 : 0);
 
         return (
           <section
             aria-label="Tool approval request"
             data-approval-card
-            data-approval-source={pa.source || undefined}
-            data-approval-session={pa.sessionId || undefined}
-            data-approval-risk={pa.risk || "default"}
+            data-approval-source={pa().source || undefined}
+            data-approval-session={pa().sessionId || undefined}
+            data-approval-risk={pa().risk || "default"}
             class={`w-full ${props.convWidthClass()} mx-auto py-1`}
           >
             <div class="rounded-panel border border-border bg-surface overflow-hidden">
-              <Show when={isChildApproval}>
+              <Show when={isChildApproval()}>
                 <div
                   data-approval-provenance
                   class="px-3 sm:px-3.5 py-1.5 border-b border-border-subtle bg-surface flex items-center gap-2 min-w-0"
                 >
                   <span class="inline-flex items-center gap-1.5 min-w-0 text-2xs font-medium text-fg-secondary">
                     <Iconify
-                      icon={pa.source === "swarm" ? "lucide:network" : "lucide:git-fork"}
+                      icon={pa().source === "swarm" ? "lucide:network" : "lucide:git-fork"}
                       size={12}
                       class="text-accent shrink-0"
                     />
                     <span class="truncate">
-                      {childSourceLabel} · {childAgentLabel}
+                      {childSourceLabel()} · {childAgentLabel()}
                     </span>
                   </span>
                   <div class="ml-auto flex items-center gap-1.5 shrink-0">
@@ -449,14 +484,14 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         {props.queueIndex?.() ?? 1} of {props.queueTotal?.()}
                       </span>
                     </Show>
-                    <Show when={pa.sessionId && props.onInspectSession}>
+                    <Show when={pa().sessionId && props.onInspectSession}>
                       <button
                         type="button"
                         ref={press}
                         data-action="approval-inspect"
                         data-rc-tip="Open session"
-                        aria-label={`Open ${childAgentLabel}`}
-                        onClick={() => props.onInspectSession?.(pa.sessionId!)}
+                        aria-label={`Open ${childAgentLabel()}`}
+                        onClick={() => props.onInspectSession?.(pa().sessionId!)}
                         class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-2 py-0.5 text-2xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                       >
                         <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
@@ -470,31 +505,31 @@ export function ApprovalCard(props: ApprovalCardProps) {
                 data-approval-header
                 class="px-3 sm:px-3.5 py-2 sm:py-2.5 border-b border-border-subtle bg-surface-subtle flex flex-nowrap items-center gap-1.5 sm:gap-2 min-w-0"
               >
-                <Iconify icon={headerIcon} size={14} class={headerIconClass} />
+                <Iconify icon={headerIcon()} size={14} class={headerIconClass()} />
                 <Show
-                  when={Boolean(pa.capability)}
-                  fallback={<span class="text-xs font-medium text-fg shrink-0">{headerTitle}</span>}
+                  when={Boolean(pa().capability)}
+                  fallback={<span class="text-xs font-medium text-fg shrink-0">{headerTitle()}</span>}
                 >
                   <span class="text-xs font-medium text-fg shrink-0 sm:hidden">
-                    {pa.capability === "secret" ? "Use secret" : "Permission request"}
+                    {pa().capability === "secret" ? "Use secret" : "Permission request"}
                   </span>
                   <span class="hidden sm:inline text-xs font-medium text-fg shrink-0">
-                    {headerTitle}
+                    {headerTitle()}
                   </span>
                 </Show>
                 <span
                   class={`inline-flex items-center rounded-inner border border-border bg-surface px-1.5 py-0.5 text-2xs leading-tight text-fg-secondary min-w-0 max-w-28 sm:max-w-48 truncate ${
-                    isMappedToolName ? "font-medium" : "font-mono"
+                    isMappedToolName() ? "font-medium" : "font-mono"
                   }`}
-                  data-rc-tip={isMappedToolName ? name : tipIfLong(name, 32)}
+                  data-rc-tip={isMappedToolName() ? name() : tipIfLong(name(), 32)}
                 >
-                  {toolLabel}
+                  {toolLabel()}
                 </span>
                 <Show
-                  when={isHighRisk}
+                  when={isHighRisk()}
                   fallback={
                     <Show
-                      when={effectiveAccess === "auto"}
+                      when={effectiveAccess() === "auto"}
                       fallback={
                         <span
                           data-approval-badge="ask"
@@ -512,7 +547,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       >
                         <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" aria-hidden="true" />
                         <span class="sm:hidden">Auto</span>
-                        <span class="hidden sm:inline">{autoBadgeLabel}</span>
+                        <span class="hidden sm:inline">{autoBadgeLabel()}</span>
                       </span>
                     </Show>
                   }
@@ -528,54 +563,54 @@ export function ApprovalCard(props: ApprovalCardProps) {
               </div>
 
               <div class="px-3.5 py-2.5 text-xs space-y-2.5">
-                <Show when={hasCallout}>
+                <Show when={hasCallout()}>
                   <div
                     data-approval-callout
                     class={`rounded-lg border px-3 py-2 space-y-1.5 ${
-                      isHighRisk
+                      isHighRisk()
                         ? "border-danger/30 bg-danger-subtle/35"
                         : "border-border bg-surface-subtle"
                     }`}
                   >
-                    <Show when={pa.capability || pa.target}>
+                    <Show when={pa().capability || pa().target}>
                       <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <Show when={pa.capability}>
+                        <Show when={pa().capability}>
                           <span
-                            data-approval-capability={pa.capability}
+                            data-approval-capability={pa().capability}
                             class={`inline-flex items-center gap-1 rounded-inner border px-1.5 py-0.5 text-2xs font-medium shrink-0 ${
-                              isHighRisk
+                              isHighRisk()
                                 ? "border-danger/30 bg-danger-subtle text-danger"
                                 : "border-border bg-surface text-fg-secondary"
                             }`}
                           >
                             <Iconify
-                              icon={capMeta.icon}
+                              icon={capMeta().icon}
                               size={11}
-                              class={isHighRisk ? "text-danger shrink-0" : "text-fg-muted shrink-0"}
+                              class={isHighRisk() ? "text-danger shrink-0" : "text-fg-muted shrink-0"}
                             />
-                            <span>{capMeta.label}</span>
+                            <span>{capMeta().label}</span>
                           </span>
                         </Show>
-                        <Show when={pa.target}>
+                        <Show when={pa().target}>
                           <code
                             data-approval-target
                             class={
-                              pa.capability === "secret"
+                              pa().capability === "secret"
                                 ? "inline-flex items-center rounded-inner border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs text-fg break-words [overflow-wrap:anywhere] min-w-0"
                                 : "font-mono text-xs text-fg break-words [overflow-wrap:anywhere] min-w-0"
                             }
                           >
-                            {pa.target}
+                            {pa().target}
                           </code>
                         </Show>
                       </div>
                     </Show>
-                    <Show when={pa.reason}>
+                    <Show when={pa().reason}>
                       <p class="text-xs text-fg-secondary leading-snug break-words">
-                        {pa.reason}
+                        {pa().reason}
                       </p>
                     </Show>
-                    <Show when={activeRule() && showScopedButtons}>
+                    <Show when={activeRule() && showScopedButtons()}>
                       <div
                         data-approval-scope
                         class="pt-1.5 border-t border-border-subtle space-y-1.5 text-2xs text-fg-muted min-w-0"
@@ -586,7 +621,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                             {formatProposedRuleScope(activeRule()!)}
                           </span>
                         </div>
-                        <Show when={hasMcpScopeChoice}>
+                        <Show when={hasMcpScopeChoice()}>
                           <div
                             role="radiogroup"
                             aria-label="MCP grant scope"
@@ -603,7 +638,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                                   : "border-border bg-surface text-fg-muted hover:text-fg"
                               }`}
                             >
-                              This tool: mcp({pa.proposedRule!.pattern})
+                              This tool: mcp({pa().proposedRule!.pattern})
                             </button>
                             <button
                               type="button"
@@ -616,7 +651,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                                   : "border-border bg-surface text-fg-muted hover:text-fg"
                               }`}
                             >
-                              All on server: mcp({pa.alternateRule!.pattern})
+                              All on server: mcp({pa().alternateRule!.pattern})
                             </button>
                           </div>
                         </Show>
@@ -624,98 +659,98 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     </Show>
                   </div>
                 </Show>
-                <Show when={name === "bash"}>
-                  <Show when={bashDesc}>
-                    <div class="text-xs text-fg-secondary">{bashDesc}</div>
+                <Show when={name() === "bash"}>
+                  <Show when={bashDesc()}>
+                    <div class="text-xs text-fg-secondary">{bashDesc()}</div>
                   </Show>
                   <Show
-                    when={bashCmd.includes("\n")}
+                    when={bashCmd().includes("\n")}
                     fallback={
                       <div class="rounded-lg border border-border bg-surface-subtle px-3 py-2 font-mono text-xs text-fg whitespace-pre-wrap break-words [&>code]:whitespace-pre-wrap [&>code]:break-words max-h-56 overflow-y-auto">
-                        <ShellCmd text={bashCmd} />
+                        <ShellCmd text={bashCmd()} />
                       </div>
                     }
                   >
                     <pre class="rounded-lg border border-border bg-surface-subtle px-3 py-2 font-mono text-xs text-fg whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
                       <span class="text-fg-muted select-none">$ </span>
-                      {bashCmd}
+                      {bashCmd()}
                     </pre>
                   </Show>
                 </Show>
 
-                <Show when={name === "run_code" || name === "exec_script" || name === "python"}>
+                <Show when={name() === "run_code" || name() === "exec_script" || name() === "python"}>
                   <div class="flex items-center gap-1.5 text-2xs font-medium text-fg-secondary">
                     <Iconify
-                      icon={isUnsupportedLegacyPython ? "mdi:language-python" : "mdi:language-javascript"}
+                      icon={isUnsupportedLegacyPython() ? "mdi:language-python" : "mdi:language-javascript"}
                       size={13}
                       class="text-fg-muted shrink-0"
                     />
                     <span>
-                      {isUnsupportedLegacyPython ? "Unsupported legacy Python call" : "Run JavaScript"}
+                      {isUnsupportedLegacyPython() ? "Unsupported legacy Python call" : "Run JavaScript"}
                     </span>
-                    <Show when={!isUnsupportedLegacyPython && rawArgs.readonly === true}>
+                    <Show when={!isUnsupportedLegacyPython() && rawArgs().readonly === true}>
                       <span class="rounded-xs border border-border-subtle bg-info-subtle px-1.5 py-px font-mono text-2xs text-info">
                         read-only
                       </span>
                     </Show>
                   </div>
-                  <Show when={scriptSummary}>
-                    <div class="text-xs text-fg-secondary">{scriptSummary}</div>
+                  <Show when={scriptSummary()}>
+                    <div class="text-xs text-fg-secondary">{scriptSummary()}</div>
                   </Show>
                   <pre class="rounded-lg border border-border bg-surface-subtle px-3 py-2 font-mono text-xs text-fg whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
-                    {String(rawArgs.code || rawArgs.script || "")}
+                    {String(rawArgs().code || rawArgs().script || "")}
                   </pre>
-                  <Show when={Boolean(rawArgs.work_dir) || envEntries.length > 0 || Boolean(rawArgs.stdin)}>
+                  <Show when={Boolean(rawArgs().work_dir) || envEntries().length > 0 || Boolean(rawArgs().stdin)}>
                     <div class="flex flex-wrap items-center gap-1.5 text-2xs">
-                      <Show when={rawArgs.work_dir}>
+                      <Show when={rawArgs().work_dir}>
                         <span
                           class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-fg-secondary max-w-full truncate"
-                          data-rc-tip={tipIfLong(String(rawArgs.work_dir))}
+                          data-rc-tip={tipIfLong(String(rawArgs().work_dir))}
                         >
                           <span class="text-fg-muted">cwd</span>
-                          <span class="truncate">{String(rawArgs.work_dir)}</span>
+                          <span class="truncate">{String(rawArgs().work_dir)}</span>
                         </span>
                       </Show>
-                      <Show when={envEntries.length > 0}>
+                      <Show when={envEntries().length > 0}>
                         <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-fg-secondary max-w-full truncate">
                           <span class="text-fg-muted">env</span>
                           <span class="truncate">
-                            {envEntries.map(([k, v]) => `${k}=${String(v ?? "")}`).join(" ")}
+                            {envEntries().map(([k, v]) => `${k}=${String(v ?? "")}`).join(" ")}
                           </span>
                         </span>
                       </Show>
-                      <Show when={rawArgs.stdin}>
+                      <Show when={rawArgs().stdin}>
                         <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-fg-secondary max-w-full truncate">
                           <span class="text-fg-muted">stdin</span>
-                          <span class="truncate">{String(rawArgs.stdin)}</span>
+                          <span class="truncate">{String(rawArgs().stdin)}</span>
                         </span>
                       </Show>
                     </div>
                   </Show>
-                  <Show when={isUnsupportedLegacyPython}>
+                  <Show when={isUnsupportedLegacyPython()}>
                     <p class="text-2xs text-fg-muted">
                       Legacy Python execution was removed. Deny so the agent rewrites the snippet as JavaScript.
                     </p>
                   </Show>
                 </Show>
 
-                <Show when={name === "bg_await"}>
+                <Show when={name() === "bg_await"}>
                   <div class="flex items-center gap-2 min-w-0">
                     <Iconify icon="lucide:timer" size={14} class="text-fg-secondary shrink-0" />
                     <span class="text-fg-muted shrink-0">Wait</span>
-                    <Show when={rawArgs.max_wait_seconds}>
+                    <Show when={rawArgs().max_wait_seconds}>
                       <span class="font-mono text-fg shrink-0 tabular-nums">
-                        {formatDurationSecs(Number(rawArgs.max_wait_seconds))}
+                        {formatDurationSecs(Number(rawArgs().max_wait_seconds))}
                       </span>
                     </Show>
                     <span class="text-2xs text-fg-muted truncate min-w-0">
-                      {awaitSummary || awaitJobLabel() || "Ends early when a background task finishes"}
+                      {awaitSummary() || awaitJobLabel() || "Ends early when a background task finishes"}
                     </span>
                   </div>
                   <Show
                     when={
                       awaitJobLabel() &&
-                      (awaitJobLabel().toLowerCase() !== awaitSummary.toLowerCase() || Boolean(awaitJobCmd()))
+                      (awaitJobLabel().toLowerCase() !== awaitSummary().toLowerCase() || Boolean(awaitJobCmd()))
                     }
                   >
                     <div
@@ -750,12 +785,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   </Show>
                 </Show>
 
-                <Show when={name === "bg_cancel"}>
+                <Show when={name() === "bg_cancel"}>
                   <div class="flex items-center gap-2 min-w-0">
                     <Iconify icon="lucide:octagon-x" size={14} class="text-danger shrink-0" />
                     <span class="text-fg-muted shrink-0">Stop background task</span>
                     <span class={`${cancelJobCmd() ? "font-medium" : "font-mono"} text-fg truncate min-w-0`}>
-                      {cancelJobLabel() || scalarText(rawArgs.job_id) || "unknown"}
+                      {cancelJobLabel() || scalarText(rawArgs().job_id) || "unknown"}
                     </span>
                   </div>
                   <Show when={cancelJobCmd()}>
@@ -771,21 +806,21 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   </Show>
                 </Show>
 
-                <Show when={name === "read"}>
+                <Show when={name() === "read"}>
                   <div class="flex items-center gap-2 min-w-0">
-                    <FileIcon path={String(rawArgs.path || "")} size={14} />
+                    <FileIcon path={String(rawArgs().path || "")} size={14} />
                     <span class="text-fg-muted shrink-0">Read</span>
                     <span
                       class="font-mono text-fg truncate min-w-0"
-                      data-rc-tip={tipIfLong(String(rawArgs.path || ""))}
+                      data-rc-tip={tipIfLong(String(rawArgs().path || ""))}
                     >
-                      {String(rawArgs.path || "")}
+                      {String(rawArgs().path || "")}
                     </span>
-                    <Show when={rawArgs.limit || rawArgs.offset}>
+                    <Show when={rawArgs().limit || rawArgs().offset}>
                       <span class="shrink-0 inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs leading-tight text-fg-muted tabular-nums">
                         {(() => {
-                          const off = Math.max(1, Number(rawArgs.offset || 1));
-                          const lim = Number(rawArgs.limit || 0);
+                          const off = Math.max(1, Number(rawArgs().offset || 1));
+                          const lim = Number(rawArgs().limit || 0);
                           return lim > 0 ? `L${off}-${off + lim - 1}` : `L${off}+`;
                         })()}
                       </span>
@@ -793,27 +828,27 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   </div>
                 </Show>
 
-                <Show when={name === "write"}>
+                <Show when={name() === "write"}>
                   <div class="flex items-center gap-2 min-w-0">
-                    <FileIcon path={String(rawArgs.path || "")} size={14} />
+                    <FileIcon path={String(rawArgs().path || "")} size={14} />
                     <span class="text-fg-muted shrink-0">Create</span>
                     <span
                       class="font-mono text-fg truncate min-w-0"
-                      data-rc-tip={tipIfLong(String(rawArgs.path || ""))}
+                      data-rc-tip={tipIfLong(String(rawArgs().path || ""))}
                     >
-                      {String(rawArgs.path || "")}
+                      {String(rawArgs().path || "")}
                     </span>
-                    <Show when={writeLines.length > 0}>
+                    <Show when={writeLines().length > 0}>
                       <span class="shrink-0 inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs leading-tight text-fg-muted tabular-nums">
-                        {writeLines.length} {writeLines.length === 1 ? "line" : "lines"}
+                        {writeLines().length} {writeLines().length === 1 ? "line" : "lines"}
                       </span>
                     </Show>
                   </div>
-                  <Show when={writeLines.length > 0}>
+                  <Show when={writeLines().length > 0}>
                     <pre class={`rounded-lg border border-border bg-surface-subtle px-3 py-2 font-mono text-2xs text-fg-secondary whitespace-pre-wrap break-words ${writeExpanded() ? "max-h-72" : "max-h-36"} overflow-y-auto`}>
-                      {(writeExpanded() ? writeLines : writeLines.slice(0, 12)).join("\n")}
+                      {(writeExpanded() ? writeLines() : writeLines().slice(0, 12)).join("\n")}
                     </pre>
-                    <Show when={writeLines.length > 12}>
+                    <Show when={writeLines().length > 12}>
                       <button
                         type="button"
                         data-action="approval-expand-write"
@@ -821,31 +856,31 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         onClick={() => setWriteExpanded((v) => !v)}
                         class="inline-flex items-center gap-1 rounded-inner px-2 py-0.5 -ml-2 text-2xs font-medium text-fg-muted hover:text-fg hover:bg-surface-muted tabular-nums transition-colors cursor-pointer"
                       >
-                        {writeExpanded() ? "Show fewer lines" : `+${writeLines.length - 12} more lines`}
+                        {writeExpanded() ? "Show fewer lines" : `+${writeLines().length - 12} more lines`}
                       </button>
                     </Show>
                   </Show>
                 </Show>
 
-                <Show when={name === "edit"}>
+                <Show when={name() === "edit"}>
                   <div class="flex items-center gap-2 min-w-0">
-                    <FileIcon path={String(rawArgs.path || "")} size={14} />
+                    <FileIcon path={String(rawArgs().path || "")} size={14} />
                     <span class="text-fg-muted shrink-0">Edit</span>
                     <span
                       class="font-mono text-fg truncate min-w-0"
-                      data-rc-tip={tipIfLong(String(rawArgs.path || ""))}
+                      data-rc-tip={tipIfLong(String(rawArgs().path || ""))}
                     >
-                      {String(rawArgs.path || "")}
+                      {String(rawArgs().path || "")}
                     </span>
-                    <Show when={editList.length > 0}>
+                    <Show when={editList().length > 0}>
                       <span class="shrink-0 inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs leading-tight text-fg-muted tabular-nums">
-                        {editList.length} change{editList.length === 1 ? "" : "s"}
+                        {editList().length} change{editList().length === 1 ? "" : "s"}
                       </span>
                     </Show>
                   </div>
-                  <Show when={editList.length > 0}>
+                  <Show when={editList().length > 0}>
                     <div class="rounded-lg border border-border overflow-hidden divide-y divide-border-subtle font-mono text-2xs">
-                      <For each={editsExpanded() ? editList : editList.slice(0, 2)}>
+                      <For each={editsExpanded() ? editList() : editList().slice(0, 2)}>
                         {(hunk) => {
                           const oldLines = hunk.oldText ? hunk.oldText.split("\n") : [];
                           const newLines = hunk.newText ? hunk.newText.split("\n") : [];
@@ -895,7 +930,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                           );
                         }}
                       </For>
-                      <Show when={editList.length > 2}>
+                      <Show when={editList().length > 2}>
                         <button
                           type="button"
                           data-action="approval-expand-edits"
@@ -903,47 +938,47 @@ export function ApprovalCard(props: ApprovalCardProps) {
                           onClick={() => setEditsExpanded((v) => !v)}
                           class="w-full text-left px-3 py-1.5 bg-surface-subtle hover:bg-surface-muted font-sans text-2xs font-medium text-fg-muted hover:text-fg tabular-nums transition-colors cursor-pointer"
                         >
-                          {editsExpanded() ? "Show fewer changes" : `+${editList.length - 2} more changes`}
+                          {editsExpanded() ? "Show fewer changes" : `+${editList().length - 2} more changes`}
                         </button>
                       </Show>
                     </div>
                   </Show>
                 </Show>
 
-                <Show when={name === "glob"}>
+                <Show when={name() === "glob"}>
                   <div class="flex items-center gap-2 min-w-0">
                     <Iconify icon="lucide:search" size={14} class="text-fg-secondary shrink-0" />
                     <span class="text-fg-muted shrink-0">Search files</span>
                     <span
                       class="font-mono text-fg truncate min-w-0"
-                      data-rc-tip={tipIfLong(String(rawArgs.pattern || ""))}
+                      data-rc-tip={tipIfLong(String(rawArgs().pattern || ""))}
                     >
-                      {String(rawArgs.pattern || "")}
+                      {String(rawArgs().pattern || "")}
                     </span>
-                    <Show when={rawArgs.path}>
+                    <Show when={rawArgs().path}>
                       <span
                         class="font-mono text-2xs text-fg-muted truncate"
-                        data-rc-tip={tipIfLong(String(rawArgs.path))}
+                        data-rc-tip={tipIfLong(String(rawArgs().path))}
                       >
-                        {String(rawArgs.path)}
+                        {String(rawArgs().path)}
                       </span>
                     </Show>
                   </div>
                 </Show>
 
-                <Show when={name === "todo" || name === "todowrite"}>
+                <Show when={name() === "todo" || name() === "todowrite"}>
                   <div class="flex items-center gap-2 min-w-0">
                     <Iconify icon="lucide:list-checks" size={14} class="text-accent shrink-0" />
                     <span class="font-medium text-fg">Update task plan</span>
-                    <Show when={todoItems.length > 0}>
+                    <Show when={todoItems().length > 0}>
                       <span class="shrink-0 inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs leading-tight text-fg-muted tabular-nums">
-                        {todoItems.length} {todoItems.length === 1 ? "task" : "tasks"}
+                        {todoItems().length} {todoItems().length === 1 ? "task" : "tasks"}
                       </span>
                     </Show>
                   </div>
-                  <Show when={todoItems.length > 0}>
+                  <Show when={todoItems().length > 0}>
                     <ul class="space-y-1.5 pt-0.5">
-                      <For each={todoItems}>
+                      <For each={todoItems()}>
                         {(item) => (
                           <li class="flex items-start gap-2 min-w-0" data-todo-status={item.status}>
                             <Iconify
@@ -979,55 +1014,55 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   </Show>
                 </Show>
 
-                <Show when={isMcpCall && mcpMeta}>
+                <Show when={isMcpCall() && mcpMeta()}>
                   <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                     <Iconify icon="lucide:plug" size={14} class="text-accent shrink-0" />
                     <span class="inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary shrink-0">
-                      {mcpMeta!.serverName || "mcp"}
+                      {mcpMeta()!.serverName || "mcp"}
                     </span>
-                    <Show when={mcpMeta!.remoteToolName}>
+                    <Show when={mcpMeta()!.remoteToolName}>
                       <span class="text-fg-muted" aria-hidden="true">/</span>
                       <span class="font-mono text-xs font-medium text-fg truncate min-w-0">
-                        {mcpMeta!.remoteToolName}
+                        {mcpMeta()!.remoteToolName}
                       </span>
                     </Show>
-                    <Show when={mcpMeta!.uri}>
+                    <Show when={mcpMeta()!.uri}>
                       <span class="text-fg-muted" aria-hidden="true">·</span>
                       <span class="font-mono text-xs text-fg truncate min-w-0">
-                        {mcpMeta!.uri}
+                        {mcpMeta()!.uri}
                       </span>
                     </Show>
                   </div>
-                  <Show when={mcpArgsLines.length > 0}>
+                  <Show when={mcpArgsLines().length > 0}>
                     <pre class={`rounded-lg border border-border bg-surface-subtle px-3 py-2 font-mono text-2xs text-fg-secondary whitespace-pre-wrap break-words ${mcpArgsExpanded() ? "max-h-72" : "max-h-36"} overflow-y-auto`}>
-                      {(mcpArgsExpanded() ? mcpArgsLines : mcpArgsLines.slice(0, 12)).join("\n")}
+                      {(mcpArgsExpanded() ? mcpArgsLines() : mcpArgsLines().slice(0, 12)).join("\n")}
                     </pre>
-                    <Show when={mcpArgsLines.length > 12}>
+                    <Show when={mcpArgsLines().length > 12}>
                       <button
                         type="button"
                         aria-expanded={mcpArgsExpanded()}
                         onClick={() => setMcpArgsExpanded((v) => !v)}
                         class="inline-flex items-center gap-1 rounded-inner px-2 py-0.5 -ml-2 text-2xs font-medium text-fg-muted hover:text-fg hover:bg-surface-muted tabular-nums transition-colors cursor-pointer"
                       >
-                        {mcpArgsExpanded() ? "Show fewer lines" : `+${mcpArgsLines.length - 12} more lines`}
+                        {mcpArgsExpanded() ? "Show fewer lines" : `+${mcpArgsLines().length - 12} more lines`}
                       </button>
                     </Show>
                   </Show>
                 </Show>
 
-                <Show when={!isDedicatedTool}>
+                <Show when={!isDedicatedTool()}>
                   <div class="flex items-center gap-2 min-w-0">
                     <Show
-                      when={typeof rawArgs.path === "string" && hasFileIcon(rawArgs.path)}
+                      when={typeof rawArgs().path === "string" && hasFileIcon(rawArgs().path as string)}
                       fallback={
                         <Iconify
                           icon={
-                            rawArgs.url ||
-                            name === "fetch_url" ||
-                            name === "web_search" ||
-                            name === "search_web"
+                            rawArgs().url ||
+                            name() === "fetch_url" ||
+                            name() === "web_search" ||
+                            name() === "search_web"
                               ? "lucide:globe"
-                              : name === "patch"
+                              : name() === "patch"
                                 ? "lucide:file-diff"
                                 : "lucide:wrench"
                           }
@@ -1036,22 +1071,22 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         />
                       }
                     >
-                      <FileIcon path={String(rawArgs.path)} size={14} />
+                      <FileIcon path={String(rawArgs().path)} size={14} />
                     </Show>
-                    <span class={isMappedToolName ? "font-medium text-fg shrink-0" : "font-mono text-fg shrink-0"}>{toolLabel}</span>
-                    <Show when={fallbackTarget}>
+                    <span class={isMappedToolName() ? "font-medium text-fg shrink-0" : "font-mono text-fg shrink-0"}>{toolLabel()}</span>
+                    <Show when={fallbackTarget()}>
                       <span
                         class="font-mono text-fg-secondary truncate min-w-0"
-                        data-rc-tip={fallbackTargetIsPath ? tipIfLong(fallbackTarget) : undefined}
+                        data-rc-tip={fallbackTargetIsPath() ? tipIfLong(fallbackTarget()) : undefined}
                       >
-                        {fallbackTarget}
+                        {fallbackTarget()}
                       </span>
                     </Show>
                   </div>
                 </Show>
               </div>
 
-              <Show when={showRawArgs}>
+              <Show when={showRawArgs()}>
                 <details class="group border-t border-border-subtle">
                   <summary class="list-none [&::-webkit-details-marker]:hidden px-3.5 py-1.5 flex items-center gap-1.5 text-2xs text-fg-muted hover:text-fg-secondary cursor-pointer select-none transition-colors">
                     <Iconify
@@ -1062,12 +1097,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     <span>Arguments</span>
                   </summary>
                   <pre class="px-3.5 pb-2.5 font-mono text-2xs text-fg-secondary overflow-x-auto whitespace-pre-wrap break-words max-h-40">
-                    {formattedArgs}
+                    {formattedArgs()}
                   </pre>
                 </details>
               </Show>
 
-              <Show when={isChildApproval}>
+              <Show when={isChildApproval()}>
                 <div class="px-3.5 py-1.5 border-t border-border-subtle bg-surface flex items-center gap-2 min-w-0">
                   <Show
                     when={noteOpen()}
@@ -1100,7 +1135,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
                           setDenyNote("");
                         }
                       }}
-                      ref={(el) => requestAnimationFrame(() => el.focus())}
+                      ref={(el) => {
+                        const raf = requestAnimationFrame(() => el.focus());
+                        onCleanup(() => cancelAnimationFrame(raf));
+                      }}
                       class="flex-1 min-w-0 h-7 rounded-lg border border-border bg-surface-subtle px-2.5 text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-accent"
                     />
                     <button
@@ -1121,7 +1159,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
               <div
                 class={
-                  showScopedButtons
+                  showScopedButtons()
                     ? "px-3.5 py-2.5 border-t border-border-subtle bg-surface-subtle grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center"
                     : "px-3.5 py-2 border-t border-border-subtle bg-surface-subtle flex items-center justify-between gap-2 flex-wrap"
                 }
@@ -1132,12 +1170,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   data-action="approval-deny"
                   onClick={() => props.respondApproval("deny", false, undefined, denyNote())}
                   class={`inline-flex items-center justify-center rounded-lg border border-border bg-surface px-3 py-1 min-h-7 text-xs font-medium text-fg-secondary hover:border-danger/35 hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer ${
-                    showScopedButtons ? "sm:mr-auto" : ""
+                    showScopedButtons() ? "sm:mr-auto" : ""
                   }`}
                 >
                   Deny
                 </button>
-                <Show when={showAllowAlways}>
+                <Show when={showAllowAlways()}>
                   <button
                     type="button"
                     ref={press}
@@ -1148,7 +1186,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       props.respondApproval(
                         "always",
                         true,
-                        hasMcpScopeChoice ? selectedRuleScope() : undefined,
+                        hasMcpScopeChoice() ? selectedRuleScope() : undefined,
                       )
                     }
                     class="inline-flex items-center justify-center rounded-lg border border-border bg-surface px-3 py-1 min-h-7 text-xs font-medium text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
@@ -1156,7 +1194,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     Always allow
                   </button>
                 </Show>
-                <Show when={showAllowSession}>
+                <Show when={showAllowSession()}>
                   <button
                     type="button"
                     ref={press}
@@ -1167,7 +1205,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       props.respondApproval(
                         "session",
                         false,
-                        hasMcpScopeChoice ? selectedRuleScope() : undefined,
+                        hasMcpScopeChoice() ? selectedRuleScope() : undefined,
                       )
                     }
                     class="inline-flex items-center justify-center rounded-lg border border-border bg-surface px-3 py-1 min-h-7 text-xs font-medium text-fg hover:border-border-strong hover:bg-surface-muted transition-colors cursor-pointer"
@@ -1175,16 +1213,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     Allow for session
                   </button>
                 </Show>
-                <Show when={!isUnsupportedLegacyPython}>
+                <Show when={!isUnsupportedLegacyPython()}>
                   <button
                     type="button"
                     ref={press}
                     data-action="approval-once"
                     onClick={() => props.respondApproval("once")}
                     class={`inline-flex items-center justify-center rounded-lg bg-fg text-background hover:opacity-90 px-3.5 py-1 min-h-7 text-xs font-medium transition-opacity cursor-pointer ${
-                      showScopedButtons && totalButtons === 3
+                      showScopedButtons() && totalButtons() === 3
                         ? "col-span-2 sm:col-span-1"
-                        : !showScopedButtons
+                        : !showScopedButtons()
                           ? "ml-auto"
                           : ""
                     }`}

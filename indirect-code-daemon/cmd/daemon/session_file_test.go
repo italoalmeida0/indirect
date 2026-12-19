@@ -1235,3 +1235,236 @@ func TestSessionFileHomeNestedDaemonSubtreesChunkedImageAndUTF8Sniff(t *testing.
 	srv.finishFileReadCancel("req-a", tokA)
 	srv.finishFileReadCancel("", tokB)
 }
+
+func TestGetSessionFileRangeStreamingAndSecurity(t *testing.T) {
+	t.Parallel()
+	baseTmp := t.TempDir()
+	rootDir := filepath.Join(baseTmp, ".indirect-code")
+	slotDir := filepath.Join(rootDir, "slots", "slot-a")
+	ws := filepath.Join(baseTmp, "workspace")
+	outsideDir := filepath.Join(baseTmp, "outside")
+	sessionID := "sess-range-1"
+	brainDir := filepath.Join(rootDir, "brain", sessionID)
+	for _, d := range []string{slotDir, ws, outsideDir, brainDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Build deterministic 600 KiB pseudo-MP4 payload (> 2 x 256 KiB chunks).
+	videoBytes := make([]byte, 600*1024)
+	copy(videoBytes, []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})
+	for i := 12; i < len(videoBytes); i++ {
+		videoBytes[i] = byte((i*31 + 17) & 0xFF)
+	}
+	zipBytes := make([]byte, 300*1024)
+	copy(zipBytes, []byte{'P', 'K', 0x03, 0x04})
+	for i := 4; i < len(zipBytes); i++ {
+		zipBytes[i] = byte((i*13 + 7) & 0xFF)
+	}
+
+	for path, data := range map[string][]byte{
+		filepath.Join(ws, "clip.mp4"):         videoBytes,
+		filepath.Join(ws, "archive.zip"):      zipBytes,
+		filepath.Join(ws, ".env"):             []byte("API_KEY=supersecret\n"),
+		filepath.Join(outsideDir, "nope.mp4"): videoBytes[:1024],
+		filepath.Join(brainDir, "notes.md"):   []byte("# Brain note\n"),
+		filepath.Join(brainDir, "render.mp4"): videoBytes[:4096],
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	projJSON, _ := json.Marshal([]ProjectEntry{{ID: "proj-r", Name: "WS", Path: ws}})
+	if err := os.WriteFile(filepath.Join(slotDir, "projects.json"), projJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projAct := newProjectsActor(slotDir)
+	var projWg sync.WaitGroup
+	projWg.Add(1)
+	go projAct.run(&projWg)
+	defer func() {
+		projAct.control <- shutdownMsg{}
+		projWg.Wait()
+	}()
+
+	store := newDiskStore(slotDir)
+	if err := store.saveSessionSync(&SessionRecord{
+		ID:      sessionID,
+		CWD:     ws,
+		Title:   "Range Stream Test",
+		Status:  "idle",
+		Options: SessionOptions{Mode: "agentic", Access: "auto"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgCell := &configCell{}
+	cfgCell.store(&DaemonConfig{HostID: "test-host"})
+	wsAct := newWSActor()
+	srv := newWSServer(slotDir, cfgCell, nil, nil, projAct, nil, wsAct)
+	defer srv.waitForLanes()
+
+	readAllStream := func(req map[string]any) (map[string]any, []byte) {
+		t.Helper()
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.handleRaw(raw)
+		var head map[string]any
+		select {
+		case ev := <-wsAct.outbound:
+			head = ev.(map[string]any)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for range head for %+v", req)
+		}
+		if head["type"] != "session_file_range_head" {
+			t.Fatalf("expected session_file_range_head, got %+v", head)
+		}
+		status, _ := head["status"].(int)
+		length, _ := head["length"].(int64)
+		headOnly, _ := req["headOnly"].(bool)
+		if headOnly || status >= 400 || length == 0 {
+			return head, nil
+		}
+		var out bytes.Buffer
+		for {
+			select {
+			case ev := <-wsAct.outbound:
+				m := ev.(map[string]any)
+				if m["type"] != "session_file_range_chunk" {
+					t.Fatalf("expected session_file_range_chunk, got %+v", m)
+				}
+				if b64, _ := m["data"].(string); b64 != "" {
+					part, err := base64.StdEncoding.DecodeString(b64)
+					if err != nil {
+						t.Fatalf("bad chunk base64: %v", err)
+					}
+					out.Write(part)
+				}
+				if done, _ := m["done"].(bool); done {
+					return head, out.Bytes()
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("timed out waiting for range chunks (got %d/%d bytes)", out.Len(), length)
+			}
+		}
+	}
+
+	// 1. HEAD metadata probe on 600 KiB MP4 emits zero chunks.
+	headMeta, bodyMeta := readAllStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-head",
+		"sessionId": sessionID,
+		"path":      "clip.mp4",
+		"headOnly":  true,
+	})
+	if headMeta["status"] != 200 || headMeta["totalBytes"] != int64(len(videoBytes)) || headMeta["kind"] != "video" || headMeta["mediaType"] != "video/mp4" || len(bodyMeta) != 0 {
+		t.Fatalf("unexpected HEAD response: %+v bodyLen=%d", headMeta, len(bodyMeta))
+	}
+	select {
+	case extra := <-wsAct.outbound:
+		t.Fatalf("HEAD must not emit chunks, got %+v", extra)
+	default:
+	}
+
+	// 2. Bounded Range crossing multiple 256 KiB chunks returns exact bytes (206).
+	head206, body206 := readAllStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-206",
+		"sessionId": sessionID,
+		"path":      "clip.mp4",
+		"hasRange":  true,
+		"start":     1000,
+		"end":       300000,
+	})
+	if head206["status"] != 206 || head206["partial"] != true || head206["start"] != int64(1000) || head206["end"] != int64(300000) || head206["length"] != int64(299001) {
+		t.Fatalf("unexpected 206 head: %+v", head206)
+	}
+	if !bytes.Equal(body206, videoBytes[1000:300001]) {
+		t.Fatalf("bounded range byte mismatch: got %d bytes", len(body206))
+	}
+
+	// 3. Suffix Range (last 1024 bytes).
+	headSuf, bodySuf := readAllStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-suffix",
+		"sessionId": sessionID,
+		"path":      "clip.mp4",
+		"hasRange":  true,
+		"suffix":    1024,
+	})
+	wantStart := int64(len(videoBytes) - 1024)
+	if headSuf["status"] != 206 || headSuf["start"] != wantStart || headSuf["end"] != int64(len(videoBytes)-1) {
+		t.Fatalf("unexpected suffix head: %+v", headSuf)
+	}
+	if !bytes.Equal(bodySuf, videoBytes[len(videoBytes)-1024:]) {
+		t.Fatalf("suffix range byte mismatch")
+	}
+
+	// 4. Out-of-bounds Range returns 416.
+	head416, _ := readAllStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-416",
+		"sessionId": sessionID,
+		"path":      "clip.mp4",
+		"hasRange":  true,
+		"start":     len(videoBytes) + 500,
+		"end":       -1,
+	})
+	if head416["status"] != 416 || head416["totalBytes"] != int64(len(videoBytes)) {
+		t.Fatalf("expected 416 head, got %+v", head416)
+	}
+
+	// 5. Full download stream (hasRange=false) on archive.zip.
+	headZip, bodyZip := readAllStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-zip",
+		"projectId": "proj-r",
+		"path":      "archive.zip",
+		"hasRange":  false,
+	})
+	if headZip["status"] != 200 || headZip["partial"] != false || headZip["kind"] != "binary" {
+		t.Fatalf("unexpected full zip head: %+v", headZip)
+	}
+	if !bytes.Equal(bodyZip, zipBytes) {
+		t.Fatalf("full zip download byte mismatch: got %d bytes", len(bodyZip))
+	}
+
+	// 6. Security: protected .env, outside path, and brain text file are rejected (403);
+	// brain binary video is allowed.
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"env", ".env"},
+		{"outside", filepath.Join(outsideDir, "nope.mp4")},
+		{"brain-text", filepath.Join(brainDir, "notes.md")},
+	} {
+		headDeny, _ := readAllStream(map[string]any{
+			"type":      "get_session_file_range",
+			"requestId": "rng-deny-" + tc.name,
+			"sessionId": sessionID,
+			"path":      tc.path,
+			"headOnly":  true,
+		})
+		if headDeny["status"] != 403 {
+			t.Fatalf("case %s expected 403, got %+v", tc.name, headDeny)
+		}
+	}
+
+	headBrainVid, bodyBrainVid := readAllStream(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-brain-mp4",
+		"sessionId": sessionID,
+		"path":      filepath.Join(brainDir, "render.mp4"),
+		"hasRange":  true,
+		"start":     0,
+		"end":       511,
+	})
+	if headBrainVid["status"] != 206 || !bytes.Equal(bodyBrainVid, videoBytes[:512]) {
+		t.Fatalf("brain binary mp4 range failed: head=%+v len=%d", headBrainVid, len(bodyBrainVid))
+	}
+}

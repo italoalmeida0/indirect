@@ -176,8 +176,10 @@ export function Calendar(props: CalendarProps) {
   let titleRef: HTMLSpanElement | undefined;
   let focusRequest: string | null = null;
 
-  const month = createMemo(() =>
-    props.month ? monthStart(props.month) : internalMonth(),
+  const month = createMemo(
+    () => (props.month ? monthStart(props.month) : internalMonth()),
+    undefined,
+    { equals: (a, b) => a.getTime() === b.getTime() },
   );
 
   // Sync month changes and animate the horizontal strip + header title

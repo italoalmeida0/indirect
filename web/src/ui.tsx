@@ -1,4 +1,5 @@
 import {
+  children,
   createSignal,
   createUniqueId,
   createEffect,
@@ -884,9 +885,10 @@ export function ModalSection(props: {
   children: JSX.Element;
   class?: string;
 }) {
+  const action = children(() => props.action);
   return (
     <div class={`space-y-3 ${props.class ?? ""}`}>
-      <Show when={props.title || props.action}>
+      <Show when={props.title || action()}>
         <div class="flex items-start sm:items-center justify-between gap-3 flex-wrap">
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
@@ -908,8 +910,8 @@ export function ModalSection(props: {
               </p>
             </Show>
           </div>
-          <Show when={props.action}>
-            <div class="shrink-0">{props.action}</div>
+          <Show when={action()}>
+            <div class="shrink-0">{action()}</div>
           </Show>
         </div>
       </Show>

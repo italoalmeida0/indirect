@@ -9,7 +9,7 @@ import {
 import { Alert, Badge, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Drawer } from "../../../ds/components/overlay";
-import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
+import { CopyButton, TabPanel, Tabs, type TabItem } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession, useUI } from "../../ctx";
 import type { PluginScope, SkillDetail } from "../../types";
@@ -65,7 +65,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
   const route = () => ui.pluginsRoute();
   const skillName = () => route().skillName || "";
   const skillStem = () => route().skillStem || "";
-  const open = () => Boolean(skillName() || skillStem());
+  const open = createMemo(() => Boolean(skillName() || skillStem()));
   const backToPlugin = () => route().backToPlugin;
 
   const summary = createMemo(() => {
@@ -246,6 +246,17 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
       .map(([tool, val]) => ({ tool, ...formatPermEntry(val) }))
       .sort((a, b) => a.tool.localeCompare(b.tool));
   });
+
+  const skillTabs: Array<TabItem<SkillDrawerTab>> = [
+    { value: "overview", label: "Overview" },
+    {
+      value: "permissions",
+      get label() {
+        return `Permissions (${permissionRows().length})`;
+      },
+    },
+    { value: "source", label: "Source (.js)" },
+  ];
 
   return (
     <Drawer
@@ -460,14 +471,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
           label="Skill inspector sections"
           value={innerTab()}
           onChange={setInnerTab}
-          items={[
-            { value: "overview" as const, label: "Overview" },
-            {
-              value: "permissions" as const,
-              label: `Permissions (${permissionRows().length})`,
-            },
-            { value: "source" as const, label: "Source (.js)" },
-          ]}
+          items={skillTabs}
         />
       </div>
 

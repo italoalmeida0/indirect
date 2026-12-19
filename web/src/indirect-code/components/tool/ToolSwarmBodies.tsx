@@ -11,6 +11,7 @@ import {
   parseSwarmWaitView,
   shortModelLabel,
   swarmMemberStatusMeta,
+  swarmMentionUniverseEqual,
   swarmWorkspaceMeta,
 } from "../../utils/swarmTools";
 import { SwarmAntAvatar, type SwarmAntState } from "../swarm/SwarmAntAvatar";
@@ -54,10 +55,49 @@ function OpenSwarmBoardButton(props: { onClick: () => void; class?: string }) {
   );
 }
 
+function antStateMapEqual(
+  a: ReadonlyMap<string, SwarmAntState>,
+  b: ReadonlyMap<string, SwarmAntState>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) {
+    if (b.get(k) !== v) return false;
+  }
+  return true;
+}
+
+function stringSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const v of a) {
+    if (!b.has(v)) return false;
+  }
+  return true;
+}
+
 export function ToolSwarmBodies(props: ToolPartProps) {
-  const mentionUniverse = createMemo(() => {
-    const sw = props.ctx.swarmState?.();
-    return sw ? buildSwarmMentionUniverse(sw) : undefined;
+  const mentionUniverse = createMemo(
+    () => {
+      const n = props.m.name();
+      if (n !== "swarm" && n !== "post_message" && n !== "read_board") return undefined;
+      const sw = props.ctx.swarmState?.();
+      return sw ? buildSwarmMentionUniverse(sw) : undefined;
+    },
+    undefined,
+    {
+      equals: (a, b) => {
+        if (a === b) return true;
+        if (!a || !b) return false;
+        return swarmMentionUniverseEqual(a, b);
+      },
+    },
+  );
+
+  const headSeq = createMemo(() => {
+    const n = props.m.name();
+    if (n !== "swarm" && n !== "post_message" && n !== "read_board") return 0;
+    return props.ctx.swarmState?.()?.headSeq ?? 0;
   });
 
   const swarmView = createMemo(() => {
@@ -111,30 +151,47 @@ export function ToolSwarmBodies(props: ToolPartProps) {
     );
   });
 
-  const canInspectName = (name: string) => {
-    if (!props.ctx.inspectSwarmMember) return false;
-    const sw = props.ctx.swarmState?.();
-    if (!sw) return false;
-    return sw.members.some((m) => m.name === name && m.role !== "coordinator");
-  };
+  const inspectableMemberNames = createMemo(
+    () => {
+      const set = new Set<string>();
+      if (props.m.name() !== "swarm" || !props.ctx.inspectSwarmMember) return set;
+      const sw = props.ctx.swarmState?.();
+      if (!sw) return set;
+      for (const m of sw.members) {
+        if (m.role !== "coordinator") set.add(m.name);
+      }
+      return set;
+    },
+    undefined,
+    { equals: stringSetsEqual },
+  );
 
-  const memberStateByLower = createMemo(() => {
-    const map = new Map<string, SwarmAntState>();
-    const sw = props.ctx.swarmState?.();
-    if (!sw) return map;
-    for (const m of sw.members) {
-      map.set(
-        m.name.toLowerCase(),
-        m.killed ? "killed" : m.lastError ? "error" : swarmMemberStatusMeta(m).effectiveState,
-      );
-    }
-    return map;
-  });
+  const canInspectName = (name: string) => inspectableMemberNames().has(name);
+
+  const memberStateByLower = createMemo(
+    () => {
+      const map = new Map<string, SwarmAntState>();
+      const n = props.m.name();
+      if (n !== "swarm" && n !== "read_board") return map;
+      const sw = props.ctx.swarmState?.();
+      if (!sw) return map;
+      for (const m of sw.members) {
+        map.set(
+          m.name.toLowerCase(),
+          m.killed ? "killed" : m.lastError ? "error" : swarmMemberStatusMeta(m).effectiveState,
+        );
+      }
+      return map;
+    },
+    undefined,
+    { equals: antStateMapEqual },
+  );
 
   const antStateOf = (name: string, fallback: SwarmAntState = "idle"): SwarmAntState =>
     memberStateByLower().get(name.trim().toLowerCase()) ?? fallback;
 
   const selfAgentName = createMemo(() => {
+    if (props.m.name() !== "swarm_wait") return "coordinator";
     const s = props.ctx.activeSession?.();
     const sid = props.ctx.activeSessionId?.() || s?.id || "";
     const sw = props.ctx.swarmState?.();
@@ -219,7 +276,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                   <SwarmMarkdownBody
                     text={view().brief!}
                     mentionUniverse={mentionUniverse()}
-                    headSeq={props.ctx.swarmState?.()?.headSeq ?? 0}
+                    headSeq={headSeq()}
                     onClickSeq={props.ctx.jumpToSwarmSeq}
                     noNestedScroll
                     class="text-xs leading-relaxed"
@@ -349,7 +406,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                   <SwarmMarkdownBody
                     text={view().text}
                     mentionUniverse={mentionUniverse()}
-                    headSeq={props.ctx.swarmState?.()?.headSeq ?? 0}
+                    headSeq={headSeq()}
                     onClickSeq={props.ctx.jumpToSwarmSeq}
                     noNestedScroll
                     class="text-xs leading-relaxed"
@@ -431,7 +488,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                         <SwarmMarkdownBody
                           text={row.text}
                           mentionUniverse={mentionUniverse()}
-                          headSeq={Math.max(view().head ?? 0, props.ctx.swarmState?.()?.headSeq ?? 0)}
+                          headSeq={Math.max(view().head ?? 0, headSeq())}
                           onClickSeq={props.ctx.jumpToSwarmSeq}
                           noNestedScroll
                           class="text-xs leading-relaxed"

@@ -236,6 +236,27 @@ export function parseWriteOverwriteGuard(errText: string): WriteOverwriteGuardIn
   };
 }
 
+function firstNonEmptyLine(text: string): string {
+  let pos = 0;
+  while (pos < text.length) {
+    const nl = text.indexOf("\n", pos);
+    const line = (nl === -1 ? text.slice(pos) : text.slice(pos, nl)).trim();
+    if (line) return line;
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  return "";
+}
+
+function footerFactsEqual(a: readonly FooterFact[], b: readonly FooterFact[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.label !== b[i]!.label || a[i]!.tone !== b[i]!.tone) return false;
+  }
+  return true;
+}
+
 /** Reactive model of a tool row: memos derived from ToolUnit.
  * Called synchronously within the component (same Solid owner),
  * so createMemo instances belong to the row and dispose with it.
@@ -254,18 +275,18 @@ const args = createMemo(() => tryParseArgs(u.call?.toolArgs));
 const name = () => u.call?.toolName || "tool";
 /** Envelope & output helpers declared strictly ABOVE expandable, imageReadDetails,
  * and hasContent so eager Solid createMemo evaluation never hits TDZ. */
-const rawEnvelope = () => stripToolEnvelopeDetailed(u.result?.toolResult || "");
-const mergedEnv = (): Record<string, string> | undefined => {
+const rawEnvelope = createMemo(() => stripToolEnvelopeDetailed(u.result?.toolResult || ""));
+const mergedEnv = createMemo<Record<string, string> | undefined>(() => {
   const detailEnv = (u.result?.toolDetails as any)?.env;
   const envAttrs = rawEnvelope().attrs;
   if (detailEnv && Object.keys(envAttrs).length > 0) return { ...envAttrs, ...detailEnv };
   if (detailEnv) return detailEnv;
   return Object.keys(envAttrs).length > 0 ? envAttrs : undefined;
-};
+});
 // Strip at the model too: ingestion normally removes the envelope, but any
 // path that lands raw text in toolResult (replay, fixture, late snapshot)
 // must never render <tool_result …> XML in a body.
-const rawOutput = () => bodyWithoutFooter(rawEnvelope().body);
+const rawOutput = createMemo(() => bodyWithoutFooter(rawEnvelope().body));
 const spill = createMemo(() => extractArrivalSpillInfo(rawOutput(), mergedEnv()));
 /** Tool output with the envelope footer and arrival-spill trailer removed; metadata lives in footer()/spill(). */
 const output = () => (spill().spilled ? spill().cleanBody : rawOutput());
@@ -422,9 +443,124 @@ const terminal = createMemo(() => terminalPresentation(terminalSource()));
 /** True when raw output is the daemon's LLM-facing background detach instruction block. */
 const BG_DETACH_PLACEHOLDER_RE = /^(?:Command|Script) moved to background \(still running\)\./i;
 
+/** Background job id when this call detached (placeholder or folded). Declared
+ * strictly ABOVE elapsed / hasHeaderDuration / footer so eager createMemo never hits TDZ. */
+const bgJobId = () => {
+  const id = (u.result?.toolDetails as any)?.background_job_id;
+  return typeof id === "string" && id ? id : "";
+};
+/** Matching session background job record, if registered. */
+const bgJob = () => {
+  const id = bgJobId();
+  return id ? ctx.backgroundJobs?.().find((j) => j.id === id) : undefined;
+};
+/** True while the detached job is still running (registry-driven, so it
+ * survives the turn ending — the row keeps spinning and streaming). */
+const bgRunning = () => {
+  const job = bgJob();
+  return Boolean(job && job.status === "running");
+};
+/** Live streamed output for the running job (bg_output + bg_tail). */
+const bgStream = () => {
+  const id = bgJobId();
+  return id ? ctx.bgOutput()[id] || "" : "";
+};
+/** Displayable output for a detached background bash/exec_script call: prefers
+ * live stream or saved job log and never renders the LLM detach prompt. */
+const bgDisplayOutput = () => {
+  const streamed = bgStream();
+  if (streamed.trim()) return streamed;
+  const jobContent = typeof (bgJob() as any)?.content === "string" ? (bgJob() as any).content : "";
+  if (jobContent.trim()) return jobContent;
+  const out = output();
+  if (out.trim() && !BG_DETACH_PLACEHOLDER_RE.test(out.trim())) return out;
+  return prog() || "";
+};
+/** True once the call carries a background job — the row renders as a
+ * background run (badge, spinner while running). */
+const isDetachedBg = () => bgJobId() !== "";
+
+const elapsed = () => {
+  const n = name();
+  const fmtElapsed = (ms: number) => (typeof ctx.elapsedLabel === "function" ? ctx.elapsedLabel(ms) : "");
+  if (n === "invoke_subagent") {
+    const sub = subagent();
+    if (sub && sub.startedAt > 0) {
+      if (sub.status === "running" || sub.status === "waiting") {
+        const now = ctx.subagentClock ? ctx.subagentClock() : ctx.turnClock();
+        return fmtElapsed(Math.max(0, now - sub.startedAt));
+      }
+      const end = sub.finishedAt || sub.updatedAt;
+      if (end && end >= sub.startedAt) return fmtElapsed(Math.max(0, end - sub.startedAt));
+    }
+    const start = ctx.toolStarts?.()?.[u.call?.toolId || ""];
+    if (start && active()) return fmtElapsed(Math.max(0, ctx.turnClock() - start));
+    return "";
+  }
+  if (
+    n !== "bash" &&
+    n !== "run_code" &&
+    n !== "exec_script" &&
+    n !== "python" &&
+    n !== "explore" &&
+    n !== "inspect_images" &&
+    n !== "await_subagents" &&
+    !isMcpToolName(n)
+  ) {
+    return "";
+  }
+  const details = u.result?.toolDetails as any;
+  const duration =
+    u.result?.toolDurationMs ??
+    terminal().durationMs ??
+    (typeof details?.duration_ms === "number" && Number.isFinite(details.duration_ms) ? details.duration_ms : undefined);
+  if (duration !== undefined) return fmtElapsed(duration);
+  const envDuration = typeof mergedEnv()?.duration === "string" ? mergedEnv()!.duration.trim() : "";
+  if (envDuration) {
+    const parsedMs = parseHumanDurationMs(envDuration);
+    if (parsedMs !== undefined) {
+      return parsedMs > 0 && parsedMs < 1000 ? envDuration : fmtElapsed(parsedMs) || envDuration;
+    }
+    return envDuration;
+  }
+  // A running background job ticks off the background clock so the row
+  // keeps counting after the turn ends (and across reloads).
+  if (bgRunning()) {
+    const job = ctx.backgroundJobs?.().find((j) => j.id === bgJobId());
+    if (job && job.startedAt) return fmtElapsed(Math.max(0, ctx.bgClock() - job.startedAt));
+  }
+  const start = ctx.toolStarts?.()?.[u.call?.toolId || ""];
+  if (start && active()) return fmtElapsed(ctx.turnClock() - start);
+  // Detached window: the placeholder landed but the job isn't in the
+  // session list yet (register/snapshot still flying). Keep ticking off
+  // the tool start so the time never blanks mid-detach.
+  if (isDetachedBg() && start) return fmtElapsed(Math.max(0, ctx.bgClock() - start));
+  return "";
+};
+
+/** Boolean memo isolating 1Hz elapsed() ticks from static footer fact filtering. */
+const hasHeaderDuration = createMemo(() => {
+  if (isDetachedBg()) return false;
+  const n = name();
+  if (
+    n !== "bash" &&
+    n !== "run_code" &&
+    n !== "exec_script" &&
+    n !== "python" &&
+    n !== "explore" &&
+    n !== "inspect_images" &&
+    n !== "invoke_subagent" &&
+    n !== "await_subagents" &&
+    !isMcpToolName(n)
+  ) {
+    return false;
+  }
+  return Boolean(elapsed());
+});
+
 /** Envelope facts as structured chips (exit, page, offset...). Suppresses
  * facts already rendered by the tool header, banner, or empty-state body. */
-const footer = (): FooterFact[] => {
+const footer = createMemo((): FooterFact[] => {
   const f = (u.result?.toolDetails as any)?.footer;
   const facts: FooterFact[] = Array.isArray(f) ? [...f] : [...rawEnvelope().footer];
   const n = name();
@@ -434,20 +570,11 @@ const footer = (): FooterFact[] => {
       facts.unshift({ label: `exit ${job.exitCode}`, tone: job.exitCode === 0 ? "muted" : "fail" });
     }
   }
-  const first = rawOutput().split("\n").map((l) => l.trim()).find((l) => l) || "";
+  if (facts.length === 0) return [];
+  const first = firstNonEmptyLine(rawOutput());
   const isImg = imageReadDetails() !== undefined;
-  const showsDurationInHeader =
-    Boolean(elapsed()) &&
-    !isDetachedBg() &&
-    (n === "bash" ||
-      n === "run_code" ||
-      n === "exec_script" ||
-      n === "python" ||
-      n === "explore" ||
-      n === "inspect_images" ||
-      n === "invoke_subagent" ||
-      n === "await_subagents" ||
-      isMcpToolName(n));
+  const hasTookFact = facts.some((fact) => /^Took\s+/i.test(fact.label.trim()));
+  const showsDurationInHeader = hasTookFact && hasHeaderDuration();
   const showsSpillBanner =
     spill().spilled &&
     !bgRunning() &&
@@ -480,7 +607,7 @@ const footer = (): FooterFact[] => {
     if (n === "widget_set" && /^(?:Successfully stored widget|Deleted widget)\b/i.test(lbl)) return false;
     return true;
   });
-};
+}, undefined, { equals: footerFactsEqual });
 /** Non-zero exit code for shell rows (drives the failure hint). */
 const exitCode = () => String(mergedEnv()?.exit ?? "");
 const webDetails = () => {
@@ -552,98 +679,6 @@ const sleepLabel = () => {
   if (!summary || summary === when) return when;
   return when ? `${when} · ${summary}` : summary;
 };
-const elapsed = () => {
-  const n = name();
-  const fmtElapsed = (ms: number) => (typeof ctx.elapsedLabel === "function" ? ctx.elapsedLabel(ms) : "");
-  if (n === "invoke_subagent") {
-    const sub = subagent();
-    if (sub && sub.startedAt > 0) {
-      if (sub.status === "running" || sub.status === "waiting") {
-        const now = ctx.subagentClock ? ctx.subagentClock() : ctx.turnClock();
-        return fmtElapsed(Math.max(0, now - sub.startedAt));
-      }
-      const end = sub.finishedAt || sub.updatedAt;
-      if (end && end >= sub.startedAt) return fmtElapsed(Math.max(0, end - sub.startedAt));
-    }
-    const start = ctx.toolStarts?.()?.[u.call?.toolId || ""];
-    if (start && active()) return fmtElapsed(Math.max(0, ctx.turnClock() - start));
-    return "";
-  }
-  if (
-    n !== "bash" &&
-    n !== "run_code" &&
-    n !== "exec_script" &&
-    n !== "python" &&
-    n !== "explore" &&
-    n !== "inspect_images" &&
-    n !== "await_subagents" &&
-    !isMcpToolName(n)
-  ) {
-    return "";
-  }
-  const details = u.result?.toolDetails as any;
-  const duration =
-    u.result?.toolDurationMs ??
-    terminal().durationMs ??
-    (typeof details?.duration_ms === "number" && Number.isFinite(details.duration_ms) ? details.duration_ms : undefined);
-  if (duration !== undefined) return fmtElapsed(duration);
-  const envDuration = typeof mergedEnv()?.duration === "string" ? mergedEnv()!.duration.trim() : "";
-  if (envDuration) {
-    const parsedMs = parseHumanDurationMs(envDuration);
-    if (parsedMs !== undefined) {
-      return parsedMs > 0 && parsedMs < 1000 ? envDuration : fmtElapsed(parsedMs) || envDuration;
-    }
-    return envDuration;
-  }
-  // A running background job ticks off the background clock so the row
-  // keeps counting after the turn ends (and across reloads).
-  if (bgRunning()) {
-    const job = ctx.backgroundJobs?.().find((j) => j.id === bgJobId());
-    if (job && job.startedAt) return fmtElapsed(Math.max(0, ctx.bgClock() - job.startedAt));
-  }
-  const start = ctx.toolStarts?.()?.[u.call?.toolId || ""];
-  if (start && active()) return fmtElapsed(ctx.turnClock() - start);
-  // Detached window: the placeholder landed but the job isn't in the
-  // session list yet (register/snapshot still flying). Keep ticking off
-  // the tool start so the time never blanks mid-detach.
-  if (isDetachedBg() && start) return fmtElapsed(Math.max(0, ctx.bgClock() - start));
-  return "";
-};
-/** Background job id when this call detached (placeholder or folded). */
-const bgJobId = () => {
-  const id = (u.result?.toolDetails as any)?.background_job_id;
-  return typeof id === "string" && id ? id : "";
-};
-/** Matching session background job record, if registered. */
-const bgJob = () => {
-  const id = bgJobId();
-  return id ? ctx.backgroundJobs().find((j) => j.id === id) : undefined;
-};
-/** True while the detached job is still running (registry-driven, so it
- * survives the turn ending — the row keeps spinning and streaming). */
-const bgRunning = () => {
-  const job = bgJob();
-  return Boolean(job && job.status === "running");
-};
-/** Live streamed output for the running job (bg_output + bg_tail). */
-const bgStream = () => {
-  const id = bgJobId();
-  return id ? ctx.bgOutput()[id] || "" : "";
-};
-/** Displayable output for a detached background bash/exec_script call: prefers
- * live stream or saved job log and never renders the LLM detach prompt. */
-const bgDisplayOutput = () => {
-  const streamed = bgStream();
-  if (streamed.trim()) return streamed;
-  const jobContent = typeof (bgJob() as any)?.content === "string" ? (bgJob() as any).content : "";
-  if (jobContent.trim()) return jobContent;
-  const out = output();
-  if (out.trim() && !BG_DETACH_PLACEHOLDER_RE.test(out.trim())) return out;
-  return prog() || "";
-};
-/** True once the call carries a background job — the row renders as a
- * background run (badge, spinner while running). */
-const isDetachedBg = () => bgJobId() !== "";
 /** True while this tool unit is currently executing (no result yet and turn is running). */
 const runningTool = () => !u.result && running();
   return { key, open, openBody, expandable, hasContent, toggle, sum, prog, args, name, taskSummary, sleepLabel, bashHeaderCmd, mergedEnv, terminal, rawOutput, spill, output, footer, exitCode, webDetails, fetchDetails, imageReadDetails, readDedupInfo, changedOnDisk, syntaxWarning, ptcInfo, elapsed, sleepRemaining, bgJobId, bgJob, bgRunning, bgStream, bgDisplayOutput, isDetachedBg, subagentId, subagent, subagentRunning, subagentForked, running: runningTool };

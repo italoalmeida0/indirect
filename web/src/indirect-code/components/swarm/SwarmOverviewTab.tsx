@@ -93,9 +93,10 @@ function GoalProgressRing(props: { percent: number; stoppedCount: number; done: 
 
 function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) {
   const swarm = useContext(SwarmCtx);
-  const url = () => swarm?.screenshotUrl(props.shot.path);
-  const loading = () => swarm?.screenshotLoading(props.shot.path) ?? false;
-  const error = () => swarm?.screenshotError(props.shot.path) || "";
+  const shotPath = createMemo(() => props.shot.path);
+  const url = () => swarm?.screenshotUrl(shotPath());
+  const loading = () => swarm?.screenshotLoading(shotPath()) ?? false;
+  const error = () => swarm?.screenshotError(shotPath()) || "";
   const shotAntState = (): SwarmAntState => {
     const target = props.shot.agent.trim().toLowerCase();
     const member = swarm?.activeSwarm()?.members.find((m) => m.name.toLowerCase() === target);
@@ -106,8 +107,9 @@ function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) 
   };
 
   createEffect(() => {
-    if (props.shot.path && swarm) {
-      swarm.ensureScreenshot(props.shot.path);
+    const path = shotPath();
+    if (path && swarm) {
+      swarm.ensureScreenshot(path);
     }
   });
 
@@ -196,6 +198,11 @@ function ThreadGroupCard(props: {
     for (const w of props.thread.workers) map.set(w.name, w);
     return map;
   });
+  const taskWorkerNames = createMemo(
+    () => props.thread.workers.filter((w) => Boolean(w.taskLine)).map((w) => w.name),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
 
   return (
     <div data-swarm-thread={props.thread.id} data-thread-status={props.thread.status} class="rc-swarm-card overflow-hidden">
@@ -373,24 +380,27 @@ function ThreadGroupCard(props: {
               }}
             </For>
           </div>
-          <Show when={props.thread.workers.some((w) => w.taskLine)}>
+          <Show when={taskWorkerNames().length > 0}>
             <div class="max-h-48 overflow-y-auto overscroll-contain space-y-1.5">
-              <For each={props.thread.workers.filter((w) => w.taskLine)}>
-                {(worker) => (
-                  <div class="flex items-start gap-1.5 text-2xs text-fg-secondary leading-snug">
-                    <span
-                      class="font-mono text-2xs shrink-0 pt-px"
-                      style={{ color: `var(${authorToneVar(worker.name)})` }}
-                    >
-                      {worker.name}
-                    </span>
-                    <div class="rc-markdown min-w-0 flex-1 text-2xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                      <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
-                        {worker.taskLine!}
-                      </StreamingMarkdown>
+              <For each={taskWorkerNames()}>
+                {(workerName) => {
+                  const taskLine = createMemo(() => workerByName().get(workerName)?.taskLine ?? "");
+                  return (
+                    <div class="flex items-start gap-1.5 text-2xs text-fg-secondary leading-snug">
+                      <span
+                        class="font-mono text-2xs shrink-0 pt-px"
+                        style={{ color: `var(${authorToneVar(workerName)})` }}
+                      >
+                        {workerName}
+                      </span>
+                      <div class="rc-markdown min-w-0 flex-1 text-2xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
+                        <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
+                          {taskLine()}
+                        </StreamingMarkdown>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                }}
               </For>
             </div>
           </Show>
@@ -415,6 +425,33 @@ export function SwarmOverviewTab() {
   const progress = createMemo(() => {
     const sw = snap();
     return sw ? deriveSwarmProgress(sw) : null;
+  });
+
+  const progressBar = createMemo(() => {
+    const p = progress();
+    if (!p) {
+      return {
+        doneCount: 0,
+        stoppedCount: 0,
+        blockedCount: 0,
+        donePct: 0,
+        stoppedPct: 0,
+        blockedPct: 0,
+        closedClean: false,
+      };
+    }
+    const total = Math.max(1, p.totalCount);
+    const closedClean =
+      snap()?.phase === "closed" && p.stoppedCount === 0 && p.blockedCount === 0;
+    return {
+      doneCount: p.doneCount,
+      stoppedCount: p.stoppedCount,
+      blockedCount: p.blockedCount,
+      donePct: (p.doneCount / total) * 100,
+      stoppedPct: (p.stoppedCount / total) * 100,
+      blockedPct: (p.blockedCount / total) * 100,
+      closedClean,
+    };
   });
 
   const threadIds = createMemo(
@@ -454,6 +491,17 @@ export function SwarmOverviewTab() {
     return sw.members.filter((m) => !m.killed && m.lastErrorKind === "quota");
   });
 
+  const quotaMemberNames = createMemo(
+    () => quotaMembers().map((m) => m.name),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+  const quotaMemberByName = createMemo(() => {
+    const map = new Map<string, SwarmMember>();
+    for (const m of quotaMembers()) map.set(m.name, m);
+    return map;
+  });
+
   const needsYouPresent = createMemo(() => {
     const sw = snap();
     return Boolean(
@@ -468,6 +516,16 @@ export function SwarmOverviewTab() {
   });
 
   const screenshots = createMemo(() => snap()?.screenshots ?? []);
+  const screenshotKeys = createMemo(
+    () => screenshots().map((shot) => shot.id || shot.path),
+    undefined,
+    { equals: arrayShallowEqual },
+  );
+  const screenshotByKey = createMemo(() => {
+    const map = new Map<string, SwarmScreenshotRef>();
+    for (const shot of screenshots()) map.set(shot.id || shot.path, shot);
+    return map;
+  });
 
   const handleNudge = async () => {
     if (nudging()) return;
@@ -568,51 +626,33 @@ export function SwarmOverviewTab() {
             aria-valuenow={progress()!.percent}
             class="flex h-1.5 w-full overflow-hidden rounded-pill bg-surface-muted"
           >
-            {(() => {
-              const p = progress()!;
-              const total = Math.max(1, p.totalCount);
-              const donePct = (p.doneCount / total) * 100;
-              const stoppedPct = (p.stoppedCount / total) * 100;
-              const blockedPct = (p.blockedCount / total) * 100;
-              const closedClean = snap()!.phase === "closed" && p.stoppedCount === 0 && p.blockedCount === 0;
-              return (
-                <>
-                  <Show when={donePct > 0}>
-                    <span
-                      data-progress-segment="done"
-                      data-rc-tip={`${p.doneCount} done`}
-                      style={{
-                        width: `${donePct.toFixed(2)}%`,
-                        transition: "width 280ms var(--ease-standard)",
-                      }}
-                      class={`h-full shrink-0 ${closedClean ? "bg-success" : "bg-accent"}`}
-                    />
-                  </Show>
-                  <Show when={stoppedPct > 0}>
-                    <span
-                      data-progress-segment="stopped"
-                      data-rc-tip={`${p.stoppedCount} stopped`}
-                      style={{
-                        width: `${stoppedPct.toFixed(2)}%`,
-                        transition: "width 280ms var(--ease-standard)",
-                      }}
-                      class="h-full shrink-0 bg-warning"
-                    />
-                  </Show>
-                  <Show when={blockedPct > 0}>
-                    <span
-                      data-progress-segment="blocked"
-                      data-rc-tip={`${p.blockedCount} blocked`}
-                      style={{
-                        width: `${blockedPct.toFixed(2)}%`,
-                        transition: "width 280ms var(--ease-standard)",
-                      }}
-                      class="h-full shrink-0 bg-danger"
-                    />
-                  </Show>
-                </>
-              );
-            })()}
+            <span
+              data-progress-segment={progressBar().donePct > 0 ? "done" : undefined}
+              data-rc-tip={progressBar().donePct > 0 ? `${progressBar().doneCount} done` : undefined}
+              style={{
+                width: `${progressBar().donePct.toFixed(2)}%`,
+                transition: "width 280ms var(--ease-standard)",
+              }}
+              class={`h-full shrink-0 ${progressBar().closedClean ? "bg-success" : "bg-accent"}`}
+            />
+            <span
+              data-progress-segment={progressBar().stoppedPct > 0 ? "stopped" : undefined}
+              data-rc-tip={progressBar().stoppedPct > 0 ? `${progressBar().stoppedCount} stopped` : undefined}
+              style={{
+                width: `${progressBar().stoppedPct.toFixed(2)}%`,
+                transition: "width 280ms var(--ease-standard)",
+              }}
+              class="h-full shrink-0 bg-warning"
+            />
+            <span
+              data-progress-segment={progressBar().blockedPct > 0 ? "blocked" : undefined}
+              data-rc-tip={progressBar().blockedPct > 0 ? `${progressBar().blockedCount} blocked` : undefined}
+              style={{
+                width: `${progressBar().blockedPct.toFixed(2)}%`,
+                transition: "width 280ms var(--ease-standard)",
+              }}
+              class="h-full shrink-0 bg-danger"
+            />
           </div>
         </section>
 
@@ -813,45 +853,52 @@ export function SwarmOverviewTab() {
             </Show>
 
             {/* Worker quota errors with 1-click Switch model */}
-            <Show when={quotaMembers().length > 0}>
+            <Show when={quotaMemberNames().length > 0}>
               <div class="space-y-1.5">
-                <For each={quotaMembers()}>
-                  {(member) => (
-                    <div
-                      data-swarm-quota-error={member.name}
-                      class="rounded-control border border-warning/35 bg-warning-subtle/50 px-3 py-2 flex items-center gap-2.5 flex-wrap"
-                    >
-                      <Iconify icon="lucide:triangle-alert" size={13} class="text-warning shrink-0" />
-                      <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-1.5 text-xs">
-                          <SwarmAntAvatar
-                            name={member.name}
-                            isCoordinator={member.role === "coordinator"}
-                            state="error"
-                            variant="inline"
-                            size="sm"
-                          />
-                          <span class="font-medium text-fg">{member.name}</span>
-                          <span class="text-2xs text-fg-muted truncate">
-                            {shortModelLabel(member.model, member.modelDisplayName, composer?.models?.())}
-                          </span>
-                        </div>
-                        <p class="text-2xs text-fg-secondary leading-snug [overflow-wrap:anywhere]">
-                          {member.lastError || "Model quota exhausted — switch model to resume."}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        ref={press}
-                        data-swarm-quota-switch={member.name}
-                        data-rc-tip={`Switch model for ${member.name}`}
-                        onClick={() => openSwitchModelFor(member.name)}
-                        class="ui-button ui-button-secondary ui-button-xs shrink-0"
-                      >
-                        <span class="ui-button-label">Switch model</span>
-                      </button>
-                    </div>
-                  )}
+                <For each={quotaMemberNames()}>
+                  {(memberName) => {
+                    const member = () => quotaMemberByName().get(memberName);
+                    return (
+                      <Show when={member()}>
+                        {(resolved) => (
+                          <div
+                            data-swarm-quota-error={memberName}
+                            class="rounded-control border border-warning/35 bg-warning-subtle/50 px-3 py-2 flex items-center gap-2.5 flex-wrap"
+                          >
+                            <Iconify icon="lucide:triangle-alert" size={13} class="text-warning shrink-0" />
+                            <div class="min-w-0 flex-1">
+                              <div class="flex items-center gap-1.5 text-xs">
+                                <SwarmAntAvatar
+                                  name={memberName}
+                                  isCoordinator={resolved().role === "coordinator"}
+                                  state="error"
+                                  variant="inline"
+                                  size="sm"
+                                />
+                                <span class="font-medium text-fg">{memberName}</span>
+                                <span class="text-2xs text-fg-muted truncate">
+                                  {shortModelLabel(resolved().model, resolved().modelDisplayName, composer?.models?.())}
+                                </span>
+                              </div>
+                              <p class="text-2xs text-fg-secondary leading-snug [overflow-wrap:anywhere]">
+                                {resolved().lastError || "Model quota exhausted — switch model to resume."}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              ref={press}
+                              data-swarm-quota-switch={memberName}
+                              data-rc-tip={`Switch model for ${memberName}`}
+                              onClick={() => openSwitchModelFor(memberName)}
+                              class="ui-button ui-button-secondary ui-button-xs shrink-0"
+                            >
+                              <span class="ui-button-label">Switch model</span>
+                            </button>
+                          </div>
+                        )}
+                      </Show>
+                    );
+                  }}
                 </For>
               </div>
             </Show>
@@ -911,8 +958,15 @@ export function SwarmOverviewTab() {
               </span>
             </div>
             <div data-no-drag="" class="rc-swarm-shot-strip">
-              <For each={screenshots()}>
-                {(shot, idx) => <ScreenshotReelCard shot={shot} index={idx()} />}
+              <For each={screenshotKeys()}>
+                {(key, idx) => {
+                  const shot = () => screenshotByKey().get(key);
+                  return (
+                    <Show when={shot()}>
+                      {(resolved) => <ScreenshotReelCard shot={resolved()} index={idx()} />}
+                    </Show>
+                  );
+                }}
               </For>
             </div>
           </section>

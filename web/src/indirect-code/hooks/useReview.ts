@@ -5,10 +5,12 @@ import type {
   SessionFileDataEvent,
 } from "../daemon-protocol";
 import { createEffect, createSignal, on, onCleanup, untrack } from "solid-js";
+import { api } from "../../api";
 import type { PreviewFile } from "../types";
 import type { StoredAttachment } from "../viewTypes";
 import { base64ToBytes } from "../utils/blobUrlCache";
 import {
+  basenameOfPath,
   createSessionFileLoader,
   inferPreviewKind,
   type SessionFileOpenRequest,
@@ -211,10 +213,29 @@ export function createReview(opts: {
     },
   });
 
+  let streamProbeController: AbortController | null = null;
+  let streamProbeRequestId = "";
+
+  function cancelActiveStreamProbe() {
+    streamProbeRequestId = "";
+    if (streamProbeController) {
+      try {
+        streamProbeController.abort();
+      } catch {}
+      streamProbeController = null;
+    }
+  }
+
+  onCleanup(() => {
+    cancelActiveStreamProbe();
+    sessionFileLoader.dispose();
+  });
+
   function setPreviewFile(file: PreviewFile | null) {
     clearTimeout(previewTimer);
     pendingPreview = undefined;
     if (!file || file.requestId !== previewFile()?.requestId) {
+      cancelActiveStreamProbe();
       sessionFileLoader.cancelActive(true);
     }
     if (!file || file.dataUrl !== transientPreviewUrl) {
@@ -225,18 +246,239 @@ export function createReview(opts: {
   }
 
   function closePreviewFile() {
+    cancelActiveStreamProbe();
     sessionFileLoader.cancelActive(true);
     setPreviewFile(null);
+  }
+
+  function defaultMimeForStreamKind(kind: "video" | "audio" | "pdf" | "binary"): string {
+    if (kind === "video") return "video/mp4";
+    if (kind === "audio") return "audio/mpeg";
+    if (kind === "pdf") return "application/pdf";
+    return "application/octet-stream";
+  }
+
+  async function openStreamedFile(
+    req: SessionFileOpenRequest,
+    kind: "video" | "audio" | "pdf" | "binary",
+  ) {
+    cancelActiveStreamProbe();
+    sessionFileLoader.cancelActive(true);
+    clearTimeout(previewTimer);
+    pendingPreview = undefined;
+    revokeTransientPreviewUrl();
+    setPreviewCopied(false);
+
+    const requestId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `stream_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const name = req.name || basenameOfPath(req.path);
+    const hostId = opts.getHostId();
+
+    if (!opts.isOpen() || !opts.isHostOnline() || !hostId) {
+      setPreviewFileState({
+        name,
+        mime: "application/octet-stream",
+        kind,
+        path: req.path,
+        relPath: req.relPath,
+        highlightLines: req.highlightLines,
+        sessionId: req.sessionId,
+        size: req.sizeHint,
+        modTimeMs: req.modTimeMsHint,
+        loading: false,
+        loadError: "Host is offline. Reconnect to view this file.",
+        requestId,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    streamProbeController = controller;
+    streamProbeRequestId = requestId;
+
+    setPreviewFileState({
+      name,
+      mime: defaultMimeForStreamKind(kind),
+      kind,
+      path: req.path,
+      relPath: req.relPath,
+      highlightLines: req.highlightLines,
+      sessionId: req.sessionId,
+      size: req.sizeHint,
+      modTimeMs: req.modTimeMsHint,
+      loading: true,
+      requestId,
+    });
+
+    const isStillCurrent = () =>
+      !controller.signal.aborted && streamProbeRequestId === requestId;
+
+    try {
+      const ticket = await api<{ url: string; downloadUrl: string; expiresAt: number }>(
+        "POST",
+        `/api/indirect-code/hosts/${encodeURIComponent(hostId)}/file-stream-ticket`,
+        {
+          path: req.path,
+          ...(req.sessionId ? { sessionId: req.sessionId } : {}),
+          ...(req.projectId ? { projectId: req.projectId } : {}),
+        },
+      );
+      if (!isStillCurrent()) return;
+
+      const headRes = await fetch(ticket.url, {
+        method: "HEAD",
+        signal: controller.signal,
+      });
+      if (!isStillCurrent()) return;
+
+      // Legacy daemon without get_session_file_range -> fall back seamlessly to chunked WS transfer.
+      if (headRes.status === 501) {
+        cancelActiveStreamProbe();
+        sessionFileLoader.openFile(req);
+        return;
+      }
+
+      if (!headRes.ok) {
+        const rawErr = headRes.headers.get("X-Stream-Error");
+        let errMsg = `Could not stream file (HTTP ${headRes.status})`;
+        if (rawErr) {
+          try {
+            errMsg = decodeURIComponent(rawErr);
+          } catch {
+            errMsg = rawErr;
+          }
+        }
+        // Brain text files without a known text extension request inline get_session_file loading.
+        if (headRes.status === 403 && errMsg.toLowerCase().includes("use get_session_file")) {
+          cancelActiveStreamProbe();
+          sessionFileLoader.openFile(req);
+          return;
+        }
+        setPreviewFileState({
+          name,
+          mime: "application/octet-stream",
+          kind,
+          path: req.path,
+          relPath: req.relPath,
+          highlightLines: req.highlightLines,
+          sessionId: req.sessionId,
+          size: req.sizeHint,
+          modTimeMs: req.modTimeMsHint,
+          loading: false,
+          loadError: errMsg,
+          requestId,
+        });
+        return;
+      }
+
+      const daemonKind = (headRes.headers.get("X-File-Kind") || "").trim();
+      if (daemonKind === "text" || daemonKind === "code" || daemonKind === "markdown" || daemonKind === "image") {
+        // Daemon detected an inline-previewable text/image file despite extension -> load inline content.
+        cancelActiveStreamProbe();
+        sessionFileLoader.openFile(req);
+        return;
+      }
+      const resolvedKind: "video" | "audio" | "pdf" | "binary" =
+        daemonKind === "video" || daemonKind === "audio" || daemonKind === "pdf" || daemonKind === "binary"
+          ? daemonKind
+          : kind;
+
+      const mediaType =
+        (headRes.headers.get("X-File-Media-Type") || headRes.headers.get("Content-Type") || "")
+          .split(";")[0]
+          ?.trim() || defaultMimeForStreamKind(resolvedKind);
+      const totalHeader =
+        headRes.headers.get("X-File-Total-Bytes") || headRes.headers.get("Content-Length");
+      const parsedTotal = totalHeader ? Number.parseInt(totalHeader, 10) : NaN;
+      const totalBytes = Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : req.sizeHint;
+      const modHeader = headRes.headers.get("X-File-Mod-Time");
+      const parsedMod = modHeader ? Number.parseInt(modHeader, 10) : NaN;
+      const modTimeMs = Number.isFinite(parsedMod) && parsedMod > 0 ? parsedMod : req.modTimeMsHint;
+
+      let resolvedName = name;
+      const nameHdr = headRes.headers.get("X-File-Name");
+      if (nameHdr) {
+        try {
+          resolvedName = decodeURIComponent(nameHdr) || name;
+        } catch {}
+      }
+      let resolvedRelPath = req.relPath;
+      const relHdr = headRes.headers.get("X-File-Rel-Path");
+      if (relHdr) {
+        try {
+          resolvedRelPath = decodeURIComponent(relHdr) || req.relPath;
+        } catch {}
+      }
+
+      streamProbeController = null;
+      setPreviewFileState({
+        name: resolvedName,
+        mime: mediaType,
+        mediaType,
+        kind: resolvedKind,
+        path: req.path,
+        relPath: resolvedRelPath,
+        highlightLines: req.highlightLines,
+        sessionId: req.sessionId,
+        size: totalBytes,
+        totalBytes,
+        modTimeMs,
+        streamUrl: resolvedKind === "binary" ? undefined : ticket.url,
+        downloadUrl: ticket.downloadUrl,
+        loading: false,
+        requestId,
+      });
+    } catch (err) {
+      if (!isStillCurrent()) return;
+      // If gateway doesn't expose stream-ticket yet (or transient non-abort failure), fall back cleanly.
+      const msg = err instanceof Error ? err.message : "";
+      if (/404|not found/i.test(msg)) {
+        cancelActiveStreamProbe();
+        sessionFileLoader.openFile(req);
+        return;
+      }
+      setPreviewFileState({
+        name,
+        mime: "application/octet-stream",
+        kind,
+        path: req.path,
+        relPath: req.relPath,
+        highlightLines: req.highlightLines,
+        sessionId: req.sessionId,
+        size: req.sizeHint,
+        modTimeMs: req.modTimeMsHint,
+        loading: false,
+        loadError: msg || "Could not open file stream.",
+        requestId,
+      });
+    }
   }
 
   function openLocalFile(req: SessionFileOpenRequest) {
     const sid = req.sessionId ?? (opts.getSessionId() || undefined);
     const pid = req.projectId ?? opts.getProjectId?.() ?? undefined;
-    sessionFileLoader.openFile({
+    const fullReq: SessionFileOpenRequest = {
       ...req,
       ...(sid ? { sessionId: sid } : {}),
       ...(pid ? { projectId: pid } : {}),
-    });
+    };
+    const fileName = fullReq.name || basenameOfPath(fullReq.path);
+    const inferredKind = fullReq.kindHint ?? inferPreviewKind(undefined, fileName);
+    const canStream = Boolean(opts.getHostId() && typeof fetch === "function");
+    if (
+      canStream &&
+      (inferredKind === "video" ||
+        inferredKind === "audio" ||
+        inferredKind === "pdf" ||
+        inferredKind === "binary")
+    ) {
+      void openStreamedFile(fullReq, inferredKind);
+      return;
+    }
+    cancelActiveStreamProbe();
+    sessionFileLoader.openFile(fullReq);
   }
 
   function noteSessionFileData(msg: SessionFileDataEvent): boolean {
@@ -253,14 +495,30 @@ export function createReview(opts: {
 
   function downloadPreviewFile() {
     const f = previewFile();
+    if (!f) {
+      opts.toast("Original file unavailable for download.", "err");
+      return;
+    }
+    if (f.downloadUrl) {
+      try {
+        const a = document.createElement("a");
+        a.href = f.downloadUrl;
+        a.download = f.name || "file";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch {
+        opts.toast("Download failed", "err");
+      }
+      return;
+    }
     if (
-      !f ||
-      (f.blob == null &&
-        f.bytes == null &&
-        f.dataB64 == null &&
-        f.text == null &&
-        !f.dataUrl?.startsWith("blob:") &&
-        !f.dataUrl?.startsWith("data:"))
+      f.blob == null &&
+      f.bytes == null &&
+      f.dataB64 == null &&
+      f.text == null &&
+      !f.dataUrl?.startsWith("blob:") &&
+      !f.dataUrl?.startsWith("data:")
     ) {
       opts.toast("Original file unavailable for download.", "err");
       return;

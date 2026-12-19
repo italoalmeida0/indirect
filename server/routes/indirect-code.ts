@@ -1,14 +1,14 @@
 import { db, audit, inImmediateTx, type ApiKeyRow, type RemoteHostRow, type RemotePairingTokenRow, type UserRow } from "../db";
 import { requireAuth } from "../auth";
 import { insertPreparedKey, markKeyRevoked, prepareKey } from "../keys";
-import { decryptSecret, encryptSecret, randomToken, sha256Hex, totpVerify, verifyPassword } from "../crypto";
+import { b64uDecode, b64uEncode, decryptSecret, encryptSecret, randomToken, sha256Hex, timingSafeEq, totpVerify, verifyPassword } from "../crypto";
 import { bruteforceClear, bruteforceFail, bruteforceLocked, consumeTotpCode, dropKeyLimiter } from "../ratelimit";
 import { ApiError, err, hasControlCharacters, json, rateLimitError, readJsonBody, v } from "../http";
 import { GATEWAY_SECRET, GOOGLE_CLIENT_ID, LIMITS, PUBLIC_URL } from "../config";
 import { verifyGoogleIdToken } from "../google";
 import { consumeDurableTotp, recoveryCodeHash } from "../auth-policy";
 import { isBlockedAddress, isIPv4Literal } from "../safe-fetch";
-import { closeDaemonSocket, disconnectDaemonSocket, isHostOnline, isHostUpdating } from "./relay";
+import { closeDaemonSocket, disconnectDaemonSocket, isHostOnline, isHostUpdating, isSessionUsableForStream, openDaemonFileRangeStream } from "./relay";
 import { publicModelEntry, routerSnapshot } from "../models";
 import { allowedModels, modelAllowed } from "../model-policy";
 import { financialPolicyFor, usedPercent } from "../financial-policy";
@@ -26,6 +26,140 @@ import { requireKeyProject } from "../projects";
  *  - GET    /api/indirect-code/hosts                          -> list user's registered indirect-code hosts
  *  - DELETE /api/indirect-code/hosts/:id                      -> disconnect host (revokes daemon access & dedicated API key)
  */
+
+const FILE_STREAM_TICKET_TTL_MS = 2 * 60 * 60 * 1000;
+
+interface FileStreamTicketPayload {
+  v: 1;
+  u: string;
+  j: string;
+  h: string;
+  f: string;
+  s?: string;
+  p?: string;
+  exp: number;
+}
+
+function fileStreamHmacKey(): string {
+  return sha256Hex(`indirect-file-stream-v1:${GATEWAY_SECRET}`);
+}
+
+function signFileStreamTicket(payload: FileStreamTicketPayload): string {
+  const encoded = b64uEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const mac = new Bun.CryptoHasher("sha256", fileStreamHmacKey()).update(encoded).digest();
+  return `${encoded}.${b64uEncode(mac)}`;
+}
+
+function verifyFileStreamTicket(raw: string): FileStreamTicketPayload | null {
+  const dot = raw.indexOf(".");
+  if (dot <= 0 || dot >= raw.length - 1 || raw.indexOf(".", dot + 1) !== -1) return null;
+  const encoded = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  const expected = b64uEncode(new Bun.CryptoHasher("sha256", fileStreamHmacKey()).update(encoded).digest());
+  if (!timingSafeEq(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(b64uDecode(encoded))) as Partial<FileStreamTicketPayload>;
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.u !== "string" ||
+      !parsed.u ||
+      typeof parsed.j !== "string" ||
+      !parsed.j ||
+      typeof parsed.h !== "string" ||
+      !parsed.h ||
+      typeof parsed.f !== "string" ||
+      !parsed.f ||
+      typeof parsed.exp !== "number" ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return parsed as FileStreamTicketPayload;
+  } catch {
+    return null;
+  }
+}
+
+interface ParsedByteRange {
+  hasRange: boolean;
+  invalid?: boolean;
+  start: number;
+  end: number;
+  suffix: number;
+}
+
+function parseByteRangeHeader(raw: string | null): ParsedByteRange {
+  if (!raw || !raw.trim()) {
+    return { hasRange: false, start: 0, end: -1, suffix: 0 };
+  }
+  const trimmed = raw.trim();
+  if (!/^bytes=/i.test(trimmed)) {
+    return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  }
+  const spec = trimmed.slice(6).trim();
+  if (!spec || spec.includes(",")) {
+    return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  }
+  const dash = spec.indexOf("-");
+  if (dash < 0) {
+    return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  }
+  const startStr = spec.slice(0, dash).trim();
+  const endStr = spec.slice(dash + 1).trim();
+  if (!startStr && !endStr) {
+    return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  }
+  if (!startStr) {
+    if (!/^\d+$/.test(endStr)) return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+    const suffix = Number.parseInt(endStr, 10);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) {
+      return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+    }
+    return { hasRange: true, start: 0, end: -1, suffix };
+  }
+  if (!/^\d+$/.test(startStr)) return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  const start = Number.parseInt(startStr, 10);
+  if (!Number.isSafeInteger(start) || start < 0) {
+    return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  }
+  if (!endStr) {
+    return { hasRange: true, start, end: -1, suffix: 0 };
+  }
+  if (!/^\d+$/.test(endStr)) return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  const end = Number.parseInt(endStr, 10);
+  if (!Number.isSafeInteger(end) || end < start) {
+    return { hasRange: true, invalid: true, start: 0, end: -1, suffix: 0 };
+  }
+  return { hasRange: true, start, end, suffix: 0 };
+}
+
+const SAFE_INLINE_MEDIA_TYPES = new Set([
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+  "image/avif",
+]);
+
+function safeStreamContentType(rawMime: string, isDownload: boolean): string {
+  if (isDownload) return "application/octet-stream";
+  const base = (rawMime || "").split(";")[0]!.trim().toLowerCase();
+  if (base.startsWith("video/") || base.startsWith("audio/") || SAFE_INLINE_MEDIA_TYPES.has(base)) {
+    return base;
+  }
+  return "application/octet-stream";
+}
+
+function safeDownloadFilename(name: string): string {
+  const cleaned = (name || "file")
+    .replace(/[\r\n\0"\\]/g, "_")
+    .replace(/^[/\\]+/, "")
+    .trim();
+  return cleaned || "file";
+}
 
 function cspSha256(content: string): string {
   return new Bun.CryptoHasher("sha256").update(content).digest("base64");
@@ -222,7 +356,7 @@ const MCP_OAUTH_CIMD_ORIGIN = resolvePublicCimdOrigin(PUBLIC_URL);
 export async function handleIndirectCodeRestRoute(
   path: string,
   req: Request,
-  _url: URL,
+  url: URL,
 ): Promise<Response | null> {
   // Stateless public MCP OAuth popup callback: never reflects query params into
   // HTML; the inline script scrubs the URL and hands off via BroadcastChannel.
@@ -903,6 +1037,166 @@ export async function handleIndirectCodeRestRoute(
     const res = json({ success: true, recoveryKey, keyId: rec.key_id }, { req });
     res.headers.set("Cache-Control", "no-store");
     return res;
+  }
+
+  // POST /api/indirect-code/hosts/:id/file-stream-ticket
+  // Mints a short-lived, single-file, session-bound HMAC ticket so native
+  // <video>/<audio> elements and streaming downloads can authenticate Range
+  // requests without placing the user's bearer JWT in URLs.
+  const fileStreamTicketMatch = /^\/api\/indirect-code\/hosts\/([^/]+)\/file-stream-ticket$/.exec(path);
+  if (fileStreamTicketMatch && req.method === "POST") {
+    const { user, session } = await requireAuth(req);
+    const hostId = decodeHostIdParam(fileStreamTicketMatch[1]!);
+    if (!hostId) return err(400, "invalid host id", req);
+
+    const host = db
+      .prepare<RemoteHostRow, [string, string]>(
+        "SELECT id, user_id FROM remote_hosts WHERE id = ? AND user_id = ?",
+      )
+      .get(hostId, user.id);
+    if (!host) return err(404, "host not found", req);
+
+    if (isHostUpdating(host.id)) return err(503, "Remote host is updating", req);
+    if (!isHostOnline(host.id)) return err(503, "Remote host is offline", req);
+
+    const body = await readJsonBody(req, LIMITS.authBodyBytes);
+    const filePath = v.str(body, "path", { min: 1, max: 4096 })!;
+    if (filePath.includes("\0")) return err(400, "invalid file path", req);
+    const sessionId = v.str(body, "sessionId", { min: 1, max: 256, optional: true });
+    const projectId = v.str(body, "projectId", { min: 1, max: 256, optional: true });
+    if (!sessionId && !projectId) {
+      return err(400, "sessionId or projectId is required", req);
+    }
+
+    const expiresAt = Date.now() + FILE_STREAM_TICKET_TTL_MS;
+    const ticket = signFileStreamTicket({
+      v: 1,
+      u: user.id,
+      j: session.jti,
+      h: host.id,
+      f: filePath,
+      ...(sessionId ? { s: sessionId } : {}),
+      ...(projectId ? { p: projectId } : {}),
+      exp: expiresAt,
+    });
+    const baseUrl = `/api/indirect-code/hosts/${encodeURIComponent(host.id)}/file-stream?t=${encodeURIComponent(ticket)}`;
+    const res = json(
+      {
+        success: true,
+        url: baseUrl,
+        downloadUrl: `${baseUrl}&download=1`,
+        expiresAt,
+      },
+      { req },
+    );
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  }
+
+  // GET / HEAD /api/indirect-code/hosts/:id/file-stream?t=<ticket>[&download=1]
+  // Streams byte ranges on demand from the user's daemon over the existing WS
+  // relay with proper HTTP 206 Partial Content / Accept-Ranges support so
+  // <video> and <audio> start immediately and seek without buffering the whole file.
+  const fileStreamMatch = /^\/api\/indirect-code\/hosts\/([^/]+)\/file-stream$/.exec(path);
+  if (fileStreamMatch && (req.method === "GET" || req.method === "HEAD")) {
+    const hostId = decodeHostIdParam(fileStreamMatch[1]!);
+    if (!hostId) return err(400, "invalid host id", req);
+
+    const rawTicket = url.searchParams.get("t") || "";
+    const ticket = verifyFileStreamTicket(rawTicket);
+    if (!ticket || ticket.h !== hostId) {
+      return err(401, "Invalid or expired file stream ticket", req);
+    }
+    if (!isSessionUsableForStream(ticket.u, ticket.j)) {
+      return err(401, "Session expired or revoked", req);
+    }
+    const host = db
+      .prepare<RemoteHostRow, [string, string]>(
+        "SELECT id, user_id FROM remote_hosts WHERE id = ? AND user_id = ?",
+      )
+      .get(hostId, ticket.u);
+    if (!host) return err(404, "host not found", req);
+
+    const isDownload = url.searchParams.get("download") === "1";
+    const parsedRange = isDownload
+      ? { hasRange: false, start: 0, end: -1, suffix: 0 }
+      : parseByteRangeHeader(req.headers.get("range"));
+    if (parsedRange.invalid) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
+    const headOnly = req.method === "HEAD";
+    const { head, stream } = await openDaemonFileRangeStream({
+      hostId: host.id,
+      userId: ticket.u,
+      sessionId: ticket.s,
+      projectId: ticket.p,
+      path: ticket.f,
+      hasRange: parsedRange.hasRange,
+      start: parsedRange.start,
+      end: parsedRange.end,
+      suffix: parsedRange.suffix,
+      headOnly,
+      signal: req.signal,
+    });
+
+    if (head.status === 416) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          "Accept-Ranges": "bytes",
+          "Content-Range": `bytes */${head.totalBytes}`,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+    if (head.error || head.status >= 400) {
+      const status = head.status >= 400 && head.status < 600 ? head.status : 502;
+      if (headOnly) {
+        return new Response(null, {
+          status,
+          headers: {
+            "Cache-Control": "private, no-store",
+            "X-Stream-Error": encodeURIComponent((head.error || "Could not stream file").slice(0, 240)),
+          },
+        });
+      }
+      return err(status, head.error || "Could not stream file", req);
+    }
+
+    const headers = new Headers();
+    headers.set("Content-Type", safeStreamContentType(head.mediaType, isDownload));
+    headers.set("Accept-Ranges", "bytes");
+    headers.set("Content-Length", String(head.length));
+    headers.set("Cache-Control", "private, no-store");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Content-Security-Policy", "sandbox");
+    headers.set("X-File-Total-Bytes", String(head.totalBytes));
+    if (head.kind) headers.set("X-File-Kind", head.kind);
+    if (head.mediaType) headers.set("X-File-Media-Type", head.mediaType.split(";")[0]!.trim());
+    if (head.name) headers.set("X-File-Name", encodeURIComponent(head.name));
+    if (head.relPath) headers.set("X-File-Rel-Path", encodeURIComponent(head.relPath));
+    if (head.modTimeMs > 0) headers.set("X-File-Mod-Time", String(head.modTimeMs));
+    if (head.partial && head.totalBytes > 0) {
+      headers.set("Content-Range", `bytes ${head.start}-${head.end}/${head.totalBytes}`);
+    }
+    if (isDownload) {
+      const fname = safeDownloadFilename(head.name || ticket.f.split(/[\\/]/).pop() || "file");
+      const asciiFallback = fname.replace(/[^\x20-\x7E]/g, "_") || "file";
+      headers.set(
+        "Content-Disposition",
+        `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(fname)}`,
+      );
+    }
+
+    const status = head.partial ? 206 : 200;
+    return new Response(headOnly ? null : stream, { status, headers });
   }
 
   // DELETE /api/indirect-code/hosts/:id

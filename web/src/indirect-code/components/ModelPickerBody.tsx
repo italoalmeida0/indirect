@@ -434,7 +434,12 @@ export function ModelPickerBody(props: {
             }
           }}
           ref={(el) => {
-            if (props.autoFocus !== false) setTimeout(() => el?.focus(), 40);
+            if (props.autoFocus !== false) {
+              const timer = setTimeout(() => {
+                if (el?.isConnected) el.focus();
+              }, 40);
+              onCleanup(() => clearTimeout(timer));
+            }
           }}
         />
         <Show when={props.filter()}>

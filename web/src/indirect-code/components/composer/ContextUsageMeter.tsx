@@ -4,8 +4,10 @@ import {
   createMemo,
   createSignal,
   For,
+  Match,
   onCleanup,
   Show,
+  Switch,
   untrack,
   type JSX,
 } from "solid-js";
@@ -31,6 +33,21 @@ import {
 } from "../../utils/contextMeter";
 
 type Rgb = [number, number, number];
+type TelemetryCellId = "input" | "cache" | "output" | "reasoning";
+
+const TELEMETRY_CELL_IDS: readonly TelemetryCellId[] = [
+  "input",
+  "cache",
+  "output",
+  "reasoning",
+];
+
+const TELEMETRY_CELL_META: Record<TelemetryCellId, { label: string; swatchClass: string }> = {
+  input: { label: "Input", swatchClass: "bg-tone-sky" },
+  cache: { label: "Cache", swatchClass: "bg-tone-teal" },
+  output: { label: "Output", swatchClass: "bg-tone-violet" },
+  reasoning: { label: "Reasoning", swatchClass: "bg-tone-amber" },
+};
 
 const RECEDE_DURATION_MS = 1450;
 const TRACK_RADIUS = 10;
@@ -1296,228 +1313,18 @@ export function ContextUsageMeter(props: {
   const costSuffix = (v: number | undefined) =>
     hasCost() ? ` · $${fmtUsd(v || 0)}` : "";
 
-  const renderSubtitleContent = (): JSX.Element => {
-    const z = activeZone();
+  const usableZoneFree = () => {
     const cm = math();
-    const mx = mix();
-    const hp = hitPct();
-
-    if (z === "input") {
-      return (
-        <>
-          <span class="h-2 w-2 rounded-[2px] bg-tone-sky shrink-0" />
-          <span class="font-medium text-fg shrink-0">Input</span>
-          <span class="font-mono tabular-nums text-fg-secondary shrink-0">
-            {compactTokens(mx.inTok)}
-          </span>
-          <span class="text-fg-muted truncate">· Uncached prompt{costSuffix(costs()?.input)}</span>
-        </>
-      );
-    }
-    if (z === "cache") {
-      return (
-        <>
-          <span class="h-2 w-2 rounded-[2px] bg-tone-teal shrink-0" />
-          <span class="font-medium text-fg shrink-0">Cache</span>
-          <span class="font-mono tabular-nums text-fg-secondary shrink-0">
-            {compactTokens(mx.cacheTok)}
-          </span>
-          <span class="text-fg-muted truncate">
-            · {hp !== null ? `${hp}% hit rate` : "Cached context"}
-            {costSuffix(costs()?.cache)}
-          </span>
-        </>
-      );
-    }
-    if (z === "output") {
-      return (
-        <>
-          <span class="h-2 w-2 rounded-[2px] bg-tone-violet shrink-0" />
-          <span class="font-medium text-fg shrink-0">Output</span>
-          <span class="font-mono tabular-nums text-fg-secondary shrink-0">
-            {compactTokens(mx.outTok)}
-          </span>
-          <span class="text-fg-muted truncate">
-            ·{" "}
-            {mx.reasoningTok > 0
-              ? `${compactTokens(mx.netOutTok)} completion`
-              : "Completion tokens"}
-            {costSuffix(costs()?.output)}
-          </span>
-        </>
-      );
-    }
-    if (z === "reasoning") {
-      return (
-        <>
-          <span class="h-2 w-2 rounded-[2px] bg-tone-amber shrink-0" />
-          <span class="font-medium text-fg shrink-0">Reasoning</span>
-          <span class="font-mono tabular-nums text-fg-secondary shrink-0">
-            {compactTokens(mx.reasoningTok)}
-          </span>
-          <span class="text-fg-muted truncate">
-            · Thinking tokens{costSuffix(costs()?.reasoning)}
-          </span>
-        </>
-      );
-    }
-    if (z === "context") {
-      return (
-        <>
-          <span class="h-2 w-2 rounded-[2px] bg-accent shrink-0" />
-          <span class="font-medium text-fg shrink-0">Active context</span>
-          <span class="font-mono tabular-nums text-fg-secondary shrink-0">
-            {compactTokens(cm.used ?? 0)}
-          </span>
-          <span class="text-fg-muted truncate">· Conversation window</span>
-        </>
-      );
-    }
-    if (z === "usable") {
-      const freeVal =
-        cm.usableRemaining ?? Math.max(0, cm.window - (cm.used ?? 0));
-      if (cm.isArmed || (cm.autoCompactEnabled && freeVal <= 0)) {
-        return (
-          <>
-            <span class="h-2 w-2 rounded-[2px] bg-warning shrink-0" />
-            <span class="font-medium text-fg shrink-0">Usable free</span>
-            <span class="font-mono tabular-nums text-warning shrink-0">0 left</span>
-            <span class="text-fg-muted truncate">· Compacts next turn</span>
-          </>
-        );
-      }
-      return (
-        <>
-          <span class="h-2 w-2 rounded-[2px] bg-success shrink-0" />
-          <span class="font-medium text-fg shrink-0">Usable free</span>
-          <span class="font-mono tabular-nums text-fg-secondary shrink-0">
-            {compactTokens(freeVal)}
-          </span>
-          <span class="text-fg-muted truncate">
-            ·{" "}
-            {cm.autoCompactEnabled
-              ? `${cm.usableLeftPct ?? 100}% left before ${cm.effectiveThresholdPercent}% threshold`
-              : "Free window capacity"}
-          </span>
-        </>
-      );
-    }
-    if (z === "reserve") {
-      return (
-        <>
-          <span class="h-2 w-2 rounded-[2px] bg-warning shrink-0" />
-          <span class="font-medium text-fg shrink-0">Auto-compact buffer</span>
-          <span class="font-mono tabular-nums text-fg-secondary shrink-0">
-            {compactTokens(cm.reserveTokens)}
-          </span>
-          <span class="text-fg-muted truncate">
-            · Reserved above {cm.effectiveThresholdPercent}%
-          </span>
-        </>
-      );
-    }
-
-    if (isReceding() && recedeP() < 0.96 && cm.window > 0) {
-      const freedLive = Math.max(0, Math.round(freedTokens() * recedeP()));
-      return (
-        <>
-          <span class="h-1.5 w-1.5 rounded-full bg-accent animate-pulse shrink-0" />
-          <span class="font-medium text-fg-secondary shrink-0">Compacting context…</span>
-          <span class="text-fg-muted tabular-nums truncate">
-            · Freeing {compactTokens(freedLive > 0 ? freedLive : freedTokens())}
-          </span>
-        </>
-      );
-    }
-
-    if (cm.window <= 0) {
-      return (
-        <span class="text-fg-muted truncate">
-          Session totals tracked without a model context window.
-        </span>
-      );
-    }
-
-    if (cm.used === null) {
-      return (
-        <>
-          <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" />
-          <span class="font-medium text-fg tabular-nums shrink-0">
-            {compactTokens(cm.usableLimit)} usable
-          </span>
-          <span class="text-fg-muted truncate">· Waiting for first turn</span>
-        </>
-      );
-    }
-
-    if (!cm.autoCompactEnabled) {
-      if (freedTokens() > 0) {
-        return (
-          <>
-            <Iconify icon="lucide:check" size={12} class="text-success shrink-0" />
-            <span class="font-medium text-success tabular-nums shrink-0">
-              Freed {compactTokens(freedTokens())}
-            </span>
-            <span class="text-fg-muted tabular-nums truncate">
-              · {compactTokens(Math.max(0, cm.window - cm.used))} free
-            </span>
-          </>
-        );
-      }
-      return (
-        <>
-          <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" />
-          <span class="font-medium text-fg tabular-nums shrink-0">
-            {compactTokens(Math.max(0, cm.window - cm.used))} free
-          </span>
-          <span class="text-fg-muted truncate">· Remaining in window</span>
-        </>
-      );
-    }
-
-    if ((cm.usableRemaining ?? 0) === 0) {
-      return (
-        <>
-          <span class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" />
-          <span class="font-medium text-warning tabular-nums shrink-0">
-            Compacts next turn
-          </span>
-          <span class="text-fg-muted tabular-nums truncate">
-            ·{" "}
-            {cm.overThresholdTokens > 0
-              ? `+${compactTokens(cm.overThresholdTokens)} over `
-              : "at "}
-            {compactTokens(cm.usableLimit)}
-          </span>
-        </>
-      );
-    }
-
-    if (freedTokens() > 0) {
-      return (
-        <>
-          <Iconify icon="lucide:check" size={12} class="text-success shrink-0" />
-          <span class="font-medium text-success tabular-nums shrink-0">
-            Freed {compactTokens(freedTokens())}
-          </span>
-          <span class="text-fg-muted tabular-nums truncate">
-            · {compactTokens(cm.usableRemaining!)} usable left
-          </span>
-        </>
-      );
-    }
-
-    return (
-      <>
-        <span class="h-1.5 w-1.5 rounded-full bg-success shrink-0" />
-        <span class="font-medium text-fg tabular-nums shrink-0">
-          {compactTokens(cm.usableRemaining!)} usable left
-        </span>
-        <span class="text-fg-muted tabular-nums truncate">
-          · {cm.usableUsedPct}% of {compactTokens(cm.usableLimit)}
-        </span>
-      </>
-    );
+    return cm.usableRemaining ?? Math.max(0, cm.window - (cm.used ?? 0));
+  };
+  const usableZoneExhausted = () => {
+    const cm = math();
+    return cm.isArmed || (cm.autoCompactEnabled && usableZoneFree() <= 0);
+  };
+  const recedingFreedLabel = () => {
+    const freed = freedTokens();
+    const freedLive = Math.max(0, Math.round(freed * recedeP()));
+    return compactTokens(freedLive > 0 ? freedLive : freed);
   };
 
   const bindZoneTrigger = (zoneId: ContextZoneId) => ({
@@ -1560,45 +1367,46 @@ export function ContextUsageMeter(props: {
     },
   });
 
-  const telemetryCells = createMemo(() => {
+  const telemetryTokens = (id: TelemetryCellId): number => {
     const mx = mix();
+    switch (id) {
+      case "input":
+        return mx.inTok;
+      case "cache":
+        return mx.cacheTok;
+      case "output":
+        return mx.outTok;
+      case "reasoning":
+        return mx.reasoningTok;
+    }
+  };
+
+  const telemetrySub = (id: TelemetryCellId): string => {
+    if (id === "input") return "Uncached";
+    if (id === "cache") {
+      const hp = hitPct();
+      return hp !== null ? `${hp}% hit` : "Cached";
+    }
+    if (id === "output") {
+      const mx = mix();
+      return mx.reasoningTok > 0 ? `${compactTokens(mx.netOutTok)} text` : "Completion";
+    }
+    return "Thinking";
+  };
+
+  const telemetryCost = (id: TelemetryCellId): number | undefined => {
     const cObj = costs();
-    const hp = hitPct();
-    return [
-      {
-        id: "input" as const,
-        label: "Input",
-        swatchClass: "bg-tone-sky",
-        tokens: mx.inTok,
-        sub: "Uncached",
-        cost: cObj?.input,
-      },
-      {
-        id: "cache" as const,
-        label: "Cache",
-        swatchClass: "bg-tone-teal",
-        tokens: mx.cacheTok,
-        sub: hp !== null ? `${hp}% hit` : "Cached",
-        cost: cObj?.cache,
-      },
-      {
-        id: "output" as const,
-        label: "Output",
-        swatchClass: "bg-tone-violet",
-        tokens: mx.outTok,
-        sub: mx.reasoningTok > 0 ? `${compactTokens(mx.netOutTok)} text` : "Completion",
-        cost: cObj?.output,
-      },
-      {
-        id: "reasoning" as const,
-        label: "Reasoning",
-        swatchClass: "bg-tone-amber",
-        tokens: mx.reasoningTok,
-        sub: "Thinking",
-        cost: cObj?.reasoning,
-      },
-    ];
-  });
+    switch (id) {
+      case "input":
+        return cObj?.input;
+      case "cache":
+        return cObj?.cache;
+      case "output":
+        return cObj?.output;
+      case "reasoning":
+        return cObj?.reasoning;
+    }
+  };
 
   const primaryHeadlineContent = (): JSX.Element => {
     const used = usedTokens();
@@ -1684,7 +1492,155 @@ export function ContextUsageMeter(props: {
           }}
           class="flex items-center gap-1.5 min-w-0 w-full"
         >
-          {renderSubtitleContent()}
+          <Switch
+            fallback={
+              <>
+                <span class="h-1.5 w-1.5 rounded-full bg-success shrink-0" />
+                <span class="font-medium text-fg tabular-nums shrink-0">
+                  {compactTokens(math().usableRemaining ?? 0)} usable left
+                </span>
+                <span class="text-fg-muted tabular-nums truncate">
+                  · {math().usableUsedPct}% of {compactTokens(math().usableLimit)}
+                </span>
+              </>
+            }
+          >
+            <Match when={subtitleStateKey() === "zone:input"}>
+              <span class="h-2 w-2 rounded-[2px] bg-tone-sky shrink-0" />
+              <span class="font-medium text-fg shrink-0">Input</span>
+              <span class="font-mono tabular-nums text-fg-secondary shrink-0">
+                {compactTokens(mix().inTok)}
+              </span>
+              <span class="text-fg-muted truncate">· Uncached prompt{costSuffix(costs()?.input)}</span>
+            </Match>
+            <Match when={subtitleStateKey() === "zone:cache"}>
+              <span class="h-2 w-2 rounded-[2px] bg-tone-teal shrink-0" />
+              <span class="font-medium text-fg shrink-0">Cache</span>
+              <span class="font-mono tabular-nums text-fg-secondary shrink-0">
+                {compactTokens(mix().cacheTok)}
+              </span>
+              <span class="text-fg-muted truncate">
+                · {hitPct() !== null ? `${hitPct()}% hit rate` : "Cached context"}
+                {costSuffix(costs()?.cache)}
+              </span>
+            </Match>
+            <Match when={subtitleStateKey() === "zone:output"}>
+              <span class="h-2 w-2 rounded-[2px] bg-tone-violet shrink-0" />
+              <span class="font-medium text-fg shrink-0">Output</span>
+              <span class="font-mono tabular-nums text-fg-secondary shrink-0">
+                {compactTokens(mix().outTok)}
+              </span>
+              <span class="text-fg-muted truncate">
+                ·{" "}
+                {mix().reasoningTok > 0
+                  ? `${compactTokens(mix().netOutTok)} completion`
+                  : "Completion tokens"}
+                {costSuffix(costs()?.output)}
+              </span>
+            </Match>
+            <Match when={subtitleStateKey() === "zone:reasoning"}>
+              <span class="h-2 w-2 rounded-[2px] bg-tone-amber shrink-0" />
+              <span class="font-medium text-fg shrink-0">Reasoning</span>
+              <span class="font-mono tabular-nums text-fg-secondary shrink-0">
+                {compactTokens(mix().reasoningTok)}
+              </span>
+              <span class="text-fg-muted truncate">
+                · Thinking tokens{costSuffix(costs()?.reasoning)}
+              </span>
+            </Match>
+            <Match when={subtitleStateKey() === "zone:context"}>
+              <span class="h-2 w-2 rounded-[2px] bg-accent shrink-0" />
+              <span class="font-medium text-fg shrink-0">Active context</span>
+              <span class="font-mono tabular-nums text-fg-secondary shrink-0">
+                {compactTokens(math().used ?? 0)}
+              </span>
+              <span class="text-fg-muted truncate">· Conversation window</span>
+            </Match>
+            <Match when={subtitleStateKey() === "zone:usable"}>
+              <span
+                class={`h-2 w-2 rounded-[2px] shrink-0 ${
+                  usableZoneExhausted() ? "bg-warning" : "bg-success"
+                }`}
+              />
+              <span class="font-medium text-fg shrink-0">Usable free</span>
+              <span
+                class={`font-mono tabular-nums shrink-0 ${
+                  usableZoneExhausted() ? "text-warning" : "text-fg-secondary"
+                }`}
+              >
+                {usableZoneExhausted() ? "0 left" : compactTokens(usableZoneFree())}
+              </span>
+              <span class="text-fg-muted truncate">
+                ·{" "}
+                {usableZoneExhausted()
+                  ? "Compacts next turn"
+                  : math().autoCompactEnabled
+                    ? `${math().usableLeftPct ?? 100}% left before ${math().effectiveThresholdPercent}% threshold`
+                    : "Free window capacity"}
+              </span>
+            </Match>
+            <Match when={subtitleStateKey() === "zone:reserve"}>
+              <span class="h-2 w-2 rounded-[2px] bg-warning shrink-0" />
+              <span class="font-medium text-fg shrink-0">Auto-compact buffer</span>
+              <span class="font-mono tabular-nums text-fg-secondary shrink-0">
+                {compactTokens(math().reserveTokens)}
+              </span>
+              <span class="text-fg-muted truncate">
+                · Reserved above {math().effectiveThresholdPercent}%
+              </span>
+            </Match>
+            <Match when={subtitleStateKey() === "receding"}>
+              <span class="h-1.5 w-1.5 rounded-full bg-accent animate-pulse shrink-0" />
+              <span class="font-medium text-fg-secondary shrink-0">Compacting context…</span>
+              <span class="text-fg-muted tabular-nums truncate">
+                · Freeing {recedingFreedLabel()}
+              </span>
+            </Match>
+            <Match when={subtitleStateKey() === "idle:no-window"}>
+              <span class="text-fg-muted truncate">
+                Session totals tracked without a model context window.
+              </span>
+            </Match>
+            <Match when={subtitleStateKey() === "idle:empty"}>
+              <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" />
+              <span class="font-medium text-fg tabular-nums shrink-0">
+                {compactTokens(math().usableLimit)} usable
+              </span>
+              <span class="text-fg-muted truncate">· Waiting for first turn</span>
+            </Match>
+            <Match when={subtitleStateKey() === "idle:off"}>
+              <span class="h-1.5 w-1.5 rounded-full bg-accent shrink-0" />
+              <span class="font-medium text-fg tabular-nums shrink-0">
+                {compactTokens(Math.max(0, math().window - (math().used ?? 0)))} free
+              </span>
+              <span class="text-fg-muted truncate">· Remaining in window</span>
+            </Match>
+            <Match when={subtitleStateKey() === "idle:armed"}>
+              <span class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" />
+              <span class="font-medium text-warning tabular-nums shrink-0">
+                Compacts next turn
+              </span>
+              <span class="text-fg-muted tabular-nums truncate">
+                ·{" "}
+                {math().overThresholdTokens > 0
+                  ? `+${compactTokens(math().overThresholdTokens)} over `
+                  : "at "}
+                {compactTokens(math().usableLimit)}
+              </span>
+            </Match>
+            <Match when={subtitleStateKey() === "idle:freed"}>
+              <Iconify icon="lucide:check" size={12} class="text-success shrink-0" />
+              <span class="font-medium text-success tabular-nums shrink-0">
+                Freed {compactTokens(freedTokens())}
+              </span>
+              <span class="text-fg-muted tabular-nums truncate">
+                ·{" "}
+                {math().autoCompactEnabled
+                  ? `${compactTokens(math().usableRemaining ?? 0)} usable left`
+                  : `${compactTokens(Math.max(0, math().window - (math().used ?? 0)))} free`}
+              </span>
+            </Match>
+          </Switch>
         </div>
       </div>
 
@@ -1766,19 +1722,20 @@ export function ContextUsageMeter(props: {
               class="pointer-events-none absolute left-0 top-0 rounded-lg bg-surface-muted border border-border-subtle opacity-0"
             />
 
-            <Show when={usage()}>
-              <For each={telemetryCells()}>
-                {(item) => {
-                  const trigger = bindZoneTrigger(item.id);
-                  const isSpot = () => activeZone() === item.id;
+            <Show when={Boolean(usage())}>
+              <For each={TELEMETRY_CELL_IDS}>
+                {(id) => {
+                  const meta = TELEMETRY_CELL_META[id];
+                  const trigger = bindZoneTrigger(id);
+                  const isSpot = () => activeZone() === id;
                   const isDimmed = () =>
-                    activeZone() !== null && activeZone() !== item.id;
+                    activeZone() !== null && activeZone() !== id;
                   return (
                     <button
                       type="button"
                       ref={trigger.ref}
-                      data-telemetry-cell={item.id}
-                      aria-pressed={pinnedZone() === item.id}
+                      data-telemetry-cell={id}
+                      aria-pressed={pinnedZone() === id}
                       onPointerDown={trigger.onPointerDown}
                       onPointerEnter={trigger.onPointerEnter}
                       onPointerLeave={trigger.onPointerLeave}
@@ -1792,7 +1749,7 @@ export function ContextUsageMeter(props: {
                       <span class="flex items-center justify-between gap-1.5 w-full">
                         <span class="inline-flex items-center gap-1.5 min-w-0">
                           <span
-                            class={`h-2 w-2 rounded-[2px] shrink-0 ${item.swatchClass}`}
+                            class={`h-2 w-2 rounded-[2px] shrink-0 ${meta.swatchClass}`}
                           />
                           <span
                             class={`text-xs transition-colors ${
@@ -1801,17 +1758,17 @@ export function ContextUsageMeter(props: {
                                 : "text-fg-secondary group-hover:text-fg"
                             }`}
                           >
-                            {item.label}
+                            {meta.label}
                           </span>
                         </span>
                         <span class="font-mono text-xs font-medium tabular-nums text-fg shrink-0">
-                          {compactTokens(item.tokens)}
+                          {compactTokens(telemetryTokens(id))}
                         </span>
                       </span>
                       <span class="mt-0.5 flex items-center justify-between gap-1 pl-3.5 text-2xs text-fg-muted tabular-nums w-full">
-                        <span>{item.sub}</span>
+                        <span>{telemetrySub(id)}</span>
                         <Show when={hasCost()}>
-                          <span class="font-mono">${fmtUsd(item.cost || 0)}</span>
+                          <span class="font-mono">${fmtUsd(telemetryCost(id) || 0)}</span>
                         </Show>
                       </span>
                     </button>

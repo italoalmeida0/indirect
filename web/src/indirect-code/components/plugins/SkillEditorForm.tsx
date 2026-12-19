@@ -104,15 +104,21 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   const [stemManuallyEdited, setStemManuallyEdited] = createSignal(false);
   const [previewOpen, setPreviewOpen] = createSignal(false);
   const [templateMenuOpen, setTemplateMenuOpen] = createSignal(false);
-  const [highlightedHtml, setHighlightedHtml] = createSignal<string | null>(null);
+  const [highlightedState, setHighlightedState] = createSignal<{ src: string; html: string } | null>(null);
   const [validating, setValidating] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
   const [validation, setValidation] = createSignal<SkillValidationResult | null>(null);
   const [saveErrors, setSaveErrors] = createSignal<string[]>([]);
   let templateTriggerEl: HTMLButtonElement | undefined;
   let codeTextareaEl: HTMLTextAreaElement | undefined;
+  let highlightReady = false;
   let disposed = false;
   onCleanup(() => { disposed = true; });
+
+  const highlightedHtml = createMemo(() => {
+    const st = highlightedState();
+    return st && st.src === code() ? st.html : null;
+  });
 
   const originalStem = () => props.initial?.stem || props.initialStem || "";
 
@@ -218,6 +224,8 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
         setSaveErrors([]);
         setComplexCodeNotice("");
         setCodeDirtyFromGuided(false);
+        highlightReady = false;
+        setHighlightedState(null);
 
         if (mode === "create") {
           const empty = createEmptyGuidedForm();
@@ -319,10 +327,11 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   );
 
   const activeStem = () => form().stem.trim();
-  const effectiveSource = () =>
+  const effectiveSource = createMemo(() =>
     editorMode() === "guided" && !codeDirtyFromGuided()
       ? generateSkillSource(form())
-      : code();
+      : code(),
+  );
 
   const stemError = createMemo(() => {
     const s = activeStem();
@@ -341,13 +350,10 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   });
 
   const updateForm = (patch: Partial<GuidedSkillForm>) => {
-    setForm((prev) => {
-      const next = { ...prev, ...patch };
-      if (editorMode() === "guided" && !codeDirtyFromGuided()) {
-        setCode(generateSkillSource(next));
-      }
-      return next;
-    });
+    setForm((prev) => ({ ...prev, ...patch }));
+    if (editorMode() === "guided" && !codeDirtyFromGuided()) {
+      setCode(effectiveSource());
+    }
     setValidation(null);
     setSaveErrors([]);
   };
@@ -356,7 +362,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
     if (nextMode === editorMode()) return;
     if (nextMode === "code") {
       if (!codeDirtyFromGuided()) {
-        setCode(generateSkillSource(form()));
+        setCode(effectiveSource());
       }
       setEditorMode("code");
       return;
@@ -483,17 +489,32 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
   };
 
   createEffect(() => {
-    if (editorMode() !== "code") return;
+    if (editorMode() !== "code") {
+      highlightReady = false;
+      return;
+    }
     const src = code();
     let cancelled = false;
-    onCleanup(() => { cancelled = true; });
-    void highlightCode(src, "javascript")
-      .then((html) => {
-        if (!cancelled) setHighlightedHtml(html);
-      })
-      .catch(() => {
-        if (!cancelled) setHighlightedHtml(null);
-      });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = () => {
+      void highlightCode(src, "javascript")
+        .then((html) => {
+          if (!cancelled) setHighlightedState({ src, html });
+        })
+        .catch(() => {
+          if (!cancelled) setHighlightedState(null);
+        });
+    };
+    if (!highlightReady) {
+      highlightReady = true;
+      run();
+    } else {
+      timer = setTimeout(run, 90);
+    }
+    onCleanup(() => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    });
   });
 
   const validationSummary = createMemo(() => {

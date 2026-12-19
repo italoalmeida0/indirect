@@ -12,7 +12,7 @@ import {
 import { Alert, Checkbox, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse, Drawer } from "../../../ds/components/overlay";
-import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
+import { CopyButton, TabPanel, Tabs, type TabItem } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
 import { usePluginsCtx, useSession, useUI } from "../../ctx";
 import { setToolEnabled, setToolsEager } from "../../utils/mcpPolicy";
@@ -81,7 +81,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
 
   const route = () => ui.pluginsRoute();
   const serverId = () => route().mcpServerId || "";
-  const open = () => Boolean(serverId());
+  const open = createMemo(() => Boolean(serverId()));
   const backToPlugin = () => route().backToPlugin;
 
   const summary = createMemo(() => {
@@ -282,6 +282,34 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
     const names = tools().filter((t) => !t.appOnly && !t.eager).map((t) => t.name);
     if (current && names.length) void commitToolPolicy(setToolsEager(current, names, true));
   };
+
+  const serverTabs: Array<TabItem<ServerTab>> = [
+    {
+      value: "tools",
+      get label() {
+        return `Tools (${tools().length})`;
+      },
+    },
+    {
+      value: "resources",
+      get label() {
+        return `Resources (${resources().length})`;
+      },
+    },
+    {
+      value: "diagnostics",
+      get label() {
+        return (
+          <span class="inline-flex items-center gap-1.5">
+            <span>Diagnostics</span>
+            <Show when={lastError()}>
+              <span aria-hidden="true" class="size-1.5 rounded-full bg-danger" />
+            </Show>
+          </span>
+        );
+      },
+    },
+  ];
 
   return (
     <Drawer
@@ -484,21 +512,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
           label="MCP server sections"
           value={innerTab()}
           onChange={setInnerTab}
-          items={[
-            { value: "tools" as const, label: `Tools (${tools().length})` },
-            { value: "resources" as const, label: `Resources (${resources().length})` },
-            {
-              value: "diagnostics" as const,
-              label: (
-                <span class="inline-flex items-center gap-1.5">
-                  <span>Diagnostics</span>
-                  <Show when={lastError()}>
-                    <span aria-hidden="true" class="size-1.5 rounded-full bg-danger" />
-                  </Show>
-                </span>
-              ),
-            },
-          ]}
+          items={serverTabs}
         />
       </div>
 

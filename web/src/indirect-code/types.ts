@@ -895,6 +895,8 @@ export interface PreviewFile {
   text?: string;
   dataUrl?: string;
   dataB64?: string;
+  streamUrl?: string;
+  downloadUrl?: string;
   blob?: Blob;
   bytes?: Uint8Array;
   size?: number;

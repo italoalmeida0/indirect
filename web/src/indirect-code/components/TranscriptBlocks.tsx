@@ -178,7 +178,14 @@ function renderTurnAggregate(
   /** Live tail: the turn's latest call, or any call with live progress
    * (parallel in-flight). Only the tail spins/auto-opens; when a new
    * entry arrives the previous one falls back to closed on its own. */
-  const tailCall = () => [...series().units].reverse().find((u) => u.call) ?? null;
+  const tailCallId = createMemo<string | undefined>(() => {
+    const units = series().units;
+    for (let i = units.length - 1; i >= 0; i--) {
+      const call = units[i]?.call;
+      if (call) return call.toolId;
+    }
+    return undefined;
+  });
   const isActive = (u: ToolUnit) => {
     const s = series();
     const lastMsg = s.extras.at(-1) ?? s.msg;
@@ -186,8 +193,8 @@ function renderTurnAggregate(
       ctx.toolStarts()[u.call.toolId] != null || ctx.toolProgress()[u.call.toolId] != null ||
       ctx.pendingApproval()?.callId === u.call.toolId ||
       (lastMsg.streaming === true &&
-        lastMsg.blocks.some((b) => b.toolId === u.call?.toolId) &&
-        u.call.toolId === tailCall()?.call?.toolId));
+        u.call.toolId === tailCallId() &&
+        lastMsg.blocks.some((b) => b.toolId === u.call?.toolId)));
   };
   const isPending = (u: ToolUnit) => {
     const s = series();

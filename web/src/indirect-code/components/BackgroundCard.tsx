@@ -49,6 +49,15 @@ function exitBadgeTone(code: number) {
   return "border-[color-mix(in_oklab,var(--danger)_32%,var(--border))] text-danger bg-danger-subtle";
 }
 
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /**
  * Background tasks card (below the transcript, above the queue).
  *
@@ -75,6 +84,16 @@ export function BackgroundCard(props: { contextKey?: string }) {
   const activeTasks = createMemo(() => tasks().filter((j) => j.status === "running" || !!recentlyFinished()[j.id]));
   const selected = createMemo(() => showArchived() ? archived() : activeTasks());
   const visible = createMemo(() => expanded() ? selected() : selected().slice(0, 3));
+  const jobById = createMemo(() => {
+    const map = new Map<string, SessionBgTask>();
+    for (const j of visible()) map.set(j.id, j);
+    return map;
+  });
+  const visibleIds = createMemo(
+    () => visible().map((j) => j.id),
+    [],
+    { equals: sameStringList },
+  );
 
   createEffect(() => {
     const currentTasks = tasks();
@@ -202,8 +221,29 @@ export function BackgroundCard(props: { contextKey?: string }) {
         </div>
         <Show when={selected().length > 0}>
         <div class="flex flex-col gap-1.5">
-          <For each={visible()}>
-            {(job) => (
+          <For each={visibleIds()}>
+            {(jobId) => {
+              let lastJob: SessionBgTask | undefined = jobById().get(jobId);
+              const currentJob = createMemo(() => {
+                const next = jobById().get(jobId);
+                if (next) lastJob = next;
+                return next ?? lastJob!;
+              });
+              const job = new Proxy({} as SessionBgTask, {
+                get(_target, prop) {
+                  return Reflect.get(currentJob(), prop);
+                },
+                has(_target, prop) {
+                  return prop in currentJob();
+                },
+                ownKeys() {
+                  return Reflect.ownKeys(currentJob());
+                },
+                getOwnPropertyDescriptor(_target, prop) {
+                  return Object.getOwnPropertyDescriptor(currentJob(), prop);
+                },
+              });
+              return (
               <div
                 class="rounded-panel border border-border bg-surface overflow-hidden"
                 data-bg-row={job.id}
@@ -345,7 +385,8 @@ export function BackgroundCard(props: { contextKey?: string }) {
                   </div>
                 </Show>
               </div>
-            )}
+              );
+            }}
           </For>
           <Show when={selected().length > 3}>
             <button

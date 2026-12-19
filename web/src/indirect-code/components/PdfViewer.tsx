@@ -18,6 +18,8 @@ import { press } from "../../ds/motion/press";
 import { Btn } from "../../ui";
 
 export interface PdfViewerProps {
+  url?: string;
+  totalBytes?: number;
   data?: Uint8Array;
   blob?: Blob;
   name?: string;
@@ -274,10 +276,28 @@ export function PdfViewer(props: PdfViewerProps) {
     }
   }
 
-  // Load PDF document whenever data/blob props change
+  // Memoize source identity so unrelated reactive updates on the parent PreviewFile
+  // object never destroy and reload the active PDF document.
+  const pdfSource = createMemo(
+    () => ({
+      url: props.url,
+      totalBytes: props.totalBytes,
+      data: props.data,
+      blob: props.blob,
+    }),
+    undefined,
+    {
+      equals: (a, b) =>
+        a.url === b.url &&
+        a.totalBytes === b.totalBytes &&
+        a.data === b.data &&
+        a.blob === b.blob,
+    },
+  );
+
+  // Load PDF document whenever url/data/blob actually changes
   createEffect(() => {
-    const data = props.data;
-    const blob = props.blob;
+    const { url, totalBytes, data, blob } = pdfSource();
     const gen = ++loadGeneration;
 
     destroyDocument();
@@ -288,7 +308,7 @@ export function PdfViewer(props: PdfViewerProps) {
     setPageInput("1");
     setVisiblePages(new Set([1, 2, 3]));
 
-    if (!data && !blob) {
+    if (!url && !data && !blob) {
       setLoading(false);
       setError("PDF content is unavailable.");
       return;
@@ -296,22 +316,94 @@ export function PdfViewer(props: PdfViewerProps) {
 
     void (async () => {
       try {
-        const rawBytes = data
-          ? data.slice()
-          : new Uint8Array(await blob!.arrayBuffer());
-        if (gen !== loadGeneration) return;
-
         const pdfjs = await import("pdfjs-dist");
         if (gen !== loadGeneration) return;
 
         pdfjs.GlobalWorkerOptions.workerSrc = "/vendor/pdfjs/pdf.worker.min.mjs";
 
-        const loadingTask = pdfjs.getDocument({
-          data: rawBytes,
-          cMapUrl: "/vendor/pdfjs/cmaps/",
-          cMapPacked: true,
-          standardFontDataUrl: "/vendor/pdfjs/standard_fonts/",
-        });
+        let loadingTask: PDFDocumentLoadingTask;
+        if (url) {
+          const resolvedUrl =
+            typeof window !== "undefined" ? new URL(url, window.location.href).href : url;
+          if (typeof totalBytes === "number" && Number.isFinite(totalBytes) && totalBytes > 0) {
+            class HttpPdfRangeTransport extends pdfjs.PDFDataRangeTransport {
+              private controllers = new Set<AbortController>();
+              private aborted = false;
+
+              override requestDataRange(begin: number, end: number) {
+                if (this.aborted || gen !== loadGeneration) return;
+                const ac = new AbortController();
+                this.controllers.add(ac);
+                const inclusiveEnd = Math.max(begin, end - 1);
+                void fetch(resolvedUrl, {
+                  headers: { Range: `bytes=${begin}-${inclusiveEnd}` },
+                  signal: ac.signal,
+                })
+                  .then(async (res) => {
+                    if (!res.ok) {
+                      throw new Error(`Could not load PDF range (HTTP ${res.status})`);
+                    }
+                    const chunk = new Uint8Array(await res.arrayBuffer());
+                    if (!this.aborted && gen === loadGeneration) {
+                      this.onDataRange(begin, chunk);
+                    }
+                  })
+                  .catch((rangeErr: unknown) => {
+                    if (this.aborted || ac.signal.aborted || gen !== loadGeneration) return;
+                    const msg =
+                      rangeErr instanceof Error ? rangeErr.message : "Could not load PDF range.";
+                    setError(msg);
+                    setLoading(false);
+                    this.abort();
+                    void currentLoadingTask?.destroy().catch(() => {});
+                  })
+                  .finally(() => {
+                    this.controllers.delete(ac);
+                  });
+              }
+
+              override abort() {
+                this.aborted = true;
+                for (const ac of this.controllers) {
+                  ac.abort();
+                }
+                this.controllers.clear();
+              }
+            }
+
+            const rangeTransport = new HttpPdfRangeTransport(totalBytes, null);
+            loadingTask = pdfjs.getDocument({
+              range: rangeTransport,
+              rangeChunkSize: 262144,
+              disableAutoFetch: true,
+              disableStream: true,
+              cMapUrl: "/vendor/pdfjs/cmaps/",
+              cMapPacked: true,
+              standardFontDataUrl: "/vendor/pdfjs/standard_fonts/",
+            });
+          } else {
+            loadingTask = pdfjs.getDocument({
+              url: resolvedUrl,
+              rangeChunkSize: 262144,
+              disableAutoFetch: true,
+              disableStream: true,
+              cMapUrl: "/vendor/pdfjs/cmaps/",
+              cMapPacked: true,
+              standardFontDataUrl: "/vendor/pdfjs/standard_fonts/",
+            });
+          }
+        } else {
+          const rawBytes = data
+            ? data.slice()
+            : new Uint8Array(await blob!.arrayBuffer());
+          if (gen !== loadGeneration) return;
+          loadingTask = pdfjs.getDocument({
+            data: rawBytes,
+            cMapUrl: "/vendor/pdfjs/cmaps/",
+            cMapPacked: true,
+            standardFontDataUrl: "/vendor/pdfjs/standard_fonts/",
+          });
+        }
         currentLoadingTask = loadingTask;
 
         const doc = await loadingTask.promise;

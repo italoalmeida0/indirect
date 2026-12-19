@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
 import { DisclosureBody } from "./Disclosure";
@@ -504,14 +504,32 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
     setEraOpenOverrides(next);
   }
 
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  const clearCopyTimer = () => {
+    if (copyTimer !== undefined) {
+      clearTimeout(copyTimer);
+      copyTimer = undefined;
+    }
+  };
+  onCleanup(() => {
+    disposed = true;
+    clearCopyTimer();
+  });
+
   function handleCopy(e: MouseEvent) {
     e.stopPropagation();
     const text = copyText();
     if (!text) return;
     void copyToClipboard(text).then((ok) => {
+      if (disposed) return;
       if (ok) {
+        clearCopyTimer();
         setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        copyTimer = setTimeout(() => {
+          copyTimer = undefined;
+          setCopied(false);
+        }, 2000);
       } else {
         toast("Could not copy automatically. Select the text and copy it manually", "err");
       }

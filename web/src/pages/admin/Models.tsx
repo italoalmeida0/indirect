@@ -1,5 +1,5 @@
 import { CatalogToolbar, CatalogState, CatalogPagination, createCatalog } from "../../catalog";
-import { batch, createSignal, For, Show, createResource, createMemo, createEffect } from "solid-js";
+import { batch, createSignal, For, Index, Show, createResource, createMemo, createEffect } from "solid-js";
 
 import { api, type ModelDto, type ProviderDto, type RoutingMode, type SyncOutcome, type ToolCallMode } from "../../api";
 import { PageTitle } from "../../chrome";
@@ -742,34 +742,34 @@ export default function AdminModelsPage() {
                   <span class="px-2 py-1 rounded-md border border-line bg-surface text-fg shrink-0">
                     {fId().trim() || "public-id"}
                   </span>
-                  <For each={fTargets()}>
+                  <Index each={fTargets()}>
                     {(t, idx) => {
                       const pName = () =>
-                        (providers() ?? []).find((p) => p.id === t.providerId)?.name || "Unselected";
+                        (providers() ?? []).find((p) => p.id === t().providerId)?.name || "Unselected";
                       return (
                         <>
                           <span class="text-fg-muted shrink-0">➔</span>
                           <span
                             class={`px-2 py-1 rounded-md border shrink-0 flex items-center gap-1.5 ${
-                              t.enabled
-                                ? idx() === 0
+                              t().enabled
+                                ? idx === 0
                                   ? "border-accent/45 bg-accent-subtle text-accent-strong"
                                   : "border-line-strong bg-surface text-fg-secondary"
                                 : "border-line bg-surface/40 text-fg-muted line-through opacity-60"
                             }`}
                           >
                             <span class="text-[10px] px-1 rounded bg-surface-subtle border border-line/60">
-                              #{idx() + 1}
+                              #{idx + 1}
                             </span>
                             <span>{pName()}</span>
-                            <Show when={t.upstreamModel.trim() && t.upstreamModel.trim() !== fId().trim()}>
-                              <span class="text-fg-muted">({t.upstreamModel.trim()})</span>
+                            <Show when={t().upstreamModel.trim() && t().upstreamModel.trim() !== fId().trim()}>
+                              <span class="text-fg-muted">({t().upstreamModel.trim()})</span>
                             </Show>
                           </span>
                         </>
                       );
                     }}
-                  </For>
+                  </Index>
                 </div>
               </div>
 
@@ -793,10 +793,10 @@ export default function AdminModelsPage() {
                   })
                 }
               >
-                <For each={fTargets()}>
+                <Index each={fTargets()}>
                   {(t, i) => (
                     <div
-                      data-id={String(i())}
+                      data-id={String(i)}
                       class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5 rounded-xl border border-line bg-surface-subtle p-2.5 transition-colors hover:border-line-hover"
                     >
                       {/* Top bar on mobile / left side on desktop */}
@@ -808,13 +808,13 @@ export default function AdminModelsPage() {
                           <Icon name={Icons.grip} size={14} />
                         </span>
                         <span class="text-xs font-mono font-medium text-fg-secondary w-5 shrink-0 text-center">
-                          {i() + 1}
+                          {i + 1}
                         </span>
                         <div class="flex-1 sm:w-full min-w-0">
                           <Select
-                            ariaLabel={`Provider for target ${i() + 1}`}
-                            value={t.providerId}
-                            onChange={(v) => updateTarget(i(), { providerId: v })}
+                            ariaLabel={`Provider for target ${i + 1}`}
+                            value={t().providerId}
+                            onChange={(v) => updateTarget(i, { providerId: v })}
                             options={providerOptions()}
                           />
                         </div>
@@ -822,30 +822,30 @@ export default function AdminModelsPage() {
                         <div class="flex sm:hidden items-center gap-2 shrink-0 ml-auto pl-1">
                           <label
                             class={`inline-flex items-center gap-1.5 shrink-0 cursor-pointer rounded-pill border px-2 py-1 text-xs font-medium transition-colors ${
-                              t.enabled
+                              t().enabled
                                 ? "border-accent/45 bg-accent-subtle text-accent"
                                 : "border-line bg-surface text-fg-muted"
                             }`}
                           >
                             <input
                               type="checkbox"
-                              checked={t.enabled}
-                              onChange={(e) => updateTarget(i(), { enabled: e.currentTarget.checked })}
+                              checked={t().enabled}
+                              onChange={(e) => updateTarget(i, { enabled: e.currentTarget.checked })}
                               class="sr-only"
                             />
                             <span
                               class={`w-1.5 h-1.5 rounded-pill ${
-                                t.enabled ? "bg-accent" : "bg-fg-muted/50"
+                                t().enabled ? "bg-accent" : "bg-fg-muted/50"
                               }`}
                             />
-                            <span>{t.enabled ? "On" : "Off"}</span>
+                            <span>{t().enabled ? "On" : "Off"}</span>
                           </label>
                           <button
                             type="button"
                             aria-label="Remove target"
                             data-tip="Remove target"
                             disabled={fTargets().length <= 1}
-                            onClick={() => setFTargets((prev) => prev.filter((_, j) => j !== i()))}
+                            onClick={() => setFTargets((prev) => prev.filter((_, j) => j !== i))}
                             class="p-1 rounded text-fg-secondary hover:text-danger disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                           >
                             <Icon name={Icons.x} size={15} />
@@ -861,8 +861,8 @@ export default function AdminModelsPage() {
                         <span class="sm:hidden text-fg-muted text-xs shrink-0 select-none">→</span>
                         <input
                           type="text"
-                          value={t.upstreamModel}
-                          onInput={(e) => updateTarget(i(), { upstreamModel: e.currentTarget.value })}
+                          value={t().upstreamModel}
+                          onInput={(e) => updateTarget(i, { upstreamModel: e.currentTarget.value })}
                           placeholder={fId() || "defaults to public id"}
                           class="ui-field font-mono"
                         />
@@ -872,30 +872,30 @@ export default function AdminModelsPage() {
                       <div class="hidden sm:flex items-center gap-2 shrink-0">
                         <label
                           class={`inline-flex items-center gap-1.5 shrink-0 cursor-pointer rounded-pill border px-2.5 py-1 text-xs font-medium transition-colors ${
-                            t.enabled
+                            t().enabled
                               ? "border-accent/45 bg-accent-subtle text-accent"
                               : "border-line bg-surface text-fg-muted hover:text-fg-secondary"
                           }`}
                         >
                           <input
                             type="checkbox"
-                            checked={t.enabled}
-                            onChange={(e) => updateTarget(i(), { enabled: e.currentTarget.checked })}
+                            checked={t().enabled}
+                            onChange={(e) => updateTarget(i, { enabled: e.currentTarget.checked })}
                             class="sr-only"
                           />
                           <span
                             class={`w-1.5 h-1.5 rounded-pill ${
-                              t.enabled ? "bg-accent" : "bg-fg-muted/50"
+                              t().enabled ? "bg-accent" : "bg-fg-muted/50"
                             }`}
                           />
-                          <span>{t.enabled ? "On" : "Off"}</span>
+                          <span>{t().enabled ? "On" : "Off"}</span>
                         </label>
                         <button
                           type="button"
                           aria-label="Remove target"
                           data-tip="Remove target"
                           disabled={fTargets().length <= 1}
-                          onClick={() => setFTargets((prev) => prev.filter((_, j) => j !== i()))}
+                          onClick={() => setFTargets((prev) => prev.filter((_, j) => j !== i))}
                           class="p-1 rounded text-fg-secondary hover:text-danger disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer shrink-0"
                         >
                           <Icon name={Icons.x} size={15} />
@@ -903,7 +903,7 @@ export default function AdminModelsPage() {
                       </div>
                     </div>
                   )}
-                </For>
+                </Index>
               </div>
 
               {/* Add target button */}

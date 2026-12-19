@@ -187,7 +187,7 @@ func (s *wsServer) mediaSem() chan struct{} {
 func (s *wsServer) fileReadSemChan() chan struct{} {
 	s.fileReadSemOnce.Do(func() {
 		if s.fileReadSem == nil {
-			s.fileReadSem = make(chan struct{}, 4)
+			s.fileReadSem = make(chan struct{}, 6)
 		}
 	})
 	return s.fileReadSem
@@ -719,6 +719,47 @@ func (s *wsServer) dispatch(raw []byte) {
 		}
 		_ = json.Unmarshal(raw, &req)
 		s.cancelFileRead(req.RequestID)
+		return
+	}
+	if base.Type == "get_session_file_range" {
+		var req struct {
+			RequestID string `json:"requestId"`
+			SessionID string `json:"sessionId"`
+			ProjectID string `json:"projectId"`
+			Path      string `json:"path"`
+			HasRange  bool   `json:"hasRange"`
+			Start     int64  `json:"start"`
+			End       int64  `json:"end"`
+			Suffix    int64  `json:"suffix"`
+			HeadOnly  bool   `json:"headOnly"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		ctx, token := s.registerFileReadCancel(req.RequestID)
+		s.enqueueFileRead(func() {
+			defer s.finishFileReadCancel(req.RequestID, token)
+			s.onGetSessionFileRangeWithContext(ctx, sessionFileRangeRequest{
+				RequestID: req.RequestID,
+				SessionID: req.SessionID,
+				ProjectID: req.ProjectID,
+				Path:      req.Path,
+				HasRange:  req.HasRange,
+				Start:     req.Start,
+				End:       req.End,
+				Suffix:    req.Suffix,
+				HeadOnly:  req.HeadOnly,
+			})
+		}, func() {
+			s.finishFileReadCancel(req.RequestID, token)
+			s.emit(map[string]any{
+				"type":      "session_file_range_head",
+				"hostId":    s.host(),
+				"requestId": req.RequestID,
+				"sessionId": req.SessionID,
+				"path":      req.Path,
+				"status":    503,
+				"error":     "Host busy",
+			})
+		})
 		return
 	}
 	if base.Type == "get_session_file" {
@@ -1587,6 +1628,33 @@ func (s *wsServer) handleRaw(raw []byte) {
 		}
 		_ = json.Unmarshal(raw, &req)
 		s.onBrowseProjectFiles(req.RequestID, req.ProjectID, req.SessionID, req.Path, req.ShowHidden)
+
+	case "get_session_file_range":
+		var req struct {
+			RequestID string `json:"requestId"`
+			SessionID string `json:"sessionId"`
+			ProjectID string `json:"projectId"`
+			Path      string `json:"path"`
+			HasRange  bool   `json:"hasRange"`
+			Start     int64  `json:"start"`
+			End       int64  `json:"end"`
+			Suffix    int64  `json:"suffix"`
+			HeadOnly  bool   `json:"headOnly"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		ctx, token := s.registerFileReadCancel(req.RequestID)
+		defer s.finishFileReadCancel(req.RequestID, token)
+		s.onGetSessionFileRangeWithContext(ctx, sessionFileRangeRequest{
+			RequestID: req.RequestID,
+			SessionID: req.SessionID,
+			ProjectID: req.ProjectID,
+			Path:      req.Path,
+			HasRange:  req.HasRange,
+			Start:     req.Start,
+			End:       req.End,
+			Suffix:    req.Suffix,
+			HeadOnly:  req.HeadOnly,
+		})
 
 	case "get_session_file":
 		var req struct {

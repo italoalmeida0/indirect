@@ -1,10 +1,11 @@
-import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import { autoUpdate, computePosition, flip, offset, shift, type VirtualElement } from "@floating-ui/dom";
 import { Axis, AxisCursor, AxisGrid, AxisLabel, AxisLine, AxisTooltip, Bar, Chart, Line, Point } from "solid-charts";
 import type { AnalyticsEntity, AnalyticsReport, DailyPoint, ModelTimeline } from "./api";
 import { analyticsBuckets, analyticsTotals, cachePercent } from "./analytics-data";
 import { ChartPortalTooltip } from "./charts";
-import { anchorFloat } from "./floating";
+import { Z } from "./floating";
 import { Card, Icon, fmtCost, fmtNum, pointLabel } from "./ui";
 import { usal } from "./motion";
 
@@ -179,6 +180,95 @@ export function ProviderMixChart(props: { providers: AnalyticsEntity[]; protocol
   </Card>;
 }
 
+function ScatterTooltip(props: { item: { user: AnalyticsEntity; color: string; anchor: SVGCircleElement } }) {
+  let currentAnchor: Element = props.item.anchor;
+  let reposition: (() => void) | undefined;
+
+  const setup = (el: HTMLDivElement) => {
+    let cancelled = false;
+    let cleanup: (() => void) | undefined;
+    let raf = 0;
+    let tries = 0;
+    let seq = 0;
+
+    Object.assign(el.style, {
+      position: "absolute",
+      left: "0px",
+      top: "0px",
+      zIndex: String(Z.floating),
+      visibility: "hidden",
+    });
+
+    const virtualRef: VirtualElement = {
+      getBoundingClientRect: () => currentAnchor.getBoundingClientRect(),
+      get contextElement() {
+        return currentAnchor;
+      },
+    };
+
+    const update = () => {
+      if (cancelled || !currentAnchor.isConnected || !el.isConnected) return;
+      const mine = ++seq;
+      void computePosition(virtualRef, el, {
+        placement: "top",
+        middleware: [offset(10), flip({ padding: 12 }), shift({ padding: 12 })],
+      })
+        .then(({ x, y, placement }) => {
+          if (cancelled || mine !== seq) return;
+          const [side = "top"] = placement.split("-");
+          el.style.left = `${x}px`;
+          el.style.top = `${y}px`;
+          el.dataset.side = side;
+          el.style.visibility = "";
+        })
+        .catch(() => {});
+    };
+
+    reposition = update;
+
+    const start = () => {
+      if (cancelled) return;
+      if ((!currentAnchor.isConnected || !el.isConnected) && tries++ < 60) {
+        raf = requestAnimationFrame(start);
+        return;
+      }
+      try {
+        cleanup = autoUpdate(virtualRef, el, update);
+      } catch {
+        update();
+      }
+    };
+    raf = requestAnimationFrame(start);
+
+    onCleanup(() => {
+      cancelled = true;
+      reposition = undefined;
+      cancelAnimationFrame(raf);
+      try {
+        cleanup?.();
+      } catch {}
+    });
+  };
+
+  createEffect(() => {
+    currentAnchor = props.item.anchor;
+    void props.item.user;
+    reposition?.();
+  });
+
+  return (
+    <div class="chart-tooltip" aria-hidden="true" ref={setup}>
+      <div class="analytics-chart-tooltip">
+        <strong><span class="inline-flex items-center gap-2"><i style={{ background: props.item.color }} />{props.item.user.label}</span></strong>
+        <div><span>Spend</span><b>{fmtCost(props.item.user.cost ?? 0)}</b></div>
+        <div><span>Requests</span><b>{fmtNum(props.item.user.reqs)}</b></div>
+        <div><span>Output tokens</span><b>{fmtNum(props.item.user.out_tok)}</b></div>
+        <div><span>Cache hit rate</span><b>{percent(cachePercent(props.item.user.in_tok, props.item.user.cache_tok))}</b></div>
+      </div>
+    </div>
+  );
+}
+
 export function UserEfficiencyChart(props: { users: AnalyticsEntity[]; period: string; onSelect: (id: string, label: string) => void }) {
   const [width, setWidth] = createSignal(400);
   const [active, setActive] = createSignal<AnalyticsEntity | null>(null);
@@ -207,13 +297,7 @@ export function UserEfficiencyChart(props: { users: AnalyticsEntity[]; period: s
         </svg>
       </div>
       <div class="analytics-scatter-readout" aria-live="polite"><Show when={active()} fallback={<span>Hover or focus a circle to inspect a user. Select it to filter every chart.</span>}>{(user) => <><strong>{user().label}</strong><span>{fmtCost(user().cost ?? 0)} · {fmtNum(user().reqs)} requests · {percent(cachePercent(user().in_tok, user().cache_tok))} cached</span></>}</Show></div>
-      <Show when={hovered()} keyed>{(item) => <Portal><div class="chart-tooltip" aria-hidden="true" ref={(el) => onCleanup(anchorFloat(item.anchor, el, { placement: "top", gap: 10, padding: 12 }))}><div class="analytics-chart-tooltip">
-        <strong><span class="inline-flex items-center gap-2"><i style={{ background: item.color }} />{item.user.label}</span></strong>
-        <div><span>Spend</span><b>{fmtCost(item.user.cost ?? 0)}</b></div>
-        <div><span>Requests</span><b>{fmtNum(item.user.reqs)}</b></div>
-        <div><span>Output tokens</span><b>{fmtNum(item.user.out_tok)}</b></div>
-        <div><span>Cache hit rate</span><b>{percent(cachePercent(item.user.in_tok, item.user.cache_tok))}</b></div>
-      </div></div></Portal>}</Show>
+      <Show when={hovered()}>{(item) => <Portal><ScatterTooltip item={item()} /></Portal>}</Show>
     </Show>
   </Card>;
 }

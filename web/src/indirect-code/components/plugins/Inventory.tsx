@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, Show, type JSX } from "solid-js";
+import { children, createMemo, createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { Icon } from "../../../components/icon";
 import type { BadgeTone } from "../../../ds/components/controls";
 import { Menu } from "../../../ds/components/menu";
@@ -25,6 +25,14 @@ export function revealFormResult(el: HTMLElement) {
   });
 }
 
+function hasResolvedContent(resolved: JSX.Element): boolean {
+  if (resolved == null || resolved === false || resolved === "") return false;
+  if (Array.isArray(resolved)) {
+    return resolved.some((item) => item != null && item !== false && item !== "");
+  }
+  return true;
+}
+
 export function InventorySearch(props: {
   label: string;
   placeholder: string;
@@ -35,6 +43,10 @@ export function InventorySearch(props: {
   chips?: JSX.Element;
 }) {
   let input!: HTMLInputElement;
+  const resolvedChildren = children(() => props.children);
+  const resolvedChips = children(() => props.chips);
+  const hasChildren = createMemo(() => hasResolvedContent(resolvedChildren()));
+  const hasChips = createMemo(() => hasResolvedContent(resolvedChips()));
   const clear = () => {
     props.onChange("");
     input.focus({ preventScroll: true });
@@ -71,14 +83,14 @@ export function InventorySearch(props: {
             </button>
           </Show>
         </div>
-        <Show when={props.children}>
+        <Show when={hasChildren()}>
           <div class="rc-inventory-search-controls flex min-w-0 shrink-0 flex-wrap items-center gap-2">
-            {props.children}
+            {resolvedChildren()}
           </div>
         </Show>
       </div>
-      <Show when={props.chips}>
-        <div class="flex flex-wrap items-center gap-1.5">{props.chips}</div>
+      <Show when={hasChips()}>
+        <div class="flex flex-wrap items-center gap-1.5">{resolvedChips()}</div>
       </Show>
     </div>
   );
@@ -174,6 +186,8 @@ export function InventoryIconTile(props: {
 }) {
   const dim = () => (props.size === "sm" ? "rc-icon-tile-sm" : "");
   const glyphSize = () => props.iconSize ?? (props.size === "sm" ? 13 : 15);
+  const resolvedChildren = children(() => props.children);
+  const hasChildren = createMemo(() => hasResolvedContent(resolvedChildren()));
   return (
     <span
       class={`rc-icon-tile ${dim()} ${props.logoUrl ? "p-1" : ""} ${props.class ?? ""}`}
@@ -190,10 +204,10 @@ export function InventoryIconTile(props: {
         when={props.logoUrl}
         fallback={
           <Show
-            when={props.children}
+            when={hasChildren()}
             fallback={<Icon icon={props.icon ?? "lucide:puzzle"} size={glyphSize()} />}
           >
-            {props.children}
+            {resolvedChildren()}
           </Show>
         }
       >

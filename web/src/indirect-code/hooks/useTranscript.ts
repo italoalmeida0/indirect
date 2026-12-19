@@ -42,7 +42,7 @@ import type {
 } from "../daemon-protocol";
 import type { SessionContext } from "../context";
 import type {
-  ApprovalDecision, ApprovalRuleScope, ChatMessage, CompactionState, PendingApproval, PermissionCapability, RenderBlock, SessionUsage, ToolUnit,
+  ApprovalDecision, ApprovalRuleScope, ChatMessage, CompactionState, PendingApproval, PermissionCapability, PermissionRule, RenderBlock, SessionUsage, ToolUnit,
 } from "../types";
 import { normalizePermissionRule } from "../utils/settingsValidation";
 import { createAttachmentDraft } from "./useAttachmentDraft";
@@ -153,6 +153,48 @@ export function normalizePendingApproval(raw: any, sessionMeta?: any): PendingAp
   };
 }
 
+function samePermissionRule(a?: PermissionRule, b?: PermissionRule): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.effect === b.effect &&
+    a.kind === b.kind &&
+    a.pattern === b.pattern &&
+    (a.label || "") === (b.label || "") &&
+    a.createdAt === b.createdAt
+  );
+}
+
+export function arePendingApprovalsEqual(
+  a: PendingApproval | null,
+  b: PendingApproval | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.callId === b.callId &&
+    a.tool === b.tool &&
+    a.args === b.args &&
+    a.sessionId === b.sessionId &&
+    a.parentSessionId === b.parentSessionId &&
+    a.rootSessionId === b.rootSessionId &&
+    a.agentName === b.agentName &&
+    a.agentRole === b.agentRole &&
+    a.source === b.source &&
+    a.deadline === b.deadline &&
+    a.capability === b.capability &&
+    a.target === b.target &&
+    a.reason === b.reason &&
+    a.risk === b.risk &&
+    a.accessMode === b.accessMode &&
+    a.canAllowSession === b.canAllowSession &&
+    a.canAllowAlways === b.canAllowAlways &&
+    samePermissionRule(a.proposedRule, b.proposedRule) &&
+    samePermissionRule(a.alternateRule, b.alternateRule)
+  );
+}
+
 /** Transcript domain: messages, turn state, thinking, live tools,
  * scroll, render blocks, and per-message ops (extracted verbatim from RemoteCodePage —
  * only the source of collaborators changes: passed via params). */
@@ -247,7 +289,9 @@ export function createTranscript(opts: {
     if (turnActivity()?.status !== "running" || sessionStatus() !== "running") return "";
     return latestShortTurnMessage(messages());
   });
-  const [pendingApproval, setPendingApproval] = createSignal<PendingApproval | null>(null);
+  const [pendingApproval, setPendingApproval] = createSignal<PendingApproval | null>(null, {
+    equals: arePendingApprovalsEqual,
+  });
   const [pendingQuestion, setPendingQuestion] = createSignal<PendingQuestion | null>(null);
   const [questionSubmitting, setQuestionSubmitting] = createSignal(false);
   const [questionError, setQuestionError] = createSignal("");

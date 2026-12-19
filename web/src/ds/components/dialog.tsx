@@ -1,4 +1,4 @@
-import { createEffect, createSignal, createUniqueId, onCleanup, Show, type JSX } from "solid-js";
+import { children, createEffect, createMemo, createSignal, createUniqueId, onCleanup, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 
 import { animate } from "../motion/animate";
@@ -27,6 +27,15 @@ export interface DialogProps {
   bodyRef?: (el: HTMLDivElement | undefined) => void;
 }
 
+function DialogFooter(props: { footer?: JSX.Element }) {
+  const footerContent = children(() => props.footer);
+  return (
+    <Show when={footerContent()}>
+      <div class="ui-dialog-footer">{footerContent()}</div>
+    </Show>
+  );
+}
+
 /**
  * A focused surface for decisions that need attention (Arc "Dialog").
  *
@@ -47,8 +56,9 @@ export function Dialog(props: DialogProps) {
     (typeof document !== "undefined" ? document.querySelector(".rc-app-shell[data-density]")?.getAttribute("data-density") : null) ??
     undefined;
   const [inheritedDensity, setInheritedDensity] = createSignal<string | undefined>(undefined);
+  const isOpen = createMemo(() => Boolean(props.open));
 
-  const presence = createPresence(() => props.open, {
+  const presence = createPresence(isOpen, {
     enter: (panel, reversing) => {
       if (scrim) {
         animate(
@@ -85,7 +95,7 @@ export function Dialog(props: DialogProps) {
 
   createEffect(() => {
     const panel = panelEl();
-    if (!props.open || !panel) return;
+    if (!isOpen() || !panel) return;
     const layer: Layer = {
       kind: "modal",
       contains: (node) => panel.contains(node),
@@ -93,14 +103,14 @@ export function Dialog(props: DialogProps) {
         // Unmigrated floating menus or inline confirm morphs own Escape first.
         if (hasLegacyFloating()) return false;
         if (panel.querySelector('[data-confirm-phase="confirm"]')) return false;
-        if (!props.open) return false;
+        if (!isOpen()) return false;
         if (props.onEscape) return props.onEscape();
         props.onClose();
       },
     };
     const removeLayer = pushLayer(layer);
     const unlock = lockScroll();
-    const release = trapFocus(panel, () => isTopLayer(layer) && props.open);
+    const release = trapFocus(panel, () => isTopLayer(layer) && isOpen());
     onCleanup(() => {
       removeLayer();
       unlock();
@@ -170,9 +180,7 @@ export function Dialog(props: DialogProps) {
               <div ref={(el) => props.bodyRef?.(el)} class="ui-dialog-body min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain">
                 {props.children}
               </div>
-              <Show when={props.footer}>
-                <div class="ui-dialog-footer">{props.footer}</div>
-              </Show>
+              <DialogFooter footer={props.footer} />
             </Show>
           </div>
         </div>

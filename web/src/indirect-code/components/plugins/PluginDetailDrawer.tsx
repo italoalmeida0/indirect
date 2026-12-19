@@ -10,7 +10,7 @@ import {
 import { Alert, Badge, Spinner, Switch } from "../../../ds/components/controls";
 import { Button } from "../../../ds/components/button";
 import { Collapse, Drawer } from "../../../ds/components/overlay";
-import { CopyButton, TabPanel, Tabs } from "../../../ds/components/tabs";
+import { CopyButton, TabPanel, Tabs, type TabItem } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
 import { useComposerCtx, useModal, usePluginsCtx, useSession, useUI } from "../../ctx";
 import { pluginKeyOf, safeHttpsUrl } from "../../hooks/usePlugins";
@@ -74,8 +74,9 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   let varsEl: HTMLDivElement | undefined;
 
   const route = () => ui.pluginsRoute();
-  const open = () =>
-    Boolean(route().pluginDir && !route().mcpServerId && !route().skillName && !route().skillStem);
+  const open = createMemo(() =>
+    Boolean(route().pluginDir && !route().mcpServerId && !route().skillName && !route().skillStem),
+  );
   const dir = () => route().pluginDir || "";
   const scope = (): PluginScope => route().pluginScope ?? "global";
   const workspacePath = () => route().pluginWorkspacePath;
@@ -241,11 +242,21 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
   const rulesCount = () => (detail() ? rules().length : summary()?.counts.rules ?? 0);
   const hooksCount = () => (detail() ? hooks().length : summary()?.counts.hooks ?? 0);
 
-  const visibleTabs = createMemo(() => {
-    const items: Array<{ value: InspectorTab; label: any }> = [
-      {
-        value: "overview",
-        label: (
+  const hasMcps = createMemo(() => mcpCount() > 0);
+  const hasSkills = createMemo(() => skillsCount() > 0);
+  const hasRules = createMemo(() => rulesCount() > 0);
+  const hasHooks = createMemo(() => hooksCount() > 0);
+
+  const showMcps = createMemo(() => hasMcps() || innerTab() === "mcps");
+  const showSkills = createMemo(() => hasSkills() || innerTab() === "skills");
+  const showRules = createMemo(() => hasRules() || innerTab() === "rules");
+  const showHooks = createMemo(() => hasHooks() || innerTab() === "hooks");
+
+  const tabItemsByKey: Record<InspectorTab, TabItem<InspectorTab>> = {
+    overview: {
+      value: "overview",
+      get label() {
+        return (
           <span class="inline-flex items-center gap-1.5">
             <span>Overview</span>
             <Show when={overviewAttentionTone()}>
@@ -257,23 +268,49 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               )}
             </Show>
           </span>
-        ),
+        );
       },
-    ];
-    if (mcpCount() > 0 || innerTab() === "mcps") {
-      items.push({ value: "mcps", label: `MCP (${mcpCount()})` });
-    }
-    if (skillsCount() > 0 || innerTab() === "skills") {
-      items.push({ value: "skills", label: `Skills (${skillsCount()})` });
-    }
-    if (rulesCount() > 0 || innerTab() === "rules") {
-      items.push({ value: "rules", label: `Rules (${rulesCount()})` });
-    }
-    if (hooksCount() > 0 || innerTab() === "hooks") {
-      items.push({ value: "hooks", label: `Hooks (${hooksCount()})` });
-    }
-    return items;
-  });
+    },
+    mcps: {
+      value: "mcps",
+      get label() {
+        return `MCP (${mcpCount()})`;
+      },
+    },
+    skills: {
+      value: "skills",
+      get label() {
+        return `Skills (${skillsCount()})`;
+      },
+    },
+    rules: {
+      value: "rules",
+      get label() {
+        return `Rules (${rulesCount()})`;
+      },
+    },
+    hooks: {
+      value: "hooks",
+      get label() {
+        return `Hooks (${hooksCount()})`;
+      },
+    },
+  };
+
+  const visibleTabs = createMemo(
+    (): Array<TabItem<InspectorTab>> => {
+      const items: Array<TabItem<InspectorTab>> = [tabItemsByKey.overview];
+      if (showMcps()) items.push(tabItemsByKey.mcps);
+      if (showSkills()) items.push(tabItemsByKey.skills);
+      if (showRules()) items.push(tabItemsByKey.rules);
+      if (showHooks()) items.push(tabItemsByKey.hooks);
+      return items;
+    },
+    undefined,
+    {
+      equals: (a, b) => a.length === b.length && a.every((item, idx) => item === b[idx]),
+    },
+  );
 
   const matchedWorkspaceProject = createMemo(() =>
     findProjectForWorkspace(

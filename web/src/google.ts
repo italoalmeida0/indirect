@@ -31,15 +31,37 @@ export async function renderGoogleButton(
   el: HTMLElement,
   clientId: string,
   onCredential: (idToken: string) => void,
-): Promise<void> {
+  opts?: { signal?: AbortSignal },
+): Promise<() => void> {
+  if (opts?.signal?.aborted) return () => {};
   await loadGsi();
+  if (opts?.signal?.aborted || !el.isConnected) return () => {};
+
+  let disposed = false;
+  let observer: MutationObserver | undefined;
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    observer?.disconnect();
+    observer = undefined;
+    opts?.signal?.removeEventListener("abort", dispose);
+  };
+
   window.google.accounts.id.initialize({
     client_id: clientId,
-    callback: (response: { credential: string }) => onCredential(response.credential),
+    callback: (response: { credential: string }) => {
+      if (!disposed) onCredential(response.credential);
+    },
     ux_mode: "popup",
     auto_select: false,
   });
+
   const render = () => {
+    if (disposed || !el.isConnected) {
+      dispose();
+      return;
+    }
     el.innerHTML = "";
     window.google.accounts.id.renderButton(el, {
       theme:
@@ -52,10 +74,16 @@ export async function renderGoogleButton(
       width: 300,
     });
   };
+
   render();
+  if (disposed) return dispose;
+
   // Follow theme toggles (same observer pattern as the favicon sync).
-  new MutationObserver(render).observe(document.documentElement, {
+  observer = new MutationObserver(render);
+  observer.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["data-theme"],
   });
+  opts?.signal?.addEventListener("abort", dispose, { once: true });
+  return dispose;
 }

@@ -136,10 +136,10 @@ export function SecretsTab(props: SecretsTabProps) {
     if (exampleCopyTimer !== undefined) clearTimeout(exampleCopyTimer);
   });
 
-  const isActive = () => props.active?.() ?? true;
-  const isConfigured = () => p.secretsConfigured();
-  const isLocked = () => isConfigured() && p.secretsLocked();
-  const isUnlocked = () => isConfigured() && !isLocked();
+  const isActive = createMemo(() => props.active?.() ?? true);
+  const isConfigured = createMemo(() => p.secretsConfigured());
+  const isLocked = createMemo(() => isConfigured() && p.secretsLocked());
+  const isUnlocked = createMemo(() => isConfigured() && !isLocked());
 
   // Fetch secrets whenever the Secrets tab becomes active and host is online.
   createEffect(() => {
@@ -279,6 +279,19 @@ export function SecretsTab(props: SecretsTabProps) {
     const list = p.secrets();
     if (!q) return list;
     return list.filter((entry) => entry.name.toLowerCase().includes(q));
+  });
+
+  const filteredSecretNames = createMemo(
+    () => filteredSecrets().map((entry) => entry.name),
+    undefined,
+    {
+      equals: (a, b) => a.length === b.length && a.every((name, idx) => name === b[idx]),
+    },
+  );
+  const secretByName = createMemo(() => {
+    const map = new Map<string, SecretEntry>();
+    for (const entry of filteredSecrets()) map.set(entry.name, entry);
+    return map;
   });
 
   const normalizedDraftName = createMemo(() => {
@@ -1156,129 +1169,134 @@ export function SecretsTab(props: SecretsTabProps) {
                   }
                 >
                   <div class="rc-inventory-card divide-y divide-border-subtle">
-                    <For each={filteredSecrets()}>
-                      {(entry) => {
-                        const isRevealed = () => Boolean(revealed()[entry.name]);
-                        const placeholder = () => formatSecretPlaceholder(entry.name);
-                        const isCopied = () => copiedKey() === entry.name;
+                    <For each={filteredSecretNames()}>
+                      {(secretName) => {
+                        const entry = () => secretByName().get(secretName);
+                        const isRevealed = () => Boolean(revealed()[secretName]);
+                        const placeholder = formatSecretPlaceholder(secretName);
+                        const isCopied = () => copiedKey() === secretName;
                         return (
-                          <div
-                            data-secret-row={entry.name}
-                            class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
-                          >
-                            <div class="rc-row-main flex min-w-0 flex-1 items-center gap-3">
-                              <InventoryIconTile
-                                icon="lucide:key-round"
-                                tone={entry.ask ? "amber" : "neutral"}
-                              />
-                              <div class="min-w-0 flex-1">
-                                <div class="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
-                                  <span
-                                    data-secret-key={entry.name}
-                                    data-rc-tip={entry.name.length > 24 ? entry.name : undefined}
-                                    class="font-mono text-xs font-medium text-fg min-w-0 max-w-full truncate"
-                                  >
-                                    {entry.name}
-                                  </span>
-                                  <Show when={entry.ask}>
-                                    <span
-                                      data-secret-ask-badge
-                                      class="rc-status-pill"
-                                      data-tone="warning"
-                                      data-rc-tip="Prompts for approval when a tool uses this secret"
-                                    >
-                                      <Iconify icon="lucide:shield-alert" size={11} class="shrink-0" />
-                                      <span>Ask</span>
-                                    </span>
-                                  </Show>
+                          <Show when={entry()}>
+                            {(resolved) => (
+                              <div
+                                data-secret-row={secretName}
+                                class="rc-inventory-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
+                              >
+                                <div class="rc-row-main flex min-w-0 flex-1 items-center gap-3">
+                                  <InventoryIconTile
+                                    icon="lucide:key-round"
+                                    tone={resolved().ask ? "amber" : "neutral"}
+                                  />
+                                  <div class="min-w-0 flex-1">
+                                    <div class="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
+                                      <span
+                                        data-secret-key={secretName}
+                                        data-rc-tip={secretName.length > 24 ? secretName : undefined}
+                                        class="font-mono text-xs font-medium text-fg min-w-0 max-w-full truncate"
+                                      >
+                                        {secretName}
+                                      </span>
+                                      <Show when={resolved().ask}>
+                                        <span
+                                          data-secret-ask-badge
+                                          class="rc-status-pill"
+                                          data-tone="warning"
+                                          data-rc-tip="Prompts for approval when a tool uses this secret"
+                                        >
+                                          <Iconify icon="lucide:shield-alert" size={11} class="shrink-0" />
+                                          <span>Ask</span>
+                                        </span>
+                                      </Show>
+                                    </div>
+                                    <div class="mt-0.5 flex items-center gap-1 min-w-0">
+                                      <span
+                                        data-secret-value={secretName}
+                                        data-revealed={isRevealed() ? "true" : "false"}
+                                        class={`font-mono text-xs truncate min-w-0 ${
+                                          isRevealed()
+                                            ? "text-fg-secondary select-all"
+                                            : "text-fg-muted tracking-widest select-none"
+                                        }`}
+                                      >
+                                        {isRevealed() ? resolved().value : "••••••••••••"}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        ref={press}
+                                        data-secret-reveal={secretName}
+                                        aria-label={
+                                          isRevealed()
+                                            ? `Hide value for ${secretName}`
+                                            : `Show value for ${secretName}`
+                                        }
+                                        aria-pressed={isRevealed()}
+                                        data-rc-tip={isRevealed() ? "Hide value" : "Show value"}
+                                        onClick={() => toggleReveal(secretName)}
+                                        class="ui-icon-button h-6 w-6 shrink-0 rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg"
+                                      >
+                                        <Iconify
+                                          icon={isRevealed() ? "lucide:eye-off" : "lucide:eye"}
+                                          size={12}
+                                        />
+                                      </button>
+                                    </div>
+                                  </div>
                                 </div>
-                                <div class="mt-0.5 flex items-center gap-1 min-w-0">
-                                  <span
-                                    data-secret-value={entry.name}
-                                    data-revealed={isRevealed() ? "true" : "false"}
-                                    class={`font-mono text-xs truncate min-w-0 ${
-                                      isRevealed()
-                                        ? "text-fg-secondary select-all"
-                                        : "text-fg-muted tracking-widest select-none"
-                                    }`}
+
+                                <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    ref={press}
+                                    data-secret-copy={secretName}
+                                    onClick={() => void copyPlaceholder(secretName)}
+                                    class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+                                    aria-label={`Copy ${placeholder}`}
+                                    data-rc-tip={isCopied() ? "Copied" : `Copy ${placeholder}`}
                                   >
-                                    {isRevealed() ? entry.value : "••••••••••••"}
+                                    <Iconify
+                                      icon={isCopied() ? "lucide:check" : "lucide:copy"}
+                                      size={13}
+                                      class={isCopied() ? "text-success" : ""}
+                                    />
+                                  </button>
+                                  <span
+                                    data-secret-ask-toggle={secretName}
+                                    data-rc-tip={
+                                      resolved().ask ? "Ask before use: On" : "Ask before use: Off"
+                                    }
+                                    class="inline-flex items-center px-0.5"
+                                  >
+                                    <Switch
+                                      checked={resolved().ask}
+                                      disabled={!props.hostOnline() || p.secretsSaving()}
+                                      ariaLabel={`Ask before use for ${secretName}`}
+                                      onChange={(next) => void handleToggleAsk(resolved(), next)}
+                                    />
                                   </span>
                                   <button
                                     type="button"
                                     ref={press}
-                                    data-secret-reveal={entry.name}
-                                    aria-label={
-                                      isRevealed()
-                                        ? `Hide value for ${entry.name}`
-                                        : `Show value for ${entry.name}`
-                                    }
-                                    aria-pressed={isRevealed()}
-                                    data-rc-tip={isRevealed() ? "Hide value" : "Show value"}
-                                    onClick={() => toggleReveal(entry.name)}
-                                    class="ui-icon-button h-6 w-6 shrink-0 rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg"
+                                    data-secret-edit={secretName}
+                                    disabled={!props.hostOnline() || p.secretsSaving()}
+                                    onClick={() => openEditForm(resolved())}
+                                    class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
+                                    aria-label={`Edit ${secretName}`}
+                                    data-rc-tip="Edit secret"
                                   >
-                                    <Iconify
-                                      icon={isRevealed() ? "lucide:eye-off" : "lucide:eye"}
-                                      size={12}
-                                    />
+                                    <Iconify icon="lucide:pencil" size={13} />
                                   </button>
+                                  <RowConfirmDelete
+                                    ariaLabel={`Delete ${secretName}`}
+                                    tip="Delete secret"
+                                    question={`Delete ${secretName}?`}
+                                    confirmLabel="Delete"
+                                    disabled={!props.hostOnline() || p.secretsSaving()}
+                                    onConfirm={() => handleDeleteSecret(secretName)}
+                                  />
                                 </div>
                               </div>
-                            </div>
-
-                            <div class="rc-inventory-actions flex shrink-0 items-center gap-1">
-                              <button
-                                type="button"
-                                ref={press}
-                                data-secret-copy={entry.name}
-                                onClick={() => void copyPlaceholder(entry.name)}
-                                class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
-                                aria-label={`Copy ${placeholder()}`}
-                                data-rc-tip={isCopied() ? "Copied" : `Copy ${placeholder()}`}
-                              >
-                                <Iconify
-                                  icon={isCopied() ? "lucide:check" : "lucide:copy"}
-                                  size={13}
-                                  class={isCopied() ? "text-success" : ""}
-                                />
-                              </button>
-                              <span
-                                data-secret-ask-toggle={entry.name}
-                                data-rc-tip={
-                                  entry.ask ? "Ask before use: On" : "Ask before use: Off"
-                                }
-                                class="inline-flex items-center px-0.5"
-                              >
-                                <Switch
-                                  checked={entry.ask}
-                                  disabled={!props.hostOnline() || p.secretsSaving()}
-                                  ariaLabel={`Ask before use for ${entry.name}`}
-                                  onChange={(next) => void handleToggleAsk(entry, next)}
-                                />
-                              </span>
-                              <button
-                                type="button"
-                                ref={press}
-                                data-secret-edit={entry.name}
-                                disabled={!props.hostOnline() || p.secretsSaving()}
-                                onClick={() => openEditForm(entry)}
-                                class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg disabled:opacity-45"
-                                aria-label={`Edit ${entry.name}`}
-                                data-rc-tip="Edit secret"
-                              >
-                                <Iconify icon="lucide:pencil" size={13} />
-                              </button>
-                              <RowConfirmDelete
-                                ariaLabel={`Delete ${entry.name}`}
-                                tip="Delete secret"
-                                question={`Delete ${entry.name}?`}
-                                confirmLabel="Delete"
-                                disabled={!props.hostOnline() || p.secretsSaving()}
-                                onConfirm={() => handleDeleteSecret(entry.name)}
-                              />
-                            </div>
-                          </div>
+                            )}
+                          </Show>
                         );
                       }}
                     </For>

@@ -1,16 +1,92 @@
-import { For, Show, createMemo, createSignal, createUniqueId, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, createUniqueId, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
+import { autoUpdate, computePosition, flip, offset, shift, type VirtualElement } from "@floating-ui/dom";
 import type { DailyPoint } from "./api";
-import { anchorFloat } from "./floating";
+import { Z } from "./floating";
 import { buildRequestActivity, type ActivityCell, type ActivityScope } from "./overview-activity";
 import { fmtNum } from "./ui";
 
 function ActivityTooltip(props: { cell: ActivityCell; anchor: HTMLButtonElement; id: string }) {
+  let currentAnchor: Element = props.anchor;
+  let reposition: (() => void) | undefined;
+
+  const setup = (element: HTMLDivElement) => {
+    let cancelled = false;
+    let cleanup: (() => void) | undefined;
+    let raf = 0;
+    let tries = 0;
+    let seq = 0;
+
+    Object.assign(element.style, {
+      position: "absolute",
+      left: "0px",
+      top: "0px",
+      zIndex: String(Z.floating),
+      visibility: "hidden",
+    });
+
+    const virtualRef: VirtualElement = {
+      getBoundingClientRect: () => currentAnchor.getBoundingClientRect(),
+      get contextElement() {
+        return currentAnchor;
+      },
+    };
+
+    const update = () => {
+      if (cancelled || !currentAnchor.isConnected || !element.isConnected) return;
+      const mine = ++seq;
+      void computePosition(virtualRef, element, {
+        placement: "top",
+        middleware: [offset(9), flip({ padding: 8 }), shift({ padding: 8 })],
+      })
+        .then(({ x, y, placement }) => {
+          if (cancelled || mine !== seq) return;
+          const [side = "top"] = placement.split("-");
+          element.style.left = `${x}px`;
+          element.style.top = `${y}px`;
+          element.dataset.side = side;
+          element.style.visibility = "";
+        })
+        .catch(() => {});
+    };
+
+    reposition = update;
+
+    const start = () => {
+      if (cancelled) return;
+      if ((!currentAnchor.isConnected || !element.isConnected) && tries++ < 60) {
+        raf = requestAnimationFrame(start);
+        return;
+      }
+      try {
+        cleanup = autoUpdate(virtualRef, element, update);
+      } catch {
+        update();
+      }
+    };
+    raf = requestAnimationFrame(start);
+
+    onCleanup(() => {
+      cancelled = true;
+      reposition = undefined;
+      cancelAnimationFrame(raf);
+      try {
+        cleanup?.();
+      } catch {}
+    });
+  };
+
+  createEffect(() => {
+    currentAnchor = props.anchor;
+    void props.cell;
+    reposition?.();
+  });
+
   return <div
     id={props.id}
     role="tooltip"
     class="activity-tooltip"
-    ref={(element) => onCleanup(anchorFloat(props.anchor, element, { placement: "top", gap: 9 }))}
+    ref={setup}
   >
     <strong>{props.cell.count!.toLocaleString()} {props.cell.count === 1 ? "request" : "requests"}</strong>
     <span>{props.cell.label} · UTC</span>
@@ -126,6 +202,6 @@ export function RequestHeatmap(props: { series: DailyPoint[]; scope: ActivitySco
       <div><span>Busiest {noun()}</span><strong>{model().peak ? fmtNum(model().peak!.count!) : "—"}<small class="activity-peak-date">{model().peak ? model().peak!.label : "No requests in this period"}</small></strong></div>
       <div class="activity-cache-rate" data-tip="Cached input tokens divided by cached and uncached input tokens"><span>Cache hit rate</span><strong>{props.cacheHitRate === null ? "—" : `${props.cacheHitRate.toLocaleString("en", { maximumFractionDigits: 1 })}%`}<Show when={props.cacheHitRate === null}><small>No input tokens</small></Show></strong></div>
     </div>
-    <Show when={active()} keyed>{(item) => <Portal><ActivityTooltip cell={item.cell} anchor={item.anchor} id={`${id}-tooltip`} /></Portal>}</Show>
+    <Show when={active()}>{(item) => <Portal><ActivityTooltip cell={item().cell} anchor={item().anchor} id={`${id}-tooltip`} /></Portal>}</Show>
   </div>;
 }

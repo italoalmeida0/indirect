@@ -393,84 +393,83 @@ export function DailyChart(props: {
         when={`${props.resetKey ?? "default"}:${metric()}:${dataKey()}`}
         keyed
       >
-        {(_resetKey) => (
-          <ChartFrame height={props.height ?? 180}>
-            {/* solid-charts 0.0.2 keeps the hovered tick in internal state.
-                This keyed wrapper resets it when a provider/window/metric
-                changes while the pointer is still over the SVG. */}
-            <Show when={metric() === "tokens" ? tokenData() : data()} keyed>
-              {(chartData) => (
-                <Chart
-                  data={chartData}
-                  barConfig={{ bandGap: "18%", barGap: "10%" }}
-                  class="chart-root"
-                >
-                  <Axis axis="y" position="left" tickCount={5}>
-                    <AxisLabel
-                      fill="var(--chart-tick)"
-                      font-size="10"
-                      format={(value) =>
-                        metric() === "cost"
-                          ? axisCost(Number(value))
-                          : axisNum(Number(value))
-                      }
-                    />
-                    <AxisGrid stroke="var(--chart-grid)" />
-                  </Axis>
-                  <Axis axis="x" position="bottom" dataKey="tick">
-                    <AxisLabel
-                      fill="var(--chart-tick)"
-                      font-size="10"
-                      interval={Math.max(1, Math.ceil(chartData.length / 6))}
-                    />
-                    <AxisLine stroke="var(--chart-grid)" />
-                    <AxisCursor
-                      stroke="var(--chart-grid)"
-                      stroke-dasharray="3 3"
-                      class="chart-cursor"
-                    />
-                    <AxisTooltip style={{ visibility: "hidden", width: "0px", height: "0px", overflow: "hidden" }}>
-                      {(tooltip) => (
-                        <ChartPortalTooltip class="chart-tooltip">
-                          <Show when={tooltip.data}>
-                            {(d) => <DailyTooltip data={d()} metric={metric()} lines={lines()} />}
-                          </Show>
-                        </ChartPortalTooltip>
-                      )}
-                    </AxisTooltip>
-                  </Axis>
-
-                  <Show
-                    when={lines()}
-                    fallback={
-                      <Show
-                        when={metric() === "requests"}
-                        fallback={
-                          <>
-                            <Bar dataKey={metric() === "tokens" ? "in_visual" : "cost_in"} fill={IN_BAR} rx={3} class="chart-bar chart-bar-input" />
-                            <Bar dataKey={metric() === "tokens" ? "cache_visual" : "cost_cache"} fill={CACHE_BAR} rx={3} class="chart-bar" />
-                            <Bar dataKey={metric() === "tokens" ? "out_visual" : "cost_out"} fill={OUT_BAR} rx={3} class="chart-bar" />
-                          </>
-                        }
-                      >
-                        <Bar dataKey="reqs" fill={OUT_BAR} rx={4} class="chart-bar chart-bar-requests" />
-                      </Show>
+        {(_resetKey) => {
+          const chartData = metric() === "tokens" ? tokenData() : data();
+          return (
+            <ChartFrame height={props.height ?? 180}>
+              {/* solid-charts 0.0.2 keeps the hovered tick in internal state.
+                  This keyed wrapper resets it when a provider/window/metric
+                  or series payload changes while the pointer is still over the SVG. */}
+              <Chart
+                data={chartData}
+                barConfig={{ bandGap: "18%", barGap: "10%" }}
+                class="chart-root"
+              >
+                <Axis axis="y" position="left" tickCount={5}>
+                  <AxisLabel
+                    fill="var(--chart-tick)"
+                    font-size="10"
+                    format={(value) =>
+                      metric() === "cost"
+                        ? axisCost(Number(value))
+                        : axisNum(Number(value))
                     }
-                  >
-                    <Line dataKey="cost_in" stroke={IN_BAR} stroke-width={2} fill="none" class="spend-line spend-line-input" curve={curveMonotoneX} />
-                    <Line dataKey="cost_cache" stroke={CACHE_BAR} stroke-width={2} stroke-dasharray="4 4" fill="none" class="spend-line spend-line-cache" curve={curveMonotoneX} />
-                    <Line dataKey="cost_out" stroke="var(--chart-brand)" stroke-width={2.25} fill="none" class="spend-line spend-line-output" curve={curveMonotoneX} />
-                    <Show when={chartData.length === 1}>
-                      <Point dataKey="cost_in" r={3} fill={IN_BAR} class="spend-point" />
-                      <Point dataKey="cost_cache" r={3} fill={CACHE_BAR} class="spend-point" />
-                      <Point dataKey="cost_out" r={3} fill="var(--chart-brand)" class="spend-point" />
+                  />
+                  <AxisGrid stroke="var(--chart-grid)" />
+                </Axis>
+                <Axis axis="x" position="bottom" dataKey="tick">
+                  <AxisLabel
+                    fill="var(--chart-tick)"
+                    font-size="10"
+                    interval={Math.max(1, Math.ceil(chartData.length / 6))}
+                  />
+                  <AxisLine stroke="var(--chart-grid)" />
+                  <AxisCursor
+                    stroke="var(--chart-grid)"
+                    stroke-dasharray="3 3"
+                    class="chart-cursor"
+                  />
+                  <AxisTooltip style={{ visibility: "hidden", width: "0px", height: "0px", overflow: "hidden" }}>
+                    {(tooltip) => (
+                      <ChartPortalTooltip class="chart-tooltip">
+                        <Show when={tooltip.data}>
+                          {(d) => <DailyTooltip data={d()} metric={metric()} lines={lines()} />}
+                        </Show>
+                      </ChartPortalTooltip>
+                    )}
+                  </AxisTooltip>
+                </Axis>
+
+                <Show
+                  when={lines()}
+                  fallback={
+                    <Show
+                      when={metric() === "requests"}
+                      fallback={
+                        <>
+                          <Bar dataKey={metric() === "tokens" ? "in_visual" : "cost_in"} fill={IN_BAR} rx={3} class="chart-bar chart-bar-input" />
+                          <Bar dataKey={metric() === "tokens" ? "cache_visual" : "cost_cache"} fill={CACHE_BAR} rx={3} class="chart-bar" />
+                          <Bar dataKey={metric() === "tokens" ? "out_visual" : "cost_out"} fill={OUT_BAR} rx={3} class="chart-bar" />
+                        </>
+                      }
+                    >
+                      <Bar dataKey="reqs" fill={OUT_BAR} rx={4} class="chart-bar chart-bar-requests" />
                     </Show>
+                  }
+                >
+                  <Line dataKey="cost_in" stroke={IN_BAR} stroke-width={2} fill="none" class="spend-line spend-line-input" curve={curveMonotoneX} />
+                  <Line dataKey="cost_cache" stroke={CACHE_BAR} stroke-width={2} stroke-dasharray="4 4" fill="none" class="spend-line spend-line-cache" curve={curveMonotoneX} />
+                  <Line dataKey="cost_out" stroke="var(--chart-brand)" stroke-width={2.25} fill="none" class="spend-line spend-line-output" curve={curveMonotoneX} />
+                  <Show when={chartData.length === 1}>
+                    <Point dataKey="cost_in" r={3} fill={IN_BAR} class="spend-point" />
+                    <Point dataKey="cost_cache" r={3} fill={CACHE_BAR} class="spend-point" />
+                    <Point dataKey="cost_out" r={3} fill="var(--chart-brand)" class="spend-point" />
                   </Show>
-                </Chart>
-              )}
-            </Show>
-          </ChartFrame>
-        )}
+                </Show>
+              </Chart>
+            </ChartFrame>
+          );
+        }}
       </Show>
       <div class="flex min-h-[18px] items-center gap-x-4 gap-y-1 px-1 pt-1.5 text-[11px] text-ink-400">
         <Show
