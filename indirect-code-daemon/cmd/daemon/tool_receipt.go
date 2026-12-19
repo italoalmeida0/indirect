@@ -207,10 +207,15 @@ func (t *recordedTool) Execute(ctx context.Context, args json.RawMessage, progre
 			det, _ := result.Details.(map[string]any)
 			detached := runErr == nil && !result.IsError && det["background_job_id"] == id
 			if stateErr != nil {
-				// TOCTOU race: if a concurrent retirement removed .launch and
-				// .state.json between our Stat and ReadState, re-stat .launch.
-				// If .launch is gone too, the job retired cleanly.
+				// Detached background jobs (e.g. bash/run_code with background: true)
+				// can return before the newly spawned runner writes .state.json; the
+				// background supervisor already owns its lifecycle. Also handle the
+				// TOCTOU race where a concurrent retirement removed .launch and
+				// .state.json between our Stat and ReadState.
 				if os.IsNotExist(stateErr) {
+					if detached {
+						goto finalize
+					}
 					if _, reStatErr := os.Stat(launchPath); os.IsNotExist(reStatErr) {
 						goto finalize
 					}

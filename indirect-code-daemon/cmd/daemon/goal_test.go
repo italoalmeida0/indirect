@@ -459,6 +459,7 @@ func TestGoalLiveEditMidTurnSteersGoalUpdated(t *testing.T) {
 	turnEntered := make(chan struct{})
 	releaseRefresh := make(chan struct{})
 	var steeredText atomic.Value
+	var steeredTime atomic.Value
 
 	distillProvider := &scriptedProvider{
 		steps: []func(req provider.Request) ([]provider.Event, error){
@@ -509,6 +510,9 @@ func TestGoalLiveEditMidTurnSteersGoalUpdated(t *testing.T) {
 		rr := (<-reply).(workerRefreshResult)
 		var joined []string
 		for _, m := range rr.context {
+			if m.Meta["goal_delivery"] != "" {
+				steeredTime.Store(m.Time)
+			}
 			for _, c := range m.Content {
 				if tb, ok := c.(provider.TextBlock); ok {
 					joined = append(joined, tb.Text)
@@ -560,6 +564,26 @@ func TestGoalLiveEditMidTurnSteersGoalUpdated(t *testing.T) {
 	steered, _ := steeredText.Load().(string)
 	if !strings.Contains(steered, "<goal-updated>") || !strings.Contains(steered, "rate limiting") {
 		t.Fatalf("expected mid-turn steered <goal-updated> notice, got %q", steered)
+	}
+	ts, _ := steeredTime.Load().(time.Time)
+	if ts.IsZero() {
+		t.Fatalf("expected non-zero Time on deferred mid-turn goal message")
+	}
+	disk, err := newDiskStore(h.dataDir).loadSession(sid)
+	if err != nil {
+		t.Fatalf("loadSession(%s): %v", sid, err)
+	}
+	foundPersistedGoal := false
+	for _, m := range disk.Messages {
+		if m.Meta["goal_delivery"] == "updated" {
+			foundPersistedGoal = true
+			if m.Time.IsZero() {
+				t.Fatalf("persisted deferred mid-turn goal message has zero Time: %+v", m)
+			}
+		}
+	}
+	if !foundPersistedGoal {
+		t.Fatalf("expected persisted deferred mid-turn goal message in transcript")
 	}
 }
 

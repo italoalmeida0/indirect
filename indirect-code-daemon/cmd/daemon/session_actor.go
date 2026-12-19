@@ -4579,6 +4579,7 @@ func (a *sessionActor) flushDeferredNoticesForRefresh() {
 				ID:        provider.NewMessageID(),
 				Role:      provider.RoleUser,
 				Content:   []provider.Content{provider.TextBlock{Text: m.text}},
+				Time:      time.Now(),
 				TurnIndex: a.rec.TurnSeq,
 				Meta:      map[string]string{"goal_delivery": delivery},
 			}

@@ -476,6 +476,103 @@ func TestToolReceiptTOCTOURetirementRaceReconciles(t *testing.T) {
 		}
 	})
 
+	t.Run("detached_background_before_state_written_finalizes_without_lockout", func(t *testing.T) {
+		for _, toolName := range []string{"bash", "run_code"} {
+			toolName := toolName
+			t.Run(toolName, func(t *testing.T) {
+				root := t.TempDir()
+				scope := executionHash("turn-detached-nostate-" + toolName)
+				var bgExecID string
+				runs := 0
+				bgTool := &recordedTool{
+					Tool: &namedReceiptTestTool{
+						name: toolName,
+						exec: func(ctx context.Context, _ json.RawMessage) (core.ToolResult, error) {
+							runs++
+							bgExecID = core.ExecutionID(ctx)
+							// Simulate bash({background: true}) / detached run_code returning
+							// immediately after creating .launch + .disposition=background,
+							// BEFORE the newly spawned runner writes .state.json.
+							seedRunnerArtifacts(t, root, "s1", bgExecID, runner.DispBackground, nil)
+							return core.ToolResult{
+								Content: []provider.Content{provider.TextBlock{Text: "Command moved to background (still running)."}},
+								Details: map[string]any{"background_job_id": bgExecID},
+							}, nil
+						},
+					},
+					root: root, sid: "s1", scope: scope,
+				}
+
+				args := json.RawMessage(`{"command":"npm run dev","background":true}`)
+				if toolName == "run_code" {
+					args = json.RawMessage(`{"code":"setInterval(() => {}, 1000)","background":true}`)
+				}
+				res, err := bgTool.Execute(core.WithToolCallID(context.Background(), "call-bg-start"), args, nil)
+				if err != nil {
+					t.Fatalf("detached %s before .state.json written must not fail with unknownExecution: %v", toolName, err)
+				}
+				if res.IsError {
+					t.Fatalf("expected non-error detached background placeholder, got %+v", res)
+				}
+
+				// Receipt MUST finalize cleanly to Phase="completed".
+				recPath := executionReceiptPath(root, "s1", bgExecID)
+				raw, err := os.ReadFile(recPath)
+				if err != nil {
+					t.Fatalf("read finalized receipt: %v", err)
+				}
+				var rec executionReceipt
+				if err := json.Unmarshal(raw, &rec); err != nil || rec.Phase != "completed" || rec.Recovered {
+					t.Fatalf("expected completed non-recovered receipt, got %+v (err=%v)", rec, err)
+				}
+
+				// Subsequent mutating tool in the same executionScope MUST succeed
+				// immediately while .launch exists and .state.json is still absent.
+				writes := 0
+				writeTool := &recordedTool{Tool: &receiptTestTool{func() { writes++ }}, root: root, sid: "s1", scope: scope}
+				if _, err := writeTool.Execute(core.WithToolCallID(context.Background(), "call-write-before-state"), json.RawMessage(`{"path":"app.ts"}`), nil); err != nil {
+					t.Fatalf("subsequent mutation blocked while detached job had no .state.json yet: %v", err)
+				}
+				if writes != 1 {
+					t.Fatalf("expected first write to run once, got %d", writes)
+				}
+
+				// Once the detached runner writes a live non-terminal .state.json,
+				// further mutations and exact callID replays MUST stay unblocked.
+				livePID, liveIdent, _ := spawnReceiptChild(t, false)
+				if err := runner.WriteState(root, &runner.State{
+					JobID:           bgExecID,
+					SessionID:       "s1",
+					Kind:            toolName,
+					PID:             livePID,
+					ProcessIdentity: liveIdent,
+					StartedAt:       time.Now().UnixMilli(),
+					Status:          runner.StatusRunning,
+				}); err != nil {
+					t.Fatalf("write live runner state: %v", err)
+				}
+
+				if _, err := writeTool.Execute(core.WithToolCallID(context.Background(), "call-write-while-running"), json.RawMessage(`{"path":"app2.ts"}`), nil); err != nil {
+					t.Fatalf("subsequent mutation blocked while detached job was running: %v", err)
+				}
+				if writes != 2 {
+					t.Fatalf("expected second write to run cleanly, got %d", writes)
+				}
+
+				// Replaying the original callID returns the cached placeholder without re-running.
+				replayRes, err := bgTool.Execute(core.WithToolCallID(context.Background(), "call-bg-start"), args, nil)
+				if err != nil || replayRes.IsError || runs != 1 {
+					t.Fatalf("expected cached replay without re-running, got runs=%d res=%+v err=%v", runs, replayRes, err)
+				}
+
+				// Scope crash inspection must not flag a completed detached job as locked out.
+				if info := inspectGoalScopeCrashLockout(root, "s1", scope); info.lockedOut {
+					t.Fatalf("completed detached background job falsely flagged as crash lockout: %+v", info)
+				}
+			})
+		}
+	})
+
 	t.Run("prepared_receipt_recovers_retired_runner_via_out_log", func(t *testing.T) {
 		root := t.TempDir()
 		scope := executionHash("turn-retired-outlog")
