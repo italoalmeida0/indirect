@@ -26,6 +26,12 @@ interface AcceptedReply {
   interrupting?: boolean;
 }
 
+class SilentPromptAbortError extends Error {
+  constructor() {
+    super("Prompt deferred pending vault unlock");
+  }
+}
+
 /** Composer: prompt, attachments, slash palette, and sending (extracted
  * verbatim from RemoteCodePage — collaborators via params). */
 export function createComposer(opts: {
@@ -67,6 +73,8 @@ export function createComposer(opts: {
   isCreatingSession: () => boolean;
   /** Bare `/goal` (no args): open details drawer if a goal exists, or return false to show status/hint. */
   onGoalZeroArg?: () => boolean;
+  /** Prompt/turn gate: prompts to unlock the encrypted secrets vault if text references `$[SECRET:...]$` while locked. */
+  ensureSecretsUnlocked?: (text: string) => Promise<boolean>;
 }) {
   const [inputPrompt, setInputPromptValue] = createSignal("");
   let currentSid: string | null = null;
@@ -200,12 +208,13 @@ export function createComposer(opts: {
           delivery?: MidTurnDelivery;
           interrupting?: boolean;
         } = false,
+    silent = false,
   ) {
     if (!promptReply || promptReply.id !== requestId) return false;
     const reply = promptReply;
     promptReply = null;
     if (error) {
-      reply.reject(new Error(error));
+      reply.reject(silent ? new SilentPromptAbortError() : new Error(error));
     } else if (typeof accepted === "boolean") {
       reply.resolve({
         queued: accepted,
@@ -528,6 +537,18 @@ export function createComposer(opts: {
       return;
     }
     if (!text && pendingAttachments().length === 0) return;
+    if (text && opts.ensureSecretsUnlocked) {
+      const unlocked = await opts.ensureSecretsUnlocked(text);
+      if (!unlocked) return;
+      if (
+        opts.isDisposed() ||
+        opts.getHostId() !== hostId ||
+        opts.getSessionId() !== sid ||
+        !opts.isOpen() ||
+        !opts.isHostOnline()
+      )
+        return;
+    }
     if (!sid) {
       opts.onBeginConversation();
       return;
@@ -618,6 +639,7 @@ export function createComposer(opts: {
       if (inputPrompt().trim() === text) setInputPrompt("");
       for (const p of pending) attachments.removePendingAttachment(p.key);
     } catch (error) {
+      if (error instanceof SilentPromptAbortError) return;
       if (
         !opts.isDisposed() &&
         opts.getHostId() === hostId &&
@@ -668,6 +690,18 @@ export function createComposer(opts: {
       setInputPrompt(text);
       return;
     }
+    if (opts.ensureSecretsUnlocked) {
+      const unlocked = await opts.ensureSecretsUnlocked(text);
+      if (!unlocked) return;
+      if (
+        opts.isDisposed() ||
+        opts.getHostId() !== hostId ||
+        opts.getSessionId() !== sid ||
+        !opts.isOpen() ||
+        !opts.isHostOnline()
+      )
+        return;
+    }
     const epoch = submissionEpoch;
     setSending(true);
     try {
@@ -716,6 +750,7 @@ export function createComposer(opts: {
         if (promptReply?.id === requestId) promptReply = null;
       }
     } catch (error) {
+      if (error instanceof SilentPromptAbortError) return;
       if (
         !opts.isDisposed() &&
         opts.getHostId() === hostId &&

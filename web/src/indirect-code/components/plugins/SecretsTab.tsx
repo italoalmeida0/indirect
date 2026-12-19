@@ -15,11 +15,11 @@ import {
   shortSecretValueWarning,
 } from "../../utils/secrets";
 import {
-  InventoryConfirmButton,
   InventoryIconTile,
   InventorySearch,
   RowConfirmDelete,
 } from "./Inventory";
+import { SecretVaultForgotControls } from "../SecretVaultUnlockModal";
 
 export type SecretsViewMode = "list" | "raw";
 
@@ -751,21 +751,11 @@ export function SecretsTab(props: SecretsTabProps) {
                 </div>
               </form>
 
-              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/40 px-5 py-3">
-                <span
-                  class="text-2xs text-fg-muted"
-                  data-rc-tip="Resetting deletes the encrypted vault file permanently so you can create a new password."
-                >
-                  Forgot your password?
-                </span>
-                <InventoryConfirmButton
-                  label="Reset vault"
-                  icon="lucide:trash-2"
-                  question="Permanently erase all stored secrets?"
-                  confirmLabel="Erase vault"
-                  size="xs"
-                  disabled={!props.hostOnline() || p.secretsSaving()}
-                  onConfirm={handleResetVault}
+              <div class="border-t border-border-subtle bg-surface-subtle/40 px-5 py-3">
+                <SecretVaultForgotControls
+                  disabled={!props.hostOnline()}
+                  busy={p.secretsSaving()}
+                  onConfirmReset={handleResetVault}
                 />
               </div>
             </div>
@@ -1304,19 +1294,19 @@ export function SecretsTab(props: SecretsTabProps) {
                 <div class="rc-section-strip flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2">
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-fg-secondary">
                     <span class="inline-flex items-center gap-1">
-                      <code class="rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-fg">
+                      <code class="shrink-0 whitespace-nowrap rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-fg">
                         NAME=VALUE
                       </code>
                       <span class="text-fg-muted">auto-substitute</span>
                     </span>
                     <span class="inline-flex items-center gap-1">
-                      <code class="rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-fg">
+                      <code class="shrink-0 whitespace-nowrap rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-fg">
                         NAME:VALUE
                       </code>
                       <span class="text-fg-muted">ask before use</span>
                     </span>
                     <span class="inline-flex items-center gap-1">
-                      <code class="rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-fg">
+                      <code class="shrink-0 whitespace-nowrap rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-fg">
                         # comment
                       </code>
                       <span class="text-fg-muted">

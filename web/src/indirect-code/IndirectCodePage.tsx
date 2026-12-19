@@ -41,6 +41,11 @@ import { ModelPickerBody } from "./components/ModelPickerBody";
 import {
   NewProjectModal, ChoiceModal, ConfirmModal, PairModal,
 } from "./modals/SimpleModals";
+import {
+  SecretVaultUnlockModal,
+  type SecretVaultUnlockRequest,
+} from "./components/SecretVaultUnlockModal";
+import { extractSecretPlaceholderNames } from "./utils/secrets";
 import { PreviewModal } from "./modals/PreviewModal";
 import { ProjectFilesModal } from "./modals/ProjectFilesModal";
 import { GlobalImageLightbox } from "./components/ImageLightbox";
@@ -1060,6 +1065,7 @@ export default function IndirectCodePage() {
       projectFiles.onProjectFilesDisconnected();
       review.failPreview(undefined, "Host disconnected. Reconnect to view this file.");
       plugins.onDisconnected();
+      dismissSecretUnlockLocal();
       goal.onDisconnected();
       mirror.dataLayer.disconnect();
       transcript.stopThinkingTimer();
@@ -1132,6 +1138,65 @@ export default function IndirectCodePage() {
     })(),
   );
 
+  const [secretUnlockRequest, setSecretUnlockRequest] = createSignal<SecretVaultUnlockRequest | null>(null);
+  let secretUnlockResolver: ((unlocked: boolean) => void) | null = null;
+
+  function dismissSecretUnlockLocal() {
+    const resolve = secretUnlockResolver;
+    secretUnlockResolver = null;
+    setSecretUnlockRequest(null);
+    if (resolve) resolve(false);
+  }
+
+  function handleSecretUnlockSucceeded() {
+    const resolve = secretUnlockResolver;
+    secretUnlockResolver = null;
+    setSecretUnlockRequest(null);
+    if (resolve) resolve(true);
+  }
+
+  function handleSecretUnlockCancelled() {
+    const req = untrack(secretUnlockRequest);
+    const resolve = secretUnlockResolver;
+    secretUnlockResolver = null;
+    setSecretUnlockRequest(null);
+    if (req?.reason === "tool" && relay.wsOpen()) {
+      relay.send({
+        type: "secrets_unlock_cancel",
+        ...(req.requestId ? { requestId: req.requestId } : {}),
+        ...(req.sessionId ? { sessionId: req.sessionId } : {}),
+      });
+    }
+    if (resolve) resolve(false);
+  }
+
+  function handleSecretUnlockResetComplete() {
+    const resolve = secretUnlockResolver;
+    secretUnlockResolver = null;
+    setSecretUnlockRequest(null);
+    if (resolve) resolve(false);
+  }
+
+  function ensureSecretsUnlocked(text: string): Promise<boolean> {
+    if (!plugins.secretsConfigured() || !plugins.secretsLocked()) {
+      return Promise.resolve(true);
+    }
+    const secretNames = extractSecretPlaceholderNames(text);
+    if (secretNames.length === 0) {
+      return Promise.resolve(true);
+    }
+    // Cancel any stale prior prompt gate cleanly before opening a new modal.
+    dismissSecretUnlockLocal();
+    return new Promise<boolean>((resolve) => {
+      secretUnlockResolver = resolve;
+      setSecretUnlockRequest({
+        reason: "prompt",
+        secretNames,
+        sessionId: activeSessionId() || undefined,
+      });
+    });
+  }
+
   const transcript = createTranscript({
     send: (payload) => relay.send(payload),
     isOpen: () => relay.wsOpen(),
@@ -1150,6 +1215,7 @@ export default function IndirectCodePage() {
     onDiscardResendOrRegenerate: (sid: string) => {
       pendingDiscardReloadSid = sid;
     },
+    ensureSecretsUnlocked,
   });
 
   const daemonUpdate = createDaemonUpdate({
@@ -1361,6 +1427,7 @@ export default function IndirectCodePage() {
       goal.openDetails();
       return true;
     },
+    ensureSecretsUnlocked,
   });
 
   // Mobile = the pre-paint html.mobile flag (web/index.html script): the
@@ -1478,6 +1545,19 @@ export default function IndirectCodePage() {
     secretsCount: () => mirror.configDoc()?.secretsCount ?? 0,
     refreshConfig: () => mirror.dataLayer.storeFor(hosts.activeHostId()).syncAll(),
     toast: notice.toast,
+  });
+
+  // If the vault becomes unlocked from another tab/view while the unlock modal
+  // is open, close it and allow the held prompt or tool to proceed.
+  createEffect(() => {
+    const locked = plugins.secretsLocked();
+    const configured = plugins.secretsConfigured();
+    if (!untrack(secretUnlockRequest)) return;
+    if (configured && !locked) {
+      handleSecretUnlockSucceeded();
+    } else if (!configured) {
+      dismissSecretUnlockLocal();
+    }
   });
 
   const [liveSessionAttention, setLiveSessionAttention] = createSignal<LiveSessionAttentionOverlay | null>(null);
@@ -2194,11 +2274,46 @@ export default function IndirectCodePage() {
         msg.replyTo === "secrets_unlock" ||
         msg.replyTo === "secrets_lock" ||
         msg.replyTo === "secrets_change_password" ||
-        msg.replyTo === "secrets_reset")
+        msg.replyTo === "secrets_recover" ||
+        msg.replyTo === "secrets_reset" ||
+        msg.replyTo === "secrets_key_exchange" ||
+        msg.replyTo === "secrets_sealed")
     ) {
       hosts.markActiveHostOffline();
     }
     if (plugins.handleMessage(msg)) return;
+    if (msg.type === "secrets_unlock_required") {
+      plugins.noteSecretsLockedFromDaemon();
+      const reason = msg.reason === "tool" ? "tool" : "prompt";
+      const secretNames = Array.isArray(msg.secretNames)
+        ? msg.secretNames.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+        : [];
+      const cur = untrack(secretUnlockRequest);
+      if (
+        !cur ||
+        (reason === "tool" && cur.requestId !== msg.requestId)
+      ) {
+        if (cur && secretUnlockResolver) {
+          dismissSecretUnlockLocal();
+        }
+        setSecretUnlockRequest({
+          reason,
+          secretNames,
+          ...(typeof msg.toolName === "string" && msg.toolName ? { toolName: msg.toolName } : {}),
+          ...(typeof msg.requestId === "string" && msg.requestId ? { requestId: msg.requestId } : {}),
+          ...(typeof msg.sessionId === "string" && msg.sessionId ? { sessionId: msg.sessionId } : {}),
+        });
+      }
+      return;
+    }
+    if (msg.type === "secrets_unlock_resolved") {
+      const cur = untrack(secretUnlockRequest);
+      if (cur && (!msg.requestId || !cur.requestId || cur.requestId === msg.requestId)) {
+        if (msg.outcome === "unlocked") handleSecretUnlockSucceeded();
+        else dismissSecretUnlockLocal();
+      }
+      return;
+    }
     // Intercept inspected-child session_data/session_content/agent_event/session_status
     // BEFORE transcript.noteSessionDataRequestGuard so parent transcript never touches them.
     if (childInspector.handleMessage(msg)) return;
@@ -2705,7 +2820,15 @@ export default function IndirectCodePage() {
         break;
       }
       case "error": {
-        if (composer.notePromptReply(msg.requestId, msg.message || "Could not send message")) break;
+        if (
+          composer.notePromptReply(
+            msg.requestId,
+            msg.message || msg.error || "Could not send message",
+            false,
+            msg.code === "secrets_locked",
+          )
+        )
+          break;
         if (msg.requestId === creationRequestId) { setCreatingSession(false); }
         if (projects.isFolderRequest(msg.requestId)) { projects.noteFolderRequestFailed(); projects.setFolderLoading(false); projects.setFolderError(msg.message || "Could not browse folders"); break; }
         if (msg.replyTo === "browse_project_files" || projectFiles.isProjectFilesRequest(msg.requestId)) {
@@ -3058,6 +3181,7 @@ export default function IndirectCodePage() {
         goal.reset();
         if (switchingHosts) {
           plugins.reset();
+          dismissSecretUnlockLocal();
           closePluginsDetail();
         }
         sharedBlobUrlCache.clear();
@@ -3575,6 +3699,12 @@ export default function IndirectCodePage() {
       <GlobalImageLightbox />
       <ChoiceModal />
       <ConfirmModal />
+      <SecretVaultUnlockModal
+        request={secretUnlockRequest()}
+        onUnlocked={handleSecretUnlockSucceeded}
+        onCancel={handleSecretUnlockCancelled}
+        onResetComplete={handleSecretUnlockResetComplete}
+      />
       <PairModal />
       <SettingsModal />
       <InstallPluginModal />

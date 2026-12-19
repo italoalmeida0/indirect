@@ -77,6 +77,27 @@ export function formatSecretPlaceholder(name: string): string {
   return `$[SECRET:${name}]$`;
 }
 
+const SECRET_PLACEHOLDER_RE = /\$\[SECRET:([A-Za-z][A-Za-z0-9_]{0,127})\]\$/g;
+
+/**
+ * Extracts unique secret placeholder names (`$[SECRET:NAME]$`) from a prompt or
+ * tool payload in order of first appearance.
+ */
+export function extractSecretPlaceholderNames(text: string): string[] {
+  if (!text || !text.includes("$[SECRET:")) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  SECRET_PLACEHOLDER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SECRET_PLACEHOLDER_RE.exec(text)) !== null) {
+    const rawName = match[1];
+    if (!rawName || seen.has(rawName)) continue;
+    seen.add(rawName);
+    out.push(rawName);
+  }
+  return out;
+}
+
 /**
  * Returns a non-blocking warning when a secret value is very short
  * (<= 2 characters, or <= 3 ASCII characters), because literal reverse

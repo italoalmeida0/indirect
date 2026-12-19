@@ -9,6 +9,13 @@ import {
 } from "solid-js";
 import type { DaemonCommand, DaemonMessage, SecretEntry } from "../daemon-protocol";
 import { findParentPlugin } from "../components/plugins/pluginHelpers";
+import {
+  createEphemeralSecretsKeypair,
+  deriveSecretsTransportKey,
+  openSecretsPayload,
+  sealSecretsPayload,
+  supportsSealedSecretsTransport,
+} from "../utils/secretsCrypto";
 import type {
   McpConfigKeyValue,
   McpOAuthDetail,
@@ -693,8 +700,19 @@ const SECRETS_RPC_TYPES = new Set([
   "secrets_unlock",
   "secrets_lock",
   "secrets_change_password",
+  "secrets_recover",
   "secrets_reset",
+  "secrets_key_exchange",
+  "secrets_sealed",
 ]);
+
+class SecretsTransportError extends Error {
+  code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
 
 function normalizeSecretsList(raw: unknown): SecretEntry[] {
   if (!Array.isArray(raw)) return [];
@@ -802,6 +820,30 @@ export function createPlugins(opts: {
   const [secretAddTrigger, setSecretAddTrigger] = createSignal(0);
   let activeSecretsFetchReqId = "";
 
+  // Ephemeral disposable ECDH P-256 + AES-256-GCM transport session so vault
+  // passwords and secret values stay end-to-end encrypted through the relay.
+  type SecretsTransportSession = { hostId: string; exchangeId: string; key: CryptoKey };
+  let secretsTransport: SecretsTransportSession | null = null;
+  let secretsTransportInFlight: Promise<SecretsTransportSession | null> | null = null;
+  let secretsSealedUnsupportedHost = "";
+  const sealedRpcSessions = new Map<string, SecretsTransportSession>();
+
+  function clearSecretsTransport() {
+    secretsTransport = null;
+    secretsTransportInFlight = null;
+    sealedRpcSessions.clear();
+  }
+
+  function noteSecretsLockedFromDaemon() {
+    clearSecretsTransport();
+    batch(() => {
+      setSecrets([]);
+      setSecretsVaultConfigured(true);
+      setSecretsVaultLocked(true);
+      setSecretsLoaded(true);
+    });
+  }
+
   // Reconcile cross-tab vault state & count changes from the config mirror.
   createEffect(
     on(
@@ -810,6 +852,7 @@ export function createPlugins(opts: {
         if (untrack(secretsSaving)) return;
         // If another client locked or reset the vault, immediately wipe decrypted RAM entries.
         if (cfgLocked === true && untrack(secretsLoaded) && !untrack(secretsVaultLocked)) {
+          clearSecretsTransport();
           batch(() => {
             setSecrets([]);
             setSecretsVaultConfigured(cfgConfigured ?? true);
@@ -818,6 +861,7 @@ export function createPlugins(opts: {
           return;
         }
         if (cfgConfigured === false && untrack(secretsLoaded) && untrack(secretsVaultConfigured)) {
+          clearSecretsTransport();
           batch(() => {
             setSecrets([]);
             setSecretsVaultConfigured(false);
@@ -890,12 +934,12 @@ export function createPlugins(opts: {
     return { requestId, promise };
   }
 
-  function settleRpc(requestId: string | undefined, value: any, error?: string): boolean {
+  function settleRpc(requestId: string | undefined, value: any, error?: string, code?: string): boolean {
     if (!requestId || !pendingRpcs.has(requestId)) return false;
     const entry = pendingRpcs.get(requestId)!;
     pendingRpcs.delete(requestId);
     clearTimeout(entry.timer);
-    if (error) entry.reject(new Error(error));
+    if (error) entry.reject(code ? new SecretsTransportError(error, code) : new Error(error));
     else entry.resolve(value);
     return true;
   }
@@ -2195,6 +2239,131 @@ export function createPlugins(opts: {
     });
   }
 
+  function parseSecretsVaultPayload(raw: {
+    configured?: boolean;
+    locked?: boolean;
+    secrets?: unknown;
+  }): SecretsVaultPayload {
+    const hasSecretsArray = Array.isArray(raw.secrets);
+    const list = hasSecretsArray ? normalizeSecretsList(raw.secrets) : untrack(secrets);
+    const configured =
+      typeof raw.configured === "boolean" ? raw.configured : hasSecretsArray && list.length > 0;
+    const locked = typeof raw.locked === "boolean" ? raw.locked : false;
+    return {
+      configured,
+      locked: configured ? locked : false,
+      secrets: configured && !locked ? list : [],
+    };
+  }
+
+  async function ensureSecretsTransport(hostId: string): Promise<SecretsTransportSession | null> {
+    if (!supportsSealedSecretsTransport() || secretsSealedUnsupportedHost === hostId) {
+      return null;
+    }
+    if (secretsTransport && secretsTransport.hostId === hostId) {
+      return secretsTransport;
+    }
+    if (secretsTransportInFlight) {
+      const pending = await secretsTransportInFlight;
+      if (pending && pending.hostId === hostId) return pending;
+    }
+    let task: Promise<SecretsTransportSession | null> | null = null;
+    task = (async (): Promise<SecretsTransportSession | null> => {
+      try {
+        const kp = await createEphemeralSecretsKeypair();
+        if (opts.getHostId() !== hostId || !opts.isOpen() || !opts.isHostOnline()) return null;
+        const { requestId, promise } = startRpc<{ exchangeId: string; daemonPub: string }>(8_000);
+        opts.send({
+          type: "secrets_key_exchange",
+          requestId,
+          clientPub: kp.publicKeyBase64,
+        });
+        const reply = await promise;
+        if (opts.getHostId() !== hostId) return null;
+        const key = await deriveSecretsTransportKey(kp.privateKey, reply.daemonPub, reply.exchangeId);
+        if (opts.getHostId() !== hostId) return null;
+        const session: SecretsTransportSession = {
+          hostId,
+          exchangeId: reply.exchangeId,
+          key,
+        };
+        secretsTransport = session;
+        return session;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        // Graceful fallback only if the daemon/mock doesn't implement key exchange yet.
+        if (
+          /unknown|unsupported|not implemented|did not respond/i.test(msg) &&
+          opts.getHostId() === hostId
+        ) {
+          secretsSealedUnsupportedHost = hostId;
+          return null;
+        }
+        return null;
+      } finally {
+        if (secretsTransportInFlight === task) {
+          secretsTransportInFlight = null;
+        }
+      }
+    })();
+    secretsTransportInFlight = task;
+    return task;
+  }
+
+  async function sendSecretsRpc(
+    hostId: string,
+    op: string,
+    body: Record<string, unknown>,
+    buildFallbackCmd: (requestId: string) => DaemonCommand,
+    onRequestId?: (requestId: string) => void,
+    retryOnExpired = true,
+  ): Promise<SecretsVaultPayload> {
+    const session = await ensureSecretsTransport(hostId);
+    if (opts.getHostId() !== hostId || !opts.isOpen() || !opts.isHostOnline()) {
+      throw new Error("Host is offline");
+    }
+    if (session) {
+      const { requestId, promise } = startRpc<SecretsVaultPayload>();
+      onRequestId?.(requestId);
+      sealedRpcSessions.set(requestId, session);
+      try {
+        const sealed = await sealSecretsPayload(session.key, session.exchangeId, "c2d", {
+          op,
+          ...body,
+        });
+        if (opts.getHostId() !== hostId || !opts.isOpen() || !opts.isHostOnline()) {
+          sealedRpcSessions.delete(requestId);
+          settleRpc(requestId, null, "Host is offline");
+          throw new Error("Host is offline");
+        }
+        opts.send({
+          type: "secrets_sealed",
+          requestId,
+          exchangeId: session.exchangeId,
+          nonce: sealed.nonce,
+          ciphertext: sealed.ciphertext,
+        });
+        return await promise;
+      } catch (err) {
+        sealedRpcSessions.delete(requestId);
+        if (
+          retryOnExpired &&
+          err instanceof SecretsTransportError &&
+          err.code === "secrets_exchange_expired" &&
+          opts.getHostId() === hostId
+        ) {
+          clearSecretsTransport();
+          return sendSecretsRpc(hostId, op, body, buildFallbackCmd, onRequestId, false);
+        }
+        throw err;
+      }
+    }
+    const { requestId, promise } = startRpc<SecretsVaultPayload>();
+    onRequestId?.(requestId);
+    opts.send(buildFallbackCmd(requestId));
+    return await promise;
+  }
+
   async function fetchSecrets(fetchOpts?: { silent?: boolean }): Promise<SecretsVaultPayload | null> {
     if (!opts.isOpen() || !opts.isHostOnline()) {
       if (!fetchOpts?.silent) {
@@ -2204,19 +2373,23 @@ export function createPlugins(opts: {
       }
       return null;
     }
-    const { requestId, promise } = startRpc<SecretsVaultPayload>();
     const hostId = opts.getHostId();
-    activeSecretsFetchReqId = requestId;
+    const fetchToken = crypto.randomUUID();
+    activeSecretsFetchReqId = fetchToken;
     setSecretsLoading(true);
     setSecretsError("");
-    opts.send({ type: "get_secrets", requestId });
     try {
-      const payload = await promise;
-      if (activeSecretsFetchReqId !== requestId || opts.getHostId() !== hostId) return payload;
+      const payload = await sendSecretsRpc(
+        hostId,
+        "get_secrets",
+        {},
+        (requestId) => ({ type: "get_secrets", requestId }),
+      );
+      if (activeSecretsFetchReqId !== fetchToken || opts.getHostId() !== hostId) return payload;
       applySecretsVaultPayload(payload);
       return payload;
     } catch (err) {
-      if (activeSecretsFetchReqId !== requestId || opts.getHostId() !== hostId) return null;
+      if (activeSecretsFetchReqId !== fetchToken || opts.getHostId() !== hostId) return null;
       const msg = err instanceof Error ? err.message : "Could not load secrets";
       batch(() => {
         setSecretsError(msg);
@@ -2228,23 +2401,27 @@ export function createPlugins(opts: {
   }
 
   async function runSecretsMutation(
+    op: string,
+    body: Record<string, unknown>,
     buildCmd: (requestId: string) => DaemonCommand,
     successMessage: string,
     fallbackErr: string,
     toastOnError = true,
+    clearTransportAfter = false,
   ): Promise<{ ok: boolean; secrets?: SecretEntry[]; error?: string }> {
     if (!requireOnline()) {
       return { ok: false, error: "Host is offline" };
     }
-    const { requestId, promise } = startRpc<SecretsVaultPayload>();
     const hostId = opts.getHostId();
     setSecretsSaving(true);
     setSecretsError("");
-    opts.send(buildCmd(requestId));
     try {
-      const payload = await promise;
+      const payload = await sendSecretsRpc(hostId, op, body, buildCmd);
       if (opts.getHostId() !== hostId) return { ok: true, secrets: payload.secrets };
       activeSecretsFetchReqId = "";
+      if (clearTransportAfter) {
+        clearSecretsTransport();
+      }
       applySecretsVaultPayload(payload);
       opts.toast(successMessage, "ok");
       void opts.refreshConfig?.();
@@ -2264,6 +2441,8 @@ export function createPlugins(opts: {
 
   async function setupSecretsVault(password: string): Promise<{ ok: boolean; error?: string }> {
     return runSecretsMutation(
+      "secrets_setup",
+      { password },
       (requestId) => ({ type: "secrets_setup", requestId, password }),
       "Encrypted vault created",
       "Could not create secrets vault",
@@ -2275,6 +2454,8 @@ export function createPlugins(opts: {
     password: string,
   ): Promise<{ ok: boolean; secrets?: SecretEntry[]; error?: string }> {
     return runSecretsMutation(
+      "secrets_unlock",
+      { password },
       (requestId) => ({ type: "secrets_unlock", requestId, password }),
       "Secrets vault unlocked",
       "Could not unlock secrets vault",
@@ -2284,9 +2465,12 @@ export function createPlugins(opts: {
 
   async function lockSecretsVault(): Promise<{ ok: boolean; error?: string }> {
     return runSecretsMutation(
+      "secrets_lock",
+      {},
       (requestId) => ({ type: "secrets_lock", requestId }),
       "Secrets vault locked",
       "Could not lock secrets vault",
+      true,
       true,
     );
   }
@@ -2296,6 +2480,8 @@ export function createPlugins(opts: {
     newPassword: string,
   ): Promise<{ ok: boolean; error?: string }> {
     return runSecretsMutation(
+      "secrets_change_password",
+      { currentPassword, newPassword },
       (requestId) => ({
         type: "secrets_change_password",
         requestId,
@@ -2308,11 +2494,33 @@ export function createPlugins(opts: {
     );
   }
 
+  async function recoverSecretsVault(
+    recoveryKey: string,
+    newPassword: string,
+  ): Promise<{ ok: boolean; secrets?: SecretEntry[]; error?: string }> {
+    return runSecretsMutation(
+      "secrets_recover",
+      { recoveryKey, newPassword },
+      (requestId) => ({
+        type: "secrets_recover",
+        requestId,
+        recoveryKey,
+        newPassword,
+      }),
+      "Vault recovered and unlocked",
+      "Could not recover secrets vault",
+      false,
+    );
+  }
+
   async function resetSecretsVault(): Promise<{ ok: boolean; error?: string }> {
     return runSecretsMutation(
+      "secrets_reset",
+      {},
       (requestId) => ({ type: "secrets_reset", requestId }),
       "Secrets vault reset",
       "Could not reset secrets vault",
+      true,
       true,
     );
   }
@@ -2321,15 +2529,18 @@ export function createPlugins(opts: {
     nextSecrets: SecretEntry[],
     successMessage?: string,
   ): Promise<{ ok: boolean; secrets?: SecretEntry[]; error?: string }> {
+    const cleanSecrets = nextSecrets.map((s) => ({
+      name: s.name,
+      value: s.value,
+      ask: Boolean(s.ask),
+    }));
     return runSecretsMutation(
+      "set_secrets",
+      { secrets: cleanSecrets },
       (requestId) => ({
         type: "set_secrets",
         requestId,
-        secrets: nextSecrets.map((s) => ({
-          name: s.name,
-          value: s.value,
-          ask: Boolean(s.ask),
-        })),
+        secrets: cleanSecrets,
       }),
       successMessage || "Secrets saved",
       "Could not save secrets",
@@ -2472,22 +2683,69 @@ export function createPlugins(opts: {
         const detail = normalizeSkillDetail(msg.detail);
         return settleRpc(msg.requestId, detail, detail ? undefined : "Skill details unavailable");
       }
+      case "secrets_key_exchange_ok": {
+        if (msg.error || !msg.exchangeId || !msg.daemonPub) {
+          return settleRpc(
+            msg.requestId,
+            null,
+            msg.error || "Secrets key exchange failed",
+          );
+        }
+        return settleRpc(msg.requestId, {
+          exchangeId: msg.exchangeId,
+          daemonPub: msg.daemonPub,
+        });
+      }
+      case "secrets_sealed_data": {
+        const reqId = msg.requestId;
+        if (!reqId) return false;
+        const session = sealedRpcSessions.get(reqId);
+        sealedRpcSessions.delete(reqId);
+        if (msg.error) {
+          return settleRpc(reqId, null, msg.error);
+        }
+        if (!session || !msg.nonce || !msg.ciphertext || msg.exchangeId !== session.exchangeId) {
+          return settleRpc(
+            reqId,
+            null,
+            "Secrets transport response could not be verified",
+            "secrets_exchange_expired",
+          );
+        }
+        void openSecretsPayload<{
+          configured?: boolean;
+          locked?: boolean;
+          secrets?: SecretEntry[];
+          error?: string;
+        }>(session.key, session.exchangeId, "d2c", msg.nonce, msg.ciphertext)
+          .then((plain) => {
+            if (plain?.error) {
+              settleRpc(reqId, null, plain.error);
+              return;
+            }
+            settleRpc(reqId, parseSecretsVaultPayload(plain ?? {}));
+          })
+          .catch(() => {
+            clearSecretsTransport();
+            settleRpc(
+              reqId,
+              null,
+              "Could not decrypt secrets response",
+              "secrets_exchange_expired",
+            );
+          });
+        return true;
+      }
       case "secrets_data": {
         if (msg.error) {
           return settleRpc(msg.requestId, null, msg.error);
         }
-        const hasSecretsArray = Array.isArray(msg.secrets);
-        const list = hasSecretsArray ? normalizeSecretsList(msg.secrets) : untrack(secrets);
-        const configured =
-          typeof msg.configured === "boolean" ? msg.configured : hasSecretsArray && list.length > 0;
-        const locked = typeof msg.locked === "boolean" ? msg.locked : false;
-        const payload: SecretsVaultPayload = {
-          configured,
-          locked: configured ? locked : false,
-          secrets: configured && !locked ? list : [],
-        };
+        const payload = parseSecretsVaultPayload(msg);
         if (settleRpc(msg.requestId, payload)) return true;
         if (!msg.requestId) {
+          if (!payload.configured || payload.locked) {
+            clearSecretsTransport();
+          }
           applySecretsVaultPayload(payload);
           return true;
         }
@@ -2528,8 +2786,10 @@ export function createPlugins(opts: {
           return true;
         }
         if (msg.requestId && pendingRpcs.has(msg.requestId)) {
+          sealedRpcSessions.delete(msg.requestId);
+          const errText = msg.message || msg.error || "Request failed";
           const isSecretsOffline =
-            msg.message === "Remote host is offline" &&
+            errText === "Remote host is offline" &&
             typeof msg.replyTo === "string" &&
             SECRETS_RPC_TYPES.has(msg.replyTo);
           return settleRpc(
@@ -2537,7 +2797,8 @@ export function createPlugins(opts: {
             null,
             isSecretsOffline
               ? "The host went offline. Reconnect to manage secrets."
-              : msg.message || "Request failed",
+              : errText,
+            typeof msg.code === "string" ? msg.code : undefined,
           );
         }
         if (typeof msg.replyTo === "string" && SECRETS_RPC_TYPES.has(msg.replyTo)) {
@@ -2576,6 +2837,7 @@ export function createPlugins(opts: {
     const hadFolderReq = Boolean(activeFolderReqId);
     activeFolderReqId = "";
     activeSecretsFetchReqId = "";
+    clearSecretsTransport();
     batch(() => {
       setPendingPluginToggles({});
       setPendingMcpToggles({});
@@ -2611,6 +2873,8 @@ export function createPlugins(opts: {
     clearOAuthState();
     closePluginFolderBrowser();
     activeSecretsFetchReqId = "";
+    clearSecretsTransport();
+    secretsSealedUnsupportedHost = "";
     batch(() => {
       setPendingPluginToggles({});
       setPendingMcpToggles({});
@@ -2775,7 +3039,9 @@ export function createPlugins(opts: {
     unlockSecretsVault,
     lockSecretsVault,
     changeSecretsPassword,
+    recoverSecretsVault,
     resetSecretsVault,
+    noteSecretsLockedFromDaemon,
     saveSecrets,
     refreshSecrets,
     requestAddSecret,

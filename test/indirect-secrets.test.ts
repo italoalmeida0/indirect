@@ -9,11 +9,19 @@ import solidPreset from "babel-preset-solid";
 import type { DaemonCommand, SecretEntry } from "../web/src/indirect-code/daemon-protocol";
 import type { PendingApproval, PluginsRouteState } from "../web/src/indirect-code/types";
 import {
+  extractSecretPlaceholderNames,
   formatRawSecretsText,
   formatSecretPlaceholder,
   normalizeSecretName,
   parseRawSecretsText,
 } from "../web/src/indirect-code/utils/secrets";
+import {
+  createEphemeralSecretsKeypair,
+  deriveSecretsTransportKey,
+  openSecretsPayload,
+  sealSecretsPayload,
+  supportsSealedSecretsTransport,
+} from "../web/src/indirect-code/utils/secretsCrypto";
 import { createPlugins } from "../web/src/indirect-code/hooks/usePlugins";
 import { normalizePendingApproval } from "../web/src/indirect-code/hooks/useTranscript";
 import { normalizePermissionCapability } from "../web/src/indirect-code/utils/settingsValidation";
@@ -174,7 +182,21 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
           const [cfgCount, setCfgCount] = createSignal(0);
 
           const domain = createPlugins({
-            send: (cmd) => sent.push(cmd),
+            send: (cmd) => {
+              sent.push(cmd);
+              // Exercise direct-RPC fallback path when host does not support sealed exchange.
+              if (cmd.type === "secrets_key_exchange") {
+                queueMicrotask(() => {
+                  domain.handleMessage({
+                    type: "error",
+                    hostId: "host-1",
+                    requestId: cmd.requestId,
+                    replyTo: "secrets_key_exchange",
+                    message: "Unknown command",
+                  });
+                });
+              }
+            },
             isOpen: () => true,
             isHostOnline: () => true,
             getHostId: () => "host-1",
@@ -186,14 +208,29 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
             toast: (message, kind) => toasts.push({ message, kind }),
           });
 
+          const waitForCmd = async <T extends DaemonCommand["type"]>(
+            type: T,
+            afterIndex: number,
+          ): Promise<Extract<DaemonCommand, { type: T }>> => {
+            for (let i = 0; i < 60; i++) {
+              for (let j = afterIndex; j < sent.length; j++) {
+                const item = sent[j];
+                if (item && item.type === type) return item as Extract<DaemonCommand, { type: T }>;
+              }
+              await new Promise((r) => setTimeout(r, 0));
+            }
+            throw new Error(`Timed out waiting for ${type}; got ${sent.slice(afterIndex).map((c) => c.type).join(",")}`);
+          };
+
           // Before opening Secrets tab, config mirror drives badge state immediately.
           expect(domain.secretsConfigured()).toBe(true);
           expect(domain.secretsLocked()).toBe(true);
           expect(domain.secretsCount()).toBe(0);
 
           // Wrong password on unlock rejects cleanly without unlocking.
+          let mark = sent.length;
           const badUnlockP = domain.unlockSecretsVault("wrong-pass");
-          const badUnlockCmd = sent.at(-1) as Extract<DaemonCommand, { type: "secrets_unlock" }>;
+          const badUnlockCmd = await waitForCmd("secrets_unlock", mark);
           expect(badUnlockCmd.type).toBe("secrets_unlock");
           expect(badUnlockCmd.password).toBe("wrong-pass");
           domain.handleMessage({
@@ -208,8 +245,9 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
           expect(domain.secretsLocked()).toBe(true);
 
           // Correct password unlocks and populates decrypted secrets in memory.
+          mark = sent.length;
           const unlockP = domain.unlockSecretsVault("correct-pass");
-          const unlockCmd = sent.at(-1) as Extract<DaemonCommand, { type: "secrets_unlock" }>;
+          const unlockCmd = await waitForCmd("secrets_unlock", mark);
           domain.handleMessage({
             type: "secrets_data",
             hostId: "host-1",
@@ -225,11 +263,12 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
           expect(domain.secrets()).toEqual([{ name: "API_KEY", value: "sk-123", ask: false }]);
 
           // Save updated secrets.
+          mark = sent.length;
           const saveP = domain.saveSecrets([
             { name: "API_KEY", value: "sk-123", ask: false },
             { name: "DEPLOY_KEY", value: "tok-999", ask: true },
           ]);
-          const saveCmd = sent.at(-1) as Extract<DaemonCommand, { type: "set_secrets" }>;
+          const saveCmd = await waitForCmd("set_secrets", mark);
           expect(saveCmd.type).toBe("set_secrets");
           domain.handleMessage({
             type: "secrets_data",
@@ -243,8 +282,9 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
           expect(domain.secretsCount()).toBe(2);
 
           // Change password keeps unlocked state and preserves secrets even if secrets omitted.
+          mark = sent.length;
           const chgP = domain.changeSecretsPassword("correct-pass", "new-strong-pass");
-          const chgCmd = sent.at(-1) as Extract<DaemonCommand, { type: "secrets_change_password" }>;
+          const chgCmd = await waitForCmd("secrets_change_password", mark);
           expect(chgCmd.type).toBe("secrets_change_password");
           domain.handleMessage({
             type: "secrets_data",
@@ -258,8 +298,9 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
           expect(domain.secretsCount()).toBe(2);
 
           // Lock vault wipes RAM secrets immediately.
+          mark = sent.length;
           const lockP = domain.lockSecretsVault();
-          const lockCmd = sent.at(-1) as Extract<DaemonCommand, { type: "secrets_lock" }>;
+          const lockCmd = await waitForCmd("secrets_lock", mark);
           expect(lockCmd.type).toBe("secrets_lock");
           domain.handleMessage({
             type: "secrets_data",
@@ -274,8 +315,9 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
           expect(domain.secretsCount()).toBe(0);
 
           // Reset vault moves back to unconfigured.
+          mark = sent.length;
           const resetP = domain.resetSecretsVault();
-          const resetCmd = sent.at(-1) as Extract<DaemonCommand, { type: "secrets_reset" }>;
+          const resetCmd = await waitForCmd("secrets_reset", mark);
           expect(resetCmd.type).toBe("secrets_reset");
           domain.handleMessage({
             type: "secrets_data",
@@ -289,8 +331,9 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
           expect(domain.secretsLocked()).toBe(false);
 
           // Setup new encrypted vault.
+          mark = sent.length;
           const setupP = domain.setupSecretsVault("brand-new-pass");
-          const setupCmd = sent.at(-1) as Extract<DaemonCommand, { type: "secrets_setup" }>;
+          const setupCmd = await waitForCmd("secrets_setup", mark);
           expect(setupCmd.type).toBe("secrets_setup");
           domain.handleMessage({
             type: "secrets_data",
@@ -304,8 +347,9 @@ describe("createPlugins encrypted secrets vault RPC lifecycle & cross-tab sync",
           expect(domain.secretsCount()).toBe(1);
 
           // Offline relay error settles fetch cleanly with user-friendly message.
+          mark = sent.length;
           const offlineP = domain.fetchSecrets({ silent: true });
-          const getCmd = sent.at(-1) as Extract<DaemonCommand, { type: "get_secrets" }>;
+          const getCmd = await waitForCmd("get_secrets", mark);
           domain.handleMessage({
             type: "error",
             hostId: "host-1",
@@ -622,7 +666,9 @@ describe("SecretsTab, PluginsView & secret ApprovalCard SSR rendering", () => {
     expect(html).toContain("Secrets vault is locked");
     expect(html).toContain('data-secret-field="unlock-password"');
     expect(html).toContain("Unlock vault");
-    expect(html).toContain("Reset vault");
+    expect(html).toContain("data-secret-recover-trigger");
+    expect(html).toContain("Recover");
+    expect(html).toContain("data-secret-reset-trigger");
     expect(html).toContain('data-glyph="lucide:lock"');
   });
 
@@ -805,9 +851,11 @@ describe("Addons → Secrets wiring & Lucide icon hygiene", () => {
     };
 
     const bad: string[] = [];
+    const unlockModal = readWeb("web/src/indirect-code/components/SecretVaultUnlockModal.tsx");
     for (const [label, src] of [
       ["SecretsTab.tsx", secretsTab],
       ["PluginsView.tsx", pluginsView],
+      ["SecretVaultUnlockModal.tsx", unlockModal],
     ] as const) {
       for (const m of src.matchAll(/lucide:([a-z0-9-]+)/g)) {
         if (!resolveIcon(m[1]!)) bad.push(`${label}:lucide:${m[1]}`);
@@ -826,5 +874,156 @@ describe("Addons → Secrets wiring & Lucide icon hygiene", () => {
     expect(shortSecretValueWarning("éçã")).toBeNull(); // 3 non-ASCII chars -> no warning
     expect(shortSecretValueWarning("abcd")).toBeNull(); // 4 ASCII chars -> no warning
     expect(shortSecretValueWarning("sk-live-12345")).toBeNull();
+  });
+
+  test("extractSecretPlaceholderNames detects unique placeholders cleanly", () => {
+    expect(extractSecretPlaceholderNames("hello world")).toEqual([]);
+    expect(extractSecretPlaceholderNames("no secrets $[SECRET:123BAD]$ here")).toEqual([]);
+    expect(
+      extractSecretPlaceholderNames(
+        "Use $[SECRET:VAPID_PRIVATE_KEY]$ and $[SECRET:MASTER_KEY]$ again $[SECRET:VAPID_PRIVATE_KEY]$",
+      ),
+    ).toEqual(["VAPID_PRIVATE_KEY", "MASTER_KEY"]);
+    expect(extractSecretPlaceholderNames("Run curl with $[SECRET:API_TOKEN]$")).toEqual(["API_TOKEN"]);
+  });
+
+  test("ECDH P-256 + AES-256-GCM ephemeral secrets transport seals end-to-end and rejects tampered AAD", async () => {
+    expect(supportsSealedSecretsTransport()).toBe(true);
+    const clientKp = await createEphemeralSecretsKeypair();
+    const daemonKp = await createEphemeralSecretsKeypair();
+    expect(Buffer.from(clientKp.publicKeyBase64, "base64").byteLength).toBe(65);
+    expect(Buffer.from(daemonKp.publicKeyBase64, "base64").byteLength).toBe(65);
+
+    const exId = "ex-test-001";
+    const clientKey = await deriveSecretsTransportKey(clientKp.privateKey, daemonKp.publicKeyBase64, exId);
+    const daemonKey = await deriveSecretsTransportKey(daemonKp.privateKey, clientKp.publicKeyBase64, exId);
+
+    const sealed = await sealSecretsPayload(clientKey, exId, "c2d", {
+      op: "secrets_unlock",
+      password: "super-secret-password",
+    });
+    expect(sealed.ciphertext).not.toContain("super-secret-password");
+    const opened = await openSecretsPayload<{ op: string; password: string }>(
+      daemonKey,
+      exId,
+      "c2d",
+      sealed.nonce,
+      sealed.ciphertext,
+    );
+    expect(opened).toEqual({ op: "secrets_unlock", password: "super-secret-password" });
+
+    // Direction mismatch or exchangeId mismatch must fail GCM auth tag verification.
+    await expect(
+      openSecretsPayload(daemonKey, exId, "d2c", sealed.nonce, sealed.ciphertext),
+    ).rejects.toThrow();
+    await expect(
+      openSecretsPayload(daemonKey, "ex-other", "c2d", sealed.nonce, sealed.ciphertext),
+    ).rejects.toThrow();
+  });
+
+  test("createPlugins uses ephemeral ECDH sealed RPCs end-to-end with auto re-handshake on expiry", async () => {
+    let disposeRoot!: () => void;
+    const sent: DaemonCommand[] = [];
+    const daemonKp = await createEphemeralSecretsKeypair();
+    const sessions = new Map<string, CryptoKey>();
+    let exchangeSeq = 0;
+    let expireNextOnce = true;
+
+    await new Promise<void>((resolve, reject) => {
+      createRoot((dispose) => {
+        disposeRoot = dispose;
+        (async () => {
+          const domain = createPlugins({
+            send: (cmd) => {
+              sent.push(cmd);
+              if (cmd.type === "secrets_key_exchange") {
+                const exId = `ex-${++exchangeSeq}`;
+                void deriveSecretsTransportKey(daemonKp.privateKey, cmd.clientPub, exId).then((k) => {
+                  sessions.set(exId, k);
+                  domain.handleMessage({
+                    type: "secrets_key_exchange_ok",
+                    hostId: "host-1",
+                    requestId: cmd.requestId,
+                    exchangeId: exId,
+                    daemonPub: daemonKp.publicKeyBase64,
+                  });
+                });
+              } else if (cmd.type === "secrets_sealed") {
+                const k = sessions.get(cmd.exchangeId);
+                if (!k) return;
+                void openSecretsPayload<any>(k, cmd.exchangeId, "c2d", cmd.nonce, cmd.ciphertext).then(
+                  async (req) => {
+                    if (req.op === "set_secrets" && expireNextOnce) {
+                      expireNextOnce = false;
+                      sessions.delete(cmd.exchangeId);
+                      domain.handleMessage({
+                        type: "error",
+                        hostId: "host-1",
+                        requestId: cmd.requestId,
+                        replyTo: "secrets_sealed",
+                        code: "secrets_exchange_expired",
+                        message: "Secrets transport session expired",
+                      });
+                      return;
+                    }
+                    const replyBody =
+                      req.op === "secrets_unlock"
+                        ? {
+                            configured: true,
+                            locked: false,
+                            secrets: [{ name: "MASTER_KEY", value: "vault-secret-xyz", ask: false }],
+                          }
+                        : {
+                            configured: true,
+                            locked: false,
+                            secrets: req.secrets ?? [],
+                          };
+                    const sealedReply = await sealSecretsPayload(k, cmd.exchangeId, "d2c", replyBody);
+                    domain.handleMessage({
+                      type: "secrets_sealed_data",
+                      hostId: "host-1",
+                      requestId: cmd.requestId,
+                      exchangeId: cmd.exchangeId,
+                      nonce: sealedReply.nonce,
+                      ciphertext: sealedReply.ciphertext,
+                    });
+                  },
+                );
+              }
+            },
+            isOpen: () => true,
+            isHostOnline: () => true,
+            getHostId: () => "host-1",
+            plugins: () => [],
+            mcps: () => [],
+            secretsConfigured: () => true,
+            secretsLocked: () => true,
+            toast: () => {},
+          });
+
+          const unlockRes = await domain.unlockSecretsVault("my-vault-passphrase-99");
+          expect(unlockRes.ok).toBe(true);
+          expect(domain.secrets()).toEqual([
+            { name: "MASTER_KEY", value: "vault-secret-xyz", ask: false },
+          ]);
+
+          // Save triggers simulated expiry once -> auto re-handshakes and retries seamlessly.
+          const saveRes = await domain.saveSecrets([
+            { name: "MASTER_KEY", value: "vault-secret-xyz", ask: false },
+            { name: "VAPID_PRIVATE_KEY", value: "vapid-super-secret", ask: true },
+          ]);
+          expect(saveRes.ok).toBe(true);
+          expect(domain.secrets().length).toBe(2);
+          expect(exchangeSeq).toBe(2);
+
+          // Zero plaintext passwords or secret values ever touched the wire!
+          const wireDump = JSON.stringify(sent);
+          expect(wireDump).not.toContain("my-vault-passphrase-99");
+          expect(wireDump).not.toContain("vault-secret-xyz");
+          expect(wireDump).not.toContain("vapid-super-secret");
+        })().then(resolve, reject);
+      });
+    });
+    disposeRoot();
   });
 });

@@ -1015,6 +1015,23 @@ const MIGRATIONS: Migration[] = [
       UPDATE billing_reservations SET unit_nanos=amount_nanos WHERE state='pending';
     `,
   },
+  {
+    name: "039_host_vault_recovery",
+    // Split-trust recovery key storage for host encrypted secrets vaults:
+    // the gateway stores only an encrypted recovery KEK (never the vault DEK,
+    // user password, or secret values); releasing it requires fresh re-auth.
+    up: `
+      CREATE TABLE host_vault_recovery (
+        host_id TEXT PRIMARY KEY REFERENCES remote_hosts(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        recovery_key_enc TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_host_vault_recovery_user ON host_vault_recovery(user_id);
+    `,
+  },
 ];
 
 /**

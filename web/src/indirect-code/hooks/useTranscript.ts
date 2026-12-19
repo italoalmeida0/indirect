@@ -172,6 +172,7 @@ export function createTranscript(opts: {
   onUsageContext: (ctx: SessionContext) => void;
   onDiscardResendOrRegenerate?: (sessionId: string) => void;
   onForkKind?: (kind: "resend" | "regenerate" | "fork") => void;
+  ensureSecretsUnlocked?: (text: string) => Promise<boolean>;
 }) {
   const [editingAttachments, setEditingAttachments] = createSignal<StoredAttachment[]>([]);
   const editAttachments = createAttachmentDraft({ ...opts, additionalCount: () => editingAttachments().length });
@@ -1467,6 +1468,10 @@ export function createTranscript(opts: {
           },
     );
     if (!choice || opts.getHostId() !== host || opts.getSessionId() !== sid || !opts.isOpen() || sessionStatus() === "running") return;
+    if (userText && opts.ensureSecretsUnlocked) {
+      const unlocked = await opts.ensureSecretsUnlocked(userText);
+      if (!unlocked || opts.getHostId() !== host || opts.getSessionId() !== sid || !opts.isOpen() || sessionStatus() === "running") return;
+    }
     const turnWire = resolveTurnWireOptions(getAccessOrOptions);
     if (choice === "fork") {
       forkRequestId = crypto.randomUUID();
@@ -1534,7 +1539,9 @@ export function createTranscript(opts: {
     resendHostId = "";
     resendSessionId = "";
     setSessionStatus("idle");
-    opts.toast(msg.error || "Could not resend the message", "err");
+    if (msg.code !== "secrets_locked") {
+      opts.toast(msg.error || "Could not resend the message", "err");
+    }
   }
   let resendRequestId = "";
   let resendHostId = "";
@@ -1759,6 +1766,10 @@ export function createTranscript(opts: {
             },
       );
       if (!choice || editFingerprint() !== initialEditFingerprint || opts.getHostId() !== host || opts.getSessionId() !== sid || editSource !== source || editingMsgIdx() !== idx || !opts.isOpen() || sessionStatus() === "running") return;
+      if (text && opts.ensureSecretsUnlocked) {
+        const unlocked = await opts.ensureSecretsUnlocked(text);
+        if (!unlocked || editFingerprint() !== initialEditFingerprint || opts.getHostId() !== host || opts.getSessionId() !== sid || editSource !== source || editingMsgIdx() !== idx || !opts.isOpen() || sessionStatus() === "running") return;
+      }
       attachmentIds = [...editingAttachments().map((a) => a.id), ...await Promise.all(editAttachments.pendingAttachments().map((a) => editAttachments.uploadOneAttachment(sid, a)))];
       if (editFingerprint() !== initialEditFingerprint || opts.getHostId() !== host || opts.getSessionId() !== sid || editSource !== source || editingMsgIdx() !== idx || !opts.isOpen() || sessionStatus() === "running") return;
       const turnWire = resolveTurnWireOptions(getAccessOrOptions);
@@ -2059,7 +2070,9 @@ export function createTranscript(opts: {
     const origin = forkEditSource;
     if (msg?.ok && forkEditPending && origin && origin === editSource &&
       editingMsgIdx() === origin.idx && editFingerprint() === forkEditFingerprint) cancelEditMsg();
-    if (!msg?.ok) opts.toast(msg.error || "Could not fork and resend", "err");
+    if (!msg?.ok && msg?.code !== "secrets_locked") {
+      opts.toast(msg.error || "Could not fork and resend", "err");
+    }
     forkRequestId = "";
     forkHostId = "";
     forkSessionId = "";

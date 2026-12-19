@@ -1,10 +1,12 @@
 import { db, audit, inImmediateTx, type ApiKeyRow, type RemoteHostRow, type RemotePairingTokenRow, type UserRow } from "../db";
 import { requireAuth } from "../auth";
 import { insertPreparedKey, markKeyRevoked, prepareKey } from "../keys";
-import { decryptSecret, randomToken, sha256Hex } from "../crypto";
-import { dropKeyLimiter } from "../ratelimit";
-import { ApiError, err, hasControlCharacters, json, readJsonBody } from "../http";
-import { GATEWAY_SECRET, PUBLIC_URL } from "../config";
+import { decryptSecret, encryptSecret, randomToken, sha256Hex, totpVerify, verifyPassword } from "../crypto";
+import { bruteforceClear, bruteforceFail, bruteforceLocked, consumeTotpCode, dropKeyLimiter } from "../ratelimit";
+import { ApiError, err, hasControlCharacters, json, rateLimitError, readJsonBody, v } from "../http";
+import { GATEWAY_SECRET, GOOGLE_CLIENT_ID, LIMITS, PUBLIC_URL } from "../config";
+import { verifyGoogleIdToken } from "../google";
+import { consumeDurableTotp, recoveryCodeHash } from "../auth-policy";
 import { isBlockedAddress, isIPv4Literal } from "../safe-fetch";
 import { closeDaemonSocket, disconnectDaemonSocket, isHostOnline, isHostUpdating } from "./relay";
 import { publicModelEntry, routerSnapshot } from "../models";
@@ -629,6 +631,253 @@ export async function handleIndirectCodeRestRoute(
     }));
 
     return json({ success: true, hosts }, { req });
+  }
+
+  // PUT /api/indirect-code/daemon/vault-recovery -> daemon stores/rotates its split-trust recovery KEK
+  if (path === "/api/indirect-code/daemon/vault-recovery" && req.method === "PUT") {
+    const token = req.headers.get("authorization")?.replace(/^Bearer /, "") || "";
+    const row = db
+      .prepare<{ host_id: string; user_id: string }, [string]>(
+        `SELECT h.id AS host_id, h.user_id FROM remote_hosts h JOIN users u ON u.id = h.user_id
+         WHERE h.daemon_token_hash = ? AND u.status = 'active'`,
+      )
+      .get(sha256Hex(token));
+    if (!row) return err(401, "unauthorized daemon token", req);
+
+    const body = await readJsonBody(req, LIMITS.authBodyBytes);
+    const recoveryKey = v.str(body, "recoveryKey", { min: 32, max: 128 })!;
+    const keyId = v.str(body, "keyId", { min: 8, max: 64 })!;
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(keyId)) {
+      return err(400, "invalid recovery keyId", req);
+    }
+    let decodedBytes: Buffer;
+    try {
+      decodedBytes = Buffer.from(recoveryKey, "base64");
+    } catch {
+      return err(400, "invalid recoveryKey encoding", req);
+    }
+    if (decodedBytes.byteLength !== 32) {
+      return err(400, "recoveryKey must decode to 32 bytes", req);
+    }
+    const canonicalKey = decodedBytes.toString("base64");
+    decodedBytes.fill(0);
+    const enc = await encryptSecret(canonicalKey, GATEWAY_SECRET);
+    const now = Date.now();
+    inImmediateTx(() => {
+      db.prepare(
+        `INSERT INTO host_vault_recovery (host_id, user_id, recovery_key_enc, key_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(host_id) DO UPDATE SET
+           user_id = excluded.user_id,
+           recovery_key_enc = excluded.recovery_key_enc,
+           key_id = excluded.key_id,
+           updated_at = excluded.updated_at`,
+      ).run(row.host_id, row.user_id, enc, keyId, now, now);
+      audit("remote_host.vault_recovery_stored", {
+        actorId: row.user_id,
+        target: row.host_id,
+        meta: { keyId },
+      });
+    });
+    const res = json({ success: true, keyId }, { req });
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  }
+
+  // DELETE /api/indirect-code/daemon/vault-recovery -> daemon clears recovery key on vault reset
+  if (path === "/api/indirect-code/daemon/vault-recovery" && req.method === "DELETE") {
+    const token = req.headers.get("authorization")?.replace(/^Bearer /, "") || "";
+    const row = db
+      .prepare<{ host_id: string; user_id: string }, [string]>(
+        `SELECT h.id AS host_id, h.user_id FROM remote_hosts h JOIN users u ON u.id = h.user_id
+         WHERE h.daemon_token_hash = ? AND u.status = 'active'`,
+      )
+      .get(sha256Hex(token));
+    if (!row) return err(401, "unauthorized daemon token", req);
+
+    inImmediateTx(() => {
+      db.prepare("DELETE FROM host_vault_recovery WHERE host_id = ?").run(row.host_id);
+      audit("remote_host.vault_recovery_deleted", {
+        actorId: row.user_id,
+        target: row.host_id,
+      });
+    });
+    return json({ success: true }, { req });
+  }
+
+  // GET /api/indirect-code/hosts/:id/vault-recovery/status
+  const recoveryStatusMatch = /^\/api\/indirect-code\/hosts\/([^/]+)\/vault-recovery\/status$/.exec(path);
+  if (recoveryStatusMatch && req.method === "GET") {
+    const { user, session } = await requireAuth(req);
+    const hostId = decodeURIComponent(recoveryStatusMatch[1]!).trim();
+    const host = db
+      .prepare<RemoteHostRow, [string, string]>(
+        "SELECT id, user_id FROM remote_hosts WHERE id = ? AND user_id = ?",
+      )
+      .get(hostId, user.id);
+    if (!host) return err(404, "host not found", req);
+
+    const rec = db
+      .prepare<{ key_id: string; updated_at: number }, [string, string]>(
+        "SELECT key_id, updated_at FROM host_vault_recovery WHERE host_id = ? AND user_id = ?",
+      )
+      .get(host.id, user.id);
+
+    const hasPassword = Boolean(user.password_hash);
+    const hasGoogle = Boolean(user.google_id && GOOGLE_CLIENT_ID);
+    const hasSsoSession = !hasPassword && !hasGoogle && session.auth_method === "oidc";
+    const res = json(
+      {
+        success: true,
+        available: Boolean(rec),
+        ...(rec ? { keyId: rec.key_id, updatedAt: rec.updated_at } : {}),
+        methods: {
+          password: hasPassword,
+          google: hasGoogle,
+          googleClientId: hasGoogle ? GOOGLE_CLIENT_ID : null,
+          sso: hasSsoSession,
+          totpRequired: Boolean(user.totp_secret),
+        },
+      },
+      { req },
+    );
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  }
+
+  // POST /api/indirect-code/hosts/:id/vault-recovery/retrieve
+  const recoveryRetrieveMatch = /^\/api\/indirect-code\/hosts\/([^/]+)\/vault-recovery\/retrieve$/.exec(path);
+  if (recoveryRetrieveMatch && req.method === "POST") {
+    const { user, session } = await requireAuth(req);
+    const hostId = decodeURIComponent(recoveryRetrieveMatch[1]!).trim();
+    const host = db
+      .prepare<RemoteHostRow, [string, string]>(
+        "SELECT id, user_id FROM remote_hosts WHERE id = ? AND user_id = ?",
+      )
+      .get(hostId, user.id);
+    if (!host) return err(404, "host not found", req);
+
+    const bfScope = `vault-recovery:${user.id}`;
+    const lockSec = bruteforceLocked(bfScope);
+    if (lockSec > 0) {
+      return rateLimitError("Too many failed verification attempts. Try again later.", lockSec, req);
+    }
+
+    const body = await readJsonBody(req, LIMITS.authBodyBytes);
+    const method = v.str(body, "method", { min: 1, max: 32 })!;
+
+    if (method === "password") {
+      if (!user.password_hash) {
+        return err(400, "Account password sign-in is not enabled for this account", req);
+      }
+      const password = v.str(body, "password", { min: 1, max: 256 })!;
+      const validPw = await verifyPassword(password, user.password_hash).catch(() => false);
+      if (!validPw) {
+        bruteforceFail(bfScope);
+        audit("remote_host.vault_recovery_failed", {
+          actorId: user.id,
+          target: host.id,
+          meta: { method: "password", reason: "invalid_password" },
+        });
+        return err(401, "Incorrect account password", req);
+      }
+    } else if (method === "google") {
+      if (!user.google_id || !GOOGLE_CLIENT_ID) {
+        return err(400, "Google sign-in is not linked to this account", req);
+      }
+      const idToken = v.str(body, "idToken", { min: 20, max: 8192 })!;
+      let identity: { sub: string };
+      try {
+        identity = await verifyGoogleIdToken(idToken);
+      } catch {
+        bruteforceFail(bfScope);
+        audit("remote_host.vault_recovery_failed", {
+          actorId: user.id,
+          target: host.id,
+          meta: { method: "google", reason: "invalid_token" },
+        });
+        return err(401, "Google verification failed", req);
+      }
+      if (identity.sub !== user.google_id) {
+        bruteforceFail(bfScope);
+        audit("remote_host.vault_recovery_failed", {
+          actorId: user.id,
+          target: host.id,
+          meta: { method: "google", reason: "account_mismatch" },
+        });
+        return err(403, "Google account does not match your signed-in account", req);
+      }
+    } else if (method === "sso") {
+      if (user.password_hash || (user.google_id && GOOGLE_CLIENT_ID) || session.auth_method !== "oidc") {
+        return err(400, "Use your account password or Google sign-in to verify identity", req);
+      }
+    } else {
+      return err(400, "Unsupported verification method", req);
+    }
+
+    // If account has 2FA enabled, require fresh TOTP or account recovery code too.
+    let usedRecoveryCodeHash: string | null = null;
+    let usedTotpCode: string | null = null;
+    if (user.totp_secret) {
+      const code = v.str(body, "totpCode", { min: 6, max: 64, optional: true });
+      if (!code) {
+        return err(400, "Two-factor authentication code is required", req);
+      }
+      const isTotp = /^\d{6}$/.test(code);
+      const recHash = recoveryCodeHash(user.id, code);
+      const valid2fa = isTotp
+        ? await totpVerify(user.totp_secret, code)
+        : /^[a-f0-9]{4}(?:-[a-f0-9]{4}){4}$/i.test(code) &&
+          !!db.query("SELECT 1 FROM auth_recovery_codes WHERE user_id=? AND code_hash=?").get(user.id, recHash);
+      if (!valid2fa || (isTotp && !consumeTotpCode(sha256Hex(`${user.totp_secret}:${code}`)))) {
+        bruteforceFail(bfScope);
+        audit("remote_host.vault_recovery_failed", {
+          actorId: user.id,
+          target: host.id,
+          meta: { method, reason: "invalid_2fa" },
+        });
+        return err(401, "Invalid two-factor authentication code", req);
+      }
+      if (isTotp) usedTotpCode = code;
+      else usedRecoveryCodeHash = recHash;
+    }
+
+    const rec = db
+      .prepare<{ recovery_key_enc: string; key_id: string }, [string, string]>(
+        "SELECT recovery_key_enc, key_id FROM host_vault_recovery WHERE host_id = ? AND user_id = ?",
+      )
+      .get(host.id, user.id);
+    if (!rec) {
+      return err(404, "No vault recovery key is stored for this host", req);
+    }
+
+    let recoveryKey: string;
+    try {
+      recoveryKey = await decryptSecret(rec.recovery_key_enc, GATEWAY_SECRET);
+    } catch {
+      return err(500, "Stored vault recovery key could not be decrypted", req);
+    }
+
+    bruteforceClear(bfScope);
+    inImmediateTx(() => {
+      if (usedTotpCode && user.totp_secret) {
+        consumeDurableTotp(user.totp_secret, usedTotpCode);
+      } else if (usedRecoveryCodeHash) {
+        const used = db
+          .prepare("DELETE FROM auth_recovery_codes WHERE user_id=? AND code_hash=?")
+          .run(user.id, usedRecoveryCodeHash);
+        if (used.changes !== 1) throw new ApiError(401, "Recovery code was already used");
+      }
+      audit("remote_host.vault_recovery_retrieved", {
+        actorId: user.id,
+        target: host.id,
+        meta: { method, keyId: rec.key_id },
+      });
+    });
+
+    const res = json({ success: true, recoveryKey, keyId: rec.key_id }, { req });
+    res.headers.set("Cache-Control", "no-store");
+    return res;
   }
 
   // DELETE /api/indirect-code/hosts/:id

@@ -349,8 +349,12 @@ export type DaemonCommand = CommandBase &
   | { type: "secrets_unlock"; requestId: string; password: string }
   | { type: "secrets_lock"; requestId: string }
   | { type: "secrets_change_password"; requestId: string; currentPassword: string; newPassword: string }
+  | { type: "secrets_recover"; requestId: string; recoveryKey: string; newPassword: string }
   | { type: "secrets_reset"; requestId: string }
   | { type: "set_secrets"; requestId: string; secrets: SecretEntry[] }
+  | { type: "secrets_key_exchange"; requestId: string; clientPub: string }
+  | { type: "secrets_sealed"; requestId: string; exchangeId: string; nonce: string; ciphertext: string }
+  | { type: "secrets_unlock_cancel"; requestId?: string; sessionId?: string }
     | {
         type: "update_config";
         expectedRevision?: string;
@@ -632,8 +636,8 @@ export type DaemonEvent = EventBase &
     | { type: "system_notice"; sessionId?: string; text?: string; message?: string; level?: string }
     | { type: "session_deleted"; sessionId?: string }
     | { type: "bg_output"; jobId?: string; sessionId?: string; text?: string; from?: number; fromByte?: number; total?: number; totalBytes?: number; seq?: number }
-    | { type: "discard_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; error?: string; queued?: boolean }
-    | { type: "fork_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; error?: string; newSessionId?: string }
+    | { type: "discard_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; code?: string; error?: string; queued?: boolean }
+    | { type: "fork_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; code?: string; error?: string; newSessionId?: string }
     | { type: "edit_message_result"; sessionId?: string; hostId?: string; ok?: boolean; error?: string }
     | { type: "bg_task_registered"; sessionId?: string; jobId?: string; kind?: string; label?: string; command?: string; startedAt?: number }
     | { type: "bg_task_finished"; sessionId?: string; jobId?: string; status?: string; exitCode?: number }
@@ -654,10 +658,41 @@ export type DaemonEvent = EventBase &
         requestId?: string;
         configured?: boolean;
         locked?: boolean;
+        recoveryAvailable?: boolean;
+        count?: number;
         secrets?: SecretEntry[];
         error?: string;
       }
-    | { type: "error"; id?: number; requestId?: string; sessionId?: string; message?: string; replyTo?: string }
+    | {
+        type: "secrets_key_exchange_ok";
+        requestId?: string;
+        exchangeId?: string;
+        daemonPub?: string;
+        error?: string;
+      }
+    | {
+        type: "secrets_sealed_data";
+        requestId?: string;
+        exchangeId?: string;
+        nonce?: string;
+        ciphertext?: string;
+        error?: string;
+      }
+    | {
+        type: "secrets_unlock_required";
+        sessionId?: string;
+        requestId?: string;
+        reason?: "prompt" | "tool";
+        toolName?: string;
+        secretNames?: string[];
+      }
+    | {
+        type: "secrets_unlock_resolved";
+        sessionId?: string;
+        requestId?: string;
+        outcome?: "unlocked" | "cancelled" | "reset";
+      }
+    | { type: "error"; id?: number; requestId?: string; sessionId?: string; code?: string; message?: string; error?: string; replyTo?: string }
   );
 
 /** Sync pull response, correlated by its numeric id. */
