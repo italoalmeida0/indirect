@@ -11,6 +11,7 @@ import {
 } from "./generative-ui/dsl";
 import { ComposerCtx, HostCtx, SessionCtx, UICtx } from "../ctx";
 import { EFFORT_SPECS } from "../utils/effortSpec";
+import type { LocalFileLinkRef } from "../utils/swarmTools";
 
 /**
  * Transcript adapter: the actual markdown renderer is TarnavMarkdown, with
@@ -32,6 +33,8 @@ export function StreamingMarkdown(props: {
   noNestedScroll?: boolean;
   /** Optional explicit session scope for local Markdown image hydration. */
   sessionId?: string;
+  /** Optional handler when a local Markdown file link is clicked. */
+  onOpenLocalFile?: (ref: LocalFileLinkRef) => void;
 }) {
   // Basic mode (thinking/reasoning disclosures, tool & board prose) never mounts
   // widgets: skip Generative UI context reads, store allocation, and segment splits.
@@ -49,6 +52,7 @@ export function StreamingMarkdown(props: {
         }
         noNestedScroll={props.noNestedScroll}
         sessionId={props.sessionId}
+        onOpenLocalFile={props.onOpenLocalFile}
       >
         {props.children}
       </TarnavMarkdown>
@@ -138,7 +142,7 @@ export function StreamingMarkdown(props: {
       {(seg) =>
         seg.kind === "md" ? (
           <Show when={seg.text.trim()}>
-            <TarnavMarkdown embedded streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll} sessionId={props.sessionId}>
+            <TarnavMarkdown embedded streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll} sessionId={props.sessionId} onOpenLocalFile={props.onOpenLocalFile}>
               {seg.text}
             </TarnavMarkdown>
           </Show>

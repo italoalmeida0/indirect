@@ -55,8 +55,9 @@ export interface NavProjectionState {
   showEditMcpModal?: boolean;
   showEditSkillModal?: boolean;
   showPluginFolderModal?: boolean;
+  showProjectFilesModal?: boolean;
+  projectFilesNavDepth?: number;
   hasPreviewFile: boolean;
-  showPreviewSlicer: boolean;
   imageLightboxOpen?: boolean;
   hasChoiceModal: boolean;
   hasConfirmModal: boolean;
@@ -108,8 +109,9 @@ export interface NavLayerActions {
   closeEditMcpModal?: () => void;
   closeEditSkillModal?: () => void;
   closePluginFolderModal?: () => void;
+  closeProjectFilesModal?: () => void;
+  stepBackProjectFilesFolder?: () => void;
   closePreviewModal: () => void;
-  closePreviewSlicer: () => void;
   closeImageLightbox?: () => void;
   cancelChoiceModal: () => void;
   cancelConfirmModal: () => void;
@@ -347,17 +349,26 @@ export function projectNavLayers(
       pop: () => actions.closePluginFolderModal!(),
     });
   }
+  if (state.showProjectFilesModal && actions.closeProjectFilesModal) {
+    stack.push({
+      key: "modal:project-files",
+      pop: () => actions.closeProjectFilesModal!(),
+    });
+    const depth = state.projectFilesNavDepth ?? 0;
+    if (actions.stepBackProjectFilesFolder) {
+      for (let d = 0; d < depth; d++) {
+        stack.push({
+          key: `modal:project-files:dir:${d}`,
+          pop: () => actions.stepBackProjectFilesFolder!(),
+        });
+      }
+    }
+  }
   if (state.hasPreviewFile) {
     stack.push({
       key: "modal:preview",
       pop: () => actions.closePreviewModal(),
     });
-    if (state.showPreviewSlicer) {
-      stack.push({
-        key: "modal:preview:slicer",
-        pop: () => actions.closePreviewSlicer(),
-      });
-    }
   }
   if (state.imageLightboxOpen && actions.closeImageLightbox) {
     stack.push({

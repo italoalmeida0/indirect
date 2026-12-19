@@ -8,9 +8,13 @@ export { DiffView } from "./code/DiffView";
 
 interface CodeRow {
   lineNum: string;
+  lineIndex: number;
   code: string;
   html?: string;
 }
+
+/** Skip highlight.js above ~350 KB so huge source files stay 60fps. */
+const HIGHLIGHT_MAX_CHARS = 350_000;
 
 export function stripLinePrefixNotice(text: string): string {
   // Tolerate CRLF: daemon hosts on Windows echo file bytes verbatim, so
@@ -25,9 +29,10 @@ export function stripLinePrefixNotice(text: string): string {
 
 /**
  * Renders code/text with syntax highlighting. When the text carries line
- * numbers (e.g. read/write tools: "<number>:<content>"), the numbers are
- * isolated into a select-none gutter so they do not contaminate syntax
- * highlighting or clipboard copy.
+ * numbers (e.g. read/write tools: "<number>:<content>"), or when
+ * `showLineNumbers` is enabled (file viewer), the numbers are isolated into
+ * a select-none gutter so they do not contaminate syntax highlighting or
+ * clipboard copy.
  */
 export function CodeBlock(props: {
   text: string;
@@ -48,28 +53,74 @@ export function CodeBlock(props: {
    * reads and numbered logs are numbered — in arbitrary output (bash,
    * python, results) a leading "N:" is literal text, not a line number. */
   numbered?: boolean;
+  /** Render sequential 1-based line numbers for raw file content (file viewer). */
+  showLineNumbers?: boolean;
+  /** Highlight a 1-based inclusive line range (e.g. from `#L10-L25`) and scroll into view. */
+  highlightLines?: { start: number; end: number };
 }) {
   const disclosureActive = useDisclosureActive();
   let containerRef: HTMLDivElement | null = null;
   const [rows, setRows] = createSignal<CodeRow[] | null>(null);
   const [rawHtml, setRawHtml] = createSignal<string | null>(null);
 
-  // eslint-disable-next-line no-control-regex -- strip terminal ANSI color sequences
-  const clean = () => stripLinePrefixNotice(props.text || "").replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
+  const clean = () => {
+    const raw = props.text || "";
+    if (props.showLineNumbers) return raw;
+    // eslint-disable-next-line no-control-regex -- strip terminal ANSI color sequences
+    return stripLinePrefixNotice(raw).replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
+  };
   // Strip a trailing `\r` per line (CRLF file read on a Windows host):
   // it would otherwise leak into highlight/copy and break gutter parsing.
-  const rawLines = () => clean().split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
-  const hasGutter = () => props.numbered && !props.bare && rawLines().some((l) => /^\d+:/.test(l));
+  const rawLines = () => {
+    const lines = clean().split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+    // Avoid a stray empty numbered line after a standard POSIX trailing newline.
+    if (props.showLineNumbers && lines.length > 1 && lines[lines.length - 1] === "") {
+      lines.pop();
+    }
+    return lines;
+  };
+  const hasGutter = () =>
+    Boolean(props.showLineNumbers) ||
+    Boolean(props.numbered && !props.bare && rawLines().some((l) => /^\d+:/.test(l)));
+
+  const gutterWidthClass = () => {
+    const count = rawLines().length;
+    if (count >= 10000) return "min-w-[3.75rem]";
+    if (count >= 1000) return "min-w-[3.25rem]";
+    return "min-w-[2.5rem]";
+  };
+
+  const isLineHighlighted = (lineNumber: number): boolean => {
+    const hl = props.highlightLines;
+    if (!hl || !Number.isFinite(lineNumber) || lineNumber <= 0) return false;
+    const start = Math.min(hl.start, hl.end);
+    const end = Math.max(hl.start, hl.end);
+    return lineNumber >= start && lineNumber <= end;
+  };
+
+  const scrollToHighlightedLine = () => {
+    if (!containerRef || !props.highlightLines) return;
+    const target = containerRef.querySelector<HTMLElement>('[data-line-highlighted="true"]');
+    if (!target) return;
+    if (typeof target.scrollIntoView === "function") {
+      try {
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+      } catch {
+        target.scrollIntoView();
+      }
+    }
+  };
 
   createEffect(() => {
     if (!disclosureActive()) return;
     const text = clean();
     const lang = props.language;
+    const skipHighlight = Boolean(props.plain || text.length > HIGHLIGHT_MAX_CHARS);
     let cancelled = false;
     onCleanup(() => { cancelled = true; });
 
     if (!hasGutter()) {
-      void (props.plain ? Promise.resolve(escapeHtml(text)) : highlightCode(text, lang))
+      void (skipHighlight ? Promise.resolve(escapeHtml(text)) : highlightCode(text, lang))
         .then((h) => {
           if (!cancelled) {
             setRawHtml(h);
@@ -86,49 +137,81 @@ export function CodeBlock(props: {
     }
 
     const lines = rawLines();
-    const parsed: CodeRow[] = lines.map((line) => {
-      const m = line.match(/^(\d+):(.*)$/);
-      if (m) {
-        return { lineNum: m[1], code: m[2] };
-      }
-      return { lineNum: "", code: line };
-    });
+    const parsed: CodeRow[] = props.showLineNumbers
+      ? lines.map((line, i) => ({ lineNum: String(i + 1), lineIndex: i + 1, code: line }))
+      : lines.map((line, i) => {
+          const m = line.match(/^(\d+):(.*)$/);
+          if (m) {
+            const num = Number.parseInt(m[1]!, 10);
+            return { lineNum: m[1]!, lineIndex: Number.isFinite(num) ? num : i + 1, code: m[2]! };
+          }
+          return { lineNum: "", lineIndex: i + 1, code: line };
+        });
 
     const cleanCode = parsed.map((p) => p.code).join("\n");
-    void (props.plain ? Promise.resolve(escapeHtml(cleanCode)) : highlightCode(cleanCode, lang))
+    const skipRowsHighlight = Boolean(props.plain || cleanCode.length > HIGHLIGHT_MAX_CHARS);
+    void (skipRowsHighlight ? Promise.resolve(escapeHtml(cleanCode)) : highlightCode(cleanCode, lang))
       .then((h) => {
         if (cancelled) return;
         const htmlLines = splitHighlightedLines(h);
         setRows(
           parsed.map((p, i) => ({
             lineNum: p.lineNum,
+            lineIndex: p.lineIndex,
             code: p.code,
             html: htmlLines[i] ?? escapeHtml(p.code),
           })),
         );
-        requestAnimationFrame(() => restoreToolScroll(props.scrollKey, containerRef));
+        requestAnimationFrame(() => {
+          if (props.highlightLines) scrollToHighlightedLine();
+          else restoreToolScroll(props.scrollKey, containerRef);
+        });
       })
       .catch(() => {
         if (cancelled) return;
         setRows(
           parsed.map((p) => ({
             lineNum: p.lineNum,
+            lineIndex: p.lineIndex,
             code: p.code,
             html: escapeHtml(p.code),
           })),
         );
-        requestAnimationFrame(() => restoreToolScroll(props.scrollKey, containerRef));
+        requestAnimationFrame(() => {
+          if (props.highlightLines) scrollToHighlightedLine();
+          else restoreToolScroll(props.scrollKey, containerRef);
+        });
       });
-
   });
+
+  // Also scroll into view if highlightLines changes after content is already rendered.
+  createEffect(() => {
+    const hl = props.highlightLines;
+    void rows();
+    if (!hl) return;
+    requestAnimationFrame(() => scrollToHighlightedLine());
+  });
+
+  const rowClass = (highlighted: boolean) =>
+    `flex items-start px-2.5 py-0.5 leading-relaxed ${
+      props.wrap === false ? "whitespace-pre" : "whitespace-pre-wrap [overflow-wrap:anywhere]"
+    } ${
+      highlighted
+        ? "bg-accent-subtle shadow-[inset_2px_0_0_var(--accent)] text-fg"
+        : "hover:bg-surface-muted/60"
+    }`;
 
   return (
     <div
       ref={(el) => {
         containerRef = el;
         if (props.embedded) return;
-        restoreToolScroll(props.scrollKey, el);
-        requestAnimationFrame(() => restoreToolScroll(props.scrollKey, el));
+        if (props.highlightLines) {
+          requestAnimationFrame(() => scrollToHighlightedLine());
+        } else {
+          restoreToolScroll(props.scrollKey, el);
+          requestAnimationFrame(() => restoreToolScroll(props.scrollKey, el));
+        }
         if (props.follow) onCleanup(followTail(el, props.follow));
       }}
       onScroll={props.embedded ? undefined : (e) => recordToolScroll(props.scrollKey, e.currentTarget)}
@@ -160,18 +243,32 @@ export function CodeBlock(props: {
           </pre>
         }
       >
-        <div class="py-1 min-w-full w-fit">
+        <div class="py-1.5 min-w-full w-fit">
           <Show
             when={rows() !== null}
             fallback={
               <For each={rawLines()}>
-                {(line) => {
-                  const m = line.match(/^(\d+):(.*)$/);
-                  const num = m ? m[1] : "";
-                  const content = m ? m[2] : line;
+                {(line, idx) => {
+                  const m = props.showLineNumbers ? null : line.match(/^(\d+):(.*)$/);
+                  const num = props.showLineNumbers ? String(idx() + 1) : m ? m[1]! : "";
+                  const lineIndex = props.showLineNumbers
+                    ? idx() + 1
+                    : m
+                      ? Number.parseInt(m[1]!, 10)
+                      : idx() + 1;
+                  const content = m ? m[2]! : line;
+                  const highlighted = () => isLineHighlighted(lineIndex);
                   return (
-                    <div class="flex items-start px-2.5 py-0.5 leading-relaxed whitespace-pre hover:bg-surface-muted/60">
-                      <span class="rc-code-gutter select-none text-right font-mono text-2xs tabular-nums min-w-[2.5rem] shrink-0 pr-2.5 mr-2.5">
+                    <div
+                      data-line-number={num || undefined}
+                      data-line-highlighted={highlighted() ? "true" : undefined}
+                      class={rowClass(highlighted())}
+                    >
+                      <span
+                        class={`rc-code-gutter select-none text-right font-mono text-2xs tabular-nums ${gutterWidthClass()} shrink-0 pr-2.5 mr-2.5 ${
+                          highlighted() ? "text-accent font-medium" : ""
+                        }`}
+                      >
                         {num}
                       </span>
                       {/* eslint-disable-next-line solid/no-innerhtml */}
@@ -183,15 +280,26 @@ export function CodeBlock(props: {
             }
           >
             <For each={rows()}>
-              {(r) => (
-                <div class="flex items-start px-2.5 py-0.5 leading-relaxed whitespace-pre hover:bg-surface-muted/60">
-                  <span class="rc-code-gutter select-none text-right font-mono text-2xs tabular-nums min-w-[2.5rem] shrink-0 pr-2.5 mr-2.5">
-                    {r.lineNum}
-                  </span>
-                  {/* eslint-disable-next-line solid/no-innerhtml */}
-                  <code class="tok flex-1" innerHTML={r.html || " "} />
-                </div>
-              )}
+              {(r) => {
+                const highlighted = () => isLineHighlighted(r.lineIndex);
+                return (
+                  <div
+                    data-line-number={r.lineNum || undefined}
+                    data-line-highlighted={highlighted() ? "true" : undefined}
+                    class={rowClass(highlighted())}
+                  >
+                    <span
+                      class={`rc-code-gutter select-none text-right font-mono text-2xs tabular-nums ${gutterWidthClass()} shrink-0 pr-2.5 mr-2.5 ${
+                        highlighted() ? "text-accent font-medium" : ""
+                      }`}
+                    >
+                      {r.lineNum}
+                    </span>
+                    {/* eslint-disable-next-line solid/no-innerhtml */}
+                    <code class="tok flex-1" innerHTML={r.html || " "} />
+                  </div>
+                );
+              }}
             </For>
           </Show>
         </div>

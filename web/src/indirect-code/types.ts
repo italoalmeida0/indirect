@@ -880,17 +880,31 @@ export interface RenderBlockSeries extends RenderBlockBase {
 
 export type RenderBlock = RenderBlockSingle | RenderBlockSeries;
 
-/** Display-only file preview payload with an optional highlight language. */
+/** Display-only file preview payload for attachments, local markdown links, and project explorer files. */
 export interface PreviewFile {
   name: string;
   mime: string;
+  kind?: "markdown" | "code" | "text" | "image" | "pdf" | "video" | "audio" | "binary";
+  path?: string;
+  relPath?: string;
+  mediaType?: string;
+  modTimeMs?: number;
+  width?: number;
+  height?: number;
+  highlightLines?: { start: number; end: number };
   text?: string;
   dataUrl?: string;
   dataB64?: string;
   blob?: Blob;
+  bytes?: Uint8Array;
   size?: number;
-  truncated?: boolean;
-  fullText?: string;
+  totalBytes?: number;
+  serverTruncated?: boolean;
+  loading?: boolean;
+  loadProgress?: { loadedBytes: number; totalBytes: number };
+  loadError?: string;
+  requestId?: string;
+  sessionId?: string;
   /** hljs language id (undefined = auto-detect). */
   language?: string;
 }

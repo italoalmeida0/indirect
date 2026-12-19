@@ -13,7 +13,13 @@ import { commandIcon, fileIcon, hasFileIcon } from "../files";
 import type { LightboxItem } from "../hooks/useImageLightbox";
 import { sharedBlobUrlCache } from "../utils/blobUrlCache";
 import { escapeHtml, highlightCodeSync, languageForPath, preloadCodeHighlight } from "../utils/lang";
-import { parseLocalMarkdownImagePath, parseSwarmHref, safeMarkdownUrl } from "../utils/swarmTools";
+import {
+  parseLocalMarkdownFileHref,
+  parseLocalMarkdownImagePath,
+  parseSwarmHref,
+  safeMarkdownUrl,
+  type LocalFileLinkRef,
+} from "../utils/swarmTools";
 import { createSwarmAntSvgElement } from "./swarm/SwarmAntAvatar";
 import { useDisclosureActive } from "./Disclosure";
 
@@ -126,6 +132,7 @@ interface TarnavRendererOptions {
   getSessionId?: () => string;
   getSend?: () => ((cmd: DaemonCommand) => void) | undefined;
   openLightbox?: (items: LightboxItem[], startIndex?: number) => void;
+  onOpenLocalFile?: (ref: LocalFileLinkRef) => void;
 }
 
 interface NodeStack {
@@ -245,6 +252,29 @@ function makeCopyButton(copyText: () => string, label: string, cleanup: (() => v
     }, 1800);
   });
   return btn;
+}
+
+function decorateLocalFileMarkdownLink(el: Element, filePath: string) {
+  const tokens = (el.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+  const next = tokens.filter(
+    (t) => t !== "underline" && t !== "underline-offset-2" && t !== "text-accent" && t !== "rc-swarm-md-link",
+  );
+  if (!next.includes("rc-md-file-link")) next.push("rc-md-file-link");
+  el.setAttribute("class", next.join(" "));
+  const spec = fileIcon(filePath);
+  const svg = iconSvg(spec.icon, 12) || iconSvg("lucide:file-text", 12);
+  let iconWrap = el.querySelector(":scope > [data-local-file-icon]") as HTMLElement | null;
+  if (!iconWrap && svg) {
+    iconWrap = document.createElement("span");
+    iconWrap.className = `rc-md-file-link-icon ${spec.class}`;
+    iconWrap.setAttribute("data-local-file-icon", "");
+    iconWrap.setAttribute("aria-hidden", "true");
+    el.prepend(iconWrap);
+  }
+  if (iconWrap && svg) {
+    iconWrap.className = `rc-md-file-link-icon ${spec.class}`;
+    iconWrap.innerHTML = svg;
+  }
 }
 
 function decorateSwarmMarkdownLink(el: Element) {
@@ -455,16 +485,49 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       if (type === Attr.Href && el.tagName === "A") {
         el.setAttribute("href", value);
         if (parseSwarmHref(value)) {
+          if (el.hasAttribute("data-local-file-path")) {
+            el.removeAttribute("data-local-file-path");
+            el.removeAttribute("data-local-file-lines");
+            el.removeAttribute("data-rc-tip");
+            el.querySelector(":scope > [data-local-file-icon]")?.remove();
+          }
           el.removeAttribute("target");
           el.removeAttribute("rel");
           el.setAttribute("data-swarm-link", value.trim());
           decorateSwarmMarkdownLink(el);
-        } else if (el.hasAttribute("data-swarm-link")) {
-          el.removeAttribute("data-swarm-link");
-          el.querySelector("[data-swarm-link-icon]")?.remove();
-          el.setAttribute("class", CLS.link);
-          el.setAttribute("target", "_blank");
-          el.setAttribute("rel", "noopener noreferrer");
+        } else {
+          if (el.hasAttribute("data-swarm-link")) {
+            el.removeAttribute("data-swarm-link");
+            el.querySelector("[data-swarm-link-icon]")?.remove();
+          }
+          const localFile = parseLocalMarkdownFileHref(value);
+          if (localFile) {
+            el.removeAttribute("target");
+            el.removeAttribute("rel");
+            el.setAttribute("data-local-file-path", localFile.path);
+            if (localFile.lineStart !== undefined) {
+              const lineLabel =
+                localFile.lineEnd !== undefined && localFile.lineEnd !== localFile.lineStart
+                  ? `L${localFile.lineStart}-L${localFile.lineEnd}`
+                  : `L${localFile.lineStart}`;
+              el.setAttribute("data-local-file-lines", lineLabel);
+              el.setAttribute("data-rc-tip", `Open ${localFile.path} (${lineLabel})`);
+            } else {
+              el.removeAttribute("data-local-file-lines");
+              el.setAttribute("data-rc-tip", `Open ${localFile.path}`);
+            }
+            decorateLocalFileMarkdownLink(el, localFile.path);
+          } else {
+            if (el.hasAttribute("data-local-file-path")) {
+              el.removeAttribute("data-local-file-path");
+              el.removeAttribute("data-local-file-lines");
+              el.removeAttribute("data-rc-tip");
+              el.querySelector(":scope > [data-local-file-icon]")?.remove();
+            }
+            el.setAttribute("class", CLS.link);
+            el.setAttribute("target", "_blank");
+            el.setAttribute("rel", "noopener noreferrer");
+          }
         }
       }
       else if (type === Attr.Src && el.tagName === "IMG") {
@@ -606,6 +669,12 @@ function applyCodeHtml(code: HTMLElement, text: string, html: string, noNestedSc
  * `[data-streamdown="inline-code"] > svg` (baseline align + margin) applies.
  */
 function iconOne(code: HTMLElement) {
+  // Avoid duplicating the file icon when an inline code chip sits inside a local file link.
+  if (code.closest("a[data-local-file-path]")) {
+    const oldIcon = code.querySelector(":scope > svg[data-file-icon]");
+    if (oldIcon) oldIcon.remove();
+    return;
+  }
   const text = code.textContent ?? "";
   if (code.getAttribute("data-icon-text") === text) return;
   code.setAttribute("data-icon-text", text);
@@ -1004,12 +1073,15 @@ export interface TarnavMarkdownProps {
   noNestedScroll?: boolean;
   /** Explicit session scope for local Markdown images (defaults to SessionCtx.activeSessionId). */
   sessionId?: string;
+  /** Optional handler when a clickable local file link (`[label](path/to/file.ts#L10-L25)`) is activated. */
+  onOpenLocalFile?: (ref: LocalFileLinkRef) => void;
 }
 
 export interface TarnavMarkdownImageHooks {
   getSessionId?: () => string;
   getSend?: () => ((cmd: DaemonCommand) => void) | undefined;
   openLightbox?: (items: LightboxItem[], startIndex?: number) => void;
+  onOpenLocalFile?: (ref: LocalFileLinkRef) => void;
 }
 
 /** Imperative/reactive controller for TarnavMarkdown host elements (sync Frame-0 for static historical content). */
@@ -1036,8 +1108,34 @@ export function mountTarnavMarkdownHost(
     getSessionId: imageHooks?.getSessionId,
     getSend: imageHooks?.getSend,
     openLightbox: imageHooks?.openLightbox,
+    onOpenLocalFile: getProps().onOpenLocalFile ?? imageHooks?.onOpenLocalFile,
   });
-  const visible = () => !document.hidden && disclosureActive() && getProps().active !== false;
+  let clickBoundHost: HTMLDivElement | undefined;
+  const onHostClick = (e: MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    const anchor = target?.closest?.("a[data-local-file-path]") as HTMLAnchorElement | null;
+    if (!anchor || !host || !host.contains(anchor)) return;
+    const filePath = anchor.getAttribute("data-local-file-path") || "";
+    if (!filePath) return;
+    const rawLines = anchor.getAttribute("data-local-file-lines") || "";
+    const lineMatch = /^L(\d+)(?:-L?(\d+))?$/i.exec(rawLines);
+    const lineStart = lineMatch ? Number.parseInt(lineMatch[1]!, 10) : undefined;
+    const lineEnd = lineMatch ? Number.parseInt(lineMatch[2] || lineMatch[1]!, 10) : undefined;
+    e.preventDefault();
+    e.stopPropagation();
+    renderOpts().onOpenLocalFile?.({
+      path: filePath,
+      ...(lineStart !== undefined && Number.isFinite(lineStart) ? { lineStart } : {}),
+      ...(lineEnd !== undefined && Number.isFinite(lineEnd) ? { lineEnd } : {}),
+    });
+  };
+  const detachHostClick = () => {
+    if (clickBoundHost) {
+      clickBoundHost.removeEventListener("click", onHostClick);
+      clickBoundHost = undefined;
+    }
+  };
+  const visible = () => (typeof document === "undefined" || !document.hidden) && disclosureActive() && getProps().active !== false;
   function disposeView() { for (const dispose of view?.data.cleanup ?? []) dispose(); }
   function reset() {
     disposeView(); host.replaceChildren();
@@ -1092,10 +1190,15 @@ export function mountTarnavMarkdownHost(
     if (end < full.length) schedule();
     else if (Number.isFinite(retryIn)) highlightTimer = setTimeout(schedule, retryIn);
   }
-  function schedule() { if (!frame && visible()) frame = requestAnimationFrame(() => untrack(() => update(false))); }
+  function schedule() { if (!frame && visible() && typeof requestAnimationFrame === "function") frame = requestAnimationFrame(() => untrack(() => update(false))); }
   function bindHost(el: HTMLDivElement) {
+    if (clickBoundHost && clickBoundHost !== el) detachHostClick();
     host = el;
     mounted = true;
+    if (clickBoundHost !== el) {
+      el.addEventListener("click", onHostClick);
+      clickBoundHost = el;
+    }
     const props = getProps();
     if (!props.streaming && visible() && (props.children || "").length > 0) {
       untrack(() => update(true));
@@ -1124,11 +1227,15 @@ export function mountTarnavMarkdownHost(
       else schedule();
     }
     void preloadCodeHighlight().then(() => { if (mounted) schedule(); });
-    document.addEventListener("visibilitychange", schedule);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", schedule);
   });
   onCleanup(() => {
-    mounted = false; cancelAnimationFrame(frame); clearTimeout(highlightTimer); disposeView();
-    document.removeEventListener("visibilitychange", schedule);
+    mounted = false;
+    if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+    clearTimeout(highlightTimer);
+    disposeView();
+    detachHostClick();
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", schedule);
   });
   return { bindHost, update, schedule, hydrateLocalImages };
 }
@@ -1140,10 +1247,26 @@ export function TarnavMarkdown(props: TarnavMarkdownProps) {
   const modalCtx = useContext(ModalCtx);
   const effectiveSessionId = () => props.sessionId || sessionCtx?.activeSessionId?.() || "";
   const effectiveSend = () => (hostCtx?.wsOpen?.() ? hostCtx.send : undefined);
+  const handleOpenLocalFile = (ref: LocalFileLinkRef) => {
+    if (props.onOpenLocalFile) {
+      props.onOpenLocalFile(ref);
+      return;
+    }
+    modalCtx?.openLocalFile?.({
+      path: ref.path,
+      sessionId: effectiveSessionId() || undefined,
+      projectId: sessionCtx?.currentProject?.()?.id || sessionCtx?.activeProject?.()?.id || undefined,
+      highlightLines:
+        ref.lineStart !== undefined
+          ? { start: ref.lineStart, end: ref.lineEnd ?? ref.lineStart }
+          : undefined,
+    });
+  };
   const ctrl = mountTarnavMarkdownHost(undefined, () => props, disclosureActive, {
     getSessionId: effectiveSessionId,
     getSend: effectiveSend,
     openLightbox: (items, idx) => modalCtx?.openLightbox(items, idx),
+    onOpenLocalFile: handleOpenLocalFile,
   });
   createEffect(
     on(

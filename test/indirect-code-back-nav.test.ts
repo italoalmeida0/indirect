@@ -252,7 +252,6 @@ function defaultNavState(overrides: Partial<NavProjectionState> = {}): NavProjec
     folderNavDepth: 0,
     showPairModal: false,
     hasPreviewFile: false,
-    showPreviewSlicer: false,
     hasChoiceModal: false,
     hasConfirmModal: false,
     modeMenuOpen: false,
@@ -335,8 +334,7 @@ function createHarness(
           folderNavDepth: Math.max(0, prev.folderNavDepth - 1),
         })),
       closePairModal: () => patchState({ showPairModal: false }),
-      closePreviewModal: () => patchState({ hasPreviewFile: false, showPreviewSlicer: false }),
-      closePreviewSlicer: () => patchState({ showPreviewSlicer: false }),
+      closePreviewModal: () => patchState({ hasPreviewFile: false }),
       cancelChoiceModal: () => patchState({ hasChoiceModal: false }),
       cancelConfirmModal: () => patchState({ hasConfirmModal: false }),
       closeModeMenu: () => patchState({ modeMenuOpen: false }),
@@ -478,7 +476,6 @@ describe("Indirect Code Back-Navigation & History Stack Reconciler", () => {
       editingQueueId: "q-1",
       fullscreenWidget: true,
       hasPreviewFile: true,
-      showPreviewSlicer: true,
       hasChoiceModal: true,
       hasConfirmModal: true,
       addContextOpen: true,
@@ -492,13 +489,12 @@ describe("Indirect Code Back-Navigation & History Stack Reconciler", () => {
     // 4: mode:edit-queue
     // 5: widget-fullscreen
     // 6: modal:preview
-    // 7: modal:preview:slicer
-    // 8: modal:choice
-    // 9: modal:confirm
-    // 10: menu:add-context
-    // 11: menu:add-context:effort
-    // 12: menu:add-context:model
-    expect(h.hist.index).toBe(12);
+    // 7: modal:choice
+    // 8: modal:confirm
+    // 9: menu:add-context
+    // 10: menu:add-context:effort
+    // 11: menu:add-context:model
+    expect(h.hist.index).toBe(11);
 
     // Step back through mobile + menu: model -> effort -> main -> closed
     h.hist.userBack();
@@ -512,17 +508,13 @@ describe("Indirect Code Back-Navigation & History Stack Reconciler", () => {
     h.hist.userBack();
     expect(h.state().addContextOpen).toBe(false);
 
-    // ConfirmModal -> ChoiceModal -> Preview slicer -> PreviewModal -> Fullscreen widget -> Queue edit -> Msg edit -> HistoryView -> Mobile workspace
+    // ConfirmModal -> ChoiceModal -> PreviewModal -> Fullscreen widget -> Queue edit -> Msg edit -> HistoryView -> Mobile workspace
     h.hist.userBack();
     expect(h.state().hasConfirmModal).toBe(false);
     expect(h.state().hasChoiceModal).toBe(true);
 
     h.hist.userBack();
     expect(h.state().hasChoiceModal).toBe(false);
-    expect(h.state().showPreviewSlicer).toBe(true);
-
-    h.hist.userBack();
-    expect(h.state().showPreviewSlicer).toBe(false);
     expect(h.state().hasPreviewFile).toBe(true);
 
     h.hist.userBack();

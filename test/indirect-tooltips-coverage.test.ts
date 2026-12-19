@@ -268,7 +268,16 @@ describe("Indirect Code tooltip coverage & zero native HTML title attributes", (
     expect(newProject).toContain("data-rc-tip={crumb.path}");
 
     const preview = readIc("modals/PreviewModal.tsx");
-    expect(preview).toContain('data-rc-tip="Limit preview length"');
+    expect(preview).not.toContain("Limit preview");
+    expect(preview).toContain('data-rc-tip="Open fullscreen"');
+    expect(preview).toContain('data-rc-tip="Download file"');
+    expect(preview).toContain('data-rc-tip="Close"');
+
+    const projectFiles = readIc("modals/ProjectFilesModal.tsx");
+    expect(projectFiles).toContain('data-rc-tip="Parent folder"');
+    expect(projectFiles).toContain('data-rc-tip="Project root"');
+    expect(projectFiles).toContain('data-rc-tip="Clear filter"');
+    expect(projectFiles).toContain('Protected file — cannot be previewed');
 
     const codeDev = readIc("CodeDevPage.tsx");
     expect(codeDev).not.toContain("<RemoteHints />");

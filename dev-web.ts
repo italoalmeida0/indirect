@@ -59,6 +59,49 @@ const DEV_ORT_ASSETS: Record<string, { file: string; contentType: string }> = {
     contentType: "text/javascript; charset=utf-8",
   },
 };
+
+const PDFJS_ROOT = path.resolve(DEV_ROOT, "node_modules", "pdfjs-dist");
+const PDFJS_STANDARD_FONTS_DIR = path.join(PDFJS_ROOT, "standard_fonts");
+const PDFJS_CMAPS_DIR = path.join(PDFJS_ROOT, "cmaps");
+
+function resolveDevPdfJsAsset(urlPath: string): { file: string; contentType: string } | null {
+  if (urlPath === "/vendor/pdfjs/pdf.worker.min.mjs") {
+    return {
+      file: path.join(PDFJS_ROOT, "build", "pdf.worker.min.mjs"),
+      contentType: "text/javascript; charset=utf-8",
+    };
+  }
+  let baseDir: string | null = null;
+  let relRaw = "";
+  if (urlPath.startsWith("/vendor/pdfjs/standard_fonts/")) {
+    baseDir = PDFJS_STANDARD_FONTS_DIR;
+    relRaw = urlPath.slice("/vendor/pdfjs/standard_fonts/".length);
+  } else if (urlPath.startsWith("/vendor/pdfjs/cmaps/")) {
+    baseDir = PDFJS_CMAPS_DIR;
+    relRaw = urlPath.slice("/vendor/pdfjs/cmaps/".length);
+  }
+  if (!baseDir || !relRaw) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(relRaw);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes("\0") || decoded.includes("/") || decoded.includes("\\")) return null;
+  if (decoded.startsWith(".") || decoded.includes("..")) return null;
+  const full = path.resolve(baseDir, decoded);
+  if (!full.startsWith(baseDir + path.sep)) return null;
+  const ext = path.extname(full).toLowerCase();
+  const contentType =
+    ext === ".ttf"
+      ? "font/ttf"
+      : ext === ".mjs" || ext === ".js"
+        ? "text/javascript; charset=utf-8"
+        : ext === ".txt" || ext === ".md"
+          ? "text/plain; charset=utf-8"
+          : "application/octet-stream";
+  return { file: full, contentType };
+}
 function resolveDevFile(urlPath: string): string | null {
   let decoded: string;
   try {
@@ -154,6 +197,19 @@ const server = serve({
           status: 200,
           headers: {
             "Content-Type": ortAsset.contentType,
+            "Cache-Control": "no-cache",
+          },
+        });
+      }
+
+      const pdfAsset = resolveDevPdfJsAsset(url.pathname);
+      if (pdfAsset) {
+        const file = Bun.file(pdfAsset.file);
+        if (!(await file.exists())) return new Response("Not found", { status: 404 });
+        return new Response(req.method === "HEAD" ? null : file, {
+          status: 200,
+          headers: {
+            "Content-Type": pdfAsset.contentType,
             "Cache-Control": "no-cache",
           },
         });

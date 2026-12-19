@@ -701,7 +701,11 @@ export function relayDispositionCacheSize(): number {
  *  signals skip it (deflate overhead exceeds the savings). Exported for
  *  the whitelist contract test (test/relay-regression.test.ts). */
 export function shouldCompressRelayEvent(parsed: unknown): boolean {
-  const t = isRelayRecord(parsed) ? parsed.type : undefined;
+  if (!isRelayRecord(parsed)) return false;
+  const t = parsed.type;
+  if (t === "session_file_data") {
+    return parsed.chunked !== true && typeof parsed.text === "string";
+  }
   return (
     t === "session_data" ||
     t === "session_content" ||
@@ -713,7 +717,8 @@ export function shouldCompressRelayEvent(parsed: unknown): boolean {
     t === "skill_detail" ||
     t === "swarm_state" ||
     t === "swarm_board_page" ||
-    t === "swarm_screenshot_data"
+    t === "swarm_screenshot_data" ||
+    t === "project_files"
   );
 }
 

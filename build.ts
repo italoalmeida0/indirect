@@ -294,6 +294,38 @@ async function build() {
     );
   }
 
+  // Self-hosted PDF.js worker, standard fonts, and CMap assets (emitted to
+  // dist/vendor/pdfjs/, never copied into web/public/ so git stays lean).
+  {
+    const pdfSrcRoot = path.join(ROOT, "node_modules", "pdfjs-dist");
+    const pdfDestDir = path.join(distDir, "vendor", "pdfjs");
+    const workerSrc = path.join(pdfSrcRoot, "build", "pdf.worker.min.mjs");
+    if (!existsSync(workerSrc)) {
+      throw new Error(`Missing ${workerSrc}: run \`bun install\` to restore pdfjs-dist`);
+    }
+    const workerDst = path.join(pdfDestDir, "pdf.worker.min.mjs");
+    expectedFiles.add(path.resolve(workerDst));
+    const workerCopied = syncFile(workerSrc, workerDst) ? 1 : 0;
+
+    const fontsSrc = path.join(pdfSrcRoot, "standard_fonts");
+    if (!existsSync(fontsSrc)) {
+      throw new Error(`Missing ${fontsSrc}: run \`bun install\` to restore pdfjs-dist`);
+    }
+    const fontsSync = syncDir(fontsSrc, path.join(pdfDestDir, "standard_fonts"), expectedFiles);
+
+    const cmapsSrc = path.join(pdfSrcRoot, "cmaps");
+    if (!existsSync(cmapsSrc)) {
+      throw new Error(`Missing ${cmapsSrc}: run \`bun install\` to restore pdfjs-dist`);
+    }
+    const cmapsSync = syncDir(cmapsSrc, path.join(pdfDestDir, "cmaps"), expectedFiles);
+
+    const totalPdf = 1 + fontsSync.total + cmapsSync.total;
+    const copiedPdf = workerCopied + fontsSync.copied + cmapsSync.copied;
+    console.log(
+      `[build] pdfjs-dist worker/fonts/cmaps -> dist/vendor/pdfjs/ (${totalPdf} files, ${copiedPdf} updated)`,
+    );
+  }
+
   // Static legal pages + any other public assets (served as-is by the backend).
   const webPublic = path.join(ROOT, "web", "public");
   if (existsSync(webPublic)) {
@@ -352,7 +384,7 @@ async function build() {
     console.log("[build] push-sw.js -> dist/ (turn-end push for closed tabs)");
   }
 
-  // Prune any stale static files removed from web/public, vendor/ort, or dist/r.
+  // Prune any stale static files removed from web/public, vendor/ort, vendor/pdfjs, or dist/r.
   pruneStale(distDir, expectedFiles, new Set([path.resolve(assetsDir), path.resolve(workersDir)]));
 
   // The versioned public asset is copied above, including in clean CI builds.

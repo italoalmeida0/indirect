@@ -39,8 +39,6 @@ function FixtureApp() {
   const [effort, setEffort] = createSignal("medium");
   const [inputPrompt, setInputPrompt] = createSignal("");
   const [previewFile, setPreviewFile] = createSignal<any>(null);
-  const [showTruncateInput, setShowTruncateInput] = createSignal(false);
-  const [truncateLimit, setTruncateLimit] = createSignal(5000);
   const [composerCollapsed, setComposerCollapsed] = createSignal(false);
   const toasts: string[] = [];
 
@@ -126,14 +124,10 @@ function FixtureApp() {
     ...modals,
     previewFile,
     setPreviewFile,
+    closePreviewFile: () => setPreviewFile(null),
     previewCopied: () => false,
-    copyPreview: () => {},
-    showTruncateInput,
-    setShowTruncateInput,
-    truncateLimit,
-    setTruncateLimit,
-    applyPreviewTruncate: () => {},
-    restorePreviewFile: () => {},
+    setPreviewCopied: () => {},
+    downloadPreviewFile: () => {},
     previewPending: (att: PendingAttachment) => {
       setPreviewFile({
         name: att.name,

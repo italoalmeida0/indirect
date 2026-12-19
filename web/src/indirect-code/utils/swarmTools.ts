@@ -91,11 +91,223 @@ export function parseLocalMarkdownImagePath(raw: string): string | null {
   return trimmed;
 }
 
+export interface LocalFileLinkRef {
+  path: string;
+  lineStart?: number;
+  lineEnd?: number;
+}
+
+const LINE_FRAGMENT_RE = /#L(\d+)(?:-L?(\d+))?$/i;
+
+const STANDARD_BARE_FILENAMES = new Set([
+  "makefile",
+  "gnumakefile",
+  "bsdmakefile",
+  "dockerfile",
+  "containerfile",
+  "justfile",
+  "gemfile",
+  "rakefile",
+  "podfile",
+  "fastfile",
+  "brewfile",
+  "vagrantfile",
+  "procfile",
+  "license",
+  "licence",
+  "copying",
+  "readme",
+  "changelog",
+  "authors",
+  "notice",
+  "codeowners",
+  "cmakelists.txt",
+]);
+
+const KNOWN_LOCAL_FILE_EXTS = new Set([
+  // Code & scripts
+  "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs",
+  "py", "pyi", "pyw", "ipynb",
+  "go", "mod", "sum", "work",
+  "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx",
+  "cs", "csx", "java", "kt", "kts", "swift", "m", "mm",
+  "rb", "erb", "php", "lua", "r", "rmd", "scala", "sc",
+  "dart", "ex", "exs", "erl", "hrl", "clj", "cljs", "hs", "lhs",
+  "pl", "pm", "zig", "nim", "sol", "groovy", "gradle", "asm", "s", "wat", "wast",
+  "sh", "bash", "zsh", "fish", "ksh", "ps1", "psm1", "bat", "cmd",
+  // Web & markup
+  "html", "htm", "xhtml", "css", "scss", "sass", "less", "styl",
+  "vue", "svelte", "astro", "xml", "xsl", "xsd", "svg", "xaml",
+  // Data & config
+  "json", "jsonc", "json5", "jsonl", "ndjson",
+  "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties",
+  "sql", "graphql", "gql", "proto", "tf", "tfvars", "cmake", "mk",
+  "csv", "tsv", "lock", "diff", "patch", "plist",
+  // Docs & text
+  "md", "mdx", "markdown", "txt", "rst", "adoc", "tex", "log",
+  "pdf", "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx",
+  // Images
+  "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "avif", "tif", "tiff",
+  // Video & audio
+  "mp4", "webm", "mov", "mkv", "avi", "m4v", "ogv",
+  "mp3", "wav", "ogg", "flac", "aac", "m4a", "opus",
+  // Archives & binaries
+  "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "zst", "wasm",
+]);
+
+const KNOWN_DOTFILES = new Set([
+  ".gitignore",
+  ".gitattributes",
+  ".gitmodules",
+  ".gitconfig",
+  ".dockerignore",
+  ".npmignore",
+  ".eslintignore",
+  ".prettierignore",
+  ".editorconfig",
+  ".npmrc",
+  ".yarnrc",
+  ".eslintrc",
+  ".prettierrc",
+  ".babelrc",
+  ".swcrc",
+  ".env",
+  ".bashrc",
+  ".zshrc",
+  ".profile",
+]);
+
+function safeDecodePath(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Recognizes clickable local file links in Markdown (`[label](href)`):
+ * - `file:///...` / `file://...` URLs (decodes `%20` safely, strips leading `/` before Windows drive `C:/`)
+ * - Explicit relative paths (`./foo/bar.ts`, `../foo.md`, `src/app.tsx`, `docs/plan.md`)
+ * - Windows drive paths (`C:/...`, `C:\...`), POSIX absolute paths (`/home/...`),
+ *   `$BRAIN_DIR/...`, `$SWARM_SCRATCH/...`, `~/...`
+ * - Bare filenames with a known extension or standard filename (`README.md`, `package.json`, `Makefile`, `Dockerfile`, `go.mod`, `Cargo.toml`)
+ * - Optional `#L10`, `#L10-L25`, `#L10-25` line fragments
+ *
+ * Strictly rejects `http:`, `https:`, `mailto:`, `tel:`, `javascript:`, `vbscript:`,
+ * `data:`, `blob:`, `swarm:`, pure `#anchor` links, empty strings, trailing directory
+ * slashes, protocol-relative URLs, and bare web domains (`example.com`).
+ */
+export function parseLocalMarkdownFileHref(raw: string): LocalFileLinkRef | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChar(trimmed)) return null;
+  if (trimmed.startsWith("#")) return null;
+  if (trimmed.startsWith("//") || trimmed.startsWith("\\\\")) return null;
+
+  let lineStart: number | undefined;
+  let lineEnd: number | undefined;
+  const lineMatch = LINE_FRAGMENT_RE.exec(trimmed);
+  if (lineMatch) {
+    const start = Number.parseInt(lineMatch[1]!, 10);
+    const end = lineMatch[2] ? Number.parseInt(lineMatch[2], 10) : start;
+    if (Number.isSafeInteger(start) && start > 0 && Number.isSafeInteger(end) && end > 0) {
+      lineStart = Math.min(start, end);
+      lineEnd = Math.max(start, end);
+    }
+  }
+
+  const withoutQueryHash = trimmed.replace(/[?#].*$/, "");
+  if (!withoutQueryHash) return null;
+
+  let candidate = withoutQueryHash;
+  let fromExplicitLocalScheme = false;
+
+  if (EXPLICIT_SCHEME_RE.test(candidate)) {
+    if (WINDOWS_DRIVE_PATH_RE.test(candidate)) {
+      candidate = safeDecodePath(candidate);
+      fromExplicitLocalScheme = true;
+    } else if (/^file:\/\//i.test(candidate)) {
+      let rest = candidate.slice("file://".length);
+      if (/^localhost\//i.test(rest)) {
+        rest = rest.slice("localhost".length);
+      }
+      // file:///C:/foo -> C:/foo ; file://C:/foo -> C:/foo ; file:///home/u/a -> /home/u/a
+      if (/^\/[a-zA-Z]:[\\/]/.test(rest)) {
+        rest = rest.slice(1);
+      } else if (!rest.startsWith("/") && !WINDOWS_DRIVE_PATH_RE.test(rest)) {
+        // Reject remote file://host/share URLs
+        return null;
+      }
+      candidate = safeDecodePath(rest);
+      fromExplicitLocalScheme = true;
+    } else {
+      // Reject http:, https:, mailto:, tel:, javascript:, vbscript:, data:, blob:, swarm:, etc.
+      return null;
+    }
+  } else {
+    candidate = safeDecodePath(candidate);
+  }
+
+  if (!candidate || hasControlChar(candidate)) return null;
+  if (candidate.startsWith("//") || candidate.startsWith("\\\\")) return null;
+  // Reject directory paths ending with a slash or bare "." / ".."
+  if (candidate.endsWith("/") || candidate.endsWith("\\")) return null;
+  if (candidate === "." || candidate === "..") return null;
+
+  if (!fromExplicitLocalScheme) {
+    const hasPrefix =
+      candidate.startsWith("./") ||
+      candidate.startsWith("../") ||
+      candidate.startsWith(".\\") ||
+      candidate.startsWith("..\\") ||
+      candidate.startsWith("/") ||
+      candidate.startsWith("~/") ||
+      candidate.startsWith("~\\") ||
+      /^\$(?:BRAIN_DIR|SWARM_SCRATCH)[\\/]/.test(candidate);
+
+    if (!hasPrefix) {
+      const hasSlash = candidate.includes("/") || candidate.includes("\\");
+      if (hasSlash) {
+        // Reject scheme-less web domains like example.com/page
+        const firstSeg = candidate.split(/[\\/]/)[0] || "";
+        if (
+          /^[a-zA-Z0-9-]+\.(?:com|org|net|edu|gov|biz|info|xyz|io|ai|co|tv|gg|uk|de|fr|jp|br)$/i.test(
+            firstSeg,
+          )
+        ) {
+          return null;
+        }
+      } else {
+        // Bare filename: must match a standard filename, known dotfile, or known file extension
+        const lower = candidate.toLowerCase();
+        if (!STANDARD_BARE_FILENAMES.has(lower) && !KNOWN_DOTFILES.has(lower)) {
+          if (lower.startsWith(".env.")) {
+            // Allow .env.local, .env.example, etc.
+          } else {
+            const dot = lower.lastIndexOf(".");
+            if (dot <= 0 || dot === lower.length - 1) return null;
+            const ext = lower.slice(dot + 1);
+            if (!KNOWN_LOCAL_FILE_EXTS.has(ext)) return null;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    path: candidate,
+    ...(lineStart !== undefined ? { lineStart } : {}),
+    ...(lineEnd !== undefined ? { lineEnd } : {}),
+  };
+}
+
 /**
  * URL allowlist used by `TarnavMarkdown.tsx:safeUrl()`.
- * Permits non-image `swarm:board` / `swarm:board/<seq>` links alongside standard
- * `http:`, `https:`, `mailto:`, and `tel:` links. Images permit explicit `http:` /
- * `https:` URLs plus validated local raster image paths (hydrated via `get_session_image`).
+ * Permits non-image `swarm:board` / `swarm:board/<seq>` links, validated local
+ * file links (`parseLocalMarkdownFileHref`), alongside standard `http:`, `https:`,
+ * `mailto:`, and `tel:` links. Images permit explicit `http:` / `https:` URLs plus
+ * validated local raster image paths (hydrated via `get_session_image`).
  */
 export function safeMarkdownUrl(value: string, image: boolean): string | null {
   if (typeof value !== "string") return null;
@@ -104,6 +316,8 @@ export function safeMarkdownUrl(value: string, image: boolean): string | null {
   if (!image) {
     const swarmRef = parseSwarmHref(trimmed);
     if (swarmRef) return trimmed;
+    const localFileRef = parseLocalMarkdownFileHref(trimmed);
+    if (localFileRef) return trimmed;
     try {
       const base =
         typeof location !== "undefined" && location?.href ? location.href : "http://localhost/";

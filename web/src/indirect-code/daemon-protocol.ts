@@ -125,6 +125,9 @@ export type DaemonCommand = CommandBase &
   | { type: "create_project"; path: string; requestId: string }
   | { type: "delete_project"; projectId: string }
   | { type: "browse_folders"; path: string; requestId: string }
+  | { type: "browse_project_files"; requestId: string; projectId?: string; sessionId?: string; path?: string; showHidden?: boolean }
+  | { type: "get_session_file"; requestId: string; sessionId?: string; projectId?: string; path: string }
+  | { type: "cancel_file_read"; requestId: string }
   | { type: "upload_attachment"; requestId: string; sessionId: string; name: string; mime: string; data: string; text?: string }
   | { type: "search_files"; requestId: string; sessionId: string; projectId: string; query: string }
   | { type: "get_attachment"; sessionId: string; attachmentId: string }
@@ -379,6 +382,31 @@ export type AgentEvent = { turnIndex?: number; messageId?: string } & (
   | { type: "error"; message?: string });
 
 
+export type ProjectFileKind =
+  | "dir"
+  | "markdown"
+  | "code"
+  | "text"
+  | "image"
+  | "pdf"
+  | "video"
+  | "audio"
+  | "binary";
+
+export type SessionFileKind = Exclude<ProjectFileKind, "dir">;
+
+export interface ProjectFileEntry {
+  name: string;
+  path: string;
+  relPath: string;
+  isDir: boolean;
+  size?: number;
+  modTimeMs?: number;
+  ext?: string;
+  kind: ProjectFileKind;
+  protected?: boolean;
+}
+
 export type DaemonEvent = EventBase &
   (
     | { type: "relay_connected" }
@@ -390,6 +418,56 @@ export type DaemonEvent = EventBase &
     | { type: "session_created"; requestId?: string; session?: WireRecord }
     | { type: "project_created"; requestId?: string; project?: WireRecord }
     | { type: "folders"; requestId?: string; error?: string; folders?: WireRecord[]; parent?: string; path?: string }
+    | {
+        type: "project_files";
+        requestId?: string;
+        root?: string;
+        rootName?: string;
+        path?: string;
+        relPath?: string;
+        parent?: string;
+        entries?: ProjectFileEntry[];
+        truncated?: boolean;
+        error?: string;
+      }
+    | {
+        type: "session_file_data";
+        requestId?: string;
+        sessionId?: string;
+        path?: string;
+        relPath?: string;
+        name?: string;
+        ext?: string;
+        kind?: SessionFileKind;
+        mediaType?: string;
+        size?: number;
+        totalBytes?: number;
+        streamBytes?: number;
+        modTimeMs?: number;
+        sha256?: string;
+        width?: number;
+        height?: number;
+        truncated?: boolean;
+        chunked?: boolean;
+        encoding?: "base64" | "utf8-base64";
+        totalChunks?: number;
+        chunkSize?: number;
+        text?: string;
+        data?: string;
+        error?: string;
+      }
+    | {
+        type: "session_file_chunk";
+        requestId?: string;
+        sessionId?: string;
+        chunkIndex: number;
+        totalChunks: number;
+        data?: string;
+        done?: boolean;
+        cancelled?: boolean;
+        sha256?: string;
+        error?: string;
+      }
     | { type: "turn_file_changes"; sessionId: string; live?: boolean; balloon?: WireRecord }
     | { type: "turn_changes"; sessionId: string; requestId?: string; balloons?: WireRecord[]; live?: WireRecord }
     | { type: "attachment_uploaded"; requestId?: string; sessionId?: string; attachment?: WireRecord }
@@ -583,6 +661,9 @@ export type SessionStatusEvent = Extract<DaemonEvent, { type: "session_status" }
 export type ToolApprovalRequestEvent = Extract<DaemonEvent, { type: "tool_approval_request" }>;
 export type ProjectCreatedEvent = Extract<DaemonEvent, { type: "project_created" }>;
 export type FoldersEvent = Extract<DaemonEvent, { type: "folders" }>;
+export type ProjectFilesEvent = Extract<DaemonEvent, { type: "project_files" }>;
+export type SessionFileDataEvent = Extract<DaemonEvent, { type: "session_file_data" }>;
+export type SessionFileChunkEvent = Extract<DaemonEvent, { type: "session_file_chunk" }>;
 export type SearchResultsEvent = Extract<DaemonEvent, { type: "search_results" }>;
 export type AttachmentDataEvent = Extract<DaemonEvent, { type: "attachment_data" }>;
 export type WorkspaceStatusEvent = Extract<DaemonEvent, { type: "workspace_status" }>;

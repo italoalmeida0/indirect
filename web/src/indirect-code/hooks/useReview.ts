@@ -1,9 +1,18 @@
-import type { DaemonCommand } from "../daemon-protocol";
+import type {
+  AttachmentDataEvent,
+  DaemonCommand,
+  SessionFileChunkEvent,
+  SessionFileDataEvent,
+} from "../daemon-protocol";
 import { createEffect, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { PreviewFile } from "../types";
-import type { AttachmentDataEvent } from "../daemon-protocol";
 import type { StoredAttachment } from "../viewTypes";
 import { base64ToBytes } from "../utils/blobUrlCache";
+import {
+  createSessionFileLoader,
+  inferPreviewKind,
+  type SessionFileOpenRequest,
+} from "../utils/sessionFileLoader";
 import type { ImageLightboxController, LightboxItem } from "./useImageLightbox";
 
 export interface PendingPreviewInput {
@@ -33,18 +42,19 @@ export interface PreviewCacheItem {
   name: string;
   mime: string;
   blob: Blob;
+  bytes?: Uint8Array;
   objectUrl: string;
   byteLength: number;
   text?: string;
 }
 
-/** Review of changes + file preview + session attachments (extracted
- * verbatim from RemoteCodePage — collaborators via params). */
+/** Review of changes + unified file preview + session attachments. */
 export function createReview(opts: {
   send: (payload: DaemonCommand) => void;
   isOpen: () => boolean;
   getSessionId: () => string;
   getHostId: () => string;
+  getProjectId?: () => string | undefined;
   isSessionRunning: () => boolean;
   toast: (message: string, kind?: "ok" | "err") => void;
   showConfirm: (o: {
@@ -186,23 +196,72 @@ export function createReview(opts: {
   const [previewFile, setPreviewFileState] = createSignal<PreviewFile | null>(
     null,
   );
+  const [previewCopied, setPreviewCopied] = createSignal(false);
+
+  const sessionFileLoader = createSessionFileLoader({
+    send: opts.send,
+    isOpen: opts.isOpen,
+    isHostOnline: opts.isHostOnline,
+    onUpdate: (file) => {
+      clearTimeout(previewTimer);
+      pendingPreview = undefined;
+      revokeTransientPreviewUrl();
+      setPreviewCopied(false);
+      setPreviewFileState(file);
+    },
+  });
+
   function setPreviewFile(file: PreviewFile | null) {
     clearTimeout(previewTimer);
     pendingPreview = undefined;
+    if (!file || file.requestId !== previewFile()?.requestId) {
+      sessionFileLoader.cancelActive(true);
+    }
     if (!file || file.dataUrl !== transientPreviewUrl) {
       revokeTransientPreviewUrl();
     }
     setPreviewCopied(false);
-    setShowTruncateInput(false);
     return setPreviewFileState(file);
   }
-  const [previewCopied, setPreviewCopied] = createSignal(false);
-  const [truncateTokens, setTruncateTokens] = createSignal(16000);
-  const [showTruncateInput, setShowTruncateInput] = createSignal(false);
+
+  function closePreviewFile() {
+    sessionFileLoader.cancelActive(true);
+    setPreviewFile(null);
+  }
+
+  function openLocalFile(req: SessionFileOpenRequest) {
+    const sid = req.sessionId ?? (opts.getSessionId() || undefined);
+    const pid = req.projectId ?? opts.getProjectId?.() ?? undefined;
+    sessionFileLoader.openFile({
+      ...req,
+      ...(sid ? { sessionId: sid } : {}),
+      ...(pid ? { projectId: pid } : {}),
+    });
+  }
+
+  function noteSessionFileData(msg: SessionFileDataEvent): boolean {
+    return sessionFileLoader.noteFileData(msg);
+  }
+
+  function noteSessionFileChunk(msg: SessionFileChunkEvent): boolean {
+    return sessionFileLoader.noteFileChunk(msg);
+  }
+
+  function isSessionFileRequest(requestId?: string): boolean {
+    return sessionFileLoader.isRequestActive(requestId);
+  }
 
   function downloadPreviewFile() {
     const f = previewFile();
-    if (!f || (!f.blob && f.dataB64 == null && !f.dataUrl?.startsWith("blob:"))) {
+    if (
+      !f ||
+      (f.blob == null &&
+        f.bytes == null &&
+        f.dataB64 == null &&
+        f.text == null &&
+        !f.dataUrl?.startsWith("blob:") &&
+        !f.dataUrl?.startsWith("data:"))
+    ) {
       opts.toast("Original file unavailable for download.", "err");
       return;
     }
@@ -212,16 +271,34 @@ export function createReview(opts: {
       if (f.blob) {
         url = URL.createObjectURL(f.blob);
         shouldRevoke = true;
+      } else if (f.bytes) {
+        url = URL.createObjectURL(
+          new Blob([f.bytes as BlobPart], { type: f.mime || "application/octet-stream" }),
+        );
+        shouldRevoke = true;
       } else if (f.dataUrl?.startsWith("blob:")) {
         url = f.dataUrl;
+      } else if (f.dataUrl?.startsWith("data:")) {
+        const bytes = base64ToBytes(f.dataUrl);
+        url = URL.createObjectURL(
+          new Blob([bytes as BlobPart], { type: f.mime || "application/octet-stream" }),
+        );
+        shouldRevoke = true;
       } else if (f.dataB64 != null) {
         const bytes = base64ToBytes(f.dataB64);
-        url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: f.mime }));
+        url = URL.createObjectURL(
+          new Blob([bytes as BlobPart], { type: f.mime || "application/octet-stream" }),
+        );
+        shouldRevoke = true;
+      } else if (f.text != null) {
+        url = URL.createObjectURL(
+          new Blob([f.text], { type: f.mime || "text/plain;charset=utf-8" }),
+        );
         shouldRevoke = true;
       }
       const a = document.createElement("a");
       a.href = url;
-      a.download = f.name;
+      a.download = f.name || "file";
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -230,38 +307,6 @@ export function createReview(opts: {
       }
     } catch {
       opts.toast("Download failed", "err");
-    }
-  }
-
-  function truncatePreviewFile() {
-    const f = previewFile();
-    const limit = Math.floor(truncateTokens());
-    if (!Number.isFinite(limit) || limit < 1) {
-      opts.toast("Enter a positive token limit", "err");
-      return;
-    }
-    const maxChars = limit * 4;
-    if (!f?.text || f.text.length <= maxChars) {
-      opts.toast("File is already within the token limit", "err");
-      return;
-    }
-    setPreviewFile({
-      ...f,
-      fullText: f.fullText || f.text,
-      text: f.text.substring(0, maxChars),
-      truncated: true,
-    });
-  }
-
-  function restorePreviewFile() {
-    const f = previewFile();
-    if (f?.fullText) {
-      setPreviewFile({
-        ...f,
-        text: f.fullText,
-        fullText: undefined,
-        truncated: false,
-      });
     }
   }
 
@@ -370,16 +415,17 @@ export function createReview(opts: {
     }
     clearTimeout(previewTimer);
     pendingPreview = undefined;
+    sessionFileLoader.cancelActive(true);
     revokeTransientPreviewUrl();
+    const bytes = a.dataB64 != null ? base64ToBytes(a.dataB64) : undefined;
     const blob =
-      a.dataB64 != null
-        ? new Blob([base64ToBytes(a.dataB64) as BlobPart], {
+      bytes != null
+        ? new Blob([bytes as BlobPart], {
             type: a.mime || "application/octet-stream",
           })
         : undefined;
+    const kind = inferPreviewKind(undefined, a.name, a.mime);
     if (a.objectUrl || (blob && a.mime.startsWith("image/"))) {
-      // Widget-owned attachments can update in-place while PreviewModal is open
-      // (which revokes a.objectUrl): mint a dedicated transient URL from blob.
       let dataUrl = a.widgetOwner && blob ? undefined : a.objectUrl;
       if (!dataUrl && blob) {
         dataUrl = URL.createObjectURL(blob);
@@ -388,17 +434,34 @@ export function createReview(opts: {
       setPreviewFile({
         name: a.name,
         mime: a.mime,
+        kind: "image",
         dataUrl,
         blob,
+        bytes,
         size: a.size,
+        sessionId: opts.getSessionId() || undefined,
+      });
+    } else if (kind === "pdf" || kind === "video" || kind === "audio") {
+      setPreviewFile({
+        name: a.name,
+        mime: a.mime,
+        kind,
+        blob,
+        bytes,
+        text: a.text,
+        size: a.size,
+        sessionId: opts.getSessionId() || undefined,
       });
     } else {
       setPreviewFile({
         name: a.name,
         mime: a.mime,
+        kind: kind === "binary" && a.text ? "text" : kind,
         text: a.text ?? "(still extracting...)",
         blob,
+        bytes,
         size: a.size,
+        sessionId: opts.getSessionId() || undefined,
       });
     }
     setPreviewCopied(false);
@@ -442,6 +505,7 @@ export function createReview(opts: {
 
     clearTimeout(previewTimer);
     pendingPreview = undefined;
+    sessionFileLoader.cancelActive(true);
     if (!cached) {
       if (opts.isOpen() && opts.isHostOnline()) {
         clearTimeout(previewTimer);
@@ -462,13 +526,30 @@ export function createReview(opts: {
       }
       return;
     }
+    const kind = inferPreviewKind(undefined, name, mime);
     if (mime.startsWith("image/")) {
       setPreviewFile({
         name,
         mime,
+        kind: "image",
         dataUrl: cached.objectUrl,
         blob: cached.blob,
+        bytes: cached.bytes,
         size: meta?.size ?? cached.byteLength,
+        sessionId,
+      });
+      setPreviewCopied(false);
+      return;
+    }
+    if (kind === "pdf" || kind === "video" || kind === "audio") {
+      setPreviewFile({
+        name,
+        mime,
+        kind,
+        blob: cached.blob,
+        bytes: cached.bytes,
+        size: meta?.size ?? cached.byteLength,
+        sessionId,
       });
       setPreviewCopied(false);
       return;
@@ -476,9 +557,12 @@ export function createReview(opts: {
     setPreviewFile({
       name,
       mime,
+      kind: kind === "binary" && cached.text ? "text" : kind,
       text: cached.text ?? "(could not decode file)",
       blob: cached.blob,
+      bytes: cached.bytes,
       size: meta?.size ?? cached.byteLength,
+      sessionId,
     });
     setPreviewCopied(false);
   }
@@ -558,6 +642,7 @@ export function createReview(opts: {
     on([opts.getHostId, opts.getSessionId], ([host, sid]) => {
       clearTimeout(previewTimer);
       pendingPreview = undefined;
+      sessionFileLoader.cancelActive(false);
       clearAttachmentFetches();
       revokeTransientLightboxUrls();
       setPreviewFile(null);
@@ -577,12 +662,16 @@ export function createReview(opts: {
   );
   onCleanup(() => {
     clearTimeout(previewTimer);
+    sessionFileLoader.dispose();
     clearAttachmentFetches();
     revokeTransientPreviewUrl();
     revokeTransientLightboxUrls();
     clearPreviewCache();
   });
   function failPreview(requestId: string | undefined, message: string) {
+    if (sessionFileLoader.failRequest(requestId, message)) {
+      return true;
+    }
     if (requestId && attachmentFetches.has(requestId)) {
       const fetch = attachmentFetches.get(requestId)!;
       clearTimeout(fetch.timer);
@@ -676,6 +765,7 @@ export function createReview(opts: {
         name: a.name || "image",
         mime,
         blob,
+        bytes,
         objectUrl,
         byteLength,
       });
@@ -706,7 +796,14 @@ export function createReview(opts: {
     const blob = new Blob([bytes as BlobPart], { type: mime });
     const objectUrl = URL.createObjectURL(blob);
     let text: string | undefined = typeof a.text === "string" ? a.text : undefined;
-    if (text == null && !mime.startsWith("image/")) {
+    const inferredKind = inferPreviewKind(undefined, a.name, mime);
+    if (
+      text == null &&
+      inferredKind !== "image" &&
+      inferredKind !== "pdf" &&
+      inferredKind !== "video" &&
+      inferredKind !== "audio"
+    ) {
       try {
         text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
       } catch {
@@ -717,6 +814,7 @@ export function createReview(opts: {
       name: a.name,
       mime,
       blob,
+      bytes,
       objectUrl,
       byteLength,
       text,
@@ -733,15 +831,14 @@ export function createReview(opts: {
     previewCache,
     previewFile,
     setPreviewFile,
+    closePreviewFile,
+    openLocalFile,
+    noteSessionFileData,
+    noteSessionFileChunk,
+    isSessionFileRequest,
     previewCopied,
     setPreviewCopied,
-    truncateTokens,
-    setTruncateTokens,
-    showTruncateInput,
-    setShowTruncateInput,
     downloadPreviewFile,
-    truncatePreviewFile,
-    restorePreviewFile,
     previewPending,
     openStoredPreview,
     openMixedAttachmentPreview,

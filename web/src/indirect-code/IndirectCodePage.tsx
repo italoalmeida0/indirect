@@ -12,7 +12,7 @@ import {
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
-import { useUI, useHost, useSession, HostCtx, TranscriptCtx, PluginsCtx, SubagentsCtx, SwarmCtx } from "./ctx";
+import { useUI, useHost, useSession, HostCtx, ModalCtx, TranscriptCtx, PluginsCtx, SubagentsCtx, SwarmCtx } from "./ctx";
 import { SidebarToggle } from "./components/SidebarToggle";
 import { Icon as Iconify } from "../components/icon";
 import { ConfirmButton } from "../ds/components/overlay";
@@ -42,6 +42,7 @@ import {
   NewProjectModal, ChoiceModal, ConfirmModal, PairModal,
 } from "./modals/SimpleModals";
 import { PreviewModal } from "./modals/PreviewModal";
+import { ProjectFilesModal } from "./modals/ProjectFilesModal";
 import { GlobalImageLightbox } from "./components/ImageLightbox";
 import { createImageLightbox } from "./hooks/useImageLightbox";
 import { noteWidgetData, invalidateWidgetSources } from "./components/generative-ui/widget-source";
@@ -77,6 +78,7 @@ import { resolveDefaultAccess } from "./utils/settingsValidation";
 import { createTranscript } from "./hooks/useTranscript";
 import { createSessionOptions } from "./hooks/useSessionOptions";
 import { createReview } from "./hooks/useReview";
+import { createProjectFiles } from "./hooks/useProjectFiles";
 import { createTurnChanges } from "./hooks/useTurnChanges";
 import { createComposer } from "./hooks/useComposer";
 import { createProjects } from "./hooks/useProjects";
@@ -136,6 +138,7 @@ function WorkspaceHeader() {
   const ui = useUI();
   const session = useSession();
   const host = useContext(HostCtx);
+  const modal = useContext(ModalCtx);
   const transcript = useContext(TranscriptCtx);
   const plugins = useContext(PluginsCtx);
   const subagents = useContext(SubagentsCtx);
@@ -317,14 +320,26 @@ function WorkspaceHeader() {
             fallback={
               <>
                 <Show when={project()?.name}>
-                  <span
-                    data-rc-tip={project()!.path}
+                  <button
+                    type="button"
+                    ref={press}
+                    data-project-files-trigger
+                    data-rc-tip={`Browse project files · ${project()!.path}`}
                     data-rc-tip-placement="bottom"
-                    class="hidden min-[480px]:inline-flex max-w-28 sm:max-w-44 shrink-0 items-center gap-1.5 truncate text-[12.5px] text-fg-muted select-none"
+                    aria-label={`Browse ${project()!.name} files`}
+                    onClick={() =>
+                      modal?.openProjectFiles?.({
+                        projectId: project()!.id,
+                        sessionId: session.draftMode() ? undefined : session.activeSessionId() || undefined,
+                        rootName: project()!.name,
+                        rootPath: project()!.path,
+                      })
+                    }
+                    class="inline-flex h-7 w-7 min-[480px]:h-auto min-[480px]:w-auto min-[480px]:max-w-28 sm:max-w-44 shrink-0 items-center justify-center min-[480px]:justify-start gap-1.5 rounded-md min-[480px]:px-1.5 min-[480px]:py-0.5 text-[12.5px] text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer select-none"
                   >
-                    <Iconify icon="lucide:folder" size={12} class="shrink-0 text-fg-muted" />
-                    <span class="truncate">{project()!.name}</span>
-                  </span>
+                    <Iconify icon="lucide:folder" size={13} class="shrink-0" />
+                    <span class="hidden min-[480px]:inline truncate">{project()!.name}</span>
+                  </button>
                   <span class="hidden min-[480px]:inline text-xs text-fg-muted/50 select-none" aria-hidden="true">/</span>
                 </Show>
                 <Show when={isHistory()}>
@@ -1085,6 +1100,8 @@ export default function IndirectCodePage() {
       setCreatingSession(false);
       projects.setFolderLoading(false);
       projects.setCreatingProject(false);
+      projectFiles.onProjectFilesDisconnected();
+      review.failPreview(undefined, "Host disconnected. Reconnect to view this file.");
       plugins.onDisconnected();
       goal.onDisconnected();
       mirror.dataLayer.disconnect();
@@ -1325,6 +1342,7 @@ export default function IndirectCodePage() {
     send: (payload) => relay.send(payload),
     isOpen: () => relay.wsOpen(),
     getSessionId: () => activeSessionId(),
+    getProjectId: () => currentProject()?.id || projects.activeProject()?.id,
     isSessionRunning: () => transcript.sessionStatus() === "running",
     toast: notice.toast,
     showConfirm: modals.showConfirm,
@@ -1562,6 +1580,18 @@ export default function IndirectCodePage() {
         )
       : projects.activeProject(),
   );
+
+  const projectFiles = createProjectFiles({
+    send: (payload) => relay.send(payload),
+    isOpen: () => relay.wsOpen(),
+    isHostOnline,
+    getHostId: () => hosts.activeHostId(),
+    getProjectId: () => currentProject()?.id || projects.activeProject()?.id,
+    getSessionId: () => (draftMode() ? undefined : activeSessionId() || undefined),
+    getProjectName: () => currentProject()?.name || projects.activeProject()?.name,
+    getProjectPath: () => currentProject()?.path || projects.activeProject()?.path,
+    openFile: (req) => review.openLocalFile(req),
+  });
 
   const workspace = createWorkspace({
     send: (payload) => relay.send(payload),
@@ -2313,6 +2343,18 @@ export default function IndirectCodePage() {
         projects.noteFolders(msg);
         break;
       }
+      case "project_files": {
+        projectFiles.noteProjectFiles(msg);
+        break;
+      }
+      case "session_file_data": {
+        review.noteSessionFileData(msg);
+        break;
+      }
+      case "session_file_chunk": {
+        review.noteSessionFileChunk(msg);
+        break;
+      }
       case "turn_file_changes": {
         // Single event for both states: live=true while the turn runs
         // (balloon floats above the composer), live=false once finished
@@ -2693,6 +2735,26 @@ export default function IndirectCodePage() {
         if (composer.notePromptReply(msg.requestId, msg.message || "Could not send message")) break;
         if (msg.requestId === creationRequestId) { setCreatingSession(false); }
         if (projects.isFolderRequest(msg.requestId)) { projects.noteFolderRequestFailed(); projects.setFolderLoading(false); projects.setFolderError(msg.message || "Could not browse folders"); break; }
+        if (msg.replyTo === "browse_project_files" || projectFiles.isProjectFilesRequest(msg.requestId)) {
+          if (msg.message === "Remote host is offline") hosts.markActiveHostOffline();
+          projectFiles.failProjectFiles(
+            msg.requestId,
+            msg.message === "Remote host is offline"
+              ? "The host went offline. Reconnect to browse project files."
+              : msg.message || "Could not browse project files",
+          );
+          break;
+        }
+        if (msg.replyTo === "get_session_file" || review.isSessionFileRequest(msg.requestId)) {
+          if (msg.message === "Remote host is offline") hosts.markActiveHostOffline();
+          review.failPreview(
+            msg.requestId,
+            msg.message === "Remote host is offline"
+              ? "The host went offline. Reconnect to view this file."
+              : msg.message || "Could not open file",
+          );
+          break;
+        }
         if (projects.isProjectCreation(msg.requestId)) {
           projects.setCreatingProject(false);
           if (projects.showNewProjectModal()) { projects.setFolderError(msg.message || "Could not create project"); break; }
@@ -2928,8 +2990,19 @@ export default function IndirectCodePage() {
           goal.closeDetails();
           return;
         }
+        if (imageLightbox.isOpen()) {
+          e.preventDefault();
+          imageLightbox.closeLightbox();
+          return;
+        }
         if (review.previewFile()) {
-          review.setPreviewFile(null);
+          e.preventDefault();
+          review.closePreviewFile();
+          return;
+        }
+        if (projectFiles.showProjectFilesModal()) {
+          e.preventDefault();
+          projectFiles.closeProjectFiles();
           return;
         }
         if (swarm.lightboxIndex() !== null) {
@@ -3230,11 +3303,9 @@ export default function IndirectCodePage() {
       showEditMcpModal: plugins.mcpModal() !== null,
       showEditSkillModal: plugins.editingSkill() !== null,
       showPluginFolderModal: plugins.showPluginFolderModal(),
+      showProjectFilesModal: projectFiles.showProjectFilesModal(),
+      projectFilesNavDepth: projectFiles.projectFilesNavStack().length,
       hasPreviewFile: review.previewFile() !== null,
-      showPreviewSlicer:
-        review.previewFile() !== null &&
-        !review.previewFile()?.dataUrl &&
-        review.showTruncateInput(),
       imageLightboxOpen: imageLightbox.isOpen(),
       hasChoiceModal: modals.choiceState() !== null,
       hasConfirmModal: modals.confirmState() !== null,
@@ -3302,8 +3373,11 @@ export default function IndirectCodePage() {
       closeEditMcpModal: () => plugins.closeEditMcpModal(),
       closeEditSkillModal: () => plugins.closeEditSkillModal(),
       closePluginFolderModal: () => plugins.closePluginFolderBrowser(),
-      closePreviewModal: () => review.setPreviewFile(null),
-      closePreviewSlicer: () => review.setShowTruncateInput(false),
+      closeProjectFilesModal: () => projectFiles.closeProjectFiles(),
+      stepBackProjectFilesFolder: () => {
+        projectFiles.stepBackProjectFilesFolder();
+      },
+      closePreviewModal: () => review.closePreviewFile(),
       closeImageLightbox: () => imageLightbox.closeLightbox(),
       cancelChoiceModal: () => modals.choiceState()?.resolve(null),
       cancelConfirmModal: () => {
@@ -3428,6 +3502,7 @@ export default function IndirectCodePage() {
   const modalValue: ModalCtxValue = {
     ...modals,
     ...review,
+    ...projectFiles,
     ...settings,
     lightboxOpen: imageLightbox.isOpen,
     lightboxItems: imageLightbox.items,
@@ -3520,6 +3595,7 @@ export default function IndirectCodePage() {
       </Show>
 
       <NewProjectModal />
+      <ProjectFilesModal />
       <PreviewModal />
       <GlobalImageLightbox />
       <ChoiceModal />

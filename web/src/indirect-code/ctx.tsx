@@ -13,6 +13,7 @@ import type { Projects } from "./hooks/useProjects";
 import type { Workspace } from "./hooks/useWorkspace";
 import type { Modals } from "./hooks/useModals";
 import type { ReviewDomain } from "./hooks/useReview";
+import type { ProjectFilesDomain } from "./hooks/useProjectFiles";
 import type { Settings } from "./hooks/useSettings";
 import type { Notice } from "./hooks/useNotice";
 import type { TurnNotify } from "./hooks/useTurnNotify";
@@ -116,7 +117,7 @@ export interface ComposerCtxValue extends Composer {
   modelBtn: HTMLButtonElement | undefined;
 }
 
-export interface ModalCtxValue extends Modals, ReviewDomain, Settings {
+export interface ModalCtxValue extends Modals, ReviewDomain, ProjectFilesDomain, Settings {
   lightboxOpen: () => boolean;
   lightboxItems: () => LightboxItem[];
   lightboxIndex: () => number;
