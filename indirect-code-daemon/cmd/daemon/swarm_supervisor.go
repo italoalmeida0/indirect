@@ -932,6 +932,13 @@ func (s *swarmSupervisor) handleAddAction(ctx context.Context, callerSessionID s
 
 	callerAccess := effectiveSessionAccess(caller.Options.Access, caller.Jailed)
 	callerJailed := effectiveSessionJailed(callerAccess, caller.Jailed)
+	store := skillRegistry().allWithWorkspace(s.plugins, caller.CWD)
+	callerEff, _ := skills.ResolveWithOptions(store, caller.Skills, caller.Options.Mode, skills.ResolveOptions{
+		AllowInternalNever: isChildSession(caller),
+	})
+	callerReadOnly := caller.ForceReadOnly ||
+		(callerEff.ToolDecision("write") == skills.PolicyDeny && callerEff.ToolDecision("edit") == skills.PolicyDeny) ||
+		isReadOnlySubagent(caller)
 	sourceCWD := caller.CWD
 	if caller.SourceCWD != "" && wsMode != WorkspaceModeInherit {
 		sourceCWD = caller.SourceCWD
@@ -984,6 +991,7 @@ func (s *swarmSupervisor) handleAddAction(ctx context.Context, callerSessionID s
 			BaseRevision:    prov.BaseRevision,
 			AddedBy:         res.CallerName,
 			Depth:           1,
+			ForceReadOnly:   callerReadOnly,
 		}
 
 		if res.ForkSourceConvID != "" {

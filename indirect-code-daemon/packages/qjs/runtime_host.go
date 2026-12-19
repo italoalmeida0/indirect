@@ -2066,7 +2066,7 @@ func (en *rtEntry) isAllowedKillTarget(targetPID int) bool {
 		return true
 	}
 	en.mu.Lock()
-	hasJail := len(en.jailRoots) > 0
+	hasJail := len(en.jailRoots) > 0 || len(en.fsReadRoots) > 0 || len(en.fsWriteRoots) > 0
 	en.mu.Unlock()
 	if !hasJail {
 		return true

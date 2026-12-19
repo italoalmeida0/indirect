@@ -5,9 +5,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+)
+
+var (
+	awkSystemCallRe  = regexp.MustCompile(`\bsystem\s*\(`)
+	awkPipeGetlineRe = regexp.MustCompile(`(?:^|[^|])\|&?\s*getline\b`)
+	awkPrintPipeRe   = regexp.MustCompile(`\bprintf?\b[^;\n{}]*?(?:^|[^|])\|&?\s*[^\s|]`)
 )
 
 // EvaluateShellCommand parses and classifies a shell script using mvdan.cc/sh/v3/syntax
@@ -1987,6 +1994,85 @@ func evalGitCommand(
 		}
 	}
 
+	// Check sensitive daemon path references anywhere in git argv before any allow path.
+	if mention, ok := argvMentionsSensitiveDaemonPath("git", argv[1:], gitCwd, brainDir, extraReadOnlyRoots, extraScratchRoots); ok {
+		ev := askNonPersistable(
+			"fs_read",
+			mention,
+			`Command "git" references protected daemon path and requires explicit one-time confirmation`,
+			"high",
+			accessMode,
+			rawCmd,
+		)
+		ev.sensitiveDaemon = true
+		return ev, false
+	}
+
+	fsEvalMode := "auto"
+	if accessMode == "full" {
+		fsEvalMode = "full"
+	}
+
+	// Inspect subcommand flags that write arbitrary files (--output) or read/execute outside repo.
+	for i := 0; i < len(subArgs); i++ {
+		a := subArgs[i]
+		if a == "--" {
+			break
+		}
+		if a == "--output" || strings.HasPrefix(a, "--output=") {
+			outPath := ""
+			if a == "--output" {
+				if i+1 < len(subArgs) {
+					outPath = subArgs[i+1]
+					i++
+				}
+			} else {
+				outPath = strings.TrimPrefix(a, "--output=")
+			}
+			if outPath != "" && outPath != "-" && !isNullTarget(outPath) {
+				resolved := resolvePathForPolicy(gitCwd, expandHomePrefix(outPath))
+				ev := EvaluateFSCheckWithRoots("fs_write", "", resolved, outPath, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+				if ev.Verdict != VerdictAllow {
+					return ev, false
+				}
+			}
+			continue
+		}
+		if a == "--ext-diff" && accessMode != "full" {
+			return askNonPersistable("exec", rawCmd, fmt.Sprintf("git %s --ext-diff invokes external diff helpers and requires approval", sub), "high", accessMode, rawCmd), false
+		}
+		if a == "--no-index" && (sub == "diff" || sub == "grep") && accessMode != "full" {
+			return askNonPersistable("fs_read", rawCmd, fmt.Sprintf("git %s --no-index reads arbitrary paths outside the git repository and requires approval", sub), "medium", accessMode, rawCmd), false
+		}
+		if sub == "config" {
+			if a == "-f" || (strings.HasPrefix(a, "-f") && len(a) > 2) || a == "--file" || strings.HasPrefix(a, "--file=") {
+				cfgPath := ""
+				switch {
+				case a == "-f" || a == "--file":
+					if i+1 < len(subArgs) {
+						cfgPath = subArgs[i+1]
+						i++
+					}
+				case strings.HasPrefix(a, "-f"):
+					cfgPath = a[2:]
+				default:
+					cfgPath = strings.TrimPrefix(a, "--file=")
+				}
+				if cfgPath != "" && cfgPath != "-" && !isNullTarget(cfgPath) {
+					resolved := resolvePathForPolicy(gitCwd, expandHomePrefix(cfgPath))
+					ev := EvaluateFSCheckWithRoots("fs_read", "", resolved, cfgPath, fsEvalMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+					if ev.Verdict != VerdictAllow {
+						return ev, false
+					}
+				}
+				continue
+			}
+			if (a == "--global" || a == "--system") && accessMode != "full" {
+				return askNonPersistable("fs_read", rawCmd, fmt.Sprintf("git config %s accesses host configuration outside the workspace and requires approval", a), "medium", accessMode, rawCmd), false
+			}
+		}
+	}
+
 	if explicitExecAllowed {
 		return PolicyEvaluation{
 			Verdict: VerdictAllow,
@@ -2000,7 +2086,7 @@ func evalGitCommand(
 	isReadOnlyGit := false
 	switch sub {
 	case "status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree", "cat-file",
-		"blame", "shortlog", "describe", "name-rev", "for-each-ref", "grep", "reflog", " merge-base", "merge-base":
+		"blame", "shortlog", "describe", "name-rev", "for-each-ref", "grep", "reflog", "merge-base":
 		isReadOnlyGit = true
 	case "branch":
 		isReadOnlyGit = len(subArgs) == 0 || allFlagsIn(subArgs, "-a", "--all", "-r", "--remotes", "-l", "--list", "-v", "-vv", "--show-current", "--contains", "--merged", "--no-merged")
@@ -2099,6 +2185,7 @@ func isDangerousGitConfigKV(kv string) bool {
 		"sshcommand", "fsmonitor", "hookspath", "pager", "credential",
 		"proxy", "alias.", "diff.external", "core.editor", "sequence.editor",
 		"askpass", "textconv", "filter.", "uploadpack", "receivepack",
+		"include.", "includeif.", ".command", ".driver", "gpg.", ".cmd", "cookiefile",
 	} {
 		if strings.Contains(cfgKV, needle) {
 			return true
@@ -2136,6 +2223,8 @@ func evalCurlWgetCommand(
 	var outFiles []string
 	var inFiles []string
 	curlRemoteName := false
+	hasIndirectConfig := false
+	wgetSpider := false
 
 	addDataFile := func(val string, urlencode bool) {
 		if fp := extractCurlDataFile(val, urlencode); fp != "" {
@@ -2216,10 +2305,37 @@ func evalCurlWgetCommand(
 			continue
 		case a == "--config" && i+1 < len(argv):
 			inFiles = append(inFiles, argv[i+1])
+			hasIndirectConfig = true
 			i++
 			continue
 		case strings.HasPrefix(a, "--config="):
 			inFiles = append(inFiles, strings.TrimPrefix(a, "--config="))
+			hasIndirectConfig = true
+			continue
+		case bin == "wget" && a == "--input-file" && i+1 < len(argv):
+			inFiles = append(inFiles, argv[i+1])
+			hasIndirectConfig = true
+			i++
+			continue
+		case bin == "wget" && strings.HasPrefix(a, "--input-file="):
+			inFiles = append(inFiles, strings.TrimPrefix(a, "--input-file="))
+			hasIndirectConfig = true
+			continue
+		case bin == "wget" && a == "--spider":
+			wgetSpider = true
+			continue
+		case bin == "curl" && (a == "--cookie-jar" || a == "--dump-header" || a == "--output-dir") && i+1 < len(argv):
+			outFiles = append(outFiles, argv[i+1])
+			i++
+			continue
+		case bin == "curl" && strings.HasPrefix(a, "--cookie-jar="):
+			outFiles = append(outFiles, strings.TrimPrefix(a, "--cookie-jar="))
+			continue
+		case bin == "curl" && strings.HasPrefix(a, "--dump-header="):
+			outFiles = append(outFiles, strings.TrimPrefix(a, "--dump-header="))
+			continue
+		case bin == "curl" && strings.HasPrefix(a, "--output-dir="):
+			outFiles = append(outFiles, strings.TrimPrefix(a, "--output-dir="))
 			continue
 		case (a == "--proxy" || a == "--preproxy" || a == "--socks4" || a == "--socks4a" || a == "--socks5" || a == "--socks5-hostname") && i+1 < len(argv):
 			urls = append(urls, argv[i+1])
@@ -2324,6 +2440,22 @@ func evalCurlWgetCommand(
 						if v, ok := takeVal(); ok {
 							inFiles = append(inFiles, v)
 						}
+						hasIndirectConfig = true
+						consumed = true
+					}
+				case 'i':
+					if bin == "wget" {
+						if v, ok := takeVal(); ok {
+							inFiles = append(inFiles, v)
+						}
+						hasIndirectConfig = true
+						consumed = true
+					}
+				case 'c', 'D':
+					if bin == "curl" {
+						if v, ok := takeVal(); ok {
+							outFiles = append(outFiles, v)
+						}
 						consumed = true
 					}
 				case 'x':
@@ -2331,7 +2463,7 @@ func evalCurlWgetCommand(
 						urls = append(urls, v)
 					}
 					consumed = true
-				case 'X', 'H', 'u', 'A', 'e', 'm', 'b', 'c', 'w':
+				case 'X', 'H', 'u', 'A', 'e', 'm', 'b', 'w':
 					if bin == "curl" {
 						_, _ = takeVal()
 						consumed = true
@@ -2361,7 +2493,7 @@ func evalCurlWgetCommand(
 		}
 	}
 
-	if curlRemoteName && projectReadOnly {
+	if projectReadOnly && (curlRemoteName || hasIndirectConfig || (bin == "wget" && !wgetSpider && len(outFiles) == 0)) {
 		return PolicyEvaluation{
 			Verdict: VerdictDeny,
 			Meta: ToolApprovalMeta{
@@ -2395,6 +2527,9 @@ func evalCurlWgetCommand(
 		if ev.Verdict != VerdictAllow {
 			return ev, false
 		}
+	}
+	if hasIndirectConfig && accessMode != "full" {
+		return askNonPersistable("net", rawCmd, fmt.Sprintf("%s config/input file may hide URLs or output targets and requires approval", bin), "high", accessMode, rawCmd), false
 	}
 
 	if len(urls) == 0 {
@@ -2872,6 +3007,33 @@ func checkReadOnlyArgvViolation(bin string, argv []string, dyn []bool, cwd, work
 				return "Read-only mode: git apply modifies workspace files"
 			}
 		}
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			if a == "--" {
+				break
+			}
+			if a == "--output" || strings.HasPrefix(a, "--output=") {
+				outPath := ""
+				if a == "--output" {
+					if i+1 < len(rest) {
+						outPath = rest[i+1]
+						i++
+					}
+				} else {
+					outPath = strings.TrimPrefix(a, "--output=")
+				}
+				if outPath == "-" || isNullTarget(outPath) {
+					continue
+				}
+				if outPath == "" {
+					return fmt.Sprintf("Read-only mode: git %s --output modifies files", sub)
+				}
+				resolved := resolvePathForPolicy(cwd, expandHomePrefix(outPath))
+				if !isAllowedReadOnlyWriteTarget(outPath, resolved, brainDir, extraScratchRoots) {
+					return fmt.Sprintf("Read-only mode: git %s --output=%q cannot write outside allowed scratch", sub, outPath)
+				}
+			}
+		}
 	case "go":
 		sub, _ := extractCLISubcommand("go", argv[1:])
 		switch sub {
@@ -3089,8 +3251,11 @@ func isSafeAutoCommand(bin string, args []string) (bool, string, string) {
 
 	case "awk", "gawk", "mawk":
 		for _, a := range args {
-			if strings.Contains(a, "system(") {
+			if awkSystemCallRe.MatchString(a) {
 				return false, "awk program invoking system() requires approval", "high"
+			}
+			if awkPipeGetlineRe.MatchString(a) || awkPrintPipeRe.MatchString(a) {
+				return false, "awk program piping to/from shell commands requires approval", "high"
 			}
 		}
 		return true, "", ""

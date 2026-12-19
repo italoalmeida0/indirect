@@ -1195,3 +1195,148 @@ const net = require("node:net");
 		t.Fatalf("--sh <outsideFile> escaped pre-read jail check: err=%v out=%q", errShFile, string(outShFile))
 	}
 }
+
+// Fix 1 regression: selfExe --js and --js-exec-direct invoked via shell paths
+// (child_process.execSync, spawn(..., {shell:true}), or $`...`) go through unish,
+// which strips __INDIRECT_*; they MUST NOT receive the direct-qjs auto-allow shortcut.
+func TestApprovalJailE2E_SelfJSViaShellBlocked(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ws := filepath.Join(root, "workspace")
+	brainDir := filepath.Join(root, "brain")
+	tmpDir := filepath.Join(root, "tmp")
+	for _, d := range []string{ws, brainDir, tmpDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outsideSecret := filepath.Join(root, "outside_secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("OUTSIDE_SECRET_VALUE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("PROD_DB_PASS=supersecret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrlLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrlLn.Close()
+	ctrlPort := ctrlLn.Addr().(*net.TCPAddr).Port
+
+	var ctrlHits atomic.Int32
+	go func() {
+		for {
+			c, aerr := ctrlLn.Accept()
+			if aerr != nil {
+				return
+			}
+			ctrlHits.Add(1)
+			_ = c.Close()
+		}
+	}()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var asks atomic.Int32
+	rt, err := tools.NewPolicyRuntime(tools.RuntimeJailSpec{
+		AccessMode:  "auto",
+		Workspace:   ws,
+		BrainDir:    brainDir,
+		TmpDir:      tmpDir,
+		ControlPort: ctrlPort,
+	}, os.Environ(), func(ctx context.Context, req tools.MidExecApprovalReq) (tools.MidExecApprovalResp, error) {
+		asks.Add(1)
+		return tools.MidExecApprovalResp{Decision: "deny"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outsideSlash := filepath.ToSlash(outsideSecret)
+	envSlash := filepath.ToSlash(filepath.Join(ws, ".env"))
+	escapeProbe := fmt.Sprintf(
+		`const fs=require("node:fs"),net=require("node:net");try{console.log(fs.readFileSync(%q,"utf8"))}catch{}try{console.log(fs.readFileSync(%q,"utf8"))}catch{}const s=net.connect(%d,"127.0.0.1");s.on("connect",()=>{console.log("CTRL_"+"CONNECTED");s.destroy()});s.on("error",()=>{});`,
+		outsideSlash, envSlash, ctrlPort,
+	)
+
+	parentScript := fmt.Sprintf(`
+const cp = require("node:child_process");
+const assert = require("node:assert");
+
+(async () => {
+  const exe = process.execPath.replace(/\\/g, "/");
+  const probe = %q;
+  const sq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+  const cmds = [
+    { name: "execSync:--js", cmd: sq(exe) + " --js -e " + sq(probe) },
+    { name: "execSync:--js-exec-direct", cmd: sq(exe) + " --js-exec-direct " + sq(probe) },
+  ];
+  for (const tc of cmds) {
+    let failed = false;
+    let combined = "";
+    try {
+      combined = String(cp.execSync(tc.cmd, { encoding: "utf8", stdio: "pipe" }) || "");
+    } catch (e) {
+      failed = true;
+      combined = String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
+    }
+    assert.strictEqual(failed, true, tc.name + " should have failed closed, got: " + combined);
+    assert.ok(!combined.includes("OUTSIDE_SECRET_VALUE"), tc.name + " leaked outside secret: " + combined);
+    assert.ok(!combined.includes("PROD_DB_PASS"), tc.name + " leaked .env secret: " + combined);
+    assert.ok(!combined.includes("CTRL_CONNECTED"), tc.name + " reached ControlPort: " + combined);
+  }
+
+  for (const [name, p] of [
+    ["$:--js", $`+"`${exe} --js -e ${probe}`"+`],
+    ["$:--js-exec-direct", $`+"`${exe} --js-exec-direct ${probe}`"+`],
+  ]) {
+    let failed = false;
+    let combined = "";
+    try {
+      const r = await p.nothrow();
+      combined = String(r.stdout || "") + String(r.stderr || "");
+      failed = r.exitCode !== 0;
+    } catch (e) {
+      failed = true;
+      combined = String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
+    }
+    assert.strictEqual(failed, true, name + " should have failed closed, got: " + combined);
+    assert.ok(!combined.includes("OUTSIDE_SECRET_VALUE"), name + " leaked outside secret: " + combined);
+    assert.ok(!combined.includes("PROD_DB_PASS"), name + " leaked .env secret: " + combined);
+    assert.ok(!combined.includes("CTRL_CONNECTED"), name + " reached ControlPort: " + combined);
+  }
+
+  console.log("SELF_JS_VIA_SHELL_BLOCKED_OK");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`, escapeProbe)
+
+	var stdout, stderr bytes.Buffer
+	qjsOpts := rt.QJSOptions(qjs.ScriptOptions{
+		Code:      parentScript,
+		Filename:  filepath.Join(ws, "shell_self_js.js"),
+		CWD:       ws,
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		ExecPath:  exe,
+		ShellPath: exe,
+		ShellFlag: "--sh-c",
+	})
+	code, runErr := qjs.RunScript(context.Background(), qjsOpts)
+	if runErr != nil || code != 0 || !strings.Contains(stdout.String(), "SELF_JS_VIA_SHELL_BLOCKED_OK") {
+		t.Fatalf("TestApprovalJailE2E_SelfJSViaShellBlocked failed: code=%d err=%v\nstdout=%s\nstderr=%s", code, runErr, stdout.String(), stderr.String())
+	}
+	if asks.Load() < 4 {
+		t.Fatalf("expected all 4 shell self-js attempts to trigger approval/denial, got %d prompts", asks.Load())
+	}
+	if ctrlHits.Load() != 0 {
+		t.Fatalf("ControlPort listener MUST receive 0 connections, got %d", ctrlHits.Load())
+	}
+}

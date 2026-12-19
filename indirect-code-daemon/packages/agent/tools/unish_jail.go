@@ -1160,131 +1160,7 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 
 	switch req.Op {
 	case unish.OpExec:
-		binPath := nonEmptyStr(req.Binary, req.Path)
-		argv := append([]string(nil), req.Argv...)
-		if len(argv) == 0 && binPath != "" {
-			argv = []string{binPath}
-		}
-		if rt.spec.ControlPort > 0 && argvTargetsControlPort(argv, rt.spec.ControlPort) {
-			return &unish.AccessDenialError{
-				Op:     unish.OpExec,
-				Target: nonEmptyStr(strings.Join(argv, " "), binPath),
-				Reason: "runner control port is restricted",
-			}
-		}
-		// Prevent writable-root binary spoofing (`PATH="$PWD:$PATH" git` or `./git`):
-		// if the resolved binary lives inside a writable root (workspace, tmpDir, brainDir),
-		// evaluate it as a local path binary rather than crediting a bare system basename!
-		if len(argv) > 0 && !strings.ContainsAny(argv[0], `/\`) && binPath != "" && rt.isInsideWritableRoot(binPath) {
-			argv[0] = binPath
-		}
-		workDir := nonEmptyStr(req.WorkDir, rt.spec.Workspace)
-		evalMode := rt.spec.AccessMode
-		if evalMode == "" {
-			evalMode = "auto"
-		}
-		if selfExe, eerr := os.Executable(); eerr == nil && selfExe != "" && binPath != "" && len(argv) >= 2 && (argv[1] == "--js" || argv[1] == "--js-exec-direct") {
-			if sameBinaryPath(binPath, selfExe) || (len(argv) > 0 && sameBinaryPath(argv[0], selfExe)) {
-				rawCmdStr := normalizeExecString(strings.Join(argv, " "))
-				baseCmdStr := normalizeExecString(strings.Join(append([]string{baseProgName(binPath)}, argv[1:]...), " "))
-				if eff, r := MatchRules(rules, "exec", rawCmdStr, rt.spec.Workspace); eff == "deny" {
-					return &unish.AccessDenialError{
-						Op:     unish.OpExec,
-						Target: rawCmdStr,
-						Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
-					}
-				}
-				if baseCmdStr != "" && baseCmdStr != rawCmdStr {
-					if eff, r := MatchRules(rules, "exec", baseCmdStr, rt.spec.Workspace); eff == "deny" {
-						return &unish.AccessDenialError{
-							Op:     unish.OpExec,
-							Target: rawCmdStr,
-							Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
-						}
-					}
-				}
-				if eff, r := MatchRules(rules, "tool", "run_code", rt.spec.Workspace); eff == "deny" {
-					return &unish.AccessDenialError{
-						Op:     unish.OpExec,
-						Target: rawCmdStr,
-						Reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern),
-					}
-				}
-				if evalMode == "full" || evalMode == "auto" {
-					return nil
-				}
-				if eff, _ := MatchRules(rules, "exec", rawCmdStr, rt.spec.Workspace); eff == "allow" {
-					return nil
-				}
-				if baseCmdStr != "" {
-					if eff, _ := MatchRules(rules, "exec", baseCmdStr, rt.spec.Workspace); eff == "allow" {
-						return nil
-					}
-				}
-				if eff, _ := MatchRules(rules, "tool", "run_code", rt.spec.Workspace); eff == "allow" {
-					return nil
-				}
-			}
-		}
-		ev, explicitAllow := EvaluateExecArgvWithRoots(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots, rt.spec.ExtraScratchRoots)
-		if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
-			toolAllowed := false
-			if req.Command != "run_code" && req.Command != "exec_script" {
-				if eff, _ := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "allow" {
-					toolAllowed = true
-				}
-			}
-			if !toolAllowed {
-				rawCmdStr := normalizeExecString(strings.Join(argv, " "))
-				prop, canPersist := ProposeExecRule(argv)
-				ev = PolicyEvaluation{
-					Verdict: VerdictAsk,
-					Meta: ToolApprovalMeta{
-						Capability:      "exec",
-						Target:          rawCmdStr,
-						Reason:          "Ask for approval mode requires confirmation before running this command",
-						Risk:            "low",
-						AccessMode:      "ask",
-						ProposedRule:    prop,
-						CanAllowSession: canPersist,
-						CanAllowAlways:  canPersist,
-						CallGrants:      []PermissionRule{{Effect: "allow", Kind: "exec", Pattern: rawCmdStr}},
-					},
-				}
-			}
-		}
-		switch ev.Verdict {
-		case VerdictAllow:
-			return nil
-		case VerdictDeny:
-			return &unish.AccessDenialError{
-				Op:     unish.OpExec,
-				Target: nonEmptyStr(ev.Meta.Target, binPath),
-				Reason: nonEmptyStr(ev.Meta.Reason, "command blocked by permission policy"),
-			}
-		default:
-			allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
-				Capability:      nonEmptyStr(ev.Meta.Capability, "exec"),
-				Target:          nonEmptyStr(ev.Meta.Target, strings.Join(argv, " ")),
-				Reason:          nonEmptyStr(ev.Meta.Reason, "Executing external command requires approval"),
-				Risk:            nonEmptyStr(ev.Meta.Risk, "medium"),
-				AccessMode:      rt.promptAccessMode(),
-				ProposedRule:    ev.Meta.ProposedRule,
-				CanAllowSession: ev.Meta.CanAllowSession,
-				CanAllowAlways:  ev.Meta.CanAllowAlways,
-			})
-			if err != nil {
-				return err
-			}
-			if !allowed {
-				return &unish.AccessDenialError{
-					Op:     unish.OpExec,
-					Target: nonEmptyStr(ev.Meta.Target, binPath),
-					Reason: "permission denied by user",
-				}
-			}
-			return nil
-		}
+		return rt.checkExecAccess(ctx, req, false)
 
 	case unish.OpRead, unish.OpList, unish.OpStat, unish.OpChdir:
 		rawTarget := nonEmptyStr(req.Path, req.RawPath)
@@ -1864,6 +1740,141 @@ func (rt *PolicyRuntime) sanitizePathEnvValue(rawPath, workDir string) string {
 	return strings.Join(kept, string(filepath.ListSeparator))
 }
 
+func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRequest, allowSelfJS bool) error {
+	rules := rt.effectiveRules()
+	binPath := nonEmptyStr(req.Binary, req.Path)
+	argv := append([]string(nil), req.Argv...)
+	if len(argv) == 0 && binPath != "" {
+		argv = []string{binPath}
+	}
+	if rt.spec.ControlPort > 0 && argvTargetsControlPort(argv, rt.spec.ControlPort) {
+		return &unish.AccessDenialError{
+			Op:     unish.OpExec,
+			Target: nonEmptyStr(strings.Join(argv, " "), binPath),
+			Reason: "runner control port is restricted",
+		}
+	}
+	// Prevent writable-root binary spoofing (`PATH="$PWD:$PATH" git` or `./git`):
+	// if the resolved binary lives inside a writable root (workspace, tmpDir, brainDir),
+	// evaluate it as a local path binary rather than crediting a bare system basename!
+	if len(argv) > 0 && !strings.ContainsAny(argv[0], `/\`) && binPath != "" && rt.isInsideWritableRoot(binPath) {
+		argv[0] = binPath
+	}
+	workDir := nonEmptyStr(req.WorkDir, rt.spec.Workspace)
+	evalMode := rt.spec.AccessMode
+	if evalMode == "" {
+		evalMode = "auto"
+	}
+	// Only direct qjs child-process spawns (which always pass through buildExecCmd +
+	// ExtraChildEnv and propagate __INDIRECT_RUNTIME_JAIL_SPEC) may auto-allow selfExe
+	// --js / --js-exec-direct. Shell invocations via unish strip __INDIRECT_* and must
+	// NEVER take this shortcut.
+	if allowSelfJS {
+		if selfExe, eerr := os.Executable(); eerr == nil && selfExe != "" && binPath != "" && len(argv) >= 2 && (argv[1] == "--js" || argv[1] == "--js-exec-direct") {
+			if sameBinaryPath(binPath, selfExe) || (len(argv) > 0 && sameBinaryPath(argv[0], selfExe)) {
+				rawCmdStr := normalizeExecString(strings.Join(argv, " "))
+				baseCmdStr := normalizeExecString(strings.Join(append([]string{baseProgName(binPath)}, argv[1:]...), " "))
+				if eff, r := MatchRules(rules, "exec", rawCmdStr, rt.spec.Workspace); eff == "deny" {
+					return &unish.AccessDenialError{
+						Op:     unish.OpExec,
+						Target: rawCmdStr,
+						Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
+					}
+				}
+				if baseCmdStr != "" && baseCmdStr != rawCmdStr {
+					if eff, r := MatchRules(rules, "exec", baseCmdStr, rt.spec.Workspace); eff == "deny" {
+						return &unish.AccessDenialError{
+							Op:     unish.OpExec,
+							Target: rawCmdStr,
+							Reason: fmt.Sprintf("Command %q blocked by permission rule %q", rawCmdStr, r.Pattern),
+						}
+					}
+				}
+				if eff, r := MatchRules(rules, "tool", "run_code", rt.spec.Workspace); eff == "deny" {
+					return &unish.AccessDenialError{
+						Op:     unish.OpExec,
+						Target: rawCmdStr,
+						Reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern),
+					}
+				}
+				if evalMode == "full" || evalMode == "auto" {
+					return nil
+				}
+				if eff, _ := MatchRules(rules, "exec", rawCmdStr, rt.spec.Workspace); eff == "allow" {
+					return nil
+				}
+				if baseCmdStr != "" {
+					if eff, _ := MatchRules(rules, "exec", baseCmdStr, rt.spec.Workspace); eff == "allow" {
+						return nil
+					}
+				}
+				if eff, _ := MatchRules(rules, "tool", "run_code", rt.spec.Workspace); eff == "allow" {
+					return nil
+				}
+			}
+		}
+	}
+	ev, explicitAllow := EvaluateExecArgvWithRoots(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots, rt.spec.ExtraScratchRoots)
+	if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
+		toolAllowed := false
+		if req.Command != "run_code" && req.Command != "exec_script" {
+			if eff, _ := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "allow" {
+				toolAllowed = true
+			}
+		}
+		if !toolAllowed {
+			rawCmdStr := normalizeExecString(strings.Join(argv, " "))
+			prop, canPersist := ProposeExecRule(argv)
+			ev = PolicyEvaluation{
+				Verdict: VerdictAsk,
+				Meta: ToolApprovalMeta{
+					Capability:      "exec",
+					Target:          rawCmdStr,
+					Reason:          "Ask for approval mode requires confirmation before running this command",
+					Risk:            "low",
+					AccessMode:      "ask",
+					ProposedRule:    prop,
+					CanAllowSession: canPersist,
+					CanAllowAlways:  canPersist,
+					CallGrants:      []PermissionRule{{Effect: "allow", Kind: "exec", Pattern: rawCmdStr}},
+				},
+			}
+		}
+	}
+	switch ev.Verdict {
+	case VerdictAllow:
+		return nil
+	case VerdictDeny:
+		return &unish.AccessDenialError{
+			Op:     unish.OpExec,
+			Target: nonEmptyStr(ev.Meta.Target, binPath),
+			Reason: nonEmptyStr(ev.Meta.Reason, "command blocked by permission policy"),
+		}
+	default:
+		allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
+			Capability:      nonEmptyStr(ev.Meta.Capability, "exec"),
+			Target:          nonEmptyStr(ev.Meta.Target, strings.Join(argv, " ")),
+			Reason:          nonEmptyStr(ev.Meta.Reason, "Executing external command requires approval"),
+			Risk:            nonEmptyStr(ev.Meta.Risk, "medium"),
+			AccessMode:      rt.promptAccessMode(),
+			ProposedRule:    ev.Meta.ProposedRule,
+			CanAllowSession: ev.Meta.CanAllowSession,
+			CanAllowAlways:  ev.Meta.CanAllowAlways,
+		})
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return &unish.AccessDenialError{
+				Op:     unish.OpExec,
+				Target: nonEmptyStr(ev.Meta.Target, binPath),
+				Reason: "permission denied by user",
+			}
+		}
+		return nil
+	}
+}
+
 func isDangerousLoaderEnv(upper string) bool {
 	return isDangerousExecEnvVar(upper)
 }
@@ -1879,11 +1890,24 @@ func isDangerousExecEnvVar(name string) bool {
 	if strings.HasPrefix(upper, "GIT_CONFIG_KEY_") || strings.HasPrefix(upper, "GIT_CONFIG_VALUE_") {
 		return true
 	}
+	if strings.HasPrefix(upper, "CARGO_TARGET_") && strings.HasSuffix(upper, "_RUNNER") {
+		return true
+	}
 	switch upper {
 	case "BASH_ENV", "ENV", "CDPATH", "NODE_OPTIONS", "PROMPT_COMMAND",
 		"GIT_EXTERNAL_DIFF", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH",
 		"GIT_ASKPASS", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GIT_EDITOR",
-		"GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT":
+		"GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+		"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG", "GIT_DIR",
+		"GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE",
+		"GOFLAGS", "GOENV", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+		"PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTEST_ADDOPTS",
+		"PERL5OPT", "PERL5LIB", "PERLLIB", "RUBYOPT", "RUBYLIB",
+		"NODE_REPL_EXTERNAL_MODULE",
+		"SHELLOPTS", "BASHOPTS", "OPENSSL_CONF", "OPENSSL_ENGINES", "OPENSSL_MODULES",
+		"GCONV_PATH", "LOCPATH", "HOSTALIASES", "LESSOPEN", "LESSCLOSE",
+		"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SUDO_ASKPASS":
 		return true
 	}
 	return false
@@ -2101,7 +2125,7 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 				Port:    port,
 			})
 		case "exec":
-			return rt.hook.CheckAccess(ctx, unish.AccessRequest{
+			return rt.checkExecAccess(ctx, unish.AccessRequest{
 				Op:      unish.OpExec,
 				Command: "run_code",
 				Path:    target,
@@ -2109,7 +2133,7 @@ func (rt *PolicyRuntime) QJSOptions(base qjs.ScriptOptions) qjs.ScriptOptions {
 				Binary:  target,
 				Argv:    argv,
 				WorkDir: out.CWD,
-			})
+			}, true)
 		default:
 			return &unish.AccessDenialError{
 				Op:     unish.AccessOp(kind),

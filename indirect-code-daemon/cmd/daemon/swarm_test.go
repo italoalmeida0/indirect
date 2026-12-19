@@ -4844,3 +4844,40 @@ func TestSwarmScreenshotsRepostDeduplicatesRefreshesAndKeepsConfinement(t *testi
 		}
 	}
 }
+
+// Fix 5a regression: swarm add must propagate ForceReadOnly when the caller has
+// ForceReadOnly=true or an effective policy denying both write and edit.
+func TestSwarmAddPropagatesForceReadOnly(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	workDir := t.TempDir()
+	h := newSwarmTestHarnessAt(t, dataDir, workDir, func(snap workerSnapshot, env workerEnv, ctx context.Context) {
+		finishWorkerMsg(env, snap, "", "")
+	})
+	coord := h.createCoordinator("sess_coord_ro_propagate")
+	coord.ForceReadOnly = true
+	if err := newDiskStore(dataDir).writeMetaV2(coord.ID, recordMeta(coord)); err != nil {
+		t.Fatalf("save read-only coordinator meta: %v", err)
+	}
+
+	addOut, err := h.swarms.SwarmAction(context.Background(), coord.ID, 1, tools.SwarmToolRequest{
+		Action: "add",
+		Name:   "ro-worker",
+		Brief:  "Inspect code without modifying files",
+	})
+	if err != nil {
+		t.Fatalf("swarm add failed: %v", err)
+	}
+
+	workerConvID, _ := addOut.Details["conversation_id"].(string)
+	if workerConvID == "" {
+		t.Fatalf("ro-worker conversation_id missing in details: %+v", addOut.Details)
+	}
+	workerRec := h.server.readRecord(workerConvID)
+	if workerRec == nil {
+		t.Fatalf("worker session record %q missing on disk", workerConvID)
+	}
+	if !workerRec.ForceReadOnly {
+		t.Fatalf("expected workerRec.ForceReadOnly=true when caller has ForceReadOnly=true, got false")
+	}
+}

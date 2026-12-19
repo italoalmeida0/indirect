@@ -318,3 +318,30 @@ func TestSecurity_CheckDirectExecEnforcesDenyOnSelfJS(t *testing.T) {
 		t.Fatalf("self --js/--js-exec-direct bypassed CheckAccess('exec'): got %q, want %q", strings.TrimSpace(outBuf.String()), want)
 	}
 }
+
+// Fix 5b regression: isAllowedKillTarget must treat FSReadRoots-only and
+// FSWriteRoots-only sandboxes as jailed for process.kill, while preserving
+// full-access behavior when only ReadOnlyRoots is populated.
+func TestSecurity_IsAllowedKillTargetHonorsFSReadWriteRoots(t *testing.T) {
+	t.Parallel()
+	nonChildPID := os.Getpid() + 999999
+
+	enReadScoped := &rtEntry{fsReadRoots: []string{t.TempDir()}}
+	if enReadScoped.isAllowedKillTarget(nonChildPID) {
+		t.Fatalf("FSReadRoots-only sandbox MUST restrict arbitrary host PID kills")
+	}
+	if !enReadScoped.isAllowedKillTarget(os.Getpid()) {
+		t.Fatalf("self-PID kill check must remain permitted")
+	}
+
+	enWriteScoped := &rtEntry{fsWriteRoots: []string{t.TempDir()}}
+	if enWriteScoped.isAllowedKillTarget(nonChildPID) {
+		t.Fatalf("FSWriteRoots-only sandbox MUST restrict arbitrary host PID kills")
+	}
+
+	// Access: "full" populates ReadOnlyRoots (e.g. mcp/, pdf_cache/) without JailRoots/FSReadRoots/FSWriteRoots.
+	enFullWithRO := &rtEntry{readOnlyRoots: []string{t.TempDir()}}
+	if !enFullWithRO.isAllowedKillTarget(nonChildPID) {
+		t.Fatalf("ReadOnlyRoots-only (Access: full) MUST NOT restrict process.kill")
+	}
+}

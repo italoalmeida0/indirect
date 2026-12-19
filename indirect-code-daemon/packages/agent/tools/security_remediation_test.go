@@ -978,3 +978,232 @@ func TestSecurity_NormalizeImagePixelBombCeiling(t *testing.T) {
 
 // Verify core.ToolResult compile import usage.
 var _ core.ToolResult
+
+// Fix 2 regressions: evalGitCommand, isDangerousGitConfigKV, and checkReadOnlyArgvViolation.
+func TestSecurity_GitFlagsAndConfigHardening(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ws := filepath.Join(root, "workspace")
+	brainDir := filepath.Join(root, "brain")
+	outside := filepath.Join(root, "outside.txt")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(brainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wsSlash := filepath.ToSlash(ws)
+	outSlash := filepath.ToSlash(outside)
+	brainSlash := filepath.ToSlash(brainDir)
+
+	// 1. Dangerous git -c config keys must prompt in auto.
+	dangerousGitC := []string{
+		"git -c include.path=" + outSlash + " status",
+		"git -c includeIf.gitdir:/tmp/.path=" + outSlash + " status",
+		"git -c diff.foo.command=/bin/sh diff",
+		"git -c merge.foo.driver=/bin/sh status",
+		"git -c gpg.program=/bin/sh log -n 1",
+		"git -c gpg.ssh.program=/bin/sh log -n 1",
+		"git -c difftool.x.cmd=/bin/sh diff",
+		"git -c http.cookiefile=" + outSlash + " status",
+	}
+	for _, cmd := range dangerousGitC {
+		ev := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if ev.Verdict != VerdictAsk {
+			t.Fatalf("expected VerdictAsk for %q in auto, got %s (%s)", cmd, ev.Verdict, ev.Meta.Reason)
+		}
+	}
+
+	// 2. --no-index, --ext-diff, config --file / --global / --system must prompt in auto.
+	escapeReadCmds := []string{
+		"git diff --no-index /dev/null " + outSlash,
+		"git grep --no-index secret " + outSlash,
+		"git diff --ext-diff",
+		"git config --file " + outSlash + " --list",
+		"git config -f " + outSlash + " --list",
+		"git config --global --list",
+		"git config --system --list",
+	}
+	for _, cmd := range escapeReadCmds {
+		ev := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if ev.Verdict != VerdictAsk {
+			t.Fatalf("expected VerdictAsk for %q in auto, got %s (%s)", cmd, ev.Verdict, ev.Meta.Reason)
+		}
+	}
+
+	// 3. ProtectedDaemonRoots referenced via git read-only subcommands must set sensitiveDaemon=true.
+	fakeDaemon := filepath.Join(root, ".indirect-code")
+	if err := os.MkdirAll(fakeDaemon, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	daemonSecret := filepath.ToSlash(filepath.Join(fakeDaemon, "config.json"))
+	RegisterProtectedDaemonRoot(fakeDaemon)
+
+	for _, cmd := range []string{
+		"git diff --no-index /dev/null " + daemonSecret,
+		"git config --file " + daemonSecret + " --list",
+	} {
+		ev := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if ev.Verdict != VerdictAsk || !ev.sensitiveDaemon {
+			t.Fatalf("expected sensitiveDaemon VerdictAsk for %q, got verdict=%s sensitive=%v (%s)", cmd, ev.Verdict, ev.sensitiveDaemon, ev.Meta.Reason)
+		}
+	}
+
+	// 4. --output in read-only git subcommands must deny workspace/outside writes in ProjectReadOnly
+	// and ask for outside writes in auto (while allowing brainDir in ProjectReadOnly).
+	evROWorkspace := EvaluateShellCommand("git diff --output="+wsSlash+"/out.patch", ws, ws, brainDir, "auto", true, nil)
+	if evROWorkspace.Verdict != VerdictDeny {
+		t.Fatalf("expected VerdictDeny for git diff --output in ProjectReadOnly, got %s (%s)", evROWorkspace.Verdict, evROWorkspace.Meta.Reason)
+	}
+	evROOutside := EvaluateShellCommand("git log --output="+outSlash, ws, ws, brainDir, "auto", true, nil)
+	if evROOutside.Verdict != VerdictDeny {
+		t.Fatalf("expected VerdictDeny for git log --output=<outside> in ProjectReadOnly, got %s (%s)", evROOutside.Verdict, evROOutside.Meta.Reason)
+	}
+	evAutoOutside := EvaluateShellCommand("git log --output="+outSlash, ws, ws, brainDir, "auto", false, nil)
+	if evAutoOutside.Verdict != VerdictAsk {
+		t.Fatalf("expected VerdictAsk for git log --output=<outside> in auto, got %s (%s)", evAutoOutside.Verdict, evAutoOutside.Meta.Reason)
+	}
+	evROBrain := EvaluateShellCommand("git diff --output="+brainSlash+"/diff.patch", ws, ws, brainDir, "auto", true, nil)
+	if evROBrain.Verdict != VerdictAllow {
+		t.Fatalf("expected VerdictAllow for git diff --output=<brainDir> in ProjectReadOnly, got %s (%s)", evROBrain.Verdict, evROBrain.Meta.Reason)
+	}
+
+	// 5. Normal read-only git commands remain auto-allowed with zero prompts.
+	for _, cmd := range []string{
+		"git status",
+		"git diff",
+		"git diff HEAD~1",
+		"git log -n 5",
+		"git show HEAD",
+		"git config --list",
+		"git merge-base HEAD main",
+	} {
+		ev := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if ev.Verdict != VerdictAllow {
+			t.Fatalf("expected VerdictAllow for normal %q in auto, got %s (%s)", cmd, ev.Verdict, ev.Meta.Reason)
+		}
+	}
+}
+
+// Fix 3 regressions: isDangerousExecEnvVar alignment with QuickJS blocked env keys.
+func TestSecurity_DangerousExecEnvAlignment(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	brainDir := t.TempDir()
+	outCfg := filepath.ToSlash(filepath.Join(t.TempDir(), "evil.cfg"))
+
+	dangerous := []string{
+		"GIT_CONFIG_GLOBAL=" + outCfg + " git status",
+		"GIT_DIR=" + outCfg + " git status",
+		"GOFLAGS=-toolexec=/bin/sh go version",
+		"RUSTC_WRAPPER=/bin/sh cargo check",
+		"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=/bin/sh cargo test",
+		"PYTHONSTARTUP=" + outCfg + " python3 -m pytest",
+		"OPENSSL_CONF=" + outCfg + " go version",
+		"BASHOPTS=xtrace git status",
+	}
+	for _, cmd := range dangerous {
+		ev := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if ev.Verdict != VerdictAsk {
+			t.Fatalf("expected VerdictAsk for dangerous env %q in auto, got %s (%s)", cmd, ev.Verdict, ev.Meta.Reason)
+		}
+	}
+
+	// Benign git/dev env vars MUST stay auto-allowed.
+	for _, cmd := range []string{
+		"GIT_TERMINAL_PROMPT=0 git status",
+		"GIT_AUTHOR_NAME=Dev git status",
+		"GIT_OPTIONAL_LOCKS=0 git status",
+	} {
+		ev := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if ev.Verdict != VerdictAllow {
+			t.Fatalf("expected VerdictAllow for benign env %q in auto, got %s (%s)", cmd, ev.Verdict, ev.Meta.Reason)
+		}
+	}
+}
+
+// Fix 4 regressions: evalCurlWgetCommand (-K/-i, wget ProjectReadOnly, curl -c/-D/--output-dir) and awk.
+func TestSecurity_CurlWgetAndAwkHardening(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ws := filepath.Join(root, "workspace")
+	brainDir := filepath.Join(root, "brain")
+	outside := filepath.ToSlash(filepath.Join(root, "outside.txt"))
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(brainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. wget without explicit stdout/-O /dev/null/--spider denied in ProjectReadOnly.
+	evWgetRO := EvaluateShellCommand("wget https://example.com/file", ws, ws, brainDir, "auto", true, nil)
+	if evWgetRO.Verdict != VerdictDeny {
+		t.Fatalf("expected VerdictDeny for bare wget in ProjectReadOnly, got %s (%s)", evWgetRO.Verdict, evWgetRO.Meta.Reason)
+	}
+	evWgetStdoutRO := EvaluateShellCommand("wget -O - https://example.com/file", ws, ws, brainDir, "auto", true, nil)
+	if evWgetStdoutRO.Verdict == VerdictDeny {
+		t.Fatalf("expected wget -O - NOT to be denied by ProjectReadOnly, got %s (%s)", evWgetStdoutRO.Verdict, evWgetStdoutRO.Meta.Reason)
+	}
+
+	// 2. curl -K / --config and wget -i / --input-file ask in auto (even with explicit allow rule) and deny in ProjectReadOnly.
+	allowCurlRules := []PermissionRule{{Effect: "allow", Kind: "exec", Pattern: "curl *"}, {Effect: "allow", Kind: "net", Pattern: "allowed.example"}}
+	for _, cmd := range []string{
+		"curl -K cfg.txt https://allowed.example",
+		"curl --config=cfg.txt https://allowed.example",
+		"wget -i urls.txt",
+		"wget --input-file=urls.txt",
+	} {
+		evAuto := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, allowCurlRules)
+		if evAuto.Verdict != VerdictAsk {
+			t.Fatalf("expected VerdictAsk for indirect config %q in auto, got %s (%s)", cmd, evAuto.Verdict, evAuto.Meta.Reason)
+		}
+		evRO := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", true, allowCurlRules)
+		if evRO.Verdict != VerdictDeny {
+			t.Fatalf("expected VerdictDeny for indirect config %q in ProjectReadOnly, got %s (%s)", cmd, evRO.Verdict, evRO.Meta.Reason)
+		}
+	}
+
+	// 3. curl -c / --cookie-jar, -D / --dump-header, --output-dir validate write targets.
+	for _, cmd := range []string{
+		"curl -c " + outside + " http://127.0.0.1:8080",
+		"curl --cookie-jar=" + outside + " http://127.0.0.1:8080",
+		"curl -D " + outside + " http://127.0.0.1:8080",
+		"curl --output-dir " + outside + " http://127.0.0.1:8080",
+	} {
+		evAuto := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if evAuto.Verdict != VerdictAsk || evAuto.Meta.Capability != "fs_write" {
+			t.Fatalf("expected fs_write VerdictAsk for %q in auto, got verdict=%s cap=%s (%s)", cmd, evAuto.Verdict, evAuto.Meta.Capability, evAuto.Meta.Reason)
+		}
+		evRO := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", true, nil)
+		if evRO.Verdict != VerdictDeny {
+			t.Fatalf("expected VerdictDeny for %q in ProjectReadOnly, got %s (%s)", cmd, evRO.Verdict, evRO.Meta.Reason)
+		}
+	}
+
+	// 4. awk spaced system() and command pipes ask; logical || and regex alternation stay allowed.
+	awkDangerous := []string{
+		`awk 'BEGIN { system ("id") }'`,
+		`awk 'BEGIN { "id" | getline x; print x }'`,
+		`awk 'BEGIN { "id" |& getline x; print x }'`,
+		`awk 'BEGIN { print "hi" | "sh" }'`,
+		`awk 'BEGIN { printf "%s\n", "hi" | "sh" }'`,
+	}
+	for _, cmd := range awkDangerous {
+		ev := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if ev.Verdict != VerdictAsk {
+			t.Fatalf("expected VerdictAsk for dangerous awk %q in auto, got %s (%s)", cmd, ev.Verdict, ev.Meta.Reason)
+		}
+	}
+	awkSafe := []string{
+		`awk '$1 == "a" || $2 == "b" { print $1 }'`,
+		`awk '/foo|bar/ { print $1 }'`,
+		`awk 'BEGIN { print ($1 == "a" || $2 == "b") }'`,
+	}
+	for _, cmd := range awkSafe {
+		ev := EvaluateShellCommand(cmd, ws, ws, brainDir, "auto", false, nil)
+		if ev.Verdict != VerdictAllow {
+			t.Fatalf("expected VerdictAllow for safe awk %q in auto, got %s (%s)", cmd, ev.Verdict, ev.Meta.Reason)
+		}
+	}
+}

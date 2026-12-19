@@ -309,8 +309,8 @@ export function WorkspaceSidebar() {
       aria-current={ui.pluginsView?.() ? "page" : undefined}
       aria-label={
         plugins && plugins.attentionTone() !== "none"
-          ? `Plugins (${plugins.attentionLabel()})`
-          : "Plugins"
+          ? `Addons (${plugins.attentionLabel()})`
+          : "Addons"
       }
       data-rc-tip={
         plugins && plugins.attentionTone() !== "none"
@@ -330,7 +330,7 @@ export function WorkspaceSidebar() {
       <span aria-hidden="true" class="rc-nav-icon text-fg-muted">
         <Iconify icon="lucide:puzzle" size={14} />
       </span>
-      <span class="min-w-0 flex-1 truncate">Plugins</span>
+      <span class="min-w-0 flex-1 truncate">Addons</span>
       <Show when={plugins && plugins.attentionTone() === "danger"}>
         <UnreadDot size="sm" tone="danger" label={plugins!.attentionLabel()} />
       </Show>
