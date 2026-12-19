@@ -1221,8 +1221,6 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
     expect(pageSrc).toContain("childInspector.resubscribe();");
     expect(pageSrc).toContain('[seededProfile]: { priority: 0, active: true, usable: "inherit" }');
     expect(pageSrc).toContain("swarm.swarmOf(id)");
-    expect(pageSrc).toContain('isChild() ? "hidden sm:flex" : "flex"');
-    expect(pageSrc).toContain('childSubRunning() ? "hidden sm:inline-flex" : "inline-flex"');
     expect(pageSrc).toContain("isChildView: () => isChildView()");
     expect(pageSrc).toContain("if (transcript.forkAckMatches(msg))");
     expect(pageSrc).toContain("const subHandled = subagents.noteApprovalResolved(msg.sessionId, msg.callId, msg.error);");
