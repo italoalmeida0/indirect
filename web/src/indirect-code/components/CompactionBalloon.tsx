@@ -407,11 +407,13 @@ function EraTimelineSection(props: {
             }
           >
             <div
-              class={`rc-markdown text-xs max-h-80 overflow-y-auto ${
+              class={`rc-markdown text-xs max-h-64 overflow-y-auto overscroll-contain ${
                 hasMetaRows() ? "border-t border-border-subtle pt-2" : ""
               }`}
             >
-              <StreamingMarkdown class="text-xs">{eraSummary()}</StreamingMarkdown>
+              <StreamingMarkdown basic streaming={false} active={props.open} noNestedScroll class="text-xs leading-relaxed">
+                {eraSummary()}
+              </StreamingMarkdown>
             </div>
           </Show>
         </div>
@@ -662,9 +664,11 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
                 <Iconify icon="lucide:target" size={11} class="shrink-0" />
                 <span>Initial goal</span>
               </div>
-              <p class="text-xs text-fg leading-snug whitespace-pre-wrap break-words">
-                {pinnedInitialGoal()}
-              </p>
+              <div class="rc-markdown text-xs text-fg leading-relaxed max-h-48 overflow-y-auto overscroll-contain [overflow-wrap:anywhere] break-words">
+                <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                  {pinnedInitialGoal()}
+                </StreamingMarkdown>
+              </div>
             </div>
           </Show>
 
@@ -692,8 +696,10 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
                   <div class="text-xs text-fg-muted italic">No summary text available.</div>
                 }
               >
-                <div class="rc-markdown text-xs max-h-96 overflow-y-auto border-t border-border-subtle pt-2.5">
-                  <StreamingMarkdown class="text-xs">{cleanedSummary()}</StreamingMarkdown>
+                <div class="rc-markdown text-xs max-h-64 overflow-y-auto overscroll-contain border-t border-border-subtle pt-2.5">
+                  <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                    {cleanedSummary()}
+                  </StreamingMarkdown>
                 </div>
               </Show>
             }

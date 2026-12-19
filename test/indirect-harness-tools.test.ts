@@ -721,9 +721,18 @@ describe("4-10. Pure parsers for read, edit, run_code, inspect symbols, bg_await
 });
 
 describe("SSR rendering verification across all 10 harness enhancements", () => {
-  let renderToolBodySsr!: (u: ToolUnit, opts: { running: boolean; active: boolean }) => string;
-  let renderToolHeaderSsr!: (u: ToolUnit, opts: { running: boolean; active: boolean }) => string;
+  let renderToolBodySsr!: (u: ToolUnit, opts: { running: boolean; active: boolean; swarmState?: any }) => string;
+  let renderToolHeaderSsr!: (u: ToolUnit, opts: { running: boolean; active: boolean; subagents?: any[] }) => string;
   let renderApprovalCardSsr!: (pa: any) => string;
+  let renderSwarmBoardSsr!: (snap: any) => string;
+  let renderCompactionSsr!: (props: any) => string;
+  let renderGoalEventPillSsr!: (event: any) => string;
+  let decorateBoardMarkdownDomFn!: (
+    root: HTMLElement,
+    mentionUniverse: any,
+    headSeq: number,
+    opts?: { interactiveMentions?: boolean; interactiveSeqs?: boolean },
+  ) => void;
 
   beforeAll(async () => {
     const toolDir = join(process.cwd(), "web", "src", "indirect-code", "components", "tool");
@@ -747,10 +756,15 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
                 import { ToolBody } from "./ToolBody";
                 import { ToolUnitHeader } from "./ToolUnitHeader";
                 import { ApprovalCard } from "../ApprovalCard";
-                import { BackgroundCtx } from "../../ctx";
+                import { CompactionBalloon } from "../CompactionBalloon";
+                import { GoalEventPill } from "../GoalEventPill";
+                import { SwarmBoardTab, decorateBoardMarkdownDom } from "../swarm/SwarmBoardTab";
+                import { BackgroundCtx, SwarmCtx } from "../../ctx";
                 import { useToolUnitModel } from "./toolUnitModel";
 
-                function mkCtx() {
+                export { decorateBoardMarkdownDom };
+
+                function mkCtx(opts = {}) {
                   return {
                     toolProgress: () => ({}),
                     toolStarts: () => ({}),
@@ -758,7 +772,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
                     bgClock: () => 0,
                     backgroundJobs: () => [],
                     bgOutput: () => ({}),
-                    subagents: () => [],
+                    subagents: () => opts.subagents ?? [],
                     models: () => [],
                     elapsedLabel: () => "",
                     activeSession: () => ({ cwd: "/workspace/repo" }),
@@ -767,11 +781,12 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
                     pendingQuestion: () => null,
                     cancelBgJob: () => {},
                     openFile: () => {},
+                    ...(opts.swarmState ? { swarmState: () => opts.swarmState } : {}),
                   };
                 }
 
                 export function renderToolBodySsr(u, opts) {
-                  const ctx = mkCtx();
+                  const ctx = mkCtx(opts);
                   return renderToString(() => {
                     const m = useToolUnitModel(ctx, "msg_h", u, 0, () => opts.running, () => opts.active);
                     return <ToolBody ctx={ctx} msgId="msg_h" u={u} m={m} running={opts.running} active={opts.active} />;
@@ -779,11 +794,53 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
                 }
 
                 export function renderToolHeaderSsr(u, opts) {
-                  const ctx = mkCtx();
+                  const ctx = mkCtx(opts);
                   return renderToString(() => {
                     const m = useToolUnitModel(ctx, "msg_h", u, 0, () => opts.running, () => opts.active);
                     return <ToolUnitHeader ctx={ctx} msgId="msg_h" u={u} m={m} running={opts.running} active={opts.active} />;
                   });
+                }
+
+                export function renderSwarmBoardSsr(snap) {
+                  const swarmCtx = {
+                    activeSwarm: () => snap,
+                    highlightedSeq: () => null,
+                    unreadDividerSeq: () => null,
+                    loadingPage: () => false,
+                    loadingReplayHistory: () => false,
+                    modelSwitcherMember: () => null,
+                    setModelSwitcherMember: () => {},
+                    markBoardSeen: () => {},
+                    loadEarlierMessages: async () => false,
+                    loadAllMessagesForReplay: async () => false,
+                    jumpToSeq: async () => false,
+                    openAtSeq: async () => false,
+                    openLightbox: () => {},
+                    inspectMember: () => {},
+                    inspectMemberBySessionId: () => false,
+                    killMember: async () => true,
+                    switchModel: async () => true,
+                    nudgeCoordinator: async () => true,
+                    setActiveTab: () => {},
+                    closePane: () => {},
+                    screenshotUrl: () => undefined,
+                    screenshotLoading: () => false,
+                    screenshotError: () => "",
+                    ensureScreenshot: () => undefined,
+                  };
+                  return renderToString(() => (
+                    <SwarmCtx.Provider value={swarmCtx}>
+                      <SwarmBoardTab />
+                    </SwarmCtx.Provider>
+                  ));
+                }
+
+                export function renderCompactionSsr(props) {
+                  return renderToString(() => <CompactionBalloon {...props} />);
+                }
+
+                export function renderGoalEventPillSsr(event) {
+                  return renderToString(() => <GoalEventPill event={event} />);
                 }
 
                 export function renderApprovalCardSsr(pa) {
@@ -842,8 +899,8 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
 
             build.onLoad({ filter: /TarnavMarkdown\.tsx$/ }, async (args) => {
               const ssrStub = `
-                export function TarnavMarkdown(props: { children: string; noNestedScroll?: boolean }) {
-                  return <div>{props.children}</div>;
+                export function TarnavMarkdown(props: { children: string; mode?: string; noNestedScroll?: boolean; class?: string }) {
+                  return <div data-ssr-md-mode={props.mode ?? "full"} class={props.class}>{props.children}</div>;
                 }
               `;
               const out = await transformAsync(ssrStub, {
@@ -893,6 +950,10 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     renderToolBodySsr = mod.renderToolBodySsr;
     renderToolHeaderSsr = mod.renderToolHeaderSsr;
     renderApprovalCardSsr = mod.renderApprovalCardSsr;
+    renderSwarmBoardSsr = mod.renderSwarmBoardSsr;
+    renderCompactionSsr = mod.renderCompactionSsr;
+    renderGoalEventPillSsr = mod.renderGoalEventPillSsr;
+    decorateBoardMarkdownDomFn = mod.decorateBoardMarkdownDom;
   });
 
   test("renders goal tool cards (get, progress, complete, blocked, block_rejected) with zero raw JSON", () => {
@@ -1018,7 +1079,10 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     );
     const hdrHtml = renderToolHeaderSsr(liveEdit, { running: false, active: false });
     expect(hdrHtml).toContain("data-tool-syntax-warning");
-    expect(hdrHtml).toContain("Syntax warning");
+    expect(hdrHtml).toContain('data-rc-tip="Syntax warning · Line 10: expected operand"');
+    expect(hdrHtml).toContain('data-glyph="lucide:alert-triangle"');
+    expect(hdrHtml).not.toContain("bg-warning-subtle");
+    expect(hdrHtml).not.toContain(">Syntax warning<");
 
     const bodyLiveHtml = renderToolBodySsr(liveEdit, { running: false, active: false });
     expect(bodyLiveHtml).toContain("data-edit-syntax-warning");
@@ -1069,7 +1133,13 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
       { code: "console.log(1);", readonly: true },
       { text: '<tool_result type="ok" mode="ptc" tool_calls="3" exit="0">1</tool_result>' },
     );
-    expect(renderToolHeaderSsr(ptcUnit, { running: false, active: false })).toContain("data-tool-ptc-badge");
+    const ptcHeader = renderToolHeaderSsr(ptcUnit, { running: false, active: false });
+    expect(ptcHeader).toContain("data-tool-ptc-badge");
+    expect(ptcHeader).toContain('data-rc-tip="QuickJS read-only sandbox"');
+    expect(ptcHeader).toContain('data-glyph="lucide:shield-check"');
+    expect(ptcHeader).not.toContain("bg-info-subtle");
+    expect(ptcHeader).not.toContain(">sandbox<");
+    expect(ptcHeader).not.toContain(">read-only<");
     const ptcBody = renderToolBodySsr(ptcUnit, { running: false, active: false });
     expect(ptcBody).toContain("data-run-code-ptc-bar");
     expect(ptcBody).toContain("QuickJS sandbox");
@@ -1142,7 +1212,22 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
       { role: "Auth Auditor", agent: "explore", prompt: "Audit auth", fork: true },
       { text: '<tool_result type="ok" forked="true"></tool_result>', details: { sessionId: "sub_1", forked: true } },
     );
-    expect(renderToolHeaderSsr(forkedUnit, { running: false, active: false })).toContain("data-subagent-forked");
+    const forkedHeader = renderToolHeaderSsr(forkedUnit, {
+      running: false,
+      active: false,
+      subagents: [{ sessionId: "sub_1", role: "Auth Auditor", agent: "explore", status: "running", hasPendingApproval: true }],
+    });
+    expect(forkedHeader).toContain("data-subagent-forked");
+    expect(forkedHeader).toContain('data-rc-tip="Forked from parent context"');
+    expect(forkedHeader).toContain('data-glyph="lucide:git-branch"');
+    expect(forkedHeader).not.toContain("bg-info-subtle");
+    expect(forkedHeader).not.toContain(">Forked<");
+    expect(forkedHeader).toContain("data-subagent-pending-approval");
+    expect(forkedHeader).toContain('data-rc-tip="Waiting for permission approval"');
+    expect(forkedHeader).not.toContain(">Approval<");
+    expect(forkedHeader).toContain("gap-1 sm:gap-1.5");
+    expect(forkedHeader).toContain('data-tool-stat class="hidden sm:inline');
+
     const forkedBody = renderToolBodySsr(forkedUnit, { running: false, active: false });
     expect(forkedBody).toContain("data-subagent-forked");
     expect(forkedBody).toContain("Forked");
@@ -1154,5 +1239,389 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     });
     expect(approvalHtml).toContain("JavaScript");
     expect(approvalHtml).toContain("read-only");
+  });
+
+  test("renders lightweight basic Markdown + bounded scroll across Swarm, Context, Subagent, Goal, Compaction, MCP, and Question prose surfaces", () => {
+    // 1. ToolSwarmBodies: post_message, swarm brief, read_board (no line-clamp clipping, bounded scroll, basic markdown)
+    const postHtml = renderToolBodySsr(
+      mkUnit(
+        "post_message",
+        { text: "## Update\n- Checked `ToolUnitHeader.tsx`\n- Line 3\n- Line 4\n- Line 5\n- Line 6" },
+        { text: "Posted #14", details: { seq: 14 } },
+      ),
+      { running: false, active: false },
+    );
+    expect(postHtml).toContain("data-swarm-post-body");
+    expect(postHtml).toContain("max-h-64 overflow-y-auto");
+    expect(postHtml).toContain('data-ssr-md-mode="basic"');
+    expect(postHtml).not.toContain("line-clamp-4");
+
+    const briefHtml = renderToolBodySsr(
+      mkUnit(
+        "swarm",
+        { action: "add", name: "qa-worker", brief: "## Assignment\n- Verify headers\n- Check scroll" },
+        { text: "Spawned qa-worker" },
+      ),
+      { running: false, active: false },
+    );
+    expect(briefHtml).toContain("data-swarm-brief-body");
+    expect(briefHtml).toContain("max-h-64 overflow-y-auto");
+    expect(briefHtml).toContain('data-ssr-md-mode="basic"');
+    expect(briefHtml).not.toContain("line-clamp-3");
+
+    const readBoardHtml = renderToolBodySsr(
+      mkUnit(
+        "read_board",
+        { since: 10 },
+        {
+          text: JSON.stringify({
+            head: 12,
+            messages: [{ seq: 11, agent: "qa-worker", text: "## Report\n- All checks green" }],
+          }),
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(readBoardHtml).toContain("data-swarm-read-board-rows");
+    expect(readBoardHtml).toContain("max-h-72 overflow-y-auto");
+    expect(readBoardHtml).toContain('data-ssr-md-mode="basic"');
+
+    // 2. SwarmBoardTab: long post gets bounded scroll + expand toggle while preserving real-roster mentions
+    const longBoardText = Array.from({ length: 14 }, (_, i) => `- Step ${i + 1}: verified @ui-author & @theme`).join("\n");
+    const boardHtml = renderSwarmBoardSsr({
+      swarmId: "sw-long",
+      coordinatorSessionId: "sess-c",
+      title: "Scroll check",
+      phase: "open",
+      headSeq: 2,
+      tailFromSeq: 1,
+      totalMessages: 2,
+      members: [
+        { name: "coordinator", conversationId: "c0", role: "coordinator", runState: "waiting", wakeMode: "mentions", waitSince: 0, lastReadSeq: 2, model: "m", workspaceMode: "inherit", killed: false, createdAt: 1 },
+        { name: "ui-author", conversationId: "c1", role: "worker", runState: "working", wakeMode: "mentions", waitSince: 0, lastReadSeq: 2, model: "m", workspaceMode: "share", killed: false, createdAt: 1 },
+      ],
+      messages: [
+        { seq: 1, agent: "coordinator", kind: "post", text: "Short post", time: "2026-12-19T10:00:00Z" },
+        { seq: 2, agent: "ui-author", kind: "post", text: longBoardText, time: "2026-12-19T10:01:00Z" },
+      ],
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    expect(boardHtml).toContain("data-board-msg-expand");
+    expect(boardHtml).toContain("Expand full post");
+    expect(boardHtml).toContain("max-h-64 overflow-y-auto");
+    expect(boardHtml).toContain('data-swarm-mention-pill="@ui-author"');
+    expect(boardHtml).not.toContain('data-swarm-mention-pill="@theme"');
+
+    // 3. ToolContextBodies: inspect_images prompt & report + explore task & synthesis all use basic Markdown
+    const inspectHtml = renderToolBodySsr(
+      mkUnit(
+        "inspect_images",
+        { prompt: "## Checklist\n- Check mobile headers\n- Check badges", paths: ["shot.png"] },
+        {
+          text: "## Visual Findings\n- Header looks clean on 390px.",
+          details: { kind: "inspect_images", images_count: 1, batches: 1 },
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(inspectHtml).toContain("data-inspect-images-prompt");
+    expect(inspectHtml).toContain("data-inspect-images-report");
+    expect(inspectHtml.match(/data-ssr-md-mode="basic"/g)?.length).toBeGreaterThanOrEqual(2);
+
+    const exploreHtml = renderToolBodySsr(
+      mkUnit("explore", { task: "Audit `ToolUnitHeader.tsx`" }, { text: "### Findings\n- Clean." }),
+      { running: false, active: false },
+    );
+    expect(exploreHtml).toContain("data-explore-task");
+    expect(exploreHtml.match(/data-ssr-md-mode="basic"/g)?.length).toBeGreaterThanOrEqual(2);
+
+    // 4. ToolSubagentBodies: invoke_subagent prompt/summary, send_message, await_subagents
+    const subInvokeHtml = renderToolBodySsr(
+      mkUnit(
+        "invoke_subagent",
+        { role: "Reviewer", agent: "explore", prompt: "## Tasks\n1. Check headers\n2. Check scroll\n3. Report back" },
+        { text: "Done", details: { sessionId: "sub_2", status: "done", summary: "## Summary\n- Verified cleanly" } },
+      ),
+      { running: false, active: false },
+    );
+    expect(subInvokeHtml).toContain("data-subagent-prompt");
+    expect(subInvokeHtml).toContain("data-subagent-summary");
+    expect(subInvokeHtml).toContain("max-h-64 overflow-y-auto");
+    expect(subInvokeHtml).toContain("max-h-80 overflow-y-auto");
+    expect(subInvokeHtml).not.toContain("line-clamp-2");
+    expect(subInvokeHtml.match(/data-ssr-md-mode="basic"/g)?.length).toBeGreaterThanOrEqual(2);
+
+    const sendMsgHtml = renderToolBodySsr(
+      mkUnit("send_message", { sessionId: "sub_2", message: "## Follow-up\n- Also check mobile" }, { text: "Delivered" }),
+      { running: false, active: false },
+    );
+    expect(sendMsgHtml).toContain("data-subagent-message");
+    expect(sendMsgHtml).toContain("max-h-64 overflow-y-auto");
+    expect(sendMsgHtml).toContain('data-ssr-md-mode="basic"');
+
+    const awaitSubHtml = renderToolBodySsr(
+      mkUnit("await_subagents", { sessionIds: ["sub_2"] }, { text: "## Results\n- Done" }),
+      { running: false, active: false },
+    );
+    expect(awaitSubHtml).toContain("data-subagent-await-summary");
+    expect(awaitSubHtml).toContain("max-h-80 overflow-y-auto");
+    expect(awaitSubHtml).toContain('data-ssr-md-mode="basic"');
+
+    // 5. ToolGoalBody & CompactionBalloon & GoalEventPill
+    const goalCompleteHtml = renderToolBodySsr(
+      mkUnit(
+        "goal",
+        { op: "complete", summary: "## Done\n- All checks green" },
+        { text: JSON.stringify({ op: "complete", message: "Completion assertion recorded." }) },
+      ),
+      { running: false, active: false },
+    );
+    expect(goalCompleteHtml).toContain("max-h-64 overflow-y-auto");
+    expect(goalCompleteHtml).toContain('data-ssr-md-mode="basic"');
+
+    const compactHtml = renderCompactionSsr({
+      defaultExpanded: true,
+      compaction: {
+        previousSummary: "## Summary\n- Compacted cleanly",
+        pinnedInitialGoal: "## Goal\nShip clean markdown",
+        count: 1,
+      },
+    });
+    expect(compactHtml).toContain("max-h-48 overflow-y-auto");
+    expect(compactHtml).toContain("max-h-64 overflow-y-auto");
+    expect(compactHtml).toContain('data-ssr-md-mode="basic"');
+
+    const pillHtml = renderGoalEventPillSsr({
+      kind: "judge_continue",
+      title: "Goal Judge · Round 1 — Continuing",
+      round: 1,
+      reason: "Missing tests",
+    });
+    expect(pillHtml).toContain('data-goal-event="judge_continue"');
+
+    // 6. ToolMcpBodies: Markdown prose renders basic markdown + bounded scroll, JSON stays CodeBlock
+    const mcpProseHtml = renderToolBodySsr(
+      mkUnit(
+        "call_mcp_tool",
+        { server: "docs", tool: "get_guide" },
+        { text: "## Getting Started\n- Run `bun install`\n- Start server" },
+      ),
+      { running: false, active: false },
+    );
+    expect(mcpProseHtml).toContain("data-mcp-prose-output");
+    expect(mcpProseHtml).toContain("max-h-72 overflow-y-auto");
+    expect(mcpProseHtml).toContain('data-ssr-md-mode="basic"');
+
+    const mcpJsonHtml = renderToolBodySsr(
+      mkUnit(
+        "call_mcp_tool",
+        { server: "api", tool: "list_items" },
+        { text: '{"items":[1,2,3]}' },
+      ),
+      { running: false, active: false },
+    );
+    expect(mcpJsonHtml).not.toContain("data-mcp-prose-output");
+    expect(mcpJsonHtml).toContain('class="tok"');
+
+    // 7. ToolQuestionBodies: question & option descriptions render basic markdown inside bounded scroll
+    const questionHtml = renderToolBodySsr(
+      mkUnit(
+        "question",
+        {
+          questions: [
+            {
+              header: "Format",
+              question: "Choose `StreamingMarkdown` mode?",
+              options: [{ label: "Basic", description: "Render **lightweight** headings, lists, and `code`" }],
+            },
+          ],
+        },
+        { text: "Basic" },
+      ),
+      { running: false, active: false },
+    );
+    expect(questionHtml).toContain("max-h-80 overflow-y-auto");
+    expect(questionHtml.match(/data-ssr-md-mode="basic"/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("decorateBoardMarkdownDom upgrades real-roster @mentions and bounded #seq in text nodes while skipping code/pre and bogus tokens", () => {
+    // Minimal DOM double implementing the exact Node/Element/DocumentFragment/TreeWalker APIs used by decorateBoardMarkdownDom
+    class MiniNode {
+      nodeType: number;
+      parentNode: MiniElement | null = null;
+      nodeValue: string | null = null;
+      constructor(nodeType: number, value: string | null = null) {
+        this.nodeType = nodeType;
+        this.nodeValue = value;
+      }
+      get parentElement(): MiniElement | null {
+        return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+      }
+    }
+    class MiniElement extends MiniNode {
+      tagName: string;
+      attrs = new Map<string, string>();
+      style: Record<string, string> = {};
+      childNodes: MiniNode[] = [];
+      constructor(tag: string, nodeType = 1) {
+        super(nodeType, null);
+        this.tagName = tag.toUpperCase();
+      }
+      set className(v: string) { this.attrs.set("class", v); }
+      get className() { return this.attrs.get("class") ?? ""; }
+      set textContent(v: string) {
+        this.childNodes = [];
+        if (v) this.appendChild(new MiniNode(3, v));
+      }
+      get textContent(): string {
+        return this.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue ?? "" : (c as MiniElement).textContent)).join("");
+      }
+      setAttribute(k: string, v: string) { this.attrs.set(k, v); }
+      getAttribute(k: string) { return this.attrs.get(k) ?? null; }
+      appendChild<T extends MiniNode>(child: T): T {
+        if (child.nodeType === 11) {
+          for (const sub of [...(child as unknown as MiniElement).childNodes]) this.appendChild(sub);
+          (child as unknown as MiniElement).childNodes = [];
+          return child;
+        }
+        child.parentNode = this;
+        this.childNodes.push(child);
+        return child;
+      }
+      replaceChild(next: MiniNode, prev: MiniNode) {
+        const idx = this.childNodes.indexOf(prev);
+        if (idx < 0) return;
+        prev.parentNode = null;
+        if (next.nodeType === 11) {
+          const items = [...(next as unknown as MiniElement).childNodes];
+          (next as unknown as MiniElement).childNodes = [];
+          for (const item of items) item.parentNode = this;
+          this.childNodes.splice(idx, 1, ...items);
+        } else {
+          next.parentNode = this;
+          this.childNodes.splice(idx, 1, next);
+        }
+      }
+      normalize() {
+        const merged: MiniNode[] = [];
+        for (const c of this.childNodes) {
+          const prev = merged.at(-1);
+          if (c.nodeType === 3 && prev && prev.nodeType === 3) {
+            prev.nodeValue = (prev.nodeValue ?? "") + (c.nodeValue ?? "");
+          } else {
+            merged.push(c);
+          }
+        }
+        this.childNodes = merged;
+      }
+      matchesSelector(parts: string[]): boolean {
+        for (const p of parts) {
+          if (p.startsWith("[") && p.endsWith("]")) {
+            if (this.attrs.has(p.slice(1, -1))) return true;
+          } else if (this.tagName.toLowerCase() === p) {
+            return true;
+          }
+        }
+        return false;
+      }
+      closest(selector: string): MiniElement | null {
+        const parts = selector.split(",").map((s) => s.trim().toLowerCase());
+        if (this.matchesSelector(parts)) return this;
+        let cur: MiniElement | null = this.parentElement;
+        while (cur) {
+          if (cur.matchesSelector(parts)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+      querySelectorAll(selector: string): MiniElement[] {
+        const out: MiniElement[] = [];
+        const isAttr = selector.startsWith("[") && selector.endsWith("]");
+        const key = isAttr ? selector.slice(1, -1) : selector.toLowerCase();
+        const walk = (el: MiniElement) => {
+          for (const c of el.childNodes) {
+            if (c.nodeType === 1) {
+              const ce = c as MiniElement;
+              if (isAttr ? ce.attrs.has(key) : ce.tagName.toLowerCase() === key) out.push(ce);
+              walk(ce);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      }
+    }
+
+    const prevDoc = (globalThis as any).document;
+    const prevNF = (globalThis as any).NodeFilter;
+    (globalThis as any).NodeFilter = { SHOW_TEXT: 4 };
+    (globalThis as any).document = {
+      createElement: (tag: string) => new MiniElement(tag),
+      createElementNS: (_ns: string, tag: string) => new MiniElement(tag),
+      createTextNode: (text: string) => new MiniNode(3, text),
+      createDocumentFragment: () => new MiniElement("#fragment", 11),
+      createTreeWalker: (root: MiniElement) => {
+        const list: MiniNode[] = [];
+        const walk = (el: MiniElement) => {
+          for (const c of el.childNodes) {
+            if (c.nodeType === 3) list.push(c);
+            else if (c.nodeType === 1) walk(c as MiniElement);
+          }
+        };
+        walk(root);
+        let idx = 0;
+        return { nextNode: () => (idx < list.length ? list[idx++]! : null) };
+      },
+    };
+
+    try {
+      const root = new MiniElement("div");
+      const p = new MiniElement("p");
+      p.appendChild(new MiniNode(3, "@ui-author checked @theme & @shared/utils after #5 (skip #12 & #181920) "));
+      const inlineCode = new MiniElement("code");
+      inlineCode.appendChild(new MiniNode(3, "@ui-author #5"));
+      p.appendChild(inlineCode);
+      root.appendChild(p);
+
+      const universe = {
+        members: new Set(["coordinator", "ui-author"]),
+        groupPrefixes: new Set<string>(),
+        channels: new Set(["design"]),
+      };
+
+      // Pass 1: headSeq = 8 -> @ui-author & #5 decorated; #12, #181920, @theme, @shared/utils, and <code> untouched
+      decorateBoardMarkdownDomFn(root as unknown as HTMLElement, universe, 8, {
+        interactiveMentions: true,
+        interactiveSeqs: true,
+      });
+      expect(root.querySelectorAll("[data-swarm-mention-pill]").map((e) => e.getAttribute("data-swarm-mention-pill"))).toEqual([
+        "@ui-author",
+      ]);
+      expect(root.querySelectorAll("[data-swarm-seq-jump]").map((e) => e.getAttribute("data-swarm-seq-jump"))).toEqual([
+        "5",
+      ]);
+      expect(inlineCode.querySelectorAll("[data-swarm-md-token]")).toHaveLength(0);
+      expect(inlineCode.textContent).toBe("@ui-author #5");
+
+      // Pass 2: headSeq grows to 15 -> idempotently unwraps and upgrades #12 without duplicating @ui-author or #5
+      decorateBoardMarkdownDomFn(root as unknown as HTMLElement, universe, 15, {
+        interactiveMentions: true,
+        interactiveSeqs: true,
+      });
+      expect(root.querySelectorAll("[data-swarm-mention-pill]").map((e) => e.getAttribute("data-swarm-mention-pill"))).toEqual([
+        "@ui-author",
+      ]);
+      expect(root.querySelectorAll("[data-swarm-seq-jump]").map((e) => e.getAttribute("data-swarm-seq-jump"))).toEqual([
+        "5",
+        "12",
+      ]);
+      expect(inlineCode.querySelectorAll("[data-swarm-md-token]")).toHaveLength(0);
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as any).document;
+      else (globalThis as any).document = prevDoc;
+      if (prevNF === undefined) delete (globalThis as any).NodeFilter;
+      else (globalThis as any).NodeFilter = prevNF;
+    }
   });
 });

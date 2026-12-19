@@ -170,10 +170,13 @@ export function ToolSubagentBodies(props: ToolPartProps) {
               </Show>
 
               <Show when={view().prompt}>
-                <div class="border-b border-border-subtle bg-surface px-3 py-2 min-w-0">
-                  <p class="text-xs text-fg-secondary leading-snug line-clamp-2 [overflow-wrap:anywhere] break-words">
-                    {view().prompt}
-                  </p>
+                <div
+                  data-subagent-prompt
+                  class="border-b border-border-subtle bg-surface px-3 py-2 min-w-0 max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words"
+                >
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    {view().prompt!}
+                  </StreamingMarkdown>
                 </div>
               </Show>
 
@@ -223,14 +226,17 @@ export function ToolSubagentBodies(props: ToolPartProps) {
               </Show>
 
               <Show when={view().error}>
-                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
                   {view().error}
                 </div>
               </Show>
 
               <Show when={!view().error && view().summary}>
-                <div class="px-3 py-2 bg-surface text-xs leading-relaxed text-fg-secondary rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic={true} noNestedScroll>
+                <div
+                  data-subagent-summary
+                  class="px-3 py-2 bg-surface max-h-80 overflow-y-auto overscroll-contain text-xs leading-relaxed text-fg-secondary rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
+                >
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().summary!}
                   </StreamingMarkdown>
                 </div>
@@ -310,12 +316,17 @@ export function ToolSubagentBodies(props: ToolPartProps) {
               </Show>
             </div>
             <Show when={view().message}>
-              <div class="px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-                {view().message}
+              <div
+                data-subagent-message
+                class="px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words"
+              >
+                <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  {view().message}
+                </StreamingMarkdown>
               </div>
             </Show>
             <Show when={view().error}>
-              <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+              <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
                 {view().error}
               </div>
             </Show>
@@ -366,14 +377,19 @@ export function ToolSubagentBodies(props: ToolPartProps) {
             <Show
               when={!view().error}
               fallback={
-                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
                   {view().error}
                 </div>
               }
             >
               <Show when={view().summary}>
-                <div class="px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-                  {view().summary}
+                <div
+                  data-subagent-await-summary
+                  class="px-3 py-2 bg-surface max-h-80 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words"
+                >
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    {view().summary!}
+                  </StreamingMarkdown>
                 </div>
               </Show>
             </Show>
@@ -428,21 +444,26 @@ export function ToolSubagentBodies(props: ToolPartProps) {
             <Show
               when={!view().error}
               fallback={
-                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
                   {view().error}
                 </div>
               }
             >
               <Show when={view().summary}>
-                <div
-                  class={
-                    view().action === "transcript"
-                      ? "border-t border-border-subtle px-3 py-2 bg-surface font-mono text-2xs leading-relaxed text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
-                      : "border-t border-border-subtle px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
+                <Show
+                  when={view().action === "transcript"}
+                  fallback={
+                    <div class="border-t border-border-subtle px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                        {view().summary!}
+                      </StreamingMarkdown>
+                    </div>
                   }
                 >
-                  {view().summary}
-                </div>
+                  <div class="border-t border-border-subtle px-3 py-2 bg-surface max-h-80 overflow-y-auto overscroll-contain font-mono text-2xs leading-relaxed text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                    {view().summary}
+                  </div>
+                </Show>
               </Show>
             </Show>
           </div>

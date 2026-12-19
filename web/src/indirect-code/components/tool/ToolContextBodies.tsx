@@ -104,7 +104,14 @@ export function ToolContextBodies(props: ToolPartProps) {
             <Show when={view().task || view().focusPaths.length > 0}>
               <div class="border-b border-border-subtle bg-surface px-3 py-2 space-y-1.5 min-w-0">
                 <Show when={view().task}>
-                  <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">{view().task}</p>
+                  <div
+                    data-explore-task
+                    class="rc-markdown text-xs text-fg-secondary leading-relaxed min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
+                  >
+                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                      {view().task!}
+                    </StreamingMarkdown>
+                  </div>
                 </Show>
                 <Show when={view().focusPaths.length > 0}>
                   <div class="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -144,7 +151,7 @@ export function ToolContextBodies(props: ToolPartProps) {
                 }
               >
                 <div class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic={false} noNestedScroll>
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().synthesis || "No findings returned."}
                   </StreamingMarkdown>
                 </div>
@@ -207,9 +214,14 @@ export function ToolContextBodies(props: ToolPartProps) {
             <Show when={view().prompt || view().glob || view().paths.length > 0}>
               <div class="border-b border-border-subtle bg-surface px-3 py-2 space-y-1.5 min-w-0">
                 <Show when={view().prompt}>
-                  <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                    {view().prompt}
-                  </p>
+                  <div
+                    data-inspect-images-prompt
+                    class="rc-markdown text-xs text-fg-secondary leading-relaxed min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
+                  >
+                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                      {view().prompt!}
+                    </StreamingMarkdown>
+                  </div>
                 </Show>
                 <Show when={view().glob || view().paths.length > 0}>
                   <div class="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -261,8 +273,11 @@ export function ToolContextBodies(props: ToolPartProps) {
                   </div>
                 }
               >
-                <div class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words">
-                  <StreamingMarkdown basic={false} noNestedScroll>
+                <div
+                  data-inspect-images-report
+                  class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
+                >
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
                     {view().report || "No findings returned."}
                   </StreamingMarkdown>
                 </div>
@@ -534,7 +549,7 @@ export function ToolContextBodies(props: ToolPartProps) {
             data-tool-context="summary"
             class="px-3 py-2 text-xs leading-relaxed text-fg-secondary rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
           >
-            <StreamingMarkdown basic={true} noNestedScroll>
+            <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
               {String(props.m.args().for_user || props.m.output() || "").trim() ||
                 (!props.u.result
                   ? props.active
@@ -559,7 +574,7 @@ export function ToolContextBodies(props: ToolPartProps) {
             data-tool-context="message-user"
             class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
           >
-            <StreamingMarkdown basic={true} noNestedScroll>
+            <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
               {String(props.m.args().message || props.m.output() || "").trim() ||
                 (!props.u.result
                   ? props.active
@@ -584,7 +599,7 @@ export function ToolContextBodies(props: ToolPartProps) {
             data-tool-context="finish-entire-request"
             class="px-3 py-2 text-xs leading-relaxed text-fg rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
           >
-            <StreamingMarkdown basic={true} noNestedScroll>
+            <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
               {String(props.m.args().final_message_to_user || props.m.output() || "").trim() ||
                 (!props.u.result
                   ? props.active

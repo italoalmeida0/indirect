@@ -1,6 +1,7 @@
 import { For, Show, createMemo } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { parseQuestionQA } from "../../utils/toolTrees";
+import { StreamingMarkdown } from "../StreamingMarkdown";
 import type { ToolPartProps } from "./toolUnitModel";
 
 /** Read-only history of an answered (or pending) question call: every
@@ -37,7 +38,7 @@ export function ToolQuestionBodies(props: ToolPartProps) {
           </Show>
         }
       >
-        <div class="px-3 py-2.5 space-y-3 min-w-0 [overflow-wrap:anywhere] break-words">
+        <div class="px-3 py-2.5 max-h-80 overflow-y-auto overscroll-contain space-y-3 min-w-0 [overflow-wrap:anywhere] break-words">
           <For each={items()}>
             {(q, i) => {
               const picked = (label: string) => q.answers.includes(label);
@@ -59,7 +60,11 @@ export function ToolQuestionBodies(props: ToolPartProps) {
                     </Show>
                   </div>
                   <Show when={q.question}>
-                    <p class="mt-1 text-xs leading-snug text-fg-secondary">{q.question}</p>
+                    <div class="mt-1 rc-markdown text-xs leading-relaxed text-fg-secondary min-w-0 [overflow-wrap:anywhere] break-words">
+                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                        {q.question}
+                      </StreamingMarkdown>
+                    </div>
                   </Show>
                   <Show when={q.options.length > 0 || custom().length > 0 || !answered()}>
                     <ul class="mt-1.5 space-y-1">
@@ -77,10 +82,14 @@ export function ToolQuestionBodies(props: ToolPartProps) {
                               size={13}
                               class={`mt-0.5 shrink-0 ${answered() && picked(o.label) ? "text-success" : "text-fg-muted"}`}
                             />
-                            <span class="min-w-0">
+                            <span class="min-w-0 flex-1">
                               <span class="block font-medium">{o.label}</span>
                               <Show when={o.description}>
-                                <span class="block text-2xs text-fg-muted">{o.description}</span>
+                                <div class="mt-0.5 rc-markdown text-2xs leading-snug text-fg-muted min-w-0 [overflow-wrap:anywhere] break-words">
+                                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
+                                    {o.description!}
+                                  </StreamingMarkdown>
+                                </div>
                               </Show>
                             </span>
                           </li>
@@ -102,8 +111,8 @@ export function ToolQuestionBodies(props: ToolPartProps) {
                                 size={13}
                                 class={`mt-0.5 shrink-0 ${isDecideLater ? "text-accent" : "text-success"}`}
                               />
-                              <span class="min-w-0">
-                                <span class="block font-medium">{c}</span>
+                              <span class="min-w-0 flex-1">
+                                <span class="block font-medium whitespace-pre-wrap max-h-40 overflow-y-auto overscroll-contain">{c}</span>
                                 <span class="block text-2xs text-fg-muted">
                                   {isDecideLater ? "Delegated to assistant" : "Custom answer"}
                                 </span>

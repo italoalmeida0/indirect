@@ -160,9 +160,9 @@ export function ToolUnitHeader(props: ToolPartProps) {
         </Show>
       </span>
       <span class={`shrink-0 ${verbActive() ? "ui-shimmer font-medium text-fg-secondary" : "text-fg-muted"}`} style={verbShimmerStyle()}>{props.m.sum().verb}</span>
-      <span class="flex items-center gap-1.5 min-w-0 flex-1">
+      <span class="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
         <span
-          class="inline-flex items-center gap-1.5 min-w-0 flex-1"
+          class="inline-flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1"
           data-rc-tip={
             targetPath()
               ? absoluteRemotePath(
@@ -195,69 +195,83 @@ export function ToolUnitHeader(props: ToolPartProps) {
         </span>
       </Show>
       <Show when={props.m.syntaxWarning()}>
-        {(warn) => (
-          <span
-            data-tool-syntax-warning
-            data-rc-tip={warn().line ? `Line ${warn().line}: ${warn().message}` : warn().message}
-            class="inline-flex items-center gap-1 shrink-0 rounded-inner bg-warning-subtle/80 px-1.5 py-px text-2xs text-warning font-medium"
-          >
-            <Iconify icon="lucide:alert-triangle" size={11} class="shrink-0" />
-            <span class="hidden sm:inline">Syntax warning</span>
-          </span>
-        )}
+        {(warn) => {
+          const tip = () =>
+            warn().line
+              ? `Syntax warning · Line ${warn().line}: ${warn().message}`
+              : `Syntax warning · ${warn().message}`;
+          return (
+            <span
+              data-tool-syntax-warning
+              data-rc-tip={tip()}
+              aria-label={tip()}
+              class="inline-flex items-center shrink-0 text-warning"
+            >
+              <Iconify icon="lucide:alert-triangle" size={12} class="shrink-0" />
+            </span>
+          );
+        }}
       </Show>
       <Show when={props.m.ptcInfo()}>
-        {(ptc) => (
-          <span
-            data-tool-ptc-badge
-            data-rc-tip={ptc().isPtc ? "QuickJS read-only sandbox (in-process PTC)" : "Read-only script sandbox"}
-            class="inline-flex items-center gap-1 shrink-0 rounded-inner border border-border-subtle bg-info-subtle/75 px-1.5 py-px font-mono text-2xs text-info"
-          >
-            <Iconify icon="lucide:shield-check" size={10} class="shrink-0" />
-            <span>{ptc().isPtc ? "sandbox" : "read-only"}</span>
-          </span>
-        )}
+        {(ptc) => {
+          const tip = () =>
+            ptc().isPtc ? "QuickJS read-only sandbox" : "Read-only script sandbox";
+          return (
+            <span
+              data-tool-ptc-badge
+              data-rc-tip={tip()}
+              aria-label={tip()}
+              class="inline-flex items-center shrink-0 text-info"
+            >
+              <Iconify icon="lucide:shield-check" size={12} class="shrink-0" />
+            </span>
+          );
+        }}
       </Show>
       <Show when={props.m.subagentForked()}>
         <span
           data-subagent-forked
-          data-rc-tip="Forked parent session context (warm prompt cache)"
-          class="inline-flex items-center gap-1 shrink-0 rounded-inner border border-border-subtle bg-info-subtle/75 px-1.5 py-px text-2xs text-info font-medium"
+          data-rc-tip="Forked from parent context"
+          aria-label="Forked from parent context"
+          class="inline-flex items-center shrink-0 text-info"
         >
-          <Iconify icon="lucide:git-branch" size={10} class="shrink-0" />
-          <span>Forked</span>
+          <Iconify icon="lucide:git-branch" size={12} class="shrink-0" />
         </span>
       </Show>
       <Show when={props.m.name() === "invoke_subagent" && props.m.subagent()?.hasPendingApproval}>
-        <span class="inline-flex items-center gap-1 shrink-0 rounded-inner bg-warning-subtle/80 px-1.5 py-px text-2xs text-warning font-medium">
+        <span
+          data-subagent-pending-approval
+          data-rc-tip="Waiting for permission approval"
+          aria-label="Waiting for permission approval"
+          class="inline-flex items-center shrink-0"
+        >
           <UnreadDot size="sm" tone="warning" />
-          <span class="hidden sm:inline">Approval</span>
         </span>
       </Show>
       <Show when={props.m.sum().stat && props.m.sum().statAdd == null}>
-        <span class="text-2xs text-fg-muted shrink-0 tabular-nums">{props.m.sum().stat}</span>
+        <span data-tool-stat class="hidden sm:inline text-2xs text-fg-muted shrink-0 tabular-nums">{props.m.sum().stat}</span>
       </Show>
       <Show when={props.m.name() === "invoke_subagent" && props.m.subagentRunning() && props.m.subagent()?.currentTool}>
         <Show when={props.m.sum().stat && props.m.sum().statAdd == null}>
-          <span aria-hidden="true" data-subagent-meta-sep class="text-2xs text-fg-muted/55 shrink-0 select-none">·</span>
+          <span aria-hidden="true" data-subagent-meta-sep class="hidden sm:inline text-2xs text-fg-muted/55 shrink-0 select-none">·</span>
         </Show>
-        <span data-subagent-current-tool class="font-mono text-2xs text-fg-muted truncate max-w-[35%] sm:max-w-[10rem]">
+        <span data-subagent-current-tool class="font-mono text-2xs text-fg-muted truncate max-w-[30%] sm:max-w-[10rem]">
           {props.m.subagent()!.currentTool}
         </span>
       </Show>
       <Show when={exploreStep()}>
         {(step) => (
-          <span data-explore-step class="font-mono text-2xs text-accent truncate max-w-[40%] sm:max-w-[14rem]">{step()}</span>
+          <span data-explore-step class="font-mono text-2xs text-accent truncate max-w-[30%] sm:max-w-[14rem]">{step()}</span>
         )}
       </Show>
       <Show when={readProgress()}>
         {(progress) => (
-          <span data-read-progress class="font-mono text-2xs text-accent tabular-nums truncate max-w-[40%] sm:max-w-[14rem]">{progress()}</span>
+          <span data-read-progress class="font-mono text-2xs text-accent tabular-nums truncate max-w-[30%] sm:max-w-[14rem]">{progress()}</span>
         )}
       </Show>
       <Show when={inspectImagesProgress()}>
         {(progress) => (
-          <span data-inspect-images-progress class="font-mono text-2xs text-accent tabular-nums truncate max-w-[40%] sm:max-w-[14rem]">{progress()}</span>
+          <span data-inspect-images-progress class="font-mono text-2xs text-accent tabular-nums truncate max-w-[30%] sm:max-w-[14rem]">{progress()}</span>
         )}
       </Show>
       <Show when={props.m.elapsed() && !props.m.isDetachedBg()}>
@@ -268,7 +282,15 @@ export function ToolUnitHeader(props: ToolPartProps) {
               (props.m.subagentRunning() && props.m.subagent()?.currentTool))
           }
         >
-          <span aria-hidden="true" data-subagent-meta-sep class="text-2xs text-fg-muted/55 shrink-0 select-none">·</span>
+          <span
+            aria-hidden="true"
+            data-subagent-meta-sep
+            class={`text-2xs text-fg-muted/55 shrink-0 select-none ${
+              props.m.subagentRunning() && props.m.subagent()?.currentTool ? "" : "hidden sm:inline"
+            }`}
+          >
+            ·
+          </span>
         </Show>
         <span data-tool-duration class="text-2xs text-fg-muted tabular-nums shrink-0">{props.m.elapsed()}</span>
       </Show>
@@ -286,7 +308,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
     <Show
       when={props.m.expandable()}
       fallback={
-        <div class="group/tool flex w-[calc(100%+0.75rem)] -mx-1.5 px-1.5 py-0.5 items-center gap-1.5 rounded-md text-xs">
+        <div class="group/tool flex w-[calc(100%+0.75rem)] -mx-1.5 px-1.5 py-0.5 items-center gap-1 sm:gap-1.5 rounded-md text-xs">
           {rowChildren()}
         </div>
       }
@@ -296,7 +318,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
         ref={press}
         aria-expanded={props.m.open()}
         onClick={props.m.toggle}
-        class="group/tool flex w-[calc(100%+0.75rem)] -mx-1.5 px-1.5 py-0.5 items-center gap-1.5 rounded-md text-left text-xs cursor-pointer hover:bg-surface-muted/60 transition-colors"
+        class="group/tool flex w-[calc(100%+0.75rem)] -mx-1.5 px-1.5 py-0.5 items-center gap-1 sm:gap-1.5 rounded-md text-left text-xs cursor-pointer hover:bg-surface-muted/60 transition-colors"
       >
         {rowChildren()}
       </button>

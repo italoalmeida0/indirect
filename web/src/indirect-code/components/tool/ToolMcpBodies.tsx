@@ -6,6 +6,7 @@ import { ModalCtx, PluginsCtx, UICtx } from "../../ctx";
 import type { LightboxItem } from "../../hooks/useImageLightbox";
 import { isMcpToolName, parseMcpCallMeta, parseMcpResourcesList } from "../../utils/mcpTools";
 import { CodeBlock } from "../CodeBlock";
+import { StreamingMarkdown } from "../StreamingMarkdown";
 import type { ToolPartProps } from "./toolUnitModel";
 
 function looksLikeJson(raw: string): boolean {
@@ -20,6 +21,20 @@ function looksLikeJson(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+function looksLikeProseOrMarkdown(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || looksLikeJson(s)) return false;
+  if (/(?:^|\n)(?:#{1,6}\s+|(?:[-*+]|\d+\.)\s+|>\s+|```)/.test(s)) return true;
+  const lines = s.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return false;
+  return lines.some(
+    (l) =>
+      l.length >= 80 &&
+      /\s/.test(l) &&
+      !/^\s*(?:at\s+|[{[\]|+]|---|\+\+\+|@@|\d+:\s)/.test(l),
+  );
 }
 
 function compactJsonString(raw: string): string | null {
@@ -140,6 +155,8 @@ export function ToolMcpBodies(props: ToolPartProps) {
   };
 
   const isJsonOutput = () => looksLikeJson(outputText());
+  const isProseOutput = () =>
+    !isJsonOutput() && meta().kind !== "tool_schema" && looksLikeProseOrMarkdown(outputText());
   const isAuthError = () =>
     Boolean(props.u.result?.isError && (meta().authNeeded || /auth_needed|unauthorized|sign in/i.test(outputText())));
 
@@ -251,10 +268,10 @@ export function ToolMcpBodies(props: ToolPartProps) {
 
         {/* Structured list_resources output */}
         <Show when={resources().length > 0}>
-          <div class="divide-y divide-border-subtle bg-surface">
+          <div class="max-h-72 overflow-y-auto overscroll-contain divide-y divide-border-subtle bg-surface">
             <For each={resources()}>
               {(res) => (
-                <div class="px-3 py-2 text-2xs space-y-0.5">
+                <div class="px-3 py-2 text-2xs space-y-0.5 min-w-0">
                   <div class="flex items-center justify-between gap-2">
                     <span class="font-mono text-fg truncate">{res.uri}</span>
                     <Show when={res.mimeType}>
@@ -264,10 +281,14 @@ export function ToolMcpBodies(props: ToolPartProps) {
                     </Show>
                   </div>
                   <Show when={res.name && res.name !== res.uri}>
-                    <p class="text-fg-secondary font-medium">{res.name}</p>
+                    <p class="text-fg-secondary font-medium [overflow-wrap:anywhere] break-words">{res.name}</p>
                   </Show>
                   <Show when={res.description}>
-                    <p class="text-fg-muted">{res.description}</p>
+                    <div class="rc-markdown text-2xs text-fg-muted leading-snug [overflow-wrap:anywhere] break-words">
+                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
+                        {res.description!}
+                      </StreamingMarkdown>
+                    </div>
                   </Show>
                 </div>
               )}
@@ -348,20 +369,34 @@ export function ToolMcpBodies(props: ToolPartProps) {
             <Show
               when={!props.u.result?.isError}
               fallback={
-                <div class="px-3 py-2 bg-danger-subtle text-danger font-mono text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain bg-danger-subtle text-danger font-mono text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   {outputText()}
                 </div>
               }
             >
-              <CodeBlock
-                embedded
-                follow={() => props.m.open() && props.running}
-                text={outputText()}
-                language={isJsonOutput() ? "json" : undefined}
-                plain={!isJsonOutput()}
-                wrap={false}
-                scrollKey={props.m.key()}
-              />
+              <Show
+                when={isProseOutput()}
+                fallback={
+                  <CodeBlock
+                    embedded
+                    follow={() => props.m.open() && props.running}
+                    text={outputText()}
+                    language={isJsonOutput() ? "json" : undefined}
+                    plain={!isJsonOutput()}
+                    wrap={false}
+                    scrollKey={props.m.key()}
+                  />
+                }
+              >
+                <div
+                  data-mcp-prose-output
+                  class="px-3 py-2 bg-surface max-h-72 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
+                >
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    {outputText()}
+                  </StreamingMarkdown>
+                </div>
+              </Show>
             </Show>
           </Show>
         </Show>

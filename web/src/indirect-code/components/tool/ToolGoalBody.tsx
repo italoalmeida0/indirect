@@ -2,6 +2,7 @@ import { For, Show, createMemo } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { stripToolEnvelopeDetailed } from "../../utils/envelope";
 import { formatGoalPhaseLabel, parseGoalToolView } from "../../utils/goalTools";
+import { StreamingMarkdown } from "../StreamingMarkdown";
 import type { ToolPartProps } from "./toolUnitModel";
 
 function phaseBadgeClass(phase?: string): string {
@@ -86,9 +87,11 @@ export function ToolGoalBody(props: ToolPartProps) {
               <span class="truncate">{pendingCopy()}</span>
             </div>
             <Show when={view().note || view().summary || view().reason}>
-              <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                {view().note || view().summary || view().reason}
-              </p>
+              <div class="max-h-48 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  {(view().note || view().summary || view().reason)!}
+                </StreamingMarkdown>
+              </div>
             </Show>
           </div>
         }
@@ -130,14 +133,18 @@ export function ToolGoalBody(props: ToolPartProps) {
             </div>
 
             <Show when={view().objective}>
-              <div class="border-b border-border-subtle bg-surface px-3 py-2 min-w-0">
-                <p class="text-xs font-medium text-fg leading-snug [overflow-wrap:anywhere] break-words">
-                  {view().objective}
-                </p>
+              <div class="border-b border-border-subtle bg-surface px-3 py-2 max-h-64 overflow-y-auto overscroll-contain space-y-1.5 min-w-0">
+                <div class="rc-markdown text-xs font-medium text-fg leading-snug [overflow-wrap:anywhere] break-words">
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs font-medium leading-snug">
+                    {view().objective!}
+                  </StreamingMarkdown>
+                </div>
                 <Show when={view().notes}>
-                  <p class="mt-1 text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                    {view().notes}
-                  </p>
+                  <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                      {view().notes!}
+                    </StreamingMarkdown>
+                  </div>
                 </Show>
               </div>
             </Show>
@@ -145,14 +152,18 @@ export function ToolGoalBody(props: ToolPartProps) {
             <Show when={view().completionCriteria.length > 0}>
               <div data-goal-criteria class="border-b border-border-subtle bg-surface px-3 py-2 space-y-1 min-w-0">
                 <div class="text-2xs font-medium text-fg-muted">Completion criteria</div>
-                <ol class="space-y-1">
+                <ol class="max-h-64 overflow-y-auto overscroll-contain space-y-1">
                   <For each={view().completionCriteria}>
                     {(criterion, idx) => (
-                      <li class="flex items-baseline gap-1.5 text-xs text-fg-secondary leading-snug min-w-0">
-                        <span class="font-mono text-2xs text-fg-muted tabular-nums shrink-0">
+                      <li class="flex items-start gap-1.5 text-xs text-fg-secondary leading-snug min-w-0">
+                        <span class="font-mono text-2xs text-fg-muted tabular-nums shrink-0 pt-0.5">
                           {idx() + 1}.
                         </span>
-                        <span class="[overflow-wrap:anywhere] break-words">{criterion}</span>
+                        <div class="rc-markdown min-w-0 flex-1 text-xs leading-snug [overflow-wrap:anywhere] break-words">
+                          <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                            {criterion}
+                          </StreamingMarkdown>
+                        </div>
                       </li>
                     )}
                   </For>
@@ -165,14 +176,18 @@ export function ToolGoalBody(props: ToolPartProps) {
                 <div class="text-2xs font-medium text-fg-muted">
                   Progress checkpoints ({view().progressNotes.length})
                 </div>
-                <ul class="space-y-1">
+                <ul class="max-h-64 overflow-y-auto overscroll-contain space-y-1">
                   <For each={view().progressNotes}>
                     {(entry, idx) => (
-                      <li class="flex items-baseline gap-1.5 text-xs text-fg-secondary leading-snug min-w-0">
-                        <span class="font-mono text-2xs text-fg-muted tabular-nums shrink-0">
+                      <li class="flex items-start gap-1.5 text-xs text-fg-secondary leading-snug min-w-0">
+                        <span class="font-mono text-2xs text-fg-muted tabular-nums shrink-0 pt-0.5">
                           #{idx() + 1}
                         </span>
-                        <span class="[overflow-wrap:anywhere] break-words">{entry}</span>
+                        <div class="rc-markdown min-w-0 flex-1 text-xs leading-snug [overflow-wrap:anywhere] break-words">
+                          <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                            {entry}
+                          </StreamingMarkdown>
+                        </div>
                       </li>
                     )}
                   </For>
@@ -196,23 +211,37 @@ export function ToolGoalBody(props: ToolPartProps) {
                       </span>
                     </Show>
                   </div>
-                  <Show when={judge().reason}>
-                    <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                      {judge().reason}
-                    </p>
-                  </Show>
-                  <Show when={judge().feedback && judge().feedback !== judge().reason}>
-                    <p class="text-xs text-fg-muted leading-snug [overflow-wrap:anywhere] break-words">
-                      {judge().feedback}
-                    </p>
-                  </Show>
-                  <Show when={judge().missingItems.length > 0}>
-                    <ul class="space-y-0.5 pl-3 list-disc text-xs text-fg-secondary">
-                      <For each={judge().missingItems}>
-                        {(item) => <li class="[overflow-wrap:anywhere] break-words">{item}</li>}
-                      </For>
-                    </ul>
-                  </Show>
+                  <div class="max-h-64 overflow-y-auto overscroll-contain space-y-1.5 min-w-0">
+                    <Show when={judge().reason}>
+                      <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                        <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                          {judge().reason!}
+                        </StreamingMarkdown>
+                      </div>
+                    </Show>
+                    <Show when={judge().feedback && judge().feedback !== judge().reason}>
+                      <div class="rc-markdown text-xs text-fg-muted leading-relaxed [overflow-wrap:anywhere] break-words">
+                        <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                          {judge().feedback!}
+                        </StreamingMarkdown>
+                      </div>
+                    </Show>
+                    <Show when={judge().missingItems.length > 0}>
+                      <ul class="space-y-0.5 pl-3 list-disc text-xs text-fg-secondary">
+                        <For each={judge().missingItems}>
+                          {(item) => (
+                            <li class="[overflow-wrap:anywhere] break-words">
+                              <div class="rc-markdown text-xs leading-snug">
+                                <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                                  {item}
+                                </StreamingMarkdown>
+                              </div>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </Show>
+                  </div>
                 </div>
               )}
             </Show>
@@ -243,9 +272,11 @@ export function ToolGoalBody(props: ToolPartProps) {
             </div>
             <div class="bg-surface px-3 py-2 space-y-1 min-w-0">
               <Show when={view().note}>
-                <p class="text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
-                  {view().note}
-                </p>
+                <div class="max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    {view().note!}
+                  </StreamingMarkdown>
+                </div>
               </Show>
               <p class="text-2xs text-fg-muted leading-snug">
                 {view().message || "Progress checkpoint recorded."}
@@ -265,9 +296,11 @@ export function ToolGoalBody(props: ToolPartProps) {
             </div>
             <div class="bg-surface px-3 py-2 space-y-1.5 min-w-0">
               <Show when={view().summary}>
-                <p class="text-xs text-fg leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-                  {view().summary}
-                </p>
+                <div class="max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    {view().summary!}
+                  </StreamingMarkdown>
+                </div>
               </Show>
               <Show when={view().message}>
                 <p class="text-2xs text-fg-muted leading-snug [overflow-wrap:anywhere] break-words">
@@ -314,9 +347,11 @@ export function ToolGoalBody(props: ToolPartProps) {
             </div>
             <div class="bg-surface px-3 py-2 space-y-1.5 min-w-0">
               <Show when={view().reason}>
-                <p class="text-xs text-fg leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-                  {view().reason}
-                </p>
+                <div class="max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                    {view().reason!}
+                  </StreamingMarkdown>
+                </div>
               </Show>
               <Show when={view().message}>
                 <p

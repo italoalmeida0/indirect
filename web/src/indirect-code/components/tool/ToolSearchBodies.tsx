@@ -680,7 +680,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                     }
                   >
                     <div class="px-3 py-2 text-xs leading-relaxed text-fg article-body rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words">
-                      <StreamingMarkdown basic={true} noNestedScroll>{articleMd()}</StreamingMarkdown>
+                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">{articleMd()}</StreamingMarkdown>
                     </div>
                   </Show>
                 </Show>
@@ -947,7 +947,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                 <Show
                   when={!props.u.result?.isError}
                   fallback={
-                    <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                    <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
                       {props.m.output().trim() || String(env()?.error || "Wait failed.")}
                     </div>
                   }

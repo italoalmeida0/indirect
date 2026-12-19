@@ -19,6 +19,7 @@ import {
 } from "../../utils/swarmTools";
 import { tryParseArgs } from "../../utils/tools";
 import { NeuralMatrixLoader, UnreadDot } from "../LiveIndicators";
+import { StreamingMarkdown } from "../StreamingMarkdown";
 import { SwarmAntAvatar, type SwarmAntState } from "./SwarmAntAvatar";
 
 function compactApprovalPreview(pa: PendingApproval): string {
@@ -373,17 +374,21 @@ function ThreadGroupCard(props: {
             </For>
           </div>
           <Show when={props.thread.workers.some((w) => w.taskLine)}>
-            <div class="space-y-1">
+            <div class="max-h-48 overflow-y-auto overscroll-contain space-y-1.5">
               <For each={props.thread.workers.filter((w) => w.taskLine)}>
                 {(worker) => (
-                  <div class="flex items-baseline gap-1.5 text-2xs text-fg-secondary leading-snug">
+                  <div class="flex items-start gap-1.5 text-2xs text-fg-secondary leading-snug">
                     <span
-                      class="font-mono text-2xs shrink-0"
+                      class="font-mono text-2xs shrink-0 pt-px"
                       style={{ color: `var(${authorToneVar(worker.name)})` }}
                     >
                       {worker.name}
                     </span>
-                    <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{worker.taskLine}</span>
+                    <div class="rc-markdown min-w-0 flex-1 text-2xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
+                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-2xs leading-snug">
+                        {worker.taskLine!}
+                      </StreamingMarkdown>
+                    </div>
                   </div>
                 )}
               </For>
@@ -522,9 +527,11 @@ export function SwarmOverviewTab() {
                 </h3>
               </div>
               <Show when={progress()!.goalLine}>
-                <p class="text-xs text-fg-secondary leading-snug line-clamp-2 [overflow-wrap:anywhere]">
-                  {progress()!.goalLine}
-                </p>
+                <div class="max-h-32 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
+                  <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                    {progress()!.goalLine!}
+                  </StreamingMarkdown>
+                </div>
               </Show>
               <div class="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-2xs text-fg-muted tabular-nums pt-0.5">
                 <span data-swarm-progress-summary class="rc-swarm-roll inline-flex items-center gap-1 text-fg-secondary font-medium">
@@ -627,9 +634,11 @@ export function SwarmOverviewTab() {
                 }
               >
                 <div class="space-y-2 mt-0.5">
-                  <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere]">
-                    {stall().text}
-                  </p>
+                  <div class="max-h-48 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
+                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                      {stall().text}
+                    </StreamingMarkdown>
+                  </div>
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <Show when={stall().seq > 0}>
                       <button
@@ -686,9 +695,11 @@ export function SwarmOverviewTab() {
                 >
                   <div class="flex items-start gap-2">
                     <Iconify icon="lucide:message-square" size={13} class="text-accent mt-0.5 shrink-0" />
-                    <p class="text-xs text-fg leading-snug [overflow-wrap:anywhere] flex-1">
-                      {ask()}
-                    </p>
+                    <div class="max-h-56 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-snug [overflow-wrap:anywhere] break-words min-w-0 flex-1">
+                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
+                        {ask()}
+                      </StreamingMarkdown>
+                    </div>
                   </div>
                   <div class="flex justify-end">
                     <button

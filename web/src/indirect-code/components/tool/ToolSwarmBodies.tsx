@@ -14,6 +14,8 @@ import {
   swarmWorkspaceMeta,
 } from "../../utils/swarmTools";
 import { SwarmAntAvatar, type SwarmAntState } from "../swarm/SwarmAntAvatar";
+import { SwarmMarkdownBody } from "../swarm/SwarmBoardTab";
+import { StreamingMarkdown } from "../StreamingMarkdown";
 import type { ToolPartProps } from "./toolUnitModel";
 
 const SWARM_ACTION_LABELS: Record<string, string> = {
@@ -210,29 +212,42 @@ export function ToolSwarmBodies(props: ToolPartProps) {
               </div>
 
               <Show when={view().brief}>
-                <div class="border-b border-border-subtle bg-surface px-3 py-2 min-w-0">
-                  <p class="text-xs text-fg-secondary leading-snug line-clamp-3 [overflow-wrap:anywhere] break-words">
-                    {view().brief}
-                  </p>
+                <div
+                  data-swarm-brief-body
+                  class="border-b border-border-subtle bg-surface px-3 py-2 min-w-0 max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words"
+                >
+                  <SwarmMarkdownBody
+                    text={view().brief!}
+                    mentionUniverse={mentionUniverse()}
+                    headSeq={props.ctx.swarmState?.()?.headSeq ?? 0}
+                    onClickSeq={props.ctx.jumpToSwarmSeq}
+                    noNestedScroll
+                    class="text-xs leading-relaxed"
+                  />
                 </div>
               </Show>
 
               <Show when={view().error}>
-                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
                   {view().error}
                 </div>
               </Show>
 
               <Show when={!view().error && view().summary && !view().brief}>
-                <div
-                  class={
-                    view().action === "transcript"
-                      ? "px-3 py-2 bg-surface text-2xs font-mono leading-relaxed text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
-                      : "px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap line-clamp-4 [overflow-wrap:anywhere] break-words"
+                <Show
+                  when={view().action === "transcript"}
+                  fallback={
+                    <div class="px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                      <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                        {view().summary!}
+                      </StreamingMarkdown>
+                    </div>
                   }
                 >
-                  {view().summary}
-                </div>
+                  <div class="px-3 py-2 bg-surface max-h-72 overflow-y-auto overscroll-contain text-2xs font-mono leading-relaxed text-fg-secondary whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                    {view().summary}
+                  </div>
+                </Show>
               </Show>
 
               <Show when={props.ctx.openSwarmPane || (primaryTarget() && canInspectName(primaryTarget()!))}>
@@ -327,12 +342,22 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                 </Show>
               </div>
               <Show when={view().text}>
-                <div class="px-3 py-2 bg-surface text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap line-clamp-4 [overflow-wrap:anywhere] break-words">
-                  {view().text}
+                <div
+                  data-swarm-post-body
+                  class="px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words"
+                >
+                  <SwarmMarkdownBody
+                    text={view().text}
+                    mentionUniverse={mentionUniverse()}
+                    headSeq={props.ctx.swarmState?.()?.headSeq ?? 0}
+                    onClickSeq={props.ctx.jumpToSwarmSeq}
+                    noNestedScroll
+                    class="text-xs leading-relaxed"
+                  />
                 </div>
               </Show>
               <Show when={view().error}>
-                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
                   {view().error}
                 </div>
               </Show>
@@ -369,48 +394,64 @@ export function ToolSwarmBodies(props: ToolPartProps) {
               </Show>
             </div>
             <Show when={view().rows.length > 0}>
-              <div class="divide-y divide-border-subtle bg-surface">
+              <div
+                data-swarm-read-board-rows
+                class="max-h-72 overflow-y-auto overscroll-contain divide-y divide-border-subtle bg-surface"
+              >
                 <For each={view().rows}>
                   {(row) => (
-                    <div class="px-3 py-1.5 flex items-center gap-2 min-w-0 text-xs">
-                      <button
-                        type="button"
-                        ref={press}
-                        disabled={!props.ctx.jumpToSwarmSeq}
-                        onClick={() => props.ctx.jumpToSwarmSeq?.(row.seq)}
-                        data-rc-tip={`Jump to #${row.seq}`}
-                        class="font-mono text-2xs text-accent hover:underline shrink-0 tabular-nums cursor-pointer disabled:cursor-default"
-                      >
-                        #{row.seq}
-                      </button>
-                      <span class="inline-flex items-center gap-1 shrink-0">
-                        <SwarmAntAvatar
-                          name={row.agent}
-                          state={antStateOf(row.agent, "idle")}
-                          variant="inline"
-                          size="xs"
-                        />
-                        <span
-                          class="font-medium text-2xs"
-                          style={{ color: `var(${authorToneVar(row.agent)})` }}
+                    <div class="px-3 py-2 space-y-1 min-w-0 text-xs">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <button
+                          type="button"
+                          ref={press}
+                          disabled={!props.ctx.jumpToSwarmSeq}
+                          onClick={() => props.ctx.jumpToSwarmSeq?.(row.seq)}
+                          data-rc-tip={`Jump to #${row.seq}`}
+                          class="font-mono text-2xs text-accent hover:underline shrink-0 tabular-nums cursor-pointer disabled:cursor-default"
                         >
-                          {row.agent}
+                          #{row.seq}
+                        </button>
+                        <span class="inline-flex items-center gap-1 shrink-0">
+                          <SwarmAntAvatar
+                            name={row.agent}
+                            state={antStateOf(row.agent, "idle")}
+                            variant="inline"
+                            size="xs"
+                          />
+                          <span
+                            class="font-medium text-2xs"
+                            style={{ color: `var(${authorToneVar(row.agent)})` }}
+                          >
+                            {row.agent}
+                          </span>
                         </span>
-                      </span>
-                      <span class="text-fg-secondary truncate min-w-0 flex-1">{row.text}</span>
+                      </div>
+                      <div class="rc-markdown text-xs text-fg-secondary leading-relaxed min-w-0 [overflow-wrap:anywhere] break-words">
+                        <SwarmMarkdownBody
+                          text={row.text}
+                          mentionUniverse={mentionUniverse()}
+                          headSeq={Math.max(view().head ?? 0, props.ctx.swarmState?.()?.headSeq ?? 0)}
+                          onClickSeq={props.ctx.jumpToSwarmSeq}
+                          noNestedScroll
+                          class="text-xs leading-relaxed"
+                        />
+                      </div>
                     </div>
                   )}
                 </For>
               </div>
             </Show>
             <Show when={view().error}>
-              <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+              <div class="px-3 py-2 max-h-64 overflow-y-auto overscroll-contain text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
                 {view().error}
               </div>
             </Show>
             <Show when={!view().error && view().rawSummary}>
-              <div class="px-3 py-2 bg-surface text-xs text-fg-secondary whitespace-pre-wrap line-clamp-3 [overflow-wrap:anywhere] break-words">
-                {view().rawSummary}
+              <div class="px-3 py-2 bg-surface max-h-64 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                  {view().rawSummary!}
+                </StreamingMarkdown>
               </div>
             </Show>
           </div>
@@ -485,9 +526,11 @@ export function ToolSwarmBodies(props: ToolPartProps) {
             <Show when={view().goalLine || view().threadTitles.length > 0}>
               <div class="px-3 py-2 bg-surface space-y-1.5 min-w-0">
                 <Show when={view().goalLine}>
-                  <p class="text-xs text-fg-secondary leading-snug [overflow-wrap:anywhere] break-words">
-                    {view().goalLine}
-                  </p>
+                  <div class="max-h-40 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                    <StreamingMarkdown basic streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
+                      {view().goalLine!}
+                    </StreamingMarkdown>
+                  </div>
                 </Show>
                 <Show when={view().threadTitles.length > 0}>
                   <div class="flex flex-wrap gap-1">

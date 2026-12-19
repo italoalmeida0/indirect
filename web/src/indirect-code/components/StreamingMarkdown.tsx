@@ -33,6 +33,27 @@ export function StreamingMarkdown(props: {
   /** Optional explicit session scope for local Markdown image hydration. */
   sessionId?: string;
 }) {
+  // Basic mode (thinking/reasoning disclosures, tool & board prose) never mounts
+  // widgets: skip Generative UI context reads, store allocation, and segment splits.
+  if (props.basic) {
+    return (
+      <TarnavMarkdown
+        embedded
+        mode="basic"
+        streaming={props.streaming}
+        active={props.active}
+        class={
+          props.class
+            ? `${props.class} [&>*:first-child]:mt-0! [&>*:last-child]:mb-0!`
+            : "[&>*:first-child]:mt-0! [&>*:last-child]:mb-0!"
+        }
+        noNestedScroll={props.noNestedScroll}
+        sessionId={props.sessionId}
+      >
+        {props.children}
+      </TarnavMarkdown>
+    );
+  }
   const composer = useContext(ComposerCtx);
   const host = useContext(HostCtx);
   const session = useContext(SessionCtx);
@@ -107,27 +128,17 @@ export function StreamingMarkdown(props: {
   // (earlier duplicates freeze — see frozenDuplicateSegmentIds).
   const frozenIds = () => frozenDuplicateSegmentIds(split());
   const [state, setState] = createStore<{ segs: GenerativeUiSegmentWithId[] }>({
-    segs: props.basic ? [] : split(),
+    segs: split(),
   });
   createEffect(() => {
-    if (!props.basic) setState("segs", reconcile(split(), { merge: true }));
+    setState("segs", reconcile(split(), { merge: true }));
   });
-  // Basic mode (thinking/reasoning disclosures) never mounts widgets: a
-  // generative_ui fence there renders as plain code, exactly as it did
-  // before Generative UI existed. Widgets only live in final answers.
-  if (props.basic) {
-    return (
-      <TarnavMarkdown embedded mode="basic" streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll} sessionId={props.sessionId}>
-        {props.children}
-      </TarnavMarkdown>
-    );
-  }
   return (
     <For each={state.segs}>
       {(seg) =>
         seg.kind === "md" ? (
           <Show when={seg.text.trim()}>
-            <TarnavMarkdown embedded mode={props.basic ? "basic" : undefined} streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll} sessionId={props.sessionId}>
+            <TarnavMarkdown embedded streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll} sessionId={props.sessionId}>
               {seg.text}
             </TarnavMarkdown>
           </Show>

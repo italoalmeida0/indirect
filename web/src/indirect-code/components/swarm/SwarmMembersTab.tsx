@@ -276,7 +276,7 @@ function MemberRow(props: {
       <Show when={props.member.lastError && !props.member.killed}>
         <div
           data-member-error={props.member.name}
-          class={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs min-w-0 ${
+          class={`flex items-start gap-1.5 rounded-lg border px-2 py-1 text-2xs min-w-0 ${
             props.member.lastErrorKind === "quota"
               ? "border-warning/35 bg-warning-subtle/60 text-warning"
               : "border-danger/35 bg-danger-subtle/60 text-danger"
@@ -285,9 +285,9 @@ function MemberRow(props: {
           <Iconify
             icon={props.member.lastErrorKind === "quota" ? "lucide:triangle-alert" : "lucide:circle-alert"}
             size={11}
-            class="shrink-0"
+            class="shrink-0 mt-0.5"
           />
-          <span class="min-w-0 flex-1 truncate [overflow-wrap:anywhere]">{props.member.lastError}</span>
+          <span class="min-w-0 flex-1 max-h-24 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{props.member.lastError}</span>
         </div>
       </Show>
 

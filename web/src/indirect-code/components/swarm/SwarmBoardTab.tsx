@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack, useContext, type JSX } from "solid-js";
+import { isServer } from "solid-js/web";
 import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { SwarmCtx } from "../../ctx";
@@ -19,7 +20,8 @@ import {
 } from "../../utils/swarmTools";
 import { FloatMenu } from "../FloatMenu";
 import { NeuralMatrixLoader } from "../LiveIndicators";
-import { SwarmAntAvatar, type SwarmAntState } from "./SwarmAntAvatar";
+import { StreamingMarkdown } from "../StreamingMarkdown";
+import { createSwarmAntSvgElement, SwarmAntAvatar, type SwarmAntState } from "./SwarmAntAvatar";
 
 type BoardKindFilter = "all" | "brief" | "done" | "stall";
 
@@ -39,6 +41,9 @@ function normShotPath(p: string): string {
   return (p || "").trim().replace(/\\/g, "/").toLowerCase();
 }
 
+const BOARD_TOKEN_RE =
+  /((?:^|[^A-Za-z0-9_.-])@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}(?![A-Za-z0-9_-]|\/)|(?:^|[^A-Za-z0-9_@])#[1-9]\d{0,5}(?![A-Za-z0-9_]))/g;
+
 /**
  * Renders board message text with interactive `@mention` pills (restricted to the
  * real Swarm roster / shard prefixes / `@all` / real channels, never `/`-suffixed
@@ -53,8 +58,7 @@ export function renderBoardText(
 ): JSX.Element {
   if (!text) return "";
   const maxSeq = Number.isSafeInteger(headSeq) && headSeq > 0 ? headSeq : 0;
-  const tokenRe =
-    /((?:^|[^A-Za-z0-9_.-])@#?[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}(?![A-Za-z0-9_-]|\/)|(?:^|[^A-Za-z0-9_@])#[1-9]\d{0,5}(?![A-Za-z0-9_]))/g;
+  const tokenRe = new RegExp(BOARD_TOKEN_RE.source, "g");
   const parts: JSX.Element[] = [];
   let last = 0;
   let match: RegExpExecArray | null;
@@ -130,6 +134,265 @@ export function renderBoardText(
   return parts;
 }
 
+/**
+ * Decorates rendered `<StreamingMarkdown basic>` DOM text nodes with real-roster
+ * `@mention` pills and bounded `1 <= seq <= headSeq` `#seq` jump pills while
+ * leaving code blocks, inline code, links, buttons, and bogus `@tokens` untouched.
+ */
+export function decorateBoardMarkdownDom(
+  root: HTMLElement,
+  mentionUniverse: SwarmMentionUniverse | undefined,
+  headSeq: number,
+  opts?: { interactiveMentions?: boolean; interactiveSeqs?: boolean },
+): void {
+  if (typeof document === "undefined") return;
+
+  // Idempotently restore any previous inline decorations so roster/headSeq updates stay exact.
+  const existing = root.querySelectorAll<HTMLElement>("[data-swarm-md-token]");
+  if (existing.length > 0) {
+    const touchedParents = new Set<Node>();
+    for (const el of existing) {
+      const raw = el.getAttribute("data-swarm-md-token") ?? el.textContent ?? "";
+      const parent = el.parentNode;
+      if (parent) {
+        parent.replaceChild(document.createTextNode(raw), el);
+        touchedParents.add(parent);
+      }
+    }
+    for (const parent of touchedParents) parent.normalize();
+  }
+
+  const maxSeq = Number.isSafeInteger(headSeq) && headSeq > 0 ? headSeq : 0;
+  if (!mentionUniverse && maxSeq <= 0) return;
+
+  const textNodes: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let cur: Node | null;
+  while ((cur = walker.nextNode()) !== null) {
+    const txt = cur as Text;
+    const val = txt.nodeValue || "";
+    if (!val || (!val.includes("@") && !val.includes("#"))) continue;
+    const parentEl = txt.parentElement;
+    if (!parentEl || parentEl.closest("code, pre, a, button, svg, [data-swarm-md-token]")) {
+      continue;
+    }
+    textNodes.push(txt);
+  }
+
+  for (const txt of textNodes) {
+    const text = txt.nodeValue || "";
+    const tokenRe = new RegExp(BOARD_TOKEN_RE.source, "g");
+    let last = 0;
+    let match: RegExpExecArray | null;
+    let frag: DocumentFragment | null = null;
+
+    while ((match = tokenRe.exec(text)) !== null) {
+      const raw = match[1]!;
+      const leadChar = raw.startsWith("@") || raw.startsWith("#") ? "" : raw[0]!;
+      const token = leadChar ? raw.slice(1) : raw;
+      const tokenStart = match.index + leadChar.length;
+      const tokenEnd = match.index + raw.length;
+      const nextChar = text[tokenEnd] || "";
+      const followedByPunct = /^[,.;:!?)]$/.test(nextChar);
+
+      if (token.startsWith("@")) {
+        if (!mentionUniverse || nextChar === "/" || !isValidSwarmMention(token, mentionUniverse)) {
+          continue;
+        }
+        if (!frag) frag = document.createDocumentFragment();
+        if (tokenStart > last) frag.appendChild(document.createTextNode(text.slice(last, tokenStart)));
+
+        const target = token.slice(1);
+        const isChannel = token.startsWith("@#");
+        const isAll = target.toLowerCase() === "all";
+        const showAnt = !isChannel && !isAll;
+        const interactive = Boolean(opts?.interactiveMentions);
+        const el = document.createElement(interactive ? "button" : "span");
+        if (interactive) (el as HTMLButtonElement).type = "button";
+        el.setAttribute("data-swarm-md-token", token);
+        el.setAttribute("data-swarm-mention-pill", token);
+        if (interactive) {
+          el.setAttribute("data-rc-tip", isChannel ? `Filter channel ${target}` : `Filter by ${target}`);
+        }
+        el.className = showAnt
+          ? `inline-flex items-center gap-0.5 rounded-inner border border-border-subtle bg-surface-subtle pl-0.5 pr-1 py-0 font-mono text-2xs font-medium align-middle${
+              interactive ? " hover:border-border-strong transition-colors cursor-pointer" : ""
+            }`
+          : `inline rounded-inner border border-border-subtle bg-surface-subtle px-1 py-0 font-mono text-2xs font-medium align-baseline${
+              interactive ? " hover:border-border-strong transition-colors cursor-pointer" : ""
+            }`;
+        el.style.color = `var(${authorToneVar(target.replace(/^#/, ""))})`;
+        if (showAnt) {
+          el.appendChild(createSwarmAntSvgElement({ name: target, state: "idle", size: 16 }));
+        }
+        const lbl = document.createElement("span");
+        lbl.textContent = token;
+        el.appendChild(lbl);
+        frag.appendChild(el);
+        last = tokenEnd;
+      } else if (token.startsWith("#")) {
+        const seqNum = Number(token.slice(1));
+        if (!Number.isSafeInteger(seqNum) || seqNum < 1 || seqNum > maxSeq) {
+          continue;
+        }
+        if (!frag) frag = document.createDocumentFragment();
+        if (tokenStart > last) frag.appendChild(document.createTextNode(text.slice(last, tokenStart)));
+
+        const interactive = Boolean(opts?.interactiveSeqs);
+        const el = document.createElement(interactive ? "button" : "span");
+        if (interactive) (el as HTMLButtonElement).type = "button";
+        el.setAttribute("data-swarm-md-token", token);
+        el.setAttribute("data-swarm-seq-jump", String(seqNum));
+        if (interactive) el.setAttribute("data-rc-tip", `Jump to #${seqNum}`);
+        el.className = `inline rounded-inner border border-accent/20 bg-accent-subtle ${
+          followedByPunct ? "px-0.5" : "px-1"
+        } py-0 font-mono text-2xs font-medium text-accent tabular-nums align-baseline${
+          interactive ? " hover:underline cursor-pointer" : ""
+        }`;
+        el.textContent = token;
+        frag.appendChild(el);
+        last = tokenEnd;
+      }
+    }
+
+    if (frag) {
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      txt.parentNode?.replaceChild(frag, txt);
+    }
+  }
+}
+
+export function SwarmMarkdownBody(props: {
+  text: string;
+  mentionUniverse?: SwarmMentionUniverse;
+  headSeq?: number;
+  onClickMention?: (mention: string) => void;
+  onClickSeq?: (seq: number) => void;
+  class?: string;
+  noNestedScroll?: boolean;
+}) {
+  if (isServer) {
+    return (
+      <Show
+        when={props.mentionUniverse}
+        fallback={
+          <StreamingMarkdown
+            basic
+            streaming={false}
+            active={true}
+            noNestedScroll={props.noNestedScroll}
+            class={props.class}
+          >
+            {props.text}
+          </StreamingMarkdown>
+        }
+      >
+        {(universe) => (
+          <div class={props.class}>
+            {renderBoardText(
+              props.text,
+              props.onClickMention ?? (() => {}),
+              props.onClickSeq ?? (() => {}),
+              universe(),
+              props.headSeq ?? 0,
+            )}
+          </div>
+        )}
+      </Show>
+    );
+  }
+
+  let wrapEl: HTMLDivElement | undefined;
+  let obs: MutationObserver | undefined;
+  let applying = false;
+
+  const observeWrap = () => {
+    if (obs && wrapEl) {
+      obs.observe(wrapEl, { childList: true, subtree: true, characterData: true });
+    }
+  };
+
+  const syncDecorations = () => {
+    if (!wrapEl || applying) return;
+    applying = true;
+    obs?.disconnect();
+    try {
+      decorateBoardMarkdownDom(wrapEl, props.mentionUniverse, props.headSeq ?? 0, {
+        interactiveMentions: Boolean(props.onClickMention),
+        interactiveSeqs: Boolean(props.onClickSeq),
+      });
+    } finally {
+      observeWrap();
+      applying = false;
+    }
+  };
+
+  createEffect(() => {
+    void props.text;
+    void props.mentionUniverse;
+    void props.headSeq;
+    void props.onClickMention;
+    void props.onClickSeq;
+    syncDecorations();
+    queueMicrotask(syncDecorations);
+  });
+
+  const handleClick = (e: MouseEvent) => {
+    const target = e.target as Element | null;
+    if (!target) return;
+    if (props.onClickMention) {
+      const mentionEl = target.closest<HTMLElement>("[data-swarm-mention-pill]");
+      const token = mentionEl?.getAttribute("data-swarm-mention-pill");
+      if (token) {
+        e.stopPropagation();
+        props.onClickMention(token);
+        return;
+      }
+    }
+    if (props.onClickSeq) {
+      const seqEl = target.closest<HTMLElement>("[data-swarm-seq-jump]");
+      const seqAttr = seqEl?.getAttribute("data-swarm-seq-jump");
+      if (seqAttr) {
+        const seqNum = Number(seqAttr);
+        if (Number.isSafeInteger(seqNum) && seqNum > 0) {
+          e.stopPropagation();
+          props.onClickSeq(seqNum);
+        }
+      }
+    }
+  };
+
+  return (
+    <div
+      ref={(el) => {
+        wrapEl = el;
+        if (typeof MutationObserver !== "undefined") {
+          obs = new MutationObserver(() => {
+            if (!applying) syncDecorations();
+          });
+          onCleanup(() => {
+            obs?.disconnect();
+            obs = undefined;
+          });
+        }
+        syncDecorations();
+      }}
+      onClick={handleClick}
+      class="min-w-0"
+    >
+      <StreamingMarkdown
+        basic
+        streaming={false}
+        active={true}
+        noNestedScroll={props.noNestedScroll}
+        class={props.class}
+      >
+        {props.text}
+      </StreamingMarkdown>
+    </div>
+  );
+}
+
 function controlRowText(msg: SwarmBoardMessage): string {
   const c = msg.control;
   if (!c) return msg.text || "Channel updated";
@@ -176,6 +439,11 @@ function BoardMessageCard(props: {
   const toneVar = () => authorToneVar(props.msg.agent);
   const parsed = createMemo(() => parseBoardMessageBody(props.msg.text, kind()));
   const hasSeqRef = createMemo(() => /#[1-9]/.test(parsed().text));
+  const [bodyExpanded, setBodyExpanded] = createSignal(false);
+  const isLongBody = createMemo(() => {
+    const t = parsed().text;
+    return t.length > 420 || t.split("\n").length > 9;
+  });
 
   const resolveLightboxIndex = (shotPath: string, shotCaption: string): number => {
     const list = props.screenshots;
@@ -289,17 +557,40 @@ function BoardMessageCard(props: {
             </Show>
           </header>
           <Show when={parsed().text}>
-            <div
-              data-board-msg-body
-              class="text-xs text-fg-secondary leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words"
-            >
-              {renderBoardText(
-                parsed().text,
-                props.onClickMention,
-                props.onClickSeq,
-                props.mentionUniverse,
-                hasSeqRef() ? props.headSeq() : 0,
-              )}
+            <div class="space-y-1 min-w-0">
+              <div
+                data-board-msg-body
+                class={`rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words ${
+                  isLongBody() && !bodyExpanded()
+                    ? "max-h-64 overflow-y-auto overscroll-contain pr-1"
+                    : ""
+                }`}
+              >
+                <SwarmMarkdownBody
+                  text={parsed().text}
+                  mentionUniverse={props.mentionUniverse}
+                  headSeq={hasSeqRef() ? props.headSeq() : 0}
+                  onClickMention={props.onClickMention}
+                  onClickSeq={props.onClickSeq}
+                  class="text-xs leading-relaxed"
+                />
+              </div>
+              <Show when={isLongBody()}>
+                <button
+                  type="button"
+                  data-board-msg-expand
+                  aria-expanded={bodyExpanded()}
+                  onClick={() => setBodyExpanded((v) => !v)}
+                  class="inline-flex items-center gap-1 text-2xs font-medium text-fg-muted hover:text-fg transition-colors cursor-pointer"
+                >
+                  <Iconify
+                    icon={bodyExpanded() ? "lucide:chevron-up" : "lucide:chevron-down"}
+                    size={11}
+                    class="shrink-0"
+                  />
+                  <span>{bodyExpanded() ? "Collapse post" : "Expand full post"}</span>
+                </button>
+              </Show>
             </div>
           </Show>
           <Show when={parsed().screenshots.length > 0}>

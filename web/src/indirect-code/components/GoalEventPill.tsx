@@ -3,6 +3,7 @@ import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
 import { formatExactTimestamp } from "../utils/format";
 import { DisclosureBody } from "./Disclosure";
+import { StreamingMarkdown } from "./StreamingMarkdown";
 import type { GoalDeliveryEvent } from "../types";
 
 export interface GoalEventPillProps {
@@ -186,44 +187,81 @@ export function GoalEventPill(props: GoalEventPillProps) {
                   </span>
                 </div>
               </div>
-              <Show when={props.event.reason}>
-                <p class="text-xs text-fg leading-snug break-words">{props.event.reason}</p>
-              </Show>
-              <Show when={missingItems().length > 0}>
-                <div class="space-y-1">
-                  <span class="block text-2xs font-medium text-fg-muted">Remaining items</span>
-                  <ul class="space-y-0.5 pl-4 list-disc text-xs text-fg-secondary">
-                    <For each={missingItems()}>
-                      {(item) => <li class="break-words leading-snug">{item}</li>}
-                    </For>
-                  </ul>
-                </div>
-              </Show>
-              <Show when={props.event.feedback}>
-                <p class="text-xs text-fg-secondary leading-snug break-words">{props.event.feedback}</p>
-              </Show>
+              <div class="max-h-64 overflow-y-auto overscroll-contain space-y-2 min-w-0">
+                <Show when={props.event.reason}>
+                  <div class="rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
+                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                      {props.event.reason!}
+                    </StreamingMarkdown>
+                  </div>
+                </Show>
+                <Show when={missingItems().length > 0}>
+                  <div class="space-y-1">
+                    <span class="block text-2xs font-medium text-fg-muted">Remaining items</span>
+                    <ul class="space-y-0.5 pl-4 list-disc text-xs text-fg-secondary">
+                      <For each={missingItems()}>
+                        {(item) => (
+                          <li class="[overflow-wrap:anywhere] break-words leading-snug">
+                            <div class="rc-markdown text-xs leading-snug">
+                              <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-snug">
+                                {item}
+                              </StreamingMarkdown>
+                            </div>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </div>
+                </Show>
+                <Show when={props.event.feedback}>
+                  <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                      {props.event.feedback!}
+                    </StreamingMarkdown>
+                  </div>
+                </Show>
+              </div>
             </Show>
 
             <Show when={props.event.kind !== "judge_continue"}>
-              <Show when={props.event.userUpdate}>
-                <p class="text-xs text-fg leading-snug break-words">{props.event.userUpdate}</p>
-              </Show>
-              <Show when={props.event.guidance}>
-                <p class="text-xs text-fg-secondary leading-snug break-words">{props.event.guidance}</p>
-              </Show>
-              <Show when={props.event.detail}>
-                <p class="text-xs text-fg-secondary leading-snug break-words">{props.event.detail}</p>
-              </Show>
-              <Show when={props.event.objective}>
-                <p class="text-2xs text-fg-muted leading-snug break-words">
-                  Objective: <span class="text-fg-secondary">{props.event.objective}</span>
-                </p>
-              </Show>
-              <Show when={props.event.deadline}>
-                <p class="font-mono text-2xs text-fg-muted tabular-nums break-words">
-                  {props.event.deadline}
-                </p>
-              </Show>
+              <div class="max-h-64 overflow-y-auto overscroll-contain space-y-2 min-w-0">
+                <Show when={props.event.userUpdate}>
+                  <div class="rc-markdown text-xs text-fg leading-relaxed [overflow-wrap:anywhere] break-words">
+                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                      {props.event.userUpdate!}
+                    </StreamingMarkdown>
+                  </div>
+                </Show>
+                <Show when={props.event.guidance}>
+                  <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                      {props.event.guidance!}
+                    </StreamingMarkdown>
+                  </div>
+                </Show>
+                <Show when={props.event.detail}>
+                  <div class="rc-markdown text-xs text-fg-secondary leading-relaxed [overflow-wrap:anywhere] break-words">
+                    <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-relaxed">
+                      {props.event.detail!}
+                    </StreamingMarkdown>
+                  </div>
+                </Show>
+                <Show when={props.event.objective}>
+                  <div class="space-y-0.5 text-2xs text-fg-muted leading-snug [overflow-wrap:anywhere] break-words">
+                    <span class="font-medium text-fg-muted">Objective</span>
+                    <div class="rc-markdown text-xs text-fg-secondary leading-snug">
+                      <StreamingMarkdown basic streaming={false} active={expanded()} noNestedScroll class="text-xs leading-snug">
+                        {props.event.objective!}
+                      </StreamingMarkdown>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={props.event.deadline}>
+                  <p class="font-mono text-2xs text-fg-muted tabular-nums break-words">
+                    {props.event.deadline}
+                  </p>
+                </Show>
+              </div>
             </Show>
           </div>
         </DisclosureBody>
