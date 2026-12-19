@@ -1099,6 +1099,9 @@ func (s *wsServer) handleRaw(raw []byte) {
 			}
 		}
 
+	case "set_goal", "pause_goal", "resume_goal", "clear_goal", "get_goal":
+		s.onGoalWSCommand(base.Type, raw)
+
 	case "queue_add":
 		var req struct {
 			SessionID     string          `json:"sessionId"`
@@ -1651,9 +1654,38 @@ func (s *wsServer) onPrompt(sessionID, text string, attachmentIDs []string, mode
 		s.error(sessionID, requestID, "Session not found")
 		return
 	}
-	// Slash commands are worker-side concerns in v2 (compact/clear/jail):
+	// Slash commands are worker-side concerns in v2 (compact/clear/jail/goal):
 	// resolve them here against a refresh round-trip.
 	if strings.HasPrefix(text, "/") {
+		if isGoalSlashCommand(text) {
+			now := time.Now()
+			if s.sessions != nil {
+				if clk := s.sessions.getTestGoalClock(); clk != nil {
+					now = clk()
+				}
+			}
+			parsed, parseErr := core.ParseGoalCommand(text, now)
+			if parseErr != nil {
+				s.error(sessionID, requestID, parseErr.Error())
+				return
+			}
+			s.sendGoalCmd(res, sessionID, requestID, goalCmdMsg{
+				Op:              parsed.Action,
+				RawPrompt:       parsed.RawPrompt,
+				TimeSpec:        parsed.TimeSpec,
+				HasTimeSpec:     parsed.HasTimeSpec && !parsed.ClearDeadline,
+				ClearDeadline:   parsed.ClearDeadline,
+				DeadlineAt:      parsed.DeadlineAt,
+				TotalDurationMs: parsed.TotalDurationMs,
+				AttachmentIDs:   attachmentIDs,
+				Model:           model,
+				YOLO:            yolo,
+				Options:         options,
+				FromSlash:       true,
+				SlashRaw:        text,
+			})
+			return
+		}
 		if s.onSlashCommand(res, sessionID, text) {
 			return
 		}
@@ -2245,6 +2277,7 @@ func (s *wsServer) onSlashCommand(res spawnResult, sessionID, text string) bool 
 		// black-box tests both rely on it as a deterministic, model-free
 		// way to seed a [user, assistant] pair.
 		s.slashReply(sessionID, text, "### Indirect Code Slash Commands\n"+
+			"- `/goal [duration] <objective>` — Activate or live-edit Goal Mode (also `/goal pause`, `/goal resume`, `/goal status`, `/goal clear`)\n"+
 			"- `/compact` — Summarize and compact conversation to free up context\n"+
 			"- `/clear` — Start a fresh blank session (history is kept)\n"+
 			"- `/auto` — Smart sandboxed autonomy (prompts on risky/outside actions)\n"+
@@ -2255,6 +2288,126 @@ func (s *wsServer) onSlashCommand(res spawnResult, sessionID, text string) bool 
 		return true
 	}
 	return false
+}
+
+func isGoalSlashCommand(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	lower := strings.ToLower(trimmed)
+	return lower == "/goal" || strings.HasPrefix(lower, "/goal ") || strings.HasPrefix(lower, "/goal\t") || strings.HasPrefix(lower, "/goal\n")
+}
+
+func (s *wsServer) onGoalWSCommand(cmdType string, raw []byte) {
+	var req struct {
+		SessionID       string          `json:"sessionId"`
+		RequestID       string          `json:"requestId"`
+		Prompt          string          `json:"prompt"`
+		Text            string          `json:"text"`
+		TimeSpec        string          `json:"timeSpec"`
+		Time            string          `json:"time"`
+		ClearDeadline   bool            `json:"clearDeadline"`
+		DeadlineAt      int64           `json:"deadlineAt"`
+		TotalDurationMs int64           `json:"totalDurationMs"`
+		AttachmentIDs   []string        `json:"attachmentIds"`
+		Model           string          `json:"model"`
+		YOLO            bool            `json:"yolo"`
+		Options         *SessionOptions `json:"options"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return
+	}
+	if req.SessionID == "" {
+		s.error("", req.RequestID, "Session not found")
+		return
+	}
+	res := s.sessions.route(req.SessionID, cmdType == "get_goal")
+	if res.Error != "" {
+		s.error(req.SessionID, req.RequestID, "Session not found")
+		return
+	}
+	var op string
+	switch cmdType {
+	case "set_goal":
+		op = "set"
+	case "pause_goal":
+		op = "pause"
+	case "resume_goal":
+		op = "resume"
+	case "clear_goal":
+		op = "clear"
+	case "get_goal":
+		op = "get"
+	default:
+		return
+	}
+	rawPrompt := strings.TrimSpace(req.Prompt)
+	if rawPrompt == "" {
+		rawPrompt = strings.TrimSpace(req.Text)
+	}
+	timeSpec := strings.TrimSpace(req.TimeSpec)
+	if timeSpec == "" {
+		timeSpec = strings.TrimSpace(req.Time)
+	}
+	s.sendGoalCmd(res, req.SessionID, req.RequestID, goalCmdMsg{
+		Op:              op,
+		RawPrompt:       rawPrompt,
+		TimeSpec:        timeSpec,
+		HasTimeSpec:     timeSpec != "",
+		ClearDeadline:   req.ClearDeadline,
+		DeadlineAt:      req.DeadlineAt,
+		TotalDurationMs: req.TotalDurationMs,
+		AttachmentIDs:   req.AttachmentIDs,
+		Model:           req.Model,
+		YOLO:            req.YOLO,
+		Options:         req.Options,
+	})
+}
+
+func (s *wsServer) sendGoalCmd(res spawnResult, sessionID, requestID string, msg goalCmdMsg) {
+	reply := make(chan any, 1)
+	msg.Reply = reply
+	select {
+	case res.Inbox <- Envelope{SessionID: sessionID, Payload: msg}:
+	case <-time.After(replyTimeout):
+		s.error(sessionID, requestID, "Session busy")
+		return
+	}
+	select {
+	case r := <-reply:
+		gr, ok := r.(goalCmdResult)
+		if !ok {
+			s.error(sessionID, requestID, "Goal command failed")
+			return
+		}
+		if gr.Error != "" {
+			s.error(sessionID, requestID, gr.Error)
+			return
+		}
+		ev := map[string]any{
+			"type":      "goal_data",
+			"hostId":    s.host(),
+			"sessionId": sessionID,
+			"op":        msg.Op,
+			"goal":      gr.Goal,
+		}
+		if gr.Message != "" {
+			ev["message"] = gr.Message
+		}
+		if requestID != "" {
+			ev["requestId"] = requestID
+		}
+		s.emit(ev)
+		if msg.FromSlash && requestID != "" {
+			s.emit(map[string]any{
+				"type":      "prompt_accepted",
+				"hostId":    s.host(),
+				"sessionId": sessionID,
+				"requestId": requestID,
+				"queued":    false,
+			})
+		}
+	case <-time.After(replyTimeout):
+		s.error(sessionID, requestID, "Goal command timed out")
+	}
 }
 
 // tryPluginSkillSlashCommand handles `/<plugin>:<skill> [prompt]` slash

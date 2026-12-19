@@ -675,6 +675,8 @@ func (a *Agent) commitCompactionState(
 	a.rev++
 	onState := a.OnCompactionState
 	onReadLedgerReset := a.OnReadLedgerReset
+	onPostCompaction := a.OnPostCompactionReminder
+	compactionRev := workingState.Count
 	var (
 		cum     provider.Usage
 		onUsage func(provider.Usage)
@@ -694,6 +696,11 @@ func (a *Agent) commitCompactionState(
 	}
 	if onReadLedgerReset != nil {
 		onReadLedgerReset()
+	}
+	if onPostCompaction != nil {
+		if reminder := strings.TrimSpace(onPostCompaction(compactionRev)); reminder != "" {
+			a.appendNudgeWithMeta(reminder, map[string]string{"goal_delivery": "compaction_reanchor"}, nil)
+		}
 	}
 
 	return workingState.PreviousSummary

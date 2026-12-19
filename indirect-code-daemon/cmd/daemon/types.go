@@ -260,6 +260,9 @@ type SessionRecord struct {
 	ForceReadOnly   bool   `json:"forceReadOnly,omitempty"`   // immutable read-only ceiling from parent/profile
 	SubagentKilled  bool   `json:"subagentKilled,omitempty"`  // persisted killed lock for subagent sessions
 
+	// Goal holds durable Goal Mode state for this root session (nil when inactive/cleared).
+	Goal *core.GoalState `json:"goal,omitempty"`
+
 	// Hot Resident Window tracking (transient in-memory state, never serialized).
 	// When HotBaseMsgIdx > 0, Messages holds global messages [HotBaseMsgIdx .. TotalMsgs)
 	// and FileBalloons holds turns >= HotBaseTurn.
@@ -341,6 +344,37 @@ type SessionSummary struct {
 	ParentSessionID string          `json:"parentSessionId,omitempty"`
 	SubagentCount   *SubagentRollup `json:"subagentCount,omitempty"`
 	SwarmSummary    *SwarmRollup    `json:"swarmSummary,omitempty"`
+	Goal            *GoalSummary    `json:"goal,omitempty"`
+}
+
+// GoalSummary is the compact Goal Mode projection carried on SessionSummary.
+type GoalSummary struct {
+	ID              string `json:"id"`
+	Revision        int64  `json:"revision"`
+	Phase           string `json:"phase"`
+	PausedByHuman   bool   `json:"pausedByHuman,omitempty"`
+	Objective       string `json:"objective,omitempty"`
+	DeadlineAt      int64  `json:"deadlineAt,omitempty"`
+	TotalDurationMs int64  `json:"totalDurationMs,omitempty"`
+	JudgeRounds     int    `json:"judgeRounds,omitempty"`
+	MaxJudgeRounds  int    `json:"maxJudgeRounds,omitempty"`
+}
+
+func goalSummaryFromState(g *core.GoalState) *GoalSummary {
+	if g == nil {
+		return nil
+	}
+	return &GoalSummary{
+		ID:              g.ID,
+		Revision:        g.Revision,
+		Phase:           g.Phase,
+		PausedByHuman:   g.PausedByHuman,
+		Objective:       g.Objective,
+		DeadlineAt:      g.DeadlineAt,
+		TotalDurationMs: g.TotalDurationMs,
+		JudgeRounds:     g.JudgeRounds,
+		MaxJudgeRounds:  g.EffectiveMaxJudgeRounds(),
+	}
 }
 
 const (

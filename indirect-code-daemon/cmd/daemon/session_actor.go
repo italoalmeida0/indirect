@@ -54,6 +54,9 @@ type pendingAsk struct {
 	notice      string
 	tool        string
 	question    *tools.QuestionRequest
+	// goalClarify, when non-nil, binds this question popup to Goal Mode
+	// clarification (reusing the standard awaitingQuestion flow without a worker turn).
+	goalClarify *pendingGoalActivation
 }
 
 // pendingResendOp is the stashed form of a discard&resend-family operation
@@ -88,11 +91,12 @@ type swarmMidTurnNoticeMsg struct {
 // bg/subagent, or woken from durable PendingWakes for swarm), preserving crash
 // recovery durability.
 type deferredNotice struct {
-	kind     string // "bg" | "subagent" | "skill" | "swarm"
+	kind     string // "bg" | "subagent" | "skill" | "swarm" | "goal"
 	bg       bgNoticeMsg
 	subagent subagentNoticeMsg
 	skill    string
 	swarm    swarmMidTurnNoticeMsg
+	goal     goalDeferredNotice
 }
 
 // sessionActor owns one SessionRecord. Single goroutine, no locks.
@@ -199,6 +203,21 @@ type sessionActor struct {
 	activeFlag        atomic.Bool // true when state is non-idle/non-orphaned (lock-free maintenance yield check)
 	autoTitleInFlight bool
 	search            *searchindex.Engine
+
+	// Goal Mode actor-owned state (never touched outside sessionActor.run()).
+	goalTimer            *time.Timer
+	goalTimerGen         uint64
+	goalOpID             uint64
+	goalOpCancel         context.CancelFunc
+	goalPendingAct       *pendingGoalActivation
+	goalPendingReminders []string
+	goalPendingWrapUp    bool
+	goalInWrapUpTurn     bool
+	goalJudgeInFlight    bool
+	goalInitReminder     string
+	lastTurnCompact      bool
+	goalClock            func() time.Time
+	goalClientFn         goalProviderFn
 
 	// startWorker runs the turn. Production: defaultStartWorker (agent loop).
 	// Tests use newTestActor (test-only constructor below) to substitute a
@@ -517,6 +536,8 @@ func (a *sessionActor) handleData(env Envelope) {
 				skills:        cloneSkillsMap(a.rec.Skills),
 				sessionGrants: append([]tools.PermissionRule(nil), a.rec.SessionGrants...),
 				swarmID:       a.rec.SwarmID,
+				goalActive:    a.hasActiveGoal(),
+				goalWrapUp:    a.goalInWrapUpTurn,
 			}:
 				a.pendingContext = nil
 				a.workerInStep = true
@@ -564,6 +585,22 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.onSkillActivate(m)
 	case skillsUpdateMsg:
 		a.onSkillsUpdate(m)
+	case goalCmdMsg:
+		a.onGoalCmd(m)
+	case goalToolReqMsg:
+		a.onGoalTool(m)
+	case goalDistillResultMsg:
+		a.onGoalDistillResult(m)
+	case goalTimerFireMsg:
+		a.onGoalTimerFire(m)
+	case goalWrapUpReadyMsg:
+		a.onGoalWrapUpReady(m)
+	case goalJudgeResultMsg:
+		a.onGoalJudgeResult(m)
+	case goalBootRecoverMsg:
+		a.onGoalBootRecover()
+	case goalCompactionReanchorMsg:
+		a.onGoalCompactionReanchor(m)
 	case turnBalloonMsg:
 		// Stashed until finishTurn appends it with the final message count.
 		// Gen gate (B1): a zombie worker's balloon must not anchor to a new
@@ -798,7 +835,7 @@ func (a *sessionActor) handleControl(msg any) bool {
 		a.residentBytes = estimateResidentBytes(a.rec)
 		m.Reply <- watchdogReport{Alive: true, LastProgress: a.lastProgress, State: a.state, QueueDepth: depth, ResidentBytes: a.residentBytes, WaitOp: a.waitOp, WaitUntil: a.waitUntil}
 	case passivateMsg:
-		ok := a.state == stateIdle && a.persistErr == nil && len(a.inbox) == 0
+		ok := a.state == stateIdle && a.persistErr == nil && len(a.inbox) == 0 && !a.hasGoalInProgress()
 		if ok {
 			a.doPassivate()
 			ok = a.persistErr == nil
@@ -1381,6 +1418,22 @@ func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []stri
 	// mutation (caught by -race in TestQuarantinePath).
 	gen := a.gen
 	snap, env := snapshotTurn(a, gen, prompt, meta)
+	a.lastTurnCompact = snap.compact
+	if !snap.compact && !isChildSession(a.rec) {
+		var initParts []string
+		if a.goalInitReminder != "" {
+			initParts = append(initParts, a.goalInitReminder)
+			a.goalInitReminder = ""
+		}
+		if meta["goal_delivery"] != "wrap_up" {
+			if pendingRem := a.consumePendingGoalReminders(); pendingRem != "" {
+				initParts = append(initParts, pendingRem)
+			}
+		}
+		if len(initParts) > 0 {
+			snap.goalInitReminder = strings.Join(initParts, "\n\n")
+		}
+	}
 	a.pendingContext = nil // Already included in the new worker history.
 	a.workerInStep = false
 	snap.attachIDs = append([]string(nil), attachmentIDs...)
@@ -1697,6 +1750,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 			a.swarms.OnMemberTurnFinished(a.id, a.id, swarmLease, ok, cancelReason, turnErr, turnErrKind, finalReply)
 		}
 	}
+	a.onGoalTurnFinished(ok, cancelReason, turnErr)
 }
 
 func (a *sessionActor) doCancel(reason string) {
@@ -1740,6 +1794,19 @@ func (a *sessionActor) doCancel(reason string) {
 		_ = a.saveOrAppend(walEvent{Type: walTypeQueue, Queue: a.rec.Queue})
 		a.pingChange()
 		a.emit(map[string]any{"type": "session_queue", "hostId": a.hostID(), "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
+	}
+	if reason == "user" {
+		a.pauseGoalByHuman("user_cancel")
+	}
+	if a.state == stateAwaitQ && a.pending != nil && a.pending.goalClarify != nil {
+		qid := a.pending.id
+		a.clearPending()
+		a.setState(stateIdle)
+		a.cancelReason = ""
+		a.emit(map[string]any{"type": "question_resolved", "hostId": a.hostID(), "sessionId": a.id, "questionId": qid})
+		a.emit(map[string]any{"type": "session_status", "hostId": a.hostID(), "sessionId": a.id, "status": "idle"})
+		a.pingChange()
+		return
 	}
 	if a.state == stateIdle || a.state == statePersist {
 		if a.state == stateIdle && (reason == "subagent_killed" || reason == "swarm_killed") && a.rec != nil {
@@ -2103,7 +2170,14 @@ func (a *sessionActor) onQuestionResponse(m questionResponseMsg) {
 	a.touch()
 	a.resolveMidTurnAttention()
 	trace("actor.question", map[string]any{"sid": a.id, "id": m.ID, "nAnswers": len(m.Answers)})
+	goalClarify := a.pending.goalClarify
 	a.clearPending()
+	if goalClarify != nil {
+		a.setState(stateIdle)
+		a.emit(map[string]any{"type": "question_resolved", "hostId": a.hostID(), "sessionId": a.id, "questionId": m.ID})
+		a.onGoalClarificationResolved(goalClarify, m.Answers, false)
+		return
+	}
 	a.setState(stateRunning)
 	a.wakeQuestion(m.ID, m.Answers)
 	a.emit(map[string]any{"type": "question_resolved", "sessionId": a.id, "questionId": m.ID})
@@ -2118,8 +2192,16 @@ func (a *sessionActor) onStateTimeout(m stateTimeoutMsg) {
 	case "question":
 		id := a.pending.id
 		rec := append([][]string{}, a.pending.recommended...)
+		goalClarify := a.pending.goalClarify
 		a.resolveMidTurnAttention()
 		a.clearPending()
+		if goalClarify != nil {
+			a.setState(stateIdle)
+			trace("actor.timeout", map[string]any{"sid": a.id, "kind": "goal_clarify", "id": id})
+			a.emit(map[string]any{"type": "question_resolved", "hostId": a.hostID(), "sessionId": a.id, "questionId": id})
+			a.onGoalClarificationResolved(goalClarify, rec, true)
+			return
+		}
 		a.setState(stateRunning)
 		a.emit(map[string]any{"type": "system_notice", "sessionId": a.id, "text": "No response after 15 min — proceeding with the recommended option."})
 		trace("actor.timeout", map[string]any{"sid": a.id, "kind": "question", "id": id})
@@ -3483,7 +3565,7 @@ func (a *sessionActor) onWALAppend(m walAppendMsg) {
 		// Tracker snapshot for the LIVE file-changes view: keep it so a
 		// mid-turn get_turn_changes can rebuild the live balloon.
 		a.liveIncoming = append([]filetrack.TrackedFile(nil), ev.Incoming...)
-	case walTypeQueue, walTypeTitle, walTypeModel, walTypeOptions, walTypeTurnState, walTypeMeta, walTypeAttach, walTypeWidgets, walTypeSessionGrants, walTypeBgTask, walTypeBgChunk, walTypeBgFinish:
+	case walTypeQueue, walTypeTitle, walTypeModel, walTypeOptions, walTypeTurnState, walTypeMeta, walTypeAttach, walTypeWidgets, walTypeSessionGrants, walTypeBgTask, walTypeBgChunk, walTypeBgFinish, walTypeGoal:
 		a.applyControlWAL(ev)
 	}
 	a.rec.UpdatedAt = time.Now().UnixMilli()
@@ -3523,6 +3605,12 @@ func (a *sessionActor) applyControlWAL(ev walEvent) {
 		a.rec.SessionGrants = append([]tools.PermissionRule(nil), ev.SessionGrants...)
 	case walTypeBgTask, walTypeBgChunk, walTypeBgFinish:
 		a.applyBgWAL(ev)
+	case walTypeGoal:
+		if ev.ClearGoal {
+			a.rec.Goal = nil
+		} else if ev.Goal != nil {
+			a.rec.Goal = ev.Goal.Clone()
+		}
 	case walTypeMeta:
 		if ev.Pinned != nil {
 			a.rec.Pinned = *ev.Pinned
@@ -3638,6 +3726,18 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			}
 		}
 		if m.tool == "summary" || m.tool == completionToolName || m.tool == messageUserToolName {
+			m.reply <- approvalOutcome{approved: true, decision: "once"}
+			return
+		}
+		if m.tool == "goal" {
+			if isChildSession(a.rec) {
+				m.reply <- approvalOutcome{reason: "tool \"goal\" is only available to the root session agent"}
+				return
+			}
+			if !a.hasActiveGoal() {
+				m.reply <- approvalOutcome{reason: "tool \"goal\" is only available while a goal is active"}
+				return
+			}
 			m.reply <- approvalOutcome{approved: true, decision: "once"}
 			return
 		}
@@ -4242,7 +4342,7 @@ func hasOpenToolBatch(msgs []provider.Message) bool {
 		case provider.RoleUser:
 			// Skip already-interleaved synthetic notices (e.g. legacy transcripts)
 			// so an open tool batch behind them is still recognized.
-			if m.Meta != nil && (m.Meta["background_delivery"] != "" || m.Meta["subagent_delivery"] != "" || m.Meta["swarm_delivery"] != "" || m.Meta[skillNoticeMetaKey] != "") {
+			if m.Meta != nil && (m.Meta["background_delivery"] != "" || m.Meta["subagent_delivery"] != "" || m.Meta["swarm_delivery"] != "" || m.Meta["goal_delivery"] != "" || m.Meta[skillNoticeMetaKey] != "") {
 				continue
 			}
 			return false
@@ -4289,6 +4389,10 @@ func (a *sessionActor) enqueueDeferredNotice(n deferredNotice) {
 			if cur.swarm.WakeID == n.swarm.WakeID || (n.swarm.Seq > 0 && cur.swarm.Seq == n.swarm.Seq) {
 				return
 			}
+		case "goal":
+			if n.goal.dedupKey != "" && cur.goal.dedupKey == n.goal.dedupKey {
+				return
+			}
 		}
 	}
 	if n.kind == "swarm" && n.swarm.Seq > 0 {
@@ -4310,6 +4414,12 @@ func (a *sessionActor) dropTurnScopedDeferredNotices() {
 	}
 	kept := a.deferredNotices[:0]
 	for _, item := range a.deferredNotices {
+		if item.kind == "goal" {
+			if strings.TrimSpace(item.goal.text) != "" {
+				a.appendPendingGoalReminder(item.goal.text)
+			}
+			continue
+		}
 		if item.kind == "skill" || item.kind == "swarm" {
 			continue
 		}
@@ -4451,6 +4561,33 @@ func (a *sessionActor) flushDeferredNoticesForRefresh() {
 			}
 			a.pendingContext = append(a.pendingContext, msg)
 			a.ackSwarmMidTurnNotice(m.SwarmID, m.Member, m.WakeID, m.Seq)
+			changed = true
+
+		case "goal":
+			m := item.goal
+			if killed || strings.TrimSpace(m.text) == "" {
+				continue
+			}
+			delivery := m.kind
+			if delivery == "" {
+				delivery = "reminder"
+			}
+			msg := provider.Message{
+				ID:        provider.NewMessageID(),
+				Role:      provider.RoleUser,
+				Content:   []provider.Content{provider.TextBlock{Text: m.text}},
+				TurnIndex: a.rec.TurnSeq,
+				Meta:      map[string]string{"goal_delivery": delivery},
+			}
+			a.rec.Messages = append(a.rec.Messages, msg)
+			a.rec.TotalMsgs = a.rec.globalMsgCount()
+			if err := a.saveOrAppend(walMsgEvent(msg)); err != nil {
+				a.rec.Messages = a.rec.Messages[:len(a.rec.Messages)-1]
+				a.rec.TotalMsgs = a.rec.globalMsgCount()
+				remaining = append(remaining, a.deferredNotices[i:]...)
+				goto done
+			}
+			a.pendingContext = append(a.pendingContext, msg)
 			changed = true
 		}
 	}
@@ -4982,6 +5119,8 @@ func (a *sessionActor) quarantine() {
 }
 
 func (a *sessionActor) doPassivate() {
+	a.clearGoalTimers()
+	a.cancelGoalOp()
 	if err := a.store.commitWAL(a.id, a.rec, a.wal); err != nil {
 		a.storageError(err)
 		return
@@ -4994,6 +5133,8 @@ func (a *sessionActor) doPassivate() {
 
 func (a *sessionActor) doShutdown() {
 	a.closing = true
+	a.clearGoalTimers()
+	a.cancelGoalOp()
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -5099,6 +5240,18 @@ func estimateResidentBytes(rec *SessionRecord) int64 {
 	}
 	for _, t := range rec.BgTasks {
 		n += int64(len(t.ID) + len(t.Kind) + len(t.Label) + len(t.Content) + 80)
+	}
+	if g := rec.Goal; g != nil {
+		n += int64(len(g.ID) + len(g.RawPrompt) + len(g.Objective) + len(g.Notes) + 256)
+		for _, c := range g.CompletionCriteria {
+			n += int64(len(c) + 16)
+		}
+		for _, p := range g.ProgressNotes {
+			n += int64(len(p) + 16)
+		}
+		for _, h := range g.JudgeHistory {
+			n += int64(len(h.AgentSummary) + len(h.Reason) + len(h.Feedback) + 96)
+		}
 	}
 	if c := rec.Compaction; c != nil {
 		n += int64(len(c.PreviousSummary) + len(c.FirstKeptEntryID) + 128)

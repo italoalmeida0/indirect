@@ -62,7 +62,8 @@ func summaryFromMeta(meta metaLine) SessionSummary {
 		SeenSeq:         meta.SeenSeq,
 		AttentionKind:   meta.AttentionKind,
 		Kind:            kind,
-		ParentSessionID: meta.ParentSessionID}
+		ParentSessionID: meta.ParentSessionID,
+		Goal:            goalSummaryFromState(meta.Goal)}
 }
 
 func sessionListItem(s SessionSummary) map[string]any {
@@ -96,6 +97,9 @@ func sessionListItem(s SessionSummary) map[string]any {
 	}
 	if s.SwarmSummary != nil {
 		item["swarmSummary"] = s.SwarmSummary
+	}
+	if s.Goal != nil {
+		item["goal"] = s.Goal
 	}
 	return item
 }

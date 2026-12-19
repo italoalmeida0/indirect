@@ -456,6 +456,9 @@ func sessionPayloadMeta(rec *SessionRecord) map[string]any {
 	if rec.SubagentKilled {
 		out["subagentKilled"] = true
 	}
+	if rec.Goal != nil {
+		out["goal"] = rec.Goal.Clone()
+	}
 	return out
 }
 

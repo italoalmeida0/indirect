@@ -243,7 +243,7 @@ func firstUserText(rec *SessionRecord) string {
 		if msg.Role != provider.RoleUser {
 			continue
 		}
-		if msg.Meta != nil && (msg.Meta["swarm_delivery"] == "true" || msg.Meta["background_delivery"] == "true") {
+		if msg.Meta != nil && (msg.Meta["swarm_delivery"] == "true" || msg.Meta["background_delivery"] == "true" || msg.Meta["goal_delivery"] != "") {
 			continue
 		}
 		if cleaned := cleanTitleInput(messageUserText(msg)); cleaned != "" {

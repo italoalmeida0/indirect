@@ -99,6 +99,10 @@ type workerSnapshot struct {
 	knownWrittenFiles []string
 	readLedger        []tools.ReadLedgerEntry
 	cacheBaseline     core.CacheBaseline
+	// Goal Mode turn snapshot fields (root agent only).
+	goalActive       bool
+	goalWrapUp       bool
+	goalInitReminder string
 }
 
 func cloneReadLedgerEntries(in []tools.ReadLedgerEntry) []tools.ReadLedgerEntry {
@@ -180,6 +184,8 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		knownWrittenFiles: append([]string(nil), act.knownWrittenFiles...),
 		readLedger:        cloneReadLedgerEntries(act.readLedger),
 		cacheBaseline:     act.cacheBaseline,
+		goalActive:        act.hasActiveGoal(),
+		goalWrapUp:        act.goalInWrapUpTurn,
 	}
 	rootDir := ""
 	if act.store != nil {
@@ -637,7 +643,11 @@ func (w *turnBridge) run() error {
 	readBoardTool := &tools.ReadBoardTool{Host: w.env.swarms, SessionID: w.env.actorID}
 	swarmWaitTool := &tools.SwarmWaitTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
 	swarmPlanTool := &tools.SwarmPlanTool{Host: w.env.swarms, SessionID: w.env.actorID}
-	w.reg = core.NewRegistry(append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, inspectImagesTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)...)
+	allTools := append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, inspectImagesTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)
+	if !isChildSessionKind(w.snap.sessionKind) {
+		allTools = append(allTools, &tools.GoalTool{Host: w})
+	}
+	w.reg = core.NewRegistry(allTools...)
 
 	if w.env.store != nil {
 		header, err := w.env.store.readWALHeader(w.env.actorID)
@@ -686,10 +696,40 @@ func (w *turnBridge) run() error {
 			}
 		}
 	}
-	if w.env.subagents != nil {
+	if w.env.subagents != nil || (!isChildSessionKind(w.snap.sessionKind) && w.snap.goalActive) {
 		w.agent.CompactionExtraContext = func() string {
-			return w.env.subagents.FormatCompactionSnapshot(w.env.actorID)
+			var parts []string
+			if w.env.subagents != nil {
+				if sub := strings.TrimSpace(w.env.subagents.FormatCompactionSnapshot(w.env.actorID)); sub != "" {
+					parts = append(parts, sub)
+				}
+			}
+			if !isChildSessionKind(w.snap.sessionKind) && w.snap.goalActive {
+				if gResp, err := w.HandleGoalTool(w.ctx, tools.GoalToolRequest{Op: "get"}); err == nil && gResp.Details != nil {
+					if obj, _ := gResp.Details["objective"].(string); obj != "" {
+						var gb strings.Builder
+						gb.WriteString("Active Goal Mode Objective: " + obj + "\n")
+						if criteria, _ := gResp.Details["completion_criteria"].([]string); len(criteria) > 0 {
+							gb.WriteString("Completion criteria:\n")
+							for i, c := range criteria {
+								fmt.Fprintf(&gb, "%d. %s\n", i+1, c)
+							}
+						}
+						if notes, _ := gResp.Details["progress_notes"].([]string); len(notes) > 0 {
+							gb.WriteString("Progress checkpoints:\n")
+							for _, n := range notes {
+								gb.WriteString("- " + n + "\n")
+							}
+						}
+						parts = append(parts, strings.TrimSpace(gb.String()))
+					}
+				}
+			}
+			return strings.Join(parts, "\n\n")
 		}
+	}
+	if !w.snap.compact && !isChildSessionKind(w.snap.sessionKind) {
+		w.agent.OnPostCompactionReminder = w.requestGoalPostCompactionReanchor
 	}
 	w.agent.Reasoning = w.snap.options.Effort
 	w.agent.BeforeRequest = w.beforeRequest
@@ -739,6 +779,24 @@ func (w *turnBridge) run() error {
 	// is not announced here: the per-mode system prompt is the single source
 	// of truth for the active mode (LastMode is still tracked for the wire).
 	sysBlock := buildTurnSystemDirectives(&w.snap, time.Now())
+	if !w.snap.compact && !isChildSessionKind(w.snap.sessionKind) {
+		if w.snap.goalInitReminder != "" {
+			if sysBlock == "" {
+				sysBlock = w.snap.goalInitReminder
+			} else {
+				sysBlock = sysBlock + "\n\n" + w.snap.goalInitReminder
+			}
+		}
+		if w.snap.goalActive && !w.snap.goalWrapUp && w.snap.compaction != nil && w.snap.compaction.Count > 0 {
+			if reanchor := w.requestGoalPostCompactionReanchor(w.snap.compaction.Count); reanchor != "" {
+				if sysBlock == "" {
+					sysBlock = reanchor
+				} else {
+					sysBlock = sysBlock + "\n\n" + reanchor
+				}
+			}
+		}
+	}
 	w.sendInbox(walAppendMsg{ev: walEvent{Type: walTypeMeta, LastDate: w.snap.lastDate, LastMode: w.snap.lastMode}})
 	sink := func(ev core.AgentEvent) { w.handleEvent(ev) }
 	if w.snap.compact {
@@ -1004,6 +1062,8 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		rf.model, rf.options = rr.model, rr.options
 		w.snap.options = rr.options
 		w.snap.jailed = rr.jailed
+		w.snap.goalActive = rr.goalActive
+		w.snap.goalWrapUp = rr.goalWrapUp
 		if rr.swarmID != "" {
 			w.snap.swarmID = rr.swarmID
 		}
@@ -1020,9 +1080,9 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 				if m.Role != provider.RoleUser {
 					continue
 				}
-				// Skill-deactivation notices are model-facing runtime context:
-				// emitting them as user_message renders a fake chat bubble.
-				if m.Meta[skillNoticeMetaKey] != "" {
+				// Skill-deactivation and synthetic Goal Mode reminders are
+				// model-facing runtime context: never render fake chat bubbles.
+				if m.Meta[skillNoticeMetaKey] != "" || m.Meta["goal_delivery"] != "" {
 					continue
 				}
 				w.handleEvent(core.EvUserMessage{Message: m})
@@ -2007,10 +2067,73 @@ func (w *turnBridge) stateSectionsText() string {
 // background tasks still running. The todo cache is current as of
 // the latest todo tool call on this worker.
 func (w *turnBridge) finishBlockWarning() string {
+	// Never block the mandatory Goal deadline wrap-up report on open todos.
+	if w.snap.goalWrapUp {
+		return ""
+	}
 	if open, _ := openTodos(w.todos); len(open) == 0 {
 		return ""
 	}
 	return finishBlockedWarning(w.listRunningBgTasks(), w.todos, time.Now())
+}
+
+// HandleGoalTool implements tools.GoalHost by routing root-agent `goal` tool
+// requests through the owning sessionActor mailbox (single-writer invariant).
+func (w *turnBridge) HandleGoalTool(ctx context.Context, req tools.GoalToolRequest) (tools.GoalToolResponse, error) {
+	if isChildSessionKind(w.snap.sessionKind) {
+		return tools.GoalToolResponse{}, fmt.Errorf("goal tool is only available to the root session agent")
+	}
+	if w.env.inbox == nil {
+		return tools.GoalToolResponse{}, fmt.Errorf("goal host unavailable")
+	}
+	reply := make(chan any, 1)
+	select {
+	case w.env.inbox <- w.stamp(goalToolReqMsg{gen: w.snap.gen, req: req, Reply: reply}):
+	case <-ctx.Done():
+		return tools.GoalToolResponse{}, ctx.Err()
+	case <-w.ctx.Done():
+		return tools.GoalToolResponse{}, context.Canceled
+	}
+	select {
+	case r := <-reply:
+		res, ok := r.(goalToolRes)
+		if !ok {
+			return tools.GoalToolResponse{}, fmt.Errorf("invalid goal response")
+		}
+		if res.err != "" {
+			return res.resp, fmt.Errorf("%s", res.err)
+		}
+		return res.resp, nil
+	case <-ctx.Done():
+		return tools.GoalToolResponse{}, ctx.Err()
+	case <-w.ctx.Done():
+		return tools.GoalToolResponse{}, context.Canceled
+	case <-time.After(replyTimeout):
+		return tools.GoalToolResponse{}, fmt.Errorf("goal tool timed out")
+	}
+}
+
+func (w *turnBridge) requestGoalPostCompactionReanchor(compactionRev int) string {
+	if compactionRev <= 0 || w.env.inbox == nil || isChildSessionKind(w.snap.sessionKind) {
+		return ""
+	}
+	reply := make(chan any, 1)
+	select {
+	case w.env.inbox <- w.stamp(goalCompactionReanchorMsg{gen: w.snap.gen, CompactionRev: compactionRev, Reply: reply}):
+	case <-w.ctx.Done():
+		return ""
+	case <-time.After(replyTimeout):
+		return ""
+	}
+	select {
+	case r := <-reply:
+		res, _ := r.(goalCompactionReanchorResult)
+		return res.Reminder
+	case <-w.ctx.Done():
+		return ""
+	case <-time.After(replyTimeout):
+		return ""
+	}
 }
 
 // BgAwaitHost: wake an bg_await early when any session job finishes (push

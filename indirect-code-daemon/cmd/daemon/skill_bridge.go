@@ -125,7 +125,7 @@ func hardDeniedToolReason(
 	}
 	if isChildSessionKind(sessionKind) {
 		switch toolName {
-		case "question", "summary", completionToolName:
+		case "question", "summary", completionToolName, "goal":
 			return fmt.Sprintf("tool %q is disabled for subagents", toolName)
 		}
 		if sessionKind == SessionKindSwarmWorker && toolName == messageUserToolName {
@@ -425,12 +425,29 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 		}
 	}
 
+	// Goal Mode tool: strictly conditional — visible ONLY on root/main sessions
+	// while a goal is active (never on subagents, Swarm workers, or non-goal sessions).
+	if !isChildSessionKind(w.snap.sessionKind) && w.snap.goalActive {
+		if gt, ok := w.reg["goal"]; ok {
+			reg["goal"] = gt
+		}
+	} else {
+		delete(reg, "goal")
+	}
+
+	catalogHardDenied := func(toolName string) bool {
+		if toolName == "goal" && (!w.snap.goalActive || isChildSessionKind(w.snap.sessionKind)) {
+			return true
+		}
+		return mcpHardDenied(toolName)
+	}
+
 	// Preserve monotonically previously-advertised tools within this turn so
 	// mid-turn skill deactivation or Plan <-> Build transitions never shrink
 	// req.Tools and bust the prompt KV cache. Execution-time permissions remain
 	// strictly enforced by BeforeToolExecute + unish.Jail (and fail-closed
 	// policy-denied tool wrappers). Hard role/profile denials always strip.
-	return turnBridgeCatalog(w).Merge(reg, mcpHardDenied)
+	return turnBridgeCatalog(w).Merge(reg, catalogHardDenied)
 }
 
 // frozenSpecTool preserves a previously-advertised tool's exact wire-level

@@ -242,6 +242,7 @@ func recordFromMeta(meta metaLine) *SessionRecord {
 		Depth:                meta.Depth,
 		ForceReadOnly:        meta.ForceReadOnly,
 		SubagentKilled:       meta.SubagentKilled,
+		Goal:                 meta.Goal.Clone(),
 	}
 }
 

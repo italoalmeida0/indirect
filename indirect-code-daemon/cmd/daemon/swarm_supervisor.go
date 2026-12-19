@@ -383,6 +383,92 @@ func (s *swarmSupervisor) HasActiveWorkers(coordSID string) bool {
 	return idx.activeByCoord[coordSID]
 }
 
+// SwarmGoalStatus returns the coordinator's swarm phase, active worker count
+// (excluding coordinator, killed members, and monitor/observer helpers), and a
+// concise roster summary for Goal Judge and parking arbitration.
+func (s *swarmSupervisor) SwarmGoalStatus(coordSID string) swarmGoalStatusResult {
+	if s == nil || coordSID == "" {
+		return swarmGoalStatusResult{}
+	}
+	act := s.getActor(coordSID)
+	if act == nil {
+		return swarmGoalStatusResult{}
+	}
+	reply := make(chan swarmGoalStatusResult, 1)
+	if err := sendSwarmActor(act, swarmGoalStatusMsg{Reply: reply}); err != nil {
+		return swarmGoalStatusResult{}
+	}
+	select {
+	case res := <-reply:
+		return res
+	case <-act.done:
+		return swarmGoalStatusResult{}
+	case <-time.After(replyTimeout):
+		return swarmGoalStatusResult{}
+	}
+}
+
+// StopAllWorkersPreserveWorkspaces stops every non-killed Swarm worker's active
+// turn and background jobs cleanly WITHOUT marking them killed or deleting any
+// share/branch worktrees so completed work and commits are preserved on deadline
+// expiration.
+func (s *swarmSupervisor) StopAllWorkersPreserveWorkspaces(ctx context.Context, swarmID, reason string) int {
+	if s == nil || swarmID == "" {
+		return 0
+	}
+	act := s.getActor(swarmID)
+	if act == nil {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reply := make(chan []string, 1)
+	if err := sendSwarmActor(act, swarmStopWorkersMsg{Reason: reason, Reply: reply}); err != nil {
+		return 0
+	}
+	convIDs, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil || len(convIDs) == 0 {
+		return 0
+	}
+	if reason == "" {
+		reason = "goal_deadline_expired"
+	}
+	for _, convID := range convIDs {
+		if convID == "" {
+			continue
+		}
+		if s.sessions != nil {
+			if s.IsSessionTurnRunning(convID) {
+				if r := s.sessions.route(convID, false); r.Error == "" {
+					select {
+					case r.Control <- cancelTurnMsg{Reason: reason}:
+					case <-time.After(2 * time.Second):
+					}
+				}
+				s.sessions.waitIdleOrStopped(ctx, convID, 3*time.Second)
+			}
+		}
+		if s.bg != nil {
+			jobs := s.queryActiveBgJobs(convID)
+			for _, j := range jobs {
+				creply := make(chan any, 1)
+				select {
+				case s.bg.inbox <- Envelope{Payload: bgCancelMsg{JobID: j.ID, Reply: creply}}:
+					select {
+					case <-creply:
+					case <-s.bg.done:
+					case <-time.After(3 * time.Second):
+					}
+				case <-s.bg.done:
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}
+	}
+	return len(convIDs)
+}
+
 func (s *swarmSupervisor) MemberIdentity(convID string) (swarmMemberIndexRef, bool) {
 	if s == nil || convID == "" {
 		return swarmMemberIndexRef{}, false

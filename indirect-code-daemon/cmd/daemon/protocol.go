@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/filetrack"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/skills"
@@ -384,7 +385,9 @@ type workerRefreshResult struct {
 	// skills is the CURRENT session skill map (complete snapshot): the
 	// worker re-resolves the skill policy and rebuilds the ephemeral
 	// <skill> prefix from it before every provider request.
-	skills map[string]skills.SessionSkill
+	skills     map[string]skills.SessionSkill
+	goalActive bool
+	goalWrapUp bool
 }
 
 // workerApprovalReqMsg: worker blocked in approveTool or mid-execution runner IPC;
@@ -560,4 +563,92 @@ type attachUploadResult struct {
 type workerEmitMsg struct {
 	gen   int
 	event any
+}
+
+// ---- Goal Mode mailbox messages ----
+
+// goalCmdMsg executes a user-initiated Goal Mode command (/goal or WS command).
+type goalCmdMsg struct {
+	Op              string // "set" | "pause" | "resume" | "clear" | "status" | "get"
+	RawPrompt       string
+	TimeSpec        string
+	HasTimeSpec     bool
+	ClearDeadline   bool
+	DeadlineAt      int64 // optional explicit unix ms (for direct WS API callers)
+	TotalDurationMs int64
+	AttachmentIDs   []string
+	Model           string
+	YOLO            bool
+	Options         *SessionOptions
+	FromSlash       bool
+	SlashRaw        string
+	Reply           chan any // goalCmdResult
+}
+
+type goalCmdResult struct {
+	Accepted bool
+	Goal     *core.GoalState
+	Message  string
+	Error    string
+}
+
+// goalToolReqMsg routes a main-agent `goal` tool invocation to sessionActor.
+type goalToolReqMsg struct {
+	gen   int
+	req   tools.GoalToolRequest
+	Reply chan any // goalToolRes
+}
+
+type goalToolRes struct {
+	resp tools.GoalToolResponse
+	err  string
+}
+
+// goalDistillResultMsg delivers an asynchronous Goal Distiller result back to
+// sessionActor, fenced by opID so cancelled/superseded distill runs are dropped.
+type goalDistillResultMsg struct {
+	opID uint64
+	res  goalDistillResult
+	err  string
+}
+
+// goalTimerFireMsg fires when the single actor-managed goal deadline/milestone
+// timer elapses. Fenced by timerGen so stale timers after reschedule/pause are ignored.
+type goalTimerFireMsg struct {
+	timerGen uint64
+}
+
+// goalWrapUpReadyMsg arrives after deadline expiration finishes cancelling active
+// subagents and Swarm workers (preserving worktrees) outside the actor loop.
+type goalWrapUpReadyMsg struct {
+	opID              uint64
+	canceledSubagents int
+	canceledWorkers   int
+}
+
+// goalJudgeResultMsg delivers the isolated read-only Goal Judge verdict back to
+// sessionActor, fenced by opID and expected Goal revision.
+type goalJudgeResultMsg struct {
+	opID            uint64
+	goalRevision    int64
+	verdict         core.GoalJudgeRecord
+	err             string
+	turnMetrics     goalTurnMetrics
+	nextJudgeMsgIdx int
+}
+
+// goalBootRecoverMsg triggers crash auto-recovery for an active, non-human-paused
+// goal on daemon boot / cold load.
+type goalBootRecoverMsg struct{}
+
+// goalCompactionReanchorMsg asks sessionActor for the 1-shot post-compaction
+// goal re-anchor reminder (returning "" if already sent for CompactionRev).
+type goalCompactionReanchorMsg struct {
+	gen           int
+	CompactionRev int
+	Reply         chan any // goalCompactionReanchorResult
+}
+
+type goalCompactionReanchorResult struct {
+	Reminder string
 }

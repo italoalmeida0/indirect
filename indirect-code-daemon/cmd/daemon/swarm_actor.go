@@ -363,6 +363,23 @@ type swarmPurgePrepareMsg struct {
 	Reply chan []swarmKillTarget
 }
 
+type swarmStopWorkersMsg struct {
+	Reason string
+	Reply  chan []string
+}
+
+type swarmGoalStatusMsg struct {
+	Reply chan swarmGoalStatusResult
+}
+
+type swarmGoalStatusResult struct {
+	HasSwarm       bool
+	IsOpen         bool
+	WorkingWorkers int
+	TotalWorkers   int
+	WorkerSummary  string
+}
+
 type swarmCmdResult struct {
 	Err     string
 	Text    string
@@ -576,6 +593,10 @@ func (a *swarmActor) handle(env Envelope) {
 		m.Reply <- a.recoverExpiredLeasesLocked(now)
 	case swarmScreenshotInfoMsg:
 		m.Reply <- a.screenshotInfoLocked()
+	case swarmStopWorkersMsg:
+		m.Reply <- a.onStopWorkersPreserveWorkspaces(m.Reason)
+	case swarmGoalStatusMsg:
+		m.Reply <- a.onGoalStatus()
 	case swarmConsumeRestartMsg:
 		if a.state.RestartNoticePending {
 			a.state.RestartNoticePending = false
@@ -2810,6 +2831,90 @@ func (a *swarmActor) buildPinnedPrefixLocked(startIdx int) []SwarmBoardMessage {
 		out = append(out, cloneSwarmBoardMessage(prefix[idx]))
 	}
 	return out
+}
+
+func (a *swarmActor) onStopWorkersPreserveWorkspaces(reason string) []string {
+	var convIDs []string
+	changed := false
+	for _, m := range a.state.Members {
+		if m == nil || m.Killed || m.Role == swarmRoleCoordinator {
+			continue
+		}
+		if m.ConversationID != "" {
+			convIDs = append(convIDs, m.ConversationID)
+		}
+		if m.RunState != swarmRunStopped || m.LeaseUntil != 0 || m.TurnWaitRequested {
+			changed = true
+		}
+		m.RunState = swarmRunStopped
+		m.LeaseEpoch++
+		m.LeaseUntil = 0
+		m.TurnOwnPostSeq = 0
+		m.TurnWaitRequested = false
+		if m.WakeMode == swarmWakeWorking {
+			m.WakeMode = swarmWakeMentions
+		}
+		delete(a.busyDeferred, m.Name)
+		delete(a.parkingLease, m.Name)
+	}
+	if len(a.state.PendingWakes) > 0 {
+		kept := a.state.PendingWakes[:0]
+		for _, w := range a.state.PendingWakes {
+			if w.Member == swarmRoleCoordinator {
+				kept = append(kept, w)
+			} else {
+				changed = true
+			}
+		}
+		a.state.PendingWakes = kept
+	}
+	if changed {
+		a.persistStateLocked()
+		a.emitRosterUpdateLocked()
+	}
+	return convIDs
+}
+
+func (a *swarmActor) onGoalStatus() swarmGoalStatusResult {
+	a.refreshActiveBgLocked()
+	pendingForMember := map[string]bool{}
+	for _, w := range a.state.PendingWakes {
+		if w.Member != "" {
+			pendingForMember[w.Member] = true
+		}
+	}
+	res := swarmGoalStatusResult{
+		HasSwarm: true,
+		IsOpen:   a.state.Phase == swarmPhaseOpen,
+	}
+	var lines []string
+	for _, mem := range a.sortedMembersLocked() {
+		if mem.Role == swarmRoleCoordinator {
+			continue
+		}
+		if isSwarmObserverRoleOrName(mem.Role, mem.Name) {
+			continue
+		}
+		if mem.Killed {
+			lines = append(lines, fmt.Sprintf("- %s: killed", mem.Name))
+			continue
+		}
+		res.TotalWorkers++
+		isWorking := mem.RunState == swarmRunWorking || mem.ActiveBgCount > 0 || pendingForMember[mem.Name]
+		if isWorking {
+			res.WorkingWorkers++
+		}
+		extra := ""
+		if mem.ActiveBgCount > 0 {
+			extra = fmt.Sprintf(", active_bg=%d", mem.ActiveBgCount)
+		}
+		if mem.LastError != "" {
+			extra += ", last_error=" + mem.LastError
+		}
+		lines = append(lines, fmt.Sprintf("- %s: state=%s%s", mem.Name, mem.RunState, extra))
+	}
+	res.WorkerSummary = strings.Join(lines, "\n")
+	return res
 }
 
 func (a *swarmActor) onLookupMember(m swarmLookupMemberMsg) swarmLookupMemberOutcome {

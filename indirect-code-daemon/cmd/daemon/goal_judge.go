@@ -1,0 +1,708 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/core"
+	"indirect/indirect-code-daemon/packages/provider"
+)
+
+// Goal Judge configuration (vars so unit tests can shorten timeouts cleanly).
+var (
+	goalJudgeTimeout  = 120 * time.Second
+	goalJudgeMaxSteps = 4
+)
+
+const submitGoalVerdictToolName = "submit_goal_verdict"
+
+var goalJudgeAllowedReadTools = map[string]bool{
+	"read":    true,
+	"glob":    true,
+	"search":  true,
+	"inspect": true,
+}
+
+func judgeReasoningForModel(model provider.Model) string {
+	if model.ContextWindow > 0 && !model.Reasoning {
+		return ""
+	}
+	return "medium"
+}
+
+const goalJudgeSystemPrompt = `You are an independent, fair, read-only Goal Judge.
+Your job is to evaluate whether the main agent has satisfied the user's distilled Goal Objective and Completion Criteria.
+
+Tools available:
+- Read-only workspace inspection: read, glob, search, inspect (use ONLY when spot-checking claimed deliverables/tests or verifying a rebuttal!).
+- Verdict submission: submit_goal_verdict (required to finish your evaluation).
+
+Decision discipline:
+1. Fast-path incomplete detection (Step 1, ZERO read calls):
+   If the main agent's closing response openly states work is incomplete, lists remaining next steps, asks to continue later, or leaves open unfinished todos relevant to the criteria -> call submit_goal_verdict(verdict="continue", ...) immediately on step 1 with concrete missing_items and feedback.
+2. Spot-check completion claims & rebuttals (1-2 fast parallel read-only calls):
+   If the main agent claims 100% completion OR replies rebutting a prior Judge round (e.g. "X is already implemented in file Y") -> optionally run 1-2 targeted read/glob/search/inspect calls on the claimed files/tests to verify before submitting "complete" or "continue".
+3. Strict scope fairness:
+   Judge STRICTLY against the Objective and Completion Criteria. Never invent unrequested scope, never nitpick formatting/cosmetics, and never demand perfection beyond what was requested.
+4. Cross-round memory:
+   Read the full Prior Judge Rounds history carefully so you understand earlier feedback and the main agent's rebuttals without repeating already-resolved objections.
+5. Verdict meanings:
+   - "complete": Every completion criterion is genuinely satisfied and verified.
+   - "continue": Concrete required work or verification is still missing. Provide actionable feedback and exact missing_items.
+   - "blocked": The agent hit a genuine external blocker (missing credentials/secrets, unavailable external dependency, explicit human decision needed, or exhausted alternatives).
+   - "wait": Active background tasks or Swarm workers are still running and the agent intentionally parked to wait for them.
+6. Always conclude by calling submit_goal_verdict.`
+
+// submitGoalVerdictArgs is the structured tool payload captured from the Judge.
+type submitGoalVerdictArgs struct {
+	Verdict      string   `json:"verdict"`
+	Reason       string   `json:"reason"`
+	Feedback     string   `json:"feedback,omitempty"`
+	MissingItems []string `json:"missing_items,omitempty"`
+	CheckedFiles []string `json:"checked_files,omitempty"`
+}
+
+// submitGoalVerdictTool captures the Judge's final structured verdict and ends
+// the isolated Judge core.Agent loop cleanly via EndTurn: true.
+type submitGoalVerdictTool struct {
+	mu      sync.Mutex
+	verdict *submitGoalVerdictArgs
+}
+
+func (*submitGoalVerdictTool) Name() string { return submitGoalVerdictToolName }
+
+func (*submitGoalVerdictTool) Description() string {
+	return "Submit the final Goal Judge verdict (complete, continue, blocked, or wait) with factual rationale, optional concrete feedback/missing_items, and any checked_files."
+}
+
+func (*submitGoalVerdictTool) Schema() json.RawMessage {
+	return json.RawMessage(`{
+		"type":"object",
+		"properties":{
+			"verdict":{"type":"string","enum":["complete","continue","blocked","wait"],"description":"Evaluation outcome."},
+			"reason":{"type":"string","description":"Concise factual rationale referencing the objective and completion criteria."},
+			"feedback":{"type":"string","description":"Concrete next steps for the main agent when verdict is continue."},
+			"missing_items":{"type":"array","items":{"type":"string"},"description":"Specific unsatisfied completion criteria or missing verifications."},
+			"checked_files":{"type":"array","items":{"type":"string"},"description":"Workspace files spot-checked read-only during this evaluation."}
+		},
+		"required":["verdict","reason"],
+		"additionalProperties":false
+	}`)
+}
+
+func (*submitGoalVerdictTool) ToolConcurrencyClass(json.RawMessage) string {
+	return core.ToolConcurrencyExclusive
+}
+
+func (t *submitGoalVerdictTool) Execute(_ context.Context, raw json.RawMessage, _ func(string)) (core.ToolResult, error) {
+	var args submitGoalVerdictArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return core.ToolResult{
+			IsError: true,
+			Content: []provider.Content{provider.TextBlock{Text: "Invalid JSON arguments for submit_goal_verdict."}},
+		}, nil
+	}
+	args.Verdict = strings.ToLower(strings.TrimSpace(args.Verdict))
+	switch args.Verdict {
+	case "complete", "continue", "blocked", "wait":
+	default:
+		return core.ToolResult{
+			IsError: true,
+			Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("Invalid verdict %q: must be complete, continue, blocked, or wait.", args.Verdict)}},
+		}, nil
+	}
+	args.Reason = strings.TrimSpace(args.Reason)
+	if args.Reason == "" {
+		return core.ToolResult{
+			IsError: true,
+			Content: []provider.Content{provider.TextBlock{Text: "submit_goal_verdict requires a non-empty 'reason'."}},
+		}, nil
+	}
+	args.Feedback = strings.TrimSpace(args.Feedback)
+	if args.Verdict == "continue" && args.Feedback == "" {
+		args.Feedback = args.Reason
+	}
+	args.MissingItems = cleanNonEmptyStrings(args.MissingItems, 20)
+	args.CheckedFiles = cleanNonEmptyStrings(args.CheckedFiles, 30)
+
+	t.mu.Lock()
+	cp := args
+	t.verdict = &cp
+	t.mu.Unlock()
+
+	return core.ToolResult{
+		Content: []provider.Content{provider.TextBlock{Text: "Verdict recorded."}},
+		EndTurn: true,
+	}, nil
+}
+
+func (t *submitGoalVerdictTool) captured() *submitGoalVerdictArgs {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.verdict == nil {
+		return nil
+	}
+	cp := *t.verdict
+	cp.MissingItems = append([]string(nil), t.verdict.MissingItems...)
+	cp.CheckedFiles = append([]string(nil), t.verdict.CheckedFiles...)
+	return &cp
+}
+
+func cleanNonEmptyStrings(in []string, limit int) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		key := strings.ToLower(s)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, s)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// goalTurnMetrics summarizes main-agent activity since the prior Judge round
+// for both Judge context and progress-aware stall detection.
+type goalTurnMetrics struct {
+	ToolCallsCount      int
+	MutatingToolCount   int
+	ErrorCount          int
+	HadMutatingProgress bool
+	ActivityHash        string
+	ModifiedFiles       []string
+	OpenTodos           []string
+	SwarmSummary        string
+	RunningBgLabels     []string
+}
+
+func isGoalMutatingTool(name string) bool {
+	switch name {
+	case "write", "edit", "patch", "bash", "run_code", "exec_script",
+		"invoke_subagent", "send_message", "swarm", "post_message",
+		"widget_set", "widget_edit":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractTargetPathFromArgs(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	for _, key := range []string{"path", "file", "file_path", "target", "pattern", "command"} {
+		if v, ok := m[key].(string); ok {
+			s := strings.TrimSpace(v)
+			if s != "" {
+				if len(s) > 120 {
+					s = s[:120]
+				}
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// computeGoalTurnMetrics inspects the messages since lastJudgeMsgIdx, latest
+// file balloons, todos, and running bg tasks to compute both Judge metadata and
+// a deterministic round activity hash for progress-aware stall detection.
+func computeGoalTurnMetrics(rec *SessionRecord, lastJudgeMsgIdx int, swarmSummary string) goalTurnMetrics {
+	var out goalTurnMetrics
+	out.SwarmSummary = strings.TrimSpace(swarmSummary)
+	if rec == nil {
+		return out
+	}
+
+	localStart := lastJudgeMsgIdx - rec.HotBaseMsgIdx
+	if localStart < 0 {
+		localStart = 0
+	}
+	if localStart > len(rec.Messages) {
+		localStart = len(rec.Messages)
+	}
+	slice := rec.Messages[localStart:]
+
+	// Index tool errors by callID.
+	errByCall := map[string]bool{}
+	for _, m := range slice {
+		if m.Role != provider.RoleTool {
+			continue
+		}
+		for _, c := range m.Content {
+			if tr, ok := c.(provider.ToolResultBlock); ok && tr.IsError {
+				out.ErrorCount++
+				if tr.CallID != "" {
+					errByCall[tr.CallID] = true
+				}
+			}
+		}
+	}
+
+	h := sha256.New()
+	modSet := map[string]bool{}
+	var modFiles []string
+	addMod := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		k := strings.ToLower(filepath.ToSlash(p))
+		if !modSet[k] {
+			modSet[k] = true
+			modFiles = append(modFiles, p)
+		}
+	}
+
+	for _, m := range slice {
+		if m.Role != provider.RoleAssistant {
+			continue
+		}
+		for _, c := range m.Content {
+			tc, ok := c.(provider.ToolCallBlock)
+			if !ok || tc.Server {
+				continue
+			}
+			// Ignore pure turn-finishing / passive goal query calls in activity hash.
+			if tc.Name == completionToolName || tc.Name == "summary" || tc.Name == messageUserToolName {
+				continue
+			}
+			isErr := errByCall[tc.ID]
+			target := extractTargetPathFromArgs(tc.Arguments)
+			argSum := sha256.Sum256(tc.Arguments)
+			out.ToolCallsCount++
+			fmt.Fprintf(h, "%s|%s|%x|%v\n", tc.Name, target, argSum[:8], isErr)
+
+			if tc.Name == "write" || tc.Name == "edit" || tc.Name == "patch" {
+				if !isErr {
+					out.MutatingToolCount++
+					out.HadMutatingProgress = true
+					addMod(target)
+				}
+			} else if isGoalMutatingTool(tc.Name) && !isErr {
+				out.MutatingToolCount++
+				out.HadMutatingProgress = true
+			} else if tc.Name == "goal" && !isErr {
+				var gArgs struct {
+					Op string `json:"op"`
+				}
+				if json.Unmarshal(tc.Arguments, &gArgs) == nil && strings.EqualFold(strings.TrimSpace(gArgs.Op), "progress") {
+					out.HadMutatingProgress = true
+				}
+			}
+		}
+	}
+
+	// Include files modified in the latest turn balloon if present.
+	if b := lastBalloon(rec); b != nil && b.TurnIndex == rec.TurnSeq {
+		for _, f := range b.Files {
+			addMod(f.Path)
+			out.HadMutatingProgress = true
+		}
+	}
+	sort.Strings(modFiles)
+	out.ModifiedFiles = modFiles
+	if out.ToolCallsCount > 0 || len(modFiles) > 0 {
+		for _, f := range modFiles {
+			fmt.Fprintf(h, "mod:%s\n", f)
+		}
+		out.ActivityHash = hex.EncodeToString(h.Sum(nil))[:16]
+	}
+
+	for _, td := range rec.Todos {
+		if td.Status != "completed" {
+			out.OpenTodos = append(out.OpenTodos, fmt.Sprintf("[%s] %s", td.Status, td.Text))
+		}
+	}
+	for _, bg := range runningBgTasks(rec.BgTasks) {
+		lbl := strings.TrimSpace(bg.Label)
+		if lbl == "" {
+			lbl = bg.Command
+		}
+		out.RunningBgLabels = append(out.RunningBgLabels, fmt.Sprintf("%s (%s)", bg.ID, truncateGoalText(lbl, 80)))
+	}
+	return out
+}
+
+// extractMainAgentClosingSummary returns the closing text from the main agent's
+// latest turn (finish_entire_request.final_message_to_user or assistant text),
+// falling back to any explicit goal tool completion/blocked assertion.
+func extractMainAgentClosingSummary(rec *SessionRecord) string {
+	if s := strings.TrimSpace(extractCoordinatorFinalReply(rec)); s != "" {
+		return s
+	}
+	if rec != nil && rec.Goal != nil {
+		if strings.TrimSpace(rec.Goal.AgentCompleteSummary) != "" {
+			return strings.TrimSpace(rec.Goal.AgentCompleteSummary)
+		}
+		if strings.TrimSpace(rec.Goal.AgentBlockedReason) != "" {
+			return strings.TrimSpace(rec.Goal.AgentBlockedReason)
+		}
+	}
+	// Fallback: check the last assistant message in the current turn for any text.
+	if rec != nil {
+		for i := len(rec.Messages) - 1; i >= 0; i-- {
+			m := rec.Messages[i]
+			if rec.TurnSeq > 0 && m.TurnIndex > 0 && m.TurnIndex < rec.TurnSeq {
+				break
+			}
+			if m.Role != provider.RoleAssistant {
+				continue
+			}
+			var parts []string
+			for _, c := range m.Content {
+				if tb, ok := c.(provider.TextBlock); ok && strings.TrimSpace(tb.Text) != "" {
+					parts = append(parts, strings.TrimSpace(tb.Text))
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, "\n")
+			}
+		}
+	}
+	return "(no closing summary text provided)"
+}
+
+func normalizeMissingSignature(missing []string, reason string) string {
+	var parts []string
+	for _, m := range missing {
+		s := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(m)), " "))
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	sort.Strings(parts)
+	if len(parts) > 0 {
+		return strings.Join(parts, "|")
+	}
+	return strings.ToLower(strings.Join(strings.Fields(truncateGoalText(reason, 160)), " "))
+}
+
+type goalJudgeInput struct {
+	Goal            *core.GoalState
+	AgentSummary    string
+	Metrics         goalTurnMetrics
+	CWD             string
+	BrainDir        string
+	SwarmScratchDir string
+	AccessMode      string
+	EffectiveRules  []tools.PermissionRule
+	ExtraRO         []string
+	Now             time.Time
+}
+
+func buildGoalJudgePrompt(in goalJudgeInput) string {
+	g := in.Goal
+	var b strings.Builder
+	b.WriteString("## Goal Definition\n")
+	fmt.Fprintf(&b, "Objective: %s\n", strings.TrimSpace(g.Objective))
+	if len(g.CompletionCriteria) > 0 {
+		b.WriteString("Completion Criteria:\n")
+		for i, c := range g.CompletionCriteria {
+			fmt.Fprintf(&b, "%d. %s\n", i+1, strings.TrimSpace(c))
+		}
+	}
+	if strings.TrimSpace(g.Notes) != "" {
+		fmt.Fprintf(&b, "Notes: %s\n", strings.TrimSpace(g.Notes))
+	}
+	if len(g.ProgressNotes) > 0 {
+		b.WriteString("\n## Recorded Progress Checkpoints\n")
+		for _, n := range g.ProgressNotes {
+			fmt.Fprintf(&b, "- %s\n", strings.TrimSpace(n))
+		}
+	}
+	if g.HasDeadline() {
+		now := in.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		fmt.Fprintf(&b, "\nTime remaining: %s\n", core.FormatGoalRemaining(g.RemainingMs(now.UnixMilli())))
+	}
+
+	b.WriteString("\n## Main Agent Latest Closing Response\n")
+	if g.AgentClaimedComplete {
+		fmt.Fprintf(&b, "(Main agent explicitly called goal({op:\"complete\"}) with summary: %s)\n", strings.TrimSpace(g.AgentCompleteSummary))
+	}
+	if strings.TrimSpace(g.AgentBlockedReason) != "" {
+		fmt.Fprintf(&b, "(Main agent explicitly called goal({op:\"blocked\", needs_human:%v}) with reason: %s)\n", g.AgentBlockedNeedsHuman, strings.TrimSpace(g.AgentBlockedReason))
+	}
+	b.WriteString("<agent_closing_response>\n")
+	b.WriteString(truncateGoalText(in.AgentSummary, 4000))
+	b.WriteString("\n</agent_closing_response>\n")
+
+	b.WriteString("\n## Latest Turn Metadata\n")
+	fmt.Fprintf(&b, "- Tool calls executed since previous judge round: %d (mutating: %d, errors: %d)\n",
+		in.Metrics.ToolCallsCount, in.Metrics.MutatingToolCount, in.Metrics.ErrorCount)
+	if len(in.Metrics.ModifiedFiles) > 0 {
+		fmt.Fprintf(&b, "- Modified files: %s\n", strings.Join(in.Metrics.ModifiedFiles, ", "))
+	} else {
+		b.WriteString("- Modified files: (none in latest round)\n")
+	}
+	if len(in.Metrics.OpenTodos) > 0 {
+		b.WriteString("- Open unfinished todos:\n")
+		for _, td := range in.Metrics.OpenTodos {
+			fmt.Fprintf(&b, "  - %s\n", td)
+		}
+	} else {
+		b.WriteString("- Open unfinished todos: none\n")
+	}
+	if in.Metrics.SwarmSummary != "" {
+		fmt.Fprintf(&b, "- Swarm status: %s\n", in.Metrics.SwarmSummary)
+	}
+	if len(in.Metrics.RunningBgLabels) > 0 {
+		fmt.Fprintf(&b, "- Running background tasks: %s\n", strings.Join(in.Metrics.RunningBgLabels, "; "))
+	}
+
+	if len(g.JudgeHistory) > 0 {
+		b.WriteString("\n## Prior Judge Rounds (Cross-Round Memory)\n")
+		for _, hr := range g.JudgeHistory {
+			fmt.Fprintf(&b, "### Round %d — Verdict: %s\n", hr.Round, hr.Verdict)
+			if strings.TrimSpace(hr.AgentSummary) != "" {
+				fmt.Fprintf(&b, "- Agent claimed: %s\n", truncateGoalText(hr.AgentSummary, 600))
+			}
+			if strings.TrimSpace(hr.Reason) != "" {
+				fmt.Fprintf(&b, "- Judge reason: %s\n", strings.TrimSpace(hr.Reason))
+			}
+			if len(hr.MissingItems) > 0 {
+				fmt.Fprintf(&b, "- Missing items: %s\n", strings.Join(hr.MissingItems, "; "))
+			}
+			if strings.TrimSpace(hr.Feedback) != "" {
+				fmt.Fprintf(&b, "- Judge feedback: %s\n", strings.TrimSpace(hr.Feedback))
+			}
+			if len(hr.CheckedFiles) > 0 {
+				fmt.Fprintf(&b, "- Checked files: %s\n", strings.Join(hr.CheckedFiles, ", "))
+			}
+		}
+	}
+
+	b.WriteString("\nEvaluate the current state strictly against the Objective and Completion Criteria, spot-checking files read-only only if needed, and call submit_goal_verdict.")
+	return b.String()
+}
+
+// runGoalJudge executes an isolated read-only core.Agent with max 4 steps,
+// medium reasoning, default auto tool_choice, and read/glob/search/inspect +
+// submit_goal_verdict to verify Goal Mode completion.
+func runGoalJudge(ctx context.Context, client provider.Client, model provider.Model, modelID, sessionID string, in goalJudgeInput) (core.GoalJudgeRecord, error) {
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	baseRec := core.GoalJudgeRecord{
+		At:           now.UnixMilli(),
+		AgentSummary: truncateGoalText(in.AgentSummary, 1000),
+	}
+	if client == nil || in.Goal == nil {
+		baseRec.Verdict = "continue"
+		baseRec.Reason = "Goal Judge client unavailable"
+		baseRec.Feedback = "Continue verifying and completing all criteria."
+		return baseRec, fmt.Errorf("goal judge client unavailable")
+	}
+	if modelID == "" {
+		modelID = model.ID
+	}
+
+	judgeCtx, cancel := context.WithTimeout(ctx, goalJudgeTimeout)
+	defer cancel()
+
+	// Build strictly read-only sandbox confined to the session workspace + RO extras.
+	roSandbox := tools.NewSandbox(in.CWD)
+	roSandbox.SetProjectReadOnly(true)
+	if in.BrainDir != "" {
+		roSandbox.AllowReadOnlyExtra(in.BrainDir)
+	}
+	if in.SwarmScratchDir != "" {
+		roSandbox.AllowReadOnlyExtra(in.SwarmScratchDir)
+	}
+	for _, extra := range in.ExtraRO {
+		if extra != "" {
+			roSandbox.AllowReadOnlyExtra(extra)
+		}
+	}
+	roSandbox.SetInteractivePolicy(in.AccessMode, in.EffectiveRules)
+	roSandbox.Lock()
+
+	verdictTool := &submitGoalVerdictTool{}
+	reg := core.NewRegistry(
+		&tools.ReadTool{CWD: in.CWD, Sandbox: roSandbox, BrainDir: in.BrainDir},
+		&tools.GlobTool{CWD: in.CWD, Sandbox: roSandbox},
+		&tools.SearchTool{CWD: in.CWD, Sandbox: roSandbox},
+		&tools.InspectTool{CWD: in.CWD, Sandbox: roSandbox},
+		verdictTool,
+	)
+
+	maxSteps := goalJudgeMaxSteps
+	if maxSteps < 1 {
+		maxSteps = 4
+	}
+
+	judgeAgent := core.NewAgent(client, modelID, goalJudgeSystemPrompt, reg)
+	judgeAgent.Reasoning = judgeReasoningForModel(model)
+	judgeAgent.MaxTokens = maxOutputTokens(model)
+	judgeAgent.SessionID = sessionID
+	judgeAgent.CompletionTool = "" // Uses submit_goal_verdict (EndTurn: true) with default auto tool_choice.
+	judgeAgent.DisableSummaryTool = true
+
+	var (
+		stepMu       sync.Mutex
+		currentStep  int
+		checkedMu    sync.Mutex
+		checkedFiles []string
+		checkedSeen  = map[string]bool{}
+	)
+	recordChecked := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		k := strings.ToLower(filepath.ToSlash(p))
+		checkedMu.Lock()
+		if !checkedSeen[k] {
+			checkedSeen[k] = true
+			checkedFiles = append(checkedFiles, p)
+		}
+		checkedMu.Unlock()
+	}
+
+	judgeAgent.BeforeTurn = func(step int) (bool, string) {
+		stepMu.Lock()
+		currentStep = step
+		stepMu.Unlock()
+		if step > maxSteps {
+			return false, fmt.Sprintf("goal judge step cap (%d) reached", maxSteps)
+		}
+		return true, ""
+	}
+
+	judgeAgent.BeforeToolExecute = func(call provider.ToolCallBlock) (bool, string, json.RawMessage) {
+		if call.Name == submitGoalVerdictToolName {
+			return true, "", nil
+		}
+		if !goalJudgeAllowedReadTools[call.Name] {
+			return false, fmt.Sprintf("tool %q is not permitted in read-only Goal Judge", call.Name), nil
+		}
+		canonArgs, err := tools.CanonicalizeToolArgsForTool(call.Name, call.Arguments)
+		if err != nil {
+			return false, fmt.Sprintf("invalid args: %v", err), nil
+		}
+		if in.CWD != "" {
+			ev := tools.EvaluateToolCallWithRoots(
+				call.Name, canonArgs, in.AccessMode, in.CWD, in.BrainDir, true,
+				in.EffectiveRules, roSandbox.ReadOnlyExtraRoots(), nil,
+			)
+			switch ev.Verdict {
+			case tools.VerdictDeny:
+				reason := ev.Meta.Reason
+				if reason == "" {
+					reason = fmt.Sprintf("read-only tool %q blocked by permission policy", call.Name)
+				}
+				return false, reason, nil
+			case tools.VerdictAsk:
+				reason := ev.Meta.Reason
+				if reason == "" {
+					reason = fmt.Sprintf("tool %q requires user approval and cannot run in Goal Judge", call.Name)
+				}
+				return false, reason, nil
+			}
+		}
+		if call.Name == "read" || call.Name == "inspect" {
+			if p := extractTargetPathFromArgs(canonArgs); p != "" {
+				recordChecked(p)
+			}
+		}
+		return true, "", canonArgs
+	}
+
+	judgeAgent.RequestMessages = func(msgs []provider.Message) []provider.Message {
+		stepMu.Lock()
+		step := currentStep
+		stepMu.Unlock()
+		if maxSteps > 1 && step == maxSteps {
+			out := make([]provider.Message, len(msgs)+1)
+			copy(out, msgs)
+			out[len(msgs)] = provider.Message{
+				Role: provider.RoleUser,
+				Content: []provider.Content{
+					provider.TextBlock{
+						Text: "<system-reminder>Final Goal Judge step reached: do NOT call read/glob/search/inspect anymore. Call submit_goal_verdict immediately with your verdict based on the evidence gathered.</system-reminder>",
+					},
+				},
+			}
+			return out
+		}
+		return msgs
+	}
+
+	judgeAgent.OnNaturalStop = func(_ context.Context, _ provider.Message) (string, bool) {
+		if verdictTool.captured() != nil {
+			return "", true
+		}
+		stepMu.Lock()
+		step := currentStep
+		stepMu.Unlock()
+		if step >= maxSteps {
+			return "", true
+		}
+		return "<system-reminder>You must conclude by calling submit_goal_verdict with verdict (complete, continue, blocked, or wait) and a factual reason.</system-reminder>", false
+	}
+
+	prompt := buildGoalJudgePrompt(in)
+	err := judgeAgent.Prompt(judgeCtx, prompt, nil, func(core.AgentEvent) {})
+	if ctx.Err() != nil {
+		return baseRec, ctx.Err()
+	}
+
+	captured := verdictTool.captured()
+	if captured == nil {
+		// Fail-safe: never silently approve completion when Judge failed to submit a verdict.
+		baseRec.Verdict = "continue"
+		if err != nil {
+			baseRec.Reason = fmt.Sprintf("Goal Judge could not verify completion (%v)", err)
+		} else {
+			baseRec.Reason = "Goal Judge did not submit a structured verdict; verify all completion criteria explicitly."
+		}
+		baseRec.Feedback = "Verify every completion criterion explicitly and provide concrete evidence in your closing summary."
+		checkedMu.Lock()
+		baseRec.CheckedFiles = append([]string(nil), checkedFiles...)
+		checkedMu.Unlock()
+		return baseRec, err
+	}
+
+	// Merge model-reported checked_files with actual tool-inspected files.
+	for _, f := range captured.CheckedFiles {
+		recordChecked(f)
+	}
+	checkedMu.Lock()
+	mergedChecked := append([]string(nil), checkedFiles...)
+	checkedMu.Unlock()
+
+	baseRec.Verdict = captured.Verdict
+	baseRec.Reason = captured.Reason
+	baseRec.Feedback = captured.Feedback
+	baseRec.MissingItems = captured.MissingItems
+	baseRec.CheckedFiles = mergedChecked
+	return baseRec, nil
+}

@@ -359,6 +359,14 @@ type Agent struct {
 	// unread-overwrite-guard tracking. Runs outside a.mu.
 	OnReadLedgerReset func()
 
+	// OnPostCompactionReminder, if set, fires once after a real compaction
+	// commit advances CompactionState.Count. Returning a non-empty reminder
+	// appends a single append-only <system-reminder> message (never mutating
+	// earlier messages or static prefix) so active Goals re-anchor once after
+	// compaction while staying 100% KV-cache invariant on subsequent steps.
+	// Runs outside a.mu.
+	OnPostCompactionReminder func(compactionRev int) string
+
 	// OnCacheMissAnomaly, if set, fires with a structured diagnostic event
 	// when a step completes inside CacheMissTTLWindow with an unexplained
 	// prompt-cache read drop (no intentional prefix shift). Runs outside a.mu
@@ -1328,7 +1336,9 @@ func (a *Agent) appendNudgeWithMeta(text string, meta map[string]string, sink fu
 	a.rev++
 	a.mu.Unlock()
 	a.fireMessageAppended(nudge)
-	sink(EvUserMessage{Message: nudge})
+	if sink != nil {
+		sink(EvUserMessage{Message: nudge})
+	}
 }
 
 func (a *Agent) appendThinkingNudge(sink func(AgentEvent)) {
@@ -1620,12 +1630,19 @@ func (a *Agent) forceRollupActiveBlocks() bool {
 	a.rev++
 	onState := a.OnCompactionState
 	onReadLedgerReset := a.OnReadLedgerReset
+	onPostCompaction := a.OnPostCompactionReminder
+	compactionRev := state.Count
 	a.mu.Unlock()
 	if onState != nil {
 		onState(a.CompactionChain())
 	}
 	if onReadLedgerReset != nil {
 		onReadLedgerReset()
+	}
+	if onPostCompaction != nil {
+		if reminder := strings.TrimSpace(onPostCompaction(compactionRev)); reminder != "" {
+			a.appendNudgeWithMeta(reminder, map[string]string{"goal_delivery": "compaction_reanchor"}, nil)
+		}
 	}
 	return true
 }
@@ -1651,12 +1668,19 @@ func (a *Agent) latchOverflowTail(protectTokens int) bool {
 	a.rev++
 	onState := a.OnCompactionState
 	onReadLedgerReset := a.OnReadLedgerReset
+	onPostCompaction := a.OnPostCompactionReminder
+	compactionRev := state.Count
 	a.mu.Unlock()
 	if onState != nil {
 		onState(a.CompactionChain())
 	}
 	if onReadLedgerReset != nil {
 		onReadLedgerReset()
+	}
+	if onPostCompaction != nil {
+		if reminder := strings.TrimSpace(onPostCompaction(compactionRev)); reminder != "" {
+			a.appendNudgeWithMeta(reminder, map[string]string{"goal_delivery": "compaction_reanchor"}, nil)
+		}
 	}
 	return true
 }

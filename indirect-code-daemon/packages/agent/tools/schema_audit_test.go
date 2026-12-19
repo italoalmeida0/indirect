@@ -52,6 +52,7 @@ func TestToolSchemasAreValidJSON(t *testing.T) {
 		&ReadBoardTool{},
 		&SwarmWaitTool{},
 		&SwarmPlanTool{},
+		&GoalTool{},
 	}
 	for _, tool := range tools {
 		raw := tool.Schema()

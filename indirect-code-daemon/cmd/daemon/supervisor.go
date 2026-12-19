@@ -121,9 +121,37 @@ type sessionSupervisor struct {
 	plugins         *pluginsActor
 	mcpSup          *mcpSupervisor
 	pdfIngest       *pdfIngestService
-	subagents       *subagentSupervisor
-	swarms          *swarmSupervisor
-	testStartWorker func(snap workerSnapshot, env workerEnv, ctx context.Context)
+	subagents        *subagentSupervisor
+	swarms           *swarmSupervisor
+	testStartWorker  func(snap workerSnapshot, env workerEnv, ctx context.Context)
+	testGoalClientFn goalProviderFn
+	testGoalClock    func() time.Time
+}
+
+func (s *sessionSupervisor) setTestGoalClientFn(fn goalProviderFn) {
+	s.mu.Lock()
+	s.testGoalClientFn = fn
+	s.mu.Unlock()
+}
+
+func (s *sessionSupervisor) getTestGoalClientFn() goalProviderFn {
+	s.mu.Lock()
+	fn := s.testGoalClientFn
+	s.mu.Unlock()
+	return fn
+}
+
+func (s *sessionSupervisor) setTestGoalClock(fn func() time.Time) {
+	s.mu.Lock()
+	s.testGoalClock = fn
+	s.mu.Unlock()
+}
+
+func (s *sessionSupervisor) getTestGoalClock() func() time.Time {
+	s.mu.Lock()
+	fn := s.testGoalClock
+	s.mu.Unlock()
+	return fn
 }
 
 func newSessionSupervisor(dataDir string, cfg *configCell, ws *wsActor, bg *bgSupervisor) *sessionSupervisor {
@@ -219,13 +247,20 @@ func (s *sessionSupervisor) disk() *diskStore { return newDiskStore(s.dataDir) }
 // the WAL is replayed on first route (spawn), which resumes the turn.
 func (s *sessionSupervisor) boot() error {
 	st := s.disk()
+	var activeGoalIDs []string
 	for _, sid := range st.listSessionIDs() {
 		if _, err := os.Stat(st.walPath(sid)); err == nil {
+			if fused, _, ferr := st.loadSessionHotFused(sid, false); ferr == nil && fused != nil && !isChildSession(fused) && fused.Goal != nil && fused.Goal.IsActive() {
+				activeGoalIDs = append(activeGoalIDs, sid)
+			}
 			continue // WAL owns this session; replay on route
 		}
 		meta, err := st.readMeta(sid)
 		if err != nil {
 			continue
+		}
+		if !isChildSessionKind(meta.SessionKind) && meta.Goal != nil && meta.Goal.IsActive() {
+			activeGoalIDs = append(activeGoalIDs, sid)
 		}
 		qChanged := demoteStagedQueueItems(meta.Queue)
 		if qChanged {
@@ -252,7 +287,25 @@ func (s *sessionSupervisor) boot() error {
 			fmt.Printf("[INFO] Reset stale running session: %s\n", sid)
 		}
 	}
+	if len(activeGoalIDs) > 0 {
+		go s.recoverActiveGoals(activeGoalIDs)
+	}
 	return nil
+}
+
+// recoverActiveGoals eagerly routes active, non-human-paused Goal sessions at
+// daemon boot so deadline timers re-arm immediately and interrupted goals
+// auto-recover without waiting for a user reconnect.
+func (s *sessionSupervisor) recoverActiveGoals(ids []string) {
+	for _, sid := range ids {
+		s.mu.Lock()
+		stopping := s.stopping || s.deleted[sid]
+		s.mu.Unlock()
+		if stopping {
+			return
+		}
+		_ = s.route(sid, false)
+	}
 }
 
 // route returns the resident handle, spawning the actor on demand.
@@ -333,6 +386,12 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	act := newSessionActor(id, rec, st, s.emit, s.bg, s.onEvent)
 	if s.testStartWorker != nil {
 		act.startWorker = s.testStartWorker
+	}
+	if fn := s.getTestGoalClientFn(); fn != nil {
+		act.goalClientFn = fn
+	}
+	if clk := s.getTestGoalClock(); clk != nil {
+		act.goalClock = clk
 	}
 	if !isChildSession(rec) {
 		act.search = s.searchRef()
@@ -490,6 +549,12 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	s.resident[id] = &residentEntry{handle: h, active: &act.activeFlag, idleTTL: ttl, epoch: h.epoch}
 	n := len(s.resident)
 	s.mu.Unlock()
+	if !isChildSession(rec) && rec.Goal != nil && rec.Goal.IsActive() {
+		select {
+		case h.inbox <- Envelope{SessionID: id, Payload: goalBootRecoverMsg{}}:
+		default:
+		}
+	}
 	if n > s.maxResidents {
 		go s.evictIdle(false)
 	}
@@ -871,11 +936,12 @@ func turnResumeCandidate(rec *SessionRecord, st *diskStore, id string) (*walHead
 	if _, err := os.Stat(filepath.Join(st.sessionsDir(), id+".wal.jsonl")); err != nil {
 		return nil, nil
 	}
-	if rec != nil && (rec.SessionKind == SessionKindSwarmWorker || (rec.SessionKind == SessionKindSubagent && rec.SubagentKilled)) {
-		// Zero-surprise-LLM-spend & killed-child invariant: previously working
-		// swarm workers are marked "stopped" at boot and revived only on demand,
-		// and killed subagents are permanently read-only. Persist any replayed
-		// partial rows and discard the uncommitted WAL instead of auto-resuming.
+	if rec != nil && (rec.SessionKind == SessionKindSwarmWorker || (rec.SessionKind == SessionKindSubagent && rec.SubagentKilled) || (rec.Goal != nil && rec.Goal.PausedByHuman)) {
+		// Zero-surprise-LLM-spend, killed-child, & human-pause-priority invariant:
+		// previously working swarm workers are marked "stopped" at boot and
+		// revived only on demand, killed subagents are permanently read-only,
+		// and a human-paused Goal MUST NEVER auto-resume on restart. Persist
+		// any replayed partial rows and discard the uncommitted WAL instead.
 		if rec.Status == "running" {
 			rec.Status = "idle"
 			if rec.Turn != nil && (rec.Turn.Status == "running" || rec.Turn.Status == "cancelling") {
@@ -981,6 +1047,8 @@ func newResumeSnapshot(rec *SessionRecord, header *walHeader) *workerSnapshot {
 		swarmLeaseEpoch: parseSwarmLeaseEpoch(header.PromptMeta),
 		depth:           rec.Depth,
 		forceReadOnly:   isReadOnlySubagent(rec),
+		goalActive:      !isChildSession(rec) && rec.Goal != nil && rec.Goal.IsActive(),
+		goalWrapUp:      !isChildSession(rec) && rec.Goal != nil && rec.Goal.WrapUpRequested,
 	}
 }
 
@@ -988,7 +1056,7 @@ func walIsResumable(rec *SessionRecord, header *walHeader) bool {
 	if rec == nil || header == nil || header.TurnIndex <= 0 {
 		return false
 	}
-	if rec.SessionKind == SessionKindSwarmWorker || (rec.SessionKind == SessionKindSubagent && rec.SubagentKilled) {
+	if rec.SessionKind == SessionKindSwarmWorker || (rec.SessionKind == SessionKindSubagent && rec.SubagentKilled) || (rec.Goal != nil && rec.Goal.PausedByHuman) {
 		return false
 	}
 	if rec.TurnSeq > header.TurnIndex {

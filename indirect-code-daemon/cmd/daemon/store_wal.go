@@ -66,6 +66,7 @@ const (
 	walTypeWidgets       = "widgets"        // generative-ui widget sources replace
 	walTypeSkills        = "skills"         // session skill selection replace
 	walTypeSessionGrants = "session_grants" // session permission grants replace
+	walTypeGoal          = "goal"           // durable Goal Mode state replace/clear
 )
 
 // walHeader is always line 1: the turn's recovery record (prompt,
@@ -121,6 +122,8 @@ type walEvent struct {
 	Widgets       []tools.WidgetFile             `json:"widgets,omitempty"`
 	Skills        map[string]skills.SessionSkill `json:"skills,omitempty"`
 	SessionGrants []tools.PermissionRule         `json:"sessionGrants,omitempty"`
+	Goal          *core.GoalState                `json:"goal,omitempty"`
+	ClearGoal     bool                           `json:"clearGoal,omitempty"`
 	BgTask        *BgTask                        `json:"bgTask,omitempty"`
 	BgChunk     *BgChunk                       `json:"bgChunk,omitempty"`
 	BgFinish    *BgFinish                      `json:"bgFinish,omitempty"`
@@ -611,6 +614,15 @@ func applyWALEvent(rec *SessionRecord, ev *walEvent, seen *msgDedup) error {
 		if ev.UpdatedAt > 0 {
 			rec.UpdatedAt = ev.UpdatedAt
 		}
+	case walTypeGoal:
+		if ev.ClearGoal || ev.Goal == nil {
+			rec.Goal = nil
+		} else {
+			rec.Goal = ev.Goal.Clone()
+		}
+		if ev.UpdatedAt > 0 {
+			rec.UpdatedAt = ev.UpdatedAt
+		}
 	case walTypeBgTask:
 		if ev.BgTask != nil {
 			upsertBgTask(rec, ev.BgTask)
@@ -1004,6 +1016,7 @@ func recordMeta(rec *SessionRecord) metaLine {
 		Depth:           rec.Depth,
 		ForceReadOnly:   rec.ForceReadOnly,
 		SubagentKilled:  rec.SubagentKilled,
+		Goal:            rec.Goal.Clone(),
 	}
 }
 
@@ -1080,7 +1093,7 @@ func appendWALEvent(wal *walWriter, ev walEvent) error {
 		case walTypeMsg, walTypeUsage, walTypeCompaction, walTypeTodos,
 			walTypeQueue, walTypeTitle, walTypeModel, walTypeOptions,
 			walTypeTurnState, walTypeMeta, walTypeAttach, walTypeWidgets,
-			walTypeSkills, walTypeSessionGrants, walTypeBgTask, walTypeBgChunk, walTypeBgFinish:
+			walTypeSkills, walTypeSessionGrants, walTypeGoal, walTypeBgTask, walTypeBgChunk, walTypeBgFinish:
 			ev.UpdatedAt = time.Now().UnixMilli()
 		}
 	}
