@@ -2,6 +2,7 @@ import { createMemo, createSignal, untrack } from "solid-js";
 import { tryParseArgs } from "../../utils/tools";
 import {
   isHeaderOnlySleep,
+  isImageReadHeaderLine,
   parseImageReadDetails,
   terminalPresentation,
   toolSummary,
@@ -51,13 +52,197 @@ export function createDisclosure(phase: () => string, autoOpen: () => boolean, a
   return { open, toggle: () => setManual({ gen: phaseState().gen, open: !open() }) };
 }
 
+export interface ReadDedupInfo {
+  startLine?: number;
+  endLine?: number;
+  totalLines?: number;
+  sha256?: string;
+  path?: string;
+}
+
+export interface EditSyntaxWarning {
+  raw: string;
+  line?: number;
+  message: string;
+}
+
+export interface RunCodePtcInfo {
+  isPtc: boolean;
+  readonly: boolean;
+  toolCalls?: number;
+}
+
+export interface PostEditSnippet {
+  text: string;
+  startLine: number;
+  truncatedNote?: string;
+}
+
+export interface WriteOverwriteGuardInfo {
+  path: string;
+  bytes?: number;
+}
+
+const CHANGED_ON_DISK_NOTICE_RE = /^\[Note:\s*file changed on disk since last read\]\r?\n?/i;
+const EDIT_SYNTAX_WARNING_LINE_RE = /^[ \t]*\[Syntax warning:\s*(?:line\s+(\d+):\s*)?([^\]]+)\][ \t]*$/im;
+const EDIT_SYNTAX_WARNING_STRIP_RE = /(?:^|\r?\n)[ \t]*\[Syntax warning:\s*[^\]]+\][ \t]*(?=\r?\n|$)/gi;
+const WRITE_OVERWRITE_GUARD_RE =
+  /^Refusing to overwrite existing non-empty file (.+?)(?:\s+\((\d+)\s+bytes?\))?\s+because it has not been read in this session\./i;
+
+export function stripChangedOnDiskNotice(text: string): { text: string; changedOnDisk: boolean } {
+  const s = typeof text === "string" ? text : "";
+  if (!CHANGED_ON_DISK_NOTICE_RE.test(s)) return { text: s, changedOnDisk: false };
+  return { text: s.replace(CHANGED_ON_DISK_NOTICE_RE, ""), changedOnDisk: true };
+}
+
+export function extractEditSyntaxWarning(
+  rawOutput: string,
+  details?: any,
+  env?: Record<string, string>,
+): EditSyntaxWarning | undefined {
+  const m = EDIT_SYNTAX_WARNING_LINE_RE.exec(rawOutput || "");
+  if (m) {
+    const line = m[1] ? Number(m[1]) : undefined;
+    return {
+      raw: m[0].trim(),
+      ...(line && Number.isFinite(line) && line > 0 ? { line } : {}),
+      message: (m[2] || "").trim() || "Syntax issue detected after edit.",
+    };
+  }
+  if (env?.syntax_warning === "true" || details?.syntax_warning === true) {
+    return {
+      raw: "[Syntax warning]",
+      message: "Syntax issue detected after edit.",
+    };
+  }
+  return undefined;
+}
+
+export function stripEditSyntaxWarning(text: string): string {
+  if (!text) return "";
+  return text.replace(EDIT_SYNTAX_WARNING_STRIP_RE, "").replace(/^\r?\n/, "");
+}
+
+export function parsePostEditSnippet(raw: string): PostEditSnippet | null {
+  const cleaned = stripEditSyntaxWarning(raw || "")
+    .replace(
+      /^\[Note: The line prefix "[^"]+" is for line identification only and is not part of the file content\.\]\r?\n?/,
+      "",
+    )
+    .replace(/\r\n/g, "\n")
+    .trim();
+  if (!cleaned) return null;
+
+  const lines = cleaned.split("\n");
+  let firstLineNum: number | undefined;
+  let numberedCount = 0;
+  let truncatedNote: string | undefined;
+  const outLines: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (
+      /^(?:✓|○|✗)\s/.test(line) ||
+      trimmed === "APPLIED." ||
+      trimmed.startsWith("DRY RUN —") ||
+      trimmed.startsWith("@@") ||
+      trimmed.startsWith("---") ||
+      trimmed.startsWith("+++") ||
+      /^\d+:[+-]/.test(line)
+    ) {
+      return null;
+    }
+    const truncMatch = /^\.\.\.\s*\[snippet truncated;\s*([^\]]+)\]$/.exec(trimmed);
+    if (truncMatch) {
+      truncatedNote = `Snippet truncated (${truncMatch[1]!.trim()})`;
+      continue;
+    }
+    if (trimmed === "...") {
+      outLines.push("...");
+      continue;
+    }
+    const numMatch = /^(\d+):(?: (.*))?$/.exec(line);
+    if (!numMatch) return null;
+    const lineNum = Number(numMatch[1]);
+    if (!Number.isFinite(lineNum) || lineNum <= 0) return null;
+    if (firstLineNum === undefined) firstLineNum = lineNum;
+    numberedCount++;
+    outLines.push(`${lineNum}:${numMatch[2] ?? ""}`);
+  }
+
+  if (numberedCount === 0 || firstLineNum === undefined) return null;
+  return {
+    text: outLines.join("\n"),
+    startLine: firstLineNum,
+    ...(truncatedNote ? { truncatedNote } : {}),
+  };
+}
+
+export function parseReadDedupInfo(
+  args: Record<string, any>,
+  rawOutput: string,
+  details?: any,
+  env?: Record<string, string>,
+): ReadDedupInfo | undefined {
+  const isDedup = details?.dedup_suppressed === true || env?.dedup_suppressed === "true";
+  if (!isDedup) return undefined;
+  const pageMatch = /^(\d+)-(\d+)(?:\/(\d+))?$/.exec(String(env?.page || "").trim());
+  const textMatch = /Already read\s+(.+?)\s+lines\s+(\d+)-(\d+)\b/i.exec(rawOutput || "");
+  const toPosInt = (v: unknown): number | undefined => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.trunc(n) : undefined;
+  };
+  const startLine =
+    toPosInt(details?.start_line) ??
+    (pageMatch ? toPosInt(pageMatch[1]) : undefined) ??
+    (textMatch ? toPosInt(textMatch[2]) : undefined);
+  const endLine =
+    toPosInt(details?.end_line) ??
+    (pageMatch ? toPosInt(pageMatch[2]) : undefined) ??
+    (textMatch ? toPosInt(textMatch[3]) : undefined);
+  const totalLines =
+    toPosInt(details?.total_lines) ??
+    (pageMatch?.[3] ? toPosInt(pageMatch[3]) : undefined);
+  const shaMatch = /\bsha256=([a-f0-9]{6,64})\b/i.exec(rawOutput || "");
+  const sha256 =
+    (typeof details?.sha256 === "string" && details.sha256.trim()) ||
+    (typeof env?.sha256 === "string" && env.sha256.trim()) ||
+    shaMatch?.[1] ||
+    undefined;
+  const path =
+    (typeof details?.path === "string" && details.path.trim()) ||
+    (typeof args?.path === "string" && args.path.trim()) ||
+    textMatch?.[1]?.trim() ||
+    undefined;
+  return {
+    ...(startLine !== undefined ? { startLine } : {}),
+    ...(endLine !== undefined ? { endLine } : {}),
+    ...(totalLines !== undefined ? { totalLines } : {}),
+    ...(sha256 ? { sha256 } : {}),
+    ...(path ? { path } : {}),
+  };
+}
+
+export function parseWriteOverwriteGuard(errText: string): WriteOverwriteGuardInfo | null {
+  const m = WRITE_OVERWRITE_GUARD_RE.exec((errText || "").trim());
+  if (!m) return null;
+  const path = (m[1] || "").trim();
+  if (!path) return null;
+  const bytes = m[2] ? Number(m[2]) : undefined;
+  return {
+    path,
+    ...(bytes !== undefined && Number.isFinite(bytes) && bytes >= 0 ? { bytes } : {}),
+  };
+}
+
 /** Reactive model of a tool row: memos derived from ToolUnit.
  * Called synchronously within the component (same Solid owner),
  * so createMemo instances belong to the row and dispose with it.
  * Rows start open only while active (the turn's live tail) with
  * non-blank content, and closed otherwise — unless the user toggled
- * them explicitly. bg_await is never expandable: its row is header-only in
- * every state (see expandable). */
+ * them explicitly. bg_await is header-only until diagnostic output lands
+ * (see expandable). */
 export function useToolUnitModel(ctx: TranscriptRenderCtx, msgId: string, u: ToolUnit, ui: number, running: () => boolean, active: () => boolean) {
 const key = () => toolRowKey(msgId, u, ui);
 const sum = createMemo(() => toolSummary(u));
@@ -67,11 +252,8 @@ const args = createMemo(() => tryParseArgs(u.call?.toolArgs));
  * calling name() before this const initializes throws a TDZ
  * ReferenceError and breaks every tool row on expand. */
 const name = () => u.call?.toolName || "tool";
-/** bg_await rows are header-only (live counter in the label while running,
- * plain summary once finished): no body and no chevron, ever. */
-const expandable = () => !isHeaderOnlySleep(name(), !!u.result);
-/** Envelope & output helpers declared strictly ABOVE imageReadDetails and
- * hasContent so eager Solid createMemo evaluation never hits TDZ. */
+/** Envelope & output helpers declared strictly ABOVE expandable, imageReadDetails,
+ * and hasContent so eager Solid createMemo evaluation never hits TDZ. */
 const rawEnvelope = () => stripToolEnvelopeDetailed(u.result?.toolResult || "");
 const mergedEnv = (): Record<string, string> | undefined => {
   const detailEnv = (u.result?.toolDetails as any)?.env;
@@ -87,6 +269,50 @@ const rawOutput = () => bodyWithoutFooter(rawEnvelope().body);
 const spill = createMemo(() => extractArrivalSpillInfo(rawOutput(), mergedEnv()));
 /** Tool output with the envelope footer and arrival-spill trailer removed; metadata lives in footer()/spill(). */
 const output = () => (spill().spilled ? spill().cleanBody : rawOutput());
+/** bg_await rows stay header-only while waiting or when empty, and become
+ * expandable once inline BuildDiagnosticPreview output (or an error) lands. */
+const expandable = () => !isHeaderOnlySleep(name(), Boolean(u.result), output());
+/** ReadLedger duplicate-read suppression metadata (live & WAL reload). */
+const readDedupInfo = createMemo<ReadDedupInfo | undefined>(() => {
+  if (name() !== "read" || !u.result || u.result.isError) return undefined;
+  return parseReadDedupInfo(args() as Record<string, any>, rawOutput(), u.result.toolDetails, mergedEnv());
+});
+/** True when `read` detected that the file changed on disk since its previous read. */
+const changedOnDisk = createMemo<boolean>(() => {
+  if (name() !== "read" || !u.result || u.result.isError) return false;
+  const d: any = u.result.toolDetails;
+  if (d?.changed_on_disk === true || mergedEnv()?.changed_on_disk === "true") return true;
+  if (stripChangedOnDiskNotice(rawOutput()).changedOnDisk) return true;
+  if (typeof d?.display === "string" && stripChangedOnDiskNotice(d.display).changedOnDisk) return true;
+  return false;
+});
+/** Instant `<5ms` post-edit syntax warning extracted from raw output/attrs (even when `Details.display` is set). */
+const syntaxWarning = createMemo<EditSyntaxWarning | undefined>(() => {
+  const n = name();
+  if ((n !== "edit" && n !== "patch") || !u.result || u.result.isError) return undefined;
+  return extractEditSyntaxWarning(rawOutput(), u.result.toolDetails, mergedEnv());
+});
+/** QuickJS in-process PTC / read-only sandbox metadata for `run_code` / `exec_script`. */
+const ptcInfo = createMemo<RunCodePtcInfo | undefined>(() => {
+  const n = name();
+  if (n !== "run_code" && n !== "exec_script") return undefined;
+  const a: any = args();
+  const d: any = u.result?.toolDetails;
+  const env = mergedEnv();
+  const isPtc = d?.mode === "ptc" || env?.mode === "ptc";
+  const isReadonly = isPtc || a?.readonly === true || d?.readonly === true;
+  if (!isReadonly) return undefined;
+  const rawCalls = d?.tool_calls ?? env?.tool_calls;
+  const toolCalls =
+    rawCalls !== undefined && rawCalls !== "" && Number.isFinite(Number(rawCalls))
+      ? Math.max(0, Math.trunc(Number(rawCalls)))
+      : undefined;
+  return {
+    isPtc,
+    readonly: true,
+    ...(toolCalls !== undefined ? { toolCalls } : {}),
+  };
+});
 /** Structured image metadata for `read` on image files (live, WAL-reloaded,
  * legacy text-only, or pending image path); undefined for text reads/errors. */
 const imageReadDetails = createMemo<ImageReadDetails | undefined>(() => {
@@ -115,14 +341,27 @@ const subagentRunning = () => {
   const sub = subagent();
   return Boolean(sub && (sub.status === "running" || sub.status === "waiting"));
 };
+const subagentForked = () => {
+  if (name() !== "invoke_subagent") return false;
+  const a: any = args();
+  const d: any = u.result?.toolDetails;
+  const env = mergedEnv();
+  return Boolean(
+    a?.fork === true ||
+      d?.forked === true ||
+      d?.fork === true ||
+      env?.forked === "true" ||
+      env?.fork === "true",
+  );
+};
 /** Swarm tool helper declared strictly ABOVE hasContent so eager createMemo never hits TDZ. */
 const isSwarmTool = () => isSwarmToolName(name());
 /** Anything worth showing: result output, image metadata, streamed args/progress.
  * Rows with nothing (pre-created card, empty call) stay shut until content
  * lands — the chevron still opens them manually. */
 const hasContent = createMemo(() => {
-  // bg_await never renders a body, finished or not.
   if (!expandable()) return false;
+  if (readDedupInfo() !== undefined) return true;
   if (imageReadDetails() !== undefined) return true;
   if (subagent() !== undefined) return true;
   if (isSwarmTool()) return true;
@@ -212,15 +451,17 @@ const footer = (): FooterFact[] => {
   const showsSpillBanner =
     spill().spilled &&
     !bgRunning() &&
-    (n === "bash" || n === "run_code" || n === "exec_script" || n === "python" || n === "fetch_url" || isMcpToolName(n));
+    (n === "bash" || n === "run_code" || n === "exec_script" || n === "python" || n === "fetch_url" || n === "bg_await" || isMcpToolName(n));
+  const showsSyntaxBanner = (n === "edit" || n === "patch") && syntaxWarning() !== undefined;
   return facts.filter((fact) => {
     const lbl = fact.label.trim();
     if (!lbl) return false;
     if (lbl === first) return false;
     if (lbl === "background") return false;
-    if (isImg && /^Read image file \[image\//i.test(lbl)) return false;
+    if (isImg && isImageReadHeaderLine(lbl)) return false;
     if (showsDurationInHeader && /^Took\s+/i.test(lbl)) return false;
     if (showsSpillBanner && /^saved full output\b/i.test(lbl)) return false;
+    if (showsSyntaxBanner && /^syntax warning$/i.test(lbl)) return false;
     if (n === "bg_cancel" && (/^Background task\b.*\bcancel(?:led|ed)\b/i.test(lbl) || /^(?:canceled|cancelled|finished|failed)$/i.test(lbl))) return false;
     if (n === "bg_check" || n === "bg_tail") {
       if (lbl === "No output yet." && !output().trim()) return false;
@@ -405,7 +646,7 @@ const bgDisplayOutput = () => {
 const isDetachedBg = () => bgJobId() !== "";
 /** True while this tool unit is currently executing (no result yet and turn is running). */
 const runningTool = () => !u.result && running();
-  return { key, open, openBody, expandable, hasContent, toggle, sum, prog, args, name, taskSummary, sleepLabel, bashHeaderCmd, mergedEnv, terminal, rawOutput, spill, output, footer, exitCode, webDetails, fetchDetails, imageReadDetails, elapsed, sleepRemaining, bgJobId, bgJob, bgRunning, bgStream, bgDisplayOutput, isDetachedBg, subagentId, subagent, subagentRunning, running: runningTool };
+  return { key, open, openBody, expandable, hasContent, toggle, sum, prog, args, name, taskSummary, sleepLabel, bashHeaderCmd, mergedEnv, terminal, rawOutput, spill, output, footer, exitCode, webDetails, fetchDetails, imageReadDetails, readDedupInfo, changedOnDisk, syntaxWarning, ptcInfo, elapsed, sleepRemaining, bgJobId, bgJob, bgRunning, bgStream, bgDisplayOutput, isDetachedBg, subagentId, subagent, subagentRunning, subagentForked, running: runningTool };
 }
 
 export type ToolModel = ReturnType<typeof useToolUnitModel>;

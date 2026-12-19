@@ -2,9 +2,11 @@ import type { ChatMessage, ContentBlock, RenderBlock, ToolUnit, TurnBalloon, Tur
 import { formatDurationSecs } from "./utils/format";
 import { displayToolArgs, withoutContinueNudges, withoutTodoActivity } from "./live";
 import { parseExploreView, parseSessionHistoryView } from "./utils/contextTools";
+import { parseGoalToolView } from "./utils/goalTools";
 import { isMcpToolName, parseMcpCallMeta } from "./utils/mcpTools";
 import { bodyWithoutFooter, stripToolEnvelopeDetailed } from "./utils/envelope";
 import { extractTodoItems, resolveWidgetId } from "./utils/tools";
+import { parseInspectSymbols } from "./utils/toolTrees";
 
 /** bg_cancel/bg_check kind: run_code/exec_script vs terminal. The daemon includes the
  * kind in the result header ("Background Task (run_code) — …"); fall back
@@ -662,6 +664,13 @@ const IMAGE_READ_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 const PDF_READ_EXT_RE = /\.pdf$/i;
 const FULL_HEX_SHA256_RE = /^[a-f0-9]{64}$/i;
 const SAFE_DATA_IMAGE_URL_RE = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i;
+const IMAGE_READ_HEADER_RE = /^(?:Read image file|Image\s+.+?)\s+\[(image\/[^\]]+)\]\s*$/i;
+const CHANGED_ON_DISK_PREFIX_RE = /^\[Note:\s*file changed on disk since last read\]\r?\n?/i;
+
+/** Recognizes both legacy (`Read image file [image/png]`) and modern (`Image <path> [image/png]`) headers. */
+export function isImageReadHeaderLine(line: string): boolean {
+  return IMAGE_READ_HEADER_RE.test((line || "").trim());
+}
 
 function parseCropRegion(raw: unknown, allowPx = false): ImageCropRegion | undefined {
   if (raw && typeof raw === "object") {
@@ -831,11 +840,15 @@ export function formatImageSummaryStat(info: ImageReadDetails): string | undefin
   } else {
     base = info.formatLabel || undefined;
   }
+  const parts: string[] = [];
   if (info.pdfPage) {
-    const pagePart = info.pdfPages ? `p. ${info.pdfPage}/${info.pdfPages}` : `p. ${info.pdfPage}`;
-    return base ? `${pagePart} · ${base}` : pagePart;
+    parts.push(info.pdfPages ? `p. ${info.pdfPage}/${info.pdfPages}` : `p. ${info.pdfPage}`);
   }
-  return base;
+  if (info.cropRegion) {
+    parts.push("crop");
+  }
+  if (base) parts.push(base);
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 function posInt(v: unknown): number | undefined {
@@ -912,8 +925,11 @@ export function parseImageReadDetails(input: {
   const rawBodyLines = body ? body.split(/\r?\n/) : [];
   const firstBodyLine = (rawBodyLines[0] || "").trim();
   const headerMatch =
-    !detailMedia && !envMedia && !hasTextWindowArgs && (!path || isImageReadPath(path))
-      ? /^Read image file \[(image\/[^\]]+)\]\s*$/i.exec(firstBodyLine)
+    !detailMedia &&
+    !envMedia &&
+    !hasTextWindowArgs &&
+    (!path || isImageReadPath(path) || PDF_READ_EXT_RE.test(path.replace(/[?#].*$/, "")))
+      ? IMAGE_READ_HEADER_RE.exec(firstBodyLine)
       : null;
   const legacyTrailingLinesValid =
     !headerMatch ||
@@ -939,7 +955,7 @@ export function parseImageReadDetails(input: {
     for (let i = 0; i < rawLines.length; i++) {
       const line = rawLines[i]!.trim();
       if (!line) continue;
-      if (i === 0 && /^Read image file \[image\/[^\]]+\]\s*$/i.test(line)) continue;
+      if (i === 0 && IMAGE_READ_HEADER_RE.test(line)) continue;
       const inner = line.startsWith("[") && line.endsWith("]") ? line.slice(1, -1).trim() : line;
       if (!inner) continue;
 
@@ -1319,7 +1335,17 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         isError: Boolean(u.result?.isError),
       });
       if (imageInfo) {
-        const stat = u.result && !u.result.isError ? formatImageSummaryStat(imageInfo) : undefined;
+        const pendingParts: string[] = [];
+        if (!u.result) {
+          if (imageInfo.pdfPage) pendingParts.push(`p.${imageInfo.pdfPage}`);
+          if (imageInfo.cropRegion) pendingParts.push("crop");
+        }
+        const stat =
+          u.result && !u.result.isError
+            ? formatImageSummaryStat(imageInfo)
+            : pendingParts.length > 0
+              ? pendingParts.join(" · ")
+              : undefined;
         return {
           icon: "lucide:image",
           verb: u.result ? "Read" : "Reading",
@@ -1328,10 +1354,14 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         };
       }
       if (u.result?.isError && isImageReadPath(args.path)) {
+        const errArgParts: string[] = [];
+        if (posInt(args.page)) errArgParts.push(`p.${posInt(args.page)}`);
+        if (args.region) errArgParts.push("crop");
         return {
           icon: "lucide:image",
           verb: "Read",
           target: baseNameOf(args.path) || String(args.path || "") || "image",
+          ...(errArgParts.length > 0 ? { stat: errArgParts.join(" · ") } : {}),
         };
       }
       const fileLabel = baseNameOf(args.path) || args.path || "file";
@@ -1344,8 +1374,24 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           ...(stat ? { stat } : {}),
         };
       }
+      const dedupSuppressed = Boolean(
+        u.result &&
+          !u.result.isError &&
+          (mergedDetails?.dedup_suppressed === true || mergedDetails?.env?.dedup_suppressed === "true"),
+      );
       const pageStr = String(mergedDetails?.env?.page || "").trim();
       const pageRange = /^(\d+)-(\d+)(?:\/\d+)?$/.exec(pageStr);
+      if (dedupSuppressed) {
+        const startLine = posInt(mergedDetails?.start_line) ?? (pageRange ? Number(pageRange[1]) : undefined);
+        const endLine = posInt(mergedDetails?.end_line) ?? (pageRange ? Number(pageRange[2]) : undefined);
+        const rangeTarget = startLine && endLine ? `${fileLabel}#L${startLine}-${endLine}` : fileLabel;
+        return {
+          icon: "lucide:file-text",
+          verb: "Read",
+          target: rangeTarget,
+          stat: "unchanged",
+        };
+      }
       if (pageRange) {
         return {
           icon: "lucide:file-text",
@@ -1354,9 +1400,18 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         };
       }
       const hasExplicitRange = Boolean(args.offset) || Boolean(args.limit);
+      const argPageCropParts: string[] = [];
+      if (posInt(args.page)) argPageCropParts.push(`p.${posInt(args.page)}`);
+      if (args.region) argPageCropParts.push("crop");
+      const argPageCropStat = argPageCropParts.length > 0 ? argPageCropParts.join(" · ") : undefined;
       if (!u.result || u.result.isError) {
         if (!hasExplicitRange) {
-          return { icon: "lucide:file-text", verb: u.result ? "Read" : "Reading", target: fileLabel };
+          return {
+            icon: "lucide:file-text",
+            verb: u.result ? "Read" : "Reading",
+            target: fileLabel,
+            ...(argPageCropStat ? { stat: argPageCropStat } : {}),
+          };
         }
         const off = Math.max(1, Number(args.offset || 1));
         const lim = Number(args.limit || 0);
@@ -1364,12 +1419,16 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           icon: "lucide:file-text",
           verb: u.result ? "Read" : "Reading",
           target: lim > 0 ? `${fileLabel}#L${off}-${off + lim - 1}` : `${fileLabel}#L${off}+`,
+          ...(argPageCropStat ? { stat: argPageCropStat } : {}),
         };
       }
       // Daemon offset is 1-indexed (schema: "Line number to start reading
-      // from (1-indexed)"); strip trailing newline so a 35-line file shows #L1-35, not #L1-36.
+      // from (1-indexed)"); strip changed-on-disk advisory and trailing newline
+      // so a 35-line file shows #L1-35, not #L1-36.
       const off = Math.max(1, Number(args.offset || 1));
-      const cleanBody = bodyWithoutFooter(cleanRes).replace(/\r?\n$/, "");
+      const cleanBody = bodyWithoutFooter(cleanRes)
+        .replace(CHANGED_ON_DISK_PREFIX_RE, "")
+        .replace(/\r?\n$/, "");
       const lines = cleanBody ? cleanBody.split("\n").length : 0;
       const lim = Number(args.limit || 0);
       const end = lines > 0 ? off + lines - 1 : lim > 0 ? off + lim - 1 : off;
@@ -1486,7 +1545,32 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       };
     }
     case "inspect": {
+      const { cleanRes, mergedDetails } = unwrapToolSummaryInput(res, details);
+      const env = mergedDetails?.env;
+      const isSymbols =
+        args.symbols === true ||
+        String(args.mode || "").trim().toLowerCase() === "symbols" ||
+        String(env?.mode || "").trim().toLowerCase() === "symbols";
       const target = args.path && String(args.path) !== "." ? String(args.path) : "workspace";
+      if (isSymbols) {
+        let totalSymbols: number | undefined;
+        if (env?.total !== undefined && env.total !== "" && Number.isFinite(Number(env.total))) {
+          totalSymbols = Math.max(0, Math.trunc(Number(env.total)));
+        } else if (u.result && !u.result.isError) {
+          const parsed = parseInspectSymbols(bodyWithoutFooter(cleanRes), env);
+          if (parsed) totalSymbols = parsed.totalSymbols;
+        }
+        const stat =
+          u.result && !u.result.isError && totalSymbols !== undefined
+            ? `${totalSymbols} ${totalSymbols === 1 ? "symbol" : "symbols"}`
+            : undefined;
+        return {
+          icon: "lucide:list-tree",
+          verb: u.result ? "Outlined" : "Outlining",
+          target,
+          ...(stat ? { stat } : {}),
+        };
+      }
       return { icon: "lucide:folder-tree", verb: u.result ? "Inspected" : "Inspecting", target };
     }
     case "patch":
@@ -1538,6 +1622,8 @@ export function toolSummary(u: ToolUnit): ToolSummary {
     case "run_code":
     case "exec_script":
     case "python": {
+      const { mergedDetails } = unwrapToolSummaryInput(res, details);
+      const env = mergedDetails?.env;
       const summary = String(args.summary || args.description || "").replace(/\s+/g, " ").trim();
       const codeStr = String(args.code || "");
       const scriptStr = String(args.script || "");
@@ -1569,14 +1655,29 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           ? [baseNameOf(scriptStr) || scriptStr, ...(Array.isArray(args.args) ? args.args.map(String) : [])].join(" ")
           : "";
       const one = summary || (first || "snippet").replace(/\s+/g, " ").trim();
-      const bg = details?.background_job_id;
+      const bg = mergedDetails?.background_job_id;
       const verb = typeof bg === "string" && bg ? "Background" : "Ran";
       const legacyLang = typeof args.legacy_lang === "string" ? args.legacy_lang.trim().toLowerCase() : "";
       const isLegacyPython = name === "python" || legacyLang === "python" || legacyLang === "python3" || (!codeStr.trim() && Boolean(scriptStr.trim()));
+      const isPtc =
+        mergedDetails?.mode === "ptc" ||
+        env?.mode === "ptc" ||
+        args.readonly === true ||
+        mergedDetails?.readonly === true;
+      const rawToolCalls = mergedDetails?.tool_calls ?? env?.tool_calls;
+      const toolCalls =
+        rawToolCalls !== undefined && rawToolCalls !== "" && Number.isFinite(Number(rawToolCalls))
+          ? Math.max(0, Math.trunc(Number(rawToolCalls)))
+          : undefined;
+      const ptcStat =
+        isPtc && toolCalls !== undefined && toolCalls > 0
+          ? `${toolCalls} ${toolCalls === 1 ? "call" : "calls"}`
+          : undefined;
       return {
         icon: isLegacyPython ? "mdi:language-python" : "mdi:language-javascript",
         verb,
         target: one.length > 90 ? one.slice(0, 90) + "…" : one,
+        ...(ptcStat ? { stat: ptcStat } : {}),
       };
     }
     case "write": {
@@ -1589,6 +1690,81 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         target: baseNameOf(args.path) || args.path || "file",
         stat: n > 0 ? `${n} ${n === 1 ? "line" : "lines"}` : undefined,
       };
+    }
+    case "goal": {
+      const { cleanRes, mergedDetails } = unwrapToolSummaryInput(res, details);
+      const view = parseGoalToolView(args, bodyWithoutFooter(cleanRes), mergedDetails, Boolean(u.result?.isError));
+      const clip = (s?: string) => {
+        const clean = (s || "").replace(/\s+/g, " ").trim();
+        return clean.length > 80 ? clean.slice(0, 80) + "…" : clean;
+      };
+      switch (view.op) {
+        case "get": {
+          const stat = u.result?.isError
+            ? "Failed"
+            : view.remaining
+              ? view.remaining
+              : view.completionCriteria.length > 0
+                ? `${view.completionCriteria.length} ${view.completionCriteria.length === 1 ? "criterion" : "criteria"}`
+                : undefined;
+          return {
+            icon: "lucide:target",
+            verb: u.result ? "Checked goal" : "Checking goal",
+            target: clip(view.objective) || "Active goal",
+            ...(stat ? { stat } : {}),
+          };
+        }
+        case "progress": {
+          const stat = u.result?.isError
+            ? "Failed"
+            : view.progressCount !== undefined && view.progressCount > 0
+              ? `#${view.progressCount}`
+              : undefined;
+          return {
+            icon: "lucide:target",
+            verb: u.result ? "Goal checkpoint" : "Recording checkpoint",
+            target: clip(view.note) || "Progress update",
+            ...(stat ? { stat } : {}),
+          };
+        }
+        case "complete": {
+          const stat = u.result?.isError ? "Failed" : u.result ? "pending judge" : undefined;
+          return {
+            icon: "lucide:target",
+            verb: u.result ? "Completed goal" : "Completing goal",
+            target: clip(view.summary) || "Verification ready",
+            ...(stat ? { stat } : {}),
+          };
+        }
+        case "blocked": {
+          const verb = !u.result
+            ? "Reporting blocker"
+            : view.blockRejected
+              ? "Blocker rejected"
+              : "Reported blocker";
+          const stat = view.blockRejected
+            ? `attempt ${view.attempt ?? 1}/2`
+            : view.needsHuman
+              ? "needs human"
+              : u.result?.isError
+                ? "Failed"
+                : undefined;
+          return {
+            icon: "lucide:target",
+            verb,
+            target: clip(view.reason) || "Goal blocked",
+            ...(stat ? { stat } : {}),
+          };
+        }
+        default: {
+          return {
+            icon: "lucide:target",
+            verb: u.result ? "Updated goal" : "Updating goal",
+            target: clip(view.rawOp) || "Goal",
+            ...(u.result?.isError ? { stat: "Failed" } : {}),
+          };
+        }
+      }
     }
     case "use_skill": {
       const skillName = String(args.name || args.skill || details?.skill || "").trim();
@@ -2001,14 +2177,22 @@ export function toolSummary(u: ToolUnit): ToolSummary {
   }
 }
 
-/** bg_await rows are header-only in every state: while the timer runs the
- * live remaining counter renders in the label, and once the result lands
- * ("Woken early …" / "Timed out …") the header summary carries the outcome.
- * No body and no chevron, ever. Single source of truth for the row model
- * and the body gate — they must agree, or expanding a bg_await shows an
- * empty body. */
-export function isHeaderOnlySleep(toolName: string, _hasResult: boolean): boolean {
-  return toolName === "bg_await";
+const LEGACY_BG_AWAIT_STATUS_ONLY_RE =
+  /^(?:Woken early\b|Timed out\b|Background task .* already\b|Sleep cance(?:ll|l)ed\b|Cance(?:ll|l)ed\b)[^\r\n]*$/i;
+
+/** bg_await rows are header-only while waiting or when they finished without
+ * displayable diagnostic output (including legacy single-line status replies
+ * like "Woken early after 12s: …"). When `BuildDiagnosticPreview` output (or
+ * an error message) is present, the row becomes expandable so users can inspect
+ * the inline diagnostic preview directly. Single source of truth for the row
+ * model and the body gate. */
+export function isHeaderOnlySleep(toolName: string, hasResult: boolean, outputText?: string): boolean {
+  if (toolName !== "bg_await") return false;
+  if (!hasResult) return true;
+  const trimmed = (outputText || "").trim();
+  if (!trimmed) return true;
+  if (LEGACY_BG_AWAIT_STATUS_ONLY_RE.test(trimmed)) return true;
+  return false;
 }
 
 /** Determines if a chat message marks the beginning of an agent turn.

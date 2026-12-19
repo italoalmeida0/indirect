@@ -125,6 +125,16 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                     {formattedModel()}
                   </span>
                 </Show>
+                <Show when={view().forked}>
+                  <span
+                    data-subagent-forked
+                    data-rc-tip="Forked parent session context (warm prompt cache)"
+                    class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-info-subtle px-1.5 py-px text-2xs font-medium text-info shrink-0"
+                  >
+                    <Iconify icon="lucide:git-branch" size={11} class="shrink-0" />
+                    <span>Forked</span>
+                  </span>
+                </Show>
                 <Show when={wsMeta()}>
                   {(ws) => (
                     <span

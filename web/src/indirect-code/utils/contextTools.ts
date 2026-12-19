@@ -79,6 +79,7 @@ export interface ArrivalSpillInfo {
   fullPath?: string;
   lines?: number;
   bytes?: number;
+  jsonArrayElements?: number;
   cleanBody: string;
 }
 
@@ -621,6 +622,9 @@ export function latestExploreProgress(raw?: string): string {
 const ARRIVAL_SPILL_TRAILER_RE =
   /(?:\r?\n)*\[Full output saved to (.+?) \((\d+) lines, (\d+) bytes\)\s*(?:—|--|-)[^\]]+\]\s*$/;
 
+const JSON_ARRAY_SPILL_HEADER_RE =
+  /^\[JSON array:\s*(\d+)\s+elements?,\s*(\d+)\s+bytes\s*(?:—|--|-)\s*structural preview\]\r?\n?/i;
+
 function baseNameFromAnyPath(p: string): string {
   const norm = p.replace(/\\/g, "/").replace(/\/+$/, "");
   const slash = norm.lastIndexOf("/");
@@ -629,26 +633,32 @@ function baseNameFromAnyPath(p: string): string {
 
 /**
  * Extracts foreground >20KB `brain/` arrival-spill metadata from envelope
- * attributes and/or the LLM `[Full output saved to ...]` preview trailer,
- * returning `cleanBody` with the machine trailer stripped.
+ * attributes, the leading `[JSON array: N elements, B bytes — structural preview]`
+ * header, and/or the LLM `[Full output saved to ...]` preview trailer,
+ * returning `cleanBody` with machine headers/trailers stripped.
  */
 export function extractArrivalSpillInfo(
   rawBody: string,
   env?: Record<string, string>,
 ): ArrivalSpillInfo {
   const text = typeof rawBody === "string" ? rawBody : "";
+  const jsonArrayMatch = JSON_ARRAY_SPILL_HEADER_RE.exec(text);
   const trailerMatch = ARRIVAL_SPILL_TRAILER_RE.exec(text);
   const spilledByAttr = env?.spilled === "true";
 
-  if (!spilledByAttr && !trailerMatch) {
+  if (!spilledByAttr && !trailerMatch && !jsonArrayMatch) {
     return { spilled: false, cleanBody: text };
   }
 
-  const withoutTrailer = trailerMatch
+  let bodySlice = trailerMatch
     ? text.slice(0, trailerMatch.index).replace(/(?:\r?\n)+$/, "")
     : text;
-  const cleanBody = withoutTrailer
+  if (jsonArrayMatch) {
+    bodySlice = bodySlice.slice(jsonArrayMatch[0].length);
+  }
+  const cleanBody = bodySlice
     .replace(/(?:\r?\n)*--- \[(?:middle|tail):[^\]]+\] ---(?:\r?\n)*/g, "\n…\n")
+    .replace(/(?:\r?\n)*--- \[\d+ middle elements? omitted[^\]]*\] ---(?:\r?\n)*/gi, "\n…\n")
     .replace(/(?:\r?\n)*\.\.\. \(\d+ more diagnostic span(?:\(s\)|s?) in saved file\)(?:\r?\n)*/gi, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trimEnd();
@@ -665,7 +675,12 @@ export function extractArrivalSpillInfo(
     (trailerMatch?.[2] ? Number(trailerMatch[2]) : undefined);
   const bytes =
     parseFiniteInt(env?.spill_bytes) ??
-    (trailerMatch?.[3] ? Number(trailerMatch[3]) : undefined);
+    (trailerMatch?.[3]
+      ? Number(trailerMatch[3])
+      : jsonArrayMatch?.[2]
+        ? Number(jsonArrayMatch[2])
+        : undefined);
+  const jsonArrayElements = jsonArrayMatch?.[1] ? Number(jsonArrayMatch[1]) : undefined;
 
   return {
     spilled: true,
@@ -673,6 +688,7 @@ export function extractArrivalSpillInfo(
     ...(fullPath ? { fullPath } : {}),
     ...(lines !== undefined && lines >= 0 ? { lines } : {}),
     ...(bytes !== undefined && bytes >= 0 ? { bytes } : {}),
+    ...(jsonArrayElements !== undefined && jsonArrayElements >= 0 ? { jsonArrayElements } : {}),
     cleanBody,
   };
 }

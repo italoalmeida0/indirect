@@ -194,6 +194,40 @@ export function ToolUnitHeader(props: ToolPartProps) {
           </Show>
         </span>
       </Show>
+      <Show when={props.m.syntaxWarning()}>
+        {(warn) => (
+          <span
+            data-tool-syntax-warning
+            data-rc-tip={warn().line ? `Line ${warn().line}: ${warn().message}` : warn().message}
+            class="inline-flex items-center gap-1 shrink-0 rounded-inner bg-warning-subtle/80 px-1.5 py-px text-2xs text-warning font-medium"
+          >
+            <Iconify icon="lucide:alert-triangle" size={11} class="shrink-0" />
+            <span class="hidden sm:inline">Syntax warning</span>
+          </span>
+        )}
+      </Show>
+      <Show when={props.m.ptcInfo()}>
+        {(ptc) => (
+          <span
+            data-tool-ptc-badge
+            data-rc-tip={ptc().isPtc ? "QuickJS read-only sandbox (in-process PTC)" : "Read-only script sandbox"}
+            class="inline-flex items-center gap-1 shrink-0 rounded-inner border border-border-subtle bg-info-subtle/75 px-1.5 py-px font-mono text-2xs text-info"
+          >
+            <Iconify icon="lucide:shield-check" size={10} class="shrink-0" />
+            <span>{ptc().isPtc ? "sandbox" : "read-only"}</span>
+          </span>
+        )}
+      </Show>
+      <Show when={props.m.subagentForked()}>
+        <span
+          data-subagent-forked
+          data-rc-tip="Forked parent session context (warm prompt cache)"
+          class="inline-flex items-center gap-1 shrink-0 rounded-inner border border-border-subtle bg-info-subtle/75 px-1.5 py-px text-2xs text-info font-medium"
+        >
+          <Iconify icon="lucide:git-branch" size={10} class="shrink-0" />
+          <span>Forked</span>
+        </span>
+      </Show>
       <Show when={props.m.name() === "invoke_subagent" && props.m.subagent()?.hasPendingApproval}>
         <span class="inline-flex items-center gap-1 shrink-0 rounded-inner bg-warning-subtle/80 px-1.5 py-px text-2xs text-warning font-medium">
           <UnreadDot size="sm" tone="warning" />

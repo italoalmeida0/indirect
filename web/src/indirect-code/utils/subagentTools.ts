@@ -230,6 +230,7 @@ export interface InvokeSubagentView {
   depth?: number;
   hasPendingApproval: boolean;
   isContinuation: boolean;
+  forked: boolean;
 }
 
 export function parseInvokeSubagentView(
@@ -242,9 +243,19 @@ export function parseInvokeSubagentView(
 ): InvokeSubagentView {
   const a = asRecord(args);
   const d = asRecord(details);
+  const env = asRecord(d?.env);
   const parsed = tryParseJsonRecord(rawOutput);
   const sessionId = live?.sessionId || extractSubagentSessionId(args, rawOutput, details);
   const isContinuation = Boolean(pickString(a?.sessionId, a?.session_id));
+  const forked = Boolean(
+    a?.fork === true ||
+      d?.forked === true ||
+      d?.fork === true ||
+      env?.forked === "true" ||
+      env?.fork === "true" ||
+      parsed?.forked === true ||
+      parsed?.fork === true,
+  );
   const agent = live?.agent || pickString(d?.agent, parsed?.agent, a?.agent, "general");
   const role = live?.role || pickString(d?.role, parsed?.role, a?.role, agent, "Subagent");
   const model = live?.model || pickString(d?.model, parsed?.model, a?.model) || undefined;
@@ -289,6 +300,7 @@ export function parseInvokeSubagentView(
     depth: live?.depth,
     hasPendingApproval: Boolean(live?.hasPendingApproval),
     isContinuation,
+    forked,
   };
 }
 

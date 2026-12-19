@@ -29,6 +29,7 @@ export const DAEMON_BUILTIN_TOOLS = [
   "todo",
   "todowrite",
   "todoread",
+  "goal",
   "use_skill",
   "widget_set",
   "widget_list",

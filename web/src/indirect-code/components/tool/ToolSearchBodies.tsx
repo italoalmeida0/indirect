@@ -5,7 +5,7 @@ import { Icon as Iconify } from "../../../components/icon";
 import { CodeBlock } from "../CodeBlock";
 import { FileIcon } from "../../presentation";
 import { extractArrivalSpillInfo, formatSpillBytes, type ArrivalSpillInfo } from "../../utils/contextTools";
-import { parseGlobList, parseInspectTree } from "../../utils/toolTrees";
+import { parseGlobList, parseInspectSymbols, parseInspectTree } from "../../utils/toolTrees";
 import { isDaemonBuiltinTool } from "../../utils/tools";
 import { isMcpToolName } from "../../utils/mcpTools";
 import { bgJobSummary, conciseBgSummary } from "../../transcript";
@@ -30,8 +30,8 @@ interface ParsedBgJobItem {
 
 function normalizeBgKind(raw: unknown): "bash" | "run_code" | "exec_script" | "python" {
   const k = String(raw || "").trim().toLowerCase();
-  if (k === "run_code") return "run_code";
-  if (k === "exec_script" || k === "javascript" || k === "js") return "exec_script";
+  if (k === "run_code" || k === "javascript" || k === "js") return "run_code";
+  if (k === "exec_script") return "exec_script";
   if (k === "python" || k === "py") return "python";
   return "bash";
 }
@@ -146,11 +146,36 @@ function flagBadge(flag: string) {
   );
 }
 
-function ArrivalSpillBanner(props: { spill: ArrivalSpillInfo }) {
+const BG_AWAIT_JOB_TRAILER_RE =
+  /(?:\r?\n)*\[job\s+[^\]]+—\s*call bg_check\([^\]]+\]\s*$/i;
+
+function cleanBgAwaitPreviewBody(raw: string): string {
+  return (raw || "")
+    .replace(BG_AWAIT_JOB_TRAILER_RE, "")
+    .replace(/(?:\r?\n)*--- \[\d+ earlier lines omitted[^\]]*\] ---(?:\r?\n)*/gi, "\n…\n")
+    .replace(/(?:\r?\n)*--- \[(?:middle|tail):[^\]]+\] ---(?:\r?\n)*/g, "\n…\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
+}
+
+export function ArrivalSpillBanner(props: { spill: ArrivalSpillInfo }) {
+  const isJsonArray = () => props.spill.jsonArrayElements !== undefined;
+  const jsonArrayLabel = () => {
+    const count = props.spill.jsonArrayElements;
+    if (count === undefined) return "";
+    const parts = [
+      "JSON array",
+      `${count.toLocaleString("en-US")} ${count === 1 ? "item" : "items"}`,
+    ];
+    const bytesLabel = formatSpillBytes(props.spill.bytes);
+    if (bytesLabel) parts.push(bytesLabel);
+    parts.push("structural preview");
+    return parts.join(" · ");
+  };
   const sizeBadge = () => {
     const parts: string[] = [];
     if (props.spill.lines !== undefined) {
-      parts.push(`${props.spill.lines.toLocaleString()} ${props.spill.lines === 1 ? "line" : "lines"}`);
+      parts.push(`${props.spill.lines.toLocaleString("en-US")} ${props.spill.lines === 1 ? "line" : "lines"}`);
     }
     const bytesLabel = formatSpillBytes(props.spill.bytes);
     if (bytesLabel) parts.push(bytesLabel);
@@ -160,17 +185,27 @@ function ArrivalSpillBanner(props: { spill: ArrivalSpillInfo }) {
   return (
     <div
       data-arrival-spill
+      data-arrival-spill-kind={isJsonArray() ? "json-array" : "text"}
       class="bg-accent-subtle border-b border-border-subtle px-3 py-1.5 text-xs flex items-center justify-between gap-2 flex-wrap"
     >
       <div class="flex items-center gap-1.5 min-w-0">
-        <Iconify icon="lucide:hard-drive-download" size={13} class="shrink-0 text-accent" />
-        <span class="text-fg-secondary truncate">
-          Large output · full log saved
+        <Iconify
+          icon={isJsonArray() ? "lucide:brackets" : "lucide:hard-drive-download"}
+          size={13}
+          class="shrink-0 text-accent"
+        />
+        <span class="text-fg-secondary truncate tabular-nums">
+          {isJsonArray() ? jsonArrayLabel() : "Large output · full log saved"}
         </span>
       </div>
-      <Show when={sizeBadge()}>
+      <Show when={!isJsonArray() && sizeBadge()}>
         <span class="ml-auto shrink-0 rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-muted tabular-nums">
           {sizeBadge()}
+        </span>
+      </Show>
+      <Show when={isJsonArray() && props.spill.fileName}>
+        <span class="ml-auto shrink-0 rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-muted">
+          full log saved
         </span>
       </Show>
     </div>
@@ -178,8 +213,12 @@ function ArrivalSpillBanner(props: { spill: ArrivalSpillInfo }) {
 }
 
 export function ToolSearchBodies(props: ToolPartProps) {
-  const inspectTree = createMemo(() => {
+  const inspectSymbols = createMemo(() => {
     if (props.m.name() !== "inspect" || props.u.result?.isError) return null;
+    return parseInspectSymbols(props.m.terminal().output || props.m.output() || "", props.m.mergedEnv());
+  });
+  const inspectTree = createMemo(() => {
+    if (props.m.name() !== "inspect" || props.u.result?.isError || inspectSymbols()) return null;
     return parseInspectTree(props.m.terminal().output || props.m.output() || "", props.m.mergedEnv());
   });
   const globList = createMemo(() => {
@@ -257,56 +296,145 @@ export function ToolSearchBodies(props: ToolPartProps) {
                   }
                 >
                   <Show
-                    when={inspectTree()}
+                    when={inspectSymbols()}
                     fallback={
-                      <CodeBlock embedded follow={() => props.m.open() && props.running} text={inspectOut()} language={undefined} plain wrap={false} scrollKey={props.m.key()} />
+                      <Show
+                        when={inspectTree()}
+                        fallback={
+                          <CodeBlock embedded follow={() => props.m.open() && props.running} text={inspectOut()} language={undefined} plain wrap={false} scrollKey={props.m.key()} />
+                        }
+                      >
+                        {(t) => (
+                          <>
+                            <div class="px-3 py-1.5 border-b border-border-subtle bg-surface-subtle font-mono text-xs text-fg-muted tabular-nums">
+                              {t().scope && t().scope !== "./" ? t().scope : "workspace"} · {t().count} {t().count === 1 ? "entry" : "entries"}
+                              {t().capped ? ` (capped at ${t().capped})` : ""}
+                            </div>
+                            <Show
+                              when={t().entries.length > 0}
+                              fallback={<div class="px-3 py-2 text-xs text-fg-muted">Empty directory.</div>}
+                            >
+                              <ul class="px-1.5 py-1">
+                                <For each={t().entries}>
+                                  {(e) => (
+                                    <li class="flex items-center gap-1.5 rounded-inner px-1.5 py-[3px] hover:bg-surface-muted/60 text-xs transition-colors">
+                                      <span style={{ "padding-left": `${e.depth * 14}px` }} class="flex min-w-0 flex-1 items-center gap-1.5">
+                                        <Show
+                                          when={e.isDir}
+                                          fallback={<FileIcon path={e.name} size={13} />}
+                                        >
+                                          <Iconify icon="lucide:folder" size={13} class="shrink-0 text-fg-muted" />
+                                        </Show>
+                                        <span class="truncate font-mono text-fg">
+                                          {e.name}
+                                          {e.isDir ? "/" : ""}
+                                        </span>
+                                      </span>
+                                      {flagBadge(e.flag)}
+                                      <Show when={e.flag === "•"}>
+                                        <span class="h-1 w-1 shrink-0 rounded-full bg-fg-muted" />
+                                      </Show>
+                                      <Show when={e.size}>
+                                        <span class="shrink-0 font-mono text-2xs text-fg-muted tabular-nums">
+                                          {e.size}
+                                          {e.lines !== undefined ? ` · ${e.lines} ${e.lines === 1 ? "line" : "lines"}` : ""}
+                                          <Show when={e.mtime}>
+                                            <span class="hidden sm:inline">{" · " + e.mtime}</span>
+                                          </Show>
+                                        </span>
+                                      </Show>
+                                    </li>
+                                  )}
+                                </For>
+                              </ul>
+                            </Show>
+                          </>
+                        )}
+                      </Show>
                     }
                   >
-                    {(t) => (
-                      <>
-                        <div class="px-3 py-1.5 border-b border-border-subtle bg-surface-subtle font-mono text-xs text-fg-muted tabular-nums">
-                          {t().scope && t().scope !== "./" ? t().scope : "workspace"} · {t().count} {t().count === 1 ? "entry" : "entries"}
-                          {t().capped ? ` (capped at ${t().capped})` : ""}
+                    {(outline) => (
+                      <div data-inspect-symbols class="min-w-full">
+                        <div class="px-3 py-1.5 border-b border-border-subtle bg-surface-subtle flex items-center justify-between gap-2 font-mono text-xs text-fg-muted tabular-nums">
+                          <span>
+                            {outline().mode === "dir"
+                              ? `${outline().fileCount} ${outline().fileCount === 1 ? "file" : "files"} · ${outline().totalSymbols} ${outline().totalSymbols === 1 ? "symbol" : "symbols"}`
+                              : `${outline().totalSymbols} ${outline().totalSymbols === 1 ? "symbol" : "symbols"}`}
+                          </span>
+                          <Show when={outline().truncated}>
+                            <span class="rounded-xs border border-border bg-surface px-1.5 py-px text-2xs text-fg-secondary">
+                              truncated
+                            </span>
+                          </Show>
                         </div>
                         <Show
-                          when={t().entries.length > 0}
-                          fallback={<div class="px-3 py-2 text-xs text-fg-muted">Empty directory.</div>}
+                          when={outline().files.length > 0}
+                          fallback={
+                            <div class="px-3 py-2 text-xs text-fg-muted">
+                              {outline().emptyNote || "No symbol-supported files matched."}
+                            </div>
+                          }
                         >
-                          <ul class="px-1.5 py-1">
-                            <For each={t().entries}>
-                              {(e) => (
-                                <li class="flex items-center gap-1.5 rounded-inner px-1.5 py-[3px] hover:bg-surface-muted/60 text-xs transition-colors">
-                                  <span style={{ "padding-left": `${e.depth * 14}px` }} class="flex min-w-0 flex-1 items-center gap-1.5">
-                                    <Show
-                                      when={e.isDir}
-                                      fallback={<FileIcon path={e.name} size={13} />}
-                                    >
-                                      <Iconify icon="lucide:folder" size={13} class="shrink-0 text-fg-muted" />
-                                    </Show>
-                                    <span class="truncate font-mono text-fg">
-                                      {e.name}
-                                      {e.isDir ? "/" : ""}
+                          <div class="divide-y divide-border-subtle">
+                            <For each={outline().files}>
+                              {(file) => (
+                                <div data-inspect-symbol-file={file.path} class="py-1">
+                                  <div class="px-3 py-1 flex items-center justify-between gap-2 text-xs">
+                                    <span class="flex items-center gap-1.5 min-w-0">
+                                      <FileIcon path={file.path} size={13} />
+                                      <span class="font-mono font-medium text-fg truncate">{file.path}</span>
                                     </span>
-                                  </span>
-                                  {flagBadge(e.flag)}
-                                  <Show when={e.flag === "•"}>
-                                    <span class="h-1 w-1 shrink-0 rounded-full bg-fg-muted" />
-                                  </Show>
-                                  <Show when={e.size}>
                                     <span class="shrink-0 font-mono text-2xs text-fg-muted tabular-nums">
-                                      {e.size}
-                                      {e.lines !== undefined ? ` · ${e.lines} ${e.lines === 1 ? "line" : "lines"}` : ""}
-                                      <Show when={e.mtime}>
-                                        <span class="hidden sm:inline">{" · " + e.mtime}</span>
-                                      </Show>
+                                      {file.size ? `${file.size} · ` : ""}
+                                      {file.lines !== undefined ? `${file.lines} ${file.lines === 1 ? "line" : "lines"}` : ""}
+                                      {!file.unsupportedExt
+                                        ? `${file.lines !== undefined ? " · " : ""}${file.symbolCount} ${file.symbolCount === 1 ? "symbol" : "symbols"}`
+                                        : ""}
                                     </span>
+                                  </div>
+                                  <Show
+                                    when={!file.unsupportedExt}
+                                    fallback={
+                                      <div class="px-3 pb-1 text-2xs text-fg-muted">
+                                        Symbol outline not supported for {file.unsupportedExt}.
+                                      </div>
+                                    }
+                                  >
+                                    <Show
+                                      when={file.symbols.length > 0}
+                                      fallback={
+                                        <div class="px-3 pb-1 text-2xs text-fg-muted">
+                                          No top-level symbols found.
+                                        </div>
+                                      }
+                                    >
+                                      <ul class="px-2 pb-1 space-y-0.5">
+                                        <For each={file.symbols}>
+                                          {(sym) => (
+                                            <li class="flex items-center gap-2 rounded-inner px-1.5 py-[2px] hover:bg-surface-muted/60 text-xs transition-colors">
+                                              <span class="shrink-0 rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-muted tabular-nums">
+                                                {sym.endLine ? `L${sym.startLine}–${sym.endLine}` : `L${sym.startLine}`}
+                                              </span>
+                                              <span class="font-mono text-xs text-fg truncate">{sym.label}</span>
+                                            </li>
+                                          )}
+                                        </For>
+                                      </ul>
+                                    </Show>
                                   </Show>
-                                </li>
+                                </div>
                               )}
                             </For>
-                          </ul>
+                          </div>
                         </Show>
-                      </>
+                        <Show when={outline().truncationNote}>
+                          {(note) => (
+                            <p class="border-t border-border-subtle px-3 py-1.5 text-2xs text-fg-muted">
+                              {note()}
+                            </p>
+                          )}
+                        </Show>
+                      </div>
                     )}
                   </Show>
                 </Show>
@@ -744,6 +872,109 @@ export function ToolSearchBodies(props: ToolPartProps) {
                 )}
                 </Show>
               </Show>
+            );
+          })()}
+        </Show>
+        <Show when={props.m.name() === "bg_await"}>
+          {(() => {
+            const env = () => props.m.mergedEnv();
+            const jobId = () => String(props.m.args().waiting_for || env()?.job_id || "").trim();
+            const linkedJob = () =>
+              jobId() ? props.ctx.backgroundJobs?.().find((j) => j.id === jobId()) : undefined;
+            const summaryLabel = () =>
+              conciseBgSummary(env()?.summary ?? props.m.args().summary ?? props.m.args().reason) ||
+              bgJobSummary(linkedJob()) ||
+              "Background task preview";
+            const jobStatus = () => String(env()?.job_status || env()?.status || "").trim().toLowerCase();
+            const exitCode = () => env()?.exit;
+            const totalLines = () => {
+              const raw = env()?.lines;
+              if (!raw) return undefined;
+              const n = Number(raw);
+              return Number.isFinite(n) && n > 0 ? Math.trunc(n) : undefined;
+            };
+            const statusToneClass = () => {
+              const s = jobStatus();
+              if (s === "done" || s === "completed" || s === "already_done") {
+                return "border-border-subtle bg-success-subtle text-success";
+              }
+              if (s === "error" || s === "failed" || s === "already_error" || (exitCode() && exitCode() !== "0")) {
+                return "border-border-subtle bg-danger-subtle text-danger";
+              }
+              if (s === "timeout") {
+                return "border-border-subtle bg-warning-subtle text-warning";
+              }
+              return "border-border bg-surface-muted text-fg-secondary";
+            };
+            const previewText = () => cleanBgAwaitPreviewBody(props.m.output() || "");
+            return (
+              <div data-bg-await-preview class="min-w-full">
+                <Show when={props.m.spill().spilled}>
+                  <ArrivalSpillBanner spill={props.m.spill()} />
+                </Show>
+                <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap text-xs">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <Iconify icon="lucide:timer" size={12} class="shrink-0 text-fg-muted" />
+                    <span class="font-medium text-fg-secondary truncate">{summaryLabel()}</span>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0 font-mono text-2xs tabular-nums ml-auto">
+                    <Show when={totalLines()}>
+                      {(n) => (
+                        <span class="text-fg-muted">
+                          {n().toLocaleString("en-US")} {n() === 1 ? "line" : "lines"}
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={exitCode() !== undefined && exitCode() !== ""}>
+                      <span
+                        class={`rounded-xs border px-1.5 py-px ${
+                          exitCode() === "0"
+                            ? "border-border bg-surface text-fg-muted"
+                            : "border-border-subtle bg-danger-subtle text-danger"
+                        }`}
+                      >
+                        exit {exitCode()}
+                      </span>
+                    </Show>
+                    <Show when={jobStatus()}>
+                      <span class={`rounded-xs border px-1.5 py-px ${statusToneClass()}`}>
+                        {jobStatus().replace(/_/g, " ")}
+                      </span>
+                    </Show>
+                  </div>
+                </div>
+                <Show
+                  when={!props.u.result?.isError}
+                  fallback={
+                    <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                      {props.m.output().trim() || String(env()?.error || "Wait failed.")}
+                    </div>
+                  }
+                >
+                  <Show
+                    when={previewText().trim().length > 0}
+                    fallback={
+                      <div class="px-3 py-2 text-xs text-fg-muted">
+                        {!props.u.result
+                          ? props.active
+                            ? "Waiting for background task…"
+                            : "Wait did not complete."
+                          : String(env()?.info || "No diagnostic output.")}
+                      </div>
+                    }
+                  >
+                    <CodeBlock
+                      embedded
+                      follow={() => props.m.open() && props.running}
+                      text={previewText()}
+                      language={undefined}
+                      plain
+                      wrap={false}
+                      scrollKey={props.m.key()}
+                    />
+                  </Show>
+                </Show>
+              </div>
             );
           })()}
         </Show>

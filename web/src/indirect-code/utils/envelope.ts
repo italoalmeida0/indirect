@@ -77,6 +77,134 @@ export interface FooterFact {
   tone?: "ok" | "fail" | "muted";
 }
 
+export interface StrippedToolContext {
+  body: string;
+  loadedRuleSources: string[];
+}
+
+const INJECTED_TOOL_BLOCK_RE =
+  /^[ \t]*(?:<system-reminder>[\s\S]*?<\/system-reminder>|<repository-context\b([^>]*)>[\s\S]*?<\/repository-context\s*>|<RULE\[([^\]]+)\]>[\s\S]*?<\/RULE\[[^\]]+\]>)[ \t]*$/gim;
+
+function unescapeGoDoubleQuoted(raw: string): string {
+  return raw.replace(/\\(["\\ntr])/g, (_m, ch: string) => {
+    switch (ch) {
+      case "n":
+        return "\n";
+      case "t":
+        return "\t";
+      case "r":
+        return "\r";
+      default:
+        return ch;
+    }
+  });
+}
+
+/**
+ * Strips daemon-injected synthetic XML blocks that can ride inside `tool_result`
+ * bodies (e.g. `<system-reminder>` error nudges, `<repository-context>` nested
+ * `AGENTS.md` / untrusted repo rules, and `<RULE[...]>` trusted path rules) so
+ * they never leak into error banners or `<CodeBlock>` contents (live or on WAL
+ * reload). Also returns deduplicated loaded rule source names for quiet footer
+ * metadata.
+ */
+export function stripInjectedToolContext(body: string): StrippedToolContext {
+  if (typeof body !== "string" || !body) {
+    return { body: body || "", loadedRuleSources: [] };
+  }
+  if (
+    !body.includes("<system-reminder") &&
+    !body.includes("<repository-context") &&
+    !body.includes("<RULE[") &&
+    !body.includes("<SYSTEM-REMINDER") &&
+    !body.includes("<REPOSITORY-CONTEXT") &&
+    !body.includes("<rule[")
+  ) {
+    return { body, loadedRuleSources: [] };
+  }
+
+  const spans: Array<{ start: number; end: number }> = [];
+  const loadedRuleSources: string[] = [];
+  const seenSources = new Set<string>();
+  const addSource = (src?: string) => {
+    const clean = (src || "").trim();
+    if (!clean || clean === "repository-rules-index" || seenSources.has(clean)) return;
+    seenSources.add(clean);
+    loadedRuleSources.push(clean);
+  };
+
+  INJECTED_TOOL_BLOCK_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INJECTED_TOOL_BLOCK_RE.exec(body)) !== null) {
+    const matched = m[0];
+    const repoAttrs = m[1];
+    const ruleSource = m[2];
+    if (repoAttrs !== undefined) {
+      // Only strip daemon-injected <repository-context> tags carrying source= or trust=.
+      if (!/\b(?:source|trust)\s*=/i.test(repoAttrs)) {
+        continue;
+      }
+      const srcMatch = /\bsource\s*=\s*"((?:\\.|[^"\\])*)"/i.exec(repoAttrs);
+      if (srcMatch?.[1]) {
+        addSource(unescapeGoDoubleQuoted(srcMatch[1]));
+      }
+    } else if (ruleSource !== undefined) {
+      addSource(ruleSource);
+    }
+    spans.push({ start: m.index, end: m.index + matched.length });
+  }
+
+  if (spans.length === 0) {
+    return { body, loadedRuleSources };
+  }
+
+  // Merge adjacent injected blocks separated only by blank lines/whitespace into one cluster.
+  const clusters: Array<{ start: number; end: number }> = [];
+  for (const sp of spans) {
+    const prev = clusters[clusters.length - 1];
+    if (prev && /^[ \t\r\n]*$/.test(body.slice(prev.end, sp.start))) {
+      prev.end = sp.end;
+    } else {
+      clusters.push({ ...sp });
+    }
+  }
+
+  let out = "";
+  let cursor = 0;
+  for (let i = 0; i < clusters.length; i++) {
+    let start = clusters[i]!.start;
+    let end = clusters[i]!.end;
+
+    // If only trailing whitespace/newlines remain after the final cluster, absorb them.
+    if (i === clusters.length - 1 && /^[ \t\r\n]*$/.test(body.slice(end))) {
+      end = body.length;
+    }
+
+    if (start === 0) {
+      // Leading cluster: also consume any blank-line separator before real body text.
+      const leadSep = /^(?:\r?\n)+/.exec(body.slice(end));
+      if (leadSep) end += leadSep[0].length;
+    } else {
+      // Non-leading cluster: consume the single line break that introduced the cluster.
+      if (start >= 2 && body[start - 2] === "\r" && body[start - 1] === "\n") {
+        start -= 2;
+      } else if (start >= 1 && body[start - 1] === "\n") {
+        start -= 1;
+      }
+    }
+
+    if (start > cursor) {
+      out += body.slice(cursor, start);
+    }
+    cursor = Math.max(cursor, end);
+  }
+  if (cursor < body.length) {
+    out += body.slice(cursor);
+  }
+
+  return { body: out, loadedRuleSources };
+}
+
 /** Structured footer facts for the facts the UI shows (exit/status/
  * duration/…). Empty when there is nothing worth showing. */
 export function footerFromAttrs(a: Record<string, string>): FooterFact[] {
@@ -84,6 +212,7 @@ export function footerFromAttrs(a: Record<string, string>): FooterFact[] {
   if (a.exit !== undefined) parts.push({ label: `exit ${a.exit}`, tone: a.exit === "0" ? "muted" : "fail" });
   else if (a.status && a.status !== "background") parts.push({ label: a.status, tone: a.status === "running" ? "ok" : "muted" });
   if (a.duration) parts.push({ label: `Took ${a.duration}`, tone: "muted" });
+  if (a.syntax_warning === "true") parts.push({ label: "syntax warning", tone: "fail" });
   if (a.spilled === "true") {
     const spillLines = a.spill_lines !== undefined ? Number(a.spill_lines) : NaN;
     parts.push({
@@ -109,9 +238,22 @@ function envelopeFooter(e: ToolEnvelope): FooterFact[] {
   return footerFromAttrs(e.attrs);
 }
 
+function loadedRuleFooterFacts(sources: string[]): FooterFact[] {
+  if (sources.length === 0) return [];
+  const shown = sources.slice(0, 3).map((src) => ({
+    label: `Loaded ${src}`,
+    tone: "muted" as const,
+  }));
+  if (sources.length > 3) {
+    shown.push({ label: `+${sources.length - 3} more rules`, tone: "muted" });
+  }
+  return shown;
+}
+
 /**
  * Strip the envelope for human display: returns the body plus a footer line
- * of the notable facts. Legacy text (no envelope) is returned unchanged.
+ * of the notable facts. Legacy text (no envelope) is returned unchanged
+ * apart from stripping any injected daemon XML context blocks.
  */
 /** Strip for display but keep the envelope facts (for UI labels).
  *
@@ -124,8 +266,9 @@ export function stripToolEnvelopeDetailed(text: string): {
   body: string;
   attrs: Record<string, string>;
   footer: FooterFact[];
+  loadedRuleSources: string[];
 } {
-  if (typeof text !== "string") return { body: text, attrs: {}, footer: [] };
+  if (typeof text !== "string") return { body: text, attrs: {}, footer: [], loadedRuleSources: [] };
   // No pre-parse unescape pass: the daemon's escape contract
   // (escapeEnvelopeBody: only `<tool_result` and `</tool_result` become
   // `&lt;tool_result` / `&lt;/tool_result`, the trailing `>` is never escaped)
@@ -133,13 +276,21 @@ export function stripToolEnvelopeDetailed(text: string): {
   // UnescapeEnvelopeBody). A defensive pre-parse replace of escaped markers
   // would corrupt wire-form bodies ("use &lt;tool_result> to wrap"): those
   // markers are REAL body content and must survive to the parsed body.
-  if (!text.includes(OPEN)) return { body: text, attrs: {}, footer: [] };
+  if (!text.includes(OPEN)) {
+    const cleaned = stripInjectedToolContext(text);
+    return {
+      body: cleaned.body,
+      attrs: {},
+      footer: loadedRuleFooterFacts(cleaned.loadedRuleSources),
+      loadedRuleSources: cleaned.loadedRuleSources,
+    };
+  }
   let attrs: Record<string, string> = {};
   let footer: FooterFact[] = [];
   let seen = false;
   // Closed segments first (body between the tags), then any trailing
   // unclosed fragment (a partial stream) is dropped entirely.
-  const body = text.replace(
+  const rawBody = text.replace(
     new RegExp(`${OPEN}([\\s\\S]*?)(?:${CLOSE}|$)`, "g"),
     (matched: string, inner: string) => {
       if (seen) return "";
@@ -153,7 +304,14 @@ export function stripToolEnvelopeDetailed(text: string): {
       return e.body;
     },
   );
-  return { body, attrs, footer };
+  const cleaned = stripInjectedToolContext(rawBody);
+  const ruleFacts = loadedRuleFooterFacts(cleaned.loadedRuleSources);
+  return {
+    body: cleaned.body,
+    attrs,
+    footer: ruleFacts.length > 0 ? [...footer, ...ruleFacts] : footer,
+    loadedRuleSources: cleaned.loadedRuleSources,
+  };
 }
 
 /** Body without a trailing footer line: the tool's own output only. Older

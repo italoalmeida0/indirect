@@ -1,7 +1,7 @@
 import { createSignal, getOwner, onCleanup } from "solid-js";
 import type { ChatMessage } from "../types";
 import { REASONING_LABELS } from "../constants";
-import { stripLeadingSystemPrompt } from "../live";
+import { stripLeadingSystemPrompt as stripBaseLeadingSystemPrompt } from "../live";
 
 export function timeAgo(ts: number) {
   // Zero/missing timestamps used to render as "20706d" (epoch vs now).
@@ -162,6 +162,35 @@ export function normalizeEffort(raw: string): string {
     default:
       return v;
   }
+}
+
+/**
+ * Strips all stacked leading synthetic prompt blocks (`<system-reminder>`,
+ * `<system_prompt>`, `<system-warn>`, and defensively `<skill-update>`) from a
+ * user message so injected daemon directives never leak into chat bubbles.
+ */
+export function stripLeadingSystemPrompt(text: string): string {
+  let cur = typeof text === "string" ? text : "";
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const afterBase = stripBaseLeadingSystemPrompt(cur);
+    if (afterBase !== cur) {
+      cur = afterBase;
+      changed = true;
+    }
+    const trimmed = cur.trim();
+    const skillOpen = /^<skill-update(?:\s[^>]*)?>/i.exec(trimmed);
+    if (skillOpen) {
+      const closeMatch = /<\/skill-update\s*>/i.exec(trimmed.slice(skillOpen[0].length));
+      if (closeMatch) {
+        const endIdx = skillOpen[0].length + closeMatch.index + closeMatch[0].length;
+        cur = trimmed.slice(endIdx).trim();
+        changed = true;
+      }
+    }
+  }
+  return cur;
 }
 
 export function messageText(m: ChatMessage): string {

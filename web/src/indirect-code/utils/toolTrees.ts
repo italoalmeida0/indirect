@@ -265,3 +265,216 @@ export function parseGlobList(raw: string): GlobList | null {
   // "\n". Real filenames pass through untouched.
   return { none: false, files, truncated, ...(timedOut ? { timedOut: true } : {}) };
 }
+
+export interface InspectSymbolItem {
+  startLine: number;
+  endLine?: number;
+  label: string;
+}
+
+export interface InspectSymbolFile {
+  path: string;
+  size?: string;
+  lines?: number;
+  symbolCount: number;
+  symbols: InspectSymbolItem[];
+  unsupportedExt?: string;
+}
+
+export interface InspectSymbolOutline {
+  mode: "file" | "dir";
+  scope?: string;
+  totalSymbols: number;
+  fileCount: number;
+  files: InspectSymbolFile[];
+  truncated: boolean;
+  truncationNote?: string;
+  emptyNote?: string;
+}
+
+const SINGLE_FILE_UNSUPPORTED_RE =
+  /^(?:\[[^\]]*\]\s+)?(.+?)\s+\(([^,()]+),\s*(\d+)\s+lines?\)\s+(?:—|--|-)\s+symbol outline not supported for\s+(\S+)\s*$/;
+const SINGLE_FILE_SYMBOLS_HEAD_RE =
+  /^(?:\[[^\]]*\]\s+)?(.+?)\s+\(([^,()]+),\s*(\d+)\s+lines?\)\s+(?:—|--|-)\s+(\d+)\s+symbols?:\s*$/;
+const DIR_SYMBOLS_FILE_HEAD_RE =
+  /^(.+?)\s+\((\d+)\s+lines?,\s*(\d+)\s+symbols?\):\s*$/;
+const DIR_SYMBOLS_EMPTY_RE =
+  /^(.+?)\s+\(no symbol-supported files matched\)\s*$/;
+const SYMBOL_ITEM_RE = /^\s*L(\d+)(?:-(\d+))?:\s*(.+)$/;
+const MORE_SYMBOLS_OMITTED_RE = /^\.\.\.\s*\[(\d+)\s+more symbols? omitted\]$/;
+const DIR_SYMBOLS_TRUNCATED_RE = /^\.\.\.\s*\[directory symbol outline truncated[^\]]*\]$/;
+
+/**
+ * Parses `inspect` symbol outline output (`symbols: true` or `mode: "symbols"`)
+ * across both single-file and directory modes. Returns null for standard tree
+ * listings or unparseable output.
+ */
+export function parseInspectSymbols(
+  raw: string,
+  env?: Record<string, string>,
+): InspectSymbolOutline | null {
+  const text = (raw || "").replace(/\r\n/g, "\n").trim();
+  if (!text) return null;
+
+  const lines = text.split("\n").map((l) => l.trimEnd());
+  const first = lines[0]?.trim() || "";
+  const envTruncated = env?.truncated === "true";
+  const envTotal = env?.total !== undefined && env.total !== "" && Number.isFinite(Number(env.total))
+    ? Math.max(0, Math.trunc(Number(env.total)))
+    : undefined;
+
+  // 1. Single-file unsupported extension
+  const unsup = SINGLE_FILE_UNSUPPORTED_RE.exec(first);
+  if (unsup && lines.length === 1) {
+    return {
+      mode: "file",
+      totalSymbols: 0,
+      fileCount: 1,
+      files: [
+        {
+          path: unsup[1]!.trim(),
+          size: unsup[2]!.trim(),
+          lines: Number(unsup[3]),
+          symbolCount: 0,
+          symbols: [],
+          unsupportedExt: unsup[4]!.trim(),
+        },
+      ],
+      truncated: false,
+    };
+  }
+
+  // 2. Directory empty (no symbol-supported files matched)
+  const dirEmpty = DIR_SYMBOLS_EMPTY_RE.exec(first);
+  if (dirEmpty && lines.length === 1) {
+    return {
+      mode: "dir",
+      scope: dirEmpty[1]!.trim(),
+      totalSymbols: 0,
+      fileCount: 0,
+      files: [],
+      truncated: false,
+      emptyNote: "No symbol-supported files matched.",
+    };
+  }
+
+  // 3. Single-file symbol outline
+  const singleHead = SINGLE_FILE_SYMBOLS_HEAD_RE.exec(first);
+  if (singleHead) {
+    const filePath = singleHead[1]!.trim();
+    const size = singleHead[2]!.trim();
+    const lineCount = Number(singleHead[3]);
+    const declaredCount = Number(singleHead[4]);
+    const symbols: InspectSymbolItem[] = [];
+    let truncated = envTruncated;
+    let truncationNote: string | undefined;
+
+    for (let i = 1; i < lines.length; i++) {
+      const ln = lines[i]!.trim();
+      if (!ln) continue;
+      const omitted = MORE_SYMBOLS_OMITTED_RE.exec(ln);
+      if (omitted) {
+        truncated = true;
+        const n = Number(omitted[1]);
+        truncationNote = `${n} more ${n === 1 ? "symbol" : "symbols"} omitted`;
+        continue;
+      }
+      const sym = SYMBOL_ITEM_RE.exec(ln);
+      if (!sym) return null;
+      const startLine = Number(sym[1]);
+      const endLine = sym[2] ? Number(sym[2]) : undefined;
+      symbols.push({
+        startLine,
+        ...(endLine !== undefined && endLine > startLine ? { endLine } : {}),
+        label: sym[3]!.trim(),
+      });
+    }
+
+    const totalSymbols = envTotal ?? Math.max(declaredCount, symbols.length);
+    return {
+      mode: "file",
+      totalSymbols,
+      fileCount: 1,
+      files: [
+        {
+          path: filePath,
+          size,
+          lines: lineCount,
+          symbolCount: declaredCount,
+          symbols,
+        },
+      ],
+      truncated,
+      ...(truncationNote ? { truncationNote } : {}),
+    };
+  }
+
+  // 4. Directory multi-file symbol outline
+  if (DIR_SYMBOLS_FILE_HEAD_RE.test(first)) {
+    const files: InspectSymbolFile[] = [];
+    let current: InspectSymbolFile | null = null;
+    let truncated = envTruncated;
+    let truncationNote: string | undefined;
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      if (DIR_SYMBOLS_TRUNCATED_RE.test(trimmed)) {
+        truncated = true;
+        truncationNote = "Directory outline truncated — narrow path or include filter for more.";
+        continue;
+      }
+      const omitted = MORE_SYMBOLS_OMITTED_RE.exec(trimmed);
+      if (omitted) {
+        truncated = true;
+        const n = Number(omitted[1]);
+        truncationNote = `${n} more ${n === 1 ? "symbol" : "symbols"} omitted`;
+        continue;
+      }
+      // File headers are unindented; symbols are indented by two spaces in dir mode
+      if (!/^\s/.test(rawLine)) {
+        const fh = DIR_SYMBOLS_FILE_HEAD_RE.exec(trimmed);
+        if (fh) {
+          current = {
+            path: fh[1]!.trim(),
+            lines: Number(fh[2]),
+            symbolCount: Number(fh[3]),
+            symbols: [],
+          };
+          files.push(current);
+          continue;
+        }
+      }
+      const sym = SYMBOL_ITEM_RE.exec(rawLine);
+      if (sym && current) {
+        const startLine = Number(sym[1]);
+        const endLine = sym[2] ? Number(sym[2]) : undefined;
+        current.symbols.push({
+          startLine,
+          ...(endLine !== undefined && endLine > startLine ? { endLine } : {}),
+          label: sym[3]!.trim(),
+        });
+        continue;
+      }
+      return null;
+    }
+
+    if (files.length === 0) return null;
+    const sumShown = files.reduce((acc, f) => acc + f.symbols.length, 0);
+    const totalSymbols = envTotal ?? sumShown;
+    const envFiles = env?.files !== undefined && env.files !== "" && Number.isFinite(Number(env.files))
+      ? Math.max(0, Math.trunc(Number(env.files)))
+      : undefined;
+
+    return {
+      mode: "dir",
+      totalSymbols,
+      fileCount: envFiles ?? files.length,
+      files,
+      truncated,
+      ...(truncationNote ? { truncationNote } : {}),
+    };
+  }
+
+  return null;
+}

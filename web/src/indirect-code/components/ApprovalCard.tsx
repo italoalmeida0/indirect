@@ -635,6 +635,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     <span>
                       {isUnsupportedLegacyPython ? "Unsupported legacy Python call" : "Run JavaScript"}
                     </span>
+                    <Show when={!isUnsupportedLegacyPython && rawArgs.readonly === true}>
+                      <span class="rounded-xs border border-border-subtle bg-info-subtle px-1.5 py-px font-mono text-2xs text-info">
+                        read-only
+                      </span>
+                    </Show>
                   </div>
                   <Show when={scriptSummary}>
                     <div class="text-xs text-fg-secondary">{scriptSummary}</div>

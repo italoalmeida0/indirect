@@ -1,5 +1,6 @@
 import type { ToolUnit } from "../types";
 import { isMcpToolName } from "./mcpTools";
+import { tryParseArgs } from "./tools";
 
 export function groupTitle(cat: "explore" | "command", units: ToolUnit[]): string {
   if (cat === "command") {
@@ -41,6 +42,17 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const bgCancels = count("bg_cancel");
   const todoWrites = count("todo", "todowrite");
   const todoReads = count("todoread");
+  let goalChecks = 0;
+  let goalUpdates = 0;
+  for (const u of units) {
+    if (u.call?.toolName !== "goal") continue;
+    const args = tryParseArgs(u.call.toolArgs);
+    const op = String(args?.op || (u.result?.toolDetails as any)?.op || (u.result?.toolDetails as any)?.env?.op || "")
+      .trim()
+      .toLowerCase();
+    if (op === "get") goalChecks++;
+    else goalUpdates++;
+  }
   const skills = count("use_skill");
   const widgetUpdates = count("widget_set", "widget_edit");
   const widgetLints = count("widget_lint");
@@ -76,6 +88,8 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
     bgCancels +
     todoWrites +
     todoReads +
+    goalChecks +
+    goalUpdates +
     skills +
     widgetUpdates +
     widgetLints +
@@ -123,6 +137,8 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   if (bgCancels > 0) push(`Stopped ${plural(bgCancels, "job")}`, bgCancels);
   if (todoWrites > 0) push("Updated task plan", todoWrites);
   if (todoReads > 0) push("Checked task plan", todoReads);
+  if (goalUpdates > 0) push("Updated goal", goalUpdates);
+  if (goalChecks > 0) push("Checked goal", goalChecks);
   if (skills > 0) push(`Loaded ${plural(skills, "skill")}`, skills);
   if (widgetUpdates > 0) push(`Updated ${plural(widgetUpdates, "widget")}`, widgetUpdates);
   if (widgetLints > 0) push(`Linted ${plural(widgetLints, "widget")}`, widgetLints);

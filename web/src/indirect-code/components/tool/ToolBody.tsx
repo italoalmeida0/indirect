@@ -23,6 +23,7 @@ const WRAPPED_TOOL_BODIES: ReadonlySet<string> = new Set([
   "todo",
   "todowrite",
   "todoread",
+  "goal",
   "use_skill",
   "bg_cancel",
   "fetch_url",

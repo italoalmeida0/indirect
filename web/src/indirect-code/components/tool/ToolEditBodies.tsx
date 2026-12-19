@@ -19,7 +19,13 @@ import {
   type ImageReadDetails,
 } from "../../transcript";
 import type { TranscriptRenderCtx } from "../TranscriptBlocks";
-import type { ToolPartProps } from "./toolUnitModel";
+import {
+  parsePostEditSnippet,
+  parseWriteOverwriteGuard,
+  stripChangedOnDiskNotice,
+  stripEditSyntaxWarning,
+  type ToolPartProps,
+} from "./toolUnitModel";
 
 function ImageReadCard(props: {
   ctx: TranscriptRenderCtx;
@@ -417,11 +423,20 @@ export function ToolEditBodies(props: ToolPartProps) {
         props.m.mergedEnv()?.dry_run === "true",
     );
 
+  const postEditSnippet = createMemo(() => {
+    const n = props.m.name();
+    if ((n !== "edit" && n !== "patch") || !props.u.result || props.u.result.isError) return null;
+    const d: any = props.u.result.toolDetails;
+    if (d?.display || d?.diff) return null;
+    return parsePostEditSnippet(props.m.output() || "");
+  });
+
   const sections = createMemo<FileEditSection[]>(() => {
     const n = props.m.name();
     if (n !== "edit" && n !== "patch") return [];
+    if (postEditSnippet()) return [];
     const d: any = props.u.result?.toolDetails;
-    const res = String(d?.display ?? d?.diff ?? props.m.output() ?? "");
+    const res = stripEditSyntaxWarning(String(d?.display ?? d?.diff ?? props.m.output() ?? ""));
     const parsed = parseEditResults(res, defaultPath());
     if (parsed.length > 0) {
       if (props.u.result?.isError) {
@@ -472,7 +487,13 @@ export function ToolEditBodies(props: ToolPartProps) {
   const readText = createMemo(() => {
     if (props.m.name() !== "read" || props.u.result?.isError) return "";
     const raw = String((props.u.result?.toolDetails?.display ?? props.m.output()) || props.m.prog() || "");
-    return stripLinePrefixNotice(raw);
+    return stripChangedOnDiskNotice(stripLinePrefixNotice(raw)).text;
+  });
+
+  const writeOverwriteGuard = createMemo(() => {
+    if (props.m.name() !== "write" || !props.u.result?.isError) return null;
+    const rawErr = stripLinePrefixNotice(props.m.output() || "").trim() || String(props.m.mergedEnv()?.error || "");
+    return parseWriteOverwriteGuard(rawErr);
   });
 
   const writeText = createMemo(() => {
@@ -530,9 +551,35 @@ export function ToolEditBodies(props: ToolPartProps) {
           <Show
             when={sections().length > 0}
             fallback={
-              <div class="px-3 py-2 text-2xs text-fg-muted">
-                {String(props.m.mergedEnv()?.info || "No changes.")}
-              </div>
+              <Show
+                when={postEditSnippet()}
+                fallback={
+                  <div class="px-3 py-2 text-2xs text-fg-muted">
+                    {String(props.m.mergedEnv()?.info || "No changes.")}
+                  </div>
+                }
+              >
+                {(snip) => (
+                  <div data-edit-post-snippet data-start-line={snip().startLine}>
+                    <CodeBlock
+                      embedded
+                      numbered
+                      follow={() => props.m.open() && props.running}
+                      text={snip().text}
+                      language={languageForPath(defaultPath())}
+                      wrap={false}
+                      scrollKey={props.m.key()}
+                    />
+                    <Show when={snip().truncatedNote}>
+                      {(note) => (
+                        <div class="border-t border-border-subtle px-3 py-1 text-2xs text-fg-muted">
+                          {note()}
+                        </div>
+                      )}
+                    </Show>
+                  </div>
+                )}
+              </Show>
             }
           >
             <For each={sections()}>
@@ -545,6 +592,23 @@ export function ToolEditBodies(props: ToolPartProps) {
               )}
             </For>
           </Show>
+        </Show>
+        <Show when={props.m.syntaxWarning()}>
+          {(warn) => (
+            <div
+              data-edit-syntax-warning
+              class="border-t border-border-subtle bg-warning-subtle/70 px-3 py-1.5 flex items-start gap-2 text-xs text-warning"
+            >
+              <Iconify icon="lucide:alert-triangle" size={13} class="shrink-0 mt-0.5" />
+              <div class="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
+                <span class="font-medium">Syntax warning</span>
+                <Show when={warn().line}>
+                  <span class="ml-1.5 font-mono text-2xs tabular-nums">L{warn().line}</span>
+                </Show>
+                <span class="ml-1.5 font-mono text-2xs">{warn().message}</span>
+              </div>
+            </div>
+          )}
         </Show>
       </Show>
 
@@ -562,26 +626,68 @@ export function ToolEditBodies(props: ToolPartProps) {
             when={props.m.imageReadDetails()}
             fallback={
               <Show
-                when={readText().trim().length > 0}
+                when={props.m.readDedupInfo()}
                 fallback={
-                  <div class="px-3 py-2 text-2xs text-fg-muted">
-                    {!props.u.result
-                      ? props.active
-                        ? "Reading file…"
-                        : "File read did not complete."
-                      : "Empty file (0 bytes)."}
-                  </div>
+                  <>
+                    <Show when={props.m.changedOnDisk()}>
+                      <div
+                        data-read-changed-on-disk
+                        class="border-b border-border-subtle bg-surface-subtle px-3 py-1.5 flex items-center gap-1.5 text-2xs text-info"
+                      >
+                        <Iconify icon="lucide:refresh-cw" size={11} class="shrink-0" />
+                        <span>File changed on disk since last read</span>
+                      </div>
+                    </Show>
+                    <Show
+                      when={readText().trim().length > 0}
+                      fallback={
+                        <div class="px-3 py-2 text-2xs text-fg-muted">
+                          {!props.u.result
+                            ? props.active
+                              ? "Reading file…"
+                              : "File read did not complete."
+                            : "Empty file (0 bytes)."}
+                        </div>
+                      }
+                    >
+                      <CodeBlock
+                        embedded
+                        numbered
+                        follow={() => props.m.open() && props.running}
+                        text={readText()}
+                        language={languageForPath(String(props.m.args().path || ""))}
+                        wrap={false}
+                        scrollKey={props.m.key()}
+                      />
+                    </Show>
+                  </>
                 }
               >
-                <CodeBlock
-                  embedded
-                  numbered
-                  follow={() => props.m.open() && props.running}
-                  text={readText()}
-                  language={languageForPath(String(props.m.args().path || ""))}
-                  wrap={false}
-                  scrollKey={props.m.key()}
-                />
+                {(dedup) => (
+                  <div
+                    data-read-dedup
+                    class="px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-xs text-fg-secondary"
+                  >
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <Iconify icon="lucide:check-circle-2" size={13} class="shrink-0 text-success" />
+                      <span class="truncate tabular-nums">
+                        {dedup().startLine && dedup().endLine
+                          ? `Already read lines ${dedup().startLine}–${dedup().endLine} (unchanged)`
+                          : "Already read (unchanged)"}
+                      </span>
+                    </div>
+                    <Show when={dedup().sha256}>
+                      {(sha) => (
+                        <span
+                          data-read-dedup-sha
+                          class="ml-auto shrink-0 rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-muted tabular-nums"
+                        >
+                          {sha().slice(0, 8)}
+                        </span>
+                      )}
+                    </Show>
+                  </div>
+                )}
               </Show>
             }
           >
@@ -601,10 +707,46 @@ export function ToolEditBodies(props: ToolPartProps) {
         <Show
           when={!props.u.result?.isError}
           fallback={
-            <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-              {stripLinePrefixNotice(props.m.output() || "").trim() ||
-                String(props.m.mergedEnv()?.error || "Failed to write file.")}
-            </div>
+            <Show
+              when={writeOverwriteGuard()}
+              fallback={
+                <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
+                  {stripLinePrefixNotice(props.m.output() || "").trim() ||
+                    String(props.m.mergedEnv()?.error || "Failed to write file.")}
+                </div>
+              }
+            >
+              {(guard) => (
+                <div
+                  data-write-overwrite-guard
+                  class="px-3 py-2 bg-warning-subtle/70 text-xs flex items-start gap-2 min-w-0"
+                >
+                  <Iconify icon="lucide:shield-alert" size={14} class="shrink-0 text-warning mt-0.5" />
+                  <div class="min-w-0 flex-1 space-y-1">
+                    <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span class="font-medium text-fg">
+                        Protected existing file (not yet read in this session)
+                      </span>
+                      <Show when={guard().bytes !== undefined && guard().bytes! > 0}>
+                        <span
+                          data-write-overwrite-size
+                          class="rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary tabular-nums shrink-0"
+                        >
+                          {formatImageBytes(guard().bytes)}
+                        </span>
+                      </Show>
+                    </div>
+                    <div class="flex items-center gap-1.5 min-w-0 text-2xs text-fg-secondary">
+                      <FileIcon path={guard().path} size={12} />
+                      <span class="font-mono truncate">{guard().path}</span>
+                    </div>
+                    <p class="text-2xs text-fg-muted leading-snug">
+                      Call read first to inspect its contents, use edit for targeted changes, or pass overwrite: true.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </Show>
           }
         >
           <Show
@@ -674,6 +816,32 @@ export function ToolEditBodies(props: ToolPartProps) {
           };
           return (
             <>
+              <Show when={props.m.ptcInfo()}>
+                {(ptc) => (
+                  <div
+                    data-run-code-ptc-bar
+                    class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap text-2xs"
+                  >
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <Iconify icon="lucide:shield-check" size={12} class="shrink-0 text-info" />
+                      <span class="font-medium text-fg-secondary">
+                        {ptc().isPtc ? "QuickJS sandbox" : "Read-only sandbox"}
+                      </span>
+                      <span class="rounded-xs border border-border-subtle bg-info-subtle px-1.5 py-px font-mono text-2xs text-info">
+                        read-only
+                      </span>
+                    </div>
+                    <Show when={(ptc().toolCalls ?? 0) > 0}>
+                      <span
+                        data-run-code-ptc-calls
+                        class="font-mono text-2xs text-fg-muted tabular-nums ml-auto shrink-0"
+                      >
+                        {ptc().toolCalls} {ptc().toolCalls === 1 ? "tool call" : "tool calls"}
+                      </span>
+                    </Show>
+                  </div>
+                )}
+              </Show>
               <Show when={scriptSource().length > 0}>
                 <div class="border-b border-border-subtle bg-surface">
                   <CodeBlock

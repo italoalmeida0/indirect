@@ -19,6 +19,7 @@ import {
 import { stripToolEnvelopeDetailed } from "../../utils/envelope";
 import { CodeBlock } from "../CodeBlock";
 import { StreamingMarkdown } from "../StreamingMarkdown";
+import { ToolGoalBody } from "./ToolGoalBody";
 import type { ToolPartProps } from "./toolUnitModel";
 
 function roleBadgeClass(role?: string): string {
@@ -593,6 +594,9 @@ export function ToolContextBodies(props: ToolPartProps) {
             </StreamingMarkdown>
           </div>
         </Show>
+      </Show>
+      <Show when={props.m.name() === "goal"}>
+        <ToolGoalBody {...props} />
       </Show>
     </>
   );
