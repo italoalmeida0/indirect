@@ -1,7 +1,7 @@
 import { createSignal, onCleanup, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
-import { SubagentsCtx, SwarmCtx, useComposerCtx, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { GoalCtx, SubagentsCtx, SwarmCtx, useComposerCtx, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
 import { composerIsCollapsed } from "../utils/composerState";
 import { useVoice } from "../voice/VoiceContext";
 import { VoiceAmbientGlow, VoiceAuroraCanvas } from "../voice/VoiceAurora";
@@ -13,6 +13,7 @@ import { ToolbarContext } from "./composer/ToolbarContext";
 import { ToolbarModel } from "./composer/ToolbarModel";
 import { ToolbarSend } from "./composer/ToolbarSend";
 import { ComposerFooter } from "./composer/ComposerFooter";
+import { GoalBar } from "./composer/GoalBar";
 import { ComposerQueueShelf } from "./QueueCard";
 
 export function Composer() {
@@ -23,6 +24,7 @@ export function Composer() {
   const ui = useUI();
   const swarm = useContext(SwarmCtx);
   const sub = useContext(SubagentsCtx);
+  const goal = useContext(GoalCtx);
   const voice = useVoice();
   const isKilledSwarmWorker = () =>
     Boolean(
@@ -80,6 +82,10 @@ export function Composer() {
         !s.draftMode() &&
         (q.passiveItems?.(s.activeSessionId())?.length ?? 0) > 0,
     );
+  const activeGoalPhase = () =>
+    !s.draftMode() && !s.isChildView?.() ? (goal?.visibleGoal()?.phase ?? "") : "";
+  const isGoalLive = () =>
+    Boolean(!s.draftMode() && !s.isChildView?.() && goal?.isGoalLive());
   // Minimized or killed child (no footer below): the banner/restore bar is the
   // last thing on screen, so the wrapper needs its own bottom breathing room.
   const wrapperClass = () => s.draftMode()
@@ -141,7 +147,18 @@ export function Composer() {
         </div>
       </div>
     }>
-    <div class="relative">
+    <GoalBar />
+    <div
+      class="rc-composer-goal-wrap relative rounded-surface"
+      data-goal-active={isGoalLive() ? "true" : undefined}
+      data-goal-phase={activeGoalPhase() || undefined}
+      data-queue-docked={hasQueueShelf() ? "true" : undefined}
+      data-voice-active={voice.isActive() ? "true" : undefined}
+    >
+      <Show when={isGoalLive()}>
+        <div aria-hidden="true" class="rc-composer-goal-beam" />
+        <div aria-hidden="true" class="rc-composer-goal-halo" />
+      </Show>
       <Show when={!voice.isIdle()}>
         <VoiceAmbientGlow mode={auroraMode()} />
       </Show>
@@ -152,6 +169,7 @@ export function Composer() {
           voice.setComposerElement(el);
         }}
         data-queue-docked={hasQueueShelf() ? "true" : undefined}
+        data-goal-active={isGoalLive() ? "true" : undefined}
         data-voice-active={voice.isActive() ? "true" : undefined}
         data-voice-state={voice.state()}
         onPointerDown={() => {

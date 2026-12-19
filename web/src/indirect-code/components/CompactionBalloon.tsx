@@ -73,6 +73,7 @@ export interface CompactionViewModel {
   activeBlocks: FoldBlockInfo[];
   retiredBlockCount: number;
   cleanedSummary: string;
+  pinnedInitialGoal: string;
   previewText: string;
   copyText: string;
   isSplitTurn: boolean;
@@ -98,6 +99,10 @@ export function resolveCompactionViewModel(
   const cleanedSummary = sanitizeCompactionSummary(
     summaryOverride || compaction?.previousSummary || "",
   );
+  const pinnedInitialGoal =
+    typeof compaction?.pinnedInitialGoal === "string"
+      ? compaction.pinnedInitialGoal.trim()
+      : "";
 
   const mode: "legacy" | "eras" = activeBlocks.length > 0 ? "eras" : "legacy";
   const blockBodies = activeBlocks.map((b) => sanitizeCompactionSummary(b.summary));
@@ -170,6 +175,7 @@ export function resolveCompactionViewModel(
     activeBlocks,
     retiredBlockCount,
     cleanedSummary,
+    pinnedInitialGoal,
     previewText,
     copyText,
     isSplitTurn,
@@ -426,6 +432,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
   const retiredBlockCount = () => viewModel().retiredBlockCount;
   const isEraMode = () => viewModel().mode === "eras";
   const cleanedSummary = () => viewModel().cleanedSummary;
+  const pinnedInitialGoal = () => viewModel().pinnedInitialGoal;
   const copyText = () => viewModel().copyText;
   const previewSnippet = () => viewModel().previewText;
   const isSplitTurn = () => viewModel().isSplitTurn;
@@ -645,6 +652,21 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
               </Show>
             </div>
           </div>
+
+          <Show when={pinnedInitialGoal()}>
+            <div
+              data-compaction-initial-goal
+              class="rounded-inner border border-[color-mix(in_oklab,var(--info)_28%,var(--border))] bg-info-subtle px-2.5 py-2 text-xs space-y-1"
+            >
+              <div class="flex items-center gap-1.5 text-2xs font-medium text-info">
+                <Iconify icon="lucide:target" size={11} class="shrink-0" />
+                <span>Initial goal</span>
+              </div>
+              <p class="text-xs text-fg leading-snug whitespace-pre-wrap break-words">
+                {pinnedInitialGoal()}
+              </p>
+            </div>
+          </Show>
 
           <Show when={hasHeaderFiles()}>
             <div class="space-y-1.5 text-2xs border-t border-border-subtle pt-2.5">

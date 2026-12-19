@@ -1,4 +1,4 @@
-import { createMemo, onCleanup } from "solid-js";
+import { createMemo, createSignal, onCleanup } from "solid-js";
 import { createDataLayer, isChildSessionKind } from "../store/sessions";
 import type { DaemonCommand } from "../daemon-protocol";
 import { projectsByActivity, compareSessions } from "../paths";
@@ -87,6 +87,25 @@ function areSwarmSummariesEqual(
   );
 }
 
+export function areGoalSummariesEqual(
+  a: SessionSummary["goal"],
+  b: SessionSummary["goal"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.revision === b.revision &&
+    a.phase === b.phase &&
+    a.pausedByHuman === b.pausedByHuman &&
+    a.objective === b.objective &&
+    a.deadlineAt === b.deadlineAt &&
+    a.totalDurationMs === b.totalDurationMs &&
+    a.judgeRounds === b.judgeRounds &&
+    a.maxJudgeRounds === b.maxJudgeRounds
+  );
+}
+
 export function areSessionsEqual(a: SessionSummary, b: SessionSummary): boolean {
   if (a === b) return true;
   return (
@@ -120,6 +139,7 @@ export function areSessionsEqual(a: SessionSummary, b: SessionSummary): boolean 
     a.approvalMode === b.approvalMode &&
     areSubagentCountsEqual(a.subagentCount, b.subagentCount) &&
     areSwarmSummariesEqual(a.swarmSummary, b.swarmSummary) &&
+    areGoalSummariesEqual(a.goal, b.goal) &&
     areSessionOptionsEqual(a.options, b.options) &&
     areSessionSkillsEqual(a.skills, b.skills) &&
     arePermissionRulesEqual(a.sessionGrants, b.sessionGrants)
@@ -278,18 +298,73 @@ export function createMirror(opts: {
     const hid = opts.getHostId();
     return hid ? dataLayer.storeFor(hid) : null;
   });
+  // Fast transient title overrides from `session_renamed` WS events so
+  // auto-title / explicit rename renders instantaneously before the debounced
+  // 300ms `change: sessions` mirror pull arrives. Automatically yields to any
+  // newer authoritative mirrored title.
+  const [titleOverrides, setTitleOverrides] = createSignal<
+    Record<string, { title: string; baseTitle: string }>
+  >({});
+
+  function patchSessionTitle(hostId: string, sessionId: string, title: string) {
+    const hid = (hostId || opts.getHostId() || "").trim();
+    const sid = (sessionId || "").trim();
+    const clean = (title || "").trim();
+    if (!hid || !sid || !clean) return;
+    const st = dataLayer.storeFor(hid);
+    const existing = st.sessions.findOne({ id: sid, hostId: hid });
+    const baseTitle = existing?.title ?? "";
+    setTitleOverrides((prev) => ({
+      ...prev,
+      [`${hid}:${sid}`]: { title: clean, baseTitle },
+    }));
+  }
+
+  function clearSessionTitleOverride(hostId: string, sessionId: string) {
+    const key = `${hostId}:${sessionId}`;
+    setTitleOverrides((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function applyTitleOverrides(hid: string, list: SessionSummary[]): SessionSummary[] {
+    const overrides = titleOverrides();
+    if (Object.keys(overrides).length === 0) return list;
+    let changed = false;
+    const out = list.map((s) => {
+      const ov = overrides[`${hid}:${s.id}`];
+      if (!ov) return s;
+      // Once the authoritative mirror reflects the renamed title or a newer
+      // distinct title, the mirror wins cleanly.
+      if (s.title === ov.title) return s;
+      const matchesPrior =
+        s.title === ov.baseTitle ||
+        s.title === "" ||
+        s.title === "New conversation" ||
+        ov.baseTitle === "";
+      if (!matchesPrior) return s;
+      changed = true;
+      return { ...s, title: ov.title };
+    });
+    return changed ? out : list;
+  }
+
   // Compare complete summaries structurally (avoids multi-MB JSON.stringify):
   // timestamps alone do not change for every mutation (project rename, session
   // options, pin/status updates).
   const sessions = createMemo<SessionSummary[]>(() => {
     const st = store();
-    return st
-      ? st.sessions
-          .find({ hostId: opts.getHostId() })
-          .fetch()
-          .filter(isMainSession)
-          .sort(compareSessions)
-      : [];
+    if (!st) return [];
+    const hid = opts.getHostId();
+    const rows = st.sessions
+      .find({ hostId: hid })
+      .fetch()
+      .filter(isMainSession)
+      .sort(compareSessions);
+    return applyTitleOverrides(hid, rows);
   }, [], { equals: areSessionListsEqual });
   const projects = createMemo<Project[]>(() => {
     const st = store();
@@ -334,7 +409,19 @@ export function createMirror(opts: {
     void dataLayer.disposeAll();
   });
 
-  return { dataLayer, store, sessions, sessionsForHost, configForHost, projects, configDoc, plugins, mcps };
+  return {
+    dataLayer,
+    store,
+    sessions,
+    sessionsForHost,
+    configForHost,
+    projects,
+    configDoc,
+    plugins,
+    mcps,
+    patchSessionTitle,
+    clearSessionTitleOverride,
+  };
 }
 
 export type Mirror = ReturnType<typeof createMirror>;

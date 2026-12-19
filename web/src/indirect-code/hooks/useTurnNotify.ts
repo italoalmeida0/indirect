@@ -20,7 +20,15 @@ import type { ActivePresence } from "../utils/activePresence";
  * finished session.
  */
 
-export type TurnDisposition = "done" | "error" | "cancelled" | "approval" | "question";
+export type TurnDisposition =
+  | "done"
+  | "error"
+  | "cancelled"
+  | "approval"
+  | "question"
+  | "goal_complete"
+  | "goal_blocked"
+  | "goal_time_limited";
 
 export interface TurnNotifyTarget {
   hostId: string;
@@ -88,7 +96,13 @@ export function turnNotifyText(t: Pick<TurnNotifyTarget, "title" | "hostName" | 
           ? `Approval needed — ${t.title}`
           : t.disposition === "question"
             ? `Your answer needed — ${t.title}`
-            : `Turn finished — ${t.title}`;
+            : t.disposition === "goal_complete"
+              ? `Goal completed — ${t.title}`
+              : t.disposition === "goal_blocked"
+                ? `Goal blocked — ${t.title}`
+                : t.disposition === "goal_time_limited"
+                  ? `Goal time limit reached — ${t.title}`
+                  : `Turn finished — ${t.title}`;
   return { title, body: `${t.hostName} · ${openActionPhrase()}` };
 }
 
@@ -188,6 +202,12 @@ function turnToastLabel(disposition: TurnDisposition): string {
       return "Approval needed";
     case "question":
       return "Your answer needed";
+    case "goal_complete":
+      return "Goal completed";
+    case "goal_blocked":
+      return "Goal blocked";
+    case "goal_time_limited":
+      return "Goal time limit reached";
     default:
       return "Turn finished";
   }
@@ -222,6 +242,10 @@ export function createTurnNotify(opts: {
   const running = new Map<string, TurnDisposition>();
   /** Already-notified wait prompts, keyed `hostId:sessionId:callOrQuestionId`. */
   const notifiedWaits = new Set<string>();
+  /** Last observed Goal phase per `hostId:sessionId` to detect terminal transitions. */
+  const lastGoalPhase = new Map<string, string>();
+  /** Already-notified Goal terminal transitions, keyed `hostId:sessionId:goalId:rev:phase`. */
+  const notifiedGoalTransitions = new Set<string>();
   /** Pending fatal error per turn (cleared when a `retry` shows it continues). */
   const pendingFatal = new Map<string, string>();
   /** Watchdog timers for stalled-after-error turns. */
@@ -343,14 +367,22 @@ export function createTurnNotify(opts: {
   function emitFallbackToast(target: TurnNotifyTarget): void {
     const prefix = turnToastLabel(target.disposition);
     const text = target.title ? `${prefix}: ${target.title}` : prefix;
-    opts.toast(text, target.disposition === "error" ? "err" : "ok");
+    const isErr =
+      target.disposition === "error" ||
+      target.disposition === "goal_blocked" ||
+      target.disposition === "goal_time_limited";
+    opts.toast(text, isErr ? "err" : "ok");
   }
 
   const triggerSound = opts.playSound ?? playChime;
 
   function showNotification(target: TurnNotifyTarget, isTest = false): void {
-    // Interactive modes (learning/talk) are watched up-close: stay silent.
-    if (!isTest && !shouldNotify(target.hostId, target.sessionId)) return;
+    const isGoalTerminal =
+      target.disposition === "goal_complete" ||
+      target.disposition === "goal_blocked" ||
+      target.disposition === "goal_time_limited";
+    // Interactive modes (learning/talk) are watched up-close: stay silent on normal turns.
+    if (!isTest && !isGoalTerminal && !shouldNotify(target.hostId, target.sessionId)) return;
     // User is actively looking at / interacting with this exact host+session:
     // suppress OS popup, fallback toast, AND sound chime (the finished reply,
     // ApprovalCard, or QuestionModal is already right in front of them).
@@ -362,7 +394,9 @@ export function createTurnNotify(opts: {
         const tag =
           target.disposition === "approval" || target.disposition === "question"
             ? notifyTag("wait", target.hostId, target.sessionId)
-            : notifyTag("turn", target.hostId, target.sessionId);
+            : isGoalTerminal
+              ? notifyTag("goal", target.hostId, target.sessionId)
+              : notifyTag("turn", target.hostId, target.sessionId);
         const n = new Notification(title, { body, tag, icon: "/indirect-icon.svg" });
         n.onclick = () => {
           try {
@@ -456,6 +490,44 @@ export function createTurnNotify(opts: {
       const targetSid = resolveWaitParentSessionId(m, m.sessionId);
       const agentName = typeof m.agentName === "string" && m.agentName.trim() ? m.agentName.trim() : undefined;
       return notifyWait(hostId, targetSid, qid, "question", "", agentName);
+    }
+    // Goal Mode terminal phase transitions (complete / blocked / time_limited).
+    if (msg.type === "goal_updated") {
+      const m = msg as unknown as Record<string, unknown>;
+      const sessionId = typeof m.sessionId === "string" ? m.sessionId : "";
+      if (!sessionId) return false;
+      const key = `${hostId}:${sessionId}`;
+      const rawGoal = m.goal as Record<string, unknown> | null | undefined;
+      if (!rawGoal || typeof rawGoal !== "object") {
+        lastGoalPhase.delete(key);
+        return false;
+      }
+      const phase = typeof rawGoal.phase === "string" ? rawGoal.phase.trim().toLowerCase() : "";
+      if (!phase) return false;
+      const prevPhase = lastGoalPhase.get(key);
+      lastGoalPhase.set(key, phase);
+      if (phase !== "complete" && phase !== "blocked" && phase !== "time_limited") {
+        return false;
+      }
+      if (prevPhase === phase) return false;
+      const goalId = typeof rawGoal.id === "string" ? rawGoal.id : "goal";
+      const rev = typeof rawGoal.revision === "number" ? rawGoal.revision : 0;
+      const dedupeKey = `${hostId}:${sessionId}:${goalId}:${rev}:${phase}`;
+      if (notifiedGoalTransitions.has(dedupeKey)) return false;
+      notifiedGoalTransitions.add(dedupeKey);
+      if (notifiedGoalTransitions.size > 500) {
+        const first = notifiedGoalTransitions.values().next();
+        if (!first.done) notifiedGoalTransitions.delete(first.value);
+      }
+      const disposition: TurnDisposition =
+        phase === "complete"
+          ? "goal_complete"
+          : phase === "blocked"
+            ? "goal_blocked"
+            : "goal_time_limited";
+      const { hostName, title } = resolveNames(hostId, sessionId);
+      showNotification({ hostId, sessionId, title, hostName, disposition });
+      return true;
     }
     if (msg.type === "agent_event") {
       const m = msg as unknown as Record<string, unknown>;

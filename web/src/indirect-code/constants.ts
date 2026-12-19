@@ -28,6 +28,11 @@ export const REASONING_LABELS: Record<string, string> = {
  */
 export const SLASH_COMMANDS = [
   {
+    cmd: "/goal",
+    desc: "Activate or live-edit Goal Mode (pause, resume, clear, status, or set duration & objective)",
+    args: "[duration] <prompt> | pause | resume | clear | status",
+  },
+  {
     cmd: "/auto",
     desc: "Sandboxed Auto mode: allow safe workspace actions, ask on risky or outside operations",
     args: "",

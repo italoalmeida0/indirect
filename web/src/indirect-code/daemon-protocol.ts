@@ -102,6 +102,26 @@ export type DaemonCommand = CommandBase &
   | { type: "rename_session"; sessionId: string; title: string }
   | { type: "toggle_pin"; sessionId: string }
   | { type: "mark_session_seen"; sessionId: string; seenSeq?: number }
+  | {
+      type: "set_goal";
+      sessionId: string;
+      requestId?: string;
+      prompt?: string;
+      text?: string;
+      timeSpec?: string;
+      time?: string;
+      clearDeadline?: boolean;
+      deadlineAt?: number;
+      totalDurationMs?: number;
+      attachmentIds?: string[];
+      model?: string;
+      yolo?: boolean;
+      options?: WireSessionOptions;
+    }
+  | { type: "pause_goal"; sessionId: string; requestId?: string }
+  | { type: "resume_goal"; sessionId: string; requestId?: string; model?: string }
+  | { type: "clear_goal"; sessionId: string; requestId?: string }
+  | { type: "get_goal"; sessionId: string; requestId?: string }
   | { type: "create_project"; path: string; requestId: string }
   | { type: "delete_project"; projectId: string }
   | { type: "browse_folders"; path: string; requestId: string }
@@ -393,6 +413,9 @@ export type DaemonEvent = EventBase &
       }
     | { type: "widget_data"; requestId?: string; sessionId?: string; widgetId?: string; widget?: WireRecord }
     | { type: "session_data"; requestId?: string; sessionId?: string; session?: WireRecord; subagents?: WireRecord[] }
+    | { type: "session_renamed"; sessionId?: string; title?: string; auto?: boolean }
+    | { type: "goal_updated"; sessionId?: string; goal?: WireRecord | null }
+    | { type: "goal_data"; requestId?: string; sessionId?: string; op?: string; goal?: WireRecord | null; message?: string }
     | { type: "session_truncated"; sessionId?: string; keepIndex?: number }
     | { type: "session_content"; sessionId?: string; requestId?: string; page?: boolean; direction?: "older" | "newer" | "around"; history?: HistoryWire; fileBalloons?: WireRecord[]; messages?: unknown[]; compaction?: unknown }
     | { type: "session_status"; sessionId?: string; status?: string; turn?: WireRecord; parentSessionId?: string; rootSessionId?: string; sessionKind?: string }

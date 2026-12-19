@@ -1,7 +1,13 @@
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, onCleanup, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { timeAgo } from "../utils/format";
+import {
+  formatGoalCompactRemaining,
+  formatGoalRemaining,
+  goalPhaseLabel,
+} from "../utils/goalEvents";
 import { sessionTimeLabel } from "../paths";
+import { GoalCtx } from "../ctx";
 import type { SessionSummary } from "../types";
 import { attentionKindToTone, RadialSpokeSpinner, UnreadDot } from "./LiveIndicators";
 import { SwarmAntAvatar, type SwarmAntState } from "./swarm/SwarmAntAvatar";
@@ -81,6 +87,7 @@ export interface SessionRowCtx {
   sessionAttentionKind?: (session: SessionSummary) => string | undefined;
   liveSubagentCount?: (session: SessionSummary) => { running: number; needsYou: number } | undefined;
   liveSwarmSummary?: (session: SessionSummary) => SessionSummary["swarmSummary"] | undefined;
+  liveGoalSummary?: (session: SessionSummary) => SessionSummary["goal"] | undefined;
   openContextMenu?: (session: SessionSummary, anchor: HTMLElement) => void;
   contextMenuSessionId?: () => string | null;
   registerLongPressCancel?: (cancel: () => void) => void;
@@ -102,6 +109,44 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
   const liveSubagent = () => ctx.liveSubagentCount?.(s);
   const subagentRunningCount = () => liveSubagent()?.running ?? s.subagentCount?.running ?? 0;
   const subagentNeedsYou = () => (liveSubagent()?.needsYou ?? s.subagentCount?.needsYou ?? 0) > 0;
+  const goalCtx = useContext(GoalCtx);
+  const goalSummary = () =>
+    ctx.liveGoalSummary?.(s) ?? (goalCtx ? goalCtx.goalSummaryFor(s.id, s.goal) : s.goal);
+  const showGoalChip = () => {
+    const g = goalSummary();
+    if (!g || ctx.selectionMode()) return false;
+    return g.phase !== "complete" || isUnread();
+  };
+  const goalRemainingMs = () => {
+    const g = goalSummary();
+    if (!g?.deadlineAt || g.deadlineAt <= 0) return 0;
+    const now = s.id === ctx.activeSessionId() && goalCtx ? goalCtx.nowMs() : Date.now();
+    return Math.max(0, g.deadlineAt - now);
+  };
+  const goalChipTone = () => {
+    const p = goalSummary()?.phase;
+    if (p === "active" || p === "clarifying") {
+      return "border-[color-mix(in_oklab,var(--info)_35%,var(--border))] bg-info-subtle text-info";
+    }
+    if (p === "blocked" || p === "time_limited") {
+      return "border-border-strong bg-surface-subtle text-warning";
+    }
+    if (p === "complete") {
+      return "border-[color-mix(in_oklab,var(--success)_35%,var(--border))] bg-success-subtle text-success";
+    }
+    return "border-border-subtle bg-surface-subtle text-fg-muted";
+  };
+  const goalChipTip = () => {
+    const g = goalSummary();
+    if (!g) return undefined;
+    const label = goalPhaseLabel(g.phase);
+    const obj = (g.objective || "").trim();
+    const base = obj ? `${label}: ${obj}` : label;
+    if (g.deadlineAt && g.deadlineAt > 0 && (g.phase === "active" || g.phase === "clarifying")) {
+      return `${base} · ${formatGoalRemaining(goalRemainingMs())} left`;
+    }
+    return base;
+  };
   const swarmSummary = () => ctx.liveSwarmSummary?.(s) ?? s.swarmSummary;
   const hasSwarmRollup = () =>
     Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
@@ -295,6 +340,28 @@ export function SessionRow(ctx: SessionRowCtx, s: SessionSummary) {
             <span class={`truncate flex-1 min-w-0 select-none ${isUnread() ? "font-medium text-fg" : ""}`}>
               {s.title}
             </span>
+            <Show when={showGoalChip()}>
+              <span
+                data-session-goal={s.id}
+                data-goal-phase={goalSummary()!.phase}
+                data-rc-tip={goalChipTip()}
+                class={`inline-flex items-center gap-0.5 rounded-inner border px-1 py-px text-2xs tabular-nums shrink-0 ${goalChipTone()}`}
+              >
+                <Iconify
+                  icon={goalSummary()!.phase === "complete" ? "lucide:check" : "lucide:target"}
+                  size={10}
+                  class="shrink-0"
+                />
+                <Show
+                  when={
+                    (goalSummary()!.phase === "active" || goalSummary()!.phase === "clarifying") &&
+                    (goalSummary()!.deadlineAt ?? 0) > 0
+                  }
+                >
+                  <span>{formatGoalCompactRemaining(goalRemainingMs())}</span>
+                </Show>
+              </span>
+            </Show>
             <Show when={hasSwarmRollup() && !ctx.selectionMode()}>
               <span
                 data-session-swarm={s.id}

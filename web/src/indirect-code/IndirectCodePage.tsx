@@ -68,6 +68,7 @@ import { createBackground } from "./hooks/useBackground";
 import { createSubagents } from "./hooks/useSubagents";
 import { createChildInspector } from "./hooks/useChildInspector";
 import { createSwarm } from "./hooks/useSwarm";
+import { createGoal } from "./hooks/useGoal";
 import { createDaemonUpdate } from "./hooks/useDaemonUpdate";
 import { createModals } from "./hooks/useModals";
 import { createRelay } from "./hooks/useRelay";
@@ -919,6 +920,7 @@ export default function IndirectCodePage() {
       projects.setFolderLoading(false);
       projects.setCreatingProject(false);
       plugins.onDisconnected();
+      goal.onDisconnected();
       mirror.dataLayer.disconnect();
       transcript.stopThinkingTimer();
       composer.cancelUploads();
@@ -1169,6 +1171,18 @@ export default function IndirectCodePage() {
     getSessionId: () => activeSessionId(),
   });
 
+  const goal = createGoal({
+    send: (payload) => relay.send(payload),
+    isOpen: () => relay.wsOpen(),
+    isHostOnline,
+    getSessionId: () => activeSessionId(),
+    isChildView: () => isChildView(),
+    getModel: () => options.activeModel(),
+    getOptions: () => options.sessionOptions(),
+    getMirrorGoal: (sid) => mirror.sessions().find((s) => s.id === sid)?.goal,
+    toast: notice.toast,
+  });
+
   const composer = createComposer({
     send: (payload) => relay.send(payload),
     isOpen: () => relay.wsOpen(),
@@ -1201,6 +1215,11 @@ export default function IndirectCodePage() {
     onClearConversation: () => startNewConversation(),
     onBeginConversation: () => beginConversationWith(),
     isCreatingSession: () => creatingSession(),
+    onGoalZeroArg: () => {
+      if (!goal.activeGoal()) return false;
+      goal.openDetails();
+      return true;
+    },
   });
 
   // Mobile = the pre-paint html.mobile flag (web/index.html script): the
@@ -1948,6 +1967,8 @@ export default function IndirectCodePage() {
     }
     subagents.purgeSession(id);
     swarm.purgeSession(id);
+    goal.purgeSession(id);
+    mirror.clearSessionTitleOverride(hid, id);
     // Local drafts (composer + inline edits) live only in this browser:
     // drop them together with the session trace (including child/worker descendants).
     try {
@@ -2013,6 +2034,7 @@ export default function IndirectCodePage() {
     // BEFORE transcript.noteSessionDataRequestGuard so parent transcript never touches them.
     if (childInspector.handleMessage(msg)) return;
     if (swarm.handleMessage(msg)) return;
+    if (goal.handleMessage(msg)) return;
     if ((msg as { type?: string }).type === "system_notice") {
       const sn = msg as { text?: unknown; message?: unknown; level?: unknown };
       const text =
@@ -2172,6 +2194,13 @@ export default function IndirectCodePage() {
         break;
       }
 
+      case "session_renamed": {
+        if (msg.sessionId && typeof msg.title === "string" && msg.title.trim()) {
+          mirror.patchSessionTitle(msg.hostId || hosts.activeHostId(), msg.sessionId, msg.title);
+        }
+        break;
+      }
+
       case "session_data": {
         if (transcript.noteSessionDataRequestGuard(msg.requestId)) break;
         // Historic full-record shape; render it like session_content.
@@ -2185,6 +2214,10 @@ export default function IndirectCodePage() {
           if (r.bgTasks) background.noteSessionTasks(r.bgTasks, sid);
           const rawSubagents = (msg as any).subagents ?? (r as any).subagents;
           if (Array.isArray(rawSubagents)) subagents.noteSessionSubagents(sid, rawSubagents);
+          const snapKind = (r as any).kind ?? (r as any).sessionKind ?? (r as any).session_kind;
+          if (!isChildSessionKind(snapKind)) {
+            goal.noteSessionSnapshot(sid, (r as any).goal);
+          }
         }
         if (sid && sid === activeSessionId()) {
           const rawKind = (r as any).kind ?? (r as any).sessionKind ?? (r as any).session_kind;
@@ -2706,6 +2739,16 @@ export default function IndirectCodePage() {
           queue.editDraft.clearAttachments();
           return;
         }
+        if (goal.editing()) {
+          e.preventDefault();
+          goal.closeEdit();
+          return;
+        }
+        if (goal.drawerOpen()) {
+          e.preventDefault();
+          goal.closeDetails();
+          return;
+        }
         if (review.previewFile()) {
           review.setPreviewFile(null);
           return;
@@ -2785,6 +2828,7 @@ export default function IndirectCodePage() {
         childInspector.close();
         subagents.reset();
         swarm.reset();
+        goal.reset();
         if (switchingHosts) {
           plugins.reset();
           closePluginsDetail();
@@ -2973,6 +3017,7 @@ export default function IndirectCodePage() {
     projects.setProjectMenu(null);
     composer.mentions.dismiss();
     transcript.editMentions.dismiss();
+    goal.closeDetails();
     if (composer.slashMatches().length > 0) {
       composer.dismissSlash();
     }
@@ -3275,6 +3320,7 @@ export default function IndirectCodePage() {
       background={background}
       subagents={subagentsValue}
       swarm={swarm}
+      goal={goal}
       plugins={plugins}
       modal={modalValue}
       ui={uiValue}

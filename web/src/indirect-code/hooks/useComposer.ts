@@ -65,6 +65,8 @@ export function createComposer(opts: {
   /** No session: the page creates one in the active project. */
   onBeginConversation: () => void;
   isCreatingSession: () => boolean;
+  /** Bare `/goal` (no args): open details drawer if a goal exists, or return false to show status/hint. */
+  onGoalZeroArg?: () => boolean;
 }) {
   const [inputPrompt, setInputPromptValue] = createSignal("");
   let currentSid: string | null = null;
@@ -454,7 +456,37 @@ export function createComposer(opts: {
     const hostId = opts.getHostId();
     flushDraft();
     // Slash fast-path: UI commands resolve locally, transcript ops go down.
-    if (slashCommand(text)) {
+    // `/goal` bypasses this gate so it supports attachments, mid-turn live edits /
+    // pause / resume / clear / status while running, draft-mode session creation,
+    // and correlated `requestId` -> `prompt_accepted` / `error` handling.
+    const cmd = slashCommand(text);
+    const isGoalCmd = cmd === "/goal";
+    let isGoalControlSubcmd = false;
+    if (isGoalCmd) {
+      const goalArg = text.slice("/goal".length).trim();
+      if (!goalArg && pendingAttachments().length === 0) {
+        if (opts.onGoalZeroArg?.()) {
+          setInputPrompt("");
+          return;
+        }
+        opts.toast(
+          "No active goal. Start one with /goal [duration] <objective>",
+          "ok",
+        );
+        setInputPrompt("");
+        return;
+      }
+      isGoalControlSubcmd = /^(pause|resume|clear|status)$/i.test(goalArg);
+      if (isGoalControlSubcmd && !sid) {
+        opts.toast(
+          "No active goal in this conversation. Start one with /goal [duration] <objective>",
+          "ok",
+        );
+        setInputPrompt("");
+        return;
+      }
+    }
+    if (cmd && !isGoalCmd) {
       if (pendingAttachments().length) {
         opts.toast(
           "Send attachments in a message before running a command",
@@ -490,7 +522,7 @@ export function createComposer(opts: {
       setInputPrompt("");
       return;
     }
-    if (!opts.getModel()) {
+    if (!opts.getModel() && !isGoalControlSubcmd) {
       opts.toast("Configure a compatible model in the gateway first", "err");
       return;
     }

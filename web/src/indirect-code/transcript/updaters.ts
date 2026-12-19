@@ -1,5 +1,6 @@
 import { parseContentBlocks, prettyArgs } from "../utils/wire";
 import { stripToolEnvelopeDetailed } from "../utils/envelope";
+import { isHiddenGoalDelivery, parseGoalDeliveryEvent } from "../utils/goalEvents";
 import type { ChatMessage, ContentBlock, SessionUsage } from "../types";
 import type { TurnActivity } from "../viewTypes";
 
@@ -127,6 +128,34 @@ export function normalizeSessionMessages(rawMsgs: any[], previous: ChatMessage[]
     // Skill-deactivation notices are model-facing runtime context: they
     // never render, and must not become a carrier for later tool results.
     if (typeof m.meta?.skill_notice === "string" && m.meta.skill_notice) {
+      return;
+    }
+    // Goal Mode synthetic deliveries:
+    // - `compaction_reanchor` and `reminder` are model-facing only: hide silently
+    //   without breaking the active assistant carrier.
+    // - `judge_continue`, `milestone`, `wrap_up`, `boot_recover`, `updated`, and
+    //   `resume` become lightweight structured GoalEventPill entries (never user
+    //   bubbles, never editable/forkable, never altering carrier or turn numbering).
+    if (typeof m.meta?.goal_delivery === "string" && m.meta.goal_delivery) {
+      if (isHiddenGoalDelivery(m.meta.goal_delivery)) {
+        return;
+      }
+      const goalDelivery = parseGoalDeliveryEvent(m);
+      if (!goalDelivery) {
+        return;
+      }
+      const goalMsg: ChatMessage = {
+        id: typeof m.id === "string" && m.id ? m.id : byIndex.get(at(idx))?.id ?? `goal_${at(idx)}`,
+        role: "user",
+        blocks: [{ type: "text", text: goalDelivery.title }],
+        time: parseMessageTime(m.time) || parseMessageTime(byIndex.get(at(idx))?.time),
+        srcIdx: at(idx),
+        isTurnStart: false,
+        midTurn: true,
+        turnIndex: typeof m.turnIndex === "number" ? m.turnIndex : undefined,
+        goalDelivery,
+      };
+      out.push(goalMsg);
       return;
     }
     const blocks = parseContentBlocks(m);

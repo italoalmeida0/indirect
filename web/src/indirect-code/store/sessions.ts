@@ -17,7 +17,14 @@ import solidReactivityAdapter from "@signaldb/solid";
 import createIndexedDBAdapter from "@signaldb/indexeddb";
 import { SyncManager } from "@signaldb/sync";
 import type { DaemonCommand, DaemonMessage, PullCommand, PullWireMessage } from "../daemon-protocol";
-import type { SkillFileErrorEntry, SkillTemplateEntry, SubagentWorkspaceMode, WorkspaceTrustState } from "../types";
+import type {
+  GoalPhase,
+  GoalSummary,
+  SkillFileErrorEntry,
+  SkillTemplateEntry,
+  SubagentWorkspaceMode,
+  WorkspaceTrustState,
+} from "../types";
 import {
   normalizeAccessMode,
   normalizePermissionRules,
@@ -87,6 +94,8 @@ export interface RcSession {
   subagentCount?: SessionSubagentCount;
   /** Live rollup of an active swarm on a coordinator session. */
   swarmSummary?: SessionSwarmSummary;
+  /** Compact Goal Mode projection carried on SessionSummary. */
+  goal?: GoalSummary;
   /** Start time of the most recent turn (live-session ordering); 0/absent
    * on sessions that never ran a turn — callers fall back to updatedAt. */
   lastTurnStartedAt?: number;
@@ -347,6 +356,7 @@ interface RawSessionRow {
   subagent_count?: unknown;
   swarmSummary?: unknown;
   swarm_summary?: unknown;
+  goal?: unknown;
 }
 
 function normalizeSessionKind(raw: unknown): SessionKind | undefined {
@@ -391,6 +401,66 @@ function normalizeSwarmSummary(raw: unknown): SessionSwarmSummary | undefined {
     total,
     needsYou,
     ...(stalled !== undefined ? { stalled } : {}),
+  };
+}
+
+function normalizeGoalPhase(raw: unknown): GoalPhase | undefined {
+  if (
+    raw === "clarifying" ||
+    raw === "active" ||
+    raw === "paused" ||
+    raw === "blocked" ||
+    raw === "time_limited" ||
+    raw === "complete"
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
+export function normalizeGoalSummary(raw: unknown): GoalSummary | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const phase = normalizeGoalPhase(r.phase);
+  const id = typeof r.id === "string" ? r.id.trim() : "";
+  if (!phase || !id) return undefined;
+  const revision =
+    typeof r.revision === "number" && Number.isFinite(r.revision)
+      ? Math.max(0, Math.floor(r.revision))
+      : 0;
+  const rawPaused = r.pausedByHuman ?? r.paused_by_human;
+  const pausedByHuman = typeof rawPaused === "boolean" ? rawPaused : undefined;
+  const objective = typeof r.objective === "string" && r.objective.trim() ? r.objective.trim() : undefined;
+  const rawDeadline = r.deadlineAt ?? r.deadline_at;
+  const deadlineAt =
+    typeof rawDeadline === "number" && Number.isFinite(rawDeadline) && rawDeadline > 0
+      ? Math.floor(rawDeadline)
+      : undefined;
+  const rawTotalDur = r.totalDurationMs ?? r.total_duration_ms;
+  const totalDurationMs =
+    typeof rawTotalDur === "number" && Number.isFinite(rawTotalDur) && rawTotalDur > 0
+      ? Math.floor(rawTotalDur)
+      : undefined;
+  const rawRounds = r.judgeRounds ?? r.judge_rounds;
+  const judgeRounds =
+    typeof rawRounds === "number" && Number.isFinite(rawRounds) && rawRounds >= 0
+      ? Math.floor(rawRounds)
+      : undefined;
+  const rawMaxRounds = r.maxJudgeRounds ?? r.max_judge_rounds;
+  const maxJudgeRounds =
+    typeof rawMaxRounds === "number" && Number.isFinite(rawMaxRounds) && rawMaxRounds > 0
+      ? Math.floor(rawMaxRounds)
+      : undefined;
+  return {
+    id,
+    revision,
+    phase,
+    ...(pausedByHuman !== undefined ? { pausedByHuman } : {}),
+    ...(objective !== undefined ? { objective } : {}),
+    ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+    ...(totalDurationMs !== undefined ? { totalDurationMs } : {}),
+    ...(judgeRounds !== undefined ? { judgeRounds } : {}),
+    ...(maxJudgeRounds !== undefined ? { maxJudgeRounds } : {}),
   };
 }
 
@@ -457,6 +527,7 @@ export function normalizeSession(r: RawSessionRow, hostId: string): RcSession {
           : undefined;
       const subagentCount = normalizeSubagentCount(r.subagentCount ?? r.subagent_count);
       const swarmSummary = normalizeSwarmSummary(r.swarmSummary ?? r.swarm_summary);
+      const goal = normalizeGoalSummary(r.goal);
       return {
         ...(kind ? { kind } : {}),
         ...(parentSessionId ? { parentSessionId } : {}),
@@ -472,6 +543,7 @@ export function normalizeSession(r: RawSessionRow, hostId: string): RcSession {
         ...(depth !== undefined ? { depth } : {}),
         ...(subagentCount ? { subagentCount } : {}),
         ...(swarmSummary ? { swarmSummary } : {}),
+        ...(goal ? { goal } : {}),
       };
     })(),
     ...(() => {

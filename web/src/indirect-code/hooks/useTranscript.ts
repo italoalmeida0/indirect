@@ -857,14 +857,27 @@ export function createTranscript(opts: {
     return i >= 0 ? i : 0;
   }
 
-  /** Newest in-flight tool progress line inside a series (spinner sidecar). */
+  /** Newest in-flight tool progress line inside a series (spinner sidecar),
+   * prefixed with concurrency count when multiple parallel tools run together. */
   function specialProgress(units: ToolUnit[]): string | undefined {
+    const starts = toolStarts();
+    const prog = toolProgress();
+    let activeCount = 0;
+    let latest: string | undefined;
     for (let i = units.length - 1; i >= 0; i--) {
-      const id = units[i].call?.toolId;
-      const t = id ? toolProgress()[id] : undefined;
-      if (t) return t;
+      const u = units[i]!;
+      const id = u.call?.toolId;
+      if (!id) continue;
+      const t = prog[id];
+      if (!latest && t) latest = t;
+      if (!u.result && (starts[id] != null || t != null)) {
+        activeCount++;
+      }
     }
-    return undefined;
+    if (activeCount > 1) {
+      return latest ? `${activeCount} running · ${latest}` : `${activeCount} running`;
+    }
+    return latest;
   }
 
   // --- History worker (normalize off the main thread) ---
@@ -1425,7 +1438,7 @@ export function createTranscript(opts: {
     // Search backwards from idx in messages() for the preceding user message.
     let userMsg: ChatMessage | null = null;
     for (let k = msgs.length - 1; k >= 0; k--) {
-      if (msgs[k]?.role === "user" && (msgs[k].srcIdx ?? k) <= idx) {
+      if (msgs[k]?.role === "user" && !msgs[k]?.goalDelivery && (msgs[k].srcIdx ?? k) <= idx) {
         userMsg = msgs[k];
         break;
       }
@@ -1613,7 +1626,7 @@ export function createTranscript(opts: {
       const source = editSource?.source;
       const moved = source === undefined
         ? undefined
-        : messages().find((m) => m.role === "user" && sourceOf(m) === source);
+        : messages().find((m) => m.role === "user" && !m.goalDelivery && sourceOf(m) === source);
       if (moved && typeof moved.srcIdx === "number" && source !== undefined) {
         const targetIdx = moved.srcIdx;
         batch(() => {
@@ -1643,8 +1656,8 @@ export function createTranscript(opts: {
       // The message may sit at another srcIdx now: match it by content and
       // re-anchor the draft there. A lookup miss KEEPS the draft for manual
       // recovery — deleting it silently lost the user's typed text.
-      const msg = messages().find((m) => m.srcIdx === idx && m.role === "user" && sourceOf(m) === draft.source)
-        ?? messages().find((m) => m.role === "user" && sourceOf(m) === draft.source);
+      const msg = messages().find((m) => m.srcIdx === idx && m.role === "user" && !m.goalDelivery && sourceOf(m) === draft.source)
+        ?? messages().find((m) => m.role === "user" && !m.goalDelivery && sourceOf(m) === draft.source);
       const target = msg?.srcIdx;
       if (msg == null || target == null) return;
       if (target !== idx) {
@@ -1888,7 +1901,12 @@ export function createTranscript(opts: {
       const normalizedUser = normalizeSessionMessages([ev.message])[0];
       const user = normalizedUser ? sharedBlobUrlCache.internMessages([normalizedUser], sessionId)[0] : undefined;
       if (user) setMessages((prev) => {
-        const i = prev.findIndex((m) => m.id === user.id || (typeof ev.index === "number" && m.srcIdx === ev.index) || (m.role === "user" && m.srcIdx == null));
+        const i = prev.findIndex(
+          (m) =>
+            m.id === user.id ||
+            (typeof ev.index === "number" && m.srcIdx === ev.index) ||
+            (!user.goalDelivery && m.role === "user" && !m.goalDelivery && m.srcIdx == null),
+        );
         const resolvedTime = parseMessageTime(user.time) || (i >= 0 ? parseMessageTime(prev[i].time) : 0) || Date.now();
         const next = { ...user, id: ev.message?.id || (i >= 0 ? prev[i].id : `msg_${ev.index}`), time: resolvedTime, srcIdx: ev.index, turnIndex: ev.turnIndex };
         return i >= 0 ? [...prev.slice(0,i),next,...prev.slice(i+1)] : orderedMessages([...prev,next]);

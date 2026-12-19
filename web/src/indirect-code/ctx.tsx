@@ -21,6 +21,7 @@ import type { PluginsDomain } from "./hooks/usePlugins";
 import type { Subagents } from "./hooks/useSubagents";
 import type { ChildInspector } from "./hooks/useChildInspector";
 import type { SwarmDomain } from "./hooks/useSwarm";
+import type { GoalDomain } from "./hooks/useGoal";
 import type { ImageLightboxController, LightboxItem } from "./hooks/useImageLightbox";
 import { contextDisplay, type GatewayModel } from "./context";
 
@@ -180,6 +181,7 @@ export interface SubagentsCtxValue extends Subagents {
 }
 
 export type SwarmCtxValue = SwarmDomain;
+export type GoalCtxValue = GoalDomain;
 
 export const [HostCtx, useHost] = defineCtx<HostCtxValue>();
 export const [SessionCtx, useSession] = defineCtx<SessionCtxValue>();
@@ -190,6 +192,7 @@ export const [QueueCtx, useQueue] = defineCtx<Queue>();
 export const [BackgroundCtx, useBackground] = defineCtx<Background>();
 export const [SubagentsCtx, useSubagents] = defineCtx<SubagentsCtxValue>();
 export const [SwarmCtx, useSwarm] = defineCtx<SwarmCtxValue>();
+export const [GoalCtx, useGoalCtx] = defineCtx<GoalCtxValue>();
 export const [PluginsCtx, usePluginsCtx] = defineCtx<PluginsDomain>();
 export const [ModalCtx, useModal] = defineCtx<ModalCtxValue>();
 export const [UICtx, useUI] = defineCtx<UICtxValue>();
@@ -204,6 +207,7 @@ export interface RemoteCodeProviderValue {
   background: Background;
   subagents?: SubagentsCtxValue;
   swarm?: SwarmCtxValue;
+  goal?: GoalCtxValue;
   plugins?: PluginsDomain;
   modal: ModalCtxValue;
   ui: UICtxValue;
@@ -221,11 +225,13 @@ export function RemoteCodeProvider(props: RemoteCodeProviderValue & { children: 
                 <BackgroundCtx.Provider value={props.background}>
                   <SubagentsCtx.Provider value={props.subagents as SubagentsCtxValue}>
                     <SwarmCtx.Provider value={props.swarm as SwarmCtxValue}>
-                      <PluginsCtx.Provider value={props.plugins as PluginsDomain}>
-                        <ModalCtx.Provider value={props.modal}>
-                          <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
-                        </ModalCtx.Provider>
-                      </PluginsCtx.Provider>
+                      <GoalCtx.Provider value={props.goal as GoalCtxValue}>
+                        <PluginsCtx.Provider value={props.plugins as PluginsDomain}>
+                          <ModalCtx.Provider value={props.modal}>
+                            <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
+                          </ModalCtx.Provider>
+                        </PluginsCtx.Provider>
+                      </GoalCtx.Provider>
                     </SwarmCtx.Provider>
                   </SubagentsCtx.Provider>
                 </BackgroundCtx.Provider>

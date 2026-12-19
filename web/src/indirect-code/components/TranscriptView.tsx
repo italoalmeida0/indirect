@@ -4,6 +4,7 @@ import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
 import { reducedMotion } from "../../ds/motion/reduced";
 import { CompactionBalloon } from "./CompactionBalloon";
+import { GoalEventPill } from "./GoalEventPill";
 import { FileIcon } from "../presentation";
 import { elapsedLabel, messageText, useRelativeNow } from "../utils/format";
 import type { TranscriptRenderCtx } from "./TranscriptBlocks";
@@ -15,7 +16,7 @@ import { QuestionPanel } from "./QuestionModal";
 import { QueueCard } from "./QueueCard";
 import { BackgroundCard } from "./BackgroundCard";
 import { AssistantMsgActions, UserMsgActions } from "./MsgActions";
-import { useComposerCtx, useHost, useSession, useTranscriptCtx, useModal, useUI, useTurnChanges, useBackground, SubagentsCtx, SwarmCtx } from "../ctx";
+import { useComposerCtx, useHost, useSession, useTranscriptCtx, useModal, useUI, useTurnChanges, useBackground, SubagentsCtx, SwarmCtx, GoalCtx } from "../ctx";
 import { parseSwarmHref } from "../utils/swarmTools";
 import { Btn } from "../../ui";
 import { TurnChangesBalloon } from "./TurnChangesBalloon";
@@ -40,7 +41,7 @@ export function groupBlocksIntoTurns(blocks: readonly RenderBlock[]): TurnSlice[
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
     const blockId = block.id || block.msg.id || `turn-${i}`;
-    if (block.msg.role === "user") {
+    if (block.msg.role === "user" && !block.msg.goalDelivery) {
       turns.push({
         id: blockId,
         startIdx: i,
@@ -156,6 +157,7 @@ export function TranscriptView() {
   const bg = useBackground();
   const sub = useContext(SubagentsCtx);
   const swarm = useContext(SwarmCtx);
+  const goal = useContext(GoalCtx);
   const relativeNow = useRelativeNow();
   const isChildView = () => Boolean(s.isChildView?.());
   const isKilledChild = () =>
@@ -176,7 +178,7 @@ export function TranscriptView() {
     balloonsByBlockId().get(block.id || block.msg.id) || [];
   const compaction = () => t.sessionCompaction();
   const shouldShowCompactionBalloon = () =>
-    Boolean(compaction()?.previousSummary);
+    Boolean(compaction()?.previousSummary || compaction()?.pinnedInitialGoal);
   const firstKeptBlockIdx = createMemo(() => {
     const cp = compaction();
     if (!cp) return -1;
@@ -413,11 +415,16 @@ export function TranscriptView() {
           class={`group/msg flex flex-col w-full ${ui.convWidthClass()} mx-auto transition-colors duration-300 ${
             isHighlighted() ? "rounded-surface ring-1 ring-accent bg-accent-subtle p-1 -m-1" : ""
           } ${
-            msg().role === "user" && !isEditing() ? "items-end" : "items-start"
+            msg().role === "user" && !msg().goalDelivery && !isEditing() ? "items-end" : "items-start"
           }`}
         >
+        {/* ===== GOAL EVENT PILL (autonomous transitions — never a user bubble) ===== */}
+        <Show when={msg().goalDelivery}>
+          {(ev) => <GoalEventPill event={ev()} timestamp={msg().time} />}
+        </Show>
+
         {/* ===== USER ===== */}
-        <Show when={msg().role === "user"}>
+        <Show when={msg().role === "user" && !msg().goalDelivery}>
           <div class={isEditing() ? "w-full" : "flex min-w-0 flex-col items-end max-w-[90%] sm:max-w-[80%]"}>
             <Show when={!isEditing() && msg().attachments && msg().attachments!.length > 0}>
               <div class={`flex flex-wrap gap-1.5 mb-1.5 ${isEditing() ? "justify-start" : "justify-end"}`}>
@@ -548,7 +555,7 @@ export function TranscriptView() {
         </Show>
 
         {/* ===== ASSISTANT ===== */}
-        <Show when={msg().role !== "user"}>
+        <Show when={msg().role !== "user" && !msg().goalDelivery}>
           <div class="w-full min-w-0 flex flex-col items-start">
             {/* Loading dots while the first tokens arrive */}
             <Show
@@ -812,6 +819,7 @@ export function TranscriptView() {
         connected={h.connectionState() === "connected" && h.activeHost()?.status === "online"}
         submitting={t.questionSubmitting()}
         error={t.questionError()}
+        isGoalClarifying={!isChildView() && goal?.activeGoal()?.phase === "clarifying"}
         onSubmit={t.answerQuestion}
       />
     </div>

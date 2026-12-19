@@ -26,6 +26,7 @@ export function QuestionPanel(props: {
   submitting: boolean;
   error: string;
   onSubmit: (answers: string[][]) => void;
+  isGoalClarifying?: boolean;
 }) {
   const [step, setStep] = createSignal(0);
   const questions = () => Array.isArray(props.request?.questions) ? props.request.questions : [];
@@ -66,10 +67,32 @@ export function QuestionPanel(props: {
     if (q.multiple) setDrafts(step(), "selected", checked ? [...d.selected, label] : d.selected.filter((v) => v !== label));
     else setDrafts(step(), {selected:[label], custom:false});
   }
-  return <section aria-label="Questions from assistant" class="mb-3 overflow-hidden rounded-panel border border-border bg-surface">
+  return <section
+    aria-label={props.isGoalClarifying ? "Clarifying your goal" : "Questions from assistant"}
+    data-goal-clarifying={props.isGoalClarifying ? "true" : undefined}
+    class={`mb-3 overflow-hidden rounded-panel border bg-surface ${
+      props.isGoalClarifying
+        ? "border-[color-mix(in_oklab,var(--info)_40%,var(--border))]"
+        : "border-border"
+    }`}
+  >
     <div class="flex items-center gap-2 px-3.5 py-2.5 border-b border-border-subtle bg-surface-subtle text-xs text-fg-secondary">
-      <Icon icon="lucide:message-circle-question" size={14} class="text-fg-muted shrink-0" />
-      <span class="font-medium text-fg">Your input is needed</span>
+      <Icon
+        icon={props.isGoalClarifying ? "lucide:target" : "lucide:message-circle-question"}
+        size={14}
+        class={props.isGoalClarifying ? "text-info shrink-0" : "text-fg-muted shrink-0"}
+      />
+      <span class="font-medium text-fg">
+        {props.isGoalClarifying ? "Clarifying your goal" : "Your input is needed"}
+      </span>
+      <Show when={props.isGoalClarifying}>
+        <span
+          data-goal-clarifying-badge
+          class="inline-flex items-center rounded-pill border border-[color-mix(in_oklab,var(--info)_32%,var(--border))] bg-info-subtle px-1.5 py-px text-2xs font-medium text-info shrink-0"
+        >
+          Goal
+        </span>
+      </Show>
       <Show when={questions().length > 1}>
         <div class="hidden sm:flex items-center gap-1 ml-1.5" aria-hidden="true">
           <For each={questions()}>

@@ -1625,3 +1625,200 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
     min-height: 36px;
   }
 }
+
+/* ============================================================================
+ * Goal Mode: docked GoalBar, crisp blue border & GPU rotating outer light beam
+ * Semantic tokens only, zero layout shift, light/dark/high-contrast + reduced motion
+ * ============================================================================ */
+
+@property --rc-goal-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes rc-goal-orbit {
+  from {
+    --rc-goal-angle: 0deg;
+  }
+  to {
+    --rc-goal-angle: 360deg;
+  }
+}
+
+@keyframes rc-goal-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.84);
+  }
+}
+
+.rc-goal-live-dot {
+  animation: rc-goal-pulse 1.5s var(--ease-in-out) infinite;
+}
+
+/* Docked fixed-height 36px Goal bar phase surfaces */
+.rc-goal-bar {
+  height: 36px;
+  min-height: 36px;
+  background: var(--surface-subtle);
+  border-color: var(--border);
+}
+.rc-goal-bar[data-goal-phase="active"],
+.rc-goal-bar[data-goal-phase="clarifying"] {
+  background: color-mix(in oklab, var(--info) 7%, var(--surface));
+  border-color: color-mix(in oklab, var(--info) 38%, var(--border));
+}
+.rc-goal-bar[data-goal-phase="active"][data-goal-wrapup="true"],
+.rc-goal-bar[data-goal-phase="blocked"],
+.rc-goal-bar[data-goal-phase="time_limited"] {
+  background: color-mix(in oklab, var(--warning) 8%, var(--surface));
+  border-color: color-mix(in oklab, var(--warning) 40%, var(--border));
+}
+.rc-goal-bar[data-goal-phase="complete"] {
+  background: color-mix(in oklab, var(--success) 8%, var(--surface));
+  border-color: color-mix(in oklab, var(--success) 38%, var(--border));
+}
+.rc-goal-bar[data-goal-phase="paused"] {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+
+:root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="active"],
+:root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="clarifying"] {
+  background: var(--surface);
+  border-color: var(--info);
+}
+:root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="blocked"],
+:root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="time_limited"] {
+  background: var(--surface);
+  border-color: var(--warning);
+}
+:root[data-theme="high-contrast"] .rc-goal-bar[data-goal-phase="complete"] {
+  background: var(--surface);
+  border-color: var(--success);
+}
+
+/* Declare --rc-goal-angle as a regular custom property so check-design-tokens.ts
+   recognizes it alongside the @property registration above. */
+.rc-composer-goal-wrap {
+  --rc-goal-angle: 0deg;
+  position: relative;
+}
+
+/* Crisp blue resting & focus border on composer (and docked queue shelf) when Goal is active/clarifying */
+.rc-composer-goal-wrap[data-goal-active="true"] .rc-composer {
+  border-color: color-mix(in oklab, var(--info) 66%, var(--border-strong));
+}
+.rc-composer-goal-wrap[data-goal-active="true"] .rc-composer:focus-within {
+  border-color: color-mix(in oklab, var(--info) 85%, var(--border-strong));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--info) 16%, transparent);
+}
+.rc-composer-goal-wrap[data-goal-active="true"] [data-composer-queue-shelf] {
+  border-color: color-mix(in oklab, var(--info) 66%, var(--border-strong));
+}
+.rc-composer-goal-wrap[data-goal-active="true"] .rc-composer[data-queue-docked="true"] {
+  border-top-color: color-mix(in oklab, var(--info) 28%, var(--border));
+}
+
+/* Primary rotating outer comet ring — masked strictly to a 2px outer perimeter border,
+   so it NEVER paints over composer background, voice aurora, or causes any layout shift. */
+.rc-composer-goal-beam {
+  --rc-goal-angle: 0deg;
+  position: absolute;
+  inset: -1.5px;
+  border-radius: calc(var(--radius-surface) + 1.5px);
+  padding: 2px;
+  pointer-events: none;
+  z-index: 12;
+  background: conic-gradient(
+    from var(--rc-goal-angle, 0deg),
+    transparent 0deg,
+    transparent 230deg,
+    color-mix(in oklab, var(--info) 28%, transparent) 285deg,
+    color-mix(in oklab, var(--info) 82%, transparent) 332deg,
+    var(--info) 352deg,
+    color-mix(in oklab, var(--info) 90%, var(--foreground)) 357deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(rgb(0 0 0) 0 0) content-box,
+    linear-gradient(rgb(0 0 0) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(rgb(0 0 0) 0 0) content-box,
+    linear-gradient(rgb(0 0 0) 0 0);
+  mask-composite: exclude;
+  animation: rc-goal-orbit 3.8s linear infinite;
+  will-change: background;
+}
+
+/* Subtle rotating outer ambient aura hugging the comet head */
+.rc-composer-goal-halo {
+  --rc-goal-angle: 0deg;
+  position: absolute;
+  inset: -4px;
+  border-radius: calc(var(--radius-surface) + 4px);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.42;
+  filter: blur(7px);
+  background: conic-gradient(
+    from var(--rc-goal-angle, 0deg),
+    transparent 0deg,
+    transparent 265deg,
+    color-mix(in oklab, var(--info) 36%, transparent) 325deg,
+    color-mix(in oklab, var(--info) 72%, transparent) 352deg,
+    transparent 360deg
+  );
+  animation: rc-goal-orbit 3.8s linear infinite;
+}
+
+/* Crisp light theme tuning so the outer glow reads clean, never muddy */
+:root[data-theme="light"] .rc-composer-goal-halo,
+:root:not([data-theme]) .rc-composer-goal-halo {
+  opacity: 0.28;
+  filter: blur(6px);
+}
+
+/* High-contrast theme: crisp solid blue border, zero blurred halo */
+:root[data-theme="high-contrast"] .rc-composer-goal-wrap[data-goal-active="true"] .rc-composer,
+:root[data-theme="high-contrast"] .rc-composer-goal-wrap[data-goal-active="true"] [data-composer-queue-shelf] {
+  border-color: var(--info);
+  box-shadow: 0 0 0 1px var(--info);
+}
+:root[data-theme="high-contrast"] .rc-composer-goal-halo {
+  display: none;
+}
+
+/* Static crisp blue border fallback for both OS reduced-motion and in-app toggle */
+@media (prefers-reduced-motion: reduce) {
+  .rc-composer-goal-beam,
+  .rc-composer-goal-halo,
+  .rc-goal-live-dot {
+    animation: none !important;
+  }
+  .rc-composer-goal-beam {
+    background: color-mix(in oklab, var(--info) 70%, transparent);
+  }
+  .rc-composer-goal-halo {
+    display: none;
+  }
+}
+
+:root[data-reduced-motion="reduce"] .rc-composer-goal-beam,
+:root[data-reduced-motion="reduce"] .rc-composer-goal-halo,
+:root[data-reduced-motion="reduce"] .rc-goal-live-dot {
+  animation: none !important;
+}
+:root[data-reduced-motion="reduce"] .rc-composer-goal-beam {
+  background: color-mix(in oklab, var(--info) 70%, transparent);
+}
+:root[data-reduced-motion="reduce"] .rc-composer-goal-halo {
+  display: none;
+}

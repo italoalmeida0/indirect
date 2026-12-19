@@ -21,6 +21,10 @@ import { sharedBlobUrlCache } from "../utils/blobUrlCache";
 import type { LightboxItem, LightboxOpenOptions } from "../hooks/useImageLightbox";
 
 
+/** Read-only exploration tools stay closed-header-only during multi-tool
+ * parallel waves so 5+ concurrent reads/searches never jump vertically. */
+const PARALLEL_QUIET_READONLY_TOOLS = new Set(["read", "glob", "search", "inspect"]);
+
 /** Reactive transcript state shared by aggregate rows. */
 export interface TranscriptRenderCtx {
   renderBlocks: () => RenderBlock[];
@@ -191,6 +195,15 @@ function renderTurnAggregate(
     return running() && !u.result && !!u.call?.toolId &&
       lastMsg.blocks.some((b) => b.type === "tool_call" && b.toolId === u.call?.toolId);
   };
+  const activeWaveCount = createMemo(() => {
+    if (!running()) return 0;
+    let n = 0;
+    for (const u of series().units) {
+      if (isActive(u)) n++;
+    }
+    return n;
+  });
+  const inParallelWave = () => activeWaveCount() > 1;
   const lastEntryIdx = () => (series().entries?.length ?? 0) - 1;
   /** A stale thinking timer (snapshot restart mid-tools) must not spin:
    * live only while the turn's tail is still thinking. */
@@ -249,7 +262,7 @@ function renderTurnAggregate(
             {(entry, ei) => {
               const tail = () => ei() === lastEntryIdx();
               if (entry.kind === "tools") {
-                return renderToolSegs(ctx, entry.msg.id, () => visibleRuns().get(entry.id) ?? [], running, isActive, isPending);
+                return renderToolSegs(ctx, entry.msg.id, () => visibleRuns().get(entry.id) ?? [], running, isActive, isPending, inParallelWave);
               }
               if (entry.kind === "thinking") {
                 // Stale snapshot restarts must not spin: live only while
@@ -399,7 +412,7 @@ function renderImageBlock(
  * aggregate card. Same grouping as before, keyed on the series card so
  * state never collides across fused messages.
  */
-function renderToolSegs(ctx: TranscriptRenderCtx, msgId: string, units: () => ToolUnit[], running: () => boolean, isActive: (u: ToolUnit) => boolean = running, isPending = isActive) {
+function renderToolSegs(ctx: TranscriptRenderCtx, msgId: string, units: () => ToolUnit[], running: () => boolean, isActive: (u: ToolUnit) => boolean = running, isPending = isActive, inParallelWave: () => boolean = () => false) {
   // Partition consecutive explore/command runs into collapsible groups
   // (pure helper — algorithm lives in utils/toolSegs, covered by tests).
   const [state, setState] = createStore<{ segs: (ToolSeg & { id: string })[] }>({ segs: [] });
@@ -418,7 +431,7 @@ function renderToolSegs(ctx: TranscriptRenderCtx, msgId: string, units: () => To
           if (seg.kind === "unit")
             return (
               <div class="w-full min-w-0" data-toolseg={segKey(seg)} style={{ "overflow-anchor": "none" }}>
-                {renderToolUnit(ctx, msgId, seg.unit, seg.idx, running, () => isActive(seg.unit))}
+                {renderToolUnit(ctx, msgId, seg.unit, seg.idx, running, () => isActive(seg.unit), inParallelWave)}
               </div>
             );
           const active = () => running() && seg.units.some(isPending);
@@ -444,7 +457,7 @@ function renderToolSegs(ctx: TranscriptRenderCtx, msgId: string, units: () => To
                     {(u) => {
                       // Keep fallback keys relative to the complete tool run.
                       const gi = units().findIndex((item) => item.call?.toolId === u.call?.toolId);
-                      return renderToolUnit(ctx, msgId, u, gi >= 0 ? gi : 0, running, () => isActive(u));
+                      return renderToolUnit(ctx, msgId, u, gi >= 0 ? gi : 0, running, () => isActive(u), inParallelWave);
                     }}
                   </For>
                 </div>
@@ -457,8 +470,13 @@ function renderToolSegs(ctx: TranscriptRenderCtx, msgId: string, units: () => To
   );
 }
 
-function renderToolUnit(ctx: TranscriptRenderCtx, msgId: string, u: ToolUnit, ui: number, running: () => boolean, active: () => boolean) {
-  const m = useToolUnitModel(ctx, msgId, u, ui, running, active);
+function renderToolUnit(ctx: TranscriptRenderCtx, msgId: string, u: ToolUnit, ui: number, running: () => boolean, active: () => boolean, inParallelWave: () => boolean = () => false) {
+  const quietParallelReadOnly = () =>
+    inParallelWave() &&
+    active() &&
+    !u.result &&
+    PARALLEL_QUIET_READONLY_TOOLS.has(u.call?.toolName || "");
+  const m = useToolUnitModel(ctx, msgId, u, ui, running, () => active() && !quietParallelReadOnly());
   const part = { ctx, msgId, u, m, get running() { return running(); }, get active() { return active(); } };
   return (
     <div class="w-full min-w-0 flex flex-col">

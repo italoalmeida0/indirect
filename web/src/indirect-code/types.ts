@@ -101,6 +101,7 @@ export interface FoldBlockInfo {
 
 export interface CompactionState {
   previousSummary?: string;
+  pinnedInitialGoal?: string;
   readFiles?: string[];
   modifiedFiles?: string[];
   firstKeptEntryId?: string;
@@ -114,6 +115,101 @@ export interface CompactionState {
   imageDigests?: Record<string, string>;
   evictedImages?: Record<string, boolean>;
   learnedMaxImages?: number | null;
+}
+
+export type GoalPhase =
+  | "clarifying"
+  | "active"
+  | "paused"
+  | "blocked"
+  | "time_limited"
+  | "complete";
+
+export type GoalJudgeVerdict =
+  | "complete"
+  | "continue"
+  | "blocked"
+  | "wait"
+  | (string & {});
+
+export interface GoalJudgeRecord {
+  round: number;
+  at: number;
+  agentSummary?: string;
+  verdict: GoalJudgeVerdict;
+  reason?: string;
+  feedback?: string;
+  missingItems?: string[];
+  checkedFiles?: string[];
+}
+
+export interface GoalSummary {
+  id: string;
+  revision: number;
+  phase: GoalPhase;
+  pausedByHuman?: boolean;
+  objective?: string;
+  deadlineAt?: number;
+  totalDurationMs?: number;
+  judgeRounds?: number;
+  maxJudgeRounds?: number;
+}
+
+export interface GoalState {
+  id: string;
+  revision: number;
+  phase: GoalPhase;
+  pausedByHuman?: boolean;
+  rawPrompt?: string;
+  objective?: string;
+  completionCriteria?: string[];
+  notes?: string;
+  progressNotes?: string[];
+  createdAt?: number;
+  updatedAt?: number;
+  totalDurationMs?: number;
+  deadlineAt?: number;
+  firedMilestones?: string[];
+  judgeRounds?: number;
+  maxJudgeRounds?: number;
+  stallRounds?: number;
+  lastActivityHash?: string;
+  consecutiveBlockAttempts?: number;
+  judgeHistory?: GoalJudgeRecord[];
+  wrapUpRequested?: boolean;
+  lastCompactionRev?: number;
+  lastMissingSignature?: string;
+  lastJudgeMsgIdx?: number;
+  agentClaimedComplete?: boolean;
+  agentCompleteSummary?: string;
+  agentBlockedReason?: string;
+  agentBlockedNeedsHuman?: boolean;
+}
+
+export type GoalDeliveryKind =
+  | "judge_continue"
+  | "milestone"
+  | "wrap_up"
+  | "boot_recover"
+  | "updated"
+  | "resume";
+
+export interface GoalDeliveryEvent {
+  kind: GoalDeliveryKind;
+  title: string;
+  subtitle?: string;
+  objective?: string;
+  round?: number;
+  verdict?: string;
+  reason?: string;
+  feedback?: string;
+  missingItems?: string[];
+  milestoneKey?: string;
+  remaining?: string;
+  guidance?: string;
+  userUpdate?: string;
+  deadline?: string;
+  detail?: string;
 }
 
 export interface TurnChangedFile {
@@ -162,6 +258,8 @@ export interface ChatMessage {
   isTurnStart?: boolean;
   midTurn?: boolean;
   turnIndex?: number;
+  /** Structured Goal Mode transcript event notice (never rendered as a user bubble). */
+  goalDelivery?: GoalDeliveryEvent;
 }
 
 export type SubagentStatus = "running" | "waiting" | "done" | "error" | "cancelled";
