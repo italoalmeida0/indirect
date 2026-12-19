@@ -372,7 +372,7 @@ export function WorkspaceSidebar() {
             <SegmentedControl
               size="sm"
               label="Sidebar list view"
-              class="[&_.ui-segment]:px-2.5 [&_.ui-segment]:text-[11px] [&_.ui-segment]:gap-1.5"
+              class="rc-sidebar-view-switch"
               value={currentView()}
               onChange={(next) => s.setSidebarView?.(next)}
               options={[

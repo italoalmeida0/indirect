@@ -2205,6 +2205,54 @@ html:not(.mobile) .rc-session-row[data-row-state="idle"]:hover,
   z-index: var(--z-floating);
 }
 
+/* Sidebar Projects | Talk view switch: razor-thin 2px outer track,
+   slightly taller presence, and an elevated active pill that clearly
+   stands out across dark, light, and high-contrast themes. */
+.rc-sidebar-view-switch.ui-segmented {
+  padding: 2px;
+  gap: 1px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--background);
+}
+.rc-sidebar-view-switch .ui-segmented-indicator {
+  border-radius: max(5px, calc(var(--radius-control) - 2px));
+  border: 1px solid color-mix(in oklab, var(--border-strong) 78%, var(--foreground));
+  background: color-mix(in oklab, var(--surface-muted) 86%, var(--foreground));
+  box-shadow: var(--shadow-resting);
+}
+.rc-sidebar-view-switch .ui-segment {
+  min-height: 27px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: max(5px, calc(var(--radius-control) - 2px));
+  font-size: var(--text-xs);
+  gap: 6px;
+}
+:root[data-theme="light"] .rc-sidebar-view-switch.ui-segmented,
+:root:not([data-theme]) .rc-sidebar-view-switch.ui-segmented {
+  border-color: var(--border);
+  background: var(--surface-muted);
+}
+:root[data-theme="light"] .rc-sidebar-view-switch .ui-segmented-indicator,
+:root:not([data-theme]) .rc-sidebar-view-switch .ui-segmented-indicator {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-resting);
+}
+:root[data-theme="high-contrast"] .rc-sidebar-view-switch.ui-segmented {
+  border-color: var(--border-strong);
+  background: var(--background);
+}
+:root[data-theme="high-contrast"] .rc-sidebar-view-switch .ui-segmented-indicator {
+  border-color: var(--foreground);
+  background: var(--foreground);
+  box-shadow: none;
+}
+:root[data-theme="high-contrast"] .rc-sidebar-view-switch .ui-segment[aria-pressed="true"] {
+  color: var(--background);
+}
+
 /* Mobile (<480px) header & composer anti-truncation tightening. */
 @media (max-width: 479.98px) {
   .rc-window-header {
