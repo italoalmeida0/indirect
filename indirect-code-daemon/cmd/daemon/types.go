@@ -20,8 +20,10 @@ type HarnessSettings struct {
 	AutoCompactThreshold int                    `json:"auto_compact_threshold"` // 0=off, 80, 85, 90, 95
 	NoAutoTitle          bool                   `json:"no_auto_title,omitempty"`
 	JailByDefault        bool                   `json:"jail_by_default"`
-	DefaultAccess        string                 `json:"default_access,omitempty"`   // "" | "auto" | "ask" | "full"
-	PermissionRules      []tools.PermissionRule `json:"permission_rules,omitempty"` // persistent allow/deny rules
+	DefaultAccess                string                 `json:"default_access,omitempty"`                   // "" | "auto" | "ask" | "full"
+	SensitiveDaemonReadPolicy    string                 `json:"sensitive_daemon_read_policy,omitempty"`     // "ask" | "allow" | "deny" (default "ask")
+	ShellPipeToInterpreterPolicy string                 `json:"shell_pipe_to_interpreter_policy,omitempty"` // "ask" | "allow" | "deny" (default "ask")
+	PermissionRules              []tools.PermissionRule `json:"permission_rules,omitempty"`                 // persistent allow/deny rules
 	ToolRender           string                 `json:"tool_render,omitempty"`      // "box" | "flat"
 	MidTurnSend          string                 `json:"mid_turn_send,omitempty"`    // "queue" | "steer" | "interrupt"
 	CompactInput         bool                   `json:"compact_input"`

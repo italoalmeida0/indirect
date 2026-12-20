@@ -433,9 +433,11 @@ func TestAttentionMidTurnApprovalQuestionAndTimeouts(t *testing.T) {
 		t.Fatalf("question 15m auto-proceed must clear unread: att=%d seen=%d kind=%q", got.AttentionSeq, got.SeenSeq, got.AttentionKind)
 	}
 
-	// Enter ap_2, view it (seen=4), then let approval 15m timeout fire -> turn cancels and bumps att=5, kind="cancelled"!
+	// Enter ap_2, view it (seen=4), then let approval 15m timeout fire -> auto-denies tool & resumes running (does NOT cancel turn)!
+	ap2Waiter := make(chan approvalOutcome, 1)
 	ap2Entered := make(chan struct{})
 	act.inbox <- Envelope{Payload: hookMsg{fn: func() {
+		act.approvalWaiters["ap_2"] = ap2Waiter
 		act.enterAwait("approval", "ap_2", nil)
 		close(ap2Entered)
 	}}}
@@ -446,12 +448,20 @@ func TestAttentionMidTurnApprovalQuestionAndTimeouts(t *testing.T) {
 		t.Fatalf("ap_2 markSeen mismatch: att=%d seen=%d kind=%q", got.AttentionSeq, got.SeenSeq, got.AttentionKind)
 	}
 	act.inbox <- Envelope{Payload: stateTimeoutMsg{ID: "ap_2"}}
-	waitActorState(t, act, stateIdle)
-	close(release)
-
+	ap2Out := <-ap2Waiter
+	if ap2Out.stale || ap2Out.approved || ap2Out.decision != "deny" {
+		t.Fatalf("ap_2 timeout expected auto-deny, got %+v", ap2Out)
+	}
+	waitActorState(t, act, stateRunning)
 	got = readActorRecord(t, act)
-	if got.AttentionSeq != 5 || got.SeenSeq != 4 || got.AttentionKind != "cancelled" {
-		t.Fatalf("approval timeout must bump cancelled attention: att=%d seen=%d kind=%q", got.AttentionSeq, got.SeenSeq, got.AttentionKind)
+	if got.AttentionSeq != 4 || got.SeenSeq != 4 || got.AttentionKind != "" {
+		t.Fatalf("approval timeout auto-deny must keep turn running with cleared attention: att=%d seen=%d kind=%q", got.AttentionSeq, got.SeenSeq, got.AttentionKind)
+	}
+	close(release)
+	waitActorState(t, act, stateIdle)
+	got = readActorRecord(t, act)
+	if got.AttentionSeq != 5 || got.SeenSeq != 4 || got.AttentionKind != "completed" {
+		t.Fatalf("turn finishing after approval timeout auto-deny must bump completed attention: att=%d seen=%d kind=%q", got.AttentionSeq, got.SeenSeq, got.AttentionKind)
 	}
 }
 

@@ -823,7 +823,7 @@ func (a *sessionActor) finalizeGoalActivation(act *pendingGoalActivation, def *g
 				},
 			})
 		} else if a.state == stateIdle {
-			applyTurnOptionsAndAccess(a.rec, &a.jailed, act.yolo, act.options)
+			a.applyTurnOptionsAndSyncChildren(act.yolo, act.options)
 			_ = a.startTurnWithMetaOpts(updatedReminder, act.attachmentIDs, act.model, map[string]string{"goal_delivery": "updated"}, false)
 		}
 		return
@@ -841,7 +841,7 @@ func (a *sessionActor) finalizeGoalActivation(act *pendingGoalActivation, def *g
 		}
 		a.markUserSeen()
 		a.goalInitReminder = initReminder
-		applyTurnOptionsAndAccess(a.rec, &a.jailed, act.yolo, act.options)
+		a.applyTurnOptionsAndSyncChildren(act.yolo, act.options)
 		if err := a.startTurnWithMetaOpts(act.rawPrompt, act.attachmentIDs, act.model, nil, false); err != nil {
 			a.goalInitReminder = ""
 			a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": err.Error()})
@@ -1354,19 +1354,22 @@ func (a *sessionActor) startGoalJudgeLocked(swarmSummary string) {
 		redactToolResult = a.secrets.RedactToolResult
 		agentSummary = a.secrets.RedactText(agentSummary)
 	}
+	sensitiveReadPol, shellPipePol := a.guardPolicies()
 	judgeIn := goalJudgeInput{
-		Goal:             goalSnap,
-		AgentSummary:     agentSummary,
-		Metrics:          metrics,
-		CWD:              a.rec.CWD,
-		BrainDir:         a.brainDir(),
-		SwarmScratchDir:  a.passiveSwarmScratchDir(),
-		AccessMode:       accessMode,
-		EffectiveRules:   rules,
-		ExtraRO:          extraRO,
-		Now:              a.goalNow(),
-		RedactText:       redactText,
-		RedactToolResult: redactToolResult,
+		Goal:                         goalSnap,
+		AgentSummary:                 agentSummary,
+		Metrics:                      metrics,
+		CWD:                          a.rec.CWD,
+		BrainDir:                     a.brainDir(),
+		SwarmScratchDir:              a.passiveSwarmScratchDir(),
+		AccessMode:                   accessMode,
+		EffectiveRules:               rules,
+		ExtraRO:                      extraRO,
+		SensitiveDaemonReadPolicy:    sensitiveReadPol,
+		ShellPipeToInterpreterPolicy: shellPipePol,
+		Now:                          a.goalNow(),
+		RedactText:                   redactText,
+		RedactToolResult:             redactToolResult,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

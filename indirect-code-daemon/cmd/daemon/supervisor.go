@@ -157,6 +157,39 @@ func (s *sessionSupervisor) getTestGoalClock() func() time.Time {
 	return fn
 }
 
+// notifyResidentsConfigPolicyChanged delivers a non-blocking policy refresh
+// hint to all currently resident session actors so any paused approval is
+// immediately re-evaluated after Host Settings permission/guard updates.
+func (s *sessionSupervisor) notifyResidentsConfigPolicyChanged() {
+	if s == nil {
+		return
+	}
+	type target struct {
+		id    string
+		inbox chan Envelope
+	}
+	s.mu.Lock()
+	if s.stopping || len(s.resident) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	targets := make([]target, 0, len(s.resident))
+	for id, ent := range s.resident {
+		if ent == nil || ent.closing != nil || ent.handle == nil || ent.handle.inbox == nil {
+			continue
+		}
+		targets = append(targets, target{id: id, inbox: ent.handle.inbox})
+	}
+	s.mu.Unlock()
+	for _, t := range targets {
+		select {
+		case t.inbox <- Envelope{SessionID: t.id, Payload: configPolicyChangedMsg{}}:
+		default:
+			trace("sup.policy_notify.drop", map[string]any{"sid": t.id})
+		}
+	}
+}
+
 func newSessionSupervisor(dataDir string, cfg *configCell, ws *wsActor, bg *bgSupervisor) *sessionSupervisor {
 	sec := newSecretsStore(dataDir)
 	sec.SetRecoveryClient(newGatewayRecoveryClient(cfg))
@@ -438,6 +471,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	act.mcpSup = s.mcpSup
 	act.pdfIngest = s.pdfIngest
 	act.secrets = s.secrets
+	act.notifyConfigPolicyChanged = s.notifyResidentsConfigPolicyChanged
 	act.convertServer = func(msg map[string]any) {
 		if host := s.cfg.load(); host != nil {
 			msg["hostId"] = host.HostID

@@ -79,8 +79,17 @@ export function normalizePendingApproval(raw: any, sessionMeta?: any): PendingAp
   const rawAccess = String(raw.accessMode ?? raw.access_mode ?? "")
     .trim()
     .toLowerCase();
-  const accessMode: "ask" | "auto" | undefined =
-    rawAccess === "ask" || rawAccess === "auto" ? rawAccess : undefined;
+  const accessMode: "ask" | "auto" | "full" | undefined =
+    rawAccess === "ask" || rawAccess === "auto" || rawAccess === "full"
+      ? rawAccess
+      : undefined;
+  const rawGuardKind = String(raw.guardKind ?? raw.guard_kind ?? "")
+    .trim()
+    .toLowerCase();
+  const guardKind: "sensitive_daemon_read" | "shell_pipe_to_interpreter" | undefined =
+    rawGuardKind === "sensitive_daemon_read" || rawGuardKind === "shell_pipe_to_interpreter"
+      ? rawGuardKind
+      : undefined;
   const proposedRule =
     normalizePermissionRule(raw.proposedRule ?? raw.proposed_rule) ?? undefined;
   const alternateRule =
@@ -147,6 +156,7 @@ export function normalizePendingApproval(raw: any, sessionMeta?: any): PendingAp
     ...(typeof raw.reason === "string" && raw.reason ? { reason: raw.reason } : {}),
     ...(risk ? { risk } : {}),
     ...(accessMode ? { accessMode } : {}),
+    ...(guardKind ? { guardKind } : {}),
     ...(proposedRule ? { proposedRule } : {}),
     ...(alternateRule ? { alternateRule } : {}),
     ...(typeof rawAllowSession === "boolean" ? { canAllowSession: rawAllowSession } : {}),
@@ -189,6 +199,7 @@ export function arePendingApprovalsEqual(
     a.reason === b.reason &&
     a.risk === b.risk &&
     a.accessMode === b.accessMode &&
+    a.guardKind === b.guardKind &&
     a.canAllowSession === b.canAllowSession &&
     a.canAllowAlways === b.canAllowAlways &&
     samePermissionRule(a.proposedRule, b.proposedRule) &&
@@ -1292,7 +1303,10 @@ export function createTranscript(opts: {
     // snapshots): strip it at ingestion so it never renders in a body.
     setToolProgress(Object.fromEntries(Object.entries(r.toolProgress || {}).map(([k, v]) => [k, stripToolEnvelopeDetailed(String(v)).body])));
     setToolStarts(r.toolStarts || {});
-    setPendingApproval(normalizePendingApproval(r.pendingApproval, r));
+    const nextApproval = normalizePendingApproval(r.pendingApproval, r);
+    setPendingApproval(
+      nextApproval && !askResolved("a:", nextApproval.callId) ? nextApproval : null,
+    );
     if (r.thinkingStartedAt && r.status === "running") startThinkingTimer(r.thinkingStartedAt);
     else stopThinkingTimer();
     if (r.usage) applyUsage(sid, r.usage, null);

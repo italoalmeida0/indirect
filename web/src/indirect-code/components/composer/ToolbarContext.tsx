@@ -145,7 +145,7 @@ export const ACCESS_MODE_SPECS: readonly {
     label: "Full access",
     tip: "Permissions: Full access",
     description:
-      "Unrestricted workspace & host access. Runs all commands, file edits, and network requests without asking.",
+      "Skips workspace sandbox prompts for commands, file edits, and network requests. High-risk safety guards, explicit rules, and protected secrets still apply.",
     icon: "lucide:shield-alert",
   },
 ];

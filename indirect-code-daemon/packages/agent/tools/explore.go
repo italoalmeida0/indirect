@@ -218,7 +218,15 @@ func (t *ExploreTool) Execute(ctx context.Context, raw json.RawMessage, progress
 				if t.Sandbox.Root != "" {
 					ws = t.Sandbox.Root
 				}
-				ev := EvaluateToolCallWithRoots(call.Name, canonArgs, mode, ws, t.BrainDir, true, t.Sandbox.EffectiveRules(), t.Sandbox.ReadOnlyExtraRoots(), t.Sandbox.ScratchRoots())
+				ev := EvaluateToolCallWithOptions(call.Name, canonArgs, mode, ws, t.BrainDir, true, t.Sandbox.EffectiveRules(), ToolPolicyOptions{
+					ExtraReadOnlyRoots:           t.Sandbox.ReadOnlyExtraRoots(),
+					ExtraScratchRoots:            t.Sandbox.ScratchRoots(),
+					BlockedLoopbackPorts:         t.Sandbox.BlockedLoopbackPortsCopy(),
+					HarnessAssistant:             t.Sandbox.IsHarnessAssistant(),
+					AllowedCLIExe:                t.Sandbox.AllowedCLIExeCopy(),
+					SensitiveDaemonReadPolicy:    t.Sandbox.SensitiveDaemonReadPolicy(),
+					ShellPipeToInterpreterPolicy: t.Sandbox.ShellPipeToInterpreterPolicy(),
+				})
 				switch ev.Verdict {
 				case VerdictDeny:
 					return false, nonEmpty(ev.Meta.Reason, fmt.Sprintf("tool %q blocked by permission policy", call.Name)), nil
@@ -449,6 +457,16 @@ func cloneReadOnlySandbox(parent *Sandbox, cwd, brainDir string) *Sandbox {
 			sb.SetInteractivePolicy(mode, parent.EffectiveRules())
 		} else if parent.Locked() {
 			sb.Lock()
+		}
+		sb.SetGuardPolicies(parent.SensitiveDaemonReadPolicy(), parent.ShellPipeToInterpreterPolicy())
+		if parent.IsHarnessAssistant() {
+			sb.SetHarnessAssistant(true)
+		}
+		if cli := parent.AllowedCLIExeCopy(); cli != "" {
+			sb.SetAllowedCLIExe(cli)
+		}
+		for _, p := range parent.BlockedLoopbackPortsCopy() {
+			sb.BlockLoopbackPort(p)
 		}
 	}
 	if strings.TrimSpace(brainDir) != "" {

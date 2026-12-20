@@ -28,6 +28,7 @@ export function press(el: HTMLElement): void {
     if (
       event.button !== 0 ||
       (el as HTMLButtonElement).disabled ||
+      el.matches(":disabled") ||
       el.getAttribute("aria-disabled") === "true" ||
       anchorsPopup()
     ) return;

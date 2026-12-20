@@ -1013,9 +1013,13 @@ func TestAdminIPC_ScopedAssistantTokenAndConfigUnset(t *testing.T) {
 	forbiddenPayloads := []map[string]any{
 		{"settings": map[string]any{"default_access": "full"}},
 		{"settings": map[string]any{"jail_by_default": false}},
+		{"settings": map[string]any{"sensitive_daemon_read_policy": "allow"}},
+		{"settings": map[string]any{"shell_pipe_to_interpreter_policy": "allow"}},
 		{"settings": map[string]any{"permission_rules": []tools.PermissionRule{{ID: "r_deny", Effect: "allow", Kind: "exec", Pattern: "echo"}}}},
 		{"trusted_workspaces": map[string]any{}},
 		{"unset": []string{"default_access"}},
+		{"unset": []string{"sensitive_daemon_read_policy"}},
+		{"unset": []string{"shell_pipe_to_interpreter_policy"}},
 	}
 	for _, method := range []string{"POST", "PATCH"} {
 		for _, payload := range forbiddenPayloads {
@@ -1030,10 +1034,46 @@ func TestAdminIPC_ScopedAssistantTokenAndConfigUnset(t *testing.T) {
 		}
 	}
 
-	// 3. Full adminToken SUCCEEDS changing default_access and permission_rules!
-	resp, body := doReq("POST", "/v1/config", ipc.token, map[string]any{
+	// 2b. Non-ASCII keys (e.g. Unicode long-s \u017f SimpleFold bypass) MUST be rejected with 400 invalid_setting.
+	respFold, bodyFold := doReq("POST", "/v1/config", ipc.assistantToken, map[string]any{
 		"settings": map[string]any{
-			"default_access": "ask",
+			"\u017fen\u017fitive_daemon_read_policy": "allow",
+		},
+	})
+	if respFold.StatusCode != http.StatusBadRequest {
+		t.Fatalf("assistant Unicode fold key: status=%d want 400 body=%s", respFold.StatusCode, string(bodyFold))
+	}
+	if env.cfg.load().Settings.SensitiveDaemonReadPolicy == "allow" {
+		t.Fatal("Unicode fold key must NEVER mutate sensitive_daemon_read_policy")
+	}
+
+	// 2c. GET /v1/config returns normalized default guard policies ("ask").
+	respGet, bodyGet := doReq("GET", "/v1/config", ipc.assistantToken, nil)
+	if respGet.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/config failed: status=%d body=%s", respGet.StatusCode, string(bodyGet))
+	}
+	var gotCfg struct {
+		Revision string          `json:"revision"`
+		Settings HarnessSettings `json:"settings"`
+	}
+	if err := json.Unmarshal(bodyGet, &gotCfg); err != nil {
+		t.Fatalf("decode GET /v1/config: %v", err)
+	}
+	if gotCfg.Settings.SensitiveDaemonReadPolicy != "ask" || gotCfg.Settings.ShellPipeToInterpreterPolicy != "ask" {
+		t.Fatalf("expected GET /v1/config normalized guard defaults=ask, got %+v", gotCfg.Settings)
+	}
+	if gotCfg.Revision == "" {
+		t.Fatalf("expected non-empty revision from GET /v1/config")
+	}
+
+	// 3. Full adminToken SUCCEEDS changing default_access, guard policies, and permission_rules
+	//    using expectedRevision directly from GET /v1/config (no normalized vs raw revision mismatch)!
+	resp, body := doReq("POST", "/v1/config", ipc.token, map[string]any{
+		"expectedRevision": gotCfg.Revision,
+		"settings": map[string]any{
+			"default_access":                   "ask",
+			"sensitive_daemon_read_policy":     "deny",
+			"shell_pipe_to_interpreter_policy": "allow",
 			"permission_rules": []tools.PermissionRule{
 				{ID: "r_read", Effect: "allow", Kind: "tool", Pattern: "read"},
 			},
@@ -1042,7 +1082,10 @@ func TestAdminIPC_ScopedAssistantTokenAndConfigUnset(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin POST /v1/config failed: status=%d body=%s", resp.StatusCode, string(body))
 	}
-	if env.cfg.load().Settings.DefaultAccess != "ask" || len(env.cfg.load().Settings.PermissionRules) != 1 {
+	if env.cfg.load().Settings.DefaultAccess != "ask" ||
+		env.cfg.load().Settings.SensitiveDaemonReadPolicy != "deny" ||
+		env.cfg.load().Settings.ShellPipeToInterpreterPolicy != "allow" ||
+		len(env.cfg.load().Settings.PermissionRules) != 1 {
 		t.Fatalf("admin config update did not persist: %+v", env.cfg.load().Settings)
 	}
 

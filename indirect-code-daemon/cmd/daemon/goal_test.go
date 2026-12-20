@@ -2303,3 +2303,25 @@ func TestCompactionPayloadAndSessionRenamedWireParity(t *testing.T) {
 		t.Fatalf("expected non-empty hostId on session_renamed event, got %+v", ev)
 	}
 }
+
+func TestGoalDistillerPromptsEnforceUserOriginalLanguage(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{"allow_clarify_prompt", goalDistillSystemPromptAllowClarify},
+		{"must_define_prompt", goalDistillSystemPromptMustDefine},
+		{"set_goal_definition_tool", setGoalDefinitionTool.Description},
+		{"ask_goal_clarification_tool", askGoalClarificationTool.Description},
+	} {
+		lower := strings.ToLower(tc.text)
+		if !strings.Contains(lower, "original language") && !strings.Contains(lower, "same language") {
+			t.Errorf("%s must explicitly enforce writing in the user's original language", tc.name)
+		}
+		if !strings.Contains(lower, "translate") {
+			t.Errorf("%s must explicitly forbid translating into English/another language", tc.name)
+		}
+	}
+}

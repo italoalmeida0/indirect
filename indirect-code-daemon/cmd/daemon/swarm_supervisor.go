@@ -49,6 +49,7 @@ type swarmSupervisor struct {
 
 	inbox    chan Envelope
 	control  chan any
+	stopping chan struct{}
 	done     chan struct{}
 	bootDone chan struct{}
 
@@ -62,8 +63,10 @@ type swarmSupervisor struct {
 	memberIndex   map[string]swarmMemberIndexRef
 	snap          atomic.Pointer[swarmSupIndex]
 
-	models swarmModelCache
-	bgWG   sync.WaitGroup
+	models    swarmModelCache
+	bgMu      sync.Mutex
+	bgStopped bool
+	bgWG      sync.WaitGroup
 }
 
 func newSwarmSupervisor(dataDir string, cfg *configCell, sessions *sessionSupervisor, bg *bgSupervisor) *swarmSupervisor {
@@ -74,6 +77,7 @@ func newSwarmSupervisor(dataDir string, cfg *configCell, sessions *sessionSuperv
 		bg:            bg,
 		inbox:         make(chan Envelope, inboxCap),
 		control:       make(chan any, controlCap),
+		stopping:      make(chan struct{}),
 		done:          make(chan struct{}),
 		bootDone:      make(chan struct{}),
 		actors:        map[string]*swarmActor{},
@@ -163,7 +167,36 @@ func (s *swarmSupervisor) handleControl(msg any) bool {
 	return false
 }
 
+func (s *swarmSupervisor) startBG(fn func()) bool {
+	if s == nil {
+		return false
+	}
+	s.bgMu.Lock()
+	if s.bgStopped {
+		s.bgMu.Unlock()
+		return false
+	}
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
+	go func() {
+		defer s.bgWG.Done()
+		fn()
+	}()
+	return true
+}
+
 func (s *swarmSupervisor) shutdownActors() {
+	s.bgMu.Lock()
+	s.bgStopped = true
+	if s.stopping != nil {
+		select {
+		case <-s.stopping:
+		default:
+			close(s.stopping)
+		}
+	}
+	s.bgMu.Unlock()
+
 	s.actorsMu.Lock()
 	actors := make([]*swarmActor, 0, len(s.actors))
 	for _, a := range s.actors {
@@ -1240,17 +1273,48 @@ func (s *swarmSupervisor) handleAddAction(ctx context.Context, callerSessionID s
 		return tools.SwarmToolOutput{}, fmt.Errorf("%s", commitRes.Err)
 	}
 
-	// 4. Start each worker's initial turn with its brief (+ fork disambiguation if forked + low quota warning).
+	// 4. Re-check coordinator's live access after commit so a mode switch while
+	// provisioning workspaces is propagated immediately to the newly spawned workers.
+	// Allocate Seq STRICTLY BEFORE reading coordinator so any concurrent live
+	// transition after our read gets a strictly higher Seq and always wins.
+	spawnSyncSeq := nextParentAccessSeq()
+	latestAccess, latestJailed, needAccessSync := callerAccess, callerJailed, false
+	if latestCoord, lerr := s.loadSessionRecord(res.CoordinatorID); lerr == nil && latestCoord != nil {
+		latestAccess = effectiveSessionAccess(latestCoord.Options.Access, latestCoord.Jailed)
+		latestJailed = latestAccess != "full"
+		needAccessSync = latestAccess != callerAccess || latestJailed != callerJailed
+	}
+
+	// 5. Start each worker's initial turn with its brief (+ fork disambiguation if forked + low quota warning).
 	qWarn := s.models.lowQuotaWarning(ctx, s.cfg.load(), targetModel)
 	for _, cw := range created {
 		bSeq := commitRes.BriefSeqs[cw.entry.Name]
 		lease := commitRes.LeaseByMem[cw.entry.Name]
 		startupText := formatSwarmStartupPrompt(cw.entry.Name, bSeq, cw.entry.Brief, cw.forkSource, qWarn)
-		s.bgWG.Add(1)
-		go func(swarmID, convID, name string, lease int64, model, text, wakeID string) {
-			defer s.bgWG.Done()
+		swarmID, convID, name, model, text, wakeID := act.swarmID, cw.entry.ConversationID, cw.entry.Name, targetModel, startupText, fmt.Sprintf("init_%s_%d", cw.entry.Name, bSeq)
+		s.startBG(func() {
+			if needAccessSync && s.sessions != nil {
+				if r := s.sessions.route(convID, false); r.Error == "" {
+					select {
+					case r.Inbox <- Envelope{
+						SessionID: convID,
+						Payload: parentAccessSyncMsg{
+							Access:   latestAccess,
+							Jailed:   latestJailed,
+							SourceID: res.CoordinatorID,
+							Seq:      spawnSyncSeq,
+						},
+					}:
+					case <-s.stopping:
+						return
+					case <-s.done:
+						return
+					case <-time.After(replyTimeout):
+					}
+				}
+			}
 			s.startWorkerTurn(swarmID, convID, name, lease, model, text, wakeID)
-		}(act.swarmID, cw.entry.ConversationID, cw.entry.Name, lease, targetModel, startupText, fmt.Sprintf("init_%s_%d", cw.entry.Name, bSeq))
+		})
 	}
 
 	// Build response matching Antigravity's contract.
@@ -2101,21 +2165,83 @@ func (s *swarmSupervisor) OnWorkerSessionGrant(swarmID, sourceConvID string, rul
 	if len(targets) == 0 {
 		return
 	}
-	s.bgWG.Add(1)
-	go func() {
-		defer s.bgWG.Done()
+	s.startBG(func() {
 		for _, convID := range targets {
+			select {
+			case <-s.stopping:
+				return
+			case <-s.done:
+				return
+			default:
+			}
 			if res := s.sessions.route(convID, false); res.Error == "" {
 				select {
 				case res.Inbox <- Envelope{
 					SessionID: convID,
 					Payload:   sessionGrantAddMsg{Rule: normRule, SourceChildID: sourceConvID},
 				}:
+				case <-s.stopping:
+					return
+				case <-s.done:
+					return
 				case <-time.After(replyTimeout):
 				}
 			}
 		}
-	}()
+	})
+}
+
+// PropagateCoordinatorAccess fans the coordinator's live Access mode and Jailed
+// state down to every non-killed member of swarmID so swarm workers (and any
+// subagents they spawned) immediately follow parent access changes and
+// re-evaluate paused approvals.
+func (s *swarmSupervisor) PropagateCoordinatorAccess(swarmID, sourceConvID, access string, jailed bool, seq uint64) {
+	if s == nil || s.sessions == nil || swarmID == "" {
+		return
+	}
+	idx := s.snap.Load()
+	if idx == nil {
+		return
+	}
+	var targets []string
+	for convID, ref := range idx.byMemberConv {
+		if ref.SwarmID != swarmID || ref.Killed || convID == "" || convID == sourceConvID {
+			continue
+		}
+		targets = append(targets, convID)
+	}
+	if len(targets) == 0 {
+		return
+	}
+	s.startBG(func() {
+		for _, convID := range targets {
+			select {
+			case <-s.stopping:
+				return
+			case <-s.done:
+				return
+			default:
+			}
+			if res := s.sessions.route(convID, false); res.Error == "" {
+				select {
+				case res.Inbox <- Envelope{
+					SessionID: convID,
+					Payload: parentAccessSyncMsg{
+						Access:   access,
+						Jailed:   jailed,
+						SourceID: sourceConvID,
+						Seq:      seq,
+					},
+				}:
+				case <-s.stopping:
+					return
+				case <-s.done:
+					return
+				case <-time.After(replyTimeout):
+				}
+			}
+		}
+	})
 }
 
 // ConsumeRestartNotice returns and clears the one-shot restart notice for a
@@ -2192,6 +2318,10 @@ func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, le
 			Ack:        ack,
 		},
 	}:
+	case <-s.stopping:
+		return
+	case <-s.done:
+		return
 	case <-time.After(replyTimeout):
 		s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", "worker session inbox busy", "error", "")
 		return
@@ -2210,6 +2340,10 @@ func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, le
 				}, 5*time.Second)
 			}
 		}
+	case <-s.stopping:
+		return
+	case <-s.done:
+		return
 	case <-time.After(replyTimeout):
 		s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", "timed out starting worker turn", "error", "")
 	}

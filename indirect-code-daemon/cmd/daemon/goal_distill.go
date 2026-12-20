@@ -32,19 +32,19 @@ const (
 
 var setGoalDefinitionTool = provider.Tool{
 	Name:        setGoalDefinitionToolName,
-	Description: "Record the distilled concise goal objective and verifiable completion criteria.",
+	Description: "Record the distilled concise goal objective and verifiable completion criteria in the exact same language the user wrote (never translate into English or another language).",
 	Schema: json.RawMessage(`{
 		"type":"object",
 		"properties":{
-			"objective":{"type":"string","description":"Concise 1-2 sentence distilled objective (never copy long raw prompts verbatim)."},
+			"objective":{"type":"string","description":"Concise 1-2 sentence distilled objective written in the user's original language (never copy long raw prompts verbatim)."},
 			"completion_criteria":{
 				"type":"array",
 				"minItems":1,
 				"maxItems":12,
 				"items":{"type":"string"},
-				"description":"Concrete, verifiable acceptance criteria proving the goal is 100% done."
+				"description":"Concrete, verifiable acceptance criteria proving the goal is 100% done, written in the user's original language."
 			},
-			"notes":{"type":"string","description":"Optional brief constraints, scope boundaries, or user preferences."}
+			"notes":{"type":"string","description":"Optional brief constraints, scope boundaries, or user preferences, written in the user's original language."}
 		},
 		"required":["objective","completion_criteria"],
 		"additionalProperties":false
@@ -53,7 +53,7 @@ var setGoalDefinitionTool = provider.Tool{
 
 var askGoalClarificationTool = provider.Tool{
 	Name:        askGoalClarificationToolName,
-	Description: "Ask 1-4 brief clarifying questions ONLY when the user's goal or success criteria are genuinely ambiguous or underspecified.",
+	Description: "Ask 1-4 brief clarifying questions in the user's original language (never translate into English or another language) ONLY when the user's goal or success criteria are genuinely ambiguous or underspecified.",
 	Schema: json.RawMessage(`{
 		"type":"object",
 		"properties":{
@@ -64,14 +64,14 @@ var askGoalClarificationTool = provider.Tool{
 				"items":{
 					"type":"object",
 					"properties":{
-						"header":{"type":"string","description":"Short 1-3 word header label."},
-						"question":{"type":"string","description":"Focused clarifying question."},
+						"header":{"type":"string","description":"Short 1-3 word header label in the user's original language."},
+						"question":{"type":"string","description":"Focused clarifying question in the user's original language."},
 						"options":{
 							"type":"array",
 							"minItems":2,
 							"maxItems":6,
 							"items":{"type":"string"},
-							"description":"Concrete selectable options."
+							"description":"Concrete selectable options in the user's original language."
 						},
 						"multi_select":{"type":"boolean","description":"Allow selecting multiple options."}
 					},
@@ -96,7 +96,8 @@ Read the user's goal prompt (and any prior goal when updating) and choose ONE st
 Rules:
 - ALWAYS respond via a tool call (set_goal_definition or ask_goal_clarification).
 - Do NOT execute, implement, or answer the user's task yourself.
-- Keep objective concise and match the user's language.`
+- Language (STRICT): Detect the language the user wrote in <user_goal_prompt> and write EVERY field strictly in that exact same language — including objective, completion_criteria, notes, and (when clarifying) every header, question, and selectable option. NEVER translate the goal or questions into English or another language.
+- Keep objective concise.`
 
 const goalDistillSystemPromptMustDefine = `You are a fast Goal Mode distiller.
 Read the user's goal prompt, any prior goal, and any clarification answers, and call set_goal_definition.
@@ -106,7 +107,8 @@ Read the user's goal prompt, any prior goal, and any clarification answers, and 
 
 Rules:
 - ALWAYS call set_goal_definition. Do NOT ask further questions and do NOT answer or execute the task yourself.
-- Keep objective concise and match the user's language.`
+- Language (STRICT): Detect the language the user wrote in <user_goal_prompt> and write EVERY field (objective, completion_criteria, notes) strictly in that exact same language. NEVER translate the goal into English or another language.
+- Keep objective concise.`
 
 // goalDistillQA pairs one clarification question with the user's selected answer(s).
 type goalDistillQA struct {

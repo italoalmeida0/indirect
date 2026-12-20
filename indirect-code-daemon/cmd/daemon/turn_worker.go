@@ -1445,12 +1445,52 @@ func (w *turnBridge) newNestedAgentsTracker() *tools.NestedAgentsTracker {
 	return nestedAgents
 }
 
+func (w *turnBridge) liveGuardPolicies() (string, string) {
+	if w != nil && w.env.cfg != nil {
+		if cfg := w.env.cfg.load(); cfg != nil {
+			return tools.NormalizeGuardPolicy(cfg.Settings.SensitiveDaemonReadPolicy),
+				tools.NormalizeGuardPolicy(cfg.Settings.ShellPipeToInterpreterPolicy)
+		}
+	}
+	if w != nil {
+		return tools.NormalizeGuardPolicy(w.cfg.Settings.SensitiveDaemonReadPolicy),
+			tools.NormalizeGuardPolicy(w.cfg.Settings.ShellPipeToInterpreterPolicy)
+	}
+	return "ask", "ask"
+}
+
+func (w *turnBridge) liveAccessMode() string {
+	if w != nil && w.sandbox != nil {
+		if mode, ok := w.sandbox.InteractiveAccessMode(); ok && mode != "" {
+			return mode
+		}
+	}
+	return effectiveSessionAccess(w.snap.options.Access, w.snap.jailed)
+}
+
+func (w *turnBridge) syncLiveAccessFromOutcome(out approvalOutcome) {
+	if w == nil || w.sandbox == nil || !out.hasPolicySync {
+		return
+	}
+	if out.accessMode != "" {
+		w.sandbox.SetInteractivePolicy(out.accessMode, out.effectiveRules)
+		if w.sandbox.ProjectReadOnly() {
+			w.sandbox.Lock()
+		}
+	} else {
+		w.sandbox.UpdateRules(out.effectiveRules)
+	}
+	w.sandbox.SetGuardPolicies(out.sensitiveDaemonReadPolicy, out.shellPipeToInterpreterPolicy)
+}
+
 func (w *turnBridge) syncSandboxInteractivePolicy() {
 	if w.sandbox == nil {
 		return
 	}
 	effAccess := effectiveSessionAccess(w.snap.options.Access, w.snap.jailed)
 	w.sandbox.SetInteractivePolicy(effAccess, w.effectivePermissionRules())
+	sensitiveReadPol, shellPipePol := w.liveGuardPolicies()
+	w.sandbox.SetGuardPolicies(sensitiveReadPol, shellPipePol)
 }
 
 func (w *turnBridge) applySandboxSkillPolicy() {
@@ -1722,14 +1762,17 @@ func (w *turnBridge) midExecApprove(ctx context.Context, req tools.MidExecApprov
 		}
 	}
 	meta := &tools.ToolApprovalMeta{
-		Capability:      req.Capability,
-		Target:          redactedTarget,
-		Reason:          redactedReason,
-		Risk:            req.Risk,
-		AccessMode:      req.AccessMode,
-		ProposedRule:    propCopy,
-		CanAllowSession: canAllowSession,
-		CanAllowAlways:  canAllowAlways,
+		Capability:           req.Capability,
+		Target:               redactedTarget,
+		Reason:               redactedReason,
+		Risk:                 req.Risk,
+		AccessMode:           req.AccessMode,
+		GuardKind:            req.GuardKind,
+		SensitiveDaemonGuard: req.SensitiveDaemonGuard,
+		ShellPipeGuard:       req.ShellPipeGuard,
+		ProposedRule:         propCopy,
+		CanAllowSession:      canAllowSession,
+		CanAllowAlways:       canAllowAlways,
 	}
 
 	ch := make(chan approvalOutcome, 1)
@@ -1755,7 +1798,9 @@ func (w *turnBridge) midExecApprove(ctx context.Context, req tools.MidExecApprov
 		if out.stale || ctx.Err() != nil || w.ctx.Err() != nil {
 			return tools.MidExecApprovalResp{Decision: "deny"}, context.Canceled
 		}
-		if len(out.effectiveRules) > 0 && w.sandbox != nil {
+		if out.hasPolicySync {
+			w.syncLiveAccessFromOutcome(out)
+		} else if len(out.effectiveRules) > 0 && w.sandbox != nil {
 			w.sandbox.UpdateRules(out.effectiveRules)
 		}
 		if !out.approved {
@@ -1820,6 +1865,11 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 		if out.stale || w.ctx.Err() != nil {
 			return false, "Turn cancelled", nil
 		}
+		if out.hasPolicySync {
+			w.syncLiveAccessFromOutcome(out)
+		} else if w.sandbox != nil && len(out.effectiveRules) > 0 {
+			w.sandbox.UpdateRules(out.effectiveRules)
+		}
 		if !out.approved {
 			if out.reason != "" {
 				return false, out.reason, nil
@@ -1875,9 +1925,6 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 			}
 		} else {
 			w.syncSecretRedactors()
-		}
-		if w.sandbox != nil {
-			w.sandbox.UpdateRules(out.effectiveRules)
 		}
 		w.setActiveApprovalTool(id, call.Name, canonArgs, out.callGrants)
 		return true, "", execArgs
@@ -2048,7 +2095,7 @@ func (w *turnBridge) askSecretApproval(baseCallID, toolName string, origArgs jso
 		Target:          target,
 		Reason:          reason,
 		Risk:            "high",
-		AccessMode:      effectiveSessionAccess(w.snap.options.Access, w.snap.jailed),
+		AccessMode:      w.liveAccessMode(),
 		CanAllowSession: false,
 		CanAllowAlways:  false,
 	}
@@ -2073,7 +2120,15 @@ func (w *turnBridge) askSecretApproval(baseCallID, toolName string, origArgs jso
 		if out.stale || w.ctx.Err() != nil {
 			return false, "Turn cancelled"
 		}
+		if out.hasPolicySync {
+			w.syncLiveAccessFromOutcome(out)
+		} else if w.sandbox != nil && len(out.effectiveRules) > 0 {
+			w.sandbox.UpdateRules(out.effectiveRules)
+		}
 		if !out.approved {
+			if out.reason != "" {
+				return false, out.reason
+			}
 			return false, "Secret usage denied by user"
 		}
 		return true, ""
@@ -2272,8 +2327,10 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 
 	rules := w.effectivePermissionRules()
 	if w.sandbox != nil {
-		if liveRules := w.sandbox.EffectiveRules(); len(liveRules) > 0 {
+		if liveRules, ok := w.sandbox.LiveRules(); ok {
 			rules = liveRules
+		} else if effRules := w.sandbox.EffectiveRules(); len(effRules) > 0 {
+			rules = effRules
 		}
 	}
 	if tool == "session_history" {
@@ -2283,13 +2340,22 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 		return true, ""
 	}
 
-	effAccess := effectiveSessionAccess(w.snap.options.Access, w.snap.jailed)
+	effAccess := w.liveAccessMode()
 	evalAccess := effAccess
 	if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
 		evalAccess = "auto"
 	}
-	policyOpts := tools.ToolPolicyOptions{}
+	sensitiveReadPol, shellPipePol := w.liveGuardPolicies()
+	policyOpts := tools.ToolPolicyOptions{
+		SensitiveDaemonReadPolicy:    sensitiveReadPol,
+		ShellPipeToInterpreterPolicy: shellPipePol,
+	}
 	if w.sandbox != nil {
+		if w.sandbox.IsHarnessAssistant() {
+			if blocked := harnessHardBlockedToolPath(tool, canonArgs, w.sessionCWD); blocked != "" {
+				return false, fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", blocked)
+			}
+		}
 		policyOpts.ExtraReadOnlyRoots = w.sandbox.ReadOnlyExtraRoots()
 		policyOpts.ExtraScratchRoots = w.sandbox.ScratchRoots()
 		policyOpts.BlockedLoopbackPorts = w.sandbox.BlockedLoopbackPortsCopy()
@@ -2316,14 +2382,18 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 }
 
 type approvalOutcome struct {
-	reason         string
-	approved       bool
-	stale          bool
-	decision       string
-	meta           *tools.ToolApprovalMeta
-	grantedRule    *tools.PermissionRule
-	callGrants     []tools.PermissionRule
-	effectiveRules []tools.PermissionRule
+	reason                       string
+	approved                     bool
+	stale                        bool
+	decision                     string
+	meta                         *tools.ToolApprovalMeta
+	grantedRule                  *tools.PermissionRule
+	callGrants                   []tools.PermissionRule
+	effectiveRules               []tools.PermissionRule
+	hasPolicySync                bool
+	accessMode                   string
+	sensitiveDaemonReadPolicy    string
+	shellPipeToInterpreterPolicy string
 }
 
 func (w *turnBridge) askQuestions(ctx context.Context, req tools.QuestionRequest) ([][]string, error) {

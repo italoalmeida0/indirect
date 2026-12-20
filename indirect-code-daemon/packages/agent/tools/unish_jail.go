@@ -96,23 +96,33 @@ type RuntimeJailSpec struct {
 	Rules                []PermissionRule `json:"rules,omitempty"`
 	CallGrants           []PermissionRule `json:"callGrants,omitempty"`
 	ControlPort          int              `json:"controlPort,omitempty"`
-	HarnessAssistant     bool             `json:"harnessAssistant,omitempty"`
-	AllowedCLIExe        string           `json:"allowedCliExe,omitempty"`
-	AllowedLoopbackPorts []int            `json:"allowedLoopbackPorts,omitempty"`
-	BlockedLoopbackPorts []int            `json:"blockedLoopbackPorts,omitempty"`
+	HarnessAssistant             bool             `json:"harnessAssistant,omitempty"`
+	AllowedCLIExe                string           `json:"allowedCliExe,omitempty"`
+	AllowedLoopbackPorts         []int            `json:"allowedLoopbackPorts,omitempty"`
+	BlockedLoopbackPorts         []int            `json:"blockedLoopbackPorts,omitempty"`
+	SensitiveDaemonReadPolicy    string           `json:"sensitiveDaemonReadPolicy,omitempty"`
+	ShellPipeToInterpreterPolicy string           `json:"shellPipeToInterpreterPolicy,omitempty"`
+	// PreApprovedScript is set ONLY for the exact top-level bash script already
+	// approved pre-tool by sessionActor so ExecShell does not double-prompt on
+	// VerdictAsk (VerdictDeny and all runtime hooks still apply). Stripped in
+	// SnapshotSpec() so child run_code / sub-shells never inherit it.
+	PreApprovedScript string `json:"preApprovedScript,omitempty"`
 }
 
 // MidExecApprovalReq carries a mid-execution capability prompt from a running
 // unish or run_code invocation up to the daemon session actor.
 type MidExecApprovalReq struct {
-	Capability      string          `json:"capability"` // "exec" | "fs_read" | "fs_write" | "net"
-	Target          string          `json:"target"`
-	Reason          string          `json:"reason,omitempty"`
-	Risk            string          `json:"risk,omitempty"`       // "low" | "medium" | "high"
-	AccessMode      string          `json:"accessMode,omitempty"` // "ask" | "auto"
-	ProposedRule    *PermissionRule `json:"proposedRule,omitempty"`
-	CanAllowSession bool            `json:"canAllowSession"`
-	CanAllowAlways  bool            `json:"canAllowAlways"`
+	Capability           string          `json:"capability"` // "exec" | "fs_read" | "fs_write" | "net"
+	Target               string          `json:"target"`
+	Reason               string          `json:"reason,omitempty"`
+	Risk                 string          `json:"risk,omitempty"`       // "low" | "medium" | "high"
+	AccessMode           string          `json:"accessMode,omitempty"` // "ask" | "auto" | "full"
+	GuardKind            string          `json:"guardKind,omitempty"`  // "" | "sensitive_daemon_read" | "shell_pipe_to_interpreter"
+	SensitiveDaemonGuard bool            `json:"sensitiveDaemonGuard,omitempty"`
+	ShellPipeGuard       bool            `json:"shellPipeGuard,omitempty"`
+	ProposedRule         *PermissionRule `json:"proposedRule,omitempty"`
+	CanAllowSession      bool            `json:"canAllowSession"`
+	CanAllowAlways       bool            `json:"canAllowAlways"`
 }
 
 // MidExecApprovalResp returns the user's approval decision back to the blocked
@@ -130,6 +140,7 @@ type MidExecApprover func(ctx context.Context, req MidExecApprovalReq) (MidExecA
 type PolicyRuntime struct {
 	spec                 RuntimeJailSpec
 	jail                 *unish.Jail
+	preApprovedConsumed  bool
 	hook                 *PolicyCapabilityHook
 	approver             MidExecApprover
 	apprMu               sync.Mutex
@@ -1001,7 +1012,14 @@ func (rt *PolicyRuntime) hasSensitiveReadCallGrant(lexAbs, tCanon string) bool {
 }
 
 func (rt *PolicyRuntime) promptUser(ctx context.Context, req MidExecApprovalReq) (bool, error) {
-	sensitiveRead := req.Capability == "fs_read" && rt.isSensitiveDaemonTarget(req.Target, req.Target)
+	resolvedLex, resolvedCanon, _ := rt.resolveTargetPaths(req.Target, rt.spec.Workspace)
+	sensitiveRead := NormalizeGuardPolicy(rt.spec.SensitiveDaemonReadPolicy) != "allow" &&
+		(req.GuardKind == GuardKindSensitiveDaemonRead ||
+			req.SensitiveDaemonGuard ||
+			(req.Capability == "fs_read" && (rt.isSensitiveDaemonTarget(req.Target, req.Target) || rt.isSensitiveDaemonTarget(resolvedLex, resolvedCanon))))
+	pipeGuard := NormalizeGuardPolicy(rt.spec.ShellPipeToInterpreterPolicy) != "allow" &&
+		(req.GuardKind == GuardKindShellPipeToInterpreter || req.ShellPipeGuard)
+	noRuleBypass := sensitiveRead || pipeGuard
 	if rt.hasOnceGrant(req.Capability, req.Target) {
 		return true, nil
 	}
@@ -1013,10 +1031,18 @@ func (rt *PolicyRuntime) promptUser(ctx context.Context, req MidExecApprovalReq)
 	if rt.hasOnceGrant(req.Capability, req.Target) {
 		return true, nil
 	}
-	if eff, _ := MatchRules(rt.effectiveRules(), req.Capability, req.Target, rt.spec.Workspace); eff == "deny" {
+	liveRules := rt.effectiveRules()
+	if eff, _ := MatchRules(liveRules, req.Capability, req.Target, rt.spec.Workspace); eff == "deny" {
 		return false, nil
-	} else if eff == "allow" && !sensitiveRead {
-		return true, nil
+	} else if eff == "allow" && !noRuleBypass {
+		if req.Capability == "fs_read" || req.Capability == "fs_write" {
+			prot, _ := rt.checkProtectedWorkspaceTarget(resolvedLex, resolvedCanon, req.Capability == "fs_write")
+			if allowsPathByRule(liveRules, req.Capability, req.Target, rt.spec.Workspace, prot) {
+				return true, nil
+			}
+		} else {
+			return true, nil
+		}
 	}
 
 	if rt.approver == nil {
@@ -1031,7 +1057,7 @@ func (rt *PolicyRuntime) promptUser(ctx context.Context, req MidExecApprovalReq)
 		rt.recordOnceGrant(req.Capability, req.Target)
 		return true, nil
 	case "session", "always":
-		if !sensitiveRead && (req.CanAllowSession || req.CanAllowAlways) {
+		if !noRuleBypass && (req.CanAllowSession || req.CanAllowAlways) {
 			if resp.GrantedRule != nil {
 				rt.recordPersistentGrant(resp.GrantedRule)
 			} else if req.ProposedRule != nil {
@@ -1136,12 +1162,12 @@ func (rt *PolicyRuntime) checkHardBlockedNet(host string, port int, resolvedIP s
 		return "cloud metadata endpoint is blocked"
 	}
 	if rt.spec.ControlPort > 0 && port == rt.spec.ControlPort {
-		if isLoopbackOrUnspecifiedHost(host) || (resolvedIP != "" && isLoopbackOrUnspecifiedHost(resolvedIP)) {
+		if isLoopbackOrUnspecifiedHostForPortBlock(host) || (resolvedIP != "" && isLoopbackOrUnspecifiedHostForPortBlock(resolvedIP)) {
 			return "runner control port is restricted"
 		}
 	}
 	if port > 0 && rt.blockedLoopbackPorts[port] {
-		if isLoopbackOrUnspecifiedHost(host) || (resolvedIP != "" && isLoopbackOrUnspecifiedHost(resolvedIP)) {
+		if isLoopbackOrUnspecifiedHostForPortBlock(host) || (resolvedIP != "" && isLoopbackOrUnspecifiedHostForPortBlock(resolvedIP)) {
 			return "daemon admin IPC port is restricted"
 		}
 	}
@@ -1203,23 +1229,32 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 			}
 		}
 		if req.Op != unish.OpStat && rt.isSensitiveDaemonTarget(lexAbs, tCanon) {
-			if rt.hasSensitiveReadCallGrant(lexAbs, tCanon) {
+			switch NormalizeGuardPolicy(rt.spec.SensitiveDaemonReadPolicy) {
+			case "deny":
+				return unish.DecisionDeny, nil
+			case "allow":
+				// Extra sensitive-daemon read guard disabled by host setting;
+				// fall through to normal rules and workspace sandbox checks.
+			default:
+				if rt.hasSensitiveReadCallGrant(lexAbs, tCanon) {
+					return unish.DecisionAllow, nil
+				}
+				allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
+					Capability:      "fs_read",
+					Target:          target,
+					Reason:          fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", target),
+					Risk:            "high",
+					AccessMode:      rt.promptAccessMode(),
+					GuardKind:       GuardKindSensitiveDaemonRead,
+					ProposedRule:    nil,
+					CanAllowSession: false,
+					CanAllowAlways:  false,
+				})
+				if err != nil || !allowed {
+					return unish.DecisionDeny, err
+				}
 				return unish.DecisionAllow, nil
 			}
-			allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
-				Capability:      "fs_read",
-				Target:          target,
-				Reason:          fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", target),
-				Risk:            "high",
-				AccessMode:      rt.promptAccessMode(),
-				ProposedRule:    nil,
-				CanAllowSession: false,
-				CanAllowAlways:  false,
-			})
-			if err != nil || !allowed {
-				return unish.DecisionDeny, err
-			}
-			return unish.DecisionAllow, nil
 		}
 		prot, protReason := rt.checkProtectedWorkspaceTarget(lexAbs, tCanon, false)
 		if !readAsk && (allowsPathByRule(rules, "fs_read", target, rt.spec.Workspace, prot) || allowsPathByRule(rules, "fs_write", target, rt.spec.Workspace, prot)) {
@@ -1345,10 +1380,12 @@ func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessReque
 }
 
 func (rt *PolicyRuntime) promptAccessMode() string {
-	if rt.spec.AccessMode == "ask" {
-		return "ask"
+	switch rt.spec.AccessMode {
+	case "ask", "full":
+		return rt.spec.AccessMode
+	default:
+		return "auto"
 	}
-	return "auto"
 }
 
 // CheckAccess implements unish.CapabilityHook.
@@ -1417,38 +1454,51 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 			}
 		}
 		if req.Op != unish.OpStat && rt.isSensitiveDaemonTarget(lexAbs, tCanon) {
-			if rt.hasSensitiveReadCallGrant(lexAbs, tCanon) {
+			switch NormalizeGuardPolicy(rt.spec.SensitiveDaemonReadPolicy) {
+			case "deny":
+				return &unish.AccessDenialError{
+					Op:     req.Op,
+					Target: rawTarget,
+					Reason: "reading protected daemon path is denied by host security settings",
+				}
+			case "allow":
+				// Extra sensitive-daemon read guard disabled by host setting;
+				// fall through to normal rules and workspace sandbox checks.
+			default:
+				if rt.hasSensitiveReadCallGrant(lexAbs, tCanon) {
+					return nil
+				}
+				if req.Speculative {
+					return &unish.AccessDenialError{
+						Op:     req.Op,
+						Target: rawTarget,
+						Reason: "speculative access to protected daemon path denied",
+					}
+				}
+				target := nonEmptyStr(tCanon, lexAbs)
+				allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
+					Capability:      "fs_read",
+					Target:          target,
+					Reason:          fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", target),
+					Risk:            "high",
+					AccessMode:      rt.promptAccessMode(),
+					GuardKind:       GuardKindSensitiveDaemonRead,
+					ProposedRule:    nil,
+					CanAllowSession: false,
+					CanAllowAlways:  false,
+				})
+				if err != nil {
+					return err
+				}
+				if !allowed {
+					return &unish.AccessDenialError{
+						Op:     req.Op,
+						Target: rawTarget,
+						Reason: "reading protected daemon path denied",
+					}
+				}
 				return nil
 			}
-			if req.Speculative {
-				return &unish.AccessDenialError{
-					Op:     req.Op,
-					Target: rawTarget,
-					Reason: "speculative access to protected daemon path denied",
-				}
-			}
-			target := nonEmptyStr(tCanon, lexAbs)
-			allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
-				Capability:      "fs_read",
-				Target:          target,
-				Reason:          fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", target),
-				Risk:            "high",
-				AccessMode:      rt.promptAccessMode(),
-				ProposedRule:    nil,
-				CanAllowSession: false,
-				CanAllowAlways:  false,
-			})
-			if err != nil {
-				return err
-			}
-			if !allowed {
-				return &unish.AccessDenialError{
-					Op:     req.Op,
-					Target: rawTarget,
-					Reason: "reading protected daemon path denied",
-				}
-			}
-			return nil
 		}
 		if readAsk && req.Op != unish.OpStat {
 			dec, err := rt.jailApprover(ctx, req)
@@ -1678,12 +1728,19 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 				Reason: blockReason,
 			}
 		}
+		netAsk := false
+		netAskPat := ""
+		netAskTarget := nonEmptyStr(hostTarget, req.ResolvedIP)
 		if eff, r := MatchRules(rules, "net", hostTarget, rt.spec.Workspace); eff == "deny" {
 			return &unish.AccessDenialError{
 				Op:     req.Op,
 				Target: hostTarget,
 				Reason: fmt.Sprintf("network host blocked by permission rule %q", r.Pattern),
 			}
+		} else if eff == "ask" {
+			netAsk = true
+			netAskPat = r.Pattern
+			netAskTarget = hostTarget
 		}
 		if req.ResolvedIP != "" {
 			resolvedTarget := formatNetTarget(req.ResolvedIP, req.Port)
@@ -1693,7 +1750,33 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 					Target: resolvedTarget,
 					Reason: fmt.Sprintf("network address blocked by permission rule %q", r.Pattern),
 				}
+			} else if eff == "ask" && !netAsk {
+				netAsk = true
+				netAskPat = r.Pattern
+				netAskTarget = resolvedTarget
 			}
+		}
+		if netAsk {
+			allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
+				Capability:      "net",
+				Target:          netAskTarget,
+				Reason:          fmt.Sprintf("Network access to %q requires approval by rule %q", netAskTarget, netAskPat),
+				Risk:            "medium",
+				AccessMode:      rt.promptAccessMode(),
+				CanAllowSession: false,
+				CanAllowAlways:  false,
+			})
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return &unish.AccessDenialError{
+					Op:     req.Op,
+					Target: netAskTarget,
+					Reason: "permission denied by user",
+				}
+			}
+			return nil
 		}
 		if req.Op == unish.OpNetConnect && rt.isAllowedLoopbackPort(req.Host, req.Port, req.ResolvedIP) {
 			return nil
@@ -2022,14 +2105,22 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 			if cand == "" {
 				continue
 			}
-			if eq := strings.IndexByte(cand, '='); eq > 0 && strings.HasPrefix(cand, "-") {
-				cand = strings.TrimSpace(cand[eq+1:])
+			if eq := strings.IndexByte(cand, '='); eq > 0 {
+				prefix := strings.ToLower(cand[:eq])
+				if strings.HasPrefix(cand, "-") || prefix == "if" || prefix == "of" {
+					cand = strings.TrimSpace(cand[eq+1:])
+				}
+			}
+			cand = strings.TrimLeft(cand, "@<")
+			cand = strings.TrimSpace(cand)
+			if cand == "" {
+				continue
 			}
 			lowerCand := strings.ToLower(cand)
 			if strings.Contains(lowerCand, "://") {
-				if strings.HasPrefix(lowerCand, "file://") {
-					if u, uerr := url.Parse(cand); uerr == nil && u.Path != "" {
-						cand = u.Path
+				if localPath, _, isFileURL := parseFileURLArg(cand); isFileURL {
+					if localPath != "" {
+						cand = localPath
 					}
 				} else {
 					continue
@@ -2246,7 +2337,15 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 		evalScratchRoots = append(evalScratchRoots, rt.spec.ExtraScratchRoots...)
 		evalScratchRoots = append(evalScratchRoots, rt.spec.ExtraRoots...)
 	}
-	ev, explicitAllow := EvaluateExecArgvWithRoots(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots, evalScratchRoots)
+	ev, explicitAllow := EvaluateExecArgvWithOptions(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, ToolPolicyOptions{
+		ExtraReadOnlyRoots:           rt.spec.ExtraReadOnlyRoots,
+		ExtraScratchRoots:            evalScratchRoots,
+		BlockedLoopbackPorts:         rt.spec.BlockedLoopbackPorts,
+		HarnessAssistant:             rt.spec.HarnessAssistant,
+		AllowedCLIExe:                rt.spec.AllowedCLIExe,
+		SensitiveDaemonReadPolicy:    rt.spec.SensitiveDaemonReadPolicy,
+		ShellPipeToInterpreterPolicy: rt.spec.ShellPipeToInterpreterPolicy,
+	})
 	if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
 		toolAllowed := false
 		if req.Command != "run_code" {
@@ -2284,14 +2383,17 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 		}
 	default:
 		allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
-			Capability:      nonEmptyStr(ev.Meta.Capability, "exec"),
-			Target:          nonEmptyStr(ev.Meta.Target, strings.Join(argv, " ")),
-			Reason:          nonEmptyStr(ev.Meta.Reason, "Executing external command requires approval"),
-			Risk:            nonEmptyStr(ev.Meta.Risk, "medium"),
-			AccessMode:      rt.promptAccessMode(),
-			ProposedRule:    ev.Meta.ProposedRule,
-			CanAllowSession: ev.Meta.CanAllowSession,
-			CanAllowAlways:  ev.Meta.CanAllowAlways,
+			Capability:           nonEmptyStr(ev.Meta.Capability, "exec"),
+			Target:               nonEmptyStr(ev.Meta.Target, strings.Join(argv, " ")),
+			Reason:               nonEmptyStr(ev.Meta.Reason, "Executing external command requires approval"),
+			Risk:                 nonEmptyStr(ev.Meta.Risk, "medium"),
+			AccessMode:           rt.promptAccessMode(),
+			GuardKind:            ev.Meta.GuardKind,
+			SensitiveDaemonGuard: ev.sensitiveDaemon || ev.Meta.SensitiveDaemonGuard,
+			ShellPipeGuard:       ev.pipeCodeSink || ev.Meta.ShellPipeGuard,
+			ProposedRule:         ev.Meta.ProposedRule,
+			CanAllowSession:      ev.Meta.CanAllowSession,
+			CanAllowAlways:       ev.Meta.CanAllowAlways,
 		})
 		if err != nil {
 			return err
@@ -2377,6 +2479,94 @@ func (rt *PolicyRuntime) ExecShell(
 	if workDir == "" {
 		workDir, _ = os.Getwd()
 	}
+
+	// Enforce pipeline-level AST security guards (pipe-to-interpreter, sensitive
+	// daemon path reads/writes, explicit deny/ask rules) before executing shell
+	// scripts invoked via run_code ($ / child_process.exec) or direct ExecShell.
+	if trimmedScript := strings.TrimSpace(script); trimmedScript != "" {
+		evalScratchRoots := rt.spec.ExtraScratchRoots
+		if rt.spec.HarnessAssistant && len(rt.spec.ExtraRoots) > 0 {
+			evalScratchRoots = make([]string, 0, len(rt.spec.ExtraScratchRoots)+len(rt.spec.ExtraRoots))
+			evalScratchRoots = append(evalScratchRoots, rt.spec.ExtraScratchRoots...)
+			evalScratchRoots = append(evalScratchRoots, rt.spec.ExtraRoots...)
+		}
+		evalMode := rt.spec.AccessMode
+		if evalMode == "" {
+			evalMode = "auto"
+		}
+		ev := EvaluateShellCommandWithOptions(
+			trimmedScript, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode,
+			rt.spec.ProjectReadOnly, rt.effectiveRules(),
+			ToolPolicyOptions{
+				ExtraReadOnlyRoots:           rt.spec.ExtraReadOnlyRoots,
+				ExtraScratchRoots:            evalScratchRoots,
+				BlockedLoopbackPorts:         rt.spec.BlockedLoopbackPorts,
+				HarnessAssistant:             rt.spec.HarnessAssistant,
+				AllowedCLIExe:                rt.spec.AllowedCLIExe,
+				SensitiveDaemonReadPolicy:    rt.spec.SensitiveDaemonReadPolicy,
+				ShellPipeToInterpreterPolicy: rt.spec.ShellPipeToInterpreterPolicy,
+			},
+		)
+		if ev.Verdict == VerdictDeny {
+			denialErr := &unish.AccessDenialError{
+				Op:     unish.OpExec,
+				Target: nonEmptyStr(ev.Meta.Target, ClipLabel(trimmedScript)),
+				Reason: nonEmptyStr(ev.Meta.Reason, "shell command blocked by permission policy"),
+			}
+			if stderr != nil {
+				_, _ = fmt.Fprintf(stderr, "%v\n", denialErr)
+			}
+			return 1, denialErr
+		}
+		if ev.Verdict == VerdictAsk && (ev.pipeCodeSink || ev.sensitiveDaemon || ev.explicitRuleAsk) {
+			preApproved := false
+			if rt.spec.PreApprovedScript != "" && trimmedScript == rt.spec.PreApprovedScript {
+				rt.apprMu.Lock()
+				if !rt.preApprovedConsumed {
+					rt.preApprovedConsumed = true
+					preApproved = true
+				}
+				rt.apprMu.Unlock()
+			}
+			if !preApproved {
+				target := nonEmptyStr(ev.Meta.Target, ClipLabel(trimmedScript))
+				if ev.Meta.Capability == "fs_read" && ev.Meta.Target != "" && !filepath.IsAbs(ev.Meta.Target) {
+					target = resolvePathForPolicy(workDir, expandHomePrefix(ev.Meta.Target))
+				}
+				allowed, perr := rt.promptUser(ctx, MidExecApprovalReq{
+					Capability:           nonEmptyStr(ev.Meta.Capability, "exec"),
+					Target:               target,
+					Reason:               nonEmptyStr(ev.Meta.Reason, "Shell command requires approval"),
+					Risk:                 nonEmptyStr(ev.Meta.Risk, "high"),
+					AccessMode:           rt.promptAccessMode(),
+					GuardKind:            ev.Meta.GuardKind,
+					SensitiveDaemonGuard: ev.sensitiveDaemon || ev.Meta.SensitiveDaemonGuard,
+					ShellPipeGuard:       ev.pipeCodeSink || ev.Meta.ShellPipeGuard,
+					ProposedRule:         ev.Meta.ProposedRule,
+					CanAllowSession:      ev.Meta.CanAllowSession,
+					CanAllowAlways:       ev.Meta.CanAllowAlways,
+				})
+				if perr != nil {
+					if stderr != nil {
+						_, _ = fmt.Fprintf(stderr, "%v\n", perr)
+					}
+					return 1, perr
+				}
+				if !allowed {
+					denialErr := &unish.AccessDenialError{
+						Op:     unish.OpExec,
+						Target: nonEmptyStr(ev.Meta.Target, ClipLabel(trimmedScript)),
+						Reason: "permission denied by user",
+					}
+					if stderr != nil {
+						_, _ = fmt.Fprintf(stderr, "%v\n", denialErr)
+					}
+					return 1, denialErr
+				}
+			}
+		}
+	}
+
 	cleanEnv := rt.PrepareEnv(env)
 	if stdin == nil {
 		stdin = strings.NewReader("")
@@ -2608,6 +2798,7 @@ func (rt *PolicyRuntime) SnapshotSpec() RuntimeJailSpec {
 	snap := rt.spec
 	snap.Rules = rt.effectiveRules()
 	snap.CallGrants = nil
+	snap.PreApprovedScript = ""
 	return snap
 }
 

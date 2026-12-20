@@ -160,7 +160,14 @@ function tipIfLong(text: string, min = 48): string | undefined {
 function capabilityBadgeMeta(
   capability: PermissionCapability | undefined,
   reason: string | undefined,
+  guardKind?: PendingApproval["guardKind"],
 ): { label: string; icon: string } {
+  if (guardKind === "sensitive_daemon_read") {
+    return { label: "Protected daemon file", icon: "lucide:lock-keyhole" };
+  }
+  if (guardKind === "shell_pipe_to_interpreter") {
+    return { label: "Piped interpreter", icon: "lucide:terminal" };
+  }
   const lowerReason = (reason || "").toLowerCase();
   switch (capability) {
     case "exec":
@@ -366,8 +373,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
           return (pa().args || "").trim();
         });
         const isHighRisk = () => pa().risk === "high";
-        const effectiveAccess = (): "ask" | "auto" =>
-          pa().accessMode ?? (props.accessMode?.() === "auto" ? "auto" : "ask");
+        const effectiveAccess = (): AccessMode => {
+          const mode = pa().accessMode ?? props.accessMode?.();
+          if (mode === "auto" || mode === "full") return mode;
+          return "ask";
+        };
         const autoBadgeLabel = () => {
           const cur = pa();
           const lowerReason = (cur.reason || "").toLowerCase();
@@ -417,8 +427,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
               ? "Review permission request"
               : "Review tool call";
         };
-        const hasCallout = () => Boolean(pa().capability || pa().target || pa().reason);
-        const capMeta = () => capabilityBadgeMeta(pa().capability, pa().reason);
+        const hasCallout = () => Boolean(pa().capability || pa().target || pa().reason || pa().guardKind);
+        const capMeta = () => capabilityBadgeMeta(pa().capability, pa().reason, pa().guardKind);
         const showAllowAlways = () =>
           pa().canAllowAlways ?? Boolean(pa().proposedRule);
         const showAllowSession = () =>
@@ -434,6 +444,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             data-approval-source={pa().source || undefined}
             data-approval-session={pa().sessionId || undefined}
             data-approval-risk={pa().risk || "default"}
+            data-approval-guard={pa().guardKind || undefined}
             class={`w-full ${props.convWidthClass()} mx-auto py-1`}
           >
             <div class="rounded-panel border border-border bg-surface overflow-hidden">
@@ -508,14 +519,28 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     <Show
                       when={effectiveAccess() === "auto"}
                       fallback={
-                        <span
-                          data-approval-badge="ask"
-                          class="ml-auto inline-flex items-center gap-1.5 text-2xs text-fg-muted shrink-0 whitespace-nowrap"
+                        <Show
+                          when={effectiveAccess() === "full"}
+                          fallback={
+                            <span
+                              data-approval-badge="ask"
+                              class="ml-auto inline-flex items-center gap-1.5 text-2xs text-fg-muted shrink-0 whitespace-nowrap"
+                            >
+                              <span class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" aria-hidden="true" />
+                              <span class="sm:hidden">Ask</span>
+                              <span class="hidden sm:inline">Ask for approval</span>
+                            </span>
+                          }
                         >
-                          <span class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" aria-hidden="true" />
-                          <span class="sm:hidden">Ask</span>
-                          <span class="hidden sm:inline">Ask for approval</span>
-                        </span>
+                          <span
+                            data-approval-badge="full"
+                            class="ml-auto inline-flex items-center gap-1.5 rounded-inner border border-border bg-surface px-2 py-0.5 text-2xs font-medium text-fg-secondary shrink-0 whitespace-nowrap"
+                          >
+                            <span class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" aria-hidden="true" />
+                            <span class="sm:hidden">Full</span>
+                            <span class="hidden sm:inline">Full access</span>
+                          </span>
+                        </Show>
                       }
                     >
                       <span
@@ -549,11 +574,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         : "border-border bg-surface-subtle"
                     }`}
                   >
-                    <Show when={pa().capability || pa().target}>
+                    <Show when={pa().capability || pa().guardKind || pa().target}>
                       <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <Show when={pa().capability}>
+                        <Show when={pa().capability || pa().guardKind}>
                           <span
-                            data-approval-capability={pa().capability}
+                            data-approval-capability={pa().capability || undefined}
                             class={`inline-flex items-center gap-1 rounded-inner border px-1.5 py-0.5 text-2xs font-medium shrink-0 ${
                               isHighRisk()
                                 ? "border-danger/30 bg-danger-subtle text-danger"
@@ -585,6 +610,14 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     <Show when={pa().reason}>
                       <p class="text-xs text-fg-secondary leading-snug break-words">
                         {pa().reason}
+                      </p>
+                    </Show>
+                    <Show when={pa().guardKind}>
+                      <p
+                        data-approval-guard-hint
+                        class="text-2xs text-fg-muted leading-snug"
+                      >
+                        Configured in Settings → Permissions → High-risk safety guards.
                       </p>
                     </Show>
                     <Show when={activeRule() && showScopedButtons()}>

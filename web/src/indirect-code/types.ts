@@ -3,6 +3,7 @@ import type {
   AccessMode,
   ApprovalDecision,
   ApprovalRuleScope,
+  GuardPolicy,
   MidTurnDelivery,
   PermissionCapability,
   PermissionEffect,
@@ -13,6 +14,7 @@ export type {
   AccessMode,
   ApprovalDecision,
   ApprovalRuleScope,
+  GuardPolicy,
   PermissionCapability,
   PermissionEffect,
   PermissionRule,
@@ -444,7 +446,8 @@ export interface PendingApproval {
   target?: string;
   reason?: string;
   risk?: "low" | "medium" | "high";
-  accessMode?: "ask" | "auto";
+  accessMode?: AccessMode;
+  guardKind?: "sensitive_daemon_read" | "shell_pipe_to_interpreter";
   proposedRule?: PermissionRule;
   alternateRule?: PermissionRule;
   canAllowSession?: boolean;
@@ -456,6 +459,8 @@ export interface AgentSettings {
   noAutoTitle: boolean;
   defaultAccess: AccessMode;
   jailByDefault: boolean;
+  sensitiveDaemonReadPolicy: GuardPolicy;
+  shellPipeToInterpreterPolicy: GuardPolicy;
   permissionRules: PermissionRule[];
   insecureTls: boolean;
   httpProxy: string;

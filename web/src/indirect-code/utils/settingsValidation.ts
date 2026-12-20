@@ -1,5 +1,6 @@
 export type MidTurnDelivery = "queue" | "steer" | "interrupt";
 export type AccessMode = "ask" | "auto" | "full";
+export type GuardPolicy = "ask" | "allow" | "deny";
 export type PermissionEffect = "allow" | "ask" | "deny";
 export type PermissionCapability = "exec" | "fs_read" | "fs_write" | "net" | "tool" | "mcp" | "secret";
 export type ApprovalDecision = "once" | "session" | "always" | "deny";
@@ -46,6 +47,17 @@ export function resolveDefaultAccess(
   const jail = settings.jailByDefault ?? settings.jail_by_default;
   if (jail === false) return "full";
   return "auto";
+}
+
+export function normalizeGuardPolicy(
+  value: unknown,
+  fallback: GuardPolicy = "ask",
+): GuardPolicy {
+  if (typeof value === "string") {
+    const s = value.trim().toLowerCase();
+    if (s === "ask" || s === "allow" || s === "deny") return s;
+  }
+  return fallback;
 }
 
 export function normalizePermissionEffect(value: unknown): PermissionEffect {

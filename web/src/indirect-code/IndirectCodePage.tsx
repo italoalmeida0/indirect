@@ -1284,6 +1284,7 @@ export default function IndirectCodePage() {
     isOpen: () => relay.wsOpen(),
     getSessionId: () => rootSessionId(),
     toast: notice.toast,
+    onChildApprovalResolved: (childSid) => swarm.noteMemberApprovalResolved(childSid),
   });
 
   const childInspector = createChildInspector({
@@ -1299,6 +1300,8 @@ export default function IndirectCodePage() {
     toast: notice.toast,
     onInspectMemberSession: (convId) => childInspector.inspect(convId),
     onCloseMemberSession: () => childInspector.close(),
+    onPruneMemberApprovals: (ownerSid, childIds) => subagents.clearChildApprovals(ownerSid, childIds),
+    onClearSwarmApprovals: (ownerSid) => subagents.clearSwarmApprovals(ownerSid),
   });
 
   const isChildView = createMemo<boolean>(() => {
@@ -2483,9 +2486,25 @@ export default function IndirectCodePage() {
     if (swarm.handleMessage(msg)) return;
     if (goal.handleMessage(msg)) return;
     if ((msg as { type?: string }).type === "system_notice") {
-      const sn = msg as { sessionId?: unknown; text?: unknown; message?: unknown; level?: unknown };
+      const sn = msg as {
+        sessionId?: unknown;
+        parentSessionId?: unknown;
+        rootSessionId?: unknown;
+        agentName?: unknown;
+        agentRole?: unknown;
+        text?: unknown;
+        message?: unknown;
+        level?: unknown;
+      };
+      const curSid = activeSessionId();
       const noticeSid = typeof sn.sessionId === "string" ? sn.sessionId.trim() : "";
-      if (noticeSid && noticeSid !== activeSessionId()) {
+      const noticeParent = typeof sn.parentSessionId === "string" ? sn.parentSessionId.trim() : "";
+      const noticeRoot = typeof sn.rootSessionId === "string" ? sn.rootSessionId.trim() : "";
+      const matchesActive =
+        !noticeSid ||
+        noticeSid === curSid ||
+        (Boolean(curSid) && (noticeParent === curSid || noticeRoot === curSid));
+      if (!matchesActive) {
         return;
       }
       const rawText =
@@ -2495,13 +2514,20 @@ export default function IndirectCodePage() {
             ? sn.message.trim()
             : "";
       if (rawText) {
-        const text = rawText
+        let text = rawText
           .replace(/^#{1,6}\s+/gm, "")
           .replace(/\*\*([^*]+)\*\*/g, "$1")
           .replace(/`([^`]+)`/g, "$1")
           .replace(/\r?\n+/g, " · ")
           .replace(/\s{2,}/g, " ")
           .trim();
+        if (text && noticeSid && curSid && noticeSid !== curSid) {
+          const agentLabel =
+            (typeof sn.agentName === "string" && sn.agentName.trim()) ||
+            (typeof sn.agentRole === "string" && sn.agentRole.trim()) ||
+            "Subagent";
+          text = `${agentLabel}: ${text}`;
+        }
         const level = typeof sn.level === "string" ? sn.level.toLowerCase() : "";
         const kind: "ok" | "err" =
           level === "warn" ||
@@ -2806,6 +2832,20 @@ export default function IndirectCodePage() {
             if (inferredRoot && !untrack(activeChildParentId)) {
               setActiveChildParentId(inferredRoot);
             }
+            if (inferredRoot) {
+              if (!r.pendingApproval) {
+                subagents.clearChildApprovals(inferredRoot, [sid]);
+                swarm.noteMemberApprovalResolved(sid);
+              } else {
+                subagents.noteChildApprovalRequest({
+                  ...(r.pendingApproval as Record<string, unknown>),
+                  type: "tool_approval_request",
+                  sessionId: sid,
+                  parentSessionId: inferredParent || inferredRoot,
+                  rootSessionId: inferredRoot,
+                } as Extract<DaemonMessage, { type: "tool_approval_request" }>);
+              }
+            }
           } else if (!mirror.sessions().some((s) => s.id === sid)) {
             setLiveCreatedSession(normalizeSession(r, msg.hostId || hosts.activeHostId()));
           }
@@ -3000,6 +3040,9 @@ export default function IndirectCodePage() {
       }
       case "approval_resolved": {
         const subHandled = subagents.noteApprovalResolved(msg.sessionId, msg.callId, msg.error);
+        if (msg.sessionId) {
+          swarm.noteMemberApprovalResolved(msg.sessionId);
+        }
         transcript.noteApprovalResolved(msg.sessionId, msg.callId, subHandled ? undefined : msg.error);
         break;
       }

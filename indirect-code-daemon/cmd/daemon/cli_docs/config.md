@@ -19,7 +19,7 @@ Protected pairing and trust fields **cannot** be edited via `config set` or `con
 
 In-app `harness_assistant` sessions authenticate to the local Admin IPC server using a **scoped assistant token** (distinct from the host-local admin token stored in `<root>/admin-ipc.json`). Requests using the scoped assistant token cannot modify security or permission settings:
 
-- `permission_rules`, `default_access`, `jail_by_default`, and `trusted_workspaces` return HTTP `403` (`forbidden_for_assistant`) when called with the assistant token.
+- `permission_rules`, `default_access`, `jail_by_default`, `sensitive_daemon_read_policy`, `shell_pipe_to_interpreter_policy`, and `trusted_workspaces` return HTTP `403` (`forbidden_for_assistant`) when called with the assistant token.
 - Ask the user to change security/permission settings directly in **Host Settings** or from a local terminal CLI session.
 
 ## Editable Config Keys
@@ -36,6 +36,8 @@ Settings keys can be passed with or without the `settings.` prefix (for example,
 | `settings.no_auto_title` | bool | Disable automatic conversation titles |
 | `settings.jail_by_default` | bool | Legacy jail fallback when `default_access` is empty |
 | `settings.default_access` | string | `""`, `auto`, `ask`, `full` |
+| `settings.sensitive_daemon_read_policy` | string | `ask` (default), `allow`, or `deny` — policy for reading protected daemon paths |
+| `settings.shell_pipe_to_interpreter_policy` | string | `ask` (default), `allow`, or `deny` — policy for shell pipelines piping directly into an interpreter or privilege escalator |
 | `settings.tool_render` | string | `box` or `flat` |
 | `settings.mid_turn_send` | string | `queue`, `steer`, `interrupt` |
 | `settings.compact_input` | bool | Compact composer layout |

@@ -18,8 +18,10 @@ import { pushSupported } from "../hooks/usePushSubscription";
 import { validateProxyUrl } from "../hooks/useSettings";
 import {
   normalizeAccessMode,
+  normalizeGuardPolicy,
   normalizeMidTurnSend,
   type AccessMode,
+  type GuardPolicy,
   type MidTurnDelivery,
   type PermissionCapability,
   type PermissionEffect,
@@ -100,7 +102,7 @@ const DEFAULT_ACCESS_OPTIONS: Array<{
     label: "Full access",
     icon: "lucide:shield-alert",
     description:
-      "Unrestricted workspace and host access. Runs all commands, file edits, and network requests without asking.",
+      "Skips workspace sandbox prompts for commands, file edits, and network requests. High-risk safety guards, explicit rules, and protected secrets still apply.",
   },
 ];
 
@@ -1069,6 +1071,210 @@ function DefaultAccessPicker(props: {
   );
 }
 
+const GUARD_POLICY_OPTIONS: Array<{
+  value: GuardPolicy;
+  label: string;
+  icon: string;
+}> = [
+  { value: "ask", label: "Ask", icon: "lucide:hand" },
+  { value: "allow", label: "Allow", icon: "lucide:shield-alert" },
+  { value: "deny", label: "Deny", icon: "lucide:shield-ban" },
+];
+
+const HIGH_RISK_GUARD_SPECS: Array<{
+  key: "sensitiveDaemonReadPolicy" | "shellPipeToInterpreterPolicy";
+  dataId: string;
+  title: string;
+  icon: string;
+  description: string;
+  hints: Record<GuardPolicy, string>;
+}> = [
+  {
+    key: "sensitiveDaemonReadPolicy",
+    dataId: "sensitive-daemon-read",
+    title: "Sensitive daemon file reads",
+    icon: "lucide:lock-keyhole",
+    description:
+      "Reading host config, slot state, or credentials under the daemon directory. Writes and admin IPC secrets are always denied.",
+    hints: {
+      ask: "Prompts for explicit one-time confirmation, even in Full access.",
+      allow:
+        "Disables this extra guard. Full access allows directly; Ask and Auto still enforce their normal workspace sandbox.",
+      deny: "Always blocks reads of protected daemon paths across every access mode.",
+    },
+  },
+  {
+    key: "shellPipeToInterpreterPolicy",
+    dataId: "shell-pipe-to-interpreter",
+    title: "Pipe into shell interpreter or escalation",
+    icon: "lucide:terminal",
+    description:
+      "Piping command output directly into a shell, script runtime, or privilege escalator (such as | bash, | python, | node, or | sudo).",
+    hints: {
+      ask: "Prompts before executing piped dynamic code, even in Full access.",
+      allow:
+        "Disables this extra guard. Full access runs directly; Ask and Auto still apply normal shell permission checks.",
+      deny: "Always blocks piping directly into interpreters or privilege escalators across every access mode.",
+    },
+  },
+];
+
+function GuardPolicyRow(props: {
+  dataId: string;
+  title: string;
+  icon: string;
+  description: string;
+  hints: Record<GuardPolicy, string>;
+  value: () => GuardPolicy;
+  onChange: (policy: GuardPolicy) => void;
+}) {
+  let groupEl: HTMLDivElement | undefined;
+  const currentVal = () => normalizeGuardPolicy(props.value(), "ask");
+
+  const descId = () => `guard-${props.dataId}-desc`;
+  const hintId = () => `guard-${props.dataId}-hint`;
+
+  const onRadioKeyDown = (e: KeyboardEvent) => {
+    const cur = e.currentTarget as HTMLElement | null;
+    if (cur?.closest("fieldset:disabled")) return;
+    const idx = GUARD_POLICY_OPTIONS.findIndex((o) => o.value === currentVal());
+    let nextIdx = -1;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      nextIdx = (idx + 1) % GUARD_POLICY_OPTIONS.length;
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      nextIdx =
+        (idx - 1 + GUARD_POLICY_OPTIONS.length) % GUARD_POLICY_OPTIONS.length;
+    }
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      const target = GUARD_POLICY_OPTIONS[nextIdx]!;
+      props.onChange(target.value);
+      const radios = groupEl?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+      radios?.[nextIdx]?.focus();
+    }
+  };
+
+  return (
+    <div
+      data-guard-policy={props.dataId}
+      class="px-3.5 py-3 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3"
+    >
+      <div class="flex items-start gap-2.5 min-w-0 flex-1">
+        <span
+          aria-hidden="true"
+          class="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border bg-surface-subtle text-fg-secondary"
+        >
+          <Iconify icon={props.icon} size={13} />
+        </span>
+        <div class="min-w-0 space-y-1">
+          <div class="text-xs font-medium text-fg">{props.title}</div>
+          <p id={descId()} class="text-2xs text-fg-muted leading-relaxed">
+            {props.description}
+          </p>
+          <p
+            id={hintId()}
+            data-guard-hint={currentVal()}
+            class={`text-2xs leading-relaxed ${
+              currentVal() === "allow"
+                ? "text-warning"
+                : currentVal() === "deny"
+                  ? "text-danger"
+                  : "text-fg-secondary"
+            }`}
+          >
+            {props.hints[currentVal()]}
+          </p>
+        </div>
+      </div>
+
+      <div
+        ref={groupEl}
+        role="radiogroup"
+        aria-label={props.title}
+        aria-describedby={`${descId()} ${hintId()}`}
+        onKeyDown={onRadioKeyDown}
+        class="inline-grid grid-cols-3 shrink-0 self-start sm:self-center w-full sm:w-auto rounded-lg border border-border bg-surface-subtle p-0.5 gap-0.5"
+      >
+        <For each={GUARD_POLICY_OPTIONS}>
+          {(opt) => {
+            const active = () => currentVal() === opt.value;
+            const activeClass = () => {
+              if (!active()) {
+                return "border-transparent bg-transparent text-fg-muted hover:text-fg hover:bg-surface-muted";
+              }
+              if (opt.value === "allow") {
+                return "border-[color-mix(in_oklab,var(--warning)_45%,var(--border))] bg-warning-subtle text-warning";
+              }
+              if (opt.value === "deny") {
+                return "border-[color-mix(in_oklab,var(--danger)_45%,var(--border))] bg-danger-subtle text-danger";
+              }
+              return "border-[color-mix(in_oklab,var(--accent)_45%,var(--border))] bg-accent-subtle text-accent";
+            };
+            return (
+              <button
+                type="button"
+                role="radio"
+                data-guard-radio={`${props.dataId}:${opt.value}`}
+                aria-checked={active()}
+                tabIndex={active() ? 0 : -1}
+                ref={press}
+                onClick={() => props.onChange(opt.value)}
+                class={`inline-flex items-center justify-center gap-1 rounded-md border px-2.5 py-1 text-2xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:pointer-events-none whitespace-nowrap ${activeClass()}`}
+              >
+                <Iconify icon={opt.icon} size={12} class="shrink-0" />
+                <span>{opt.label}</span>
+              </button>
+            );
+          }}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+function HighRiskGuardsCard(props: {
+  sensitiveDaemonReadPolicy: () => GuardPolicy;
+  shellPipeToInterpreterPolicy: () => GuardPolicy;
+  onChange: (
+    key: "sensitiveDaemonReadPolicy" | "shellPipeToInterpreterPolicy",
+    policy: GuardPolicy,
+  ) => void;
+}) {
+  return (
+    <div
+      data-setting="high-risk-guards"
+      class="rounded-panel border border-border bg-surface overflow-hidden"
+    >
+      <div class="px-3.5 py-2.5 border-b border-border-subtle">
+        <div class="text-xs font-medium text-fg">High-risk safety guards</div>
+        <div class="mt-0.5 text-2xs text-fg-muted leading-relaxed">
+          Default behavior for high-risk checks across every access mode. Applies to all conversations, subagents, and swarm workers.
+        </div>
+      </div>
+
+      <div class="divide-y divide-border-subtle">
+        <For each={HIGH_RISK_GUARD_SPECS}>
+          {(spec) => (
+            <GuardPolicyRow
+              dataId={spec.dataId}
+              title={spec.title}
+              icon={spec.icon}
+              description={spec.description}
+              hints={spec.hints}
+              value={() =>
+                spec.key === "sensitiveDaemonReadPolicy"
+                  ? props.sensitiveDaemonReadPolicy()
+                  : props.shellPipeToInterpreterPolicy()
+              }
+              onChange={(policy) => props.onChange(spec.key, policy)}
+            />
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
 function makeRuleId(): string {
   try {
     return `rule_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
@@ -1388,6 +1594,10 @@ export function SettingsGeneralSection() {
     normalizeMidTurnSend(m.daemonSettings().midTurnSend);
   const defaultAccess = () =>
     normalizeAccessMode(m.daemonSettings().defaultAccess, "auto");
+  const sensitiveDaemonReadPolicy = () =>
+    normalizeGuardPolicy(m.daemonSettings().sensitiveDaemonReadPolicy, "ask");
+  const shellPipeToInterpreterPolicy = () =>
+    normalizeGuardPolicy(m.daemonSettings().shellPipeToInterpreterPolicy, "ask");
   const permissionRules = () => m.daemonSettings().permissionRules ?? [];
   const proxyError = () => validateProxyUrl(m.daemonSettings().httpProxy ?? "");
 
@@ -1678,7 +1888,7 @@ export function SettingsGeneralSection() {
           <div>
             <h3 class="text-sm font-medium text-fg">Permissions</h3>
             <p class="text-xs text-fg-muted mt-0.5">
-              Default execution permissions for new conversations and host-wide allow or deny rules.
+              Default access for new conversations, high-risk safety guards, and host-wide permission rules.
             </p>
           </div>
           <span class="text-2xs text-fg-muted shrink-0">Saved on host</span>
@@ -1699,6 +1909,17 @@ export function SettingsGeneralSection() {
                 ...m.daemonSettings(),
                 defaultAccess: mode,
                 jailByDefault: mode !== "full",
+              })
+            }
+          />
+
+          <HighRiskGuardsCard
+            sensitiveDaemonReadPolicy={sensitiveDaemonReadPolicy}
+            shellPipeToInterpreterPolicy={shellPipeToInterpreterPolicy}
+            onChange={(key, policy) =>
+              m.setDaemonSettings({
+                ...m.daemonSettings(),
+                [key]: policy,
               })
             }
           />

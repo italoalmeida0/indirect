@@ -139,12 +139,18 @@ export function createSubagents(opts: {
   isOpen: () => boolean;
   getSessionId: () => string;
   toast: (msg: string, kind?: "ok" | "err") => void;
+  onChildApprovalResolved?: (childSessionId: string) => void;
 }) {
   const [byParent, setByParent] = createSignal<Record<string, SubagentInfo[]>>({});
   const [approvalsByParent, setApprovalsByParent] = createSignal<Record<string, PendingApproval[]>>({});
   const [clock, setClock] = createSignal(Date.now());
   const resolvedCallIds = new Set<string>();
   const knownChildCallOwners = new Map<string, { ownerSid: string; childSid: string }>();
+  // Tracks children whose pending-approval state has been confirmed by an
+  // authoritative supervisor event (session_data snapshot or subagent_update).
+  // Prevents an earlier in-flight subagent_update(hasPendingApproval: false)
+  // from deleting a brand-new synchronous tool_approval_request.
+  const confirmedPendingChildren = new Set<string>();
   const pendingActions = new Map<
     string,
     { resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> }
@@ -284,6 +290,48 @@ export function createSubagents(opts: {
     });
   }
 
+  function clearChildApprovals(ownerSid: string, childIds: Iterable<string>) {
+    const owner = String(ownerSid || "").trim();
+    if (!owner) return;
+    const idSet = new Set<string>();
+    for (const id of childIds) {
+      const clean = String(id || "").trim();
+      if (clean) idSet.add(clean);
+    }
+    if (idSet.size === 0) return;
+    for (const cid of idSet) {
+      confirmedPendingChildren.delete(cid);
+      setChildPendingFlag(owner, cid, false);
+    }
+    setApprovalsByParent((prev) => {
+      const list = prev[owner];
+      if (!list || !list.some((p) => p.sessionId && idSet.has(p.sessionId))) return prev;
+      const filtered = list.filter((p) => !p.sessionId || !idSet.has(p.sessionId));
+      if (filtered.length === 0) {
+        const copy = { ...prev };
+        delete copy[owner];
+        return copy;
+      }
+      return { ...prev, [owner]: filtered };
+    });
+  }
+
+  function clearSwarmApprovals(ownerSid: string) {
+    const owner = String(ownerSid || "").trim();
+    if (!owner) return;
+    setApprovalsByParent((prev) => {
+      const list = prev[owner];
+      if (!list || !list.some((p) => p.source === "swarm")) return prev;
+      const filtered = list.filter((p) => p.source !== "swarm");
+      if (filtered.length === 0) {
+        const copy = { ...prev };
+        delete copy[owner];
+        return copy;
+      }
+      return { ...prev, [owner]: filtered };
+    });
+  }
+
   /** Authoritative snapshot hydration from parent `session_data.subagents`. */
   function noteSessionSubagents(parentSid: string, list: unknown) {
     const owner = String(parentSid || opts.getSessionId() || "").trim();
@@ -297,6 +345,18 @@ export function createSubagents(opts: {
       parsed.push(sub);
     }
     setByParent((prev) => ({ ...prev, [owner]: parsed }));
+    const clearedChildIds = new Set<string>();
+    for (const sub of parsed) {
+      if (sub.hasPendingApproval === true && isSubagentActive(sub.status)) {
+        confirmedPendingChildren.add(sub.sessionId);
+      } else if (sub.hasPendingApproval === false || !isSubagentActive(sub.status)) {
+        confirmedPendingChildren.delete(sub.sessionId);
+        clearedChildIds.add(sub.sessionId);
+      }
+    }
+    if (clearedChildIds.size > 0) {
+      clearChildApprovals(owner, clearedChildIds);
+    }
     if (parsed.some((s) => isSubagentActive(s.status))) ensureClock();
     else maybeStopClock();
   }
@@ -340,10 +400,21 @@ export function createSubagents(opts: {
       return { ...prev, [owner]: list };
     });
 
+    const wasConfirmedPending = confirmedPendingChildren.has(normalized.sessionId);
     if (msg.type === "subagent_finished" || !isSubagentActive(normalized.status)) {
+      confirmedPendingChildren.delete(normalized.sessionId);
       removeChildApprovals(owner, normalized.sessionId);
       maybeStopClock();
     } else {
+      if (normalized.hasPendingApproval === true) {
+        confirmedPendingChildren.add(normalized.sessionId);
+      } else if (normalized.hasPendingApproval === false && wasConfirmedPending) {
+        // Only prune on an authoritative true -> false transition so an earlier
+        // in-flight subagent_update(hasPendingApproval: false) cannot delete a
+        // brand-new synchronous tool_approval_request.
+        confirmedPendingChildren.delete(normalized.sessionId);
+        removeChildApprovals(owner, normalized.sessionId);
+      }
       ensureClock();
     }
     return true;
@@ -393,7 +464,12 @@ export function createSubagents(opts: {
 
     setApprovalsByParent((prev) => {
       const existing = prev[ownerSid] || [];
-      if (existing.some((item) => item.callId === enriched.callId)) return prev;
+      const existingIdx = existing.findIndex((item) => item.callId === enriched.callId);
+      if (existingIdx >= 0) {
+        const next = [...existing];
+        next[existingIdx] = enriched;
+        return { ...prev, [ownerSid]: next };
+      }
       return { ...prev, [ownerSid]: [...existing, enriched] };
     });
 
@@ -439,7 +515,9 @@ export function createSubagents(opts: {
 
     if (matchedOwner) {
       if (matchedChildSid && !stillHasForChild) {
+        confirmedPendingChildren.delete(matchedChildSid);
         setChildPendingFlag(matchedOwner, matchedChildSid, false);
+        opts.onChildApprovalResolved?.(matchedChildSid);
       }
       if (!optimistic) {
         knownChildCallOwners.delete(callId);
@@ -457,6 +535,19 @@ export function createSubagents(opts: {
     const recorded = knownChildCallOwners.get(callId);
     const knownChild = sessionId ? subagentById(sessionId) : undefined;
     if (recorded || knownChild) {
+      const resolvedChildSid = recorded?.childSid || knownChild?.sessionId || sessionId || "";
+      const resolvedOwnerSid =
+        recorded?.ownerSid || knownChild?.rootSessionId || knownChild?.parentSessionId || "";
+      if (resolvedOwnerSid && resolvedChildSid) {
+        const remainingForChild = (approvalsByParent()[resolvedOwnerSid] || []).some(
+          (item) => item.sessionId === resolvedChildSid,
+        );
+        if (!remainingForChild) {
+          confirmedPendingChildren.delete(resolvedChildSid);
+          setChildPendingFlag(resolvedOwnerSid, resolvedChildSid, false);
+          opts.onChildApprovalResolved?.(resolvedChildSid);
+        }
+      }
       if (!optimistic) {
         knownChildCallOwners.delete(callId);
       }
@@ -612,6 +703,10 @@ export function createSubagents(opts: {
 
   function purgeSession(parentSid: string) {
     if (!parentSid) return;
+    const ownedChildren = byParent()[parentSid] || [];
+    for (const child of ownedChildren) {
+      confirmedPendingChildren.delete(child.sessionId);
+    }
     setByParent((prev) => {
       if (!(parentSid in prev)) return prev;
       const copy = { ...prev };
@@ -637,6 +732,7 @@ export function createSubagents(opts: {
     setApprovalsByParent({});
     resolvedCallIds.clear();
     knownChildCallOwners.clear();
+    confirmedPendingChildren.clear();
     clearPendingActions(false);
     if (timer) {
       clearInterval(timer);
@@ -657,6 +753,8 @@ export function createSubagents(opts: {
     noteSubagentEvent,
     noteChildApprovalRequest,
     noteApprovalResolved,
+    clearChildApprovals,
+    clearSwarmApprovals,
     respondChildApproval,
     noteActionResult,
     cancelSubagent,

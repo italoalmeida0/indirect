@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -750,10 +751,12 @@ func (s *adminIPCServer) handleGetConfig(w http.ResponseWriter, _ *http.Request)
 		}
 		cfg = loaded
 	}
-	redacted := redactConfigForAdmin(cfg)
+	cp := *cfg
+	cp.Settings = normalizedHarness(cp.Settings)
+	redacted := redactConfigForAdmin(&cp)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
-		"revision": configRevision(cfg),
+		"revision": configRevision(&cp),
 		"config":   redacted,
 		"settings": redacted["settings"],
 	})
@@ -774,6 +777,10 @@ func unsetSettingsKey(dst *HarnessSettings, key string) error {
 		dst.JailByDefault = def.JailByDefault
 	case "default_access", "defaultaccess":
 		dst.DefaultAccess = def.DefaultAccess
+	case "sensitive_daemon_read_policy", "sensitivedaemonreadpolicy":
+		dst.SensitiveDaemonReadPolicy = def.SensitiveDaemonReadPolicy
+	case "shell_pipe_to_interpreter_policy", "shellpipetointerpreterpolicy":
+		dst.ShellPipeToInterpreterPolicy = def.ShellPipeToInterpreterPolicy
 	case "permission_rules", "permissionrules":
 		dst.PermissionRules = nil
 	case "tool_render", "toolrender":
@@ -798,6 +805,34 @@ func unsetSettingsKey(dst *HarnessSettings, key string) error {
 	return nil
 }
 
+func hasNonASCIIByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func permissionRulesEqual(a, b []tools.PermissionRule) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func trustedWorkspacesEqual(a, b map[string]WorkspaceTrustEntry) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 func isAssistantForbiddenConfigKey(key string) bool {
 	k := strings.ToLower(strings.TrimSpace(key))
 	k = strings.TrimPrefix(k, "settings.")
@@ -805,6 +840,8 @@ func isAssistantForbiddenConfigKey(key string) bool {
 	case "permission_rules", "permissionrules",
 		"default_access", "defaultaccess",
 		"jail_by_default", "jailbydefault",
+		"sensitive_daemon_read_policy", "sensitivedaemonreadpolicy",
+		"shell_pipe_to_interpreter_policy", "shellpipetointerpreterpolicy",
 		"trusted_workspaces", "trustedworkspaces":
 		return true
 	}
@@ -846,6 +883,25 @@ func (s *adminIPCServer) handlePostConfig(w http.ResponseWriter, r *http.Request
 				continue
 			}
 			patch[k] = v
+		}
+	}
+
+	for k := range raw {
+		if hasNonASCIIByte(k) {
+			s.writeError(w, http.StatusBadRequest, "invalid_setting", fmt.Sprintf("setting key %q must be ASCII", k), "")
+			return
+		}
+	}
+	for k := range patch {
+		if hasNonASCIIByte(k) {
+			s.writeError(w, http.StatusBadRequest, "invalid_setting", fmt.Sprintf("setting key %q must be ASCII", k), "")
+			return
+		}
+	}
+	for _, k := range unsetKeys {
+		if hasNonASCIIByte(k) {
+			s.writeError(w, http.StatusBadRequest, "invalid_setting", fmt.Sprintf("setting key %q must be ASCII", k), "")
+			return
 		}
 	}
 
@@ -895,7 +951,12 @@ func (s *adminIPCServer) handlePostConfig(w http.ResponseWriter, r *http.Request
 
 	mu := s.server.cfg.writeLock()
 	mu.Lock()
-	defer mu.Unlock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			mu.Unlock()
+		}
+	}()
 
 	cur := s.server.cfg.load()
 	if cur == nil {
@@ -968,12 +1029,29 @@ func (s *adminIPCServer) handlePostConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 	next.Settings = normalizedHarness(next.Settings)
+	if isAssistant {
+		curNorm := normalizedHarness(cur.Settings)
+		if next.Settings.SensitiveDaemonReadPolicy != curNorm.SensitiveDaemonReadPolicy ||
+			next.Settings.ShellPipeToInterpreterPolicy != curNorm.ShellPipeToInterpreterPolicy ||
+			next.Settings.DefaultAccess != curNorm.DefaultAccess ||
+			next.Settings.JailByDefault != curNorm.JailByDefault ||
+			!permissionRulesEqual(next.Settings.PermissionRules, curNorm.PermissionRules) ||
+			!trustedWorkspacesEqual(next.TrustedWorkspaces, cur.TrustedWorkspaces) {
+			s.writeError(w, http.StatusForbidden, "forbidden_for_assistant", "security/permission settings cannot be modified by the Harness Assistant", "Ask the user to change security/permission settings directly in Host Settings.")
+			return
+		}
+	}
 	if err := saveDaemonConfig(s.configDir, &next); err != nil {
 		s.writeError(w, http.StatusInternalServerError, "save_failed", err.Error(), "")
 		return
 	}
 	s.server.cfg.store(&next)
+	unlocked = true
+	mu.Unlock()
 	s.server.notifyChange("config")
+	if s.server.sessions != nil {
+		s.server.sessions.notifyResidentsConfigPolicyChanged()
+	}
 
 	redacted := redactConfigForAdmin(&next)
 	s.writeJSON(w, http.StatusOK, map[string]any{

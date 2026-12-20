@@ -110,6 +110,9 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	var sbOnWait func(bool)
 	if t.Sandbox != nil {
 		jailSpec = t.Sandbox.BuildRuntimeJail(t.BrainDir)
+		if jailSpec != nil {
+			jailSpec.PreApprovedScript = strings.TrimSpace(a.Command)
+		}
 		sbApprover, sbOnWait = t.Sandbox.MidExecHooks()
 	}
 	if jailSpec != nil && jailSpec.AccessMode != "full" {

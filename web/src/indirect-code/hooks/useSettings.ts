@@ -12,6 +12,7 @@ import type { RcConfig } from "../store/sessions";
 import {
   arePermissionRulesEqual,
   normalizeAccessMode,
+  normalizeGuardPolicy,
   normalizeMidTurnSend,
   normalizePermissionRules,
   resolveDefaultAccess,
@@ -22,6 +23,8 @@ const defaults: AgentSettings = {
   noAutoTitle: false,
   defaultAccess: "auto",
   jailByDefault: true,
+  sensitiveDaemonReadPolicy: "ask",
+  shellPipeToInterpreterPolicy: "ask",
   permissionRules: [],
   insecureTls: false,
   httpProxy: "",
@@ -51,6 +54,10 @@ function areAgentSettingsEqual(a: AgentSettings, b: AgentSettings): boolean {
     a.noAutoTitle === b.noAutoTitle &&
     normalizeAccessMode(a.defaultAccess, "auto") ===
       normalizeAccessMode(b.defaultAccess, "auto") &&
+    normalizeGuardPolicy(a.sensitiveDaemonReadPolicy, "ask") ===
+      normalizeGuardPolicy(b.sensitiveDaemonReadPolicy, "ask") &&
+    normalizeGuardPolicy(a.shellPipeToInterpreterPolicy, "ask") ===
+      normalizeGuardPolicy(b.shellPipeToInterpreterPolicy, "ask") &&
     arePermissionRulesEqual(a.permissionRules, b.permissionRules) &&
     a.insecureTls === b.insecureTls &&
     a.httpProxy === b.httpProxy &&
@@ -114,6 +121,14 @@ export function createSettings(opts: {
       noAutoTitle: s.noAutoTitle ?? s.no_auto_title ?? false,
       defaultAccess,
       jailByDefault: defaultAccess !== "full",
+      sensitiveDaemonReadPolicy: normalizeGuardPolicy(
+        s.sensitiveDaemonReadPolicy ?? s.sensitive_daemon_read_policy,
+        "ask",
+      ),
+      shellPipeToInterpreterPolicy: normalizeGuardPolicy(
+        s.shellPipeToInterpreterPolicy ?? s.shell_pipe_to_interpreter_policy,
+        "ask",
+      ),
       permissionRules: normalizePermissionRules(
         s.permissionRules ?? s.permission_rules,
       ),
@@ -293,6 +308,14 @@ export function createSettings(opts: {
         no_auto_title: s.noAutoTitle,
         default_access: defaultAccess,
         jail_by_default: defaultAccess !== "full",
+        sensitive_daemon_read_policy: normalizeGuardPolicy(
+          s.sensitiveDaemonReadPolicy,
+          "ask",
+        ),
+        shell_pipe_to_interpreter_policy: normalizeGuardPolicy(
+          s.shellPipeToInterpreterPolicy,
+          "ask",
+        ),
         permission_rules: normalizePermissionRules(s.permissionRules),
         insecure: s.insecureTls,
         http_proxy: s.httpProxy,

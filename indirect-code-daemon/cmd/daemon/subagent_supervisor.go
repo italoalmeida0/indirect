@@ -205,12 +205,14 @@ type subagentSupervisor struct {
 	notify func(string)
 	hostID func() string
 
-	inbox    chan Envelope
-	control  chan any
-	stopping chan struct{}
-	done     chan struct{}
-	bootDone chan struct{}
-	bgWG     sync.WaitGroup
+	inbox     chan Envelope
+	control   chan any
+	stopping  chan struct{}
+	done      chan struct{}
+	bootDone  chan struct{}
+	bgMu      sync.Mutex
+	bgStopped bool
+	bgWG      sync.WaitGroup
 
 	// Actor-owned state (only accessed on run() goroutine).
 	children        map[string]*subagentRecord
@@ -320,16 +322,37 @@ func (s *subagentSupervisor) run(wg *sync.WaitGroup) {
 	}
 }
 
+func (s *subagentSupervisor) startBG(fn func()) bool {
+	if s == nil {
+		return false
+	}
+	s.bgMu.Lock()
+	if s.bgStopped {
+		s.bgMu.Unlock()
+		return false
+	}
+	s.bgWG.Add(1)
+	s.bgMu.Unlock()
+	go func() {
+		defer s.bgWG.Done()
+		fn()
+	}()
+	return true
+}
+
 func (s *subagentSupervisor) handleControl(msg any) bool {
 	switch m := msg.(type) {
 	case subagentPingMsg:
 		m.Reply <- infraHealth{Alive: true, QueueDepth: len(s.inbox), Jobs: len(s.children)}
 	case shutdownMsg:
+		s.bgMu.Lock()
+		s.bgStopped = true
 		select {
 		case <-s.stopping:
 		default:
 			close(s.stopping)
 		}
+		s.bgMu.Unlock()
 		s.bgWG.Wait()
 		return true
 	}
@@ -1087,9 +1110,10 @@ func (s *subagentSupervisor) kickOutboxDrainLocked(parentID string) {
 	for i, e := range list {
 		batch[i] = *e
 	}
-	s.bgWG.Add(1)
-	go func(pid string, items []subagentOutboxEntry, cch chan struct{}) {
-		defer s.bgWG.Done()
+	pid := parentID
+	items := batch
+	cch := cancelCh
+	if !s.startBG(func() {
 		defer func() {
 			select {
 			case s.inbox <- Envelope{Payload: subagentOutboxDrainDoneMsg{ParentID: pid, CancelCh: cch}}:
@@ -1114,7 +1138,10 @@ func (s *subagentSupervisor) kickOutboxDrainLocked(parentID string) {
 				return
 			}
 		}
-	}(parentID, batch, cancelCh)
+	}) {
+		s.outboxDraining[parentID] = false
+		delete(s.outboxCancel, parentID)
+	}
 }
 
 func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry, cancelCh <-chan struct{}) bool {
@@ -1647,12 +1674,19 @@ func (s *subagentSupervisor) OnChildSessionGrant(childID, parentID string, rule 
 	if err != nil {
 		return
 	}
-	go func() {
+	s.startBG(func() {
 		// 1. Fan up parent chain (parent -> grandparent/root).
 		visited := map[string]bool{childID: true}
 		snap := s.snapshot()
 		cur := parentID
 		for cur != "" && !visited[cur] {
+			select {
+			case <-s.stopping:
+				return
+			case <-s.done:
+				return
+			default:
+			}
 			visited[cur] = true
 			if res := s.sessions.route(cur, false); res.Error == "" {
 				select {
@@ -1660,6 +1694,10 @@ func (s *subagentSupervisor) OnChildSessionGrant(childID, parentID string, rule 
 					Rule:          normRule,
 					SourceChildID: childID,
 				}}:
+				case <-s.stopping:
+					return
+				case <-s.done:
+					return
 				case <-time.After(replyTimeout):
 				}
 			}
@@ -1677,6 +1715,13 @@ func (s *subagentSupervisor) OnChildSessionGrant(childID, parentID string, rule 
 			return
 		}
 		for _, sib := range snap.directByParent[parentID] {
+			select {
+			case <-s.stopping:
+				return
+			case <-s.done:
+				return
+			default:
+			}
 			if sib.SessionID == childID || visited[sib.SessionID] {
 				continue
 			}
@@ -1690,11 +1735,79 @@ func (s *subagentSupervisor) OnChildSessionGrant(childID, parentID string, rule 
 					Rule:          normRule,
 					SourceChildID: childID,
 				}}:
+				case <-s.stopping:
+					return
+				case <-s.done:
+					return
 				case <-time.After(replyTimeout):
 				}
 			}
 		}
-	}()
+	})
+}
+
+// PropagateParentAccess cascades a parent's live Access mode ("ask" | "auto" | "full")
+// and Jailed state down to every non-killed descendant subagent (children,
+// grandchildren, etc.) so subagents always stay synchronized with their parent
+// and any paused child approvals are re-evaluated immediately.
+func (s *subagentSupervisor) PropagateParentAccess(parentID, access string, jailed bool, seq uint64) {
+	if s == nil || s.sessions == nil || parentID == "" {
+		return
+	}
+	snap := s.snapshot()
+	if snap == nil {
+		return
+	}
+	var targets []string
+	visited := map[string]bool{parentID: true}
+	queue := []string{parentID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, child := range snap.directByParent[cur] {
+			if child.SessionID == "" || visited[child.SessionID] {
+				continue
+			}
+			visited[child.SessionID] = true
+			if snap.killed[child.SessionID] {
+				continue
+			}
+			targets = append(targets, child.SessionID)
+			queue = append(queue, child.SessionID)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	s.startBG(func() {
+		for _, childID := range targets {
+			select {
+			case <-s.stopping:
+				return
+			case <-s.done:
+				return
+			default:
+			}
+			if res := s.sessions.route(childID, false); res.Error == "" {
+				select {
+				case res.Inbox <- Envelope{
+					SessionID: childID,
+					Payload: parentAccessSyncMsg{
+						Access:   access,
+						Jailed:   jailed,
+						SourceID: parentID,
+						Seq:      seq,
+					},
+				}:
+				case <-s.stopping:
+					return
+				case <-s.done:
+					return
+				case <-time.After(replyTimeout):
+				}
+			}
+		}
+	})
 }
 
 // ---- tools.SubagentHost implementation ----
@@ -1915,6 +2028,32 @@ func (s *subagentSupervisor) InvokeSubagent(ctx context.Context, callerSessionID
 	if routeRes.Error != "" {
 		s.OnChildTurnFinished(childID, "error", "", routeRes.Error, true)
 		return tools.SubagentHandle{}, fmt.Errorf("start subagent actor: %s", routeRes.Error)
+	}
+	// Re-check caller's live access after registration so a parent mode switch
+	// during workspace provisioning is never lost on a newly spawned child.
+	// Allocate Seq STRICTLY BEFORE reading caller so any concurrent live parent
+	// transition after our read gets a strictly higher Seq and always wins.
+	spawnSyncSeq := nextParentAccessSeq()
+	if latestCaller, lerr := s.loadCallerRecord(callerSessionID); lerr == nil && latestCaller != nil {
+		latestAccess := effectiveSessionAccess(latestCaller.Options.Access, latestCaller.Jailed)
+		latestJailed := latestAccess != "full"
+		if latestAccess != callerAccess || latestJailed != callerJailed {
+			select {
+			case routeRes.Inbox <- Envelope{
+				SessionID: childID,
+				Payload: parentAccessSyncMsg{
+					Access:   latestAccess,
+					Jailed:   latestJailed,
+					SourceID: caller.ID,
+					Seq:      spawnSyncSeq,
+				},
+			}:
+			case <-s.stopping:
+			case <-s.done:
+			case <-ctx.Done():
+			case <-time.After(replyTimeout):
+			}
+		}
 	}
 	initialPrompt := req.Prompt
 	if req.Fork {

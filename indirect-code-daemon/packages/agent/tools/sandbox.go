@@ -36,13 +36,15 @@ type Sandbox struct {
 	// rejected on read.
 	extraReadOnlyRoots []string
 
-	policyMu         sync.RWMutex
-	interactive      bool
-	accessMode       string // "ask" | "auto" | "full"
-	rules            []PermissionRule
-	activeCallGrants []PermissionRule
-	approver         MidExecApprover
-	onApprovalWait   func(waiting bool)
+	policyMu                     sync.RWMutex
+	interactive                  bool
+	accessMode                   string // "ask" | "auto" | "full"
+	rules                        []PermissionRule
+	activeCallGrants             []PermissionRule
+	approver                     MidExecApprover
+	onApprovalWait               func(waiting bool)
+	sensitiveDaemonReadPolicy    string // "" | "ask" | "allow" | "deny"
+	shellPipeToInterpreterPolicy string // "" | "ask" | "allow" | "deny"
 
 	// HarnessAssistant enables scoped harness-administration allowances while
 	// keeping IsHardBlockedDaemonSecretPath unconditionally denied.
@@ -59,7 +61,8 @@ type Sandbox struct {
 	BlockedLoopbackPorts []int
 	// ExtraEnv holds daemon-injected environment variables merged into bash and
 	// run_code child processes AFTER env scrubbing (never logged in traces or outputs).
-	ExtraEnv map[string]string
+	ExtraEnv     map[string]string
+	rulesUpdated bool
 }
 
 // SetHarnessAssistant marks whether this sandbox belongs to a harness_assistant session.
@@ -278,8 +281,9 @@ func (s *Sandbox) SetInteractivePolicy(accessMode string, rules []PermissionRule
 	s.interactive = true
 	s.accessMode = mode
 	s.rules = NormalizePermissionRules(rules)
+	s.rulesUpdated = true
 	s.policyMu.Unlock()
-	s.locked.Store(mode != "full")
+	s.locked.Store(mode != "full" || s.ProjectReadOnly())
 }
 
 // UpdateRules atomically replaces the active permission rules on s (for example
@@ -290,7 +294,60 @@ func (s *Sandbox) UpdateRules(rules []PermissionRule) {
 	}
 	s.policyMu.Lock()
 	s.rules = NormalizePermissionRules(rules)
+	s.rulesUpdated = true
 	s.policyMu.Unlock()
+}
+
+// LiveRules returns the active permission rules plus whether UpdateRules has
+// been called on s (so an explicit mid-turn clear to zero rules is respected).
+func (s *Sandbox) LiveRules() ([]PermissionRule, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.policyMu.RLock()
+	updated := s.rulesUpdated
+	if !updated {
+		s.policyMu.RUnlock()
+		return nil, false
+	}
+	out := make([]PermissionRule, 0, len(s.rules)+len(s.activeCallGrants))
+	out = append(out, s.rules...)
+	out = append(out, s.activeCallGrants...)
+	s.policyMu.RUnlock()
+	return out, true
+}
+
+// SetGuardPolicies atomically updates host high-risk guard policies on s.
+func (s *Sandbox) SetGuardPolicies(sensitiveDaemonRead, shellPipeToInterpreter string) {
+	if s == nil {
+		return
+	}
+	s.policyMu.Lock()
+	s.sensitiveDaemonReadPolicy = NormalizeGuardPolicy(sensitiveDaemonRead)
+	s.shellPipeToInterpreterPolicy = NormalizeGuardPolicy(shellPipeToInterpreter)
+	s.policyMu.Unlock()
+}
+
+// SensitiveDaemonReadPolicy returns the normalized sensitive daemon read guard policy.
+func (s *Sandbox) SensitiveDaemonReadPolicy() string {
+	if s == nil {
+		return "ask"
+	}
+	s.policyMu.RLock()
+	p := s.sensitiveDaemonReadPolicy
+	s.policyMu.RUnlock()
+	return NormalizeGuardPolicy(p)
+}
+
+// ShellPipeToInterpreterPolicy returns the normalized shell pipe-to-interpreter guard policy.
+func (s *Sandbox) ShellPipeToInterpreterPolicy() string {
+	if s == nil {
+		return "ask"
+	}
+	s.policyMu.RLock()
+	p := s.shellPipeToInterpreterPolicy
+	s.policyMu.RUnlock()
+	return NormalizeGuardPolicy(p)
 }
 
 // SetActiveCallGrants sets or clears ephemeral rules granted for the single
@@ -383,12 +440,14 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 	allowedCLIExe := s.AllowedCLIExe
 	allowedPorts := append([]int(nil), s.AllowedLoopbackPorts...)
 	blockedPorts := append([]int(nil), s.BlockedLoopbackPorts...)
+	sensitiveReadPol := NormalizeGuardPolicy(s.sensitiveDaemonReadPolicy)
+	shellPipePol := NormalizeGuardPolicy(s.shellPipeToInterpreterPolicy)
 	s.policyMu.RUnlock()
 
 	locked := s.Locked()
 	projRO := s.ProjectReadOnly()
 	protectedDaemonRoots := ProtectedDaemonRoots()
-	if !interactive && !locked && !projRO && !harnessAssistant && allowedCLIExe == "" && len(extraRO) == 0 && len(scratchRoots) == 0 && len(allowedPorts) == 0 && len(blockedPorts) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 {
+	if !interactive && !locked && !projRO && !harnessAssistant && allowedCLIExe == "" && len(extraRO) == 0 && len(scratchRoots) == 0 && len(allowedPorts) == 0 && len(blockedPorts) == 0 && s.Permissions == nil && len(protectedDaemonRoots) == 0 && sensitiveReadPol == "ask" && shellPipePol == "ask" {
 		return nil
 	}
 	if !interactive {
@@ -399,24 +458,26 @@ func (s *Sandbox) BuildRuntimeJail(brainDir string) *RuntimeJailSpec {
 		}
 	}
 	return &RuntimeJailSpec{
-		Workspace:            s.Root,
-		BrainDir:             brainDir,
-		ExtraRoots:           extraRoots,
-		ExtraScratchRoots:    scratchRoots,
-		ReadOnlyRoots:        s.ReadOnlyRoots(),
-		ExtraReadOnlyRoots:   extraRO,
-		ProtectedDaemonRoots: protectedDaemonRoots,
-		FSReadScopes:         s.FSReadScopes(),
-		FSWriteScopes:        s.FSWriteScopes(),
-		NetAllow:             s.NetAllowScopes(),
-		ProjectReadOnly:      projRO,
-		AccessMode:           mode,
-		Rules:                rules,
-		CallGrants:           callGrants,
-		HarnessAssistant:     harnessAssistant,
-		AllowedCLIExe:        allowedCLIExe,
-		AllowedLoopbackPorts: allowedPorts,
-		BlockedLoopbackPorts: blockedPorts,
+		Workspace:                    s.Root,
+		BrainDir:                     brainDir,
+		ExtraRoots:                   extraRoots,
+		ExtraScratchRoots:            scratchRoots,
+		ReadOnlyRoots:                s.ReadOnlyRoots(),
+		ExtraReadOnlyRoots:           extraRO,
+		ProtectedDaemonRoots:         protectedDaemonRoots,
+		FSReadScopes:                 s.FSReadScopes(),
+		FSWriteScopes:                s.FSWriteScopes(),
+		NetAllow:                     s.NetAllowScopes(),
+		ProjectReadOnly:              projRO,
+		AccessMode:                   mode,
+		Rules:                        rules,
+		CallGrants:                   callGrants,
+		HarnessAssistant:             harnessAssistant,
+		AllowedCLIExe:                allowedCLIExe,
+		AllowedLoopbackPorts:         allowedPorts,
+		BlockedLoopbackPorts:         blockedPorts,
+		SensitiveDaemonReadPolicy:    sensitiveReadPol,
+		ShellPipeToInterpreterPolicy: shellPipePol,
 	}
 }
 
@@ -796,8 +857,16 @@ func (s *Sandbox) CheckPath(path string) error {
 	}
 	inExtra := sensErr == nil && ((s.isUnderExtraRoot(sensTarget) && s.isUnderExtraRootRaw(path)) || (s.isUnderReadOnlyExtra(sensTarget) && s.isUnderReadOnlyExtraRaw(path)))
 	if !inExtra && (IsSensitiveDaemonPath(path) || (sensErr == nil && IsSensitiveDaemonPath(sensTarget))) {
-		if !s.hasActiveCallReadGrant(path, sensTarget) {
-			return fmt.Errorf("permission denied: protected daemon path %q requires explicit one-time approval", path)
+		switch s.SensitiveDaemonReadPolicy() {
+		case "deny":
+			return fmt.Errorf("permission denied: reading protected daemon path %q is denied by host security settings", path)
+		case "allow":
+			// Extra sensitive-daemon read guard disabled by host setting;
+			// fall through to explicit fs_read rules and workspace sandbox checks.
+		default:
+			if !s.hasActiveCallReadGrant(path, sensTarget) {
+				return fmt.Errorf("permission denied: protected daemon path %q requires explicit one-time approval", path)
+			}
 		}
 	}
 	if s.isInteractive() {
@@ -815,9 +884,11 @@ func (s *Sandbox) CheckPath(path string) error {
 			if eff == "allow" && allowsPathByRule(rules, "fs_read", target, s.Root, isProtReadInWs) {
 				return nil
 			}
-			protWrite, _ := IsProtectedWorkspacePath(s.Root, path, true)
-			if weff, _ := MatchRules(rules, "fs_write", target, s.Root); weff == "allow" && allowsPathByRule(rules, "fs_write", target, s.Root, inWs && protWrite) {
-				return nil
+			if eff != "ask" {
+				protWrite, _ := IsProtectedWorkspacePath(s.Root, path, true)
+				if weff, _ := MatchRules(rules, "fs_write", target, s.Root); weff == "allow" && allowsPathByRule(rules, "fs_write", target, s.Root, inWs && protWrite) {
+					return nil
+				}
 			}
 			if s.Locked() && protRead {
 				return fmt.Errorf("Restricted to workspace: %s", protReason)

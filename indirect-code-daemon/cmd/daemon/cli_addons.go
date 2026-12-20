@@ -306,6 +306,34 @@ func applyEditableConfigChange(cfg *DaemonConfig, rawKey, rawVal string, unset b
 		cfg.Settings.DefaultAccess = v
 		return canonicalKey, map[string]any{"settings": map[string]any{"default_access": v}}, nil
 
+	case "sensitive_daemon_read_policy":
+		canonicalKey = "settings.sensitive_daemon_read_policy"
+		v := strings.ToLower(strings.TrimSpace(rawVal))
+		if unset {
+			v = "ask"
+		}
+		switch v {
+		case "ask", "allow", "deny":
+		default:
+			return "", nil, fmt.Errorf("settings.sensitive_daemon_read_policy must be one of ask|allow|deny, got %q", rawVal)
+		}
+		cfg.Settings.SensitiveDaemonReadPolicy = v
+		return canonicalKey, map[string]any{"settings": map[string]any{"sensitive_daemon_read_policy": v}}, nil
+
+	case "shell_pipe_to_interpreter_policy":
+		canonicalKey = "settings.shell_pipe_to_interpreter_policy"
+		v := strings.ToLower(strings.TrimSpace(rawVal))
+		if unset {
+			v = "ask"
+		}
+		switch v {
+		case "ask", "allow", "deny":
+		default:
+			return "", nil, fmt.Errorf("settings.shell_pipe_to_interpreter_policy must be one of ask|allow|deny, got %q", rawVal)
+		}
+		cfg.Settings.ShellPipeToInterpreterPolicy = v
+		return canonicalKey, map[string]any{"settings": map[string]any{"shell_pipe_to_interpreter_policy": v}}, nil
+
 	case "tool_render":
 		canonicalKey = "settings.tool_render"
 		v := strings.ToLower(strings.TrimSpace(rawVal))

@@ -44,7 +44,7 @@ export const SLASH_COMMANDS = [
   },
   {
     cmd: "/full",
-    desc: "Full access mode: unrestricted workspace & host access without approval prompts",
+    desc: "Full access mode: skip workspace sandbox prompts (high-risk safety guards, explicit rules, and protected secrets still apply)",
     args: "",
   },
   {

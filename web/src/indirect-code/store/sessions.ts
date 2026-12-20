@@ -34,6 +34,7 @@ import {
   normalizeAccessMode,
   normalizePermissionRules,
   type AccessMode,
+  type GuardPolicy,
   type MidTurnDelivery,
   type PermissionRule,
 } from "../utils/settingsValidation";
@@ -288,6 +289,8 @@ export interface RcConfig {
     mid_turn_send?: MidTurnDelivery;
     default_access?: AccessMode;
     jail_by_default?: boolean;
+    sensitive_daemon_read_policy?: GuardPolicy;
+    shell_pipe_to_interpreter_policy?: GuardPolicy;
     permission_rules?: PermissionRule[];
     [key: string]: any;
   };

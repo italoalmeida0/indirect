@@ -622,7 +622,8 @@ export type DaemonEvent = EventBase &
         target?: string;
         reason?: string;
         risk?: "low" | "medium" | "high";
-        accessMode?: "ask" | "auto";
+        accessMode?: AccessMode;
+        guardKind?: "sensitive_daemon_read" | "shell_pipe_to_interpreter";
         proposedRule?: PermissionRule;
         alternateRule?: PermissionRule;
         canAllowSession?: boolean;
@@ -633,6 +634,8 @@ export type DaemonEvent = EventBase &
         sessionId?: string;
         parentSessionId?: string;
         rootSessionId?: string;
+        swarmId?: string;
+        sessionKind?: SessionKind | (string & {});
         agentName?: string;
         agentRole?: string;
         source?: "subagent" | "swarm";
@@ -645,7 +648,19 @@ export type DaemonEvent = EventBase &
     | { type: "convert_resolved"; sessionId?: string; requestId: string }
     | { type: "session_queue"; sessionId?: string; queue: QueuedMessage[] }
     | { type: "agent_event"; sessionId?: string; event?: AgentEvent; parentSessionId?: string; rootSessionId?: string; sessionKind?: SessionKind | (string & {}) }
-    | { type: "system_notice"; sessionId?: string; text?: string; message?: string; level?: string }
+    | {
+        type: "system_notice";
+        sessionId?: string;
+        parentSessionId?: string;
+        rootSessionId?: string;
+        swarmId?: string;
+        sessionKind?: SessionKind | (string & {});
+        agentName?: string;
+        agentRole?: string;
+        text?: string;
+        message?: string;
+        level?: string;
+      }
     | { type: "session_deleted"; sessionId?: string }
     | { type: "bg_output"; jobId?: string; sessionId?: string; text?: string; from?: number; fromByte?: number; total?: number; totalBytes?: number; seq?: number }
     | { type: "discard_and_resend_result"; sessionId?: string; hostId?: string; requestId?: string; ok?: boolean; code?: string; error?: string; queued?: boolean }

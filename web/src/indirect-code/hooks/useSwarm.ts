@@ -418,6 +418,8 @@ export function createSwarm(opts: {
   toast: (msg: string, kind?: "ok" | "err") => void;
   onInspectMemberSession?: (conversationId: string) => void;
   onCloseMemberSession?: () => void;
+  onPruneMemberApprovals?: (ownerSid: string, childIds: string[]) => void;
+  onClearSwarmApprovals?: (ownerSid: string) => void;
   blobCache?: SwarmBlobCacheAdapter;
 }) {
   const blobCache: SwarmBlobCacheAdapter = opts.blobCache ?? sharedBlobUrlCache;
@@ -909,6 +911,27 @@ export function createSwarm(opts: {
     return false;
   }
 
+  function noteMemberApprovalResolved(childSessionId: string) {
+    if (!childSessionId) return;
+    setBySession((prev) => {
+      let changed = false;
+      const next: typeof prev = {};
+      for (const [sid, sw] of Object.entries(prev)) {
+        let swChanged = false;
+        const members = sw.members.map((m) => {
+          if (m.conversationId === childSessionId && m.hasPendingApproval) {
+            swChanged = true;
+            changed = true;
+            return { ...m, hasPendingApproval: false };
+          }
+          return m;
+        });
+        next[sid] = swChanged ? { ...sw, members } : sw;
+      }
+      return changed ? next : prev;
+    });
+  }
+
   function handleMessage(msg: DaemonMessage): boolean {
     if (!msg || typeof msg !== "object" || !("type" in msg)) return false;
 
@@ -929,6 +952,7 @@ export function createSwarm(opts: {
             delete copy[sid];
             return copy;
           });
+          opts.onClearSwarmApprovals?.(sid);
           if (sid === opts.getSessionId()) {
             closePane();
           }
@@ -937,6 +961,12 @@ export function createSwarm(opts: {
         const snap = normalizeSwarmSnapshot(msg.swarm, sid);
         if (!snap) return true;
         const ownerSid = snap.coordinatorSessionId || sid;
+        const staleMemberIds = snap.members
+          .filter((m) => m.conversationId && (!m.hasPendingApproval || m.killed))
+          .map((m) => m.conversationId);
+        if (staleMemberIds.length > 0) {
+          opts.onPruneMemberApprovals?.(ownerSid, staleMemberIds);
+        }
         setBySession((prev) => {
           const existing = prev[ownerSid];
           // Preserve earlier loaded pages if this is a reconnect refresh on the same swarmId
@@ -1088,10 +1118,27 @@ export function createSwarm(opts: {
           ? (rawPhase as SwarmPhase)
           : undefined;
         let found = false;
+        let prunedOwnerSid = sid;
+        const prunedMemberIds: string[] = [];
         setBySession((prev) => {
           const cur = prev[sid];
           if (!cur) return prev;
           found = true;
+          prunedOwnerSid = cur.coordinatorSessionId || sid;
+          if (members) {
+            const prevByConv = new Map(
+              cur.members
+                .filter((m) => m.conversationId)
+                .map((m) => [m.conversationId, m] as const),
+            );
+            for (const nextM of members) {
+              if (!nextM.conversationId) continue;
+              const prevM = prevByConv.get(nextM.conversationId);
+              if (nextM.killed || (prevM?.hasPendingApproval === true && !nextM.hasPendingApproval)) {
+                prunedMemberIds.push(nextM.conversationId);
+              }
+            }
+          }
           const nextReplyAsk =
             msg.replyAsk !== undefined
               ? (String(msg.replyAsk || "").trim() || undefined)
@@ -1109,6 +1156,9 @@ export function createSwarm(opts: {
             },
           };
         });
+        if (prunedMemberIds.length > 0) {
+          opts.onPruneMemberApprovals?.(prunedOwnerSid, prunedMemberIds);
+        }
         if (!found) fetchSwarm(sid);
         return true;
       }
@@ -1345,6 +1395,7 @@ export function createSwarm(opts: {
     steerMember,
     nudgeCoordinator,
     isKnownSwarmWorkerSession,
+    noteMemberApprovalResolved,
     handleMessage,
     purgeSession,
     reset,

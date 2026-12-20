@@ -21,6 +21,7 @@ func configRevision(cfg *DaemonConfig) string {
 	if cfg != nil {
 		s = cfg.Settings
 	}
+	s = normalizedHarness(s)
 	data, _ := json.Marshal(struct {
 		Settings HarnessSettings
 	}{s})
@@ -97,6 +98,16 @@ func validateEditableConfig(cfg *DaemonConfig) error {
 	default:
 		return errors.New("Invalid default access mode")
 	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Settings.SensitiveDaemonReadPolicy)) {
+	case "", "ask", "allow", "deny":
+	default:
+		return errors.New("Invalid sensitive daemon read policy")
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Settings.ShellPipeToInterpreterPolicy)) {
+	case "", "ask", "allow", "deny":
+	default:
+		return errors.New("Invalid shell pipe to interpreter policy")
+	}
 	for _, r := range cfg.Settings.PermissionRules {
 		if _, err := tools.ValidateAndNormalizeRule(r); err != nil {
 			return err
@@ -118,6 +129,16 @@ func normalizedHarness(s HarnessSettings) HarnessSettings {
 		s.DefaultAccess = strings.ToLower(strings.TrimSpace(s.DefaultAccess))
 	default:
 		s.DefaultAccess = ""
+	}
+	if strings.TrimSpace(s.SensitiveDaemonReadPolicy) == "" {
+		s.SensitiveDaemonReadPolicy = "ask"
+	} else if v := strings.ToLower(strings.TrimSpace(s.SensitiveDaemonReadPolicy)); v == "ask" || v == "allow" || v == "deny" {
+		s.SensitiveDaemonReadPolicy = v
+	}
+	if strings.TrimSpace(s.ShellPipeToInterpreterPolicy) == "" {
+		s.ShellPipeToInterpreterPolicy = "ask"
+	} else if v := strings.ToLower(strings.TrimSpace(s.ShellPipeToInterpreterPolicy)); v == "ask" || v == "allow" || v == "deny" {
+		s.ShellPipeToInterpreterPolicy = v
 	}
 	if len(s.PermissionRules) > 0 {
 		s.PermissionRules = tools.NormalizePermissionRules(s.PermissionRules)

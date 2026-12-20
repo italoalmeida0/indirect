@@ -114,7 +114,7 @@ func TestTraceGoldenApproval(t *testing.T) {
 	})
 }
 
-// TestTraceGoldenTimeout replays an approval that times out.
+// TestTraceGoldenTimeout replays an approval that times out and auto-denies.
 func TestTraceGoldenTimeout(t *testing.T) {
 	t.Parallel()
 	recs := replayTrace(t, "testdata/trace/timeout.jsonl")
@@ -122,7 +122,7 @@ func TestTraceGoldenTimeout(t *testing.T) {
 	assertSubsequence(t, got, []string{
 		"actor.wait",
 		"actor.timeout", // kind=approval
-		"actor.cancel",  // approval_timeout cancels the turn
+		"actor.state",   // awaitingApproval -> running (auto-deny)
 	})
 }
 

@@ -31,6 +31,27 @@ type PermissionRule struct {
 	CreatedAt int64  `json:"createdAt,omitempty"`
 }
 
+// GuardKind values identify high-risk security guards whose behavior is
+// governed by dedicated host settings (SensitiveDaemonReadPolicy and
+// ShellPipeToInterpreterPolicy).
+const (
+	GuardKindSensitiveDaemonRead    = "sensitive_daemon_read"
+	GuardKindShellPipeToInterpreter = "shell_pipe_to_interpreter"
+)
+
+// NormalizeGuardPolicy canonicalizes a high-risk guard policy ("ask" | "allow" | "deny").
+// Empty or unknown values safely default to "ask".
+func NormalizeGuardPolicy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "allow":
+		return "allow"
+	case "deny":
+		return "deny"
+	default:
+		return "ask"
+	}
+}
+
 // ToolApprovalMeta carries structured capability, risk, and scoped rule
 // metadata on tool_approval_request and session_data.pendingApproval.
 type ToolApprovalMeta struct {
@@ -39,6 +60,7 @@ type ToolApprovalMeta struct {
 	Reason          string          `json:"reason,omitempty"`
 	Risk            string          `json:"risk,omitempty"`       // "low" | "medium" | "high"
 	AccessMode      string          `json:"accessMode,omitempty"` // "ask" | "auto" | "full"
+	GuardKind       string          `json:"guardKind,omitempty"`  // "" | "sensitive_daemon_read" | "shell_pipe_to_interpreter"
 	ProposedRule    *PermissionRule `json:"proposedRule,omitempty"`
 	AlternateRule   *PermissionRule `json:"alternateRule,omitempty"`
 	CanAllowSession bool            `json:"canAllowSession"`
@@ -47,6 +69,10 @@ type ToolApprovalMeta struct {
 	// invocation if the user approves ("once", "session", or "always") so mid-execution
 	// runner hooks do not double-prompt for the exact target approved pre-tool.
 	CallGrants []PermissionRule `json:"-"`
+	// Internal dual-guard flags (never serialized to client WS wire JSON) so a
+	// command triggering both guards never auto-approves when only one is relaxed.
+	SensitiveDaemonGuard bool `json:"-"`
+	ShellPipeGuard       bool `json:"-"`
 }
 
 // PolicyVerdict represents the decision from the 3-tier policy evaluator.
@@ -64,6 +90,31 @@ type PolicyEvaluation struct {
 	Verdict         PolicyVerdict
 	Meta            ToolApprovalMeta
 	sensitiveDaemon bool
+	pipeCodeSink    bool
+	explicitRuleAsk bool
+}
+
+// AllowsPathByRule reports whether an explicit allow rule authorizes capKind
+// ("fs_read" | "fs_write") on targetPath inside workspace while respecting
+// protected workspace path safeguards (broad `<ws>/**` rules never auto-allow
+// `.env`, `.git/hooks`, `.git/config`, `.indirect`, etc.).
+func AllowsPathByRule(rules []PermissionRule, capKind, targetPath, workspace string) bool {
+	if len(rules) == 0 || strings.TrimSpace(targetPath) == "" {
+		return false
+	}
+	normTarget := normalizePlatformPath(targetPath)
+	normWs := normalizePlatformPath(workspace)
+	canonTarget := normTarget
+	if c, err := canonicalOrParent(normTarget); err == nil && c != "" {
+		canonTarget = c
+	}
+	inWs := normWs != "" && (isUnderWorkspacePath(normWs, canonTarget) || isUnderWorkspacePath(normWs, normTarget))
+	forWrite := capKind == "fs_write"
+	prot, _ := IsProtectedWorkspacePath(normWs, canonTarget, forWrite)
+	if !prot && canonTarget != normTarget {
+		prot, _ = IsProtectedWorkspacePath(normWs, normTarget, forWrite)
+	}
+	return allowsPathByRule(rules, capKind, canonTarget, normWs, inWs && prot)
 }
 
 // NewRuleID generates a compact unique identifier for a PermissionRule.
@@ -1768,13 +1819,15 @@ func EvaluateToolCallWithExtraRO(
 
 // ToolPolicyOptions carries optional session-scoped policy extensions for
 // pre-tool evaluation (extra read-only/scratch roots, blocked loopback ports,
-// and HarnessAssistant CLI binary awareness).
+// HarnessAssistant CLI binary awareness, and host high-risk guard policies).
 type ToolPolicyOptions struct {
-	ExtraReadOnlyRoots   []string
-	ExtraScratchRoots    []string
-	BlockedLoopbackPorts []int
-	HarnessAssistant     bool
-	AllowedCLIExe        string
+	ExtraReadOnlyRoots           []string
+	ExtraScratchRoots            []string
+	BlockedLoopbackPorts         []int
+	HarnessAssistant             bool
+	AllowedCLIExe                string
+	SensitiveDaemonReadPolicy    string // "" | "ask" | "allow" | "deny" (default "ask")
+	ShellPipeToInterpreterPolicy string // "" | "ask" | "allow" | "deny" (default "ask")
 }
 
 // EvaluateToolCallWithRoots is EvaluateToolCall with optional strictly
@@ -1809,8 +1862,6 @@ func EvaluateToolCallWithOptions(
 	rules []PermissionRule,
 	opts ToolPolicyOptions,
 ) PolicyEvaluation {
-	extraReadOnlyRoots := opts.ExtraReadOnlyRoots
-	extraScratchRoots := opts.ExtraScratchRoots
 	canonicalTool := strings.ToLower(strings.TrimSpace(toolName))
 
 	// Check explicit tool-level rule first if any (Deny > Ask > Allow).
@@ -1891,10 +1942,10 @@ func EvaluateToolCallWithOptions(
 		if p != "" {
 			resolved = resolvePathForPolicy(workspace, p)
 		}
-		return EvaluateFSCheckWithRoots("fs_read", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+		return EvaluateFSCheckWithOptions("fs_read", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, opts)
 
 	case "inspect_images":
-		return evaluateInspectImagesCall(argMap, toolRuleEff, toolRuleMatch, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+		return evaluateInspectImagesCall(argMap, toolRuleEff, toolRuleMatch, accessMode, workspace, brainDir, projectReadOnly, rules, opts)
 
 	case "write", "edit":
 		p := strArg("path")
@@ -1904,7 +1955,7 @@ func EvaluateToolCallWithOptions(
 			}
 		} else {
 			resolved := resolvePathForPolicy(workspace, p)
-			return EvaluateFSCheckWithRoots("fs_write", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+			return EvaluateFSCheckWithOptions("fs_write", canonicalTool, resolved, p, accessMode, workspace, brainDir, projectReadOnly, rules, opts)
 		}
 
 	case "fetch_url":
@@ -1919,7 +1970,7 @@ func EvaluateToolCallWithOptions(
 		wd := strArg("work_dir")
 		if wd != "" {
 			resolved := resolvePathForPolicy(workspace, wd)
-			wdEval := EvaluateFSCheckWithRoots("fs_read", "run_code", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+			wdEval := EvaluateFSCheckWithOptions("fs_read", "run_code", resolved, wd, accessMode, workspace, brainDir, projectReadOnly, rules, opts)
 			if wdEval.Verdict != VerdictAllow {
 				return wdEval
 			}
@@ -1962,7 +2013,7 @@ func EvaluateToolCallWithOptions(
 	case "widget_set":
 		if srcFile := strArg("src_file"); srcFile != "" {
 			resolved := resolvePathForPolicy(workspace, srcFile)
-			fsEval := EvaluateFSCheckWithRoots("fs_read", "widget_set", resolved, srcFile, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+			fsEval := EvaluateFSCheckWithOptions("fs_read", "widget_set", resolved, srcFile, accessMode, workspace, brainDir, projectReadOnly, rules, opts)
 			if fsEval.Verdict != VerdictAllow {
 				return fsEval
 			}
@@ -2123,6 +2174,28 @@ func EvaluateFSCheckWithRoots(
 	extraReadOnlyRoots []string,
 	extraScratchRoots []string,
 ) PolicyEvaluation {
+	return EvaluateFSCheckWithOptions(capKind, toolName, resolvedPath, rawPath, accessMode, workspace, brainDir, projectReadOnly, rules, ToolPolicyOptions{
+		ExtraReadOnlyRoots: extraReadOnlyRoots,
+		ExtraScratchRoots:  extraScratchRoots,
+	})
+}
+
+// EvaluateFSCheckWithOptions is EvaluateFSCheckWithRoots extended with
+// host guard policies (e.g. SensitiveDaemonReadPolicy).
+func EvaluateFSCheckWithOptions(
+	capKind string, // "fs_read" | "fs_write"
+	toolName string,
+	resolvedPath string,
+	rawPath string,
+	accessMode string,
+	workspace string,
+	brainDir string,
+	projectReadOnly bool,
+	rules []PermissionRule,
+	opts ToolPolicyOptions,
+) PolicyEvaluation {
+	extraReadOnlyRoots := opts.ExtraReadOnlyRoots
+	extraScratchRoots := opts.ExtraScratchRoots
 	forWrite := capKind == "fs_write"
 	resolvedPath = normalizePlatformPath(resolvedPath)
 	workspace = normalizePlatformPath(workspace)
@@ -2142,6 +2215,20 @@ func EvaluateFSCheckWithRoots(
 	// -1. Local daemon admin IPC descriptor (admin-ipc.json) is ALWAYS denied
 	//     in every session and access mode.
 	if isAdminIPCFilePath(resolvedPath) || (rawPath != "" && isAdminIPCFilePath(rawPath)) {
+		return PolicyEvaluation{
+			Verdict:         VerdictDeny,
+			sensitiveDaemon: true,
+			Meta: ToolApprovalMeta{
+				Capability: capKind,
+				Target:     resolvedPath,
+				Reason:     fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", nonEmpty(rawPath, resolvedPath)),
+			},
+		}
+	}
+	// -0.5. HarnessAssistant sessions NEVER access hard-blocked daemon secret files
+	//       (secrets.enc, mcp_secrets.json, mcp_oauth_tokens.json, config.json, *.key/*.pem, etc.)
+	//       regardless of SensitiveDaemonReadPolicy or access mode.
+	if opts.HarnessAssistant && (IsHardBlockedDaemonSecretPath(resolvedPath) || (rawPath != "" && IsHardBlockedDaemonSecretPath(rawPath))) {
 		return PolicyEvaluation{
 			Verdict:         VerdictDeny,
 			sensitiveDaemon: true,
@@ -2209,7 +2296,8 @@ func EvaluateFSCheckWithRoots(
 				} else if eff == "ask" {
 					prop, ok := ProposePathRule("fs_read", resolvedPath, workspace, false)
 					return PolicyEvaluation{
-						Verdict: VerdictAsk,
+						Verdict:         VerdictAsk,
+						explicitRuleAsk: true,
 						Meta: ToolApprovalMeta{
 							Capability:      "fs_read",
 							Target:          nonEmpty(rawPath, resolvedPath),
@@ -2304,20 +2392,41 @@ func EvaluateFSCheckWithRoots(
 				},
 			}
 		}
-		return PolicyEvaluation{
-			Verdict:         VerdictAsk,
-			sensitiveDaemon: true,
-			Meta: ToolApprovalMeta{
-				Capability:      "fs_read",
-				Target:          nonEmpty(rawPath, resolvedPath),
-				Reason:          fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", nonEmpty(rawPath, resolvedPath)),
-				Risk:            "high",
-				AccessMode:      accessMode,
-				ProposedRule:    nil,
-				CanAllowSession: false,
-				CanAllowAlways:  false,
-				CallGrants:      []PermissionRule{{Effect: "allow", Kind: "fs_read", Pattern: filepath.ToSlash(resolvedPath)}},
-			},
+		switch NormalizeGuardPolicy(opts.SensitiveDaemonReadPolicy) {
+		case "deny":
+			return PolicyEvaluation{
+				Verdict:         VerdictDeny,
+				sensitiveDaemon: true,
+				Meta: ToolApprovalMeta{
+					Capability:           "fs_read",
+					Target:               nonEmpty(rawPath, resolvedPath),
+					Reason:               fmt.Sprintf("Reading protected daemon path %q is denied by host security settings", nonEmpty(rawPath, resolvedPath)),
+					GuardKind:            GuardKindSensitiveDaemonRead,
+					SensitiveDaemonGuard: true,
+				},
+			}
+		case "allow":
+			// Host setting disables the extra sensitive-daemon read guard; fall
+			// through to step 2+ so explicit fs_read rules and normal ask/auto/full
+			// workspace sandbox semantics still apply.
+		default:
+			return PolicyEvaluation{
+				Verdict:         VerdictAsk,
+				sensitiveDaemon: true,
+				Meta: ToolApprovalMeta{
+					Capability:           "fs_read",
+					Target:               nonEmpty(rawPath, resolvedPath),
+					Reason:               fmt.Sprintf("Reading protected daemon path %q requires explicit one-time confirmation", nonEmpty(rawPath, resolvedPath)),
+					Risk:                 "high",
+					AccessMode:           accessMode,
+					GuardKind:            GuardKindSensitiveDaemonRead,
+					SensitiveDaemonGuard: true,
+					ProposedRule:         nil,
+					CanAllowSession:      false,
+					CanAllowAlways:       false,
+					CallGrants:           []PermissionRule{{Effect: "allow", Kind: "fs_read", Pattern: filepath.ToSlash(resolvedPath)}},
+				},
+			}
 		}
 	}
 
@@ -2379,7 +2488,8 @@ func EvaluateFSCheckWithRoots(
 		prop, ok := ProposePathRule(capKind, resolvedPath, workspace, isProtInWs)
 		callGrant := PermissionRule{Effect: "allow", Kind: capKind, Pattern: filepath.ToSlash(resolvedPath)}
 		return PolicyEvaluation{
-			Verdict: VerdictAsk,
+			Verdict:         VerdictAsk,
+			explicitRuleAsk: true,
 			Meta: ToolApprovalMeta{
 				Capability:      capKind,
 				Target:          nonEmpty(rawPath, resolvedPath),
@@ -2744,8 +2854,7 @@ func evaluateInspectImagesCall(
 	brainDir string,
 	projectReadOnly bool,
 	rules []PermissionRule,
-	extraReadOnlyRoots []string,
-	extraScratchRoots []string,
+	opts ToolPolicyOptions,
 ) PolicyEvaluation {
 	var targets []inspectPolicyTarget
 	if rawPaths, ok := argMap["paths"].([]any); ok {
@@ -2789,23 +2898,45 @@ func evaluateInspectImagesCall(
 				// never false-positive, while patterns like "**/.indirect-code/*.png"
 				// or "**/.git/hooks/*" are still caught pre-tool.
 				relProbe := "/" + strings.TrimLeft(strings.ReplaceAll(relPat, `\`, `/`), "/")
+				handledSensitiveGlob := false
 				if isSensitiveDaemonPathLexical(relProbe, nil) {
-					ev := PolicyEvaluation{
-						Verdict:         VerdictAsk,
-						sensitiveDaemon: true,
-						Meta: ToolApprovalMeta{
-							Capability:      "fs_read",
-							Target:          rawGlob,
-							Reason:          fmt.Sprintf("Reading protected daemon path pattern %q requires explicit one-time confirmation", rawGlob),
-							Risk:            "high",
-							AccessMode:      accessMode,
-							ProposedRule:    nil,
-							CanAllowSession: false,
-							CanAllowAlways:  false,
-						},
+					switch NormalizeGuardPolicy(opts.SensitiveDaemonReadPolicy) {
+					case "deny":
+						return PolicyEvaluation{
+							Verdict:         VerdictDeny,
+							sensitiveDaemon: true,
+							Meta: ToolApprovalMeta{
+								Capability:           "fs_read",
+								Target:               rawGlob,
+								Reason:               fmt.Sprintf("Reading protected daemon path pattern %q is denied by host security settings", rawGlob),
+								GuardKind:            GuardKindSensitiveDaemonRead,
+								SensitiveDaemonGuard: true,
+							},
+						}
+					case "allow":
+						// Extra sensitive-daemon read guard disabled by host setting; fall through.
+					default:
+						handledSensitiveGlob = true
+						ev := PolicyEvaluation{
+							Verdict:         VerdictAsk,
+							sensitiveDaemon: true,
+							Meta: ToolApprovalMeta{
+								Capability:           "fs_read",
+								Target:               rawGlob,
+								Reason:               fmt.Sprintf("Reading protected daemon path pattern %q requires explicit one-time confirmation", rawGlob),
+								Risk:                 "high",
+								AccessMode:           accessMode,
+								GuardKind:            GuardKindSensitiveDaemonRead,
+								SensitiveDaemonGuard: true,
+								ProposedRule:         nil,
+								CanAllowSession:      false,
+								CanAllowAlways:       false,
+							},
+						}
+						globExtraAsk = &ev
 					}
-					globExtraAsk = &ev
-				} else if accessMode != "full" {
+				}
+				if !handledSensitiveGlob && accessMode != "full" {
 					if prot, reason := checkProtectedSlashPath(path.Clean(relProbe), false); prot {
 						ev := PolicyEvaluation{
 							Verdict: VerdictAsk,
@@ -2842,7 +2973,7 @@ func evaluateInspectImagesCall(
 	}
 
 	for _, tgt := range targets {
-		ev := EvaluateFSCheckWithRoots("fs_read", "inspect_images", tgt.resolved, tgt.raw, accessMode, workspace, brainDir, projectReadOnly, rules, extraReadOnlyRoots, extraScratchRoots)
+		ev := EvaluateFSCheckWithOptions("fs_read", "inspect_images", tgt.resolved, tgt.raw, accessMode, workspace, brainDir, projectReadOnly, rules, opts)
 		if ev.Verdict == VerdictDeny {
 			return ev
 		}

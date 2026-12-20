@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"sync/atomic"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/core"
@@ -249,6 +250,27 @@ type sessionGrantAddMsg struct {
 	Rule          tools.PermissionRule
 	SourceChildID string
 }
+
+// parentAccessSyncMsg propagates an ancestor's live Access mode ("ask" | "auto" | "full")
+// and Jailed state down to active subagents and swarm workers, persisting the
+// change, cascading to descendants, and re-evaluating any paused approval.
+type parentAccessSyncMsg struct {
+	Access   string
+	Jailed   bool
+	SourceID string
+	Seq      uint64
+}
+
+var parentAccessSeqCounter atomic.Uint64
+
+func nextParentAccessSeq() uint64 {
+	return parentAccessSeqCounter.Add(1)
+}
+
+// configPolicyChangedMsg notifies resident session actors that host-level
+// permission rules or high-risk guard policies changed so any paused approval
+// can be re-evaluated immediately under the updated host settings.
+type configPolicyChangedMsg struct{}
 
 // swarmWakeAck reports how sessionActor handled a swarmWakeMsg.
 // AlreadyDelivered=true tells swarmSupervisor that the wake was a duplicate (or

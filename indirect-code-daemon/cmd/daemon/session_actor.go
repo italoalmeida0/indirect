@@ -45,10 +45,12 @@ type pendingAsk struct {
 	deadline int64 // unix milli, persisted in rec.ApprovalDeadlineUnix
 	// approval resume data (V2-004: enough to re-render the original
 	// request after a reconnect — correlation id, tool, arguments).
-	args       json.RawMessage
-	meta       *tools.ToolApprovalMeta
-	mcpBinding *mcpToolBinding
-	midExec    bool
+	args         json.RawMessage
+	meta         *tools.ToolApprovalMeta
+	mcpBinding   *mcpToolBinding
+	midExec      bool
+	secretPrompt bool
+	forceHuman   bool
 	// question resume data
 	recommended [][]string
 	notice      string
@@ -115,8 +117,10 @@ type sessionActor struct {
 	mcpSup     *mcpSupervisor
 	pdfIngest  *pdfIngestService
 	secrets    *secretsStore
-	supCfg     *configCell             // supervisor-owned config; worker reads via load()
-	onEvent    func(collection string) // change ping fan-out (notifyChange)
+	supCfg                    *configCell             // supervisor-owned config; worker reads via load()
+	onEvent                   func(collection string) // change ping fan-out (notifyChange)
+	notifyConfigPolicyChanged func()                  // notifies other resident actors when "Always allow" updates config
+	lastParentAccessSeq       uint64                  // monotonic sequence guard for parentAccessSyncMsg
 
 	inbox   chan Envelope
 	control chan any
@@ -471,6 +475,7 @@ func (a *sessionActor) handleData(env Envelope) {
 					failedAt := -1
 					modelChanged := false
 					optsChanged := false
+					prevAccess := effectiveSessionAccess(prevOpts.Access, a.rec.Jailed || a.jailed)
 					for i, item := range steers {
 						if item.Model != "" && item.Model != a.rec.Model {
 							a.rec.Model = item.Model
@@ -514,6 +519,14 @@ func (a *sessionActor) handleData(env Envelope) {
 						if optsChanged {
 							opts := a.rec.Options
 							_ = a.saveOrAppend(walEvent{Type: walTypeOptions, Options: &opts})
+							nextAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+							if nextAccess != prevAccess {
+								a.jailed = nextAccess != "full"
+								a.rec.Jailed = a.jailed
+								jailed := a.rec.Jailed
+								_ = a.saveOrAppend(walEvent{Type: walTypeMeta, Jailed: &jailed})
+								a.propagateAccessToChildrenLocked(nextAccess, a.rec.Jailed)
+							}
 						}
 						_ = a.saveOrAppend(walEvent{Type: walTypeQueue, Queue: a.rec.Queue})
 						a.pendingContext = append(a.pendingContext, injected...)
@@ -567,6 +580,10 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.onSwarmModelSwitch(m)
 	case sessionGrantAddMsg:
 		a.onSessionGrantAdd(m)
+	case parentAccessSyncMsg:
+		a.onParentAccessSync(m)
+	case configPolicyChangedMsg:
+		a.onConfigPolicyChanged()
 	case bgTaskRegisterMsg:
 		a.onBgTaskRegister(m)
 	case bgTaskChunkMsg:
@@ -691,6 +708,7 @@ func (a *sessionActor) handleData(env Envelope) {
 			a.saveOrAppend(walEvent{Type: walTypeModel, Model: m.Model})
 		}
 		lockedMode := a.rec.Options.Mode
+		prevAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
 		nextOpts := normalizedOptions(m.Options)
 		if isHarnessAssistantRecord(a.rec) {
 			nextOpts.Mode = "agentic"
@@ -713,10 +731,25 @@ func (a *sessionActor) handleData(env Envelope) {
 			a.notifyChildModelChanged(m.Model)
 		}
 		a.pingChange()
+		nextAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+		metaChanged := false
+		if nextAccess != prevAccess {
+			a.propagateAccessToChildrenLocked(nextAccess, a.rec.Jailed)
+			metaChanged = a.reEvaluatePendingApprovalLocked()
+		}
+		if a.state == stateAwaitAppr && a.pending != nil && a.pending.meta != nil {
+			if a.pending.meta.AccessMode != nextAccess {
+				a.pending.meta.AccessMode = nextAccess
+				metaChanged = true
+			}
+		}
 		// v1 parity: configuring a session acks with the updated snapshot so
 		// the composer reflects the new options immediately. v2 dropped this
 		// and clients saw stale options until the next turn.
-		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
+		if metaChanged && isChildSession(a.rec) && a.state == stateAwaitAppr && a.pending != nil {
+			a.emit(approvalEventPayload(a.hostID(), a.id, a.pending.id, a.pending.tool, a.pending.args, a.pending.meta))
+		}
 	case queueSendNowMsg:
 		a.onQueueSendNow(m)
 	case queueCancelSendMsg:
@@ -738,6 +771,7 @@ func (a *sessionActor) handleData(env Envelope) {
 			break
 		}
 		a.touch()
+		prevAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
 		targetAccess := strings.ToLower(strings.TrimSpace(m.Access))
 		switch targetAccess {
 		case "auto", "ask", "full":
@@ -764,7 +798,20 @@ func (a *sessionActor) handleData(env Envelope) {
 			break
 		}
 		a.pingChange()
-		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
+		if targetAccess != prevAccess {
+			a.propagateAccessToChildrenLocked(targetAccess, jailed)
+		}
+		metaChanged := a.reEvaluatePendingApprovalLocked()
+		if a.state == stateAwaitAppr && a.pending != nil && a.pending.meta != nil {
+			if a.pending.meta.AccessMode != targetAccess {
+				a.pending.meta.AccessMode = targetAccess
+				metaChanged = true
+			}
+		}
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
+		if metaChanged && isChildSession(a.rec) && a.state == stateAwaitAppr && a.pending != nil {
+			a.emit(approvalEventPayload(a.hostID(), a.id, a.pending.id, a.pending.tool, a.pending.args, a.pending.meta))
+		}
 		a.emit(map[string]any{"type": "notice", "hostId": a.hostID(), "sessionId": a.id, "message": accessModeNotice(targetAccess, m.Command)})
 	case attachUploadMsg:
 		m.Reply <- a.onAttachUpload(m)
@@ -940,6 +987,8 @@ func (a *sessionActor) emit(ev any) {
 			}
 		}
 		evType, _ := m["type"].(string)
+		forwardToParent, _ := m["forwardToParent"].(bool)
+		delete(m, "forwardToParent")
 		if evType == "session_data" && isChildSession(a.rec) {
 			if sess, ok := m["session"].(map[string]any); ok && sess != nil {
 				if a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.swarms.IsWorkerKilled(a.rec.SwarmID, a.id) {
@@ -969,6 +1018,29 @@ func (a *sessionActor) emit(ev any) {
 				}
 				a.wsSend(ev)
 				return
+			case "system_notice":
+				if forwardToParent {
+					m["parentSessionId"] = a.rec.ParentSessionID
+					m["rootSessionId"] = rootSID
+					m["sessionKind"] = a.rec.SessionKind
+					if a.rec.SwarmID != "" {
+						m["swarmId"] = a.rec.SwarmID
+					}
+					if a.rec.AgentName != "" {
+						m["agentName"] = a.rec.AgentName
+					}
+					if a.rec.AgentRole != "" {
+						m["agentRole"] = a.rec.AgentRole
+					}
+					a.wsSend(ev)
+					return
+				}
+				if a.ws == nil || !a.ws.IsSubscribed(a.id) {
+					return
+				}
+				m["parentSessionId"] = a.rec.ParentSessionID
+				m["rootSessionId"] = rootSID
+				m["sessionKind"] = a.rec.SessionKind
 			default:
 				if a.ws == nil || !a.ws.IsSubscribed(a.id) {
 					return
@@ -980,6 +1052,14 @@ func (a *sessionActor) emit(ev any) {
 		}
 	}
 	a.wsSend(ev)
+}
+
+func (a *sessionActor) sessionDataPayload() map[string]any {
+	p := stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)
+	for k, v := range a.clientOverlay() {
+		p[k] = v
+	}
+	return p
 }
 
 func (a *sessionActor) pingChange() {
@@ -1179,7 +1259,7 @@ func (a *sessionActor) onUserPrompt(m userPromptMsg) {
 	if a.goalJudgeInFlight {
 		a.cancelGoalOp()
 	}
-	applyTurnOptionsAndAccess(a.rec, &a.jailed, m.YOLO, m.Options)
+	a.applyTurnOptionsAndSyncChildren(m.YOLO, m.Options)
 	if err := a.startTurnWithMetaOpts(promptText, m.AttachmentIDs, m.Model, turnMeta, false); err != nil {
 		a.rec.SeenSeq, a.rec.AttentionKind = prevSeen, prevKind
 		m.Reply <- promptResult{Error: err.Error()}
@@ -1340,8 +1420,17 @@ func applyTurnOptionsAndAccess(rec *SessionRecord, actorJailed *bool, yolo bool,
 	}
 }
 
-func (a *sessionActor) startTurn(prompt string, attachmentIDs []string, model string, yolo bool, options *SessionOptions) error {
+func (a *sessionActor) applyTurnOptionsAndSyncChildren(yolo bool, options *SessionOptions) {
+	prevAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
 	applyTurnOptionsAndAccess(a.rec, &a.jailed, yolo, options)
+	nextAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+	if nextAccess != prevAccess {
+		a.propagateAccessToChildrenLocked(nextAccess, a.rec.Jailed)
+	}
+}
+
+func (a *sessionActor) startTurn(prompt string, attachmentIDs []string, model string, yolo bool, options *SessionOptions) error {
+	a.applyTurnOptionsAndSyncChildren(yolo, options)
 	return a.startTurnWithMetaOpts(prompt, attachmentIDs, model, nil, false)
 }
 
@@ -1350,7 +1439,7 @@ func (a *sessionActor) startQueuedTurn(item QueuedMessage) error {
 }
 
 func (a *sessionActor) startQueuedTurnWithLease(item QueuedMessage, swarmLease int64) error {
-	applyTurnOptionsAndAccess(a.rec, &a.jailed, item.YOLO, item.Options)
+	a.applyTurnOptionsAndSyncChildren(item.YOLO, item.Options)
 	var meta map[string]string
 	if swarmLease > 0 {
 		meta = map[string]string{
@@ -2089,6 +2178,88 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 	}
 
 	pendingMeta := a.pending.meta
+	if approved {
+		sensitiveReadPol, shellPipePol := a.guardPolicies()
+		effectiveRules := a.effectivePermissionRules()
+		effAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+		if pendingMeta != nil {
+			if denyReason, _, _ := midExecGuardStatus(pendingMeta, a.rec.CWD, sensitiveReadPol, shellPipePol); denyReason != "" {
+				approved = false
+				decision = "deny"
+				grantErrMsg = denyReason
+			} else if a.pending.midExec {
+				if effRule, r := tools.MatchRules(effectiveRules, pendingMeta.Capability, pendingMeta.Target, a.rec.CWD); effRule == "deny" {
+					approved = false
+					decision = "deny"
+					grantErrMsg = fmt.Sprintf("Permission denied by rule %q", r.Pattern)
+				}
+			}
+		}
+		// Live policy re-check for non-midExec approvals closes any race where
+		// a late approval click beats configPolicyChangedMsg after a new deny
+		// rule or tightened host guard policy was saved. Every real tool call
+		// populates pendingMeta via onWorkerApprovalReq; synthetic unit tests
+		// without metadata skip re-evaluating default skill policy.
+		if approved && pendingMeta != nil && !a.pending.midExec && !a.pending.secretPrompt && !a.pending.forceHuman && a.pending.tool != "" {
+			if skills.IsMCPTool(a.pending.tool) {
+				if srvName, targetTool, liveErr := a.resolveMCPCallTarget(a.pending.tool, a.pending.args, a.pending.mcpBinding); liveErr == nil {
+					eval := tools.EvaluateMCPToolCall(srvName, targetTool, effAccess, effectiveRules)
+					if eval.Verdict == tools.VerdictDeny {
+						approved = false
+						decision = "deny"
+						grantErrMsg = eval.Meta.Reason
+						if grantErrMsg == "" {
+							grantErrMsg = fmt.Sprintf("Blocked by permission policy for mcp: %s", eval.Meta.Target)
+						}
+					} else if eval.Verdict == tools.VerdictAsk {
+						nextMeta := eval.Meta
+						nextMeta.AccessMode = effAccess
+						pendingMeta = &nextMeta
+					}
+				}
+			} else {
+				options := normalizedOptions(a.rec.Options)
+				store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
+				if eff, err := skills.ResolveWithOptions(store, a.rec.Skills, options.Mode, skills.ResolveOptions{
+					AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec),
+				}); err == nil {
+					sp := skillsApproval(eff, a.pending.tool, a.pending.args)
+					if sp == skills.PolicyDeny {
+						approved = false
+						decision = "deny"
+						grantErrMsg = "tool denied by the active skill policy"
+					} else if isHarnessAssistantRecord(a.rec) {
+						if blocked := harnessHardBlockedToolPath(a.pending.tool, a.pending.args, a.rec.CWD); blocked != "" {
+							approved = false
+							decision = "deny"
+							grantErrMsg = fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", blocked)
+						}
+					}
+					if approved {
+						ro := (eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny) || isReadOnlySubagent(a.rec)
+						evalAccess := effAccess
+						if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
+							evalAccess = "auto"
+						}
+						policyOpts := a.buildToolPolicyOptions(&eff)
+						eval := tools.EvaluateToolCallWithOptions(a.pending.tool, a.pending.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, policyOpts)
+						if eval.Verdict == tools.VerdictDeny {
+							approved = false
+							decision = "deny"
+							grantErrMsg = eval.Meta.Reason
+							if grantErrMsg == "" {
+								grantErrMsg = fmt.Sprintf("Blocked by permission policy for %s: %s", eval.Meta.Capability, eval.Meta.Target)
+							}
+						} else if eval.Verdict == tools.VerdictAsk {
+							nextMeta := eval.Meta
+							nextMeta.AccessMode = effAccess
+							pendingMeta = &nextMeta
+						}
+					}
+				}
+			}
+		}
+	}
 	var grantedRule *tools.PermissionRule
 	if approved && (decision == "session" || decision == "always") {
 		if pendingMeta != nil {
@@ -2185,10 +2356,15 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 	}
 	if persistedGrant && approved {
 		a.pingChange()
-		if notifiedConfig && a.onEvent != nil {
-			a.onEvent("config")
+		if notifiedConfig {
+			if a.onEvent != nil {
+				a.onEvent("config")
+			}
+			if a.notifyConfigPolicyChanged != nil {
+				a.notifyConfigPolicyChanged()
+			}
 		}
-		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
 		if decision == "session" && grantedRule != nil && isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent && a.rec.ParentSessionID != "" {
 			a.subagents.OnChildSessionGrant(a.id, a.rec.ParentSessionID, *grantedRule)
 		}
@@ -2200,14 +2376,20 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 	if approved && pendingMeta != nil {
 		callGrants = append([]tools.PermissionRule(nil), pendingMeta.CallGrants...)
 	}
+	effAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+	sensitiveReadPol, shellPipePol := a.guardPolicies()
 	a.wakeApprovalOutcome(m.ID, approvalOutcome{
-		reason:         denyReason,
-		approved:       approved,
-		decision:       decision,
-		meta:           pendingMeta,
-		grantedRule:    grantedRule,
-		callGrants:     callGrants,
-		effectiveRules: a.effectivePermissionRules(),
+		reason:                       denyReason,
+		approved:                     approved,
+		decision:                     decision,
+		meta:                         pendingMeta,
+		grantedRule:                  grantedRule,
+		callGrants:                   callGrants,
+		effectiveRules:               a.effectivePermissionRules(),
+		hasPolicySync:                true,
+		accessMode:                   effAccess,
+		sensitiveDaemonReadPolicy:    sensitiveReadPol,
+		shellPipeToInterpreterPolicy: shellPipePol,
 	})
 	resolvedEv := map[string]any{
 		"type":      "approval_resolved",
@@ -2264,6 +2446,9 @@ func (a *sessionActor) onStateTimeout(m stateTimeoutMsg) {
 	a.touch()
 	switch a.pending.kind {
 	case "question":
+		if a.state != stateAwaitQ {
+			return
+		}
 		id := a.pending.id
 		rec := append([][]string{}, a.pending.recommended...)
 		goalClarify := a.pending.goalClarify
@@ -2282,18 +2467,43 @@ func (a *sessionActor) onStateTimeout(m stateTimeoutMsg) {
 		a.wakeQuestion(id, rec)
 		a.emit(map[string]any{"type": "question_resolved", "sessionId": a.id, "questionId": id})
 	case "approval":
+		if a.state != stateAwaitAppr {
+			return
+		}
 		timeoutID := a.pending.id
+		pendingMeta := a.pending.meta
+		a.resolveMidTurnAttention()
 		a.clearPending()
+		a.setState(stateRunning)
 		trace("actor.timeout", map[string]any{"sid": a.id, "kind": "approval", "id": timeoutID})
-		a.emit(map[string]any{"type": "system_notice", "sessionId": a.id, "text": "Approval timed out after 15 min — turn canceled."})
-		// Approval timeout cancels the turn but keeps the queue intact.
-		// Do NOT drain the inbox here (B2): the timeout message was already
-		// delivered, so there is nothing to "requeue" — and the next slot
-		// is arbitrary mail (a blocking walAppendMsg, workerFinishedMsg, or
-		// a user prompt). Consuming it silently lost transcripts, wedged
-		// sessions in `cancelling`, and dropped user prompts. The actor
-		// loop continues with the mailbox untouched.
-		a.doCancel("approval_timeout")
+		a.emit(map[string]any{
+			"type":            "system_notice",
+			"hostId":          a.hostID(),
+			"sessionId":       a.id,
+			"text":            "Approval timed out after 15 min — tool denied automatically.",
+			"forwardToParent": true,
+		})
+		effAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+		sensitiveReadPol, shellPipePol := a.guardPolicies()
+		a.wakeApprovalOutcome(timeoutID, approvalOutcome{
+			approved:                     false,
+			decision:                     "deny",
+			reason:                       "Approval timed out after 15 min — automatically denied. Proceed without this action or choose a safer alternative.",
+			meta:                         pendingMeta,
+			effectiveRules:               a.effectivePermissionRules(),
+			hasPolicySync:                true,
+			accessMode:                   effAccess,
+			sensitiveDaemonReadPolicy:    sensitiveReadPol,
+			shellPipeToInterpreterPolicy: shellPipePol,
+		})
+		a.emit(map[string]any{
+			"type":      "approval_resolved",
+			"hostId":    a.hostID(),
+			"sessionId": a.id,
+			"callId":    timeoutID,
+			"approved":  false,
+			"decision":  "deny",
+		})
 	}
 }
 
@@ -2377,6 +2587,7 @@ func (a *sessionActor) applyDiscardAndResend(m discardAndResendMsg) {
 	}
 	previous := cloneRecord(a.rec)
 	prevJailed := a.jailed
+	prevAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
 	if a.goalJudgeInFlight {
 		a.cancelGoalOp()
 	}
@@ -2418,6 +2629,9 @@ func (a *sessionActor) applyDiscardAndResend(m discardAndResendMsg) {
 	a.emit(map[string]any{"type": "session_truncated", "hostId": a.hostID(), "sessionId": a.id, "keepIndex": globalCut - 1})
 	a.emit(tailContentEvent(a.hostID(), a.id, "session_content", a.rec, 0, nil))
 	a.pingChange()
+	if nextAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed); nextAccess != prevAccess {
+		a.propagateAccessToChildrenLocked(nextAccess, a.rec.Jailed)
+	}
 	// Start the turn SEEDED (the row exists; the worker runs Continue).
 	if err := a.startSeededTurn(m.TurnID, m.Model, m.YOLO, ids, m.Options); err != nil {
 		// The message is SAFE (durable row above) — report, never lose.
@@ -2487,6 +2701,7 @@ func (a *sessionActor) onTruncateAndRun(m truncateAndRunMsg) {
 	}
 	previous := cloneRecord(a.rec)
 	prevJailed := a.jailed
+	prevAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
 	if a.goalJudgeInFlight {
 		a.cancelGoalOp()
 	}
@@ -2529,6 +2744,9 @@ func (a *sessionActor) onTruncateAndRun(m truncateAndRunMsg) {
 	a.emit(map[string]any{"type": "session_truncated", "hostId": a.hostID(), "sessionId": a.id, "keepIndex": keep - 1})
 	a.emit(tailContentEvent(a.hostID(), a.id, "session_content", a.rec, 0, nil))
 	a.pingChange()
+	if nextAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed); nextAccess != prevAccess {
+		a.propagateAccessToChildrenLocked(nextAccess, a.rec.Jailed)
+	}
 	if err := a.startSeededTurn(row.TurnIndex, m.Model, m.YOLO, ids, m.Options); err != nil {
 		// The message is SAFE (durable row above) — report, never lose.
 		select {
@@ -2559,6 +2777,7 @@ func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, att
 	}
 	previous := *a.rec
 	prevJailed := a.jailed
+	prevAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
 	applyTurnOptionsAndAccess(a.rec, &a.jailed, yolo, opt)
 	a.gen++
 	if model != "" {
@@ -2575,6 +2794,9 @@ func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, att
 		a.jailed = prevJailed
 		a.storageError(err)
 		return err
+	}
+	if nextAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed); nextAccess != prevAccess {
+		a.propagateAccessToChildrenLocked(nextAccess, a.rec.Jailed)
 	}
 	a.wal = wal
 	a.cancelReason = ""
@@ -3838,8 +4060,18 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 	options := normalizedOptions(a.rec.Options)
 	effAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
 	effectiveRules := a.effectivePermissionRules()
+	sensitiveReadPol, shellPipePol := a.guardPolicies()
+	syncOutcome := func(o approvalOutcome) approvalOutcome {
+		o.effectiveRules = effectiveRules
+		o.hasPolicySync = true
+		o.accessMode = effAccess
+		o.sensitiveDaemonReadPolicy = sensitiveReadPol
+		o.shellPipeToInterpreterPolicy = shellPipePol
+		return o
+	}
 
 	var reqMeta *tools.ToolApprovalMeta
+	forceHuman := false
 	if m.secretPrompt {
 		// Ask-mode secrets ALWAYS prompt the user regardless of access mode
 		// (even in "full" / YOLO mode) and never accept persistent grants.
@@ -3856,43 +4088,66 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			cp := *m.meta
 			reqMeta = &cp
 		}
-		if effAccess == "full" {
-			m.reply <- approvalOutcome{approved: true, decision: "once", effectiveRules: effectiveRules}
+		if reqMeta != nil && isHarnessAssistantRecord(a.rec) && (reqMeta.Capability == "fs_read" || reqMeta.Capability == "fs_write") {
+			resolvedTarget := resolveMidExecTarget(a.rec.CWD, reqMeta.Target)
+			if tools.IsHardBlockedDaemonSecretPath(reqMeta.Target) || (resolvedTarget != "" && tools.IsHardBlockedDaemonSecretPath(resolvedTarget)) {
+				m.reply <- syncOutcome(approvalOutcome{
+					approved: false,
+					decision: "deny",
+					reason:   fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", reqMeta.Target),
+					meta:     reqMeta,
+				})
+				return
+			}
+		}
+		guardDenyReason, guardRequiresAsk, activeGuardKind := midExecGuardStatus(reqMeta, a.rec.CWD, sensitiveReadPol, shellPipePol)
+		if guardDenyReason != "" {
+			m.reply <- syncOutcome(approvalOutcome{
+				approved: false,
+				decision: "deny",
+				reason:   guardDenyReason,
+				meta:     reqMeta,
+			})
 			return
 		}
 		if reqMeta != nil {
+			reqMeta.GuardKind = activeGuardKind
+		}
+		explicitAsk := false
+		if reqMeta != nil {
 			if effRule, r := tools.MatchRules(effectiveRules, reqMeta.Capability, reqMeta.Target, a.rec.CWD); effRule == "deny" {
-				m.reply <- approvalOutcome{
+				m.reply <- syncOutcome(approvalOutcome{
 					approved: false,
 					decision: "deny",
 					reason:   fmt.Sprintf("Permission denied by rule %q", r.Pattern),
 					meta:     reqMeta,
-				}
+				})
 				return
-			} else if effRule == "allow" {
-				m.reply <- approvalOutcome{approved: true, decision: "once", effectiveRules: effectiveRules}
+			} else if effRule == "ask" {
+				explicitAsk = true
+			}
+			if !explicitAsk && !guardRequiresAsk && midExecRuleAllows(effectiveRules, reqMeta.Capability, reqMeta.Target, a.rec.CWD) {
+				m.reply <- syncOutcome(approvalOutcome{approved: true, decision: "once"})
 				return
 			}
-			if reqMeta.Capability == "fs_read" {
-				if effRule, _ := tools.MatchRules(effectiveRules, "fs_write", reqMeta.Target, a.rec.CWD); effRule == "allow" {
-					m.reply <- approvalOutcome{approved: true, decision: "once", effectiveRules: effectiveRules}
-					return
-				}
-			}
+		}
+		if effAccess == "full" && !explicitAsk && !guardRequiresAsk {
+			m.reply <- syncOutcome(approvalOutcome{approved: true, decision: "once"})
+			return
 		}
 	} else {
 		canonArgs, canonErr := canonicalizeToolArgs(m.args)
 		if canonErr != nil {
-			m.reply <- approvalOutcome{
+			m.reply <- syncOutcome(approvalOutcome{
 				approved: false,
 				decision: "deny",
 				reason:   fmt.Sprintf("invalid tool arguments: %v", canonErr),
-			}
+			})
 			return
 		}
 		m.args = canonArgs
 		if reason := modeToolRestriction(options.Mode, m.tool); reason != "" {
-			m.reply <- approvalOutcome{reason: reason}
+			m.reply <- syncOutcome(approvalOutcome{reason: reason})
 			return
 		}
 		store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
@@ -3900,7 +4155,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec),
 		})
 		if err != nil {
-			m.reply <- approvalOutcome{reason: "skill policy: " + err.Error()}
+			m.reply <- syncOutcome(approvalOutcome{reason: "skill policy: " + err.Error()})
 			return
 		}
 		if reason := hardDeniedToolReason(
@@ -3912,36 +4167,35 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			isReadOnlySubagent(a.rec),
 			a.rec.Skills,
 		); reason != "" {
-			m.reply <- approvalOutcome{reason: reason}
+			m.reply <- syncOutcome(approvalOutcome{reason: reason})
 			return
 		}
 		if !skills.IsMCPTool(m.tool) {
 			if reason := skillsArgRestriction(eff, m.tool, m.args); reason != "" {
-				m.reply <- approvalOutcome{reason: reason}
+				m.reply <- syncOutcome(approvalOutcome{reason: reason})
 				return
 			}
 		}
 		if m.tool == "checkpoint" || m.tool == completionToolName || m.tool == messageUserToolName {
-			m.reply <- approvalOutcome{approved: true, decision: "once"}
+			m.reply <- syncOutcome(approvalOutcome{approved: true, decision: "once"})
 			return
 		}
 		if m.tool == "goal" {
 			if isChildSession(a.rec) {
-				m.reply <- approvalOutcome{reason: "tool \"goal\" is only available to the root session agent"}
+				m.reply <- syncOutcome(approvalOutcome{reason: "tool \"goal\" is only available to the root session agent"})
 				return
 			}
 			if !a.hasActiveGoal() {
-				m.reply <- approvalOutcome{reason: "tool \"goal\" is only available while a goal is active"}
+				m.reply <- syncOutcome(approvalOutcome{reason: "tool \"goal\" is only available while a goal is active"})
 				return
 			}
-			m.reply <- approvalOutcome{approved: true, decision: "once"}
+			m.reply <- syncOutcome(approvalOutcome{approved: true, decision: "once"})
 			return
 		}
-		forceHuman := false
 		if m.tool == "use_skill" {
 			switch verdict, reason := useSkillUsableGateForSessionWithStore(store, a.rec.Skills, options.Mode, a.rec.SessionKind, m.args); verdict {
 			case "approve":
-				m.reply <- approvalOutcome{approved: true, decision: "once"}
+				m.reply <- syncOutcome(approvalOutcome{approved: true, decision: "once"})
 				return
 			case "ask":
 				forceHuman = true
@@ -3953,7 +4207,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 					AccessMode: effAccess,
 				}
 			default: // refuse
-				m.reply <- approvalOutcome{reason: reason}
+				m.reply <- syncOutcome(approvalOutcome{reason: reason})
 				return
 			}
 		}
@@ -3962,16 +4216,16 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				hasActiveMCP := len(ActiveServersForSession(a.mcpSup, a.plugins, a.rec.CWD)) > 0
 				mcpPol := effectiveMCPToolDecision(eff, m.tool, hasActiveMCP)
 				if mcpPol == skills.PolicyDeny {
-					m.reply <- approvalOutcome{reason: "MCP tool denied by active skill policy or no active MCP server"}
+					m.reply <- syncOutcome(approvalOutcome{reason: "MCP tool denied by active skill policy or no active MCP server"})
 					return
 				}
 				srvName, targetTool, liveErr := a.resolveMCPCallTarget(m.tool, m.args, m.mcpBinding)
 				if liveErr != nil {
-					m.reply <- approvalOutcome{
+					m.reply <- syncOutcome(approvalOutcome{
 						approved: false,
 						decision: "deny",
 						reason:   liveErr.Error(),
-					}
+					})
 					return
 				}
 				// mcp_tool_schema is read-only metadata inspection (talk-mode
@@ -3979,14 +4233,14 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				// unless explicitly denied by an mcp/tool deny rule.
 				if m.tool == "mcp_tool_schema" {
 					if effRule, r := tools.MatchRules(effectiveRules, "mcp", srvName+"/"+targetTool, a.rec.CWD); effRule == "deny" {
-						m.reply <- approvalOutcome{approved: false, decision: "deny", reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)}
+						m.reply <- syncOutcome(approvalOutcome{approved: false, decision: "deny", reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)})
 						return
 					}
 					if effRule, r := tools.MatchRules(effectiveRules, "tool", "mcp_tool_schema", a.rec.CWD); effRule == "deny" {
-						m.reply <- approvalOutcome{approved: false, decision: "deny", reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)}
+						m.reply <- syncOutcome(approvalOutcome{approved: false, decision: "deny", reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)})
 						return
 					}
-					m.reply <- approvalOutcome{approved: true, decision: "once", effectiveRules: effectiveRules}
+					m.reply <- syncOutcome(approvalOutcome{approved: true, decision: "once"})
 					return
 				}
 				// Evaluate strictly through Kind: "mcp" (Deny > Ask > Allow;
@@ -3998,19 +4252,18 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 					if reason == "" {
 						reason = fmt.Sprintf("Blocked by permission policy for mcp: %s", eval.Meta.Target)
 					}
-					m.reply <- approvalOutcome{
+					m.reply <- syncOutcome(approvalOutcome{
 						approved: false,
 						decision: "deny",
 						reason:   reason,
 						meta:     &eval.Meta,
-					}
+					})
 					return
 				case tools.VerdictAllow:
-					m.reply <- approvalOutcome{
-						approved:       true,
-						decision:       "once",
-						effectiveRules: effectiveRules,
-					}
+					m.reply <- syncOutcome(approvalOutcome{
+						approved: true,
+						decision: "once",
+					})
 					return
 				default:
 					cp := eval.Meta
@@ -4019,15 +4272,15 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 			} else {
 				sp := skillsApproval(eff, m.tool, m.args)
 				if sp == skills.PolicyDeny {
-					m.reply <- approvalOutcome{reason: "tool denied by the active skill policy"}
+					m.reply <- syncOutcome(approvalOutcome{reason: "tool denied by the active skill policy"})
 					return
 				}
 				if m.tool == "question" || m.tool == "todo" || m.tool == "session_history" {
 					if effRule, r := tools.MatchRules(effectiveRules, "tool", m.tool, a.rec.CWD); effRule == "deny" {
-						m.reply <- approvalOutcome{reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)}
+						m.reply <- syncOutcome(approvalOutcome{reason: fmt.Sprintf("Blocked by permission rule %q", r.Pattern)})
 						return
 					}
-					m.reply <- approvalOutcome{approved: true, decision: "once"}
+					m.reply <- syncOutcome(approvalOutcome{approved: true, decision: "once"})
 					return
 				}
 				ro := (eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny) || isReadOnlySubagent(a.rec)
@@ -4035,55 +4288,17 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
 					evalAccess = "auto"
 				}
-				var extraRO []string
-				if mcpDir := a.mcpCacheDir(); mcpDir != "" {
-					extraRO = append(extraRO, mcpDir)
-				}
-				if pdfDir := a.pdfCacheDir(); pdfDir != "" {
-					extraRO = append(extraRO, pdfDir)
-				}
-				var extraScratch []string
-				if scratchDir := a.swarmScratchDirWithEff(&eff); scratchDir != "" {
-					extraScratch = []string{scratchDir}
-				}
-				policyOpts := tools.ToolPolicyOptions{
-					ExtraReadOnlyRoots: extraRO,
-					ExtraScratchRoots:  extraScratch,
-				}
 				if isHarnessAssistantRecord(a.rec) {
 					if blocked := harnessHardBlockedToolPath(m.tool, m.args, a.rec.CWD); blocked != "" {
-						m.reply <- approvalOutcome{
+						m.reply <- syncOutcome(approvalOutcome{
 							approved: false,
 							decision: "deny",
 							reason:   fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", blocked),
-						}
+						})
 						return
 					}
-					policyOpts.HarnessAssistant = true
-					if exe, eerr := os.Executable(); eerr == nil && strings.TrimSpace(exe) != "" {
-						policyOpts.AllowedCLIExe = exe
-					}
-					if a.store != nil {
-						hw, hro := harnessExtraPaths(a.store.rootDir(), a.store.dataDir)
-						policyOpts.ExtraScratchRoots = append(policyOpts.ExtraScratchRoots, hw...)
-						policyOpts.ExtraReadOnlyRoots = append(policyOpts.ExtraReadOnlyRoots, hro...)
-					}
-				} else {
-					rootDir := ""
-					if a.store != nil {
-						rootDir = a.store.rootDir()
-					}
-					if ipc := currentAdminIPCInfo(rootDir); ipc.Running && ipc.Port > 0 {
-						policyOpts.BlockedLoopbackPorts = append(policyOpts.BlockedLoopbackPorts, ipc.Port)
-					}
-					if a.bg != nil {
-						for p := range a.bg.ActiveControlPorts() {
-							if p > 0 {
-								policyOpts.BlockedLoopbackPorts = append(policyOpts.BlockedLoopbackPorts, p)
-							}
-						}
-					}
 				}
+				policyOpts := a.buildToolPolicyOptions(&eff)
 				eval := tools.EvaluateToolCallWithOptions(m.tool, m.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, policyOpts)
 				switch eval.Verdict {
 				case tools.VerdictDeny:
@@ -4091,20 +4306,19 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 					if reason == "" {
 						reason = fmt.Sprintf("Blocked by permission policy for %s: %s", eval.Meta.Capability, eval.Meta.Target)
 					}
-					m.reply <- approvalOutcome{
+					m.reply <- syncOutcome(approvalOutcome{
 						approved: false,
 						decision: "deny",
 						reason:   reason,
 						meta:     &eval.Meta,
-					}
+					})
 					return
 				case tools.VerdictAllow:
-					m.reply <- approvalOutcome{
-						approved:       true,
-						decision:       "once",
-						callGrants:     eval.Meta.CallGrants,
-						effectiveRules: effectiveRules,
-					}
+					m.reply <- syncOutcome(approvalOutcome{
+						approved:   true,
+						decision:   "once",
+						callGrants: eval.Meta.CallGrants,
+					})
 					return
 				default:
 					cp := eval.Meta
@@ -4127,6 +4341,8 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 	a.pending.meta = reqMeta
 	a.pending.mcpBinding = m.mcpBinding
 	a.pending.midExec = m.midExec
+	a.pending.secretPrompt = m.secretPrompt
+	a.pending.forceHuman = forceHuman
 	if isChildSession(a.rec) && a.subagents != nil && a.rec.SessionKind == SessionKindSubagent {
 		a.subagents.OnChildApprovalState(a.id, true)
 	}
@@ -4232,6 +4448,9 @@ func applyApprovalMetaToMap(dst map[string]any, meta *tools.ToolApprovalMeta) {
 	}
 	if meta.AccessMode != "" {
 		dst["accessMode"] = meta.AccessMode
+	}
+	if meta.GuardKind != "" {
+		dst["guardKind"] = meta.GuardKind
 	}
 	if meta.ProposedRule != nil {
 		dst["proposedRule"] = meta.ProposedRule
@@ -5152,7 +5371,7 @@ func (a *sessionActor) onSwarmModelSwitch(m swarmModelSwitchMsg) {
 			return
 		}
 		a.pingChange()
-		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
 	}
 	if m.ResumeTurn {
 		if a.state != stateIdle {
@@ -5194,31 +5413,443 @@ func (a *sessionActor) onSessionGrantAdd(m sessionGrantAddMsg) {
 	}
 	a.pingChange()
 	// If this session (e.g. a sibling subagent) is currently paused awaiting a
-	// matching approval, auto-resolve it immediately with the fanned-up rule.
-	if a.state == stateAwaitAppr && a.pending != nil {
-		rules := a.effectivePermissionRules()
-		matched := false
-		if a.pending.meta != nil && a.pending.meta.Capability != "" {
-			if eff, _ := tools.MatchRules(rules, a.pending.meta.Capability, a.pending.meta.Target, a.rec.CWD); eff == "allow" {
-				matched = true
-			} else if a.pending.meta.Capability == "fs_read" {
-				if eff, _ := tools.MatchRules(rules, "fs_write", a.pending.meta.Target, a.rec.CWD); eff == "allow" {
-					matched = true
-				}
-			}
-		} else if a.pending.tool != "" && !skills.IsMCPTool(a.pending.tool) {
-			if eff, _ := tools.MatchRules(rules, "tool", a.pending.tool, a.rec.CWD); eff == "allow" {
-				matched = true
-			}
-		}
-		if matched {
-			a.onApprovalResponse(approvalResponseMsg{
-				ID:       a.pending.id,
-				Approved: true,
-				Decision: "once",
-			})
+	// matching approval, auto-resolve it immediately with the fanned-up rule (or
+	// emit updated metadata if a compound call remains paused on a different sub-op).
+	if a.reEvaluatePendingApprovalLocked() && a.state == stateAwaitAppr && a.pending != nil {
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
+		if isChildSession(a.rec) {
+			a.emit(approvalEventPayload(a.hostID(), a.id, a.pending.id, a.pending.tool, a.pending.args, a.pending.meta))
 		}
 	}
+}
+
+func (a *sessionActor) guardPolicies() (string, string) {
+	if a != nil && a.supCfg != nil {
+		if cfg := a.supCfg.load(); cfg != nil {
+			return tools.NormalizeGuardPolicy(cfg.Settings.SensitiveDaemonReadPolicy),
+				tools.NormalizeGuardPolicy(cfg.Settings.ShellPipeToInterpreterPolicy)
+		}
+	}
+	return "ask", "ask"
+}
+
+func (a *sessionActor) buildToolPolicyOptions(eff *skills.Effective) tools.ToolPolicyOptions {
+	var extraRO []string
+	if mcpDir := a.mcpCacheDir(); mcpDir != "" {
+		extraRO = append(extraRO, mcpDir)
+	}
+	if pdfDir := a.pdfCacheDir(); pdfDir != "" {
+		extraRO = append(extraRO, pdfDir)
+	}
+	var extraScratch []string
+	if eff != nil {
+		if scratchDir := a.swarmScratchDirWithEff(eff); scratchDir != "" {
+			extraScratch = []string{scratchDir}
+		}
+	}
+	sensitiveReadPol, shellPipePol := a.guardPolicies()
+	policyOpts := tools.ToolPolicyOptions{
+		ExtraReadOnlyRoots:           extraRO,
+		ExtraScratchRoots:            extraScratch,
+		SensitiveDaemonReadPolicy:    sensitiveReadPol,
+		ShellPipeToInterpreterPolicy: shellPipePol,
+	}
+	if isHarnessAssistantRecord(a.rec) {
+		policyOpts.HarnessAssistant = true
+		if exe, eerr := os.Executable(); eerr == nil && strings.TrimSpace(exe) != "" {
+			policyOpts.AllowedCLIExe = exe
+		}
+		if a.store != nil {
+			hw, hro := harnessExtraPaths(a.store.rootDir(), a.store.dataDir)
+			policyOpts.ExtraScratchRoots = append(policyOpts.ExtraScratchRoots, hw...)
+			policyOpts.ExtraReadOnlyRoots = append(policyOpts.ExtraReadOnlyRoots, hro...)
+		}
+	} else {
+		rootDir := ""
+		if a.store != nil {
+			rootDir = a.store.rootDir()
+		}
+		if ipc := currentAdminIPCInfo(rootDir); ipc.Running && ipc.Port > 0 {
+			policyOpts.BlockedLoopbackPorts = append(policyOpts.BlockedLoopbackPorts, ipc.Port)
+		}
+		if a.bg != nil {
+			for p := range a.bg.ActiveControlPorts() {
+				if p > 0 {
+					policyOpts.BlockedLoopbackPorts = append(policyOpts.BlockedLoopbackPorts, p)
+				}
+			}
+		}
+	}
+	return policyOpts
+}
+
+func resolveMidExecTarget(cwd, target string) string {
+	t := tools.NormalizePlatformPath(strings.TrimSpace(target))
+	if t == "" {
+		return ""
+	}
+	if filepath.IsAbs(t) || cwd == "" {
+		return filepath.Clean(t)
+	}
+	return filepath.Clean(filepath.Join(cwd, t))
+}
+
+func midExecGuardStatus(meta *tools.ToolApprovalMeta, cwd, sensitiveReadPol, shellPipePol string) (denyReason string, requiresAsk bool, activeGuardKind string) {
+	if meta == nil {
+		return "", false, ""
+	}
+	hasSens := meta.GuardKind == tools.GuardKindSensitiveDaemonRead || meta.SensitiveDaemonGuard
+	if !hasSens && meta.Capability == "fs_read" && meta.Target != "" {
+		resolved := resolveMidExecTarget(cwd, meta.Target)
+		if tools.IsSensitiveDaemonPath(meta.Target) || (resolved != "" && tools.IsSensitiveDaemonPath(resolved)) {
+			hasSens = true
+		}
+	}
+	hasPipe := meta.GuardKind == tools.GuardKindShellPipeToInterpreter || meta.ShellPipeGuard
+
+	if hasSens && sensitiveReadPol == "deny" {
+		return fmt.Sprintf("Reading protected daemon path %q is denied by host security settings", meta.Target), false, tools.GuardKindSensitiveDaemonRead
+	}
+	if hasPipe && shellPipePol == "deny" {
+		return fmt.Sprintf("Piping output directly into an interpreter (%s) is denied by host security settings", meta.Target), false, tools.GuardKindShellPipeToInterpreter
+	}
+	if hasSens && sensitiveReadPol == "ask" {
+		requiresAsk = true
+		activeGuardKind = tools.GuardKindSensitiveDaemonRead
+	}
+	if hasPipe && shellPipePol == "ask" {
+		requiresAsk = true
+		if activeGuardKind == "" {
+			activeGuardKind = tools.GuardKindShellPipeToInterpreter
+		}
+	}
+	return "", requiresAsk, activeGuardKind
+}
+
+func approvalMetaChanged(a, b *tools.ToolApprovalMeta) bool {
+	if a == nil && b == nil {
+		return false
+	}
+	if a == nil || b == nil {
+		return true
+	}
+	if a.Capability != b.Capability ||
+		a.Target != b.Target ||
+		a.Reason != b.Reason ||
+		a.Risk != b.Risk ||
+		a.AccessMode != b.AccessMode ||
+		a.GuardKind != b.GuardKind ||
+		a.SensitiveDaemonGuard != b.SensitiveDaemonGuard ||
+		a.ShellPipeGuard != b.ShellPipeGuard ||
+		a.CanAllowSession != b.CanAllowSession ||
+		a.CanAllowAlways != b.CanAllowAlways {
+		return true
+	}
+	if len(a.CallGrants) != len(b.CallGrants) {
+		return true
+	}
+	for i := range a.CallGrants {
+		if a.CallGrants[i] != b.CallGrants[i] {
+			return true
+		}
+	}
+	if (a.ProposedRule == nil) != (b.ProposedRule == nil) {
+		return true
+	}
+	if a.ProposedRule != nil && *a.ProposedRule != *b.ProposedRule {
+		return true
+	}
+	if (a.AlternateRule == nil) != (b.AlternateRule == nil) {
+		return true
+	}
+	if a.AlternateRule != nil && *a.AlternateRule != *b.AlternateRule {
+		return true
+	}
+	return false
+}
+
+func midExecRuleAllows(rules []tools.PermissionRule, capability, target, cwd string) bool {
+	if capability == "fs_read" || capability == "fs_write" {
+		if tools.AllowsPathByRule(rules, capability, target, cwd) {
+			return true
+		}
+		if capability == "fs_read" && tools.AllowsPathByRule(rules, "fs_write", target, cwd) {
+			return true
+		}
+		return false
+	}
+	eff, _ := tools.MatchRules(rules, capability, target, cwd)
+	return eff == "allow"
+}
+
+func (a *sessionActor) propagateAccessToChildrenLocked(access string, jailed bool) {
+	if a == nil || a.rec == nil {
+		return
+	}
+	seq := nextParentAccessSeq()
+	if a.subagents != nil {
+		a.subagents.PropagateParentAccess(a.id, access, jailed, seq)
+	}
+	if a.swarms != nil && a.rec.SessionKind != SessionKindSwarmWorker {
+		swarmID := a.rec.SwarmID
+		if swarmID == "" {
+			swarmID = a.id
+		}
+		a.swarms.PropagateCoordinatorAccess(swarmID, a.id, access, jailed, seq)
+	}
+}
+
+func (a *sessionActor) onParentAccessSync(m parentAccessSyncMsg) {
+	if a.closing || a.persistErr != nil || a.rec == nil {
+		return
+	}
+	if killed, _ := a.isKilledChild(); killed {
+		return
+	}
+	if m.Seq != 0 && m.Seq < a.lastParentAccessSeq {
+		return
+	}
+	if m.Seq > a.lastParentAccessSeq {
+		a.lastParentAccessSeq = m.Seq
+	}
+	targetAccess := strings.ToLower(strings.TrimSpace(m.Access))
+	switch targetAccess {
+	case "auto", "ask", "full":
+	default:
+		if m.Jailed {
+			targetAccess = "auto"
+		} else {
+			targetAccess = "full"
+		}
+	}
+	prevAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+	prevJailed := a.rec.Jailed || a.jailed
+	jailed := targetAccess != "full"
+	changed := prevAccess != targetAccess || prevJailed != jailed
+	if changed {
+		a.touch()
+		a.jailed = jailed
+		a.rec.Jailed = jailed
+		a.rec.Options = normalizedOptions(SessionOptions{
+			Effort: a.rec.Options.Effort,
+			Mode:   a.rec.Options.Mode,
+			Access: targetAccess,
+		})
+		opts := a.rec.Options
+		a.rec.UpdatedAt = time.Now().UnixMilli()
+		_ = a.saveOrAppend(walEvent{Type: walTypeOptions, Options: &opts})
+		_ = a.saveOrAppend(walEvent{Type: walTypeMeta, Jailed: &jailed})
+		if a.persistErr != nil {
+			return
+		}
+		a.pingChange()
+	}
+	metaChanged := a.reEvaluatePendingApprovalLocked()
+	if a.state == stateAwaitAppr && a.pending != nil && a.pending.meta != nil {
+		if a.pending.meta.AccessMode != targetAccess {
+			a.pending.meta.AccessMode = targetAccess
+			metaChanged = true
+		}
+	}
+	if changed || metaChanged {
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
+	}
+	if metaChanged && isChildSession(a.rec) && a.state == stateAwaitAppr && a.pending != nil {
+		a.emit(approvalEventPayload(a.hostID(), a.id, a.pending.id, a.pending.tool, a.pending.args, a.pending.meta))
+	}
+	// Swarm workers are reached via swarmSupervisor (not subagentSupervisor's
+	// root BFS), so cascade down to any subagents spawned by this swarm worker.
+	if a.rec.SessionKind == SessionKindSwarmWorker && a.subagents != nil {
+		a.subagents.PropagateParentAccess(a.id, targetAccess, jailed, m.Seq)
+	}
+}
+
+func (a *sessionActor) onConfigPolicyChanged() {
+	if a.closing || a.persistErr != nil || a.rec == nil {
+		return
+	}
+	if a.reEvaluatePendingApprovalLocked() && a.state == stateAwaitAppr && a.pending != nil {
+		a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
+		if isChildSession(a.rec) {
+			a.emit(approvalEventPayload(a.hostID(), a.id, a.pending.id, a.pending.tool, a.pending.args, a.pending.meta))
+		}
+	}
+}
+
+func (a *sessionActor) autoResolvePendingApproval(approved bool, denyReason string, extraCallGrants []tools.PermissionRule) {
+	if a.state != stateAwaitAppr || a.pending == nil || a.pending.kind != "approval" {
+		return
+	}
+	pendingID := a.pending.id
+	pendingMeta := a.pending.meta
+	a.touch()
+	a.resolveMidTurnAttention()
+	decision := "once"
+	if !approved {
+		decision = "deny"
+	}
+	trace("actor.approval", map[string]any{"sid": a.id, "id": pendingID, "approved": approved, "decision": decision, "auto": true})
+	a.clearPending()
+	a.setState(stateRunning)
+	var callGrants []tools.PermissionRule
+	if approved {
+		if len(extraCallGrants) > 0 {
+			callGrants = append([]tools.PermissionRule(nil), extraCallGrants...)
+		} else if pendingMeta != nil && len(pendingMeta.CallGrants) > 0 {
+			callGrants = append([]tools.PermissionRule(nil), pendingMeta.CallGrants...)
+		}
+	}
+	effAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+	sensitiveReadPol, shellPipePol := a.guardPolicies()
+	a.wakeApprovalOutcome(pendingID, approvalOutcome{
+		reason:                       denyReason,
+		approved:                     approved,
+		decision:                     decision,
+		meta:                         pendingMeta,
+		callGrants:                   callGrants,
+		effectiveRules:               a.effectivePermissionRules(),
+		hasPolicySync:                true,
+		accessMode:                   effAccess,
+		sensitiveDaemonReadPolicy:    sensitiveReadPol,
+		shellPipeToInterpreterPolicy: shellPipePol,
+	})
+	a.emit(map[string]any{
+		"type":      "approval_resolved",
+		"hostId":    a.hostID(),
+		"sessionId": a.id,
+		"callId":    pendingID,
+		"approved":  approved,
+		"decision":  decision,
+	})
+}
+
+func (a *sessionActor) reEvaluatePendingApprovalLocked() bool {
+	if a.state != stateAwaitAppr || a.pending == nil || a.pending.kind != "approval" {
+		return false
+	}
+	// Ask-mode secrets and usable:"ask" skills ALWAYS require an explicit human
+	// decision regardless of access mode or guard policy changes.
+	if a.pending.secretPrompt || a.pending.forceHuman {
+		return false
+	}
+	effAccess := effectiveSessionAccess(a.rec.Options.Access, a.rec.Jailed || a.jailed)
+	effectiveRules := a.effectivePermissionRules()
+	sensitiveReadPol, shellPipePol := a.guardPolicies()
+
+	if a.pending.midExec {
+		reqMeta := a.pending.meta
+		if reqMeta != nil && isHarnessAssistantRecord(a.rec) && (reqMeta.Capability == "fs_read" || reqMeta.Capability == "fs_write") {
+			resolvedTarget := resolveMidExecTarget(a.rec.CWD, reqMeta.Target)
+			if tools.IsHardBlockedDaemonSecretPath(reqMeta.Target) || (resolvedTarget != "" && tools.IsHardBlockedDaemonSecretPath(resolvedTarget)) {
+				a.autoResolvePendingApproval(false, fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", reqMeta.Target), nil)
+				return false
+			}
+		}
+		guardDenyReason, guardRequiresAsk, activeGuardKind := midExecGuardStatus(reqMeta, a.rec.CWD, sensitiveReadPol, shellPipePol)
+		if guardDenyReason != "" {
+			a.autoResolvePendingApproval(false, guardDenyReason, nil)
+			return false
+		}
+		explicitAsk := false
+		if reqMeta != nil {
+			if effRule, r := tools.MatchRules(effectiveRules, reqMeta.Capability, reqMeta.Target, a.rec.CWD); effRule == "deny" {
+				a.autoResolvePendingApproval(false, fmt.Sprintf("Permission denied by rule %q", r.Pattern), nil)
+				return false
+			} else if effRule == "ask" {
+				explicitAsk = true
+			}
+			if !explicitAsk && !guardRequiresAsk && midExecRuleAllows(effectiveRules, reqMeta.Capability, reqMeta.Target, a.rec.CWD) {
+				a.autoResolvePendingApproval(true, "", nil)
+				return false
+			}
+		}
+		if effAccess == "full" && !explicitAsk && !guardRequiresAsk {
+			a.autoResolvePendingApproval(true, "", nil)
+			return false
+		}
+		if reqMeta != nil {
+			prevGuard := reqMeta.GuardKind
+			prevMode := reqMeta.AccessMode
+			reqMeta.GuardKind = activeGuardKind
+			reqMeta.AccessMode = effAccess
+			return prevGuard != activeGuardKind || prevMode != effAccess
+		}
+		return false
+	}
+
+	if a.pending.tool == "" {
+		return false
+	}
+	if skills.IsMCPTool(a.pending.tool) {
+		srvName, targetTool, liveErr := a.resolveMCPCallTarget(a.pending.tool, a.pending.args, a.pending.mcpBinding)
+		if liveErr != nil {
+			return false
+		}
+		eval := tools.EvaluateMCPToolCall(srvName, targetTool, effAccess, effectiveRules)
+		switch eval.Verdict {
+		case tools.VerdictAllow:
+			a.autoResolvePendingApproval(true, "", nil)
+		case tools.VerdictDeny:
+			reason := eval.Meta.Reason
+			if reason == "" {
+				reason = fmt.Sprintf("Blocked by permission policy for mcp: %s", eval.Meta.Target)
+			}
+			a.autoResolvePendingApproval(false, reason, nil)
+		case tools.VerdictAsk:
+			nextMeta := eval.Meta
+			nextMeta.AccessMode = effAccess
+			if approvalMetaChanged(a.pending.meta, &nextMeta) {
+				a.pending.meta = &nextMeta
+				return true
+			}
+		}
+		return false
+	}
+
+	options := normalizedOptions(a.rec.Options)
+	store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
+	eff, err := skills.ResolveWithOptions(store, a.rec.Skills, options.Mode, skills.ResolveOptions{
+		AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec),
+	})
+	if err != nil {
+		return false
+	}
+	sp := skillsApproval(eff, a.pending.tool, a.pending.args)
+	if sp == skills.PolicyDeny {
+		a.autoResolvePendingApproval(false, "tool denied by the active skill policy", nil)
+		return false
+	}
+	ro := (eff.ToolDecision("write") == skills.PolicyDeny && eff.ToolDecision("edit") == skills.PolicyDeny) || isReadOnlySubagent(a.rec)
+	evalAccess := effAccess
+	if sp == skills.PolicyYolo && !eff.AskAutoApprove && evalAccess == "ask" {
+		evalAccess = "auto"
+	}
+	if isHarnessAssistantRecord(a.rec) {
+		if blocked := harnessHardBlockedToolPath(a.pending.tool, a.pending.args, a.rec.CWD); blocked != "" {
+			a.autoResolvePendingApproval(false, fmt.Sprintf("Protected daemon secret path: accessing %q is not allowed", blocked), nil)
+			return false
+		}
+	}
+	policyOpts := a.buildToolPolicyOptions(&eff)
+	eval := tools.EvaluateToolCallWithOptions(a.pending.tool, a.pending.args, evalAccess, a.rec.CWD, a.brainDir(), ro, effectiveRules, policyOpts)
+	switch eval.Verdict {
+	case tools.VerdictAllow:
+		a.autoResolvePendingApproval(true, "", eval.Meta.CallGrants)
+	case tools.VerdictDeny:
+		reason := eval.Meta.Reason
+		if reason == "" {
+			reason = fmt.Sprintf("Blocked by permission policy for %s: %s", eval.Meta.Capability, eval.Meta.Target)
+		}
+		a.autoResolvePendingApproval(false, reason, nil)
+	case tools.VerdictAsk:
+		nextMeta := eval.Meta
+		nextMeta.AccessMode = effAccess
+		if approvalMetaChanged(a.pending.meta, &nextMeta) {
+			a.pending.meta = &nextMeta
+			return true
+		}
+	}
+	return false
 }
 
 func noticePreview(text string) string {

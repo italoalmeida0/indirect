@@ -403,18 +403,20 @@ func normalizeMissingSignature(missing []string, reason string) string {
 }
 
 type goalJudgeInput struct {
-	Goal             *core.GoalState
-	AgentSummary     string
-	Metrics          goalTurnMetrics
-	CWD              string
-	BrainDir         string
-	SwarmScratchDir  string
-	AccessMode       string
-	EffectiveRules   []tools.PermissionRule
-	ExtraRO          []string
-	Now              time.Time
-	RedactText       func(string) string
-	RedactToolResult func(core.ToolResult) core.ToolResult
+	Goal                         *core.GoalState
+	AgentSummary                 string
+	Metrics                      goalTurnMetrics
+	CWD                          string
+	BrainDir                     string
+	SwarmScratchDir              string
+	AccessMode                   string
+	EffectiveRules               []tools.PermissionRule
+	ExtraRO                      []string
+	SensitiveDaemonReadPolicy    string
+	ShellPipeToInterpreterPolicy string
+	Now                          time.Time
+	RedactText                   func(string) string
+	RedactToolResult             func(core.ToolResult) core.ToolResult
 }
 
 func buildGoalJudgePrompt(in goalJudgeInput) string {
@@ -551,6 +553,7 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 		}
 	}
 	roSandbox.SetInteractivePolicy(in.AccessMode, in.EffectiveRules)
+	roSandbox.SetGuardPolicies(in.SensitiveDaemonReadPolicy, in.ShellPipeToInterpreterPolicy)
 	roSandbox.Lock()
 
 	verdictTool := &submitGoalVerdictTool{}
@@ -620,9 +623,13 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 			return false, fmt.Sprintf("invalid args: %v", err), nil
 		}
 		if in.CWD != "" {
-			ev := tools.EvaluateToolCallWithRoots(
+			ev := tools.EvaluateToolCallWithOptions(
 				call.Name, canonArgs, in.AccessMode, in.CWD, in.BrainDir, true,
-				in.EffectiveRules, roSandbox.ReadOnlyExtraRoots(), nil,
+				in.EffectiveRules, tools.ToolPolicyOptions{
+					ExtraReadOnlyRoots:           roSandbox.ReadOnlyExtraRoots(),
+					SensitiveDaemonReadPolicy:    in.SensitiveDaemonReadPolicy,
+					ShellPipeToInterpreterPolicy: in.ShellPipeToInterpreterPolicy,
+				},
 			)
 			switch ev.Verdict {
 			case tools.VerdictDeny:

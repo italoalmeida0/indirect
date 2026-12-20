@@ -249,17 +249,21 @@ func scenarioStaleApproval(t *testing.T) []map[string]any {
 	return recs
 }
 
-// TestGoldenLiveTimeout: approval times out -> cancel + idle.
+// TestGoldenLiveTimeout: approval times out -> auto-deny + running -> finish.
 func scenarioTimeout(t *testing.T) []map[string]any {
 	release := make(chan struct{})
 	worker := func(snap workerSnapshot, env workerEnv, ctx context.Context) {
 		ch := make(chan approvalOutcome, 1)
 		env.inbox <- Envelope{Payload: workerApprovalReqMsg{gen: snap.gen, id: "ap1", tool: "bash", reply: ch}, Epoch: snap.epoch}
 		select {
-		case <-ch:
+		case out := <-ch:
+			if out.stale || out.approved || out.decision != "deny" {
+				t.Errorf("expected auto-deny approvalOutcome, got %+v", out)
+			}
 		case <-ctx.Done():
+			t.Errorf("approval timeout unexpectedly cancelled turn ctx")
 		}
-		env.inbox <- Envelope{Payload: workerFinishedMsg{gen: snap.gen, cancelled: true}, Epoch: snap.epoch}
+		env.inbox <- Envelope{Payload: workerFinishedMsg{gen: snap.gen}, Epoch: snap.epoch}
 		close(release)
 	}
 	act, traceDir := tracedActor(t, "gl4", worker)
@@ -301,7 +305,7 @@ func scenarioTimeout(t *testing.T) []map[string]any {
 	recs := traceFile(t, traceDir)
 	recordLive(recs)
 	got := traceTypes(recs)
-	assertSubsequence(t, got, []string{"actor.wait", "actor.timeout", "actor.cancel"})
+	assertSubsequence(t, got, []string{"actor.wait", "actor.timeout", "actor.state"})
 	return recs
 }
 

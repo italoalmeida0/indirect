@@ -167,8 +167,16 @@ func (s *Sandbox) CheckReadPath(path string) error {
 		}
 		inExtra := tErr == nil && s.isUnderExtraRoot(target) && s.isUnderExtraRootRaw(path)
 		if !inExtra && (IsSensitiveDaemonPath(path) || (tErr == nil && IsSensitiveDaemonPath(target))) {
-			if !s.hasActiveCallReadGrant(path, target) {
-				return fmt.Errorf("permission denied: reading protected daemon path %q requires explicit one-time approval", path)
+			switch s.SensitiveDaemonReadPolicy() {
+			case "deny":
+				return fmt.Errorf("permission denied: reading protected daemon path %q is denied by host security settings", path)
+			case "allow":
+				// Extra sensitive-daemon read guard disabled by host setting;
+				// fall through to explicit fs_read rules and workspace sandbox checks.
+			default:
+				if !s.hasActiveCallReadGrant(path, target) {
+					return fmt.Errorf("permission denied: reading protected daemon path %q requires explicit one-time approval", path)
+				}
 			}
 		}
 	}
@@ -196,7 +204,7 @@ func (s *Sandbox) CheckReadPath(path string) error {
 			prot, protReason := IsProtectedWorkspacePath(s.Root, path, false)
 			isProtInWs := inWs && prot
 			allowedByRule := eff == "allow" && allowsPathByRule(rules, "fs_read", target, s.Root, isProtInWs)
-			if !allowedByRule {
+			if !allowedByRule && eff != "ask" {
 				if weff, _ := MatchRules(rules, "fs_write", target, s.Root); weff == "allow" && allowsPathByRule(rules, "fs_write", target, s.Root, isProtInWs) {
 					allowedByRule = true
 				}
@@ -247,8 +255,16 @@ func (s *Sandbox) CheckWalkedReadEntry(path string, d os.DirEntry) error {
 		return fmt.Errorf("permission denied: %q is a hard-blocked daemon secret path", path)
 	}
 	if isSensitiveDaemonPathLexical(path, nil) && !s.isUnderExtraRoot(path) && !s.isUnderReadOnlyExtra(path) {
-		if !s.hasActiveCallReadGrant(path, path) {
-			return fmt.Errorf("permission denied: reading protected daemon path %q requires explicit one-time approval", path)
+		switch s.SensitiveDaemonReadPolicy() {
+		case "deny":
+			return fmt.Errorf("permission denied: reading protected daemon path %q is denied by host security settings", path)
+		case "allow":
+			// Extra sensitive-daemon read guard disabled by host setting;
+			// fall through to explicit fs_read rules and workspace sandbox checks.
+		default:
+			if !s.hasActiveCallReadGrant(path, path) {
+				return fmt.Errorf("permission denied: reading protected daemon path %q requires explicit one-time approval", path)
+			}
 		}
 	}
 	if s.isInteractive() {
@@ -261,8 +277,10 @@ func (s *Sandbox) CheckWalkedReadEntry(path string, d os.DirEntry) error {
 				break
 			}
 		}
+		readEff := ""
 		if hasReadRules {
-			if eff, r := MatchRules(rules, "fs_read", path, s.Root); eff == "deny" {
+			var r PermissionRule
+			if readEff, r = MatchRules(rules, "fs_read", path, s.Root); readEff == "deny" {
 				return fmt.Errorf("permission denied: read %q blocked by rule %q", path, r.Pattern)
 			}
 		}
@@ -270,8 +288,8 @@ func (s *Sandbox) CheckWalkedReadEntry(path string, d os.DirEntry) error {
 			if prot, reason := IsProtectedWorkspacePath(s.Root, path, false); prot {
 				inWs := s.Root != "" && isUnderWorkspacePath(s.Root, path)
 				isProtInWs := inWs && prot
-				allowedByRule := hasReadRules && allowsPathByRule(rules, "fs_read", path, s.Root, isProtInWs)
-				if !allowedByRule {
+				allowedByRule := hasReadRules && readEff == "allow" && allowsPathByRule(rules, "fs_read", path, s.Root, isProtInWs)
+				if !allowedByRule && readEff != "ask" {
 					if weff, _ := MatchRules(rules, "fs_write", path, s.Root); weff == "allow" && allowsPathByRule(rules, "fs_write", path, s.Root, isProtInWs) {
 						allowedByRule = true
 					}

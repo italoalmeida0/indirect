@@ -239,12 +239,15 @@ func (r *root) bootActors() {
 
 func defaultConfig() *DaemonConfig {
 	return &DaemonConfig{Settings: HarnessSettings{
-		AutoCompactThreshold: 80,
-		RespectGitignore:     true,
-		ToolRender:           "box",
-		Reasoning:            "medium",
-		DefaultAccess:        "auto",
-		JailByDefault:        true,
+		AutoCompactThreshold:         80,
+		RespectGitignore:             true,
+		ToolRender:                   "box",
+		MidTurnSend:                  deliveryQueue,
+		Reasoning:                    "medium",
+		DefaultAccess:                "auto",
+		SensitiveDaemonReadPolicy:    "ask",
+		ShellPipeToInterpreterPolicy: "ask",
+		JailByDefault:                true,
 	}}
 }
 

@@ -2146,7 +2146,7 @@ func (s *wsServer) onPull(id json.RawMessage, collection string) {
 		var last *ModelSelection
 		name := ""
 		if cfg != nil {
-			settings = cfg.Settings
+			settings = normalizedHarness(cfg.Settings)
 			last = cfg.LastSelection
 			name = cfg.Name
 		}
@@ -3292,7 +3292,12 @@ func (s *wsServer) onUpdateConfig(raw []byte) {
 	// this, a concurrent rememberSelection copies the pre-update config and
 	// its save silently drops this update (or vice versa).
 	s.cfg.writeLock().Lock()
-	defer s.cfg.writeLock().Unlock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			s.cfg.writeLock().Unlock()
+		}
+	}()
 	cfg := s.cfg.load()
 	if cfg == nil {
 		s.emit(map[string]any{"type": "config_updated", "requestId": req.RequestID, "hostId": s.host(), "success": false, "error": "no config"})
@@ -3304,15 +3309,19 @@ func (s *wsServer) onUpdateConfig(raw []byte) {
 		return
 	}
 	next := *cfg
+	// Deep-copy slice so a failed patch cannot alias cfg.Settings.PermissionRules.
+	if len(cfg.Settings.PermissionRules) > 0 {
+		next.Settings.PermissionRules = append(cfg.Settings.PermissionRules[:0:0], cfg.Settings.PermissionRules...)
+	}
 	if err := applySettingsMap(&next.Settings, req.Settings); err != nil {
 		s.emit(map[string]any{"type": "config_updated", "requestId": req.RequestID, "hostId": s.host(), "success": false, "error": "Invalid agent settings: " + err.Error()})
 		return
 	}
-	next.Settings = normalizedHarness(next.Settings)
 	if err := validateEditableConfig(&next); err != nil {
 		s.emit(map[string]any{"type": "config_updated", "requestId": req.RequestID, "hostId": s.host(), "success": false, "error": err.Error()})
 		return
 	}
+	next.Settings = normalizedHarness(next.Settings)
 	cfgDir := s.configDir
 	if cfgDir == "" {
 		cfgDir = s.dataDir
@@ -3325,8 +3334,13 @@ func (s *wsServer) onUpdateConfig(raw []byte) {
 	// the atomic save succeeds, so a failed write cannot leave RAM ahead of
 	// the next daemon restart.
 	s.cfg.store(&next)
+	unlocked = true
+	s.cfg.writeLock().Unlock()
 	s.emit(map[string]any{"type": "config_updated", "requestId": req.RequestID, "hostId": s.host(), "success": true, "revision": configRevision(&next)})
 	s.notifyChange("config")
+	if s.sessions != nil {
+		s.sessions.notifyResidentsConfigPolicyChanged()
+	}
 }
 
 func (s *wsServer) secretsStore() *secretsStore {
