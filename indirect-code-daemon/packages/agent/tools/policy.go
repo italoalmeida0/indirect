@@ -2028,15 +2028,15 @@ func EvaluateToolCallWithOptions(
 	case "search_web":
 		allNetAllowed := true
 		explicitNetAsk := false
-		for _, ddgHost := range []string{"html.duckduckgo.com", "lite.duckduckgo.com"} {
-			eff, r := matchNetRulesHostPort(rules, ddgHost, "443", workspace)
+		for _, searchHost := range searchWebHosts {
+			eff, r := matchNetRulesHostPort(rules, searchHost, "443", workspace)
 			if eff == "deny" {
 				return PolicyEvaluation{
 					Verdict: VerdictDeny,
 					Meta: ToolApprovalMeta{
 						Capability: "net",
-						Target:     ddgHost,
-						Reason:     fmt.Sprintf("Network access to %q blocked by rule %q", ddgHost, r.Pattern),
+						Target:     searchHost,
+						Reason:     fmt.Sprintf("Network access to %q blocked by rule %q", searchHost, r.Pattern),
 					},
 				}
 			}
@@ -2047,13 +2047,27 @@ func EvaluateToolCallWithOptions(
 				allNetAllowed = false
 			}
 		}
-		if allNetAllowed && !explicitNetAsk && toolRuleEff != "ask" {
+		if explicitNetAsk {
+			return PolicyEvaluation{
+				Verdict: VerdictAsk,
+				Meta: ToolApprovalMeta{
+					Capability:      "net",
+					Target:          "search_web",
+					Reason:          "Web search requires approval due to a matching network ask rule",
+					Risk:            "low",
+					AccessMode:      accessMode,
+					CanAllowSession: false,
+					CanAllowAlways:  false,
+				},
+			}
+		}
+		if allNetAllowed && toolRuleEff != "ask" {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
-		if toolRuleEff == "allow" && !explicitNetAsk {
+		if toolRuleEff == "allow" {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
-		if !explicitNetAsk && toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
+		if toolRuleEff != "ask" && (accessMode == "full" || accessMode == "auto") {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
 

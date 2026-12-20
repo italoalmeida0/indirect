@@ -16,6 +16,9 @@ export function FloatMenu(props: {
   open: boolean;
   placement?: Placement;
   width?: string;
+  matchWidth?: boolean;
+  gap?: number;
+  class?: string;
   role?: JSX.HTMLAttributes<HTMLDivElement>["role"];
   "aria-label"?: string;
   containAnchor?: boolean;
@@ -54,7 +57,12 @@ export function FloatMenu(props: {
             onCleanup(() => setPanelEl(undefined));
             const a = props.anchor();
             if (!a) return;
-            onCleanup(anchorFloat(a, el, { placement: props.placement ?? "bottom-start", maxHeight: 520 }));
+            onCleanup(anchorFloat(a, el, {
+              placement: props.placement ?? "bottom-start",
+              maxHeight: 520,
+              matchWidth: props.matchWidth,
+              gap: props.gap,
+            }));
           }}
           data-floatmenu
           data-layer-managed
@@ -62,7 +70,7 @@ export function FloatMenu(props: {
           role={props.role ?? "menu"}
           aria-label={props["aria-label"]}
           tabIndex={-1}
-          class="ui-popover ui-menu max-w-[calc(100vw-1rem)] p-1.5 text-xs focus:outline-none"
+          class={`ui-popover ui-menu max-w-[calc(100vw-1rem)] text-xs focus:outline-none ${props.class ?? "p-1.5"}`}
           style={props.width ? { width: props.width } : undefined}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}

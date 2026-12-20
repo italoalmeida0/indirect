@@ -680,7 +680,7 @@ func TestSecurity_SearchWebNetRulesAndFetchURLPortRedirect(t *testing.T) {
 	brain := t.TempDir()
 
 	// 1. search_web pre-tool & runtime net deny rules.
-	for _, pat := range []string{"*", "*.duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"} {
+	for _, pat := range []string{"*", "*.exa.ai", "mcp.exa.ai", "*.duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"} {
 		rules := []PermissionRule{{ID: "deny-net", Effect: "deny", Kind: "net", Pattern: pat}}
 		ev := EvaluateToolCall("search_web", mustJSON(t, map[string]any{"query": "test"}), "auto", ws, brain, false, rules)
 		if ev.Verdict != VerdictDeny {

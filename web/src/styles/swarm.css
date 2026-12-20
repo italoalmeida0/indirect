@@ -4,7 +4,7 @@
 
 .rc-swarm-pane {
   container-type: inline-size;
-  max-width: min(56rem, calc(100% - 26.25rem));
+  max-width: min(80rem, calc(100% - 22.5rem));
   transition: border-color var(--duration-fast) var(--ease-standard);
 }
 
@@ -192,30 +192,73 @@
   background: transparent;
 }
 
-/* Screenshot timeline horizontal reel */
-.rc-swarm-shot-strip {
-  display: flex;
-  gap: 0.625rem;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scroll-snap-type: x proximity;
-  padding-bottom: 0.25rem;
+/* Progress screenshot timeline hero stage & scrubber */
+.rc-swarm-stage-pill {
+  background: color-mix(in oklab, var(--background) 78%, transparent);
+  border: 1px solid color-mix(in oklab, var(--border-strong) 70%, transparent);
+  color: var(--foreground);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
-.rc-swarm-shot-thumb {
-  scroll-snap-align: start;
-  width: 10.5rem;
-  flex: 0 0 auto;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  overflow: hidden;
-  transition: border-color var(--duration-fast) var(--ease-standard);
+.rc-swarm-stage-pill-btn {
+  background: color-mix(in oklab, var(--background) 78%, transparent);
+  border: 1px solid color-mix(in oklab, var(--border-strong) 70%, transparent);
+  color: var(--foreground);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
 }
 
-.rc-swarm-shot-thumb:hover,
-.rc-swarm-shot-thumb:focus-visible {
+.rc-swarm-stage-pill-btn:hover,
+.rc-swarm-stage-pill-btn:focus-visible {
+  background: color-mix(in oklab, var(--surface-raised) 92%, transparent);
   border-color: var(--border-strong);
+}
+
+.rc-swarm-compare-divider {
+  background: color-mix(in oklab, var(--foreground) 88%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--background) 45%, transparent);
+}
+
+.rc-swarm-compare-handle {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  color: var(--foreground);
+  box-shadow: var(--shadow-raised);
+}
+
+.rc-swarm-scrubber {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 1.75rem;
+  touch-action: none;
+  user-select: none;
+  cursor: pointer;
+}
+
+.rc-swarm-scrubber-rail {
+  position: absolute;
+  left: 0.5rem;
+  right: 0.5rem;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-50%);
+  background: var(--border-strong);
+  pointer-events: none;
+}
+
+.rc-swarm-scrubber-dot {
+  transition:
+    transform var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    width var(--duration-fast) var(--ease-standard),
+    height var(--duration-fast) var(--ease-standard);
 }
 
 /* Interactive SVG Graph Canvas (Hive & Mentions) */
@@ -399,6 +442,25 @@
   .rc-swarm-scrub-range {
     min-height: 28px;
     background: transparent;
+  }
+
+  .rc-swarm-scrubber {
+    min-height: 2.75rem;
+  }
+
+  .rc-swarm-pane-inner :is([data-swarm-progress-compare], [data-swarm-progress-expand], [data-swarm-progress-prev], [data-swarm-progress-next], [data-swarm-progress-seq]) {
+    position: relative;
+    min-height: 32px;
+  }
+
+  .rc-swarm-pane-inner :is([data-swarm-progress-compare], [data-swarm-progress-expand], [data-swarm-progress-prev], [data-swarm-progress-next], [data-swarm-progress-seq])::after {
+    content: "";
+    position: absolute;
+    inset: -6px -4px;
+  }
+
+  .rc-swarm-pane-inner :is([data-swarm-progress-prev], [data-swarm-progress-next]) {
+    opacity: 1;
   }
 
   .rc-lightbox-compare-hover {

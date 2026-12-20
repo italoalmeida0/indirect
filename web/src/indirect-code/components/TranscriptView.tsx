@@ -187,6 +187,12 @@ export function TranscriptView() {
       !isChildView() &&
       (Boolean(s.isHarnessAssistant?.()) || isHarnessAssistantSession(s.activeSession?.())),
   );
+  const isTalkMode = createMemo(() => {
+    if (isChildView()) return false;
+    const sess = s.activeSession?.();
+    if (sess) return s.isTalkSession(sess);
+    return (c.agentMode?.() || "").toLowerCase() === "talk";
+  });
   const showHarnessHero = createMemo(
     () =>
       isHarnessAssistant() &&
@@ -346,6 +352,7 @@ export function TranscriptView() {
     toolStarts: t.toolStarts,
     activeSession: s.activeSession,
     activeSessionId: s.activeSessionId,
+    isTalkMode,
     pendingApproval: t.pendingApproval,
     projects: s.projects,
     backgroundJobs: bg.sessionJobs,

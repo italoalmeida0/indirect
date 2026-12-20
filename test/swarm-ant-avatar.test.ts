@@ -1509,6 +1509,43 @@ describe("ToolSwarmBodies CTA consistency, post_message filtering, worker Previe
     expect(html).not.toContain('data-glyph="lucide:panel-right-open"');
     expect(html).not.toContain(">Inspect<");
   });
+
+  test("SwarmOverviewTab renders Antigravity-style Progress screenshot timeline card with counter, Compare button, tasks done, and scrubber dots", () => {
+    const snap = makeTestSwarmSnapshot({
+      screenshots: [
+        {
+          id: "shot-1",
+          seq: 4,
+          agent: "ui-author",
+          path: "/tmp/shot-1.png",
+          caption: "Initial arena layout",
+          time: "2026-12-20T15:40:00Z",
+        },
+        {
+          id: "shot-2",
+          seq: 11,
+          agent: "ui-author",
+          path: "/tmp/shot-2.png",
+          caption: "Swamp Archmage level-18 mini-boss encounter with taunt and hitsplat",
+          time: "2026-12-20T15:48:00Z",
+        },
+      ],
+    });
+    const html = mod.renderSwarmOverviewTabSsr(snap, []);
+    expect(html).toContain("data-swarm-screenshot-timeline");
+    expect(html).toContain(">Progress<");
+    expect(html).toContain("data-swarm-progress-counter");
+    expect(html).toContain("2 / 2");
+    expect(html).toContain("data-swarm-progress-compare");
+    expect(html).toContain("data-swarm-progress-expand");
+    expect(html).toContain("Swamp Archmage level-18 mini-boss encounter with taunt and hitsplat");
+    expect(html).toContain("data-swarm-progress-tasks");
+    expect(html).toContain("tasks done");
+    expect(html).toContain("data-swarm-progress-scrubber");
+    expect(html).toContain('data-swarm-shot-card="0"');
+    expect(html).toContain('data-swarm-shot-card="1"');
+    expect(html).toContain('data-active="true"');
+  });
 });
 
 describe("Keyed MemberRow and ThreadGroupCard list stability across board updates", () => {

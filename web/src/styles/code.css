@@ -473,6 +473,12 @@ html.mobile .gu-host-toolbar { opacity: 1; }
 .ui-menu:has(.rc-mode-picker) {
   padding: 0;
 }
+.ui-menu:has([data-slash-menu]) {
+  padding: 0.375rem 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
 .rc-mode-picker {
   display: flex;
   flex-direction: column;

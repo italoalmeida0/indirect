@@ -18,11 +18,11 @@ import { SwarmMembersTab } from "./SwarmMembersTab";
 import { SwarmOverviewTab } from "./SwarmOverviewTab";
 
 const STORAGE_SWARM_WIDTH_KEY = "llmgw-rc-swarm-pane-width";
-const MIN_PANE_WIDTH = 400;
-const MAX_PANE_WIDTH = 704;
-const EXPANDED_MAX_WIDTH = 896;
-const MIN_CHAT_WIDTH = 420;
-const DEFAULT_PANE_WIDTH = 520;
+const MIN_PANE_WIDTH = 420;
+const MAX_PANE_WIDTH = 1040;
+const EXPANDED_MAX_WIDTH = 1280;
+const MIN_CHAT_WIDTH = 360;
+const DEFAULT_PANE_WIDTH = 660;
 
 function readSavedSwarmWidth(): number {
   try {
@@ -32,7 +32,7 @@ function readSavedSwarmWidth(): number {
     }
   } catch {}
   if (typeof window !== "undefined" && Number.isFinite(window.innerWidth)) {
-    return Math.round(Math.min(DEFAULT_PANE_WIDTH, Math.max(MIN_PANE_WIDTH, window.innerWidth * 0.36)));
+    return Math.round(Math.min(DEFAULT_PANE_WIDTH, Math.max(MIN_PANE_WIDTH, window.innerWidth * 0.44)));
   }
   return DEFAULT_PANE_WIDTH;
 }
@@ -279,8 +279,9 @@ function SwarmWorkerPreview(props: {
 /**
  * Native 4-Tab Swarm Orchestrator Panel (Overview · Board · Members · Graph).
  *
- * - Desktop (`>= 1024px`): docked resizable split pane (default `36vw` capped at `520px`,
- *   auto-collapses left sidebar `< 1280px` so Chat + Composer stay `>= 420px`, NEVER `<Drawer>`!).
+ * - Desktop (`>= 1024px`): docked resizable split pane (default `44vw` capped at `660px`,
+ *   resizable up to `1040px` / expanded `64vw` up to `1280px`, auto-collapses left sidebar `< 1280px`
+ *   so Chat + Composer stay `>= 360px`, NEVER `<Drawer>`!).
  * - Tablet / Mobile (`< 1024px`, including `390px`): `<Drawer side="right">` with zero `data-usal`.
  */
 export function SwarmPane() {
@@ -323,7 +324,7 @@ export function SwarmPane() {
   );
 
   // Auto-collapse left sidebar on compact desktop (< 1280px) when opening docked SwarmPane
-  // so Chat + Composer always preserve >= 420px width.
+  // so Chat + Composer always preserve >= 360px width.
   createEffect(() => {
     if (isVisible() && isDesktopSplit() && isCompactDesktop() && ui.sidebarOpen()) {
       ui.setSidebarOpen(false);
@@ -341,7 +342,7 @@ export function SwarmPane() {
   function effectiveDesktopWidth(): number {
     const viewport = viewportWidth();
     if (swarm?.paneExpanded()) {
-      return clampWidth(Math.round(viewport * 0.56));
+      return clampWidth(Math.round(viewport * 0.64));
     }
     return clampWidth(paneWidth());
   }
@@ -549,7 +550,7 @@ export function SwarmPane() {
               }
             }}
             label={`Swarm panel: ${snap()?.title || "Swarm"}`}
-            class="rc-inspector !w-full !rounded-none !border-0 sm:!w-[38rem] sm:!rounded-l-[var(--radius-panel)] sm:!border"
+            class="rc-inspector !w-full !rounded-none !border-0 sm:!w-[min(44rem,100vw)] sm:!rounded-l-[var(--radius-panel)] sm:!border"
           >
             {paneContent(true)}
           </Drawer>

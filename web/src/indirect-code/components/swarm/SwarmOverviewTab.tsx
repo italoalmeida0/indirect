@@ -1,18 +1,20 @@
-import { createEffect, createMemo, createSignal, For, Show, useContext } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Alert, Badge } from "../../../ds/components/controls";
 import { Collapse } from "../../../ds/components/overlay";
 import { RollingNumber } from "../../../ds/components/rolling-number";
 import { press } from "../../../ds/motion/press";
 import { ComposerCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../../ctx";
-import type { PendingApproval, SwarmMember, SwarmScreenshotRef } from "../../types";
+import type { PendingApproval, SwarmMember, SwarmScreenshotRef, SwarmStateSnapshot } from "../../types";
 import {
   arrayShallowEqual,
   authorToneVar,
   deriveSwarmProgress,
-  formatBoardTimestamp,
+  formatBoardTimestampFull,
+  formatProgressTimestamp,
   shortModelLabel,
-  swarmMemberStatusMeta,
+  tasksDoneAtSeq,
+  type DerivedSwarmProgress,
   type DerivedSwarmThread,
   type DerivedWorkerOutcome,
   type DerivedWorkstreamStatus,
@@ -91,90 +93,612 @@ function GoalProgressRing(props: { percent: number; stoppedCount: number; done: 
   );
 }
 
-function ScreenshotReelCard(props: { shot: SwarmScreenshotRef; index: number }) {
+function ProgressScreenshotCard(props: {
+  snap: () => SwarmStateSnapshot;
+  progress: () => DerivedSwarmProgress;
+  screenshots: () => SwarmScreenshotRef[];
+  onJumpSeq: (seq: number) => void;
+}) {
   const swarm = useContext(SwarmCtx);
-  const shotPath = createMemo(() => props.shot.path);
-  const url = () => swarm?.screenshotUrl(shotPath());
-  const loading = () => swarm?.screenshotLoading(shotPath()) ?? false;
-  const error = () => swarm?.screenshotError(shotPath()) || "";
-  const shotAntState = (): SwarmAntState => {
-    const target = props.shot.agent.trim().toLowerCase();
-    const member = swarm?.activeSwarm()?.members.find((m) => m.name.toLowerCase() === target);
-    if (!member) return "idle";
-    if (member.killed) return "killed";
-    if (member.lastError) return "error";
-    return swarmMemberStatusMeta(member).effectiveState;
-  };
+  const [selectedIdx, setSelectedIdx] = createSignal(Math.max(0, props.screenshots().length - 1));
+  const [pinnedLatest, setPinnedLatest] = createSignal(true);
+  const [comparing, setComparing] = createSignal(false);
+  const [splitPct, setSplitPct] = createSignal(50);
 
+  let lastSwarmKey = "";
+  let prevCount = props.screenshots().length;
+  let scrubberEl: HTMLDivElement | undefined;
+  let compareStageEl: HTMLDivElement | undefined;
+  let activeDragCleanup: (() => void) | null = null;
+
+  onCleanup(() => {
+    activeDragCleanup?.();
+    activeDragCleanup = null;
+  });
+
+  // Follow newly arriving frames while pinned to latest; clamp if list shrinks or swarm switches.
   createEffect(() => {
-    const path = shotPath();
-    if (path && swarm) {
-      swarm.ensureScreenshot(path);
+    const sw = props.snap();
+    const list = props.screenshots();
+    const swarmKey = sw.swarmId || sw.title || "";
+    const last = Math.max(0, list.length - 1);
+    if (swarmKey !== lastSwarmKey) {
+      lastSwarmKey = swarmKey;
+      prevCount = list.length;
+      setSelectedIdx(last);
+      setPinnedLatest(true);
+      setComparing(false);
+      setSplitPct(50);
+      return;
+    }
+    if (list.length < 2 && comparing()) {
+      setComparing(false);
+    }
+    if (list.length !== prevCount) {
+      prevCount = list.length;
+      if (pinnedLatest() || selectedIdx() > last) {
+        setSelectedIdx(last);
+        setPinnedLatest(true);
+      }
+    } else if (selectedIdx() > last) {
+      setSelectedIdx(last);
     }
   });
 
+  const lastIdx = createMemo(() => Math.max(0, props.screenshots().length - 1));
+  const clampedIdx = createMemo(() => Math.min(Math.max(0, selectedIdx()), lastIdx()));
+  const activeShot = createMemo(() => props.screenshots()[clampedIdx()]);
+  const canCompare = createMemo(() => props.screenshots().length >= 2);
+  const compareLeftIdx = createMemo(() => (clampedIdx() < lastIdx() ? clampedIdx() : 0));
+  const compareRightIdx = createMemo(() => lastIdx());
+  const compareLeftShot = createMemo(() => props.screenshots()[compareLeftIdx()]);
+  const compareRightShot = createMemo(() => props.screenshots()[compareRightIdx()]);
+
+  // Eagerly ensure the active frame, its immediate neighbors, and the compare partner are fetched.
+  createEffect(() => {
+    if (!swarm) return;
+    const list = props.screenshots();
+    if (list.length === 0) return;
+    const idx = clampedIdx();
+    const indices = new Set<number>([idx, Math.max(0, idx - 1), Math.min(list.length - 1, idx + 1), list.length - 1]);
+    if (comparing()) {
+      indices.add(compareLeftIdx());
+      indices.add(compareRightIdx());
+    }
+    for (const i of indices) {
+      const p = list[i]?.path;
+      if (p) swarm.ensureScreenshot(p);
+    }
+  });
+
+  const selectIndex = (next: number) => {
+    const last = lastIdx();
+    const clamped = Math.min(Math.max(0, next), last);
+    setSelectedIdx(clamped);
+    setPinnedLatest(clamped === last);
+  };
+
+  const activeUrl = () => {
+    const p = activeShot()?.path;
+    return p ? swarm?.screenshotUrl(p) : undefined;
+  };
+  const activeLoading = () => {
+    const p = activeShot()?.path;
+    return p ? (swarm?.screenshotLoading(p) ?? false) : false;
+  };
+  const activeError = () => {
+    const p = activeShot()?.path;
+    return p ? (swarm?.screenshotError(p) || "") : "";
+  };
+
+  const compareLeftUrl = () => {
+    const p = compareLeftShot()?.path;
+    return p ? swarm?.screenshotUrl(p) : undefined;
+  };
+  const compareLeftError = () => {
+    const p = compareLeftShot()?.path;
+    return p ? (swarm?.screenshotError(p) || "") : "";
+  };
+  const compareRightUrl = () => {
+    const p = compareRightShot()?.path;
+    return p ? swarm?.screenshotUrl(p) : undefined;
+  };
+  const compareRightError = () => {
+    const p = compareRightShot()?.path;
+    return p ? (swarm?.screenshotError(p) || "") : "";
+  };
+
+  const tasksDoneLabel = createMemo(() => {
+    const shot = activeShot();
+    const prog = props.progress();
+    const total = prog.totalCount;
+    if (total <= 0) return "";
+    const allowedWorkers = new Set(prog.workerOutcomes.keys());
+    const done = shot
+      ? tasksDoneAtSeq(props.snap(), shot.seq, prog.doneCount, total, allowedWorkers)
+      : prog.doneCount;
+    return `${done} of ${total} ${total === 1 ? "task" : "tasks"} done`;
+  });
+
+  const compareButtonLabel = createMemo(() => {
+    if (comparing()) return "Single view";
+    return clampedIdx() < lastIdx() ? "Compare with now" : "Compare with first";
+  });
+
+  const indexFromScrubberX = (clientX: number): number => {
+    const el = scrubberEl;
+    const count = props.screenshots().length;
+    if (!el || count <= 1) return 0;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const span = Math.max(1, rect.width - pad * 2);
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left - pad) / span));
+    return Math.round(ratio * (count - 1));
+  };
+
+  const startScrub = (e: PointerEvent) => {
+    if (e.button !== 0 || props.screenshots().length <= 1) return;
+    e.preventDefault();
+    scrubberEl?.focus({ preventScroll: true });
+    activeDragCleanup?.();
+    const target = e.currentTarget as HTMLElement;
+    selectIndex(indexFromScrubberX(e.clientX));
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {}
+    const onMove = (ev: PointerEvent) => selectIndex(indexFromScrubberX(ev.clientX));
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      if (activeDragCleanup === cleanup) activeDragCleanup = null;
+    };
+    activeDragCleanup = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  };
+
+  const updateCompareSplit = (clientX: number) => {
+    const el = compareStageEl;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((clientX - rect.left) / rect.width) * 100;
+    setSplitPct(Math.min(96, Math.max(4, Math.round(pct * 10) / 10)));
+  };
+
+  const startCompareDrag = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    activeDragCleanup?.();
+    const target = e.currentTarget as HTMLElement;
+    updateCompareSplit(e.clientX);
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {}
+    const onMove = (ev: PointerEvent) => updateCompareSplit(ev.clientX);
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      if (activeDragCleanup === cleanup) activeDragCleanup = null;
+    };
+    activeDragCleanup = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  };
+
+  const handleCompareKeyDown = (e: KeyboardEvent) => {
+    const step = e.shiftKey ? 10 : 5;
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+      e.preventDefault();
+      setSplitPct((p) => Math.max(4, Math.round((p - step) * 10) / 10));
+    } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setSplitPct((p) => Math.min(96, Math.round((p + step) * 10) / 10));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setSplitPct(4);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setSplitPct(96);
+    }
+  };
+
+  const handleScrubberKeyDown = (e: KeyboardEvent) => {
+    const count = props.screenshots().length;
+    if (count <= 1) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+      e.preventDefault();
+      selectIndex(clampedIdx() - 1);
+    } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+      e.preventDefault();
+      selectIndex(clampedIdx() + 1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      selectIndex(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      selectIndex(lastIdx());
+    }
+  };
+
+  const showDiscreteDots = createMemo(() => props.screenshots().length <= 24);
+  const continuousPct = createMemo(() => {
+    const last = lastIdx();
+    return last <= 0 ? 50 : (clampedIdx() / last) * 100;
+  });
+
   return (
-    <button
-      type="button"
-      ref={press}
-      data-swarm-shot-card={props.index}
-      onClick={() => swarm?.openLightbox(props.index)}
-      data-rc-tip={props.shot.caption || `Open screenshot #${props.shot.seq}`}
-      class="group/shot rc-swarm-shot-thumb text-left flex flex-col cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-    >
-      <div class="relative aspect-[16/10] w-full bg-surface-subtle flex items-center justify-center overflow-hidden border-b border-border-subtle">
-        <Show
-          when={url()}
-          fallback={
+    <Show when={activeShot()}>
+      {(shot) => (
+        <section data-swarm-screenshot-timeline class="rc-swarm-card p-3.5 space-y-3">
+          {/* Header: PROGRESS + timestamp + Compare with now */}
+          <div class="flex items-center justify-between gap-2 min-w-0">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-xs font-medium tracking-wide text-fg-secondary shrink-0">
+                Progress
+              </span>
+              <Show when={shot().time}>
+                <span
+                  data-swarm-progress-time
+                  data-rc-tip={formatBoardTimestampFull(shot().time)}
+                  class="text-xs text-fg-muted tabular-nums truncate"
+                >
+                  {formatProgressTimestamp(shot().time)}
+                </span>
+              </Show>
+            </div>
+            <Show when={canCompare()}>
+              <button
+                type="button"
+                ref={press}
+                data-swarm-progress-compare
+                aria-pressed={comparing()}
+                onClick={() => {
+                  setComparing((v) => !v);
+                  setSplitPct(50);
+                }}
+                class={`rounded-control border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                  comparing()
+                    ? "border-accent/40 bg-accent-subtle text-accent"
+                    : "border-border bg-surface-subtle text-fg-secondary hover:bg-surface-muted hover:border-border-strong hover:text-fg"
+                }`}
+              >
+                {compareButtonLabel()}
+              </button>
+            </Show>
+          </div>
+
+          {/* Large 16:9 Hero Stage (single frame or inline before/now split compare) */}
+          <div
+            ref={compareStageEl}
+            data-swarm-progress-stage
+            class="group/progress-stage relative aspect-video w-full overflow-hidden rounded-control border border-border-subtle bg-surface-subtle select-none"
+          >
             <Show
-              when={error()}
+              when={comparing() && canCompare()}
               fallback={
-                <div class="flex items-center gap-1.5 text-2xs text-fg-muted">
-                  <NeuralMatrixLoader size={11} class="text-accent" />
-                  <span>{loading() ? "Loading…" : "Preview"}</span>
-                </div>
+                <>
+                  <button
+                    type="button"
+                    data-swarm-progress-hero
+                    onClick={() => swarm?.openLightbox(clampedIdx())}
+                    aria-label={shot().caption || `Open screenshot ${clampedIdx() + 1} of ${props.screenshots().length}`}
+                    class="flex h-full w-full items-center justify-center cursor-zoom-in focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                  >
+                    <Show
+                      when={activeUrl()}
+                      fallback={
+                        <Show
+                          when={activeError()}
+                          fallback={
+                            <div class="flex items-center gap-2 text-xs text-fg-muted">
+                              <NeuralMatrixLoader size={13} class="text-accent" />
+                              <span>{activeLoading() ? "Loading screenshot…" : "Loading preview…"}</span>
+                            </div>
+                          }
+                        >
+                          <div class="flex flex-col items-center gap-1.5 px-4 text-center text-xs text-fg-muted">
+                            <Iconify icon="lucide:image-off" size={18} class="text-fg-muted" />
+                            <span>{activeError()}</span>
+                          </div>
+                        </Show>
+                      }
+                    >
+                      {(src) => (
+                        <img
+                          src={src()}
+                          alt={shot().caption || `Screenshot by ${shot().agent}`}
+                          class="h-full w-full object-contain"
+                        />
+                      )}
+                    </Show>
+                  </button>
+
+                  {/* Top-left frame counter badge (e.g. 10 / 13) */}
+                  <span
+                    data-swarm-progress-counter
+                    class="rc-swarm-stage-pill pointer-events-none absolute top-2.5 left-2.5 rounded-inner px-2 py-0.5 font-mono text-2xs font-medium tabular-nums"
+                  >
+                    {clampedIdx() + 1} / {props.screenshots().length}
+                  </span>
+
+                  {/* Top-right fullscreen expand icon */}
+                  <button
+                    type="button"
+                    ref={press}
+                    data-swarm-progress-expand
+                    data-rc-tip="Open fullscreen"
+                    aria-label="Open screenshot fullscreen"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      swarm?.openLightbox(clampedIdx());
+                    }}
+                    class="rc-swarm-stage-pill-btn absolute top-2.5 right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-inner cursor-pointer"
+                  >
+                    <Iconify icon="lucide:maximize-2" size={13} />
+                  </button>
+
+                  {/* Subtle prev / next hover buttons */}
+                  <Show when={clampedIdx() > 0}>
+                    <button
+                      type="button"
+                      ref={press}
+                      data-swarm-progress-prev
+                      aria-label="Previous screenshot"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectIndex(clampedIdx() - 1);
+                      }}
+                      class="rc-swarm-stage-pill-btn absolute left-2.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full opacity-0 group-hover/progress-stage:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                    >
+                      <Iconify icon="lucide:chevron-left" size={14} />
+                    </button>
+                  </Show>
+                  <Show when={clampedIdx() < lastIdx()}>
+                    <button
+                      type="button"
+                      ref={press}
+                      data-swarm-progress-next
+                      aria-label="Next screenshot"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectIndex(clampedIdx() + 1);
+                      }}
+                      class="rc-swarm-stage-pill-btn absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full opacity-0 group-hover/progress-stage:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                    >
+                      <Iconify icon="lucide:chevron-right" size={14} />
+                    </button>
+                  </Show>
+                </>
               }
             >
-              <Iconify icon="lucide:image" size={16} class="text-fg-muted" />
+              {/* Inline Before vs Now Interactive Split Comparison */}
+              <div
+                data-swarm-progress-compare-stage
+                data-no-drag=""
+                onPointerDown={startCompareDrag}
+                class="relative h-full w-full cursor-ew-resize"
+              >
+                <Show
+                  when={compareRightUrl()}
+                  fallback={
+                    <Show
+                      when={compareRightError()}
+                      fallback={
+                        <div class="flex h-full w-full items-center justify-center text-xs text-fg-muted">
+                          <NeuralMatrixLoader size={13} class="text-accent mr-1.5" />
+                          <span>Loading latest…</span>
+                        </div>
+                      }
+                    >
+                      <div class="flex h-full w-full flex-col items-center justify-center gap-1.5 px-4 text-center text-xs text-fg-muted">
+                        <Iconify icon="lucide:image-off" size={18} class="text-fg-muted" />
+                        <span>{compareRightError()}</span>
+                      </div>
+                    </Show>
+                  }
+                >
+                  {(src) => (
+                    <img
+                      src={src()}
+                      alt={compareRightShot()?.caption || "Latest screenshot"}
+                      class="h-full w-full object-contain pointer-events-none"
+                    />
+                  )}
+                </Show>
+
+                <div
+                  class="absolute inset-0 bg-surface-subtle pointer-events-none"
+                  style={{ "clip-path": `inset(0 ${100 - splitPct()}% 0 0)` }}
+                >
+                  <Show
+                    when={compareLeftUrl()}
+                    fallback={
+                      <Show
+                        when={compareLeftError()}
+                        fallback={
+                          <div class="flex h-full w-full items-center justify-center text-xs text-fg-muted">
+                            <NeuralMatrixLoader size={13} class="text-accent mr-1.5" />
+                            <span>Loading frame…</span>
+                          </div>
+                        }
+                      >
+                        <div class="flex h-full w-full flex-col items-center justify-center gap-1.5 px-4 text-center text-xs text-fg-muted">
+                          <Iconify icon="lucide:image-off" size={18} class="text-fg-muted" />
+                          <span>{compareLeftError()}</span>
+                        </div>
+                      </Show>
+                    }
+                  >
+                    {(src) => (
+                      <img
+                        src={src()}
+                        alt={compareLeftShot()?.caption || "Earlier screenshot"}
+                        class="h-full w-full object-contain"
+                      />
+                    )}
+                  </Show>
+                </div>
+
+                {/* Draggable + keyboard-accessible split divider */}
+                <div
+                  role="slider"
+                  tabIndex={0}
+                  data-swarm-compare-slider
+                  aria-label="Compare before and now split position"
+                  aria-valuemin={4}
+                  aria-valuemax={96}
+                  aria-valuenow={Math.round(splitPct())}
+                  onKeyDown={handleCompareKeyDown}
+                  class="rc-swarm-compare-divider absolute top-0 bottom-0 w-0.5 -translate-x-1/2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  style={{ left: `${splitPct()}%` }}
+                >
+                  <span class="rc-swarm-compare-handle absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full">
+                    <Iconify icon="lucide:chevrons-left-right" size={13} />
+                  </span>
+                </div>
+
+                {/* Before / Now corner labels */}
+                <span class="rc-swarm-stage-pill pointer-events-none absolute top-2.5 left-2.5 rounded-inner px-2 py-0.5 font-mono text-2xs font-medium tabular-nums">
+                  {compareLeftIdx() + 1} / {props.screenshots().length}
+                </span>
+                <div class="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                  <span class="rc-swarm-stage-pill pointer-events-none rounded-inner px-2 py-0.5 font-mono text-2xs font-medium">
+                    Now ({compareRightIdx() + 1}/{props.screenshots().length})
+                  </span>
+                  <button
+                    type="button"
+                    ref={press}
+                    data-swarm-progress-expand
+                    data-rc-tip="Open fullscreen"
+                    aria-label="Open screenshot fullscreen"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      swarm?.openLightbox(clampedIdx());
+                    }}
+                    class="rc-swarm-stage-pill-btn inline-flex h-7 w-7 items-center justify-center rounded-inner cursor-pointer"
+                  >
+                    <Iconify icon="lucide:maximize-2" size={13} />
+                  </button>
+                </div>
+              </div>
             </Show>
-          }
-        >
-          {(src) => (
-            <img
-              src={src()}
-              alt={props.shot.caption || `Screenshot by ${props.shot.agent}`}
-              class="h-full w-full object-cover"
-              loading="lazy"
-            />
-          )}
-        </Show>
-        <span class="absolute top-1.5 left-1.5 inline-flex h-6 w-6 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg opacity-0 group-hover/shot:opacity-100 group-focus-visible/shot:opacity-100 transition-opacity rc-image-expand-overlay" aria-hidden="true">
-          <Iconify icon="lucide:maximize-2" size={11} />
-        </span>
-        <span class="absolute top-1.5 right-1.5 rounded-inner border border-border bg-surface/90 px-1.5 py-px font-mono text-2xs text-fg tabular-nums">
-          #{props.shot.seq}
-        </span>
-      </div>
-      <div class="px-2 py-1.5 space-y-0.5 min-w-0">
-        <p class="text-2xs font-medium text-fg truncate">
-          {props.shot.caption || "Captured view"}
-        </p>
-        <div class="flex items-center justify-between gap-1 text-2xs text-fg-muted">
-          <span class="inline-flex items-center gap-1 min-w-0 truncate">
-            <SwarmAntAvatar
-              name={props.shot.agent}
-              state={shotAntState()}
-              variant="inline"
-              size="xs"
-            />
-            <span class="truncate">{props.shot.agent}</span>
-          </span>
-          <Show when={props.shot.time}>
-            <span class="tabular-nums shrink-0">{formatBoardTimestamp(props.shot.time)}</span>
+          </div>
+
+          {/* Caption + task progress subtitle */}
+          <div class="space-y-0.5 min-w-0">
+            <div class="flex items-start justify-between gap-2 min-w-0">
+              <p
+                data-swarm-progress-caption
+                class="text-[13px] font-medium text-fg leading-snug min-w-0 flex-1 [overflow-wrap:anywhere]"
+              >
+                {shot().caption || "Captured view"}
+              </p>
+              <Show when={shot().seq > 0}>
+                <button
+                  type="button"
+                  ref={press}
+                  data-swarm-progress-seq={shot().seq}
+                  data-rc-tip={`Jump to #${shot().seq} by ${shot().agent} on Swarm Board`}
+                  onClick={() => props.onJumpSeq(shot().seq)}
+                  class="shrink-0 inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-muted hover:border-border-strong hover:text-fg transition-colors tabular-nums cursor-pointer"
+                >
+                  <span>#{shot().seq}</span>
+                </button>
+              </Show>
+            </div>
+            <Show when={tasksDoneLabel()}>
+              <p data-swarm-progress-tasks class="text-xs text-fg-muted tabular-nums">
+                {tasksDoneLabel()}
+              </p>
+            </Show>
+          </div>
+
+          {/* Horizontal timeline scrubber track with discrete dots + active pill thumb */}
+          <Show
+            when={props.screenshots().length > 1}
+            fallback={
+              <div data-no-drag="" data-swarm-progress-scrubber class="relative flex items-center justify-center w-full min-h-5">
+                <div aria-hidden="true" class="rc-swarm-scrubber-rail" />
+                <span
+                  data-swarm-shot-card={0}
+                  data-active="true"
+                  class="relative h-4 w-2 rounded-full bg-fg shadow-xs"
+                />
+              </div>
+            }
+          >
+            <div
+              ref={scrubberEl}
+              data-no-drag=""
+              data-swarm-progress-scrubber
+              role="slider"
+              tabIndex={0}
+              aria-label="Progress screenshot timeline"
+              aria-valuemin={1}
+              aria-valuemax={props.screenshots().length}
+              aria-valuenow={clampedIdx() + 1}
+              aria-valuetext={`${clampedIdx() + 1} of ${props.screenshots().length}: ${shot().caption || "Captured view"}`}
+              onPointerDown={startScrub}
+              onKeyDown={handleScrubberKeyDown}
+              class="rc-swarm-scrubber focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent rounded-inner"
+            >
+              <div aria-hidden="true" class="rc-swarm-scrubber-rail" />
+              <Show
+                when={showDiscreteDots()}
+                fallback={
+                  <div class="relative mx-2 flex-1 h-5">
+                    <span
+                      data-swarm-shot-card={clampedIdx()}
+                      data-active="true"
+                      class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-4 w-2 rounded-full bg-fg shadow-xs pointer-events-none"
+                      style={{ left: `${continuousPct()}%` }}
+                    />
+                  </div>
+                }
+              >
+                <div class="relative flex w-full items-center justify-between">
+                  <For each={props.screenshots()}>
+                    {(item, idx) => {
+                      const isActive = () => idx() === clampedIdx();
+                      return (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-swarm-shot-card={idx()}
+                          data-active={isActive() ? "true" : undefined}
+                          data-rc-tip={`${idx() + 1}/${props.screenshots().length} · ${item.caption || "Captured view"}`}
+                          aria-label={`View screenshot ${idx() + 1} of ${props.screenshots().length}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            selectIndex(idx());
+                          }}
+                          class="group/dot relative flex h-6 w-4 items-center justify-center cursor-pointer"
+                        >
+                          <span
+                            class={`rc-swarm-scrubber-dot rounded-full ${
+                              isActive()
+                                ? "h-4 w-2 bg-fg shadow-xs"
+                                : "h-1.5 w-1.5 bg-fg-muted/50 group-hover/dot:bg-fg-secondary group-hover/dot:scale-125"
+                            }`}
+                          />
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </div>
           </Show>
-        </div>
-      </div>
-    </button>
+        </section>
+      )}
+    </Show>
   );
 }
 
@@ -516,26 +1040,6 @@ export function SwarmOverviewTab() {
   });
 
   const screenshots = createMemo(() => snap()?.screenshots ?? []);
-  const keyedScreenshots = createMemo(() => {
-    const seen = new Map<string, number>();
-    return screenshots().map((shot) => {
-      const base = shot.id || `${shot.seq}:${shot.path}`;
-      const count = seen.get(base) ?? 0;
-      seen.set(base, count + 1);
-      const key = count === 0 ? base : `${base}#${count}`;
-      return { key, shot };
-    });
-  });
-  const screenshotKeys = createMemo(
-    () => keyedScreenshots().map((entry) => entry.key),
-    undefined,
-    { equals: arrayShallowEqual },
-  );
-  const screenshotByKey = createMemo(() => {
-    const map = new Map<string, SwarmScreenshotRef>();
-    for (const entry of keyedScreenshots()) map.set(entry.key, entry.shot);
-    return map;
-  });
 
   const handleNudge = async () => {
     if (nudging()) return;
@@ -915,7 +1419,17 @@ export function SwarmOverviewTab() {
           </section>
         </Show>
 
-        {/* 4. Grouped Threads / Workstreams */}
+        {/* 4. Progress Screenshot Timeline (renders prominently when >= 1 screenshot exists) */}
+        <Show when={screenshots().length >= 1}>
+          <ProgressScreenshotCard
+            snap={() => snap()!}
+            progress={() => progress()!}
+            screenshots={screenshots}
+            onJumpSeq={(seq) => void swarm.openAtSeq(seq)}
+          />
+        </Show>
+
+        {/* 5. Grouped Threads / Workstreams */}
         <section class="space-y-2">
           <div class="flex items-center justify-between px-0.5">
             <h4 class="text-xs font-medium text-fg-secondary">Workstreams</h4>
@@ -954,33 +1468,6 @@ export function SwarmOverviewTab() {
             </div>
           </Show>
         </section>
-
-        {/* 5. Screenshot Timeline (renders when >= 1 worker screenshot exists) */}
-        <Show when={screenshots().length >= 1}>
-          <section data-swarm-screenshot-timeline class="space-y-2">
-            <div class="flex items-center justify-between px-0.5">
-              <div class="flex items-center gap-1.5">
-                <Iconify icon="lucide:images" size={13} class="text-fg-muted shrink-0" />
-                <h4 class="text-xs font-medium text-fg-secondary">Screenshots</h4>
-              </div>
-              <span class="font-mono text-2xs text-fg-muted tabular-nums">
-                {screenshots().length} {screenshots().length === 1 ? "frame" : "frames"}
-              </span>
-            </div>
-            <div data-no-drag="" class="rc-swarm-shot-strip">
-              <For each={screenshotKeys()}>
-                {(key, idx) => {
-                  const shot = () => screenshotByKey().get(key);
-                  return (
-                    <Show when={shot()}>
-                      {(resolved) => <ScreenshotReelCard shot={resolved()} index={idx()} />}
-                    </Show>
-                  );
-                }}
-              </For>
-            </div>
-          </section>
-        </Show>
       </div>
     </Show>
   );

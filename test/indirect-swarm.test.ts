@@ -27,6 +27,7 @@ const {
   deriveSwarmProgress,
   extractSwarmMentions,
   formatBoardTimestampFull,
+  formatProgressTimestamp,
   hexAxialSpiral,
   isSwarmToolName,
   isValidSwarmMention,
@@ -41,7 +42,9 @@ const {
   safeMarkdownUrl,
   swarmMemberStatusMeta,
   swarmMentionUniverseEqual,
+  tasksDoneAtSeq,
 } = await import("../web/src/indirect-code/utils/swarmTools");
+const { SLASH_COMMANDS } = await import("../web/src/indirect-code/constants");
 const { toolSummary } = await import("../web/src/indirect-code/transcript");
 const { specialTitle } = await import("../web/src/indirect-code/utils/titles");
 const { projectNavLayers } = await import("../web/src/indirect-code/hooks/useBackNavigation");
@@ -1116,7 +1119,17 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(membersSrc).toContain("equals: arrayShallowEqual");
 
     const paneSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmPane.tsx"), "utf8");
-    expect(paneSrc).toContain("Math.min(DEFAULT_PANE_WIDTH, Math.max(MIN_PANE_WIDTH, window.innerWidth * 0.36))");
+    expect(paneSrc).toContain("Math.min(DEFAULT_PANE_WIDTH, Math.max(MIN_PANE_WIDTH, window.innerWidth * 0.44))");
+    expect(paneSrc).toContain("MAX_PANE_WIDTH = 1040");
+    expect(paneSrc).toContain("EXPANDED_MAX_WIDTH = 1280");
+    expect(overviewSrc).toContain("data-swarm-progress-scrubber");
+    expect(overviewSrc).toContain("Compare with now");
+    expect(overviewSrc).toContain("tasksDoneAtSeq");
+
+    const slashSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/composer/ScrollOverlays.tsx"), "utf8");
+    expect(slashSrc).toContain("data-slash-menu");
+    expect(slashSrc).toContain("matchWidth");
+    expect(slashSrc).not.toContain(">Slash commands<");
 
     const swarmCss = readFileSync(path.join(ROOT, "web/src/styles/swarm.css"), "utf8");
     const coarseIdx = swarmCss.indexOf("@media (pointer: coarse)");
@@ -1311,5 +1324,44 @@ describe("SwarmMembersTab tiers (Working -> Waiting -> collapsible Retired) & ke
       expect(r0.lastReadSeq()).toBe(6);
     });
     dispose();
+  });
+
+  test("Progress screenshot helpers compute historical tasksDoneAtSeq accurately on full and paginated boards, and SLASH_COMMANDS carry icons", () => {
+    const fullSnap = makeSnapshot({
+      messages: [
+        { seq: 1, agent: "coordinator", kind: "brief", text: "@w1 start", time: "2026-12-20T15:00:00Z" },
+        { seq: 5, agent: "w1", kind: "post", text: "[done] finished w1", time: "2026-12-20T15:10:00Z" },
+        { seq: 12, agent: "w2", kind: "post", text: "[done] finished w2", time: "2026-12-20T15:20:00Z" },
+        { seq: 20, agent: "w3", kind: "post", text: "[done] finished w3", time: "2026-12-20T15:30:00Z" },
+      ],
+    });
+    expect(tasksDoneAtSeq(fullSnap, 4, 3, 5)).toBe(0);
+    expect(tasksDoneAtSeq(fullSnap, 8, 3, 5)).toBe(1);
+    expect(tasksDoneAtSeq(fullSnap, 15, 3, 5)).toBe(2);
+    expect(tasksDoneAtSeq(fullSnap, 25, 3, 5)).toBe(3);
+
+    // Paginated tail: seq 1..9 trimmed away, currentDone=3, only seq 12 & 20 loaded
+    const paginatedSnap = makeSnapshot({
+      tailFromSeq: 10,
+      messages: [
+        { seq: 10, agent: "w2", kind: "post", text: "working", time: "2026-12-20T15:18:00Z" },
+        { seq: 12, agent: "w2", kind: "post", text: "[done] finished w2", time: "2026-12-20T15:20:00Z" },
+        { seq: 13, agent: "stranger-bot", kind: "post", text: "[done] noise", time: "2026-12-20T15:21:00Z" },
+        { seq: 20, agent: "w3", kind: "post", text: "[done] finished w3", time: "2026-12-20T15:30:00Z" },
+      ],
+    });
+    const roster = new Set(["w1", "w2", "w3", "w4", "w5"]);
+    expect(tasksDoneAtSeq(paginatedSnap, 11, 3, 5, roster)).toBe(1);
+    expect(tasksDoneAtSeq(paginatedSnap, 15, 3, 5, roster)).toBe(2);
+    expect(tasksDoneAtSeq(paginatedSnap, 22, 3, 5, roster)).toBe(3);
+
+    const formatted = formatProgressTimestamp("2026-12-20T15:48:00Z");
+    expect(formatted.length).toBeGreaterThan(3);
+    expect(formatProgressTimestamp("")).toBe("");
+
+    for (const sc of SLASH_COMMANDS) {
+      expect(sc.icon).toMatch(/^lucide:[a-z0-9-]+$/);
+      expect(sc.desc.trim().length).toBeGreaterThan(0);
+    }
   });
 });

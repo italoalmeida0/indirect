@@ -9,7 +9,7 @@ import { Icon as Iconify } from "../../components/icon";
 import type { ChatMessage, ContentBlock, RenderBlock, RenderBlockSeries, ToolUnit, TurnEntry } from "../types";
 import { partitionToolSegs } from "../utils/toolSegs";
 import type { ToolSeg } from "../utils/toolSegs";
-import { groupTitle, specialTitle } from "../utils/titles";
+import { groupTitle, specialTitle, talkAggregateTitle } from "../utils/titles";
 import { isBlockRunning, groupToolRuns } from "../utils/blockRuns";
 import { extractSubagentSessionId } from "../utils/subagentTools";
 import { tryParseArgs } from "../utils/tools";
@@ -44,6 +44,8 @@ export interface TranscriptRenderCtx {
   toolStarts: () => Record<string, number>;
   activeSession: () => import("../types").SessionSummary | null;
   activeSessionId?: () => string;
+  /** True when the active conversation is in Talk mode (keeps turn aggregates collapsed with latest-action titles). */
+  isTalkMode?: () => boolean;
   pendingApproval: () => import("../types").PendingApproval | null;
   projects: () => import("../types").Project[];
   /** Live background job registry — lets bash/run_code rows keep spinning
@@ -160,6 +162,9 @@ function renderTurnAggregate(
     }
     return false;
   });
+  const isTalkMode = createMemo(() =>
+    ctx.isTalkMode ? ctx.isTalkMode() : (ctx.activeSession?.()?.options?.mode || "").toLowerCase() === "talk",
+  );
   const onlyThinking = createMemo(() => series().entries.every((e) => e.kind === "thinking") && series().units.length === 0);
   const singleThinking = createMemo(() => onlyThinking() && series().entries.length === 1);
   // Tool aggregates always auto-collapse when finished or superseded (even if
@@ -171,7 +176,7 @@ function renderTurnAggregate(
   }));
   const { open, toggle } = createDisclosure(
     () => `${running()}:${hasRunningSubagent()}`,
-    () => running() || hasRunningSubagent(),
+    () => !isTalkMode() && (running() || hasRunningSubagent()),
     allowAutoCollapse,
   );
   const lastTurnId = () => series().extras.at(-1)?.id ?? series().msg.id;
@@ -225,9 +230,28 @@ function renderTurnAggregate(
     const e = singleThinkingEntry();
     return Boolean(e && tailIsThinking() && running() && e.isNewest && e.msg.id === lastTurnId() && ctx.thinkingStart() !== null);
   };
-  const headerShimmerActive = createMemo(() => (singleThinking() ? singleThinkingLive() : running()));
+  const tailThinkingEntry = () => {
+    const last = series().entries[lastEntryIdx()];
+    return last?.kind === "thinking" ? last : undefined;
+  };
+  const tailThinkingLive = () => {
+    const e = tailThinkingEntry();
+    return Boolean(e && running() && e.isNewest && e.msg.id === lastTurnId() && ctx.thinkingStart() !== null);
+  };
+  const headerShimmerActive = createMemo(() => (
+    onlyThinking() ? tailThinkingLive() : running()
+  ));
   const shimmerStyle = createShimmerStyle(headerShimmerActive);
   const headerLabel = () => {
+    if (isTalkMode()) {
+      return talkAggregateTitle(series().units, {
+        running: running(),
+        thinkingLive: !thinkingHidden() && tailThinkingLive(),
+        thinkingElapsedSecs: ctx.thinkingElapsed(),
+        thoughts: series().entries.filter((entry) => entry.kind === "thinking").length,
+        lastThinkingDurationSecs: onlyThinking() ? tailThinkingEntry()?.msg.thinkingDuration : undefined,
+      });
+    }
     const e = singleThinkingEntry();
     if (e) {
       if (singleThinkingLive()) return `Thinking ${formatDurationSecs(ctx.thinkingElapsed())}`;
@@ -240,6 +264,7 @@ function renderTurnAggregate(
   return (
     <div
       data-tool-aggregate={series().id || series().msg.id}
+      data-talk-aggregate={isTalkMode() ? "" : undefined}
       class="w-full min-w-0 flex flex-col my-0.5"
       style={onlyThinking() && thinkingHidden() ? { display: "none" } : undefined}
     >

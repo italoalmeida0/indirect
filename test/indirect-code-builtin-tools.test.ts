@@ -7,7 +7,7 @@ import tsPreset from "@babel/preset-typescript";
 import solidPreset from "babel-preset-solid";
 import { createRoot } from "solid-js";
 import type { ToolUnit } from "../web/src/indirect-code/types";
-import { groupTitle, specialTitle } from "../web/src/indirect-code/utils/titles";
+import { groupTitle, specialTitle, talkAggregateTitle } from "../web/src/indirect-code/utils/titles";
 import {
   DAEMON_BUILTIN_TOOLS,
   extractTodoItems,
@@ -880,6 +880,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
   let renderBackgroundCardSsr!: (
     jobs: Array<{ id: string; kind: string; label: string; command?: string; status: string; startedAt: number; content?: string }>,
   ) => string;
+  let renderAssistantTurnSsr!: (block: any, opts: Record<string, any>) => string;
   let stripLinePrefixNoticeFn!: (text: string) => string;
 
   beforeAll(async () => {
@@ -904,6 +905,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
                 import { ToolBody } from "./ToolBody";
                 import { ToolUnitHeader } from "./ToolUnitHeader";
                 import { BackgroundCard } from "../BackgroundCard";
+                import { AssistantTurnContent } from "../TranscriptBlocks";
                 import { BackgroundCtx, UICtx } from "../../ctx";
                 import { useToolUnitModel } from "./toolUnitModel";
                 export { stripLinePrefixNotice } from "../CodeBlock";
@@ -964,6 +966,37 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
                         <BackgroundCard contextKey="s1" />
                       </BackgroundCtx.Provider>
                     </UICtx.Provider>
+                  ));
+                }
+
+                export function renderAssistantTurnSsr(block, opts) {
+                  const ctx = {
+                    renderBlocks: () => [block],
+                    sessionStatus: () => opts.status ?? "idle",
+                    isPinned: () => true,
+                    messages: () => [block.msg],
+                    thinkingStart: () => opts.thinkingStart ?? null,
+                    thinkingElapsed: () => opts.thinkingElapsed ?? 0,
+                    toolProgress: () => opts.toolProgress ?? {},
+                    elapsedLabel: () => "1s",
+                    specialProgress: () => opts.specialProgress,
+                    thinkingIndex: () => 0,
+                    verboseChat: () => opts.verboseChat ?? true,
+                    hideToolMessages: () => false,
+                    setPreviewFile: () => {},
+                    turnClock: () => 0,
+                    toolStarts: () => opts.toolStarts ?? {},
+                    activeSession: () => opts.session ?? null,
+                    activeSessionId: () => opts.session?.id ?? "sess_ssr",
+                    isTalkMode: opts.isTalkMode !== undefined ? () => opts.isTalkMode : undefined,
+                    pendingApproval: () => null,
+                    projects: () => [],
+                    backgroundJobs: () => [],
+                    bgOutput: () => ({}),
+                    bgClock: () => 0,
+                  };
+                  return renderToString(() => (
+                    <AssistantTurnContent ctx={ctx} block={block} finished={opts.status !== "running"} />
                   ));
                 }
               `;
@@ -1052,6 +1085,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     renderToolBodySsr = mod.renderToolBodySsr;
     renderToolHeaderSsr = mod.renderToolHeaderSsr;
     renderBackgroundCardSsr = mod.renderBackgroundCardSsr;
+    renderAssistantTurnSsr = mod.renderAssistantTurnSsr;
     stripLinePrefixNoticeFn = mod.stripLinePrefixNotice;
   }, 20_000);
 
@@ -1601,5 +1635,160 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     expect(bgHtml).toContain('data-rc-tip="Show logs"');
     expect(bgHtml).toContain('data-rc-tip="Archived tasks (0)"');
     expect(stripHtmlVisibleText(bgHtml)).toContain("sleep 30");
+  });
+
+  test("Talk mode keeps turn aggregates collapsed by default and shows latest activity description", () => {
+    // 1. Unit tests for talkAggregateTitle across Talk tools, explicit summaries, parallel waves, and thinking
+    expect(
+      talkAggregateTitle([mkUnit("search_web", { query: "React 19 compiler" })], { running: true }),
+    ).toBe("Searching web: React 19 compiler");
+    expect(
+      talkAggregateTitle(
+        [mkUnit("search_web", { query: "React 19 compiler" }, { text: "3 results" })],
+        { running: false },
+      ),
+    ).toBe("Searched web: React 19 compiler");
+    expect(
+      talkAggregateTitle(
+        [
+          mkUnit("search_web", { query: "React 19 compiler" }, { text: "3 results" }),
+          mkUnit("fetch_url", { url: "https://react.dev/learn/react-compiler" }),
+        ],
+        { running: true },
+      ),
+    ).toBe("Fetching react.dev");
+    // Parallel wave: prefers the still-running call over an already-finished sibling after it
+    expect(
+      talkAggregateTitle(
+        [
+          mkUnit("fetch_url", { url: "https://react.dev/learn" }),
+          mkUnit("fetch_url", { url: "https://docs.solidjs.com/concepts" }, { text: "ok" }),
+        ],
+        { running: true },
+      ),
+    ).toBe("Fetching react.dev");
+    // Explicit summary / description takes precedence on non-MCP tools
+    expect(
+      talkAggregateTitle([mkUnit("bash", { command: "bun test", summary: "Run unit test suite" })], { running: true }),
+    ).toBe("Run unit test suite");
+    expect(
+      talkAggregateTitle([mkUnit("widget_set", { id: "compound_growth", content: "export default () => null;" })], {
+        running: true,
+      }),
+    ).toBe("Saving widget compound_growth");
+    // Streaming placeholder guard: avoids "Saving widget widget" / "Loading skill skill" / "Asking: Questions"
+    expect(talkAggregateTitle([mkUnit("widget_set", {})], { running: true })).toBe("Saving widget");
+    expect(talkAggregateTitle([mkUnit("use_skill", {})], { running: true })).toBe("Loading skill");
+    expect(talkAggregateTitle([mkUnit("question", {})], { running: true })).toBe("Asking questions");
+    expect(
+      talkAggregateTitle(
+        [mkUnit("widget_set", { id: "compound_growth", content: "export default () => null;" }, { text: "saved" })],
+        { running: false },
+      ),
+    ).toBe("Saved widget compound_growth");
+    expect(
+      talkAggregateTitle([mkUnit("widget_list", {})], { running: true }),
+    ).toBe("Listing widgets");
+    expect(
+      talkAggregateTitle([mkUnit("use_skill", { name: "genui_games" }, { text: "loaded" })], { running: false }),
+    ).toBe("Loaded skill genui_games");
+    expect(
+      talkAggregateTitle([mkUnit("mcp__github__search_code", { q: "solidjs" }, { text: "hits" })], { running: false }),
+    ).toBe("Used MCP github / search_code");
+    // Live thinking at the tail takes priority while active; finished thinking-only falls back to Thought
+    expect(
+      talkAggregateTitle([mkUnit("fetch_url", { url: "https://react.dev" }, { text: "ok" })], {
+        running: true,
+        thinkingLive: true,
+        thinkingElapsedSecs: 4,
+      }),
+    ).toBe("Thinking 4s");
+    expect(
+      talkAggregateTitle([], { running: false, thoughts: 1, lastThinkingDurationSecs: 6 }),
+    ).toBe("Thought 6s");
+    expect(
+      talkAggregateTitle([], { running: false, thoughts: 2 }),
+    ).toBe("Thought");
+
+    // 2. SSR render check: Talk mode stays collapsed even while running and displays latest tool title
+    const searchUnit = mkUnit("search_web", { query: "SolidJS signals" }, { text: "5 results" });
+    const fetchUnit = mkUnit("fetch_url", { url: "https://docs.solidjs.com/concepts/signals" });
+    const msg = {
+      id: "m_talk_1",
+      role: "assistant",
+      streaming: true,
+      blocks: [
+        { type: "thinking", reasoning: "Let me look up SolidJS docs." },
+        searchUnit.call,
+        searchUnit.result,
+        fetchUnit.call,
+      ],
+    };
+    const seriesBlock = {
+      kind: "series",
+      id: "series_talk_1",
+      msg,
+      extras: [],
+      units: [searchUnit, fetchUnit],
+      entries: [
+        { kind: "thinking", id: "m_talk_1:t0", msg, nth: 0, isNewest: false, block: msg.blocks[0] },
+        { kind: "tools", id: "m_talk_1:tools0", msg, units: [searchUnit, fetchUnit] },
+      ],
+    };
+
+    const talkRunningHtml = renderAssistantTurnSsr(seriesBlock, {
+      status: "running",
+      session: { id: "s_talk", options: { mode: "talk" } },
+      toolStarts: { [fetchUnit.call!.toolId!]: Date.now() },
+    });
+    expect(talkRunningHtml).toContain("data-talk-aggregate");
+    expect(talkRunningHtml).toContain('aria-expanded="false"');
+    expect(stripHtmlVisibleText(talkRunningHtml)).toContain("Fetching docs.solidjs.com");
+    expect(stripHtmlVisibleText(talkRunningHtml)).not.toContain("Ran 1 web search");
+    expect(talkRunningHtml).not.toContain("data-thinking-row");
+
+    // 3. Finished Talk turn with trailing post-tool thinking keeps the last tool's title (not "Thought 2s")
+    const fetchDoneUnit = mkUnit("fetch_url", { url: "https://docs.solidjs.com/concepts/signals" }, { text: "ok" });
+    const doneMsg = {
+      id: "m_talk_2",
+      role: "assistant",
+      thinkingDuration: 2,
+      blocks: [
+        searchUnit.call,
+        searchUnit.result,
+        fetchDoneUnit.call,
+        fetchDoneUnit.result,
+        { type: "thinking", reasoning: "Synthesizing answer." },
+      ],
+    };
+    const doneSeriesBlock = {
+      kind: "series",
+      id: "series_talk_2",
+      msg: doneMsg,
+      extras: [],
+      units: [searchUnit, fetchDoneUnit],
+      entries: [
+        { kind: "tools", id: "m_talk_2:tools0", msg: doneMsg, units: [searchUnit, fetchDoneUnit] },
+        { kind: "thinking", id: "m_talk_2:t1", msg: doneMsg, nth: 0, isNewest: true, block: doneMsg.blocks[4] },
+      ],
+    };
+    const talkDoneHtml = renderAssistantTurnSsr(doneSeriesBlock, {
+      status: "idle",
+      session: { id: "s_talk", options: { mode: "talk" } },
+    });
+    expect(talkDoneHtml).toContain('aria-expanded="false"');
+    expect(stripHtmlVisibleText(talkDoneHtml)).toContain("Fetched docs.solidjs.com");
+    expect(stripHtmlVisibleText(talkDoneHtml)).not.toContain("Thought 2s");
+
+    // 4. Agentic mode remains unchanged: expanded while running with bucketed specialTitle
+    const agenticRunningHtml = renderAssistantTurnSsr(seriesBlock, {
+      status: "running",
+      session: { id: "s_build", options: { mode: "agentic" } },
+      toolStarts: { [fetchUnit.call!.toolId!]: Date.now() },
+    });
+    expect(agenticRunningHtml).not.toContain("data-talk-aggregate");
+    expect(agenticRunningHtml).toContain('aria-expanded="true"');
+    expect(stripHtmlVisibleText(agenticRunningHtml)).toContain("Ran 1 web search · Fetched 1 page");
+    expect(agenticRunningHtml).toContain("data-thinking-row");
   });
 });

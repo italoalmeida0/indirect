@@ -29,42 +29,50 @@ export const REASONING_LABELS: Record<string, string> = {
 export const SLASH_COMMANDS = [
   {
     cmd: "/goal",
-    desc: "Activate or live-edit Goal Mode (pause, resume, clear, status, or set duration & objective)",
+    icon: "lucide:target",
+    desc: "Run until the specified goal is completely finished.",
     args: "[duration] <prompt> | pause | resume | clear | status",
   },
   {
     cmd: "/auto",
-    desc: "Sandboxed Auto mode: allow safe workspace actions, ask on risky or outside operations",
+    icon: "lucide:shield-check",
+    desc: "Allow safe workspace actions, ask on risky or outside operations.",
     args: "",
   },
   {
     cmd: "/ask",
-    desc: "Ask for approval: sandbox workspace and ask before edits or commands",
+    icon: "lucide:hand",
+    desc: "Sandbox workspace and ask before edits or commands.",
     args: "",
   },
   {
     cmd: "/full",
-    desc: "Full access mode: skip workspace sandbox prompts (high-risk safety guards, explicit rules, and protected secrets still apply)",
+    icon: "lucide:shield-off",
+    desc: "Skip workspace sandbox prompts (safety guards and rules still apply).",
     args: "",
   },
   {
     cmd: "/compact",
-    desc: "Compact conversation transcript to free up context tokens",
+    icon: "lucide:fold-vertical",
+    desc: "Compact the conversation now to free up the context window.",
     args: "",
   },
   {
     cmd: "/plugins",
-    desc: "Open the Plugins and MCP servers manager",
+    icon: "lucide:puzzle",
+    desc: "Open the Addons and MCP servers manager.",
     args: "",
   },
   {
     cmd: "/mcp",
-    desc: "Open MCP servers status, tools, and authentication",
+    icon: "lucide:plug",
+    desc: "Open MCP servers status, tools, and authentication.",
     args: "",
   },
   {
     cmd: "/clear",
-    desc: "Start a fresh blank session (history is kept)",
+    icon: "lucide:eraser",
+    desc: "Start a fresh blank session (history is kept).",
     args: "",
   },
 ];

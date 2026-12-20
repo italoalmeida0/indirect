@@ -179,6 +179,7 @@ export function Composer() {
     }>
     <GoalBar />
     <div
+      id="rc-composer-box"
       class="rc-composer-goal-wrap relative rounded-surface"
       data-goal-active={isGoalLive() ? "true" : undefined}
       data-goal-phase={activeGoalPhase() || undefined}

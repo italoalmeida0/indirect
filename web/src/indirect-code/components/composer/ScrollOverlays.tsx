@@ -8,7 +8,17 @@ export function ScrollOverlays() {
   const c = useComposerCtx();
   const t = useTranscriptCtx();
   let slashList: HTMLDivElement | undefined;
-  createEffect(() => {const index = c.slashIndex(); slashList?.querySelectorAll("button")[index]?.scrollIntoView({block:"nearest"});});
+  let pointerPicked = false;
+  let lastPointerX = Number.NaN;
+  let lastPointerY = Number.NaN;
+  createEffect(() => {
+    const index = c.slashIndex();
+    if (pointerPicked) {
+      pointerPicked = false;
+      return;
+    }
+    slashList?.querySelectorAll("button")[index]?.scrollIntoView({ block: "nearest" });
+  });
   return (
 <>
 {/* Detached older-history pill or floating pin-at-bottom */}
@@ -45,40 +55,63 @@ export function ScrollOverlays() {
 </Show>
 {/* Slash Command Autocomplete Menu */}
 <FloatMenu
-  anchor={() => document.getElementById("rc-composer")}
+  anchor={() => document.getElementById("rc-composer-box") ?? document.getElementById("rc-composer")}
   open={c.slashMatches().length > 0}
   onClose={() => c.dismissSlash()}
+  onEscape={() => {
+    c.dismissSlash();
+    document.getElementById("rc-composer")?.focus();
+  }}
+  role="listbox"
   aria-label="Slash commands"
   placement="top-start"
-  width="min(34rem, calc(100vw - 1.5rem))"
+  matchWidth
+  gap={8}
+  class="py-1.5 px-0 overflow-hidden"
 >
-  <div class="-mx-1.5 -mt-1.5 mb-1.5 px-3 py-1.5 border-b border-border-subtle text-2xs font-medium text-fg-muted">
-    Slash commands
-  </div>
-  <div ref={slashList} class="max-h-60 overflow-y-auto overscroll-contain space-y-0.5">
+  <div
+    ref={slashList}
+    data-slash-menu
+    class="min-h-0 flex-1 max-h-72 overflow-y-auto overscroll-contain"
+  >
     <For each={c.slashMatches()}>
       {(sc, idx) => {
         const active = () => idx() === c.slashIndex();
+        const displayName = () => sc.cmd.replace(/^\//, "");
         return (
           <button
             type="button"
             ref={press}
+            role="option"
+            aria-selected={active()}
+            data-slash-cmd={sc.cmd}
             data-rc-tip={sc.desc}
             onMouseDown={(e) => e.preventDefault()}
+            onMouseMove={(e) => {
+              if (e.clientX === lastPointerX && e.clientY === lastPointerY) return;
+              lastPointerX = e.clientX;
+              lastPointerY = e.clientY;
+              if (c.slashIndex() !== idx()) {
+                pointerPicked = true;
+                c.setSlashIndex?.(idx());
+              }
+            }}
             onClick={() => c.pickSlash(sc.cmd)}
-            class={`ui-menu-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex flex-col sm:flex-row sm:items-start sm:justify-between gap-0.5 sm:gap-3 transition-colors cursor-pointer ${
+            class={`group/slash w-full text-left px-3 py-1.5 [@media(pointer:coarse)]:min-h-11 flex items-center gap-2.5 text-[13px] leading-snug transition-colors cursor-pointer ${
               active()
-                ? "bg-accent-subtle text-fg"
-                : "text-fg-secondary hover:bg-surface-muted hover:text-fg"
+                ? "bg-surface-muted text-fg"
+                : "text-fg-secondary hover:bg-surface-muted/70 hover:text-fg"
             }`}
           >
-            <div class="flex items-center gap-2 font-mono font-medium shrink-0">
-              <span class={active() ? "text-accent" : "text-fg"}>{sc.cmd}</span>
-              <Show when={sc.args}>
-                <span class="text-2xs text-fg-muted">{sc.args}</span>
-              </Show>
-            </div>
-            <span class="text-xs text-fg-muted sm:text-right line-clamp-2 leading-snug min-w-0">{sc.desc}</span>
+            <Iconify
+              icon={sc.icon || "lucide:terminal"}
+              size={15}
+              class={`shrink-0 transition-colors ${
+                active() ? "text-fg-secondary" : "text-fg-muted group-hover/slash:text-fg-secondary"
+              }`}
+            />
+            <span class="font-medium text-fg shrink-0 max-w-[55%] truncate">{displayName()}</span>
+            <span class="text-xs text-fg-muted truncate min-w-0 flex-1">{sc.desc}</span>
           </button>
         );
       }}

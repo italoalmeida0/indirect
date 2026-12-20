@@ -598,6 +598,23 @@ export function formatBoardTimestamp(iso: string): string {
   return `${hh}:${mm}`;
 }
 
+/** Compact weekday + 12h/locale time label for the Progress screenshot header (e.g. "Sun 3:48 PM"). */
+export function formatProgressTimestamp(iso: string): string {
+  if (!iso) return "";
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return formatBoardTimestamp(iso);
+  const d = new Date(parsed);
+  try {
+    return d.toLocaleString(undefined, {
+      weekday: "short",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return formatBoardTimestamp(iso);
+  }
+}
+
 /** Exact local date and time label for board timestamp hover tooltips (`data-rc-tip`). */
 export function formatBoardTimestampFull(iso: string): string {
   if (!iso) return "";
@@ -703,6 +720,53 @@ export function memberDeliveredDone(
     if (classifyBoardMessage(msg) === "done") return true;
   }
   return false;
+}
+
+/** Counts distinct tracked workers who had delivered `[done]` at or before `seq`.
+ * Works accurately even when older board messages were paginated away by subtracting
+ * workers whose earliest `[done]` delivery occurred strictly after `seq`. */
+export function tasksDoneAtSeq(
+  snap: SwarmStateSnapshot,
+  seq: number,
+  currentDone: number,
+  totalCount: number,
+  allowedWorkers?: ReadonlySet<string>,
+): number {
+  const cap = totalCount > 0 ? Math.min(currentDone, totalCount) : currentDone;
+  if (!Number.isFinite(seq) || seq <= 0 || snap.messages.length === 0) {
+    return Math.max(0, cap);
+  }
+  const roster = allowedWorkers
+    ? new Set(Array.from(allowedWorkers, (w) => w.trim().toLowerCase()).filter(Boolean))
+    : null;
+  const firstDoneSeq = new Map<string, number>();
+  let minLoadedSeq = Number.POSITIVE_INFINITY;
+  for (const msg of snap.messages) {
+    if (msg.seq < minLoadedSeq) minLoadedSeq = msg.seq;
+    const agent = msg.agent.trim().toLowerCase();
+    if (!agent || agent === "coordinator" || agent === "monitor") continue;
+    if (roster && !roster.has(agent)) continue;
+    if (classifyBoardMessage(msg) === "done") {
+      const prev = firstDoneSeq.get(agent);
+      if (prev === undefined || msg.seq < prev) {
+        firstDoneSeq.set(agent, msg.seq);
+      }
+    }
+  }
+  const isPaginated = (snap.tailFromSeq ?? 0) > 1 || minLoadedSeq > 1;
+  if (isPaginated) {
+    // Paginated tail: subtract workers whose first recorded [done] landed after `seq`.
+    let doneAfter = 0;
+    for (const doneSeq of firstDoneSeq.values()) {
+      if (doneSeq > seq) doneAfter++;
+    }
+    return Math.max(0, Math.min(currentDone - doneAfter, cap));
+  }
+  let doneAt = 0;
+  for (const doneSeq of firstDoneSeq.values()) {
+    if (doneSeq <= seq) doneAt++;
+  }
+  return Math.max(0, Math.min(doneAt, cap));
 }
 
 export type DerivedWorkstreamStatus = "active" | "waiting" | "review" | "blocked" | "done" | "stopped";

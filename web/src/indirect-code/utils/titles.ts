@@ -1,6 +1,136 @@
 import type { ToolUnit } from "../types";
+import { toolSummary } from "../transcript";
+import { formatDurationSecs } from "./format";
 import { isMcpToolName } from "./mcpTools";
 import { tryParseArgs } from "./tools";
+
+const TALK_TITLE_MAX_LEN = 96;
+
+function clipTalkTitle(raw: string, maxLen = TALK_TITLE_MAX_LEN): string {
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1).trimEnd()}…` : clean;
+}
+
+/**
+ * Human-readable single-line label for one tool call in Talk mode's collapsed
+ * turn aggregate header (e.g. "Searching web: React 19 compiler",
+ * "Fetching react.dev", "Saved widget compound_growth").
+ *
+ * Prefers an explicit `summary` argument when present on non-MCP/non-goal tools
+ * (and `description` on shell/script tools), otherwise derives a crisp action
+ * label from `toolSummary`.
+ */
+function talkToolLabel(u: ToolUnit): string {
+  const name = u.call?.toolName || "";
+  const args = tryParseArgs(u.call?.toolArgs);
+  const isMcp = isMcpToolName(name);
+
+  if (args && !isMcp && name !== "goal") {
+    const rawSummary =
+      typeof args.summary === "string" && args.summary.trim()
+        ? args.summary
+        : (name === "bash" || name === "run_code") &&
+            typeof args.description === "string" &&
+            args.description.trim()
+          ? args.description
+          : "";
+    if (rawSummary) {
+      return clipTalkTitle(rawSummary);
+    }
+  }
+
+  const sum = toolSummary(u);
+  const done = Boolean(u.result);
+  let verb = sum.verb.trim();
+  const target = sum.target.replace(/\s+/g, " ").trim();
+
+  if (name === "widget_read" && !done && verb === "Read widget") {
+    verb = "Reading widget";
+  } else if (name === "widget_list") {
+    return done ? "Listed widgets" : "Listing widgets";
+  } else if ((name === "bash" || name === "run_code") && !done && verb === "Ran") {
+    verb = "Running";
+  } else if (isMcp && verb === "MCP") {
+    verb = "Used MCP";
+  }
+
+  if (!target) return clipTalkTitle(verb || "Working");
+
+  // Avoid stuttering placeholder nouns during early tool_use_start streaming
+  // (e.g. "Saving widget widget", "Loading skill skill", "Updating goal Goal").
+  const verbLower = verb.toLowerCase();
+  const targetLower = target.toLowerCase();
+  if (verbLower === targetLower || verbLower.endsWith(` ${targetLower}`)) {
+    return clipTalkTitle(verb);
+  }
+
+  if (name === "search_web") {
+    if (target === "query") return clipTalkTitle(verb);
+    return clipTalkTitle(`${verb}: ${target}`);
+  }
+  if (name === "session_history") {
+    if (target === "transcript") return clipTalkTitle(`${verb} ${target}`);
+    return clipTalkTitle(`${verb}: ${target}`);
+  }
+  if (name === "question") {
+    if (targetLower === "questions") return clipTalkTitle(`${verb} questions`);
+    return clipTalkTitle(`${verb}: ${target}`);
+  }
+  if (name === "widget_lint" && verb === "Lint failed") {
+    return clipTalkTitle(`${verb}: ${target}`);
+  }
+
+  return clipTalkTitle(`${verb} ${target}`);
+}
+
+interface TalkAggregateTitleOptions {
+  /** Whether the aggregate block is currently live/running. */
+  running?: boolean;
+  /** True when the tail entry is actively streaming thinking right now. */
+  thinkingLive?: boolean;
+  /** Live elapsed thinking seconds while `thinkingLive` is true. */
+  thinkingElapsedSecs?: number;
+  /** Total thinking entries in the series (used when there are no tool units). */
+  thoughts?: number;
+  /** Completed duration in seconds of the final thinking entry (thinking-only turns). */
+  lastThinkingDurationSecs?: number;
+}
+
+/**
+ * Single-line header title for Talk mode's collapsed tool/thinking aggregate.
+ * Always reflects the latest activity instead of bucketed counts:
+ *   - Live thinking at the tail -> "Thinking 4s"
+ *   - Tool activity present     -> latest active (or final) tool description
+ *   - Thinking-only completed   -> "Thought 4s" / "Thought"
+ */
+export function talkAggregateTitle(units: ToolUnit[], opts?: TalkAggregateTitleOptions): string {
+  if (opts?.thinkingLive) {
+    return `Thinking ${formatDurationSecs(opts.thinkingElapsedSecs ?? 0)}`;
+  }
+
+  if (units.length > 0) {
+    let targetUnit = units[units.length - 1]!;
+    if (opts?.running) {
+      for (let i = units.length - 1; i >= 0; i--) {
+        if (!units[i]!.result) {
+          targetUnit = units[i]!;
+          break;
+        }
+      }
+    }
+    const label = talkToolLabel(targetUnit);
+    if (label) return label;
+  }
+
+  if ((opts?.thoughts ?? 0) > 0) {
+    return opts?.lastThinkingDurationSecs !== undefined
+      ? `Thought ${formatDurationSecs(opts.lastThinkingDurationSecs)}`
+      : "Thought";
+  }
+
+  return specialTitle(units, { thoughts: opts?.thoughts });
+}
 
 export function groupTitle(cat: "explore" | "command", units: ToolUnit[]): string {
   if (cat === "command") {
