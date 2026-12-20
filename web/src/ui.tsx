@@ -1067,6 +1067,7 @@ export function Modal(props: {
   subtitle?: string;
   badge?: JSX.Element;
   width?: string;
+  panelClass?: string;
   fullOnMobile?: boolean;
   chromeless?: boolean;
   footer?: JSX.Element;
@@ -1083,6 +1084,7 @@ export function Modal(props: {
       subtitle={props.subtitle}
       badge={props.badge}
       width={props.width}
+      panelClass={props.panelClass}
       fullOnMobile={props.fullOnMobile}
       chromeless={props.chromeless}
       footer={props.footer}

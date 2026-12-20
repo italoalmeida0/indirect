@@ -1277,7 +1277,7 @@ export function ToolbarContext() {
       <div role="separator" class="my-1 border-t border-border-subtle" />
       <MenuItem
         icon="lucide:target"
-        iconClass="text-accent shrink-0"
+        iconClass="text-info shrink-0"
         onClick={() => {
           c.setAddContextOpen(false);
           goal?.openStartModal();
@@ -1286,7 +1286,6 @@ export function ToolbarContext() {
         <span data-add-context-set-goal class="flex-1 min-w-0 truncate text-fg font-medium">
           Set goal
         </span>
-        <span class="font-mono text-2xs text-fg-muted shrink-0">/goal</span>
       </MenuItem>
     </Show>
   </FloatMenu>

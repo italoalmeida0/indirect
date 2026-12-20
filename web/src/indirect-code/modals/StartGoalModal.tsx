@@ -4,6 +4,7 @@ import {
   createSignal,
   createUniqueId,
   For,
+  onCleanup,
   Show,
   untrack,
   useContext,
@@ -36,22 +37,33 @@ function isMacPlatform(): boolean {
   }
 }
 
-function formatCustomDeadlineHint(deadlineAt: number): string {
+function formatClockTarget(deadlineAt: number, nowMs: number): string {
   try {
     const d = new Date(deadlineAt);
-    const sameDay = d.toDateString() === new Date().toDateString();
+    const sameDay = d.toDateString() === new Date(nowMs).toDateString();
     return sameDay
-      ? `Until ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-      : `Until ${d.toLocaleString([], {
+      ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : d.toLocaleString([], {
           month: "short",
           day: "numeric",
           hour: "2-digit",
           minute: "2-digit",
-        })}`;
+        });
   } catch {
     return "";
   }
 }
+
+function formatCustomDeadlineHint(deadlineAt: number, nowMs: number): string {
+  const formatted = formatClockTarget(deadlineAt, nowMs);
+  return formatted ? `Until ${formatted}` : "";
+}
+
+const AUTONOMOUS_PILLARS = [
+  { icon: "lucide:compass", label: "Refines criteria" },
+  { icon: "lucide:refresh-cw", label: "Self-corrects" },
+  { icon: "lucide:shield-check", label: "Verifies 100%" },
+] as const;
 
 export function StartGoalModal() {
   const goalCtx = useContext(GoalCtx);
@@ -72,6 +84,7 @@ export function StartGoalModal() {
   const [customDuration, setCustomDuration] = createSignal("");
   const [customTouched, setCustomTouched] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
+  const [nowMs, setNowMs] = createSignal(Date.now());
 
   let prefilledDraft: string | undefined = initialDraft || undefined;
   let objectiveRef: HTMLTextAreaElement | undefined;
@@ -89,8 +102,9 @@ export function StartGoalModal() {
 
   const attachmentCount = () => c.pendingAttachments().length;
   const isBusy = () => submitting() || c.sending() || s.creatingSession();
+  const hasObjective = () => objective().trim().length > 0;
 
-  const customValidation = createMemo(() => validateGoalTimeSpec(customDuration()));
+  const customValidation = createMemo(() => validateGoalTimeSpec(customDuration(), nowMs()));
 
   const showCustomError = createMemo(() => {
     if (timePreset() !== "custom") return false;
@@ -109,23 +123,46 @@ export function StartGoalModal() {
     return preset;
   });
 
-  const hasValidTimeLimit = createMemo(() => Boolean(resolvedTimeSpec()));
+  const resolvedBudget = createMemo(() => {
+    const spec = resolvedTimeSpec();
+    if (!spec) return null;
+    const v = validateGoalTimeSpec(spec, nowMs());
+    if (!v.ok) return null;
+    const deadlineAt = v.kind === "datetime" && v.deadlineAt ? v.deadlineAt : nowMs() + v.durationMs;
+    return {
+      kind: v.kind,
+      durationMs: v.durationMs,
+      durationLabel: formatGoalRemaining(v.durationMs),
+      deadlineAt,
+      clockLabel: formatClockTarget(deadlineAt, nowMs()),
+    };
+  });
+
+  const hasValidTimeLimit = createMemo(() => resolvedBudget() !== null);
 
   const customSuccessHint = createMemo(() => {
     if (timePreset() !== "custom") return "";
     const v = customValidation();
     if (!v.ok) return "";
     if (v.kind === "datetime" && v.deadlineAt) {
-      return `${formatCustomDeadlineHint(v.deadlineAt)} (${formatGoalRemaining(v.durationMs)})`;
+      return `${formatCustomDeadlineHint(v.deadlineAt, nowMs())} (${formatGoalRemaining(v.durationMs)})`;
     }
     return `Runs for ${formatGoalRemaining(v.durationMs)}`;
   });
 
   const canSubmit = createMemo(() => {
     if (isBusy() || !connected()) return false;
-    if (!objective().trim()) return false;
+    if (!hasObjective()) return false;
     if (timePreset() === "custom" && !customValidation().ok) return false;
     return true;
+  });
+
+  // Refresh the live ETA clock every 30s while the modal is open.
+  createEffect(() => {
+    if (!open() || typeof window === "undefined") return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    onCleanup(() => window.clearInterval(id));
   });
 
   // Reset modal form and prefill from composer draft (without clearing #rc-composer)
@@ -142,6 +179,7 @@ export function StartGoalModal() {
         setCustomDuration("");
         setCustomTouched(false);
         setSubmitting(false);
+        setNowMs(Date.now());
       });
       if (typeof requestAnimationFrame === "function") {
         requestAnimationFrame(() => {
@@ -235,24 +273,57 @@ export function StartGoalModal() {
       onClose={closeModal}
       title="Start Goal"
       width="max-w-lg"
+      panelClass="rc-goal-modal-dialog"
       chromeless
     >
       <form
         data-start-goal-modal
+        data-goal-ready={canSubmit() ? "true" : undefined}
         onSubmit={(e) => void handleSubmit(e)}
-        class="flex min-h-0 flex-1 flex-col"
+        class="rc-goal-modal-form flex min-h-0 flex-1 flex-col"
       >
+        {/* Top orbital light horizon */}
+        <div aria-hidden="true" class="rc-goal-modal-horizon" />
+
         {/* Header */}
-        <div class="ui-dialog-header">
-          <div class="flex min-w-0 flex-1 items-start gap-3">
-            <span
-              aria-hidden="true"
-              class="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[color-mix(in_oklab,var(--accent)_30%,var(--border))] bg-accent-subtle text-accent"
-            >
-              <Iconify icon="lucide:target" size={16} />
-            </span>
+        <div class="ui-dialog-header rc-goal-modal-header">
+          <div class="flex min-w-0 flex-1 items-start gap-3.5">
+            {/* Concentric Goal orbital emblem */}
+            <div aria-hidden="true" class="rc-goal-emblem mt-0.5">
+              <span class="rc-goal-emblem-orbit" />
+              <span class="rc-goal-emblem-core">
+                <Iconify icon="lucide:target" size={18} />
+              </span>
+            </div>
+
             <div class="min-w-0 flex-1">
-              <div class="ui-dialog-title">Start Goal</div>
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="ui-dialog-title">Start Goal</div>
+                <span
+                  data-start-goal-mode-pill
+                  class="inline-flex items-center gap-1.5 rounded-pill border border-[color-mix(in_oklab,var(--info)_32%,var(--border))] bg-info-subtle px-2 py-0.5 text-2xs font-medium text-info"
+                >
+                  <Show
+                    when={resolvedBudget()}
+                    fallback={
+                      <>
+                        <span
+                          aria-hidden="true"
+                          class="rc-goal-live-dot h-1.5 w-1.5 rounded-full bg-info shrink-0"
+                        />
+                        <span>Autonomous</span>
+                      </>
+                    }
+                  >
+                    {(budget) => (
+                      <>
+                        <Iconify icon="lucide:timer" size={11} class="shrink-0 text-info" />
+                        <span class="font-mono tabular-nums">{budget().durationLabel}</span>
+                      </>
+                    )}
+                  </Show>
+                </span>
+              </div>
               <p class="ui-dialog-description text-pretty">
                 Keep the agent working autonomously until all criteria are met.
               </p>
@@ -285,9 +356,29 @@ export function StartGoalModal() {
 
           {/* Objective Field */}
           <div class="space-y-1.5">
-            <label for={objectiveId} class="ui-label mb-0">
-              Objective
-            </label>
+            <div class="flex items-center justify-between gap-2">
+              <label
+                for={objectiveId}
+                class="ui-label mb-0 inline-flex items-center gap-1.5"
+              >
+                <Iconify icon="lucide:crosshair" size={13} class="shrink-0 text-info" />
+                <span>Objective</span>
+              </label>
+              <Show
+                when={hasObjective()}
+                fallback={
+                  <span class="text-2xs text-fg-muted">Describe what done looks like</span>
+                }
+              >
+                <span
+                  data-start-goal-target-locked
+                  class="inline-flex items-center gap-1 text-2xs font-medium text-info"
+                >
+                  <Iconify icon="lucide:check" size={11} class="shrink-0" />
+                  <span>Target locked</span>
+                </span>
+              </Show>
+            </div>
             <textarea
               id={objectiveId}
               ref={(el) => {
@@ -306,20 +397,49 @@ export function StartGoalModal() {
               }}
               placeholder="e.g. Implement OAuth login with tests and verify the full build passes..."
               data-start-goal-objective
-              class="ui-field min-h-[6.25rem] max-h-52 resize-y py-2.5 leading-relaxed select-text"
+              class="ui-field rc-goal-field min-h-[6.25rem] max-h-52 resize-y py-2.5 leading-relaxed select-text"
             />
-            <p class="text-2xs text-fg-muted leading-relaxed">
-              If the goal is ambiguous, the agent may ask clarifying questions before starting.
+            <p class="flex items-start gap-1.5 text-2xs text-fg-muted leading-relaxed">
+              <Iconify icon="lucide:sparkles" size={12} class="mt-0.5 shrink-0 text-info" />
+              <span>
+                If the goal is ambiguous, the agent may ask clarifying questions before starting.
+              </span>
             </p>
           </div>
 
-          {/* Optional Time Limit */}
-          <div class="space-y-2">
-            <div class="flex items-baseline justify-between gap-2">
-              <span id={timeLimitLabelId} class="ui-label mb-0">
-                Time limit
-              </span>
-              <span class="text-2xs text-fg-muted">Optional</span>
+          {/* Time Limit */}
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="inline-flex items-center gap-1.5">
+                <Iconify icon="lucide:timer" size={13} class="shrink-0 text-info" />
+                <span id={timeLimitLabelId} class="ui-label mb-0">
+                  Time limit
+                </span>
+                <Show when={!hasValidTimeLimit()}>
+                  <span class="text-2xs text-fg-muted">Optional</span>
+                </Show>
+              </div>
+              <Show
+                when={resolvedBudget()}
+                fallback={
+                  <span data-start-goal-eta class="text-2xs text-fg-muted">
+                    Runs until verified
+                  </span>
+                }
+              >
+                {(budget) => (
+                  <span
+                    data-start-goal-eta
+                    class="inline-flex items-center gap-1 font-mono text-2xs font-medium text-info tabular-nums"
+                  >
+                    <Iconify icon="lucide:clock" size={11} class="shrink-0 text-info" />
+                    <span>
+                      {budget().kind === "datetime" ? "Ends " : "Ends ~"}
+                      {budget().clockLabel}
+                    </span>
+                  </span>
+                )}
+              </Show>
             </div>
 
             <div
@@ -328,7 +448,7 @@ export function StartGoalModal() {
               }}
               role="radiogroup"
               aria-labelledby={timeLimitLabelId}
-              class="grid grid-cols-3 sm:flex sm:flex-wrap sm:items-center gap-1.5"
+              class="grid grid-cols-3 sm:grid-cols-6 gap-1 rounded-panel border border-border-subtle bg-surface-subtle p-1"
             >
               <For each={GOAL_TIME_PRESETS}>
                 {(preset, idx) => {
@@ -344,12 +464,8 @@ export function StartGoalModal() {
                       data-start-goal-time-preset={preset.id}
                       onClick={() => selectPreset(preset.id)}
                       onKeyDown={(e) => handlePresetKeyDown(e, idx())}
-                      class={`inline-flex h-8 items-center justify-center rounded-pill border px-3 text-xs font-medium transition-colors cursor-pointer select-none disabled:opacity-40 disabled:cursor-not-allowed ${
+                      class={`rc-goal-preset-btn inline-flex h-8 items-center justify-center rounded-inner px-2 text-xs font-medium cursor-pointer select-none disabled:opacity-40 disabled:cursor-not-allowed ${
                         preset.mono ? "font-mono tabular-nums" : ""
-                      } ${
-                        active()
-                          ? "border-[color-mix(in_oklab,var(--accent)_45%,var(--border))] bg-accent-subtle text-accent-strong"
-                          : "border-border bg-surface text-fg-secondary hover:border-border-strong hover:bg-surface-subtle hover:text-fg"
                       }`}
                     >
                       {preset.label}
@@ -361,36 +477,44 @@ export function StartGoalModal() {
 
             <Show when={timePreset() === "custom"}>
               <div class="space-y-1.5 pt-0.5">
-                <input
-                  id={customInputId}
-                  ref={(el) => {
-                    customInputRef = el;
-                  }}
-                  type="text"
-                  spellcheck={false}
-                  autocomplete="off"
-                  value={customDuration()}
-                  disabled={isBusy()}
-                  onInput={(e) => {
-                    setCustomDuration(e.currentTarget.value);
-                    if (!customTouched() && e.currentTarget.value.trim().length > 0) {
-                      setCustomTouched(true);
-                    }
-                  }}
-                  onBlur={() => setCustomTouched(true)}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.isComposing) {
-                      e.preventDefault();
-                      void handleSubmit();
-                    }
-                  }}
-                  placeholder="e.g. 45m, 1h30m, 2d"
-                  aria-label="Custom time limit"
-                  aria-invalid={showCustomError() ? "true" : undefined}
-                  aria-describedby={showCustomError() ? customErrorId : undefined}
-                  data-start-goal-custom-duration
-                  class="ui-field h-8 font-mono text-xs select-text"
-                />
+                <div class="relative">
+                  <span
+                    aria-hidden="true"
+                    class="pointer-events-none absolute inset-y-0 left-2.5 inline-flex items-center text-info"
+                  >
+                    <Iconify icon="lucide:calendar-clock" size={13} />
+                  </span>
+                  <input
+                    id={customInputId}
+                    ref={(el) => {
+                      customInputRef = el;
+                    }}
+                    type="text"
+                    spellcheck={false}
+                    autocomplete="off"
+                    value={customDuration()}
+                    disabled={isBusy()}
+                    onInput={(e) => {
+                      setCustomDuration(e.currentTarget.value);
+                      if (!customTouched() && e.currentTarget.value.trim().length > 0) {
+                        setCustomTouched(true);
+                      }
+                    }}
+                    onBlur={() => setCustomTouched(true)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.isComposing) {
+                        e.preventDefault();
+                        void handleSubmit();
+                      }
+                    }}
+                    placeholder="e.g. 45m, 1h30m, 2d"
+                    aria-label="Custom time limit"
+                    aria-invalid={showCustomError() ? "true" : undefined}
+                    aria-describedby={showCustomError() ? customErrorId : undefined}
+                    data-start-goal-custom-duration
+                    class="ui-field rc-goal-field h-8 pl-8 font-mono text-xs select-text"
+                  />
+                </div>
                 <Show
                   when={showCustomError()}
                   fallback={
@@ -398,9 +522,10 @@ export function StartGoalModal() {
                       {(hint) => (
                         <p
                           data-start-goal-custom-valid
-                          class="font-mono text-2xs text-fg-muted tabular-nums"
+                          class="inline-flex items-center gap-1.5 font-mono text-2xs text-info tabular-nums"
                         >
-                          {hint()}
+                          <Iconify icon="lucide:check" size={11} class="shrink-0" />
+                          <span>{hint()}</span>
                         </p>
                       )}
                     </Show>
@@ -423,16 +548,54 @@ export function StartGoalModal() {
               </div>
             </Show>
 
-            <Show when={hasValidTimeLimit()}>
-              <p
-                data-start-goal-deadline-note
-                class="flex items-start gap-2 rounded-inner border border-border-subtle bg-surface-subtle px-2.5 py-2 text-2xs text-fg-secondary leading-relaxed"
-              >
-                <Iconify icon="lucide:clock" size={12} class="mt-0.5 shrink-0 text-fg-muted" />
-                <span>
-                  Includes periodic progress checkpoints and an automatic wrap-up at the deadline.
-                </span>
-              </p>
+            {/* Mission flight-path: autonomous pillars vs timed trajectory */}
+            <Show
+              when={resolvedBudget()}
+              fallback={
+                <div
+                  data-start-goal-pillars
+                  class="rc-goal-brief-card rounded-panel px-3 py-2.5 grid grid-cols-1 min-[420px]:grid-cols-3 gap-2"
+                >
+                  <For each={AUTONOMOUS_PILLARS}>
+                    {(item) => (
+                      <div class="flex items-center gap-1.5 text-2xs text-fg-secondary min-w-0">
+                        <Iconify icon={item.icon} size={13} class="shrink-0 text-info" />
+                        <span class="truncate font-medium">{item.label}</span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              }
+            >
+              {(budget) => (
+                <div
+                  data-start-goal-deadline-note
+                  class="rc-goal-brief-card rounded-panel px-3 py-2.5 space-y-2"
+                >
+                  <div class="flex items-center gap-2 text-2xs">
+                    <span class="inline-flex items-center gap-1 font-medium text-fg shrink-0">
+                      <span
+                        aria-hidden="true"
+                        class="h-1.5 w-1.5 rounded-full bg-info shrink-0"
+                      />
+                      <span>Start</span>
+                    </span>
+                    <div aria-hidden="true" class="rc-goal-timeline-rail-start flex-1 min-w-4" />
+                    <span class="inline-flex items-center gap-1 font-medium text-info shrink-0">
+                      <Iconify icon="lucide:flag" size={11} class="shrink-0 text-info" />
+                      <span>Checkpoints</span>
+                    </span>
+                    <div aria-hidden="true" class="rc-goal-timeline-rail-end flex-1 min-w-4" />
+                    <span class="inline-flex items-center gap-1 font-mono font-medium text-warning tabular-nums shrink-0">
+                      <Iconify icon="lucide:timer-reset" size={11} class="shrink-0 text-warning" />
+                      <span>{budget().clockLabel || budget().durationLabel}</span>
+                    </span>
+                  </div>
+                  <p class="text-2xs text-fg-secondary leading-relaxed">
+                    Includes periodic progress checkpoints and an automatic wrap-up at the deadline.
+                  </p>
+                </div>
+              )}
             </Show>
           </div>
 
@@ -443,7 +606,7 @@ export function StartGoalModal() {
                 data-start-goal-attachments-pill
                 class="inline-flex items-center gap-1.5 rounded-pill border border-[color-mix(in_oklab,var(--info)_32%,var(--border))] bg-info-subtle px-2.5 py-1 text-2xs font-medium text-info"
               >
-                <Iconify icon="lucide:paperclip" size={12} class="shrink-0" />
+                <Iconify icon="lucide:paperclip" size={12} class="shrink-0 text-info" />
                 <span>
                   {attachmentCount() === 1
                     ? "1 attached file will be included"
@@ -478,10 +641,12 @@ export function StartGoalModal() {
             loading={submitting()}
             disabled={!canSubmit()}
             data-start-goal-submit
+            class="rc-goal-launch-btn"
           >
             <span class="inline-flex items-center gap-1.5">
-              <Iconify icon="lucide:target" size={13} class="shrink-0" />
+              <Iconify icon="lucide:target" size={14} class="shrink-0" />
               <span>Start goal</span>
+              <Iconify icon="lucide:arrow-right" size={13} class="rc-goal-launch-arrow shrink-0" />
             </span>
           </Button>
         </div>

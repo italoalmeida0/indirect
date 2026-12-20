@@ -800,6 +800,15 @@ describe("StartGoalModal & ToolbarContext Add context menu SSR", () => {
       online: true,
     });
     expect(htmlOpen).toContain("data-start-goal-modal");
+    expect(htmlOpen).toContain('data-goal-ready="true"');
+    expect(htmlOpen).toContain("rc-goal-modal-dialog");
+    expect(htmlOpen).toContain("rc-goal-emblem-orbit");
+    expect(htmlOpen).toContain("rc-goal-launch-btn");
+    expect(htmlOpen).toContain("data-start-goal-mode-pill");
+    expect(htmlOpen).toContain("Autonomous");
+    expect(htmlOpen).toContain("data-start-goal-target-locked");
+    expect(htmlOpen).toContain("data-start-goal-pillars");
+    expect(htmlOpen).toContain("data-start-goal-eta");
     expect(htmlOpen).toContain("Start Goal");
     expect(htmlOpen).toContain(
       "Keep the agent working autonomously until all criteria are met.",
@@ -814,6 +823,7 @@ describe("StartGoalModal & ToolbarContext Add context menu SSR", () => {
     expect(htmlOpen).toContain("data-start-goal-attachments-pill");
     expect(htmlOpen).toContain("2 attached files will be included");
     expect(htmlOpen).toContain("Start goal");
+    expect(htmlOpen).not.toContain("/goal");
     expect(htmlOpen).not.toContain("data-start-goal-offline");
 
     // Slash draft must NOT prefill objective; singular attachment label works
@@ -824,18 +834,21 @@ describe("StartGoalModal & ToolbarContext Add context menu SSR", () => {
       online: false,
     });
     expect(htmlSlashDraft).not.toContain("/compact");
+    expect(htmlSlashDraft).not.toContain('data-goal-ready="true"');
+    expect(htmlSlashDraft).not.toContain("data-start-goal-target-locked");
     expect(htmlSlashDraft).toContain("1 attached file will be included");
     expect(htmlSlashDraft).toContain("data-start-goal-offline");
   });
 
-  test("ToolbarContext Add context menu shows Set goal only when Goal Mode is eligible and no live goal exists", () => {
+  test("ToolbarContext Add context menu shows Set goal with blue Goal icon and no /goal suffix when eligible", () => {
     const htmlAgenticIdle = ssrMod.renderAddContextMenuSsr({
       mode: "agentic",
       goalPhase: null,
     });
     expect(htmlAgenticIdle).toContain("data-add-context-set-goal");
     expect(htmlAgenticIdle).toContain("Set goal");
-    expect(htmlAgenticIdle).toContain("/goal");
+    expect(htmlAgenticIdle).toContain("text-info");
+    expect(htmlAgenticIdle).not.toContain("/goal");
 
     const htmlAgenticDraft = ssrMod.renderAddContextMenuSsr({
       mode: "agentic",

@@ -2078,10 +2078,13 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
   .rc-goal-bar,
   .rc-composer-goal-beam,
   .rc-composer-goal-halo,
-  .rc-goal-live-dot {
+  .rc-goal-live-dot,
+  .rc-goal-emblem-orbit,
+  .rc-goal-modal-horizon::after {
     animation: none !important;
   }
-  .rc-composer-goal-beam {
+  .rc-composer-goal-beam,
+  .rc-goal-emblem-orbit {
     background: color-mix(in oklab, var(--info) 70%, transparent);
   }
   .rc-composer-goal-halo {
@@ -2092,14 +2095,303 @@ html.mobile:root[data-theme="high-contrast"] .rc-composer[data-voice-active="tru
 :root[data-reduced-motion="reduce"] .rc-goal-bar,
 :root[data-reduced-motion="reduce"] .rc-composer-goal-beam,
 :root[data-reduced-motion="reduce"] .rc-composer-goal-halo,
-:root[data-reduced-motion="reduce"] .rc-goal-live-dot {
+:root[data-reduced-motion="reduce"] .rc-goal-live-dot,
+:root[data-reduced-motion="reduce"] .rc-goal-emblem-orbit,
+:root[data-reduced-motion="reduce"] .rc-goal-modal-horizon::after {
   animation: none !important;
 }
-:root[data-reduced-motion="reduce"] .rc-composer-goal-beam {
+:root[data-reduced-motion="reduce"] .rc-composer-goal-beam,
+:root[data-reduced-motion="reduce"] .rc-goal-emblem-orbit {
   background: color-mix(in oklab, var(--info) 70%, transparent);
 }
 :root[data-reduced-motion="reduce"] .rc-composer-goal-halo {
   display: none;
+}
+
+/* ============================================================================
+ * Start Goal Modal — Orbital Goal Blue Identity
+ * Mirrors GoalBar's luminous --info palette across dark, light & high-contrast
+ * ============================================================================ */
+
+@keyframes rc-goal-horizon-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.rc-goal-modal-dialog {
+  --rc-goal-btn-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--info) 94%, var(--foreground)) 0%,
+    var(--info) 60%,
+    color-mix(in oklab, var(--info) 82%, var(--background)) 100%
+  );
+  --rc-goal-btn-hover-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--info) 88%, var(--foreground)) 0%,
+    color-mix(in oklab, var(--info) 96%, var(--foreground)) 60%,
+    var(--info) 100%
+  );
+  --rc-goal-btn-fg: color-mix(in oklab, var(--background) 92%, var(--info));
+  --rc-goal-btn-border: color-mix(in oklab, var(--info) 84%, var(--foreground));
+  border-color: color-mix(in oklab, var(--info) 44%, var(--border));
+  transition: border-color var(--duration-standard) var(--ease-standard);
+}
+
+.rc-goal-modal-dialog:has([data-goal-ready="true"]) {
+  border-color: color-mix(in oklab, var(--info) 72%, var(--border));
+}
+
+/* Top 2px orbital light horizon hugging the modal roof */
+.rc-goal-modal-horizon {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  flex-shrink: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--info) 34%, transparent) 22%,
+    color-mix(in oklab, var(--info) 62%, transparent) 50%,
+    color-mix(in oklab, var(--info) 34%, transparent) 78%,
+    transparent 100%
+  );
+}
+
+.rc-goal-modal-horizon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 44%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--info) 85%, var(--foreground)) 50%,
+    transparent 100%
+  );
+  animation: rc-goal-horizon-sweep 4.6s var(--ease-in-out) infinite;
+}
+
+.rc-goal-modal-form[data-goal-ready="true"] .rc-goal-modal-horizon::after {
+  animation-duration: 2.8s;
+}
+
+.rc-goal-modal-header {
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--info) 10%, transparent) 0%,
+    color-mix(in oklab, var(--info) 3%, transparent) 68%,
+    transparent 100%
+  );
+  border-bottom-color: color-mix(in oklab, var(--info) 20%, var(--border-subtle));
+}
+
+/* Concentric orbital target emblem (reuses Goal Mode's rotating blue comet ring) */
+.rc-goal-emblem {
+  --rc-goal-angle: 0deg;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in oklab, var(--info) 24%, transparent);
+  background: color-mix(in oklab, var(--info) 7%, var(--surface));
+  flex-shrink: 0;
+}
+
+.rc-goal-emblem-orbit {
+  --rc-goal-angle: 0deg;
+  position: absolute;
+  inset: -1px;
+  border-radius: 9999px;
+  padding: 1.5px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--rc-goal-angle, 0deg),
+    transparent 0deg,
+    transparent 215deg,
+    color-mix(in oklab, var(--info) 35%, transparent) 280deg,
+    var(--info) 345deg,
+    color-mix(in oklab, var(--info) 90%, var(--foreground)) 356deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(rgb(0 0 0) 0 0) content-box,
+    linear-gradient(rgb(0 0 0) 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(rgb(0 0 0) 0 0) content-box,
+    linear-gradient(rgb(0 0 0) 0 0);
+  mask-composite: exclude;
+  animation: rc-goal-orbit 5.4s linear infinite;
+}
+
+.rc-goal-modal-form[data-goal-ready="true"] .rc-goal-emblem-orbit {
+  animation-duration: 2.6s;
+}
+
+.rc-goal-emblem-core {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 9999px;
+  background: var(--info-subtle);
+  color: var(--info);
+}
+
+/* Goal-blue focus rings on objective & custom time inputs */
+.rc-goal-field {
+  transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+}
+.rc-goal-field:focus,
+.rc-goal-field:focus-visible {
+  border-color: color-mix(in oklab, var(--info) 78%, var(--border-strong));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--info) 16%, transparent);
+  outline: none;
+}
+
+/* Preset pill active state in Goal blue */
+.rc-goal-preset-btn {
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.rc-goal-preset-btn:hover:not(:disabled):not([aria-checked="true"]) {
+  background: var(--surface);
+  color: var(--foreground);
+}
+.rc-goal-preset-btn[aria-checked="true"] {
+  background: color-mix(in oklab, var(--info) 16%, var(--surface));
+  border-color: color-mix(in oklab, var(--info) 56%, var(--border));
+  color: var(--info);
+  box-shadow: var(--shadow-resting);
+}
+
+/* Autonomous pillars & timed mission timeline card */
+.rc-goal-brief-card {
+  border: 1px solid color-mix(in oklab, var(--info) 22%, var(--border));
+  background: color-mix(in oklab, var(--info) 5%, var(--surface-subtle));
+}
+
+.rc-goal-timeline-rail-start {
+  height: 2px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--info) 78%, transparent) 0%,
+    var(--info) 100%
+  );
+}
+
+.rc-goal-timeline-rail-end {
+  height: 2px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    var(--info) 0%,
+    color-mix(in oklab, var(--info) 45%, var(--warning)) 55%,
+    var(--warning) 100%
+  );
+}
+
+/* Luminous Goal blue primary launch CTA (inherits exact .ui-button-sm geometry) */
+.ui-button.rc-goal-launch-btn {
+  border-color: var(--rc-goal-btn-border);
+  background: var(--rc-goal-btn-bg);
+  color: var(--rc-goal-btn-fg);
+}
+.ui-button.rc-goal-launch-btn:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--rc-goal-btn-hover-bg);
+}
+.ui-button.rc-goal-launch-btn:hover:not(:disabled) .rc-goal-launch-arrow {
+  transform: translateX(2px);
+}
+.rc-goal-launch-arrow {
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+/* Light theme calibration for Start Goal Modal */
+:root[data-theme="light"] .rc-goal-modal-dialog,
+:root:not([data-theme]) .rc-goal-modal-dialog {
+  --rc-goal-btn-bg: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--info) 96%, var(--background)) 0%,
+    var(--info) 58%,
+    color-mix(in oklab, var(--info) 86%, var(--foreground)) 100%
+  );
+  --rc-goal-btn-hover-bg: linear-gradient(
+    180deg,
+    var(--info) 0%,
+    color-mix(in oklab, var(--info) 88%, var(--foreground)) 100%
+  );
+  --rc-goal-btn-fg: var(--background);
+  --rc-goal-btn-border: color-mix(in oklab, var(--info) 86%, var(--foreground));
+}
+:root[data-theme="light"] .rc-goal-modal-header,
+:root:not([data-theme]) .rc-goal-modal-header {
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--info) 8%, transparent) 0%,
+    color-mix(in oklab, var(--info) 2%, transparent) 68%,
+    transparent 100%
+  );
+}
+:root[data-theme="light"] .rc-goal-modal-horizon::after,
+:root:not([data-theme]) .rc-goal-modal-horizon::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--info) 88%, var(--background)) 50%,
+    transparent 100%
+  );
+}
+
+/* High-contrast theme: solid crisp blue, zero animations or gradients */
+:root[data-theme="high-contrast"] .rc-goal-modal-dialog {
+  --rc-goal-btn-bg: var(--info);
+  --rc-goal-btn-hover-bg: var(--info);
+  --rc-goal-btn-fg: var(--background);
+  --rc-goal-btn-border: var(--info);
+  border-color: var(--info);
+}
+:root[data-theme="high-contrast"] .rc-goal-modal-horizon {
+  background: var(--info);
+}
+:root[data-theme="high-contrast"] .rc-goal-modal-horizon::after,
+:root[data-theme="high-contrast"] .rc-goal-emblem-orbit {
+  display: none;
+}
+:root[data-theme="high-contrast"] .rc-goal-modal-header {
+  background: none;
+  border-bottom-color: var(--info);
+}
+:root[data-theme="high-contrast"] .rc-goal-emblem {
+  border-color: var(--info);
+  background: var(--surface);
+}
+:root[data-theme="high-contrast"] .rc-goal-preset-btn[aria-checked="true"] {
+  background: var(--info);
+  border-color: var(--info);
+  color: var(--background);
+}
+
+@media (pointer: coarse) {
+  .rc-goal-preset-btn {
+    min-height: 44px;
+  }
 }
 
 /* ============================================================================

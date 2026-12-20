@@ -18,6 +18,8 @@ export interface DialogProps {
   badge?: JSX.Element;
   /** Tailwind max-width class for the panel (default max-w-xl). */
   width?: string;
+  /** Optional extra class(es) applied to the `.ui-dialog` panel surface. */
+  panelClass?: string;
   /** Phones: inset card that never runs under the status bar (default true). */
   fullOnMobile?: boolean;
   /** Render children directly as the dialog surface without default header/body/footer chrome. */
@@ -150,7 +152,7 @@ export function Dialog(props: DialogProps) {
             data-state={presence.state()}
             class={`ui-dialog flex my-auto min-h-0 w-full flex-col overflow-hidden outline-none ${props.width ?? "max-w-xl"} ${
               props.fullOnMobile !== false ? "ui-dialog-full sm:max-h-[90dvh]" : "max-h-[calc(100dvh-2rem)] sm:max-h-[90dvh]"
-            }`}
+            } ${props.panelClass ?? ""}`}
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
           >
