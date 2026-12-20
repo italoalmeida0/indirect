@@ -198,7 +198,7 @@ const USER_NAV: NavItem[] = [
   { path: "/code", label: "Indirect Code", icon: "indirect-code" },
   { path: "/keys", label: "API keys", icon: Icons.key },
   { path: "/usage", label: "Usage", icon: Icons.chart },
-  { path: "/limits", label: "Plan & limits", icon: "lucide:wallet" },
+  { path: "/limits", label: "Plan & limits", icon: "iconoven:wallet" },
   { path: "/projects", label: "Financial projects", icon: Icons.folder },
   { path: "/settings", label: "Settings", icon: Icons.cog },
 ];
@@ -210,7 +210,7 @@ const ADMIN_GROUPS: NavGroup[] = [
   {
     label: "Observability",
     items: [
-      { path: "/admin", label: "Global stats", icon: "lucide:activity" },
+      { path: "/admin", label: "Global stats", icon: "iconoven:activity" },
       { path: "/admin/audit", label: "Audit log", icon: Icons.book },
     ],
   },
@@ -225,14 +225,14 @@ const ADMIN_GROUPS: NavGroup[] = [
     label: "Access & billing",
     items: [
       { path: "/admin/users", label: "Users", icon: Icons.users },
-      { path: "/admin/plans", label: "Plans", icon: "lucide:wallet" },
+      { path: "/admin/plans", label: "Plans", icon: "iconoven:wallet" },
       { path: "/admin/keys", label: "All keys", icon: Icons.key },
     ],
   },
   {
     label: "Configuration",
     items: [
-      { path: "/admin/organization", label: "Organization", icon: "lucide:building-2" },
+      { path: "/admin/organization", label: "Organization", icon: "iconoven:buildings" },
     ],
   },
 ];

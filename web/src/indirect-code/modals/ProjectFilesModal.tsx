@@ -31,25 +31,25 @@ function formatModTime(ms?: number): string {
 
 function entryIconMeta(entry: ProjectFileEntry): { icon: string; toneClass: string } {
   if (entry.isDir) {
-    return { icon: "lucide:folder", toneClass: "text-accent/85" };
+    return { icon: "iconoven:folder", toneClass: "text-accent/85" };
   }
   switch (entry.kind) {
     case "markdown":
-      return { icon: "lucide:file-text", toneClass: "text-info" };
+      return { icon: "iconoven:file-text", toneClass: "text-info" };
     case "code":
-      return { icon: "lucide:file-code", toneClass: "text-accent" };
+      return { icon: "iconoven:file-code", toneClass: "text-accent" };
     case "text":
-      return { icon: "lucide:file-text", toneClass: "text-fg-secondary" };
+      return { icon: "iconoven:file-text", toneClass: "text-fg-secondary" };
     case "image":
-      return { icon: "lucide:image", toneClass: "text-tone-violet" };
+      return { icon: "iconoven:image", toneClass: "text-tone-violet" };
     case "pdf":
-      return { icon: "lucide:file-text", toneClass: "text-danger" };
+      return { icon: "iconoven:file-text", toneClass: "text-danger" };
     case "video":
-      return { icon: "lucide:film", toneClass: "text-tone-orchid" };
+      return { icon: "iconoven:film", toneClass: "text-tone-orchid" };
     case "audio":
-      return { icon: "lucide:music", toneClass: "text-tone-teal" };
+      return { icon: "iconoven:music", toneClass: "text-tone-teal" };
     default:
-      return { icon: "lucide:file", toneClass: "text-fg-muted" };
+      return { icon: "iconoven:file", toneClass: "text-fg-muted" };
   }
 }
 
@@ -254,7 +254,7 @@ export function ProjectFilesModal() {
             aria-label="Parent folder"
             class="ui-icon-button h-7 w-7 shrink-0 rounded-lg"
           >
-            <Iconify icon="lucide:arrow-up" size={14} />
+            <Iconify icon="iconoven:arrow-up" size={14} />
           </button>
 
           <button
@@ -266,7 +266,7 @@ export function ProjectFilesModal() {
             aria-label="Project root"
             class="ui-icon-button h-7 w-7 shrink-0 rounded-lg"
           >
-            <Iconify icon="lucide:folder-root" size={14} />
+            <Iconify icon="iconoven:folder-tree" size={14} />
           </button>
 
           <span class="mx-1 h-3.5 w-px shrink-0 bg-border-subtle" aria-hidden="true" />
@@ -338,7 +338,7 @@ export function ProjectFilesModal() {
             }`}
           >
             <Iconify
-              icon={m.projectFilesShowHidden() ? "lucide:eye" : "lucide:eye-off"}
+              icon={m.projectFilesShowHidden() ? "iconoven:eye" : "iconoven:eye-off"}
               size={14}
             />
           </button>
@@ -351,13 +351,13 @@ export function ProjectFilesModal() {
             onClick={closeModal}
             class="ui-icon-button h-7 w-7 shrink-0 rounded-lg"
           >
-            <Iconify icon="lucide:x" size={15} />
+            <Iconify icon="iconoven:close" size={15} />
           </button>
         </div>
 
         {/* Instant Folder Filter Bar */}
         <div class="flex items-center gap-2 border-b border-border-subtle bg-surface/50 px-4 py-2 focus-within:bg-surface transition-colors">
-          <Iconify icon="lucide:search" size={14} class="shrink-0 text-fg-muted" />
+          <Iconify icon="iconoven:search" size={14} class="shrink-0 text-fg-muted" />
           <input
             ref={filterInputEl}
             type="text"
@@ -393,7 +393,7 @@ export function ProjectFilesModal() {
               aria-label="Clear filter"
               class="ui-icon-button h-6 w-6 shrink-0 rounded-md"
             >
-              <Iconify icon="lucide:x" size={12} />
+              <Iconify icon="iconoven:close" size={12} />
             </button>
           </Show>
         </div>
@@ -404,7 +404,7 @@ export function ProjectFilesModal() {
             role="alert"
             class="flex items-center gap-2 border-b border-danger/25 bg-danger-subtle px-4 py-2 text-xs text-danger"
           >
-            <Iconify icon="lucide:alert-circle" size={14} class="shrink-0" />
+            <Iconify icon="iconoven:alert-circle" size={14} class="shrink-0" />
             <span class="min-w-0 flex-1 break-words">{m.projectFilesError()}</span>
           </div>
         </Show>
@@ -431,7 +431,7 @@ export function ProjectFilesModal() {
               fallback={
                 <Show when={!m.projectFilesError()}>
                   <div class="flex h-full flex-col items-center justify-center px-4 py-8 text-center text-xs text-fg-muted">
-                    <Iconify icon="lucide:folder-open" size={20} class="mb-2 text-fg-muted" />
+                    <Iconify icon="iconoven:folder-open" size={20} class="mb-2 text-fg-muted" />
                     <p class="font-medium text-fg-secondary">
                       {filter().trim() ? "No matching files or folders" : "This folder is empty"}
                     </p>
@@ -489,7 +489,7 @@ export function ProjectFilesModal() {
                     <span class="flex items-center gap-3 shrink-0 text-2xs text-fg-muted tabular-nums">
                       <Show when={isProtected()}>
                         <Iconify
-                          icon="lucide:lock"
+                          icon="iconoven:lock"
                           size={12}
                           class="shrink-0 text-fg-muted"
                         />
@@ -502,7 +502,7 @@ export function ProjectFilesModal() {
                       </Show>
                       <Show when={entry.isDir}>
                         <Iconify
-                          icon="lucide:chevron-right"
+                          icon="iconoven:chevron-right"
                           size={14}
                           class="shrink-0 text-fg-muted/70 group-hover:text-fg transition-colors"
                         />
@@ -528,7 +528,7 @@ export function ProjectFilesModal() {
         <div class="flex items-center justify-between gap-3 border-t border-border-subtle bg-surface-subtle/60 px-4 py-2.5">
           <div class="flex items-center gap-3 min-w-0">
             <span class="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface px-2 py-0.5 text-2xs font-medium text-fg-muted select-none">
-              <Iconify icon="lucide:eye" size={11} class="text-fg-muted" />
+              <Iconify icon="iconoven:eye" size={11} class="text-fg-muted" />
               <span>Read-only</span>
             </span>
             <span class="hidden sm:inline-flex items-center gap-1.5 text-2xs text-fg-muted select-none">

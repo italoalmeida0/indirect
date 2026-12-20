@@ -86,7 +86,7 @@ export function SessionStopButton(props: {
         }
       >
         <Iconify
-          icon="lucide:square"
+          icon="iconoven:stop"
           size={9}
           class="text-danger fill-current"
         />
@@ -566,7 +566,7 @@ export function SessionRow(
             aria-label="Select"
           >
             <Show when={selected()}>
-              <Iconify icon="lucide:check" size={10} class="text-background" />
+              <Iconify icon="iconoven:check" size={10} class="text-background" />
             </Show>
           </button>
         </Show>
@@ -632,7 +632,7 @@ export function SessionRow(
                   }}
                   class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-subtle shrink-0"
                 >
-                  <Iconify icon="lucide:ellipsis" size={14} />
+                  <Iconify icon="iconoven:more-horizontal" size={14} />
                 </button>
               </Show>
               {/* Desktop hover actions overlay on top of trailing text with a gradient fade mask (0px reflow). */}
@@ -649,7 +649,7 @@ export function SessionRow(
                     data-rc-tip={s.pinned ? "Unpin" : "Pin"}
                     aria-label={s.pinned ? "Unpin" : "Pin"}
                   >
-                    <Iconify icon={s.pinned ? "lucide:pin-off" : "lucide:pin"} size={12} />
+                    <Iconify icon={s.pinned ? "iconoven:pin-off" : "iconoven:pin"} size={12} />
                   </button>
                   <button
                     type="button"
@@ -663,7 +663,7 @@ export function SessionRow(
                     data-rc-tip="Rename"
                     aria-label="Rename"
                   >
-                    <Iconify icon="lucide:pencil" size={12} />
+                    <Iconify icon="iconoven:pencil" size={12} />
                   </button>
                   <button
                     type="button"
@@ -675,7 +675,7 @@ export function SessionRow(
                     data-rc-tip="Delete"
                     aria-label="Delete"
                   >
-                    <Iconify icon="lucide:trash-2" size={12} />
+                    <Iconify icon="iconoven:trash" size={12} />
                   </button>
                 </div>
               </Show>
@@ -738,7 +738,7 @@ export function SessionRow(
               }}
               class="inline-flex h-6 w-6 items-center justify-center rounded-md shrink-0 text-accent hover:bg-surface-subtle cursor-pointer"
             >
-              <Iconify icon="lucide:check" size={13} />
+              <Iconify icon="iconoven:check" size={13} />
             </button>
             <button
               type="button"
@@ -760,7 +760,7 @@ export function SessionRow(
               }}
               class="inline-flex h-6 w-6 items-center justify-center rounded-md shrink-0 text-fg-muted hover:text-fg hover:bg-surface-subtle cursor-pointer"
             >
-              <Iconify icon="lucide:x" size={13} />
+              <Iconify icon="iconoven:close" size={13} />
             </button>
           </div>
         </Show>
@@ -784,7 +784,7 @@ export function SessionRow(
               <Show when={projectName()}>
                 {(name) => (
                   <div class="flex items-center gap-1.5 min-w-0">
-                    <Iconify icon="lucide:folder" size={12} class="shrink-0 text-fg-muted" />
+                    <Iconify icon="iconoven:folder" size={12} class="shrink-0 text-fg-muted" />
                     <span class="truncate">{name()}</span>
                   </div>
                 )}
@@ -792,7 +792,7 @@ export function SessionRow(
               <Show when={hostLabel()}>
                 {(label) => (
                   <div class="flex items-center gap-1.5 min-w-0">
-                    <Iconify icon="lucide:monitor" size={12} class="shrink-0 text-fg-muted" />
+                    <Iconify icon="iconoven:monitor" size={12} class="shrink-0 text-fg-muted" />
                     <span class="truncate">{label()}</span>
                   </div>
                 )}
@@ -800,7 +800,7 @@ export function SessionRow(
               <Show when={updatedLabel()}>
                 {(stamp) => (
                   <div class="flex items-center gap-1.5 min-w-0 tabular-nums">
-                    <Iconify icon="lucide:clock" size={12} class="shrink-0 text-fg-muted" />
+                    <Iconify icon="iconoven:clock" size={12} class="shrink-0 text-fg-muted" />
                     <span class="truncate">{stamp()}</span>
                   </div>
                 )}
@@ -810,14 +810,14 @@ export function SessionRow(
               <div class="mt-2 pt-2 border-t border-border-subtle flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-fg-secondary">
                 <Show when={s.pinned}>
                   <span class="inline-flex items-center gap-1 text-fg-muted">
-                    <Iconify icon="lucide:pin" size={11} class="shrink-0" />
+                    <Iconify icon="iconoven:pin" size={11} class="shrink-0" />
                     <span>Pinned</span>
                   </span>
                 </Show>
                 <Show when={showGoalMeta()}>
                   <span class={`inline-flex items-center gap-1 tabular-nums ${goalMetaTone()}`}>
                     <Iconify
-                      icon={goalSummary()!.phase === "complete" ? "lucide:check" : "lucide:target"}
+                      icon={goalSummary()!.phase === "complete" ? "iconoven:check" : "iconoven:target"}
                       size={11}
                       class="shrink-0"
                     />
@@ -846,7 +846,7 @@ export function SessionRow(
                 </Show>
                 <Show when={subagentRunningCount() > 0}>
                   <span class={`inline-flex items-center gap-1 tabular-nums ${subagentNeedsYou() ? "text-warning" : "text-accent"}`}>
-                    <Iconify icon="lucide:git-fork" size={11} class="shrink-0" />
+                    <Iconify icon="iconoven:git-fork" size={11} class="shrink-0" />
                     <span>
                       {subagentRunningCount()} subagent{subagentRunningCount() === 1 ? "" : "s"} running
                     </span>

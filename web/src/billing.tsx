@@ -59,7 +59,7 @@ export function BillingSummary(props: { billing: BillingDto; compact?: boolean }
           <div class="billing-amount"><strong>{window.limitUsd === null ? "Unlimited" : fmtCost(window.remainingUsd)}</strong><Show when={window.limitUsd !== null}><span>remaining</span></Show></div>
           <Show when={window.limitUsd !== null}><div class={`billing-meter ${percent() >= 95 ? "is-low" : ""}`} role="progressbar" aria-label={`${windowName(window.kind)} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent())} aria-valuetext={`${fmtCost(window.spentUsd)} spent of ${fmtCost(window.limitUsd)}`}><span style={{ width: `${percent()}%` }} /></div></Show>
           <p class="billing-detail">{fmtCost(window.spentUsd)} spent<Show when={window.limitUsd !== null}> of {fmtCost(window.limitUsd)}</Show><Show when={window.reservedUsd > 0}> · {fmtCost(window.reservedUsd)} reserved</Show></p>
-          <p class="billing-reset"><Icon name="lucide:clock-3" size={12} />{renewalText()}</p>
+          <p class="billing-reset"><Icon name="iconoven:clock" size={12} />{renewalText()}</p>
         </div>;
       }
 
@@ -104,7 +104,7 @@ export function BillingSummary(props: { billing: BillingDto; compact?: boolean }
                   <Show when={committed() >= 100}> · Allowance exhausted</Show>
                 </>}
           </p>
-          <p class="billing-reset"><Icon name="lucide:clock-3" size={12} />{renewalText()}</p>
+          <p class="billing-reset"><Icon name="iconoven:clock" size={12} />{renewalText()}</p>
         </div>;
       }
 
@@ -127,7 +127,7 @@ export function BillingSummary(props: { billing: BillingDto; compact?: boolean }
               : "Usage is tracked automatically against your plan."}
           <Show when={hidden.activeHold}> · Requests in progress</Show>
         </p>
-        <p class="billing-reset"><Icon name="lucide:clock-3" size={12} />{renewalText()}</p>
+        <p class="billing-reset"><Icon name="iconoven:clock" size={12} />{renewalText()}</p>
       </div>;
     }}</For>
   </div>;
@@ -190,13 +190,13 @@ export function PlanLimits() {
     <div class="billing-page-heading"><div><span class="billing-eyebrow">Your account</span><h1>Plan & limits</h1><p>One allowance across every model, API key and connected client.</p></div><Btn variant="outline" size="sm" disabled={billing.data.loading} onClick={() => void billing.refetch()}><Icon name={Icons.refresh} size={14} />Refresh</Btn></div>
     <Show when={!billing.data.error} fallback={<Card class="billing-error"><span role="alert">Your limits could not be loaded.</span><Btn variant="outline" onClick={() => void billing.refetch()}>Try again</Btn></Card>}>
       <Show when={billing.data.latest} fallback={<Card class="p-6 text-sm text-ink-500">Loading your plan…</Card>}>{(data) => <>
-        <Card class="billing-plan-summary" motion="fade-u duration-300"><div class="billing-heading"><div><span class="billing-eyebrow">Current plan</span><h2>{data().plan?.name ?? "Unlimited"}</h2><p>{describePlanAllowance(data().plan, data().financialPolicy)}</p></div><div class="billing-plan-symbol"><Icon name="lucide:wallet" size={24} /></div></div><BillingSummary billing={data()} /></Card>
+        <Card class="billing-plan-summary" motion="fade-u duration-300"><div class="billing-heading"><div><span class="billing-eyebrow">Current plan</span><h2>{data().plan?.name ?? "Unlimited"}</h2><p>{describePlanAllowance(data().plan, data().financialPolicy)}</p></div><div class="billing-plan-symbol"><Icon name="iconoven:wallet" size={24} /></div></div><BillingSummary billing={data()} /></Card>
         <div class="billing-info-grid">
-          <Card class="billing-policy" motion="fade-u duration-250"><Icon name="lucide:shield-check" size={20} /><h2>Clear, shared limits</h2><p>All priced input, cached input, output and reasoning count toward your allowance. Individual API keys can have smaller daily and lifetime spending limits.</p><p>Requests in progress temporarily reserve balance. The unused amount returns when a request finishes. Cancelling before the provider reports usage may consume the reserved amount.</p></Card>
-          <Card class="billing-policy" motion="fade-u duration-250"><Icon name="lucide:calendar-clock" size={20} /><h2>Predictable renewals</h2><p>The month renews on the first day at 00:00 UTC. Weekly limits renew on Monday. A 5-hour session starts with your first admitted request after the previous session expires.</p><p>Optional shorter allowances are proportional to the number of days in the current month. They do not accumulate.</p></Card>
+          <Card class="billing-policy" motion="fade-u duration-250"><Icon name="iconoven:shield-check" size={20} /><h2>Clear, shared limits</h2><p>All priced input, cached input, output and reasoning count toward your allowance. Individual API keys can have smaller daily and lifetime spending limits.</p><p>Requests in progress temporarily reserve balance. The unused amount returns when a request finishes. Cancelling before the provider reports usage may consume the reserved amount.</p></Card>
+          <Card class="billing-policy" motion="fade-u duration-250"><Icon name="iconoven:calendar-clock" size={20} /><h2>Predictable renewals</h2><p>The month renews on the first day at 00:00 UTC. Weekly limits renew on Monday. A 5-hour session starts with your first admitted request after the previous session expires.</p><p>Optional shorter allowances are proportional to the number of days in the current month. They do not accumulate.</p></Card>
         </div>
-        <Card class="billing-resets" motion="fade-u duration-300"><div class="billing-heading"><div><span class="billing-eyebrow">A little more room</span><h2>Available resets</h2><p>Restore a shorter allowance. Your monthly spend and API key limits stay the same.</p></div><Icon name="lucide:rotate-ccw" size={21} class="text-ink-500" /></div>
-          <Show when={data().resets.length} fallback={<div class="billing-empty">No resets available. Resets granted by your administrator appear here.</div>}><div class="billing-reset-list"><For each={data().resets}>{(grant) => <div class="billing-reset-item"><div><strong>{windowName(grant.kind)}</strong><p>{grant.remaining} {grant.remaining === 1 ? "reset" : "resets"} available{grant.expiresAt ? ` · Expires ${fmtDate(grant.expiresAt)}` : ""}</p><Show when={grant.note}><p>{grant.note}</p></Show></div><Btn variant="outline" size="sm" onClick={() => setConfirm({ grant, requestId: crypto.randomUUID() })}>Use reset<Icon name="lucide:rotate-ccw" size={13} /></Btn></div>}</For></div></Show>
+        <Card class="billing-resets" motion="fade-u duration-300"><div class="billing-heading"><div><span class="billing-eyebrow">A little more room</span><h2>Available resets</h2><p>Restore a shorter allowance. Your monthly spend and API key limits stay the same.</p></div><Icon name="iconoven:rotate-ccw" size={21} class="text-ink-500" /></div>
+          <Show when={data().resets.length} fallback={<div class="billing-empty">No resets available. Resets granted by your administrator appear here.</div>}><div class="billing-reset-list"><For each={data().resets}>{(grant) => <div class="billing-reset-item"><div><strong>{windowName(grant.kind)}</strong><p>{grant.remaining} {grant.remaining === 1 ? "reset" : "resets"} available{grant.expiresAt ? ` · Expires ${fmtDate(grant.expiresAt)}` : ""}</p><Show when={grant.note}><p>{grant.note}</p></Show></div><Btn variant="outline" size="sm" onClick={() => setConfirm({ grant, requestId: crypto.randomUUID() })}>Use reset<Icon name="iconoven:rotate-ccw" size={13} /></Btn></div>}</For></div></Show>
         </Card>
       </>}</Show>
     </Show>

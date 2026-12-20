@@ -192,7 +192,7 @@ export function HistoryView(props: HistoryViewProps) {
         {/* Unified search & filter card */}
         <div class="rounded-panel border border-border-strong bg-surface overflow-hidden focus-within:border-accent transition-colors">
           <div class="flex items-center gap-2.5 px-3.5 py-2.5">
-            <Iconify icon="lucide:search" size={15} class="shrink-0 text-fg-muted" />
+            <Iconify icon="iconoven:search" size={15} class="shrink-0 text-fg-muted" />
             <input
               type="text"
               aria-label="Search conversation history"
@@ -237,7 +237,7 @@ export function HistoryView(props: HistoryViewProps) {
                 data-rc-tip="Clear search"
                 aria-label="Clear search"
               >
-                <Iconify icon="lucide:x" size={13} />
+                <Iconify icon="iconoven:close" size={13} />
               </button>
             </Show>
           </div>
@@ -274,7 +274,7 @@ export function HistoryView(props: HistoryViewProps) {
               }
             >
               <div class="flex flex-col items-center justify-center rounded-panel border border-border bg-surface py-12 px-4 text-center">
-                <Icon name="lucide:search-x" size={20} class="mb-2.5 text-fg-muted" />
+                <Icon name="iconoven:empty-state" size={20} class="mb-2.5 text-fg-muted" />
                 <p class="text-sm font-medium text-fg">
                   {props.sessionFilter().trim()
                     ? `No conversations or messages match '${props.sessionFilter().trim()}'`
@@ -324,7 +324,7 @@ export function HistoryView(props: HistoryViewProps) {
                             <div class="flex items-center gap-2 min-w-0">
                               <span class="inline-flex h-4 w-4 shrink-0 items-center justify-center">
                                 <Iconify
-                                  icon="lucide:message-square-text"
+                                  icon="iconoven:message-text"
                                   size={13}
                                   class="text-fg-muted group-hover:text-accent transition-colors"
                                 />
@@ -408,13 +408,13 @@ export function HistoryView(props: HistoryViewProps) {
                                   when={s.pinned}
                                   fallback={
                                     <Iconify
-                                      icon="lucide:message-square"
+                                      icon="iconoven:message-text"
                                       size={13}
                                       class="text-fg-muted group-hover:text-fg-secondary transition-colors"
                                     />
                                   }
                                 >
-                                  <Iconify icon="lucide:pin" size={12} class="text-accent" />
+                                  <Iconify icon="iconoven:pin" size={12} class="text-accent" />
                                 </Show>
                               </span>
                               <span
@@ -457,7 +457,7 @@ export function HistoryView(props: HistoryViewProps) {
                                     }`}
                                   >
                                     <Iconify
-                                      icon="lucide:folder"
+                                      icon="iconoven:folder"
                                       size={11}
                                       class={`shrink-0 ${folderMatched() ? "text-accent" : ""}`}
                                     />
@@ -470,7 +470,7 @@ export function HistoryView(props: HistoryViewProps) {
                             }
                           >
                             <div class="mt-1 flex items-center gap-1.5 pl-6 text-2xs text-fg-muted">
-                              <Iconify icon="lucide:messages-square" size={11} class="shrink-0" />
+                              <Iconify icon="iconoven:messages" size={11} class="shrink-0" />
                               <span>Talk</span>
                             </div>
                           </Show>

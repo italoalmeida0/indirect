@@ -98,57 +98,57 @@ export {
 import { registry } from "virtual:icons";
 
 // ==========================================
-// ICON SYSTEM (Iconify Lucide, bundled at build time)
+// ICON SYSTEM (Iconify IconOven, bundled at build time)
 // ==========================================
 
-// Semantic names -> Iconify Lucide identifiers
+// Semantic names -> Iconify IconOven identifiers
 export const Icons = {
-  key: "lucide:key",
-  chart: "lucide:bar-chart-2",
-  users: "lucide:users",
-  cog: "lucide:settings",
-  logout: "lucide:log-out",
-  plus: "lucide:plus",
-  copy: "lucide:copy",
-  check: "lucide:check",
-  trash: "lucide:trash-2",
-  shield: "lucide:shield",
-  clock: "lucide:clock",
-  x: "lucide:x",
-  server: "lucide:server",
-  refresh: "lucide:refresh-cw",
-  eye: "lucide:eye",
-  bolt: "lucide:zap",
-  ban: "lucide:ban",
-  book: "lucide:book-open",
-  gauge: "lucide:layout-dashboard",
-  warning: "lucide:alert-triangle",
-  search: "lucide:search",
-  edit: "lucide:edit-3",
-  home: "lucide:home",
-  idc: "lucide:folder-code",
-  sun: "lucide:sun",
-  moon: "lucide:moon",
-  monitor: "lucide:monitor",
-  chevronDown: "lucide:chevron-down",
-  arrowUpRight: "lucide:arrow-up-right",
-  menu: "lucide:menu",
-  grip: "lucide:grip-vertical",
-  layers: "lucide:layers",
-  terminal: "lucide:terminal",
-  folder: "lucide:folder",
-  play: "lucide:play",
-  stop: "lucide:square",
-  send: "lucide:send",
-  file: "lucide:file-text",
-  chevronRight: "lucide:chevron-right",
-  split: "lucide:git-branch",
-  git: "lucide:git-branch",
-  sparkles: "lucide:sparkles",
-  save: "lucide:save",
-  dollarSign: "lucide:dollar-sign",
-  code: "lucide:code",
-  alertCircle: "lucide:alert-circle",
+  key: "iconoven:key",
+  chart: "iconoven:chart-combo",
+  users: "iconoven:users",
+  cog: "iconoven:settings",
+  logout: "iconoven:log-out",
+  plus: "iconoven:plus",
+  copy: "iconoven:copy",
+  check: "iconoven:check",
+  trash: "iconoven:trash",
+  shield: "iconoven:shield",
+  clock: "iconoven:clock",
+  x: "iconoven:close",
+  server: "iconoven:server",
+  refresh: "iconoven:refresh",
+  eye: "iconoven:eye",
+  bolt: "iconoven:inference-bolt",
+  ban: "iconoven:no-entry",
+  book: "iconoven:book-open",
+  gauge: "iconoven:layout-dashboard",
+  warning: "iconoven:alert-triangle",
+  search: "iconoven:search",
+  edit: "iconoven:edit",
+  home: "iconoven:home",
+  idc: "iconoven:folder-code",
+  sun: "iconoven:sun",
+  moon: "iconoven:moon",
+  monitor: "iconoven:monitor",
+  chevronDown: "iconoven:chevron-down",
+  arrowUpRight: "iconoven:arrow-up-right",
+  menu: "iconoven:menu",
+  grip: "iconoven:drag-handle",
+  layers: "iconoven:layers",
+  terminal: "iconoven:terminal",
+  folder: "iconoven:folder",
+  play: "iconoven:play",
+  stop: "iconoven:stop",
+  send: "iconoven:send",
+  file: "iconoven:file-text",
+  chevronRight: "iconoven:chevron-right",
+  split: "iconoven:git-branch",
+  git: "iconoven:git-branch",
+  sparkles: "iconoven:sparkles",
+  save: "iconoven:save",
+  dollarSign: "iconoven:dollar",
+  code: "iconoven:code",
+  alertCircle: "iconoven:alert-circle",
 } as const;
 
 export function Icon(props: {
@@ -157,11 +157,11 @@ export function Icon(props: {
   class?: string;
   strokeWidth?: number;
 }) {
-  const known = () => registry[props.name] ?? registry[`lucide:${props.name}`];
+  const known = () => registry[props.name] ?? registry[`iconoven:${props.name}`];
   return (
     <span class={`inline-flex items-center justify-center shrink-0 ${props.class ?? ""}`}>
       <Show when={known()} fallback={<svg width={props.size ?? 16} height={props.size ?? 16} aria-hidden="true" />}>
-        <Glyph icon={props.name.includes(":") ? props.name : `lucide:${props.name}`} size={props.size ?? 16} strokeWidth={props.strokeWidth} />
+        <Glyph icon={props.name.includes(":") ? props.name : `iconoven:${props.name}`} size={props.size ?? 16} strokeWidth={props.strokeWidth} />
       </Show>
     </span>
   );
@@ -509,7 +509,7 @@ export function DeltaPill(props: { pct: number; class?: string }) {
   const up = () => props.pct >= 0;
   return (
     <DsBadge tone={up() ? "success" : "danger"} size="sm" class={props.class}>
-      <Glyph icon={up() ? "lucide:arrow-up-right" : "lucide:arrow-down-right"} size={12} />
+      <Glyph icon={up() ? "iconoven:arrow-up-right" : "iconoven:arrow-down-right"} size={12} />
       {`${Math.abs(Math.round(props.pct))}%`}
     </DsBadge>
   );
@@ -619,7 +619,7 @@ export function Input(props: {
               onClick={() => setRevealed(!revealed())}
               class="ui-icon-button"
             >
-              <Glyph icon={revealed() ? "lucide:eye-off" : Icons.eye} size={16} />
+              <Glyph icon={revealed() ? "iconoven:eye-off" : Icons.eye} size={16} />
             </button>
           </span>
         </Show>
@@ -898,7 +898,7 @@ export function ModalSection(props: {
               <Show when={props.info}>
                 <DsTooltip content={props.info}>
                   <span role="button" tabindex="0" aria-label={props.info} class="inline-flex text-fg-muted hover:text-fg cursor-help transition-colors">
-                    <Glyph icon="lucide:info" size={14} />
+                    <Glyph icon="iconoven:info" size={14} />
                   </span>
                 </DsTooltip>
               </Show>

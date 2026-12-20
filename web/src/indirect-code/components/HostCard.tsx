@@ -74,7 +74,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
             }}
             class="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-surface-muted transition-colors cursor-pointer"
           >
-            <Iconify icon="lucide:monitor" size={15} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:monitor" size={15} class="text-fg-muted shrink-0" />
             <span aria-hidden="true" class="flex-1 min-w-0">
               <span class="block truncate text-xs font-medium text-fg">{hostName()}</span>
               <span class="mt-0.5 flex items-center gap-1.5 text-2xs text-fg-muted">
@@ -88,7 +88,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
                   <UnreadDot size="sm" />
                 </span>
               </Show>
-              <Iconify icon="lucide:chevrons-up-down" size={13} class="text-fg-muted shrink-0" />
+              <Iconify icon="iconoven:chevron-up-down" size={13} class="text-fg-muted shrink-0" />
             </span>
           </button>
         }
@@ -114,7 +114,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
           }`}
         >
           <span aria-hidden="true" class="rc-nav-icon text-fg-muted">
-            <Iconify icon="lucide:monitor" size={14} />
+            <Iconify icon="iconoven:monitor" size={14} />
           </span>
           <span aria-hidden="true" class="min-w-0 flex-1 truncate">
             {hostName()}
@@ -126,7 +126,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
                 <UnreadDot size="sm" />
               </span>
             </Show>
-            <Iconify icon="lucide:chevrons-up-down" size={12} class="text-fg-muted" />
+            <Iconify icon="iconoven:chevron-up-down" size={12} class="text-fg-muted" />
           </span>
         </button>
       </Show>
@@ -156,7 +156,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
                 }`}
                 onClick={() => { h.setHostMenuOpen(false); h.setActiveHostId(host.id); }}
               >
-                <Iconify icon="lucide:monitor" size={14} class={`shrink-0 ${active() ? "text-fg" : "text-fg-muted"}`} />
+                <Iconify icon="iconoven:monitor" size={14} class={`shrink-0 ${active() ? "text-fg" : "text-fg-muted"}`} />
                 <span class="flex-1 min-w-0">
                   <span class={`block truncate text-xs ${active() ? "font-medium text-fg" : "text-fg"}`}>{host.name || host.hostname || host.id}</span>
                   <span class="mt-0.5 flex items-center gap-1.5 text-2xs text-fg-muted">
@@ -177,7 +177,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
                   </span>
                 </Show>
                 <Show when={active()}>
-                  <Iconify icon="lucide:check" size={13} class="text-accent shrink-0" />
+                  <Iconify icon="iconoven:check" size={13} class="text-accent shrink-0" />
                 </Show>
               </button>
             );
@@ -189,7 +189,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
             class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg-secondary hover:text-fg hover:bg-surface-muted"
             onClick={() => { h.setHostMenuOpen(false); void h.loadHosts(); }}
           >
-            <Iconify icon="lucide:refresh-cw" size={13} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:refresh" size={13} class="text-fg-muted shrink-0" />
             <span>Refresh hosts</span>
           </button>
           <button
@@ -197,7 +197,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
             class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg-secondary hover:text-fg hover:bg-surface-muted"
             onClick={() => { h.setHostMenuOpen(false); void m.generatePairingToken(); }}
           >
-            <Iconify icon="lucide:plus" size={13} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:plus" size={13} class="text-fg-muted shrink-0" />
             <span>Connect another host</span>
           </button>
           <div role="separator" class="my-1 border-t border-border-subtle" />
@@ -206,7 +206,7 @@ export function HostCard(props: { id: "sidebar" | "overlay" }) {
             class="ui-menu-item ui-menu-item-danger rounded-lg px-2.5 py-1.5 text-xs hover:bg-danger-subtle"
             onClick={() => { h.setHostMenuOpen(false); void h.removeHost(); }}
           >
-            <Iconify icon="lucide:trash-2" size={13} class="shrink-0" />
+            <Iconify icon="iconoven:trash" size={13} class="shrink-0" />
             <span>Remove current host</span>
           </button>
         </div>

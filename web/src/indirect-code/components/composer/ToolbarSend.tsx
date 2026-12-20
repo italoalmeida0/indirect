@@ -82,7 +82,7 @@ export function ToolbarSend() {
               data-rc-tip={sendTip()}
               aria-label={isDraft() ? "Start conversation" : "Send"}
             >
-              <Iconify icon="lucide:arrow-up" size={15} />
+              <Iconify icon="iconoven:arrow-up" size={15} />
             </button>
           </>
         }
@@ -95,7 +95,7 @@ export function ToolbarSend() {
           data-rc-tip="Cancel dictation"
           aria-label="Cancel voice input"
         >
-          <Iconify icon="lucide:x" size={14} />
+          <Iconify icon="iconoven:close" size={14} />
         </button>
         <Show when={voice.state() !== "thinking"}>
           <button
@@ -107,7 +107,7 @@ export function ToolbarSend() {
             data-rc-tip="Confirm dictation"
             aria-label="Confirm dictation"
           >
-            <Iconify icon="lucide:check" size={15} />
+            <Iconify icon="iconoven:check" size={15} />
           </button>
         </Show>
       </Show>

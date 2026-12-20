@@ -79,7 +79,7 @@ export function ToolQuestionBodies(props: ToolPartProps) {
                             }`}
                           >
                             <Iconify
-                              icon={answered() && picked(o.label) ? "lucide:check-circle-2" : "lucide:circle"}
+                              icon={answered() && picked(o.label) ? "iconoven:check-circle" : "iconoven:bullet-sign"}
                               size={13}
                               class={`mt-0.5 shrink-0 ${answered() && picked(o.label) ? "text-success" : "text-fg-muted"}`}
                             />
@@ -108,7 +108,7 @@ export function ToolQuestionBodies(props: ToolPartProps) {
                               }`}
                             >
                               <Iconify
-                                icon={isDecideLater ? "lucide:sparkles" : "lucide:pencil"}
+                                icon={isDecideLater ? "iconoven:sparkles" : "iconoven:pencil"}
                                 size={13}
                                 class={`mt-0.5 shrink-0 ${isDecideLater ? "text-accent" : "text-success"}`}
                               />

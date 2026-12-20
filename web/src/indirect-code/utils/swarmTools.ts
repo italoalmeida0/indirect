@@ -653,7 +653,7 @@ export function swarmMemberStatusMeta(member: Pick<SwarmMember, "runState" | "ki
     return {
       effectiveState: "working",
       label: "Working",
-      icon: "lucide:activity",
+      icon: "iconoven:activity",
       toneClass: "text-accent",
       bgActive,
     };
@@ -662,7 +662,7 @@ export function swarmMemberStatusMeta(member: Pick<SwarmMember, "runState" | "ki
     return {
       effectiveState: "killed",
       label: "Killed",
-      icon: "lucide:circle-slash",
+      icon: "iconoven:empty-set",
       toneClass: "text-fg-muted",
       bgActive: false,
     };
@@ -671,7 +671,7 @@ export function swarmMemberStatusMeta(member: Pick<SwarmMember, "runState" | "ki
     return {
       effectiveState: "stopped",
       label: "Stopped",
-      icon: "lucide:circle-pause",
+      icon: "iconoven:pause-circle",
       toneClass: "text-warning",
       bgActive: false,
     };
@@ -679,7 +679,7 @@ export function swarmMemberStatusMeta(member: Pick<SwarmMember, "runState" | "ki
   return {
     effectiveState: "waiting",
     label: "Waiting",
-    icon: "lucide:clock",
+    icon: "iconoven:clock",
     toneClass: "text-fg-secondary",
     bgActive: false,
   };
@@ -691,12 +691,12 @@ export function swarmWorkspaceMeta(mode: SwarmWorkspaceMode | undefined): {
   tipPrefix: string;
 } {
   if (mode === "share") {
-    return { label: "worktree", icon: "lucide:folder-git-2", tipPrefix: "Isolated git worktree" };
+    return { label: "worktree", icon: "iconoven:folder-stack", tipPrefix: "Isolated git worktree" };
   }
   if (mode === "branch") {
-    return { label: "clone", icon: "lucide:git-branch", tipPrefix: "Isolated git clone" };
+    return { label: "clone", icon: "iconoven:git-branch", tipPrefix: "Isolated git clone" };
   }
-  return { label: "inherit", icon: "lucide:folder", tipPrefix: "Shared workspace" };
+  return { label: "inherit", icon: "iconoven:folder", tipPrefix: "Shared workspace" };
 }
 
 export function shortModelLabel(

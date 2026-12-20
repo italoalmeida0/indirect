@@ -262,7 +262,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                 </Show>
                 <Show when={view().fork}>
                   <span class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface px-1.5 py-px text-2xs text-fg-muted shrink-0">
-                    <Iconify icon="lucide:git-fork" size={10} class="shrink-0" />
+                    <Iconify icon="iconoven:git-fork" size={10} class="shrink-0" />
                     <span>fork: {view().fork}</span>
                   </span>
                 </Show>
@@ -318,7 +318,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                       onClick={() => props.ctx.inspectSwarmMember?.(primaryTarget()!)}
                       class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
                     >
-                      <Iconify icon="lucide:eye" size={12} class="shrink-0" />
+                      <Iconify icon="iconoven:eye" size={12} class="shrink-0" />
                       <span class="ui-button-label">Preview {primaryTarget()}</span>
                     </button>
                   </Show>
@@ -360,7 +360,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                 </Show>
                 <Show when={view().channel}>
                   <span class="inline-flex items-center gap-0.5 rounded-inner border border-border-subtle bg-surface-muted px-1.5 py-px font-mono text-2xs text-fg-secondary shrink-0">
-                    <Iconify icon="lucide:hash" size={10} class="text-fg-muted shrink-0" />
+                    <Iconify icon="iconoven:hashtag" size={10} class="text-fg-muted shrink-0" />
                     <span>{view().channel}</span>
                   </span>
                 </Show>
@@ -394,7 +394,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
                     class="ml-auto ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
                   >
                     <span class="ui-button-label font-mono tabular-nums">Jump to #{view().seq}</span>
-                    <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                    <Iconify icon="iconoven:arrow-up-right" size={11} class="shrink-0" />
                   </button>
                 </Show>
               </div>
@@ -428,7 +428,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
         {(view) => (
           <div data-tool-swarm="read_board" class="rc-swarm-tool-card overflow-visible min-w-0 max-w-full">
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center gap-1.5 flex-wrap min-w-0">
-              <Iconify icon="lucide:messages-square" size={12} class="text-fg-muted shrink-0" />
+              <Iconify icon="iconoven:messages" size={12} class="text-fg-muted shrink-0" />
               <span class="text-xs font-medium text-fg-secondary">
                 {view().mode === "status"
                   ? "Board roster status"
@@ -550,7 +550,7 @@ export function ToolSwarmBodies(props: ToolPartProps) {
         {(view) => (
           <div data-tool-swarm="swarm_plan" class="rc-swarm-tool-card overflow-visible min-w-0 max-w-full">
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center gap-2 flex-wrap min-w-0">
-              <Iconify icon="lucide:target" size={12} class="text-accent shrink-0" />
+              <Iconify icon="iconoven:target" size={12} class="text-accent shrink-0" />
               <span class="text-xs font-medium text-fg truncate min-w-0">
                 {view().goalTitle || "Updated Swarm plan"}
               </span>

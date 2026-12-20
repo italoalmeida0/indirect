@@ -175,7 +175,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
         <div class="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface text-2xs">
           <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
             <span class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-fg-secondary shrink-0">
-              <Iconify icon="lucide:plug" size={10} class="text-fg-muted shrink-0" />
+              <Iconify icon="iconoven:plug" size={10} class="text-fg-muted shrink-0" />
               <span>{meta().serverName || "mcp"}</span>
             </span>
             <Show when={meta().remoteToolName}>
@@ -196,7 +196,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
                   class="inline-flex items-center gap-1 rounded-inner border border-accent/30 bg-accent-subtle px-1.5 py-px text-2xs text-accent shrink-0"
                   data-rc-tip={`MCP UI resource: ${uri()}`}
                 >
-                  <Iconify icon="lucide:app-window" size={10} class="shrink-0" />
+                  <Iconify icon="iconoven:app-window" size={10} class="shrink-0" />
                   <span>MCP UI</span>
                 </span>
               )}
@@ -212,7 +212,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
           <details class="group bg-surface-subtle/60">
             <summary class="list-none [&::-webkit-details-marker]:hidden px-3 py-1.5 flex items-center gap-1.5 text-2xs text-fg-muted hover:text-fg-secondary cursor-pointer select-none">
               <Iconify
-                icon="lucide:chevron-right"
+                icon="iconoven:chevron-right"
                 size={11}
                 class="shrink-0 transition-transform duration-150 group-open:rotate-90"
               />
@@ -233,7 +233,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
         {/* Arrival spillover banner (> 10 KiB written to brain/) */}
         <Show when={props.m.spill().spilled && !props.m.bgRunning()}>
           <div class="flex items-center gap-2 px-3 py-1.5 bg-surface text-2xs text-fg-secondary">
-            <Iconify icon="lucide:file-text" size={12} class="text-accent shrink-0" />
+            <Iconify icon="iconoven:file-text" size={12} class="text-accent shrink-0" />
             <span class="min-w-0 truncate">
               Full MCP output saved to{" "}
               <code class="font-mono text-fg">
@@ -247,7 +247,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
         <Show when={isAuthError() && resolvedServerId() && ui?.openPluginsView}>
           <div class="flex items-center justify-between gap-2 px-3 py-2 bg-warning-subtle text-xs">
             <span class="inline-flex items-center gap-1.5 text-fg min-w-0">
-              <Iconify icon="lucide:key-round" size={13} class="text-warning shrink-0" />
+              <Iconify icon="iconoven:key" size={13} class="text-warning shrink-0" />
               <span class="truncate">Server {meta().serverName || resolvedServerId()} requires authentication.</span>
             </span>
             <button
@@ -332,7 +332,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
                     aria-hidden="true"
                     class="rc-image-expand-overlay pointer-events-none absolute top-1.5 right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg shadow-raised backdrop-blur-xs opacity-0 group-hover/mcpimg:opacity-100 group-focus-visible/mcpimg:opacity-100 transition-opacity"
                   >
-                    <Iconify icon="lucide:maximize-2" size={12} />
+                    <Iconify icon="iconoven:maximize" size={12} />
                   </span>
                 </button>
               )}
@@ -407,7 +407,7 @@ export function ToolMcpBodies(props: ToolPartProps) {
             <summary class="list-none [&::-webkit-details-marker]:hidden px-3 py-1.5 flex items-center justify-between gap-2 text-2xs text-fg-muted hover:text-fg-secondary cursor-pointer select-none">
               <span class="inline-flex items-center gap-1.5">
                 <Iconify
-                  icon="lucide:chevron-right"
+                  icon="iconoven:chevron-right"
                   size={11}
                   class="shrink-0 transition-transform duration-150 group-open:rotate-90"
                 />

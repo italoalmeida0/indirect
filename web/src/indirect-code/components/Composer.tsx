@@ -121,7 +121,7 @@ export function Composer() {
           class="rounded-panel border border-border bg-surface-subtle px-3.5 py-2.5 text-xs text-fg-secondary flex flex-wrap items-center justify-between gap-2.5"
         >
           <div class="flex items-center gap-2 min-w-0">
-            <Iconify icon="lucide:circle-slash" size={14} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:empty-set" size={14} class="text-fg-muted shrink-0" />
             <span class="font-medium text-fg">
               {isKilledSwarmWorker()
                 ? "This swarm worker was killed — transcript is read-only"
@@ -136,7 +136,7 @@ export function Composer() {
               onClick={() => s.returnToParentSession?.()}
               class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-surface-muted transition-colors cursor-pointer shrink-0"
             >
-              <Iconify icon="lucide:arrow-left" size={12} class="shrink-0 text-fg-muted" />
+              <Iconify icon="iconoven:arrow-left" size={12} class="shrink-0 text-fg-muted" />
               <span>Return to conversation</span>
             </button>
           </Show>
@@ -146,7 +146,7 @@ export function Composer() {
     <Show when={!s.workspaceBlocked()} fallback={
       <div role="status" class="rounded-panel border border-[color-mix(in_oklab,var(--warning)_26%,var(--border))] bg-warning-subtle px-3.5 py-2.5 text-xs text-fg-secondary" data-workspace-unavailable>
         <div class="flex items-center gap-2 font-medium text-fg text-[13px]">
-          <Iconify icon="lucide:folder-x" size={15} class="text-warning shrink-0" />
+          <Iconify icon="iconoven:folder-x" size={15} class="text-warning shrink-0" />
           <span>{s.workspaceState() === "missing" ? "The project folder was deleted" : "The project folder is unavailable"}</span>
         </div>
         <p class="mt-1 text-xs text-fg-muted">{s.workspaceState() === "missing" ? "Recreate this folder on the host to continue this conversation." : "Restore access to this folder on the host to continue."}</p>
@@ -232,7 +232,7 @@ export function Composer() {
               data-composer-collapse
               class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
             >
-              <Iconify icon="lucide:chevron-down" size={14} />
+              <Iconify icon="iconoven:chevron-down" size={14} />
             </button>
           </Show>
           <ToolbarSend />

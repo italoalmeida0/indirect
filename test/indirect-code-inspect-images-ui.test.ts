@@ -113,7 +113,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
         }),
       ),
     ).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspecting images",
       target: "Find visual regressions across checkout screenshots",
     });
@@ -136,7 +136,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspected images",
       target: "Check mobile spacing issues",
       stat: "24 images · 2 batches",
@@ -158,7 +158,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspected images",
       target: "Verify dark theme contrast",
       stat: "8 images",
@@ -176,7 +176,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspected images",
       target: "Read error toast",
       stat: "1 image",
@@ -185,7 +185,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
     // Long prompt truncation (> 90 chars)
     const longPrompt = "A".repeat(110);
     expect(toolSummary(mkInspectImagesUnit({ prompt: longPrompt }))).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspecting images",
       target: `${"A".repeat(90)}…`,
     });
@@ -210,7 +210,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspected images",
       target: "Check missing folder",
     });
@@ -225,7 +225,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
         mkInspectImagesUnit({ prompt: "Find broken cards" }, { text: rawWalEnvelope }),
       ),
     ).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspected images",
       target: "Find broken cards",
       stat: "24 images · 2 batches",
@@ -238,7 +238,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
         mkInspectImagesUnit({ prompt: "Audit header icons" }, { text: singleBatchWal }),
       ),
     ).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspected images",
       target: "Audit header icons",
       stat: "6 images",
@@ -283,7 +283,7 @@ describe("inspect_images builtin registration & toolSummary formatting", () => {
       result: reloadedMsgs[0]!.blocks[1],
     };
     expect(toolSummary(reloadedUnit)).toEqual({
-      icon: "lucide:images",
+      icon: "iconoven:images",
       verb: "Inspected images",
       target: "Audit every modal screenshot for clipped text",
       stat: "24 images · 2 batches",
@@ -360,7 +360,7 @@ describe("latestToolProgress & useToolUnitModel integration", () => {
       expect(liveModel.name()).toBe("inspect_images");
       expect(latestToolProgress(liveModel.prog())).toBe("Inspecting 24 images · synthesizing");
       expect(liveModel.sum()).toEqual({
-        icon: "lucide:images",
+        icon: "iconoven:images",
         verb: "Inspecting images",
         target: "Check responsive breakpoints",
       });
@@ -374,7 +374,7 @@ describe("latestToolProgress & useToolUnitModel integration", () => {
       );
       const doneModel = useToolUnitModel(makeStubRenderCtx(), "m1", doneUnit, 0, () => false, () => false);
       expect(doneModel.sum()).toEqual({
-        icon: "lucide:images",
+        icon: "iconoven:images",
         verb: "Inspected images",
         target: "Check responsive breakpoints",
         stat: "24 images · 2 batches",

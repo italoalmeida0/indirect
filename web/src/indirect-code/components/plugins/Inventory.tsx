@@ -55,7 +55,7 @@ export function InventorySearch(props: {
     <div class="space-y-2">
       <div class="rc-inventory-search flex flex-wrap items-center gap-2">
         <div class="rc-inventory-input flex min-w-0 flex-[1_1_13rem] items-center gap-2 rounded-lg border border-border bg-surface px-2.5 focus-within:border-accent transition-colors">
-          <Icon icon="lucide:search" size={13} class="shrink-0 text-fg-muted" />
+          <Icon icon="iconoven:search" size={13} class="shrink-0 text-fg-muted" />
           <input
             ref={input}
             type="text"
@@ -79,7 +79,7 @@ export function InventorySearch(props: {
               aria-label={props.clearLabel}
               data-rc-tip="Clear search"
             >
-              <Icon icon="lucide:x" size={12} />
+              <Icon icon="iconoven:close" size={12} />
             </button>
           </Show>
         </div>
@@ -125,7 +125,7 @@ export function FilterMenuButton(props: {
             : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
         }`}
       >
-        <Icon icon="lucide:list-filter" size={13} class="shrink-0" />
+        <Icon icon="iconoven:filter" size={13} class="shrink-0" />
         <span>Filter</span>
         <Show when={active()}>
           <span class="tabular-nums text-2xs">{props.activeCount}</span>
@@ -158,7 +158,7 @@ export function ActiveFilterChip(props: {
         aria-label={`Remove ${props.label} filter`}
         class="inline-flex size-4 items-center justify-center rounded-full text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
       >
-        <Icon icon="lucide:x" size={11} />
+        <Icon icon="iconoven:close" size={11} />
       </button>
     </span>
   );
@@ -205,7 +205,7 @@ export function InventoryIconTile(props: {
         fallback={
           <Show
             when={hasChildren()}
-            fallback={<Icon icon={props.icon ?? "lucide:puzzle"} size={glyphSize()} />}
+            fallback={<Icon icon={props.icon ?? "iconoven:puzzle"} size={glyphSize()} />}
           >
             {resolvedChildren()}
           </Show>
@@ -356,7 +356,7 @@ export function RowConfirmDelete(props: {
           aria-label={props.ariaLabel}
           data-rc-tip={props.tip ?? props.ariaLabel}
         >
-          <Icon icon="lucide:trash-2" size={13} />
+          <Icon icon="iconoven:trash" size={13} />
         </button>
       </Show>
       <Show when={phase() === "confirm"}>

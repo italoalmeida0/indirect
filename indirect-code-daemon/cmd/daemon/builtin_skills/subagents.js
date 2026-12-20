@@ -1,7 +1,7 @@
 export default {
   name: "subagents",
   displayName: "Subagents",
-  icon: "lucide:git-fork",
+  icon: "iconoven:git-fork",
   base: false,
   mode: "agentic",
   usable: "yolo",

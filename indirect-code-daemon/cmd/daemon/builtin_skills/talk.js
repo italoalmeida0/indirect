@@ -6,7 +6,7 @@ export default {
   description: "Conversational agent with web research, no workspace access",
   base: true,
   order: 40,
-  icon: "lucide:messages-square",
+  icon: "iconoven:messages",
   usable: "deny",
   mode: "talk",
 };

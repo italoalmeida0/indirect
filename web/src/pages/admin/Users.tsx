@@ -251,7 +251,7 @@ export default function AdminUsersPage() {
     if (!u) return null;
     return (
       <div class="flex items-center justify-end gap-1">
-        <IconBtn icon="lucide:wallet" title="Manage plan and resets" onClick={() => setPlanUser(u)} />
+        <IconBtn icon="iconoven:wallet" title="Manage plan and resets" onClick={() => setPlanUser(u)} />
         <IconBtn
           icon={Icons.edit}
           title="Edit"
@@ -361,7 +361,7 @@ export default function AdminUsersPage() {
                       <SecurityCell data={u} />
                     </div>
                     <div class="flex items-center gap-1">
-                      <IconBtn icon="lucide:wallet" title="Manage plan and resets" onClick={() => setPlanUser(u)} />
+                      <IconBtn icon="iconoven:wallet" title="Manage plan and resets" onClick={() => setPlanUser(u)} />
                       <button
                         type="button"
                         class="ui-button ui-button-outline ui-button-sm"

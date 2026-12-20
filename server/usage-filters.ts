@@ -385,7 +385,7 @@ export function filteredUsageBreakdown(scope: UsageScope, userId: string | null,
  * No credentials, prefixes or other users' identities enter the user scope. */
 export function usageFilterOptions(userId: string | null, scope: UsageScope, search: URLSearchParams) {
   const labels: Record<Field, string> = { model: "Model", provider_id: "Provider", key_id: "API key", proto: "Protocol", upstream_model: "Upstream model", provider_key_id: "Upstream key", user_id: "User" };
-  const icons: Record<Field, string> = { model: "box", provider_id: "server", key_id: "key", proto: "arrow-left-right", upstream_model: "layers", provider_key_id: "shield", user_id: "users" };
+  const icons: Record<Field, string> = { model: "cube", provider_id: "server", key_id: "key", proto: "swap-horizontal", upstream_model: "layers", provider_key_id: "shield", user_id: "users" };
   const allowed = fields.filter((f) => f !== "user_id" || userId === null);
   const range = { ...scope, selection: {} };
   const field = search.get("field");

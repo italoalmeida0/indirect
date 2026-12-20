@@ -33,9 +33,9 @@ export default function AdminPlansPage() {
   };
   return <div class="billing-page">
     <PageTitle title="Plans" subtitle="A clear spending allowance for every account. Configure once, assign in Users." right={<Btn onClick={() => open("new")}><Icon name={Icons.plus} size={15} />New plan</Btn>} />
-    <Card class="billing-intro" motion="fade-u duration-250"><div class="billing-plan-symbol"><Icon name="lucide:wallet" size={24} /></div><div><h2>Monthly by default. Flexible when needed.</h2><p>Choose a USD allowance or unlimited access. Optional weekly and 5-hour limits distribute the monthly allowance over shorter periods. Every API key shares the account ceiling.</p></div></Card>
+    <Card class="billing-intro" motion="fade-u duration-250"><div class="billing-plan-symbol"><Icon name="iconoven:wallet" size={24} /></div><div><h2>Monthly by default. Flexible when needed.</h2><p>Choose a USD allowance or unlimited access. Optional weekly and 5-hour limits distribute the monthly allowance over shorter periods. Every API key shares the account ceiling.</p></div></Card>
     <Show when={!plans.error} fallback={<Card class="billing-error"><span role="alert">Plans could not be loaded.</span><Btn variant="outline" onClick={() => void actions.refetch()}>Retry</Btn></Card>}>
-      <Show when={plans()} fallback={<p class="text-sm text-ink-500">Loading plans…</p>}><Show when={plans()?.length} fallback={<Card class="billing-empty" motion="fade-u duration-250"><Icon name="lucide:wallet" size={28} /><h2>Create your first plan</h2><p>Existing accounts remain unlimited until you assign a plan.</p><Btn onClick={() => open("new")}>Create plan</Btn></Card>}>
+      <Show when={plans()} fallback={<p class="text-sm text-ink-500">Loading plans…</p>}><Show when={plans()?.length} fallback={<Card class="billing-empty" motion="fade-u duration-250"><Icon name="iconoven:wallet" size={28} /><h2>Create your first plan</h2><p>Existing accounts remain unlimited until you assign a plan.</p><Btn onClick={() => open("new")}>Create plan</Btn></Card>}>
         <div class="billing-plan-grid"><For each={plans()}>{(plan) => <Card class="billing-plan-card">
           <div class="billing-heading"><h2>{plan.name}</h2><Badge tone="zinc">{plan.members ?? 0} {(plan.members ?? 0) === 1 ? "member" : "members"}</Badge></div>
           <div class="billing-plan-price">{plan.monthlyUsd === null ? "Unlimited" : fmtCost(plan.monthlyUsd)}<Show when={plan.monthlyUsd !== null}><span>/ month</span></Show></div>
@@ -53,7 +53,7 @@ export default function AdminPlansPage() {
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div class="flex items-center gap-2">
               <span class="w-7 h-7 rounded-lg bg-accent-subtle border border-accent/35 text-accent inline-flex items-center justify-center">
-                <Icon name="lucide:layers" size={14} />
+                <Icon name="iconoven:layers" size={14} />
               </span>
               <div>
                 <div class="text-xs font-medium text-fg">Plan Blueprint & Quota Architecture</div>

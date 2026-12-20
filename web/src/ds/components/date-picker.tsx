@@ -178,14 +178,14 @@ export function DatePicker(props: DatePickerProps) {
           onClick={() => (open() ? close() : show())}
           onKeyDown={onTriggerKeyDown}
         >
-          <Glyph icon="lucide:calendar-days" size={16} class="ui-date-picker-icon" />
+          <Glyph icon="iconoven:calendar-days" size={16} class="ui-date-picker-icon" />
           <span
             class={`ui-date-picker-value ${props.value ? "" : "is-placeholder"}`}
           >
             <RollingText text={shown()} direction={direction()} />
           </span>
           <Glyph
-            icon="lucide:chevron-down"
+            icon="iconoven:chevron-down"
             size={15}
             class={`ui-select-chevron ${open() ? "is-open" : ""}`}
           />
@@ -422,14 +422,14 @@ export function TimePicker(props: TimePickerProps) {
           onClick={() => (open() ? close() : openMenu())}
           onKeyDown={onKeyDown}
         >
-          <Glyph icon="lucide:clock" size={16} class="ui-date-picker-icon" />
+          <Glyph icon="iconoven:clock" size={16} class="ui-date-picker-icon" />
           <span
             class={`ui-date-picker-value ${selected() ? "" : "is-placeholder"}`}
           >
             <RollingText text={display(selected())} direction={direction()} />
           </span>
           <Glyph
-            icon="lucide:chevron-down"
+            icon="iconoven:chevron-down"
             size={15}
             class={`ui-select-chevron ${open() ? "is-open" : ""}`}
           />

@@ -18,31 +18,31 @@ const SECTIONS: OrganizationSection[] = [
     id: "financial",
     label: "Financial visibility",
     hint: "Budget presentation and model price display",
-    icon: "lucide:wallet",
+    icon: "iconoven:wallet",
   },
   {
     id: "models",
     label: "Model access policies",
     hint: "Default access and per-project grants",
-    icon: "lucide:list-checks",
+    icon: "iconoven:list-checks",
   },
   {
     id: "identity",
     label: "Corporate authentication",
     hint: "OpenID Connect, SSO and admin MFA",
-    icon: "lucide:shield-check",
+    icon: "iconoven:shield-check",
   },
   {
     id: "import",
     label: "Bulk user import",
     hint: "Preview and commit accounts from CSV or JSON",
-    icon: "lucide:upload",
+    icon: "iconoven:upload",
   },
   {
     id: "operations",
     label: "Operations & backups",
     hint: "Runtime metrics, maintenance and snapshots",
-    icon: "lucide:database-backup",
+    icon: "iconoven:backup-shield",
   },
 ];
 
@@ -78,7 +78,7 @@ export default function OrganizationPage() {
                   <span class="org-hub-link-hint">{item.hint}</span>
                 </span>
                 <Icon
-                  name="lucide:chevron-right"
+                  name="iconoven:chevron-right"
                   size={14}
                   class="org-hub-link-chevron"
                 />

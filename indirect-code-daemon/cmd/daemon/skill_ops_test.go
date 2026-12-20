@@ -90,7 +90,7 @@ export default {
 		t.Fatalf("skill_validate valid base failed: %+v", valEv)
 	}
 	preview, _ := valEv["skill"].(map[string]any)
-	if preview == nil || stringField(preview, "name") != "architect" || stringField(preview, "icon") != "lucide:compass" ||
+	if preview == nil || stringField(preview, "name") != "architect" || stringField(preview, "icon") != "iconoven:compass" ||
 		stringField(preview, "displayName") != "System Architect" || !boolField(preview, "base") {
 		t.Fatalf("unexpected skill_validate preview: %+v", preview)
 	}
@@ -217,7 +217,7 @@ export default {
 	archEntry, _ := skMap["architect"].(map[string]any)
 	if archEntry == nil || !boolField(archEntry, "base") || !boolField(archEntry, "editable") ||
 		!boolField(archEntry, "deletable") || !boolField(archEntry, "canDisable") || !boolField(archEntry, "enabled") ||
-		stringField(archEntry, "icon") != "lucide:compass" || stringField(archEntry, "stem") != "architect" {
+		stringField(archEntry, "icon") != "iconoven:compass" || stringField(archEntry, "stem") != "architect" {
 		t.Fatalf("pull config architect entry mismatch: %+v", archEntry)
 	}
 	if _, hasParent := archEntry["parentEnabled"]; hasParent {
@@ -442,7 +442,7 @@ export default {
   description: "Acme helper addon",
   usable: "yolo",
   mode: "agentic",
-  icon: "lucide:sparkles",
+  icon: "iconoven:sparkles",
   body: "Help cleanly.",
 };`), 0o600); err != nil {
 		t.Fatal(err)
@@ -456,7 +456,7 @@ export default {
   base: true,
   usable: "deny",
   mode: "agentic",
-  icon: "lucide:shield-check",
+  icon: "iconoven:shield-check",
   body: "Review only.\n" + base.body,
 };`), 0o600); err != nil {
 		t.Fatal(err)
@@ -591,7 +591,7 @@ export default {
 		m, _ := rawSk.(map[string]any)
 		if stringField(m, "name") == "acme:reviewer" {
 			foundRev = true
-			if !boolField(m, "base") || stringField(m, "icon") != "lucide:shield-check" ||
+			if !boolField(m, "base") || stringField(m, "icon") != "iconoven:shield-check" ||
 				boolField(m, "enabled") || boolField(m, "parentEnabled") || !boolField(m, "skillDisabled") || !boolField(m, "canDisable") {
 				t.Fatalf("plugin_detail skill metadata mismatch: %+v", m)
 			}

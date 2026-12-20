@@ -1,6 +1,6 @@
 export default {
   name: "genui_education",
-  icon: "lucide:book-open",
+  icon: "iconoven:book-open",
   description:
     "Craft guide for interactive learning studios, spaced-repetition flashcards, language drills, exam/certification prep, worked step-by-step problem trainers, and diagnostic quizzes with saved progress.",
   usable: "yolo",

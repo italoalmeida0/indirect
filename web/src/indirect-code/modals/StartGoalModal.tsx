@@ -60,9 +60,9 @@ function formatCustomDeadlineHint(deadlineAt: number, nowMs: number): string {
 }
 
 const AUTONOMOUS_PILLARS = [
-  { icon: "lucide:compass", label: "Refines criteria" },
-  { icon: "lucide:refresh-cw", label: "Self-corrects" },
-  { icon: "lucide:shield-check", label: "Verifies 100%" },
+  { icon: "iconoven:compass", label: "Refines criteria" },
+  { icon: "iconoven:refresh", label: "Self-corrects" },
+  { icon: "iconoven:shield-check", label: "Verifies 100%" },
 ] as const;
 
 export function StartGoalModal() {
@@ -292,7 +292,7 @@ export function StartGoalModal() {
             <div aria-hidden="true" class="rc-goal-emblem mt-0.5">
               <span class="rc-goal-emblem-orbit" />
               <span class="rc-goal-emblem-core">
-                <Iconify icon="lucide:target" size={18} />
+                <Iconify icon="iconoven:target" size={18} />
               </span>
             </div>
 
@@ -317,7 +317,7 @@ export function StartGoalModal() {
                   >
                     {(budget) => (
                       <>
-                        <Iconify icon="lucide:timer" size={11} class="shrink-0 text-info" />
+                        <Iconify icon="iconoven:timer" size={11} class="shrink-0 text-info" />
                         <span class="font-mono tabular-nums">{budget().durationLabel}</span>
                       </>
                     )}
@@ -337,7 +337,7 @@ export function StartGoalModal() {
             disabled={submitting()}
             onClick={closeModal}
           >
-            <Iconify icon="lucide:x" size={16} />
+            <Iconify icon="iconoven:close" size={16} />
           </button>
         </div>
 
@@ -349,7 +349,7 @@ export function StartGoalModal() {
               data-start-goal-offline
               class="flex items-center gap-2 rounded-inner border border-[color-mix(in_oklab,var(--warning)_35%,var(--border))] bg-warning-subtle px-3 py-2 text-xs text-warning"
             >
-              <Iconify icon="lucide:wifi-off" size={14} class="shrink-0" />
+              <Iconify icon="iconoven:wifi-off" size={14} class="shrink-0" />
               <span>Host is offline. Reconnect to start a goal.</span>
             </div>
           </Show>
@@ -361,7 +361,7 @@ export function StartGoalModal() {
                 for={objectiveId}
                 class="ui-label mb-0 inline-flex items-center gap-1.5"
               >
-                <Iconify icon="lucide:crosshair" size={13} class="shrink-0 text-info" />
+                <Iconify icon="iconoven:crosshair" size={13} class="shrink-0 text-info" />
                 <span>Objective</span>
               </label>
               <Show
@@ -374,7 +374,7 @@ export function StartGoalModal() {
                   data-start-goal-target-locked
                   class="inline-flex items-center gap-1 text-2xs font-medium text-info"
                 >
-                  <Iconify icon="lucide:check" size={11} class="shrink-0" />
+                  <Iconify icon="iconoven:check" size={11} class="shrink-0" />
                   <span>Target locked</span>
                 </span>
               </Show>
@@ -400,7 +400,7 @@ export function StartGoalModal() {
               class="ui-field rc-goal-field min-h-[6.25rem] max-h-52 resize-y py-2.5 leading-relaxed select-text"
             />
             <p class="flex items-start gap-1.5 text-2xs text-fg-muted leading-relaxed">
-              <Iconify icon="lucide:sparkles" size={12} class="mt-0.5 shrink-0 text-info" />
+              <Iconify icon="iconoven:sparkles" size={12} class="mt-0.5 shrink-0 text-info" />
               <span>
                 If the goal is ambiguous, the agent may ask clarifying questions before starting.
               </span>
@@ -411,7 +411,7 @@ export function StartGoalModal() {
           <div class="space-y-2.5">
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <div class="inline-flex items-center gap-1.5">
-                <Iconify icon="lucide:timer" size={13} class="shrink-0 text-info" />
+                <Iconify icon="iconoven:timer" size={13} class="shrink-0 text-info" />
                 <span id={timeLimitLabelId} class="ui-label mb-0">
                   Time limit
                 </span>
@@ -432,7 +432,7 @@ export function StartGoalModal() {
                     data-start-goal-eta
                     class="inline-flex items-center gap-1 font-mono text-2xs font-medium text-info tabular-nums"
                   >
-                    <Iconify icon="lucide:clock" size={11} class="shrink-0 text-info" />
+                    <Iconify icon="iconoven:clock" size={11} class="shrink-0 text-info" />
                     <span>
                       {budget().kind === "datetime" ? "Ends " : "Ends ~"}
                       {budget().clockLabel}
@@ -482,7 +482,7 @@ export function StartGoalModal() {
                     aria-hidden="true"
                     class="pointer-events-none absolute inset-y-0 left-2.5 inline-flex items-center text-info"
                   >
-                    <Iconify icon="lucide:calendar-clock" size={13} />
+                    <Iconify icon="iconoven:calendar-clock" size={13} />
                   </span>
                   <input
                     id={customInputId}
@@ -524,7 +524,7 @@ export function StartGoalModal() {
                           data-start-goal-custom-valid
                           class="inline-flex items-center gap-1.5 font-mono text-2xs text-info tabular-nums"
                         >
-                          <Iconify icon="lucide:check" size={11} class="shrink-0" />
+                          <Iconify icon="iconoven:check" size={11} class="shrink-0" />
                           <span>{hint()}</span>
                         </p>
                       )}
@@ -537,7 +537,7 @@ export function StartGoalModal() {
                     data-start-goal-duration-error
                     class="flex items-start gap-1.5 text-2xs text-danger leading-snug"
                   >
-                    <Iconify icon="lucide:alert-circle" size={12} class="mt-0.5 shrink-0" />
+                    <Iconify icon="iconoven:alert-circle" size={12} class="mt-0.5 shrink-0" />
                     <span>
                       {!customValidation().ok
                         ? (customValidation() as { ok: false; error: string }).error
@@ -582,12 +582,12 @@ export function StartGoalModal() {
                     </span>
                     <div aria-hidden="true" class="rc-goal-timeline-rail-start flex-1 min-w-4" />
                     <span class="inline-flex items-center gap-1 font-medium text-info shrink-0">
-                      <Iconify icon="lucide:flag" size={11} class="shrink-0 text-info" />
+                      <Iconify icon="iconoven:flag" size={11} class="shrink-0 text-info" />
                       <span>Checkpoints</span>
                     </span>
                     <div aria-hidden="true" class="rc-goal-timeline-rail-end flex-1 min-w-4" />
                     <span class="inline-flex items-center gap-1 font-mono font-medium text-warning tabular-nums shrink-0">
-                      <Iconify icon="lucide:timer-reset" size={11} class="shrink-0 text-warning" />
+                      <Iconify icon="iconoven:timer-reset" size={11} class="shrink-0 text-warning" />
                       <span>{budget().clockLabel || budget().durationLabel}</span>
                     </span>
                   </div>
@@ -606,7 +606,7 @@ export function StartGoalModal() {
                 data-start-goal-attachments-pill
                 class="inline-flex items-center gap-1.5 rounded-pill border border-[color-mix(in_oklab,var(--info)_32%,var(--border))] bg-info-subtle px-2.5 py-1 text-2xs font-medium text-info"
               >
-                <Iconify icon="lucide:paperclip" size={12} class="shrink-0 text-info" />
+                <Iconify icon="iconoven:paperclip" size={12} class="shrink-0 text-info" />
                 <span>
                   {attachmentCount() === 1
                     ? "1 attached file will be included"
@@ -644,9 +644,9 @@ export function StartGoalModal() {
             class="rc-goal-launch-btn"
           >
             <span class="inline-flex items-center gap-1.5">
-              <Iconify icon="lucide:target" size={14} class="shrink-0" />
+              <Iconify icon="iconoven:target" size={14} class="shrink-0" />
               <span>Start goal</span>
-              <Iconify icon="lucide:arrow-right" size={13} class="rc-goal-launch-arrow shrink-0" />
+              <Iconify icon="iconoven:arrow-right" size={13} class="rc-goal-launch-arrow shrink-0" />
             </span>
           </Button>
         </div>

@@ -134,7 +134,7 @@ export function SettingsModal() {
               data-rc-tip="Open a Harness Assistant session to configure host settings or troubleshoot sessions"
               class="rounded-lg"
             >
-              <Iconify icon="lucide:wrench" size={13} class="text-accent shrink-0" />
+              <Iconify icon="iconoven:wrench" size={13} class="text-accent shrink-0" />
               <span>Harness Assistant</span>
             </Button>
             <Show when={m.settingsDirty()}>
@@ -226,7 +226,7 @@ export function SettingsModal() {
             class="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-panel border border-danger/35 bg-danger-subtle px-3.5 py-2.5 text-xs text-fg"
           >
             <div class="flex items-start gap-2 min-w-0">
-              <Iconify icon="lucide:alert-circle" size={15} class="mt-0.5 shrink-0 text-danger" />
+              <Iconify icon="iconoven:alert-circle" size={15} class="mt-0.5 shrink-0 text-danger" />
               <p class="leading-relaxed">
                 {m.settingsError() ||
                   "Settings changed on another client. Reload the latest settings before saving."}

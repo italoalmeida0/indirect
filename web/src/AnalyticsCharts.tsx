@@ -18,7 +18,7 @@ function ChartHeading(props: { title: string; subtitle: string; value?: string; 
 }
 
 function ChartEmpty(props: { label?: string }) {
-  return <div class="analytics-chart-empty"><Icon name="lucide:chart-no-axes-combined" size={26} /><strong>{props.label ?? "No activity in this period"}</strong><span>Choose another time range or adjust your filters.</span></div>;
+  return <div class="analytics-chart-empty"><Icon name="iconoven:chart-grow" size={26} /><strong>{props.label ?? "No activity in this period"}</strong><span>Choose another time range or adjust your filters.</span></div>;
 }
 
 interface BarSeries { label: string; color: string; id?: string | null }
@@ -107,7 +107,7 @@ export function ApiKeyUsageCard(props: { keys: AnalyticsEntity[]; period: string
     <ChartHeading title="Usage by API key" subtitle={`Top 8 by ${showSpend() ? "spend" : "request volume"} + other · ${props.period}`} value={fmtNum(props.keys.reduce((sum, key) => sum + key.members, 0))} note="keys with activity" />
     <Show when={props.keys.length} fallback={<ChartEmpty />}><div class="analytics-key-grid"><For each={props.keys}>{(key, index) => <button type="button" class="analytics-key-tile" disabled={key.id === null} onClick={() => key.id !== null && props.onSelect(key.id, key.label)}>
       <span class="sr-only">Filter by API key </span>
-      <span class="analytics-key-heading"><Icon name="lucide:key-round" size={16} /><span><strong data-tip={key.label}>{key.label}</strong><small data-tip={key.detail || undefined} aria-hidden="true">{key.id === null ? `${key.members} more keys` : key.detail}</small></span><Show when={key.id !== null}><Icon name="lucide:arrow-up-right" size={13} /></Show></span>
+      <span class="analytics-key-heading"><Icon name="iconoven:key" size={16} /><span><strong data-tip={key.label}>{key.label}</strong><small data-tip={key.detail || undefined} aria-hidden="true">{key.id === null ? `${key.members} more keys` : key.detail}</small></span><Show when={key.id !== null}><Icon name="iconoven:arrow-up-right" size={13} /></Show></span>
       <span class="analytics-key-metrics" aria-hidden="true"><Show when={showSpend()} fallback={<><span><small>Requests</small><strong>{fmtNum(key.reqs)}</strong></span><span><small>Tokens</small><strong>{fmtNum(tokens(key))}</strong></span></>}><span><small>Spend</small><strong>{fmtCost(key.cost ?? 0)}</strong></span><span><small>Requests</small><strong>{fmtNum(key.reqs)}</strong></span></Show></span>
       <span class="analytics-user-bar" aria-hidden="true"><i style={{ width: `${total() > 0 ? metric(key) / total() * 100 : 0}%`, background: key.id === null ? colors[5] : colors[index() % 5] }} /></span>
       <span class="analytics-key-footnote" aria-hidden="true"><span>{percent(cachePercent(key.in_tok, key.cache_tok))} cache hit rate</span><span>{percent(total() > 0 ? metric(key) / total() * 100 : null)} of {showSpend() ? "spend" : "requests"}</span></span>
@@ -303,11 +303,11 @@ export function UserEfficiencyChart(props: { users: AnalyticsEntity[]; period: s
 }
 
 export function AnalyticsError(props: { retry: () => unknown }) {
-  return <Card class="analytics-error p-6"><Icon name="lucide:circle-alert" size={22} /><div><strong>Analytics could not be loaded</strong><p>Your filters are preserved. Try loading this view again.</p></div><button type="button" class="ui-button ui-button-secondary" onClick={() => props.retry()}>Retry</button></Card>;
+  return <Card class="analytics-error p-6"><Icon name="iconoven:alert-circle" size={22} /><div><strong>Analytics could not be loaded</strong><p>Your filters are preserved. Try loading this view again.</p></div><button type="button" class="ui-button ui-button-secondary" onClick={() => props.retry()}>Retry</button></Card>;
 }
 
 export function AnalyticsLoading() {
-  return <div class="analytics-loading" role="status" {...usal("fade-u duration-200")}><Icon name="lucide:loader-circle" size={19} class="animate-spin motion-reduce:animate-none" /><span>Loading your analytics…</span></div>;
+  return <div class="analytics-loading" role="status" {...usal("fade-u duration-200")}><Icon name="iconoven:progress-ring" size={19} class="animate-spin motion-reduce:animate-none" /><span>Loading your analytics…</span></div>;
 }
 
 export function AnalyticsSection(props: { title: string; description: string; right?: JSX.Element }) {

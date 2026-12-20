@@ -917,7 +917,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
           }
           class="inline-flex items-center gap-1 rounded-control border border-border bg-surface-subtle hover:bg-surface-muted px-2 py-0.5 text-2xs font-medium text-fg-secondary hover:text-fg transition-colors cursor-pointer"
         >
-          <Iconify icon="lucide:plus" size={11} />
+          <Iconify icon="iconoven:plus" size={11} />
           <span>{opts.addLabel}</span>
         </button>
       </div>
@@ -962,7 +962,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                       fallback={
                         <div class="flex h-7 flex-1 items-center justify-between gap-2 rounded-control border border-border bg-surface px-2.5 text-2xs">
                           <span class="inline-flex items-center gap-1.5 text-fg-muted min-w-0 truncate">
-                            <Iconify icon="lucide:lock" size={11} class="text-success shrink-0" />
+                            <Iconify icon="iconoven:lock" size={11} class="text-success shrink-0" />
                             <span class="truncate">Configured (hidden)</span>
                           </span>
                           <div class="flex items-center gap-2 shrink-0">
@@ -1025,9 +1025,9 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                           >
                             <Show
                               when={row().revealed}
-                              fallback={<Iconify icon="lucide:eye" size={13} />}
+                              fallback={<Iconify icon="iconoven:eye" size={13} />}
                             >
-                              <Iconify icon="lucide:eye-off" size={13} />
+                              <Iconify icon="iconoven:eye-off" size={13} />
                             </Show>
                           </button>
                         </Show>
@@ -1073,7 +1073,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         }`}
                         data-rc-tip="Store this value in the host secret vault"
                       >
-                        <Iconify icon="lucide:lock" size={11} />
+                        <Iconify icon="iconoven:lock" size={11} />
                         <span>Secret</span>
                       </button>
                       <button
@@ -1082,7 +1082,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                         class="ui-icon-button h-7 w-7 rounded-control text-fg-muted hover:bg-danger-subtle hover:text-danger"
                         aria-label="Remove entry"
                       >
-                        <Iconify icon="lucide:trash-2" size={13} />
+                        <Iconify icon="iconoven:trash" size={13} />
                       </button>
                     </div>
                   </div>
@@ -1160,7 +1160,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                   ? `Workspace (${workspaceDisplayName(s.projects?.() ?? [], props.initial?.workspacePath)})`
                   : "Global"}
               </span>
-              <Iconify icon="lucide:lock" size={12} class="shrink-0 text-fg-muted" />
+              <Iconify icon="iconoven:lock" size={12} class="shrink-0 text-fg-muted" />
             </div>
             <Show
               when={scope() === "workspace" && props.initial?.workspacePath}
@@ -1203,7 +1203,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               class="pointer-events-none absolute inset-y-0 right-2.5 inline-flex items-center text-fg-muted"
               aria-hidden="true"
             >
-              <Iconify icon="lucide:lock" size={12} />
+              <Iconify icon="iconoven:lock" size={12} />
             </span>
           </Show>
         </div>
@@ -1227,7 +1227,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 }}
                 class="inline-flex items-center gap-1 rounded-control border border-border bg-surface-subtle hover:bg-surface-muted px-2 py-0.5 text-2xs font-medium text-fg-secondary hover:text-fg cursor-pointer"
               >
-                <Iconify icon="lucide:braces" size={11} />
+                <Iconify icon="iconoven:braces" size={11} />
                 <span>Format</span>
               </button>
             </div>
@@ -1271,7 +1271,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 }`}
               >
                 <Iconify
-                  icon="lucide:terminal"
+                  icon="iconoven:terminal"
                   size={15}
                   class={`mt-0.5 shrink-0 ${transport() === "stdio" ? "text-accent" : "text-fg-muted"}`}
                 />
@@ -1294,7 +1294,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 }`}
               >
                 <Iconify
-                  icon="lucide:globe"
+                  icon="iconoven:globe"
                   size={15}
                   class={`mt-0.5 shrink-0 ${transport() === "streamable-http" ? "text-accent" : "text-fg-muted"}`}
                 />
@@ -1348,11 +1348,11 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                     class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-subtle/70 transition-colors cursor-pointer"
                   >
                     <span class="inline-flex items-center gap-1.5">
-                      <Iconify icon="lucide:key-round" size={13} class="text-fg-muted" />
+                      <Iconify icon="iconoven:key" size={13} class="text-fg-muted" />
                       <span>Manual OAuth credentials (optional)</span>
                     </span>
                     <Iconify
-                      icon="lucide:chevron-right"
+                      icon="iconoven:chevron-right"
                       size={13}
                       class={`text-fg-muted transition-transform ${oauthOpen() ? "rotate-90" : ""}`}
                     />
@@ -1392,7 +1392,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                           fallback={
                             <div class="flex h-7 items-center justify-between gap-2 rounded-control border border-border bg-surface-subtle px-2.5 text-2xs">
                               <span class="inline-flex items-center gap-1.5 text-fg-muted">
-                                <Iconify icon="lucide:lock" size={11} class="text-success" />
+                                <Iconify icon="iconoven:lock" size={11} class="text-success" />
                                 <span>Configured (hidden)</span>
                               </span>
                               <div class="flex items-center gap-2 shrink-0">
@@ -1458,9 +1458,9 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                             >
                               <Show
                                 when={oauthSecretRevealed()}
-                                fallback={<Iconify icon="lucide:eye" size={13} />}
+                                fallback={<Iconify icon="iconoven:eye" size={13} />}
                               >
-                                <Iconify icon="lucide:eye-off" size={13} />
+                                <Iconify icon="iconoven:eye-off" size={13} />
                               </Show>
                             </button>
                             <Show when={oauthSecretConfigured() && oauthSecretReplacing()}>
@@ -1533,7 +1533,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                             class="inline-flex h-4 w-4 items-center justify-center rounded text-fg-muted hover:text-danger cursor-pointer"
                             aria-label={`Remove argument ${arg}`}
                           >
-                            <Iconify icon="lucide:x" size={11} />
+                            <Iconify icon="iconoven:close" size={11} />
                           </button>
                         </span>
                       )}
@@ -1574,7 +1574,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
               class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-subtle/70 transition-colors cursor-pointer"
             >
               <span class="inline-flex items-center gap-1.5">
-                <Iconify icon="lucide:sliders-horizontal" size={13} class="text-fg-muted" />
+                <Iconify icon="iconoven:sliders" size={13} class="text-fg-muted" />
                 <span>
                   {transport() === "streamable-http"
                     ? "Advanced (timeout, tool loading, and network)"
@@ -1582,7 +1582,7 @@ export function McpServerEditorForm(props: McpServerEditorFormProps) {
                 </span>
               </span>
               <Iconify
-                icon="lucide:chevron-right"
+                icon="iconoven:chevron-right"
                 size={13}
                 class={`text-fg-muted transition-transform ${advancedOpen() ? "rotate-90" : ""}`}
               />

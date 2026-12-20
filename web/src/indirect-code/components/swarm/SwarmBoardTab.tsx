@@ -646,7 +646,7 @@ function BoardMessageCard(props: {
                   class="inline-flex items-center gap-1 text-2xs font-medium text-fg-muted hover:text-fg transition-colors cursor-pointer"
                 >
                   <Iconify
-                    icon={bodyExpanded() ? "lucide:chevron-up" : "lucide:chevron-down"}
+                    icon={bodyExpanded() ? "iconoven:chevron-up" : "iconoven:chevron-down"}
                     size={11}
                     class="shrink-0"
                   />
@@ -670,7 +670,7 @@ function BoardMessageCard(props: {
                           data-rc-tip={shot.path}
                           class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary cursor-default max-w-full"
                         >
-                          <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
+                          <Iconify icon="iconoven:images" size={12} class="text-accent shrink-0" />
                           <span class="truncate font-medium text-fg">{label()}</span>
                         </span>
                       }
@@ -686,9 +686,9 @@ function BoardMessageCard(props: {
                         }}
                         class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer max-w-full"
                       >
-                        <Iconify icon="lucide:images" size={12} class="text-accent shrink-0" />
+                        <Iconify icon="iconoven:images" size={12} class="text-accent shrink-0" />
                         <span class="truncate font-medium text-fg">{label()}</span>
-                        <Iconify icon="lucide:maximize-2" size={11} class="text-fg-muted shrink-0" />
+                        <Iconify icon="iconoven:maximize" size={11} class="text-fg-muted shrink-0" />
                       </button>
                     </Show>
                   );
@@ -940,7 +940,7 @@ export function SwarmBoardTab() {
             <div class="flex items-center gap-1.5 min-w-0">
               <div class="relative flex-1 min-w-0">
                 <Iconify
-                  icon="lucide:search"
+                  icon="iconoven:search"
                   size={12}
                   class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-muted"
                 />
@@ -971,7 +971,7 @@ export function SwarmBoardTab() {
               >
                 <Show
                   when={authorFilter() !== "all"}
-                  fallback={<Iconify icon="lucide:user" size={11} class="shrink-0 text-fg-muted" />}
+                  fallback={<Iconify icon="iconoven:user" size={11} class="shrink-0 text-fg-muted" />}
                 >
                   <SwarmAntAvatar
                     name={authorFilter()}
@@ -983,7 +983,7 @@ export function SwarmBoardTab() {
                 <span class="truncate max-w-20">
                   {authorFilter() === "all" ? "Author" : authorFilter()}
                 </span>
-                <Iconify icon="lucide:chevron-down" size={11} class="shrink-0 text-fg-muted" />
+                <Iconify icon="iconoven:chevron-down" size={11} class="shrink-0 text-fg-muted" />
               </button>
               <FloatMenu
                 anchor={() => authorBtnRef}
@@ -1007,7 +1007,7 @@ export function SwarmBoardTab() {
                     All authors
                   </span>
                   <Show when={authorFilter() === "all"}>
-                    <Iconify icon="lucide:check" size={12} class="text-accent shrink-0" />
+                    <Iconify icon="iconoven:check" size={12} class="text-accent shrink-0" />
                   </Show>
                 </button>
                 <div class="my-1 border-t border-border-subtle" />
@@ -1034,7 +1034,7 @@ export function SwarmBoardTab() {
                           {author}
                         </span>
                         <Show when={authorFilter() === author}>
-                          <Iconify icon="lucide:check" size={12} class="text-accent shrink-0" />
+                          <Iconify icon="iconoven:check" size={12} class="text-accent shrink-0" />
                         </Show>
                       </button>
                     )}
@@ -1052,7 +1052,7 @@ export function SwarmBoardTab() {
                 onClick={() => setJumpMenuOpen((v) => !v)}
                 class="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-surface-subtle px-2 font-mono text-2xs text-fg-secondary hover:bg-surface-muted hover:text-fg shrink-0 transition-colors cursor-pointer"
               >
-                <Iconify icon="lucide:hash" size={11} class="shrink-0 text-fg-muted" />
+                <Iconify icon="iconoven:hashtag" size={11} class="shrink-0 text-fg-muted" />
                 <span>Jump</span>
               </button>
               <FloatMenu
@@ -1206,7 +1206,7 @@ export function SwarmBoardTab() {
                     when={!swarm.loadingPage()}
                     fallback={<NeuralMatrixLoader size={10} class="text-accent" />}
                   >
-                    <Iconify icon="lucide:arrow-up-right" size={11} class="text-fg-muted -rotate-45" />
+                    <Iconify icon="iconoven:arrow-up-right" size={11} class="text-fg-muted -rotate-45" />
                   </Show>
                   <span class="tabular-nums">
                     {swarm.loadingPage()
@@ -1265,7 +1265,7 @@ export function SwarmBoardTab() {
                 onClick={() => scrollToBottom(true)}
                 class="pointer-events-auto inline-flex items-center gap-1.5 rounded-pill border border-border-strong bg-surface-raised px-3 py-1 text-2xs font-medium text-fg shadow-raised hover:bg-surface-muted transition-colors cursor-pointer"
               >
-                <Iconify icon="lucide:arrow-down" size={11} class="text-accent shrink-0" />
+                <Iconify icon="iconoven:arrow-down" size={11} class="text-accent shrink-0" />
                 <span>Jump to latest</span>
               </button>
             </div>

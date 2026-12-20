@@ -509,68 +509,68 @@ describe("Indirect Code toolSummary", () => {
     // Array of objects with header
     expect(toolSummary({
       call: { type: "tool_call", toolId: "1", toolName: "question", toolArgs: JSON.stringify({ questions: [{ header: "Confirmation", question: "Proceed?" }] }) }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Confirmation" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "Confirmation" });
 
     // Completed question shows "Asked"
     expect(toolSummary({
       call: { type: "tool_call", toolId: "1", toolName: "question", toolArgs: JSON.stringify({ questions: [{ header: "Confirmation", question: "Proceed?" }] }) },
       result: { type: "tool_result", toolId: "1", toolResult: "yes" }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asked", target: "Confirmation" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asked", target: "Confirmation" });
 
     // String questions field (caused the previous TypeError: (n.questions || []).map is not a function)
     expect(toolSummary({
       call: { type: "tool_call", toolId: "2", toolName: "question", toolArgs: JSON.stringify({ questions: "How should I structure this?" }) }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "How should I structure this?" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "How should I structure this?" });
 
     // Singular question field as string
     expect(toolSummary({
       call: { type: "tool_call", toolId: "3", toolName: "question", toolArgs: JSON.stringify({ question: "Do you agree?" }) }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Do you agree?" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "Do you agree?" });
 
     // Single object (not array)
     expect(toolSummary({
       call: { type: "tool_call", toolId: "4", toolName: "question", toolArgs: JSON.stringify({ questions: { header: "Design", question: "Pick one" } }) }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Design" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "Design" });
 
     // Array of strings
     expect(toolSummary({
       call: { type: "tool_call", toolId: "5", toolName: "question", toolArgs: JSON.stringify({ questions: ["First choice", "Second choice"] }) }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "First choice · Second choice" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "First choice · Second choice" });
 
     // Array of objects without header (uses question text)
     expect(toolSummary({
       call: { type: "tool_call", toolId: "6", toolName: "question", toolArgs: JSON.stringify({ questions: [{ question: "Is this correct?" }] }) }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Is this correct?" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "Is this correct?" });
 
     // Stringified JSON questions field (parses inner JSON and extracts header)
     expect(toolSummary({
       call: { type: "tool_call", toolId: "10", toolName: "question", toolArgs: JSON.stringify({ questions: JSON.stringify([{ header: "File", question: "Which file?", options: [] }]) }) },
       result: { type: "tool_result", toolId: "10", toolResult: "ok" }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asked", target: "File" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asked", target: "File" });
 
     // Truncated / malformed inner JSON string falls back cleanly to "Questions" (never raw JSON)
     expect(toolSummary({
       call: { type: "tool_call", toolId: "11", toolName: "question", toolArgs: JSON.stringify({ questions: '[{"header": "File", "options": [{"label": ' }) },
       result: { type: "tool_result", toolId: "11", toolResult: "ok" }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asked", target: "Questions" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asked", target: "Questions" });
 
     // Top-level array of questions
     expect(toolSummary({
       call: { type: "tool_call", toolId: "12", toolName: "question", toolArgs: JSON.stringify([{ header: "Destination", question: "Which folder?" }]) }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Destination" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "Destination" });
 
     // Empty or malformed arguments
     expect(toolSummary({
       call: { type: "tool_call", toolId: "7", toolName: "question", toolArgs: "{}" }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Questions" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "Questions" });
 
     expect(toolSummary({
       call: { type: "tool_call", toolId: "8", toolName: "question", toolArgs: "invalid json {" }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Questions" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "Questions" });
 
     expect(toolSummary({
       call: { type: "tool_call", toolId: "9", toolName: "question" }
-    })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Questions" });
+    })).toEqual({ icon: "iconoven:message", verb: "Asking", target: "Questions" });
   });
   test("summarizes run_code code calls", () => {
     // Code mode shows the first meaningful line (skips blanks/comments).
@@ -587,37 +587,37 @@ describe("Indirect Code toolSummary", () => {
   test("summarizes search/inspect/edit calls", () => {
     expect(toolSummary({
       call: { type: "tool_call", toolId: "s1", toolName: "search", toolArgs: JSON.stringify({ pattern: "from \"../", path: "web/src" }) }
-    })).toEqual({ icon: "lucide:search", verb: "Searching", target: "from \"../ in src" });
+    })).toEqual({ icon: "iconoven:search", verb: "Searching", target: "from \"../ in src" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "s2", toolName: "search", toolArgs: JSON.stringify({ pattern: "foo\\d" }) }
-    })).toEqual({ icon: "lucide:search", verb: "Searching", target: "foo\\d" });
+    })).toEqual({ icon: "iconoven:search", verb: "Searching", target: "foo\\d" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "i1", toolName: "inspect", toolArgs: JSON.stringify({ path: "server/routes" }) }
-    })).toEqual({ icon: "lucide:folder-tree", verb: "Inspecting", target: "server/routes" });
+    })).toEqual({ icon: "iconoven:folder-tree", verb: "Inspecting", target: "server/routes" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "i2", toolName: "inspect", toolArgs: "{}" }
-    })).toEqual({ icon: "lucide:folder-tree", verb: "Inspecting", target: "workspace" });
+    })).toEqual({ icon: "iconoven:folder-tree", verb: "Inspecting", target: "workspace" });
     // Verb/target come from the details.dry_run flag (a planned/approved edit),
     // never from an argument the model could send.
     expect(toolSummary({
       call: { type: "tool_call", toolId: "e1", toolName: "edit", toolArgs: JSON.stringify({ edits: [{ file: "a.ts", old: "x", new: "y" }] }) },
       result: { type: "tool_result", toolId: "e1", toolDetails: { dry_run: true } },
-    })).toEqual({ icon: "lucide:file-diff", verb: "Preview edit", target: "a.ts" });
+    })).toEqual({ icon: "iconoven:file-diff", verb: "Preview edit", target: "a.ts" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "e2", toolName: "edit", toolArgs: JSON.stringify({ edits: [{ file: "a.ts", old: "x", new: "y" }] }) },
       result: { type: "tool_result", toolId: "e2", toolDetails: { dry_run: false } },
-    })).toEqual({ icon: "lucide:file-diff", verb: "Edited", target: "a.ts" });
+    })).toEqual({ icon: "iconoven:file-diff", verb: "Edited", target: "a.ts" });
   });
   test("summarizes search_web and fetch_url calls", () => {
     expect(toolSummary({
       call: { type: "tool_call", toolId: "w1", toolName: "search_web", toolArgs: JSON.stringify({ query: "golang html parser" }) }
-    })).toEqual({ icon: "lucide:globe", verb: "Searching web", target: "golang html parser" });
+    })).toEqual({ icon: "iconoven:globe", verb: "Searching web", target: "golang html parser" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "w2", toolName: "fetch_url", toolArgs: JSON.stringify({ url: "https://www.example.com/post?q=1" }) }
-    })).toEqual({ icon: "lucide:link", verb: "Fetching", target: "example.com" });
+    })).toEqual({ icon: "iconoven:link", verb: "Fetching", target: "example.com" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "w3", toolName: "fetch_url", toolArgs: "{}" }
-    })).toEqual({ icon: "lucide:link", verb: "Fetching", target: "url" });
+    })).toEqual({ icon: "iconoven:link", verb: "Fetching", target: "url" });
   });
 });
 
@@ -1621,10 +1621,10 @@ describe("File icon in inline code (hasFileIcon)", () => {
     const { commandIcon } = await import("../web/src/indirect-code/files");
     expect(commandIcon("git push")?.icon).toBe("mdi:git");
     expect(commandIcon("GIT STATUS")?.icon).toBe("mdi:git");
-    expect(commandIcon("bun run dev")?.icon).toBe("lucide:zap");
+    expect(commandIcon("bun run dev")?.icon).toBe("iconoven:inference-bolt");
     expect(commandIcon("npm install")?.icon).toBe("mdi:npm");
     expect(commandIcon("docker ps")?.icon).toBe("mdi:docker");
-    expect(commandIcon("ls -la")?.icon).toBe("lucide:terminal");
+    expect(commandIcon("ls -la")?.icon).toBe("iconoven:terminal");
     expect(commandIcon("ssh u@h")?.icon).toBe("mdi:ssh");
     expect(commandIcon("kubectl get pods")?.icon).toBe("mdi:kubernetes");
     expect(commandIcon("foobar baz")).toBeNull();
@@ -1982,11 +1982,11 @@ describe("Background tasks (bash/run_code detach)", () => {
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bash", toolArgs: JSON.stringify({ command: "git status -sb", summary: "Git status check" }) },
       result: { type: "tool_result", toolId: "t", toolResult: "M a.ts" },
-    } as any)).toEqual({ icon: "lucide:terminal", verb: "Ran", target: "Git status check" });
+    } as any)).toEqual({ icon: "iconoven:terminal", verb: "Ran", target: "Git status check" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bash", toolArgs: JSON.stringify({ command: "bun run dev", summary: "Dev server startup" }) },
       result: { type: "tool_result", toolId: "t", toolResult: "moved", toolDetails: { background_job_id: "bg_dev" } },
-    } as any)).toEqual({ icon: "lucide:terminal", verb: "Background", target: "Dev server startup" });
+    } as any)).toEqual({ icon: "iconoven:terminal", verb: "Background", target: "Dev server startup" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "run_code", toolArgs: JSON.stringify({ code: "console.log(42);", summary: "JSON data parsing" }) },
       result: { type: "tool_result", toolId: "t", toolResult: "42" },

@@ -146,10 +146,10 @@ export function workspaceBadgeMeta(
   mode?: SubagentWorkspaceMode,
 ): { label: string; icon: string; tipPrefix: string } | null {
   if (mode === "share") {
-    return { label: "worktree", icon: "lucide:folder-git-2", tipPrefix: "Isolated git worktree" };
+    return { label: "worktree", icon: "iconoven:folder-stack", tipPrefix: "Isolated git worktree" };
   }
   if (mode === "branch") {
-    return { label: "clone", icon: "lucide:git-branch", tipPrefix: "Isolated git clone" };
+    return { label: "clone", icon: "iconoven:git-branch", tipPrefix: "Isolated git clone" };
   }
   return null;
 }
@@ -161,15 +161,15 @@ export function subagentStatusMeta(status: SubagentStatus): {
 } {
   switch (status) {
     case "running":
-      return { label: "Running", icon: "lucide:git-fork", toneClass: "text-accent" };
+      return { label: "Running", icon: "iconoven:git-fork", toneClass: "text-accent" };
     case "waiting":
-      return { label: "Waiting", icon: "lucide:clock", toneClass: "text-warning" };
+      return { label: "Waiting", icon: "iconoven:clock", toneClass: "text-warning" };
     case "done":
-      return { label: "Completed", icon: "lucide:circle-check", toneClass: "text-success" };
+      return { label: "Completed", icon: "iconoven:check-circle", toneClass: "text-success" };
     case "error":
-      return { label: "Failed", icon: "lucide:circle-x", toneClass: "text-danger" };
+      return { label: "Failed", icon: "iconoven:x-circle", toneClass: "text-danger" };
     case "cancelled":
-      return { label: "Canceled", icon: "lucide:circle-slash", toneClass: "text-fg-muted" };
+      return { label: "Canceled", icon: "iconoven:empty-set", toneClass: "text-fg-muted" };
   }
 }
 

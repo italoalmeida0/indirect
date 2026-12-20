@@ -72,7 +72,7 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		t.Fatalf("talk_base mixin drifted: %+v", talkBase)
 	}
 	talk := list["talk"]
-	if !talk.Base || talk.Order != 40 || talk.Icon != "lucide:messages-square" || talk.DisplayName != "" || talk.SilentNotify || talk.Mode != "talk" || talk.ApprovalMode != "yolo" || talk.Usable != "deny" || talk.Permissions["search_web"].Policy != skills.PolicyYolo || talk.Permissions["session_history"].Policy != skills.PolicyYolo || talk.Permissions["mcp"].Policy != skills.PolicyAsk || !strings.HasPrefix(talk.Body, "You are a helpful AI assistant.") {
+	if !talk.Base || talk.Order != 40 || talk.Icon != "iconoven:messages" || talk.DisplayName != "" || talk.SilentNotify || talk.Mode != "talk" || talk.ApprovalMode != "yolo" || talk.Usable != "deny" || talk.Permissions["search_web"].Policy != skills.PolicyYolo || talk.Permissions["session_history"].Policy != skills.PolicyYolo || talk.Permissions["mcp"].Policy != skills.PolicyAsk || !strings.HasPrefix(talk.Body, "You are a helpful AI assistant.") {
 		t.Fatalf("talk conversion drifted: %+v", talk)
 	}
 	if talk.Permissions["widget_set"].Policy != skills.PolicyYolo || talk.Permissions["widget_set"].Args["src_file"] != skills.PolicyDeny {
@@ -82,19 +82,19 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		t.Fatalf("talk must spread generative_ui_talk provides: %+v", talk.Provides)
 	}
 	build := list["build"]
-	if !build.Base || build.Order != 10 || build.Icon != "lucide:hammer" || build.DisplayName != "" || build.SilentNotify || build.Mode != "agentic" || build.Usable != "deny" || build.Permissions["read"].Policy != skills.PolicyAsk {
+	if !build.Base || build.Order != 10 || build.Icon != "iconoven:hammer" || build.DisplayName != "" || build.SilentNotify || build.Mode != "agentic" || build.Usable != "deny" || build.Permissions["read"].Policy != skills.PolicyAsk {
 		t.Fatalf("build conversion drifted: %+v", build)
 	}
 	plan := list["plan"]
-	if !plan.Base || plan.Order != 20 || plan.Icon != "lucide:list-checks" || plan.DisplayName != "" || plan.SilentNotify {
+	if !plan.Base || plan.Order != 20 || plan.Icon != "iconoven:list-checks" || plan.DisplayName != "" || plan.SilentNotify {
 		t.Fatalf("plan base metadata drifted: %+v", plan)
 	}
 	learning := list["learning"]
-	if !learning.Base || learning.Order != 30 || learning.Icon != "lucide:graduation-cap" || learning.DisplayName != "" || !learning.SilentNotify {
+	if !learning.Base || learning.Order != 30 || learning.Icon != "iconoven:graduation-cap" || learning.DisplayName != "" || !learning.SilentNotify {
 		t.Fatalf("learning base metadata drifted: %+v", learning)
 	}
 	harnessAssist := list["harness_assistant"]
-	if harnessAssist.Base || harnessAssist.Order != 90 || harnessAssist.Icon != "lucide:wrench" || harnessAssist.DisplayName != "Harness Assistant" || harnessAssist.Usable != "never" || harnessAssist.Mode != "agentic" || !strings.Contains(harnessAssist.Body, "INDIRECT_BIN") {
+	if harnessAssist.Base || harnessAssist.Order != 90 || harnessAssist.Icon != "iconoven:wrench" || harnessAssist.DisplayName != "Harness Assistant" || harnessAssist.Usable != "never" || harnessAssist.Mode != "agentic" || !strings.Contains(harnessAssist.Body, "INDIRECT_BIN") {
 		t.Fatalf("harness_assistant builtin metadata drifted: %+v", harnessAssist)
 	}
 	gen := list["generative_ui"]
@@ -109,21 +109,21 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	}
 	// Agentic widgets are discoverable and self-activatable by the agent via
 	// use_skill (usable: "yolo"), pinned to agentic sessions.
-	if genAgentic := list["generative_ui_agentic"]; genAgentic.Usable != "yolo" || genAgentic.Mode != "agentic" || genAgentic.DisplayName != "Generative UI" || genAgentic.Icon != "lucide:blocks" || !containsStr(genAgentic.Provides, "generative_ui_agentic") || genAgentic.Permissions["widget_read"].Policy != skills.PolicyDeny || genAgentic.Permissions["widget_edit"].Policy != skills.PolicyDeny || genAgentic.Permissions["widget_set"].Policy != skills.PolicyYolo {
+	if genAgentic := list["generative_ui_agentic"]; genAgentic.Usable != "yolo" || genAgentic.Mode != "agentic" || genAgentic.DisplayName != "Generative UI" || genAgentic.Icon != "iconoven:building-blocks" || !containsStr(genAgentic.Provides, "generative_ui_agentic") || genAgentic.Permissions["widget_read"].Policy != skills.PolicyDeny || genAgentic.Permissions["widget_edit"].Policy != skills.PolicyDeny || genAgentic.Permissions["widget_set"].Policy != skills.PolicyYolo {
 		t.Fatalf("generative_ui_agentic conversion drifted: %+v", genAgentic)
 	}
 	wantSubskillIcons := map[string]string{
-		"genui_games":       "lucide:gamepad-2",
-		"genui_dashboards":  "lucide:chart-column",
-		"genui_engineering": "lucide:cpu",
-		"genui_ai_apps":     "lucide:bot",
-		"genui_forms":       "lucide:clipboard-list",
-		"genui_science":     "lucide:flask-conical",
-		"genui_spatial":     "lucide:compass",
-		"genui_business":    "lucide:briefcase",
-		"genui_education":   "lucide:book-open",
-		"genui_creative":    "lucide:palette",
-		"genui_visualizers": "lucide:orbit",
+		"genui_games":       "iconoven:gamepad",
+		"genui_dashboards":  "iconoven:chart-bar",
+		"genui_engineering": "iconoven:cpu",
+		"genui_ai_apps":     "iconoven:bot",
+		"genui_forms":       "iconoven:clipboard-list",
+		"genui_science":     "iconoven:flask",
+		"genui_spatial":     "iconoven:compass",
+		"genui_business":    "iconoven:briefcase",
+		"genui_education":   "iconoven:book-open",
+		"genui_creative":    "iconoven:palette",
+		"genui_visualizers": "iconoven:orbit",
 	}
 	for name, wantIcon := range wantSubskillIcons {
 		if got := list[name].Icon; got != wantIcon {
@@ -169,7 +169,7 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		}
 	}
 	sub := list["subagents"]
-	if sub.Base || sub.Mode != "agentic" || sub.Usable != "yolo" || sub.DisplayName != "Subagents" || sub.Icon != "lucide:git-fork" || !containsStr(sub.Provides, "subagents") {
+	if sub.Base || sub.Mode != "agentic" || sub.Usable != "yolo" || sub.DisplayName != "Subagents" || sub.Icon != "iconoven:git-fork" || !containsStr(sub.Provides, "subagents") {
 		t.Fatalf("subagents builtin drifted: %+v", sub)
 	}
 	for _, toolName := range []string{"invoke_subagent", "send_message", "await_subagents", "manage_subagents"} {
@@ -186,7 +186,7 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		t.Fatalf("subagent_explore builtin drifted: %+v", saExp)
 	}
 	sw := list["swarm"]
-	if !sw.Base || sw.Order != 35 || sw.Mode != "agentic" || sw.Usable != "deny" || sw.DisplayName != "Swarm" || sw.Icon != "lucide:network" || !containsStr(sw.Provides, "swarm") {
+	if !sw.Base || sw.Order != 35 || sw.Mode != "agentic" || sw.Usable != "deny" || sw.DisplayName != "Swarm" || sw.Icon != "iconoven:network" || !containsStr(sw.Provides, "swarm") {
 		t.Fatalf("swarm builtin drifted: %+v", sw)
 	}
 	for _, toolName := range []string{"swarm", "post_message", "read_board", "swarm_plan"} {
@@ -225,31 +225,31 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		{
 			name:        "mnemonist",
 			displayName: "Mnemonist Data Structures",
-			icon:        "lucide:database",
+			icon:        "iconoven:database",
 			needles:     []string{"KDTree", "BloomFilter", "Generative UI", "run_code", ".resize(0)"},
 		},
 		{
 			name:        "graphology",
 			displayName: "Graphology Graphs",
-			icon:        "lucide:share-2",
+			icon:        "iconoven:share-nodes",
 			needles:     []string{"DirectedGraph", "layoutForceAtlas2", "communitiesLouvain", "pagerank", "Generative UI", "run_code"},
 		},
 		{
 			name:        "talisman",
 			displayName: "Talisman NLP & Metrics",
-			icon:        "lucide:spell-check",
+			icon:        "iconoven:spell-check",
 			needles:     []string{"jaroWinkler", "doubleMetaphone", "keyCollision", "minhash", "Generative UI", "run_code"},
 		},
 		{
 			name:        "obliterator",
 			displayName: "Obliterator Iterators",
-			icon:        "lucide:repeat",
+			icon:        "iconoven:repeat",
 			needles:     []string{"combinations", "permutations", "powerSet", "takeInto", "Generative UI", "run_code"},
 		},
 		{
 			name:        "pandemonium",
 			displayName: "Pandemonium Randomness",
-			icon:        "lucide:dices",
+			icon:        "iconoven:dice-pair",
 			needles:     []string{"createCachedWeightedChoice", "shuffleInPlace", "geometricReservoirSample", "WeightedReservoirSampler", "Generative UI", "run_code"},
 		},
 	}

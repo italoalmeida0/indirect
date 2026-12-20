@@ -67,7 +67,7 @@ function ComposerCollapseToggle(props: { withHint: boolean }) {
         data-composer-collapse
         class={`inline-flex h-6 w-6 items-center justify-center shrink-0 rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer ${props.withHint ? "ml-auto" : ""}`}
       >
-        <Iconify icon={collapsed() ? "lucide:chevron-up" : "lucide:chevron-down"} size={14} />
+        <Iconify icon={collapsed() ? "iconoven:chevron-up" : "iconoven:chevron-down"} size={14} />
       </button>
     </Show>
   );
@@ -166,7 +166,7 @@ export function StatusBanners() {
       when={hasTurnRow()}
       fallback={
         <>
-          <Iconify icon="lucide:message-square" size={13} class="shrink-0 text-fg-muted" />
+          <Iconify icon="iconoven:message-text" size={13} class="shrink-0 text-fg-muted" />
           <span class="font-medium text-fg-secondary truncate">Composer minimized</span>
           <Show when={t.todos().length > 0}>
             <span class="shrink-0 rounded-inner border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs tabular-nums text-fg-muted">
@@ -178,7 +178,7 @@ export function StatusBanners() {
     >
       <Show
         when={isBusy()}
-        fallback={<Iconify icon="lucide:clock-3" size={13} class="shrink-0 text-fg-muted" />}
+        fallback={<Iconify icon="iconoven:clock" size={13} class="shrink-0 text-fg-muted" />}
       >
         <NeuralMatrixLoader size={12} class="text-accent" />
       </Show>
@@ -199,7 +199,7 @@ export function StatusBanners() {
       </Show>
     </Show>
     <span class="ml-auto inline-flex items-center gap-1 shrink-0 text-2xs text-fg-muted">
-      <Iconify icon="lucide:chevron-up" size={14} />
+      <Iconify icon="iconoven:chevron-up" size={14} />
     </span>
   </button>
 </Show>
@@ -207,7 +207,7 @@ export function StatusBanners() {
   <div role="status" data-turn-status class="mb-1.5 flex items-center gap-2 px-1 text-xs text-fg-muted min-w-0">
     <Show
       when={isBusy()}
-      fallback={<Iconify icon="lucide:clock-3" size={13} class="shrink-0 text-fg-muted" />}
+      fallback={<Iconify icon="iconoven:clock" size={13} class="shrink-0 text-fg-muted" />}
     >
       <NeuralMatrixLoader size={12} class="text-accent" />
     </Show>
@@ -237,7 +237,7 @@ export function StatusBanners() {
         data-rc-tip={stoppingChildren() ? "Stopping…" : "Stop all running workers"}
         class="ml-auto inline-flex items-center gap-1 rounded-md border border-border bg-surface-subtle enabled:hover:bg-danger-subtle enabled:hover:text-danger enabled:hover:border-[color-mix(in_oklab,var(--danger)_30%,var(--border))] disabled:opacity-50 disabled:cursor-default px-2 py-0.5 text-2xs font-medium text-fg-secondary transition-colors cursor-pointer shrink-0"
       >
-        <Iconify icon="lucide:square" size={9} />
+        <Iconify icon="iconoven:stop" size={9} />
         <span>{stoppingChildren() ? "Stopping…" : "Stop all"}</span>
       </button>
     </Show>
@@ -247,7 +247,7 @@ export function StatusBanners() {
 <Show when={s.activeSessionId() && t.todos().length && !collapsed()}>
   <section aria-label="Task checklist" class="mb-2 rounded-panel border border-border bg-surface-subtle text-xs overflow-hidden">
     <button type="button" ref={press} onClick={() => t.toggleTodosOpen()} aria-expanded={t.todosOpen()} class="w-full px-3 py-1.5 flex items-center gap-2 text-fg-secondary hover:bg-surface-muted transition-colors cursor-pointer">
-      <Iconify icon="lucide:list-checks" size={13} class={completedTodos() === t.todos().length ? "text-success shrink-0" : "text-accent shrink-0"} />
+      <Iconify icon="iconoven:list-checks" size={13} class={completedTodos() === t.todos().length ? "text-success shrink-0" : "text-accent shrink-0"} />
       <span class="font-medium text-fg">Task plan</span>
       <span class="inline-flex items-center gap-1.5 rounded-inner border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs font-medium tabular-nums text-fg-secondary">
         <span>{completedTodos()}/{t.todos().length}</span>
@@ -259,7 +259,7 @@ export function StatusBanners() {
         </span>
       </span>
       <span class="flex-1 truncate text-left text-fg-muted">{!t.todosOpen() ? stripInlineMarkdown(t.todos().find((item) => item.status === "in_progress")?.text || "") : ""}</span>
-      <Iconify icon="lucide:chevron-down" size={13} class={`shrink-0 text-fg-muted transition-transform duration-150 ${t.todosOpen() ? "rotate-180" : ""}`} />
+      <Iconify icon="iconoven:chevron-down" size={13} class={`shrink-0 text-fg-muted transition-transform duration-150 ${t.todosOpen() ? "rotate-180" : ""}`} />
     </button>
     <Show when={t.todosOpen()}><ol class="px-3 pb-2 pt-1.5 border-t border-border-subtle space-y-1.5 max-h-44 overflow-y-auto overscroll-contain">
       <Index each={t.todos()}>{(item) => {
@@ -268,7 +268,7 @@ export function StatusBanners() {
         const todoShimmerStyle = createShimmerStyle(todoBusy);
         return (
           <li class="flex items-start gap-2" data-todo-status={item().status}>
-            <Iconify icon={item().status === "completed" ? "lucide:circle-check" : item().status === "in_progress" ? "lucide:circle-dot" : "lucide:circle"} size={13} class={`mt-0.5 shrink-0 ${item().status === "completed" ? "text-success" : item().status === "in_progress" ? "text-accent" : "text-fg-muted"}`} />
+            <Iconify icon={item().status === "completed" ? "iconoven:check-circle" : item().status === "in_progress" ? "iconoven:record" : "iconoven:bullet-sign"} size={13} class={`mt-0.5 shrink-0 ${item().status === "completed" ? "text-success" : item().status === "in_progress" ? "text-accent" : "text-fg-muted"}`} />
             <span class={item().status === "completed" ? "text-fg-muted line-through" : todoBusy() ? "ui-shimmer font-medium text-fg-secondary" : "text-fg"} style={todoShimmerStyle()}>{stripInlineMarkdown(item().text)}</span>
           </li>
         );
@@ -279,7 +279,7 @@ export function StatusBanners() {
 <Show when={h.activeHost() && (h.connectionState() !== "connected" || h.activeHost()?.status !== "online")}>
   <div class="rc-delayed-banner">
     <div role="status" class="rounded-panel border border-[color-mix(in_oklab,var(--warning)_26%,var(--border))] bg-warning-subtle px-3.5 py-2.5 text-xs text-fg flex items-start gap-2.5">
-      <Iconify icon="lucide:unplug" size={14} class="text-warning shrink-0 mt-0.5" />
+      <Iconify icon="iconoven:unlink" size={14} class="text-warning shrink-0 mt-0.5" />
       <div class="flex-1 min-w-0">
         <p class="font-medium text-fg">{typeof navigator !== "undefined" && !navigator.onLine ? "Network offline" : h.connectionState() !== "connected" ? "Reconnecting…" : `${h.activeHost()?.name || "Host"} is offline`}</p>
         <p class="mt-0.5 text-fg-secondary">{typeof navigator !== "undefined" && !navigator.onLine ? "Check your internet connection to continue." : h.connectionState() !== "connected" ? "Restoring connection. Your draft is safe." : "Host is offline. Start Indirect Code on this machine to continue."}</p>

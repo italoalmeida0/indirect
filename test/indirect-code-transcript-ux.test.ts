@@ -333,7 +333,7 @@ describe("Tool-aggregate & internal tool lifecycle auto-collapse", () => {
       "() => `${running()}:${hasRunningSubagent()}`",
     );
     expect(src).toContain(
-      "() => running() || hasRunningSubagent()",
+      "() => !isTalkMode() && (running() || hasRunningSubagent())",
     );
     expect(src).toContain("allowAutoCollapse,");
     // Tool subgroup disclosure must not be gated by ctx.isPinned.

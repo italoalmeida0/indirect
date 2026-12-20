@@ -164,12 +164,12 @@ function WorkspaceHeader() {
           : "Plugins";
   const pluginsHeaderIcon = () =>
     pluginsTab() === "mcps"
-      ? "lucide:plug"
+      ? "iconoven:plug"
       : pluginsTab() === "skills"
-        ? "lucide:sparkles"
+        ? "iconoven:sparkles"
         : pluginsTab() === "secrets"
-          ? "lucide:key-round"
-          : "lucide:puzzle";
+          ? "iconoven:key"
+          : "iconoven:puzzle";
   const title = () => isHistory() ? "Conversation history"
     : isPlugins() ? pluginsTitle()
     : session.draftMode() ? "New conversation" : session.activeSession()?.title || "Conversation";
@@ -365,13 +365,13 @@ function WorkspaceHeader() {
                     }
                     class="inline-flex h-7 w-7 min-[480px]:h-auto min-[480px]:w-auto min-[480px]:max-w-28 sm:max-w-44 shrink-0 items-center justify-center min-[480px]:justify-start gap-1.5 rounded-md min-[480px]:px-1.5 min-[480px]:py-0.5 text-[12.5px] text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer select-none"
                   >
-                    <Iconify icon="lucide:folder" size={13} class="shrink-0" />
+                    <Iconify icon="iconoven:folder" size={13} class="shrink-0" />
                     <span class="hidden min-[480px]:inline truncate">{project()!.name}</span>
                   </button>
                   <span class="hidden min-[480px]:inline text-xs text-fg-muted/50 select-none" aria-hidden="true">/</span>
                 </Show>
                 <Show when={isHistory()}>
-                  <Iconify icon="lucide:history" size={13} class="shrink-0 text-fg-muted" />
+                  <Iconify icon="iconoven:history" size={13} class="shrink-0 text-fg-muted" />
                 </Show>
                 <Show when={isPlugins() && ui.sidebarOpen()}>
                   <Iconify icon={pluginsHeaderIcon()} size={13} class="shrink-0 text-fg-muted" />
@@ -398,13 +398,13 @@ function WorkspaceHeader() {
               onClick={() => session.returnToParentSession?.()}
               class="inline-flex h-7 w-7 sm:h-auto sm:w-auto sm:max-w-40 shrink-0 items-center justify-center sm:justify-start gap-1 rounded-md px-0 sm:px-1.5 sm:py-0.5 -ml-1 sm:-ml-1.5 text-[12.5px] text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer select-none"
             >
-              <Iconify icon="lucide:arrow-left" size={13} class="shrink-0" />
+              <Iconify icon="iconoven:arrow-left" size={13} class="shrink-0" />
               <span class="hidden sm:inline truncate">{parentTitle()}</span>
             </button>
             <span class="hidden sm:inline text-xs text-fg-muted/50 select-none shrink-0" aria-hidden="true">/</span>
             <Show
               when={isSwarmWorkerView()}
-              fallback={<Iconify icon="lucide:git-fork" size={12} class="shrink-0 text-accent" />}
+              fallback={<Iconify icon="iconoven:git-fork" size={12} class="shrink-0 text-accent" />}
             >
               <SwarmAntAvatar
                 name={childTitle()}
@@ -571,7 +571,7 @@ function WorkspaceHeader() {
                   : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
               }`}
             >
-              <Iconify icon="lucide:git-fork" size={12} class="text-accent shrink-0" />
+              <Iconify icon="iconoven:git-fork" size={12} class="text-accent shrink-0" />
               <span class="tabular-nums">
                 {subRunningCount() > 0 ? subRunningCount() : activeSubs().length}
               </span>
@@ -582,7 +582,7 @@ function WorkspaceHeader() {
                 <UnreadDot size="sm" tone="warning" />
               </Show>
               <Iconify
-                icon="lucide:chevron-down"
+                icon="iconoven:chevron-down"
                 size={10}
                 class={`text-fg-muted shrink-0 transition-transform duration-150 ${subMenuOpen() ? "rotate-180" : ""}`}
               />
@@ -607,7 +607,7 @@ function WorkspaceHeader() {
                     }}
                     class="ui-menu-item w-full rounded-lg px-2.5 py-1.5 text-xs text-fg hover:bg-surface-muted"
                   >
-                    <Iconify icon="lucide:arrow-left" size={12} class="text-fg-muted shrink-0" />
+                    <Iconify icon="iconoven:arrow-left" size={12} class="text-fg-muted shrink-0" />
                     <span class="min-w-0 flex-1 truncate font-medium text-left">{parentTitle()}</span>
                     <span class="text-2xs text-fg-muted shrink-0">Parent</span>
                   </button>
@@ -654,7 +654,7 @@ function WorkspaceHeader() {
                             <UnreadDot size="sm" tone="warning" label="Needs approval" />
                           </Show>
                           <Show when={active()}>
-                            <Iconify icon="lucide:check" size={12} class="text-accent shrink-0" />
+                            <Iconify icon="iconoven:check" size={12} class="text-accent shrink-0" />
                           </Show>
                         </button>
                       );

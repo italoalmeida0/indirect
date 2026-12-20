@@ -131,7 +131,7 @@ function McpServerRow(props: {
       {/* Main clickable metadata area */}
       <div class="rc-row-main relative flex min-w-0 flex-1 items-center gap-3">
         <InventoryIconTile
-          icon={props.server.transport === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
+          icon={props.server.transport === "streamable-http" ? "iconoven:globe" : "iconoven:terminal"}
           tone={tileTone()}
         />
 
@@ -259,7 +259,7 @@ function McpServerRow(props: {
               void p.startMcpOAuth(props.server.id);
             }}
           >
-            <Iconify icon="lucide:log-in" size={12} />
+            <Iconify icon="iconoven:log-in" size={12} />
             <span>Authenticate</span>
           </Button>
         </Show>
@@ -292,7 +292,7 @@ function McpServerRow(props: {
               data-rc-tip="Sign out"
               aria-label={`Sign out of ${props.server.name}`}
             >
-              <Iconify icon="lucide:log-out" size={13} />
+              <Iconify icon="iconoven:log-out" size={13} />
             </button>
           </Show>
 
@@ -306,7 +306,7 @@ function McpServerRow(props: {
             aria-label={`Restart ${props.server.name}`}
           >
             <Iconify
-              icon="lucide:refresh-cw"
+              icon="iconoven:refresh"
               size={13}
               class={refreshing() ? "animate-spin" : ""}
             />
@@ -322,7 +322,7 @@ function McpServerRow(props: {
               data-rc-tip="Edit server"
               aria-label={`Edit ${props.server.name}`}
             >
-              <Iconify icon="lucide:pencil" size={13} />
+              <Iconify icon="iconoven:pencil" size={13} />
             </button>
             <RowConfirmDelete
               ariaLabel={`Remove ${props.server.name}`}
@@ -363,7 +363,7 @@ function McpServerRow(props: {
           aria-label={`Inspect ${props.server.name}`}
           data-rc-tip="Inspect tools and diagnostics"
         >
-          <Iconify icon="lucide:chevron-right" size={14} />
+          <Iconify icon="iconoven:chevron-right" size={14} />
         </button>
       </div>
     </div>
@@ -525,7 +525,7 @@ export function McpServersTab(props: {
                 class="rc-trust-callout rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3"
               >
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <Iconify icon="lucide:shield-alert" size={15} class="shrink-0 text-warning" />
+                  <Iconify icon="iconoven:shield-alert" size={15} class="shrink-0 text-warning" />
                   <span
                     class="min-w-0 text-xs leading-snug text-fg-secondary"
                     data-rc-tip={ws.workspacePath || undefined}
@@ -557,7 +557,7 @@ export function McpServersTab(props: {
         fallback={
           <div class="py-10 px-4">
             <EmptyState
-              icon={query().trim() || statusFilter() !== "all" ? "lucide:search-x" : "lucide:plug"}
+              icon={query().trim() || statusFilter() !== "all" ? "iconoven:empty-state" : "iconoven:plug"}
               title={
                 query().trim()
                   ? `No MCP servers match '${query().trim()}'`
@@ -589,7 +589,7 @@ export function McpServersTab(props: {
                     disabled={!props.hostOnline()}
                     onClick={props.onGoAddServer}
                   >
-                    <Iconify icon="lucide:plus" size={14} />
+                    <Iconify icon="iconoven:plus" size={14} />
                     <span>Add MCP server</span>
                   </Button>
                 )

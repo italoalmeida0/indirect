@@ -630,7 +630,7 @@ export function PdfViewer(props: PdfViewerProps) {
               aria-label="Previous page"
               class="ui-icon-button h-7 w-7 rounded-md"
             >
-              <Iconify icon="lucide:chevron-left" size={14} />
+              <Iconify icon="iconoven:chevron-left" size={14} />
             </button>
 
             <form
@@ -674,7 +674,7 @@ export function PdfViewer(props: PdfViewerProps) {
               aria-label="Next page"
               class="ui-icon-button h-7 w-7 rounded-md"
             >
-              <Iconify icon="lucide:chevron-right" size={14} />
+              <Iconify icon="iconoven:chevron-right" size={14} />
             </button>
           </div>
 
@@ -689,7 +689,7 @@ export function PdfViewer(props: PdfViewerProps) {
               aria-label="Zoom out"
               class="ui-icon-button h-7 w-7 rounded-md"
             >
-              <Iconify icon="lucide:zoom-out" size={14} />
+              <Iconify icon="iconoven:zoom-out" size={14} />
             </button>
 
             <select
@@ -718,7 +718,7 @@ export function PdfViewer(props: PdfViewerProps) {
               aria-label="Zoom in"
               class="ui-icon-button h-7 w-7 rounded-md"
             >
-              <Iconify icon="lucide:zoom-in" size={14} />
+              <Iconify icon="iconoven:zoom-in" size={14} />
             </button>
 
             <span class="mx-0.5 h-3.5 w-px bg-border-subtle" aria-hidden="true" />
@@ -737,7 +737,7 @@ export function PdfViewer(props: PdfViewerProps) {
                   : "border-transparent text-fg-secondary hover:bg-surface-muted hover:text-fg"
               }`}
             >
-              <Iconify icon="lucide:move-horizontal" size={12} />
+              <Iconify icon="iconoven:move-horizontal" size={12} />
               <span class="hidden sm:inline">Fit width</span>
             </button>
           </div>
@@ -764,7 +764,7 @@ export function PdfViewer(props: PdfViewerProps) {
             when={!error()}
             fallback={
               <div class="flex h-full min-h-48 flex-col items-center justify-center gap-3 px-6 text-center">
-                <Iconify icon="lucide:file-warning" size={24} class="text-fg-muted" />
+                <Iconify icon="iconoven:file-broken" size={24} class="text-fg-muted" />
                 <div class="space-y-1 max-w-md">
                   <p class="text-xs font-medium text-fg">Unable to preview PDF</p>
                   <p class="text-xs text-fg-muted leading-relaxed">{error()}</p>

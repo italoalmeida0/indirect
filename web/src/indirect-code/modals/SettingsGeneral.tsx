@@ -58,19 +58,19 @@ const MID_TURN_SEND_OPTIONS: Array<{
   {
     value: "queue",
     label: "Add to queue",
-    icon: "lucide:list-plus",
+    icon: "iconoven:list-ordered",
     description: "Hold in queue until the turn finishes; promote anytime.",
   },
   {
     value: "steer",
     label: "Send on next step",
-    icon: "lucide:corner-up-right",
+    icon: "iconoven:corner-up-right",
     description: "Stage automatically for the next AI step, with × to return to queue.",
   },
   {
     value: "interrupt",
     label: "Interrupt & send",
-    icon: "lucide:zap",
+    icon: "iconoven:inference-bolt",
     description: "Cancel active thinking or tool call and send immediately.",
   },
 ];
@@ -86,21 +86,21 @@ const DEFAULT_ACCESS_OPTIONS: Array<{
     value: "auto",
     label: "Auto",
     recommended: true,
-    icon: "lucide:shield-check",
+    icon: "iconoven:shield-check",
     description:
       "Sandboxed to workspace. Runs safe edits & dev commands; asks on outside paths, secrets, network, or destructive actions.",
   },
   {
     value: "ask",
     label: "Ask for approval",
-    icon: "lucide:hand",
+    icon: "iconoven:hand-stop",
     description:
       "Sandboxed to workspace. Asks before file writes, shell commands, network, or outside access.",
   },
   {
     value: "full",
     label: "Full access",
-    icon: "lucide:shield-alert",
+    icon: "iconoven:shield-alert",
     description:
       "Skips workspace sandbox prompts for commands, file edits, and network requests. High-risk safety guards, explicit rules, and protected secrets still apply.",
   },
@@ -117,42 +117,42 @@ const PERMISSION_KIND_OPTIONS: Array<{
     value: "exec",
     label: "Command prefix",
     shortLabel: "Command",
-    icon: "lucide:terminal",
+    icon: "iconoven:terminal",
     placeholder: "e.g. git push or npm publish",
   },
   {
     value: "fs_read",
     label: "Read path",
     shortLabel: "Read",
-    icon: "lucide:folder-lock",
+    icon: "iconoven:folder-lock",
     placeholder: "e.g. /opt/shared/** or .env.example",
   },
   {
     value: "fs_write",
     label: "Write path",
     shortLabel: "Write",
-    icon: "lucide:file-pen-line",
+    icon: "iconoven:file-edit",
     placeholder: "e.g. ../shared-lib/**",
   },
   {
     value: "net",
     label: "Network host",
     shortLabel: "Network",
-    icon: "lucide:globe",
+    icon: "iconoven:globe",
     placeholder: "e.g. api.github.com or *.npmjs.org",
   },
   {
     value: "tool",
     label: "Tool name",
     shortLabel: "Tool",
-    icon: "lucide:wrench",
+    icon: "iconoven:wrench",
     placeholder: "e.g. fetch_url",
   },
   {
     value: "mcp",
     label: "MCP tool",
     shortLabel: "MCP",
-    icon: "lucide:plug",
+    icon: "iconoven:plug",
     placeholder: "e.g. github/create_issue or github/*",
   },
 ];
@@ -471,7 +471,7 @@ function ThemeStudioPicker() {
                 >
                   <Show when={selected()}>
                     <Iconify
-                      icon="lucide:check"
+                      icon="iconoven:check"
                       size={12}
                       style={{ color: "var(--neutral-0)" }}
                     />
@@ -1076,9 +1076,9 @@ const GUARD_POLICY_OPTIONS: Array<{
   label: string;
   icon: string;
 }> = [
-  { value: "ask", label: "Ask", icon: "lucide:hand" },
-  { value: "allow", label: "Allow", icon: "lucide:shield-alert" },
-  { value: "deny", label: "Deny", icon: "lucide:shield-ban" },
+  { value: "ask", label: "Ask", icon: "iconoven:hand-stop" },
+  { value: "allow", label: "Allow", icon: "iconoven:shield-alert" },
+  { value: "deny", label: "Deny", icon: "iconoven:shield-x" },
 ];
 
 const HIGH_RISK_GUARD_SPECS: Array<{
@@ -1093,7 +1093,7 @@ const HIGH_RISK_GUARD_SPECS: Array<{
     key: "sensitiveDaemonReadPolicy",
     dataId: "sensitive-daemon-read",
     title: "Sensitive daemon file reads",
-    icon: "lucide:lock-keyhole",
+    icon: "iconoven:lock",
     description:
       "Reading host config, slot state, or credentials under the daemon directory. Writes and admin IPC secrets are always denied.",
     hints: {
@@ -1107,7 +1107,7 @@ const HIGH_RISK_GUARD_SPECS: Array<{
     key: "shellPipeToInterpreterPolicy",
     dataId: "shell-pipe-to-interpreter",
     title: "Pipe into shell interpreter or escalation",
-    icon: "lucide:terminal",
+    icon: "iconoven:terminal",
     description:
       "Piping command output directly into a shell, script runtime, or privilege escalator (such as | bash, | python, | node, or | sudo).",
     hints: {
@@ -1471,7 +1471,7 @@ function GlobalPermissionRulesManager(props: {
               onClick={handleAddRule}
               class="h-7 shrink-0 inline-flex items-center gap-1 rounded-control border border-border-strong bg-surface-subtle hover:bg-surface-muted px-2.5 text-xs font-medium text-fg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              <Iconify icon="lucide:plus" size={13} class="shrink-0" />
+              <Iconify icon="iconoven:plus" size={13} class="shrink-0" />
               <span>Add rule</span>
             </button>
           </div>
@@ -1545,7 +1545,7 @@ function GlobalPermissionRulesManager(props: {
                     onClick={() => handleRemoveRule(rule.id)}
                     class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:trash-2" size={13} />
+                    <Iconify icon="iconoven:trash" size={13} />
                   </button>
                 </div>
               );
@@ -1571,7 +1571,7 @@ function HostUnavailableNotice(props: { status?: string; loaded: boolean }) {
     <div class="flex items-center gap-2 rounded-panel border border-border bg-surface-subtle/70 px-3.5 py-2.5 text-xs text-fg-secondary">
       <Show
         when={props.status === "online" && !props.loaded}
-        fallback={<Iconify icon="lucide:wifi-off" size={14} class="shrink-0 text-fg-muted" />}
+        fallback={<Iconify icon="iconoven:wifi-off" size={14} class="shrink-0 text-fg-muted" />}
       >
         <span class="ui-spinner w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
       </Show>
@@ -1767,7 +1767,7 @@ export function SettingsGeneralSection() {
               onClick={() => ui.turnNotify.testNotify()}
               class="inline-flex items-center gap-1.5 rounded-control border border-border bg-surface px-3 py-1.5 text-xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              <Iconify icon="lucide:bell-ring" size={13} class="text-fg-secondary" />
+              <Iconify icon="iconoven:bell-ring" size={13} class="text-fg-secondary" />
               <span>Test notification</span>
             </button>
             <Show when={!pushBlocked() && !pushFailed()}>
@@ -1811,7 +1811,7 @@ export function SettingsGeneralSection() {
           <div class="rounded-panel border border-border bg-surface overflow-hidden">
             <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 flex-wrap">
               <div class="flex items-center gap-2 min-w-0 text-fg-secondary">
-                <Iconify icon="lucide:package-check" size={14} class="shrink-0 text-fg-muted" />
+                <Iconify icon="iconoven:package-check" size={14} class="shrink-0 text-fg-muted" />
                 <span class="min-w-0 leading-relaxed">
                   {(() => {
                     const i = du.info();
@@ -1992,7 +1992,7 @@ export function SettingsGeneralSection() {
             <summary class="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-fg cursor-pointer select-none hover:bg-surface-subtle/60 transition-colors list-none [&::-webkit-details-marker]:hidden">
               <span class="inline-flex items-center gap-2 min-w-0">
                 <Iconify
-                  icon="lucide:chevron-right"
+                  icon="iconoven:chevron-right"
                   size={13}
                   class="shrink-0 text-fg-muted transition-transform group-open:rotate-90"
                 />
@@ -2059,7 +2059,7 @@ export function SettingsGeneralSection() {
                       : "border-border-strong focus-within:border-accent"
                   }`}
                 >
-                  <Iconify icon="lucide:globe" size={14} class="shrink-0 text-fg-muted" />
+                  <Iconify icon="iconoven:globe" size={14} class="shrink-0 text-fg-muted" />
                   <input
                     id="settings-upstream-proxy"
                     type="text"
@@ -2083,7 +2083,7 @@ export function SettingsGeneralSection() {
                       data-rc-tip="Clear proxy"
                       aria-label="Clear upstream proxy"
                     >
-                      <Iconify icon="lucide:x" size={13} />
+                      <Iconify icon="iconoven:close" size={13} />
                     </button>
                   </Show>
                 </div>

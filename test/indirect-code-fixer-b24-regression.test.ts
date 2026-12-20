@@ -125,7 +125,7 @@ describe("Fixer B2-4 Regression Tests", () => {
       expect(src).not.toContain("onUndo");
       expect(src).not.toContain("undoBusy");
       expect(src).not.toContain("undoneCount");
-      expect(src).not.toContain("lucide:undo-2");
+      expect(src).not.toContain("iconoven:undo");
       expect(src).toContain("diffStatBlocks");
       expect(src).toContain("Collapse all");
       expect(src).toContain("Expand all");

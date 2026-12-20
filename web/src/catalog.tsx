@@ -137,7 +137,7 @@ export function CatalogToolbar(props: { view: CatalogView; right?: JSX.Element }
     </div>
     <AnalyticsToolbar filters={view.filters} label={view.config.label.toLowerCase()} dateLabel={view.config.result === "entries" ? undefined : "Created"} loading={view.loading()} align="end"
       leadingControl={<Select variant="toolbar" ariaLabel={`Sort ${view.config.label.toLowerCase()}`} menuTitle="Sort order"
-        icon={view.sort()[0]?.sort === "asc" ? "lucide:arrow-up-narrow-wide" : "lucide:arrow-down-wide-narrow"}
+        icon={view.sort()[0]?.sort === "asc" ? "iconoven:sort-ascending" : "iconoven:sort-descending"}
         value={selectedSort()} triggerLabel={selectedSort() ? undefined : "Sort"} options={sortOptions()}
         onChange={(value) => { const [colId, sort] = value.split(":"); view.setSort(colId && sort ? [{ colId, sort }] : []); }} />}
     />
@@ -146,8 +146,8 @@ export function CatalogToolbar(props: { view: CatalogView; right?: JSX.Element }
 }
 
 export function CatalogState(props: { view: CatalogView; children: JSX.Element }) {
-  return <Show when={!props.view.records.error} fallback={<div class="catalog-notice" role="alert" {...usal("fade-u duration-200")}><Icon name="lucide:circle-alert" size={20} /><p>Could not load {props.view.config.label.toLowerCase()}. Your filters are preserved.</p><button type="button" class="ui-button ui-button-secondary" onClick={props.view.retry}>Try again</button></div>}>
-    <Show when={props.view.records()} fallback={<div class="catalog-notice" role="status" {...usal("fade-u duration-200")}><Icon name="lucide:loader-circle" size={18} class="animate-spin motion-reduce:animate-none" />Loading {props.view.config.label.toLowerCase()}…</div>}><div class="catalog-results" aria-busy={props.view.loading()} {...usalItems("fade-u", 40)}>{props.children}</div></Show>
+  return <Show when={!props.view.records.error} fallback={<div class="catalog-notice" role="alert" {...usal("fade-u duration-200")}><Icon name="iconoven:alert-circle" size={20} /><p>Could not load {props.view.config.label.toLowerCase()}. Your filters are preserved.</p><button type="button" class="ui-button ui-button-secondary" onClick={props.view.retry}>Try again</button></div>}>
+    <Show when={props.view.records()} fallback={<div class="catalog-notice" role="status" {...usal("fade-u duration-200")}><Icon name="iconoven:progress-ring" size={18} class="animate-spin motion-reduce:animate-none" />Loading {props.view.config.label.toLowerCase()}…</div>}><div class="catalog-results" aria-busy={props.view.loading()} {...usalItems("fade-u", 40)}>{props.children}</div></Show>
   </Show>;
 }
 
@@ -155,7 +155,7 @@ export function CatalogPagination(props: { view: CatalogView }) {
   const view = props.view;
   const pages = () => Math.max(1, Math.ceil(view.total() / PAGE_SIZE));
   return <Show when={view.total() > PAGE_SIZE}><nav class="catalog-pagination" aria-label={`${view.config.label} pages`}>
-    <button type="button" class="analytics-control" disabled={view.page() <= 1 || view.loading()} onClick={() => view.setPage((value) => Math.max(1, value - 1))}><Icon name="lucide:chevron-left" size={14} />Previous</button>
+    <button type="button" class="analytics-control" disabled={view.page() <= 1 || view.loading()} onClick={() => view.setPage((value) => Math.max(1, value - 1))}><Icon name="iconoven:chevron-left" size={14} />Previous</button>
     <span>{view.page()} / {fmtNum(pages())}</span>
     <button type="button" class="analytics-control" disabled={view.page() >= pages() || view.loading()} onClick={() => view.setPage((value) => Math.min(pages(), value + 1))}>Next<Icon name={Icons.chevronRight} size={14} /></button>
   </nav></Show>;

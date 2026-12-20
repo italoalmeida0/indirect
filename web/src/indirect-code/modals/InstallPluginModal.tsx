@@ -256,7 +256,7 @@ export function InstallPluginModal() {
                   })
                 }
               >
-                <Iconify icon="lucide:folder-search" size={13} />
+                <Iconify icon="iconoven:folder-search" size={13} />
                 <span>Browse…</span>
               </Button>
             </Show>
@@ -381,7 +381,7 @@ export function InstallPluginModal() {
                   role="alert"
                   class="flex items-start gap-2 rounded-lg border border-danger/35 bg-surface-subtle/60 px-3 py-2 text-xs text-danger"
                 >
-                  <Iconify icon="lucide:circle-alert" size={14} class="mt-0.5 shrink-0" />
+                  <Iconify icon="iconoven:alert-circle" size={14} class="mt-0.5 shrink-0" />
                   <span class="min-w-0 flex-1">{res().error}</span>
                 </div>
               </Show>
@@ -392,7 +392,7 @@ export function InstallPluginModal() {
                     class="flex items-center justify-between gap-2 rounded-lg border border-success/35 bg-surface-subtle/60 px-3 py-2 text-xs"
                   >
                     <span class="inline-flex items-center gap-1.5 min-w-0">
-                      <Iconify icon="lucide:circle-check" size={14} class="shrink-0 text-success" />
+                      <Iconify icon="iconoven:check-circle" size={14} class="shrink-0 text-success" />
                       <span class="font-medium text-fg truncate">
                         Ready: {pl().displayName || pl().name}
                       </span>

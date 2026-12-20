@@ -34,7 +34,7 @@ export function SidebarToggle() {
       data-rc-tip-placement="bottom"
       aria-label={label()}
     >
-      <Icon icon={ui.sidebarOpen() ? overlaySidebar() ? "lucide:x" : "lucide:panel-left-close" : "lucide:panel-left-open"} size={16} />
+      <Icon icon={ui.sidebarOpen() ? overlaySidebar() ? "iconoven:close" : "iconoven:sidebar-left" : "iconoven:drawer-side"} size={16} />
       <Show when={!ui.sidebarOpen() && Boolean(ui.anyOnlineHostHasUnread?.())}>
         <span
           data-sidebar-unread-badge

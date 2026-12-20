@@ -43,7 +43,7 @@ function makeCatalog(): Record<string, SkillConfig> {
       enabled: true,
       base: true,
       mode: "agentic",
-      icon: "lucide:hammer",
+      icon: "iconoven:hammer",
       order: 10,
       usable: "deny",
       source: "builtin",
@@ -56,7 +56,7 @@ function makeCatalog(): Record<string, SkillConfig> {
       enabled: true,
       base: true,
       mode: "agentic",
-      icon: "lucide:list-checks",
+      icon: "iconoven:list-checks",
       order: 20,
       usable: "deny",
       source: "builtin",
@@ -69,7 +69,7 @@ function makeCatalog(): Record<string, SkillConfig> {
       enabled: true,
       base: true,
       mode: "talk",
-      icon: "lucide:messages-square",
+      icon: "iconoven:messages",
       approvalMode: "yolo",
       order: 40,
       usable: "deny",
@@ -83,7 +83,7 @@ function makeCatalog(): Record<string, SkillConfig> {
       enabled: true,
       base: true,
       mode: "agentic",
-      icon: "lucide:wrench",
+      icon: "iconoven:wrench",
       usable: "never",
       source: "builtin",
     },
@@ -422,7 +422,7 @@ describe("Harness Assistant locked mode & useSessionOptions invariants", () => {
   });
 });
 
-describe("Contextual starter chips catalog & Lucide icon validation", () => {
+describe("Contextual starter chips catalog & IconOven icon validation", () => {
   test("every HarnessStarterSource maps to exact contextual starter labels and non-empty prompts", () => {
     const expectedLabels: Record<HarnessStarterSource, string[]> = {
       plugins: [
@@ -459,7 +459,7 @@ describe("Contextual starter chips catalog & Lucide icon validation", () => {
       for (const chip of chips) {
         expect(chip.id.length).toBeGreaterThan(0);
         expect(chip.prompt.trim().length).toBeGreaterThan(20);
-        expect(chip.icon.startsWith("lucide:")).toBe(true);
+        expect(chip.icon.startsWith("iconoven:")).toBe(true);
       }
     }
 
@@ -468,18 +468,18 @@ describe("Contextual starter chips catalog & Lucide icon validation", () => {
     expect(HARNESS_ASSISTANT_SUBTITLE).toContain("Configure host settings");
   });
 
-  test("every lucide:* icon used by Harness Assistant UI files resolves non-hidden in @iconify-json/lucide", () => {
-    const lucideRaw = JSON.parse(
-      readFileSync(path.join(ROOT, "node_modules/@iconify-json/lucide/icons.json"), "utf8"),
+  test("every iconoven:* icon used by Harness Assistant UI files resolves non-hidden in @iconify-json/iconoven", () => {
+    const iconovenRaw = JSON.parse(
+      readFileSync(path.join(ROOT, "node_modules/@iconify-json/iconoven/icons.json"), "utf8"),
     ) as {
       icons: Record<string, { body: string; hidden?: boolean }>;
       aliases?: Record<string, { parent: string }>;
     };
     const resolves = (name: string, seen = new Set<string>()): boolean => {
-      if (seen.has(name)) return false;
+      if (seen.has(name) || name.endsWith("-sharp")) return false;
       seen.add(name);
-      if (lucideRaw.icons[name]) return !lucideRaw.icons[name]!.hidden;
-      const alias = lucideRaw.aliases?.[name];
+      if (iconovenRaw.icons[name]) return !iconovenRaw.icons[name]!.hidden;
+      const alias = iconovenRaw.aliases?.[name];
       return alias?.parent ? resolves(alias.parent, seen) : false;
     };
 
@@ -493,8 +493,8 @@ describe("Contextual starter chips catalog & Lucide icon validation", () => {
     const invalid: string[] = [];
     for (const rel of files) {
       const src = readWeb(rel);
-      for (const m of src.matchAll(/lucide:([a-z0-9-]+)/g)) {
-        if (!resolves(m[1]!)) invalid.push(`${rel}:lucide:${m[1]}`);
+      for (const m of src.matchAll(/iconoven:([a-z0-9-]+)/g)) {
+        if (!resolves(m[1]!)) invalid.push(`${rel}:iconoven:${m[1]}`);
       }
     }
     expect(invalid).toEqual([]);
@@ -557,9 +557,9 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                 import { TranscriptView } from "./components/TranscriptView";
 
                 const CATALOG = {
-                  build: { name: "build", displayName: "Build", description: "Build code", body: "", enabled: true, base: true, mode: "agentic", icon: "lucide:hammer", order: 10, usable: "deny", source: "builtin" },
-                  talk: { name: "talk", displayName: "Talk", description: "Chat", body: "", enabled: true, base: true, mode: "talk", icon: "lucide:messages-square", approvalMode: "yolo", order: 40, usable: "deny", source: "builtin" },
-                  harness_assistant: { name: "harness_assistant", displayName: "Harness Assistant", description: "Configure host", body: "", enabled: true, base: true, mode: "agentic", icon: "lucide:wrench", usable: "never", source: "builtin" },
+                  build: { name: "build", displayName: "Build", description: "Build code", body: "", enabled: true, base: true, mode: "agentic", icon: "iconoven:hammer", order: 10, usable: "deny", source: "builtin" },
+                  talk: { name: "talk", displayName: "Talk", description: "Chat", body: "", enabled: true, base: true, mode: "talk", icon: "iconoven:messages", approvalMode: "yolo", order: 40, usable: "deny", source: "builtin" },
+                  harness_assistant: { name: "harness_assistant", displayName: "Harness Assistant", description: "Configure host", body: "", enabled: true, base: true, mode: "agentic", icon: "iconoven:wrench", usable: "never", source: "builtin" },
                 };
 
                 function baseProvider(overrides = {}) {
@@ -1022,7 +1022,7 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
     for (const c of cases) {
       const html = ssr.renderPluginsViewSsr({ tab: c.tab, online: true });
       expect(html).toContain('data-harness-assistant-trigger="addons"');
-      expect(html).toContain('data-glyph="lucide:wrench"');
+      expect(html).toContain('data-glyph="iconoven:wrench"');
       expect(html).toContain(`<span class="hidden sm:inline">${c.expectedAssistantLabel}</span>`);
       expect(html).toContain(`>${c.expectedAssistantLabel}<`);
       expect(html).toContain(c.expectedPrimaryText);
@@ -1042,7 +1042,7 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
   test("SettingsModal renders data-harness-assistant-trigger='settings' in footer and disables when offline or saving", () => {
     const html = ssr.renderSettingsModalSsr({ open: true, online: true, saving: false });
     expect(html).toContain('data-harness-assistant-trigger="settings"');
-    expect(html).toContain('data-glyph="lucide:wrench"');
+    expect(html).toContain('data-glyph="iconoven:wrench"');
     expect(html).toContain(">Harness Assistant<");
     expect(html).toContain(
       'data-rc-tip="Open a Harness Assistant session to configure host settings or troubleshoot sessions"',
@@ -1063,9 +1063,9 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
   test("ToolbarContext renders locked mode pill on harness_assistant sessions and normal picker on standard sessions", () => {
     const lockedHtml = ssr.renderToolbarContextSsr({ harness: true, mobile: false });
     expect(lockedHtml).toContain('data-mode-locked="harness_assistant"');
-    expect(lockedHtml).toContain('data-glyph="lucide:wrench"');
+    expect(lockedHtml).toContain('data-glyph="iconoven:wrench"');
     expect(lockedHtml).toContain("Harness Assistant");
-    expect(lockedHtml).toContain('data-glyph="lucide:lock"');
+    expect(lockedHtml).toContain('data-glyph="iconoven:lock"');
     expect(lockedHtml).toContain("opacity-65");
     expect(lockedHtml).toContain('data-rc-tip="Mode is locked for Harness Assistant sessions"');
     // Interactive mode picker button is absent while locked
@@ -1086,7 +1086,7 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
       const html = ssr.renderHarnessHeroSsr({ source });
       expect(html).toContain("data-harness-assistant-hero");
       expect(html).toContain(`data-harness-starter-source="${source}"`);
-      expect(html).toContain('data-glyph="lucide:wrench"');
+      expect(html).toContain('data-glyph="iconoven:wrench"');
       expect(html).toContain(HARNESS_ASSISTANT_SUBTITLE.replaceAll("&", "&amp;"));
       for (const chip of harnessStartersFor(source)) {
         expect(html).toContain(`data-harness-starter-chip="${chip.id}"`);

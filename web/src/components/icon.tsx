@@ -13,7 +13,7 @@ export interface IconProps extends Omit<JSX.SvgSVGAttributes<SVGSVGElement>, "st
 
 /**
  * Indirect Code icon: the design-system Glyph (build-time registry, one
- * stroke width for every lucide icon, 1em by default so it follows text).
+ * stroke width for every IconOven icon, 1em by default so it follows text).
  */
 export function Icon(props: IconProps) {
   return <Glyph {...props} />;

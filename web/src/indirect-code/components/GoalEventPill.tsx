@@ -34,7 +34,7 @@ function pillMeta(event: GoalDeliveryEvent): {
   switch (event.kind) {
     case "judge_continue":
       return {
-        icon: "lucide:scale",
+        icon: "iconoven:balance-scale",
         pillCls:
           "border-[color-mix(in_oklab,var(--info)_32%,var(--border))] bg-surface-subtle text-fg-secondary hover:text-fg hover:border-[color-mix(in_oklab,var(--info)_50%,var(--border))]",
         iconCls: "text-info",
@@ -42,26 +42,26 @@ function pillMeta(event: GoalDeliveryEvent): {
     case "milestone":
       return isUrgentMilestone(event.milestoneKey)
         ? {
-            icon: "lucide:clock",
+            icon: "iconoven:clock",
             pillCls:
               "border-[color-mix(in_oklab,var(--warning)_32%,var(--border))] bg-warning-subtle text-warning",
             iconCls: "text-warning",
           }
         : {
-            icon: "lucide:clock",
+            icon: "iconoven:clock",
             pillCls: "border-border bg-surface-subtle text-fg-secondary",
             iconCls: "text-fg-muted",
           };
     case "wrap_up":
       return {
-        icon: "lucide:clock-alert",
+        icon: "iconoven:clock-alert",
         pillCls:
           "border-[color-mix(in_oklab,var(--warning)_35%,var(--border))] bg-warning-subtle text-warning",
         iconCls: "text-warning",
       };
     case "boot_recover":
       return {
-        icon: "lucide:rotate-ccw",
+        icon: "iconoven:rotate-ccw",
         pillCls:
           "border-[color-mix(in_oklab,var(--info)_32%,var(--border))] bg-info-subtle text-info",
         iconCls: "text-info",
@@ -69,7 +69,7 @@ function pillMeta(event: GoalDeliveryEvent): {
     case "updated":
     case "resume":
       return {
-        icon: "lucide:target",
+        icon: "iconoven:target",
         pillCls:
           "border-[color-mix(in_oklab,var(--info)_28%,var(--border))] bg-surface-subtle text-fg-secondary",
         iconCls: "text-info",
@@ -154,7 +154,7 @@ export function GoalEventPill(props: GoalEventPillProps) {
               </span>
             </Show>
             <Iconify
-              icon="lucide:chevron-right"
+              icon="iconoven:chevron-right"
               size={11}
               class={`shrink-0 text-fg-muted transition-transform duration-150 ${expanded() ? "rotate-90" : ""}`}
             />

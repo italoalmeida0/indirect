@@ -6,7 +6,7 @@ export default {
   description: "Implement requested changes and validate the result.",
   base: true,
   order: 10,
-  icon: "lucide:hammer",
+  icon: "iconoven:hammer",
   usable: "deny",
   mode: "agentic",
   permissions: {

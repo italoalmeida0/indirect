@@ -1,6 +1,6 @@
 export default {
   name: "genui_creative",
-  icon: "lucide:palette",
+  icon: "iconoven:palette",
   description:
     "Craft guide for music & audio studios (Web Audio synths, drum machines, chord/scale sequencers), graphic/UI design tools (color, contrast, typography, CSS/gradient labs), and interactive drawing, pixel-art, or wireframe canvases.",
   usable: "yolo",

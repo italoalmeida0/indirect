@@ -128,7 +128,7 @@ export function NewProjectModal() {
           aria-label="Parent folder"
           class="ui-icon-button h-7 w-7 shrink-0 rounded-lg"
         >
-          <Iconify icon="lucide:arrow-up" size={14} />
+          <Iconify icon="iconoven:arrow-up" size={14} />
         </button>
 
         <button
@@ -139,7 +139,7 @@ export function NewProjectModal() {
           aria-label="Home directory"
           class="ui-icon-button h-7 w-7 shrink-0 rounded-lg"
         >
-          <Iconify icon="lucide:home" size={14} />
+          <Iconify icon="iconoven:home" size={14} />
         </button>
 
         <span class="mx-1 h-3.5 w-px shrink-0 bg-border-subtle" aria-hidden="true" />
@@ -204,7 +204,7 @@ export function NewProjectModal() {
           onClick={closeModal}
           class="ui-icon-button h-7 w-7 shrink-0 rounded-lg"
         >
-          <Iconify icon="lucide:x" size={15} />
+          <Iconify icon="iconoven:close" size={15} />
         </button>
       </div>
 
@@ -217,7 +217,7 @@ export function NewProjectModal() {
         }}
       >
         <Iconify
-          icon="lucide:folder-git-2"
+          icon="iconoven:folder-stack"
           size={14}
           class={`shrink-0 transition-colors ${isCurrentValid() ? "text-accent" : "text-fg-muted"}`}
         />
@@ -246,7 +246,7 @@ export function NewProjectModal() {
           class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
         >
           <span>Go</span>
-          <Iconify icon="lucide:corner-down-left" size={11} />
+          <Iconify icon="iconoven:corner-down-left" size={11} />
         </button>
       </form>
 
@@ -255,7 +255,7 @@ export function NewProjectModal() {
           role="alert"
           class="flex items-center gap-2 border-b border-danger/25 bg-danger-subtle px-4 py-2 text-xs text-danger"
         >
-          <Iconify icon="lucide:alert-circle" size={14} class="shrink-0" />
+          <Iconify icon="iconoven:alert-circle" size={14} class="shrink-0" />
           <span class="min-w-0 flex-1 break-words">{s.folderError()}</span>
         </div>
       </Show>
@@ -281,7 +281,7 @@ export function NewProjectModal() {
             fallback={
               <Show when={!s.folderError()}>
                 <div class="flex h-full flex-col items-center justify-center px-4 py-8 text-center text-xs text-fg-muted">
-                  <Iconify icon="lucide:folder-open" size={20} class="mb-2 text-fg-muted" />
+                  <Iconify icon="iconoven:folder-open" size={20} class="mb-2 text-fg-muted" />
                   <p class="font-medium text-fg-secondary">No subdirectories here</p>
                   <p class="mt-0.5 text-2xs text-fg-muted">
                     Choose "Open this folder" to use this directory as your workspace root.
@@ -312,7 +312,7 @@ export function NewProjectModal() {
                 >
                   <span class="flex min-w-0 flex-1 items-center gap-2.5">
                     <Iconify
-                      icon={selected() ? "lucide:folder-open" : "lucide:folder"}
+                      icon={selected() ? "iconoven:folder-open" : "iconoven:folder"}
                       size={14}
                       class={`shrink-0 transition-colors ${
                         selected() ? "text-accent" : "text-fg-muted group-hover:text-fg-secondary"
@@ -327,7 +327,7 @@ export function NewProjectModal() {
                     </span>
                   </span>
                   <Iconify
-                    icon="lucide:chevron-right"
+                    icon="iconoven:chevron-right"
                     size={14}
                     class="shrink-0 text-fg-muted/70 group-hover:text-fg transition-colors"
                   />

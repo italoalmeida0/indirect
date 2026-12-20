@@ -80,7 +80,7 @@ export function ToolGoalBody(props: ToolPartProps) {
             <div class="flex items-center gap-2 text-xs text-fg-muted min-w-0">
               <Show
                 when={props.active}
-                fallback={<Iconify icon="lucide:target" size={13} class="shrink-0 text-fg-muted" />}
+                fallback={<Iconify icon="iconoven:target" size={13} class="shrink-0 text-fg-muted" />}
               >
                 <span class="w-3.5 h-3.5 ui-spinner text-info shrink-0" />
               </Show>
@@ -107,7 +107,7 @@ export function ToolGoalBody(props: ToolPartProps) {
           <Show when={view().op === "get"}>
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                <Iconify icon="lucide:target" size={13} class="shrink-0 text-info" />
+                <Iconify icon="iconoven:target" size={13} class="shrink-0 text-info" />
                 <span class="text-xs font-medium text-fg-secondary">Goal state</span>
                 <Show when={view().phase}>
                   <span
@@ -120,7 +120,7 @@ export function ToolGoalBody(props: ToolPartProps) {
               <div class="flex items-center gap-1.5 flex-wrap font-mono text-2xs text-fg-muted tabular-nums ml-auto shrink-0">
                 <Show when={view().remaining}>
                   <span class="inline-flex items-center gap-1 rounded-xs border border-border bg-surface px-1.5 py-px text-fg-secondary">
-                    <Iconify icon="lucide:clock" size={10} class="shrink-0 text-fg-muted" />
+                    <Iconify icon="iconoven:clock" size={10} class="shrink-0 text-fg-muted" />
                     <span>{view().remaining}</span>
                   </span>
                 </Show>
@@ -261,7 +261,7 @@ export function ToolGoalBody(props: ToolPartProps) {
           <Show when={view().op === "progress"}>
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 min-w-0">
-                <Iconify icon="lucide:flag" size={13} class="shrink-0 text-info" />
+                <Iconify icon="iconoven:flag" size={13} class="shrink-0 text-info" />
                 <span class="text-xs font-medium text-fg-secondary">Progress checkpoint</span>
               </div>
               <Show when={view().progressCount !== undefined && view().progressCount! > 0}>
@@ -287,7 +287,7 @@ export function ToolGoalBody(props: ToolPartProps) {
           <Show when={view().op === "complete"}>
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 min-w-0">
-                <Iconify icon="lucide:check-circle-2" size={13} class="shrink-0 text-success" />
+                <Iconify icon="iconoven:check-circle" size={13} class="shrink-0 text-success" />
                 <span class="text-xs font-medium text-fg-secondary">Completion asserted</span>
               </div>
               <span class="rounded-inner border border-border-subtle bg-info-subtle px-1.5 py-px text-2xs font-medium text-info shrink-0">
@@ -320,7 +320,7 @@ export function ToolGoalBody(props: ToolPartProps) {
             >
               <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
                 <Iconify
-                  icon={view().blockRejected ? "lucide:shield-alert" : "lucide:alert-triangle"}
+                  icon={view().blockRejected ? "iconoven:shield-alert" : "iconoven:alert-triangle"}
                   size={13}
                   class={`shrink-0 ${view().blockRejected ? "text-danger" : "text-warning"}`}
                 />

@@ -10,43 +10,43 @@ interface Field { id: string; label: string; icon: string; value: string; displa
 type Selection = Record<string, { include: string[]; exclude: string[] }>;
 const labels: Record<string, string> = { active: "Active", enabled: "Enabled", disabled: "Disabled", revoked: "Revoked", exhausted: "Budget exhausted", expired: "Expired", daily_limit: "Daily budget spent", total_limit: "Total budget spent", permanent: "Permanent", expiring: "Expiring", limited: "Limited", unlimited: "Unlimited", auto: "Imported", manual: "Manual", user: "User", admin: "Administrator", project_manager: "Project manager", fallback: "Fallback", native: "Native", workaround: "Workaround", own: "Custom", openai: "OpenAI", anthropic: "Anthropic", responses: "Responses" };
 const enumFields = new Set(["status", "role", "expiry", "budget", "source", "tool_mode", "two_factor", "password", "google", "protocol"]);
-const field = (id: string, label: string, value: string, icon: string, display?: string): Field => ({ id, label, value, icon: `lucide:${icon}`,
+const field = (id: string, label: string, value: string, icon: string, display?: string): Field => ({ id, label, value, icon: `iconoven:${icon}`,
   display: display ?? (enumFields.has(id) ? `CASE ${value} ${Object.entries(labels).map(([key, label]) => `WHEN '${key}' THEN '${label}'`).join(" ")} ELSE ${value} END` : undefined) });
 
 /** Projections are internal only: list routes retain their existing DTO
  * serializers. Facets expose explicitly declared values and labels only. */
 export function catalogSource(kind: CatalogKind, userId: string | null) {
   if (kind === "keys") return { ...keyQuerySource(userId), time: "created_at", search: ["name", "prefix", ...(userId === null ? ["userEmail"] : [])], fields: [
-    field("key", "API key", "r.id", "key-round", "COALESCE(NULLIF(r.name, ''), r.prefix)"),
-    field("status", "Status", "r.effective_status", "circle-check"),
+    field("key", "API key", "r.id", "key", "COALESCE(NULLIF(r.name, ''), r.prefix)"),
+    field("status", "Status", "r.effective_status", "check-circle"),
     ...(userId === null ? [field("owner", "Owner", "COALESCE(r.userEmail, '')", "users")] : []),
     field("expiry", "Expiration", "CASE WHEN r.expires_at IS NULL THEN 'permanent' WHEN r.expires_at <= CAST(strftime('%s','now') AS INTEGER)*1000 THEN 'expired' ELSE 'expiring' END", "calendar-clock"),
     field("budget", "Budget", "CASE WHEN r.daily_usd_nanos IS NOT NULL OR r.total_usd_nanos IS NOT NULL THEN 'limited' ELSE 'unlimited' END", "gauge"),
   ] };
   if (kind === "providers") return { sql: `SELECT p.*, (SELECT COUNT(*) FROM models m WHERE m.provider_id = p.id) AS model_count,
     json_array(CASE WHEN p.openai_base_url IS NOT NULL THEN 'openai' END, CASE WHEN p.anthropic_base_url IS NOT NULL THEN 'anthropic' END, CASE WHEN p.responses_base_url IS NOT NULL THEN 'responses' END) AS capabilities FROM providers p`, params: [], time: "created_at", search: ["name", "openai_base_url", "anthropic_base_url", "responses_base_url"], fields: [
-    field("provider", "Provider", "r.id", "server", "r.name"), field("status", "Status", "CASE WHEN r.enabled THEN 'enabled' ELSE 'disabled' END", "circle-check"),
-    { ...field("protocol", "Protocol", "v.value", "arrow-left-right"), json: "r.capabilities" },
+    field("provider", "Provider", "r.id", "server", "r.name"), field("status", "Status", "CASE WHEN r.enabled THEN 'enabled' ELSE 'disabled' END", "check-circle"),
+    { ...field("protocol", "Protocol", "v.value", "swap-horizontal"), json: "r.capabilities" },
   ] };
   if (kind === "models") return { sql: `SELECT m.*, p.name AS provider_name,
     (SELECT json_group_array(id) FROM (SELECT t.provider_id AS id FROM model_targets t WHERE t.model_id = m.id UNION SELECT m.provider_id WHERE m.provider_id IS NOT NULL)) AS provider_ids
     FROM models m LEFT JOIN providers p ON p.id = m.provider_id`, params: [], time: "created_at", search: ["id", "name", "upstream_model", "provider_name"], fields: [
-    field("model", "Model", "r.id", "box", "COALESCE(NULLIF(r.name, ''), r.id)"),
+    field("model", "Model", "r.id", "cube", "COALESCE(NULLIF(r.name, ''), r.id)"),
     { ...field("provider", "Provider", "v.value", "server", "COALESCE((SELECT name FROM providers WHERE id = v.value), v.value)"), json: "r.provider_ids" },
-    field("status", "Status", "CASE WHEN r.enabled THEN 'active' ELSE 'disabled' END", "circle-check"), field("source", "Source", "r.source", "database"),
+    field("status", "Status", "CASE WHEN r.enabled THEN 'active' ELSE 'disabled' END", "check-circle"), field("source", "Source", "r.source", "database"),
     field("tool_mode", "Tool call mode", "r.tool_call_mode", "wrench"),
     { ...field("feature", "Feature", "v.value", "sparkles"), json: "r.features" },
     { ...field("modality", "Input modality", "v.value", "layers"), json: "r.input_modalities" },
   ] };
   if (kind === "users") return { sql: `SELECT u.*, ${EFFECTIVE_ROLE_SQL} AS effective_role, b.plan_id, bp.name AS plan_name, (SELECT COUNT(*) FROM api_keys k WHERE k.user_id = u.id) AS key_count FROM users u LEFT JOIN user_billing b ON b.user_id = u.id LEFT JOIN billing_plans bp ON bp.id = b.plan_id`, params: [], time: "created_at", search: ["name", "email"], fields: [
     field("plan", "Plan", "COALESCE(r.plan_id, '')", "wallet", "COALESCE(r.plan_name, 'Unlimited')"),
-    field("user", "User", "r.id", "user-round", "r.email"), field("role", "Role", "r.effective_role", "shield"), field("status", "Status", "r.status", "circle-check"),
+    field("user", "User", "r.id", "user", "r.email"), field("role", "Role", "r.effective_role", "shield"), field("status", "Status", "r.status", "check-circle"),
     field("two_factor", "Two-factor authentication", "CASE WHEN r.totp_secret IS NULL THEN 'disabled' ELSE 'enabled' END", "shield-check"),
-    field("password", "Password sign-in", "CASE WHEN r.password_hash IS NULL THEN 'disabled' ELSE 'enabled' END", "key-round"),
+    field("password", "Password sign-in", "CASE WHEN r.password_hash IS NULL THEN 'disabled' ELSE 'enabled' END", "key"),
     field("google", "Google sign-in", "CASE WHEN r.google_id IS NULL THEN 'disabled' ELSE 'enabled' END", "log-in"),
   ] };
   return { sql: "SELECT a.*, u.email AS actor_email FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id", params: [], time: "ts", search: ["action", "actor_email", "target", "ip", "meta"], fields: [
-    field("action", "Action", "r.action", "activity"), field("actor", "Actor", "COALESCE(r.actor_email, '')", "user-round"),
+    field("action", "Action", "r.action", "activity"), field("actor", "Actor", "COALESCE(r.actor_email, '')", "user"),
     field("target", "Target", "COALESCE(r.target, '')", "crosshair"), field("ip", "IP address", "COALESCE(r.ip, '')", "network"),
   ] };
 }

@@ -656,12 +656,12 @@ export function GenerativeUiWidget(props: {
   const renderToolbarButtons = () => (
     <Show
       when={!frozen()}
-      fallback={<MsgIconBtn tip="Load this widget" icon="lucide:play" compact onClick={reactivate} />}
+      fallback={<MsgIconBtn tip="Load this widget" icon="iconoven:play" compact onClick={reactivate} />}
     >
       <Show when={savedState() !== null}>
         <MsgIconBtn
           tip="Reset widget state"
-          icon="lucide:rotate-ccw"
+          icon="iconoven:rotate-ccw"
           compact
           onClick={resetState}
         />
@@ -669,21 +669,21 @@ export function GenerativeUiWidget(props: {
       <Show when={!!source()}>
         <MsgIconBtn
           tip="Inspect source code"
-          icon="lucide:code"
+          icon="iconoven:code"
           compact
           onClick={() => setShowSource(!showSource())}
         />
       </Show>
-      <MsgIconBtn tip="Reload widget" icon="lucide:refresh-cw" compact onClick={reload} />
+      <MsgIconBtn tip="Reload widget" icon="iconoven:refresh" compact onClick={reload} />
       <MsgIconBtn
         tip={expanded() ? "Exit fullscreen" : "Fullscreen widget"}
-        icon={expanded() ? "lucide:minimize" : "lucide:maximize"}
+        icon={expanded() ? "iconoven:minimize" : "iconoven:maximize"}
         compact
         onClick={() => setExpandedSync(!expanded())}
       />
       <MsgIconBtn
         tip="Unload widget"
-        icon="lucide:eye-off"
+        icon="iconoven:eye-off"
         compact
         onClick={() => {
           setExpanded(false);
@@ -707,7 +707,7 @@ export function GenerativeUiWidget(props: {
             <div class="flex items-center gap-1 shrink-0">
               <MsgIconBtn
                 tip={copiedSource() ? "Copied" : "Copy source code"}
-                icon="lucide:copy"
+                icon="iconoven:copy"
                 compact
                 copied={copiedSource()}
                 onClick={() => {
@@ -721,7 +721,7 @@ export function GenerativeUiWidget(props: {
               />
               <MsgIconBtn
                 tip="Close source view"
-                icon="lucide:x"
+                icon="iconoven:close"
                 compact
                 onClick={() => setShowSource(false)}
               />
@@ -859,7 +859,7 @@ export function GenerativeUiWidget(props: {
             class="rc-msg-action inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-inner text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors"
             onClick={() => setError("")}
           >
-            <Icon icon="lucide:x" size={12} />
+            <Icon icon="iconoven:close" size={12} />
           </button>
         </div>
       </Show>

@@ -37,17 +37,17 @@ function iconForPreviewFile(kind: string): string {
     case "markdown":
     case "text":
     case "pdf":
-      return "lucide:file-text";
+      return "iconoven:file-text";
     case "code":
-      return "lucide:file-code";
+      return "iconoven:file-code";
     case "image":
-      return "lucide:image";
+      return "iconoven:image";
     case "video":
-      return "lucide:film";
+      return "iconoven:film";
     case "audio":
-      return "lucide:music";
+      return "iconoven:music";
     default:
-      return "lucide:file";
+      return "iconoven:file";
   }
 }
 
@@ -414,7 +414,7 @@ export function PreviewModal() {
                       aria-label="Open fullscreen"
                       class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                     >
-                      <Iconify icon="lucide:maximize-2" size={12} />
+                      <Iconify icon="iconoven:maximize" size={12} />
                       <span class="hidden sm:inline">Fullscreen</span>
                     </button>
                   </Show>
@@ -446,7 +446,7 @@ export function PreviewModal() {
                       class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                     >
                       <Iconify
-                        icon={m.previewCopied() ? "lucide:check" : "lucide:copy"}
+                        icon={m.previewCopied() ? "iconoven:check" : "iconoven:copy"}
                         size={12}
                         class={m.previewCopied() ? "text-success" : ""}
                       />
@@ -465,7 +465,7 @@ export function PreviewModal() {
                       aria-label="Download file"
                       class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                     >
-                      <Iconify icon="lucide:download" size={12} />
+                      <Iconify icon="iconoven:download" size={12} />
                       <span class="hidden sm:inline">Download</span>
                     </button>
                   </Show>
@@ -478,7 +478,7 @@ export function PreviewModal() {
                     data-rc-tip="Close"
                     class="ui-icon-button h-7 w-7 shrink-0 rounded-lg"
                   >
-                    <Iconify icon="lucide:x" size={15} />
+                    <Iconify icon="iconoven:close" size={15} />
                   </button>
                 </div>
               </div>
@@ -527,8 +527,8 @@ export function PreviewModal() {
                         <Iconify
                           icon={
                             /protected|denied|forbidden/i.test(f().loadError || "")
-                              ? "lucide:lock"
-                              : "lucide:alert-circle"
+                              ? "iconoven:lock"
+                              : "iconoven:alert-circle"
                           }
                           size={24}
                           class="text-danger"
@@ -566,7 +566,7 @@ export function PreviewModal() {
                             when={isExtracting()}
                             fallback={
                               <>
-                                <Iconify icon="lucide:file-warning" size={22} class="text-fg-muted" />
+                                <Iconify icon="iconoven:file-broken" size={22} class="text-fg-muted" />
                                 <p class="text-xs font-medium text-fg">Could not preview this file</p>
                                 <p class="text-2xs text-fg-muted">
                                   Download the file to inspect it locally.
@@ -617,13 +617,13 @@ export function PreviewModal() {
                             when={!mediaPlayError() ? mediaBlobUrl() : undefined}
                             fallback={
                               <div class="flex flex-col items-center gap-2.5 text-center max-w-sm">
-                                <Iconify icon="lucide:film" size={22} class="text-fg-muted" />
+                                <Iconify icon="iconoven:film" size={22} class="text-fg-muted" />
                                 <p class="text-xs font-medium text-fg">
                                   {mediaPlayError() || "Video stream unavailable."}
                                 </p>
                                 <Show when={canDownload()}>
                                   <Btn variant="outline" size="xs" onClick={m.downloadPreviewFile}>
-                                    <Iconify icon="lucide:download" size={12} />
+                                    <Iconify icon="iconoven:download" size={12} />
                                     <span>Download video</span>
                                   </Btn>
                                 </Show>
@@ -656,7 +656,7 @@ export function PreviewModal() {
                         >
                           <div class="flex w-full max-w-md flex-col items-center gap-4 rounded-panel border border-border bg-surface p-6 text-center shadow-resting">
                             <span class="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-surface-subtle text-accent">
-                              <Iconify icon="lucide:music" size={22} />
+                              <Iconify icon="iconoven:music" size={22} />
                             </span>
                             <div class="space-y-0.5 min-w-0 max-w-full">
                               <p class="truncate text-sm font-medium text-fg">{f().name}</p>
@@ -752,7 +752,7 @@ export function PreviewModal() {
                           class="flex flex-1 flex-col items-center justify-center gap-3.5 px-6 text-center bg-surface-subtle/30"
                         >
                           <span class="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-surface text-fg-muted">
-                            <Iconify icon="lucide:file" size={22} />
+                            <Iconify icon="iconoven:file" size={22} />
                           </span>
                           <div class="space-y-1 max-w-sm">
                             <p class="truncate text-sm font-medium text-fg">{f().name}</p>

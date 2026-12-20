@@ -276,7 +276,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
               onClick={goBackToPlugin}
               class="inline-flex items-center gap-1 text-2xs font-medium text-fg-muted hover:text-fg transition-colors cursor-pointer"
             >
-              <Iconify icon="lucide:arrow-left" size={12} />
+              <Iconify icon="iconoven:arrow-left" size={12} />
               <span>Back to {back().displayName}</span>
             </button>
           )}
@@ -384,7 +384,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
               aria-label="Close skill details"
               data-rc-tip="Close"
             >
-              <Iconify icon="lucide:x" size={15} />
+              <Iconify icon="iconoven:close" size={15} />
             </button>
           </div>
         </div>
@@ -405,14 +405,14 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                   })
                 }
               >
-                <Iconify icon="lucide:pencil" size={12} />
+                <Iconify icon="iconoven:pencil" size={12} />
                 <span>{detail()?.loadError ? "Fix" : "Edit"}</span>
               </Button>
             </Show>
 
             <Show when={isPlugin()}>
               <Button variant="secondary" size="xs" onClick={() => openParentPlugin(false)}>
-                <Iconify icon="lucide:puzzle" size={12} />
+                <Iconify icon="iconoven:puzzle" size={12} />
                 <span>Open plugin</span>
               </Button>
             </Show>
@@ -430,7 +430,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
                   })
                 }
               >
-                <Iconify icon="lucide:copy" size={12} />
+                <Iconify icon="iconoven:copy" size={12} />
                 <span>{isBuiltin() || isPlugin() ? "Customize copy" : "Duplicate"}</span>
               </Button>
             </Show>
@@ -445,7 +445,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
             }
           >
             <InventoryConfirmButton
-              icon="lucide:trash-2"
+              icon="iconoven:trash"
               label="Delete"
               question={`Delete ${resolvedDisplay()}?`}
               confirmLabel="Delete"

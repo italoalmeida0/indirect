@@ -169,7 +169,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     expect(html).toContain('<section aria-label="Tool approval request" data-approval-card');
     expect(html).toContain('class="w-full max-w-3xl mx-auto py-1"');
     expect(html).toContain('class="rounded-panel border border-border bg-surface overflow-hidden"');
-    expect(html).toContain('data-glyph="lucide:shield-alert"');
+    expect(html).toContain('data-glyph="iconoven:shield-alert"');
     expect(html).toContain(">Review tool call<");
     expect(html).toContain(">bash<");
     expect(html).toContain("Ask for approval");
@@ -493,9 +493,9 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     expect(html).toContain('data-todo-status="completed"');
     expect(html).toContain('data-todo-status="in_progress"');
     expect(html).toContain('data-todo-status="pending"');
-    expect(html).toContain('data-glyph="lucide:circle-check"');
-    expect(html).toContain('data-glyph="lucide:circle-dot"');
-    expect(html).toContain('data-glyph="lucide:circle"');
+    expect(html).toContain('data-glyph="iconoven:check-circle"');
+    expect(html).toContain('data-glyph="iconoven:record"');
+    expect(html).toContain('data-glyph="iconoven:bullet-sign"');
     expect(html).toContain("line-through");
 
     const beforeDetails = html.split("<details")[0]!;
@@ -511,7 +511,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
       },
     });
     assertWhisperQuietApprovalHtml(awaitHtml);
-    expect(awaitHtml).toContain('data-glyph="lucide:timer"');
+    expect(awaitHtml).toContain('data-glyph="iconoven:timer"');
     expect(awaitHtml).toContain(">Wait<");
     expect(awaitHtml).toContain("45s");
     expect(awaitHtml).toContain("Daemon test binary build");
@@ -549,7 +549,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
       },
     });
     assertWhisperQuietApprovalHtml(cancelHtml);
-    expect(cancelHtml).toContain('data-glyph="lucide:octagon-x"');
+    expect(cancelHtml).toContain('data-glyph="iconoven:stop-sign"');
     expect(cancelHtml).toContain(">Stop background task<");
     expect(cancelHtml).toContain("bun run build:web");
 
@@ -561,7 +561,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
       },
     });
     assertWhisperQuietApprovalHtml(globHtml);
-    expect(globHtml).toContain('data-glyph="lucide:search"');
+    expect(globHtml).toContain('data-glyph="iconoven:search"');
     expect(globHtml).toContain(">Search files<");
     expect(globHtml).toContain("web/src/**/*.tsx");
 
@@ -574,7 +574,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     });
     assertWhisperQuietApprovalHtml(fetchHtml);
     const fetchPreview = fetchHtml.split("<details")[0]!;
-    expect(fetchPreview).toContain('data-glyph="lucide:globe"');
+    expect(fetchPreview).toContain('data-glyph="iconoven:globe"');
     expect(fetchPreview).toContain('data-rc-tip="fetch_url"');
     expect(fetchPreview).toContain(">Fetch URL<");
     expect(fetchPreview).toContain("https://api.example.com/v1/health");
@@ -716,7 +716,7 @@ describe("Brand wordmark & Settings section-jump consistency", () => {
 
     expect(settingsModalSrc).toContain('label: "Permissions"');
     const navBlock = settingsModalSrc.split('aria-label="Settings sections"')[1]?.split("</nav>")[0] ?? "";
-    expect(navBlock).not.toContain("lucide:");
+    expect(navBlock).not.toContain("iconoven:");
     expect(navBlock).not.toContain("<Iconify");
   });
 });

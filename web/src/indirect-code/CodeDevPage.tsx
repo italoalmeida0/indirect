@@ -919,7 +919,7 @@ export default function CodeDevPage() {
             data-rc-tip="Return to Indirect Code"
             data-rc-tip-placement="bottom"
           >
-            <Icon name="lucide:arrow-left" size={13} />
+            <Icon name="iconoven:arrow-left" size={13} />
             <span>Back to Indirect Code</span>
           </a>
           <div class="flex items-center gap-2 min-w-0">
@@ -1023,7 +1023,7 @@ export default function CodeDevPage() {
             data-rc-tip="Clear all recorded network payloads and events (Frontend-only)"
             data-rc-tip-placement="bottom"
           >
-            <Icon name="lucide:ban" size={13} class="text-danger" />
+            <Icon name="iconoven:no-entry" size={13} class="text-danger" />
             Clear log
           </button>
 
@@ -1115,7 +1115,7 @@ export default function CodeDevPage() {
               : "border-transparent text-fg-muted hover:text-fg"
           }`}
         >
-          <Icon name="lucide:database" size={14} />
+          <Icon name="iconoven:database" size={14} />
           WAL state ({derivedWalEvents().length})
         </button>
 
@@ -1203,7 +1203,7 @@ export default function CodeDevPage() {
                           </span>
                           <Show when={req.isSimulated}>
                             <span class="text-2xs px-1.5 py-0.5 rounded-md bg-warning-subtle text-warning font-medium border border-warning/35 flex items-center gap-1 shrink-0">
-                              <Icon name="lucide:flame" size={10} /> Smoke
+                              <Icon name="iconoven:fire" size={10} /> Smoke
                             </span>
                           </Show>
                         </div>
@@ -1246,7 +1246,7 @@ export default function CodeDevPage() {
                       <div class="flex flex-wrap items-center gap-3 min-w-0">
                         <Show when={req().isSimulated}>
                           <span class="px-2 py-0.5 rounded-md bg-warning-subtle text-warning font-medium border border-warning/35 text-2xs flex items-center gap-1">
-                            <Icon name="lucide:flame" size={12} /> Smoke simulation (0 tokens)
+                            <Icon name="iconoven:fire" size={12} /> Smoke simulation (0 tokens)
                           </span>
                         </Show>
                         <span class="font-medium text-accent break-all">
@@ -1878,7 +1878,7 @@ export default function CodeDevPage() {
                 when={selectedWalEvent()}
                 fallback={
                   <div class="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-fg-muted font-sans gap-2">
-                    <Icon name="lucide:database" size={24} />
+                    <Icon name="iconoven:database" size={24} />
                     <span>Select a WAL event on the left to inspect its state.</span>
                   </div>
                 }
@@ -1943,7 +1943,7 @@ export default function CodeDevPage() {
           class="px-3.5 py-1.5 bg-warning-subtle hover:bg-warning/15 text-warning font-medium rounded-control border border-warning/35 text-xs transition-colors cursor-pointer shrink-0 flex items-center gap-1.5 shadow-2xs"
           data-rc-tip="Simulate prompt right now without calling LLM (0 tokens billed)"
         >
-          <Icon name="lucide:flame" size={13} />
+          <Icon name="iconoven:fire" size={13} />
           {isSimulating() ? "Simulating…" : "Smoke test"}
         </button>
 

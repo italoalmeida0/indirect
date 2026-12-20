@@ -403,7 +403,7 @@ function ProgressScreenshotCard(props: {
                           }
                         >
                           <div class="flex flex-col items-center gap-1.5 px-4 text-center text-xs text-fg-muted">
-                            <Iconify icon="lucide:image-off" size={18} class="text-fg-muted" />
+                            <Iconify icon="iconoven:image-x" size={18} class="text-fg-muted" />
                             <span>{activeError()}</span>
                           </div>
                         </Show>
@@ -440,7 +440,7 @@ function ProgressScreenshotCard(props: {
                     }}
                     class="rc-swarm-stage-pill-btn absolute top-2.5 right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-inner cursor-pointer"
                   >
-                    <Iconify icon="lucide:maximize-2" size={13} />
+                    <Iconify icon="iconoven:maximize" size={13} />
                   </button>
 
                   {/* Subtle prev / next hover buttons */}
@@ -456,7 +456,7 @@ function ProgressScreenshotCard(props: {
                       }}
                       class="rc-swarm-stage-pill-btn absolute left-2.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full opacity-0 group-hover/progress-stage:opacity-100 focus-visible:opacity-100 cursor-pointer"
                     >
-                      <Iconify icon="lucide:chevron-left" size={14} />
+                      <Iconify icon="iconoven:chevron-left" size={14} />
                     </button>
                   </Show>
                   <Show when={clampedIdx() < lastIdx()}>
@@ -471,7 +471,7 @@ function ProgressScreenshotCard(props: {
                       }}
                       class="rc-swarm-stage-pill-btn absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full opacity-0 group-hover/progress-stage:opacity-100 focus-visible:opacity-100 cursor-pointer"
                     >
-                      <Iconify icon="lucide:chevron-right" size={14} />
+                      <Iconify icon="iconoven:chevron-right" size={14} />
                     </button>
                   </Show>
                 </>
@@ -497,7 +497,7 @@ function ProgressScreenshotCard(props: {
                       }
                     >
                       <div class="flex h-full w-full flex-col items-center justify-center gap-1.5 px-4 text-center text-xs text-fg-muted">
-                        <Iconify icon="lucide:image-off" size={18} class="text-fg-muted" />
+                        <Iconify icon="iconoven:image-x" size={18} class="text-fg-muted" />
                         <span>{compareRightError()}</span>
                       </div>
                     </Show>
@@ -529,7 +529,7 @@ function ProgressScreenshotCard(props: {
                         }
                       >
                         <div class="flex h-full w-full flex-col items-center justify-center gap-1.5 px-4 text-center text-xs text-fg-muted">
-                          <Iconify icon="lucide:image-off" size={18} class="text-fg-muted" />
+                          <Iconify icon="iconoven:image-x" size={18} class="text-fg-muted" />
                           <span>{compareLeftError()}</span>
                         </div>
                       </Show>
@@ -559,7 +559,7 @@ function ProgressScreenshotCard(props: {
                   style={{ left: `${splitPct()}%` }}
                 >
                   <span class="rc-swarm-compare-handle absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full">
-                    <Iconify icon="lucide:chevrons-left-right" size={13} />
+                    <Iconify icon="iconoven:chevrons-left-right" size={13} />
                   </span>
                 </div>
 
@@ -584,7 +584,7 @@ function ProgressScreenshotCard(props: {
                     }}
                     class="rc-swarm-stage-pill-btn inline-flex h-7 w-7 items-center justify-center rounded-inner cursor-pointer"
                   >
-                    <Iconify icon="lucide:maximize-2" size={13} />
+                    <Iconify icon="iconoven:maximize" size={13} />
                   </button>
                 </div>
               </div>
@@ -738,7 +738,7 @@ function ThreadGroupCard(props: {
           class="flex flex-1 min-w-0 items-center gap-2 text-left cursor-pointer"
         >
           <Iconify
-            icon="lucide:chevron-right"
+            icon="iconoven:chevron-right"
             size={13}
             class={`shrink-0 text-fg-muted transition-transform duration-150 ${open() ? "rotate-90 text-fg" : ""}`}
           />
@@ -1207,7 +1207,7 @@ export function SwarmOverviewTab() {
                           <span>Jump to</span>
                           <span class="font-mono tabular-nums">#{stall().seq}</span>
                         </span>
-                        <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                        <Iconify icon="iconoven:arrow-up-right" size={11} class="shrink-0" />
                       </button>
                     </Show>
                     <button
@@ -1219,7 +1219,7 @@ export function SwarmOverviewTab() {
                       onClick={() => void handleNudge()}
                       class="ui-button ui-button-primary ui-button-xs inline-flex items-center gap-1"
                     >
-                      <Iconify icon="lucide:radio" size={11} class="shrink-0" />
+                      <Iconify icon="iconoven:radio" size={11} class="shrink-0" />
                       <span class="ui-button-label">{nudging() ? "Nudging…" : "Nudge coordinator"}</span>
                     </button>
                   </div>
@@ -1248,7 +1248,7 @@ export function SwarmOverviewTab() {
                   class="rounded-control border border-border bg-surface-subtle px-3 py-2.5 space-y-2"
                 >
                   <div class="flex items-start gap-2">
-                    <Iconify icon="lucide:message-square" size={13} class="text-accent mt-0.5 shrink-0" />
+                    <Iconify icon="iconoven:message-text" size={13} class="text-accent mt-0.5 shrink-0" />
                     <div class="max-h-56 overflow-y-auto overscroll-contain rc-markdown text-xs text-fg leading-snug [overflow-wrap:anywhere] break-words min-w-0 flex-1">
                       <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-snug">
                         {ask()}
@@ -1263,7 +1263,7 @@ export function SwarmOverviewTab() {
                       onClick={focusCoordinatorComposer}
                       class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
                     >
-                      <Iconify icon="lucide:send" size={11} class="shrink-0" />
+                      <Iconify icon="iconoven:send" size={11} class="shrink-0" />
                       <span class="ui-button-label">Reply in chat</span>
                     </button>
                   </div>
@@ -1285,7 +1285,7 @@ export function SwarmOverviewTab() {
                         class="rounded-control border border-border bg-surface-subtle px-3 py-2 space-y-2"
                       >
                         <div class="flex items-center gap-1.5 min-w-0 text-xs">
-                          <Iconify icon="lucide:shield-alert" size={13} class="text-warning shrink-0" />
+                          <Iconify icon="iconoven:shield-alert" size={13} class="text-warning shrink-0" />
                           <SwarmAntAvatar
                             name={workerLabel()}
                             state="error"
@@ -1323,7 +1323,7 @@ export function SwarmOverviewTab() {
                                   }}
                                   class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 mr-auto"
                                 >
-                                  <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                                  <Iconify icon="iconoven:eye" size={11} class="shrink-0" />
                                   <span class="ui-button-label">Preview</span>
                                 </button>
                               }
@@ -1333,7 +1333,7 @@ export function SwarmOverviewTab() {
                                 data-rc-tip="Already open in main view"
                                 class="inline-flex h-6 items-center gap-1 rounded-lg border border-accent/30 bg-accent-subtle px-2 text-2xs font-medium text-accent shrink-0 mr-auto select-none"
                               >
-                                <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                                <Iconify icon="iconoven:eye" size={11} class="shrink-0" />
                                 <span>Viewing</span>
                               </span>
                             </Show>
@@ -1379,7 +1379,7 @@ export function SwarmOverviewTab() {
                             data-swarm-quota-error={memberName}
                             class="rounded-control border border-warning/35 bg-warning-subtle/50 px-3 py-2 flex items-center gap-2.5 flex-wrap"
                           >
-                            <Iconify icon="lucide:triangle-alert" size={13} class="text-warning shrink-0" />
+                            <Iconify icon="iconoven:alert-triangle" size={13} class="text-warning shrink-0" />
                             <div class="min-w-0 flex-1">
                               <div class="flex items-center gap-1.5 text-xs">
                                 <SwarmAntAvatar

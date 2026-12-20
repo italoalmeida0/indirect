@@ -63,11 +63,11 @@ try {
     return { series, unit };
   };
   const categories = [
-    { id: "model", label: "Model", icon: "lucide:box", options: ["Claude Sonnet 4.5", "GPT-5", "Gemini 2.5 Pro", "Kimi K2", "DeepSeek V3.2"].map((label, index) => ({ value: `model/${index}`, label, count: 500 - index * 50 })) },
-    { id: "provider_id", label: "Provider", icon: "lucide:server", options: [{ value: "primary", label: "Primary", count: 500 }, { value: "backup", label: "Backup", count: 200 }] },
-    { id: "key_id", label: "API key", icon: "lucide:key-round", options: [{ value: "production", label: "Production", count: 500 }, { value: "development", label: "Development", count: 200 }, { value: "staging", label: "Staging", count: 100 }] },
-    { id: "proto", label: "Protocol", icon: "lucide:network", options: [{ value: "openai", label: "OpenAI", count: 500 }, { value: "anthropic", label: "Anthropic", count: 200 }] },
-    { id: "user_id", label: "User", icon: "lucide:users", options: [{ value: "user", label: "Alex Morgan", count: 500 }, { value: "jamie", label: "Jamie Chen", count: 200 }, { value: "sam", label: "Sam Rivera", count: 150 }] },
+    { id: "model", label: "Model", icon: "iconoven:cube", options: ["Claude Sonnet 4.5", "GPT-5", "Gemini 2.5 Pro", "Kimi K2", "DeepSeek V3.2"].map((label, index) => ({ value: `model/${index}`, label, count: 500 - index * 50 })) },
+    { id: "provider_id", label: "Provider", icon: "iconoven:server", options: [{ value: "primary", label: "Primary", count: 500 }, { value: "backup", label: "Backup", count: 200 }] },
+    { id: "key_id", label: "API key", icon: "iconoven:key", options: [{ value: "production", label: "Production", count: 500 }, { value: "development", label: "Development", count: 200 }, { value: "staging", label: "Staging", count: 100 }] },
+    { id: "proto", label: "Protocol", icon: "iconoven:network", options: [{ value: "openai", label: "OpenAI", count: 500 }, { value: "anthropic", label: "Anthropic", count: 200 }] },
+    { id: "user_id", label: "User", icon: "iconoven:users", options: [{ value: "user", label: "Alex Morgan", count: 500 }, { value: "jamie", label: "Jamie Chen", count: 200 }, { value: "sam", label: "Sam Rivera", count: 150 }] },
   ];
   const mockApi = async (route: any) => {
     const url = new URL(route.request().url()); reads.push(url);

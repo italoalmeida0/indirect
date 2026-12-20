@@ -59,11 +59,11 @@ describe("effectiveBaseSkills (metadata-driven, zero hardcoded names)", () => {
 
   test("filters base: true enabled skills, hides usable: never and disabled, and sorts by order then label", () => {
     const catalog = catalogOf({
-      build: { base: true, mode: "agentic", order: 10, icon: "lucide:hammer", description: "Build from daemon" },
+      build: { base: true, mode: "agentic", order: 10, icon: "iconoven:hammer", description: "Build from daemon" },
       plan: { base: true, mode: "agentic", order: 20, usable: "never" },
-      talk: { base: true, mode: "talk", order: 40, icon: "lucide:messages-square", approvalMode: "yolo" },
-      reviewer: { base: true, mode: "agentic", displayName: "PR Reviewer", icon: "lucide:git-pull-request" },
-      architect: { base: true, mode: "agentic", displayName: "Architect", order: 15, icon: "lucide:compass" },
+      talk: { base: true, mode: "talk", order: 40, icon: "iconoven:messages", approvalMode: "yolo" },
+      reviewer: { base: true, mode: "agentic", displayName: "PR Reviewer", icon: "iconoven:git-pull-request" },
+      architect: { base: true, mode: "agentic", displayName: "Architect", order: 15, icon: "iconoven:compass" },
       disabled_base: { base: true, mode: "agentic", enabled: false },
       addon_only: { base: false, mode: "agentic", usable: "ask" },
     });
@@ -90,8 +90,8 @@ describe("effectiveBaseSkills (metadata-driven, zero hardcoded names)", () => {
 
   test("works with 100% custom base skills even when build/plan/learning/talk do not exist", () => {
     const catalog = catalogOf({
-      spanish_tutor: { base: true, mode: "talk", displayName: "Spanish Tutor", icon: "lucide:languages" },
-      audit_readonly: { base: true, mode: "agentic", displayName: "Read-only Audit", icon: "lucide:shield-check" },
+      spanish_tutor: { base: true, mode: "talk", displayName: "Spanish Tutor", icon: "iconoven:translate" },
+      audit_readonly: { base: true, mode: "agentic", displayName: "Read-only Audit", icon: "iconoven:shield-check" },
     });
     expect(effectiveBaseSkills(catalog).map((s) => s.name)).toEqual(["audit_readonly", "spanish_tutor"]);
     expect(isBaseSkill(catalog.spanish_tutor)).toBe(true);
@@ -282,7 +282,7 @@ describe("session & config mirror normalization", () => {
       id: "config",
       hostId: "h1",
       skills: {
-        build: { name: "build", base: true, icon: "lucide:hammer", description: "Build", body: "", enabled: true },
+        build: { name: "build", base: true, icon: "iconoven:hammer", description: "Build", body: "", enabled: true },
       },
       skillErrors: ["broken.js: syntax error"],
       skillFileErrors: [
@@ -322,7 +322,7 @@ describe("session & config mirror normalization", () => {
     });
     try {
       expect(settings.skillsLoaded()).toBe(true);
-      expect(settings.savedSkills().build?.icon).toBe("lucide:hammer");
+      expect(settings.savedSkills().build?.icon).toBe("iconoven:hammer");
       expect(settings.skillFileErrors()).toHaveLength(1);
       expect(settings.skillFileErrors()[0]?.stem).toBe("broken");
       expect(settings.skillTemplates()).toHaveLength(1);

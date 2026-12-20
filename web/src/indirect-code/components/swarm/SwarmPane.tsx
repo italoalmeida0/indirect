@@ -113,7 +113,7 @@ function SwarmWorkerPreview(props: {
             onClick={() => props.onBack()}
             class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
           >
-            <Iconify icon="lucide:arrow-left" size={14} />
+            <Iconify icon="iconoven:arrow-left" size={14} />
           </button>
           <nav aria-label="Swarm member breadcrumb" class="flex items-center gap-1.5 min-w-0 flex-1 text-xs">
             <button
@@ -169,7 +169,7 @@ function SwarmWorkerPreview(props: {
               onClick={() => session!.openChildSession!(props.member.conversationId)}
               class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
             >
-              <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+              <Iconify icon="iconoven:arrow-up-right" size={11} class="shrink-0" />
               <span class="ui-button-label sm:hidden">Open</span>
               <span class="ui-button-label hidden sm:inline">Open session</span>
             </button>
@@ -193,7 +193,7 @@ function SwarmWorkerPreview(props: {
             onClick={() => props.onClosePane()}
             class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
           >
-            <Iconify icon={props.isOverlay ? "lucide:x" : "lucide:panel-right-close"} size={14} />
+            <Iconify icon={props.isOverlay ? "iconoven:close" : "iconoven:arrow-right-to-line"} size={14} />
           </button>
         </div>
 
@@ -471,7 +471,7 @@ export function SwarmPane() {
                     onClick={() => swarm.togglePaneExpanded()}
                     class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
                   >
-                    <Iconify icon={swarm.paneExpanded() ? "lucide:minimize-2" : "lucide:maximize-2"} size={13} />
+                    <Iconify icon={swarm.paneExpanded() ? "iconoven:minimize" : "iconoven:maximize"} size={13} />
                   </button>
                 </Show>
                 <button
@@ -483,7 +483,7 @@ export function SwarmPane() {
                   onClick={() => swarm.closePane()}
                   class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
                 >
-                  <Iconify icon={isOverlay ? "lucide:x" : "lucide:panel-right-close"} size={14} />
+                  <Iconify icon={isOverlay ? "iconoven:close" : "iconoven:arrow-right-to-line"} size={14} />
                 </button>
               </div>
 

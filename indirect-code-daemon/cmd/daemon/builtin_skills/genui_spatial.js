@@ -1,6 +1,6 @@
 export default {
   name: "genui_spatial",
-  icon: "lucide:compass",
+  icon: "iconoven:compass",
   description:
     "Craft guide for architecture, interior floorplans, 3D massing & sun/shadow studies, CAD/mechanical cross-sections, and urban/GIS site planners with true-to-scale measurements and direct manipulation.",
   usable: "yolo",

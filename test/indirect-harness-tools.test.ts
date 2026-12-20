@@ -326,7 +326,7 @@ describe("3. goal tool registration, titles, summary, and parser", () => {
     expect(
       toolSummary(mkUnit("goal", { op: "get" }, { text: `<tool_result type="ok" op="get">${JSON.stringify(getPayload)}</tool_result>` })),
     ).toEqual({
-      icon: "lucide:target",
+      icon: "iconoven:target",
       verb: "Checked goal",
       target: "Ship full frontend parity for harness tools",
       stat: "42m left",
@@ -340,7 +340,7 @@ describe("3. goal tool registration, titles, summary, and parser", () => {
       ),
     );
     expect(progSum).toEqual({
-      icon: "lucide:target",
+      icon: "iconoven:target",
       verb: "Goal checkpoint",
       target: "Implemented XML sanitizer and image header fix",
       stat: "#3",
@@ -354,7 +354,7 @@ describe("3. goal tool registration, titles, summary, and parser", () => {
       ),
     );
     expect(completeSum).toEqual({
-      icon: "lucide:target",
+      icon: "iconoven:target",
       verb: "Completed goal",
       target: "All 10 items implemented and verified",
       stat: "pending judge",
@@ -387,7 +387,7 @@ describe("3. goal tool registration, titles, summary, and parser", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:target",
+      icon: "iconoven:target",
       verb: "Blocker rejected",
       target: "Tests failing",
       stat: "attempt 1/2",
@@ -401,7 +401,7 @@ describe("3. goal tool registration, titles, summary, and parser", () => {
       ),
     );
     expect(humanBlock).toEqual({
-      icon: "lucide:target",
+      icon: "iconoven:target",
       verb: "Reported blocker",
       target: "Missing production API token",
       stat: "needs human",
@@ -416,7 +416,7 @@ describe("4-10. Pure parsers for read, edit, run_code, inspect symbols, bg_await
       "Already read src/app.ts lines 1-50 (unchanged, sha256=abcdef1234567890).\nRepeat the same read call once more if you need the content re-shown." +
       "</tool_result>";
     expect(toolSummary(mkUnit("read", { path: "src/app.ts", offset: 1, limit: 50 }, { text: dedupWal }))).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "app.ts#L1-50",
       stat: "unchanged",
@@ -446,7 +446,7 @@ describe("4-10. Pure parsers for read, edit, run_code, inspect symbols, bg_await
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "app.ts#L1-2",
     });
@@ -455,7 +455,7 @@ describe("4-10. Pure parsers for read, edit, run_code, inspect symbols, bg_await
     expect(
       toolSummary(mkUnit("read", { path: "docs/spec.pdf", page: 4, region: { x1: 0, y1: 0, x2: 0.5, y2: 0.5 } })),
     ).toEqual({
-      icon: "lucide:image",
+      icon: "iconoven:image",
       verb: "Reading",
       target: "spec.pdf",
       stat: "p.4 · crop",
@@ -591,7 +591,7 @@ describe("4-10. Pure parsers for read, edit, run_code, inspect symbols, bg_await
         ),
       ),
     ).toEqual({
-      icon: "lucide:list-tree",
+      icon: "iconoven:list-tree",
       verb: "Outlined",
       target: "packages/agent/tools/goal.go",
       stat: "8 symbols",
@@ -1080,7 +1080,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     const hdrHtml = renderToolHeaderSsr(liveEdit, { running: false, active: false });
     expect(hdrHtml).toContain("data-tool-syntax-warning");
     expect(hdrHtml).toContain('data-rc-tip="Syntax warning · Line 10: expected operand"');
-    expect(hdrHtml).toContain('data-glyph="lucide:alert-triangle"');
+    expect(hdrHtml).toContain('data-glyph="iconoven:alert-triangle"');
     expect(hdrHtml).not.toContain("bg-warning-subtle");
     expect(hdrHtml).not.toContain(">Syntax warning<");
 
@@ -1136,7 +1136,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     const ptcHeader = renderToolHeaderSsr(ptcUnit, { running: false, active: false });
     expect(ptcHeader).toContain("data-tool-ptc-badge");
     expect(ptcHeader).toContain('data-rc-tip="QuickJS read-only sandbox"');
-    expect(ptcHeader).toContain('data-glyph="lucide:shield-check"');
+    expect(ptcHeader).toContain('data-glyph="iconoven:shield-check"');
     expect(ptcHeader).not.toContain("bg-info-subtle");
     expect(ptcHeader).not.toContain(">sandbox<");
     expect(ptcHeader).not.toContain(">read-only<");
@@ -1219,7 +1219,7 @@ describe("SSR rendering verification across all 10 harness enhancements", () => 
     });
     expect(forkedHeader).toContain("data-subagent-forked");
     expect(forkedHeader).toContain('data-rc-tip="Forked from parent context"');
-    expect(forkedHeader).toContain('data-glyph="lucide:git-branch"');
+    expect(forkedHeader).toContain('data-glyph="iconoven:git-branch"');
     expect(forkedHeader).not.toContain("bg-info-subtle");
     expect(forkedHeader).not.toContain(">Forked<");
     expect(forkedHeader).toContain("data-subagent-pending-approval");

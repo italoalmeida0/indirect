@@ -97,7 +97,7 @@ export function ComposerInput() {
 <MentionMenu mentions={c.mentions} inputId="rc-composer" />
 <Show when={dragActive()}>
   <div class="pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center gap-2 rounded-inner border border-dashed border-accent bg-surface/95 backdrop-blur-xs px-3 py-2 text-xs font-medium text-accent">
-    <Iconify icon="lucide:upload-cloud" size={14} />
+    <Iconify icon="iconoven:cloud-upload" size={14} />
     <span>Drop files to attach to prompt</span>
   </div>
 </Show>
@@ -149,7 +149,7 @@ export function ComposerInput() {
             </Show>
             <span class="truncate text-fg font-medium">{att.name}</span>
             <Show when={att.widgetSlot}>
-              <Iconify icon="lucide:link-2" size={11} class="shrink-0 text-accent" aria-hidden="true" />
+              <Iconify icon="iconoven:link" size={11} class="shrink-0 text-accent" aria-hidden="true" />
             </Show>
             <span class="shrink-0 font-mono text-2xs text-fg-muted tabular-nums">
               {formatFileSize(att.size)}
@@ -167,7 +167,7 @@ export function ComposerInput() {
             disabled={c.sending()}
             data-rc-tip="Remove attachment" aria-label={`Remove ${att.name}`}
           >
-            <Iconify icon="lucide:x" size={11} />
+            <Iconify icon="iconoven:close" size={11} />
           </button>
         </div>
       )}
@@ -286,7 +286,7 @@ export function ComposerInput() {
       class="inline-flex h-6 w-6 shrink-0 mr-2.5 mt-2 items-center justify-center rounded-full text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
       data-rc-tip="Clear input" aria-label="Clear input"
     >
-      <Iconify icon="lucide:x" size={13} />
+      <Iconify icon="iconoven:close" size={13} />
     </button>
   </Show>
   <VoiceStatusOverlay

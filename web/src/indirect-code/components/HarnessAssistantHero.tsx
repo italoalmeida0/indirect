@@ -47,7 +47,7 @@ export function HarnessAssistantHero() {
       <div class="mx-auto max-w-xl text-center">
         <div class="inline-flex items-center gap-2 rounded-pill border border-border bg-surface-subtle px-3 py-1 text-xs font-medium text-fg">
           <span class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-accent-subtle text-accent">
-            <Iconify icon="lucide:wrench" size={12} />
+            <Iconify icon="iconoven:wrench" size={12} />
           </span>
           <span>Harness Assistant</span>
         </div>

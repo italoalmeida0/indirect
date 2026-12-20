@@ -7,7 +7,6 @@ import {
   type Setter,
 } from "solid-js";
 import { REASONING_LEVELS, SLASH_COMMANDS } from "../constants";
-import { resolveSkillIcon } from "../utils/skillIcons";
 import { formatEffort, normalizeEffort } from "../utils/format";
 import { sanitizeUserText } from "../live";
 import { createMentions } from "./useMentions";
@@ -296,7 +295,7 @@ export function createComposer(opts: {
       if (sk.disableSlashCommand || sk.usable === "never") continue;
       pluginCmds.push({
         cmd: `/${sk.name}`,
-        icon: resolveSkillIcon(sk.icon, false, "lucide:sparkles"),
+        icon: sk.icon || "iconoven:sparkles",
         desc:
           sk.description ||
           (sk.pluginDisplayName ? `${sk.pluginDisplayName} skill` : "Plugin skill"),

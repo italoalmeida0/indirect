@@ -72,9 +72,9 @@ describe("Conversation History & Global Search Regression (B2-2)", () => {
   });
 
   describe("BUG-T3-10: Empty state container with illustration and guidance in Conversation History", () => {
-    test("HistoryView renders empty state with lucide:search-x and match guidance", () => {
+    test("HistoryView renders empty state with iconoven:empty-state and match guidance", () => {
       const src = read("web/src/indirect-code/components/HistoryView.tsx");
-      expect(src).toMatch(/<Icon[^>]*name="lucide:search-x"/);
+      expect(src).toMatch(/<Icon[^>]*name="iconoven:empty-state"/);
       expect(src).toMatch(/No conversations or messages match '\$\{props\.sessionFilter\(\)\.trim\(\)\}'/);
     });
   });

@@ -1,7 +1,7 @@
 export default {
   name: "pandemonium",
   displayName: "Pandemonium Randomness",
-  icon: "lucide:dices",
+  icon: "iconoven:dice-pair",
   base: false,
   usable: "yolo",
   provides: ["pandemonium"],

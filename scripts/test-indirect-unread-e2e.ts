@@ -1574,7 +1574,7 @@ try {
       0,
     );
     // Zero legacy `loader-circle` spinners anywhere in live workspace!
-    assert.equal(await pcPage.locator('[data-icon="lucide:loader-circle"]').count(), 0);
+    assert.equal(await pcPage.locator('[data-icon="iconoven:progress-ring"]').count(), 0);
 
     if (SCREENSHOTS_DIR) {
       mkdirSync(SCREENSHOTS_DIR, { recursive: true });

@@ -45,7 +45,7 @@ try {
     if (url.pathname.endsWith("filter-options")) {
       data = url.searchParams.has("field")
         ? { field: "model", options: [{ value: "model/test", label: "Production model", count: 440 }], total: 1, offset: 0, limit: 60 }
-        : { categories: [{ id: "model", label: "Model", icon: "lucide:box" }], selection: JSON.parse(url.searchParams.get("selection") ?? "{}"), selectedOptions: {} };
+        : { categories: [{ id: "model", label: "Model", icon: "iconoven:cube" }], selection: JSON.parse(url.searchParams.get("selection") ?? "{}"), selectedOptions: {} };
     } else if ((url.pathname === "/api/usage/daily" || url.pathname === "/api/usage/overview")) {
       if (hold) await new Promise<void>((resolve) => pending.add(resolve));
       const to = Number(url.searchParams.get("to"));

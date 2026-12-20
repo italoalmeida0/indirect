@@ -22,12 +22,21 @@ import {
 } from "../utils/swarmTools";
 import { createSwarmAntSvgElement } from "./swarm/SwarmAntAvatar";
 import { useDisclosureActive } from "./Disclosure";
+import { DEFAULT_ICON_STROKE_WIDTH, scopeBodyIds, strokeBody } from "../../ds/components/icon";
+
+let mdIconUid = 0;
 
 // Only trusted, build-time icon data is interpolated into SVG markup.
 function iconSvg(name: string, size = 12): string {
-  const d = registry[name];
+  const d = registry[name] ?? registry[`iconoven:${name}`];
   if (!d) return "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${d.width} ${d.height}" class="inline-block shrink-0" style="width:${size}px;height:${size}px" aria-hidden="true">${d.body}</svg>`;
+  const stroked = name.startsWith("iconoven:") || !name.includes(":") || d.body.includes("stroke=");
+  const base = stroked ? strokeBody(name, d.body) : d.body;
+  const body = scopeBodyIds(base, `md${++mdIconUid}`);
+  const strokeAttrs = stroked
+    ? ` fill="none" stroke="currentColor" stroke-width="${DEFAULT_ICON_STROKE_WIDTH}" stroke-linecap="round" stroke-linejoin="round"`
+    : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${d.width} ${d.height}"${strokeAttrs} class="inline-block shrink-0" style="width:${size}px;height:${size}px" aria-hidden="true">${body}</svg>`;
 }
 
 function safeUrl(value: string, image: boolean): string | null {
@@ -144,20 +153,12 @@ interface NodeStack {
   cleanup: (() => void)[];
 }
 
-/** Copy-button SVG (Lucide copy). */
-const COPY_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
-
-const CHECK_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';
-
-const DOWNLOAD_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>';
-
-const EXPAND_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>';
-
-const IMAGE_OFF_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/><line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/><path d="M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/><path d="M21 15V5a2 2 0 0 0-2-2H9"/></svg>';
+/** IconOven inline SVG helpers for markdown code/table/image controls. */
+const copySvg = () => iconSvg("iconoven:copy", 14);
+const checkSvg = () => iconSvg("iconoven:check", 14);
+const downloadSvg = () => iconSvg("iconoven:download", 14);
+const expandSvg = () => iconSvg("iconoven:maximize", 13);
+const imageOffSvg = () => iconSvg("iconoven:image-x", 12);
 
 function tableToCSV(table: HTMLTableElement): string {
   const rows = Array.from(table.querySelectorAll("tr"));
@@ -198,7 +199,7 @@ function makeDownloadButton(getTable: () => HTMLTableElement, label: string, cle
   btn.setAttribute("type", "button");
   const icon = btn.appendChild(document.createElement("span"));
   icon.setAttribute("aria-hidden", "true");
-  icon.innerHTML = DOWNLOAD_SVG;
+  icon.innerHTML = downloadSvg();
   let disposed = false;
   cleanup.push(() => { disposed = true; });
   btn.addEventListener("click", (e) => {
@@ -228,7 +229,7 @@ function makeCopyButton(copyText: () => string, label: string, cleanup: (() => v
   btn.setAttribute("type", "button");
   const icon = btn.appendChild(document.createElement("span"));
   icon.setAttribute("aria-hidden", "true");
-  icon.innerHTML = COPY_SVG;
+  icon.innerHTML = copySvg();
   const status = btn.appendChild(document.createElement("span"));
   status.className = "sr-only";
   status.setAttribute("role", "status");
@@ -244,11 +245,11 @@ function makeCopyButton(copyText: () => string, label: string, cleanup: (() => v
     if (disposed || current !== attempt) return;
     clearTimeout(timer);
     btn.dataset.copyState = success ? "copied" : "error";
-    icon.innerHTML = success ? CHECK_SVG : COPY_SVG;
+    icon.innerHTML = success ? checkSvg() : copySvg();
     status.textContent = success ? "Copied to clipboard" : "Copy failed. Try again.";
     btn.setAttribute("data-rc-tip", success ? "Copied" : "Copy failed. Try again.");
     timer = setTimeout(() => {
-      delete btn.dataset.copyState; icon.innerHTML = COPY_SVG;
+      delete btn.dataset.copyState; icon.innerHTML = copySvg();
       status.textContent = ""; btn.setAttribute("data-rc-tip", label);
     }, 1800);
   });
@@ -266,8 +267,8 @@ function decorateLocalFileMarkdownLink(el: Element, filePath: string) {
     filePath.endsWith("/") ||
     filePath.endsWith("\\") ||
     /^\$(?:BRAIN_DIR|SWARM_SCRATCH|\{(?:BRAIN_DIR|SWARM_SCRATCH)\})$/.test(filePath);
-  const spec = isDir ? { icon: "lucide:folder", class: "text-fg-muted" } : fileIcon(filePath);
-  const svg = iconSvg(spec.icon, 12) || iconSvg("lucide:file-text", 12);
+  const spec = isDir ? { icon: "iconoven:folder", class: "text-fg-muted" } : fileIcon(filePath);
+  const svg = iconSvg(spec.icon, 12) || iconSvg("iconoven:file-text", 12);
   let iconWrap = el.querySelector(":scope > [data-local-file-icon]") as HTMLElement | null;
   if (!iconWrap && svg) {
     iconWrap = document.createElement("span");
@@ -871,7 +872,7 @@ function showMdImageUnavailable(wrap: HTMLElement, label: string) {
     chip.setAttribute("data-md-image-unavailable", "");
     const iconSpan = document.createElement("span");
     iconSpan.className = "inline-flex shrink-0 text-fg-muted";
-    iconSpan.innerHTML = IMAGE_OFF_SVG;
+    iconSpan.innerHTML = imageOffSvg();
     const textSpan = document.createElement("span");
     textSpan.setAttribute("data-md-image-unavailable-text", "");
     chip.appendChild(iconSpan);
@@ -912,7 +913,7 @@ function attachMdImageZoomControls(
     btn.setAttribute("data-md-image-expand", "");
     btn.setAttribute("aria-label", "Open image fullscreen");
     btn.setAttribute("data-rc-tip", "Open fullscreen");
-    btn.innerHTML = EXPAND_SVG;
+    btn.innerHTML = expandSvg();
     btn.addEventListener("click", triggerOpen);
     surface.appendChild(btn);
   }

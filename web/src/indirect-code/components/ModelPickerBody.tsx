@@ -378,11 +378,11 @@ export function ModelPickerBody(props: {
             }}
             class="p-1 rounded-md shrink-0 -ml-1 text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
           >
-            <Iconify icon="lucide:arrow-left" size={13} />
+            <Iconify icon="iconoven:arrow-left" size={13} />
           </button>
           <span class="h-3.5 w-px bg-border-subtle shrink-0" aria-hidden="true" />
         </Show>
-        <Iconify icon="lucide:search" size={13} class="shrink-0 text-fg-muted" />
+        <Iconify icon="iconoven:search" size={13} class="shrink-0 text-fg-muted" />
         <input
           type="text"
           aria-label="Search models"
@@ -454,7 +454,7 @@ export function ModelPickerBody(props: {
             }}
             class="p-1 rounded-md shrink-0 text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
           >
-            <Iconify icon="lucide:x" size={12} />
+            <Iconify icon="iconoven:close" size={12} />
           </button>
         </Show>
         <Show when={props.onRefresh}>
@@ -469,7 +469,7 @@ export function ModelPickerBody(props: {
             data-rc-tip="Refresh models"
             aria-label="Refresh models"
           >
-            <Iconify icon="lucide:refresh-cw" size={12} class={refreshing() ? "animate-spin text-accent" : undefined} />
+            <Iconify icon="iconoven:refresh" size={12} class={refreshing() ? "animate-spin text-accent" : undefined} />
           </button>
         </Show>
       </div>
@@ -620,7 +620,7 @@ export function ModelPickerBody(props: {
                   canScrollLeft() ? "pointer-events-auto" : "pointer-events-none"
                 }`}
               >
-                <Iconify icon="lucide:chevron-left" size={13} />
+                <Iconify icon="iconoven:chevron-left" size={13} />
               </button>
             </div>
 
@@ -660,7 +660,7 @@ export function ModelPickerBody(props: {
                   canScrollRight() ? "pointer-events-auto" : "pointer-events-none"
                 }`}
               >
-                <Iconify icon="lucide:chevron-right" size={13} />
+                <Iconify icon="iconoven:chevron-right" size={13} />
               </button>
             </div>
           </Show>
@@ -731,7 +731,7 @@ export function ModelPickerBody(props: {
                             </Show>
                             <span class="w-3.5 flex items-center justify-end shrink-0">
                               <Show when={active()}>
-                                <Iconify icon="lucide:check" size={13} class="shrink-0 text-accent" />
+                                <Iconify icon="iconoven:check" size={13} class="shrink-0 text-accent" />
                               </Show>
                             </span>
                           </span>

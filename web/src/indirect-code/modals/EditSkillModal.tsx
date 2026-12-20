@@ -127,7 +127,7 @@ export function EditSkillModal() {
                       : undefined
                   }
                 >
-                  <Iconify icon="lucide:circle-check" size={13} class="shrink-0" />
+                  <Iconify icon="iconoven:check-circle" size={13} class="shrink-0" />
                   <span class="font-medium">Valid</span>
                   <Show when={actionState().validationSummary}>
                     <MetaDot />
@@ -146,7 +146,7 @@ export function EditSkillModal() {
               </Show>
               <Show when={actionState().validationStatus === "invalid"}>
                 <span class="inline-flex items-center gap-1.5 text-xs text-danger">
-                  <Iconify icon="lucide:circle-alert" size={13} class="shrink-0" />
+                  <Iconify icon="iconoven:alert-circle" size={13} class="shrink-0" />
                   <span>Validation failed</span>
                 </span>
               </Show>
@@ -218,7 +218,7 @@ export function EditSkillModal() {
                       if (t) void loadTargetDetail(t);
                     }}
                   >
-                    <Iconify icon="lucide:refresh-cw" size={13} />
+                    <Iconify icon="iconoven:refresh" size={13} />
                     <span>Retry</span>
                   </Button>
                 </div>

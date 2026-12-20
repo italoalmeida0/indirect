@@ -91,7 +91,7 @@ export function ArrivalSpillBanner(props: { spill: ArrivalSpillInfo }) {
     >
       <div class="flex items-center gap-1.5 min-w-0">
         <Iconify
-          icon={isJsonArray() ? "lucide:brackets" : "lucide:hard-drive-download"}
+          icon={isJsonArray() ? "iconoven:brackets" : "iconoven:hard-drive"}
           size={13}
           class="shrink-0 text-accent"
         />
@@ -220,7 +220,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                                           when={e.isDir}
                                           fallback={<FileIcon path={e.name} size={13} />}
                                         >
-                                          <Iconify icon="lucide:folder" size={13} class="shrink-0 text-fg-muted" />
+                                          <Iconify icon="iconoven:folder" size={13} class="shrink-0 text-fg-muted" />
                                         </Show>
                                         <span class="truncate font-mono text-fg">
                                           {e.name}
@@ -382,7 +382,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                             {(f) => (
                               <li class="flex items-center gap-1.5 rounded-inner px-1.5 py-[3px] hover:bg-surface-muted/60 text-xs transition-colors">
                                 <Show when={f.endsWith("/")} fallback={<FileIcon path={f} size={13} />}>
-                                  <Iconify icon="lucide:folder" size={13} class="shrink-0 text-fg-muted" />
+                                  <Iconify icon="iconoven:folder" size={13} class="shrink-0 text-fg-muted" />
                                 </Show>
                                 <span class="truncate font-mono text-fg">{f}</span>
                               </li>
@@ -546,7 +546,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                           <span class="block truncate font-mono text-2xs text-fg-muted">{hostLabel()}</span>
                         </Show>
                       </span>
-                      <Iconify icon="lucide:external-link" size={12} class="ml-auto shrink-0 text-fg-muted" />
+                      <Iconify icon="iconoven:external-link" size={12} class="ml-auto shrink-0 text-fg-muted" />
                     </a>
                   </Show>
                 </div>
@@ -707,7 +707,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                 </Show>
                 <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap text-xs">
                   <div class="flex items-center gap-1.5 min-w-0">
-                    <Iconify icon="lucide:timer" size={12} class="shrink-0 text-fg-muted" />
+                    <Iconify icon="iconoven:timer" size={12} class="shrink-0 text-fg-muted" />
                     <span class="font-medium text-fg-secondary truncate">{summaryLabel()}</span>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0 font-mono text-2xs tabular-nums ml-auto">
@@ -790,7 +790,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                   <div class="flex items-center gap-2 px-3 py-2 text-xs min-w-0">
                     <Show
                       when={props.active}
-                      fallback={<Iconify icon="lucide:square" size={13} class="shrink-0 text-fg-muted" />}
+                      fallback={<Iconify icon="iconoven:stop" size={13} class="shrink-0 text-fg-muted" />}
                     >
                       <span class="w-3.5 h-3.5 ui-spinner text-accent shrink-0" />
                     </Show>
@@ -813,7 +813,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                   return (
                     <div class="flex items-center gap-2 px-3 py-2 text-xs min-w-0">
                       <Iconify
-                        icon={isErr() ? "lucide:alert-circle" : alreadyDone() ? "lucide:info" : "lucide:square"}
+                        icon={isErr() ? "iconoven:alert-circle" : alreadyDone() ? "iconoven:info" : "iconoven:stop"}
                         size={13}
                         class={`shrink-0 ${isErr() ? "text-danger" : "text-fg-muted"}`}
                       />

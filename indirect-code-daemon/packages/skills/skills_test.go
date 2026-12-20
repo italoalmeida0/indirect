@@ -798,7 +798,7 @@ func TestParseBaseIconDisplayNameOrderAndSilentNotify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid base skill failed: %v", err)
 	}
-	if !sk.Base || sk.Icon != "lucide:compass-2" || sk.DisplayName != "System Architect" || sk.Order != 15 || !sk.SilentNotify {
+	if !sk.Base || sk.Icon != "iconoven:compass-2" || sk.DisplayName != "System Architect" || sk.Order != 15 || !sk.SilentNotify {
 		t.Fatalf("unexpected decoded fields: %+v", sk)
 	}
 
@@ -815,7 +815,7 @@ func TestParseBaseIconDisplayNameOrderAndSilentNotify(t *testing.T) {
 		t.Fatalf("mdi icon failed: sk=%+v err=%v", skMDI, err)
 	}
 	skClear, err := Parse("clear.js", []byte(`
-		const base = { icon: "lucide:hammer" };
+		const base = { icon: "iconoven:hammer" };
 		export default {
 			...base,
 			name: "clear_icon",
@@ -836,11 +836,12 @@ func TestParseBaseIconDisplayNameOrderAndSilentNotify(t *testing.T) {
 		"icon javascript":     {`export default { name: "x", description: "d", icon: "javascript:alert(1)" };`, "invalid icon"},
 		"icon data url":       {`export default { name: "x", description: "d", icon: "data:image/svg+xml,foo" };`, "invalid icon"},
 		"icon url":            {`export default { name: "x", description: "d", icon: "https://example.com/a.svg" };`, "invalid icon"},
-		"icon slash":          {`export default { name: "x", description: "d", icon: "lucide:a/b" };`, "invalid icon"},
-		"icon angle":          {`export default { name: "x", description: "d", icon: "lucide:<svg>" };`, "invalid icon"},
-		"icon space":          {`export default { name: "x", description: "d", icon: "lucide:foo bar" };`, "invalid icon"},
+		"icon slash":          {`export default { name: "x", description: "d", icon: "iconoven:a/b" };`, "invalid icon"},
+		"icon angle":          {`export default { name: "x", description: "d", icon: "iconoven:<svg>" };`, "invalid icon"},
+		"icon space":          {`export default { name: "x", description: "d", icon: "iconoven:foo bar" };`, "invalid icon"},
 		"icon leading dash":   {`export default { name: "x", description: "d", icon: "-hammer" };`, "invalid icon"},
 		"icon trailing dash":  {`export default { name: "x", description: "d", icon: "hammer-" };`, "invalid icon"},
+		"icon legacy lucide":  {`export default { name: "x", description: "d", icon: "lucide:hammer" };`, "invalid icon"},
 		"icon unknown prefix": {`export default { name: "x", description: "d", icon: "fa:hammer" };`, "invalid icon"},
 		"icon too long":       {`export default { name: "x", description: "d", icon: "` + strings.Repeat("a", 49) + `" };`, "invalid icon"},
 		"icon >64 bytes":      {`export default { name: "x", description: "d", icon: "` + strings.Repeat("a", 65) + `" };`, "at most 64 bytes"},
@@ -897,7 +898,7 @@ func TestValidateSourceAndImports(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ValidateSource failed: %v", err)
 	}
-	if !sk.Base || sk.Icon != "lucide:hammer" || sk.Body != "BASE\nHELP" {
+	if !sk.Base || sk.Icon != "iconoven:hammer" || sk.Body != "BASE\nHELP" {
 		t.Fatalf("unexpected validated skill: %+v", sk)
 	}
 	if len(imports) != 2 || imports[0] != "agentic_base" || imports[1] != "helper" {

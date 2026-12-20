@@ -7,7 +7,7 @@ export default {
   description: "Coordinate persistent worker agents over a shared message board with isolated workspaces and independent verification.",
   base: true,
   order: 35,
-  icon: "lucide:network",
+  icon: "iconoven:network",
   usable: "deny",
   mode: "agentic",
   provides: ["swarm"],

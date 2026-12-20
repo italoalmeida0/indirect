@@ -82,7 +82,7 @@ export function ToolContextBodies(props: ToolPartProps) {
           <div data-tool-context="explore" class="overflow-visible min-w-0 max-w-full">
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 min-w-0">
-                <Iconify icon="lucide:compass" size={13} class="shrink-0 text-accent" />
+                <Iconify icon="iconoven:compass" size={13} class="shrink-0 text-accent" />
                 <span class="text-xs font-medium text-fg-secondary">
                   {!props.u.result && props.active ? "Investigating…" : "Read-only investigation"}
                 </span>
@@ -166,7 +166,7 @@ export function ToolContextBodies(props: ToolPartProps) {
           <div data-tool-context="inspect-images" class="overflow-visible min-w-0 max-w-full">
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 min-w-0">
-                <Iconify icon="lucide:images" size={13} class="shrink-0 text-accent" />
+                <Iconify icon="iconoven:images" size={13} class="shrink-0 text-accent" />
                 <span class="text-xs font-medium text-fg-secondary">
                   {!props.u.result && props.active ? "Inspecting images…" : "Image inspection"}
                 </span>
@@ -228,7 +228,7 @@ export function ToolContextBodies(props: ToolPartProps) {
                     <Show when={view().glob}>
                       {(globPattern) => (
                         <span class="inline-flex items-center gap-1 min-w-0 max-w-full rounded-xs border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary">
-                          <Iconify icon="lucide:search" size={11} class="shrink-0 text-fg-muted" />
+                          <Iconify icon="iconoven:search" size={11} class="shrink-0 text-fg-muted" />
                           <span class="truncate">{globPattern()}</span>
                         </span>
                       )}
@@ -298,7 +298,7 @@ export function ToolContextBodies(props: ToolPartProps) {
                   <>
                     <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
                       <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                        <Iconify icon="lucide:history" size={13} class="shrink-0 text-accent" />
+                        <Iconify icon="iconoven:history" size={13} class="shrink-0 text-accent" />
                         <span class="text-xs font-medium text-fg-secondary">History search</span>
                         <Show when={sv().query}>
                           <span class="rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg truncate max-w-full sm:max-w-[18rem]">
@@ -440,7 +440,7 @@ export function ToolContextBodies(props: ToolPartProps) {
                   <>
                     <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
                       <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
-                        <Iconify icon="lucide:book-open" size={13} class="shrink-0 text-accent" />
+                        <Iconify icon="iconoven:book-open" size={13} class="shrink-0 text-accent" />
                         <span class="text-xs font-medium text-fg-secondary">History recall</span>
                         <Show when={rv().blockId}>
                           <span class="rounded-xs border border-border bg-surface-muted px-1.5 py-px font-mono text-2xs font-medium text-fg">

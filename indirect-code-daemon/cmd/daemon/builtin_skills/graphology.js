@@ -1,7 +1,7 @@
 export default {
   name: "graphology",
   displayName: "Graphology Graphs",
-  icon: "lucide:share-2",
+  icon: "iconoven:share-nodes",
   base: false,
   usable: "yolo",
   provides: ["graphology"],

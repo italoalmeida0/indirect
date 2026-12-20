@@ -814,7 +814,7 @@ describe("SwarmAntAvatar design-token and accessibility hygiene", () => {
 
     const toolSwarmSrc = readFileSync(TOOL_SWARM_PATH, "utf8");
     expect(toolSwarmSrc).toContain("data-swarm-tool-open-board");
-    expect(toolSwarmSrc).not.toContain('icon="lucide:network"');
+    expect(toolSwarmSrc).not.toContain('icon="iconoven:network"');
   });
 });
 
@@ -1420,8 +1420,8 @@ describe("ToolSwarmBodies CTA consistency, post_message filtering, worker Previe
     // Unified Preview verb + eye icon (no Inspect / panel-right-open)
     expect(swarmHtml).toContain(">Preview ui-author<");
     expect(swarmHtml).toContain('data-rc-tip="Preview ui-author transcript"');
-    expect(swarmHtml).toContain('data-glyph="lucide:eye"');
-    expect(swarmHtml).not.toContain('data-glyph="lucide:panel-right-open"');
+    expect(swarmHtml).toContain('data-glyph="iconoven:eye"');
+    expect(swarmHtml).not.toContain('data-glyph="iconoven:sidebar-right"');
     expect(swarmHtml).not.toContain("Inspect ui-author");
 
     const readHtml = mod.renderToolSwarmSsr({
@@ -1504,9 +1504,9 @@ describe("ToolSwarmBodies CTA consistency, post_message filtering, worker Previe
     const html = mod.renderSwarmOverviewTabSsr(snap, [approval]);
     expect(html).toContain('data-swarm-approval-inspect="call-1"');
     expect(html).toContain('data-rc-tip="Preview ui-author transcript"');
-    expect(html).toContain('data-glyph="lucide:eye"');
+    expect(html).toContain('data-glyph="iconoven:eye"');
     expect(html).toContain(">Preview<");
-    expect(html).not.toContain('data-glyph="lucide:panel-right-open"');
+    expect(html).not.toContain('data-glyph="iconoven:sidebar-right"');
     expect(html).not.toContain(">Inspect<");
   });
 

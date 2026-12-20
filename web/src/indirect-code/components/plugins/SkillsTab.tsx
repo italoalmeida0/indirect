@@ -417,7 +417,7 @@ export function SkillsTab(props: {
         fallback={
           <div class="py-10 px-4">
             <EmptyState
-              icon={hasActiveFilter() ? "lucide:search-x" : "lucide:sparkles"}
+              icon={hasActiveFilter() ? "iconoven:empty-state" : "iconoven:sparkles"}
               title={
                 query().trim()
                   ? `No skills match '${query().trim()}'`
@@ -460,7 +460,7 @@ export function SkillsTab(props: {
                 fallback={
                   <div class="py-8 px-4">
                     <EmptyState
-                      icon="lucide:sparkles"
+                      icon="iconoven:sparkles"
                       title={
                         query().trim() || typeFilter() !== "all"
                           ? "No custom skills match this filter"
@@ -478,7 +478,7 @@ export function SkillsTab(props: {
                           disabled={!props.hostOnline()}
                           onClick={props.onGoCreate}
                         >
-                          <Iconify icon="lucide:plus" size={14} />
+                          <Iconify icon="iconoven:plus" size={14} />
                           <span>New skill</span>
                         </Button>
                       }
@@ -499,7 +499,7 @@ export function SkillsTab(props: {
                           class="rc-inventory-row rc-broken-row flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-surface-subtle/70 transition-colors"
                         >
                           <div class="rc-row-main flex min-w-0 flex-1 items-center gap-3">
-                            <InventoryIconTile tone="danger" icon="lucide:circle-alert" />
+                            <InventoryIconTile tone="danger" icon="iconoven:alert-circle" />
                             <div class="min-w-0 flex-1">
                               <div class="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
                                 <span class="font-mono text-xs font-medium text-fg truncate">
@@ -531,7 +531,7 @@ export function SkillsTab(props: {
                             </Show>
                             <Show when={entry.deletable}>
                               <InventoryConfirmButton
-                                icon="lucide:trash-2"
+                                icon="iconoven:trash"
                                 label="Delete"
                                 question={`Delete ${shortFile()}?`}
                                 confirmLabel="Delete"
@@ -554,7 +554,7 @@ export function SkillsTab(props: {
                         class="rc-inventory-row rc-broken-row flex min-w-0 items-center gap-3 px-4 py-3"
                       >
                         <div class="rc-row-main flex min-w-0 flex-1 items-center gap-3">
-                          <InventoryIconTile tone="danger" icon="lucide:circle-alert" />
+                          <InventoryIconTile tone="danger" icon="iconoven:alert-circle" />
                           <div class="min-w-0 flex-1">
                             <div class="flex items-center gap-2">
                               <span class="text-xs font-medium text-fg">Skill file</span>
@@ -602,7 +602,7 @@ export function SkillsTab(props: {
                                   data-rc-tip="Edit skill"
                                   aria-label={`Edit ${label()}`}
                                 >
-                                  <Iconify icon="lucide:pencil" size={13} />
+                                  <Iconify icon="iconoven:pencil" size={13} />
                                 </button>
                               </Show>
                               <button
@@ -620,7 +620,7 @@ export function SkillsTab(props: {
                                 data-rc-tip="Duplicate as custom skill"
                                 aria-label={`Duplicate ${label()}`}
                               >
-                                <Iconify icon="lucide:copy" size={13} />
+                                <Iconify icon="iconoven:copy" size={13} />
                               </button>
                               <Show when={sk.deletable !== false}>
                                 <RowConfirmDelete
@@ -653,7 +653,7 @@ export function SkillsTab(props: {
                               aria-label={`Inspect ${label()}`}
                               data-rc-tip="Inspect details and source"
                             >
-                              <Iconify icon="lucide:chevron-right" size={14} />
+                              <Iconify icon="iconoven:chevron-right" size={14} />
                             </button>
                           </div>
                         </div>
@@ -710,7 +710,7 @@ export function SkillsTab(props: {
                             <InventoryIconTile
                               size="sm"
                               logoUrl={logoUrl()}
-                              icon="lucide:puzzle"
+                              icon="iconoven:puzzle"
                               tone={group.parentEnabled ? "neutral" : "muted"}
                             />
                             <div class="flex items-center gap-1.5 min-w-0">
@@ -829,7 +829,7 @@ export function SkillsTab(props: {
                               data-rc-tip="Open plugin details"
                               aria-label={`Open plugin ${group.displayName}`}
                             >
-                              <Iconify icon="lucide:chevron-right" size={14} />
+                              <Iconify icon="iconoven:chevron-right" size={14} />
                             </button>
                           </div>
                         </div>
@@ -874,7 +874,7 @@ export function SkillsTab(props: {
                                         data-rc-tip="Duplicate as custom skill"
                                         aria-label={`Duplicate ${label()}`}
                                       >
-                                        <Iconify icon="lucide:copy" size={13} />
+                                        <Iconify icon="iconoven:copy" size={13} />
                                       </button>
                                     </div>
                                     <Show when={group.scope !== "workspace" && sk.canDisable !== false}>
@@ -904,7 +904,7 @@ export function SkillsTab(props: {
                                       aria-label={`Inspect ${label()}`}
                                       data-rc-tip="Inspect details and source"
                                     >
-                                      <Iconify icon="lucide:chevron-right" size={14} />
+                                      <Iconify icon="iconoven:chevron-right" size={14} />
                                     </button>
                                   </div>
                                 </div>
@@ -959,7 +959,7 @@ export function SkillsTab(props: {
                               data-rc-tip="Duplicate as custom skill"
                               aria-label={`Duplicate ${label()}`}
                             >
-                              <Iconify icon="lucide:copy" size={13} />
+                              <Iconify icon="iconoven:copy" size={13} />
                             </button>
                           </div>
                           <button
@@ -970,7 +970,7 @@ export function SkillsTab(props: {
                             aria-label={`Inspect ${label()}`}
                             data-rc-tip="Inspect details and source"
                           >
-                            <Iconify icon="lucide:chevron-right" size={14} />
+                            <Iconify icon="iconoven:chevron-right" size={14} />
                           </button>
                         </div>
                       </div>

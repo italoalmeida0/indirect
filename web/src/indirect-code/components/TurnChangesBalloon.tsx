@@ -76,7 +76,7 @@ function FileChangesRow(props: {
     <>
       <Show when={isExpandable()}>
         <Iconify
-          icon="lucide:chevron-right"
+          icon="iconoven:chevron-right"
           size={12}
           class={`shrink-0 text-fg-muted transition-transform duration-150 ${props.open ? "rotate-90" : ""}`}
         />
@@ -186,12 +186,12 @@ export function TurnChangesBalloon(props: TurnChangesBalloonProps) {
               class="group flex flex-1 items-center gap-2 px-3 py-2 cursor-pointer text-left hover:bg-surface-muted/60 transition-colors min-w-0"
             >
               <Iconify
-                icon="lucide:chevron-right"
+                icon="iconoven:chevron-right"
                 size={13}
                 class={`text-fg-muted group-hover:text-fg transition-transform duration-150 shrink-0 ${props.expanded ? "rotate-90" : ""}`}
               />
               <Show when={props.live}>
-                <Iconify icon="lucide:file-diff" size={13} class="text-fg-muted shrink-0" />
+                <Iconify icon="iconoven:file-diff" size={13} class="text-fg-muted shrink-0" />
               </Show>
               <span class={`text-xs font-medium tabular-nums truncate ${props.live ? "ui-shimmer text-fg-secondary" : "text-fg"}`} style={liveShimmerStyle()}>
                 {files().length} {files().length === 1 ? "file" : "files"} changed
@@ -232,7 +232,7 @@ export function TurnChangesBalloon(props: TurnChangesBalloonProps) {
                     data-rc-tip={allExpanded() ? "Collapse all file diffs" : "Expand all file diffs"}
                     class="flex items-center gap-1 text-2xs px-2 py-0.5 rounded-inner text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                   >
-                    <Iconify icon={allExpanded() ? "lucide:chevrons-down-up" : "lucide:chevrons-up-down"} size={11} />
+                    <Iconify icon={allExpanded() ? "iconoven:shrink" : "iconoven:expand-vertical"} size={11} />
                     <span>{allExpanded() ? "Collapse all" : "Expand all"}</span>
                   </button>
                 </Show>
@@ -247,7 +247,7 @@ export function TurnChangesBalloon(props: TurnChangesBalloonProps) {
                     data-rc-tip="Refresh file changes"
                     class="flex items-center gap-1 text-2xs px-2 py-0.5 rounded-inner text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:refresh-cw" size={11} />
+                    <Iconify icon="iconoven:refresh" size={11} />
                     <span>Refresh</span>
                   </button>
                 </Show>

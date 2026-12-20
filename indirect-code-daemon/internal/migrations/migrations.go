@@ -26,7 +26,7 @@ import (
 // last since day one.
 
 // CurrentVersion is the storage schema version the daemon understands.
-const CurrentVersion = 6
+const CurrentVersion = 7
 
 // Migration is one version step: version N-1 -> N.
 type Migration struct {
@@ -82,13 +82,20 @@ func StoredVersion(slotDir string) (int, error) {
 }
 
 // hasSessionArtifacts reports whether the slot holds real persisted data
-// (config.json, flat sessions/*.jsonl or *.wal.jsonl files, or v2 segmented
-// sessions/<id>/ directories). Used to tell a fresh slot (nothing to convert →
-// baseline stamp) from a legacy pre-versioning slot (data to convert → run the
-// chain from the assumed v1).
+// (config.json, user skills/*.js, flat sessions/*.jsonl or *.wal.jsonl files,
+// or v2 segmented sessions/<id>/ directories). Used to tell a fresh slot
+// (nothing to convert → baseline stamp) from a legacy pre-versioning slot
+// (data to convert → run the chain from the assumed v1).
 func hasSessionArtifacts(slotDir string) bool {
 	if st, err := os.Stat(filepath.Join(slotDir, "config.json")); err == nil && st.Mode().IsRegular() {
 		return true
+	}
+	if skillEntries, err := os.ReadDir(filepath.Join(slotDir, "skills")); err == nil {
+		for _, e := range skillEntries {
+			if e.Type().IsRegular() && strings.HasSuffix(strings.ToLower(e.Name()), ".js") {
+				return true
+			}
+		}
 	}
 	sessionsDir := filepath.Join(slotDir, "sessions")
 	entries, err := os.ReadDir(sessionsDir)

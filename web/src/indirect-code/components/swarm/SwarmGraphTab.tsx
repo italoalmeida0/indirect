@@ -437,7 +437,7 @@ export function SwarmGraphTab() {
                 value: "hive",
                 label: (
                   <span class="inline-flex items-center gap-1.5">
-                    <Iconify icon="lucide:hexagon" size={12} class="shrink-0" />
+                    <Iconify icon="iconoven:hexagon" size={12} class="shrink-0" />
                     <span>Hive</span>
                   </span>
                 ),
@@ -446,7 +446,7 @@ export function SwarmGraphTab() {
                 value: "mentions",
                 label: (
                   <span class="inline-flex items-center gap-1.5">
-                    <Iconify icon="lucide:waypoints" size={12} class="shrink-0" />
+                    <Iconify icon="iconoven:graph-nodes" size={12} class="shrink-0" />
                     <span>Mentions</span>
                   </span>
                 ),
@@ -464,7 +464,7 @@ export function SwarmGraphTab() {
               onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.2).toFixed(2))))}
               class="ui-icon-button ui-icon-button-xs border border-border bg-surface text-fg-secondary hover:text-fg"
             >
-              <Iconify icon="lucide:zoom-out" size={13} />
+              <Iconify icon="iconoven:zoom-out" size={13} />
             </button>
             <button
               type="button"
@@ -475,7 +475,7 @@ export function SwarmGraphTab() {
               onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.2).toFixed(2))))}
               class="ui-icon-button ui-icon-button-xs border border-border bg-surface text-fg-secondary hover:text-fg"
             >
-              <Iconify icon="lucide:zoom-in" size={13} />
+              <Iconify icon="iconoven:zoom-in" size={13} />
             </button>
             <button
               type="button"
@@ -1102,7 +1102,7 @@ export function SwarmGraphTab() {
                               data-rc-tip="Already open in main view"
                               class="inline-flex h-6 items-center gap-1 rounded-lg border border-accent/30 bg-accent-subtle px-2 text-2xs font-medium text-accent shrink-0 select-none"
                             >
-                              <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                              <Iconify icon="iconoven:eye" size={11} class="shrink-0" />
                               <span>Viewing</span>
                             </span>
                           }
@@ -1115,7 +1115,7 @@ export function SwarmGraphTab() {
                             onClick={() => swarm.inspectMember(node().name)}
                             class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
                           >
-                            <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                            <Iconify icon="iconoven:eye" size={11} class="shrink-0" />
                             <span class="ui-button-label">Preview</span>
                           </button>
                         </Show>
@@ -1238,7 +1238,7 @@ export function SwarmGraphTab() {
               onClick={togglePlay}
               class="ui-icon-button ui-icon-button-xs border border-border bg-surface-subtle text-fg hover:bg-surface-muted shrink-0"
             >
-              <Iconify icon={playing() ? "lucide:pause" : "lucide:play"} size={12} />
+              <Iconify icon={playing() ? "iconoven:pause" : "iconoven:play"} size={12} />
             </button>
 
             <input

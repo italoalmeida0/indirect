@@ -146,7 +146,7 @@ try {
     await skillDrawer.getByRole("button", { name: "Close skill details" }).click();
     await skillDrawer.waitFor({ state: "detached" });
 
-    // 3. New skill modal via header CTA + icon picker keyboard selection (clean human label "Rocket", no raw lucide:* leak)
+    // 3. New skill modal via header CTA + icon picker keyboard selection (clean human label "Rocket", no raw iconoven:* leak)
     await topbar.getByRole("button", { name: "New skill", exact: true }).click();
     const skillModal = page.getByRole("dialog");
     const iconTrigger = skillModal.getByRole("button", { name: "Browse skill icons" });
@@ -160,9 +160,9 @@ try {
     }
     await icons.press("ArrowDown");
     await page.keyboard.press("Enter");
-    assert.equal(await iconTrigger.getAttribute("data-selected-icon"), "lucide:rocket");
+    assert.equal(await iconTrigger.getAttribute("data-selected-icon"), "iconoven:rocket");
     assert.equal((await iconTrigger.innerText()).trim(), "Rocket");
-    assert(!(await iconTrigger.innerText()).includes("lucide:"));
+    assert(!(await iconTrigger.innerText()).includes("iconoven:"));
     if (width === 1184) {
       await skillModal.locator('[aria-label="Skill type"] button').filter({ hasText: "Base skill" }).click();
       const rowGeom = await skillModal.evaluate((dlg: HTMLElement) => {

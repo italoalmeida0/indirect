@@ -42,29 +42,29 @@ const ROOT = path.join(import.meta.dir, "..");
 const readWeb = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
 describe("skillIcons (offline CSP-safe icon catalog & resolution)", () => {
-  test("every icon in SKILL_ICON_CATALOG resolves to a non-hidden entry in @iconify-json/lucide/icons.json and has no duplicates", () => {
-    const lucideRaw = JSON.parse(
-      readFileSync(path.join(ROOT, "node_modules/@iconify-json/lucide/icons.json"), "utf8"),
+  test("every icon in SKILL_ICON_CATALOG resolves to a non-hidden entry in @iconify-json/iconoven/icons.json and has no duplicates", () => {
+    const iconovenRaw = JSON.parse(
+      readFileSync(path.join(ROOT, "node_modules/@iconify-json/iconoven/icons.json"), "utf8"),
     ) as {
       icons: Record<string, { body: string; hidden?: boolean }>;
       aliases?: Record<string, { parent: string }>;
     };
     const resolveIcon = (iconName: string, visited = new Set<string>()): boolean => {
-      if (visited.has(iconName)) return false;
+      if (visited.has(iconName) || iconName.endsWith("-sharp")) return false;
       visited.add(iconName);
-      const direct = lucideRaw.icons[iconName];
+      const direct = iconovenRaw.icons[iconName];
       if (direct) return !direct.hidden;
-      const alias = lucideRaw.aliases?.[iconName];
+      const alias = iconovenRaw.aliases?.[iconName];
       return alias?.parent ? resolveIcon(alias.parent, visited) : false;
     };
     const seen = new Set<string>();
     const missingOrHidden: string[] = [];
 
     for (const item of SKILL_ICON_CATALOG) {
-      expect(item.id.startsWith("lucide:")).toBe(true);
+      expect(item.id.startsWith("iconoven:")).toBe(true);
       expect(seen.has(item.id)).toBe(false);
       seen.add(item.id);
-      const name = item.id.slice("lucide:".length);
+      const name = item.id.slice("iconoven:".length);
       if (!resolveIcon(name)) {
         missingOrHidden.push(item.id);
       }
@@ -72,31 +72,36 @@ describe("skillIcons (offline CSP-safe icon catalog & resolution)", () => {
     expect(missingOrHidden).toEqual([]);
     expect(SKILL_ICON_CATALOG.length).toBeGreaterThanOrEqual(80);
 
-    // Built-in & all 11 genui_* icons must be included in the curated catalog
+    // Built-in, algorithm suite & all 11 genui_* icons must be included in the curated catalog
     for (const required of [
-      "lucide:hammer",
-      "lucide:list-checks",
-      "lucide:graduation-cap",
-      "lucide:messages-square",
-      "lucide:blocks",
-      "lucide:layers",
-      "lucide:sparkles",
-      "lucide:gamepad-2",
-      "lucide:chart-column",
-      "lucide:cpu",
-      "lucide:bot",
-      "lucide:clipboard-list",
-      "lucide:flask-conical",
-      "lucide:compass",
-      "lucide:briefcase",
-      "lucide:book-open",
-      "lucide:palette",
-      "lucide:orbit",
+      "iconoven:hammer",
+      "iconoven:list-checks",
+      "iconoven:graduation-cap",
+      "iconoven:messages",
+      "iconoven:building-blocks",
+      "iconoven:layers",
+      "iconoven:sparkles",
+      "iconoven:gamepad",
+      "iconoven:chart-bar",
+      "iconoven:cpu",
+      "iconoven:bot",
+      "iconoven:clipboard-list",
+      "iconoven:flask",
+      "iconoven:compass",
+      "iconoven:briefcase",
+      "iconoven:book-open",
+      "iconoven:palette",
+      "iconoven:orbit",
+      "iconoven:database",
+      "iconoven:share-nodes",
+      "iconoven:spell-check",
+      "iconoven:repeat",
+      "iconoven:dice-pair",
     ]) {
       expect(seen.has(required)).toBe(true);
     }
 
-    // Also verify every lucide:* literal across the Skills Manager & composer UI files resolves non-hidden
+    // Also verify every iconoven:* literal across the Skills Manager & composer UI files resolves non-hidden
     const uiFiles = [
       "web/src/indirect-code/components/plugins/Inventory.tsx",
       "web/src/indirect-code/components/plugins/PluginsTab.tsx",
@@ -118,43 +123,44 @@ describe("skillIcons (offline CSP-safe icon catalog & resolution)", () => {
     const badUiIcons: string[] = [];
     for (const rel of uiFiles) {
       const src = readWeb(rel);
-      for (const m of src.matchAll(/lucide:([a-z0-9-]+)/g)) {
+      for (const m of src.matchAll(/iconoven:([a-z0-9-]+)/g)) {
         const iconName = m[1]!;
         if (!resolveIcon(iconName)) {
-          badUiIcons.push(`${rel}:lucide:${iconName}`);
+          badUiIcons.push(`${rel}:iconoven:${iconName}`);
         }
       }
     }
     expect(badUiIcons).toEqual([]);
   });
 
-  test("normalizeSkillIcon accepts bare names, lucide/mdi prefixed names, and rejects unsafe input", () => {
-    expect(normalizeSkillIcon("hammer")).toBe("lucide:hammer");
-    expect(normalizeSkillIcon("  LUCIDE:Shield-Check ")).toBe("lucide:shield-check");
+  test("normalizeSkillIcon accepts bare names, iconoven/mdi prefixed names, and rejects legacy lucide or unsafe input", () => {
+    expect(normalizeSkillIcon("hammer")).toBe("iconoven:hammer");
+    expect(normalizeSkillIcon("  ICONOVEN:Shield-Check ")).toBe("iconoven:shield-check");
     expect(normalizeSkillIcon("mdi:robot")).toBe("mdi:robot");
+    expect(normalizeSkillIcon("lucide:hammer")).toBeNull();
     expect(normalizeSkillIcon("")).toBeNull();
     expect(normalizeSkillIcon(undefined)).toBeNull();
     expect(normalizeSkillIcon("https://evil.test/icon.svg")).toBeNull();
     expect(normalizeSkillIcon("<svg onload=alert(1)>")).toBeNull();
     expect(normalizeSkillIcon("heroicons:sparkles")).toBeNull();
-    expect(normalizeSkillIcon("lucide:../etc/passwd")).toBeNull();
+    expect(normalizeSkillIcon("iconoven:../etc/passwd")).toBeNull();
   });
 
   test("resolveSkillIcon and inspectSkillIcon return bundled icons or safe defaults", () => {
     expect(isBundledSkillIcon("hammer")).toBe(true);
-    expect(isBundledSkillIcon("lucide:shield-check")).toBe(true);
-    expect(isBundledSkillIcon("lucide:not-in-curated-bundle")).toBe(false);
+    expect(isBundledSkillIcon("iconoven:shield-check")).toBe(true);
+    expect(isBundledSkillIcon("iconoven:not-in-curated-bundle")).toBe(false);
 
-    expect(resolveSkillIcon("hammer", true)).toBe("lucide:hammer");
+    expect(resolveSkillIcon("hammer", true)).toBe("iconoven:hammer");
     expect(resolveSkillIcon(undefined, true)).toBe(DEFAULT_BASE_SKILL_ICON);
     expect(resolveSkillIcon(undefined, false)).toBe(DEFAULT_ADDON_SKILL_ICON);
-    expect(resolveSkillIcon("lucide:not-a-real-icon", true)).toBe(DEFAULT_BASE_SKILL_ICON);
-    expect(resolveSkillIcon("lucide:not-a-real-icon", false)).toBe(DEFAULT_ADDON_SKILL_ICON);
+    expect(resolveSkillIcon("iconoven:not-a-real-icon", true)).toBe(DEFAULT_BASE_SKILL_ICON);
+    expect(resolveSkillIcon("iconoven:not-a-real-icon", false)).toBe(DEFAULT_ADDON_SKILL_ICON);
 
-    const inspected = inspectSkillIcon("lucide:unknown-xyz", false);
+    const inspected = inspectSkillIcon("iconoven:unknown-xyz", false);
     expect(inspected).toEqual({
       icon: DEFAULT_ADDON_SKILL_ICON,
-      normalized: "lucide:unknown-xyz",
+      normalized: "iconoven:unknown-xyz",
       isFallback: true,
     });
   });
@@ -192,7 +198,7 @@ describe("skillCodegen (stem validation, JS spread guard & round-trip parsing)",
     expect(js).toContain("...base,");
     expect(js).toContain("base: false,");
     expect(js).toContain("order: undefined,");
-    expect(js).toContain('icon: "lucide:shield-check",');
+    expect(js).toContain('icon: "iconoven:shield-check",');
     expect(js).toContain('write: "deny",');
     expect(js).toContain('edit: "deny",');
 
@@ -202,7 +208,7 @@ describe("skillCodegen (stem validation, JS spread guard & round-trip parsing)",
     expect(parsed?.templateStem).toBe("build");
     expect(parsed?.templateIsBase).toBe(true);
     expect(parsed?.readOnlyPreset).toBe(true);
-    expect(parsed?.icon).toBe("lucide:shield-check");
+    expect(parsed?.icon).toBe("iconoven:shield-check");
     expect(parsed?.body).toBe("Focus on security bugs.");
   });
 
@@ -251,7 +257,7 @@ describe("skillCodegen (stem validation, JS spread guard & round-trip parsing)",
       base: false,
       mode: "agentic" as const,
       usable: "ask" as const,
-      icon: "lucide:eye",
+      icon: "iconoven:eye",
       body: bodyWithProseAndExamples,
     };
     const js = generateSkillSource(form);
@@ -272,7 +278,7 @@ describe("skillCodegen (stem validation, JS spread guard & round-trip parsing)",
       description: "Conversational Spanish tutor",
       base: true,
       mode: "talk" as const,
-      icon: "lucide:languages",
+      icon: "iconoven:translate",
       approvalMode: "yolo" as const,
       silentNotify: true,
       templateStem: "talk_base",
@@ -766,8 +772,8 @@ describe("Compact error formatting for MCP & Skill inventory rows", () => {
         description: "Conversational agent with web research, no workspace access",
       }),
     ).toBe("Conversational agent with web research, no workspace access.");
-    expect(formatIconLabel("lucide:rocket")).toBe("Rocket");
-    expect(formatIconLabel("lucide:list-checks")).toBe("List checks");
+    expect(formatIconLabel("iconoven:rocket")).toBe("Rocket");
+    expect(formatIconLabel("iconoven:list-checks")).toBe("List checks");
     expect(skillIconTone({ name: "build", base: true, mode: "agentic" }, true)).toBe("accent");
     expect(skillIconTone({ name: "plan", base: true, mode: "agentic" }, true)).toBe("violet");
     expect(skillIconTone({ name: "learning", base: true, mode: "agentic" }, true)).toBe("amber");
@@ -865,8 +871,8 @@ describe("Skills Manager UI architectural invariants", () => {
   });
 
   test("SkillsTab uses non-hidden circle-alert icon, renders broken files inline, and avoids empty Custom box when sourceFilter is all", () => {
-    expect(skillsTab).not.toContain("lucide:file-warning");
-    expect(skillsTab).toContain("lucide:circle-alert");
+    expect(skillsTab).not.toContain("iconoven:file-warning");
+    expect(skillsTab).toContain("iconoven:alert-circle");
     expect(skillsTab).not.toContain('data-skills-custom-empty="compact"');
     expect(skillsTab).toContain('sourceFilter() === "all" && hasCustomRows()');
   });

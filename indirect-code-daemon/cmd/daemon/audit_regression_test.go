@@ -545,7 +545,7 @@ func TestIsPublicHTTPSGatewayRootPathAndSignatures(t *testing.T) {
 		t.Fatalf("skill signature missed DisableSlashCommand change")
 	}
 	sk2 := computeSkillMapSignature(map[string]skills.Skill{
-		"p:s": {Name: "p:s", Description: "d", Body: "b", Mode: "agentic", Icon: "lucide:hammer"},
+		"p:s": {Name: "p:s", Description: "d", Body: "b", Mode: "agentic", Icon: "iconoven:hammer"},
 	}, nil, nil)
 	if sk0 == sk2 {
 		t.Fatalf("skill signature missed Icon change")

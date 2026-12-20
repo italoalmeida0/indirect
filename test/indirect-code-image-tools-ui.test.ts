@@ -80,10 +80,10 @@ describe("Image read detection, formatting, and toolSummary", () => {
     expect(formatImageBytes(4821900)).toBe("4.6 MB");
   });
 
-  test("toolSummary uses lucide:image, omits #L1-2 line ranges, and formats concise stats across all image read states", () => {
+  test("toolSummary uses iconoven:image, omits #L1-2 line ranges, and formats concise stats across all image read states", () => {
     // 1. Running / pending image read before result arrives
     expect(toolSummary(mkReadUnit({ path: "docs/dashboard-4k.png" }))).toEqual({
-      icon: "lucide:image",
+      icon: "iconoven:image",
       verb: "Reading",
       target: "dashboard-4k.png",
     });
@@ -111,7 +111,7 @@ describe("Image read detection, formatting, and toolSummary", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:image",
+      icon: "iconoven:image",
       verb: "Read",
       target: "dashboard-4k.png",
       stat: "1568×882 · 142 KB",
@@ -124,7 +124,7 @@ describe("Image read detection, formatting, and toolSummary", () => {
       `bytes="145210" orig_bytes="4821900" sha256="a1b2c3d4e5f60718">` +
       `Read image file [image/jpeg]\n[Image resized from 3840x2160 to 1568x882]</tool_result>`;
     expect(toolSummary(mkReadUnit({ path: "docs/dashboard-4k.png" }, { text: walEnvelope }))).toEqual({
-      icon: "lucide:image",
+      icon: "iconoven:image",
       verb: "Read",
       target: "dashboard-4k.png",
       stat: "1568×882 · 142 KB",
@@ -139,7 +139,7 @@ describe("Image read detection, formatting, and toolSummary", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:image",
+      icon: "iconoven:image",
       verb: "Read",
       target: "wide.png",
       stat: "3840×2160 → 1568×882",
@@ -151,7 +151,7 @@ describe("Image read detection, formatting, and toolSummary", () => {
         mkReadUnit({ path: "assets/icon.png" }, { text: "Read image file [image/png]" }),
       ),
     ).toEqual({
-      icon: "lucide:image",
+      icon: "iconoven:image",
       verb: "Read",
       target: "icon.png",
       stat: "PNG",
@@ -169,7 +169,7 @@ describe("Image read detection, formatting, and toolSummary", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:image",
+      icon: "iconoven:image",
       verb: "Read",
       target: "missing.webp",
     });
@@ -186,7 +186,7 @@ describe("Image read detection, formatting, and toolSummary", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "read.go#L85-94",
     });
@@ -241,7 +241,7 @@ describe("Image read detection, formatting, and toolSummary", () => {
           },
         ),
       ).icon,
-    ).toBe("lucide:file-text");
+    ).toBe("iconoven:file-text");
   });
 });
 

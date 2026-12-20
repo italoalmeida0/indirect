@@ -781,7 +781,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               >
                 <span class="min-w-0 flex-1 truncate">{selectedTemplateLabel()}</span>
                 <Iconify
-                  icon="lucide:chevron-down"
+                  icon="iconoven:chevron-down"
                   size={13}
                   class={`shrink-0 text-fg-muted transition-transform duration-150 ${templateMenuOpen() ? "rotate-180" : ""}`}
                 />
@@ -959,12 +959,12 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
               class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-subtle/70 transition-colors cursor-pointer"
             >
               <span class="inline-flex items-center gap-1.5">
-                <Iconify icon="lucide:file-code" size={13} class="text-fg-muted" />
+                <Iconify icon="iconoven:file-code" size={13} class="text-fg-muted" />
                 <span>Generated JavaScript preview</span>
                 <span class="font-mono text-2xs text-fg-muted tabular-nums">({lineCount()} lines)</span>
               </span>
               <Iconify
-                icon="lucide:chevron-right"
+                icon="iconoven:chevron-right"
                 size={13}
                 class={`text-fg-muted transition-transform ${previewOpen() ? "rotate-90" : ""}`}
               />
@@ -1083,7 +1083,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 class="rounded-lg border border-danger/35 bg-surface-subtle/60 px-3 py-2 text-xs space-y-1 [overflow-wrap:anywhere]"
               >
                 <div class="flex items-center gap-1.5 text-danger">
-                  <Iconify icon="lucide:circle-alert" size={14} class="shrink-0" />
+                  <Iconify icon="iconoven:alert-circle" size={14} class="shrink-0" />
                   <span class="font-medium">Validation failed</span>
                   <Show when={res().errors.length === 1}>
                     <MetaDot />
@@ -1124,7 +1124,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
                 >
                   <div class="flex items-center justify-between gap-2 min-w-0">
                     <div class="flex items-center gap-2 min-w-0">
-                      <Iconify icon="lucide:circle-check" size={14} class="shrink-0 text-success" />
+                      <Iconify icon="iconoven:check-circle" size={14} class="shrink-0 text-success" />
                       <span class="font-medium text-fg truncate">
                         {formatSkillLabel(sk().name, sk(), sk().base)}
                       </span>
@@ -1154,7 +1154,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
           class="rounded-lg border border-danger/35 bg-surface-subtle/60 px-3 py-2 text-xs space-y-1 [overflow-wrap:anywhere]"
         >
           <div class="flex items-center gap-2 text-danger">
-            <Iconify icon="lucide:circle-alert" size={14} class="shrink-0" />
+            <Iconify icon="iconoven:alert-circle" size={14} class="shrink-0" />
             <span class="font-medium">Could not save skill</span>
           </div>
           <ul class="pl-5.5 space-y-0.5 font-mono text-2xs text-fg-secondary">
@@ -1183,7 +1183,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             disabled={!canValidate()}
             onClick={() => void runValidate()}
           >
-            <Iconify icon="lucide:check-circle" size={13} />
+            <Iconify icon="iconoven:check-circle" size={13} />
             <span>Validate</span>
           </Button>
           <Button
@@ -1193,7 +1193,7 @@ export function SkillEditorForm(props: SkillEditorFormProps) {
             loading={submitting()}
             disabled={!canSave()}
           >
-            <Iconify icon="lucide:save" size={13} />
+            <Iconify icon="iconoven:save" size={13} />
             <span>{props.mode === "create" || props.mode === "duplicate" ? "Create skill" : "Save skill"}</span>
           </Button>
         </div>

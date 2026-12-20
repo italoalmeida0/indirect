@@ -25,9 +25,9 @@ export default function StatsPage() {
         <AnalyticsHistoryNotice history={data().history} previous={data().previousHistory} />
         <AnalyticsSummary report={data()} label={data().label} query={data().query} section="costs" />
         <div class="analytics-scope-context">
-          <span><Icon name="lucide:users" size={14} /><strong>{fmtNum(data().activeUsers)}</strong> {counted(data().activeUsers, "user", "users")} with activity</span>
-          <span><Icon name="lucide:network" size={14} /><strong>{fmtNum(data().providers.reduce((sum, provider) => sum + provider.members, 0))}</strong> {counted(data().providers.reduce((sum, provider) => sum + provider.members, 0), "provider", "providers")} with traffic</span>
-          <span><Icon name="lucide:list-filter" size={14} />Every chart follows the selected scope</span>
+          <span><Icon name="iconoven:users" size={14} /><strong>{fmtNum(data().activeUsers)}</strong> {counted(data().activeUsers, "user", "users")} with activity</span>
+          <span><Icon name="iconoven:network" size={14} /><strong>{fmtNum(data().providers.reduce((sum, provider) => sum + provider.members, 0))}</strong> {counted(data().providers.reduce((sum, provider) => sum + provider.members, 0), "provider", "providers")} with traffic</span>
+          <span><Icon name="iconoven:filter" size={14} />Every chart follows the selected scope</span>
         </div>
         <AnalyticsSection title="Where spend goes" description="Compare model adoption and understand the cost of your selected traffic." />
         <ModelUsageChart modelColors={data().modelColors} data={data().modelSpend} metric="cost" period={data().label} onSelect={selectModel} />

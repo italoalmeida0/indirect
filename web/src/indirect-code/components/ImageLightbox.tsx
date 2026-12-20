@@ -581,7 +581,7 @@ function LightboxZoomStage(props: {
               }
             >
               <div class="pointer-events-auto flex flex-col items-center gap-2.5 rounded-panel border border-border bg-surface/95 px-5 py-4 text-center shadow-floating backdrop-blur-md max-w-sm">
-                <Iconify icon="lucide:image" size={22} class="text-fg-muted" />
+                <Iconify icon="iconoven:image" size={22} class="text-fg-muted" />
                 <p class="text-xs text-fg-secondary leading-relaxed">{errorText()}</p>
                 <Show when={props.item.onRetry}>
                   <button
@@ -977,7 +977,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                           data-lightbox-meta-crop
                           class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-px font-mono text-2xs text-fg-secondary tabular-nums shrink-0"
                         >
-                          <Iconify icon="lucide:crop" size={10} class="shrink-0" />
+                          <Iconify icon="iconoven:crop" size={10} class="shrink-0" />
                           <span>{crop()}</span>
                         </span>
                       )}
@@ -1014,7 +1014,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                         class="inline-flex items-center gap-0.5 rounded-inner border border-border bg-surface-subtle px-1.5 py-px font-mono text-2xs text-accent hover:bg-surface-muted transition-colors tabular-nums cursor-pointer"
                       >
                         <span>#{activeItem()!.seq}</span>
-                        <Iconify icon="lucide:arrow-up-right" size={10} class="shrink-0" />
+                        <Iconify icon="iconoven:arrow-up-right" size={10} class="shrink-0" />
                       </button>
                     </Show>
                   </div>
@@ -1036,7 +1036,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                           : "border-border bg-surface text-fg hover:bg-surface-muted"
                       }`}
                     >
-                      <Iconify icon="lucide:columns-2" size={13} class="shrink-0" />
+                      <Iconify icon="iconoven:layout-split" size={13} class="shrink-0" />
                       <span class="hidden sm:inline">Compare</span>
                     </button>
                   </Show>
@@ -1054,7 +1054,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                         }}
                         class="rc-lightbox-hud-btn inline-flex h-8 w-8 items-center justify-center rounded-control border border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                       >
-                        <Iconify icon="lucide:download" size={14} />
+                        <Iconify icon="iconoven:download" size={14} />
                       </button>
                     )}
                   </Show>
@@ -1067,7 +1067,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                     onClick={() => props.onClose()}
                     class="rc-lightbox-hud-btn inline-flex h-8 w-8 items-center justify-center rounded-control border border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:x" size={15} />
+                    <Iconify icon="iconoven:close" size={15} />
                   </button>
                 </div>
               </header>
@@ -1105,7 +1105,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                               onClick={() => step(-1)}
                               class="rc-lightbox-nav-btn absolute left-3 sm:left-4 top-1/2 -translate-y-1/2 z-20 inline-flex h-10 w-10 items-center justify-center rounded-pill border border-border bg-surface/90 text-fg shadow-floating backdrop-blur-md hover:bg-surface-raised hover:border-border-strong transition-colors cursor-pointer"
                             >
-                              <Iconify icon="lucide:chevron-left" size={18} />
+                              <Iconify icon="iconoven:chevron-left" size={18} />
                             </button>
                             <button
                               type="button"
@@ -1116,7 +1116,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                               onClick={() => step(1)}
                               class="rc-lightbox-nav-btn absolute right-3 sm:right-4 top-1/2 -translate-y-1/2 z-20 inline-flex h-10 w-10 items-center justify-center rounded-pill border border-border bg-surface/90 text-fg shadow-floating backdrop-blur-md hover:bg-surface-raised hover:border-border-strong transition-colors cursor-pointer"
                             >
-                              <Iconify icon="lucide:chevron-right" size={18} />
+                              <Iconify icon="iconoven:chevron-right" size={18} />
                             </button>
                           </Show>
                         </div>
@@ -1157,7 +1157,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                                 class="inline-flex items-center gap-0.5 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-accent hover:bg-surface-muted transition-colors tabular-nums shrink-0 cursor-pointer"
                               >
                                 <span>#{other().seq}</span>
-                                <Iconify icon="lucide:arrow-up-right" size={10} class="shrink-0" />
+                                <Iconify icon="iconoven:arrow-up-right" size={10} class="shrink-0" />
                               </button>
                             </Show>
                           </div>
@@ -1210,7 +1210,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                                 class="inline-flex items-center gap-0.5 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-accent hover:bg-surface-muted transition-colors tabular-nums shrink-0 cursor-pointer"
                               >
                                 <span>#{cur().seq}</span>
-                                <Iconify icon="lucide:arrow-up-right" size={10} class="shrink-0" />
+                                <Iconify icon="iconoven:arrow-up-right" size={10} class="shrink-0" />
                               </button>
                             </Show>
                           </div>
@@ -1270,7 +1270,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                     onClick={() => runZoomAction((c) => c.zoomOut())}
                     class="rc-lightbox-pill-btn inline-flex h-7 w-7 items-center justify-center rounded-pill text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:minus" size={13} />
+                    <Iconify icon="iconoven:minus" size={13} />
                   </button>
                   <button
                     type="button"
@@ -1292,7 +1292,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
                     onClick={() => runZoomAction((c) => c.zoomIn())}
                     class="rc-lightbox-pill-btn inline-flex h-7 w-7 items-center justify-center rounded-pill text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:plus" size={13} />
+                    <Iconify icon="iconoven:plus" size={13} />
                   </button>
                   <span class="mx-1 h-4 w-px bg-border" aria-hidden="true" />
                   <button

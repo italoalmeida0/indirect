@@ -178,43 +178,43 @@ beforeAll(async () => {
   renderApprovalSsr = ssrMod.renderApprovalSsr;
 });
 
-describe("Subagent icons & non-hidden Lucide catalog hygiene", () => {
+describe("Subagent icons & non-hidden IconOven catalog hygiene", () => {
   test("all 11 Phase 1/2 multi-agent icons exist in SKILL_ICON_CATALOG and resolve non-hidden", () => {
-    const lucideRaw = JSON.parse(
-      readFileSync(path.join(ROOT, "node_modules/@iconify-json/lucide/icons.json"), "utf8"),
+    const iconovenRaw = JSON.parse(
+      readFileSync(path.join(ROOT, "node_modules/@iconify-json/iconoven/icons.json"), "utf8"),
     ) as {
       icons: Record<string, { body: string; hidden?: boolean }>;
       aliases?: Record<string, { parent: string }>;
     };
     const isNonHidden = (name: string, seen = new Set<string>()): boolean => {
-      if (seen.has(name)) return false;
+      if (seen.has(name) || name.endsWith("-sharp")) return false;
       seen.add(name);
-      const direct = lucideRaw.icons[name];
+      const direct = iconovenRaw.icons[name];
       if (direct) return !direct.hidden;
-      const alias = lucideRaw.aliases?.[name];
+      const alias = iconovenRaw.aliases?.[name];
       return alias?.parent ? isNonHidden(alias.parent, seen) : false;
     };
 
     const catalogIds = new Set(SKILL_ICON_CATALOG.map((i) => i.id));
     const required = [
-      "lucide:git-fork",
-      "lucide:hexagon",
-      "lucide:waypoints",
-      "lucide:panel-right-open",
-      "lucide:panel-right-close",
-      "lucide:folder-git-2",
-      "lucide:at-sign",
-      "lucide:hash",
-      "lucide:play",
-      "lucide:pause",
-      "lucide:images",
+      "iconoven:git-fork",
+      "iconoven:hexagon",
+      "iconoven:graph-nodes",
+      "iconoven:sidebar-right",
+      "iconoven:arrow-right-to-line",
+      "iconoven:folder-stack",
+      "iconoven:at-sign",
+      "iconoven:hashtag",
+      "iconoven:play",
+      "iconoven:pause",
+      "iconoven:images",
     ];
     for (const id of required) {
       expect(catalogIds.has(id)).toBe(true);
-      expect(isNonHidden(id.slice("lucide:".length))).toBe(true);
+      expect(isNonHidden(id.slice("iconoven:".length))).toBe(true);
     }
 
-    // Verify every lucide:* literal in new/updated subagent & swarm UI files is non-hidden
+    // Verify every iconoven:* literal in new/updated subagent & swarm UI files is non-hidden
     const files = [
       "web/src/indirect-code/utils/subagentTools.ts",
       "web/src/indirect-code/components/tool/ToolSubagentBodies.tsx",
@@ -229,8 +229,8 @@ describe("Subagent icons & non-hidden Lucide catalog hygiene", () => {
     const invalid: string[] = [];
     for (const rel of files) {
       const src = readWeb(rel);
-      for (const m of src.matchAll(/lucide:([a-z0-9-]+)/g)) {
-        if (!isNonHidden(m[1]!)) invalid.push(`${rel}:lucide:${m[1]}`);
+      for (const m of src.matchAll(/iconoven:([a-z0-9-]+)/g)) {
+        if (!isNonHidden(m[1]!)) invalid.push(`${rel}:iconoven:${m[1]}`);
       }
     }
     expect(invalid).toEqual([]);
@@ -361,7 +361,7 @@ describe("subagentTools, DAEMON_BUILTIN_TOOLS, toolSummary, and specialTitle", (
       result: { type: "tool_result", toolId: "c1", toolResult: '{"sessionId":"sub-1"}' },
     });
     expect(invokeSum).toEqual({
-      icon: "lucide:git-fork",
+      icon: "iconoven:git-fork",
       verb: "Delegated",
       target: "Auth Auditor",
       stat: "explore",

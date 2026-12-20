@@ -75,7 +75,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
 
   const rowIcon = () => {
     const baseIcon = props.m.sum().icon;
-    if (isBgRefTool() && baseIcon === "lucide:terminal") {
+    if (isBgRefTool() && baseIcon === "iconoven:terminal") {
       if (bgLinkedJob()?.kind === "run_code") return "mdi:language-javascript";
     }
     return baseIcon;
@@ -202,7 +202,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
               aria-label={tip()}
               class="inline-flex items-center shrink-0 text-warning"
             >
-              <Iconify icon="lucide:alert-triangle" size={12} class="shrink-0" />
+              <Iconify icon="iconoven:alert-triangle" size={12} class="shrink-0" />
             </span>
           );
         }}
@@ -218,7 +218,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
               aria-label={tip()}
               class="inline-flex items-center shrink-0 text-info"
             >
-              <Iconify icon="lucide:shield-check" size={12} class="shrink-0" />
+              <Iconify icon="iconoven:shield-check" size={12} class="shrink-0" />
             </span>
           );
         }}
@@ -230,7 +230,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
           aria-label="Forked from parent context"
           class="inline-flex items-center shrink-0 text-info"
         >
-          <Iconify icon="lucide:git-branch" size={12} class="shrink-0" />
+          <Iconify icon="iconoven:git-branch" size={12} class="shrink-0" />
         </span>
       </Show>
       <Show when={props.m.name() === "invoke_subagent" && props.m.subagent()?.hasPendingApproval}>
@@ -291,7 +291,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
       </Show>
       <Show when={props.m.expandable()}>
         <Iconify
-          icon="lucide:chevron-right"
+          icon="iconoven:chevron-right"
           size={12}
           class={`shrink-0 text-fg-muted group-hover/tool:text-fg-secondary transition-transform duration-150 ${props.m.open() ? "rotate-90 text-fg-secondary" : ""}`}
         />

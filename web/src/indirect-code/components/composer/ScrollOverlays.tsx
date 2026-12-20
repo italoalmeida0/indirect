@@ -3,6 +3,7 @@ import { FloatMenu } from "../FloatMenu";
 import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { useComposerCtx, useTranscriptCtx } from "../../ctx";
+import { resolveSkillIcon } from "../../utils/skillIcons";
 
 export function ScrollOverlays() {
   const c = useComposerCtx();
@@ -33,7 +34,7 @@ export function ScrollOverlays() {
           onClick={() => t.pinAtBottom()}
           class="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-surface-raised/95 backdrop-blur-md border border-border text-fg-secondary shadow-raised hover:text-fg hover:border-border-strong transition-colors cursor-pointer"
         >
-          <Iconify icon="lucide:arrow-down" size={13} class="text-accent shrink-0" />
+          <Iconify icon="iconoven:arrow-down" size={13} class="text-accent shrink-0" />
           <span>Jump to latest</span>
         </button>
       </div>
@@ -48,7 +49,7 @@ export function ScrollOverlays() {
       onClick={() => t.reloadLatest()}
       class="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-surface-raised/95 backdrop-blur-md border border-border text-fg-secondary shadow-raised hover:text-fg hover:border-border-strong transition-colors cursor-pointer"
     >
-      <Iconify icon="lucide:arrow-down" size={13} class="text-accent shrink-0" />
+      <Iconify icon="iconoven:arrow-down" size={13} class="text-accent shrink-0" />
       <span>Viewing older history · <span class="text-fg">Jump to latest</span></span>
     </button>
   </div>
@@ -104,7 +105,7 @@ export function ScrollOverlays() {
             }`}
           >
             <Iconify
-              icon={sc.icon || "lucide:terminal"}
+              icon={resolveSkillIcon(sc.icon, false, "iconoven:sparkles")}
               size={15}
               class={`shrink-0 transition-colors ${
                 active() ? "text-fg-secondary" : "text-fg-muted group-hover/slash:text-fg-secondary"

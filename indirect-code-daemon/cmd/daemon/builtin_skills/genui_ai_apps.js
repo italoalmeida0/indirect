@@ -1,6 +1,6 @@
 export default {
   name: "genui_ai_apps",
-  icon: "lucide:bot",
+  icon: "iconoven:bot",
   description:
     "Craft guide for AI-powered widgets using window.__gu.ai: LLM game opponents (chess, strategy, fighting), real AI RPG NPCs, custom chatbots & prompt harnesses with agent-built model/effort pickers, and AI tutors or analyzers.",
   usable: "yolo",

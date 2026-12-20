@@ -122,7 +122,7 @@ export function ChoiceModal() {
                     </div>
                   </div>
                   <Iconify
-                    icon="lucide:arrow-right"
+                    icon="iconoven:arrow-right"
                     size={14}
                     class={`shrink-0 transition-transform group-hover:translate-x-0.5 ${
                       accentCard()
@@ -264,7 +264,7 @@ export function PairModal() {
                 when={m.pairingLoading()}
                 fallback={
                   <>
-                    <Iconify icon="lucide:terminal" size={20} class="text-fg-muted" />
+                    <Iconify icon="iconoven:terminal" size={20} class="text-fg-muted" />
                     <p class="text-xs text-fg-secondary">
                       Generate a one-time command to connect a new host.
                     </p>
@@ -314,7 +314,7 @@ export function PairModal() {
                             : "border-transparent text-fg-muted hover:text-fg"
                         }`}
                       >
-                        <Iconify icon="lucide:terminal" size={12} />
+                        <Iconify icon="iconoven:terminal" size={12} />
                         <span>Linux & macOS</span>
                       </button>
                       <button
@@ -329,7 +329,7 @@ export function PairModal() {
                             : "border-transparent text-fg-muted hover:text-fg"
                         }`}
                       >
-                        <Iconify icon="lucide:app-window" size={12} />
+                        <Iconify icon="iconoven:app-window" size={12} />
                         <span>Windows</span>
                       </button>
                     </div>
@@ -341,7 +341,7 @@ export function PairModal() {
                       class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer ml-auto"
                     >
                       <Iconify
-                        icon={copiedKey() === osTab() ? "lucide:check" : "lucide:copy"}
+                        icon={copiedKey() === osTab() ? "iconoven:check" : "iconoven:copy"}
                         size={12}
                         class={copiedKey() === osTab() ? "text-success" : "text-fg-secondary"}
                       />

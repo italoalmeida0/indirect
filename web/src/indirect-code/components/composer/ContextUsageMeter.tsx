@@ -1629,7 +1629,7 @@ export function ContextUsageMeter(props: {
               </span>
             </Match>
             <Match when={subtitleStateKey() === "idle:freed"}>
-              <Iconify icon="lucide:check" size={12} class="text-success shrink-0" />
+              <Iconify icon="iconoven:check" size={12} class="text-success shrink-0" />
               <span class="font-medium text-success tabular-nums shrink-0">
                 Freed {compactTokens(freedTokens())}
               </span>
@@ -1916,7 +1916,7 @@ export function ContextUsageMeter(props: {
                         fallback={
                           <>
                             <Iconify
-                              icon="lucide:info"
+                              icon="iconoven:info"
                               size={12}
                               class="text-fg-muted shrink-0"
                             />
@@ -1925,7 +1925,7 @@ export function ContextUsageMeter(props: {
                         }
                       >
                         <Iconify
-                          icon="lucide:circle-off"
+                          icon="iconoven:empty-set"
                           size={12}
                           class="text-fg-muted shrink-0"
                         />
@@ -1934,7 +1934,7 @@ export function ContextUsageMeter(props: {
                     }
                   >
                     <Iconify
-                      icon="lucide:shield-check"
+                      icon="iconoven:shield-check"
                       size={12}
                       class="text-success shrink-0"
                     />
@@ -1945,7 +1945,7 @@ export function ContextUsageMeter(props: {
                   </Show>
                 }
               >
-                <Iconify icon="lucide:zap" size={12} class="text-warning shrink-0" />
+                <Iconify icon="iconoven:inference-bolt" size={12} class="text-warning shrink-0" />
                 <span class="truncate tabular-nums">
                   <span class="font-medium text-warning">Compacts next turn</span> ·{" "}
                   {math().effectiveThresholdPercent}% threshold
@@ -1953,7 +1953,7 @@ export function ContextUsageMeter(props: {
               </Show>
             }
           >
-            <Iconify icon="lucide:layers" size={12} class="text-accent shrink-0" />
+            <Iconify icon="iconoven:layers" size={12} class="text-accent shrink-0" />
             <span class="truncate tabular-nums">
               Compacted <span class="font-medium text-fg">{compactionCount()}×</span>
               {math().autoCompactEnabled
@@ -1978,7 +1978,7 @@ export function ContextUsageMeter(props: {
             }}
             class="h-6 px-2 rounded-md bg-surface-muted hover:bg-surface-strong text-fg font-medium text-2xs inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
           >
-            <Iconify icon="lucide:sliders-horizontal" size={11} class="text-fg-secondary" />
+            <Iconify icon="iconoven:sliders" size={11} class="text-fg-secondary" />
             <span>Configure</span>
           </button>
         </Show>

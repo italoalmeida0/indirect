@@ -70,7 +70,7 @@ function PasswordField(props: {
           aria-label={visible() ? `Hide ${props.label.toLowerCase()}` : `Show ${props.label.toLowerCase()}`}
           data-rc-tip={visible() ? "Hide password" : "Show password"}
         >
-          <Iconify icon={visible() ? "lucide:eye-off" : "lucide:eye"} size={13} />
+          <Iconify icon={visible() ? "iconoven:eye-off" : "iconoven:eye"} size={13} />
         </button>
       </div>
     </div>
@@ -597,7 +597,7 @@ export function SecretsTab(props: SecretsTabProps) {
         aria-label="Change vault password"
         data-rc-tip="Change vault password"
       >
-        <Iconify icon="lucide:key-round" size={13} class="shrink-0" />
+        <Iconify icon="iconoven:key" size={13} class="shrink-0" />
         <span class="hidden sm:inline">Password</span>
       </button>
       <button
@@ -610,7 +610,7 @@ export function SecretsTab(props: SecretsTabProps) {
         aria-label="Lock vault"
         data-rc-tip="Lock secrets vault"
       >
-        <Iconify icon="lucide:lock" size={13} class="shrink-0" />
+        <Iconify icon="iconoven:lock" size={13} class="shrink-0" />
         <span>Lock</span>
       </button>
     </>
@@ -637,7 +637,7 @@ export function SecretsTab(props: SecretsTabProps) {
             >
               <div class="px-5 pt-6 pb-4 text-center space-y-2.5 border-b border-border-subtle">
                 <div class="flex justify-center">
-                  <InventoryIconTile icon="lucide:shield-check" tone="accent" />
+                  <InventoryIconTile icon="iconoven:shield-check" tone="accent" />
                 </div>
                 <div class="space-y-1">
                   <h2 class="text-sm font-medium text-fg">Create encrypted secrets vault</h2>
@@ -682,7 +682,7 @@ export function SecretsTab(props: SecretsTabProps) {
                     data-secret-setup-error
                     class="flex items-start gap-1.5 text-xs text-danger"
                   >
-                    <Iconify icon="lucide:circle-alert" size={13} class="mt-0.5 shrink-0" />
+                    <Iconify icon="iconoven:alert-circle" size={13} class="mt-0.5 shrink-0" />
                     <span>{setupValidationError() || setupError()}</span>
                   </div>
                 </Show>
@@ -715,7 +715,7 @@ export function SecretsTab(props: SecretsTabProps) {
               <form onSubmit={(e) => void handleUnlockSubmit(e)}>
                 <div class="px-5 pt-6 pb-4 text-center space-y-2.5 border-b border-border-subtle">
                   <div class="flex justify-center">
-                    <InventoryIconTile icon="lucide:lock" tone="amber" />
+                    <InventoryIconTile icon="iconoven:lock" tone="amber" />
                   </div>
                   <div class="space-y-1">
                     <h2 class="text-sm font-medium text-fg">Secrets vault is locked</h2>
@@ -746,7 +746,7 @@ export function SecretsTab(props: SecretsTabProps) {
                       data-secret-unlock-error
                       class="flex items-start gap-1.5 text-xs text-danger"
                     >
-                      <Iconify icon="lucide:circle-alert" size={13} class="mt-0.5 shrink-0" />
+                      <Iconify icon="iconoven:alert-circle" size={13} class="mt-0.5 shrink-0" />
                       <span>{unlockError()}</span>
                     </div>
                   </Show>
@@ -780,7 +780,7 @@ export function SecretsTab(props: SecretsTabProps) {
           <div data-secrets-state="unlocked" class="space-y-4">
             {/* Subtle placeholder info strip */}
             <div class="flex items-start gap-2.5 rounded-xl border border-border-subtle bg-surface-subtle/60 px-3.5 py-2.5 text-xs text-fg-secondary">
-              <Iconify icon="lucide:key-round" size={14} class="mt-0.5 shrink-0 text-fg-muted" />
+              <Iconify icon="iconoven:key" size={14} class="mt-0.5 shrink-0 text-fg-muted" />
               <div class="min-w-0 flex-1 leading-relaxed">
                 {"Reference a secret in chat with "}
                 <button
@@ -793,7 +793,7 @@ export function SecretsTab(props: SecretsTabProps) {
                 >
                   <span>{EXAMPLE_PLACEHOLDER}</span>
                   <Iconify
-                    icon={exampleCopied() ? "lucide:check" : "lucide:copy"}
+                    icon={exampleCopied() ? "iconoven:check" : "iconoven:copy"}
                     size={10}
                     class={exampleCopied() ? "text-success shrink-0" : "text-fg-muted shrink-0"}
                   />
@@ -912,7 +912,7 @@ export function SecretsTab(props: SecretsTabProps) {
                       data-secret-change-password-error
                       class="flex items-start gap-1.5 text-xs text-danger"
                     >
-                      <Iconify icon="lucide:circle-alert" size={13} class="mt-0.5 shrink-0" />
+                      <Iconify icon="iconoven:alert-circle" size={13} class="mt-0.5 shrink-0" />
                       <span>{changePwValidationError() || changePwError()}</span>
                     </div>
                   </Show>
@@ -1007,7 +1007,7 @@ export function SecretsTab(props: SecretsTabProps) {
                               data-secret-name-error
                               class="flex items-start gap-1.5 text-2xs text-danger"
                             >
-                              <Iconify icon="lucide:circle-alert" size={12} class="mt-0.5 shrink-0" />
+                              <Iconify icon="iconoven:alert-circle" size={12} class="mt-0.5 shrink-0" />
                               <span>{err()}</span>
                             </div>
                           )}
@@ -1044,7 +1044,7 @@ export function SecretsTab(props: SecretsTabProps) {
                             data-rc-tip={draftValueVisible() ? "Hide value" : "Show value"}
                           >
                             <Iconify
-                              icon={draftValueVisible() ? "lucide:eye-off" : "lucide:eye"}
+                              icon={draftValueVisible() ? "iconoven:eye-off" : "iconoven:eye"}
                               size={13}
                             />
                           </button>
@@ -1052,7 +1052,7 @@ export function SecretsTab(props: SecretsTabProps) {
                         <Show when={draftValueError()}>
                           {(err) => (
                             <div role="alert" class="flex items-start gap-1.5 text-2xs text-danger">
-                              <Iconify icon="lucide:circle-alert" size={12} class="mt-0.5 shrink-0" />
+                              <Iconify icon="iconoven:alert-circle" size={12} class="mt-0.5 shrink-0" />
                               <span>{err()}</span>
                             </div>
                           )}
@@ -1064,7 +1064,7 @@ export function SecretsTab(props: SecretsTabProps) {
                               data-secret-short-warning
                               class="flex items-start gap-1.5 text-2xs text-warning"
                             >
-                              <Iconify icon="lucide:triangle-alert" size={12} class="mt-0.5 shrink-0" />
+                              <Iconify icon="iconoven:alert-triangle" size={12} class="mt-0.5 shrink-0" />
                               <span>{warn()}</span>
                             </div>
                           )}
@@ -1117,7 +1117,7 @@ export function SecretsTab(props: SecretsTabProps) {
                   <Show when={!formOpen()}>
                     <div class="py-10 px-4">
                       <EmptyState
-                        icon="lucide:key-round"
+                        icon="iconoven:key"
                         title="No secrets yet"
                         hint="Store API keys and tokens in your encrypted host vault and reference them with $[SECRET:NAME]$."
                         action={
@@ -1128,7 +1128,7 @@ export function SecretsTab(props: SecretsTabProps) {
                               disabled={!props.hostOnline()}
                               onClick={openAddForm}
                             >
-                              <Iconify icon="lucide:plus" size={14} />
+                              <Iconify icon="iconoven:plus" size={14} />
                               <span>Add secret</span>
                             </Button>
                             <Button
@@ -1137,7 +1137,7 @@ export function SecretsTab(props: SecretsTabProps) {
                               disabled={!props.hostOnline()}
                               onClick={enterRawMode}
                             >
-                              <Iconify icon="lucide:file-text" size={14} />
+                              <Iconify icon="iconoven:file-text" size={14} />
                               <span>Edit as raw text</span>
                             </Button>
                           </div>
@@ -1152,7 +1152,7 @@ export function SecretsTab(props: SecretsTabProps) {
                   fallback={
                     <div class="py-10 px-4">
                       <EmptyState
-                        icon="lucide:search-x"
+                        icon="iconoven:empty-state"
                         title={`No secrets match '${query().trim()}'`}
                         hint="Try clearing your search."
                         action={
@@ -1184,7 +1184,7 @@ export function SecretsTab(props: SecretsTabProps) {
                               >
                                 <div class="rc-row-main flex min-w-0 flex-1 items-center gap-3">
                                   <InventoryIconTile
-                                    icon="lucide:key-round"
+                                    icon="iconoven:key"
                                     tone={resolved().ask ? "amber" : "neutral"}
                                   />
                                   <div class="min-w-0 flex-1">
@@ -1203,7 +1203,7 @@ export function SecretsTab(props: SecretsTabProps) {
                                           data-tone="warning"
                                           data-rc-tip="Prompts for approval when a tool uses this secret"
                                         >
-                                          <Iconify icon="lucide:shield-alert" size={11} class="shrink-0" />
+                                          <Iconify icon="iconoven:shield-alert" size={11} class="shrink-0" />
                                           <span>Ask</span>
                                         </span>
                                       </Show>
@@ -1235,7 +1235,7 @@ export function SecretsTab(props: SecretsTabProps) {
                                         class="ui-icon-button h-6 w-6 shrink-0 rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg"
                                       >
                                         <Iconify
-                                          icon={isRevealed() ? "lucide:eye-off" : "lucide:eye"}
+                                          icon={isRevealed() ? "iconoven:eye-off" : "iconoven:eye"}
                                           size={12}
                                         />
                                       </button>
@@ -1254,7 +1254,7 @@ export function SecretsTab(props: SecretsTabProps) {
                                     data-rc-tip={isCopied() ? "Copied" : `Copy ${placeholder}`}
                                   >
                                     <Iconify
-                                      icon={isCopied() ? "lucide:check" : "lucide:copy"}
+                                      icon={isCopied() ? "iconoven:check" : "iconoven:copy"}
                                       size={13}
                                       class={isCopied() ? "text-success" : ""}
                                     />
@@ -1283,7 +1283,7 @@ export function SecretsTab(props: SecretsTabProps) {
                                     aria-label={`Edit ${secretName}`}
                                     data-rc-tip="Edit secret"
                                   >
-                                    <Iconify icon="lucide:pencil" size={13} />
+                                    <Iconify icon="iconoven:pencil" size={13} />
                                   </button>
                                   <RowConfirmDelete
                                     ariaLabel={`Delete ${secretName}`}
@@ -1344,7 +1344,7 @@ export function SecretsTab(props: SecretsTabProps) {
                       rawBlurred() ? "Show raw secret values" : "Blur values for screen sharing"
                     }
                   >
-                    <Iconify icon={rawBlurred() ? "lucide:eye" : "lucide:eye-off"} size={12} />
+                    <Iconify icon={rawBlurred() ? "iconoven:eye" : "iconoven:eye-off"} size={12} />
                     <span>{rawBlurred() ? "Show values" : "Blur values"}</span>
                   </button>
                 </div>
@@ -1383,7 +1383,7 @@ export function SecretsTab(props: SecretsTabProps) {
                     <For each={rawErrors()}>
                       {(err) => (
                         <div class="flex items-start gap-2 text-xs text-danger">
-                          <Iconify icon="lucide:circle-alert" size={13} class="mt-0.5 shrink-0" />
+                          <Iconify icon="iconoven:alert-circle" size={13} class="mt-0.5 shrink-0" />
                           <span>
                             <span class="font-mono font-medium">Line {err.line}:</span> {err.message}
                           </span>
@@ -1403,7 +1403,7 @@ export function SecretsTab(props: SecretsTabProps) {
                     <For each={rawShortWarnings()}>
                       {(item) => (
                         <div class="flex items-start gap-2 text-2xs text-warning">
-                          <Iconify icon="lucide:triangle-alert" size={12} class="mt-0.5 shrink-0" />
+                          <Iconify icon="iconoven:alert-triangle" size={12} class="mt-0.5 shrink-0" />
                           <span>
                             <span class="font-mono font-medium">{item.name}:</span> {item.warning}
                           </span>

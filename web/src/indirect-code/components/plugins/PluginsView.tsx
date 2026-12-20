@@ -73,7 +73,7 @@ function PluginFolderPickerModal() {
             aria-label="Go to parent folder"
             data-rc-tip="Parent folder"
           >
-            <Iconify icon="lucide:arrow-up" size={14} />
+            <Iconify icon="iconoven:arrow-up" size={14} />
           </button>
           <input
             type="text"
@@ -138,9 +138,9 @@ function PluginFolderPickerModal() {
                   }}
                   class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-fg-secondary hover:bg-surface-subtle hover:text-fg transition-colors cursor-pointer"
                 >
-                  <Iconify icon="lucide:folder" size={14} class="shrink-0 text-fg-muted" />
+                  <Iconify icon="iconoven:folder" size={14} class="shrink-0 text-fg-muted" />
                   <span class="min-w-0 flex-1 truncate">{entry.name}</span>
-                  <Iconify icon="lucide:chevron-right" size={13} class="shrink-0 text-fg-muted" />
+                  <Iconify icon="iconoven:chevron-right" size={13} class="shrink-0 text-fg-muted" />
                 </button>
               )}
             </For>
@@ -368,7 +368,7 @@ export function PluginsView() {
                         }
                       >
                         <Iconify
-                          icon="lucide:lock"
+                          icon="iconoven:lock"
                           size={11}
                           class="text-fg-muted shrink-0"
                           aria-hidden="true"
@@ -392,7 +392,7 @@ export function PluginsView() {
               aria-label="Refresh"
             >
               <Iconify
-                icon="lucide:refresh-cw"
+                icon="iconoven:refresh"
                 size={13}
                 class={p.refreshingAll() ? "animate-spin" : ""}
               />
@@ -408,7 +408,7 @@ export function PluginsView() {
               labelKey={assistantCtaLabel()}
               class="rounded-lg"
             >
-              <Iconify icon="lucide:wrench" size={12} class="text-accent shrink-0" />
+              <Iconify icon="iconoven:wrench" size={12} class="text-accent shrink-0" />
               <span class="hidden sm:inline">{assistantCtaLabel()}</span>
             </Button>
             <Button
@@ -420,7 +420,7 @@ export function PluginsView() {
               labelKey={primaryCtaLabel()}
               class="rounded-lg"
             >
-              <Iconify icon="lucide:plus" size={12} />
+              <Iconify icon="iconoven:plus" size={12} />
               <Show
                 when={activeTab() === "skills"}
                 fallback={

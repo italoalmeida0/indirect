@@ -103,7 +103,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
           </span>
           <span class="truncate max-w-36 font-medium">{triggerLabel()}</span>
           <Iconify
-            icon="lucide:chevron-down"
+            icon="iconoven:chevron-down"
             size={12}
             class={`text-fg-muted shrink-0 transition-transform duration-150 ${open() ? "rotate-180" : ""}`}
           />
@@ -130,7 +130,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
             inspected().normalized ? "text-warning" : "text-danger"
           }`}
         >
-          <Iconify icon="lucide:circle-alert" size={12} class="shrink-0" />
+          <Iconify icon="iconoven:alert-circle" size={12} class="shrink-0" />
           <span>
             {inspected().normalized
               ? `“${formatIconLabel(inspected().normalized) || inspected().normalized}” is unavailable offline. Using ${defaultLabel()}.`
@@ -146,7 +146,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
           class="rounded-panel border border-border bg-surface-subtle p-2.5 space-y-2"
         >
           <div class="flex items-center gap-2 rounded-control border border-border bg-surface px-2.5 py-1.5 focus-within:border-accent transition-colors">
-            <Iconify icon="lucide:search" size={13} class="shrink-0 text-fg-muted" />
+            <Iconify icon="iconoven:search" size={13} class="shrink-0 text-fg-muted" />
             <input
               ref={search}
               type="text"
@@ -169,7 +169,7 @@ export function SkillIconPicker(props: SkillIconPickerProps) {
                 class="ui-icon-button ui-icon-button-xs rounded"
                 aria-label="Clear icon search"
               >
-                <Iconify icon="lucide:x" size={12} />
+                <Iconify icon="iconoven:close" size={12} />
               </button>
             </Show>
           </div>

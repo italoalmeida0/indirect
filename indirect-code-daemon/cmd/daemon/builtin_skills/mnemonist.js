@@ -1,7 +1,7 @@
 export default {
   name: "mnemonist",
   displayName: "Mnemonist Data Structures",
-  icon: "lucide:database",
+  icon: "iconoven:database",
   base: false,
   usable: "yolo",
   provides: ["mnemonist"],

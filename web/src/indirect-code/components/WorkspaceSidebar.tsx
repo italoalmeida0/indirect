@@ -314,7 +314,7 @@ export function WorkspaceSidebar() {
       class="rc-nav-row text-fg-muted hover:text-fg hover:bg-surface-muted/75"
     >
       <span aria-hidden="true" class="rc-nav-icon">
-        <Iconify icon="lucide:arrow-left" size={14} />
+        <Iconify icon="iconoven:arrow-left" size={14} />
       </span>
       <span class="truncate">Back to gateway</span>
     </a>
@@ -332,7 +332,7 @@ export function WorkspaceSidebar() {
       }`}
     >
       <span aria-hidden="true" class="rc-nav-icon text-fg-muted">
-        <Iconify icon="lucide:square-pen" size={14} />
+        <Iconify icon="iconoven:pen-paper" size={14} />
       </span>
       <span class="truncate">New conversation</span>
     </button>
@@ -350,7 +350,7 @@ export function WorkspaceSidebar() {
       }`}
     >
       <span aria-hidden="true" class="rc-nav-icon text-fg-muted">
-        <Iconify icon="lucide:history" size={14} />
+        <Iconify icon="iconoven:history" size={14} />
       </span>
       <span class="min-w-0 flex-1 truncate">Conversation history</span>
       <Show when={!overlaySidebar()}>
@@ -383,7 +383,7 @@ export function WorkspaceSidebar() {
       }`}
     >
       <span aria-hidden="true" class="rc-nav-icon text-fg-muted">
-        <Iconify icon="lucide:puzzle" size={14} />
+        <Iconify icon="iconoven:puzzle" size={14} />
       </span>
       <span class="min-w-0 flex-1 truncate">Addons</span>
       <Show when={plugins && plugins.attentionTone() === "danger"}>
@@ -481,7 +481,7 @@ export function WorkspaceSidebar() {
             class={`ui-icon-button h-6.5 w-6.5 rounded-md ${s.selectionMode() ? "bg-surface-muted text-fg" : "text-fg-muted hover:text-fg hover:bg-surface-muted"}`}
             data-rc-tip={s.selectionMode() ? "Exit selection mode" : "Select conversations"} aria-label={s.selectionMode() ? "Exit selection mode" : "Select conversations"}
           >
-            <Iconify icon={s.selectionMode() ? "lucide:x" : "lucide:list-checks"} size={14} />
+            <Iconify icon={s.selectionMode() ? "iconoven:close" : "iconoven:list-checks"} size={14} />
           </button>
           <Show when={currentView() === "projects"}>
             <div>
@@ -499,7 +499,7 @@ export function WorkspaceSidebar() {
                 class="ui-icon-button h-6.5 w-6.5 rounded-md text-fg-muted hover:text-fg hover:bg-surface-muted"
                 data-rc-tip="Create new project" aria-label="Create new project"
               >
-                <Iconify icon="lucide:folder-plus" size={14} />
+                <Iconify icon="iconoven:folder-plus" size={14} />
               </button>
               <FloatMenu
                 anchor={() => s.newProjBtn}
@@ -517,7 +517,7 @@ export function WorkspaceSidebar() {
                   }}
                   class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg hover:bg-surface-muted"
                 >
-                  <Iconify icon="lucide:folder-plus" size={13} class="text-fg-muted shrink-0" />
+                  <Iconify icon="iconoven:folder-plus" size={13} class="text-fg-muted shrink-0" />
                   <span>New project</span>
                 </button>
                 <button
@@ -530,7 +530,7 @@ export function WorkspaceSidebar() {
                   }}
                   class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg-secondary hover:text-fg hover:bg-surface-muted"
                 >
-                  <Iconify icon="lucide:zap" size={13} class="text-warning shrink-0" />
+                  <Iconify icon="iconoven:inference-bolt" size={13} class="text-warning shrink-0" />
                   <span>Quick start (~)</span>
                 </button>
               </FloatMenu>
@@ -558,7 +558,7 @@ export function WorkspaceSidebar() {
             onClick={s.openNewProjectModal}
             class="w-full flex items-center gap-1.5 text-left px-2.5 py-2 rounded-lg border border-dashed border-border text-xs text-fg-muted hover:text-fg hover:border-border-strong transition-colors cursor-pointer"
           >
-            <Iconify icon="lucide:folder-plus" size={13} class="shrink-0" />
+            <Iconify icon="iconoven:folder-plus" size={13} class="shrink-0" />
             <span>Add project folder</span>
           </button>
         }
@@ -631,7 +631,7 @@ export function WorkspaceSidebar() {
                         class="ml-1 inline-flex h-6 w-5 shrink-0 items-center justify-center rounded-md text-fg-muted hover:text-fg hover:bg-surface-subtle cursor-pointer"
                       >
                         <Iconify
-                          icon="lucide:chevron-right"
+                          icon="iconoven:chevron-right"
                           size={12}
                           class={`shrink-0 transition-transform ${s.isProjectExpanded(p) ? "rotate-90" : ""}`}
                         />
@@ -647,7 +647,7 @@ export function WorkspaceSidebar() {
                         }}
                         class="flex items-center gap-1.5 min-w-0 flex-1 h-7.5 pr-1 text-left cursor-pointer rounded-lg"
                       >
-                        <Iconify icon="lucide:folder" size={13} class="shrink-0 text-fg-muted" />
+                        <Iconify icon="iconoven:folder" size={13} class="shrink-0 text-fg-muted" />
                         <span class={`truncate flex-1 ${activeProj() || folderHasUnread() ? "font-medium text-fg" : "font-normal"}`}>{p.name}</span>
                       </button>
                       <div class="flex items-center justify-end gap-0.5 shrink-0">
@@ -689,7 +689,7 @@ export function WorkspaceSidebar() {
                               }}
                               class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-subtle"
                             >
-                              <Iconify icon="lucide:ellipsis" size={14} />
+                              <Iconify icon="iconoven:more-horizontal" size={14} />
                             </button>
                           }
                         >
@@ -704,7 +704,7 @@ export function WorkspaceSidebar() {
                               }}
                               class="rc-row-action flex h-6 w-6 items-center justify-center rounded-md text-fg-muted hover:text-fg hover:bg-surface-subtle cursor-pointer"
                             >
-                              <Iconify icon="lucide:copy" size={12} />
+                              <Iconify icon="iconoven:copy" size={12} />
                             </button>
                             <button
                               type="button"
@@ -713,7 +713,7 @@ export function WorkspaceSidebar() {
                               onClick={(e) => { e.stopPropagation(); s.startNewConversation(p.id); }}
                               class="rc-row-action flex h-6 w-6 items-center justify-center rounded-md text-fg-muted hover:text-fg hover:bg-surface-subtle cursor-pointer"
                             >
-                              <Iconify icon="lucide:plus" size={13} />
+                              <Iconify icon="iconoven:plus" size={13} />
                             </button>
                             <Show when={!p.protected}>
                               <button
@@ -722,7 +722,7 @@ export function WorkspaceSidebar() {
                                 class="rc-row-action flex h-6 w-6 items-center justify-center rounded-md text-fg-muted hover:text-danger hover:bg-danger-subtle cursor-pointer shrink-0"
                                 data-rc-tip="Delete project" aria-label={`Delete ${p.name}`}
                               >
-                                <Iconify icon="lucide:trash-2" size={12} />
+                                <Iconify icon="iconoven:trash" size={12} />
                               </button>
                             </Show>
                           </div>
@@ -792,7 +792,7 @@ export function WorkspaceSidebar() {
             }}
             class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg hover:bg-surface-muted"
           >
-            <Iconify icon="lucide:plus" size={13} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:plus" size={13} class="text-fg-muted shrink-0" />
             <span>New conversation</span>
           </button>
           <button
@@ -805,7 +805,7 @@ export function WorkspaceSidebar() {
             }}
             class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg hover:bg-surface-muted"
           >
-            <Iconify icon="lucide:copy" size={13} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:copy" size={13} class="text-fg-muted shrink-0" />
             <span>Copy project path</span>
           </button>
           <Show when={!proj().protected}>
@@ -820,7 +820,7 @@ export function WorkspaceSidebar() {
               }}
               class="ui-menu-item ui-menu-item-danger rounded-lg px-2.5 py-1.5 text-xs hover:bg-danger-subtle"
             >
-              <Iconify icon="lucide:trash-2" size={13} class="shrink-0" />
+              <Iconify icon="iconoven:trash" size={13} class="shrink-0" />
               <span>Delete project</span>
             </button>
           </Show>
@@ -859,7 +859,7 @@ export function WorkspaceSidebar() {
             class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg hover:bg-surface-muted"
           >
             <Iconify
-              icon={target().pinned ? "lucide:pin-off" : "lucide:pin"}
+              icon={target().pinned ? "iconoven:pin-off" : "iconoven:pin"}
               size={13}
               class="text-fg-muted shrink-0"
             />
@@ -876,7 +876,7 @@ export function WorkspaceSidebar() {
             }}
             class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg hover:bg-surface-muted"
           >
-            <Iconify icon="lucide:pencil" size={13} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:pencil" size={13} class="text-fg-muted shrink-0" />
             <span>Rename</span>
           </button>
           <button
@@ -890,7 +890,7 @@ export function WorkspaceSidebar() {
             }}
             class="ui-menu-item rounded-lg px-2.5 py-1.5 text-xs text-fg hover:bg-surface-muted"
           >
-            <Iconify icon="lucide:check-square" size={13} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:checkbox" size={13} class="text-fg-muted shrink-0" />
             <span>Select</span>
           </button>
           <div role="separator" class="my-1 border-t border-border-subtle" />
@@ -904,7 +904,7 @@ export function WorkspaceSidebar() {
             }}
             class="ui-menu-item ui-menu-item-danger rounded-lg px-2.5 py-1.5 text-xs hover:bg-danger-subtle"
           >
-            <Iconify icon="lucide:trash-2" size={13} class="shrink-0" />
+            <Iconify icon="iconoven:trash" size={13} class="shrink-0" />
             <span>Delete</span>
           </button>
         </FloatMenu>
@@ -965,7 +965,7 @@ export function WorkspaceSidebar() {
             data-rc-tip={i.current ? `Update to ${i.available} (from ${i.current})` : `Update to ${i.available}`}
             class="ui-button ui-button-primary w-full rounded-lg h-7 min-h-7 py-0 px-3 text-xs gap-1.5"
           >
-            <Iconify icon="lucide:arrow-down-to-line" size={13} />
+            <Iconify icon="iconoven:arrow-down-to-line" size={13} />
             <span>{busy ? "Updating…" : `Update to ${i.available}`}</span>
           </button>
         </div>
@@ -985,7 +985,7 @@ export function WorkspaceSidebar() {
       class="rc-nav-row text-left text-fg-secondary hover:text-fg hover:bg-surface-muted/75 cursor-pointer"
     >
       <span aria-hidden="true" class="rc-nav-icon text-fg-muted">
-        <Iconify icon="lucide:settings" size={14} />
+        <Iconify icon="iconoven:settings" size={14} />
       </span>
       <span class="truncate">Settings</span>
     </button>

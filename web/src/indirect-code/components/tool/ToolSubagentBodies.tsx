@@ -131,7 +131,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                     data-rc-tip="Forked parent session context (warm prompt cache)"
                     class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-info-subtle px-1.5 py-px text-2xs font-medium text-info shrink-0"
                   >
-                    <Iconify icon="lucide:git-branch" size={11} class="shrink-0" />
+                    <Iconify icon="iconoven:git-branch" size={11} class="shrink-0" />
                     <span>Forked</span>
                   </span>
                 </Show>
@@ -201,7 +201,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                               when={step.status === "running"}
                               fallback={
                                 <Iconify
-                                  icon={step.status === "error" ? "lucide:x" : "lucide:check"}
+                                  icon={step.status === "error" ? "iconoven:close" : "iconoven:check"}
                                   size={11}
                                   class={`shrink-0 ${step.status === "error" ? "text-danger" : "text-success"}`}
                                 />
@@ -270,7 +270,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                         onClick={() => props.ctx.inspectSubagent?.(view().sessionId)}
                         class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
                       >
-                        <Iconify icon="lucide:arrow-up-right" size={12} class="shrink-0" />
+                        <Iconify icon="iconoven:arrow-up-right" size={12} class="shrink-0" />
                         <span class="ui-button-label">Open</span>
                       </button>
                     </Show>
@@ -291,7 +291,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
           >
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 min-w-0">
-                <Iconify icon="lucide:send" size={12} class="text-accent shrink-0" />
+                <Iconify icon="iconoven:send" size={12} class="text-accent shrink-0" />
                 <span class="text-xs font-medium text-fg truncate">{view().role}</span>
                 <Show when={view().agent}>
                   <span class="rounded-inner border border-border bg-surface px-1.5 py-px text-2xs text-fg-muted shrink-0">
@@ -310,7 +310,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                   onClick={() => props.ctx.inspectSubagent?.(view().sessionId)}
                   class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5 shrink-0"
                 >
-                  <Iconify icon="lucide:arrow-up-right" size={12} class="shrink-0" />
+                  <Iconify icon="iconoven:arrow-up-right" size={12} class="shrink-0" />
                   <span class="ui-button-label">Open</span>
                 </button>
               </Show>
@@ -344,7 +344,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
           <div data-tool-subagent="await" class="overflow-visible min-w-0 max-w-full">
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 min-w-0">
-                <Iconify icon="lucide:clock" size={12} class="text-fg-muted shrink-0" />
+                <Iconify icon="iconoven:clock" size={12} class="text-fg-muted shrink-0" />
                 <span class="text-xs font-medium text-fg-secondary">
                   Wait for {view().waitFor === "any" ? "any subagent" : "all subagents"}
                 </span>
@@ -402,7 +402,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
           <div data-tool-subagent="manage" class="overflow-visible min-w-0 max-w-full">
             <div class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 min-w-0">
-                <Iconify icon="lucide:waypoints" size={12} class="text-fg-muted shrink-0" />
+                <Iconify icon="iconoven:graph-nodes" size={12} class="text-fg-muted shrink-0" />
                 <span class="text-xs font-medium text-fg-secondary">Subagents</span>
                 <span class="rounded-inner border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-muted">
                   {view().action}
@@ -433,7 +433,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                           aria-label={`Open ${sub.role}`}
                           class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg hover:bg-surface-muted shrink-0"
                         >
-                          <Iconify icon="lucide:arrow-up-right" size={12} />
+                          <Iconify icon="iconoven:arrow-up-right" size={12} />
                         </button>
                       </Show>
                     </div>

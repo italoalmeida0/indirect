@@ -414,7 +414,7 @@ function renderImageBlock(
       when={src()}
       fallback={
         <div class="flex items-center gap-1.5 text-2xs text-fg-muted border border-border rounded-control px-2.5 py-1.5">
-          <Iconify icon="lucide:image" size={12} />
+          <Iconify icon="iconoven:image" size={12} />
           <span>{block.imageSha256 && ctx.send ? "Loading image…" : block.text || "Attached image"}</span>
         </div>
       }
@@ -432,7 +432,7 @@ function renderImageBlock(
           aria-hidden="true"
           class="rc-image-expand-overlay pointer-events-none absolute top-2 right-2 inline-flex h-7 w-7 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg shadow-raised backdrop-blur-xs opacity-0 group-hover/imgblock:opacity-100 group-focus-visible/imgblock:opacity-100 transition-opacity"
         >
-          <Iconify icon="lucide:maximize-2" size={13} />
+          <Iconify icon="iconoven:maximize" size={13} />
         </span>
       </button>
     </Show>

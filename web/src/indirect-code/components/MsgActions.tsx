@@ -28,7 +28,7 @@ export function MsgIconBtn(props: {
       data-rc-tip={props.copied ? "Copied" : props.tip}
       aria-label={props.tip}
     >
-      <Iconify icon={props.copied ? "lucide:check" : props.icon} size={props.size ?? (props.compact ? 13 : 14)} class={props.copied ? "text-success" : ""} />
+      <Iconify icon={props.copied ? "iconoven:check" : props.icon} size={props.size ?? (props.compact ? 13 : 14)} class={props.copied ? "text-success" : ""} />
     </button>
   );
 }
@@ -79,13 +79,13 @@ export function UserMsgActions(props: MsgActionState & { showEdit?: boolean; onE
           )}
         </Show>
         <Show when={showFork()}>
-          <MsgIconBtn tip="Fork conversation from here" icon="lucide:git-branch" compact disabled={props.forking || !props.canFork} onClick={props.onFork} />
+          <MsgIconBtn tip="Fork conversation from here" icon="iconoven:git-branch" compact disabled={props.forking || !props.canFork} onClick={props.onFork} />
         </Show>
         <Show when={props.showCopy}>
-          <MsgIconBtn tip="Copy" icon="lucide:copy" compact copied={props.copied} onClick={props.onCopy} />
+          <MsgIconBtn tip="Copy" icon="iconoven:copy" compact copied={props.copied} onClick={props.onCopy} />
         </Show>
         <Show when={showEdit()}>
-          <MsgIconBtn tip="Edit and resend" icon="lucide:pencil" compact onClick={props.onEdit} />
+          <MsgIconBtn tip="Edit and resend" icon="iconoven:pencil" compact onClick={props.onEdit} />
         </Show>
       </div>
     </Show>
@@ -115,13 +115,13 @@ export function AssistantMsgActions(props: MsgActionState & { showRegenerate?: b
         }`}
       >
         <Show when={showFork()}>
-          <MsgIconBtn tip="Fork conversation from here" icon="lucide:git-branch" disabled={props.forking || !props.canFork} onClick={props.onFork} />
+          <MsgIconBtn tip="Fork conversation from here" icon="iconoven:git-branch" disabled={props.forking || !props.canFork} onClick={props.onFork} />
         </Show>
         <Show when={props.showCopy}>
-          <MsgIconBtn tip="Copy" icon="lucide:copy" copied={props.copied} onClick={props.onCopy} />
+          <MsgIconBtn tip="Copy" icon="iconoven:copy" copied={props.copied} onClick={props.onCopy} />
         </Show>
         <Show when={showRegenerate()}>
-          <MsgIconBtn tip="Regenerate response" icon="lucide:rotate-cw" onClick={props.onRegenerate} />
+          <MsgIconBtn tip="Regenerate response" icon="iconoven:rotate-cw" onClick={props.onRegenerate} />
         </Show>
         <Show when={hasMeta()}>
           <span

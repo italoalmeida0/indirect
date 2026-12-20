@@ -70,7 +70,7 @@ export function Checkbox(props: CheckboxProps) {
       onClick={() => props.onChange(props.checked !== true)}
     >
       <span class="ui-check" data-state={state()} aria-hidden="true">
-        <Glyph icon={state() === "indeterminate" ? "lucide:minus" : "lucide:check"} size={12} strokeWidth={3} />
+        <Glyph icon={state() === "indeterminate" ? "iconoven:minus" : "iconoven:check"} size={12} strokeWidth={3} />
       </span>
       <Show when={label()}><span>{label()}</span></Show>
     </button>
@@ -120,11 +120,11 @@ export function Badge(props: BadgeProps) {
 export type AlertTone = "info" | "success" | "warning" | "danger" | "neutral";
 
 const ALERT_ICONS: Record<AlertTone, string> = {
-  info: "lucide:info",
-  success: "lucide:circle-check",
-  warning: "lucide:triangle-alert",
-  danger: "lucide:circle-alert",
-  neutral: "lucide:info",
+  info: "iconoven:info",
+  success: "iconoven:check-circle",
+  warning: "iconoven:alert-triangle",
+  danger: "iconoven:alert-circle",
+  neutral: "iconoven:info",
 };
 
 export interface AlertProps {

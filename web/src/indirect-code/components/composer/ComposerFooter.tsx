@@ -41,11 +41,11 @@ export function ComposerFooter() {
         class="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg-secondary hover:text-fg hover:border-border-strong hover:bg-surface-subtle transition-colors cursor-pointer"
         data-rc-tip="Project" aria-label={`Project: ${s.activeProject()?.name || "Select project"}`}
       >
-        <Iconify icon="lucide:folder" size={13} class="text-accent shrink-0" />
+        <Iconify icon="iconoven:folder" size={13} class="text-accent shrink-0" />
         <span class="max-w-[160px] truncate text-fg">
           {s.activeProject()?.name || "Select project"}
         </span>
-        <Iconify icon="lucide:chevron-down" size={11} class={`text-fg-muted shrink-0 transition-transform duration-150 ${s.projectMenuOpen() ? "rotate-180" : ""}`} />
+        <Iconify icon="iconoven:chevron-down" size={11} class={`text-fg-muted shrink-0 transition-transform duration-150 ${s.projectMenuOpen() ? "rotate-180" : ""}`} />
       </button>
       <FloatMenu anchor={() => s.projBtn} open={s.projectMenuOpen()} onClose={() => s.setProjectMenuOpen(false)} placement="bottom" width="18rem">
           <div class="-mx-1.5 -mt-1.5 mb-1.5 px-3 py-1.5 border-b border-border-subtle text-2xs font-medium text-fg-muted flex items-center justify-between">
@@ -78,11 +78,11 @@ export function ComposerFooter() {
                     data-rc-tip={p.path} aria-label={`${p.name} (${p.path})`}
                   >
                     <span class="flex items-center gap-2 min-w-0">
-                      <Iconify icon="lucide:folder" size={13} class={`shrink-0 ${active() ? "text-accent" : "text-fg-muted"}`} />
+                      <Iconify icon="iconoven:folder" size={13} class={`shrink-0 ${active() ? "text-accent" : "text-fg-muted"}`} />
                       <span class="truncate">{p.name}</span>
                     </span>
                     <Show when={active()}>
-                      <Iconify icon="lucide:check" size={13} class="text-accent shrink-0" />
+                      <Iconify icon="iconoven:check" size={13} class="text-accent shrink-0" />
                     </Show>
                   </button>
                 );
@@ -98,7 +98,7 @@ export function ComposerFooter() {
               }}
               class="ui-menu-item w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-fg-secondary hover:bg-surface-muted hover:text-fg flex items-center gap-2 cursor-pointer transition-colors"
             >
-              <Iconify icon="lucide:folder-plus" size={13} class="text-accent shrink-0" />
+              <Iconify icon="iconoven:folder-plus" size={13} class="text-accent shrink-0" />
               <span>New project…</span>
             </button>
           </div>
@@ -135,7 +135,7 @@ export function ComposerFooter() {
       onClick={() => { const next = !ui.usageOpen(); ui.closeMenus(); ui.setUsageOpen(next); }}
       class="flex items-center gap-1.5 rounded-lg px-2 py-0.5 -mr-2 font-mono text-2xs tabular-nums text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
     >
-      <Iconify icon="lucide:chart-pie" size={11} class="text-accent shrink-0" />
+      <Iconify icon="iconoven:pie-chart" size={11} class="text-accent shrink-0" />
       <span>{c.activeContext().label}</span>
     </button>
   </div>

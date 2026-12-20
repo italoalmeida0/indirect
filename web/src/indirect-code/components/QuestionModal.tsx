@@ -78,7 +78,7 @@ export function QuestionPanel(props: {
   >
     <div class="flex items-center gap-2 px-3.5 py-2.5 border-b border-border-subtle bg-surface-subtle text-xs text-fg-secondary">
       <Icon
-        icon={props.isGoalClarifying ? "lucide:target" : "lucide:message-circle-question"}
+        icon={props.isGoalClarifying ? "iconoven:target" : "iconoven:message-question"}
         size={14}
         class={props.isGoalClarifying ? "text-info shrink-0" : "text-fg-muted shrink-0"}
       />
@@ -173,7 +173,7 @@ export function QuestionPanel(props: {
                       when={question().multiple}
                       fallback={<span class="h-1.5 w-1.5 rounded-full bg-accent-foreground" />}
                     >
-                      <Icon icon="lucide:check" size={11} />
+                      <Icon icon="iconoven:check" size={11} />
                     </Show>
                   </Show>
                 </span>
@@ -199,7 +199,7 @@ export function QuestionPanel(props: {
               if (step() < questions().length-1) { setDrafts(step(), {selected:[DELEGATE_LABEL], custom:false}); move(step()+1); }
               else if (props.connected) props.onSubmit(drafts.map((_, i) => i === step() ? [DELEGATE_LABEL] : answers(i)));
             }} class="flex w-full items-start gap-2.5 rounded-lg border border-dashed border-border-strong px-3 py-2 text-left text-xs text-fg-secondary transition-colors hover:border-[color-mix(in_oklab,var(--accent)_45%,var(--border))] hover:bg-accent-subtle hover:text-fg cursor-pointer">
-              <Icon icon="lucide:sparkles" size={14} class="mt-0.5 text-accent shrink-0" />
+              <Icon icon="iconoven:sparkles" size={14} class="mt-0.5 text-accent shrink-0" />
               <span class="min-w-0 flex-1">
                 <span class="block font-medium text-fg">Let the assistant decide</span>
                 <span class="block mt-0.5 text-2xs text-fg-muted leading-snug">Proceeds using its best judgment</span>
@@ -243,7 +243,7 @@ export function QuestionPanel(props: {
                   when={question().multiple}
                   fallback={<span class="h-1.5 w-1.5 rounded-full bg-accent-foreground" />}
                 >
-                  <Icon icon="lucide:check" size={11} />
+                  <Icon icon="iconoven:check" size={11} />
                 </Show>
               </Show>
             </span>

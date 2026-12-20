@@ -58,13 +58,13 @@ export function QueueCard() {
                       class="inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-2xs font-medium text-accent shrink-0"
                       data-rc-tip="Sends automatically when current step finishes"
                     >
-                      <Iconify icon="lucide:corner-down-right" size={10} />
+                      <Iconify icon="iconoven:corner-down-right" size={10} />
                       Next step
                     </span>
                   }
                 >
                   <span class="inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-2xs font-medium text-accent shrink-0">
-                    <Iconify icon="lucide:zap" size={10} />
+                    <Iconify icon="iconoven:inference-bolt" size={10} />
                     <span class="ui-shimmer ui-shimmer-accent font-medium" style={shimmerPhaseStyle(true)}>Sending now…</span>
                   </span>
                 </Show>
@@ -79,7 +79,7 @@ export function QueueCard() {
                     data-rc-tip={`${item.attachmentIds.length} ${item.attachmentIds.length === 1 ? "attachment" : "attachments"}`}
                     class="shrink-0 inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs leading-tight text-fg-muted tabular-nums"
                   >
-                    <Iconify icon="lucide:paperclip" size={10} />
+                    <Iconify icon="iconoven:paperclip" size={10} />
                     {item.attachmentIds.length}
                   </span>
                 </Show>
@@ -95,7 +95,7 @@ export function QueueCard() {
                         onClick={() => q.interruptNow(item.id)}
                         class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                       >
-                        <Iconify icon="lucide:zap" size={12} />
+                        <Iconify icon="iconoven:inference-bolt" size={12} />
                       </button>
                     </Show>
                     <button
@@ -110,7 +110,7 @@ export function QueueCard() {
                       onClick={() => q.cancelSend(item.id)}
                       class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                     >
-                      <Iconify icon="lucide:x" size={12} />
+                      <Iconify icon="iconoven:close" size={12} />
                     </button>
                   </div>
                 </Show>
@@ -170,7 +170,7 @@ export function ComposerQueueShelf() {
               </span>
               <span class="flex-1" />
               <Iconify
-                icon="lucide:chevron-down"
+                icon="iconoven:chevron-down"
                 size={13}
                 class={`shrink-0 text-fg-muted group-hover/qhdr:text-fg transition-transform ${collapsed() ? "" : "rotate-180"}`}
               />
@@ -253,7 +253,7 @@ function PassiveQueueLine(props: {
                 data-rc-tip={`${props.item.attachmentIds.length} ${props.item.attachmentIds.length === 1 ? "attachment" : "attachments"}`}
                 class="shrink-0 inline-flex items-center gap-1 rounded-inner border border-border bg-surface px-1.5 py-0.5 font-mono text-2xs leading-tight text-fg-muted tabular-nums"
               >
-                <Iconify icon="lucide:paperclip" size={10} />
+                <Iconify icon="iconoven:paperclip" size={10} />
                 {props.item.attachmentIds.length}
               </span>
             </Show>
@@ -278,7 +278,7 @@ function PassiveQueueLine(props: {
                       onClick={props.onSendNow}
                       class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
                     >
-                      <Iconify icon="lucide:play" size={12} />
+                      <Iconify icon="iconoven:play" size={12} />
                     </button>
                   }
                 >
@@ -290,7 +290,7 @@ function PassiveQueueLine(props: {
                     onClick={props.onSendNow}
                     class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:corner-up-right" size={12} />
+                    <Iconify icon="iconoven:corner-up-right" size={12} />
                   </button>
                   <button
                     type="button"
@@ -300,7 +300,7 @@ function PassiveQueueLine(props: {
                     onClick={props.onInterruptNow}
                     class="inline-flex shrink-0 items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:zap" size={12} />
+                    <Iconify icon="iconoven:inference-bolt" size={12} />
                   </button>
                 </Show>
               </Show>
@@ -314,7 +314,7 @@ function PassiveQueueLine(props: {
                   onClick={props.onMoveUp}
                   class="inline-flex shrink-0 items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
                 >
-                  <Iconify icon="lucide:chevron-up" size={12} />
+                  <Iconify icon="iconoven:chevron-up" size={12} />
                 </button>
                 <button
                   type="button"
@@ -325,7 +325,7 @@ function PassiveQueueLine(props: {
                   onClick={props.onMoveDown}
                   class="inline-flex shrink-0 items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
                 >
-                  <Iconify icon="lucide:chevron-down" size={12} />
+                  <Iconify icon="iconoven:chevron-down" size={12} />
                 </button>
               </Show>
               <Show when={!props.readOnly}>
@@ -336,7 +336,7 @@ function PassiveQueueLine(props: {
                   onClick={props.onEdit}
                   class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
                 >
-                  <Iconify icon="lucide:pencil" size={12} />
+                  <Iconify icon="iconoven:pencil" size={12} />
                 </button>
               </Show>
               <button
@@ -346,7 +346,7 @@ function PassiveQueueLine(props: {
                 onClick={props.onRemove}
                 class="shrink-0 inline-flex items-center justify-center p-1 rounded-md text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer"
               >
-                <Iconify icon="lucide:x" size={12} />
+                <Iconify icon="iconoven:close" size={12} />
               </button>
             </div>
           </div>
@@ -408,7 +408,7 @@ function QueueEditRow(props: { queueId: string }) {
                   onClick={() => q.editDraft.removePendingAttachment(a.key)}
                   class="inline-grid h-5 w-5 place-items-center rounded-full text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                 >
-                  <Iconify icon="lucide:x" size={11} />
+                  <Iconify icon="iconoven:close" size={11} />
                 </button>
               </span>
             )}
@@ -428,7 +428,7 @@ function QueueEditRow(props: { queueId: string }) {
         />
         <MsgIconBtn
           tip="Add attachments"
-          icon="lucide:paperclip"
+          icon="iconoven:paperclip"
           compact
           onClick={() => fileRef?.click()}
         />

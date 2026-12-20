@@ -98,7 +98,7 @@ function PluginRow(props: {
       <div class="rc-row-main relative flex min-w-0 flex-1 items-center gap-3">
         <InventoryIconTile
           logoUrl={logoUrl()}
-          icon="lucide:puzzle"
+          icon="iconoven:puzzle"
           tone={tileTone()}
         />
 
@@ -200,7 +200,7 @@ function PluginRow(props: {
           aria-label={`Open ${props.plugin.displayName || props.plugin.name}`}
           data-rc-tip="Inspect plugin"
         >
-          <Iconify icon="lucide:chevron-right" size={14} />
+          <Iconify icon="iconoven:chevron-right" size={14} />
         </button>
       </div>
     </div>
@@ -467,7 +467,7 @@ export function PluginsTab(props: {
         fallback={
           <div class="py-10 px-4">
             <EmptyState
-              icon={query().trim() || activeFilterCount() > 0 ? "lucide:search-x" : "lucide:puzzle"}
+              icon={query().trim() || activeFilterCount() > 0 ? "iconoven:empty-state" : "iconoven:puzzle"}
               title={
                 query().trim()
                   ? `No plugins match '${query().trim()}'`
@@ -502,7 +502,7 @@ export function PluginsTab(props: {
                     disabled={!props.hostOnline()}
                     onClick={props.onGoInstall}
                   >
-                    <Iconify icon="lucide:plus" size={14} />
+                    <Iconify icon="iconoven:plus" size={14} />
                     <span>Install plugin</span>
                   </Button>
                 )

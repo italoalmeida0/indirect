@@ -254,20 +254,20 @@ describe("Swarm tool registration, parsers & TarnavMarkdown swarm: links", () =>
         call: { type: "tool_call", toolName: "swarm", toolArgs: JSON.stringify({ action: "add", name: "ui-author" }) },
         result: { type: "tool_result", toolResult: "Added ui-author" },
       }),
-    ).toMatchObject({ icon: "lucide:network", verb: "Spawned", target: "ui-author" });
+    ).toMatchObject({ icon: "iconoven:network", verb: "Spawned", target: "ui-author" });
 
     expect(
       toolSummary({
         call: { type: "tool_call", toolName: "post_message", toolArgs: JSON.stringify({ text: "@verifier Ready" }) },
         result: { type: "tool_result", toolResult: "Posted #14", toolDetails: { seq: 14 } },
       }),
-    ).toMatchObject({ icon: "lucide:at-sign", verb: "Posted", stat: "#14" });
+    ).toMatchObject({ icon: "iconoven:at-sign", verb: "Posted", stat: "#14" });
 
     expect(
       toolSummary({
         call: { type: "tool_call", toolName: "swarm_wait", toolArgs: JSON.stringify({ since: 14, mentions_only: true }) },
       }),
-    ).toMatchObject({ icon: "lucide:moon", verb: "Waiting on board", target: "after #14", stat: "mentions" });
+    ).toMatchObject({ icon: "iconoven:moon", verb: "Waiting on board", target: "after #14", stat: "mentions" });
 
     const titleA = specialTitle([
       { call: { type: "tool_call", toolName: "swarm" } },
@@ -1082,7 +1082,7 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(overviewSrc).toContain("equals: arrayShallowEqual");
     expect(overviewSrc).toContain("threadIds()");
     expect(overviewSrc).toContain("threadById()");
-    expect(overviewSrc).not.toContain('icon="lucide:panel-right-open"');
+    expect(overviewSrc).not.toContain('icon="iconoven:sidebar-right"');
     expect(overviewSrc).not.toContain(">Inspect<");
 
     const graphSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/components/swarm/SwarmGraphTab.tsx"), "utf8");
@@ -1114,7 +1114,7 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(membersSrc).toContain("data-swarm-retired-toggle");
     expect(membersSrc).toContain("aria-expanded={retiredOpen()}");
     expect(membersSrc).toContain("const [retiredOpen, setRetiredOpen] = createSignal(false)");
-    expect(membersSrc).toContain("lucide:chevron-right");
+    expect(membersSrc).toContain("iconoven:chevron-right");
     expect(membersSrc).toContain("entryByName()");
     expect(membersSrc).toContain("equals: arrayShallowEqual");
 
@@ -1156,7 +1156,7 @@ describe("useBackNavigation Swarm layer stack (child-session -> swarm-pane -> sw
     expect(toolSwarmSrc).toContain(">Open Swarm Board<");
     expect(toolSwarmSrc).not.toContain(">Open Board<");
     expect(toolSwarmSrc).toContain(">Open Overview<");
-    expect(toolSwarmSrc).not.toContain('icon="lucide:panel-right-open"');
+    expect(toolSwarmSrc).not.toContain('icon="iconoven:sidebar-right"');
     expect(toolSwarmSrc).toContain(">Preview {primaryTarget()}<");
     expect(toolSwarmSrc).toContain("props.ctx.activeSessionId?.()");
     const pageSrc = readFileSync(path.join(ROOT, "web/src/indirect-code/IndirectCodePage.tsx"), "utf8");
@@ -1360,7 +1360,7 @@ describe("SwarmMembersTab tiers (Working -> Waiting -> collapsible Retired) & ke
     expect(formatProgressTimestamp("")).toBe("");
 
     for (const sc of SLASH_COMMANDS) {
-      expect(sc.icon).toMatch(/^lucide:[a-z0-9-]+$/);
+      expect(sc.icon).toMatch(/^iconoven:[a-z0-9-]+$/);
       expect(sc.desc.trim().length).toBeGreaterThan(0);
     }
   });

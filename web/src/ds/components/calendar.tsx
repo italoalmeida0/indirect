@@ -453,7 +453,7 @@ export function Calendar(props: CalendarProps) {
               if (!previousDisabled()) changeMonth(previousMonth());
             }}
           >
-            <Glyph icon="lucide:chevron-left" size={16} />
+            <Glyph icon="iconoven:chevron-left" size={16} />
           </button>
           <button
             type="button"
@@ -466,7 +466,7 @@ export function Calendar(props: CalendarProps) {
               if (!nextDisabled()) changeMonth(nextMonth());
             }}
           >
-            <Glyph icon="lucide:chevron-right" size={16} />
+            <Glyph icon="iconoven:chevron-right" size={16} />
           </button>
         </div>
       </div>
@@ -849,7 +849,7 @@ export function RangeCalendar(props: RangeCalendarProps) {
           ref={press}
           onClick={() => move(-1)}
         >
-          <Glyph icon="lucide:chevron-left" size={16} />
+          <Glyph icon="iconoven:chevron-left" size={16} />
         </button>
         <span class="analytics-calendar-title" aria-live="polite">
           <span ref={titleRef} class="ui-calendar-title-row">
@@ -875,7 +875,7 @@ export function RangeCalendar(props: RangeCalendarProps) {
             ref={press}
             onClick={() => move(1)}
           >
-            <Glyph icon="lucide:chevron-right" size={16} />
+            <Glyph icon="iconoven:chevron-right" size={16} />
           </button>
         </div>
       </div>

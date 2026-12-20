@@ -36,7 +36,7 @@ export function DisclosureTrigger(props: DisclosureTriggerProps) {
       <Show when={!props.hideChevron}>
         <span class="inline-flex w-3.5 shrink-0 items-center justify-center">
           <Iconify
-            icon="lucide:chevron-right"
+            icon="iconoven:chevron-right"
             size={props.chevronSize ?? 12}
             class={`shrink-0 text-fg-muted group-hover/disc:text-fg-secondary transition-transform duration-150 ${props.open ? "rotate-90" : ""} ${props.chevronClass ?? ""}`}
           />

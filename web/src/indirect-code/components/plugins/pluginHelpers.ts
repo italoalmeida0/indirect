@@ -49,9 +49,9 @@ export function skillIconTone(
   return "neutral";
 }
 
-/** Turn internal icon tokens like `lucide:rocket` into clean human labels (`Rocket`). */
+/** Turn internal icon tokens like `iconoven:rocket` into clean human labels (`Rocket`). */
 export function formatIconLabel(raw?: string | null): string {
-  const cleaned = (raw || "").trim().replace(/^(?:lucide|mdi):/i, "");
+  const cleaned = (raw || "").trim().replace(/^(?:iconoven|mdi):/i, "");
   if (!cleaned) return "";
   const words = cleaned.split(/[-_]+/).filter(Boolean);
   if (words.length === 0) return "";

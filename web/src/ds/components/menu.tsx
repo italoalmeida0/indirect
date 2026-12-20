@@ -160,7 +160,7 @@ export function MenuItem(props: MenuItemProps) {
     >
       <Show when={props.icon}>{(icon) => <span class="ui-menu-item-icon"><Glyph icon={icon()} size={16} /></span>}</Show>
       <span class="min-w-0 flex-1 truncate">{props.children}</span>
-      <Show when={props.checked}><Glyph icon="lucide:check" size={14} class="text-accent" /></Show>
+      <Show when={props.checked}><Glyph icon="iconoven:check" size={14} class="text-accent" /></Show>
       <Show when={props.hint ?? props.shortcut}>{(h) => <span class="ui-menu-item-hint">{h()}</span>}</Show>
     </button>
   );

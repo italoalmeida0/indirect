@@ -33,11 +33,11 @@ function commandLanguage(kind: string): string {
 
 function taskState(status: string) {
   switch (status) {
-    case "running": return { label: "Running", icon: "lucide:terminal", color: "text-accent" };
-    case "done": return { label: "Completed", icon: "lucide:circle-check", color: "text-success" };
-    case "error": return { label: "Failed", icon: "lucide:circle-x", color: "text-danger" };
-    case "cancelled": return { label: "Canceled", icon: "lucide:circle-slash", color: "text-fg-muted" };
-    default: return { label: "Stopped", icon: "lucide:circle-stop", color: "text-fg-muted" };
+    case "running": return { label: "Running", icon: "iconoven:terminal", color: "text-accent" };
+    case "done": return { label: "Completed", icon: "iconoven:check-circle", color: "text-success" };
+    case "error": return { label: "Failed", icon: "iconoven:x-circle", color: "text-danger" };
+    case "cancelled": return { label: "Canceled", icon: "iconoven:empty-set", color: "text-fg-muted" };
+    default: return { label: "Stopped", icon: "iconoven:stop-circle", color: "text-fg-muted" };
   }
 }
 
@@ -210,7 +210,7 @@ export function BackgroundCard(props: { contextKey?: string }) {
             onClick={toggleArchive}
             data-bg-archive-toggle
           >
-            <Iconify icon="lucide:archive" size={12} />
+            <Iconify icon="iconoven:archive" size={12} />
             <span class="tabular-nums">{archived().length}</span>
           </button>
           <span class="ml-auto inline-flex items-center text-2xs text-fg-muted tabular-nums whitespace-nowrap" data-bg-running-count>
@@ -307,7 +307,7 @@ export function BackgroundCard(props: { contextKey?: string }) {
                     <span class="text-2xs text-fg-muted tabular-nums shrink-0" data-bg-duration>
                       {duration(job)}
                     </span>
-                    <Iconify icon="lucide:chevron-down" size={14} class={`shrink-0 text-fg-muted transition-transform ${isOpen(job.id) ? "rotate-180" : ""}`} />
+                    <Iconify icon="iconoven:chevron-down" size={14} class={`shrink-0 text-fg-muted transition-transform ${isOpen(job.id) ? "rotate-180" : ""}`} />
                   </button>
                   <Show when={job.status === "running" || (!showArchived() && job.status !== "running")}>
                     <div class="flex items-center gap-1.5 pr-2.5 pl-1 shrink-0">
@@ -323,7 +323,7 @@ export function BackgroundCard(props: { contextKey?: string }) {
                           aria-label="Stop task"
                           data-bg-stop={job.id}
                         >
-                          <Iconify icon="lucide:square" size={12} />
+                          <Iconify icon="iconoven:stop" size={12} />
                         </button>
                       </Show>
                       <Show when={!showArchived() && job.status !== "running"}>
@@ -338,7 +338,7 @@ export function BackgroundCard(props: { contextKey?: string }) {
                           aria-label="Dismiss task"
                           data-bg-dismiss={job.id}
                         >
-                          <Iconify icon="lucide:x" size={12} />
+                          <Iconify icon="iconoven:close" size={12} />
                         </button>
                       </Show>
                     </div>

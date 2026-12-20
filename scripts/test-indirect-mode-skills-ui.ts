@@ -43,10 +43,10 @@ try {
   await openModeMenu();
   assert.equal((await radios()).length, 0, "before daemon skills hydrate, no hardcoded base skills should render");
   await ev(`a => { a.setOfficial({
-    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
-    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
-    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
-    talk: { name: "talk", description: "Conversational agent with web research, no workspace access", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
+    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "iconoven:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "iconoven:list-checks", usable: "deny", mode: "agentic" },
+    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "iconoven:graduation-cap", usable: "deny", mode: "agentic" },
+    talk: { name: "talk", description: "Conversational agent with web research, no workspace access", body: "", enabled: true, base: true, order: 40, icon: "iconoven:messages", usable: "deny", mode: "talk", approvalMode: "yolo" },
   }); a.setLoaded(true); a.options.ensureSelection(); }`);
   assert.equal(await ev(`a => a.options.selectedSkills().join(",")`), "build", "draft must default to the first ordered base skill");
   assert.equal(await ev(`a => a.options.pendingMode()`), "agentic");
@@ -64,17 +64,17 @@ try {
   // squircle medallions without double-checkbox collision, clean plugin display names,
   // and right-aligned policy rail.
   await ev(`a => { a.setOfficial({
-    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
-    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
-    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
-    swarm: { name: "swarm", description: "Orchestrate specialized parallel workers on a shared board and isolated worktrees with full multi-agent oversight and replayable coordination logs.", body: "", enabled: true, base: true, order: 35, icon: "lucide:network", usable: "deny", mode: "agentic" },
-    talk: { name: "talk", description: "Conversational agent with web research", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
-    architect: { name: "architect", displayName: "Release Shipper", description: "Cut verified releases with zero-regression build and QA gates.", body: "", enabled: true, base: true, icon: "lucide:rocket", usable: "deny", mode: "agentic" },
-    reviewer: { name: "reviewer", displayName: "Code Reviewer", description: "Read-only pull request audit", body: "", enabled: true, base: true, icon: "lucide:git-pull-request", usable: "deny", mode: "agentic" },
-    subagents: { name: "subagents", displayName: "Subagents", description: "Delegate parallel or isolated work to child subagents.", body: "", enabled: true, icon: "lucide:git-fork", usable: "yolo", mode: "agentic" },
-    "alpha-tools:generative_ui": { name: "alpha-tools:generative_ui", displayName: "Generative UI", description: "Interactive visual widgets and rich diagrams rendered inline for clear answers.", body: "", enabled: true, icon: "lucide:blocks", usable: "ask", pluginName: "alpha-tools", pluginDisplayName: "Alpha Tools" },
-    "alpha-tools:alpha_search": { name: "alpha-tools:alpha_search", displayName: "Alpha Search", description: "Search workspace references and release metadata quickly.", body: "", enabled: true, icon: "lucide:search", usable: "yolo", pluginName: "alpha-tools" },
-    manual_helper: { name: "manual_helper", displayName: "Manual Helper", description: "Manual helper skill active only when selected.", body: "", enabled: true, icon: "lucide:wrench", usable: "deny" },
+    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "iconoven:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "iconoven:list-checks", usable: "deny", mode: "agentic" },
+    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "iconoven:graduation-cap", usable: "deny", mode: "agentic" },
+    swarm: { name: "swarm", description: "Orchestrate specialized parallel workers on a shared board and isolated worktrees with full multi-agent oversight and replayable coordination logs.", body: "", enabled: true, base: true, order: 35, icon: "iconoven:network", usable: "deny", mode: "agentic" },
+    talk: { name: "talk", description: "Conversational agent with web research", body: "", enabled: true, base: true, order: 40, icon: "iconoven:messages", usable: "deny", mode: "talk", approvalMode: "yolo" },
+    architect: { name: "architect", displayName: "Release Shipper", description: "Cut verified releases with zero-regression build and QA gates.", body: "", enabled: true, base: true, icon: "iconoven:rocket", usable: "deny", mode: "agentic" },
+    reviewer: { name: "reviewer", displayName: "Code Reviewer", description: "Read-only pull request audit", body: "", enabled: true, base: true, icon: "iconoven:git-pull-request", usable: "deny", mode: "agentic" },
+    subagents: { name: "subagents", displayName: "Subagents", description: "Delegate parallel or isolated work to child subagents.", body: "", enabled: true, icon: "iconoven:git-fork", usable: "yolo", mode: "agentic" },
+    "alpha-tools:generative_ui": { name: "alpha-tools:generative_ui", displayName: "Generative UI", description: "Interactive visual widgets and rich diagrams rendered inline for clear answers.", body: "", enabled: true, icon: "iconoven:building-blocks", usable: "ask", pluginName: "alpha-tools", pluginDisplayName: "Alpha Tools" },
+    "alpha-tools:alpha_search": { name: "alpha-tools:alpha_search", displayName: "Alpha Search", description: "Search workspace references and release metadata quickly.", body: "", enabled: true, icon: "iconoven:search", usable: "yolo", pluginName: "alpha-tools" },
+    manual_helper: { name: "manual_helper", displayName: "Manual Helper", description: "Manual helper skill active only when selected.", body: "", enabled: true, icon: "iconoven:wrench", usable: "deny" },
   }); }`);
   assert.equal(await page.locator("[data-base-skill-grid]").count(), 1, "5+ base skills must switch to the adaptive 2-column radio grid");
   assert.equal((await radios()).length, 7, "all 7 base skills (including Swarm & custom) must render");
@@ -462,10 +462,10 @@ try {
   await openModeMenu();
   // Restore 4 base skills for the remaining checks.
   await ev(`a => { a.setOfficial({
-    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
-    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "deny", mode: "agentic" },
-    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "lucide:graduation-cap", usable: "deny", mode: "agentic" },
-    talk: { name: "talk", description: "Conversational agent with web research, no workspace access", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
+    build: { name: "build", description: "Implement and validate changes", body: "", enabled: true, base: true, order: 10, icon: "iconoven:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "Explore and plan without editing files", body: "", enabled: true, base: true, order: 20, icon: "iconoven:list-checks", usable: "deny", mode: "agentic" },
+    learning: { name: "learning", description: "Learn through hints and guiding questions", body: "", enabled: true, base: true, order: 30, icon: "iconoven:graduation-cap", usable: "deny", mode: "agentic" },
+    talk: { name: "talk", description: "Conversational agent with web research, no workspace access", body: "", enabled: true, base: true, order: 40, icon: "iconoven:messages", usable: "deny", mode: "talk", approvalMode: "yolo" },
   }); }`);
 
   const fps = await page.evaluate(() => new Promise<number>((resolve) => {
@@ -502,9 +502,9 @@ try {
 
   // --- Open the talk session: mode is locked to talk in picker and wire ---
   await ev(`a => { a.setOfficial({
-    build: { name: "build", description: "Daemon Build desc", body: "", enabled: true, base: true, order: 10, icon: "lucide:hammer", usable: "deny", mode: "agentic" },
-    plan: { name: "plan", description: "p", body: "", enabled: true, base: true, order: 20, icon: "lucide:list-checks", usable: "never", mode: "agentic" },
-    talk: { name: "talk", description: "Daemon Talk desc", body: "", enabled: true, base: true, order: 40, icon: "lucide:messages-square", usable: "deny", mode: "talk", approvalMode: "yolo" },
+    build: { name: "build", description: "Daemon Build desc", body: "", enabled: true, base: true, order: 10, icon: "iconoven:hammer", usable: "deny", mode: "agentic" },
+    plan: { name: "plan", description: "p", body: "", enabled: true, base: true, order: 20, icon: "iconoven:list-checks", usable: "never", mode: "agentic" },
+    talk: { name: "talk", description: "Daemon Talk desc", body: "", enabled: true, base: true, order: 40, icon: "iconoven:messages", usable: "deny", mode: "talk", approvalMode: "yolo" },
     shared: { name: "shared", description: "Shared skill", body: "", enabled: true, usable: "ask" },
     custom: { name: "custom", description: "Custom skill", body: "", enabled: true, usable: "ask", mode: "agentic" },
     plain: { name: "plain", description: "No usable key", body: "", enabled: true, mode: "agentic" },

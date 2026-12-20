@@ -6,7 +6,7 @@ export default {
   description: "Produce an actionable implementation plan (inspect-only, no changes).",
   base: true,
   order: 20,
-  icon: "lucide:list-checks",
+  icon: "iconoven:list-checks",
   usable: "deny",
   mode: "agentic",
   permissions: {

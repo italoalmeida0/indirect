@@ -265,7 +265,7 @@ function MemberRow(props: {
           data-member-bg-preview={props.member.name}
           class="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle px-2 py-1 text-2xs text-fg-secondary min-w-0"
         >
-          <Iconify icon="lucide:terminal" size={11} class="text-accent shrink-0" />
+          <Iconify icon="iconoven:terminal" size={11} class="text-accent shrink-0" />
           <span class="font-mono truncate min-w-0 flex-1">
             {props.member.activeBgLabel || `${props.member.activeBgCount} background task${(props.member.activeBgCount ?? 1) === 1 ? "" : "s"} running`}
           </span>
@@ -283,7 +283,7 @@ function MemberRow(props: {
           }`}
         >
           <Iconify
-            icon={props.member.lastErrorKind === "quota" ? "lucide:triangle-alert" : "lucide:circle-alert"}
+            icon={props.member.lastErrorKind === "quota" ? "iconoven:alert-triangle" : "iconoven:alert-circle"}
             size={11}
             class="shrink-0 mt-0.5"
           />
@@ -298,7 +298,7 @@ function MemberRow(props: {
             data-rc-tip={`Wake trigger: ${wakeLabel()}`}
             class="inline-flex items-center gap-1 rounded-inner border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-fg-secondary shrink-0"
           >
-            <Iconify icon="lucide:at-sign" size={10} class="text-fg-muted shrink-0" />
+            <Iconify icon="iconoven:at-sign" size={10} class="text-fg-muted shrink-0" />
             <span>{wakeLabel()}</span>
           </span>
         </Show>
@@ -360,14 +360,14 @@ function MemberRow(props: {
                   : "border-border bg-surface-subtle text-fg-secondary hover:border-border-strong hover:text-fg"
               }`}
             >
-              <Iconify icon="lucide:cpu" size={11} class="text-fg-muted shrink-0" />
+              <Iconify icon="iconoven:cpu" size={11} class="text-fg-muted shrink-0" />
               <span class="truncate max-w-40">
                 {switchingModel()
                   ? "Switching…"
                   : shortModelLabel(props.member.model, props.member.modelDisplayName, models())}
               </span>
               <Show when={canSwitchModel()}>
-                <Iconify icon="lucide:chevron-down" size={10} class="text-fg-muted shrink-0" />
+                <Iconify icon="iconoven:chevron-down" size={10} class="text-fg-muted shrink-0" />
               </Show>
             </button>
           </span>
@@ -414,7 +414,7 @@ function MemberRow(props: {
                   data-rc-tip="Already open in main view"
                   class="inline-flex h-6 items-center gap-1 rounded-lg border border-accent/30 bg-accent-subtle px-2 text-2xs font-medium text-accent shrink-0 select-none"
                 >
-                  <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                  <Iconify icon="iconoven:eye" size={11} class="shrink-0" />
                   <span>Viewing</span>
                 </span>
               }
@@ -428,7 +428,7 @@ function MemberRow(props: {
                 onClick={() => swarm?.inspectMember(props.member.name)}
                 class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
               >
-                <Iconify icon="lucide:eye" size={11} class="shrink-0" />
+                <Iconify icon="iconoven:eye" size={11} class="shrink-0" />
                 <span class="ui-button-label">Preview</span>
               </button>
               <Show when={session?.openChildSession}>
@@ -441,7 +441,7 @@ function MemberRow(props: {
                   onClick={() => session!.openChildSession!(props.member.conversationId)}
                   class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
                 >
-                  <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                  <Iconify icon="iconoven:arrow-up-right" size={11} class="shrink-0" />
                   <span class="ui-button-label">Open</span>
                 </button>
               </Show>
@@ -620,7 +620,7 @@ export function SwarmMembersTab() {
               >
                 <span class="inline-flex items-center gap-1.5">
                   <Iconify
-                    icon="lucide:chevron-right"
+                    icon="iconoven:chevron-right"
                     size={12}
                     class={`shrink-0 text-fg-muted group-hover/retired:text-fg transition-transform duration-150 ${
                       retiredOpen() ? "rotate-90 text-fg" : ""

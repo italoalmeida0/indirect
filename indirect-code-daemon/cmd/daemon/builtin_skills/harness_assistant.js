@@ -6,7 +6,7 @@ export default {
   description:
     "Configure Indirect Code, install MCP servers, author plugins and skills, and diagnose or recover sessions.",
   order: 90,
-  icon: "lucide:wrench",
+  icon: "iconoven:wrench",
   usable: "never",
   mode: "agentic",
   permissions: { ...agenticBase.permissions },

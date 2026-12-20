@@ -1,7 +1,7 @@
 export default {
   name: "obliterator",
   displayName: "Obliterator Iterators",
-  icon: "lucide:repeat",
+  icon: "iconoven:repeat",
   base: false,
   usable: "yolo",
   provides: ["obliterator"],

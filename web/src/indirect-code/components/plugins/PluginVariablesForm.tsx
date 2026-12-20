@@ -140,7 +140,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                     fallback={
                       <div class="rc-vars-actions flex items-center gap-1.5 shrink-0">
                         <span class="inline-flex items-center gap-1 pr-1 text-2xs text-fg-muted">
-                          <Iconify icon="lucide:lock" size={11} class="text-success shrink-0" />
+                          <Iconify icon="iconoven:lock" size={11} class="text-success shrink-0" />
                           <span>Configured</span>
                         </span>
                         <Button
@@ -176,7 +176,7 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                           class="inline-flex items-center gap-1 text-2xs font-medium text-accent hover:underline shrink-0"
                         >
                           <span>Get value</span>
-                          <Iconify icon="lucide:external-link" size={11} />
+                          <Iconify icon="iconoven:external-link" size={11} />
                         </a>
                       )}
                     </Show>
@@ -221,9 +221,9 @@ export function PluginVariablesForm(props: PluginVariablesFormProps) {
                       >
                         <Show
                           when={isRevealed()}
-                          fallback={<Iconify icon="lucide:eye" size={13} />}
+                          fallback={<Iconify icon="iconoven:eye" size={13} />}
                         >
-                          <Iconify icon="lucide:eye-off" size={13} />
+                          <Iconify icon="iconoven:eye-off" size={13} />
                         </Show>
                       </button>
                     </div>

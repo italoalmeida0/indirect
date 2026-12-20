@@ -274,11 +274,11 @@ function WidgetEditCard(props: { sec: FileEditSection; scrollKey?: string; hideH
         >
           <div class="flex items-center gap-2 min-w-0 flex-1">
             <Iconify
-              icon="lucide:chevron-right"
+              icon="iconoven:chevron-right"
               size={12}
               class={`shrink-0 text-fg-muted transition-transform duration-150 ease-out ${open() ? "rotate-90" : ""}`}
             />
-            <Iconify icon="lucide:layout-template" size={13} class="shrink-0 text-accent" />
+            <Iconify icon="iconoven:layout-cards" size={13} class="shrink-0 text-accent" />
             <span class="font-mono font-medium text-fg truncate">{props.sec.file || "widget"}</span>
             <span class="shrink-0 rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary">
               tsx
@@ -359,7 +359,7 @@ function WidgetLintFindings(props: { lint: ParsedWidgetLint; scrollKey: string }
           <For each={props.lint.notes}>
             {(note) => (
               <li class="flex items-start gap-1.5 text-xs leading-snug text-fg-secondary">
-                <Iconify icon="lucide:info" size={12} class="mt-0.5 shrink-0 text-fg-muted" />
+                <Iconify icon="iconoven:info" size={12} class="mt-0.5 shrink-0 text-fg-muted" />
                 <span class="min-w-0 flex-1">{note}</span>
               </li>
             )}
@@ -476,7 +476,7 @@ export function ToolWidgetBodies(props: ToolPartProps) {
           when={!(props.m.args().delete || details()?.deleted) || Boolean(props.u.result?.isError)}
           fallback={
             <div class="flex items-center gap-2 px-3 py-2 text-xs min-w-0">
-              <Iconify icon="lucide:trash-2" size={13} class="shrink-0 text-fg-muted" />
+              <Iconify icon="iconoven:trash" size={13} class="shrink-0 text-fg-muted" />
               <span class="font-mono font-medium text-fg truncate">{widgetId()}</span>
               <span class="text-fg-muted truncate">Widget removed</span>
             </div>
@@ -484,14 +484,14 @@ export function ToolWidgetBodies(props: ToolPartProps) {
         >
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs">
             <div class="flex items-center gap-1.5 min-w-0">
-              <Iconify icon="lucide:layout-template" size={13} class="shrink-0 text-accent" />
+              <Iconify icon="iconoven:layout-cards" size={13} class="shrink-0 text-accent" />
               <span class="font-mono font-medium text-fg truncate">{widgetId()}</span>
               <span class="shrink-0 rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary">
                 tsx
               </span>
               <Show when={props.m.args().src_file}>
                 <span class="inline-flex items-center gap-1 truncate font-mono text-2xs text-fg-muted">
-                  <Iconify icon="lucide:arrow-left" size={10} class="shrink-0" />
+                  <Iconify icon="iconoven:arrow-left" size={10} class="shrink-0" />
                   {String(props.m.args().src_file)}
                 </span>
               </Show>
@@ -516,13 +516,13 @@ export function ToolWidgetBodies(props: ToolPartProps) {
                       when={lint().ok}
                       fallback={
                         <span class="inline-flex items-center gap-1 rounded-xs border border-border-subtle bg-danger-subtle px-1.5 py-px font-mono text-2xs text-danger">
-                          <Iconify icon="lucide:shield-alert" size={11} />
+                          <Iconify icon="iconoven:shield-alert" size={11} />
                           lint failed{lint().errors.length > 0 ? ` · ${lint().errors.length}` : ""}
                         </span>
                       }
                     >
                       <span class="inline-flex items-center gap-1 rounded-xs border border-border-subtle bg-success-subtle px-1.5 py-px font-mono text-2xs text-success">
-                        <Iconify icon="lucide:shield-check" size={11} />
+                        <Iconify icon="iconoven:shield-check" size={11} />
                         lint ok{lint().durationMs !== undefined ? ` · ${lint().durationMs}ms` : ""}
                       </span>
                     </Show>
@@ -575,7 +575,7 @@ export function ToolWidgetBodies(props: ToolPartProps) {
       <Show when={toolName() === "widget_read"}>
         <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs">
           <div class="flex items-center gap-1.5 min-w-0">
-            <Iconify icon="lucide:code-2" size={13} class="shrink-0 text-fg-muted" />
+            <Iconify icon="iconoven:braces" size={13} class="shrink-0 text-fg-muted" />
             <span class="font-mono font-medium text-fg truncate">{widgetId()}</span>
             <span class="shrink-0 rounded-xs border border-border bg-surface px-1.5 py-px font-mono text-2xs text-fg-secondary">
               tsx
@@ -708,10 +708,10 @@ export function ToolWidgetBodies(props: ToolPartProps) {
                 <div class="flex items-center gap-2 min-w-0">
                   <Show
                     when={!lint().skipped}
-                    fallback={<Iconify icon="lucide:shield" size={14} class="shrink-0 text-fg-muted" />}
+                    fallback={<Iconify icon="iconoven:shield" size={14} class="shrink-0 text-fg-muted" />}
                   >
                     <Iconify
-                      icon={lint().ok ? "lucide:shield-check" : "lucide:shield-alert"}
+                      icon={lint().ok ? "iconoven:shield-check" : "iconoven:shield-alert"}
                       size={14}
                       class={`shrink-0 ${lint().ok ? "text-success" : "text-danger"}`}
                     />
@@ -813,7 +813,7 @@ export function ToolWidgetBodies(props: ToolPartProps) {
                       {(item) => (
                         <li class="flex items-center justify-between gap-2 rounded-inner px-1.5 py-1 hover:bg-surface-muted/60 text-xs transition-colors">
                           <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                            <Iconify icon="lucide:layout-template" size={13} class="shrink-0 text-accent" />
+                            <Iconify icon="iconoven:layout-cards" size={13} class="shrink-0 text-accent" />
                             <span class="font-mono font-medium text-fg shrink-0">{item.id}</span>
                             <Show when={item.placeholder}>
                               <span class="truncate text-xs text-fg-muted">· {item.placeholder}</span>
@@ -851,7 +851,7 @@ export function ToolWidgetBodies(props: ToolPartProps) {
             <>
               <div class="flex items-center justify-between gap-3 border-b border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs">
                 <div class="flex items-center gap-2 min-w-0">
-                  <Iconify icon="lucide:list-checks" size={13} class="shrink-0 text-fg-muted" />
+                  <Iconify icon="iconoven:list-checks" size={13} class="shrink-0 text-fg-muted" />
                   <span class="font-medium text-fg-secondary">Task plan</span>
                 </div>
                 <Show when={total() > 0}>
@@ -895,10 +895,10 @@ export function ToolWidgetBodies(props: ToolPartProps) {
                         <Iconify
                           icon={
                             item.status === "completed"
-                              ? "lucide:check-circle-2"
+                              ? "iconoven:check-circle"
                               : item.status === "in_progress"
-                                ? "lucide:circle-dot"
-                                : "lucide:circle"
+                                ? "iconoven:record"
+                                : "iconoven:bullet-sign"
                           }
                           size={13}
                           class={`mt-0.5 shrink-0 ${

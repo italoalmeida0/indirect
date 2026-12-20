@@ -657,7 +657,7 @@ describe("SecretsTab, PluginsView & secret ApprovalCard SSR rendering", () => {
     expect(html).toContain('data-secret-field="setup-password"');
     expect(html).toContain('data-secret-field="setup-confirm"');
     expect(html).toContain("Create encrypted vault");
-    expect(html).toContain('data-glyph="lucide:shield-check"');
+    expect(html).toContain('data-glyph="iconoven:shield-check"');
   });
 
   test("renders Locked vault state with unlock form and destructive Reset vault confirm button", () => {
@@ -669,7 +669,7 @@ describe("SecretsTab, PluginsView & secret ApprovalCard SSR rendering", () => {
     expect(html).toContain("data-secret-recover-trigger");
     expect(html).toContain("Recover");
     expect(html).toContain("data-secret-reset-trigger");
-    expect(html).toContain('data-glyph="lucide:lock"');
+    expect(html).toContain('data-glyph="iconoven:lock"');
   });
 
   test("renders Unlocked List mode with masked dots, per-row eye toggle, copy placeholder, ask toggle, and zero plaintext leak", () => {
@@ -696,10 +696,10 @@ describe("SecretsTab, PluginsView & secret ApprovalCard SSR rendering", () => {
     expect(html).toContain('data-rc-tip="Copy $[SECRET:OPENAI_API_KEY]$"');
     expect(html).toContain('data-secret-ask-toggle="STRIPE_SECRET"');
     expect(html).toContain("data-secret-ask-badge");
-    expect(html).toContain('data-glyph="lucide:shield-alert"');
-    expect(html).toContain('data-glyph="lucide:eye"');
-    expect(html).toContain('data-glyph="lucide:pencil"');
-    expect(html).toContain('data-glyph="lucide:trash-2"');
+    expect(html).toContain('data-glyph="iconoven:shield-alert"');
+    expect(html).toContain('data-glyph="iconoven:eye"');
+    expect(html).toContain('data-glyph="iconoven:pencil"');
+    expect(html).toContain('data-glyph="iconoven:trash"');
     // Plaintext values MUST NOT appear in masked List mode HTML
     expect(html).not.toContain("sk-live-never-render-plaintext");
     expect(html).not.toContain("rk-live-must-stay-masked");
@@ -763,7 +763,7 @@ describe("SecretsTab, PluginsView & secret ApprovalCard SSR rendering", () => {
     expect(lockedHtml).toContain(">MCP<");
     expect(lockedHtml).toContain(">Skills<");
     expect(lockedHtml).toContain(">Secrets<");
-    expect(lockedHtml).toContain('data-glyph="lucide:lock"');
+    expect(lockedHtml).toContain('data-glyph="iconoven:lock"');
     expect(lockedHtml).toContain('aria-label="Add secret"');
 
     const unlockedHtml = renderPluginsViewSsr({
@@ -782,7 +782,7 @@ describe("SecretsTab, PluginsView & secret ApprovalCard SSR rendering", () => {
     expect(unlockedHtml).toContain('data-rc-tip="Refresh secrets"');
   });
 
-  test("ApprovalCard polishes capability === 'secret' with lucide:key-round, Secret access pill, and $[SECRET:NAME]$ target badge", () => {
+  test("ApprovalCard polishes capability === 'secret' with iconoven:key, Secret access pill, and $[SECRET:NAME]$ target badge", () => {
     expect(normalizePermissionCapability("secret")).toBe("secret");
     const norm = normalizePendingApproval({
       callId: "call-sec-1",
@@ -798,7 +798,7 @@ describe("SecretsTab, PluginsView & secret ApprovalCard SSR rendering", () => {
     expect(norm?.capability).toBe("secret");
 
     const html = renderSecretApprovalSsr(norm!);
-    expect(html).toContain('data-glyph="lucide:key-round"');
+    expect(html).toContain('data-glyph="iconoven:key"');
     expect(html).toContain(">Use secret<");
     expect(html).toContain('data-approval-capability="secret"');
     expect(html).toContain(">Secret access<");
@@ -812,7 +812,7 @@ describe("SecretsTab, PluginsView & secret ApprovalCard SSR rendering", () => {
   });
 });
 
-describe("Addons → Secrets wiring & Lucide icon hygiene", () => {
+describe("Addons → Secrets wiring & IconOven icon hygiene", () => {
   test("WorkspaceSidebar, IndirectCodePage, and PluginsView wire Addons → Secrets cleanly", () => {
     const sidebar = readWeb("web/src/indirect-code/components/WorkspaceSidebar.tsx");
     const page = readWeb("web/src/indirect-code/IndirectCodePage.tsx");
@@ -824,7 +824,7 @@ describe("Addons → Secrets wiring & Lucide icon hygiene", () => {
 
     expect(page).toContain('pluginsTab() === "secrets"');
     expect(page).toContain('"Secrets"');
-    expect(page).toContain('"lucide:key-round"');
+    expect(page).toContain('"iconoven:key"');
     expect(page).toContain('tabParam === "secrets"');
     expect(page).toContain("secretsConfigured: () => mirror.configDoc()?.secretsConfigured");
     expect(page).toContain("secretsLocked: () => mirror.configDoc()?.secretsLocked");
@@ -834,19 +834,19 @@ describe("Addons → Secrets wiring & Lucide icon hygiene", () => {
     expect(pluginsView).toContain('value: "secrets"');
     expect(pluginsView).toContain("<SecretsTab");
 
-    // Verify every lucide:* icon used in SecretsTab.tsx and PluginsView.tsx resolves non-hidden
-    const lucideRaw = JSON.parse(
-      readFileSync(join(ROOT, "node_modules/@iconify-json/lucide/icons.json"), "utf8"),
+    // Verify every iconoven:* icon used in SecretsTab.tsx and PluginsView.tsx resolves non-hidden
+    const iconovenRaw = JSON.parse(
+      readFileSync(join(ROOT, "node_modules/@iconify-json/iconoven/icons.json"), "utf8"),
     ) as {
       icons: Record<string, { body: string; hidden?: boolean }>;
       aliases?: Record<string, { parent: string }>;
     };
     const resolveIcon = (iconName: string, visited = new Set<string>()): boolean => {
-      if (visited.has(iconName)) return false;
+      if (visited.has(iconName) || iconName.endsWith("-sharp")) return false;
       visited.add(iconName);
-      const direct = lucideRaw.icons[iconName];
+      const direct = iconovenRaw.icons[iconName];
       if (direct) return !direct.hidden;
-      const alias = lucideRaw.aliases?.[iconName];
+      const alias = iconovenRaw.aliases?.[iconName];
       return alias?.parent ? resolveIcon(alias.parent, visited) : false;
     };
 
@@ -857,8 +857,8 @@ describe("Addons → Secrets wiring & Lucide icon hygiene", () => {
       ["PluginsView.tsx", pluginsView],
       ["SecretVaultUnlockModal.tsx", unlockModal],
     ] as const) {
-      for (const m of src.matchAll(/lucide:([a-z0-9-]+)/g)) {
-        if (!resolveIcon(m[1]!)) bad.push(`${label}:lucide:${m[1]}`);
+      for (const m of src.matchAll(/iconoven:([a-z0-9-]+)/g)) {
+        if (!resolveIcon(m[1]!)) bad.push(`${label}:iconoven:${m[1]}`);
       }
     }
     expect(bad).toEqual([]);

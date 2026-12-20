@@ -341,7 +341,7 @@ export function SecretVaultForgotControls(props: {
               class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-accent/30 bg-accent-subtle px-2.5 text-2xs font-medium text-accent hover:border-accent/50 transition-colors cursor-pointer disabled:opacity-45 disabled:pointer-events-none"
               data-rc-tip="Verify your account to set a new vault password without losing any secrets"
             >
-              <Iconify icon="lucide:shield-check" size={12} class="shrink-0" />
+              <Iconify icon="iconoven:shield-check" size={12} class="shrink-0" />
               <span>Recover</span>
             </button>
             <button
@@ -353,7 +353,7 @@ export function SecretVaultForgotControls(props: {
               class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-2xs font-medium text-fg-secondary hover:border-danger/40 hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer disabled:opacity-45 disabled:pointer-events-none"
               data-rc-tip="Permanently delete the encrypted vault and clear all secrets"
             >
-              <Iconify icon="lucide:trash-2" size={12} class="shrink-0" />
+              <Iconify icon="iconoven:trash" size={12} class="shrink-0" />
               <span>Reset</span>
             </button>
           </div>
@@ -368,7 +368,7 @@ export function SecretVaultForgotControls(props: {
         >
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 min-w-0">
-              <Iconify icon="lucide:shield-check" size={14} class="shrink-0 text-accent" />
+              <Iconify icon="iconoven:shield-check" size={14} class="shrink-0 text-accent" />
               <span class="text-xs font-medium text-fg truncate">
                 {recoveryKey() ? "Set a new vault password" : "Recover vault with your account"}
               </span>
@@ -380,7 +380,7 @@ export function SecretVaultForgotControls(props: {
               onClick={closePanel}
               class="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
             >
-              <Iconify icon="lucide:arrow-left" size={11} />
+              <Iconify icon="iconoven:arrow-left" size={11} />
               <span>Back</span>
             </button>
           </div>
@@ -404,7 +404,7 @@ export function SecretVaultForgotControls(props: {
                   onClick={openReset}
                   class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface-subtle px-2.5 text-2xs font-medium text-fg-secondary hover:border-danger/40 hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer"
                 >
-                  <Iconify icon="lucide:trash-2" size={12} />
+                  <Iconify icon="iconoven:trash" size={12} />
                   <span>Reset vault instead</span>
                 </button>
               </div>
@@ -450,7 +450,7 @@ export function SecretVaultForgotControls(props: {
                       aria-label={showAcctPw() ? "Hide account password" : "Show account password"}
                       data-rc-tip={showAcctPw() ? "Hide password" : "Show password"}
                     >
-                      <Iconify icon={showAcctPw() ? "lucide:eye-off" : "lucide:eye"} size={13} />
+                      <Iconify icon={showAcctPw() ? "iconoven:eye-off" : "iconoven:eye"} size={13} />
                     </button>
                   </div>
                 </div>
@@ -533,7 +533,7 @@ export function SecretVaultForgotControls(props: {
           <Show when={Boolean(recoveryKey())}>
             <form onSubmit={(e) => void handleApplyRecovery(e)} class="space-y-2.5">
               <div class="flex items-center gap-1.5 rounded-lg border border-accent/25 bg-accent-subtle px-2.5 py-1.5 text-2xs text-accent">
-                <Iconify icon="lucide:check" size={12} class="shrink-0" />
+                <Iconify icon="iconoven:check" size={12} class="shrink-0" />
                 <span>Identity verified — all saved secrets will be preserved.</span>
               </div>
 
@@ -568,7 +568,7 @@ export function SecretVaultForgotControls(props: {
                     aria-label={showNewPw() ? "Hide password" : "Show password"}
                     data-rc-tip={showNewPw() ? "Hide password" : "Show password"}
                   >
-                    <Iconify icon={showNewPw() ? "lucide:eye-off" : "lucide:eye"} size={13} />
+                    <Iconify icon={showNewPw() ? "iconoven:eye-off" : "iconoven:eye"} size={13} />
                   </button>
                 </div>
               </div>
@@ -617,7 +617,7 @@ export function SecretVaultForgotControls(props: {
               data-secret-recover-error
               class="flex items-start gap-1.5 text-2xs text-danger"
             >
-              <Iconify icon="lucide:circle-alert" size={13} class="mt-0.5 shrink-0" />
+              <Iconify icon="iconoven:alert-circle" size={13} class="mt-0.5 shrink-0" />
               <span>{newPwValidationError() || recError()}</span>
             </div>
           </Show>
@@ -631,7 +631,7 @@ export function SecretVaultForgotControls(props: {
           class="rounded-xl border border-danger/30 bg-danger-subtle/35 p-3 space-y-2.5"
         >
           <div class="flex items-start gap-2">
-            <Iconify icon="lucide:triangle-alert" size={14} class="mt-0.5 shrink-0 text-danger" />
+            <Iconify icon="iconoven:alert-triangle" size={14} class="mt-0.5 shrink-0 text-danger" />
             <div class="min-w-0 space-y-0.5">
               <p class="text-xs font-medium text-fg">Clear all secrets and reset vault?</p>
               <p class="text-2xs text-fg-secondary leading-relaxed">
@@ -669,7 +669,7 @@ export function SecretVaultForgotControls(props: {
               onClick={() => void handleConfirmReset()}
               class="inline-flex h-7 items-center gap-1.5 rounded-lg bg-danger px-2.5 text-2xs font-medium text-white transition-opacity cursor-pointer hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-55 tabular-nums"
             >
-              <Iconify icon="lucide:trash-2" size={12} class="shrink-0" />
+              <Iconify icon="iconoven:trash" size={12} class="shrink-0" />
               <span>
                 {remaining() > 0
                   ? `Clear & reset (${remaining()}s)`
@@ -795,13 +795,13 @@ export function SecretVaultUnlockModal(props: {
           data-rc-tip="Cancel"
           class="absolute right-3 top-3 inline-flex h-7 w-7 items-center justify-center rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
         >
-          <Iconify icon="lucide:x" size={15} />
+          <Iconify icon="iconoven:close" size={15} />
         </button>
 
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div class="px-5 pt-6 pb-4 text-center space-y-2.5 border-b border-border-subtle">
             <div class="flex justify-center">
-              <InventoryIconTile icon="lucide:lock" tone="amber" />
+              <InventoryIconTile icon="iconoven:lock" tone="amber" />
             </div>
             <div class="space-y-1">
               <h2 class="text-sm font-medium text-fg">Unlock secrets vault</h2>
@@ -881,7 +881,7 @@ export function SecretVaultUnlockModal(props: {
                   aria-label={showPassword() ? "Hide password" : "Show password"}
                   data-rc-tip={showPassword() ? "Hide password" : "Show password"}
                 >
-                  <Iconify icon={showPassword() ? "lucide:eye-off" : "lucide:eye"} size={13} />
+                  <Iconify icon={showPassword() ? "iconoven:eye-off" : "iconoven:eye"} size={13} />
                 </button>
               </div>
             </div>
@@ -892,7 +892,7 @@ export function SecretVaultUnlockModal(props: {
                 data-secret-modal-error
                 class="flex items-start gap-1.5 text-xs text-danger"
               >
-                <Iconify icon="lucide:circle-alert" size={13} class="mt-0.5 shrink-0" />
+                <Iconify icon="iconoven:alert-circle" size={13} class="mt-0.5 shrink-0" />
                 <span>{error()}</span>
               </div>
             </Show>

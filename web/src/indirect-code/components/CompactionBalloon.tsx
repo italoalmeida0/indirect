@@ -277,7 +277,7 @@ function EraTimelineSection(props: {
         class="w-full flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-1 px-3 py-2 text-left hover:bg-surface-muted/60 transition-colors cursor-pointer min-w-0"
       >
         <Iconify
-          icon="lucide:chevron-right"
+          icon="iconoven:chevron-right"
           size={12}
           class={`shrink-0 text-fg-muted transition-transform duration-150 ${props.open ? "rotate-90" : ""}`}
         />
@@ -314,7 +314,7 @@ function EraTimelineSection(props: {
               data-rc-tip={`${failedCmds().length} failed ${failedCmds().length === 1 ? "command" : "commands"} in era ${props.block.id}`}
               class="inline-flex items-center gap-1 rounded-pill px-1.5 py-px font-mono text-2xs bg-warning-subtle text-warning border border-border-subtle tabular-nums"
             >
-              <Iconify icon="lucide:alert-circle" size={10} class="shrink-0" />
+              <Iconify icon="iconoven:alert-circle" size={10} class="shrink-0" />
               <span>{failedCmds().length}</span>
             </span>
           </Show>
@@ -381,7 +381,7 @@ function EraTimelineSection(props: {
                           data-rc-tip={formatFailedCommandTip(cmd)}
                           class="inline-flex items-center gap-1.5 max-w-full px-1.5 py-0.5 rounded-xs bg-warning-subtle border border-border-subtle text-fg font-mono text-2xs"
                         >
-                          <Iconify icon="lucide:alert-circle" size={11} class="text-warning shrink-0" />
+                          <Iconify icon="iconoven:alert-circle" size={11} class="text-warning shrink-0" />
                           <span class="truncate max-w-[200px]">{cmd.command}</span>
                           <Show when={cmd.exitCode != null && String(cmd.exitCode).trim() !== ""}>
                             <span class="text-warning shrink-0">exit {cmd.exitCode}</span>
@@ -558,7 +558,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
           onClick={() => setExpanded(!expanded())}
           class="inline-flex flex-wrap justify-center items-center gap-1.5 max-w-full rounded-pill border border-border bg-surface-subtle px-2.5 py-1 text-2xs text-fg-secondary hover:text-fg hover:border-border-strong transition-colors cursor-pointer"
         >
-          <Iconify icon="lucide:archive" size={11} class="text-fg-muted shrink-0" />
+          <Iconify icon="iconoven:archive" size={11} class="text-fg-muted shrink-0" />
           <span class="font-medium">Context compacted</span>
           <Show when={count() > 0}>
             <span class="font-mono text-2xs text-fg-muted">#{count()}</span>
@@ -580,7 +580,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
             <span class="sr-only">{previewSnippet()}</span>
           </Show>
           <Iconify
-            icon="lucide:chevron-right"
+            icon="iconoven:chevron-right"
             size={11}
             class={`text-fg-muted transition-transform duration-150 ${expanded() ? "rotate-90" : ""}`}
           />
@@ -615,7 +615,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
                   data-rc-tip={visualDigestTip()}
                   class="inline-flex items-center gap-1 font-sans text-fg-secondary"
                 >
-                  <Iconify icon="lucide:eye" size={11} class="text-accent shrink-0" />
+                  <Iconify icon="iconoven:eye" size={11} class="text-accent shrink-0" />
                   <span>
                     {visualDigestCount()} {visualDigestCount() === 1 ? "image" : "images"} summarized
                   </span>
@@ -651,7 +651,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
                   class="inline-flex items-center gap-1 rounded-inner px-1.5 py-0.5 text-2xs text-fg-muted hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                 >
                   <Iconify
-                    icon={allErasExpanded() ? "lucide:chevrons-down-up" : "lucide:chevrons-up-down"}
+                    icon={allErasExpanded() ? "iconoven:shrink" : "iconoven:expand-vertical"}
                     size={12}
                   />
                   <span>{allErasExpanded() ? "Collapse all" : "Expand all"}</span>
@@ -666,7 +666,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
                   data-rc-tip={copied() ? "Copied" : "Copy summary"}
                   aria-label="Copy compaction summary"
                 >
-                  <Iconify icon={copied() ? "lucide:check" : "lucide:copy"} size={12} class={copied() ? "text-success" : ""} />
+                  <Iconify icon={copied() ? "iconoven:check" : "iconoven:copy"} size={12} class={copied() ? "text-success" : ""} />
                   <span>{copied() ? "Copied" : "Copy"}</span>
                 </button>
               </Show>
@@ -679,7 +679,7 @@ export function CompactionBalloon(props: CompactionBalloonProps) {
               class="rounded-inner border border-[color-mix(in_oklab,var(--info)_28%,var(--border))] bg-info-subtle px-2.5 py-2 text-xs space-y-1"
             >
               <div class="flex items-center gap-1.5 text-2xs font-medium text-info">
-                <Iconify icon="lucide:target" size={11} class="shrink-0" />
+                <Iconify icon="iconoven:target" size={11} class="shrink-0" />
                 <span>Initial goal</span>
               </div>
               <div class="rc-markdown text-xs text-fg leading-relaxed max-h-48 overflow-y-auto overscroll-contain [overflow-wrap:anywhere] break-words">

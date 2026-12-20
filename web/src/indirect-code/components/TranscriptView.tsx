@@ -190,7 +190,11 @@ export function TranscriptView() {
   const isTalkMode = createMemo(() => {
     if (isChildView()) return false;
     const sess = s.activeSession?.();
-    if (sess) return s.isTalkSession(sess);
+    if (sess) {
+      return s.isTalkSession
+        ? s.isTalkSession(sess)
+        : (sess.options?.mode || "").toLowerCase() === "talk";
+    }
     return (c.agentMode?.() || "").toLowerCase() === "talk";
   });
   const showHarnessHero = createMemo(
@@ -479,12 +483,12 @@ export function TranscriptView() {
                   <For each={t.editingAttachments()}>{(file) => <span class="flex items-center gap-1.5 rounded-inner border border-border bg-surface-subtle pl-2 pr-1 py-0.5 text-xs text-fg-secondary">
                     <FileIcon path={file.name} size={13} />
                     <button type="button" data-rc-tip="Open preview" onClick={() => m.openMixedAttachmentPreview(s.activeSessionId(), { kind: "stored", file }, t.editingAttachments(), t.editAttachments.pendingAttachments())} class="cursor-pointer hover:underline hover:text-fg truncate max-w-[12rem]">{file.name}</button>
-                    <button type="button" disabled={t.savingEdit()} data-rc-tip="Remove attachment" aria-label={`Remove ${file.name}`} onClick={() => t.setEditingAttachments((prev) => prev.filter((a) => a.id !== file.id))} class="inline-flex items-center justify-center p-1 rounded-inner cursor-pointer text-fg-muted hover:text-danger hover:bg-danger-subtle transition-colors disabled:opacity-40"><Iconify icon="lucide:x" size={11} /></button>
+                    <button type="button" disabled={t.savingEdit()} data-rc-tip="Remove attachment" aria-label={`Remove ${file.name}`} onClick={() => t.setEditingAttachments((prev) => prev.filter((a) => a.id !== file.id))} class="inline-flex items-center justify-center p-1 rounded-inner cursor-pointer text-fg-muted hover:text-danger hover:bg-danger-subtle transition-colors disabled:opacity-40"><Iconify icon="iconoven:close" size={11} /></button>
                   </span>}</For>
                   <For each={t.editAttachments.pendingAttachments()}>{(file) => <span class="flex items-center gap-1.5 rounded-inner border border-border bg-surface-subtle pl-2 pr-1 py-0.5 text-xs text-fg-secondary">
                     <FileIcon path={file.name} size={13} />
                     <button type="button" data-rc-tip="Open preview" onClick={() => m.openMixedAttachmentPreview(s.activeSessionId(), { kind: "pending", file }, t.editingAttachments(), t.editAttachments.pendingAttachments())} class="cursor-pointer hover:underline hover:text-fg truncate max-w-[12rem]">{file.name}</button>
-                    <button type="button" disabled={t.savingEdit()} data-rc-tip="Remove attachment" aria-label={`Remove ${file.name}`} onClick={() => t.editAttachments.removePendingAttachment(file.key)} class="inline-flex items-center justify-center p-1 rounded-inner cursor-pointer text-fg-muted hover:text-danger hover:bg-danger-subtle transition-colors disabled:opacity-40"><Iconify icon="lucide:x" size={11} /></button>
+                    <button type="button" disabled={t.savingEdit()} data-rc-tip="Remove attachment" aria-label={`Remove ${file.name}`} onClick={() => t.editAttachments.removePendingAttachment(file.key)} class="inline-flex items-center justify-center p-1 rounded-inner cursor-pointer text-fg-muted hover:text-danger hover:bg-danger-subtle transition-colors disabled:opacity-40"><Iconify icon="iconoven:close" size={11} /></button>
                   </span>}</For>
                   <Show when={t.editAttachments.preparingAttachments()}><span role="status" class="text-xs text-fg-muted">Preparing files…</span></Show>
                 </div>
@@ -540,7 +544,7 @@ export function TranscriptView() {
                 />
                 <div class="flex justify-end items-center gap-2 mt-2 pt-2 border-t border-border-subtle">
                   <label data-rc-tip="Attach files" class="mr-auto relative inline-flex items-center justify-center p-1.5 rounded-control cursor-pointer text-fg-muted hover:text-fg hover:bg-surface-muted has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring transition-colors" aria-label="Attach files">
-                    <Iconify icon="lucide:paperclip" size={16} />
+                    <Iconify icon="iconoven:paperclip" size={16} />
                     <input type="file" multiple disabled={t.savingEdit()} class="sr-only" onChange={(e) => {void t.editAttachments.handleFiles(e.currentTarget.files || []); e.currentTarget.value="";}} />
                   </label>
                   <Btn
@@ -739,12 +743,12 @@ export function TranscriptView() {
             </span>
             <Show when={stuck().attachmentCount > 0}>
               <span class="inline-flex items-center gap-1 shrink-0 rounded-inner border border-border bg-surface-muted px-1.5 py-0.5 text-2xs text-fg-secondary tabular-nums">
-                <Iconify icon="lucide:paperclip" size={11} class="text-fg-muted shrink-0" />
+                <Iconify icon="iconoven:paperclip" size={11} class="text-fg-muted shrink-0" />
                 <span>{stuck().attachmentCount}</span>
               </span>
             </Show>
             <Iconify
-              icon="lucide:arrow-up"
+              icon="iconoven:arrow-up"
               size={13}
               class="shrink-0 text-fg-muted group-hover/sticky:text-fg transition-colors"
             />
@@ -786,7 +790,7 @@ export function TranscriptView() {
         disabled={t.loadingOlder()}
         class="flex items-center gap-1.5 px-3 py-1 rounded-pill text-xs text-fg-secondary border border-border bg-surface-subtle hover:text-fg hover:border-border-strong transition-colors cursor-pointer disabled:opacity-60"
       >
-        <Iconify icon="lucide:chevron-up" size={13} class="text-fg-muted" />
+        <Iconify icon="iconoven:chevron-up" size={13} class="text-fg-muted" />
         {/* Whole sealed blocks only: while older turns exist on the
             daemon the button fetches the next seal; otherwise it reveals
             the next hidden seal. No bubble math — seams always fall on

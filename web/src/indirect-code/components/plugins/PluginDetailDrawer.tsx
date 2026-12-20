@@ -463,7 +463,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
         <div class="flex items-start gap-3 min-w-0">
           <InventoryIconTile
             logoUrl={logoUrl()}
-            icon="lucide:puzzle"
+            icon="iconoven:puzzle"
             tone={status() === "error" ? "danger" : enabled() ? "neutral" : "muted"}
             class="mt-0.5"
           />
@@ -496,7 +496,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                       class="inline-flex items-center gap-1 text-fg-secondary hover:text-accent transition-colors"
                     >
                       <span>Homepage</span>
-                      <Iconify icon="lucide:external-link" size={10} />
+                      <Iconify icon="iconoven:external-link" size={10} />
                     </a>
                   </>
                 )}
@@ -512,7 +512,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                       class="inline-flex items-center gap-1 text-fg-secondary hover:text-accent transition-colors"
                     >
                       <span>Repository</span>
-                      <Iconify icon="lucide:external-link" size={10} />
+                      <Iconify icon="iconoven:external-link" size={10} />
                     </a>
                   </>
                 )}
@@ -540,7 +540,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               aria-label="Close plugin details"
               data-rc-tip="Close"
             >
-              <Iconify icon="lucide:x" size={15} />
+              <Iconify icon="iconoven:close" size={15} />
             </button>
           </div>
         </div>
@@ -555,7 +555,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               onClick={() => void handleValidate()}
               data-rc-tip="Reload & validate"
             >
-              <Iconify icon="lucide:refresh-cw" size={12} />
+              <Iconify icon="iconoven:refresh" size={12} />
               <span>Reload</span>
             </Button>
           </div>
@@ -564,7 +564,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
             fallback={
               <Show when={isWorkspace()}>
                 <span class="inline-flex items-center gap-1.5 text-2xs text-fg-muted">
-                  <Iconify icon="lucide:folder-git-2" size={12} class="shrink-0" />
+                  <Iconify icon="iconoven:folder-stack" size={12} class="shrink-0" />
                   <span>.indirect/plugins/</span>
                 </span>
               </Show>
@@ -577,7 +577,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               disabled={!props.hostOnline()}
               onClick={() => void handleUninstall()}
             >
-              <Iconify icon="lucide:trash-2" size={12} />
+              <Iconify icon="iconoven:trash" size={12} />
               <span>Uninstall</span>
             </Button>
           </Show>
@@ -615,7 +615,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
             <Show when={status() === "trust_required" || status() === "reapproval_required"}>
               <div class="rc-trust-callout flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <Iconify icon="lucide:shield-alert" size={15} class="shrink-0 text-warning" />
+                  <Iconify icon="iconoven:shield-alert" size={15} class="shrink-0 text-warning" />
                   <span class="text-xs text-fg-secondary">
                     {status() === "reapproval_required"
                       ? "Workspace files changed since last approval."
@@ -734,10 +734,10 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         data-rc-tip="Fill prompt in chat"
                         class="group inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-subtle hover:bg-surface-muted hover:border-border-strong px-2.5 py-1.5 text-left text-xs text-fg-secondary hover:text-fg transition-colors cursor-pointer"
                       >
-                        <Iconify icon="lucide:sparkles" size={12} class="text-accent shrink-0" />
+                        <Iconify icon="iconoven:sparkles" size={12} class="text-accent shrink-0" />
                         <span class="line-clamp-1">{prompt}</span>
                         <Iconify
-                          icon="lucide:arrow-right"
+                          icon="iconoven:arrow-right"
                           size={11}
                           class="text-fg-muted opacity-0 -translate-x-0.5 group-hover:opacity-100 group-hover:translate-x-0 transition-all shrink-0"
                         />
@@ -770,7 +770,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
               >
                 <span>Technical details</span>
                 <Iconify
-                  icon="lucide:chevron-right"
+                  icon="iconoven:chevron-right"
                   size={13}
                   class={`text-fg-muted transition-transform ${detailsOpen() ? "rotate-90" : ""}`}
                 />
@@ -856,7 +856,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                       class="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
                     >
                       <InventoryIconTile
-                        icon={srv.transport === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
+                        icon={srv.transport === "streamable-http" ? "iconoven:globe" : "iconoven:terminal"}
                         tone={
                           srv.status === "error"
                             ? "danger"
@@ -934,7 +934,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
                         aria-label={`Inspect MCP server ${srv.serverKey || srv.serverId}`}
                       >
-                        <Iconify icon="lucide:chevron-right" size={14} />
+                        <Iconify icon="iconoven:chevron-right" size={14} />
                       </button>
                     </div>
                   </div>
@@ -1118,7 +1118,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                                 aria-label={`Inspect skill ${skillLabel()}`}
                                 data-rc-tip="Inspect skill details"
                               >
-                                <Iconify icon="lucide:chevron-right" size={14} />
+                                <Iconify icon="iconoven:chevron-right" size={14} />
                               </button>
                             </Show>
                           </div>
@@ -1187,7 +1187,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
                         </div>
                         <Show when={r.content}>
                           <Iconify
-                            icon="lucide:chevron-right"
+                            icon="iconoven:chevron-right"
                             size={13}
                             class={`mt-1 shrink-0 text-fg-muted transition-transform ${
                               isOpen() ? "rotate-90" : ""

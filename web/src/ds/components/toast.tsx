@@ -174,11 +174,11 @@ function ToastView(props: { item: ToastEntry }) {
       onPointerCancel={onUp}
     >
       <span class="ui-toast-icon" aria-hidden="true">
-        <Glyph icon={props.item.kind === "ok" ? "lucide:check" : "lucide:alert-circle"} size={14} />
+        <Glyph icon={props.item.kind === "ok" ? "iconoven:check" : "iconoven:alert-circle"} size={14} />
       </span>
       <span class="ui-toast-text">{props.item.text}</span>
       <button type="button" class="ui-toast-close" aria-label="Dismiss notification" data-tip="Dismiss" onClick={() => leave(1)}>
-        <Glyph icon="lucide:x" size={13} />
+        <Glyph icon="iconoven:close" size={13} />
       </button>
     </div>
   );

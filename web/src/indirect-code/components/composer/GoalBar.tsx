@@ -16,19 +16,19 @@ import {
 function phaseGlyph(phase: GoalPhase, wrapUpRequested?: boolean): { icon: string; tone: string } {
   switch (phase) {
     case "clarifying":
-      return { icon: "lucide:target", tone: "text-info" };
+      return { icon: "iconoven:target", tone: "text-info" };
     case "active":
       return wrapUpRequested
-        ? { icon: "lucide:timer-reset", tone: "text-warning" }
-        : { icon: "lucide:target", tone: "text-info" };
+        ? { icon: "iconoven:timer-reset", tone: "text-warning" }
+        : { icon: "iconoven:target", tone: "text-info" };
     case "paused":
-      return { icon: "lucide:pause-circle", tone: "text-fg-muted" };
+      return { icon: "iconoven:pause-circle", tone: "text-fg-muted" };
     case "blocked":
-      return { icon: "lucide:alert-triangle", tone: "text-warning" };
+      return { icon: "iconoven:alert-triangle", tone: "text-warning" };
     case "time_limited":
-      return { icon: "lucide:clock-alert", tone: "text-warning" };
+      return { icon: "iconoven:clock-alert", tone: "text-warning" };
     case "complete":
-      return { icon: "lucide:check-circle-2", tone: "text-success" };
+      return { icon: "iconoven:check-circle", tone: "text-success" };
   }
 }
 
@@ -309,7 +309,7 @@ export function GoalBar() {
                 data-goal-error
                 class="absolute left-0 right-0 bottom-[calc(100%+6px)] z-30 flex items-center gap-2 rounded-control border border-[color-mix(in_oklab,var(--danger)_34%,var(--border))] bg-surface px-2.5 py-1.5 text-xs text-danger shadow-floating"
               >
-                <Iconify icon="lucide:alert-circle" size={13} class="shrink-0" />
+                <Iconify icon="iconoven:alert-circle" size={13} class="shrink-0" />
                 <span class="min-w-0 flex-1 truncate">{goalCtx!.mutationError()}</span>
                 <button
                   type="button"
@@ -318,7 +318,7 @@ export function GoalBar() {
                   aria-label="Dismiss error"
                   class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                 >
-                  <Iconify icon="lucide:x" size={12} />
+                  <Iconify icon="iconoven:close" size={12} />
                 </button>
               </div>
             </Show>
@@ -354,7 +354,7 @@ export function GoalBar() {
                     aria-label="Close goal details"
                     class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:x" size={13} />
+                    <Iconify icon="iconoven:close" size={13} />
                   </button>
                 </div>
 
@@ -366,7 +366,7 @@ export function GoalBar() {
                       data-goal-error
                       class="flex items-center gap-2 rounded-inner border border-[color-mix(in_oklab,var(--danger)_34%,var(--border))] bg-danger-subtle px-2.5 py-1.5 text-xs text-danger"
                     >
-                      <Iconify icon="lucide:alert-circle" size={13} class="shrink-0" />
+                      <Iconify icon="iconoven:alert-circle" size={13} class="shrink-0" />
                       <span class="min-w-0 flex-1 break-words">{goalCtx!.mutationError()}</span>
                       <button
                         type="button"
@@ -374,7 +374,7 @@ export function GoalBar() {
                         aria-label="Dismiss error"
                         class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-danger/80 hover:text-danger cursor-pointer"
                       >
-                        <Iconify icon="lucide:x" size={12} />
+                        <Iconify icon="iconoven:close" size={12} />
                       </button>
                     </div>
                   </Show>
@@ -399,7 +399,7 @@ export function GoalBar() {
                         fallback={
                           <div class="flex items-center justify-between gap-2 text-2xs text-fg-muted">
                             <span class="inline-flex items-center gap-1.5">
-                              <Iconify icon="lucide:infinity" size={12} class="shrink-0" />
+                              <Iconify icon="iconoven:infinity" size={12} class="shrink-0" />
                               <span>No time limit</span>
                             </span>
                           </div>
@@ -408,7 +408,7 @@ export function GoalBar() {
                         <div class="space-y-1.5">
                           <div class="flex items-center justify-between gap-2 text-2xs">
                             <span class={`inline-flex items-center gap-1.5 font-mono font-medium tabular-nums ${deadlineWarning() ? "text-warning" : "text-fg-secondary"}`}>
-                              <Iconify icon="lucide:clock" size={11} class="shrink-0" />
+                              <Iconify icon="iconoven:clock" size={11} class="shrink-0" />
                               <span>
                                 {g().phase === "time_limited" || remainingMs() <= 0
                                   ? "Deadline expired"
@@ -509,7 +509,7 @@ export function GoalBar() {
                         class="flex w-full items-center gap-1.5 text-2xs font-medium text-fg-muted hover:text-fg transition-colors cursor-pointer"
                       >
                         <Iconify
-                          icon="lucide:chevron-right"
+                          icon="iconoven:chevron-right"
                           size={11}
                           class={`shrink-0 transition-transform duration-150 ${isProgressOpen() ? "rotate-90" : ""}`}
                         />
@@ -562,7 +562,7 @@ export function GoalBar() {
                         }}
                         class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-2xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
                       >
-                        <Iconify icon="lucide:pencil" size={11} />
+                        <Iconify icon="iconoven:pencil" size={11} />
                         <span>Edit</span>
                       </button>
                     </Show>
@@ -574,7 +574,7 @@ export function GoalBar() {
                         onClick={() => void goalCtx!.pauseGoal()}
                         class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-2xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg disabled:opacity-40 transition-colors cursor-pointer"
                       >
-                        <Iconify icon="lucide:pause" size={11} />
+                        <Iconify icon="iconoven:pause" size={11} />
                         <span>Pause</span>
                       </button>
                     </Show>
@@ -586,7 +586,7 @@ export function GoalBar() {
                         onClick={() => void goalCtx!.resumeGoal()}
                         class="inline-flex items-center gap-1 rounded-lg border border-[color-mix(in_oklab,var(--info)_38%,var(--border))] bg-info-subtle px-2 py-1 text-2xs font-medium text-info hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
                       >
-                        <Iconify icon="lucide:play" size={11} />
+                        <Iconify icon="iconoven:play" size={11} />
                         <span>Resume</span>
                       </button>
                     </Show>
@@ -598,7 +598,7 @@ export function GoalBar() {
                     onClick={() => void goalCtx!.clearGoal()}
                     class="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-2xs font-medium text-fg-muted hover:border-[color-mix(in_oklab,var(--danger)_35%,var(--border))] hover:bg-danger-subtle hover:text-danger disabled:opacity-40 transition-colors cursor-pointer"
                   >
-                    <Iconify icon="lucide:trash-2" size={11} />
+                    <Iconify icon="iconoven:trash" size={11} />
                     <span>Clear goal</span>
                   </button>
                 </div>
@@ -680,7 +680,7 @@ export function GoalBar() {
                                   : "rc-goal-bar-chip"
                               }`}
                             >
-                              <Iconify icon="lucide:clock" size={10} class="hidden min-[480px]:inline-flex shrink-0" />
+                              <Iconify icon="iconoven:clock" size={10} class="hidden min-[480px]:inline-flex shrink-0" />
                               <span class="min-[480px]:hidden">{formatGoalCompactRemaining(remainingMs())}</span>
                               <span class="hidden min-[480px]:inline">{formatGoalRemaining(remainingMs())}</span>
                             </span>
@@ -710,7 +710,7 @@ export function GoalBar() {
                           class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md cursor-pointer"
                         >
                           <Iconify
-                            icon="lucide:chevron-up"
+                            icon="iconoven:chevron-up"
                             size={12}
                             class={`transition-transform duration-150 ${goalCtx?.drawerOpen() ? "rotate-180 text-[var(--rc-goal-tab-fg)]" : ""}`}
                           />
@@ -744,7 +744,7 @@ export function GoalBar() {
                             aria-label="Edit goal"
                             class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-40 cursor-pointer"
                           >
-                            <Iconify icon="lucide:pencil" size={12} />
+                            <Iconify icon="iconoven:pencil" size={12} />
                           </button>
                         </Show>
 
@@ -760,7 +760,7 @@ export function GoalBar() {
                             aria-label="Pause goal"
                             class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-40 cursor-pointer"
                           >
-                            <Iconify icon="lucide:pause" size={12} />
+                            <Iconify icon="iconoven:pause" size={12} />
                           </button>
                         </Show>
                         <Show when={g().phase === "paused" || g().phase === "blocked"}>
@@ -774,7 +774,7 @@ export function GoalBar() {
                             aria-label="Resume goal"
                             class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-40 cursor-pointer"
                           >
-                            <Iconify icon="lucide:play" size={12} />
+                            <Iconify icon="iconoven:play" size={12} />
                           </button>
                         </Show>
 
@@ -792,7 +792,7 @@ export function GoalBar() {
                               aria-label="Clear goal"
                               class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-40 cursor-pointer"
                             >
-                              <Iconify icon="lucide:x" size={12} />
+                              <Iconify icon="iconoven:close" size={12} />
                             </button>
                           }
                         >
@@ -805,7 +805,7 @@ export function GoalBar() {
                             aria-label="Dismiss completed goal"
                             class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md cursor-pointer"
                           >
-                            <Iconify icon="lucide:x" size={12} />
+                            <Iconify icon="iconoven:close" size={12} />
                           </button>
                         </Show>
                       </div>
@@ -817,7 +817,7 @@ export function GoalBar() {
                     onSubmit={(e) => void submitInlineEdit(e)}
                     class="flex-1 min-w-0 h-full flex items-center gap-1.5"
                   >
-                    <Iconify icon="lucide:target" size={13} class="shrink-0 text-[var(--rc-goal-tab-fg)]" />
+                    <Iconify icon="iconoven:target" size={13} class="shrink-0 text-[var(--rc-goal-tab-fg)]" />
                     <input
                       ref={editInputRef}
                       type="text"
@@ -882,7 +882,7 @@ export function GoalBar() {
                             : "rc-goal-bar-chip opacity-85 hover:opacity-100"
                         }`}
                       >
-                        <Iconify icon="lucide:timer-off" size={11} class="shrink-0" />
+                        <Iconify icon="iconoven:alarm-off" size={11} class="shrink-0" />
                         <span class="hidden sm:inline">{clearDeadlineDraft() ? "Clearing" : "Clear"}</span>
                       </button>
                     </Show>
@@ -895,7 +895,7 @@ export function GoalBar() {
                       aria-label="Save goal"
                       class="rc-goal-bar-save inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md disabled:opacity-35 transition-opacity cursor-pointer disabled:cursor-default"
                     >
-                      <Iconify icon="lucide:check" size={12} />
+                      <Iconify icon="iconoven:check" size={12} />
                     </button>
                     <button
                       type="button"
@@ -906,7 +906,7 @@ export function GoalBar() {
                       aria-label="Cancel editing goal"
                       class="rc-goal-bar-btn inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md cursor-pointer"
                     >
-                      <Iconify icon="lucide:x" size={12} />
+                      <Iconify icon="iconoven:close" size={12} />
                     </button>
                   </form>
                 </Show>

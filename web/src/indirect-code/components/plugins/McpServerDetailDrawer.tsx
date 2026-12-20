@@ -329,7 +329,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               onClick={goBackToPlugin}
               class="inline-flex items-center gap-1 text-2xs font-medium text-fg-muted hover:text-fg transition-colors cursor-pointer"
             >
-              <Iconify icon="lucide:arrow-left" size={12} />
+              <Iconify icon="iconoven:arrow-left" size={12} />
               <span>Back to {back().displayName}</span>
             </button>
           )}
@@ -337,7 +337,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
 
         <div class="flex items-start gap-3 min-w-0">
           <InventoryIconTile
-            icon={transport() === "streamable-http" ? "lucide:globe" : "lucide:terminal"}
+            icon={transport() === "streamable-http" ? "iconoven:globe" : "iconoven:terminal"}
             tone={
               status() === "error"
                 ? "danger"
@@ -424,7 +424,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               aria-label="Close MCP server details"
               data-rc-tip="Close"
             >
-              <Iconify icon="lucide:x" size={15} />
+              <Iconify icon="iconoven:close" size={15} />
             </button>
           </div>
         </div>
@@ -439,7 +439,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               disabled={!props.hostOnline() || !enabled() || Boolean(toggleBlockedReason())}
               onClick={() => void p.refreshMcpServer(serverId())}
             >
-              <Iconify icon="lucide:refresh-cw" size={12} />
+              <Iconify icon="iconoven:refresh" size={12} />
               <span>Restart</span>
             </Button>
             <Show when={isStandalone() && summary()}>
@@ -449,7 +449,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                 disabled={!props.hostOnline()}
                 onClick={() => p.openEditMcpModal(summary()!)}
               >
-                <Iconify icon="lucide:pencil" size={12} />
+                <Iconify icon="iconoven:pencil" size={12} />
                 <span>Edit</span>
               </Button>
             </Show>
@@ -466,7 +466,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                 disabled={!props.hostOnline()}
                 onClick={() => void p.startMcpOAuth(serverId())}
               >
-                <Iconify icon="lucide:log-in" size={12} />
+                <Iconify icon="iconoven:log-in" size={12} />
                 <span>Authenticate</span>
               </Button>
             </Show>
@@ -477,14 +477,14 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                 disabled={!props.hostOnline()}
                 onClick={() => void p.signOutMcpOAuth(serverId())}
               >
-                <Iconify icon="lucide:log-out" size={12} />
+                <Iconify icon="iconoven:log-out" size={12} />
                 <span>Sign out</span>
               </Button>
             </Show>
           </div>
           <Show when={isStandalone()}>
             <InventoryConfirmButton
-              icon="lucide:trash-2"
+              icon="iconoven:trash"
               label="Remove"
               question={`Remove ${name()}?`}
               confirmLabel="Remove"
@@ -551,7 +551,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                       class="inline-flex items-center gap-1 rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium text-accent hover:bg-surface-muted"
                     >
                       <span>Open sign-in page</span>
-                      <Iconify icon="lucide:external-link" size={12} />
+                      <Iconify icon="iconoven:external-link" size={12} />
                     </a>
                     <CopyButton value={oa().authorizeUrl} size="xs" showText label="Copy sign-in URL" />
                   </div>
@@ -579,7 +579,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               {(errText) => (
                 <div class="flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-surface-subtle/50 px-3.5 py-2.5">
                   <div class="flex items-center gap-2 min-w-0">
-                    <Iconify icon="lucide:circle-alert" size={14} class="shrink-0 text-danger" />
+                    <Iconify icon="iconoven:alert-circle" size={14} class="shrink-0 text-danger" />
                     <span class="truncate text-xs text-fg" data-rc-tip={errText()}>
                       {formatCompactError(errText())}
                     </span>
@@ -600,7 +600,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
             <Show when={status() === "trust_required" || status() === "reapproval_required"}>
               <div class="rc-trust-callout flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <Iconify icon="lucide:shield-alert" size={15} class="shrink-0 text-warning" />
+                  <Iconify icon="iconoven:shield-alert" size={15} class="shrink-0 text-warning" />
                   <span class="text-xs text-fg-secondary">
                     {status() === "reapproval_required"
                       ? "Workspace files changed since last approval."
@@ -678,11 +678,11 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                     class="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-fg hover:bg-surface-subtle transition-colors cursor-pointer"
                   >
                     <span class="inline-flex items-center gap-1.5">
-                      <Iconify icon="lucide:book-open" size={13} class="text-fg-muted" />
+                      <Iconify icon="iconoven:book-open" size={13} class="text-fg-muted" />
                       <span>Server instructions</span>
                     </span>
                     <Iconify
-                      icon="lucide:chevron-right"
+                      icon="iconoven:chevron-right"
                       size={13}
                       class={`text-fg-muted transition-transform ${
                         instructionsOpen() ? "rotate-90" : ""
@@ -854,7 +854,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                               aria-expanded={isExpanded()}
                             >
                               <Iconify
-                                icon="lucide:chevron-right"
+                                icon="iconoven:chevron-right"
                                 size={12}
                                 class={`transition-transform ${isExpanded() ? "rotate-90" : ""}`}
                               />
@@ -979,7 +979,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
                 <div class="rounded-xl border border-danger/30 bg-surface overflow-hidden">
                   <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-3.5 py-2">
                     <span class="inline-flex items-center gap-1.5 text-xs font-medium text-danger">
-                      <Iconify icon="lucide:circle-alert" size={13} />
+                      <Iconify icon="iconoven:alert-circle" size={13} />
                       <span>Last connection error</span>
                     </span>
                     <CopyButton value={errText()} size="xs" label="Copy error" />

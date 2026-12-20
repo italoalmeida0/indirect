@@ -127,7 +127,7 @@ function ImageReadCard(props: {
           <div class="flex items-center gap-2 min-w-0 text-xs text-fg-muted">
             <Show
               when={props.active}
-              fallback={<Iconify icon="lucide:image" size={14} class="shrink-0 text-fg-muted" />}
+              fallback={<Iconify icon="iconoven:image" size={14} class="shrink-0 text-fg-muted" />}
             >
               <span class="ui-spinner text-accent shrink-0" />
             </Show>
@@ -143,7 +143,7 @@ function ImageReadCard(props: {
             <div data-image-icon-tile class="flex items-center gap-2 min-w-0 text-xs text-fg-muted">
               <Show
                 when={casLoading()}
-                fallback={<Iconify icon="lucide:image" size={15} class="shrink-0 text-fg-muted" />}
+                fallback={<Iconify icon="iconoven:image" size={15} class="shrink-0 text-fg-muted" />}
               >
                 <span class="ui-spinner text-accent shrink-0" />
               </Show>
@@ -161,7 +161,7 @@ function ImageReadCard(props: {
                   data-rc-tip="Open fullscreen"
                   class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-inner border border-border bg-surface text-fg-secondary hover:border-border-strong hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
                 >
-                  <Iconify icon="lucide:maximize-2" size={11} />
+                  <Iconify icon="iconoven:maximize" size={11} />
                 </button>
               </Show>
             </div>
@@ -190,7 +190,7 @@ function ImageReadCard(props: {
                   aria-hidden="true"
                   class="rc-image-expand-overlay pointer-events-none absolute top-2 right-2 inline-flex h-6 w-6 items-center justify-center rounded-inner border border-border bg-surface/90 text-fg shadow-raised backdrop-blur-xs opacity-0 group-hover/imgthumb:opacity-100 group-focus-within/imgthumb:opacity-100 transition-opacity"
                 >
-                  <Iconify icon="lucide:maximize-2" size={11} />
+                  <Iconify icon="iconoven:maximize" size={11} />
                 </span>
               </button>
             </div>
@@ -218,7 +218,7 @@ function FileEditCard(props: { sec: FileEditSection; scrollKey?: string; hideHea
         >
           <div class="flex items-center gap-2 min-w-0 flex-1">
             <Iconify
-              icon="lucide:chevron-right"
+              icon="iconoven:chevron-right"
               size={12}
               class={`shrink-0 text-fg-muted transition-transform duration-150 ${open() ? "rotate-90" : ""}`}
             />
@@ -380,7 +380,7 @@ export function ToolEditBodies(props: ToolPartProps) {
         <Show when={isDryRun()}>
           <div class="px-3 py-1.5 bg-surface-subtle border-b border-border-subtle">
             <span class="inline-flex items-center gap-1.5 rounded-inner border border-border-subtle bg-warning-subtle px-2 py-0.5 text-2xs text-warning">
-              <Iconify icon="lucide:eye" size={12} /> Dry run · no files written
+              <Iconify icon="iconoven:eye" size={12} /> Dry run · no files written
             </span>
           </div>
         </Show>
@@ -464,7 +464,7 @@ export function ToolEditBodies(props: ToolPartProps) {
               data-edit-syntax-warning
               class="border-t border-border-subtle bg-warning-subtle/70 px-3 py-1.5 flex items-start gap-2 text-xs text-warning"
             >
-              <Iconify icon="lucide:alert-triangle" size={13} class="shrink-0 mt-0.5" />
+              <Iconify icon="iconoven:alert-triangle" size={13} class="shrink-0 mt-0.5" />
               <div class="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
                 <span class="font-medium">Syntax warning</span>
                 <Show when={warn().line}>
@@ -499,7 +499,7 @@ export function ToolEditBodies(props: ToolPartProps) {
                         data-read-changed-on-disk
                         class="border-b border-border-subtle bg-surface-subtle px-3 py-1.5 flex items-center gap-1.5 text-2xs text-info"
                       >
-                        <Iconify icon="lucide:refresh-cw" size={11} class="shrink-0" />
+                        <Iconify icon="iconoven:refresh" size={11} class="shrink-0" />
                         <span>File changed on disk since last read</span>
                       </div>
                     </Show>
@@ -534,7 +534,7 @@ export function ToolEditBodies(props: ToolPartProps) {
                     class="px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-xs text-fg-secondary"
                   >
                     <div class="flex items-center gap-1.5 min-w-0">
-                      <Iconify icon="lucide:check-circle-2" size={13} class="shrink-0 text-success" />
+                      <Iconify icon="iconoven:check-circle" size={13} class="shrink-0 text-success" />
                       <span class="truncate tabular-nums">
                         {dedup().startLine && dedup().endLine
                           ? `Already read lines ${dedup().startLine}–${dedup().endLine} (unchanged)`
@@ -586,7 +586,7 @@ export function ToolEditBodies(props: ToolPartProps) {
                   data-write-overwrite-guard
                   class="px-3 py-2 bg-warning-subtle/70 text-xs flex items-start gap-2 min-w-0"
                 >
-                  <Iconify icon="lucide:shield-alert" size={14} class="shrink-0 text-warning mt-0.5" />
+                  <Iconify icon="iconoven:shield-alert" size={14} class="shrink-0 text-warning mt-0.5" />
                   <div class="min-w-0 flex-1 space-y-1">
                     <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                       <span class="font-medium text-fg">
@@ -668,7 +668,7 @@ export function ToolEditBodies(props: ToolPartProps) {
                     class="bg-surface-subtle border-b border-border-subtle px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap text-2xs"
                   >
                     <div class="flex items-center gap-1.5 min-w-0">
-                      <Iconify icon="lucide:shield-check" size={12} class="shrink-0 text-info" />
+                      <Iconify icon="iconoven:shield-check" size={12} class="shrink-0 text-info" />
                       <span class="font-medium text-fg-secondary">
                         {ptc().isPtc ? "QuickJS sandbox" : "Read-only sandbox"}
                       </span>

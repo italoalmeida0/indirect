@@ -163,15 +163,15 @@ function capabilityBadgeMeta(
   guardKind?: PendingApproval["guardKind"],
 ): { label: string; icon: string } {
   if (guardKind === "sensitive_daemon_read") {
-    return { label: "Protected daemon file", icon: "lucide:lock-keyhole" };
+    return { label: "Protected daemon file", icon: "iconoven:lock" };
   }
   if (guardKind === "shell_pipe_to_interpreter") {
-    return { label: "Piped interpreter", icon: "lucide:terminal" };
+    return { label: "Piped interpreter", icon: "iconoven:terminal" };
   }
   const lowerReason = (reason || "").toLowerCase();
   switch (capability) {
     case "exec":
-      return { label: "Command", icon: "lucide:terminal" };
+      return { label: "Command", icon: "iconoven:terminal" };
     case "fs_read":
       if (
         lowerReason.includes("secret") ||
@@ -179,21 +179,21 @@ function capabilityBadgeMeta(
         lowerReason.includes("protected") ||
         lowerReason.includes(".env")
       ) {
-        return { label: "Protected file", icon: "lucide:folder-lock" };
+        return { label: "Protected file", icon: "iconoven:folder-lock" };
       }
-      return { label: "Read outside workspace", icon: "lucide:folder-lock" };
+      return { label: "Read outside workspace", icon: "iconoven:folder-lock" };
     case "fs_write":
-      return { label: "Write file", icon: "lucide:file-pen-line" };
+      return { label: "Write file", icon: "iconoven:file-edit" };
     case "net":
-      return { label: "Network access", icon: "lucide:globe" };
+      return { label: "Network access", icon: "iconoven:globe" };
     case "tool":
-      return { label: "Tool", icon: "lucide:wrench" };
+      return { label: "Tool", icon: "iconoven:wrench" };
     case "mcp":
-      return { label: "MCP tool", icon: "lucide:plug" };
+      return { label: "MCP tool", icon: "iconoven:plug" };
     case "secret":
-      return { label: "Secret access", icon: "lucide:key-round" };
+      return { label: "Secret access", icon: "iconoven:key" };
     default:
-      return { label: "Permission check", icon: "lucide:shield-alert" };
+      return { label: "Permission check", icon: "iconoven:shield-alert" };
   }
 }
 
@@ -398,18 +398,18 @@ export function ApprovalCard(props: ApprovalCardProps) {
         const headerIcon = () => {
           const cur = pa();
           return isHighRisk()
-            ? "lucide:shield-alert"
+            ? "iconoven:shield-alert"
             : cur.capability === "secret"
-              ? "lucide:key-round"
+              ? "iconoven:key"
               : cur.capability === "mcp" || isMcpCall()
-                ? "lucide:plug"
+                ? "iconoven:plug"
                 : cur.capability === "net"
-                  ? "lucide:globe"
+                  ? "iconoven:globe"
                   : cur.capability === "fs_read" || cur.capability === "fs_write"
-                    ? "lucide:folder-lock"
+                    ? "iconoven:folder-lock"
                     : cur.capability === "exec"
-                      ? "lucide:terminal"
-                      : "lucide:shield-alert";
+                      ? "iconoven:terminal"
+                      : "iconoven:shield-alert";
         };
         const headerIconClass = () => {
           const cur = pa();
@@ -455,7 +455,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                 >
                   <span class="inline-flex items-center gap-1.5 min-w-0 text-2xs font-medium text-fg-secondary">
                     <Iconify
-                      icon={pa().source === "swarm" ? "lucide:network" : "lucide:git-fork"}
+                      icon={pa().source === "swarm" ? "iconoven:network" : "iconoven:git-fork"}
                       size={12}
                       class="text-accent shrink-0"
                     />
@@ -482,7 +482,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         onClick={() => props.onInspectSession?.(pa().sessionId!)}
                         class="inline-flex items-center gap-1 rounded-inner border border-border bg-surface-subtle px-2 py-0.5 text-2xs font-medium text-fg-secondary hover:text-fg hover:bg-surface-muted transition-colors cursor-pointer"
                       >
-                        <Iconify icon="lucide:arrow-up-right" size={11} class="shrink-0" />
+                        <Iconify icon="iconoven:arrow-up-right" size={11} class="shrink-0" />
                         <span>Open</span>
                       </button>
                     </Show>
@@ -626,7 +626,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         class="pt-1.5 border-t border-border-subtle space-y-1.5 text-2xs text-fg-muted min-w-0"
                       >
                         <div class="flex items-center gap-1.5 min-w-0">
-                          <Iconify icon="lucide:shield-check" size={12} class="text-accent shrink-0" />
+                          <Iconify icon="iconoven:shield-check" size={12} class="text-accent shrink-0" />
                           <span class="font-mono text-fg-secondary break-words [overflow-wrap:anywhere] min-w-0">
                             {formatProposedRuleScope(activeRule()!)}
                           </span>
@@ -739,7 +739,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
                 <Show when={name() === "bg_await"}>
                   <div class="flex items-center gap-2 min-w-0">
-                    <Iconify icon="lucide:timer" size={14} class="text-fg-secondary shrink-0" />
+                    <Iconify icon="iconoven:timer" size={14} class="text-fg-secondary shrink-0" />
                     <span class="text-fg-muted shrink-0">Wait</span>
                     <Show when={rawArgs().max_wait_seconds}>
                       <span class="font-mono text-fg shrink-0 tabular-nums">
@@ -761,7 +761,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       class="rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 flex items-center gap-2 min-w-0"
                     >
                       <Iconify
-                        icon={awaitJob()?.kind === "run_code" ? "mdi:language-javascript" : "lucide:terminal"}
+                        icon={awaitJob()?.kind === "run_code" ? "mdi:language-javascript" : "iconoven:terminal"}
                         size={13}
                         class="text-fg-muted shrink-0"
                       />
@@ -784,7 +784,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
                 <Show when={name() === "bg_cancel"}>
                   <div class="flex items-center gap-2 min-w-0">
-                    <Iconify icon="lucide:octagon-x" size={14} class="text-danger shrink-0" />
+                    <Iconify icon="iconoven:stop-sign" size={14} class="text-danger shrink-0" />
                     <span class="text-fg-muted shrink-0">Stop background task</span>
                     <span class={`${cancelJobCmd() ? "font-medium" : "font-mono"} text-fg truncate min-w-0`}>
                       {cancelJobLabel() || scalarText(rawArgs().job_id) || "unknown"}
@@ -944,7 +944,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
                 <Show when={name() === "glob"}>
                   <div class="flex items-center gap-2 min-w-0">
-                    <Iconify icon="lucide:search" size={14} class="text-fg-secondary shrink-0" />
+                    <Iconify icon="iconoven:search" size={14} class="text-fg-secondary shrink-0" />
                     <span class="text-fg-muted shrink-0">Search files</span>
                     <span
                       class="font-mono text-fg truncate min-w-0"
@@ -965,7 +965,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
                 <Show when={name() === "todo"}>
                   <div class="flex items-center gap-2 min-w-0">
-                    <Iconify icon="lucide:list-checks" size={14} class="text-accent shrink-0" />
+                    <Iconify icon="iconoven:list-checks" size={14} class="text-accent shrink-0" />
                     <span class="font-medium text-fg">Update task plan</span>
                     <Show when={todoItems().length > 0}>
                       <span class="shrink-0 inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs leading-tight text-fg-muted tabular-nums">
@@ -981,10 +981,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
                             <Iconify
                               icon={
                                 item.status === "completed"
-                                  ? "lucide:circle-check"
+                                  ? "iconoven:check-circle"
                                   : item.status === "in_progress"
-                                    ? "lucide:circle-dot"
-                                    : "lucide:circle"
+                                    ? "iconoven:record"
+                                    : "iconoven:bullet-sign"
                               }
                               size={13}
                               class={`mt-0.5 shrink-0 ${
@@ -1013,7 +1013,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
                 <Show when={isMcpCall() && mcpMeta()}>
                   <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-                    <Iconify icon="lucide:plug" size={14} class="text-accent shrink-0" />
+                    <Iconify icon="iconoven:plug" size={14} class="text-accent shrink-0" />
                     <span class="inline-flex items-center rounded-inner border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-fg-secondary shrink-0">
                       {mcpMeta()!.serverName || "mcp"}
                     </span>
@@ -1057,8 +1057,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
                             rawArgs().url ||
                             name() === "fetch_url" ||
                             name() === "search_web"
-                              ? "lucide:globe"
-                              : "lucide:wrench"
+                              ? "iconoven:globe"
+                              : "iconoven:wrench"
                           }
                           size={14}
                           class="text-fg-secondary shrink-0"
@@ -1084,7 +1084,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                 <details class="group border-t border-border-subtle">
                   <summary class="list-none [&::-webkit-details-marker]:hidden px-3.5 py-1.5 flex items-center gap-1.5 text-2xs text-fg-muted hover:text-fg-secondary cursor-pointer select-none transition-colors">
                     <Iconify
-                      icon="lucide:chevron-right"
+                      icon="iconoven:chevron-right"
                       size={12}
                       class="shrink-0 transition-transform duration-150 motion-reduce:transition-none group-open:rotate-90"
                     />
@@ -1107,7 +1107,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                         onClick={() => setNoteOpen(true)}
                         class="inline-flex items-center gap-1.5 text-2xs text-fg-muted hover:text-fg transition-colors cursor-pointer"
                       >
-                        <Iconify icon="lucide:message-circle" size={12} class="shrink-0" />
+                        <Iconify icon="iconoven:message" size={12} class="shrink-0" />
                         <span>Add feedback note if denying</span>
                       </button>
                     }
@@ -1145,7 +1145,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       }}
                       class="ui-icon-button ui-icon-button-xs text-fg-muted hover:text-fg shrink-0"
                     >
-                      <Iconify icon="lucide:x" size={12} />
+                      <Iconify icon="iconoven:close" size={12} />
                     </button>
                   </Show>
                 </div>

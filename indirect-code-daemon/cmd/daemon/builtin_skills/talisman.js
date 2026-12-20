@@ -1,7 +1,7 @@
 export default {
   name: "talisman",
   displayName: "Talisman NLP & Metrics",
-  icon: "lucide:spell-check",
+  icon: "iconoven:spell-check",
   base: false,
   usable: "yolo",
   provides: ["talisman"],

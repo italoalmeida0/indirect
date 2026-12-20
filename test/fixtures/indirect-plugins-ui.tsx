@@ -301,7 +301,7 @@ render(() => {
         "  base: true,",
         '  usable: "deny",',
         '  mode: "agentic",',
-        '  icon: "lucide:rocket",',
+        '  icon: "iconoven:rocket",',
         "  permissions: {",
         "    ...(base.permissions ?? {}),",
         '    bash: "ask",',

@@ -1228,7 +1228,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
     const meta = parseMcpCallMeta(name, args, details);
     if (meta.kind === "list_resources") {
       return {
-        icon: "lucide:folder-search",
+        icon: "iconoven:folder-search",
         verb: u.result ? "Listed resources" : "Listing resources",
         target: meta.serverName || "MCP server",
         stat:
@@ -1246,7 +1246,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           : meta.uri
         : meta.serverName || "resource";
       return {
-        icon: "lucide:file-code",
+        icon: "iconoven:file-code",
         verb: u.result ? "Read resource" : "Reading resource",
         target: target.length > 90 ? target.slice(0, 90) + "…" : target,
         stat: u.result?.isError ? "Failed" : undefined,
@@ -1257,7 +1257,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         ? `${meta.serverName || "mcp"} / ${meta.remoteToolName}`
         : meta.serverName || "MCP schema";
       return {
-        icon: "lucide:plug",
+        icon: "iconoven:plug",
         verb: u.result ? "Inspected MCP" : "Inspecting MCP",
         target,
         stat: u.result?.isError ? "Failed" : undefined,
@@ -1267,7 +1267,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       ? `${meta.serverName || "mcp"} / ${meta.remoteToolName}`
       : meta.serverName || name;
     return {
-      icon: "lucide:plug",
+      icon: "iconoven:plug",
       verb: u.result ? "MCP" : "Calling MCP",
       target: target.length > 90 ? target.slice(0, 90) + "…" : target,
       stat: u.result ? (u.result.isError ? "Failed" : details?.spilled ? "saved to file" : undefined) : undefined,
@@ -1284,7 +1284,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         })
         .filter(Boolean);
       return {
-        icon: "lucide:message-circle",
+        icon: "iconoven:message",
         verb: u.result ? "Asked" : "Asking",
         target: targets.join(" · ") || "Questions",
       };
@@ -1312,7 +1312,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
               ? pendingParts.join(" · ")
               : undefined;
         return {
-          icon: "lucide:image",
+          icon: "iconoven:image",
           verb: u.result ? "Read" : "Reading",
           target: baseNameOf(imageInfo.path || args.path) || imageInfo.path || String(args.path || "") || "image",
           ...(stat ? { stat } : {}),
@@ -1323,7 +1323,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         if (posInt(args.page)) errArgParts.push(`p.${posInt(args.page)}`);
         if (args.region) errArgParts.push("crop");
         return {
-          icon: "lucide:image",
+          icon: "iconoven:image",
           verb: "Read",
           target: baseNameOf(args.path) || String(args.path || "") || "image",
           ...(errArgParts.length > 0 ? { stat: errArgParts.join(" · ") } : {}),
@@ -1333,7 +1333,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       if (u.result && !u.result.isError && isPdfIngestRead(mergedDetails)) {
         const stat = formatPdfIngestSummaryStat(mergedDetails);
         return {
-          icon: "lucide:file-text",
+          icon: "iconoven:file-text",
           verb: "Read",
           target: fileLabel,
           ...(stat ? { stat } : {}),
@@ -1351,7 +1351,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         const endLine = posInt(mergedDetails?.end_line) ?? (pageRange ? Number(pageRange[2]) : undefined);
         const rangeTarget = startLine && endLine ? `${fileLabel}#L${startLine}-${endLine}` : fileLabel;
         return {
-          icon: "lucide:file-text",
+          icon: "iconoven:file-text",
           verb: "Read",
           target: rangeTarget,
           stat: "unchanged",
@@ -1359,7 +1359,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       }
       if (pageRange) {
         return {
-          icon: "lucide:file-text",
+          icon: "iconoven:file-text",
           verb: u.result ? "Read" : "Reading",
           target: `${fileLabel}#L${pageRange[1]}-${pageRange[2]}`,
         };
@@ -1372,7 +1372,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       if (!u.result || u.result.isError) {
         if (!hasExplicitRange) {
           return {
-            icon: "lucide:file-text",
+            icon: "iconoven:file-text",
             verb: u.result ? "Read" : "Reading",
             target: fileLabel,
             ...(argPageCropStat ? { stat: argPageCropStat } : {}),
@@ -1381,7 +1381,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         const off = Math.max(1, Number(args.offset || 1));
         const lim = Number(args.limit || 0);
         return {
-          icon: "lucide:file-text",
+          icon: "iconoven:file-text",
           verb: u.result ? "Read" : "Reading",
           target: lim > 0 ? `${fileLabel}#L${off}-${off + lim - 1}` : `${fileLabel}#L${off}+`,
           ...(argPageCropStat ? { stat: argPageCropStat } : {}),
@@ -1398,7 +1398,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const lim = Number(args.limit || 0);
       const end = lines > 0 ? off + lines - 1 : lim > 0 ? off + lim - 1 : off;
       return {
-        icon: "lucide:file-text",
+        icon: "iconoven:file-text",
         verb: "Read",
         target: lines > 0 || hasExplicitRange ? `${fileLabel}#L${off}-${Math.max(end, off)}` : fileLabel,
       };
@@ -1411,7 +1411,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         .filter((l) => l && !/^\(Truncated:/i.test(l) && !/^\[glob reached its \d+s time budget/i.test(l) && l !== "No files matched the pattern.");
       const n = bodyLines.length;
       return {
-        icon: "lucide:search",
+        icon: "iconoven:search",
         verb: u.result ? "Searched" : "Searching",
         target: String(args.pattern || ""),
         stat: n > 0 ? `${n} match${n === 1 ? "" : "es"}` : undefined,
@@ -1426,7 +1426,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const verb = typeof bg === "string" && bg ? "Background" : "Ran";
       const text = summary || cmd;
       return {
-        icon: "lucide:terminal",
+        icon: "iconoven:terminal",
         verb,
         target: text.length > 90 ? text.slice(0, 90) + "…" : text,
       };
@@ -1438,7 +1438,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         ? formatDurationSecs(Math.round(elapsedMs / 1000))
         : (Number.isFinite(s) ? formatDurationSecs(s) : "");
       return {
-        icon: "lucide:timer",
+        icon: "iconoven:timer",
         verb: u.result ? "Waited" : "Awaiting",
         target,
       };
@@ -1456,7 +1456,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           (env && (env.cancelled === false || env.cancelled === "false")))
       );
       return {
-        icon: kind === "run_code" ? "mdi:language-javascript" : "lucide:terminal",
+        icon: kind === "run_code" ? "mdi:language-javascript" : "iconoven:terminal",
         verb: !u.result ? "Canceling" : isErr ? "Failed" : notCancelled ? "Checked" : "Canceled",
         target: summary || `${kind === "run_code" ? "Script" : "Terminal"} background task`,
       };
@@ -1470,7 +1470,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const summary = conciseBgSummary(env?.summary ?? mergedDetails?.summary);
       const label = summary || "Background task";
       return {
-        icon: kind === "run_code" ? "mdi:language-javascript" : "lucide:terminal",
+        icon: kind === "run_code" ? "mdi:language-javascript" : "iconoven:terminal",
         verb: u.result ? "Read" : "Reading",
         target: range ? `${label}#${range}` : label,
       };
@@ -1480,7 +1480,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const scope = args.path && String(args.path) !== "." ? ` in ${baseNameOf(args.path) || args.path}` : "";
       const target = `${pat.length > 80 ? pat.slice(0, 80) + "…" : pat}${scope}`;
       return {
-        icon: "lucide:search",
+        icon: "iconoven:search",
         verb: u.result ? "Searched" : "Searching",
         target: target || "pattern",
       };
@@ -1506,13 +1506,13 @@ export function toolSummary(u: ToolUnit): ToolSummary {
             ? `${totalSymbols} ${totalSymbols === 1 ? "symbol" : "symbols"}`
             : undefined;
         return {
-          icon: "lucide:list-tree",
+          icon: "iconoven:list-tree",
           verb: u.result ? "Outlined" : "Outlining",
           target,
           ...(stat ? { stat } : {}),
         };
       }
-      return { icon: "lucide:folder-tree", verb: u.result ? "Inspected" : "Inspecting", target };
+      return { icon: "iconoven:folder-tree", verb: u.result ? "Inspected" : "Inspecting", target };
     }
     case "edit": {
       const edits = Array.isArray(args.edits) ? args.edits : [];
@@ -1528,7 +1528,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       // AI-visible text is a one-line confirmation with no diff.
       const st = diffStat(details?.display ?? res);
       return {
-        icon: "lucide:file-diff",
+        icon: "iconoven:file-diff",
         verb,
         target: shown || (baseNameOf(args.path) || args.path || `${edits.length} edit${edits.length === 1 ? "" : "s"}`),
         ...(st.add > 0 || st.del > 0 ? { statAdd: st.add, statDel: st.del } : {}),
@@ -1537,7 +1537,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
     case "search_web": {
       const q = String(args.query || "").replace(/\s+/g, " ").trim();
       return {
-        icon: "lucide:globe",
+        icon: "iconoven:globe",
         verb: u.result ? "Searched web" : "Searching web",
         target: q.length > 90 ? q.slice(0, 90) + "…" : q || "query",
       };
@@ -1550,7 +1550,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         // keep raw url string
       }
       return {
-        icon: "lucide:link",
+        icon: "iconoven:link",
         verb: u.result ? "Fetched" : "Fetching",
         target: host.length > 90 ? host.slice(0, 90) + "…" : host || "url",
       };
@@ -1612,7 +1612,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const n = content ? content.split("\n").length : 0;
       const verb = !u.result ? "Writing" : details?.created === false ? "Updated" : "Created";
       return {
-        icon: "lucide:file-text",
+        icon: "iconoven:file-text",
         verb,
         target: baseNameOf(args.path) || args.path || "file",
         stat: n > 0 ? `${n} ${n === 1 ? "line" : "lines"}` : undefined,
@@ -1640,7 +1640,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
                 ? `${view.completionCriteria.length} ${view.completionCriteria.length === 1 ? "criterion" : "criteria"}`
                 : undefined;
           return {
-            icon: "lucide:target",
+            icon: "iconoven:target",
             verb: u.result ? "Checked goal" : "Checking goal",
             target: clip(view.objective) || "Active goal",
             ...(stat ? { stat } : {}),
@@ -1653,7 +1653,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
               ? `#${view.progressCount}`
               : undefined;
           return {
-            icon: "lucide:target",
+            icon: "iconoven:target",
             verb: u.result ? "Goal checkpoint" : "Recording checkpoint",
             target: clip(view.note) || "Progress update",
             ...(stat ? { stat } : {}),
@@ -1662,7 +1662,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         case "complete": {
           const stat = u.result?.isError ? "Failed" : u.result ? "pending judge" : undefined;
           return {
-            icon: "lucide:target",
+            icon: "iconoven:target",
             verb: u.result ? "Completed goal" : "Completing goal",
             target: clip(view.summary) || "Verification ready",
             ...(stat ? { stat } : {}),
@@ -1682,7 +1682,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
                 ? "Failed"
                 : undefined;
           return {
-            icon: "lucide:target",
+            icon: "iconoven:target",
             verb,
             target: clip(view.reason) || "Goal blocked",
             ...(stat ? { stat } : {}),
@@ -1690,7 +1690,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         }
         default: {
           return {
-            icon: "lucide:target",
+            icon: "iconoven:target",
             verb: u.result ? "Updated goal" : "Updating goal",
             target: clip(view.rawOp) || "Goal",
             ...(u.result?.isError ? { stat: "Failed" } : {}),
@@ -1701,7 +1701,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
     case "use_skill": {
       const skillName = String(args.name || args.skill || details?.skill || "").trim();
       return {
-        icon: "lucide:sparkles",
+        icon: "iconoven:sparkles",
         verb: u.result ? "Loaded skill" : "Loading skill",
         target: skillName || "skill",
         stat: args.once ? "this turn" : undefined,
@@ -1720,7 +1720,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           ? "All tasks completed"
           : "Task plan";
       return {
-        icon: "lucide:list-todo",
+        icon: "iconoven:list-checks",
         verb: u.result ? "Updated plan" : "Updating plan",
         target: rawTarget.length > 80 ? rawTarget.slice(0, 80) + "…" : rawTarget,
         stat: total > 0 ? `${done}/${total} done` : undefined,
@@ -1731,7 +1731,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const srcFile = args.src_file ? (baseNameOf(String(args.src_file)) || String(args.src_file)) : "";
       if (args.delete || details?.deleted) {
         return {
-          icon: "lucide:trash-2",
+          icon: "iconoven:trash",
           verb: u.result ? "Deleted widget" : "Deleting widget",
           target: id || "widget",
         };
@@ -1742,7 +1742,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const lintFailed = details?.lint_ok === false || details?.lint?.ok === false || /LINT FAILED:/i.test(res);
       const st = details?.diff ? diffStat(String(details.diff)) : { add: 0, del: 0 };
       return {
-        icon: lintFailed ? "lucide:shield-alert" : "lucide:layout-template",
+        icon: lintFailed ? "iconoven:shield-alert" : "iconoven:layout-cards",
         verb: !u.result ? "Saving widget" : srcFile ? "Imported widget" : "Saved widget",
         target,
         ...(lintFailed
@@ -1762,7 +1762,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const end = lim > 0 ? off + lim - 1 : (lines > 0 ? off + lines - 1 : 0);
       const hasRange = end > 0 || Boolean(args.offset) || Boolean(args.limit);
       return {
-        icon: "lucide:code-2",
+        icon: "iconoven:braces",
         verb: "Read widget",
         target: hasRange ? `${id}#L${off}-${Math.max(end, off)}` : id,
       };
@@ -1773,7 +1773,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const fromResult = diffStat(String(details?.display ?? details?.diff ?? res));
       const st = fromResult.add > 0 || fromResult.del > 0 ? fromResult : editsLineStat(edits);
       return {
-        icon: "lucide:file-diff",
+        icon: "iconoven:file-diff",
         verb: u.result ? "Edited widget" : "Editing widget",
         target: id,
         ...(st.add > 0 || st.del > 0
@@ -1791,7 +1791,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
             return m ? Number(m[1]) : null;
           })();
       return {
-        icon: "lucide:layout-grid",
+        icon: "iconoven:grid",
         verb: "Listed",
         target: "widgets",
         stat: total !== null ? `${total} widget${total === 1 ? "" : "s"}` : undefined,
@@ -1815,7 +1815,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
             return m ? Number(m[1]) : null;
           })();
       return {
-        icon: failed ? "lucide:shield-alert" : "lucide:shield-check",
+        icon: failed ? "iconoven:shield-alert" : "iconoven:shield-check",
         verb: !u.result ? "Linting widget" : failed ? "Lint failed" : "Linted widget",
         target: id,
         stat: !u.result
@@ -1833,7 +1833,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const rawSnippet = typeof args.status === "string" ? args.status : "";
       const snippet = rawSnippet.replace(/\s+/g, " ").trim();
       return {
-        icon: "lucide:milestone",
+        icon: "iconoven:milestone",
         verb: "Checkpoint",
         target: snippet ? (snippet.length > 80 ? snippet.slice(0, 80) + "…" : snippet) : "Progress checkpoint",
       };
@@ -1841,7 +1841,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
     case "message_user": {
       const snippet = typeof args.message === "string" ? args.message.replace(/\s+/g, " ").trim() : "";
       return {
-        icon: "lucide:message-square",
+        icon: "iconoven:message-text",
         verb: "Message",
         target: snippet ? (snippet.length > 80 ? snippet.slice(0, 80) + "…" : snippet) : "Sent message",
       };
@@ -1851,7 +1851,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         ? args.final_message_to_user.replace(/\s+/g, " ").trim()
         : "";
       return {
-        icon: "lucide:check-circle-2",
+        icon: "iconoven:check-circle",
         verb: "Completed",
         target: snippet ? (snippet.length > 80 ? snippet.slice(0, 80) + "…" : snippet) : "Final response",
       };
@@ -1878,7 +1878,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
                 : undefined
             : undefined;
         return {
-          icon: "lucide:history",
+          icon: "iconoven:history",
           verb: u.result ? "Recalled history" : "Recalling history",
           target: rawTarget.length > 90 ? rawTarget.slice(0, 90) + "…" : rawTarget,
           ...(stat ? { stat } : {}),
@@ -1891,7 +1891,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           ? `${view.hitCount} ${view.hitCount === 1 ? "match" : "matches"}`
           : undefined;
       return {
-        icon: "lucide:history",
+        icon: "iconoven:history",
         verb: u.result ? "Searched history" : "Searching history",
         target: rawTarget.length > 90 ? rawTarget.slice(0, 90) + "…" : rawTarget,
         ...(stat ? { stat } : {}),
@@ -1910,7 +1910,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
             : `${turns} ${turns === 1 ? "turn" : "turns"}`
           : undefined;
       return {
-        icon: "lucide:compass",
+        icon: "iconoven:compass",
         verb: u.result ? "Explored" : "Exploring",
         target: task ? (task.length > 90 ? task.slice(0, 90) + "…" : task) : "codebase",
         ...(stat ? { stat } : {}),
@@ -1933,7 +1933,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           ? formatInspectImagesSummaryStat(mergedDetails)
           : undefined;
       return {
-        icon: "lucide:images",
+        icon: "iconoven:images",
         verb: u.result ? "Inspected images" : "Inspecting images",
         target: rawTarget.length > 90 ? rawTarget.slice(0, 90) + "…" : rawTarget,
         ...(stat ? { stat } : {}),
@@ -1950,7 +1950,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
             ? agent
             : undefined;
       return {
-        icon: "lucide:git-fork",
+        icon: "iconoven:git-fork",
         verb: u.result ? "Delegated" : "Delegating",
         target: target.length > 80 ? target.slice(0, 80) + "…" : target,
         ...(stat ? { stat } : {}),
@@ -1961,7 +1961,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         details?.role || args.role || args.sessionId || args.session_id || "subagent",
       ).replace(/\s+/g, " ").trim();
       return {
-        icon: "lucide:send",
+        icon: "iconoven:send",
         verb: u.result ? "Messaged" : "Messaging",
         target: target.length > 80 ? target.slice(0, 80) + "…" : target,
         ...(u.result?.isError ? { stat: "Failed" } : {}),
@@ -1983,7 +1983,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
               ? "any subagent"
               : "all subagents";
       return {
-        icon: "lucide:clock",
+        icon: "iconoven:clock",
         verb: u.result ? "Awaited" : "Awaiting",
         target,
         ...(u.result?.isError ? { stat: "Failed" } : {}),
@@ -1997,7 +1997,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           ? u.result ? "Read transcript" : "Reading transcript"
           : u.result ? "Managed" : "Managing";
       return {
-        icon: rawAction === "transcript" ? "lucide:scroll-text" : "lucide:waypoints",
+        icon: rawAction === "transcript" ? "iconoven:scroll" : "iconoven:graph-nodes",
         verb,
         target: rawAction === "transcript" ? "subagent transcript" : action ? `subagents · ${action}` : "subagents",
         ...(u.result?.isError ? { stat: "Failed" } : {}),
@@ -2026,7 +2026,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
             ? name
             : action;
       return {
-        icon: "lucide:network",
+        icon: "iconoven:network",
         verb,
         target: target.length > 80 ? target.slice(0, 80) + "…" : target,
         ...(u.result?.isError ? { stat: "Failed" } : {}),
@@ -2046,7 +2046,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           ? `#${Math.floor(seqNum)}`
           : undefined;
       return {
-        icon: "lucide:at-sign",
+        icon: "iconoven:at-sign",
         verb: u.result ? "Posted" : "Posting",
         target: text ? (text.length > 80 ? text.slice(0, 80) + "…" : text) : "board message",
         ...(stat ? { stat } : {}),
@@ -2061,7 +2061,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
             ? `since #${args.since}`
             : "recent messages";
       return {
-        icon: "lucide:messages-square",
+        icon: "iconoven:messages",
         verb: u.result ? "Read board" : "Reading board",
         target,
         ...(u.result?.isError ? { stat: "Failed" } : {}),
@@ -2071,7 +2071,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const since = Number(args.since ?? details?.since ?? 0);
       const mentionsOnly = args.mentions_only === false || args.mentionsOnly === false ? false : true;
       return {
-        icon: "lucide:moon",
+        icon: "iconoven:moon",
         verb: "Waiting on board",
         target: Number.isFinite(since) && since > 0 ? `after #${Math.floor(since)}` : "for updates",
         stat: mentionsOnly ? "mentions" : "any post",
@@ -2080,7 +2080,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
     case "swarm_plan": {
       const goalTitle = String(args.goal?.title || details?.plan?.goal?.title || "").replace(/\s+/g, " ").trim();
       return {
-        icon: "lucide:target",
+        icon: "iconoven:target",
         verb: u.result ? "Updated plan" : "Updating plan",
         target: goalTitle ? (goalTitle.length > 80 ? goalTitle.slice(0, 80) + "…" : goalTitle) : "swarm overview",
         ...(u.result?.isError ? { stat: "Failed" } : {}),
@@ -2092,9 +2092,9 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       // daemon's command label when it knows one; never echo body lines.
       if (!u.call?.toolName) {
         const env = details?.env || {};
-        return { icon: "lucide:file-text", verb: "Result", target: String(env.command || "") };
+        return { icon: "iconoven:file-text", verb: "Result", target: String(env.command || "") };
       }
-      return { icon: "lucide:wrench", verb: name, target: "" };
+      return { icon: "iconoven:wrench", verb: name, target: "" };
     }
   }
 }

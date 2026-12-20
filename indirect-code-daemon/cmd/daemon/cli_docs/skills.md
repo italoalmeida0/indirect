@@ -61,7 +61,7 @@ Allowed top-level keys on `export default { ... }`:
 - `mode` (`"agentic"` | `"talk"`, optional): pins visibility in `use_skill` to matching sessions.
 - `approvalMode` (`"ask"` | `"yolo"`, optional): default tool approval policy.
 - `base` (boolean, optional): marks a mutually exclusive session base skill. Base skills **must** declare `mode` (`"agentic"` or `"talk"`), `usable: "deny"`, and cannot use `requires`/`requiresAny`.
-- `displayName` (string, max 64 chars), `icon` (`"lucide:<name>"` or `"mdi:<name>"`), `order` (int `0..10000`), `silentNotify` (boolean).
+- `displayName` (string, max 64 chars), `icon` (`"iconoven:<name>"` or `"mdi:<name>"`), `order` (int `0..10000`), `silentNotify` (boolean).
 - `provides` (`string[]`), `requires` (`string[]`), `requiresAny` (`string[]`): capability gating for conditional subskills.
 - `disableSlashCommand` (boolean), `disableModelInvocation` (boolean).
 - `permissions` (object): maps tool names to `"deny" | "inherit" | "ask" | "yolo"`, or an object `{ policy: "...", args: { argName: "deny|inherit|ask|yolo" } }`. Listing a tool with any policy other than `"deny"` grants that tool.

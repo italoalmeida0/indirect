@@ -69,7 +69,7 @@ try {
         } else {
           const selectedOptions: any = {};
           for (const field of fields) selectedOptions[field.id] = optionsFor(field).filter((option) => [...(selection[field.id]?.include ?? []), ...(selection[field.id]?.exclude ?? [])].includes(option.value));
-          data = { categories: fields.map(({ id, label }) => ({ id, label, icon: "lucide:layers" })), selection, selectedOptions };
+          data = { categories: fields.map(({ id, label }) => ({ id, label, icon: "iconoven:layers" })), selection, selectedOptions };
         }
       } else {
         for (const field of fields) { const filter = selection[field.id]; if (filter) domain = domain.filter((row) => (!filter.include?.length || field.values(row).some((value: string) => filter.include.includes(value))) && !field.values(row).some((value: string) => filter.exclude?.includes(value))); }

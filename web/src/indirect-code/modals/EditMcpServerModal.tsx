@@ -170,7 +170,7 @@ export function EditMcpServerModal() {
                       if (srv) void loadFreshDetail(srv);
                     }}
                   >
-                    <Iconify icon="lucide:refresh-cw" size={13} />
+                    <Iconify icon="iconoven:refresh" size={13} />
                     <span>Retry</span>
                   </Button>
                 </div>

@@ -10,7 +10,7 @@ const groups: Array<{ extensions: string; icon: string; tone: string }> = [
   { extensions: "ts mts cts", icon: "mdi:language-typescript", tone: "type" },
   { extensions: "js mjs cjs", icon: "mdi:language-javascript", tone: "num" },
   { extensions: "vue", icon: "mdi:vuejs", tone: "str" },
-  { extensions: "svelte astro", icon: "lucide:component", tone: "meta" },
+  { extensions: "svelte astro", icon: "iconoven:component", tone: "meta" },
   { extensions: "go mod sum", icon: "mdi:language-go", tone: "type" },
   { extensions: "rs", icon: "mdi:language-rust", tone: "meta" },
   { extensions: "c h", icon: "mdi:language-c", tone: "type" },
@@ -25,31 +25,31 @@ const groups: Array<{ extensions: string; icon: string; tone: string }> = [
   { extensions: "r rmd", icon: "mdi:language-r", tone: "type" },
   { extensions: "hs lhs", icon: "mdi:language-haskell", tone: "kw" },
   { extensions: "f f90 f95 for", icon: "mdi:language-fortran", tone: "kw" },
-  { extensions: "dart ex exs erl hrl clj cljs cljc edn scala sc pl pm ml mli fs fsx vb zig nim sol groovy gradle asm s", icon: "lucide:file-code", tone: "kw" },
+  { extensions: "dart ex exs erl hrl clj cljs cljc edn scala sc pl pm ml mli fs fsx vb zig nim sol groovy gradle asm s", icon: "iconoven:file-code", tone: "kw" },
   { extensions: "html htm xhtml", icon: "mdi:language-html5", tone: "meta" },
   { extensions: "css scss sass less styl", icon: "mdi:language-css3", tone: "kw" },
-  { extensions: "xml xsl xslt xsd plist manifest", icon: "lucide:code-xml", tone: "meta" },
+  { extensions: "xml xsl xslt xsd plist manifest", icon: "iconoven:code-xml", tone: "meta" },
   { extensions: "xaml", icon: "mdi:language-xaml", tone: "type" },
-  { extensions: "json jsonc json5 ndjson jsonl yaml yml toml ini cfg conf properties", icon: "lucide:braces", tone: "num" },
+  { extensions: "json jsonc json5 ndjson jsonl yaml yml toml ini cfg conf properties", icon: "iconoven:braces", tone: "num" },
   { extensions: "md mdx markdown", icon: "mdi:language-markdown", tone: "type" },
-  { extensions: "txt rst adoc tex org log", icon: "lucide:file-text", tone: "comment" },
-  { extensions: "sh bash zsh fish ps1 psm1 bat cmd", icon: "lucide:terminal", tone: "str" },
+  { extensions: "txt rst adoc tex org log", icon: "iconoven:file-text", tone: "comment" },
+  { extensions: "sh bash zsh fish ps1 psm1 bat cmd", icon: "iconoven:terminal", tone: "str" },
   { extensions: "sql sqlite sqlite3 db prisma", icon: "mdi:database", tone: "num" },
-  { extensions: "graphql gql proto", icon: "lucide:network", tone: "kw" },
+  { extensions: "graphql gql proto", icon: "iconoven:network", tone: "kw" },
   { extensions: "tf tfvars", icon: "mdi:terraform", tone: "kw" },
-  { extensions: "png jpg jpeg gif webp svg ico bmp tiff tif avif heic psd ai eps", icon: "lucide:image", tone: "kw" },
+  { extensions: "png jpg jpeg gif webp svg ico bmp tiff tif avif heic psd ai eps", icon: "iconoven:image", tone: "kw" },
   { extensions: "pdf", icon: "mdi:file-pdf-box", tone: "meta" },
   { extensions: "doc docx odt rtf", icon: "mdi:file-word", tone: "type" },
   { extensions: "xls xlsx ods csv tsv parquet", icon: "mdi:file-excel", tone: "str" },
   { extensions: "ppt pptx odp", icon: "mdi:file-powerpoint", tone: "meta" },
   { extensions: "mp3 wav flac ogg aac m4a mid midi", icon: "mdi:file-music", tone: "kw" },
   { extensions: "mp4 mov mkv webm avi m4v", icon: "mdi:file-video", tone: "kw" },
-  { extensions: "zip tar gz bz2 xz 7z rar tgz zst", icon: "lucide:file-archive", tone: "num" },
-  { extensions: "woff woff2 ttf otf eot", icon: "lucide:type", tone: "meta" },
+  { extensions: "zip tar gz bz2 xz 7z rar tgz zst", icon: "iconoven:file-zip", tone: "num" },
+  { extensions: "woff woff2 ttf otf eot", icon: "iconoven:file-font", tone: "meta" },
   { extensions: "pem crt cer p12 pfx key pub", icon: "mdi:file-key", tone: "num" },
-  { extensions: "lock", icon: "lucide:lock-keyhole", tone: "comment" },
+  { extensions: "lock", icon: "iconoven:lock", tone: "comment" },
   { extensions: "exe dll so dylib bin wasm o a lib deb rpm apk dmg iso", icon: "mdi:package-variant-closed", tone: "comment" },
-  { extensions: "diff patch", icon: "lucide:file-diff", tone: "str" },
+  { extensions: "diff patch", icon: "iconoven:file-diff", tone: "str" },
 ];
 const byExtension = new Map<string, FileIconSpec>();
 for (const group of groups) for (const ext of group.extensions.split(" ")) {
@@ -68,18 +68,18 @@ const commandIcons: Array<[RegExp, FileIconSpec]> = [
   [/^kubectl\s/, named("mdi:kubernetes")],
   [/^terraform\s/, named("mdi:terraform")],
   [/^npm\s/, named("mdi:npm", "meta")],
-  [/^(yarn|pnpm)\s/, named("lucide:package", "meta")],
+  [/^(yarn|pnpm)\s/, named("iconoven:package", "meta")],
   [/^(node|npx)\s/, named("mdi:nodejs", "str")],
-  [/^(bun|deno)\s/, named("lucide:zap", "str")],
+  [/^(bun|deno)\s/, named("iconoven:inference-bolt", "str")],
   [/^(python[\d.]*|pip|pipx|poetry|uv)\s/, named("mdi:language-python", "builtin")],
   [/^(go|gofmt)\s/, named("mdi:language-go", "type")],
-  [/^(cargo|rustc)\s/, named("lucide:cog", "meta")],
-  [/^(make|cmake)\s/, named("lucide:hammer", "str")],
+  [/^(cargo|rustc)\s/, named("iconoven:settings", "meta")],
+  [/^(make|cmake)\s/, named("iconoven:hammer", "str")],
   [/^ssh\s/, named("mdi:ssh", "comment")],
-  [/^(curl|wget)\s/, named("lucide:globe", "builtin")],
-  [/^(vim|nvim|nano|emacs)\s/, named("lucide:pen", "comment")],
-  [/^(code|zed)\s/, named("lucide:code", "type")],
-  [/^(ls|cd|pwd|cat|less|head|tail|cp|mv|rm|mkdir|touch|chmod|chown|ln|find|grep|sed|awk|tar|zip|unzip|echo)\s/, named("lucide:terminal", "comment")],
+  [/^(curl|wget)\s/, named("iconoven:globe", "builtin")],
+  [/^(vim|nvim|nano|emacs)\s/, named("iconoven:pen", "comment")],
+  [/^(code|zed)\s/, named("iconoven:code", "type")],
+  [/^(ls|cd|pwd|cat|less|head|tail|cp|mv|rm|mkdir|touch|chmod|chown|ln|find|grep|sed|awk|tar|zip|unzip|echo)\s/, named("iconoven:terminal", "comment")],
 ];
 
 /** Icon for a shell command (`git push`), or null when unknown. */
@@ -96,11 +96,11 @@ export function fileIcon(path: string): FileIconSpec {
   if (/^\.git/.test(name)) return named("mdi:git", "meta");
   if (/^\.env($|\.)/.test(name)) return named("mdi:file-key", "num");
   if (/^(package(-lock)?\.json|npm-shrinkwrap\.json|\.npmrc|\.yarnrc.*|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?)$/.test(name)) return named("mdi:npm", "meta");
-  if (/^(makefile|gnumakefile|justfile|cmakelists\.txt|.*\.cmake)$/.test(name)) return named("lucide:hammer", "str");
-  if (/^(license|licence|copying)(\.|$)/.test(name)) return named("lucide:scale", "num");
+  if (/^(makefile|gnumakefile|justfile|cmakelists\.txt|.*\.cmake)$/.test(name)) return named("iconoven:hammer", "str");
+  if (/^(license|licence|copying)(\.|$)/.test(name)) return named("iconoven:balance-scale", "num");
   if (/^(\.editorconfig|.*\.config\..*|tsconfig.*\.json|\.prettier.*|\.eslint.*)$/.test(name)) return named("mdi:file-cog", "comment");
   if (/\.(test|spec)\.[^.]+$/.test(name)) return named("mdi:test-tube", "str");
-  return byExtension.get(name.split(".").pop() || "") || named("lucide:file-text", "comment");
+  return byExtension.get(name.split(".").pop() || "") || named("iconoven:file-text", "comment");
 }
 
 /**
@@ -119,7 +119,7 @@ export function hasFileIcon(text: string): boolean {
     // Dotted name: icon only when the trailing extension is known.
     // (fileIcon falls back to generic file-text for unknown extensions.)
     const spec = fileIcon(base);
-    return spec.icon !== "lucide:file-text";
+    return spec.icon !== "iconoven:file-text";
   }
   if (dot === 0) {
     // Any .git* file gets the git icon; other known dotfiles (.env,
@@ -127,5 +127,5 @@ export function hasFileIcon(text: string): boolean {
     return /^\.git/.test(lower) || /^\.(env|npmrc|editorconfig|prettier.*|eslint.*)$/.test(lower);
   }
   // Extensionless: only the special names fileIcon knows by heart.
-  return fileIcon(base).icon !== "lucide:file-text" && !byExtension.has(lower);
+  return fileIcon(base).icon !== "iconoven:file-text" && !byExtension.has(lower);
 }

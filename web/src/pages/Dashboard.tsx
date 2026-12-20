@@ -434,7 +434,7 @@ function OverviewError(props: { message: string; onRetry: () => void }): JSX.Ele
   return (
     <Card class="overview-error p-4 sm:p-5 mb-5">
       <div class="overview-error-row" role="alert">
-        <Icon name="lucide:circle-alert" size={18} class="overview-error-icon text-warning" />
+        <Icon name="iconoven:alert-circle" size={18} class="overview-error-icon text-warning" />
         <div class="min-w-0 flex-1">
           <p class="text-sm font-medium text-fg">Usage analytics could not be loaded</p>
           <p class="text-xs text-fg-secondary mt-1">

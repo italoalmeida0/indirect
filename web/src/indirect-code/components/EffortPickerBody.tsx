@@ -330,7 +330,7 @@ export function EffortPickerBody(props: {
         >
           <span class="truncate">{props.activeModelName()}</span>
           <Iconify
-            icon="lucide:chevrons-up-down"
+            icon="iconoven:chevron-up-down"
             size={12}
             class="shrink-0 text-fg-muted group-hover:text-fg-secondary transition-colors"
           />

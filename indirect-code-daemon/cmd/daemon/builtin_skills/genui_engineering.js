@@ -1,6 +1,6 @@
 export default {
   name: "genui_engineering",
-  icon: "lucide:cpu",
+  icon: "iconoven:cpu",
   description:
     "Craft guide for airy, mobile-ready developer & software-engineering instruments: interactive system architectures, protocol/sequence tracers, state-machine/concurrency/distributed-systems simulators, algorithm step-throughs, and DB/memory/latency explorers.",
   usable: "yolo",

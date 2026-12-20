@@ -109,7 +109,7 @@ export function CurrencyField(props: {
               aria-label="Decrease by $5"
               data-tip="Decrease by $5"
             >
-              <Glyph icon="lucide:minus" size={12} />
+              <Glyph icon="iconoven:minus" size={12} />
             </button>
             <button
               type="button"
@@ -121,7 +121,7 @@ export function CurrencyField(props: {
               aria-label="Increase by $5"
               data-tip="Increase by $5"
             >
-              <Glyph icon="lucide:plus" size={12} />
+              <Glyph icon="iconoven:plus" size={12} />
             </button>
             <Show when={props.allowEmpty !== false && props.value !== ""}>
               <button
@@ -134,7 +134,7 @@ export function CurrencyField(props: {
                 aria-label="Reset to unlimited"
                 data-tip="Reset to unlimited"
               >
-                <Glyph icon="lucide:infinity" size={12} />
+                <Glyph icon="iconoven:infinity" size={12} />
               </button>
             </Show>
           </div>
@@ -250,7 +250,7 @@ export function StepperField(props: {
             onClick={() => adjust(-1)}
             class="ui-studio-step-btn"
           >
-            <Glyph icon="lucide:minus" size={12} />
+            <Glyph icon="iconoven:minus" size={12} />
           </button>
           <input
             id={fieldId}
@@ -279,7 +279,7 @@ export function StepperField(props: {
             onClick={() => adjust(1)}
             class="ui-studio-step-btn"
           >
-            <Glyph icon="lucide:plus" size={12} />
+            <Glyph icon="iconoven:plus" size={12} />
           </button>
         </div>
 
@@ -375,7 +375,7 @@ export function TokenTagField(props: {
                   class={`ui-studio-tag-chip ${active() ? "is-active" : ""}`}
                 >
                   <Glyph
-                    icon={active() ? "lucide:check" : item.icon ?? "lucide:plus"}
+                    icon={active() ? "iconoven:check" : item.icon ?? "iconoven:plus"}
                     size={11}
                   />
                   <span>{item.label ?? item.value}</span>
@@ -386,7 +386,7 @@ export function TokenTagField(props: {
         </div>
 
         <div class="ui-studio-input-row ui-studio-tag-input-row">
-          <Glyph icon="lucide:terminal" size={13} class="text-fg-muted shrink-0 ml-2.5" />
+          <Glyph icon="iconoven:terminal" size={13} class="text-fg-muted shrink-0 ml-2.5" />
           <input
             id={fieldId}
             type="text"
@@ -407,7 +407,7 @@ export function TokenTagField(props: {
               aria-label="Clear all"
               data-tip="Clear all"
             >
-              <Glyph icon="lucide:x" size={12} />
+              <Glyph icon="iconoven:close" size={12} />
             </button>
           </Show>
         </div>
@@ -477,7 +477,7 @@ export function RoleCardGroup(props: {
               >
                 <div class="ui-studio-choice-top" aria-hidden="true">
                   <span class="ui-studio-choice-icon">
-                    <Glyph icon={opt.icon ?? "lucide:shield"} size={14} />
+                    <Glyph icon={opt.icon ?? "iconoven:shield"} size={14} />
                   </span>
                   <span class="ui-studio-choice-dot" />
                 </div>
@@ -530,7 +530,7 @@ export function SecretField(props: {
         <div class="ui-studio-header">
           <label for={fieldId} class="ui-label !mb-0">{props.label}</label>
           <span class={`ui-studio-readout ${props.value.trim() ? "is-active" : ""}`} aria-hidden="true">
-            <Glyph icon="lucide:lock" size={11} />
+            <Glyph icon="iconoven:lock" size={11} />
             <span>{detectedFormat()}</span>
           </span>
         </div>
@@ -539,7 +539,7 @@ export function SecretField(props: {
       <div class="ui-studio-frame">
         <div class="ui-studio-input-row">
           <span class="ui-studio-currency-symbol" aria-hidden="true">
-            <Glyph icon="lucide:key-round" size={14} />
+            <Glyph icon="iconoven:key" size={14} />
           </span>
           <input
             id={fieldId}
@@ -562,7 +562,7 @@ export function SecretField(props: {
               aria-label={revealed() ? "Hide secret" : "Reveal secret"}
               data-tip={revealed() ? "Hide secret" : "Reveal secret"}
             >
-              <Glyph icon={revealed() ? "lucide:eye-off" : "lucide:eye"} size={13} />
+              <Glyph icon={revealed() ? "iconoven:eye-off" : "iconoven:eye"} size={13} />
             </button>
           </div>
         </div>
@@ -684,7 +684,7 @@ export function CheckTile(props: {
         onChange={(e) => props.onChange(e.currentTarget.checked)}
       />
       <span class="ui-studio-check-box" aria-hidden="true">
-        <Glyph icon="lucide:check" size={12} />
+        <Glyph icon="iconoven:check" size={12} />
       </span>
       <span class="min-w-0 flex-1">
         <span class="flex items-center justify-between gap-2 flex-wrap">

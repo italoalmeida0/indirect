@@ -314,17 +314,17 @@ describe("specialTitle and groupTitle across all daemon builtins", () => {
 });
 
 describe("toolSummary across every daemon builtin tool", () => {
-  test("never falls back to generic lucide:wrench icon for any daemon builtin", () => {
+  test("never falls back to generic iconoven:wrench icon for any daemon builtin", () => {
     for (const name of DAEMON_BUILTIN_TOOLS) {
       const sum = toolSummary(mkUnit(name, {}, { text: "ok" }));
-      expect(sum.icon).not.toBe("lucide:wrench");
+      expect(sum.icon).not.toBe("iconoven:wrench");
       expect(sum.verb.length).toBeGreaterThan(0);
     }
   });
 
   test("formats use_skill row headers with skill name and turn scope", () => {
     expect(toolSummary(mkUnit("use_skill", { name: "generative_ui" }))).toEqual({
-      icon: "lucide:sparkles",
+      icon: "iconoven:sparkles",
       verb: "Loading skill",
       target: "generative_ui",
       stat: undefined,
@@ -334,7 +334,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         mkUnit("use_skill", { name: "generative_ui_talk", once: true }, { text: "<skill id=\"generative_ui_talk\" loaded and active>" }),
       ),
     ).toEqual({
-      icon: "lucide:sparkles",
+      icon: "iconoven:sparkles",
       verb: "Loaded skill",
       target: "generative_ui_talk",
       stat: "this turn",
@@ -349,13 +349,13 @@ describe("toolSummary across every daemon builtin tool", () => {
       { id: "4", text: "Run typecheck", status: "pending" },
     ];
     expect(toolSummary(mkUnit("todo", { items }, { text: JSON.stringify(items), details: { items, done: 2, total: 4 } }))).toEqual({
-      icon: "lucide:list-todo",
+      icon: "iconoven:list-checks",
       verb: "Updated plan",
       target: "Render widget bodies",
       stat: "2/4 done",
     });
     expect(toolSummary(mkUnit("todo", { items: items.map((i) => ({ ...i, status: "completed" })) }, { text: "[]" }))).toEqual({
-      icon: "lucide:list-todo",
+      icon: "iconoven:list-checks",
       verb: "Updated plan",
       target: "All tasks completed",
       stat: "4/4 done",
@@ -376,12 +376,12 @@ describe("toolSummary across every daemon builtin tool", () => {
       target: "Background task#L1-1",
     });
     expect(toolSummary(mkUnit("bg_await", { max_wait_seconds: 30, summary: "waiting for server" }, { durationMs: 12000 }))).toEqual({
-      icon: "lucide:timer",
+      icon: "iconoven:timer",
       verb: "Waited",
       target: "12s",
     });
     expect(toolSummary(mkUnit("bg_cancel", { job_id: "bg_1" }, { text: "cancelled" }))).toEqual({
-      icon: "lucide:terminal",
+      icon: "iconoven:terminal",
       verb: "Canceled",
       target: "Terminal background task",
     });
@@ -396,7 +396,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:terminal",
+      icon: "iconoven:terminal",
       verb: "Read",
       target: "Dev server startup#L1-20",
     });
@@ -409,12 +409,12 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:terminal",
+      icon: "iconoven:terminal",
       verb: "Read",
       target: "Dev server startup#L5-12",
     });
     expect(toolSummary(mkUnit("bg_check", { job_id: "bg_dev" }))).toEqual({
-      icon: "lucide:terminal",
+      icon: "iconoven:terminal",
       verb: "Reading",
       target: "Background task",
     });
@@ -440,7 +440,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:terminal",
+      icon: "iconoven:terminal",
       verb: "Canceled",
       target: "Dev server startup",
     });
@@ -519,7 +519,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:layout-template",
+      icon: "iconoven:layout-cards",
       verb: "Saved widget",
       target: "revenue-chart",
       stat: "3 lines",
@@ -535,7 +535,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:layout-template",
+      icon: "iconoven:layout-cards",
       verb: "Imported widget",
       target: "metrics-card ← MetricsCard.tsx",
       stat: "48 lines",
@@ -551,7 +551,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:shield-alert",
+      icon: "iconoven:shield-alert",
       verb: "Saved widget",
       target: "broken-widget",
       stat: "lint failed",
@@ -561,7 +561,7 @@ describe("toolSummary across every daemon builtin tool", () => {
     expect(
       toolSummary(mkUnit("widget_set", { id: "old-widget", delete: true }, { details: { deleted: true } })),
     ).toEqual({
-      icon: "lucide:trash-2",
+      icon: "iconoven:trash",
       verb: "Deleted widget",
       target: "old-widget",
     });
@@ -576,7 +576,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-diff",
+      icon: "iconoven:file-diff",
       verb: "Edited widget",
       target: "revenue-chart",
       statAdd: 2,
@@ -592,7 +592,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         }),
       ),
     ).toEqual({
-      icon: "lucide:file-diff",
+      icon: "iconoven:file-diff",
       verb: "Editing widget",
       target: "revenue-chart",
       statAdd: 2,
@@ -603,7 +603,7 @@ describe("toolSummary across every daemon builtin tool", () => {
     expect(
       toolSummary(mkUnit("widget_read", { id: "revenue-chart", offset: 10, limit: 25 }, { text: "x\ny" })),
     ).toEqual({
-      icon: "lucide:code-2",
+      icon: "iconoven:braces",
       verb: "Read widget",
       target: "revenue-chart#L10-34",
     });
@@ -618,7 +618,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:shield-check",
+      icon: "iconoven:shield-check",
       verb: "Linted widget",
       target: "revenue-chart",
       stat: "22ms",
@@ -635,7 +635,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:shield-alert",
+      icon: "iconoven:shield-alert",
       verb: "Lint failed",
       target: "revenue-chart",
       stat: "2 errors",
@@ -647,7 +647,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         mkUnit("widget_list", {}, { text: "widgets (2 entries)\n  a (1 kB, 10 lines)\n  b (2 kB, 20 lines)\n", details: { total: 2 } }),
       ),
     ).toEqual({
-      icon: "lucide:layout-grid",
+      icon: "iconoven:grid",
       verb: "Listed",
       target: "widgets",
       stat: "2 widgets",
@@ -663,7 +663,7 @@ describe("toolSummary across every daemon builtin tool", () => {
       ),
     );
     expect(cp).toEqual({
-      icon: "lucide:milestone",
+      icon: "iconoven:milestone",
       verb: "Checkpoint",
       target: "Finished auditing daemon builtins",
     });
@@ -674,7 +674,7 @@ describe("toolSummary across every daemon builtin tool", () => {
       mkUnit("checkpoint", { status: "", working_notes: "SECRET_WORKING_NOTES_DO_NOT_SHOW" }, { text: "ok" }),
     );
     expect(cpEmpty).toEqual({
-      icon: "lucide:milestone",
+      icon: "iconoven:milestone",
       verb: "Checkpoint",
       target: "Progress checkpoint",
     });
@@ -683,7 +683,7 @@ describe("toolSummary across every daemon builtin tool", () => {
     expect(
       toolSummary(mkUnit("finish_entire_request", { final_message_to_user: "All checks green." }, { text: "ok" })),
     ).toEqual({
-      icon: "lucide:check-circle-2",
+      icon: "iconoven:check-circle",
       verb: "Completed",
       target: "All checks green.",
     });
@@ -692,7 +692,7 @@ describe("toolSummary across every daemon builtin tool", () => {
   test("formats session_history (search & recall) and explore with rich stats across live and reloaded payloads", () => {
     // Pending search
     expect(toolSummary(mkUnit("session_history", { action: "search", query: "FoldBlock retire" }))).toEqual({
-      icon: "lucide:history",
+      icon: "iconoven:history",
       verb: "Searching history",
       target: "FoldBlock retire",
     });
@@ -710,7 +710,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:history",
+      icon: "iconoven:history",
       verb: "Searched history",
       target: "FoldBlock",
       stat: "3 matches",
@@ -718,7 +718,7 @@ describe("toolSummary across every daemon builtin tool", () => {
 
     // Pending & completed recall
     expect(toolSummary(mkUnit("session_history", { action: "recall", block_id: "b2", start_msg: 4, end_msg: 9 }))).toEqual({
-      icon: "lucide:history",
+      icon: "iconoven:history",
       verb: "Recalling history",
       target: "era b2 (msgs #4–#9)",
     });
@@ -734,7 +734,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:history",
+      icon: "iconoven:history",
       verb: "Recalled history",
       target: "era b2 (msgs #4–#9)",
       stat: "paginated",
@@ -752,7 +752,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:history",
+      icon: "iconoven:history",
       verb: "Recalled history",
       target: "msg #12",
       stat: "1.5k chars",
@@ -760,7 +760,7 @@ describe("toolSummary across every daemon builtin tool", () => {
 
     // Explore pending and completed
     expect(toolSummary(mkUnit("explore", { task: "Map session actor mailbox invariants" }))).toEqual({
-      icon: "lucide:compass",
+      icon: "iconoven:compass",
       verb: "Exploring",
       target: "Map session actor mailbox invariants",
     });
@@ -777,7 +777,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:compass",
+      icon: "iconoven:compass",
       verb: "Explored",
       target: "Map session actor mailbox invariants",
       stat: "4 turns · 11 calls",

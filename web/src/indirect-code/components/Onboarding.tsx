@@ -57,7 +57,7 @@ export function Onboarding() {
           onClick={handleBackToGatewayClick}
           class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-fg-muted hover:text-fg hover:bg-surface-muted/75 transition-colors"
         >
-          <Iconify icon="lucide:arrow-left" size={14} />
+          <Iconify icon="iconoven:arrow-left" size={14} />
           <span>Back to gateway</span>
         </a>
       </div>
@@ -84,7 +84,7 @@ export function Onboarding() {
                     when={!m.pairingLoading()}
                     fallback={<span class="ui-spinner w-3.5 h-3.5" aria-hidden="true" />}
                   >
-                    <Iconify icon="lucide:plus" size={15} />
+                    <Iconify icon="iconoven:plus" size={15} />
                   </Show>
                   <span>Connect a host</span>
                 </Btn>
@@ -95,17 +95,17 @@ export function Onboarding() {
                 <For
                   each={[
                     {
-                      icon: "lucide:hard-drive",
+                      icon: "iconoven:hard-drive",
                       title: "Runs locally",
                       desc: "Your repositories, files, and conversation history stay on your machine.",
                     },
                     {
-                      icon: "lucide:laptop",
+                      icon: "iconoven:laptop",
                       title: "Pick up anywhere",
                       desc: "Follow live progress and reply cleanly from desktop or mobile.",
                     },
                     {
-                      icon: "lucide:terminal-square",
+                      icon: "iconoven:terminal",
                       title: "Background tasks keep running",
                       desc: "Long builds, tests, and servers keep going even after you close the tab.",
                     },
@@ -159,7 +159,7 @@ export function Onboarding() {
                             : "border-transparent text-fg-muted hover:text-fg"
                         }`}
                       >
-                        <Iconify icon="lucide:terminal" size={12} />
+                        <Iconify icon="iconoven:terminal" size={12} />
                         <span>Linux & macOS</span>
                       </button>
                       <button
@@ -174,7 +174,7 @@ export function Onboarding() {
                             : "border-transparent text-fg-muted hover:text-fg"
                         }`}
                       >
-                        <Iconify icon="lucide:app-window" size={12} />
+                        <Iconify icon="iconoven:app-window" size={12} />
                         <span>Windows</span>
                       </button>
                     </div>
@@ -186,7 +186,7 @@ export function Onboarding() {
                       class="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer ml-auto"
                     >
                       <Iconify
-                        icon={copiedKey() === osTab() ? "lucide:check" : "lucide:copy"}
+                        icon={copiedKey() === osTab() ? "iconoven:check" : "iconoven:copy"}
                         size={12}
                         class={copiedKey() === osTab() ? "text-success" : "text-fg-secondary"}
                       />

@@ -81,7 +81,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
   test("formats live details.kind === 'pdf_ingest' across all mode and cache states without #L ranges", () => {
     // Running (pending result) -> clean filename, no #L range, no stat
     expect(toolSummary(mkReadUnit({ path: "docs/Desafio-MighT-Briefing-PT.pdf" }))).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Reading",
       target: "Desafio-MighT-Briefing-PT.pdf",
     });
@@ -104,7 +104,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "Desafio-MighT-Briefing-PT.pdf",
       stat: "14 pages · vision · cached",
@@ -122,7 +122,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "spec.pdf",
       stat: "14 pages · vision",
@@ -140,7 +140,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "spec.pdf",
       stat: "14 pages · vision · upgraded",
@@ -158,7 +158,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "spec.pdf",
       stat: "14 pages · vision · shared",
@@ -176,7 +176,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "spec.pdf",
       stat: "14 pages · text · shared",
@@ -194,7 +194,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "spec.pdf",
       stat: "14 pages · text · cached",
@@ -212,7 +212,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "spec.pdf",
       stat: "14 pages · text",
@@ -230,7 +230,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "invoice.pdf",
       stat: "1 page · vision",
@@ -248,7 +248,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "minimal.pdf",
     });
@@ -265,7 +265,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "huge.pdf",
     });
@@ -279,7 +279,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
     expect(
       toolSummary(mkReadUnit({ path: "reports/annual-2026.pdf" }, { text: rawWalEnvelope })),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "annual-2026.pdf",
       stat: "48 pages · vision · cached",
@@ -291,7 +291,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
     expect(
       toolSummary(mkReadUnit({ path: "reports/annual-2026.pdf" }, { text: rawWalCoalesced })),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "annual-2026.pdf",
       stat: "48 pages · vision · shared",
@@ -331,7 +331,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
       result: reloadedMsgs[0]!.blocks[1],
     };
     expect(toolSummary(reloadedUnit)).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "annual-2026.pdf",
       stat: "48 pages · vision · upgraded",
@@ -348,7 +348,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "app.ts#L1-3",
     });
@@ -362,7 +362,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "app.ts#L10-29",
     });
@@ -376,12 +376,12 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:file-text",
+      icon: "iconoven:file-text",
       verb: "Read",
       target: "legacy.pdf#L1-40",
     });
 
-    // Image read -> keeps lucide:image + image stat
+    // Image read -> keeps iconoven:image + image stat
     expect(
       toolSummary(
         mkReadUnit(
@@ -393,7 +393,7 @@ describe("PDF ingestion read toolSummary formatting", () => {
         ),
       ),
     ).toEqual({
-      icon: "lucide:image",
+      icon: "iconoven:image",
       verb: "Read",
       target: "chart.png",
       stat: "800×600 · 40 KB",
@@ -433,7 +433,7 @@ describe("latestReadProgress & live ToolUnitHeader integration", () => {
       expect(liveModel.name()).toBe("read");
       expect(latestReadProgress(liveModel.prog())).toBe("PDF · transcribing 13-18/48");
       expect(liveModel.sum()).toEqual({
-        icon: "lucide:file-text",
+        icon: "iconoven:file-text",
         verb: "Reading",
         target: "briefing.pdf",
       });
@@ -447,7 +447,7 @@ describe("latestReadProgress & live ToolUnitHeader integration", () => {
       );
       const doneModel = useToolUnitModel(makeStubRenderCtx(), "m1", doneUnit, 0, () => false, () => false);
       expect(doneModel.sum()).toEqual({
-        icon: "lucide:file-text",
+        icon: "iconoven:file-text",
         verb: "Read",
         target: "briefing.pdf",
         stat: "48 pages · vision",

@@ -474,7 +474,7 @@ export interface SkillConfig {
   enabled: boolean;
   /** True when this skill is a mutually exclusive base/mode skill. */
   base?: boolean;
-  /** Iconify icon identifier (e.g. "lucide:hammer"). */
+  /** Iconify icon identifier (e.g. "iconoven:hammer"). */
   icon?: string;
   /** File stem (e.g. "build" for build.js). */
   stem?: string;

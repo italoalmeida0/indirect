@@ -180,7 +180,7 @@ export function CopyButton(props: CopyButtonProps) {
       setState("idle");
     }, 1600);
   };
-  const icon = () => (state() === "copied" ? "lucide:check" : state() === "failed" ? "lucide:x" : "lucide:copy");
+  const icon = () => (state() === "copied" ? "iconoven:check" : state() === "failed" ? "iconoven:close" : "iconoven:copy");
   const text = () => (state() === "copied" ? "Copied" : state() === "failed" ? "Copy failed" : "Copy");
   return (
     <button

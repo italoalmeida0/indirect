@@ -113,8 +113,8 @@ type Skill struct {
 	// one active per session). Base skills must declare mode ("agentic"|"talk"),
 	// usable: "deny", and cannot carry gating requirements.
 	Base bool `json:"base,omitempty"`
-	// Icon is an optional normalized icon identifier ("lucide:<name>" or
-	// "mdi:<name>"). Bare names normalize to "lucide:<name>".
+	// Icon is an optional normalized icon identifier ("iconoven:<name>" or
+	// "mdi:<name>"). Bare names normalize to "iconoven:<name>".
 	Icon string `json:"icon,omitempty"`
 	// DisplayName is an optional user-facing label override (max 64 runes).
 	DisplayName string `json:"displayName,omitempty"`
@@ -578,15 +578,15 @@ func validateIcon(raw, file string) (string, error) {
 	}
 	if strings.Contains(s, ":") {
 		prefix, name, _ := strings.Cut(s, ":")
-		if (prefix != "lucide" && prefix != "mdi") || !iconNameRe.MatchString(name) {
-			return "", fmt.Errorf("skill %s: invalid icon %q (must be a bare icon name or start with \"lucide:\" or \"mdi:\" using lowercase letters, digits, and hyphens)", file, raw)
+		if (prefix != "iconoven" && prefix != "mdi") || !iconNameRe.MatchString(name) {
+			return "", fmt.Errorf("skill %s: invalid icon %q (must be a bare icon name or start with \"iconoven:\" or \"mdi:\" using lowercase letters, digits, and hyphens)", file, raw)
 		}
 		return prefix + ":" + name, nil
 	}
 	if !iconNameRe.MatchString(s) {
 		return "", fmt.Errorf("skill %s: invalid icon %q (must use lowercase letters, digits, and hyphens, without leading or trailing hyphens)", file, raw)
 	}
-	norm := "lucide:" + s
+	norm := "iconoven:" + s
 	if len(norm) > 64 {
 		return "", fmt.Errorf("skill %s: key \"icon\" normalized length exceeds 64 bytes", file)
 	}

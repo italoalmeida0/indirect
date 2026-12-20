@@ -128,7 +128,7 @@ export const ACCESS_MODE_SPECS: readonly {
     tip: "Permissions: Auto (sandboxed)",
     description:
       "Sandboxed to workspace. Runs safe edits & dev commands; asks on outside paths, secrets, network, or destructive actions.",
-    icon: "lucide:shield-check",
+    icon: "iconoven:shield-check",
   },
   {
     mode: "ask",
@@ -137,7 +137,7 @@ export const ACCESS_MODE_SPECS: readonly {
     tip: "Permissions: Ask for approval",
     description:
       "Sandboxed to workspace. Asks before file writes, shell commands, network, or outside access.",
-    icon: "lucide:hand",
+    icon: "iconoven:hand-stop",
   },
   {
     mode: "full",
@@ -146,7 +146,7 @@ export const ACCESS_MODE_SPECS: readonly {
     tip: "Permissions: Full access",
     description:
       "Skips workspace sandbox prompts for commands, file edits, and network requests. High-risk safety guards, explicit rules, and protected secrets still apply.",
-    icon: "lucide:shield-alert",
+    icon: "iconoven:shield-alert",
   },
 ];
 
@@ -298,19 +298,19 @@ export function ToolbarContext() {
       Boolean(sess?.swarmId);
     if (isSwarm) {
       if (profile === "swarm_monitor" || role === "monitor") {
-        return { title: "Swarm monitor", shortLabel: "Monitor", icon: "lucide:network" };
+        return { title: "Swarm monitor", shortLabel: "Monitor", icon: "iconoven:network" };
       }
-      return { title: "Swarm worker", shortLabel: "Worker", icon: "lucide:network" };
+      return { title: "Swarm worker", shortLabel: "Worker", icon: "iconoven:network" };
     }
     if (profile === "subagent_explore" || role === "explore") {
-      return { title: "Subagent · explore", shortLabel: "Explore", icon: "lucide:git-fork" };
+      return { title: "Subagent · explore", shortLabel: "Explore", icon: "iconoven:git-fork" };
     }
     const displayRole = role && role !== "subagent" ? role : "general";
     const shortLabel = displayRole.charAt(0).toUpperCase() + displayRole.slice(1);
     return {
       title: `Subagent · ${displayRole}`,
       shortLabel,
-      icon: "lucide:git-fork",
+      icon: "iconoven:git-fork",
     };
   }
 
@@ -733,7 +733,7 @@ export function ToolbarContext() {
             {label()}
           </span>
           <span class="flex w-3.5 shrink-0 items-center justify-end" aria-hidden="true">
-            <Show when={active()}><Iconify icon="lucide:check" size={12} class="text-accent" /></Show>
+            <Show when={active()}><Iconify icon="iconoven:check" size={12} class="text-accent" /></Show>
           </span>
           <Show when={mode.description}><span class="sr-only">: {mode.description}</span></Show>
         </button>
@@ -783,7 +783,7 @@ export function ToolbarContext() {
                   <span class="flex items-center justify-between gap-2">
                     <span class="text-xs font-medium text-fg truncate">{childRoleMeta().title}</span>
                     <span class="shrink-0 inline-flex items-center gap-1 text-2xs text-fg-muted">
-                      <Iconify icon="lucide:lock" size={10} class="shrink-0" />
+                      <Iconify icon="iconoven:lock" size={10} class="shrink-0" />
                       <span>Locked</span>
                     </span>
                   </span>
@@ -846,7 +846,7 @@ export function ToolbarContext() {
                         <span class="flex items-center justify-between gap-2">
                           <span class="text-xs font-medium text-fg truncate">{formatSkillLabel(mode.name, mode, true)}</span>
                           <span class="shrink-0 inline-flex items-center gap-1 text-2xs text-fg-muted">
-                            <Iconify icon="lucide:lock" size={10} class="shrink-0" />
+                            <Iconify icon="iconoven:lock" size={10} class="shrink-0" />
                             <span>Locked</span>
                           </span>
                         </span>
@@ -981,7 +981,7 @@ export function ToolbarContext() {
                       }`}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <Iconify icon="lucide:grip-vertical" size={12} />
+                      <Iconify icon="iconoven:drag-handle" size={12} />
                     </button>
                   </Show>
                 </Show>
@@ -1053,7 +1053,7 @@ export function ToolbarContext() {
                         }`}
                       >
                         <span>{usableLabel()}</span>
-                        <Iconify icon="lucide:chevrons-up-down" size={10} class="shrink-0 opacity-75" />
+                        <Iconify icon="iconoven:chevron-up-down" size={10} class="shrink-0 opacity-75" />
                       </button>
                     </Show>
                     <Show when={origUsable() === "yolo"}>
@@ -1089,7 +1089,7 @@ export function ToolbarContext() {
                     }`}
                   >
                     <Show when={selected()}>
-                      <Iconify icon="lucide:check" size={10} />
+                      <Iconify icon="iconoven:check" size={10} />
                     </Show>
                   </span>
                 </div>
@@ -1170,7 +1170,7 @@ export function ToolbarContext() {
               <span class="w-4 mt-0.5 flex items-center justify-end shrink-0">
                 <Show when={active()}>
                   <Iconify
-                    icon="lucide:check"
+                    icon="iconoven:check"
                     size={13}
                     class={isFull ? "text-warning shrink-0" : "text-accent shrink-0"}
                   />
@@ -1186,7 +1186,7 @@ export function ToolbarContext() {
   const triggerIcon = () =>
     isChildSession() ? childRoleMeta().icon : (unavailablePrimary()?.icon ?? currentBaseSpec()?.icon);
   const triggerFallbackIcon = () =>
-    c.agentMode() === "talk" ? "lucide:message-circle" : "lucide:layers";
+    c.agentMode() === "talk" ? "iconoven:message" : "iconoven:layers";
   const currentGoalMode = () => (c.pendingMode ? c.pendingMode() : baseMode(c.agentMode()));
   const canShowSetGoal = () =>
     Boolean(goal) &&
@@ -1219,7 +1219,7 @@ export function ToolbarContext() {
     data-rc-tip="Add context"
     aria-label="Add context"
   >
-    <Iconify icon="lucide:plus" size={15} />
+    <Iconify icon="iconoven:plus" size={15} />
   </button>
   <FloatMenu
     anchor={() => c.addBtn}
@@ -1231,7 +1231,7 @@ export function ToolbarContext() {
     width={ui.isMobile() ? "min(15rem, calc(100vw - 1.25rem))" : "13rem"}
   >
     <MenuItem
-      icon="lucide:paperclip"
+      icon="iconoven:paperclip"
       onClick={() => {
         c.setAddContextOpen(false);
         document.querySelector<HTMLInputElement>("#rc-file-input")?.click();
@@ -1240,7 +1240,7 @@ export function ToolbarContext() {
       <span>Attach files</span>
     </MenuItem>
     <MenuItem
-      icon="lucide:at-sign"
+      icon="iconoven:at-sign"
       onClick={() => {
         c.setAddContextOpen(false);
         c.mentions.begin();
@@ -1252,7 +1252,7 @@ export function ToolbarContext() {
       <span>Mentions</span>
     </MenuItem>
     <MenuItem
-      icon="lucide:slash"
+      icon="iconoven:command-palette"
       onClick={() => {
         c.setAddContextOpen(false);
         const cur = c.inputPrompt();
@@ -1276,7 +1276,7 @@ export function ToolbarContext() {
     <Show when={canShowSetGoal()}>
       <div role="separator" class="my-1 border-t border-border-subtle" />
       <MenuItem
-        icon="lucide:target"
+        icon="iconoven:target"
         iconClass="text-info shrink-0"
         onClick={() => {
           c.setAddContextOpen(false);
@@ -1302,14 +1302,14 @@ export function ToolbarContext() {
         aria-label="Mode is locked for Harness Assistant sessions"
         class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle/75 px-2 text-xs font-medium text-fg-secondary select-none cursor-default"
       >
-        <Iconify icon="lucide:wrench" size={13} class="text-accent shrink-0" />
+        <Iconify icon="iconoven:wrench" size={13} class="text-accent shrink-0" />
         <Show
           when={!ui.isMobile()}
           fallback={<span class="sr-only">Harness Assistant</span>}
         >
           <span class="hidden sm:inline text-fg truncate max-w-[10rem]">Harness Assistant</span>
         </Show>
-        <Iconify icon="lucide:lock" size={11} class="shrink-0 text-fg-muted opacity-65" />
+        <Iconify icon="iconoven:lock" size={11} class="shrink-0 text-fg-muted opacity-65" />
       </div>
     }
   >
@@ -1359,7 +1359,7 @@ export function ToolbarContext() {
     </Show>
     <span class="rc-mode-trigger-chevron inline-flex shrink-0" aria-hidden="true">
       <Iconify
-        icon="lucide:chevron-down"
+        icon="iconoven:chevron-down"
         size={ui.isMobile() ? 10 : 11}
         class={`shrink-0 text-fg-muted transition-transform duration-150 ${c.modeMenuOpen() ? "rotate-180" : ""}`}
       />
@@ -1418,7 +1418,7 @@ export function ToolbarContext() {
               </span>
               <span class="inline-flex items-center gap-0.5 font-medium text-danger shrink-0">
                 <span>Fix</span>
-                <Iconify icon="lucide:arrow-right" size={11} class="shrink-0 transition-transform group-hover/err:translate-x-0.5" />
+                <Iconify icon="iconoven:arrow-right" size={11} class="shrink-0 transition-transform group-hover/err:translate-x-0.5" />
               </span>
             </button>
           </Show>
@@ -1433,7 +1433,7 @@ export function ToolbarContext() {
             class="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs text-fg-secondary hover:bg-surface-muted/70 hover:text-fg transition-colors cursor-pointer"
           >
             <span class="inline-flex items-center gap-1.5 min-w-0">
-              <Iconify icon="lucide:sparkles" size={12} class="shrink-0 text-fg-muted" />
+              <Iconify icon="iconoven:sparkles" size={12} class="shrink-0 text-fg-muted" />
               <span class="truncate">Manage skills & plugins</span>
             </span>
             <Show when={footerIssueCount() > 0}>
@@ -1498,7 +1498,7 @@ export function ToolbarContext() {
       <span class="hidden sm:inline-flex items-center gap-1.5">
         <span>{currentAccessSpec().short}</span>
         <Iconify
-          icon="lucide:chevron-down"
+          icon="iconoven:chevron-down"
           size={11}
           class={`shrink-0 text-fg-muted transition-transform duration-150 ${c.accessMenuOpen() ? "rotate-180" : ""}`}
         />

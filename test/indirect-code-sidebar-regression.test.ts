@@ -15,7 +15,7 @@ describe("Sidebar and Multi-Project Bug Fixes Regression", () => {
 
     test("SessionSidebar has pencil/rename action button", () => {
       const src = read("web/src/indirect-code/components/SessionSidebar.tsx");
-      expect(src).toMatch(/lucide:pencil/);
+      expect(src).toMatch(/iconoven:pencil/);
       expect(src).toMatch(/data-rc-tip="Rename"/);
       expect(src).toMatch(/setRenamingId\(s\.id\)/);
     });
@@ -36,7 +36,7 @@ describe("Sidebar and Multi-Project Bug Fixes Regression", () => {
       expect(ws).toContain('aria-label="Conversation actions"');
       expect(ws).toContain("Pin conversation");
       expect(ws).toContain("Unpin conversation");
-      expect(ws).toContain("lucide:check-square");
+      expect(ws).toContain("iconoven:checkbox");
       expect(ws).toContain("if (!s.selectionMode()) s.setSelectionMode?.(true);");
     });
   });

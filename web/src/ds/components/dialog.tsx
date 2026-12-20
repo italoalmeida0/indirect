@@ -176,7 +176,7 @@ export function Dialog(props: DialogProps) {
                   </Show>
                 </div>
                 <button type="button" class="ui-dialog-close" aria-label="Close" data-tip="Close" onClick={() => props.onClose()}>
-                  <Glyph icon="lucide:x" size={16} />
+                  <Glyph icon="iconoven:close" size={16} />
                 </button>
               </div>
               <div ref={(el) => props.bodyRef?.(el)} class="ui-dialog-body min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain">
