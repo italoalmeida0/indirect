@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test, beforeAll } from "bun:test";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { db, type UserRow } from "../server/db";
 import { insertSessionRow, prepareSessionTokens } from "../server/auth";
@@ -69,7 +70,15 @@ describe("gen-ui widget routes", () => {
   // reasons. `bun run build:web` produces them in any real build.
   beforeAll(async () => {
     const libsDir = path.join(import.meta.dir, "..", "web", "public", "vendor", "gen-ui");
-    const present = existsSync(path.join(libsDir, "d3.js")) && existsSync(path.join(libsDir, "three.js"));
+    const present = [
+      "d3.js",
+      "three.js",
+      "mnemonist.js",
+      "obliterator.js",
+      "pandemonium.js",
+      "graphology.js",
+      "talisman.js",
+    ].every((file) => existsSync(path.join(libsDir, file)));
     if (!present) await vendorGenUiLibs();
 
     testUserId = `u_genui_${randomToken(8)}`;
@@ -260,6 +269,12 @@ describe("gen-ui widget routes", () => {
       ["cannon", "cannon-es.js"],
       ["matter-js", "matter-js.js"],
       ["matter", "matter-js.js"],
+      ["mnemonist", "mnemonist.js"],
+      ["obliterator", "obliterator.js"],
+      ["pandemonium", "pandemonium.js"],
+      ["graphology", "graphology.js"],
+      ["graphology-library", "graphology.js"],
+      ["talisman", "talisman.js"],
     ] as const) {
       expect(map.imports[spec]).toBe(`/api/indirect-code/gen-ui/lib/${file}`);
     }
@@ -287,6 +302,53 @@ describe("gen-ui widget routes", () => {
       "leaflet.js": ["map", "marker", "tileLayer", "divIcon", "polyline", "circle", "default"],
       "cannon-es.js": ["World", "Body", "Vec3", "Box", "Sphere", "default"],
       "matter-js.js": ["Engine", "Bodies", "Composite", "World", "Render", "Runner", "default"],
+      "mnemonist.js": [
+        "Heap", "MinHeap", "MaxHeap", "LRUCache", "BitSet", "BitVector", "BloomFilter",
+        "Trie", "TrieMap", "KDTree", "StaticIntervalTree", "SuffixArray", "GeneralizedSuffixArray",
+        "SymSpell", "BKTree", "VPTree", "PassjoinIndex", "InvertedIndex", "SparseSet",
+        "StaticDisjointSet", "MultiSet", "MultiMap", "BiMap", "DefaultMap", "Queue", "Stack",
+        "CircularBuffer", "set", "levenshtein", "damerauLevenshtein", "inplaceQuickSort",
+        "lowerBound", "upperBound", "default",
+      ],
+      "obliterator.js": [
+        "Iterator", "iter", "chain", "combinations", "consume", "every", "filter", "find",
+        "forEach", "forEachWithNullKeys", "includes", "map", "match", "permutations",
+        "powerSet", "range", "some", "split", "take", "takeInto", "default",
+      ],
+      "pandemonium.js": [
+        "choice", "createChoice", "dangerouslyMutatingSample", "createDangerouslyMutatingSample",
+        "FisherYatesPermutation", "fisherYatesSample", "createFisherYatesSample",
+        "geometricReservoirSample", "createGeometricReservoirSample", "naiveSample", "createNaiveSample",
+        "random", "createRandom", "randomInt", "createRandomInt", "randomBoolean", "createRandomBoolean",
+        "randomFloat", "createRandomFloat", "randomIndex", "createRandomIndex",
+        "randomPair", "createRandomPair", "randomOrderedPair", "createRandomOrderedPair",
+        "randomString", "createRandomString", "randomTypedFloats", "randomTypedInts",
+        "randomUint32", "createRandomUint32",
+        "reservoirSample", "createReservoirSample", "ReservoirSampler", "sample", "createSample",
+        "weightedReservoirSample", "createWeightedReservoirSample", "WeightedReservoirSampler",
+        "samplePairs", "createSamplePairs", "sampleOrderedPairs", "createSampleOrderedPairs",
+        "sampleWithReplacements", "createSampleWithReplacements", "shuffle", "createShuffle",
+        "shuffleInPlace", "createShuffleInPlace", "weightedChoice", "createWeightedChoice",
+        "createCachedWeightedChoice", "weightedRandomIndex", "createWeightedRandomIndex",
+        "createCachedWeightedRandomIndex", "default",
+      ],
+      "graphology.js": [
+        "Graph", "DirectedGraph", "UndirectedGraph", "MultiGraph", "MultiDirectedGraph",
+        "MultiUndirectedGraph", "GraphError", "InvalidArgumentsGraphError", "NotFoundGraphError",
+        "UsageGraphError", "from", "assertions", "canvas", "communitiesLouvain", "components", "generators",
+        "gexf", "graphml", "indices", "layout", "layoutForce", "layoutForceAtlas2", "layoutNoverlap",
+        "metrics", "operators", "shortestPath", "simplePath", "svg", "traversal", "utils", "default",
+      ],
+      "talisman.js": [
+        "metrics", "phonetics", "stemmers", "tokenizers", "clustering", "keyers",
+        "keywordExtraction", "hash", "inflectors", "parsers", "regexp", "helpers",
+        "levenshtein", "damerauLevenshtein", "jaro", "jaroWinkler", "hamming", "dice", "jaccard",
+        "cosine", "euclidean", "manhattan", "chebyshev", "canberra", "minkowski", "overlap",
+        "sorensen", "tversky", "lcs", "ratcliffObershelp", "sift4", "smithWaterman", "mongeElkan",
+        "bag", "soundex", "metaphone", "doubleMetaphone", "nysiis", "caverphone", "cologne",
+        "porter", "lancaster", "fingerprint", "skeleton", "omission", "normalize", "rake", "crc32", "minhash",
+        "ngrams", "bigrams", "trigrams", "skipgrams", "words", "sentences", "default",
+      ],
     };
     for (const [file, members] of Object.entries(documented)) {
       const res = await get(`/api/indirect-code/gen-ui/lib/${file}`);
@@ -302,6 +364,104 @@ describe("gen-ui widget routes", () => {
       for (const member of members) {
         expect(exported.has(member), `${file} must export ${member} (got ${exported.size} names)`).toBe(true);
       }
+    }
+  });
+
+  test("vendored graphology, talisman, and pandemonium bundles satisfy runtime parity and XML parsererror fallback", async () => {
+    const libsDir = path.join(import.meta.dir, "..", "web", "public", "vendor", "gen-ui");
+    const graphologyMod = await import(pathToFileURL(path.join(libsDir, "graphology.js")).href);
+    const talismanMod = await import(pathToFileURL(path.join(libsDir, "talisman.js")).href);
+    const pandemoniumMod = await import(pathToFileURL(path.join(libsDir, "pandemonium.js")).href);
+
+    // Pandemonium typed-array fillers
+    let seed = 424242;
+    const lcg = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const intBuf = new Int32Array(24);
+    const intOut = pandemoniumMod.randomTypedInts(intBuf, 5, 10, lcg);
+    expect(intOut).toBe(intBuf);
+    for (const v of intOut) {
+      expect(Number.isInteger(v)).toBe(true);
+      expect(v).toBeGreaterThanOrEqual(5);
+      expect(v).toBeLessThanOrEqual(10);
+    }
+    const floatBuf = new Float64Array(24);
+    const floatOut = pandemoniumMod.randomTypedFloats(floatBuf, -2.5, 3.5, lcg);
+    expect(floatOut).toBe(floatBuf);
+    for (const v of floatOut) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(v).toBeGreaterThanOrEqual(-2.5);
+      expect(v).toBeLessThan(3.5);
+    }
+    expect(pandemoniumMod.default.randomTypedInts).toBe(pandemoniumMod.randomTypedInts);
+    expect(pandemoniumMod.default.randomTypedFloats).toBe(pandemoniumMod.randomTypedFloats);
+    expect((globalThis as any).pandemonium.randomTypedInts).toBe(pandemoniumMod.randomTypedInts);
+    expect((globalThis as any).pandemonium.randomTypedFloats).toBe(pandemoniumMod.randomTypedFloats);
+
+    // Talisman top-level parity + AbstractClustering alias
+    expect(talismanMod.bigrams("abcd")).toEqual(["ab", "bc", "cd"]);
+    expect(talismanMod.trigrams("abcd")).toEqual(["abc", "bcd"]);
+    expect(talismanMod.normalize("Café")).toBe("cafe");
+    expect(talismanMod.clustering.AbstractClustering).toBe(talismanMod.clustering.abstract);
+    expect(typeof talismanMod.clustering.AbstractClustering).toBe("function");
+    expect(talismanMod.default.bigrams).toBe(talismanMod.bigrams);
+    expect(talismanMod.default.trigrams).toBe(talismanMod.trigrams);
+    expect(talismanMod.default.normalize).toBe(talismanMod.normalize);
+
+    // Graphology indices + from + Blink <parsererror> XML fallback + case-insensitive getAttribute
+    const g = new graphologyMod.DirectedGraph();
+    g.addNode("a");
+    g.addNode("b");
+    g.addEdge("a", "b");
+    const ni = new graphologyMod.indices.NeighborhoodIndex(g);
+    expect(ni.nodes.length).toBe(2);
+    const q = new graphologyMod.indices.BFSQueue(g);
+    q.push("a");
+    expect(q.shift()).toBe("a");
+    const cloned = graphologyMod.from(g.export());
+    expect(cloned.order).toBe(2);
+    expect(cloned.size).toBe(1);
+    expect((globalThis as any).graphology.indices).toBe(graphologyMod.indices);
+    expect((globalThis as any).graphology.from).toBe(graphologyMod.from);
+
+    const prevDOMParser = (globalThis as any).DOMParser;
+    try {
+      // Simulate Blink DOMParser returning a truncated XML error DOM containing BOTH <graph> and <parsererror>.
+      (globalThis as any).DOMParser = class MockBlinkErrorDOMParser {
+        parseFromString() {
+          return {
+            documentElement: { tagName: "gexf" },
+            getElementsByTagName(tag: string) {
+              if (tag === "parsererror") return [{ tagName: "parsererror" }];
+              if (tag === "graph") return [{ tagName: "graph", getAttribute: () => null, childNodes: [] }];
+              return [];
+            },
+          };
+        }
+      };
+      const malformedVizGexf =
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<gexf version="1.2">' +
+        '<meta lastModifiedDate="2026-01-01"><creator>indirect</creator></meta>' +
+        '<graph defaultEdgeType="directed">' +
+        '<nodes>' +
+        '<node id="a" label="Alpha"><viz:position x="12" y="34"/></node>' +
+        '<node id="b" label="Beta"/>' +
+        '</nodes>' +
+        '<edges><edge id="e0" source="a" target="b"/></edges>' +
+        '</graph></gexf>';
+      const recovered = graphologyMod.gexf.parse(graphologyMod.Graph, malformedVizGexf);
+      expect(recovered.order).toBe(2);
+      expect(recovered.size).toBe(1);
+      expect(recovered.type).toBe("directed");
+      expect(recovered.getAttribute("lastModifiedDate")).toBe("2026-01-01");
+      expect(recovered.getNodeAttribute("a", "x")).toBe(12);
+      expect(recovered.getNodeAttribute("a", "y")).toBe(34);
+    } finally {
+      if (prevDOMParser === undefined) delete (globalThis as any).DOMParser;
+      else (globalThis as any).DOMParser = prevDOMParser;
     }
   });
 

@@ -30,6 +30,11 @@ export default {
   - \`genui_business\` — finance/valuation/runway models, legal clause comparators & risk matrices, Gantt/roadmap/capacity & decision workbenches.
   - \`genui_education\` — active-recall courses, spaced-repetition flashcards, language/exam drills & step-by-step interactive trainers.
   - \`genui_creative\` — Web Audio synths/sequencers/DAWs, color/typography/design studios & interactive drawing/sketch canvases (exportable via \`attach\`).
+  - \`mnemonist\` — built-in \`"mnemonist"\` high-performance data structures & algorithms (heaps/A*, KDTree spatial k-NN, interval trees, tries/SymSpell/BKTree fuzzy search, suffix arrays, BloomFilter/BitSet, LRU caches, union-find, Set algebra).
+  - \`graphology\` — built-in \`"graphology"\` / \`"graphology-library"\` graphs, synchronous ForceAtlas2/Force/Noverlap/circular/circlepack layouts, PageRank/betweenness/closeness/HITS, Louvain communities, Dijkstra & graph generators.
+  - \`talisman\` — built-in \`"talisman"\` NLP, string/vector metrics (Jaro-Winkler, Damerau-Levenshtein, cosine, Dice, Jaccard), phonetics, stemmers, tokenizers, fuzzy clustering, RAKE & MinHash.
+  - \`obliterator\` — built-in \`"obliterator"\` zero-allocation lazy iterator pipelines, combinatorics (\`combinations\`, \`permutations\`, \`powerSet\`), regex \`match\`/\`split\` & \`takeInto\` TypedArray collection.
+  - \`pandemonium\` — built-in \`"pandemonium"\` seeded PRNG factories, unbiased Fisher-Yates shuffling, O(log n) cached weighted choice, k-sampling & streaming reservoir samplers.
 
 ` + generativeUI.body,
 };

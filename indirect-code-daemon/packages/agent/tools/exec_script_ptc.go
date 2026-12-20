@@ -328,6 +328,7 @@ func buildPTCWrapperScript(userCode, nonce string) (string, error) {
 	// and prototype constructor, and then invoke the compiled user function.
 	return fmt.Sprintf(`(async function () {
   const _require = require;
+  const _getBuiltinModule = process.getBuiltinModule;
   const _spawnSync = _require("node:child_process").spawnSync;
   const _writeOut = process.stdout.write.bind(process.stdout);
   const _writeErr = process.stderr.write.bind(process.stderr);
@@ -344,6 +345,53 @@ func buildPTCWrapperScript(userCode, nonce string) (string, error) {
   const _Set = Set;
   const _Error = Error;
   const _AsyncFunction = _ObjectGetPrototypeOf(async function () {}).constructor;
+  function _freezeCopy(raw) {
+    const box = _ObjectCreate(null);
+    const keys = _ObjectKeys(raw);
+    for (let i = 0; i < keys.length; i++) {
+      box[keys[i]] = raw[keys[i]];
+    }
+    return _ObjectFreeze(box);
+  }
+  let _mnemonistCache = null;
+  const _loadMnemonist = function () {
+    if (!_mnemonistCache) _mnemonistCache = _freezeCopy(_getBuiltinModule("mnemonist"));
+    return _mnemonistCache;
+  };
+  let _obliteratorCache = null;
+  const _loadObliterator = function () {
+    if (!_obliteratorCache) _obliteratorCache = _freezeCopy(_getBuiltinModule("obliterator"));
+    return _obliteratorCache;
+  };
+  let _pandemoniumCache = null;
+  const _loadPandemonium = function () {
+    if (!_pandemoniumCache) _pandemoniumCache = _freezeCopy(_getBuiltinModule("pandemonium"));
+    return _pandemoniumCache;
+  };
+  let _graphologyCache = null;
+  const _loadGraphology = function () {
+    if (!_graphologyCache) {
+      const core = _getBuiltinModule("graphology");
+      const lib = _getBuiltinModule("graphology-library");
+      const box = _ObjectCreate(null);
+      box.Graph = core;
+      const coreKeys = _ObjectKeys(core);
+      for (let i = 0; i < coreKeys.length; i++) {
+        box[coreKeys[i]] = core[coreKeys[i]];
+      }
+      const libKeys = _ObjectKeys(lib);
+      for (let i = 0; i < libKeys.length; i++) {
+        box[libKeys[i]] = lib[libKeys[i]];
+      }
+      _graphologyCache = _ObjectFreeze(box);
+    }
+    return _graphologyCache;
+  };
+  let _talismanCache = null;
+  const _loadTalisman = function () {
+    if (!_talismanCache) _talismanCache = _freezeCopy(_getBuiltinModule("talisman"));
+    return _talismanCache;
+  };
   const _rpcCmd = %s;
   const _userSource = %s;
 
@@ -406,20 +454,19 @@ func buildPTCWrapperScript(userCode, nonce string) (string, error) {
       }
     } catch (_) {}
     for (let i = 0; i < builtinNames.length; i++) {
+      const bn = builtinNames[i];
+      if (typeof bn === "string" && (
+        bn === "mnemonist" || bn.startsWith("mnemonist/") ||
+        bn === "obliterator" || bn.startsWith("obliterator/") ||
+        bn === "pandemonium" || bn.startsWith("pandemonium/") ||
+        bn === "graphology" || bn.startsWith("graphology/") || bn.startsWith("graphology-") ||
+        bn === "talisman" || bn.startsWith("talisman/")
+      )) continue;
       try {
-        const m = _require(builtinNames[i]);
+        const m = _require(bn);
         _poisonMod(m);
       } catch (_) {}
     }
-    try {
-      const b = globalThis.__qjs_builtins;
-      if (b && typeof b === "object") {
-        for (const k of _ObjectKeys(b)) {
-          _poisonMod(b[k]);
-          delete b[k];
-        }
-      }
-    } catch (_) {}
     const dropGlobals = [
       "__qjs_builtins", "__qjs_require", "__qjs_cjs_main_args",
       "require", "module", "exports", "__filename", "__dirname",
@@ -517,15 +564,18 @@ func buildPTCWrapperScript(userCode, nonce string) (string, error) {
   });
 
   function _callTool(name, rawArgs) {
-    const argsObj = (rawArgs === undefined || rawArgs === null) ? {} : rawArgs;
-    const payload = _JSONStringify({ tool: name, args: argsObj });
-    const res = _spawnSync(_rpcCmd, [], {
-      shell: true,
-      env: {},
-      input: payload,
-      encoding: "utf8",
-      maxBuffer: 8 * 1024 * 1024
-    });
+    const argsObj = (rawArgs === undefined || rawArgs === null) ? _ObjectCreate(null) : rawArgs;
+    const payloadObj = _ObjectCreate(null);
+    payloadObj.tool = name;
+    payloadObj.args = argsObj;
+    const payload = _JSONStringify(payloadObj);
+    const spawnOpts = _ObjectCreate(null);
+    spawnOpts.shell = true;
+    spawnOpts.env = _ObjectCreate(null);
+    spawnOpts.input = payload;
+    spawnOpts.encoding = "utf8";
+    spawnOpts.maxBuffer = 8 * 1024 * 1024;
+    const res = _spawnSync(_rpcCmd, [], spawnOpts);
     if (res.error) {
       throw new _Error("tools." + name + " bridge error: " + String(res.error.message || res.error));
     }
@@ -574,6 +624,11 @@ func buildPTCWrapperScript(userCode, nonce string) (string, error) {
     _ObjectDefineProperty(globalThis, "tools", { value: toolsObj, writable: false, configurable: false, enumerable: true });
     _ObjectDefineProperty(globalThis, "print", { value: print, writable: false, configurable: false, enumerable: true });
     _ObjectDefineProperty(globalThis, "console", { value: safeConsole, writable: false, configurable: false, enumerable: true });
+    _ObjectDefineProperty(globalThis, "mnemonist", { get: _loadMnemonist, configurable: false, enumerable: true });
+    _ObjectDefineProperty(globalThis, "obliterator", { get: _loadObliterator, configurable: false, enumerable: true });
+    _ObjectDefineProperty(globalThis, "pandemonium", { get: _loadPandemonium, configurable: false, enumerable: true });
+    _ObjectDefineProperty(globalThis, "graphology", { get: _loadGraphology, configurable: false, enumerable: true });
+    _ObjectDefineProperty(globalThis, "talisman", { get: _loadTalisman, configurable: false, enumerable: true });
   } catch (_) {}
 
   let _ret;

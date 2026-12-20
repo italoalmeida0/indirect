@@ -1205,6 +1205,80 @@ describe("model-code audit produces actionable diagnostics (never .null)", () =>
     expect(res.stripped).toEqual([]);
   });
 
+  test("offline algorithm & NLP library root imports are allowed and subpaths give actionable errors", () => {
+    const allowed = [
+      `import { range, take } from "obliterator";`,
+      `import { choice, sample } from "pandemonium";`,
+      `import Graph, { layoutForceAtlas2, metrics } from "graphology";`,
+      `import { communitiesLouvain, shortestPath } from "graphology-library";`,
+      `import { levenshtein, soundex, porter, tokenizers } from "talisman";`,
+      `export default function App() { return [range, take, choice, sample, Graph, layoutForceAtlas2, metrics, communitiesLouvain, shortestPath, levenshtein, soundex, porter, tokenizers]; }`,
+    ].join("\n");
+    const res = sanitizeModelModule(allowed);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.stripped).toEqual([]);
+
+    const badSubpath = sanitizeModelModule(`import lev from "talisman/metrics/levenshtein";\nexport default () => lev("a", "b");`);
+    expect(badSubpath.ok).toBe(false);
+    if (!badSubpath.ok) {
+      expect(badSubpath.error).toContain("obliterator");
+      expect(badSubpath.error).toContain("pandemonium");
+      expect(badSubpath.error).toContain("graphology");
+      expect(badSubpath.error).toContain("talisman");
+    }
+
+    // Global prelude injection works for namespace globals and avoids false positives on bare `Graph`.
+    const globalsCompiled = compileJsxModule(`export default function App() {
+      const a = obliterator.take(obliterator.range(3));
+      const b = pandemonium.choice([1, 2]);
+      const c = new graphology.Graph();
+      const d = talisman.levenshtein("a", "b");
+      return <div>{a.length + b + c.order + d}</div>;
+    }`);
+    expect(globalsCompiled.ok).toBe(true);
+    if (globalsCompiled.ok) {
+      expect(globalsCompiled.code).toContain('import "obliterator";');
+      expect(globalsCompiled.code).toContain('import "pandemonium";');
+      expect(globalsCompiled.code).toContain('import "graphology";');
+      expect(globalsCompiled.code).toContain('import "talisman";');
+    }
+
+    const bareGraphCompiled = compileJsxModule(`function Graph() { return <svg />; }
+    export default function App() { return <Graph />; }`);
+    expect(bareGraphCompiled.ok).toBe(true);
+    if (bareGraphCompiled.ok) {
+      expect(bareGraphCompiled.code).not.toContain('import "graphology";');
+    }
+  });
+
+  test("global new Graph() and Graph.from() auto-inject graphology without false positives on Graph components", () => {
+    const newGraph = compileJsxModule(`export default function App() {
+      const g = new Graph();
+      return <div>{g.order}</div>;
+    }`);
+    expect(newGraph.ok).toBe(true);
+    if (newGraph.ok) {
+      expect(newGraph.code).toContain('import "graphology";');
+    }
+
+    const graphFrom = compileJsxModule(`export default function App() {
+      const g = Graph.from({ nodes: [], edges: [] });
+      return <div>{g.order}</div>;
+    }`);
+    expect(graphFrom.ok).toBe(true);
+    if (graphFrom.ok) {
+      expect(graphFrom.code).toContain('import "graphology";');
+    }
+
+    const graphComponent = compileJsxModule(`function Graph() { return <svg />; }
+    export default function App() { return <Graph />; }`);
+    expect(graphComponent.ok).toBe(true);
+    if (graphComponent.ok) {
+      expect(graphComponent.code).not.toContain('import "graphology";');
+    }
+  });
+
   test("static-string `in` feature probes on globals pass while dynamic `in` and aliases stay blocked", () => {
     const allowed = [
       `const touch = "ontouchstart" in window || navigator.maxTouchPoints > 0;`,

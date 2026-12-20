@@ -20,8 +20,8 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 27 {
-		t.Fatalf("embedded builtin files = %d, want 27", len(entries))
+	if len(entries) != 32 {
+		t.Fatalf("embedded builtin files = %d, want 32", len(entries))
 	}
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".js") {
@@ -33,12 +33,13 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("builtin parse errors: %v", errs)
 	}
-	if len(list) != 27 {
-		t.Fatalf("parsed builtins = %d, want 27: %v", len(list), list)
+	if len(list) != 32 {
+		t.Fatalf("parsed builtins = %d, want 32: %v", len(list), list)
 	}
 	for _, name := range []string{
 		"agentic_base", "talk_base", "talk", "build", "plan", "learning", "swarm",
 		"harness_assistant",
+		"mnemonist", "graphology", "talisman", "obliterator", "pandemonium",
 		"generative_ui", "generative_ui_agentic", "generative_ui_talk",
 		"genui_games", "genui_visualizers", "genui_dashboards", "genui_engineering",
 		"genui_ai_apps", "genui_forms", "genui_science", "genui_spatial",
@@ -215,6 +216,63 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if swM.Permissions["write"].Policy != "" || swM.Permissions["bash"].Policy != "" {
 		t.Fatalf("swarm_monitor must remain read-only: %+v", swM.Permissions)
 	}
+	algoSuite := []struct {
+		name        string
+		displayName string
+		icon        string
+		needles     []string
+	}{
+		{
+			name:        "mnemonist",
+			displayName: "Mnemonist Data Structures",
+			icon:        "lucide:database",
+			needles:     []string{"KDTree", "BloomFilter", "Generative UI", "run_code", ".resize(0)"},
+		},
+		{
+			name:        "graphology",
+			displayName: "Graphology Graphs",
+			icon:        "lucide:share-2",
+			needles:     []string{"DirectedGraph", "layoutForceAtlas2", "communitiesLouvain", "pagerank", "Generative UI", "run_code"},
+		},
+		{
+			name:        "talisman",
+			displayName: "Talisman NLP & Metrics",
+			icon:        "lucide:spell-check",
+			needles:     []string{"jaroWinkler", "doubleMetaphone", "keyCollision", "minhash", "Generative UI", "run_code"},
+		},
+		{
+			name:        "obliterator",
+			displayName: "Obliterator Iterators",
+			icon:        "lucide:repeat",
+			needles:     []string{"combinations", "permutations", "powerSet", "takeInto", "Generative UI", "run_code"},
+		},
+		{
+			name:        "pandemonium",
+			displayName: "Pandemonium Randomness",
+			icon:        "lucide:dices",
+			needles:     []string{"createCachedWeightedChoice", "shuffleInPlace", "geometricReservoirSample", "WeightedReservoirSampler", "Generative UI", "run_code"},
+		},
+	}
+	for _, want := range algoSuite {
+		sk := list[want.name]
+		if sk.Base || sk.Mode != "" || sk.Usable != "yolo" || sk.DisplayName != want.displayName || sk.Icon != want.icon || len(sk.Permissions) != 0 || !containsStr(sk.Provides, want.name) {
+			t.Fatalf("%s builtin metadata drifted: %+v", want.name, sk)
+		}
+		for _, needle := range want.needles {
+			if !strings.Contains(sk.Body, needle) {
+				t.Fatalf("%s builtin body missing %q", want.name, needle)
+			}
+		}
+		if !strings.Contains(genTalk.Body, "`"+want.name+"`") {
+			t.Fatalf("generative_ui_talk must list %s alongside talk Gen-UI subskills", want.name)
+		}
+		if !strings.Contains(gen.Body, `from "`+want.name+`"`) {
+			t.Fatalf("generative_ui must document built-in offline %s import", want.name)
+		}
+	}
+	if !strings.Contains(gen.Body, `"graphology-library"`) {
+		t.Fatalf("generative_ui must document graphology-library alias")
+	}
 }
 
 func containsStr(list []string, target string) bool {
@@ -240,12 +298,13 @@ func TestBuiltinGenUISubskillGatingEndToEnd(t *testing.T) {
 		"genui_ai_apps", "genui_forms", "genui_science", "genui_spatial",
 		"genui_business", "genui_education", "genui_creative",
 	}
+	algoSkills := []string{"mnemonist", "graphology", "talisman", "obliterator", "pandemonium"}
 	talkSel := map[string]skills.SessionSkill{"talk": {Priority: 1, Active: true}}
 	talkEff, err := skillRegistry().resolveSession(talkSel, "talk")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range append([]string{"genui_games"}, sharedSubskills...) {
+	for _, want := range append(append([]string{"genui_games"}, algoSkills...), sharedSubskills...) {
 		if !talkEff.Listed[want] {
 			t.Errorf("talk must list %q immediately: %+v", want, talkEff.Listed)
 		}
@@ -267,6 +326,11 @@ func TestBuiltinGenUISubskillGatingEndToEnd(t *testing.T) {
 		}
 		if !effBefore.Listed["generative_ui_agentic"] {
 			t.Errorf("%s must list generative_ui_agentic: %+v", modeSkill, effBefore.Listed)
+		}
+		for _, algo := range algoSkills {
+			if !effBefore.Listed[algo] {
+				t.Errorf("%s must list %s: %+v", modeSkill, algo, effBefore.Listed)
+			}
 		}
 		for _, hidden := range allHiddenBefore {
 			if effBefore.Listed[hidden] {

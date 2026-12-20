@@ -43,7 +43,7 @@ const STYLED: { jsName: string; from: string; imagesDir: string }[] = [
  * Libraries bundled to single-file ESM via scripts/gen-ui-libs/entry-<name>.ts
  * (each entry re-exports the package and assigns globalThis.<global>).
  */
-const BUNDLED: { name: string; entry: string; global: string; pkg: string }[] = [
+const BUNDLED: { name: string; entry: string; global: string; pkg: string; extraPkgs?: string[] }[] = [
   { name: "d3.js", entry: "entry-d3.ts", global: "d3", pkg: "d3" },
   { name: "gsap.js", entry: "entry-gsap.ts", global: "gsap", pkg: "gsap" },
   { name: "chart.js", entry: "entry-chart.ts", global: "Chart", pkg: "chart.js" },
@@ -51,6 +51,17 @@ const BUNDLED: { name: string; entry: string; global: string; pkg: string }[] = 
   { name: "leaflet.js", entry: "entry-map.ts", global: "L", pkg: "leaflet" },
   { name: "cannon-es.js", entry: "entry-cannon.ts", global: "CANNON", pkg: "cannon-es" },
   { name: "matter-js.js", entry: "entry-matter.ts", global: "Matter", pkg: "matter-js" },
+  { name: "mnemonist.js", entry: "entry-mnemonist.ts", global: "mnemonist", pkg: "mnemonist" },
+  { name: "obliterator.js", entry: "entry-obliterator.ts", global: "obliterator", pkg: "obliterator" },
+  { name: "pandemonium.js", entry: "entry-pandemonium.ts", global: "pandemonium", pkg: "pandemonium" },
+  {
+    name: "graphology.js",
+    entry: "entry-graphology.ts",
+    global: "graphology",
+    pkg: "graphology",
+    extraPkgs: ["graphology-library"],
+  },
+  { name: "talisman.js", entry: "entry-talisman.ts", global: "talisman", pkg: "talisman" },
 ];
 
 /**
@@ -82,6 +93,12 @@ export const GEN_UI_LIB_FILES: Record<string, string> = {
   cannon: "cannon-es.js",
   "matter-js": "matter-js.js",
   matter: "matter-js.js",
+  mnemonist: "mnemonist.js",
+  obliterator: "obliterator.js",
+  pandemonium: "pandemonium.js",
+  graphology: "graphology.js",
+  "graphology-library": "graphology.js",
+  talisman: "talisman.js",
 };
 
 function computeFingerprint(): string {
@@ -94,12 +111,14 @@ function computeFingerprint(): string {
     hasher.update(`\0lib=${lib.name}`);
     const entry = path.join(ROOT, "scripts", "gen-ui-libs", lib.entry);
     if (existsSync(entry)) hasher.update(readFileSync(entry));
-    const pkgJson = path.join(ROOT, "node_modules", lib.pkg, "package.json");
-    if (existsSync(pkgJson)) {
-      try {
-        const ver = JSON.parse(readFileSync(pkgJson, "utf8")).version ?? "";
-        hasher.update(`@${ver}`);
-      } catch {}
+    for (const pkgName of [lib.pkg, ...(lib.extraPkgs ?? [])]) {
+      const pkgJson = path.join(ROOT, "node_modules", pkgName, "package.json");
+      if (existsSync(pkgJson)) {
+        try {
+          const ver = JSON.parse(readFileSync(pkgJson, "utf8")).version ?? "";
+          hasher.update(`@${pkgName}:${ver}`);
+        } catch {}
+      }
     }
   }
   for (const styled of STYLED) {

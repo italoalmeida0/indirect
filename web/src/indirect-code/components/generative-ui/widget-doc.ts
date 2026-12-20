@@ -1759,10 +1759,11 @@ export const createRoot = window.ReactDOMClient.createRoot,
 /**
  * The widget import map: widget modules are plain ESM and resolve react /
  * react-dom / the jsx-runtime specifiers to the shim module and the
- * preloaded libs (d3, gsap, chart, three, leaflet) to their vendored
- * modules. Every vendored lib is always mapped — an unused entry costs a
- * few bytes of JSON and is never fetched (the browser only loads what the
- * module imports). Everything else is rejected at compile time.
+ * preloaded libs (d3, gsap, chart, three, leaflet, cannon-es, matter-js,
+ * mnemonist, obliterator, pandemonium, graphology, talisman) to their vendored
+ * modules. Every vendored lib is always mapped — an unused entry costs a few
+ * bytes of JSON and is never fetched (the browser only loads what the module
+ * imports). Everything else is rejected at compile time.
  */
 export function buildJsxImportMap(moduleUrls: {
   react: string;
@@ -1801,6 +1802,9 @@ export function buildJsxImportMap(moduleUrls: {
   }
   if (moduleUrls.libs["matter-js"]) {
     imports.matter = moduleUrls.libs["matter-js"];
+  }
+  if (moduleUrls.libs.graphology) {
+    imports["graphology-library"] = moduleUrls.libs.graphology;
   }
   return JSON.stringify({ imports });
 }

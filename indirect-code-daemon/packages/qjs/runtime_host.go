@@ -669,9 +669,23 @@ func (en *rtEntry) handleHostCall(op string, argsStr string, inBin []byte) (outJ
 	case "timer.cancel":
 		return en.opTimerCancel(argsStr)
 
-	// Module resolution for CJS require()
+	// Module resolution for CJS require() & lazy Yomgui built-in bundles
 	case "module.resolve":
 		return en.opModuleResolve(argsStr)
+	case "mnemonist.source":
+		src, serr := yomguiBundleSource("mnemonist")
+		if serr != nil {
+			return "", nil, false, "ERR_UNKNOWN_BUILTIN_MODULE", serr
+		}
+		return src, nil, false, "", nil
+	case "yomgui.source":
+		src, serr := yomguiBundleSource(argsStr)
+		if serr != nil {
+			return "", nil, false, "ERR_UNKNOWN_BUILTIN_MODULE", serr
+		}
+		return src, nil, false, "", nil
+	case "yomgui.resolve":
+		return en.opYomguiResolve(argsStr)
 
 	// Filesystem
 	case "fs.readFile":
@@ -2254,6 +2268,29 @@ func (en *rtEntry) opTimerCancel(argsStr string) (string, []byte, bool, string, 
 
 // ---- Module resolution for CJS require() ----
 
+func (en *rtEntry) opYomguiResolve(spec string) (string, []byte, bool, string, error) {
+	if canon, meta, ok := canonicalYomguiName(spec); ok {
+		b, _ := json.Marshal(struct {
+			Known  bool   `json:"known"`
+			NS     bool   `json:"ns"`
+			Bundle string `json:"bundle"`
+			Canon  string `json:"canon"`
+			Sub    string `json:"sub"`
+		}{
+			Known:  true,
+			NS:     true,
+			Bundle: meta.bundle,
+			Canon:  canon,
+			Sub:    meta.subpath,
+		})
+		return string(b), nil, false, "", nil
+	}
+	if isYomguiNamespace(spec) {
+		return `{"known":false,"ns":true}`, nil, false, "", nil
+	}
+	return `{"known":false,"ns":false}`, nil, false, "", nil
+}
+
 func (en *rtEntry) opModuleResolve(argsStr string) (string, []byte, bool, string, error) {
 	var req struct {
 		ID      string `json:"id"`
@@ -2266,9 +2303,18 @@ func (en *rtEntry) opModuleResolve(argsStr string) (string, []byte, bool, string
 	if canon, ok := canonicalBuiltinName(req.ID); ok {
 		return "node:" + canon, nil, false, "", nil
 	}
+	if canon, _, ok := canonicalYomguiName(req.ID); ok {
+		return canon, nil, false, "", nil
+	}
+	if isYomguiNamespace(req.ID) {
+		return "", nil, false, "ERR_UNKNOWN_BUILTIN_MODULE", fmt.Errorf("ERR_UNKNOWN_BUILTIN_MODULE: unknown built-in module %q", req.ID)
+	}
 	baseDir := req.BaseDir
 	if baseDir == "" {
 		baseDir = en.getCWD()
+	}
+	if err := en.checkPath(baseDir); err != nil {
+		return "", nil, false, "EACCES", err
 	}
 	resolved, err := en.resolveModulePathEx(baseDir, req.ID, !req.IsESM)
 	if err != nil {
@@ -5324,8 +5370,11 @@ func (en *rtEntry) shouldRunInProcessShell(req cpSpawnReq, cwd string, envSlice 
 		if req.Command == en.execPath {
 			return req.Args[1], true
 		}
-		if resolved, err := lookPathWithEnv(req.Command, cwd, envSlice); err == nil && strings.EqualFold(filepath.Clean(resolved), filepath.Clean(en.execPath)) {
-			return req.Args[1], true
+		// Never probe host PATH before checkAccess("exec") runs on access-checked runtimes.
+		if en.checkAccess == nil {
+			if resolved, err := lookPathWithEnv(req.Command, cwd, envSlice); err == nil && strings.EqualFold(filepath.Clean(resolved), filepath.Clean(en.execPath)) {
+				return req.Args[1], true
+			}
 		}
 	}
 	return "", false
@@ -5336,6 +5385,18 @@ func (en *rtEntry) checkDirectExec(ctx context.Context, cmd *exec.Cmd) error {
 		return nil
 	}
 	return en.checkAccess(ctx, "exec", cmd.Path, cmd.Args)
+}
+
+func sameExecInvocation(cmd *exec.Cmd, command string, argv []string) bool {
+	if cmd == nil || cmd.Path != command || len(cmd.Args) != len(argv) {
+		return false
+	}
+	for i := range argv {
+		if cmd.Args[i] != argv[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (en *rtEntry) buildExecCmd(ctx context.Context, req cpSpawnReq, cwd string, envSlice []string) (*exec.Cmd, error) {
@@ -5591,6 +5652,27 @@ func (en *rtEntry) opCPSpawnSync(argsStr string, stdinBytes []byte) (string, []b
 		return string(resJSON), combined, true, "", nil
 	}
 
+	var preArgv []string
+	if en.checkAccess != nil {
+		preArgv = make([]string, 0, 1+len(req.Args))
+		preArgv = append(preArgv, req.Command)
+		preArgv = append(preArgv, req.Args...)
+		if accessErr := en.checkAccess(cmdCtx, "exec", req.Command, preArgv); accessErr != nil {
+			res, _ := json.Marshal(map[string]any{
+				"pid":        0,
+				"status":     nil,
+				"signal":     nil,
+				"error":      fmt.Sprintf("spawnSync %s EACCES: %s", req.Command, accessErr.Error()),
+				"errorCode":  "EACCES",
+				"syscall":    "spawnSync " + req.Command,
+				"path":       req.Command,
+				"stdoutNull": true,
+				"stderrNull": true,
+			})
+			return string(res), nil, true, "", nil
+		}
+	}
+
 	cmd, buildErr := en.buildExecCmd(cmdCtx, req, cwd, envSlice)
 	if buildErr != nil {
 		res, _ := json.Marshal(map[string]any{
@@ -5606,19 +5688,21 @@ func (en *rtEntry) opCPSpawnSync(argsStr string, stdinBytes []byte) (string, []b
 		})
 		return string(res), nil, true, "", nil
 	}
-	if accessErr := en.checkDirectExec(cmdCtx, cmd); accessErr != nil {
-		res, _ := json.Marshal(map[string]any{
-			"pid":        0,
-			"status":     nil,
-			"signal":     nil,
-			"error":      fmt.Sprintf("spawnSync %s EACCES: %s", req.Command, accessErr.Error()),
-			"errorCode":  "EACCES",
-			"syscall":    "spawnSync " + req.Command,
-			"path":       req.Command,
-			"stdoutNull": true,
-			"stderrNull": true,
-		})
-		return string(res), nil, true, "", nil
+	if !sameExecInvocation(cmd, req.Command, preArgv) {
+		if accessErr := en.checkDirectExec(cmdCtx, cmd); accessErr != nil {
+			res, _ := json.Marshal(map[string]any{
+				"pid":        0,
+				"status":     nil,
+				"signal":     nil,
+				"error":      fmt.Sprintf("spawnSync %s EACCES: %s", req.Command, accessErr.Error()),
+				"errorCode":  "EACCES",
+				"syscall":    "spawnSync " + req.Command,
+				"path":       req.Command,
+				"stdoutNull": true,
+				"stderrNull": true,
+			})
+			return string(res), nil, true, "", nil
+		}
 	}
 
 	if inheritedStdinFile != nil {
@@ -6192,6 +6276,24 @@ func (en *rtEntry) opCPSpawnAsync(argsStr string, stdinBytes []byte) (string, []
 		return string(meta), nil, false, "", nil
 	}
 
+	var preArgv []string
+	if en.checkAccess != nil {
+		preArgv = make([]string, 0, 1+len(req.Args))
+		preArgv = append(preArgv, req.Command)
+		preArgv = append(preArgv, req.Args...)
+		if accessErr := en.checkAccess(cmdCtx, "exec", req.Command, preArgv); accessErr != nil {
+			cancel()
+			meta, _ := json.Marshal(map[string]any{
+				"pid":       0,
+				"error":     fmt.Sprintf("spawn %s EACCES: %s", req.Command, accessErr.Error()),
+				"errorCode": "EACCES",
+				"syscall":   "spawn " + req.Command,
+				"path":      req.Command,
+			})
+			return string(meta), nil, false, "", nil
+		}
+	}
+
 	cmd, buildErr := en.buildExecCmd(cmdCtx, req, cwd, envSlice)
 	if buildErr != nil {
 		cancel()
@@ -6204,16 +6306,18 @@ func (en *rtEntry) opCPSpawnAsync(argsStr string, stdinBytes []byte) (string, []
 		})
 		return string(meta), nil, false, "", nil
 	}
-	if accessErr := en.checkDirectExec(cmdCtx, cmd); accessErr != nil {
-		cancel()
-		meta, _ := json.Marshal(map[string]any{
-			"pid":       0,
-			"error":     fmt.Sprintf("spawn %s EACCES: %s", req.Command, accessErr.Error()),
-			"errorCode": "EACCES",
-			"syscall":   "spawn " + req.Command,
-			"path":      req.Command,
-		})
-		return string(meta), nil, false, "", nil
+	if !sameExecInvocation(cmd, req.Command, preArgv) {
+		if accessErr := en.checkDirectExec(cmdCtx, cmd); accessErr != nil {
+			cancel()
+			meta, _ := json.Marshal(map[string]any{
+				"pid":       0,
+				"error":     fmt.Sprintf("spawn %s EACCES: %s", req.Command, accessErr.Error()),
+				"errorCode": "EACCES",
+				"syscall":   "spawn " + req.Command,
+				"path":      req.Command,
+			})
+			return string(meta), nil, false, "", nil
+		}
 	}
 
 	var (

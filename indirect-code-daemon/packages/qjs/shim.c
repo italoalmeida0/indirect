@@ -15,6 +15,8 @@
 
 #include "quickjs.h"
 #include "shim.h"
+#include "mnemonist_accel.h"
+#include "yomgui_accel.h"
 
 /* Exported by the Go side (package qjs). guQjsModuleSource resolves one
    import specifier to the module source on the loader's goroutine;
@@ -676,6 +678,26 @@ static int rt_interrupt(JSContext *ctx, void *opaque)
         return 1;
     }
     if (guQjsRtInterrupt(r->handle) != 0) {
+        r->vm_interrupted = 1;
+        return 1;
+    }
+    return 0;
+}
+
+int qjs_rt_is_interrupted(JSContext *ctx)
+{
+    QjsRuntime *r;
+    if (!ctx) {
+        return 0;
+    }
+    r = (QjsRuntime *)JS_GetContextOpaque(ctx);
+    if (!r) {
+        return 0;
+    }
+    if (r->exited) {
+        return 1;
+    }
+    if (r->handle && guQjsRtInterrupt(r->handle) != 0) {
         r->vm_interrupted = 1;
         return 1;
     }
@@ -2497,6 +2519,8 @@ QjsRuntime *qjs_rt_new(uintptr_t handle, size_t memory_limit,
                       JS_NewCFunction(ctx, js_rt_set_promise_hook, "__qjs_set_promise_hook", 1));
     JS_SetPropertyStr(ctx, global, "__qjs_is_proxy",
                       JS_NewCFunction(ctx, js_rt_is_proxy, "__qjs_is_proxy", 1));
+    mn_accel_install(ctx, global);
+    yomgui_accel_install(ctx, global);
     JS_FreeValue(ctx, global);
 
     if (prelude && prelude_len > 0) {
@@ -2531,6 +2555,8 @@ QjsRuntime *qjs_rt_new(uintptr_t handle, size_t memory_limit,
     rt_delete_global_prop(ctx, global, "__qjs_set_promise_hook");
     rt_delete_global_prop(ctx, global, "__qjs_is_proxy");
     rt_delete_global_prop(ctx, global, "__qjs_builtins");
+    rt_delete_global_prop(ctx, global, "__qjs_mn_accel");
+    rt_delete_global_prop(ctx, global, "__qjs_yomgui_accel");
     JS_FreeValue(ctx, global);
 
     return r;

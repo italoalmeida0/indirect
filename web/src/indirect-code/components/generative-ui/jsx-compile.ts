@@ -80,6 +80,11 @@ const GLOBAL_USAGE: { specifier: string; aliases?: string[]; pattern: RegExp }[]
   { specifier: "leaflet", pattern: /\bL\s*\.\s*(?:map|marker|tileLayer|polyline|polygon|circle|circleMarker|latLng|icon|divIcon|featureGroup|layerGroup|geoJSON|control)\s*\(|\bwindow\s*\.\s*L\b/ },
   { specifier: "cannon-es", aliases: ["cannon"], pattern: /\bCANNON\b/ },
   { specifier: "matter-js", aliases: ["matter"], pattern: /\bMatter\s*\./ },
+  { specifier: "mnemonist", pattern: /\bmnemonist\s*\./ },
+  { specifier: "obliterator", pattern: /\bobliterator\s*\./ },
+  { specifier: "pandemonium", pattern: /\bpandemonium\s*\./ },
+  { specifier: "graphology", aliases: ["graphology-library"], pattern: /\bgraphology\s*\.|\bnew\s+Graph\b|\bGraph\s*\.\s*from\s*\(/ },
+  { specifier: "talisman", pattern: /\btalisman\s*\./ },
 ];
 
 /** Prepend side-effect imports for libs the code uses but never imports. */

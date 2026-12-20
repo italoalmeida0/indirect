@@ -1512,12 +1512,18 @@ func (en *rtEntry) normalizeModule(baseName, moduleName string) (string, error) 
 	if canon, ok := canonicalBuiltinName(moduleName); ok {
 		return "node:" + canon, nil
 	}
+	if canon, _, ok := canonicalYomguiName(moduleName); ok {
+		return canon, nil
+	}
+	if isYomguiNamespace(moduleName) {
+		return "", fmt.Errorf("ERR_UNKNOWN_BUILTIN_MODULE: unknown built-in module %q", moduleName)
+	}
 	if strings.HasPrefix(moduleName, "node:") {
 		return "", fmt.Errorf("ERR_UNKNOWN_BUILTIN_MODULE: unknown built-in module %q", moduleName)
 	}
 	baseDir := en.getCWD()
 	baseFile := filepath.Base(baseName)
-	if baseName != "" && baseName != "-" && !strings.HasPrefix(baseName, "node:") && !strings.HasPrefix(baseName, "<") && !strings.HasPrefix(baseFile, "[") && !strings.HasPrefix(baseFile, "<") {
+	if baseName != "" && baseName != "-" && !strings.HasPrefix(baseName, "node:") && !isYomguiNamespace(baseName) && !strings.HasPrefix(baseName, "<") && !strings.HasPrefix(baseFile, "[") && !strings.HasPrefix(baseFile, "<") {
 		baseDir = filepath.Dir(baseName)
 	}
 	return en.resolveModulePath(baseDir, moduleName)
@@ -1533,6 +1539,13 @@ func stripUTF8BOM(b []byte) []byte {
 }
 
 func (en *rtEntry) loadModule(spec string) (src, fileURL, filename, dirname string, err error) {
+	if canon, _, ok := canonicalYomguiName(spec); ok {
+		src, err := yomguiESMSource(canon)
+		if err != nil {
+			return "", "", "", "", err
+		}
+		return src, canon, canon, "", nil
+	}
 	if strings.HasPrefix(spec, "node:") {
 		canon := strings.TrimPrefix(spec, "node:")
 		exports, ok := builtinModuleExports[canon]
@@ -2096,51 +2109,54 @@ func (en *rtEntry) tryResolveFileOrDirEx(cand string, isCJS bool, depth int) (st
 	if info, err := os.Stat(cand); err == nil && info.IsDir() {
 		cleanCand := filepath.Clean(cand)
 		pkgPath := filepath.Join(cand, "package.json")
-		if raw, err := readFileBounded(pkgPath, 4<<20); err == nil {
-			var pkg struct {
-				Main    string          `json:"main"`
-				Module  string          `json:"module"`
-				Exports json.RawMessage `json:"exports"`
-			}
-			if json.Unmarshal(raw, &pkg) == nil {
-				hasExports := len(pkg.Exports) > 0 && string(pkg.Exports) != "null"
-				var expVal any
-				if hasExports {
-					expVal, _ = parseOrderedJSONBytes(pkg.Exports)
+		if en.checkPath(pkgPath) == nil {
+			if raw, err := readFileBounded(pkgPath, 4<<20); err == nil {
+				raw = stripUTF8BOM(raw)
+				var pkg struct {
+					Main    string          `json:"main"`
+					Module  string          `json:"module"`
+					Exports json.RawMessage `json:"exports"`
 				}
-				for _, expStr := range extractExportsSubpath(expVal, ".", isCJS) {
-					target := filepath.Join(cand, filepath.FromSlash(expStr))
-					if filepath.Clean(target) == cleanCand {
-						if r, ok := en.tryResolveDirIndex(cand); ok {
+				if json.Unmarshal(raw, &pkg) == nil {
+					hasExports := len(pkg.Exports) > 0 && string(pkg.Exports) != "null"
+					var expVal any
+					if hasExports {
+						expVal, _ = parseOrderedJSONBytes(pkg.Exports)
+					}
+					for _, expStr := range extractExportsSubpath(expVal, ".", isCJS) {
+						target := filepath.Join(cand, filepath.FromSlash(expStr))
+						if filepath.Clean(target) == cleanCand {
+							if r, ok := en.tryResolveDirIndex(cand); ok {
+								return r, true
+							}
+							continue
+						}
+						if r, ok := en.tryResolveFileOrDirEx(target, isCJS, depth+1); ok {
 							return r, true
 						}
-						continue
 					}
-					if r, ok := en.tryResolveFileOrDirEx(target, isCJS, depth+1); ok {
-						return r, true
+					if hasExports {
+						return "", false
 					}
-				}
-				if hasExports {
-					return "", false
-				}
-				if pkg.Main != "" {
-					target := filepath.Join(cand, filepath.FromSlash(pkg.Main))
-					if filepath.Clean(target) == cleanCand {
-						if r, ok := en.tryResolveDirIndex(cand); ok {
+					if pkg.Main != "" {
+						target := filepath.Join(cand, filepath.FromSlash(pkg.Main))
+						if filepath.Clean(target) == cleanCand {
+							if r, ok := en.tryResolveDirIndex(cand); ok {
+								return r, true
+							}
+						} else if r, ok := en.tryResolveFileOrDirEx(target, isCJS, depth+1); ok {
 							return r, true
 						}
-					} else if r, ok := en.tryResolveFileOrDirEx(target, isCJS, depth+1); ok {
-						return r, true
 					}
-				}
-				if pkg.Module != "" {
-					target := filepath.Join(cand, filepath.FromSlash(pkg.Module))
-					if filepath.Clean(target) == cleanCand {
-						if r, ok := en.tryResolveDirIndex(cand); ok {
+					if pkg.Module != "" {
+						target := filepath.Join(cand, filepath.FromSlash(pkg.Module))
+						if filepath.Clean(target) == cleanCand {
+							if r, ok := en.tryResolveDirIndex(cand); ok {
+								return r, true
+							}
+						} else if r, ok := en.tryResolveFileOrDirEx(target, isCJS, depth+1); ok {
 							return r, true
 						}
-					} else if r, ok := en.tryResolveFileOrDirEx(target, isCJS, depth+1); ok {
-						return r, true
 					}
 				}
 			}

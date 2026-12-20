@@ -6,8 +6,8 @@ QuickJS powers two distinct, isolated execution modes in Indirect Code:
 
 The engine is **not built here**: `lib/<platform>/libquickjs.a` holds a prebuilt static archive
 per shipped platform, and the `link_<os>_<arch>.go` files select it through
-cgo `LDFLAGS`. Nothing in this repo compiles QuickJS source; `shim.c` is the
-only C we compile, and it is thin.
+cgo `LDFLAGS`. Nothing in this repo compiles QuickJS source; only `shim.c`,
+`mnemonist_accel.c`, and `yomgui_accel.c` are compiled here.
 
 ```
 lib/quickjs.h                     engine header (quickjs-ng)
@@ -20,6 +20,18 @@ lib/macos_frameworks/*.framework  stub .tbd descriptors for the frameworks
 lib/macos_link_stubs/<platform>/  resolver stub used by cross links
 shim.c / shim.h                   C bridge for both modes (pure skill sandbox
                                   AND full script runtime + event loop pump)
+mnemonist_accel.c / .h            C99 hot-path kernels for built-in mnemonist
+                                  data structures (script runtime only; never
+                                  exposed to the pure skill sandbox)
+yomgui_accel.c / .h               C99 hot-path kernels for talisman, graphology
+                                  (ForceAtlas2/Force/Noverlap/PageRank/Brandes/
+                                  Closeness/HITS/Eigenvector), pandemonium, and
+                                  obliterator (script runtime only; zero global
+                                  mutable state; never exposed to skill sandbox)
+yomgui.go / mnemonist.go /        lazy gzip-compressed embedded Yomgui bundles
+*_bundle.js.gz                    (mnemonist, obliterator, pandemonium,
+                                  graphology + full graphology-library, talisman;
+                                  386 ESM/CJS endpoints + frozen PTC globals)
 prelude.js                        skill sandbox JS surface: no host API at all,
                                   only the plain-data snapshot boundary and the
                                   removal of the dynamic-code surface

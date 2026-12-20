@@ -65,4 +65,11 @@ int qjs_rt_check_loop(QjsRuntime *rt, int32_t phase, int32_t *out_val, char **er
 /* qjs_rt_free releases all values, context, and runtime. */
 void qjs_rt_free(QjsRuntime *rt);
 
+struct JSContext;
+
+/* qjs_rt_is_interrupted polls the Go-side runtime interrupt flag for a
+   QjsRuntime context so long-running C99 accelerator loops abort promptly
+   on timeout or cancellation. */
+int qjs_rt_is_interrupted(struct JSContext *ctx);
+
 #endif /* INDIRECT_QJS_SHIM_H */

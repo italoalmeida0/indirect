@@ -1,8 +1,8 @@
 /**
  * Vendored generative-ui lib modules (d3, gsap, chart, three, leaflet,
- * cannon-es, matter-js): one shared reader for the served widget docs
- * (gen-ui.ts) and the lint page (widget-lint.ts), so both resolve the same
- * single-file ESM bundles.
+ * cannon-es, matter-js, mnemonist, obliterator, pandemonium, graphology,
+ * talisman): one shared reader for the served widget docs (gen-ui.ts) and the
+ * lint page (widget-lint.ts), so both resolve the same single-file ESM bundles.
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";

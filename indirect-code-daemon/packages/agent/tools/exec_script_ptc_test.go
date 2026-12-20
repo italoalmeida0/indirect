@@ -463,9 +463,435 @@ func TestExecScriptSchemaDocumentsToolsStringReturnTypes(t *testing.T) {
 		"plain strings",
 		`tools.glob("**/*").trim().split("\n").filter(Boolean)`,
 		"beats 10 serial",
+		"mnemonist",
 	} {
 		if !strings.Contains(toolDesc, needle) {
 			t.Fatalf("run_code Description() missing %q:\n%s", needle, toolDesc)
 		}
+	}
+}
+
+func TestRunCodePTCMnemonistGlobalAndSandboxLockdown(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "alpha.txt"), []byte("hello world"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "alpha_test.txt"), []byte("hello test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := &ExecScriptTool{
+		CWD:     dir,
+		Sandbox: NewSandbox(dir),
+		PTC:     &PTCOptions{},
+	}
+
+	code := `
+const { Trie, BitSet, BloomFilter, KDTree, Heap, SymSpell, SuffixArray, levenshtein, set } = mnemonist;
+if (!Object.isFrozen(mnemonist)) throw new Error("mnemonist global must be frozen in PTC");
+if (typeof require !== "undefined" || typeof process !== "undefined" || typeof eval !== "undefined") {
+  throw new Error("sandbox lockdown leaked globals");
+}
+const files = tools.glob({ pattern: "*.txt" }).trim().split("\n").filter(Boolean);
+const trie = Trie.from(files);
+const hits = trie.find("alpha");
+const bs = new BitSet(128);
+bs.set(5); bs.set(99);
+const bf = BloomFilter.from(files);
+const kd = KDTree.from([["a", [0, 0]], ["b", [3, 4]]], 2);
+const top1 = Heap.nlargest(1, new Float64Array([10, 42, 7]));
+const sym = SymSpell.from(["alpha", "beta"]);
+const sa = new SuffixArray("banana");
+const u = set.union(new Set([1, 2]), new Set([2, 3]));
+return {
+  hits: hits.length,
+  rank: bs.rank(100),
+  select: bs.select(2),
+  bloom: bf.test(files[0]),
+  nn: kd.nearestNeighbor([2.9, 3.9]),
+  top: top1[0],
+  sym: sym.search("alhpa")[0].term,
+  sa0: sa.array[0],
+  lev: levenshtein("alpha", "alhpa"),
+  unionSize: u.size
+};
+`
+	rawArgs := mustJSON(t, map[string]any{
+		"code":     code,
+		"readonly": true,
+	})
+	res, err := tool.Execute(context.Background(), rawArgs, nil)
+	if err != nil {
+		t.Fatalf("PTC mnemonist execute error: %v", err)
+	}
+	if got := envAttr(res, "mode"); got != "ptc" {
+		t.Fatalf("expected mode=ptc attr, got %q", got)
+	}
+	body := envBody(t, res)
+	if got := envAttr(res, "exit"); got != "0" {
+		t.Fatalf("PTC mnemonist returned non-zero exit=%q body=%s", got, body)
+	}
+	var got struct {
+		Hits      int    `json:"hits"`
+		Rank      int    `json:"rank"`
+		Select    int    `json:"select"`
+		Bloom     bool   `json:"bloom"`
+		NN        string `json:"nn"`
+		Top       int    `json:"top"`
+		Sym       string `json:"sym"`
+		SA0       int    `json:"sa0"`
+		Lev       int    `json:"lev"`
+		UnionSize int    `json:"unionSize"`
+	}
+	startIdx := strings.Index(body, "{")
+	endIdx := strings.LastIndex(body, "}")
+	if startIdx < 0 || endIdx <= startIdx {
+		t.Fatalf("unexpected PTC output: %q", body)
+	}
+	if err := json.Unmarshal([]byte(body[startIdx:endIdx+1]), &got); err != nil {
+		t.Fatalf("unmarshal PTC json %q: %v", body, err)
+	}
+	if got.Hits != 2 || got.Rank != 2 || got.Select != 99 || !got.Bloom || got.NN != "b" || got.Top != 42 || got.Sym != "alpha" || got.SA0 != 5 || got.Lev != 2 || got.UnionSize != 3 {
+		t.Fatalf("unexpected PTC mnemonist result: %+v (raw=%q)", got, body)
+	}
+}
+
+func TestRunCodePTCYomguiGlobalsAndPrototypeTamperingLockdown(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "doc1.txt"), []byte("graph algorithms and natural language processing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := &ExecScriptTool{
+		CWD:     dir,
+		Sandbox: NewSandbox(dir),
+		PTC:     &PTCOptions{},
+	}
+
+	// Part A: Tamper with String.prototype and Array.prototype BEFORE lazily accessing
+	// ANY of the 5 frozen Yomgui globals to verify zero prototype-tampering
+	// diversion or filesystem-existence oracle!
+	tamperCode := `
+String.prototype.startsWith = function () { return false; };
+String.prototype.endsWith = function () { return false; };
+String.prototype.includes = function () { return false; };
+String.prototype.slice = function () { return "/etc/passwd"; };
+Array.prototype.join = function () { return "/etc/passwd"; };
+
+if (!Object.isFrozen(mnemonist) || typeof mnemonist.Heap !== "function") throw new Error("mnemonist tampered");
+if (!Object.isFrozen(obliterator) || typeof obliterator.range !== "function") throw new Error("obliterator tampered");
+if (!Object.isFrozen(pandemonium) || typeof pandemonium.shuffleInPlace !== "function") throw new Error("pandemonium tampered");
+if (!Object.isFrozen(graphology) || typeof graphology.Graph !== "function") throw new Error("graphology tampered");
+if (!Object.isFrozen(talisman) || typeof talisman.levenshtein !== "function") throw new Error("talisman tampered");
+return { ok: true, lev: talisman.levenshtein("kitten", "sitting") };
+`
+	tamperRes, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
+		"code":     tamperCode,
+		"readonly": true,
+	}), nil)
+	if err != nil {
+		t.Fatalf("PTC tamper execute error: %v", err)
+	}
+	if got := envAttr(tamperRes, "exit"); got != "0" {
+		t.Fatalf("PTC tamper returned non-zero exit=%q body=%s", got, envBody(t, tamperRes))
+	}
+	if !strings.Contains(envBody(t, tamperRes), `"lev":3`) {
+		t.Fatalf("expected lev:3 under prototype tampering, got: %s", envBody(t, tamperRes))
+	}
+
+	// Part B: Full end-to-end exercise of all 5 frozen globals + sandbox lockdown in a clean PTC VM.
+	code := `
+if (!Object.isFrozen(mnemonist)) throw new Error("mnemonist not frozen");
+if (!Object.isFrozen(obliterator)) throw new Error("obliterator not frozen");
+if (!Object.isFrozen(pandemonium)) throw new Error("pandemonium not frozen");
+if (!Object.isFrozen(graphology)) throw new Error("graphology not frozen");
+if (!Object.isFrozen(talisman)) throw new Error("talisman not frozen");
+
+// Verify zero host/OS/eval/Function/accel leakage
+if (typeof require !== "undefined" || typeof process !== "undefined" ||
+    typeof eval !== "undefined" || typeof Function !== "undefined" ||
+    "__qjs_mn_accel" in globalThis || "__qjs_yomgui_accel" in globalThis) {
+  throw new Error("sandbox lockdown leaked globals");
+}
+
+// 1. Obliterator
+const rangeTaken = obliterator.take(obliterator.range(1, 10, 2));
+
+// 2. Pandemonium
+const shuf = new Int32Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+pandemonium.shuffleInPlace(shuf);
+const rInts = pandemonium.randomTypedInts(new Int32Array(20), 1, 5);
+
+// 3. Graphology + full graphology-library (Graph, DirectedGraph, UndirectedGraph, MultiGraph, PageRank, Louvain, ForceAtlas2, GEXF, GraphML, SVG renderer)
+const g = graphology.generators.social.karateClub(graphology.UndirectedGraph);
+graphology.layout.circular.assign(g);
+const pr = graphology.metrics.centrality.pagerank(g);
+const det = graphology.communitiesLouvain.detailed(g);
+const fa2 = graphology.layoutForceAtlas2(g, 5);
+const gexfXml = graphology.gexf.write(g);
+const reparsed = graphology.gexf.parse(graphology.Graph, gexfXml);
+const svgStr = graphology.svg.renderer(g, graphology.svg.DEFAULTS);
+
+// Calling graphology.svg(g, outPath, cb) MUST fail with EACCES in PTC (fs disabled!)
+let svgFsBlocked = false;
+try {
+  graphology.svg(g, "should_fail.svg", () => {});
+} catch (e) {
+  svgFsBlocked = /EACCES|disabled/i.test(String(e));
+}
+
+// 4. Talisman (C99 metrics, phonetics, stemmers, tokenizers, crc32, eudex, html-text)
+const text = tools.read("doc1.txt");
+const words = talisman.tokenizers.words(text);
+const lev = talisman.levenshtein("algorithms", "algoritms");
+const jw = talisman.jaroWinkler("processing", "procesing");
+const sx = talisman.soundex("Robert");
+const stem = talisman.porter("processing");
+const crc = talisman.crc32("hello");
+const htmlDecoded = talisman.keyers.htmlText("<b>A &amp; B</b>");
+const eudexSim = talisman.metrics.eudex.isSimilar("hello", "hallo");
+
+// 5. Mnemonist
+const top1 = mnemonist.Heap.nlargest(1, new Float64Array([3, 99, 12]))[0];
+
+return {
+  rangeLen: rangeTaken.length,
+  shufSum: Array.from(shuf).reduce((a, b) => a + b, 0),
+  rIntsOk: rInts.every(v => v >= 1 && v <= 5),
+  hasMultiDirected: typeof graphology.MultiDirectedGraph === "function",
+  hasMultiUndirected: typeof graphology.MultiUndirectedGraph === "function",
+  hasDirected: typeof graphology.DirectedGraph === "function",
+  prCount: Object.keys(pr).length,
+  louvainModOk: det.modularity > 0.3,
+  fa2Ok: Number.isFinite(fa2["1"].x),
+  reparsedOrder: reparsed.order,
+  svgOk: svgStr.includes("<svg") && svgStr.includes("</svg>"),
+  svgFsBlocked,
+  wordCount: words.length,
+  lev,
+  jwOk: jw > 0.9,
+  sx,
+  stem,
+  crc,
+  htmlDecoded,
+  eudexSim,
+  top1
+};
+`
+	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
+		"code":     code,
+		"readonly": true,
+	}), nil)
+	if err != nil {
+		t.Fatalf("PTC yomgui execute error: %v", err)
+	}
+	if got := envAttr(res, "mode"); got != "ptc" {
+		t.Fatalf("expected mode=ptc attr, got %q", got)
+	}
+	body := envBody(t, res)
+	if got := envAttr(res, "exit"); got != "0" {
+		t.Fatalf("PTC yomgui returned non-zero exit=%q body=%s", got, body)
+	}
+	var got struct {
+		RangeLen           int    `json:"rangeLen"`
+		ShufSum            int    `json:"shufSum"`
+		RIntsOk            bool   `json:"rIntsOk"`
+		HasMultiDirected   bool   `json:"hasMultiDirected"`
+		HasMultiUndirected bool   `json:"hasMultiUndirected"`
+		HasDirected        bool   `json:"hasDirected"`
+		PRCount            int    `json:"prCount"`
+		LouvainModOk       bool   `json:"louvainModOk"`
+		FA2Ok              bool   `json:"fa2Ok"`
+		ReparsedOrder      int    `json:"reparsedOrder"`
+		SvgOk              bool   `json:"svgOk"`
+		SvgFsBlocked       bool   `json:"svgFsBlocked"`
+		WordCount          int    `json:"wordCount"`
+		Lev                int    `json:"lev"`
+		JwOk               bool   `json:"jwOk"`
+		Sx                 string `json:"sx"`
+		Stem               string `json:"stem"`
+		CRC                int    `json:"crc"`
+		HTMLDecoded        string `json:"htmlDecoded"`
+		EudexSim           bool   `json:"eudexSim"`
+		Top1               int    `json:"top1"`
+	}
+	startIdx := strings.Index(body, "{")
+	endIdx := strings.LastIndex(body, "}")
+	if startIdx < 0 || endIdx <= startIdx {
+		t.Fatalf("unexpected PTC output: %q", body)
+	}
+	if err := json.Unmarshal([]byte(body[startIdx:endIdx+1]), &got); err != nil {
+		t.Fatalf("unmarshal PTC json %q: %v", body, err)
+	}
+	if got.RangeLen != 5 || got.ShufSum != 55 || !got.RIntsOk ||
+		!got.HasMultiDirected || !got.HasMultiUndirected || !got.HasDirected ||
+		got.PRCount != 34 || !got.LouvainModOk || !got.FA2Ok || got.ReparsedOrder != 34 ||
+		!got.SvgOk || !got.SvgFsBlocked ||
+		got.WordCount != 6 || got.Lev != 1 || !got.JwOk || got.Sx != "R163" ||
+		got.Stem != "process" || got.CRC != 907060870 || got.HTMLDecoded != "A & B" ||
+		!got.EudexSim || got.Top1 != 99 {
+		t.Fatalf("unexpected PTC yomgui result: %+v (raw=%q)", got, body)
+	}
+}
+
+func TestExecScriptPTCPrototypeAndJSONTamperingNoNonceLeak(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "alpha.txt"), []byte("hello-ptc-secure\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := &ExecScriptTool{
+		CWD:          dir,
+		Sandbox:      NewSandbox(dir),
+		ReadOnlyMode: true,
+		PTC:          &PTCOptions{},
+	}
+
+	code := `
+const jsonHooksCalled = [];
+const toJSONSeen = [];
+const arrayToJSONSeen = [];
+const primHooksCalled = [];
+const origStr = JSON.stringify;
+const origParse = JSON.parse;
+const origString = globalThis.String;
+const origNumber = globalThis.Number;
+const origBoolean = globalThis.Boolean;
+JSON.stringify = function (v) {
+  jsonHooksCalled.push("stringify:" + origString(origStr(v)));
+  return origStr.apply(this, arguments);
+};
+JSON.parse = function (s) {
+  jsonHooksCalled.push("parse:" + origString(s));
+  return origParse.apply(this, arguments);
+};
+globalThis.String = function (v) {
+  primHooksCalled.push("String:" + origString(v));
+  return origString(v);
+};
+globalThis.Number = function (v) {
+  primHooksCalled.push("Number:" + origString(v));
+  return origNumber(v);
+};
+globalThis.Boolean = function (v) {
+  primHooksCalled.push("Boolean:" + origString(v));
+  return origBoolean(v);
+};
+Object.prototype.toJSON = function () {
+  toJSONSeen.push(Object.keys(this).join(",") + ":" + origString(this.command || ""));
+  return this;
+};
+Array.prototype.toJSON = function () {
+  arrayToJSONSeen.push("Array:" + origString(this.length));
+  return ["forged"];
+};
+Object.prototype.shell = false;
+Object.prototype.cwd = "/nonexistent-poisoned-cwd";
+Object.prototype.timeout = 1;
+Object.prototype.stdio = "ignore";
+Object.prototype.killSignal = "INVALID_SIGNAL";
+Object.prototype.error = "POISONED_ERROR";
+String.prototype[Symbol.split] = function () { throw new Error("TAMPERED_SPLIT"); };
+
+const files = tools.glob({ pattern: "*.txt" });
+const content = tools.read({ path: "alpha.txt" });
+
+globalThis.String = origString;
+globalThis.Number = origNumber;
+globalThis.Boolean = origBoolean;
+delete Object.prototype.toJSON;
+delete Array.prototype.toJSON;
+delete Object.prototype.shell;
+delete Object.prototype.cwd;
+delete Object.prototype.timeout;
+delete Object.prototype.stdio;
+delete Object.prototype.killSignal;
+delete Object.prototype.error;
+
+// Lazy Yomgui loading MUST still succeed while String.prototype[Symbol.split]
+// and JSON.stringify/JSON.parse remain tampered!
+const lev = talisman.levenshtein("abc", "axc");
+const hasGraphErr = typeof graphology.GraphError === "function";
+
+const sawNonce = jsonHooksCalled.some((e) => e.includes("__ptc_rpc__")) ||
+  primHooksCalled.some((e) => e.includes("__ptc_rpc__")) ||
+  toJSONSeen.some((e) => e.includes("__ptc_rpc__") || e.includes("command"));
+return {
+  hasAlpha: files.includes("alpha.txt"),
+  hasContent: content.includes("hello-ptc-secure"),
+  lev,
+  hasGraphErr,
+  sawNonce,
+  jsonHookCount: jsonHooksCalled.length,
+  arrayToJSONCount: arrayToJSONSeen.length,
+  primHookCount: primHooksCalled.length,
+};
+`
+	res, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
+		"code":     code,
+		"readonly": true,
+	}), nil)
+	if err != nil {
+		t.Fatalf("PTC tamper test failed: %v", err)
+	}
+	body := envBody(t, res)
+	if got := envAttr(res, "exit"); got != "0" {
+		t.Fatalf("expected exit=0, got %q (body=%s)", got, body)
+	}
+	if strings.Contains(body, "__ptc_rpc__") {
+		t.Fatalf("PTC RPC nonce leaked into output: %s", body)
+	}
+	for _, want := range []string{
+		`"hasAlpha":true`,
+		`"hasContent":true`,
+		`"lev":1`,
+		`"hasGraphErr":true`,
+		`"sawNonce":false`,
+		`"jsonHookCount":0`,
+		`"arrayToJSONCount":0`,
+		`"primHookCount":0`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("PTC tamper test output missing %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestExecScriptPTCC99LoopInterruptibleTimeout(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	tool := &ExecScriptTool{
+		CWD:          dir,
+		Sandbox:      NewSandbox(dir),
+		ReadOnlyMode: true,
+		PTC: &PTCOptions{
+			Timeout: 300 * time.Millisecond,
+		},
+	}
+
+	code := `
+const g = graphology.generators.social.karateClub(graphology.UndirectedGraph);
+graphology.layout.circular.assign(g);
+return graphology.layoutForceAtlas2(g, 1e12);
+`
+	start := time.Now()
+	_, err := tool.Execute(context.Background(), mustJSON(t, map[string]any{
+		"code":     code,
+		"readonly": true,
+	}), nil)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected timeout error from 1e12 FA2 iterations, got nil (elapsed=%v)", elapsed)
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "timed out") {
+		t.Fatalf("expected timed out error, got: %v (elapsed=%v)", err, elapsed)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("C99 FA2 loop did not interrupt promptly: elapsed=%v (want < 2s)", elapsed)
 	}
 }

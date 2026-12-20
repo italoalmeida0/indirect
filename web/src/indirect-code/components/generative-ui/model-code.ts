@@ -447,6 +447,12 @@ const RESOLVABLE_SPECIFIERS = new Set([
   "cannon",
   "matter-js",
   "matter",
+  "mnemonist",
+  "obliterator",
+  "pandemonium",
+  "graphology",
+  "graphology-library",
+  "talisman",
 ]);
 
 /** URL literals allowed for module specifiers: the one vetted lib CDN. */
@@ -1958,7 +1964,8 @@ function auditImports(ast: Node): { error: string; loc?: { line?: number; column
       error:
         `unsupported import${bad.length > 1 ? "s" : ""}: ${bad.map((s) => JSON.stringify(s)).join(", ")} — ` +
         `built-in static imports are: react, react-dom/client, three (also exports OrbitControls, RoomEnvironment, RoundedBoxGeometry), ` +
-        `d3, gsap, chart (or chart.js/auto), leaflet, cannon-es, matter-js. ` +
+        `d3, gsap, chart (or chart.js/auto), leaflet, cannon-es, matter-js, mnemonist, obliterator, pandemonium, ` +
+        `graphology (also exports graphology-library namespaces), graphology-library, talisman (import named exports from the root specifier, not subpaths). ` +
         `For other packages use dynamic import("https://esm.sh/pkg@version") with a fallback.`,
     };
   }

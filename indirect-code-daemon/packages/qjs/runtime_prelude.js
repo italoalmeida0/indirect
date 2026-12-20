@@ -13,6 +13,62 @@
   const rawSetPromiseHook = globalThis.__qjs_set_promise_hook;
   const rawIsProxy = globalThis.__qjs_is_proxy;
   const vmPinSym = globalThis.__qjs_vm_pin_sym;
+  const mnAccel = globalThis.__qjs_mn_accel || null;
+  const ygAccel = globalThis.__qjs_yomgui_accel || null;
+  const _primStrSlice = Function.prototype.call.bind(String.prototype.slice);
+  const _primStrIndexOf = Function.prototype.call.bind(String.prototype.indexOf);
+  const _primStrToLowerCase = Function.prototype.call.bind(String.prototype.toLowerCase);
+  const _primArrSlice = Function.prototype.call.bind(Array.prototype.slice);
+  const _primArrJoin = Function.prototype.call.bind(Array.prototype.join);
+  const _primArrPush = Function.prototype.call.bind(Array.prototype.push);
+  const _primArrPop = Function.prototype.call.bind(Array.prototype.pop);
+  const _primArrMap = Function.prototype.call.bind(Array.prototype.map);
+  const _primArrayIsArray = Array.isArray;
+  const _primJSONStringify = JSON.stringify;
+  const _primJSONParse = JSON.parse;
+  const _primObjCreate = Object.create;
+  const _primObjKeys = Object.keys;
+  const _primObjEntries = Object.entries;
+  const _primHasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+  const _primObjDefineProperty = Object.defineProperty;
+  const _primString = String;
+  const _primStringFromCharCode = String.fromCharCode;
+  const _primNumber = Number;
+  const _primNumberIsFinite = Number.isFinite;
+  const _primNumberIsNaN = Number.isNaN;
+  const _primMathTrunc = Math.trunc;
+  const _primBoolean = Boolean;
+  const _primUint8Array = Uint8Array;
+  const _primUint8Subarray = Function.prototype.call.bind(Uint8Array.prototype.subarray);
+  function _primStrStartsWith(str, prefix) {
+    return _primStrSlice(str, 0, prefix.length) === prefix;
+  }
+  function _primStrEndsWith(str, suffix) {
+    return str.length >= suffix.length && _primStrSlice(str, str.length - suffix.length) === suffix;
+  }
+  function _primStrIncludes(str, sub) {
+    return _primStrIndexOf(str, sub) !== -1;
+  }
+  function _primStrSplit(str, sep) {
+    const out = [];
+    const s = "" + str;
+    if (sep === "") {
+      for (let i = 0; i < s.length; i++) _primArrPush(out, _primStrSlice(s, i, i + 1));
+      return out;
+    }
+    let start = 0;
+    const sepLen = sep.length;
+    for (;;) {
+      const idx = _primStrIndexOf(s, sep, start);
+      if (idx === -1) {
+        _primArrPush(out, _primStrSlice(s, start));
+        break;
+      }
+      _primArrPush(out, _primStrSlice(s, start, idx));
+      start = idx + sepLen;
+    }
+    return out;
+  }
 
   delete globalThis.__qjs_host_call;
   delete globalThis.__qjs_write_fd;
@@ -24,6 +80,8 @@
   delete globalThis.__qjs_set_promise_hook;
   delete globalThis.__qjs_is_proxy;
   delete globalThis.__qjs_vm_pin_sym;
+  delete globalThis.__qjs_mn_accel;
+  delete globalThis.__qjs_yomgui_accel;
 
   if (vmPinSym) {
     const origGetOwnPropertySymbols = Object.getOwnPropertySymbols;
@@ -53,7 +111,7 @@
           const name = this && this.name !== undefined ? String(this.name) : "Error";
           const msg = this && this.message !== undefined && this.message !== "" ? String(this.message) : "";
           const header = msg ? `${name}: ${msg}` : name;
-          if (raw.startsWith(header)) return raw;
+          if (_primStrStartsWith(raw, header)) return raw;
           return raw ? `${header}\n${raw}` : header;
         },
         set(v) {
@@ -219,9 +277,9 @@
   // =========================================================================
 
   function utf8Encode(str) {
-    str = String(str);
+    str = typeof str === "string" ? str : _primString(str);
     const len = str.length;
-    const out = new Uint8Array(len * 3);
+    const out = new _primUint8Array(len * 3);
     let p = 0;
     for (let i = 0; i < len; i++) {
       let c = str.charCodeAt(i);
@@ -412,19 +470,19 @@
     let i = start;
     const flushText = () => {
       if (out.length > 0) {
-        parts.push(out);
+        _primArrPush(parts, out);
         out = "";
       }
-      return parts.length === 0 ? "" : parts.length === 1 ? parts[0] : parts.join("");
+      return parts.length === 0 ? "" : parts.length === 1 ? parts[0] : _primArrJoin(parts, "");
     };
     while (i < end) {
       if (out.length >= 4096) {
-        parts.push(out);
+        _primArrPush(parts, out);
         out = "";
       }
       const b0 = bytes[i];
       if (b0 < 0x80) {
-        out += String.fromCharCode(b0);
+        out += _primStringFromCharCode(b0);
         i++;
       } else if ((b0 & 0xe0) === 0xc0) {
         if (i + 1 >= end) {
@@ -441,7 +499,7 @@
           i++;
           continue;
         }
-        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+        out += _primStringFromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
         i += 2;
       } else if ((b0 & 0xf0) === 0xe0) {
         const validSecond = i + 1 < end && (bytes[i + 1] & 0xc0) === 0x80 && !(b0 === 0xe0 && bytes[i + 1] < 0xa0) && !(b0 === 0xed && bytes[i + 1] >= 0xa0);
@@ -469,7 +527,7 @@
           i += validSecond ? 2 : 1;
           continue;
         }
-        out += String.fromCharCode(cp);
+        out += _primStringFromCharCode(cp);
         i += 3;
       } else if ((b0 & 0xf8) === 0xf0 && b0 <= 0xf4) {
         let validCont = 0;
@@ -503,7 +561,7 @@
           continue;
         }
         const u = cp - 0x10000;
-        out += String.fromCharCode(0xd800 + (u >> 10), 0xdc00 + (u & 0x3ff));
+        out += _primStringFromCharCode(0xd800 + (u >> 10), 0xdc00 + (u & 0x3ff));
         i += 4;
       } else {
         if (fatal) {
@@ -908,7 +966,7 @@
 
   function normalizeEncoding(enc) {
     if (!enc) return "utf8";
-    const e = String(enc).toLowerCase();
+    const e = _primStrToLowerCase(typeof enc === "string" ? enc : _primString(enc));
     switch (e) {
       case "utf8":
       case "utf-8":
@@ -935,7 +993,7 @@
   }
 
   function decodeStringByEncoding(str, encoding) {
-    str = String(str);
+    str = typeof str === "string" ? str : _primString(str);
     const enc = normalizeEncoding(encoding);
     if (!enc) {
       const err = new TypeError(`Unknown encoding: ${encoding}`);
@@ -1148,8 +1206,8 @@
     }
 
     toString(encoding = "utf8", start = 0, end = this.length) {
-      start = start === undefined ? 0 : (Math.trunc(Number(start)) || 0);
-      end = end === undefined ? this.length : (Number.isNaN(Number(end)) ? 0 : Math.trunc(Number(end)));
+      start = start === undefined ? 0 : (_primMathTrunc(_primNumber(start)) || 0);
+      end = end === undefined ? this.length : (_primNumberIsNaN(_primNumber(end)) ? 0 : _primMathTrunc(_primNumber(end)));
       if (start < 0) start = 0;
       if (end > this.length) end = this.length;
       const enc = normalizeEncoding(encoding);
@@ -3270,7 +3328,18 @@
     },
     getBuiltinModule(id) {
       if (typeof id !== "string") return undefined;
-      const clean = id.startsWith("node:") ? id.slice(5) : id;
+      if (id === "mnemonist") return getYomguiBundle("mnemonist").get("");
+      if (id === "obliterator") return getYomguiBundle("obliterator").get("");
+      if (id === "pandemonium") return getYomguiBundle("pandemonium").get("");
+      if (id === "graphology") return getYomguiBundle("graphology").get("graphology");
+      if (id === "graphology-library") return getYomguiBundle("graphology").get("graphology-library");
+      if (id === "talisman") return getYomguiBundle("talisman").get("");
+      const yg = resolveYomguiMeta(id);
+      if (yg !== null) {
+        if (!yg.known) return undefined;
+        return getYomguiBundle(yg.bundle).get(yg.sub);
+      }
+      const clean = _primStrStartsWith(id, "node:") ? _primStrSlice(id, 5) : id;
       return builtins[clean];
     },
     setUncaughtExceptionCaptureCallback(fn) {
@@ -10799,20 +10868,23 @@
 
   function normalizeEnvOption(envOpt) {
     if (envOpt === undefined || envOpt === null) return undefined;
-    const out = Object.create(null);
-    for (const [k, v] of Object.entries(envOpt)) {
-      if (v !== undefined) out[String(k)] = String(v);
+    const out = _primObjCreate(null);
+    const entries = _primObjEntries(envOpt);
+    for (let i = 0; i < entries.length; i++) {
+      const k = entries[i][0];
+      const v = entries[i][1];
+      if (v !== undefined) out[typeof k === "string" ? k : _primString(k)] = typeof v === "string" ? v : _primString(v);
     }
     return out;
   }
 
   function normalizeStdioOption(stdio) {
     if (typeof stdio === "string") return [stdio, stdio, stdio];
-    if (Array.isArray(stdio)) {
+    if (_primArrayIsArray(stdio)) {
       return [
-        stdio[0] === null || stdio[0] === undefined ? "pipe" : String(stdio[0]),
-        stdio[1] === null || stdio[1] === undefined ? "pipe" : String(stdio[1]),
-        stdio[2] === null || stdio[2] === undefined ? "pipe" : String(stdio[2]),
+        stdio[0] === null || stdio[0] === undefined ? "pipe" : (typeof stdio[0] === "string" ? stdio[0] : _primString(stdio[0])),
+        stdio[1] === null || stdio[1] === undefined ? "pipe" : (typeof stdio[1] === "string" ? stdio[1] : _primString(stdio[1])),
+        stdio[2] === null || stdio[2] === undefined ? "pipe" : (typeof stdio[2] === "string" ? stdio[2] : _primString(stdio[2])),
       ];
     }
     return undefined;
@@ -10823,66 +10895,82 @@
     if (typeof sig === "number") {
       if (sig === 0) return 0;
       const sigMap = osMod.constants.signals;
-      for (const [k, v] of Object.entries(sigMap)) {
-        if (v === sig) return k;
+      const entries = _primObjEntries(sigMap);
+      for (let i = 0; i < entries.length; i++) {
+        if (entries[i][1] === sig) return entries[i][0];
       }
       throw makeNodeError("ERR_UNKNOWN_SIGNAL", `Unknown signal: ${sig}`, TypeError);
     }
     if (typeof sig === "string") {
-      if (Object.prototype.hasOwnProperty.call(osMod.constants.signals, sig)) return sig;
+      if (_primHasOwn(osMod.constants.signals, sig)) return sig;
       throw makeNodeError("ERR_UNKNOWN_SIGNAL", `Unknown signal: ${sig}`, TypeError);
     }
     throw makeNodeError("ERR_INVALID_ARG_TYPE", `The "${propName}" property must be one of type string or number. Received ${sig === null ? "null" : typeof sig}`, TypeError);
   }
 
   function spawnSync(command, args, options) {
-    if (args && !Array.isArray(args) && typeof args === "object") {
+    if (args && !_primArrayIsArray(args) && typeof args === "object") {
       options = args;
       args = [];
     }
-    args = Array.isArray(args) ? args.map(String) : [];
-    options = options || {};
-    const killSignal = validateKillSignal(options.killSignal);
-    const input = options.input !== undefined ? toBytesInput(options.input, options.encoding) : undefined;
-    const maxBuffer = options.maxBuffer !== undefined ? Number(options.maxBuffer) : 10 * 1024 * 1024;
-    const stdio = normalizeStdioOption(options.stdio);
-    const req = {
-      command: String(command),
-      args,
-      cwd: options.cwd ? normPathArg(options.cwd) : "",
-      env: normalizeEnvOption(options.env),
-      shell: options.shell || false,
-      timeoutMs: options.timeout ? Number(options.timeout) : 0,
-      maxBuffer: Number.isFinite(maxBuffer) && maxBuffer > 0 ? maxBuffer : 0,
-      stdio,
-      killSignal,
-    };
-    const res = hostCall("cp.spawnSync", JSON.stringify(req), input);
-    const meta = JSON.parse(res.json);
-    const bin = res.bin || new Uint8Array(0);
-    const stdoutBytes = bin.subarray(0, meta.stdoutLen || 0);
-    const stderrBytes = bin.subarray(meta.stdoutLen || 0);
+    args = _primArrayIsArray(args) ? _primArrMap(args, (a) => (typeof a === "string" ? a : _primString(a))) : [];
+    const hasOpts = options !== undefined && options !== null && typeof options === "object";
+    const optKillSignal = hasOpts && _primHasOwn(options, "killSignal") ? options.killSignal : undefined;
+    const optInput = hasOpts && _primHasOwn(options, "input") ? options.input : undefined;
+    const optEncoding = hasOpts && _primHasOwn(options, "encoding") ? options.encoding : undefined;
+    const optMaxBuffer = hasOpts && _primHasOwn(options, "maxBuffer") ? options.maxBuffer : undefined;
+    const optStdio = hasOpts && _primHasOwn(options, "stdio") ? options.stdio : undefined;
+    const optCwd = hasOpts && _primHasOwn(options, "cwd") ? options.cwd : undefined;
+    const optEnv = hasOpts && _primHasOwn(options, "env") ? options.env : undefined;
+    const optShell = hasOpts && _primHasOwn(options, "shell") ? options.shell : undefined;
+    const optTimeout = hasOpts && _primHasOwn(options, "timeout") ? options.timeout : undefined;
+    const killSignal = validateKillSignal(optKillSignal);
+    const input = optInput !== undefined ? toBytesInput(optInput, optEncoding) : undefined;
+    const maxBuffer = optMaxBuffer !== undefined ? _primNumber(optMaxBuffer) : 10 * 1024 * 1024;
+    const stdio = normalizeStdioOption(optStdio);
+    _primObjDefineProperty(args, "toJSON", { value: undefined, enumerable: false, configurable: true });
+    if (stdio) _primObjDefineProperty(stdio, "toJSON", { value: undefined, enumerable: false, configurable: true });
+    const req = _primObjCreate(null);
+    req.command = typeof command === "string" ? command : _primString(command);
+    req.args = args;
+    req.cwd = optCwd ? normPathArg(optCwd) : "";
+    req.env = normalizeEnvOption(optEnv);
+    req.shell = optShell || false;
+    req.timeoutMs = optTimeout ? _primNumber(optTimeout) : 0;
+    req.maxBuffer = _primNumberIsFinite(maxBuffer) && maxBuffer > 0 ? maxBuffer : 0;
+    req.stdio = stdio;
+    req.killSignal = killSignal;
+    const res = hostCall("cp.spawnSync", _primJSONStringify(req), input);
+    const meta = _primJSONParse(res.json);
+    const bin = (_primHasOwn(res, "bin") && res.bin) || new _primUint8Array(0);
+    const stdoutLen = _primHasOwn(meta, "stdoutLen") ? (meta.stdoutLen || 0) : 0;
+    const stdoutBytes = _primUint8Subarray(bin, 0, stdoutLen);
+    const stderrBytes = _primUint8Subarray(bin, stdoutLen);
     const stdoutBuf = new Buffer(stdoutBytes.buffer, stdoutBytes.byteOffset, stdoutBytes.byteLength);
     const stderrBuf = new Buffer(stderrBytes.buffer, stderrBytes.byteOffset, stderrBytes.byteLength);
-    const enc = options.encoding && options.encoding !== "buffer" ? options.encoding : null;
-    const stdout = meta.stdoutNull ? null : (enc ? stdoutBuf.toString(enc) : stdoutBuf);
-    const stderr = meta.stderrNull ? null : (enc ? stderrBuf.toString(enc) : stderrBuf);
+    const enc = optEncoding && optEncoding !== "buffer" ? optEncoding : null;
+    const stdoutNull = _primHasOwn(meta, "stdoutNull") && _primBoolean(meta.stdoutNull);
+    const stderrNull = _primHasOwn(meta, "stderrNull") && _primBoolean(meta.stderrNull);
+    const stdout = stdoutNull ? null : (enc ? stdoutBuf.toString(enc) : stdoutBuf);
+    const stderr = stderrNull ? null : (enc ? stderrBuf.toString(enc) : stderrBuf);
     let error;
-    if (meta.error) {
-      error = new Error(meta.error);
-      if (meta.errorCode) error.code = meta.errorCode;
-      else if (meta.error === "ETIMEDOUT") error.code = "ETIMEDOUT";
-      else if (String(meta.error).startsWith("ENOBUFS")) error.code = "ENOBUFS";
-      if (meta.syscall) error.syscall = meta.syscall;
-      if (meta.path) error.path = meta.path;
+    const metaErr = _primHasOwn(meta, "error") ? meta.error : undefined;
+    if (metaErr) {
+      error = new Error(metaErr);
+      const metaErrCode = _primHasOwn(meta, "errorCode") ? meta.errorCode : undefined;
+      if (metaErrCode) error.code = metaErrCode;
+      else if (metaErr === "ETIMEDOUT") error.code = "ETIMEDOUT";
+      else if (_primStrStartsWith(typeof metaErr === "string" ? metaErr : _primString(metaErr), "ENOBUFS")) error.code = "ENOBUFS";
+      if (_primHasOwn(meta, "syscall") && meta.syscall) error.syscall = meta.syscall;
+      if (_primHasOwn(meta, "path") && meta.path) error.path = meta.path;
     }
     return {
-      pid: meta.pid || 0,
+      pid: (_primHasOwn(meta, "pid") && meta.pid) || 0,
       output: [null, stdout, stderr],
       stdout,
       stderr,
-      status: meta.status !== undefined ? meta.status : null,
-      signal: meta.signal || null,
+      status: _primHasOwn(meta, "status") && meta.status !== undefined ? meta.status : null,
+      signal: (_primHasOwn(meta, "signal") && meta.signal) || null,
       error,
     };
   }
@@ -17342,12 +17430,127 @@
 
   const cjsCache = Object.create(null);
 
+  const yomguiBundles = _primObjCreate(null);
+  const yomguiSpecCache = _primObjCreate(null);
+  const yomguiRootModules = [
+    "mnemonist",
+    "obliterator",
+    "pandemonium",
+    "graphology",
+    "graphology-library",
+    "graphology-assertions",
+    "graphology-canvas",
+    "graphology-communities-louvain",
+    "graphology-components",
+    "graphology-generators",
+    "graphology-gexf",
+    "graphology-graphml",
+    "graphology-indices",
+    "graphology-layout",
+    "graphology-layout-force",
+    "graphology-layout-forceatlas2",
+    "graphology-layout-noverlap",
+    "graphology-metrics",
+    "graphology-operators",
+    "graphology-shortest-path",
+    "graphology-simple-path",
+    "graphology-svg",
+    "graphology-traversal",
+    "graphology-utils",
+    "talisman",
+  ];
+
+  function maybeYomguiPrefix(raw) {
+    if (typeof raw !== "string" || raw.length === 0) return false;
+    const s = _primStrStartsWith(raw, "indirect:") ? _primStrSlice(raw, 9) : raw;
+    return (
+      _primStrStartsWith(s, "mnemonist") ||
+      _primStrStartsWith(s, "obliterator") ||
+      _primStrStartsWith(s, "pandemonium") ||
+      _primStrStartsWith(s, "graphology") ||
+      _primStrStartsWith(s, "talisman")
+    );
+  }
+
+  function resolveYomguiMeta(id) {
+    if (!maybeYomguiPrefix(id)) return null;
+    if (id in yomguiSpecCache) return yomguiSpecCache[id];
+    const info = _primJSONParse(hostCall("yomgui.resolve", id));
+    const res = info && info.ns ? info : null;
+    yomguiSpecCache[id] = res;
+    return res;
+  }
+
+  function yomguiSharedRequire(spec) {
+    if (spec === "node:fs" || spec === "fs") {
+      if ("fs" in builtins) return builtins["fs"];
+      throw makeNodeError("EACCES", "EACCES: builtin module disabled in read-only script sandbox");
+    }
+    const yg = resolveYomguiMeta(spec);
+    if (yg !== null && yg.known) {
+      return getYomguiBundle(yg.bundle).get(yg.sub);
+    }
+    throw makeNodeError("ERR_UNKNOWN_BUILTIN_MODULE", `No such built-in module: ${spec}`);
+  }
+
+  function yomguiResolveRel(fromId, req, factories, allowBareLocal) {
+    const s = req ? "" + req : "";
+    if (_primStrStartsWith(s, "./") || _primStrStartsWith(s, "../")) {
+      const baseParts = _primStrIncludes(fromId, "/") ? _primArrSlice(_primStrSplit(fromId, "/"), 0, -1) : [];
+      const reqParts = _primStrSplit(s, "/");
+      for (let i = 0; i < reqParts.length; i++) {
+        const p = reqParts[i];
+        if (!p || p === ".") continue;
+        if (p === "..") _primArrPop(baseParts);
+        else _primArrPush(baseParts, p);
+      }
+      let joined = _primArrJoin(baseParts, "/");
+      if (_primStrEndsWith(joined, ".js")) joined = _primStrSlice(joined, 0, -3);
+      else if (_primStrEndsWith(joined, ".mjs")) joined = _primStrSlice(joined, 0, -4);
+      if (allowBareLocal) {
+        if (joined in factories) return { local: true, id: joined };
+        if ((joined + "/index") in factories) return { local: true, id: joined + "/index" };
+        return { local: true, id: joined };
+      }
+      return { local: true, id: joined || "index" };
+    }
+    if (allowBareLocal) {
+      let b = s;
+      if (_primStrEndsWith(b, ".js")) b = _primStrSlice(b, 0, -3);
+      if (b in factories) return { local: true, id: b };
+      if ((b + "/index") in factories) return { local: true, id: b + "/index" };
+      return { local: false, id: b };
+    }
+    return { local: false, id: s };
+  }
+
+  function getYomguiBundle(bundleName) {
+    if (bundleName in yomguiBundles) return yomguiBundles[bundleName];
+    const src = hostCall("yomgui.source", bundleName);
+    const factory = evalScript("(" + src + ")", "<" + bundleName + ">");
+    const reg = factory(mnAccel, ygAccel, yomguiSharedRequire, yomguiResolveRel, _primObjCreate, _primObjKeys);
+    yomguiBundles[bundleName] = reg;
+    return reg;
+  }
+
+  function resolveYomguiId(yg, rawId) {
+    if (yg && yg.known) return yg.canon;
+    throw makeNodeError("ERR_UNKNOWN_BUILTIN_MODULE", `No such built-in module: ${rawId}`);
+  }
+
+  function loadYomgui(yg, rawId) {
+    resolveYomguiId(yg, rawId);
+    return getYomguiBundle(yg.bundle).get(yg.sub);
+  }
+
   function resolveCJS(id, baseDir) {
     const s = String(id);
-    if (s.startsWith("node:")) {
-      const name = s.slice(5);
+    if (_primStrStartsWith(s, "node:")) {
+      const name = _primStrSlice(s, 5);
       if (name in builtins) return "node:" + name;
     }
+    const yg = resolveYomguiMeta(s);
+    if (yg !== null) return resolveYomguiId(yg, s);
     if (s in builtins) return s;
     return hostCall("module.resolve", JSON.stringify({ id: s, baseDir: baseDir || processObj.cwd() }));
   }
@@ -17440,16 +17643,20 @@
     const getBaseDir = () => (fromFile ? activePath.dirname(fromFile) : processObj.cwd());
     function req(id) {
       if (typeof id !== "string" || !id) throw new TypeError("The 'id' argument must be a non-empty string");
-      if (id.startsWith("node:")) {
-        const name = id.slice(5);
+      if (_primStrStartsWith(id, "node:")) {
+        const name = _primStrSlice(id, 5);
         if (name in builtins) return builtins[name];
       }
+      const yg = resolveYomguiMeta(id);
+      if (yg !== null) return loadYomgui(yg, id);
       if (id in builtins) return builtins[id];
 
       const resolved = resolveCJS(id, getBaseDir());
-      if (resolved.startsWith("node:")) {
-        return builtins[resolved.slice(5)];
+      if (_primStrStartsWith(resolved, "node:")) {
+        return builtins[_primStrSlice(resolved, 5)];
       }
+      const resolvedYg = resolveYomguiMeta(resolved);
+      if (resolvedYg !== null) return loadYomgui(resolvedYg, resolved);
       if (cjsCache[resolved]) {
         return cjsCache[resolved].exports;
       }
@@ -17539,7 +17746,9 @@
   globalThis.__qjs_require.makeMetaResolve = function (metaUrl) {
     return function resolve(specifier) {
       const s = String(specifier);
-      if (s.startsWith("node:")) return s;
+      if (_primStrStartsWith(s, "node:")) return s;
+      const yg = resolveYomguiMeta(s);
+      if (yg !== null) return resolveYomguiId(yg, s);
       if (s in builtins) return "node:" + s;
       if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s) && !/^[a-zA-Z]:[\\/]/.test(s)) {
         if (s.startsWith("file://")) {
@@ -17613,7 +17822,9 @@
     }
     static isBuiltin(moduleName) {
       const s = String(moduleName);
-      if (s.startsWith("node:")) return s.slice(5) in builtins;
+      if (_primStrStartsWith(s, "node:")) return _primStrSlice(s, 5) in builtins;
+      const yg = resolveYomguiMeta(s);
+      if (yg !== null) return Boolean(yg.known);
       return s in builtins;
     }
     static _resolveFilename(request, parent) {
@@ -19506,7 +19717,7 @@
     toUnicode: domainToUnicode,
   };
 
-  const finalBuiltinNames = Object.keys(builtins);
+  const finalBuiltinNames = Object.keys(builtins).concat(yomguiRootModules);
   Module.builtinModules = finalBuiltinNames;
   builtins["module"].builtinModules = finalBuiltinNames;
 

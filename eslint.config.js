@@ -18,6 +18,8 @@ export default tseslint.config(
       "docs/**",
       // Vendored browser assets (generative UI sandbox libraries).
       "web/public/**",
+      // Transient uncompressed vendored bundles in the QuickJS Go package.
+      "indirect-code-daemon/packages/qjs/*_bundle.js",
       // Third-party reference snapshots (git-ignored, carry their own configs).
       "remote-code-ref/**",
       // Local scratch/reference checkouts (not part of this repo's build).
