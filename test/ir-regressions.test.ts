@@ -317,7 +317,101 @@ describe("IR request and target regressions", () => {
       messages: [{ role: "user", content: "hi" }],
     });
     expect((encodeIR("openai", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).reasoning_effort).toBeUndefined();
+    expect((encodeIR("openai", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).chat_template_kwargs).toEqual({ thinking: false });
     expect((encodeIR("responses", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).reasoning).toBeUndefined();
+
+    // Family-aware reasoning-off wire adaptation:
+    // - OpenRouter converts chat_template_kwargs.thinking=false into reasoning:{enabled:false}
+    // - Strict OpenAI strips chat_template_kwargs
+    // - Synthetic/generic keeps chat_template_kwargs:{thinking:false}
+    const offChat = encodeIR("openai", offIR, "deepseek-flash", { supportedEfforts: supported }) as Record<string, unknown>;
+    const orOff = normalizeAttemptBody(offChat, {
+      via: "openai",
+      openai_base_url: "https://openrouter.ai/api/v1",
+      upstreamModel: "deepseek/deepseek-v4.1-flash",
+    }) as any;
+    expect(orOff.chat_template_kwargs).toBeUndefined();
+    expect(orOff.reasoning).toEqual({ enabled: false });
+
+    const oaiOff = normalizeAttemptBody(offChat, {
+      via: "openai",
+      openai_base_url: "https://api.openai.com/v1",
+      upstreamModel: "gpt-5",
+    }) as any;
+    expect(oaiOff.chat_template_kwargs).toBeUndefined();
+
+    const synOff = normalizeAttemptBody(offChat, {
+      via: "openai",
+      openai_base_url: "https://api.synthetic.new/v1",
+      upstreamModel: "hf:deepseek-ai/DeepSeek-V4.1-Flash",
+    }) as any;
+    expect(synOff.chat_template_kwargs).toEqual({ thinking: false });
+
+    // OpenRouter must preserve reasoning: { enabled: false } for ALL open-weight
+    // thinking families (including gpt-oss and minimax) on both translated and
+    // passthrough chat requests.
+    for (const modelId of ["openai/gpt-oss-120b", "minimax/minimax-m2.5"]) {
+      const orTranslated = normalizeAttemptBody(offChat, {
+        via: "openai",
+        openai_base_url: "https://openrouter.ai/api/v1",
+        upstreamModel: modelId,
+      }) as any;
+      expect(orTranslated.chat_template_kwargs).toBeUndefined();
+      expect(orTranslated.reasoning).toEqual({ enabled: false });
+
+      const orPassthrough = normalizeAttemptBody(
+        { model: modelId, messages: [{ role: "user", content: "hi" }], reasoning_effort: "none" },
+        {
+          via: "openai",
+          openai_base_url: "https://openrouter.ai/api/v1",
+          upstreamModel: modelId,
+        },
+      ) as any;
+      expect(orPassthrough.reasoning_effort).toBeUndefined();
+      expect(orPassthrough.reasoning).toEqual({ enabled: false });
+    }
+  });
+  test("buffered chat decoder deduplicates reasoning + reasoning_content and stream parser keeps reasoning_details signature", () => {
+    const dup = decodeResponseToIR(
+      "openai",
+      JSON.stringify({
+        id: "c1",
+        choices: [{
+          finish_reason: "stop",
+          message: {
+            role: "assistant",
+            content: "ok",
+            reasoning: "same thought",
+            reasoning_content: "same thought",
+          },
+        }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      }),
+      "deepseek-flash",
+    );
+    expect(dup.thinking).toHaveLength(1);
+    expect(dup.thinking[0]?.data).toBe("same thought");
+
+    const tStream = new IRStreamTranslator("openai", "anthropic", "deepseek-flash");
+    try {
+      const chunks = tStream.feed(
+        enc.encode(
+          frame("", {
+            choices: [{
+              delta: {
+                reasoning: "step 1",
+                reasoning_details: [{ type: "reasoning.text", text: "step 1", signature: "sig_abc" }],
+              },
+            }],
+          }),
+        ),
+      );
+      const wire = chunks.map((c) => (typeof c === "string" ? c : new TextDecoder().decode(c))).join("");
+      expect(wire).toContain("step 1");
+      expect(wire).toContain("sig_abc");
+    } finally {
+      tStream.dispose();
+    }
   });
   test("SSE error frames preserve attached usage and set terminalErrorUsage on OpenAI and Anthropic streams", () => {
     const chatErrWire = frame("", {

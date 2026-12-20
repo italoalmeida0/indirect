@@ -2900,6 +2900,9 @@ export default function IndirectCodePage() {
         // single-message notice) carry the same history cursor as
         // session_data: replace the authoritative tail and retain older pages.
         if ((msg as any).bgTasks) background.noteSessionTasks((msg as any).bgTasks, msg.sessionId);
+        // Full tail refresh (e.g. after a transient WS reconnect): invalidate
+        // cached widget sources so any widget edited while disconnected re-fetches.
+        invalidateWidgetSources(msg.sessionId);
         transcript.applySessionContent(msg.sessionId, msg.messages || [], msg.compaction, (msg as any).history, msg);
         break;
       }

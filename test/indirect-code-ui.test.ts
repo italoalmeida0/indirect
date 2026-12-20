@@ -241,6 +241,63 @@ test("new thinking supersedes earlier plain text in the same turn", () => {
   expect(visibleAssistantTexts(buildRenderBlocks(list))).toEqual(["Revised answer."]);
 });
 
+test("StopLength continuation text is preserved across subsequent continuation thinking", () => {
+  const list: ChatMessage[] = [
+    {id:"u",role:"user",srcIdx:0,blocks:[{type:"text",text:"write long"}]},
+    {id:"a1",role:"assistant",srcIdx:1,hasContinuationText:true,blocks:[{type:"text",text:"Part 1."}]},
+    {id:"a2",role:"assistant",srcIdx:2,blocks:[{type:"reasoning",reasoning:"Continuing..."},{type:"text",text:"Part 2."}]},
+  ];
+  expect(visibleAssistantTexts(buildRenderBlocks(list))).toEqual(["Part 1.", "Part 2."]);
+});
+
+test("displayToolArgs extracts widget id and Talk tool targets while streaming partial JSON", () => {
+  expect(displayToolArgs('{"id":"turbo_kart_gp","content":"export default')).toMatchObject({ id: "turbo_kart_gp" });
+  expect(displayToolArgs('{"query":"WebGPU Safari 26","limit":5')).toMatchObject({ query: "WebGPU Safari 26" });
+  expect(displayToolArgs('{"url":"https://web.dev/blog/webgpu')).toMatchObject({ url: "https://web.dev/blog/webgpu" });
+  expect(displayToolArgs('{"name":"genui_games","once":tr')).toMatchObject({ name: "genui_games" });
+});
+
+test("widget_set and widget_edit do not show lint failed when gateway lint is skipped", () => {
+  const skippedSet = toolSummary({
+    id: "w1",
+    call: { type: "tool_call", toolId: "w1", toolName: "widget_set", toolArgs: '{"id":"demo","content":"a\\nb"}' },
+    result: {
+      type: "tool_result",
+      toolId: "w1",
+      toolResult: "saved",
+      toolDetails: { id: "demo", total_lines: 2, lint_ok: true, lint: { ok: false, skipped: true } },
+    },
+  });
+  expect(skippedSet.stat).toBe("2 lines");
+  expect(skippedSet.icon).toBe("iconoven:layout-cards");
+
+  const skippedEdit = toolSummary({
+    id: "w2",
+    call: { type: "tool_call", toolId: "w2", toolName: "widget_edit", toolArgs: '{"id":"demo","edits":[{"old_text":"a","new_text":"b"}]}' },
+    result: {
+      type: "tool_result",
+      toolId: "w2",
+      toolResult: "edited",
+      toolDetails: { id: "demo", lint_ok: true, lint: { ok: false, skipped: true } },
+    },
+  });
+  expect(skippedEdit.stat).not.toBe("lint failed");
+  expect(skippedEdit.icon).toBe("iconoven:file-diff");
+
+  const failedEdit = toolSummary({
+    id: "w3",
+    call: { type: "tool_call", toolId: "w3", toolName: "widget_edit", toolArgs: '{"id":"demo","edits":[{"old_text":"a","new_text":"b"}]}' },
+    result: {
+      type: "tool_result",
+      toolId: "w3",
+      toolResult: "LINT FAILED: syntax error",
+      toolDetails: { id: "demo", lint_ok: false, lint: { ok: false, skipped: false } },
+    },
+  });
+  expect(failedEdit.stat).toBe("lint failed");
+  expect(failedEdit.icon).toBe("iconoven:shield-alert");
+});
+
 test("summary and completion texts are never ephemeral", () => {
   const list: ChatMessage[] = [
     {id:"u",role:"user",srcIdx:0,blocks:[{type:"text",text:"hi"}]},

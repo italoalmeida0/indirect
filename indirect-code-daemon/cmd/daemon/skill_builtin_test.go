@@ -72,7 +72,7 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 		t.Fatalf("talk_base mixin drifted: %+v", talkBase)
 	}
 	talk := list["talk"]
-	if !talk.Base || talk.Order != 40 || talk.Icon != "iconoven:messages" || talk.DisplayName != "" || talk.SilentNotify || talk.Mode != "talk" || talk.ApprovalMode != "yolo" || talk.Usable != "deny" || talk.Permissions["search_web"].Policy != skills.PolicyYolo || talk.Permissions["session_history"].Policy != skills.PolicyYolo || talk.Permissions["mcp"].Policy != skills.PolicyAsk || !strings.HasPrefix(talk.Body, "You are a helpful AI assistant.") {
+	if !talk.Base || talk.Order != 40 || talk.Icon != "iconoven:messages" || talk.DisplayName != "" || talk.SilentNotify || talk.Mode != "talk" || talk.ApprovalMode != "yolo" || talk.Usable != "deny" || talk.Permissions["search_web"].Policy != skills.PolicyYolo || talk.Permissions["session_history"].Policy != skills.PolicyYolo || talk.Permissions["mcp"].Policy != skills.PolicyAsk || !strings.HasPrefix(talk.Body, "You are a helpful AI assistant.") || !strings.Contains(talk.Body, "fast conversational chat") || !strings.Contains(talk.Body, "Fast, high-craft iterative workflow") {
 		t.Fatalf("talk conversion drifted: %+v", talk)
 	}
 	if talk.Permissions["widget_set"].Policy != skills.PolicyYolo || talk.Permissions["widget_set"].Args["src_file"] != skills.PolicyDeny {

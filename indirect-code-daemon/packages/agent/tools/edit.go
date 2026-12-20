@@ -48,10 +48,29 @@ type EditTool struct {
 	PathRulesContext func(absPath string) string
 }
 
-// textEdit is one targeted replacement.
+// textEdit is one targeted replacement. UnmarshalJSON also tolerates a
+// JSON-encoded object string (a common LLM glitch on large edit batches).
 type textEdit struct {
 	OldText string `json:"old_text"`
 	NewText string `json:"new_text"`
+}
+
+func (e *textEdit) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var inner string
+		if err := json.Unmarshal(trimmed, &inner); err != nil {
+			return err
+		}
+		trimmed = bytes.TrimSpace([]byte(inner))
+	}
+	type plainTextEdit textEdit
+	var raw plainTextEdit
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	*e = textEdit(raw)
+	return nil
 }
 
 type editArgs struct {

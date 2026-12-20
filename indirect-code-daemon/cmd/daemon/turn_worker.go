@@ -610,7 +610,7 @@ func (w *turnBridge) run() error {
 	widgetListTool := &tools.WidgetListTool{Store: widgetStore}
 	widgetLintTool := &tools.WidgetLintTool{Store: widgetStore, Lint: widgetLint}
 	widgetReadTool := &tools.WidgetReadTool{Store: widgetStore}
-	widgetEditTool := &tools.WidgetEditTool{Store: widgetStore}
+	widgetEditTool := &tools.WidgetEditTool{Store: widgetStore, Lint: widgetLint}
 	finishTool := &tools.FinishEntireRequestTool{Mode: determineFinishMode(w.snap), OnFinish: func() error { return nil }, IncompleteCheck: w.finishBlockWarning}
 	checkpointTool := &tools.CheckpointTool{}
 	messageUserTool := &tools.MessageUserTool{
@@ -702,10 +702,12 @@ func (w *turnBridge) run() error {
 	w.agent.PersistentTurns = true
 	if isChildSessionKind(w.snap.sessionKind) {
 		w.agent.CompletionTool = ""
+		w.agent.TalkMode = false
 		w.agent.DisableCheckpointTool = isSwarmMonitorProfile(w.snap.agentRole, w.snap.agentProfile, w.snap.skills)
 		w.agent.MaxRateLimitRetries = 3
 	} else {
 		w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+		w.agent.TalkMode = w.skillEff.Mode == "talk"
 		w.agent.DisableCheckpointTool = false
 	}
 	if w.env.swarms != nil {
@@ -1253,9 +1255,11 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	w.syncSecretRedactors()
 	if isChildSessionKind(w.snap.sessionKind) {
 		w.agent.CompletionTool = ""
+		w.agent.TalkMode = false
 		w.agent.DisableCheckpointTool = isSwarmMonitorProfile(w.snap.agentRole, w.snap.agentProfile, w.snap.skills)
 	} else {
 		w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+		w.agent.TalkMode = w.skillEff.Mode == "talk"
 		w.agent.DisableCheckpointTool = false
 	}
 	return nil

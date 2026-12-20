@@ -294,15 +294,20 @@ func (t *WidgetSetTool) Execute(ctx context.Context, raw json.RawMessage, progre
 	if strings.TrimSpace(source) == "" {
 		return core.ToolResult{}, fmt.Errorf("content is required (or src_file where available)")
 	}
-	// Accept a full fenced block pasted by mistake: strip the fence and
-	// any legacy `@jsx` marker so the stored source is always a raw module.
+	// Accept a full fenced block pasted by mistake: extract any placeholder
+	// header first, then strip the fence and any legacy `@jsx` marker so the
+	// stored source is always a raw module.
+	placeholder := widgetPlaceholder(source)
 	source = stripWidgetFence(source)
+	if placeholder == "" {
+		placeholder = widgetPlaceholder(source)
+	}
 
 	res := runWidgetLint(ctx, t.Lint, a.ID, source, "", string(a.State))
 	file := WidgetFile{
 		ID:          a.ID,
 		Source:      source,
-		Placeholder: widgetPlaceholder(source),
+		Placeholder: placeholder,
 		Size:        len(source),
 		UpdatedAt:   time.Now().UnixMilli(),
 	}
@@ -332,7 +337,9 @@ func (t *WidgetSetTool) Execute(ctx context.Context, raw json.RawMessage, progre
 		verdict = fmt.Sprintf("LINT FAILED (%d error%s)", len(res.Errors), pluralS(len(res.Errors)))
 	}
 	lintText := renderWidgetLintText(res, a.ID)
-	if res.OK || res.Skipped {
+	if res.OK {
+		lintText += fmt.Sprintf("DONE: widget %s compiled and passed live render lint. Do NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn — mount it right at the top of your reply with a generative_ui fence (widget_id: %s) and answer the user now.\n", a.ID, a.ID)
+	} else if res.Skipped {
 		lintText += fmt.Sprintf("Mount in your reply with a generative_ui fence (widget_id: %s).\n", a.ID)
 	}
 	infoMsg := fmt.Sprintf("Successfully stored widget %s (%s)", a.ID, verdict)
@@ -476,7 +483,7 @@ type widgetLintArgs struct {
 
 func (t *WidgetLintTool) Name() string { return "widget_lint" }
 func (t *WidgetLintTool) Description() string {
-	return "Lint a stored widget without re-storing it: compile, import audit, smoke render at the gateway. Pass optional `test` code (TSX) that imports the widget module with `import { … } from \"widget\"` and asserts on its exported logic — export the functions/components under test from the widget source (the module may have named exports besides the default `App`). Throwing an error fails the lint; a pass proves the logic works before the widget is shown. Use this after widget_set to verify the widget is safe to show."
+	return "Lint a stored widget without re-storing it: compile, import audit, smoke render at the gateway. Pass optional `test` code (TSX) that imports the widget module with `import { … } from \"widget\"` and asserts on its exported logic — export the functions/components under test from the widget source (the module may have named exports besides the default `App`). Throwing an error fails the lint; a pass proves the logic works before the widget is shown. Note: widget_set and widget_edit already run automatic gateway lint on save — only call widget_lint when you want to run a custom `test` script or lint against a different `state`."
 }
 func (t *WidgetLintTool) Schema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id to lint"},"test":{"type":"string","description":"Optional test code (TSX). It runs in the same sandbox and imports the widget module as \\\"widget\\\" — the widget must export the functions/components under test (named exports besides the default App). Throwing an error fails the lint."},"state":{"type":"string","description":"Optional state JSON to render with (defaults to the state the source or the fence carries)"}},"required":["id"]}`)
@@ -662,19 +669,21 @@ func (t *WidgetReadTool) Execute(ctx context.Context, raw json.RawMessage, progr
 // diff display) — but against the session widget store, not a file.
 type WidgetEditTool struct {
 	Store WidgetStore
+	Lint  WidgetLintFunc
 }
 
 type widgetEditArgs struct {
-	ID    string     `json:"id"`
-	Edits []textEdit `json:"edits"`
+	ID    string         `json:"id"`
+	Edits []textEdit     `json:"edits"`
+	State flexJSONString `json:"state"`
 }
 
 func (t *WidgetEditTool) Name() string { return "widget_edit" }
 func (t *WidgetEditTool) Description() string {
-	return "Edit a stored widget's TSX source by id using exact text replacement (same contract as edit: every old_text must match a unique, non-overlapping region; merge nearby changes into one edit). This is the PREFERRED way to change an existing widget — much cheaper than re-sending the whole source with widget_set. Run widget_lint afterwards to verify the edited widget compiles and renders cleanly. The diff is shown on the tool body only — widget edits never produce change balloons."
+	return "Edit a stored widget's TSX source by id using exact text replacement (same contract as edit: every old_text must match a unique, non-overlapping region; merge nearby changes into one edit). This is the PREFERRED way to evolve or fix an existing widget — much cheaper than re-sending the whole source with widget_set. Automatically runs gateway lint (compile, import audit, smoke render) after saving — fix any reported error before referencing the widget. The diff is shown on the tool body only — widget edits never produce change balloons."
 }
 func (t *WidgetEditTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id to edit"},"edits":{"type":"array","description":"One or more targeted replacements. Each edit is matched against the current source, not incrementally. Do not include overlapping or nested edits.","items":{"type":"object","properties":{"old_text":{"type":"string","description":"Exact text for one targeted replacement. It must be unique in the current source and must not overlap with any other edits[].old_text in the same call."},"new_text":{"type":"string","description":"Replacement text for this targeted edit."}},"required":["old_text","new_text"]}}},"required":["id","edits"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id to edit"},"edits":{"type":"array","description":"One or more targeted replacements. Each edit is matched against the current source, not incrementally. Do not include overlapping or nested edits.","items":{"type":"object","properties":{"old_text":{"type":"string","description":"Exact text for one targeted replacement. It must be unique in the current source and must not overlap with any other edits[].old_text in the same call."},"new_text":{"type":"string","description":"Replacement text for this targeted edit."}},"required":["old_text","new_text"]}},"state":{"type":"string","description":"Optional fence state JSON to smoke-render with during automatic lint."}},"required":["id","edits"]}`)
 }
 
 func (t *WidgetEditTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
@@ -706,10 +715,15 @@ func (t *WidgetEditTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	}
 
 	finalContent := newContent
+	placeholder := file.Placeholder
+	if p := widgetPlaceholder(finalContent); p != "" {
+		placeholder = p
+	}
+	res := runWidgetLint(ctx, t.Lint, a.ID, finalContent, "", string(a.State))
 	if err := t.Store.SetWidget(WidgetFile{
 		ID:          a.ID,
 		Source:      finalContent,
-		Placeholder: widgetPlaceholder(finalContent),
+		Placeholder: placeholder,
 		Size:        len(finalContent),
 		UpdatedAt:   time.Now().UnixMilli(),
 	}); err != nil {
@@ -720,12 +734,31 @@ func (t *WidgetEditTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	if progress != nil {
 		progress(display)
 	}
+	infoMsg := fmt.Sprintf("Successfully replaced %d block%s in %s.", len(a.Edits), pluralS(len(a.Edits)), a.ID)
+	var contentBlocks []provider.Content
+	attrs := []core.Attr{
+		{Key: "info", Value: infoMsg},
+		{Key: "path", Value: a.ID},
+		{Key: "edits", Value: fmt.Sprintf("%d", len(a.Edits))},
+	}
+	if !res.Skipped {
+		verdict := "lint ok"
+		if !res.OK {
+			verdict = fmt.Sprintf("LINT FAILED (%d error%s)", len(res.Errors), pluralS(len(res.Errors)))
+			attrs[0].Value = fmt.Sprintf("Replaced %d block%s in %s — %s", len(a.Edits), pluralS(len(a.Edits)), a.ID, verdict)
+			attrs = append(attrs, core.Attr{Key: "warning", Value: "widget edited but lint failed; fix before referencing it"})
+		} else {
+			attrs[0].Value = fmt.Sprintf("Successfully replaced %d block%s in %s (%s).", len(a.Edits), pluralS(len(a.Edits)), a.ID, verdict)
+		}
+		lintText := renderWidgetLintText(res, a.ID)
+		if res.OK {
+			lintText += fmt.Sprintf("DONE: widget %s compiled and passed live render lint. Do NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn — reply to the user now (include the generative_ui fence for widget_id: %s if not yet shown).\n", a.ID, a.ID)
+		}
+		contentBlocks = []provider.Content{provider.TextBlock{Text: lintText}}
+	}
 	return core.ToolResult{
-		Attrs: []core.Attr{
-			{Key: "info", Value: fmt.Sprintf("Successfully replaced %d block%s in %s.", len(a.Edits), pluralS(len(a.Edits)), a.ID)},
-			{Key: "path", Value: a.ID},
-			{Key: "edits", Value: fmt.Sprintf("%d", len(a.Edits))},
-		},
+		Content: contentBlocks,
+		Attrs:   attrs,
 		Details: map[string]any{
 			"display": display,
 			"diff":    DiffText(baseContent, newContent),
@@ -734,6 +767,8 @@ func (t *WidgetEditTool) Execute(ctx context.Context, raw json.RawMessage, progr
 			"files":   []string{a.ID},
 			"edits":   len(a.Edits),
 			"dry_run": false,
+			"lint_ok": res.OK || res.Skipped,
+			"lint":    res,
 		},
 	}, nil
 }

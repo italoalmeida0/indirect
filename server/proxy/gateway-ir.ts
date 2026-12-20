@@ -18,7 +18,7 @@
  */
 
 import { StreamText } from "./stream-text";
-import { clampReasoningEffort, isAnthropicAdaptiveTarget, isReasoningTarget, normalizeReasoningEffortValue } from "./target-profile";
+import { clampReasoningEffort, isAnthropicAdaptiveTarget, isOpenWeightThinkingModel, isReasoningTarget, normalizeReasoningEffortValue } from "./target-profile";
 import { countTextTokens, estimateThinkingTokens } from "../tokens";
 import { dsmlRecoverer, type DsmlToolHint } from "./dsml";
 import type { StreamEmit, StreamRecoverer } from "./recovery";
@@ -1114,6 +1114,12 @@ export function encodeIRToChat(
   const effectiveEffort = clampReasoningEffort(rawEffort, supportedEfforts);
   if (effectiveEffort !== undefined && !isReasoningOff(effectiveEffort)) {
     out.reasoning_effort = effectiveEffort;
+  } else if (isReasoningOff(effectiveEffort) && isOpenWeightThinkingModel(model)) {
+    // Open-weight always-thinking models (DeepSeek/Qwen/GLM/Kimi on vLLM/SGLang/Synthetic)
+    // ignore absent reasoning_effort and think unconditionally unless given
+    // chat_template_kwargs.thinking=false. normalizeForTarget converts this to
+    // reasoning:{enabled:false} for OpenRouter and strips it for strict APIs.
+    out.chat_template_kwargs = { thinking: false };
   }
   if (out.stream === true) out.stream_options = { include_usage: true };
   return out;
@@ -1625,10 +1631,14 @@ function decodeChatResponseToIR(text: string, fallbackModel: string): IRResponse
     }
     if (typeof sig === "string" && sig) thinking.push({ type: "thinking", format: "google", data: sig });
   }
-  for (const key of ["reasoning", "reasoning_content"]) {
-    if (typeof (message as any)[key] === "string" && (message as any)[key]) {
-      thinking.push({ type: "thinking", format: "text", data: (message as any)[key] });
-    }
+  const plainReasoning =
+    typeof (message as any).reasoning_content === "string" && (message as any).reasoning_content
+      ? ((message as any).reasoning_content as string)
+      : typeof (message as any).reasoning === "string" && (message as any).reasoning
+        ? ((message as any).reasoning as string)
+        : "";
+  if (plainReasoning) {
+    thinking.push({ type: "thinking", format: "text", data: plainReasoning });
   }
   const u = asRecord(j.usage ?? asRecord(j.error).usage);
   const prompt = Number(u.prompt_tokens ?? 0) || 0;
@@ -2103,9 +2113,10 @@ function chatStreamParser(data: string): IRStreamDelta[] {
     let thinkingSignature = "";
     if (typeof delta.reasoning_content === "string" && delta.reasoning_content) thinkingText = delta.reasoning_content;
     else if (typeof delta.reasoning === "string" && delta.reasoning) thinkingText = delta.reasoning;
-    else if (Array.isArray(delta.reasoning_details)) {
+    if (Array.isArray(delta.reasoning_details)) {
+      const collectText = !thinkingText;
       for (const it of delta.reasoning_details) {
-        if (it && typeof it.text === "string") thinkingText += it.text;
+        if (collectText && it && typeof it.text === "string") thinkingText += it.text;
         if (it && typeof it.signature === "string" && it.signature) thinkingSignature += it.signature;
       }
     }

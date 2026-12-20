@@ -14,7 +14,7 @@ export default {
 
 Render live, interactive React 18 TSX widgets inside your final answer whenever direct manipulation, live calculation, visualization, simulation, or play makes the answer dramatically clearer than static text. Skip widgets for simple factual or short answers.
 
-**Execution & scope discipline (critical):** Plan briefly (layout, state, and key equations/mechanics only — NEVER pre-draft full TSX code in your reasoning) and call \`widget_set\` promptly. Ship one cohesive, self-contained TSX module (~160–380 lines for tools/visualizers, up to ~480 lines for rich 3D/RPG games) with clean helpers — never waste tokens on bloated boilerplate or prose paragraphs.
+**Execution & scope discipline (critical):** Keep reasoning brief and concrete — NEVER over-plan or pre-draft full TSX code in your thoughts. Start writing with \`widget_set\` right away and keep the finished widget a single cohesive, self-contained TSX module (~160–380 lines for tools/visualizers, up to ~480 lines for rich 3D/RPG games) with clean helpers — never waste tokens on bloated boilerplate or prose paragraphs.
 
 ## Fence format & workflow
 

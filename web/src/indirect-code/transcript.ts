@@ -62,7 +62,7 @@ function stripEphemeralTurnText(turnMsgs: ChatMessage[]): ChatMessage[] {
   for (let mi = 0; mi < turnMsgs.length; mi++) {
     const m = turnMsgs[mi];
     const candidate =
-      m.role === "assistant" && !m.hasCompletion && !m.hasSummary && !m.hasUserMessage;
+      m.role === "assistant" && !m.hasCompletion && !m.hasSummary && !m.hasUserMessage && !m.hasContinuationText;
     for (let bi = 0; bi < m.blocks.length; bi++) {
       const b = m.blocks[bi];
       if (candidate && b.type === "text" && !!b.text?.trim()) {
@@ -1727,6 +1727,14 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       };
     }
     case "widget_set": {
+      if (args._truncated === true) {
+        return {
+          icon: "iconoven:shield-alert",
+          verb: "Widget save truncated",
+          target: "",
+          stat: "max_tokens",
+        };
+      }
       const id = resolveWidgetId(args, details);
       const srcFile = args.src_file ? (baseNameOf(String(args.src_file)) || String(args.src_file)) : "";
       if (args.delete || details?.deleted) {
@@ -1739,7 +1747,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const target = id && srcFile ? `${id} ← ${srcFile}` : (id || srcFile || "widget");
       const content = String(args.content || "");
       const totalLines = Number(details?.total_lines || 0) || (content ? content.split("\n").length : 0);
-      const lintFailed = details?.lint_ok === false || details?.lint?.ok === false || /LINT FAILED:/i.test(res);
+      const lintFailed = details?.lint_ok === false || (details?.lint?.ok === false && !details?.lint?.skipped) || /LINT FAILED:/i.test(res);
       const st = details?.diff ? diffStat(String(details.diff)) : { add: 0, del: 0 };
       return {
         icon: lintFailed ? "iconoven:shield-alert" : "iconoven:layout-cards",
@@ -1772,15 +1780,18 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const edits = Array.isArray(args.edits) ? args.edits : [];
       const fromResult = diffStat(String(details?.display ?? details?.diff ?? res));
       const st = fromResult.add > 0 || fromResult.del > 0 ? fromResult : editsLineStat(edits);
+      const lintFailed = details?.lint_ok === false || (details?.lint?.ok === false && !details?.lint?.skipped) || /LINT FAILED:/i.test(res);
       return {
-        icon: "iconoven:file-diff",
+        icon: lintFailed ? "iconoven:shield-alert" : "iconoven:file-diff",
         verb: u.result ? "Edited widget" : "Editing widget",
         target: id,
-        ...(st.add > 0 || st.del > 0
-          ? { statAdd: st.add, statDel: st.del }
-          : edits.length > 0
-            ? { stat: `${edits.length} edit${edits.length === 1 ? "" : "s"}` }
-            : {}),
+        ...(lintFailed
+          ? { stat: "lint failed" }
+          : st.add > 0 || st.del > 0
+            ? { statAdd: st.add, statDel: st.del }
+            : edits.length > 0
+              ? { stat: `${edits.length} edit${edits.length === 1 ? "" : "s"}` }
+              : {}),
       };
     }
     case "widget_list": {

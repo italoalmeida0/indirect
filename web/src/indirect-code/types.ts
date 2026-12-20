@@ -252,6 +252,8 @@ export interface ChatMessage {
   hasSummary?: boolean;
   /** True when this message included a deliberate mid-turn message_user signal. */
   hasUserMessage?: boolean;
+  /** True when this assistant text chunk ended at StopLength and continues in a following step. */
+  hasContinuationText?: boolean;
   /**
    * Index of the source message in the daemon's raw transcript. Display
    * normalization merges/drops raw messages (tool results are hoisted onto

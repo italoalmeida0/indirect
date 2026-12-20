@@ -277,6 +277,41 @@ func TestWidgetEditReplacesAndReportsDiff(t *testing.T) {
 	}
 }
 
+func TestWidgetEditAutoLintsWhenConfigured(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeWidgetStore()
+	store.SetWidget(WidgetFile{ID: "w", Source: "export default function App() { return <div>v1</div>; }\n"})
+	okTool := &WidgetEditTool{Store: store, Lint: lintOK}
+	resOK, err := okTool.Execute(context.Background(), json.RawMessage(`{"id":"w","edits":[{"old_text":"v1","new_text":"v2"}]}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detailsMap(resOK)["lint_ok"] != true || !strings.Contains(attrMap(resOK)["info"], "lint ok") {
+		t.Fatalf("expected lint ok on widget_edit, got details=%v attrs=%v", resOK.Details, resOK.Attrs)
+	}
+
+	failTool := &WidgetEditTool{Store: store, Lint: lintFail}
+	resBad, err := failTool.Execute(context.Background(), json.RawMessage(`{"id":"w","edits":[{"old_text":"v2","new_text":"v3"}]}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detailsMap(resBad)["lint_ok"] != false || !strings.Contains(widgetText(resBad), "LINT FAILED") {
+		t.Fatalf("expected LINT FAILED on widget_edit, got details=%v text=%q", resBad.Details, widgetText(resBad))
+	}
+
+	// Stringified edit item (occasional LLM glitch in large edit batches) must unmarshal cleanly.
+	strRaw := json.RawMessage(`{"id":"w","edits":["{\"old_text\":\"v3\",\"new_text\":\"v4\"}"]}`)
+	resStr, err := okTool.Execute(context.Background(), strRaw, nil)
+	if err != nil {
+		t.Fatalf("stringified textEdit failed: %v", err)
+	}
+	f, _ := store.GetWidget("w")
+	if !strings.Contains(f.Source, "v4") || detailsMap(resStr)["lint_ok"] != true {
+		t.Fatalf("stringified edit not applied: src=%q details=%v", f.Source, resStr.Details)
+	}
+}
+
 func TestWidgetLintToolUsesStore(t *testing.T) {
 	t.Parallel()
 

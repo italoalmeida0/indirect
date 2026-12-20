@@ -2147,6 +2147,13 @@ export function createTranscript(opts: {
       setCompactingText(typeof ev.text === "string" ? ev.text.trim() : "");
     } else if (ev.type === "retry") {
       if (thinkingStart() !== null) stampThinkingDuration(stopThinkingTimer());
+      const errMsg = typeof ev.error === "string" ? ev.error : "";
+      if (/thinking handoff/i.test(errMsg)) {
+        setCompactingText("Turning plan into output…");
+      } else {
+        const attemptNum = typeof ev.attempt === "number" && ev.attempt > 0 ? ev.attempt : 1;
+        setCompactingText(`Retrying response (attempt ${attemptNum})…`);
+      }
       setMessages((prev) => prev.filter((m) => ev.index == null ? !m.streaming : m.srcIdx == null || m.srcIdx < ev.index));
     } else if (ev.type === "turn_end") {
       setCompactingText("");

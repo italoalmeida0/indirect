@@ -176,6 +176,13 @@ describe("WIDGET_BASE_CSS mobile, spacing, and touch-control craft", () => {
     expect(onlyChildMatch![1]).toContain("height: 100% !important");
     expect(onlyChildMatch![1]).toContain("min-height: 100vh !important");
   });
+
+  test("pins Three.js stage canvases to 100%x100% so setSize(w, h) inline px styles never clip or lock mobile resize", () => {
+    expect(WIDGET_BASE_CSS).toContain('html, body { margin: 0; padding: 0; width: 100%; }');
+    expect(WIDGET_BASE_CSS).toContain('.gu-stage canvas[data-engine^="three.js"]');
+    expect(WIDGET_BASE_CSS).toContain('.gu-game-stage canvas[data-engine^="three.js"]');
+    expect(WIDGET_BASE_CSS).toContain("width: 100% !important; height: 100% !important;");
+  });
 });
 
 describe("createWidgetPublishController race serialization", () => {

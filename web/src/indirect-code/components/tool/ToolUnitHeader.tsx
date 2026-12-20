@@ -120,6 +120,11 @@ export function ToolUnitHeader(props: ToolPartProps) {
     if ((isCommandTool() && Boolean(props.m.taskSummary())) || n === "explore") {
       return decapitalizeToolTarget(base);
     }
+    const verbLower = props.m.sum().verb.trim().toLowerCase();
+    const baseLower = base.trim().toLowerCase();
+    if (baseLower && (verbLower === baseLower || verbLower.endsWith(` ${baseLower}`))) {
+      return "";
+    }
     return base;
   };
 

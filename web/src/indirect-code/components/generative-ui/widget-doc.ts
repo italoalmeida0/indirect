@@ -27,7 +27,7 @@ export { buildJsxModuleBody, escapeScriptClose, sanitizeModelJS };
 
 export const WIDGET_BASE_CSS = `
 *, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; }
+html, body { margin: 0; padding: 0; width: 100%; }
 html { overflow-x: clip; }
 body {
   font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -184,6 +184,7 @@ canvas:focus-visible { outline: 2px solid var(--gu-brand); outline-offset: -2px;
 :root[data-theme="light"][data-accent="coral"] { --gu-brand: oklch(59% 0.19 26); }
 :root[data-theme="light"][data-accent="rose"] { --gu-brand: oklch(58% 0.2 354); }
 .gu-root {
+  width: 100%;
   padding: 20px;
   background: var(--gu-bg);
   color: var(--gu-text);
@@ -469,6 +470,10 @@ button.gu-chip[aria-pressed="true"]:hover, button.gu-chip.is-active:hover {
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .gu-game-stage canvas { display: block; width: 100%; height: 100%; }
+.gu-stage canvas[data-engine^="three.js"],
+.gu-game-stage canvas[data-engine^="three.js"] {
+  display: block; width: 100% !important; height: 100% !important;
+}
 .gu-canvas-interactive {
   touch-action: none; user-select: none; -webkit-user-select: none;
   -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
@@ -1568,6 +1573,7 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
       }).observe(root, { attributes: true, attributeFilter: ["src"], subtree: true });
     } catch {}
     window.addEventListener("load", __scheduleHeight);
+    window.addEventListener("resize", __scheduleHeight);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", __bootObservers);
   else __bootObservers();

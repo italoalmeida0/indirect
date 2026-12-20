@@ -178,6 +178,7 @@ export function normalizeSessionMessages(rawMsgs: any[], previous: ChatMessage[]
         blocks: [...reason, ...rest],
         thinkingDuration: Number(m.meta?.thinking_ms) > 0 ? Math.max(1, Math.ceil(Number(m.meta.thinking_ms) / 1000)) : undefined,
         turnDurationMs: Number(m.meta?.turn_ms) > 0 ? Number(m.meta.turn_ms) : undefined,
+        ...(m.meta?.stop_length_continuation === "true" ? { hasContinuationText: true } : {}),
         time: parseMessageTime(m.time) || parseMessageTime(byIndex.get(at(idx))?.time),
         srcIdx: at(idx),
         turnIndex: typeof m.turnIndex === "number" ? m.turnIndex : undefined,
@@ -551,6 +552,7 @@ export function mergeAssistantMessage(prev: ChatMessage[], ev: any): ChatMessage
     streaming:false,
     thinkingDuration:duration>0 ? Math.max(1,Math.ceil(duration/1000)) : old?.thinkingDuration,
     turnDurationMs:Number(ev.message?.meta?.turn_ms)>0 ? Number(ev.message.meta.turn_ms) : old?.turnDurationMs,
+    ...(ev.message?.meta?.stop_length_continuation === "true" || old?.hasContinuationText ? { hasContinuationText: true } : {}),
   };
   return index>=0 ? [...prev.slice(0,index),message,...prev.slice(index+1)] : orderedMessages([...prev,message]);
 }

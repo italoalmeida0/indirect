@@ -27,6 +27,21 @@ import (
 // (same idea as TODO activity, which is also transcript-real but display-hidden).
 const ContinueNudgeText = "<system-warn>Automated system notice (not from the user): Your previous response was empty or interrupted. Continue your work silently using tools.</system-warn>"
 
+// TalkContinueNudgeText is the conversational equivalent used in Talk mode so
+// empty responses are never told to work silently through workspace tools.
+const TalkContinueNudgeText = "<system-warn>Automated system notice (not from the user): Your previous response produced no visible reply. Answer the user directly now, or call a tool only if strictly needed.</system-warn>"
+
+// DefaultTalkThinkingHandoffAfter is the mid-stream pure-thinking wall-clock
+// threshold in Talk mode after which the loop harvests the model's reasoning
+// notes and triggers an immediate execution step with thinking disabled so
+// fast-chat turns (even at effort=max) deliver high-craft results quickly
+// instead of spiraling into 6-7 minute max_tokens exhaustion.
+const (
+	DefaultTalkThinkingHandoffAfter    = 20 * time.Second
+	DefaultTalkThinkingHandoffMinChars = 4000
+	maxThinkingHandoffNotesChars       = 7000
+)
+
 // completionNudgeTemplate is the discarded-text nudge. The turn-ending tool
 // name is spliced in by the loop (a.CompletionTool), so the nudge always
 // names the tool the model can actually call.
@@ -75,6 +90,18 @@ const EvidenceStagnationNudgeText = "<system-reminder>\nYour recent read/search 
 // StopLengthContinueNudgeText is the concise continuation nudge injected after
 // a text-only response truncated at max_tokens (stop_reason=length).
 const StopLengthContinueNudgeText = "<system-reminder>\nYour previous response was truncated at max_tokens (stop_reason=length). Continue directly from where you left off without repeating earlier text, or break remaining work into smaller steps.\n</system-reminder>"
+
+// ThinkingStopLengthNudgeText is injected when max_tokens was exhausted solely
+// inside reasoning (zero visible text and zero tool calls), preventing the
+// amnesiac "continue from where you left off" loop.
+const ThinkingStopLengthNudgeText = "<system-reminder>\nYour previous attempt exhausted max_tokens inside reasoning without producing any visible answer or tool call. Do NOT restart long planning. Immediately execute the next concrete action (call a tool or reply directly to the user) with minimal thinking.\n</system-reminder>"
+
+func thinkingStopLengthNudge(completionTool string) string {
+	if completionTool != "" {
+		return fmt.Sprintf("<system-reminder>\nYour previous attempt exhausted max_tokens inside reasoning without producing a tool call. Do NOT restart long planning. Immediately call your next workspace tool (or %s if finished) with minimal thinking.\n</system-reminder>", completionTool)
+	}
+	return ThinkingStopLengthNudgeText
+}
 
 // StopLengthTruncatedToolMsg is the synthetic error returned for every tool
 // call present in a StopLength assistant message (never executed!).
@@ -142,6 +169,7 @@ const maxCompletionNudges = 3
 
 const (
 	maxStopLengthContinueNudges          = 2
+	maxTurnThinkingStopLengths           = 3
 	maxStopLengthTruncatedToolRecoveries = 3
 	consecutiveToolErrorWarnAt           = 3
 	consecutiveToolErrorStopAt           = 6
@@ -149,6 +177,173 @@ const (
 	evidenceStagnationThreshold          = 4
 	maxParallelTools                     = 10
 )
+
+type stepOverrides struct {
+	forceReasoning    bool
+	reasoningValue    string
+	ephemeralReminder string
+}
+
+type thinkingHandoffError struct {
+	Reasoning string
+	Elapsed   time.Duration
+}
+
+func (e *thinkingHandoffError) Error() string {
+	return fmt.Sprintf("thinking handoff after %s", e.Elapsed.Round(time.Second))
+}
+
+func stepDownReasoning(current string, attempt int) string {
+	cur := provider.NormalizeReasoning(current)
+	chain := []string{"max", "xhigh", "high", "medium", "low", "minimum", ""}
+	start := -1
+	for i, lvl := range chain {
+		if lvl == cur {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		if attempt > 0 {
+			return ""
+		}
+		return "low"
+	}
+	idx := start + 1 + max(0, attempt)
+	if idx >= len(chain) {
+		return ""
+	}
+	return chain[idx]
+}
+
+func extractReasoning(msg provider.Message) string {
+	var b strings.Builder
+	for _, c := range msg.Content {
+		if r, ok := c.(provider.ReasoningBlock); ok && strings.TrimSpace(r.Summary) != "" {
+			if b.Len() > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(r.Summary)
+		}
+	}
+	return b.String()
+}
+
+func compactThinkingNotes(raw string, maxChars int) string {
+	s := strings.TrimSpace(raw)
+	if maxChars <= 0 || len(s) <= maxChars {
+		return s
+	}
+	half := maxChars / 2
+	head := truncateUTF8Prefix(s, half)
+	tail := truncateUTF8Suffix(s, half)
+	return head + "\n...[middle omitted]...\n" + tail
+}
+
+func truncateUTF8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && (s[i]&0xc0) == 0x80 {
+		i--
+	}
+	return s[:i]
+}
+
+func truncateUTF8Suffix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := len(s) - maxBytes
+	for i < len(s) && (s[i]&0xc0) == 0x80 {
+		i++
+	}
+	return s[i:]
+}
+
+func lastToolPassedWidgetLint(msgs []provider.Message) bool {
+	toolIdx := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role == provider.RoleTool {
+			toolIdx = i
+			break
+		}
+		if m.Role == provider.RoleUser && !strings.HasPrefix(strings.TrimSpace(extractText(m)), "<system-") {
+			return false
+		}
+	}
+	if toolIdx < 0 {
+		return false
+	}
+	// Resolve call IDs from the preceding assistant message so non-widget tools
+	// containing "LINT OK:" in file/web text cannot false-trigger the guard.
+	callNames := map[string]string{}
+	for j := toolIdx - 1; j >= 0; j-- {
+		if msgs[j].Role == provider.RoleAssistant {
+			for _, c := range msgs[j].Content {
+				if tc, ok := c.(provider.ToolCallBlock); ok {
+					callNames[tc.ID] = tc.Name
+				}
+			}
+			break
+		}
+	}
+	sawLintOK := false
+	for _, c := range msgs[toolIdx].Content {
+		tr, ok := c.(provider.ToolResultBlock)
+		if !ok {
+			continue
+		}
+		if tr.IsError {
+			return false
+		}
+		name := callNames[tr.CallID]
+		isWidgetLintTool := name == "widget_set" || name == "widget_edit" || name == "widget_lint"
+		for _, inner := range tr.Content {
+			tb, ok := inner.(provider.TextBlock)
+			if !ok {
+				continue
+			}
+			if strings.Contains(tb.Text, "LINT FAILED:") {
+				return false
+			}
+			if isWidgetLintTool && strings.Contains(tb.Text, "LINT OK:") {
+				sawLintOK = true
+			}
+		}
+	}
+	return sawLintOK
+}
+
+func buildThinkingHandoffReminder(notes string, talkMode bool, completionTool string, justPassedWidgetLint bool) string {
+	var b strings.Builder
+	b.WriteString("<system-reminder>\n")
+	if talkMode && justPassedWidgetLint {
+		b.WriteString("Your widget ALREADY compiled and passed live render LINT OK in the previous step. Stop reasoning and DO NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn.\n")
+		b.WriteString("Reply directly to the user RIGHT NOW with the generative_ui fence at the top of your reply and a concise summary/controls guide.\n")
+	} else if talkMode {
+		b.WriteString("You have finished upfront planning for this step (key design notes preserved below). Stop reasoning and execute your concrete next action IMMEDIATELY:\n")
+		b.WriteString("- If you still need a domain craft subskill, call use_skill right now.\n")
+		b.WriteString("- If calling widget_set, ship ONE clean, complete, high-craft widget in ~240-440 lines (strictly <= 480 lines; concise helpers, real 3D Three.js when 3D is requested, zero bloated boilerplate).\n")
+		b.WriteString("- Once a widget passes LINT OK, do NOT call widget_set or widget_edit again — reply directly to the user with the generative_ui fence at the top.\n")
+		b.WriteString("- Otherwise call the next tool (widget_edit, search_web, fetch_url) or write your final answer directly to the user.\n")
+	} else if completionTool != "" {
+		b.WriteString("You have finished upfront planning for this step (key design notes preserved below). Stop reasoning and execute your next concrete workspace tool call IMMEDIATELY, or call ")
+		b.WriteString(completionTool)
+		b.WriteString(" if all work is complete and verified.\n")
+	} else {
+		b.WriteString("You have finished upfront planning for this step (key design notes preserved below). Stop reasoning and execute your next concrete tool call or write your response directly to the user IMMEDIATELY.\n")
+	}
+	if strings.TrimSpace(notes) != "" {
+		b.WriteString("\n[Design notes from your reasoning]\n")
+		b.WriteString(notes)
+		b.WriteString("\n")
+	}
+	b.WriteString("</system-reminder>")
+	return b.String()
+}
 
 // SanitizeUserText keeps a user-authored message distinguishable from
 // synthetic system prompt nudges: when the trimmed text contains or is wrapped in
@@ -307,6 +502,22 @@ type Agent struct {
 	// (once per window). Zero selects DefaultCumulativeThinkingNudgeAfter
 	// (5 minutes); any negative value disables the nudge.
 	CumulativeThinkingNudgeAfter time.Duration
+
+	// TalkMode marks conversational Talk sessions: uses Talk-appropriate empty
+	// nudges and enables the mid-stream ThinkingHandoffAfter guard by default.
+	TalkMode bool
+
+	// ThinkingHandoffAfter, when > 0 (or zero with TalkMode=true, which selects
+	// DefaultTalkThinkingHandoffAfter), interrupts a runaway thinking-only
+	// stream, preserves its design notes in an ephemeral handoff reminder, and
+	// runs one immediate execution call with thinking disabled. Negative
+	// disables the handoff even when TalkMode is true.
+	ThinkingHandoffAfter time.Duration
+
+	// ThinkingHandoffMinChars sets the minimum reasoning chars accumulated
+	// before ThinkingHandoffAfter can trigger (zero selects
+	// DefaultTalkThinkingHandoffMinChars).
+	ThinkingHandoffMinChars int
 
 	// OnNaturalStop, if set, is invoked right before runLoop emits EvDone{}
 	// on a natural stop (no tool calls, not cancelled/aborted, after empty/
@@ -782,8 +993,10 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 	checkpointNotices := 0
 	completionNudges := 0
 	stopLengthNudges := 0
+	turnThinkingStopLengths := 0
 	stopLengthToolRecoveries := 0
 	stopLengthCompacted := false
+	nextStepOv := stepOverrides{}
 	consecutiveAllErrors := 0
 	singleReadSteps := 0
 	batchReminderSent := false
@@ -890,14 +1103,37 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 			overflowPasses      int
 			visionShedPasses    int
 			opaque400ShedPasses int
+			thinkingHandoffUsed bool
 		)
+		stepOv := nextStepOv
+		nextStepOv = stepOverrides{}
 		for attempt := 0; ; attempt++ {
-			stop, assistantMsg, discardedChars, thinkingTime, paraphraseWarned, err = a.oneTurnStep(ctx, step, sink)
+			stop, assistantMsg, discardedChars, thinkingTime, paraphraseWarned, err = a.oneTurnStep(ctx, step, stepOv, sink)
 			if err == nil {
 				break
 			}
 			if ctx.Err() != nil {
+				err = ctx.Err()
+				stop = provider.StopAborted
 				break
+			}
+			var thErr *thinkingHandoffError
+			if errors.As(err, &thErr) && !thinkingHandoffUsed {
+				thinkingHandoffUsed = true
+				notes := compactThinkingNotes(thErr.Reasoning, maxThinkingHandoffNotesChars)
+				a.mu.Lock()
+				talkMode := a.TalkMode
+				completionTool := a.CompletionTool
+				justLintedOK := talkMode && lastToolPassedWidgetLint(a.messages)
+				a.mu.Unlock()
+				stepOv = stepOverrides{
+					forceReasoning:    true,
+					reasoningValue:    "",
+					ephemeralReminder: buildThinkingHandoffReminder(notes, talkMode, completionTool, justLintedOK),
+				}
+				sink(EvToolProgress{Text: "Turning plan into output…"})
+				sink(EvRetry{Attempt: attempt + 1, Delay: 0, Err: thErr})
+				continue
 			}
 			pulseProgress := func(string) {
 				if sink != nil {
@@ -1063,6 +1299,22 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 					err = fmt.Errorf("%w: terminated after %d retries", err, maxRepetitionLoopRetries)
 					break
 				}
+				a.mu.Lock()
+				baseReason := a.Reasoning
+				a.mu.Unlock()
+				nextReason := ""
+				if stepOv.forceReasoning {
+					if stepOv.reasoningValue != "" {
+						nextReason = stepDownReasoning(stepOv.reasoningValue, 0)
+					}
+				} else {
+					nextReason = stepDownReasoning(baseReason, attempt)
+				}
+				stepOv = stepOverrides{
+					forceReasoning:    true,
+					reasoningValue:    nextReason,
+					ephemeralReminder: "<system-reminder>\nYour previous attempt entered a repetition loop and was aborted. Break out of the loop, keep reasoning brief, and immediately produce a clean non-repetitive response or tool call.\n</system-reminder>",
+				}
 				sink(EvToolProgress{Text: "Repetition detected — retrying response…"})
 			}
 			if ctx.Err() != nil || !a.canRetryError(err, attempt) {
@@ -1137,6 +1389,37 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 					sink(EvDone{})
 					return err
 				}
+			}
+			if discardedChars == 0 && strings.TrimSpace(extractText(assistantMsg)) == "" {
+				// Thinking-only StopLength (zero visible/discarded text and zero tool calls):
+				// harvest reasoning notes into an ephemeral handoff and step down/disable
+				// reasoning for the retry instead of repeating the same amnesiac loop.
+				turnThinkingStopLengths++
+				if stopLengthNudges < maxStopLengthContinueNudges && turnThinkingStopLengths <= maxTurnThinkingStopLengths {
+					stopLengthNudges++
+					notes := compactThinkingNotes(extractReasoning(assistantMsg), maxThinkingHandoffNotesChars)
+					a.mu.Lock()
+					curReason := a.Reasoning
+					talkMode := a.TalkMode
+					completionTool := a.CompletionTool
+					handoffEnabled := a.thinkingHandoffThresholdLocked() > 0
+					justLintedOK := talkMode && lastToolPassedWidgetLint(a.messages)
+					a.mu.Unlock()
+					nextReason := stepDownReasoning(curReason, turnThinkingStopLengths-1)
+					if handoffEnabled {
+						nextReason = ""
+					}
+					nextStepOv = stepOverrides{
+						forceReasoning:    true,
+						reasoningValue:    nextReason,
+						ephemeralReminder: buildThinkingHandoffReminder(notes, talkMode, completionTool, justLintedOK),
+					}
+					emitStepThinkingNudges()
+					a.appendNudge(thinkingStopLengthNudge(completionTool), sink)
+					continue
+				}
+				sink(EvDone{})
+				return fmt.Errorf("model exhausted max_tokens during reasoning without producing a response — try lowering reasoning effort")
 			}
 			if stopLengthNudges < maxStopLengthContinueNudges {
 				stopLengthNudges++
@@ -1301,7 +1584,14 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		if !hasText && !completedInTurn && !answeredViaMessageTool && nudges < maxContinueNudges {
 			nudges++
 			emitStepThinkingNudges()
-			a.appendNudge(ContinueNudgeText, sink)
+			a.mu.Lock()
+			isTalk := a.TalkMode
+			a.mu.Unlock()
+			if isTalk {
+				a.appendNudge(TalkContinueNudgeText, sink)
+			} else {
+				a.appendNudge(ContinueNudgeText, sink)
+			}
 			continue
 		}
 
@@ -1732,16 +2022,36 @@ func (a *Agent) BuildContextLocked() []provider.Message {
 	return a.buildContextFromLocked(msgs, clientName)
 }
 
+func (a *Agent) thinkingHandoffThresholdLocked() time.Duration {
+	if a.ThinkingHandoffAfter < 0 {
+		return 0
+	}
+	if a.ThinkingHandoffAfter > 0 {
+		return a.ThinkingHandoffAfter
+	}
+	if a.TalkMode {
+		return DefaultTalkThinkingHandoffAfter
+	}
+	return 0
+}
+
+func (a *Agent) thinkingHandoffMinCharsLocked() int {
+	if a.ThinkingHandoffMinChars > 0 {
+		return a.ThinkingHandoffMinChars
+	}
+	return DefaultTalkThinkingHandoffMinChars
+}
+
 // oneTurn calls the LLM once, forwards events, returns the stop reason
 // and the assembled assistant message (already appended to the transcript).
 func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, error) {
-	stop, msg, discarded, _, _, err := a.oneTurnStep(ctx, 1, sink)
+	stop, msg, discarded, _, _, err := a.oneTurnStep(ctx, 1, stepOverrides{}, sink)
 	return stop, msg, discarded, err
 }
 
 // oneTurnStep executes a single provider request and also returns the measured
 // thinking duration and whether a moderate paraphrase reasoning warning fired.
-func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, time.Duration, bool, error) {
+func (a *Agent) oneTurnStep(ctx context.Context, step int, ov stepOverrides, sink func(AgentEvent)) (provider.StopReason, provider.Message, int, time.Duration, bool, error) {
 	if a.BeforeRequest != nil {
 		if err := a.BeforeRequest(ctx); err != nil {
 			return provider.StopError, provider.Message{}, 0, 0, false, err
@@ -1765,6 +2075,8 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 		prevCachePromptTokens int
 		prevCacheModel        string
 		reqPrefixEpoch        uint64
+		handoffAfter          time.Duration
+		handoffMinChars       int
 	)
 	for {
 		if err := a.prepareStart(ctx); err != nil {
@@ -1787,6 +2099,8 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 		prevCachePromptTokens = a.lastCachePromptTokens
 		prevCacheModel = a.lastCacheModel
 		reqPrefixEpoch = a.cachePrefixEpoch
+		handoffAfter = a.thinkingHandoffThresholdLocked()
+		handoffMinChars = a.thinkingHandoffMinCharsLocked()
 		a.LastRequestAt = reqStart
 		req = provider.Request{
 			Model:         a.Model,
@@ -1807,6 +2121,19 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 		if a.RequestMessages != nil {
 			req.Messages = a.RequestMessages(req.Messages)
 		}
+		if ov.forceReasoning {
+			req.Reasoning = ov.reasoningValue
+		}
+		if ov.ephemeralReminder != "" {
+			msgs := make([]provider.Message, len(req.Messages)+1)
+			copy(msgs, req.Messages)
+			msgs[len(req.Messages)] = provider.Message{
+				Role:    provider.RoleUser,
+				Content: []provider.Content{provider.TextBlock{Text: ov.ephemeralReminder}},
+				Time:    reqStart,
+			}
+			req.Messages = msgs
+		}
 		a.mu.Unlock()
 		break
 	}
@@ -1826,14 +2153,17 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 	sink(EvAssistantStart{ID: messageID})
 
 	var (
-		stop          provider.StopReason
-		finalErr      error
-		finalMsg      provider.Message
-		loopErr       error
-		stepMaxInput  int
-		stepBestUsage provider.Usage
-		reqEstTokens  int
-		reqEstValid   bool
+		stop             provider.StopReason
+		finalErr         error
+		finalMsg         provider.Message
+		loopErr          error
+		handoffErr       *thinkingHandoffError
+		stepMaxInput     int
+		stepBestUsage    provider.Usage
+		reqEstTokens     int
+		reqEstValid      bool
+		sawVisibleOrTool bool
+		reasoningBuf     strings.Builder
 	)
 	gotDone := false
 	var thinkingStart time.Time
@@ -1846,11 +2176,13 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 		}
 	}
 
+streamLoop:
 	for ev := range stream {
 		switch e := ev.(type) {
 		case provider.EventStart:
 			// nothing
 		case provider.EventTextDelta:
+			sawVisibleOrTool = true
 			finishThinking()
 			if hit, detail := guard.FeedText(e.Delta); hit {
 				loopErr = fmt.Errorf("%w: %s", ErrRepetitionLoop, detail)
@@ -1869,13 +2201,32 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 			if thinkingStart.IsZero() {
 				thinkingStart = time.Now()
 			}
+			if e.Delta != "" {
+				reasoningBuf.WriteString(e.Delta)
+			}
 			if hit, detail := guard.FeedReasoning(e.Delta); hit {
 				loopErr = fmt.Errorf("%w: %s", ErrRepetitionLoop, detail)
 				cancelReq()
 				break
 			}
 			sink(EvReasoningDelta{Delta: e.Delta})
+			if !ov.forceReasoning && !sawVisibleOrTool && handoffAfter > 0 && handoffErr == nil {
+				elapsed := thinkingTime + time.Since(thinkingStart)
+				if elapsed >= handoffAfter && reasoningBuf.Len() >= handoffMinChars {
+					handoffErr = &thinkingHandoffError{
+						Reasoning: reasoningBuf.String(),
+						Elapsed:   elapsed,
+					}
+					cancelReq()
+					go func() {
+						for range stream {
+						}
+					}()
+					break streamLoop
+				}
+			}
 		case provider.EventToolStart:
+			sawVisibleOrTool = true
 			finishThinking()
 			sink(EvToolUseStart{ID: e.ID, Name: e.Name})
 		case provider.EventToolArgs:
@@ -1924,6 +2275,12 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 	}
 	finalMsg.ID = messageID
 	finishThinking()
+	if handoffErr != nil {
+		if ctx.Err() != nil {
+			return provider.StopAborted, provider.Message{}, 0, thinkingTime, false, ctx.Err()
+		}
+		return provider.StopAborted, provider.Message{}, 0, thinkingTime, false, handoffErr
+	}
 	if loopErr != nil {
 		finalErr = loopErr
 		stop = provider.StopError
@@ -1950,9 +2307,13 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 	// On StopLength, sanitize any truncated/invalid JSON in ToolCallBlock.Arguments
 	// BEFORE appending to transcript/WAL so WAL json.Marshal never fails and
 	// replay stays valid JSON (runLoop refuses to execute StopLength tool calls).
+	// Also tag partial-text StopLength turns so the frontend preserves Part 1
+	// across continuation reasoning/text steps.
 	if stop == provider.StopLength {
+		hasToolCalls := false
 		for i, c := range finalMsg.Content {
 			if tc, ok := c.(provider.ToolCallBlock); ok && !tc.Server {
+				hasToolCalls = true
 				if len(tc.Arguments) == 0 || !json.Valid(tc.Arguments) {
 					safe, _ := json.Marshal(map[string]any{
 						"_truncated": true,
@@ -1962,6 +2323,14 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 					finalMsg.Content[i] = tc
 				}
 			}
+		}
+		if !hasToolCalls && strings.TrimSpace(extractText(finalMsg)) != "" {
+			meta := map[string]string{}
+			for k, v := range finalMsg.Meta {
+				meta[k] = v
+			}
+			meta["stop_length_continuation"] = "true"
+			finalMsg.Meta = meta
 		}
 	}
 

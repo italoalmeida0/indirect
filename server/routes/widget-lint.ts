@@ -304,8 +304,10 @@ if (await phase("render", "./widget.js")) R.output.push("render: ok");
 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 await new Promise((r) => {
   const t0 = Date.now();
+  let frames = 0;
   const tick = () => {
-    if (Date.now() - t0 > 1200) r();
+    frames++;
+    if (frames >= 6 && Date.now() - t0 > 350) r();
     else requestAnimationFrame(tick);
   };
   tick();

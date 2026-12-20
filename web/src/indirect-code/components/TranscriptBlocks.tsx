@@ -238,10 +238,26 @@ function renderTurnAggregate(
     const e = tailThinkingEntry();
     return Boolean(e && running() && e.isNewest && e.msg.id === lastTurnId() && ctx.thinkingStart() !== null);
   };
+  const totalThinkingDurationSecs = createMemo(() => {
+    let sum = 0;
+    let found = false;
+    const seenMsgs = new Set<string>();
+    for (const entry of series().entries) {
+      if (entry.kind !== "thinking" || seenMsgs.has(entry.msg.id)) continue;
+      seenMsgs.add(entry.msg.id);
+      if (entry.msg.thinkingDuration !== undefined) {
+        sum += entry.msg.thinkingDuration;
+        found = true;
+      }
+    }
+    return found ? sum : undefined;
+  });
   const headerShimmerActive = createMemo(() => (
-    onlyThinking() ? tailThinkingLive() : running()
+    onlyThinking() ? (tailThinkingLive() || (thinkingHidden() && running())) : running()
   ));
   const shimmerStyle = createShimmerStyle(headerShimmerActive);
+  const bodyAllowed = () => !(onlyThinking() && thinkingHidden());
+  const effectiveOpen = () => open() && bodyAllowed();
   const headerLabel = () => {
     if (isTalkMode()) {
       return talkAggregateTitle(series().units, {
@@ -249,9 +265,10 @@ function renderTurnAggregate(
         thinkingLive: !thinkingHidden() && tailThinkingLive(),
         thinkingElapsedSecs: ctx.thinkingElapsed(),
         thoughts: series().entries.filter((entry) => entry.kind === "thinking").length,
-        lastThinkingDurationSecs: onlyThinking() ? tailThinkingEntry()?.msg.thinkingDuration : undefined,
+        lastThinkingDurationSecs: onlyThinking() ? totalThinkingDurationSecs() : undefined,
       });
     }
+    if (!bodyAllowed() && running()) return "Thinking…";
     const e = singleThinkingEntry();
     if (e) {
       if (singleThinkingLive()) return `Thinking ${formatDurationSecs(ctx.thinkingElapsed())}`;
@@ -266,12 +283,14 @@ function renderTurnAggregate(
       data-tool-aggregate={series().id || series().msg.id}
       data-talk-aggregate={isTalkMode() ? "" : undefined}
       class="w-full min-w-0 flex flex-col my-0.5"
-      style={onlyThinking() && thinkingHidden() ? { display: "none" } : undefined}
+      style={onlyThinking() && thinkingHidden() && !running() ? { display: "none" } : undefined}
     >
       <DisclosureTrigger
-        open={open()}
-        aria-expanded={open()}
-        onClick={toggle}
+        open={effectiveOpen()}
+        aria-expanded={effectiveOpen()}
+        onClick={() => {
+          if (bodyAllowed()) toggle();
+        }}
         data-step-rail-header=""
         chevronSize={13}
         paddingClass="py-1.5"
@@ -288,7 +307,7 @@ function renderTurnAggregate(
           )}
         </Show>
       </DisclosureTrigger>
-      <DisclosureBody open={open() && !(onlyThinking() && thinkingHidden())} keepMounted={running()}>
+      <DisclosureBody open={effectiveOpen()} keepMounted={running()}>
         <div class="ml-1.5 mt-1 mb-1.5 pl-3 border-l border-border space-y-0.5 min-w-0">
           <For each={series().entries}>
             {(entry, ei) => {

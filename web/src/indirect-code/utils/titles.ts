@@ -124,6 +124,9 @@ export function talkAggregateTitle(units: ToolUnit[], opts?: TalkAggregateTitleO
   }
 
   if ((opts?.thoughts ?? 0) > 0) {
+    if (opts?.running) {
+      return "Thinking…";
+    }
     return opts?.lastThinkingDurationSecs !== undefined
       ? `Thought ${formatDurationSecs(opts.lastThinkingDurationSecs)}`
       : "Thought";

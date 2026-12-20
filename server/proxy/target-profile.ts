@@ -173,6 +173,9 @@ export interface TargetProfile {
    *  citations/document/mcp on narrow providers). Names are the Anthropic
    *  content-block `type` values. Empty = keep everything. */
   dropBlockTypes: string[];
+  /** Upstream API family derived from the attempt's base URL (used for
+   *  family-specific reasoning-off wire hints without breaking strict APIs). */
+  apiFamily?: ApiFamily;
 }
 
 /** Conservative default: classic `max_tokens` (portable chat name),
@@ -220,6 +223,7 @@ export function profileForTarget(src: ProfileSource): TargetProfile {
   const base =
     via === "responses" ? src.responses_base_url : via === "anthropic" ? src.anthropic_base_url : src.openai_base_url;
   const family = apiFamilyForBaseUrl(base);
+  profile.apiFamily = family;
   const model = (src.upstreamModel ?? "").toLowerCase();
   if (family === "openai") {
     // api.openai.com: strict output-limit name + default temperature only.
@@ -258,6 +262,24 @@ export function isAnthropicAdaptiveTarget(upstreamModel: string): boolean {
   return (
     /(?:^|[/:_-])claude.*(?:opus|sonnet|haiku)[.-](?:4[.-][6-9]|[5-9])(?:[^0-9]|$)/i.test(m) ||
     /(?:^|[/:_-])claude[.-](?:4[.-][6-9]|[5-9])(?:[.-](?:opus|sonnet|haiku)|[^0-9]|$)/i.test(m)
+  );
+}
+
+/** True when the upstream model is an open-weight thinking model commonly
+ *  served by vLLM/SGLang/Synthetic/OpenRouter where omitting reasoning_effort
+ *  defaults to thinking ON and `chat_template_kwargs: { thinking: false }`
+ *  (or OpenRouter `reasoning: { enabled: false }`) is needed to turn thinking off. */
+export function isOpenWeightThinkingModel(upstreamModel: string): boolean {
+  const m = upstreamModel.toLowerCase();
+  return (
+    m.includes("deepseek") ||
+    m.includes("qwen") ||
+    m.includes("qwq") ||
+    m.includes("glm") ||
+    m.includes("kimi") ||
+    m.includes("minimax") ||
+    m.includes("nemotron") ||
+    m.includes("gpt-oss")
   );
 }
 
@@ -468,9 +490,13 @@ export function normalizeForTarget(
   supportedEfforts?: readonly string[] | null,
 ): Record<string, unknown> {
   let out = via === "openai" ? applyOutputLimitKey(body, profile.outputLimitKey) : body;
-  // Explicit reasoning-off is represented by ABSENCE on chat/responses
-  // wires (strict upstreams reject "none" as an effort value) and by
-  // thinking:{type:"disabled"} on Anthropic wires.
+  // Explicit reasoning-off is represented by ABSENCE of `reasoning_effort` on
+  // chat/responses wires (strict upstreams reject "none" as an effort value)
+  // and by thinking:{type:"disabled"} on Anthropic wires. For open-weight
+  // always-thinking targets (DeepSeek/Qwen/GLM/Kimi on Synthetic/vLLM or
+  // OpenRouter), preserve an explicit disable hint in the target's dialect so
+  // off actually disables thinking instead of falling back to unbounded CoT.
+  const chatRequestedOff = via === "openai" && effortIsOff(out.reasoning_effort);
   if (effortIsOff(out.reasoning_effort)) {
     const { reasoning_effort: _dropOff, ...rest } = out;
     out = rest;
@@ -478,6 +504,35 @@ export function normalizeForTarget(
   if (effortIsOff(asRecord(out.reasoning).effort)) {
     const { reasoning: _dropOffReasoning, ...rest } = out;
     out = rest;
+  }
+  if (via === "openai") {
+    const family = profile.apiFamily ?? "generic";
+    const openWeight = isOpenWeightThinkingModel(upstreamModel ?? "");
+    const ctk = asRecord(out.chat_template_kwargs);
+    const hasCtkThinkingOff = ctk.thinking === false;
+    const strictProprietary =
+      family === "openai" || family === "meta" || family === "google" || family === "anthropic" || family === "xai";
+
+    if (family === "openrouter") {
+      if (hasCtkThinkingOff) {
+        const { thinking: _t, ...otherCtk } = ctk;
+        const { chat_template_kwargs: _dropCtk, ...rest } = out;
+        out = {
+          ...rest,
+          ...(Object.keys(otherCtk).length > 0 ? { chat_template_kwargs: otherCtk } : {}),
+          reasoning: { ...asRecord(rest.reasoning), enabled: false },
+        };
+      } else if (chatRequestedOff && (isReasoningTarget(upstreamModel ?? "") || openWeight)) {
+        out = { ...out, reasoning: { ...asRecord(out.reasoning), enabled: false } };
+      }
+    } else if (strictProprietary) {
+      if ("chat_template_kwargs" in out) {
+        const { chat_template_kwargs: _dropCtk, ...rest } = out;
+        out = rest;
+      }
+    } else if (chatRequestedOff && openWeight && !hasCtkThinkingOff) {
+      out = { ...out, chat_template_kwargs: { ...ctk, thinking: false } };
+    }
   }
   if (via === "anthropic" && "output_config" in out) {
     const thinking = asRecord(out.thinking);
@@ -558,7 +613,16 @@ export function normalizeForTarget(
   // (gpt-4o-mini class: 400 unsupported_parameter). Only reasoning families
   // (luna, muse-spark, o-series, deepseek-reasoner, gemini-thinking, grok
   // reasoning, qwen reasoning...) accept it — default is to strip.
-  if ("reasoning" in out && !isReasoningTarget(upstreamModel ?? "")) {
+  if (
+    "reasoning" in out &&
+    !isReasoningTarget(upstreamModel ?? "") &&
+    !(
+      via === "openai" &&
+      profile.apiFamily === "openrouter" &&
+      asRecord(out.reasoning).enabled === false &&
+      isOpenWeightThinkingModel(upstreamModel ?? "")
+    )
+  ) {
     const { reasoning: _drop2, ...rest } = out;
     out = rest;
   }

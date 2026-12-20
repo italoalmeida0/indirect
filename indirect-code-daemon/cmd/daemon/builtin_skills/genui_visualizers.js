@@ -28,7 +28,7 @@ Build a **gallery-grade interactive instrument or creative sandbox**, not a stat
   - \`.gu-title\`: **<= 5–6 words** (NEVER repeat 4 KPI numbers in the title!). Optional \`.gu-caption\`: **<= 8–10 words** or omit. Zero multi-sentence explanations or \`.gu-callout\` paragraphs!
   - **Max 3–4 KPIs** in \`.gu-kpi\` (auto-stacks <= 2/row on 390px phones) — never 5–6 cramped boxes!
   - **Max 3–5 presets** in \`.gu-chips\` or \`.gu-tabs\` (1–2 word labels).
-  - **Calm controls:** Keep the hero stage commanding (\`height: clamp(280px, 44vh, 400px)\` inline, \`100vh\` when fullscreen via \`window.__gu.onFullscreen\`), and group controls cleanly below or in \`.gu-split\`. When there are > 4 sliders/inspectors, organize them into **2–3 \`.gu-tabs\`** (e.g. \`Scene\`, \`Parameters\`, \`Inspect\`) instead of dumping 8 sliders at once.
+  - **Calm controls:** Keep the hero stage commanding (\`height: isFs ? "100vh" : "clamp(300px, 48vw, 420px)"\` via \`window.__gu.onFullscreen\` — never use \`vh\` for inline non-fullscreen heights inside an auto-height iframe), and group controls cleanly below or in \`.gu-split\`. When there are > 4 sliders/inspectors, organize them into **2–3 \`.gu-tabs\`** (e.g. \`Scene\`, \`Parameters\`, \`Inspect\`) instead of dumping 8 sliders at once.
   - Put ALL stage overlays in **ONE \`.gu-stage-hud\`** bar with **max 2–3 compact \`.gu-hud-pill\`s**, clear of the central subject and desktop's top-right host toolbar.
   - Persist selected preset/parameters on discrete user changes via \`window.indirectUi.saveState(...)\`.
 `,
