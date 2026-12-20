@@ -293,6 +293,95 @@ func TestReadLevenshteinSuggestionsAndNestedAgentsDiscovery(t *testing.T) {
 	if len(discoveredAll) != 2 {
 		t.Fatalf("nested AGENTS.md discovery must deduplicate per session, got %d", len(discoveredAll))
 	}
+
+	// 3. Per-directory AGENTS.md vs CLAUDE.md precedence:
+	// - Subdir with both AGENTS.md and CLAUDE.md loads ONLY AGENTS.md (even across repeated reads).
+	// - Subdir with only CLAUDE.md falls back to CLAUDE.md.
+	bothDir := filepath.Join(dir, "both")
+	claudeOnlyDir := filepath.Join(dir, "claude_only")
+	if err := os.MkdirAll(bothDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(claudeOnlyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bothDir, "AGENTS.md"), []byte("BOTH_AGENTS_ONLY"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bothDir, "CLAUDE.md"), []byte("BOTH_CLAUDE_IGNORED"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bothDir, "a.go"), []byte("package both\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bothDir, "b.go"), []byte("package both\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeOnlyDir, "CLAUDE.md"), []byte("CLAUDE_ONLY_RULES"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeOnlyDir, "c.go"), []byte("package c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t2 := NewNestedAgentsTracker(dir)
+	d1 := t2.Discover(filepath.Join(bothDir, "a.go"))
+	if len(d1) != 1 || d1[0].RelPath != "both/AGENTS.md" || d1[0].Content != "BOTH_AGENTS_ONLY" {
+		t.Fatalf("expected only both/AGENTS.md on first read, got %+v", d1)
+	}
+	d2 := t2.Discover(filepath.Join(bothDir, "b.go"))
+	if len(d2) != 0 {
+		t.Fatalf("second read in both/ must NOT fall back to CLAUDE.md, got %+v", d2)
+	}
+	d3 := t2.Discover(filepath.Join(claudeOnlyDir, "c.go"))
+	if len(d3) != 1 || d3[0].RelPath != "claude_only/CLAUDE.md" || d3[0].Content != "CLAUDE_ONLY_RULES" {
+		t.Fatalf("expected claude_only/CLAUDE.md fallback, got %+v", d3)
+	}
+
+	// 4. Deleting both/AGENTS.md mid-session after it already loaded MUST NOT
+	// cause both/CLAUDE.md to load on a subsequent read (directory-level seen key).
+	if err := os.Remove(filepath.Join(bothDir, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if dAfterDelete := t2.Discover(filepath.Join(bothDir, "b.go")); len(dAfterDelete) != 0 {
+		t.Fatalf("deleting both/AGENTS.md mid-session must NOT cause both/CLAUDE.md to load, got %+v", dAfterDelete)
+	}
+
+	// 5. AllowRead hook blocks nested AGENTS.md and CLAUDE.md reads before opening them.
+	guardedDir := filepath.Join(dir, "guarded")
+	if err := os.MkdirAll(guardedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(guardedDir, "AGENTS.md"), []byte("BLOCKED_AGENTS"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(guardedDir, "CLAUDE.md"), []byte("BLOCKED_CLAUDE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(guardedDir, "secret.go"), []byte("package guarded\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var checked []string
+	t3 := NewNestedAgentsTracker(dir)
+	t3.AllowRead = func(resolvedPath, rootDir string) bool {
+		rel, err := filepath.Rel(rootDir, resolvedPath)
+		if err != nil {
+			return false
+		}
+		relSlash := filepath.ToSlash(rel)
+		checked = append(checked, relSlash)
+		return !strings.HasPrefix(relSlash, "guarded/")
+	}
+	if got := t3.Discover(filepath.Join(guardedDir, "secret.go")); len(got) != 0 {
+		t.Fatalf("AllowRead=false must block nested AGENTS.md/CLAUDE.md, got %+v", got)
+	}
+	if len(checked) != 2 || checked[0] != "guarded/AGENTS.md" || checked[1] != "guarded/CLAUDE.md" {
+		t.Fatalf("expected AllowRead to check guarded/AGENTS.md then guarded/CLAUDE.md, got %v", checked)
+	}
+	// Allowed directory still loads normally when AllowRead returns true.
+	if got := t3.Discover(filepath.Join(claudeOnlyDir, "c.go")); len(got) != 1 || got[0].RelPath != "claude_only/CLAUDE.md" {
+		t.Fatalf("expected claude_only/CLAUDE.md to pass AllowRead, got %+v", got)
+	}
 }
 
 func TestInspectSymbolsOutlineAllLanguages(t *testing.T) {

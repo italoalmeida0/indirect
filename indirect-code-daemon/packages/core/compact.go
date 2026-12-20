@@ -1058,7 +1058,7 @@ func buildForkSummarizerDirective(
 		}
 	}
 	if len(checkpoints) > 0 {
-		sb.WriteString("- Recorded progress checkpoints (`for_me` notes) in span:\n")
+		sb.WriteString("- Recorded progress checkpoints (`working_notes`) in span:\n")
 		for _, cp := range checkpoints {
 			sb.WriteString("  * " + strings.Join(strings.Fields(cp), " ") + "\n")
 		}

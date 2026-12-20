@@ -24,7 +24,7 @@ func TestRegressionRunnerExecScriptStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(resultText(result), "got:ping") {
-		t.Fatalf("runner discarded exec_script stdin: %q", resultText(result))
+		t.Fatalf("runner discarded run_code stdin: %q", resultText(result))
 	}
 }
 

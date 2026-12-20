@@ -1018,28 +1018,13 @@ func TestToolReceiptReadOnlyRunCodeBypassesOutcomeUnknownLockout(t *testing.T) {
 		t.Fatalf("expected case-colliding readonly key to fail closed under lockout, got err=%v", err)
 	}
 
-	// 2. run_code({readonly: true}) and legacy exec_script({readonly: true}) MUST bypass lockout.
+	// 2. run_code({readonly: true}) MUST bypass lockout.
 	res, err := stubRunCode.Execute(core.WithToolCallID(context.Background(), "call-ro-js"), json.RawMessage(`{"code":"return 42;","readonly":true}`), nil)
 	if err != nil || resultText(res) != "ok" {
 		t.Fatalf("run_code({readonly:true}) must NOT be locked out by OutcomeUnknown receipt: res=%+v err=%v", res, err)
 	}
 	if mutatingRuns != 1 {
 		t.Fatalf("expected readonly run_code to execute once, got %d", mutatingRuns)
-	}
-
-	legacyRuns := 0
-	legacyExecScript := &recordedTool{
-		Tool: &namedReceiptTestTool{
-			name: "exec_script",
-			exec: func(_ context.Context, _ json.RawMessage) (core.ToolResult, error) {
-				legacyRuns++
-				return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "legacy-ok"}}}, nil
-			},
-		},
-		root: root, sid: "s1", scope: scope,
-	}
-	if res, err := legacyExecScript.Execute(core.WithToolCallID(context.Background(), "call-ro-legacy"), json.RawMessage(`{"code":"return 1;","readonly":true}`), nil); err != nil || resultText(res) != "legacy-ok" || legacyRuns != 1 {
-		t.Fatalf("legacy exec_script({readonly:true}) must NOT be locked out: res=%+v err=%v runs=%d", res, err, legacyRuns)
 	}
 
 	// 3. Real *tools.ExecScriptTool with readonly:true executes in-process PTC cleanly despite OutcomeUnknown lockout.

@@ -8,16 +8,16 @@ import { bodyWithoutFooter, stripToolEnvelopeDetailed } from "./utils/envelope";
 import { extractTodoItems, resolveWidgetId } from "./utils/tools";
 import { parseInspectSymbols } from "./utils/toolTrees";
 
-/** bg_cancel/bg_check kind: run_code/exec_script vs terminal. The daemon includes the
+/** bg_cancel/bg_check kind: run_code vs terminal. The daemon includes the
  * kind in the result header ("Background Task (run_code) — …"); fall back
  * to the job registry via toolDetails when present. */
-function bgTaskKind(args: any, res: string, env?: Record<string, string>, details?: any): "bash" | "run_code" | "exec_script" | "python" {
+function bgTaskKind(args: any, res: string, env?: Record<string, string>, details?: any): "bash" | "run_code" {
   const k = String(env?.kind || details?.kind || "").toLowerCase();
-  if (k === "run_code" || k === "exec_script" || k === "python" || k === "bash") return k;
-  const m = /Background Task \((bash|run_code|exec_script|python)\)/.exec(res || "");
-  if (m) return m[1] as "bash" | "run_code" | "exec_script" | "python";
+  if (k === "run_code" || k === "bash") return k;
+  const m = /Background Task \((bash|run_code)\)/.exec(res || "");
+  if (m) return m[1] as "bash" | "run_code";
   const ak = String((args as any)?.kind || "").toLowerCase();
-  if (ak === "run_code" || ak === "exec_script" || ak === "python") return ak;
+  if (ak === "run_code") return ak;
   return "bash";
 }
 function bgCancelKind(args: any, res: string, env?: Record<string, string>, details?: any): string {
@@ -510,12 +510,6 @@ function editsLineStat(edits: unknown): { add: number; del: number } {
   return { add, del };
 }
 
-function shortBgJobId(raw: string): string {
-  const id = raw.trim();
-  if (id.length <= 20) return id;
-  return `${id.slice(0, 8)}…${id.slice(-6)}`;
-}
-
 /**
  * Lowercase the leading sentence-capitalized word of an AI-authored summary
  * when it renders directly after a verb prefix in a tool row (e.g. "Ran" +
@@ -561,35 +555,6 @@ export function bgJobSummary(
     return conciseBgSummary(label, maxLen);
   }
   return label.length <= 64 ? label : "";
-}
-
-function countBgListJobs(res: string, details: any): number | null {
-  if (Array.isArray(details?.jobs)) return details.jobs.length;
-  if (Array.isArray(details?.tasks)) return details.tasks.length;
-  if (typeof details?.total === "number") return details.total;
-  const trimmed = (res || "").trim();
-  if (!trimmed) return null;
-  if (/^(?:\(none\b|no (?:active |running )?background\b)/i.test(trimmed)) return 0;
-  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) return parsed.length;
-      if (parsed && typeof parsed === "object") {
-        if (Array.isArray(parsed.jobs)) return parsed.jobs.length;
-        if (Array.isArray(parsed.tasks)) return parsed.tasks.length;
-      }
-    } catch {
-      // ignore non-JSON output
-    }
-  }
-  const headerCount = /\((\d+)\s+(?:job|jobs|task|tasks|entr(?:y|ies))\)/i.exec(trimmed);
-  if (headerCount) return Number(headerCount[1]);
-  const lines = trimmed
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l && !/^(?:background (?:jobs|tasks)|jobs|tasks)\b[:\s]*$/i.test(l));
-  if (lines.length === 1 && /\b(?:none|0 jobs|0 tasks)\b/i.test(lines[0])) return 0;
-  return lines.length > 0 ? lines.length : null;
 }
 
 function unwrapToolSummaryInput(res: string, details: any): { cleanRes: string; mergedDetails: any } {
@@ -1491,9 +1456,9 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           (env && (env.cancelled === false || env.cancelled === "false")))
       );
       return {
-        icon: kind === "run_code" || kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
+        icon: kind === "run_code" ? "mdi:language-javascript" : "lucide:terminal",
         verb: !u.result ? "Canceling" : isErr ? "Failed" : notCancelled ? "Checked" : "Canceled",
-        target: summary || `${kind === "run_code" || kind === "exec_script" || kind === "python" ? "Script" : "Terminal"} background task`,
+        target: summary || `${kind === "run_code" ? "Script" : "Terminal"} background task`,
       };
     }
     case "bg_check": {
@@ -1505,33 +1470,9 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const summary = conciseBgSummary(env?.summary ?? mergedDetails?.summary);
       const label = summary || "Background task";
       return {
-        icon: kind === "run_code" || kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
+        icon: kind === "run_code" ? "mdi:language-javascript" : "lucide:terminal",
         verb: u.result ? "Read" : "Reading",
         target: range ? `${label}#${range}` : label,
-      };
-    }
-    case "bg_tail": {
-      const { cleanRes, mergedDetails } = unwrapToolSummaryInput(res, details);
-      const env = mergedDetails?.env;
-      const kind = bgCheckKind(args, cleanRes, env, mergedDetails);
-      const range = bgCheckRange(cleanRes, env);
-      const summary = conciseBgSummary(env?.summary ?? mergedDetails?.summary);
-      const rawId = String(args.job_id || args.id || mergedDetails?.background_job_id || "").trim();
-      const label = summary || (rawId ? shortBgJobId(rawId) : "Background task");
-      return {
-        icon: kind === "run_code" || kind === "exec_script" ? "mdi:language-javascript" : kind === "python" ? "mdi:language-python" : "lucide:terminal",
-        verb: u.result ? "Tailed" : "Tailing",
-        target: range ? `${label}#${range}` : label,
-        stat: env?.status ? String(env.status) : undefined,
-      };
-    }
-    case "bg_list": {
-      const jobCount = u.result ? countBgListJobs(res, details) : null;
-      return {
-        icon: "lucide:layers",
-        verb: u.result ? "Checked" : "Checking",
-        target: "Background jobs",
-        stat: jobCount !== null ? `${jobCount} job${jobCount === 1 ? "" : "s"}` : undefined,
       };
     }
     case "search": {
@@ -1573,7 +1514,6 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       }
       return { icon: "lucide:folder-tree", verb: u.result ? "Inspected" : "Inspecting", target };
     }
-    case "patch":
     case "edit": {
       const edits = Array.isArray(args.edits) ? args.edits : [];
       const files = [...new Set([
@@ -1583,11 +1523,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       ].filter(Boolean))];
       const shown = files.slice(0, 3).join(", ") + (files.length > 3 ? ` +${files.length - 3}` : "");
       const isPreview = details?.dry_run === true;
-      const verb = isPreview
-        ? (name === "patch" ? "Preview patch" : "Preview edit")
-        : u.result
-          ? (name === "patch" ? "Patched" : "Edited")
-          : (name === "patch" ? "Patching" : "Editing");
+      const verb = isPreview ? "Preview edit" : u.result ? "Edited" : "Editing";
       // Prefer the frontend-only display rendering (details.display); the
       // AI-visible text is a one-line confirmation with no diff.
       const st = diffStat(details?.display ?? res);
@@ -1619,14 +1555,11 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         target: host.length > 90 ? host.slice(0, 90) + "…" : host || "url",
       };
     }
-    case "run_code":
-    case "exec_script":
-    case "python": {
+    case "run_code": {
       const { mergedDetails } = unwrapToolSummaryInput(res, details);
       const env = mergedDetails?.env;
       const summary = String(args.summary || args.description || "").replace(/\s+/g, " ").trim();
       const codeStr = String(args.code || "");
-      const scriptStr = String(args.script || "");
       const extractFirstCodeLine = (src: string): string => {
         let i = 0;
         const n = src.length;
@@ -1649,16 +1582,10 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         }
         return "";
       };
-      const first = codeStr.trim()
-        ? extractFirstCodeLine(codeStr)
-        : scriptStr.trim()
-          ? [baseNameOf(scriptStr) || scriptStr, ...(Array.isArray(args.args) ? args.args.map(String) : [])].join(" ")
-          : "";
+      const first = codeStr.trim() ? extractFirstCodeLine(codeStr) : "";
       const one = summary || (first || "snippet").replace(/\s+/g, " ").trim();
       const bg = mergedDetails?.background_job_id;
       const verb = typeof bg === "string" && bg ? "Background" : "Ran";
-      const legacyLang = typeof args.legacy_lang === "string" ? args.legacy_lang.trim().toLowerCase() : "";
-      const isLegacyPython = name === "python" || legacyLang === "python" || legacyLang === "python3" || (!codeStr.trim() && Boolean(scriptStr.trim()));
       const isPtc =
         mergedDetails?.mode === "ptc" ||
         env?.mode === "ptc" ||
@@ -1674,7 +1601,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
           ? `${toolCalls} ${toolCalls === 1 ? "call" : "calls"}`
           : undefined;
       return {
-        icon: isLegacyPython ? "mdi:language-python" : "mdi:language-javascript",
+        icon: "mdi:language-javascript",
         verb,
         target: one.length > 90 ? one.slice(0, 90) + "…" : one,
         ...(ptcStat ? { stat: ptcStat } : {}),
@@ -1780,8 +1707,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         stat: args.once ? "this turn" : undefined,
       };
     }
-    case "todo":
-    case "todowrite": {
+    case "todo": {
       const items = extractTodoItems(args, res, details);
       const total = items.length > 0 ? items.length : Number(details?.total || 0);
       const done = items.length > 0
@@ -1796,21 +1722,6 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       return {
         icon: "lucide:list-todo",
         verb: u.result ? "Updated plan" : "Updating plan",
-        target: rawTarget.length > 80 ? rawTarget.slice(0, 80) + "…" : rawTarget,
-        stat: total > 0 ? `${done}/${total} done` : undefined,
-      };
-    }
-    case "todoread": {
-      const items = extractTodoItems(args, res, details);
-      const total = items.length > 0 ? items.length : Number(details?.total || 0);
-      const done = items.length > 0
-        ? items.filter((it) => it.status === "completed").length
-        : Number(details?.done || 0);
-      const activeItem = items.find((it) => it.status === "in_progress");
-      const rawTarget = activeItem?.text ? activeItem.text : "Task plan";
-      return {
-        icon: "lucide:list-checks",
-        verb: u.result ? "Checked plan" : "Checking plan",
         target: rawTarget.length > 80 ? rawTarget.slice(0, 80) + "…" : rawTarget,
         stat: total > 0 ? `${done}/${total} done` : undefined,
       };
@@ -1918,11 +1829,12 @@ export function toolSummary(u: ToolUnit): ToolSummary {
                 : "passed",
       };
     }
-    case "summary": {
-      const snippet = typeof args.for_user === "string" ? args.for_user.replace(/\s+/g, " ").trim() : "";
+    case "checkpoint": {
+      const rawSnippet = typeof args.status === "string" ? args.status : "";
+      const snippet = rawSnippet.replace(/\s+/g, " ").trim();
       return {
         icon: "lucide:milestone",
-        verb: "Summary",
+        verb: "Checkpoint",
         target: snippet ? (snippet.length > 80 ? snippet.slice(0, 80) + "…" : snippet) : "Progress checkpoint",
       };
     }

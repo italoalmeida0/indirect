@@ -319,7 +319,7 @@ describe("Swarm tool registration, parsers & TarnavMarkdown swarm: links", () =>
       ...mk("edit", 4),
       ...mk("read_board", 3),
       ...mk("swarm_wait", 9),
-      ...mk("todowrite", 6),
+      ...mk("todo", 6),
     ];
     expect(specialTitle(waitHeavyTurn)).toBe("Waited on board · Updated task plan · Made 4 edits");
   });

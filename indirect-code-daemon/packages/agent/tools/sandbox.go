@@ -58,7 +58,7 @@ type Sandbox struct {
 	// (e.g. local daemon admin IPC port for normal sessions).
 	BlockedLoopbackPorts []int
 	// ExtraEnv holds daemon-injected environment variables merged into bash and
-	// exec_script child processes AFTER env scrubbing (never logged in traces or outputs).
+	// run_code child processes AFTER env scrubbing (never logged in traces or outputs).
 	ExtraEnv map[string]string
 }
 
@@ -1207,7 +1207,7 @@ func (s *Sandbox) checkReadOnlyBashCommandDepth(cmd string, depth int) error {
 	readonlyBlockedBins := map[string]bool{
 		"python": true, "python2": true, "python3": true, "py": true, "pypy": true, "pypy3": true,
 		"node": true, "nodejs": true, "bun": true, "deno": true, "qjs": true, "quickjs": true,
-		"indirect-code": true, "run_code": true, "exec_script": true,
+		"indirect-code": true, "run_code": true,
 		"perl": true, "ruby": true, "irb": true, "erb": true, "php": true, "lua": true, "luajit": true,
 		"tclsh": true, "wish": true, "rscript": true, "r": true, "julia": true, "guile": true,
 		"awk": true, "gawk": true, "mawk": true, "nawk": true,

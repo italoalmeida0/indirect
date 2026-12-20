@@ -719,7 +719,7 @@ func TestRunnerMidExecutionLoopbackApprovalAndPlanReadOnlyOverlayE2E(t *testing.
 	}
 	h.cfg.store(cfg)
 
-	// Subtest A: Mid-execution runner loopback IPC approval inside exec_script (QJS fs.readFileSync).
+	// Subtest A: Mid-execution runner loopback IPC approval inside run_code (QJS fs.readFileSync).
 	h.mu.Lock()
 	from := len(h.sent)
 	h.mu.Unlock()
@@ -741,12 +741,12 @@ func TestRunnerMidExecutionLoopbackApprovalAndPlanReadOnlyOverlayE2E(t *testing.
 	})
 	sidMid := evMid["session"].(map[string]any)["id"].(string)
 
-	// Dynamically construct path inside JS so pre-tool gate allows exec_script in "auto" mode,
+	// Dynamically construct path inside JS so pre-tool gate allows run_code in "auto" mode,
 	// and runtime QJS Sandbox triggers mid-execution loopback IPC approval!
 	dirJSON, _ := json.Marshal(filepath.ToSlash(outside))
 	jsReadAlpha := fmt.Sprintf(`import * as fs from "fs"; const base = %s; console.log(fs.readFileSync(base + "/" + ["al", "pha.txt"].join(""), "utf8"));`, string(dirJSON))
 	setSteps(
-		sseStep{toolName: "exec_script", input: map[string]any{"code": jsReadAlpha, "summary": "Read alpha outside file"}},
+		sseStep{toolName: "run_code", input: map[string]any{"code": jsReadAlpha, "summary": "Read alpha outside file"}},
 		sseStep{text: "mid-exec alpha done"},
 	)
 	h.mu.Lock()
@@ -778,7 +778,7 @@ func TestRunnerMidExecutionLoopbackApprovalAndPlanReadOnlyOverlayE2E(t *testing.
 	// Reading sibling file beta.txt in same outside dir now succeeds with ZERO prompts via SessionGrants!
 	jsReadBeta := fmt.Sprintf(`import * as fs from "fs"; const base = %s; console.log(fs.readFileSync(base + "/beta.txt", "utf8"));`, string(dirJSON))
 	setSteps(
-		sseStep{toolName: "exec_script", input: map[string]any{"code": jsReadBeta, "summary": "Read beta outside file"}},
+		sseStep{toolName: "run_code", input: map[string]any{"code": jsReadBeta, "summary": "Read beta outside file"}},
 		sseStep{text: "mid-exec beta done"},
 	)
 	h.mu.Lock()

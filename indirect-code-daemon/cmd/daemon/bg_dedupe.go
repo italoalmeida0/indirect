@@ -22,27 +22,19 @@ import (
 // after edits always works. An edit/write since the running job
 // started also invalidates the dedupe (its result may be stale).
 
-func canonicalBgKind(kind string) string {
-	if kind == "exec_script" {
-		return "run_code"
-	}
-	return kind
-}
-
 // bgFingerprint keys a background job by the exact command that
 // produced it. Only surrounding whitespace is normalized; every
-// internal byte is significant. Legacy "exec_script" normalizes to "run_code".
+// internal byte is significant.
 func bgFingerprint(kind, label string) string {
-	sum := sha256.Sum256([]byte(canonicalBgKind(kind) + "\x00" + strings.TrimSpace(label)))
+	sum := sha256.Sum256([]byte(kind + "\x00" + strings.TrimSpace(label)))
 	return hex.EncodeToString(sum[:])
 }
 
 // bgCallLabel derives the background-job kind+label a tool call will
 // register under, mirroring the label the tools pass to the slow
-// hook: bash uses the raw command, run_code (and legacy exec_script) uses the
-// trimmed code. ok=false when dedupe must not apply: other tools, and
-// run_code code whose env/stdin/work_dir alter execution without
-// touching the label.
+// hook: bash uses the raw command, run_code uses the trimmed code.
+// ok=false when dedupe must not apply: other tools, and run_code code
+// whose env/stdin/work_dir alter execution without touching the label.
 func bgCallLabel(call provider.ToolCallBlock) (kind, label string, ok bool) {
 	switch call.Name {
 	case "bash":
@@ -53,19 +45,17 @@ func bgCallLabel(call provider.ToolCallBlock) (kind, label string, ok bool) {
 			return "", "", false
 		}
 		return "bash", a.Command, true
-	case "run_code", "exec_script":
+	case "run_code":
 		var a struct {
-			Code       string            `json:"code"`
-			Stdin      string            `json:"stdin"`
-			Workdir    string            `json:"work_dir"`
-			Env        map[string]string `json:"env"`
-			LegacyLang string            `json:"legacy_lang"`
-			Args       []string          `json:"args"`
+			Code    string            `json:"code"`
+			Stdin   string            `json:"stdin"`
+			Workdir string            `json:"work_dir"`
+			Env     map[string]string `json:"env"`
 		}
 		if json.Unmarshal(call.Arguments, &a) != nil {
 			return "", "", false
 		}
-		if a.LegacyLang != "" || a.Stdin != "" || strings.TrimSpace(a.Workdir) != "" || len(a.Env) > 0 || len(a.Args) > 0 {
+		if a.Stdin != "" || strings.TrimSpace(a.Workdir) != "" || len(a.Env) > 0 {
 			return "", "", false
 		}
 		code := strings.TrimSpace(a.Code)

@@ -748,7 +748,7 @@ func RunScript(ctx context.Context, opts ScriptOptions) (int, error) {
 	if tmpDir == "" {
 		tmpDir = strings.TrimSpace(rawEnv["__INDIRECT_TMPDIR"])
 	}
-	isTopLevelExecScript := opts.Filename == "<run_code>" || opts.Filename == "<exec_script>"
+	isTopLevelExecScript := opts.Filename == "<run_code>"
 	envMap := make(map[string]string, len(rawEnv))
 	for k, v := range rawEnv {
 		upper := strings.ToUpper(strings.TrimSpace(k))

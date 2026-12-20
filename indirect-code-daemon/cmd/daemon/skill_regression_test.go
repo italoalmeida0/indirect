@@ -124,18 +124,17 @@ func TestStripSkillArtifactsDropsFailedUseSkillResult(t *testing.T) {
 	}
 }
 
-// The "patch" alias follows edit's skill grant instead of being denied as
-// an unlisted tool.
-func TestSkillPolicyPatchAliasFollowsEdit(t *testing.T) {
+// Canonical "edit" enforces its skill grant and argument restrictions directly.
+func TestSkillPolicyEditGrantAndArgRestriction(t *testing.T) {
 	t.Parallel()
 	eff := skills.Effective{Mode: "agentic", Chain: []skills.Skill{{Name: "b", Permissions: map[string]skills.PermSpec{
 		"edit": {Policy: skills.PolicyYolo, Args: map[string]skills.Policy{"secret": skills.PolicyDeny}},
 	}}}}
-	if p := skillsApproval(eff, "patch", json.RawMessage(`{"path":"x"}`)); p != skills.PolicyYolo {
-		t.Fatalf("patch approval = %q, want yolo (edit's grant)", p)
+	if p := skillsApproval(eff, "edit", json.RawMessage(`{"path":"x"}`)); p != skills.PolicyYolo {
+		t.Fatalf("edit approval = %q, want yolo", p)
 	}
-	if reason := skillsArgRestriction(eff, "patch", json.RawMessage(`{"secret":1}`)); reason == "" {
-		t.Fatal("patch must inherit edit's argument restrictions")
+	if reason := skillsArgRestriction(eff, "edit", json.RawMessage(`{"secret":1}`)); reason == "" {
+		t.Fatal("edit must enforce its argument restrictions")
 	}
 }
 

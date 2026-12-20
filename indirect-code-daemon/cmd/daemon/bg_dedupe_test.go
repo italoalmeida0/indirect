@@ -18,9 +18,6 @@ func TestBgFingerprint(t *testing.T) {
 	if bgFingerprint("run_code", "bun test") == bgFingerprint("bash", "bun test") {
 		t.Fatal("kind must be part of the fingerprint")
 	}
-	if bgFingerprint("exec_script", "bun test") != bgFingerprint("run_code", "bun test") {
-		t.Fatal("legacy exec_script must normalize to run_code in bgFingerprint")
-	}
 	if bgFingerprint("bash", "bun test | tail -4") == bgFingerprint("bash", "bun test | tail -5") {
 		t.Fatal("different commands must not share a fingerprint (no fuzzy matching)")
 	}
@@ -38,10 +35,6 @@ func TestBgCallLabel(t *testing.T) {
 	kind, label, ok = bgCallLabel(provider.ToolCallBlock{Name: "run_code", Arguments: json.RawMessage(`{"code":"  console.log(1)  "}`)})
 	if !ok || kind != "run_code" || label != "console.log(1)" {
 		t.Fatalf("run_code code label derivation: kind=%q label=%q ok=%v", kind, label, ok)
-	}
-	kind, label, ok = bgCallLabel(provider.ToolCallBlock{Name: "exec_script", Arguments: json.RawMessage(`{"code":"  console.log(1)  "}`)})
-	if !ok || kind != "run_code" || label != "console.log(1)" {
-		t.Fatalf("legacy exec_script code label derivation: kind=%q label=%q ok=%v", kind, label, ok)
 	}
 	// env/stdin/workdir change execution without touching the label.
 	if _, _, ok := bgCallLabel(provider.ToolCallBlock{Name: "run_code", Arguments: json.RawMessage(`{"code":"console.log(1)","env":{"A":"1"}}`)}); ok {
@@ -98,7 +91,7 @@ func TestAdoptOnePreservesNoDedupe(t *testing.T) {
 	st := &runner.State{
 		JobID:     "job_nodedupe",
 		SessionID: "s1",
-		Kind:      "exec_script",
+		Kind:      "run_code",
 		Label:     "console.log(1)",
 		NoDedupe:  true,
 		PID:       999999,
@@ -116,7 +109,7 @@ func TestAdoptOnePreservesNoDedupe(t *testing.T) {
 	if !j.NoDedupe {
 		t.Fatal("expected NoDedupe to be preserved on adopted bgJob")
 	}
-	if got := b.findRunningByFingerprint("s1", bgFingerprint("exec_script", "console.log(1)")); got != nil {
+	if got := b.findRunningByFingerprint("s1", bgFingerprint("run_code", "console.log(1)")); got != nil {
 		t.Fatalf("NoDedupe adopted job must not match fingerprint lookup, got %+v", got)
 	}
 }

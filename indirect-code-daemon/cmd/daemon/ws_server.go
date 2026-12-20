@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"indirect/indirect-code-daemon/internal/migrations"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/searchindex"
@@ -2152,12 +2153,13 @@ func (s *wsServer) onPull(id json.RawMessage, collection string) {
 		secConfigured, secLocked, secCount := s.secretsStore().Status()
 		reply([]map[string]any{{
 			"id": "daemon", "revision": configRevision(cfg),
-			"settings": settings, "lastSelection": last,
+			"storageVersion": migrations.CurrentVersion,
+			"settings":       settings, "lastSelection": last,
 			"mcpServers": map[string]any{}, "skills": skillsListing(),
-			"skillErrors":       skillLoadErrors(),
-			"skillFileErrors":   skillFileErrorsListing(),
-			"skillTemplates":    skillTemplatesListing(),
-			"name":              name,
+			"skillErrors":              skillLoadErrors(),
+			"skillFileErrors":          skillFileErrorsListing(),
+			"skillTemplates":           skillTemplatesListing(),
+			"name":                     name,
 			"secretsConfigured":        secConfigured,
 			"secretsLocked":            secLocked,
 			"secretsCount":             secCount,

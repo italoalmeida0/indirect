@@ -280,7 +280,9 @@ interface SsrHarnessMod {
   }) => string;
   renderProjectFilesSsr: (opts: {
     open: boolean;
+    root?: string;
     rootName?: string;
+    path?: string;
     relPath?: string;
     parent?: string;
     entries?: ProjectFileEntry[];
@@ -414,7 +416,9 @@ beforeAll(async () => {
                   <ModalCtx.Provider
                     value={baseModalCtx({
                       showProjectFilesModal: () => opts.open,
+                      projectFilesRoot: () => opts.root ?? "/work/repo",
                       projectFilesRootName: () => opts.rootName ?? "repo",
+                      projectFilesPath: () => opts.path ?? opts.root ?? "/work/repo",
                       projectFilesRelPath: () => opts.relPath ?? "",
                       projectFilesParent: () => opts.parent ?? "",
                       projectFilesEntries: () => opts.entries ?? [],
@@ -510,6 +514,19 @@ describe("parseLocalMarkdownFileHref & safeMarkdownUrl", () => {
     expect(parseLocalMarkdownFileHref("$SWARM_SCRATCH/notes.txt")).toEqual({
       path: "$SWARM_SCRATCH/notes.txt",
     });
+    // Trailing-slash directory paths & bare $BRAIN_DIR / $SWARM_SCRATCH
+    expect(parseLocalMarkdownFileHref("src/")).toEqual({ path: "src/" });
+    expect(parseLocalMarkdownFileHref("./src/")).toEqual({ path: "./src/" });
+    expect(parseLocalMarkdownFileHref("src/components/")).toEqual({ path: "src/components/" });
+    expect(parseLocalMarkdownFileHref("web/")).toEqual({ path: "web/" });
+    expect(parseLocalMarkdownFileHref("docs/")).toEqual({ path: "docs/" });
+    expect(parseLocalMarkdownFileHref("/abs/dir/")).toEqual({ path: "/abs/dir/" });
+    expect(parseLocalMarkdownFileHref("C:/dir/")).toEqual({ path: "C:/dir/" });
+    expect(parseLocalMarkdownFileHref("C:\\work\\dir\\")).toEqual({ path: "C:\\work\\dir\\" });
+    expect(parseLocalMarkdownFileHref("$BRAIN_DIR/")).toEqual({ path: "$BRAIN_DIR/" });
+    expect(parseLocalMarkdownFileHref("$SWARM_SCRATCH/")).toEqual({ path: "$SWARM_SCRATCH/" });
+    expect(parseLocalMarkdownFileHref("$BRAIN_DIR")).toEqual({ path: "$BRAIN_DIR" });
+    expect(parseLocalMarkdownFileHref("$SWARM_SCRATCH")).toEqual({ path: "$SWARM_SCRATCH" });
     expect(parseLocalMarkdownFileHref("README.md")).toEqual({ path: "README.md" });
     expect(parseLocalMarkdownFileHref("package.json")).toEqual({ path: "package.json" });
     expect(parseLocalMarkdownFileHref("Makefile")).toEqual({ path: "Makefile" });
@@ -518,7 +535,7 @@ describe("parseLocalMarkdownFileHref & safeMarkdownUrl", () => {
     expect(parseLocalMarkdownFileHref("Cargo.toml")).toEqual({ path: "Cargo.toml" });
   });
 
-  test("strictly rejects external URLs, dangerous schemes, pure anchors, dirs, and bare web domains", () => {
+  test("strictly rejects external URLs, dangerous schemes, pure anchors, bare root/dot paths, and web domains", () => {
     for (const bad of [
       "",
       "   ",
@@ -537,11 +554,18 @@ describe("parseLocalMarkdownFileHref & safeMarkdownUrl", () => {
       "//example.com/foo.ts",
       "\\\\server\\share\\file.txt",
       "file://evil.com/share/a.ts",
-      "src/components/",
+      "/",
+      "\\",
       ".",
       "..",
+      "./",
+      ".\\",
+      "../",
+      "..\\",
       "example.com",
+      "example.com/",
       "docs.example.org",
+      "docs.github.com/en/",
       "example.com/path/to/page",
       "plainword",
     ]) {
@@ -946,6 +970,146 @@ describe("createProjectFiles domain logic", () => {
       dispose();
     });
   });
+
+  test("keeps virtual session roots ($BRAIN_DIR, $SWARM_SCRATCH) and pdf_cache inside their roots on goRoot, goParent, and openEntry", () => {
+    const sent: DaemonCommand[] = [];
+    const opened: any[] = [];
+    createRoot((dispose) => {
+      const pf = createProjectFiles({
+        send: (c) => sent.push(c),
+        isOpen: () => true,
+        isHostOnline: () => true,
+        getHostId: () => "h1",
+        getProjectId: () => "proj-1",
+        getSessionId: () => "sess-1",
+        getProjectName: () => "my-app",
+        getProjectPath: () => "/work/my-app",
+        openFile: (req) => opened.push(req),
+      });
+
+      // 1. $BRAIN_DIR subdir -> goRoot() navigates to "$BRAIN_DIR" (never ""), goParent() at root is a no-op
+      pf.openProjectFiles({ initialPath: "$BRAIN_DIR/notes" });
+      pf.noteProjectFiles({
+        type: "project_files",
+        requestId: (sent[0] as any).requestId,
+        root: "/data/sessions/sess-1/brain",
+        rootName: "$BRAIN_DIR",
+        path: "/data/sessions/sess-1/brain/notes",
+        relPath: "$BRAIN_DIR/notes",
+        parent: "/data/sessions/sess-1/brain",
+        entries: [],
+      });
+      pf.goProjectFilesRoot();
+      expect(sent[1]).toMatchObject({ type: "browse_project_files", path: "$BRAIN_DIR" });
+      pf.noteProjectFiles({
+        type: "project_files",
+        requestId: (sent[1] as any).requestId,
+        root: "/data/sessions/sess-1/brain",
+        rootName: "$BRAIN_DIR",
+        path: "/data/sessions/sess-1/brain",
+        relPath: "$BRAIN_DIR",
+        parent: "",
+        entries: [],
+      });
+      const countAtBrainRoot = sent.length;
+      pf.goProjectFilesParent();
+      expect(sent.length).toBe(countAtBrainRoot);
+
+      // 2. $SWARM_SCRATCH -> goRoot() stays in "$SWARM_SCRATCH"
+      pf.openProjectFiles({ initialPath: "$SWARM_SCRATCH/artifacts" });
+      pf.noteProjectFiles({
+        type: "project_files",
+        requestId: (sent[sent.length - 1] as any).requestId,
+        root: "/data/sessions/sess-1/scratch",
+        rootName: "$SWARM_SCRATCH",
+        path: "/data/sessions/sess-1/scratch/artifacts",
+        relPath: "$SWARM_SCRATCH/artifacts",
+        parent: "/data/sessions/sess-1/scratch",
+        entries: [],
+      });
+      pf.goProjectFilesRoot();
+      expect(sent[sent.length - 1]).toMatchObject({
+        type: "browse_project_files",
+        path: "$SWARM_SCRATCH",
+      });
+
+      // 3. pdf_cache: openEntry uses entry.path when entry.relPath is empty, preserving leading "/",
+      //    and goParent() navigates to listing.parent (or root at root) without ever sending ""!
+      pf.openProjectFiles({ initialPath: "/data/pdf_cache/doc123" });
+      const pdfReq = sent[sent.length - 1] as any;
+      pf.noteProjectFiles({
+        type: "project_files",
+        requestId: pdfReq.requestId,
+        root: "/data/pdf_cache",
+        rootName: "pdf_cache",
+        path: "/data/pdf_cache/doc123",
+        relPath: "doc123",
+        parent: "/data/pdf_cache",
+        entries: [
+          {
+            name: "pages",
+            path: "/data/pdf_cache/doc123/pages",
+            relPath: "",
+            isDir: true,
+            kind: "dir",
+          },
+          {
+            name: "index.md",
+            path: "/data/pdf_cache/doc123/index.md",
+            relPath: "",
+            isDir: false,
+            kind: "markdown",
+          },
+        ],
+      });
+
+      pf.openProjectFileEntry(pf.projectFilesEntries()[1]!);
+      expect(opened[0]).toMatchObject({ path: "/data/pdf_cache/doc123/index.md", name: "index.md" });
+
+      pf.openProjectFileEntry(pf.projectFilesEntries()[0]!);
+      const pagesReq = sent[sent.length - 1] as any;
+      expect(pagesReq).toMatchObject({
+        type: "browse_project_files",
+        path: "/data/pdf_cache/doc123/pages",
+      });
+      pf.noteProjectFiles({
+        type: "project_files",
+        requestId: pagesReq.requestId,
+        root: "/data/pdf_cache",
+        rootName: "pdf_cache",
+        path: "/data/pdf_cache/doc123/pages",
+        relPath: "doc123/pages",
+        parent: "/data/pdf_cache/doc123",
+        entries: [],
+      });
+
+      pf.goProjectFilesParent();
+      const parentReq = sent[sent.length - 1] as any;
+      expect(parentReq).toMatchObject({
+        type: "browse_project_files",
+        path: "/data/pdf_cache/doc123",
+      });
+      pf.noteProjectFiles({
+        type: "project_files",
+        requestId: parentReq.requestId,
+        root: "/data/pdf_cache",
+        rootName: "pdf_cache",
+        path: "/data/pdf_cache",
+        relPath: "",
+        parent: "",
+        entries: [],
+      });
+
+      // At pdf_cache root (parent === ""), goParent() delegates to goRoot() sending "/data/pdf_cache", never ""
+      pf.goProjectFilesParent();
+      expect(sent[sent.length - 1]).toMatchObject({
+        type: "browse_project_files",
+        path: "/data/pdf_cache",
+      });
+
+      dispose();
+    });
+  });
 });
 
 describe("PreviewModal & ProjectFilesModal SSR/DOM verification", () => {
@@ -1131,6 +1295,31 @@ describe("PreviewModal & ProjectFilesModal SSR/DOM verification", () => {
     expect(rootHtml).toMatch(
       /disabled[^>]*aria-label="Parent folder"|aria-label="Parent folder"[^>]*disabled/,
     );
+
+    // Virtual session root ($BRAIN_DIR) breadcrumbs MUST NOT duplicate "$BRAIN_DIR / $BRAIN_DIR".
+    const brainSubHtml = ssrMod.renderProjectFilesSsr({
+      open: true,
+      root: "/data/sessions/s1/brain",
+      rootName: "$BRAIN_DIR",
+      path: "/data/sessions/s1/brain/notes",
+      relPath: "$BRAIN_DIR/notes",
+      parent: "/data/sessions/s1/brain",
+      entries: [],
+    });
+    expect(brainSubHtml.match(/>\$BRAIN_DIR</g)?.length).toBe(1);
+    expect(brainSubHtml).toContain(">notes<");
+    expect(brainSubHtml).toContain('data-rc-tip="$BRAIN_DIR/notes"');
+
+    const brainRootHtml = ssrMod.renderProjectFilesSsr({
+      open: true,
+      root: "/data/sessions/s1/brain",
+      rootName: "$BRAIN_DIR",
+      path: "/data/sessions/s1/brain",
+      relPath: "$BRAIN_DIR",
+      parent: "",
+      entries: [],
+    });
+    expect(brainRootHtml.match(/>\$BRAIN_DIR</g)?.length).toBe(1);
   });
 });
 
@@ -1161,6 +1350,7 @@ describe("TarnavMarkdown clickable local file links DOM behavior", () => {
           () => ({
             children: [
               "Check [PreviewModal.tsx](web/src/indirect-code/modals/PreviewModal.tsx#L10-L25),",
+              "[brain]($BRAIN_DIR),",
               "[external](https://example.com),",
               "[board](swarm:board/5), and ![chart](out/chart.png).",
             ].join(" "),
@@ -1192,6 +1382,12 @@ describe("TarnavMarkdown clickable local file links DOM behavior", () => {
             lineEnd: 25,
           },
         ]);
+
+        const brainAnchor = anchors.find((a: any) => a.getAttribute("data-local-file-path") === "$BRAIN_DIR");
+        expect(brainAnchor).toBeDefined();
+        const brainIcon = brainAnchor.querySelector(":scope > [data-local-file-icon]");
+        expect(brainIcon).not.toBeNull();
+        expect(brainIcon.className).toContain("text-fg-muted");
 
         const extAnchor = anchors.find((a: any) => a.getAttribute("href") === "https://example.com");
         expect(extAnchor).toBeDefined();
@@ -1365,5 +1561,96 @@ describe("Header trigger & back-navigation layering", () => {
       ).toBe(true);
       dispose();
     });
+  });
+
+  test("createReview HEAD isDir probe on pdf_cache prefers X-File-Path and never overwrites path with pdf_cache/ relPath", async () => {
+    const g = globalThis as Record<string, any>;
+    const prevFetch = g.fetch;
+    const prevWindow = g.window;
+    const openedDirs: Array<{ path: string; relPath?: string }> = [];
+
+    // Helper that serves ticket + configurable HEAD isDir headers
+    let headHeaders: Record<string, string> = {};
+    g.window = { location: { origin: "http://localhost" } };
+    g.fetch = async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/file-stream-ticket")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            url: "/api/indirect-code/file-stream?t=tok",
+            downloadUrl: "/api/indirect-code/file-stream?t=tok&download=1",
+            expiresAt: Date.now() + 60_000,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if ((init?.method || "GET").toUpperCase() === "HEAD") {
+        return new Response(null, { status: 400, headers: headHeaders });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        createRoot((dispose) => {
+          const review = createReview({
+            send: () => {},
+            isOpen: () => true,
+            getSessionId: () => "s1",
+            getHostId: () => "h1",
+            getProjectId: () => "p1",
+            isSessionRunning: () => false,
+            toast: () => {},
+            showConfirm: async () => true,
+            isHostOnline: () => true,
+            onOpenDirectory: (req) => {
+              openedDirs.push({ path: req.path, relPath: req.relPath });
+            },
+          });
+
+          (async () => {
+            // Case 1: Gateway emits X-File-Path + X-File-Rel-Path: pdf_cache/doc123
+            headHeaders = {
+              "X-Stream-Is-Dir": "1",
+              "X-Stream-Error": "path is a directory",
+              "X-File-Path": encodeURIComponent("/data/pdf_cache/doc123"),
+              "X-File-Rel-Path": encodeURIComponent("pdf_cache/doc123"),
+            };
+            review.openLocalFile({ path: "/data/pdf_cache/doc123", name: "doc123.pdf" });
+            await Bun.sleep(20);
+            expect(openedDirs[0]).toEqual({
+              path: "/data/pdf_cache/doc123",
+              relPath: "pdf_cache/doc123",
+            });
+
+            // Case 2: Older gateway without X-File-Path but with X-File-Rel-Path: pdf_cache/doc123
+            // MUST retain original req.path instead of overwriting with non-project-relative pdf_cache/doc123
+            headHeaders = {
+              "X-Stream-Is-Dir": "1",
+              "X-Stream-Error": "path is a directory",
+              "X-File-Rel-Path": encodeURIComponent("pdf_cache/doc123"),
+            };
+            review.openLocalFile({ path: "/data/pdf_cache/doc123", name: "doc123.pdf" });
+            await Bun.sleep(20);
+            expect(openedDirs[1]).toEqual({
+              path: "/data/pdf_cache/doc123",
+              relPath: "pdf_cache/doc123",
+            });
+          })()
+            .then(() => {
+              dispose();
+              resolve();
+            })
+            .catch((err) => {
+              dispose();
+              reject(err);
+            });
+        });
+      });
+    } finally {
+      g.fetch = prevFetch;
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+    }
   });
 });

@@ -107,6 +107,9 @@ func formatSessionTranscript(label, sessionID, status string, msgs []provider.Me
 
 	for idx := offset; idx < end; idx++ {
 		m := msgs[idx]
+		if m.Meta != nil && (m.Meta["model_switch"] == "true" || m.Meta["hidden"] == "true" || m.Meta["compaction"] == "true") {
+			continue
+		}
 		var bodyParts []string
 		switch m.Role {
 		case provider.RoleUser:
@@ -138,9 +141,9 @@ func formatSessionTranscript(label, sessionID, status string, msgs []provider.Me
 						if msgText := extractJSONStringArg(blk.Arguments, "final_message_to_user"); msgText != "" {
 							bodyParts = append(bodyParts, "[finish_entire_request]\n"+msgText)
 						}
-					case "summary":
-						if msgText := extractJSONStringArg(blk.Arguments, "for_user"); msgText != "" {
-							bodyParts = append(bodyParts, "[summary]\n"+msgText)
+					case "checkpoint":
+						if msgText := extractJSONStringArg(blk.Arguments, "status"); msgText != "" {
+							bodyParts = append(bodyParts, "[checkpoint]\n"+msgText)
 						}
 					default:
 						argsText := strings.TrimSpace(string(blk.Arguments))
@@ -157,7 +160,7 @@ func formatSessionTranscript(label, sessionID, status string, msgs []provider.Me
 				switch blk := c.(type) {
 				case provider.ToolResultBlock:
 					toolName := callNames[blk.CallID]
-					if (toolName == messageUserToolName || toolName == completionToolName || toolName == "summary") && !blk.IsError {
+					if (toolName == messageUserToolName || toolName == completionToolName || toolName == "checkpoint") && !blk.IsError {
 						continue
 					}
 					var resParts []string

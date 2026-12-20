@@ -11,6 +11,7 @@ export interface OpenProjectFilesOptions {
   sessionId?: string;
   rootName?: string;
   rootPath?: string;
+  initialPath?: string;
 }
 
 export function createProjectFiles(opts: {
@@ -113,7 +114,7 @@ export function createProjectFiles(opts: {
     setTruncated(false);
     setError("");
     setShowProjectFilesModal(true);
-    requestDir("", showHidden());
+    requestDir(openOpts?.initialPath || "", showHidden());
   }
 
   function closeProjectFiles() {
@@ -125,9 +126,37 @@ export function createProjectFiles(opts: {
     setShowProjectFilesModal(false);
   }
 
+  function isVirtualSessionRoot(name: string): boolean {
+    return name === "$BRAIN_DIR" || name === "$SWARM_SCRATCH";
+  }
+
+  function normalizeNavTarget(targetPath: string): string {
+    const trimmed = (targetPath || "").trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("/")) {
+      const stripped = trimmed.replace(/\/+$/, "");
+      return stripped || "/";
+    }
+    if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
+      return trimmed.length <= 3 ? trimmed : trimmed.replace(/[\\/]+$/, "");
+    }
+    return trimmed.replace(/^\/+|\/+$/g, "");
+  }
+
+  function currentNavTarget(): string {
+    const rn = rootName();
+    if (rn === "pdf_cache") {
+      return normalizeNavTarget(currentPath() || root());
+    }
+    if (isVirtualSessionRoot(rn)) {
+      return relPath() || rn;
+    }
+    return relPath();
+  }
+
   function navigateDir(targetPath: string) {
-    const normalized = (targetPath || "").replace(/^\/+|\/+$/g, "");
-    const cur = relPath();
+    const normalized = normalizeNavTarget(targetPath);
+    const cur = currentNavTarget();
     if (normalized === cur) {
       requestDir(normalized);
       return;
@@ -151,7 +180,37 @@ export function createProjectFiles(opts: {
 
   function goParent() {
     const p = parent();
+    const rn = rootName();
+    if (rn === "pdf_cache") {
+      if (p) {
+        const target = normalizeNavTarget(p);
+        const stack = navStack();
+        if (stack.length > 0 && stack[stack.length - 1] === target) {
+          stepBackFolder();
+          return;
+        }
+        pendingPrevRelPath = null;
+        requestDir(target);
+      } else if (root()) {
+        goRoot();
+      }
+      return;
+    }
     const curRel = relPath();
+    if (isVirtualSessionRoot(rn)) {
+      if (!p || curRel === rn) return;
+      const parentRel = curRel.includes("/")
+        ? curRel.slice(0, curRel.lastIndexOf("/"))
+        : rn;
+      const stack = navStack();
+      if (stack.length > 0 && stack[stack.length - 1] === parentRel) {
+        stepBackFolder();
+        return;
+      }
+      pendingPrevRelPath = null;
+      requestDir(parentRel);
+      return;
+    }
     if (!curRel && !p) return;
     const parentRel = curRel.includes("/")
       ? curRel.slice(0, curRel.lastIndexOf("/"))
@@ -166,6 +225,26 @@ export function createProjectFiles(opts: {
   }
 
   function goRoot() {
+    const rn = rootName();
+    if (isVirtualSessionRoot(rn)) {
+      if (relPath() === rn) {
+        requestDir(rn);
+        return;
+      }
+      navigateDir(rn);
+      return;
+    }
+    if (rn === "pdf_cache") {
+      const r = normalizeNavTarget(root());
+      if (r) {
+        if (normalizeNavTarget(currentPath()) === r) {
+          requestDir(r);
+          return;
+        }
+        navigateDir(r);
+        return;
+      }
+    }
     if (!relPath()) {
       requestDir("");
       return;
@@ -177,18 +256,19 @@ export function createProjectFiles(opts: {
     const next = !showHidden();
     setShowHidden(next);
     if (showProjectFilesModal()) {
-      requestDir(relPath(), next);
+      requestDir(currentNavTarget(), next);
     }
   }
 
   function openEntry(entry: ProjectFileEntry) {
+    const entryTarget = entry.relPath || entry.path;
     if (entry.isDir) {
-      navigateDir(entry.relPath || entry.path);
+      navigateDir(entryTarget);
       return;
     }
     if (entry.protected) return;
     opts.openFile({
-      path: entry.relPath || entry.path,
+      path: entryTarget,
       name: entry.name,
       relPath: entry.relPath || entry.name,
       sessionId: activeSessionId,
@@ -210,10 +290,20 @@ export function createProjectFiles(opts: {
       return true;
     }
     const nextRel = (msg.relPath || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const nextRootName =
+      typeof msg.rootName === "string" && msg.rootName ? msg.rootName : rootName();
+    const nextPath = typeof msg.path === "string" ? msg.path : currentPath();
+    const nextRoot = typeof msg.root === "string" ? msg.root : root();
+    const nextNavKey =
+      nextRootName === "pdf_cache"
+        ? normalizeNavTarget(nextPath || nextRoot)
+        : isVirtualSessionRoot(nextRootName)
+          ? nextRel || nextRootName
+          : nextRel;
     if (pendingPrevRelPath !== null) {
       pendingPrevRelPath = null;
       setNavStack((stack) =>
-        stack.length > 0 && stack[stack.length - 1] === nextRel
+        stack.length > 0 && stack[stack.length - 1] === nextNavKey
           ? stack.slice(0, -1)
           : stack,
       );

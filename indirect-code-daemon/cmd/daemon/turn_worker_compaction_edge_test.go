@@ -75,7 +75,7 @@ func TestRefreshFromActorSelfHealsZeroContextWindowWithThrottle(t *testing.T) {
 				if m, ok := env.Payload.(workerRefreshMsg); ok {
 					m.Reply <- workerRefreshResult{
 						model:   "deepseek-flash",
-						options: SessionOptions{Mode: "build", Effort: "high", Access: "full"},
+						options: SessionOptions{Mode: "agentic", Effort: "high", Access: "full"},
 					}
 				}
 			}
@@ -105,7 +105,7 @@ func TestRefreshFromActorSelfHealsZeroContextWindowWithThrottle(t *testing.T) {
 		snap: workerSnapshot{
 			gen:     1,
 			model:   "deepseek-flash",
-			options: SessionOptions{Mode: "build", Effort: "high", Access: "full"},
+			options: SessionOptions{Mode: "agentic", Effort: "high", Access: "full"},
 		},
 		cfg:        cfg,
 		ctx:        context.Background(),
@@ -189,7 +189,7 @@ func TestPersistErrOnRefreshTerminatesPersistentTurnsWithoutRetrySpin(t *testing
 				Title:   "Persist Err Test",
 				Model:   "deepseek-flash",
 				Status:  "running",
-				Options: SessionOptions{Mode: "build", Effort: "high", Access: "full"},
+				Options: SessionOptions{Mode: "agentic", Effort: "high", Access: "full"},
 				TurnSeq: 1,
 			}
 			// Use a no-op worker launcher and drive the actor directly with persistErr set.

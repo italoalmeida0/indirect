@@ -61,9 +61,10 @@ type projectFilesListing struct {
 }
 
 type resolvedSessionFile struct {
-	EvalTarget string
-	RelPath    string
-	RootKind   string
+	EvalTarget  string
+	RelPath     string
+	RootKind    string
+	MatchedRoot string
 }
 
 type sessionFileClassification struct {
@@ -224,6 +225,10 @@ func sameCanonicalPath(a, b string) bool {
 	return ca == cb
 }
 
+func isPathWithinOrEqual(root, target string) bool {
+	return sameCanonicalPath(root, target) || isPathStrictlyInside(root, target)
+}
+
 func expandLeadingTilde(p string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
@@ -358,13 +363,100 @@ func (s *wsServer) onBrowseProjectFiles(requestID, projectID, sessionID, rawPath
 		})
 	}
 
+	rawTrim := strings.TrimSpace(rawPath)
+	isFileURL := len(rawTrim) >= 7 && strings.EqualFold(rawTrim[:7], "file://")
+	isSessionVarPath := strings.HasPrefix(rawTrim, "$BRAIN_DIR") ||
+		strings.HasPrefix(rawTrim, "${BRAIN_DIR}") ||
+		strings.HasPrefix(rawTrim, "$SWARM_SCRATCH") ||
+		strings.HasPrefix(rawTrim, "${SWARM_SCRATCH}")
+	if isSessionVarPath && strings.TrimSpace(sessionID) == "" {
+		sendErr("sessionId is required for session directory paths")
+		return
+	}
+	browsePath := rawPath
+	if rawTrim != "" && (strings.TrimSpace(sessionID) != "" || strings.TrimSpace(projectID) != "") {
+		projectDir, brainDir, swarmScratch, pdfCacheDir, rootDir, scopeErr := s.resolveSessionFileScope(sessionID, projectID)
+		if scopeErr != nil {
+			if isSessionVarPath || isFileURL {
+				sendErr(scopeErr.Error())
+				return
+			}
+		} else {
+			resolved, rerr := resolveAndAuthorizeSessionFile(rawTrim, projectDir, brainDir, swarmScratch, pdfCacheDir, rootDir, s.dataDir)
+			if rerr != nil {
+				if isSessionVarPath || isFileURL {
+					sendErr(rerr.Error())
+					return
+				}
+			} else if resolved.RootKind == "workspace" {
+				browsePath = resolved.RelPath
+			} else {
+				listing, lerr := listConfinedDirWithPolicy(resolved.MatchedRoot, resolved.EvalTarget, showHidden, nil, true, projectFilesMaxEntries)
+				if lerr != nil {
+					sendErr(lerr.Error())
+					return
+				}
+				var prefix string
+				switch resolved.RootKind {
+				case "brain":
+					listing.RootName = "$BRAIN_DIR"
+					prefix = "$BRAIN_DIR"
+				case "scratch":
+					listing.RootName = "$SWARM_SCRATCH"
+					prefix = "$SWARM_SCRATCH"
+				case "pdf_cache":
+					listing.RootName = "pdf_cache"
+					if sameCanonicalPath(listing.Root, listing.Path) {
+						listing.Parent = ""
+					} else {
+						parentDir := filepath.Clean(filepath.Dir(listing.Path))
+						if isPathWithinOrEqual(listing.Root, parentDir) && !sameCanonicalPath(parentDir, listing.Path) {
+							listing.Parent = parentDir
+						} else {
+							listing.Parent = ""
+						}
+					}
+					for i := range listing.Entries {
+						listing.Entries[i].RelPath = ""
+					}
+				}
+				if prefix != "" {
+					if listing.RelPath == "" {
+						listing.RelPath = prefix
+					} else {
+						listing.RelPath = prefix + "/" + listing.RelPath
+					}
+					for i := range listing.Entries {
+						if listing.Entries[i].RelPath != "" {
+							listing.Entries[i].RelPath = prefix + "/" + listing.Entries[i].RelPath
+						}
+					}
+				}
+				s.emit(map[string]any{
+					"type":      "project_files",
+					"hostId":    s.host(),
+					"requestId": requestID,
+					"root":      listing.Root,
+					"rootName":  listing.RootName,
+					"path":      listing.Path,
+					"relPath":   listing.RelPath,
+					"parent":    listing.Parent,
+					"entries":   listing.Entries,
+					"truncated": listing.Truncated,
+					"error":     "",
+				})
+				return
+			}
+		}
+	}
+
 	canonRoot, err := s.resolveBrowseRoot(projectID, sessionID)
 	if err != nil {
 		sendErr(err.Error())
 		return
 	}
 	_, daemonRoots := s.daemonRootsForPolicy()
-	listing, err := listConfinedProjectDir(canonRoot, rawPath, showHidden, daemonRoots, projectFilesMaxEntries)
+	listing, err := listConfinedProjectDir(canonRoot, browsePath, showHidden, daemonRoots, projectFilesMaxEntries)
 	if err != nil {
 		sendErr(err.Error())
 		return
@@ -385,7 +477,7 @@ func (s *wsServer) onBrowseProjectFiles(requestID, projectID, sessionID, rawPath
 	})
 }
 
-func isProtectedBrowseEntry(canonRoot, entryAbs, evalEntry string, daemonRoots []string) bool {
+func isProtectedBrowseEntry(canonRoot, entryAbs, evalEntry string, daemonRoots []string, allowDaemonSubtree bool) bool {
 	if prot, _ := tools.IsProtectedWorkspacePath(canonRoot, entryAbs, false); prot {
 		return true
 	}
@@ -394,18 +486,30 @@ func isProtectedBrowseEntry(canonRoot, entryAbs, evalEntry string, daemonRoots [
 			return true
 		}
 	}
-	if tools.IsSensitiveDaemonPathWithRoots(entryAbs, daemonRoots) {
+	if tools.IsHardBlockedDaemonSecretPath(entryAbs) {
 		return true
 	}
-	if evalEntry != "" && !sameCanonicalPath(entryAbs, evalEntry) {
-		if tools.IsSensitiveDaemonPathWithRoots(evalEntry, daemonRoots) {
+	if evalEntry != "" && !sameCanonicalPath(entryAbs, evalEntry) && tools.IsHardBlockedDaemonSecretPath(evalEntry) {
+		return true
+	}
+	if !allowDaemonSubtree {
+		if tools.IsSensitiveDaemonPathWithRoots(entryAbs, daemonRoots) {
 			return true
+		}
+		if evalEntry != "" && !sameCanonicalPath(entryAbs, evalEntry) {
+			if tools.IsSensitiveDaemonPathWithRoots(evalEntry, daemonRoots) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 func listConfinedProjectDir(canonRoot, rawSubPath string, showHidden bool, daemonRoots []string, maxEntries int) (projectFilesListing, error) {
+	return listConfinedDirWithPolicy(canonRoot, rawSubPath, showHidden, daemonRoots, false, maxEntries)
+}
+
+func listConfinedDirWithPolicy(canonRoot, rawSubPath string, showHidden bool, daemonRoots []string, allowDaemonSubtree bool, maxEntries int) (projectFilesListing, error) {
 	canonRoot = filepath.Clean(canonRoot)
 	if maxEntries <= 0 {
 		maxEntries = projectFilesMaxEntries
@@ -441,7 +545,7 @@ func listConfinedProjectDir(canonRoot, rawSubPath string, showHidden bool, daemo
 	if !atRoot && !isPathStrictlyInside(canonRoot, evalTarget) {
 		return projectFilesListing{}, fmt.Errorf("path is outside project root")
 	}
-	if !atRoot && isProtectedBrowseEntry(canonRoot, candTarget, evalTarget, daemonRoots) {
+	if !atRoot && isProtectedBrowseEntry(canonRoot, candTarget, evalTarget, daemonRoots, allowDaemonSubtree) {
 		return projectFilesListing{}, fmt.Errorf("permission denied: protected directory")
 	}
 
@@ -548,7 +652,7 @@ readLoop:
 				ModTimeMs: info.ModTime().UnixMilli(),
 				Ext:       ext,
 				Kind:      kind,
-				Protected: isProtectedBrowseEntry(canonRoot, entryAbs, evalEntry, daemonRoots),
+				Protected: isProtectedBrowseEntry(canonRoot, entryAbs, evalEntry, daemonRoots, allowDaemonSubtree),
 			})
 		}
 		if rerr == io.EOF {
@@ -686,6 +790,43 @@ func (s *wsServer) onGetSessionFileRangeWithContext(ctx context.Context, req ses
 			status = 404
 		}
 		sendHeadErr(status, msg, 0, false)
+		return
+	}
+
+	statInfo, err := os.Stat(resolved.EvalTarget)
+	if err != nil {
+		status := 500
+		if os.IsNotExist(err) {
+			status = 404
+		} else if os.IsPermission(err) {
+			status = 403
+		}
+		sendHeadErr(status, fmt.Sprintf("stat file: %v", err), 0, false)
+		return
+	}
+	if statInfo.IsDir() {
+		ev := map[string]any{
+			"type":       "session_file_range_head",
+			"hostId":     s.host(),
+			"requestId":  req.RequestID,
+			"sessionId":  req.SessionID,
+			"path":       resolved.EvalTarget,
+			"relPath":    resolved.RelPath,
+			"name":       filepath.Base(resolved.EvalTarget),
+			"kind":       "directory",
+			"isDir":      true,
+			"status":     400,
+			"totalBytes": int64(0),
+			"error":      "path is a directory",
+		}
+		if req.ProjectID != "" {
+			ev["projectId"] = req.ProjectID
+		}
+		s.emit(ev)
+		return
+	}
+	if !statInfo.Mode().IsRegular() {
+		sendHeadErr(400, "path is not a regular file", 0, false)
 		return
 	}
 
@@ -946,6 +1087,45 @@ func (s *wsServer) onGetSessionFileWithContext(ctx context.Context, requestID, s
 	resolved, err := resolveAndAuthorizeSessionFile(rawPath, projectDir, brainDir, swarmScratch, pdfCacheDir, rootDir, s.dataDir)
 	if err != nil {
 		sendErr(err.Error(), false)
+		return
+	}
+
+	statInfo, err := os.Stat(resolved.EvalTarget)
+	if err != nil {
+		sendErr(fmt.Sprintf("stat file: %v", err), false)
+		return
+	}
+	if statInfo.IsDir() {
+		ev := map[string]any{
+			"type":      "session_file_data",
+			"hostId":    s.host(),
+			"requestId": requestID,
+			"sessionId": sessionID,
+			"path":      resolved.EvalTarget,
+			"relPath":   resolved.RelPath,
+			"name":      filepath.Base(resolved.EvalTarget),
+			"kind":      "directory",
+			"isDir":     true,
+			"modTimeMs": statInfo.ModTime().UnixMilli(),
+			"chunked":   false,
+			"error":     "",
+		}
+		if projectID != "" {
+			ev["projectId"] = projectID
+		}
+		if ctx.Err() != nil {
+			sendErr("cancelled", true)
+			return
+		}
+		if err := s.emitFileFrame(ctx, ev); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				sendErr("cancelled", true)
+			}
+		}
+		return
+	}
+	if !statInfo.Mode().IsRegular() {
+		sendErr("path is not a regular file", false)
 		return
 	}
 
@@ -1368,7 +1548,7 @@ func resolveAndAuthorizeSessionFile(rawPath, projectDir, brainDir, swarmScratchD
 	// falling into the broader workspace (~) root and tripping daemon-path blocks.
 	var matchedEval *rootEntry
 	for i := range roots {
-		if !isPathStrictlyInside(roots[i].canon, evalTarget) {
+		if !isPathWithinOrEqual(roots[i].canon, evalTarget) {
 			continue
 		}
 		if matchedEval == nil || len(roots[i].canon) > len(matchedEval.canon) ||
@@ -1386,8 +1566,8 @@ func resolveAndAuthorizeSessionFile(rawPath, projectDir, brainDir, swarmScratchD
 		if r.kind == "workspace" {
 			continue
 		}
-		if isPathStrictlyInside(r.raw, absCand) || isPathStrictlyInside(r.canon, absCand) {
-			if !isPathStrictlyInside(r.canon, evalTarget) {
+		if isPathWithinOrEqual(r.raw, absCand) || isPathWithinOrEqual(r.canon, absCand) {
+			if !isPathWithinOrEqual(r.canon, evalTarget) {
 				return resolvedSessionFile{}, fmt.Errorf("file path escapes %s directory", r.kind)
 			}
 		}
@@ -1415,7 +1595,7 @@ func resolveAndAuthorizeSessionFile(rawPath, projectDir, brainDir, swarmScratchD
 			return resolvedSessionFile{}, fmt.Errorf("permission denied: protected daemon path")
 		}
 	} else {
-		if !isPathStrictlyInside(matchedEval.raw, absCand) && !isPathStrictlyInside(matchedEval.canon, absCand) {
+		if !isPathWithinOrEqual(matchedEval.raw, absCand) && !isPathWithinOrEqual(matchedEval.canon, absCand) {
 			if tools.IsSensitiveDaemonPathWithRoots(absCand, daemonRoots) {
 				return resolvedSessionFile{}, fmt.Errorf("permission denied: protected daemon path")
 			}
@@ -1443,26 +1623,42 @@ func resolveAndAuthorizeSessionFile(rawPath, projectDir, brainDir, swarmScratchD
 	}
 
 	relPath := filepath.Base(evalTarget)
-	if rel, rerr := filepath.Rel(matchedEval.canon, evalTarget); rerr == nil && rel != "." {
-		relSlash := filepath.ToSlash(rel)
-		switch matchedEval.kind {
-		case "workspace":
-			relPath = relSlash
-		case "brain":
-			relPath = "$BRAIN_DIR/" + relSlash
-		case "scratch":
-			relPath = "$SWARM_SCRATCH/" + relSlash
-		case "pdf_cache":
-			relPath = "pdf_cache/" + relSlash
-		default:
-			relPath = relSlash
+	if rel, rerr := filepath.Rel(matchedEval.canon, evalTarget); rerr == nil {
+		if rel == "." {
+			switch matchedEval.kind {
+			case "workspace":
+				relPath = ""
+			case "brain":
+				relPath = "$BRAIN_DIR"
+			case "scratch":
+				relPath = "$SWARM_SCRATCH"
+			case "pdf_cache":
+				relPath = "pdf_cache"
+			default:
+				relPath = ""
+			}
+		} else {
+			relSlash := filepath.ToSlash(rel)
+			switch matchedEval.kind {
+			case "workspace":
+				relPath = relSlash
+			case "brain":
+				relPath = "$BRAIN_DIR/" + relSlash
+			case "scratch":
+				relPath = "$SWARM_SCRATCH/" + relSlash
+			case "pdf_cache":
+				relPath = "pdf_cache/" + relSlash
+			default:
+				relPath = relSlash
+			}
 		}
 	}
 
 	return resolvedSessionFile{
-		EvalTarget: evalTarget,
-		RelPath:    relPath,
-		RootKind:   matchedEval.kind,
+		EvalTarget:  evalTarget,
+		RelPath:     relPath,
+		RootKind:    matchedEval.kind,
+		MatchedRoot: matchedEval.canon,
 	}, nil
 }
 

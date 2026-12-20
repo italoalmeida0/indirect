@@ -985,3 +985,100 @@ func TestResolveBaseSkillExclusivityAndOrdering(t *testing.T) {
 		t.Fatalf("expected readonly_addon in Listed: %+v", eff.Listed)
 	}
 }
+
+func TestCanonicalCheckpointPermissionSpreadOrder(t *testing.T) {
+	t.Parallel()
+
+	// 1. Canonical `{ checkpoint: "deny" }` applies to checkpoint; legacy "summary" does not alias.
+	denySkill, err := Parse("deny_cp.js", []byte(`
+export default {
+  name: "deny_cp",
+  description: "Denies checkpoint.",
+  permissions: {
+    checkpoint: "deny",
+  },
+  body: "body",
+};
+`))
+	if err != nil {
+		t.Fatalf("Parse deny_cp: %v", err)
+	}
+	effDeny, err := Resolve(map[string]Skill{"deny_cp": denySkill}, map[string]SessionSkill{
+		"deny_cp": {Priority: 1, Active: true},
+	}, "agentic")
+	if err != nil {
+		t.Fatalf("Resolve deny_cp: %v", err)
+	}
+	if got := effDeny.ToolDecision("checkpoint"); got != PolicyDeny {
+		t.Fatalf("checkpoint policy = %q, want deny", got)
+	}
+
+	// 2. Legacy `{ summary: "yolo" }` does NOT grant "checkpoint" (canonical names only).
+	legacyOnly, err := Parse("legacy_only.js", []byte(`
+export default {
+  name: "legacy_only",
+  description: "Legacy summary key only",
+  permissions: {
+    summary: "yolo",
+  },
+  body: "b",
+};
+`))
+	if err != nil {
+		t.Fatalf("Parse legacy_only: %v", err)
+	}
+	effLegacy, err := Resolve(map[string]Skill{"legacy_only": legacyOnly}, map[string]SessionSkill{
+		"legacy_only": {Priority: 1, Active: true},
+	}, "agentic")
+	if err != nil {
+		t.Fatalf("Resolve legacy_only: %v", err)
+	}
+	if got := effLegacy.ToolDecision("checkpoint"); got != PolicyDeny {
+		t.Fatalf("legacy summary key must not grant checkpoint, got %q", got)
+	}
+
+	// 3. JS spread override: derived skill overrides base `{ checkpoint: "yolo" }` with `{ checkpoint: "deny" }`.
+	baseSrc := Source{
+		Path: "modern_base.js",
+		Data: []byte(`
+export default {
+  name: "modern_base",
+  description: "Base with checkpoint yolo",
+  usable: "never",
+  permissions: {
+    checkpoint: "yolo",
+  },
+  body: "modern",
+};
+`),
+	}
+	overrideDenySrc := Source{
+		Path: "override_deny.js",
+		Data: []byte(`
+import base from "skill:modern_base";
+export default {
+  ...base,
+  name: "override_deny",
+  description: "Override base checkpoint yolo to deny",
+  usable: "deny",
+  permissions: {
+    ...base.permissions,
+    checkpoint: "deny",
+  },
+};
+`),
+	}
+	store, errs := LoadSet([]Source{overrideDenySrc}, []Source{baseSrc})
+	if len(errs) > 0 {
+		t.Fatalf("LoadSet errors: %v", errs)
+	}
+	effOverride, err := Resolve(store, map[string]SessionSkill{
+		"override_deny": {Priority: 1, Active: true},
+	}, "agentic")
+	if err != nil {
+		t.Fatalf("Resolve override_deny: %v", err)
+	}
+	if got := effOverride.ToolDecision("checkpoint"); got != PolicyDeny {
+		t.Fatalf("override_deny checkpoint = %q, want deny", got)
+	}
+}

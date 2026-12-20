@@ -51,9 +51,7 @@ var subagentToolNames = map[string]bool{
 var readOnlyDeniedTools = map[string]bool{
 	"write":       true,
 	"edit":        true,
-	"patch":       true,
 	"run_code":    true,
-	"exec_script": true,
 	"widget_set":  true,
 	"widget_edit": true,
 }
@@ -152,7 +150,7 @@ func harnessExtraPaths(rootDir, dataDir string) (writable []string, readOnly []s
 // (never prompting) when targeting hard-blocked secret/config files.
 func harnessHardBlockedToolPath(tool string, args json.RawMessage, cwd string) string {
 	switch tool {
-	case "read", "write", "edit", "patch", "glob", "search", "inspect", "inspect_images", "widget_set", "run_code", "exec_script":
+	case "read", "write", "edit", "glob", "search", "inspect", "inspect_images", "widget_set", "run_code":
 	default:
 		return ""
 	}
@@ -278,7 +276,7 @@ func hardDeniedToolReason(
 	}
 	if isChildSessionKind(sessionKind) {
 		switch toolName {
-		case "question", "summary", completionToolName, "goal":
+		case "question", completionToolName, "goal":
 			return fmt.Sprintf("tool %q is disabled for subagents", toolName)
 		}
 		if sessionKind == SessionKindSwarmWorker && toolName == messageUserToolName {

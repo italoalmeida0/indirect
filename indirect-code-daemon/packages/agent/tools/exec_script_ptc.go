@@ -230,7 +230,7 @@ func (t *ExecScriptTool) shouldRoutePTC(a ExecScriptArgs) bool {
 	if a.Background {
 		return false
 	}
-	if a.Stdin != "" || len(a.Env) > 0 || len(a.Args) > 0 {
+	if a.Stdin != "" || len(a.Env) > 0 {
 		return false
 	}
 	return codeReferencesPTCTools(a.Code) && !codeUsesOSOrNodeGlobals(a.Code)

@@ -559,7 +559,7 @@ func TestSecretSubstitutionAndReverseRedaction(t *testing.T) {
 	}
 
 	// Exempt coordination/LLM tools must stay verbatim.
-	for _, exempt := range []string{"swarm", "post_message", "invoke_subagent", "send_message", "finish_entire_request", "summary", "todo", "explore", "widget_set"} {
+	for _, exempt := range []string{"swarm", "post_message", "invoke_subagent", "send_message", "finish_entire_request", "checkpoint", "todo", "explore", "widget_set"} {
 		if !isSecretSubstitutionExemptTool(exempt) {
 			t.Errorf("expected %q to be exempt from plaintext substitution", exempt)
 		}

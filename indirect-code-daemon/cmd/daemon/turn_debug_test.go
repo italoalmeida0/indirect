@@ -216,7 +216,7 @@ func TestCompactionVisionStatePersistsAcrossDiskStoreWALAndSilentHysteresis(t *t
 		Title:      "Vision Persistence",
 		Model:      "claude-sonnet-4-6",
 		Status:     "idle",
-		Options:    SessionOptions{Mode: "build", Access: "full"},
+		Options:    SessionOptions{Mode: "agentic", Access: "full"},
 		TurnSeq:    2,
 		Compaction: origComp.Clone(),
 		Messages: []provider.Message{
@@ -310,7 +310,7 @@ func TestSessionPayloadProjectsLightweightVisionCountsAndStripsFrontendImageByte
 		Title:   "Wire Projection",
 		Model:   "claude-sonnet-4-6",
 		Status:  "idle",
-		Options: SessionOptions{Mode: "build", Access: "full"},
+		Options: SessionOptions{Mode: "agentic", Access: "full"},
 		TurnSeq: 1,
 		Compaction: &core.CompactionState{
 			PreviousSummary: "## Goal\nCheck screenshot.",

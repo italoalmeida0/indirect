@@ -85,9 +85,9 @@ frontend + daemon. Run checks from the appropriate project root.
   fixed-order, automatically sized and sort-only; persist sort state only.
   Model selections are shared across cards and tables, capped at 10,000 IDs;
   Selected only queries send IDs in a POST body. Audit reads use bounded workers.
-- Embedded `unish` shell + unified jail/approval policy: `unish@v1.2.0` (with
+- Embedded `unish` shell + unified jail/approval policy: `unish@v1.3.0` (with
   patched `third_party/mvdan-sh`) is compiled directly into the multi-call
-  binary (`--sh` / `--sh-c`, `packages/unishcli`); `bash` and `exec_script` (`$`
+  binary (`--sh` / `--sh-c`, `packages/unishcli`); `bash` and `run_code` (`$`
   and `child_process`) never probe or download a host shell. Sessions use 3-tier
   `SessionOptions.Access` (`"ask" | "auto" | "full"`, seeded from
   `Settings.DefaultAccess` or `JailByDefault`), global `Settings.PermissionRules`
@@ -111,6 +111,25 @@ frontend + daemon. Run checks from the appropriate project root.
   `indirect-code-<goos>-<goarch>`; `versions.json` has one `daemon` field.
   V1→V2 migration is manual; release and CI run
   `scripts/verify-release-dist.ts`.
+- **Zero-legacy storage migrations (`indirect-code-daemon/internal/migrations/`)**:
+  The daemon runtime and frontend speak **only the canonical vocabulary and
+  schema** — NEVER accumulate legacy tool/argument/mode/prefix/fence aliases or
+  fallback branches in runtime Go or frontend TypeScript code. Whenever a tool,
+  argument, persisted session field, config rule, or transcript format is
+  renamed or retired, add a new idempotent, verified migration step in
+  `internal/migrations/` (bumping `CurrentVersion`, rewriting flat JSONL, v2
+  segmented `sessionstore` warm/cold turns, WALs, `meta.json`, and `config.json`
+  atomically via `durable.Write` so hardlinks between slots are never mutated
+  in place) and delete the legacy runtime/frontend code completely. Keep only
+  live cross-harness LLM typo tolerance (e.g. `toolAliasHints` suggestions and
+  `file_path`→`path` argument normalization). The daemon exposes
+  `storageVersion` (`migrations.CurrentVersion`) in `config` pulls so the
+  frontend (`web/src/indirect-code/utils/storageVersionGuard.ts`) automatically
+  clears stale IndexedDB/localStorage caches (preserving auth JWT and theme)
+  and reloads on schema changes.
+- **Workspace instruction files (`AGENTS.md` / `CLAUDE.md`)**: load `AGENTS.md`
+  first, falling back to `CLAUDE.md` only when no readable non-empty `AGENTS.md`
+  exists in that directory — never load both at once.
 
 ## Daemon actor invariants
 
@@ -130,7 +149,7 @@ frontend + daemon. Run checks from the appropriate project root.
 ## Runner and background tasks
 
 - Protocol details: `docs/runner-protocol.md`, `docs/runner-plan.md`.
-  Every bash/exec_script command runs in a self-copied `--runner`, starting immediately.
+  Every bash/run_code command runs in a self-copied `--runner`, starting immediately.
   It appends to `runners/out/<sessionId>__<jobId>__<startedAt>.log` (filename is
   identity, GC-exempt) and COPIES the log to `brain/` at terminal transitions.
   `runners/<job>.state.json` is the recovery contract; loopback IPC is only an
@@ -179,9 +198,10 @@ frontend + daemon. Run checks from the appropriate project root.
 - Widget state persists to localStorage (`gu:state:<host>:<session>:<id>`)
   only through the explicit `window.__gu.saveState()` hook (never reactive);
   the saved state wins over the fence `state:` default at mount.
-- Legacy fence shapes are migrated at session load (no legacy runtime path):
-  `@jsx` bodies become plain ```jsx code fences, the oldest headerless shape
-  is dropped. The system prompt documents only the `id:` format.
+- Legacy fence shapes are migrated at boot by `internal/migrations/` (no legacy
+  runtime path): `@jsx` bodies become plain ```jsx code fences, bare `id:`
+  becomes `widget_id:`, and the oldest headerless shape is dropped. The system
+  prompt documents only the `widget_id:` format.
 
 ## Gateway constraints (when touching gateway code)
 

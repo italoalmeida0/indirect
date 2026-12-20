@@ -367,7 +367,7 @@ func extractNearbyAssistantObservations(history []provider.Message, msgIdx int, 
 		hasActionToolCalls := false
 		for _, c := range m.Content {
 			if tc, ok := c.(provider.ToolCallBlock); ok {
-				if tc.Name != summaryToolName && tc.Name != "finish_entire_request" && tc.Name != messageUserToolName {
+				if tc.Name != checkpointToolName && tc.Name != "finish_entire_request" && tc.Name != messageUserToolName {
 					hasActionToolCalls = true
 					break
 				}
@@ -389,10 +389,10 @@ func extractNearbyAssistantObservations(history []provider.Message, msgIdx int, 
 			case provider.TextBlock:
 				addPart(b.Text)
 			case provider.ToolCallBlock:
-				if !hasActionToolCalls && (b.Name == summaryToolName || b.Name == "finish_entire_request" || b.Name == messageUserToolName) {
+				if !hasActionToolCalls && (b.Name == checkpointToolName || b.Name == "finish_entire_request" || b.Name == messageUserToolName) {
 					var payload map[string]any
 					if json.Unmarshal(b.Arguments, &payload) == nil {
-						for _, field := range []string{"for_user", "for_me", "message", "summary"} {
+						for _, field := range []string{"status", "working_notes", "final_message_to_user", "message"} {
 							if s, ok := payload[field].(string); ok {
 								addPart(s)
 							}

@@ -1197,14 +1197,7 @@ func (s *adminIPCServer) routeSessions(w http.ResponseWriter, r *http.Request) {
 			start := 0
 			title, cwd, status, model, sessMode, sessKind := meta.Title, resolvePath(meta.CWD), meta.Status, meta.Model, meta.Options.Mode, meta.SessionKind
 			if rec, _, lerr := loadSessionBestEffort(st, id); lerr == nil && rec != nil {
-				totalMsgs = len(rec.Messages)
-				if limit > 0 && len(rec.Messages) > limit {
-					start = len(rec.Messages) - limit
-				}
-				safeMsgs = make([]cliSafeMessage, 0, len(rec.Messages)-start)
-				for _, m := range rec.Messages[start:] {
-					safeMsgs = append(safeMsgs, sanitizeMessageForCLI(m, 2000))
-				}
+				safeMsgs, totalMsgs, start = sliceSafeMessagesForCLI(rec.Messages, limit, 2000)
 				if rec.Title != "" {
 					title = rec.Title
 				}

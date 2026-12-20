@@ -87,10 +87,20 @@ export function absoluteRemotePath(path: string, cwd: string, home = ""): string
   return /^[a-z]:[\\/]/i.test(cwd) || cwd.startsWith("\\\\") ? value.replace(/\//g, "\\") : value;
 }
 
-/** True while the session has a turn in flight (sidebar "happening"
- * group). Only the mirrored `status` decides — never timestamps. */
-export function isLiveSession(s: {status?: string}): boolean {
-  return s.status === "running";
+export interface LiveSessionLike {
+  status?: string;
+  subagentCount?: { running?: number } | null;
+  swarmSummary?: { active?: boolean; working?: number } | null;
+}
+
+/** True while the session has a turn or active child workers in flight (sidebar
+ * "happening" group). Only mirrored live fields decide — never timestamps. */
+export function isLiveSession(s: LiveSessionLike): boolean {
+  return (
+    s.status === "running" ||
+    (s.subagentCount?.running ?? 0) > 0 ||
+    Boolean(s.swarmSummary?.active && (s.swarmSummary.working ?? 0) > 0)
+  );
 }
 
 function positiveStamp(n: unknown): number {
@@ -115,7 +125,7 @@ export function sessionFinishedKey(s: {lastTurnStartedAt?: number; lastTurnEnded
  * newest first; creation breaks ties). Final `id` tie-break keeps the
  * order stable. */
 export function compareSessions<
-  T extends {id: string; status?: string; createdAt: number; updatedAt: number; lastTurnStartedAt?: number; lastTurnEndedAt?: number; pinned?: boolean},
+  T extends LiveSessionLike & {id: string; createdAt: number; updatedAt: number; lastTurnStartedAt?: number; lastTurnEndedAt?: number; pinned?: boolean},
 >(a: T, b: T): number {
   if ((a.pinned ?? false) !== (b.pinned ?? false)) return a.pinned ? -1 : 1;
   const aLive = isLiveSession(a);
@@ -127,7 +137,7 @@ export function compareSessions<
 
 /** Stamp shown next to a sidebar/history row: the same stamp the row is
  * ordered by (turn start while live, turn end once finished). */
-export function sessionTimeLabel(s: {status?: string; lastTurnStartedAt?: number; lastTurnEndedAt?: number; updatedAt: number}): number {
+export function sessionTimeLabel(s: LiveSessionLike & {lastTurnStartedAt?: number; lastTurnEndedAt?: number; updatedAt: number}): number {
   return isLiveSession(s) ? sessionLiveKey(s) : sessionFinishedKey(s);
 }
 
@@ -151,13 +161,12 @@ export function projectsByActivity<
   T extends { id: string; path: string; createdAt: number; protected?: boolean },
 >(
   projects: T[],
-  sessions: {
+  sessions: (LiveSessionLike & {
     cwd: string;
-    status?: string;
     updatedAt: number;
     lastTurnStartedAt?: number;
     lastTurnEndedAt?: number;
-  }[],
+  })[],
 ): T[] {
   if (projects.length === 0) return [];
   const home = projects.find((p) => p.protected);

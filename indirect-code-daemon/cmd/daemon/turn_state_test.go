@@ -90,7 +90,7 @@ func TestBuildTurnSystemDirectivesStateSections(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.Local)
 	snap := workerSnapshot{
-		options:  SessionOptions{Mode: "build"},
+		options:  SessionOptions{Mode: "agentic"},
 		lastDate: now.Format("2006-01-02"), // date unchanged: no date part
 		todos: []tools.TodoItem{
 			{ID: "1", Text: "open item", Status: "pending"},
@@ -110,7 +110,7 @@ func TestBuildTurnSystemDirectivesStateSections(t *testing.T) {
 		t.Fatalf("unchanged date must not be re-announced:\n%s", got)
 	}
 
-	empty := workerSnapshot{options: SessionOptions{Mode: "build"}, lastDate: now.Format("2006-01-02")}
+	empty := workerSnapshot{options: SessionOptions{Mode: "agentic"}, lastDate: now.Format("2006-01-02")}
 	if got := buildTurnSystemDirectives(&empty, now); got != "" {
 		t.Fatalf("expected no reminder without state or date change, got %q", got)
 	}

@@ -536,21 +536,21 @@ export function ToolContextBodies(props: ToolPartProps) {
         )}
       </Show>
 
-      <Show when={props.m.name() === "summary"}>
+      <Show when={props.m.name() === "checkpoint"}>
         <Show
           when={!props.u.result?.isError}
           fallback={
             <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-              {props.m.rawOutput() || String(props.m.mergedEnv()?.error || "Summary failed.")}
+              {props.m.rawOutput() || String(props.m.mergedEnv()?.error || "Checkpoint failed.")}
             </div>
           }
         >
           <div
-            data-tool-context="summary"
+            data-tool-context="checkpoint"
             class="px-3 py-2 text-xs leading-relaxed text-fg-secondary rc-markdown min-w-0 max-w-full [overflow-wrap:anywhere] break-words"
           >
             <StreamingMarkdown compact streaming={false} active={true} noNestedScroll class="text-xs leading-relaxed">
-              {String(props.m.args().for_user || props.m.output() || "").trim() ||
+              {String(props.m.args().status || props.m.output() || "").trim() ||
                 (!props.u.result
                   ? props.active
                     ? "Recording progress checkpoint…"

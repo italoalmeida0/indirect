@@ -861,7 +861,11 @@ func owningBlockID(blocks []SessionHistoryBlock, msgIdx, keepFrom int) string {
 }
 
 func isSyntheticSystemMessage(m provider.Message) bool {
-	if m.Meta != nil && (m.Meta["hidden"] == "true" || m.Meta["compaction"] == "true") {
+	if m.Meta != nil && (m.Meta["hidden"] == "true" ||
+		m.Meta["compaction"] == "true" ||
+		m.Meta["model_switch"] == "true" ||
+		m.Meta["ephemeral"] == "true" ||
+		m.Meta["skill_notice"] != "") {
 		return true
 	}
 	if m.Role == provider.RoleUser {

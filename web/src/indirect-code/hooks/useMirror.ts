@@ -4,6 +4,10 @@ import type { DaemonCommand } from "../daemon-protocol";
 import { projectsByActivity, compareSessions } from "../paths";
 import type { McpServerSummary, PluginSummary, Project, SessionSummary } from "../types";
 import { arePermissionRulesEqual } from "../utils/settingsValidation";
+import {
+  capturePreBootCacheSnapshot,
+  checkDaemonStorageVersion,
+} from "../utils/storageVersionGuard";
 
 function areSessionOptionsEqual(
   a: SessionSummary["options"],
@@ -329,6 +333,7 @@ export function areConfigDocsEqual(a: RcConfig | null, b: RcConfig | null): bool
     a.id !== b.id ||
     a.hostId !== b.hostId ||
     a.revision !== b.revision ||
+    a.storageVersion !== b.storageVersion ||
     a.name !== b.name ||
     a.secretsConfigured !== b.secretsConfigured ||
     a.secretsLocked !== b.secretsLocked ||
@@ -424,9 +429,23 @@ export function createMirror(opts: {
   isOpen: () => boolean;
   getHostId: () => string;
 }) {
+  // Capture browser cache state before SignalDB initializes any per-host
+  // IndexedDB databases so brand-new browsers stamp storageVersion silently.
+  const preBootSnapshot = capturePreBootCacheSnapshot();
   const dataLayer = createDataLayer({
     send: (payload) => opts.send(payload),
     isOpen: opts.isOpen,
+    onConfigPull: async (hostId, cfg) => {
+      let cleanupTriggered = false;
+      const res = await checkDaemonStorageVersion(hostId, cfg?.storageVersion, {
+        preBootSnapshot,
+        onBeforeCleanup: () => {
+          cleanupTriggered = true;
+          return dataLayer.disposeAll();
+        },
+      });
+      return cleanupTriggered || res.action === "reloaded";
+    },
   });
   const store = createMemo(() => {
     const hid = opts.getHostId();

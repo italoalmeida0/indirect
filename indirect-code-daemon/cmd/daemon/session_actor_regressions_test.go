@@ -132,8 +132,8 @@ func TestSeededResendClearsStaleCompactionAndAlwaysDirectives(t *testing.T) {
 	t.Parallel()
 
 	rec := &SessionRecord{ID: "sess1", Messages: darMsgs(6), TurnSeq: 3,
-		Options:  SessionOptions{Mode: "plan", Access: "full"},
-		LastDate: "2099-01-01", LastMode: "plan",
+		Options:  SessionOptions{Mode: "agentic", Access: "full"},
+		LastDate: "2099-01-01", LastMode: "agentic",
 		Compaction: &core.CompactionState{PreviousSummary: "old", KeepFrom: 3}}
 	a, _ := darActor(t, rec)
 	reply := make(chan any, 1)
@@ -209,7 +209,7 @@ func TestApprovalAlwaysAllowPersistsBeforeWake(t *testing.T) {
 
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
-	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
+	a.rec.Options = SessionOptions{Mode: "agentic", Access: "ask"}
 	waiter := make(chan approvalOutcome, 1)
 	a.onWorkerApprovalReq(workerApprovalReqMsg{
 		gen:    1,
@@ -241,7 +241,7 @@ func TestApprovalAlwaysAllowPersistsBeforeWake(t *testing.T) {
 func TestStaleAlwaysAllowCannotGrantAccess(t *testing.T) {
 
 	a := reviewActor(t)
-	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
+	a.rec.Options = SessionOptions{Mode: "agentic", Access: "ask"}
 	a.onApprovalResponse(approvalResponseMsg{ID: "expired", Approved: true, Always: true})
 	if a.rec.Options.Access != "ask" {
 		t.Fatalf("stale always-allow response changed access to %q", a.rec.Options.Access)
@@ -255,7 +255,7 @@ func TestApprovalAlwaysAllowWriteFailureDenies(t *testing.T) {
 
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
-	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
+	a.rec.Options = SessionOptions{Mode: "agentic", Access: "ask"}
 	waiter := make(chan approvalOutcome, 1)
 	a.onWorkerApprovalReq(workerApprovalReqMsg{
 		gen:    1,

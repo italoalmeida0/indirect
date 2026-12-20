@@ -5,30 +5,23 @@ export function tryParseArgs(a?: string): any {
   return displayToolArgs(a);
 }
 
-/** Authoritative catalog of Go daemon builtin tool names and supported runtime/legacy aliases. */
+/** Authoritative catalog of canonical Go daemon builtin tool names. */
 export const DAEMON_BUILTIN_TOOLS = [
   "read",
   "write",
   "edit",
-  "patch",
   "glob",
   "search",
   "inspect",
   "bash",
   "run_code",
-  "exec_script",
-  "python",
   "search_web",
   "fetch_url",
   "bg_check",
-  "bg_list",
-  "bg_tail",
   "bg_await",
   "bg_cancel",
   "question",
   "todo",
-  "todowrite",
-  "todoread",
   "goal",
   "use_skill",
   "widget_set",
@@ -36,7 +29,7 @@ export const DAEMON_BUILTIN_TOOLS = [
   "widget_lint",
   "widget_read",
   "widget_edit",
-  "summary",
+  "checkpoint",
   "message_user",
   "finish_entire_request",
   "session_history",
@@ -98,17 +91,13 @@ export function extractTodoItems(args: any, resText?: string, details?: any): No
   if (Array.isArray(args?.items)) {
     return normalizeTodoArray(args.items);
   }
-  if (Array.isArray(args?.todos)) {
-    return normalizeTodoArray(args.todos);
-  }
   const trimmed = String(resText || "").trim();
   if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed);
       if (Array.isArray(parsed)) return normalizeTodoArray(parsed);
-      if (parsed && typeof parsed === "object") {
-        if (Array.isArray(parsed.items)) return normalizeTodoArray(parsed.items);
-        if (Array.isArray(parsed.todos)) return normalizeTodoArray(parsed.todos);
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.items)) {
+        return normalizeTodoArray(parsed.items);
       }
     } catch {
       // ignore non-JSON or partial stream text
@@ -132,7 +121,7 @@ export function toolCatOf(name?: string): ToolCat {
   ) {
     return "explore";
   }
-  if (name === "bash" || name === "run_code" || name === "exec_script" || name === "python") return "command";
-  if (name === "edit" || name === "write" || name === "patch") return "edit";
+  if (name === "bash" || name === "run_code") return "command";
+  if (name === "edit" || name === "write") return "edit";
   return "other";
 }

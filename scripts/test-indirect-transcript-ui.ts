@@ -149,7 +149,7 @@ try {
  });
  assert.deepEqual(ghosts,[],"snapshot left result-only ghost tools");
  assert.equal(await page.locator('#actual').getByText("tool",{exact:true}).count(),0,"rendered unnamed tool rows");
- for (const name of ["todo","summary","finish_entire_request"]) {
+ for (const name of ["todo","checkpoint","finish_entire_request"]) {
   for (const failed of [false,true]) {
    await page.evaluate(({name})=>{
     const {t}=(window as any).transcriptTest;
@@ -157,7 +157,7 @@ try {
     t.applySnapshot("other",{status:"running",messages:[],transcript:{stream:"signals",seq:0}});
     let seq=0;
     const send=(event:any)=>t.handleAgentEvent("other",event,{stream:"signals",seq:++seq});
-    const args={for_user:"Accepted progress update",for_me:"Private tracking must stay hidden",final_message_to_user:"Accepted final answer"};
+    const args={status:"Accepted progress update",working_notes:"Private tracking must stay hidden",final_message_to_user:"Accepted final answer"};
     const message={id:"signal-message",role:"assistant",turnIndex:1,content:[{id:"signal-call",name,arguments:args}]};
     (window as any).signalTest={send,args,message,cursor:()=>({stream:"signals",seq})};
     send({type:"turn_start",step:1});
@@ -186,11 +186,11 @@ try {
     const {send,message}=(window as any).signalTest;
     send({type:"tool_result",messageId:message.id,id:"signal-call",content:failed?"Internal validation failure":"Internal success feedback",isError:failed});
    },{failed});
-   const expected=failed||name==="todo"?"":name==="summary"?"Accepted progress update":"Accepted final answer";
+   const expected=failed||name==="todo"?"":name==="checkpoint"?"Accepted progress update":"Accepted final answer";
    if(expected) await page.locator('#actual').getByText(expected,{exact:true}).waitFor({state:"visible"});
    assert.equal((await page.locator('#actual').textContent())?.trim(),expected,`${name}: wrong result presentation (failed=${failed})`);
    assert.equal(await page.locator('#actual [data-toolseg]').count(),0,`${name}: signal rendered as a tool`);
-   assert.equal(await page.evaluate(()=>(window as any).transcriptTest.t.turnHint()),!failed&&name==="summary"?expected:"",`${name}: wrong result hint`);
+   assert.equal(await page.evaluate(()=>(window as any).transcriptTest.t.turnHint()),!failed&&name==="checkpoint"?expected:"",`${name}: wrong result hint`);
    await page.evaluate(async({failed})=>{
     const {t}=(window as any).transcriptTest;
     const {message,cursor}=(window as any).signalTest;

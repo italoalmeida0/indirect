@@ -221,7 +221,13 @@ async function runShard(
     if (obscuraPath && !env.OBSCURA_PATH) {
       env.OBSCURA_PATH = obscuraPath;
     }
-    const proc = Bun.spawn([process.execPath, "test", ...extraBunArgs, ...files], {
+    const hasTimeoutFlag = extraBunArgs.some(
+      (arg) => arg === "--timeout" || arg.startsWith("--timeout="),
+    );
+    const bunArgs = hasTimeoutFlag
+      ? ["test", ...extraBunArgs, ...files]
+      : ["test", "--timeout=15000", ...extraBunArgs, ...files];
+    const proc = Bun.spawn([process.execPath, ...bunArgs], {
       cwd: ROOT,
       env,
       stdout: "pipe",

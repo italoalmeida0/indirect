@@ -31,7 +31,7 @@ func TestBackgroundCrashHelper(t *testing.T) {
 	tools.AutoBackgroundAfter = 20 * time.Millisecond
 	logDir := filepath.Join(dir, "brain")
 	var err error
-	if os.Getenv("HARDENING_CRASH_KIND") == "exec_script" {
+	if os.Getenv("HARDENING_CRASH_KIND") == "run_code" {
 		tool := &tools.ExecScriptTool{CWD: dir, Sandbox: tools.NewSandbox(dir), Slow: w.slowHook(), LogDir: logDir}
 		_, err = tool.Execute(context.Background(), json.RawMessage(`{"code":"for (let i = 0; i < 300; i++) { console.log('alive'); console.error('stderr-alive'); await new Promise(r => setTimeout(r, 100)); }","summary":"Crash fixture script"}`), nil)
 	} else {
@@ -49,7 +49,7 @@ func TestBackgroundSurvivesDaemonExitAndCanBeStopped(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX crash fixture")
 	}
-	for _, kind := range []string{"bash", "exec_script"} {
+	for _, kind := range []string{"bash", "run_code"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBackgroundCrashHelper$")
@@ -83,7 +83,7 @@ func TestBackgroundSurvivesDaemonExitAndCanBeStopped(t *testing.T) {
 			for {
 				after, err := os.Stat(pf.LogPath)
 				stderrReady := true
-				if kind == "exec_script" {
+				if kind == "run_code" {
 					data, readErr := os.ReadFile(errLogPath)
 					stderrReady = readErr == nil && strings.Contains(string(data), "stderr-alive")
 				}
@@ -97,7 +97,7 @@ func TestBackgroundSurvivesDaemonExitAndCanBeStopped(t *testing.T) {
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			if kind == "exec_script" {
+			if kind == "run_code" {
 				data, err := os.ReadFile(errLogPath)
 				if err != nil || !strings.Contains(string(data), "stderr-alive") {
 					t.Fatalf("stderr not preserved: %v", err)
@@ -131,7 +131,7 @@ func TestPendingApprovalRechecksModeAndQuestionValidatesAnswers(t *testing.T) {
 
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
-	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
+	a.rec.Options = SessionOptions{Mode: "agentic", Access: "ask"}
 	approval := make(chan approvalOutcome, 1)
 	a.onWorkerApprovalReq(workerApprovalReqMsg{gen: 1, id: "write", callID: "write", tool: "write", reply: approval})
 	a.rec.Options.Mode = "talk"

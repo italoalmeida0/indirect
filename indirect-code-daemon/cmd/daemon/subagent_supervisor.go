@@ -148,6 +148,12 @@ type subagentOutboxAckMsg struct {
 
 type subagentOutboxDrainDoneMsg struct {
 	ParentID string
+	CancelCh chan struct{}
+}
+
+type subagentDropParentOutboxMsg struct {
+	ParentID string
+	Reply    chan struct{}
 }
 
 type subagentParentStoppingMsg struct {
@@ -211,6 +217,7 @@ type subagentSupervisor struct {
 	outbox          map[string][]*subagentOutboxEntry // parentID -> pending entries (FIFO)
 	outboxDraining  map[string]bool                   // parentID -> single sequential drainer active
 	outboxDirty     map[string]bool                   // parentID -> new entries queued while draining
+	outboxCancel    map[string]chan struct{}          // parentID -> cancel channel for active drainer
 	stoppingParents map[string]bool
 	awaiters        map[chan struct{}]*subagentAwaiter
 
@@ -233,6 +240,7 @@ func newSubagentSupervisor(dataDir string, cfg *configCell, sessions *sessionSup
 		outbox:          map[string][]*subagentOutboxEntry{},
 		outboxDraining:  map[string]bool{},
 		outboxDirty:     map[string]bool{},
+		outboxCancel:    map[string]chan struct{}{},
 		stoppingParents: map[string]bool{},
 		awaiters:        map[chan struct{}]*subagentAwaiter{},
 	}
@@ -661,6 +669,9 @@ func (s *subagentSupervisor) handle(env Envelope) {
 		s.persistOutbox(m.ParentID)
 
 	case subagentOutboxDrainDoneMsg:
+		if s.outboxCancel[m.ParentID] == m.CancelCh {
+			delete(s.outboxCancel, m.ParentID)
+		}
 		delete(s.outboxDraining, m.ParentID)
 		dirty := s.outboxDirty[m.ParentID]
 		delete(s.outboxDirty, m.ParentID)
@@ -668,8 +679,24 @@ func (s *subagentSupervisor) handle(env Envelope) {
 			s.kickOutboxDrainLocked(m.ParentID)
 		}
 
+	case subagentDropParentOutboxMsg:
+		if ch := s.outboxCancel[m.ParentID]; ch != nil {
+			close(ch)
+			delete(s.outboxCancel, m.ParentID)
+		}
+		delete(s.outbox, m.ParentID)
+		delete(s.outboxDirty, m.ParentID)
+		s.persistOutbox(m.ParentID)
+		if m.Reply != nil {
+			close(m.Reply)
+		}
+
 	case subagentParentStoppingMsg:
 		s.stoppingParents[m.ParentID] = true
+		if ch := s.outboxCancel[m.ParentID]; ch != nil {
+			close(ch)
+			delete(s.outboxCancel, m.ParentID)
+		}
 		delete(s.outbox, m.ParentID)
 		delete(s.outboxDirty, m.ParentID)
 		s.persistOutbox(m.ParentID)
@@ -770,6 +797,11 @@ func (s *subagentSupervisor) hasActiveChildren(parentID string) bool {
 func (s *subagentSupervisor) onTurnFinish(m subagentTurnFinishMsg) {
 	rec := s.children[m.ChildID]
 	if rec == nil || rec.killed {
+		return
+	}
+	// Guard against overwriting an already-terminal subagent (done/error/cancelled)
+	// with a racing cancel or duplicate turn-finish notice.
+	if rec.info.Status != "running" && rec.info.Status != "waiting" && !rec.info.HasPendingApproval {
 		return
 	}
 	rec.info.CurrentTool = ""
@@ -1049,40 +1081,46 @@ func (s *subagentSupervisor) kickOutboxDrainLocked(parentID string) {
 		return
 	}
 	s.outboxDraining[parentID] = true
+	cancelCh := make(chan struct{})
+	s.outboxCancel[parentID] = cancelCh
 	batch := make([]subagentOutboxEntry, len(list))
 	for i, e := range list {
 		batch[i] = *e
 	}
 	s.bgWG.Add(1)
-	go func(pid string, items []subagentOutboxEntry) {
+	go func(pid string, items []subagentOutboxEntry, cch chan struct{}) {
 		defer s.bgWG.Done()
 		defer func() {
 			select {
-			case s.inbox <- Envelope{Payload: subagentOutboxDrainDoneMsg{ParentID: pid}}:
+			case s.inbox <- Envelope{Payload: subagentOutboxDrainDoneMsg{ParentID: pid, CancelCh: cch}}:
 			case <-s.stopping:
 			case <-s.done:
 			}
 		}()
 		for _, item := range items {
 			select {
+			case <-cch:
+				return
 			case <-s.stopping:
 				return
 			case <-s.done:
 				return
 			default:
 			}
-			if !s.deliverOutboxEntry(item) {
+			if !s.deliverOutboxEntry(item, cch) {
 				// Preserve strict FIFO ordering: stop draining this parent
 				// batch on transient delivery failure and let the retry ticker
 				// re-attempt from the undelivered head entry.
 				return
 			}
 		}
-	}(parentID, batch)
+	}(parentID, batch, cancelCh)
 }
 
-func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry) bool {
+func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry, cancelCh <-chan struct{}) bool {
 	select {
+	case <-cancelCh:
+		return false
 	case <-s.stopping:
 		return false
 	case <-s.done:
@@ -1113,6 +1151,8 @@ func (s *subagentSupervisor) deliverOutboxEntry(e subagentOutboxEntry) bool {
 		Text:           formatSubagentDeliveryText(e),
 	}
 	select {
+	case <-cancelCh:
+		return false
 	case res.Inbox <- Envelope{SessionID: e.ParentSessionID, Payload: msg}:
 		return true
 	case <-s.stopping:
@@ -1136,7 +1176,7 @@ func formatSubagentDeliveryText(e subagentOutboxEntry) string {
 		b.WriteString(">\n")
 		b.WriteString(e.Summary)
 		b.WriteString("\n</subagent_message>\n")
-		fmt.Fprintf(&b, "This subagent sent you a message while working. Reply with send_message if needed, or inspect its full transcript with manage_subagents({ action: \"transcript\", sessionIds: [%q] }).\n", e.ChildSessionID)
+		fmt.Fprintf(&b, "This subagent sent you a message while working. Reply with send_message if needed, or inspect its full transcript with manage_subagents({ action: \"transcript\", sessionIds: [%q] }). If you finish this turn while this or other subagents are still running, conclude via finish_entire_request with a concise 1-paragraph progress update explaining to the user what changed and what is still running.\n", e.ChildSessionID)
 		b.WriteString("</system-reminder>")
 		return b.String()
 	}
@@ -1158,7 +1198,7 @@ func formatSubagentDeliveryText(e subagentOutboxEntry) string {
 		fmt.Fprintf(&b, "Subagent finished with status %q.\n", e.Status)
 	}
 	b.WriteString("</subagent_result>\n")
-	fmt.Fprintf(&b, "Integrate this subagent's result into your work, send a follow-up with send_message, or inspect its full transcript with manage_subagents({ action: \"transcript\", sessionIds: [%q] }) if needed.\n", e.ChildSessionID)
+	fmt.Fprintf(&b, "Integrate this subagent's result into your work, send a follow-up with send_message, or inspect its full transcript with manage_subagents({ action: \"transcript\", sessionIds: [%q] }) if needed. If you dispatch follow-up subagents or other subagents are still running when you finish this turn, conclude via finish_entire_request with a concise 1-paragraph progress update explaining to the user what completed and what is still running.\n", e.ChildSessionID)
 	b.WriteString("</system-reminder>")
 	return b.String()
 }
@@ -1569,6 +1609,31 @@ func (s *subagentSupervisor) SendChildMessageToParent(ctx context.Context, child
 
 func (s *subagentSupervisor) AckOutbox(parentID, noticeID string) {
 	s.sendAsync(subagentOutboxAckMsg{ParentID: parentID, NoticeID: noticeID})
+}
+
+// DropParentOutbox clears queued and in-flight subagent completion/message
+// outbox notices for parentID so a user Stop never wakes the stopped parent
+// with stale <subagent_result> or <subagent_message> notices.
+func (s *subagentSupervisor) DropParentOutbox(parentID string) {
+	if s == nil || parentID == "" {
+		return
+	}
+	reply := make(chan struct{})
+	select {
+	case s.inbox <- Envelope{Payload: subagentDropParentOutboxMsg{ParentID: parentID, Reply: reply}}:
+	case <-s.stopping:
+		return
+	case <-s.done:
+		return
+	case <-time.After(replyTimeout):
+		return
+	}
+	select {
+	case <-reply:
+	case <-s.stopping:
+	case <-s.done:
+	case <-time.After(replyTimeout):
+	}
 }
 
 // OnChildSessionGrant fans a validated "session" PermissionRule approved on a
@@ -2429,14 +2494,20 @@ func (s *subagentSupervisor) CancelSubagent(ctx context.Context, parentSessionID
 	}
 
 	// Non-kill cancel: recursively cancel running turns + bgSup jobs of subtree,
-	// preserving sessions and isolated workspaces.
+	// preserving sessions, isolated workspaces, and already-terminal nodes.
 	var cancelTree func(id string, isTarget bool)
 	cancelTree = func(id string, isTarget bool) {
 		for _, child := range s.DirectChildren(id) {
 			cancelTree(child.SessionID, false)
 		}
-		s.cancelSessionTurnAndBg(id, "subagent_cancelled")
+		if curSnap := s.snapshot(); curSnap != nil {
+			if curInfo, exists := curSnap.byChild[id]; exists &&
+				curInfo.Status != "running" && curInfo.Status != "waiting" && !curInfo.HasPendingApproval {
+				return
+			}
+		}
 		s.OnChildTurnFinished(id, "cancelled", "", "", suppressParentNotice || !isTarget)
+		s.cancelSessionTurnAndBg(id, "subagent_cancelled")
 	}
 	cancelTree(childSessionID, true)
 	return nil
@@ -2450,12 +2521,24 @@ func (s *subagentSupervisor) CancelAllSubagents(ctx context.Context, parentSessi
 	children := s.DirectChildren(parentSessionID)
 	cancelled := 0
 	for _, c := range children {
-		if c.Status == "running" || c.Status == "waiting" || c.HasPendingApproval {
+		if c.Status == "running" || c.Status == "waiting" || c.HasPendingApproval || s.hasActiveDescendantSnapshot(c.SessionID) {
 			_ = s.CancelSubagent(ctx, parentSessionID, c.SessionID, false, suppressParentNotice)
 			cancelled++
 		}
 	}
 	return cancelled
+}
+
+func (s *subagentSupervisor) hasActiveDescendantSnapshot(parentSessionID string) bool {
+	if s == nil || parentSessionID == "" {
+		return false
+	}
+	for _, c := range s.DirectChildren(parentSessionID) {
+		if c.Status == "running" || c.Status == "waiting" || c.HasPendingApproval || s.hasActiveDescendantSnapshot(c.SessionID) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *subagentSupervisor) cancelSessionTurnAndBg(sessionID, reason string) {
@@ -2634,7 +2717,7 @@ func compactSubagentStepSummary(toolName string, rawArgs json.RawMessage) string
 			return "Write " + filepath.Base(p)
 		}
 		return "Write file"
-	case "edit", "patch":
+	case "edit":
 		if p := strArg("path", "file_path"); p != "" {
 			return "Edit " + filepath.Base(p)
 		}
@@ -2657,7 +2740,7 @@ func compactSubagentStepSummary(toolName string, rawArgs json.RawMessage) string
 			return "Run " + truncateRunes(c, 52)
 		}
 		return "Run command"
-	case "run_code", "exec_script":
+	case "run_code":
 		return "Run script"
 	case "search_web":
 		if q := strArg("query"); q != "" {
@@ -2676,6 +2759,15 @@ func compactSubagentStepSummary(toolName string, rawArgs json.RawMessage) string
 		return "Spawn subagent"
 	case "message_user":
 		return "Reply to parent"
+	case "checkpoint":
+		if text := strArg("status"); text != "" {
+			for _, rawLine := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+				if line := strings.TrimSpace(rawLine); line != "" {
+					return truncateRunes(line, 64)
+				}
+			}
+		}
+		return "Progress checkpoint"
 	default:
 		return toolName
 	}

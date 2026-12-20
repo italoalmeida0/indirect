@@ -81,6 +81,48 @@ func totalWantedImageTokens(messages []Message) int {
 	return total
 }
 
+func buildAnthropicCountRequest(system string, tools []Tool, messages []Message) (btdby4.AnthropicRequest, []int) {
+	req := btdby4.AnthropicRequest{}
+	if system != "" {
+		req.System = system
+	}
+	msgIdxMap := make([]int, 0, len(messages))
+	for i, m := range messages {
+		role, content := anthropicCountMessage(m)
+		if content == nil {
+			continue
+		}
+		req.Messages = append(req.Messages, btdby4.AnthropicMessage{Role: role, Content: content})
+		msgIdxMap = append(msgIdxMap, i)
+	}
+	activated := activatedToolNames(messages)
+	for _, t := range tools {
+		if t.Deferred && !activated[t.Name] {
+			continue
+		}
+		schema := t.Schema
+		if len(schema) == 0 || !json.Valid(schema) {
+			schema = json.RawMessage(`{"type":"object"}`)
+		}
+		req.Tools = append(req.Tools, btdby4.AnthropicTool{
+			Name:        t.Name,
+			Description: t.Description,
+			InputSchema: schema,
+		})
+	}
+	return req, msgIdxMap
+}
+
+func adjustRequestTotalForImageFloor(bd btdby4.Breakdown, messages []Message) int {
+	if wantImg := totalWantedImageTokens(messages); wantImg > 0 {
+		btdImg := bd.ImageTotal()
+		if wantImg > btdImg {
+			return bd.Total + (wantImg - btdImg)
+		}
+	}
+	return bd.Total
+}
+
 // ContextTokens counts a provider-neutral request (system + tools +
 // messages) as an Anthropic Messages payload with btdby4, the daemon's
 // single ruler for context occupancy. Provider-reported usage numbers
@@ -94,78 +136,51 @@ func totalWantedImageTokens(messages []Message) int {
 // encrypted thinking. Returns the Total (content + small generic
 // safety margin), which keeps proactive compaction conservative.
 func ContextTokens(system string, tools []Tool, messages []Message) int {
-	req := btdby4.AnthropicRequest{}
-	if system != "" {
-		req.System = system
-	}
-	for _, m := range messages {
-		role, content := anthropicCountMessage(m)
-		if content == nil {
-			continue
-		}
-		req.Messages = append(req.Messages, btdby4.AnthropicMessage{Role: role, Content: content})
-	}
-	activated := activatedToolNames(messages)
-	for _, t := range tools {
-		if t.Deferred && !activated[t.Name] {
-			continue
-		}
-		schema := t.Schema
-		if len(schema) == 0 || !json.Valid(schema) {
-			schema = json.RawMessage(`{"type":"object"}`)
-		}
-		var schemaAny any
-		if err := json.Unmarshal(schema, &schemaAny); err != nil {
-			schemaAny = map[string]any{"type": "object"}
-		}
-		req.Tools = append(req.Tools, btdby4.AnthropicTool{
-			Name:        t.Name,
-			Description: t.Description,
-			InputSchema: schemaAny,
-		})
-	}
+	req, _ := buildAnthropicCountRequest(system, tools, messages)
 	bd, err := btdby4.CountAnthropicRequest(req, btdby4.Options{})
 	if err != nil {
 		return totalWantedImageTokens(messages)
 	}
-	if wantImg := totalWantedImageTokens(messages); wantImg > 0 {
-		if noImg, err := btdby4.CountAnthropicRequest(req, btdby4.Options{IgnoreImages: true}); err == nil {
-			btdImg := max(0, bd.Total-noImg.Total)
-			if wantImg > btdImg {
-				return bd.Total + (wantImg - btdImg)
-			}
-		} else if bd.Total < wantImg {
-			return wantImg
-		}
-	}
-	return bd.Total
+	return adjustRequestTotalForImageFloor(bd, messages)
 }
 
 // ContextTokensByMessage counts like ContextTokens and also returns the
 // per-message breakdown in strict 1:1 index alignment with messages
 // (len(per) == len(messages); messages that serialize to nothing report 0).
-// Used to locate cut points without recounting.
+// Uses a single CountAnthropicRequest pass via btdby4's ByMessage + ByMessageImages.
 func ContextTokensByMessage(system string, tools []Tool, messages []Message) (int, []int) {
-	total := ContextTokens(system, tools, messages)
-	per := make([]int, 0, len(messages))
-	for _, m := range messages {
-		role, content := anthropicCountMessage(m)
-		if content == nil {
-			per = append(per, 0)
-			continue
+	if len(messages) == 0 {
+		return ContextTokens(system, tools, nil), []int{}
+	}
+	req, msgIdxMap := buildAnthropicCountRequest(system, tools, messages)
+	per := make([]int, len(messages))
+	bd, err := btdby4.CountAnthropicRequest(req, btdby4.Options{})
+	if err != nil {
+		total := 0
+		for i, m := range messages {
+			w := messageWantedImageTokens(m)
+			per[i] = w
+			total += w
 		}
-		msgWantImg := messageWantedImageTokens(m)
-		bb, err := btdby4.CountAnthropicMessage(btdby4.AnthropicMessage{Role: role, Content: content}, btdby4.Options{})
-		if err != nil {
-			per = append(per, msgWantImg)
-			continue
+		return total, per
+	}
+	total := adjustRequestTotalForImageFloor(bd, messages)
+	for j, origIdx := range msgIdxMap {
+		if j >= len(bd.ByMessage) {
+			break
 		}
+		msgTok := bd.ByMessage[j]
+		msgWantImg := messageWantedImageTokens(messages[origIdx])
 		if msgWantImg > 0 {
-			textPart := max(0, bb.Tokens-bb.Images)
-			per = append(per, textPart+max(bb.Images, msgWantImg))
-			continue
+			imgTok := 0
+			if j < len(bd.ByMessageImages) {
+				imgTok = bd.ByMessageImages[j]
+			}
+			textPart := max(0, msgTok-imgTok)
+			per[origIdx] = textPart + max(imgTok, msgWantImg)
+		} else {
+			per[origIdx] = msgTok
 		}
-		per = append(per, bb.Tokens)
 	}
 	return total, per
 }
@@ -210,12 +225,8 @@ func anthropicCountMessage(msg Message) (string, any) {
 				if len(args) == 0 || !json.Valid(args) {
 					args = json.RawMessage("{}")
 				}
-				var inputAny any
-				if err := json.Unmarshal(args, &inputAny); err != nil {
-					inputAny = map[string]any{}
-				}
 				blocks = append(blocks, map[string]any{
-					"type": "tool_use", "id": v.ID, "name": v.Name, "input": inputAny,
+					"type": "tool_use", "id": v.ID, "name": v.Name, "input": args,
 				})
 				if v.ThoughtSignature != "" {
 					// btdby4 auto-detects encrypted thinking payloads
@@ -272,7 +283,7 @@ func anthropicCountImageSource(v ImageBlock) map[string]any {
 	}
 	return map[string]any{
 		"type": "base64", "media_type": v.MimeType,
-		"data": base64.StdEncoding.EncodeToString(v.Data),
+		"data": v.Data,
 	}
 }
 

@@ -20,106 +20,6 @@ function isHttpUrl(raw: string): boolean {
   }
 }
 
-interface ParsedBgJobItem {
-  id: string;
-  kind: "bash" | "run_code" | "exec_script" | "python";
-  status: string;
-  label: string;
-  exitCode?: number;
-}
-
-function normalizeBgKind(raw: unknown): "bash" | "run_code" | "exec_script" | "python" {
-  const k = String(raw || "").trim().toLowerCase();
-  if (k === "run_code" || k === "javascript" || k === "js") return "run_code";
-  if (k === "exec_script") return "exec_script";
-  if (k === "python" || k === "py") return "python";
-  return "bash";
-}
-
-function parseBgListJobs(rawText: string, details: any): { jobs: ParsedBgJobItem[] } | null {
-  const fromObjArray = (arr: unknown[]): { jobs: ParsedBgJobItem[] } => ({
-    jobs: arr
-      .filter((it): it is Record<string, any> => Boolean(it && typeof it === "object"))
-      .map((it, idx) => ({
-        id: String(it.id ?? it.job_id ?? idx + 1),
-        kind: normalizeBgKind(it.kind),
-        status: String(it.status || "running").toLowerCase(),
-        label: String(it.label ?? it.command ?? it.code ?? it.id ?? it.job_id ?? "Background task").trim(),
-        ...(typeof it.exit_code === "number"
-          ? { exitCode: it.exit_code }
-          : typeof it.exitCode === "number"
-            ? { exitCode: it.exitCode }
-            : {}),
-      })),
-  });
-
-  if (Array.isArray(details?.jobs)) return fromObjArray(details.jobs);
-  if (Array.isArray(details?.tasks)) return fromObjArray(details.tasks);
-
-  const trimmed = (rawText || "").trim();
-  if (!trimmed) return null;
-  if (/^(?:\(none\b|no (?:active |running )?background\b)/i.test(trimmed)) {
-    return { jobs: [] };
-  }
-  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) return fromObjArray(parsed);
-      if (parsed && typeof parsed === "object") {
-        if (Array.isArray(parsed.jobs)) return fromObjArray(parsed.jobs);
-        if (Array.isArray(parsed.tasks)) return fromObjArray(parsed.tasks);
-      }
-    } catch {
-      // fall through to line parser
-    }
-  }
-
-  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const jobs: ParsedBgJobItem[] = [];
-  let sawHeader = false;
-  for (let i = 0; i < lines.length; i++) {
-    const ln = lines[i];
-    if (i === 0 && /^(?:background (?:jobs|tasks)|jobs|tasks)\b/i.test(ln)) {
-      sawHeader = true;
-      continue;
-    }
-    if (/^\(none\b/i.test(ln)) {
-      sawHeader = true;
-      continue;
-    }
-    const bracketMatch = /^(?:[-*•]\s*)?\[([a-z_-]+)\]\s*(\S+)(?:\s*\((bash|run_code|exec_script|python)\))?(?:\s*[—:-]\s*(.+))?$/i.exec(ln);
-    if (bracketMatch) {
-      jobs.push({
-        status: bracketMatch[1].toLowerCase(),
-        id: bracketMatch[2],
-        kind: normalizeBgKind(bracketMatch[3]),
-        label: (bracketMatch[4] || bracketMatch[2]).trim(),
-      });
-      continue;
-    }
-    const parenMatch = /^(?:[-*•]\s*)?(\S+)\s*\(([^)]+)\)(?:\s*[:—-]\s*(.+))?$/.exec(ln);
-    if (parenMatch) {
-      const meta = parenMatch[2].split(",").map((s) => s.trim());
-      const kindPart = meta.find((m) => /^(?:bash|run_code|exec_script|python)$/i.test(m));
-      const statusPart = meta.find((m) => /^(?:running|completed|done|failed|exited|cancelled|canceled|stopped)$/i.test(m));
-      const exitMatch = meta.map((m) => /^exit\s+(-?\d+)$/i.exec(m)).find(Boolean);
-      if (statusPart || kindPart) {
-        jobs.push({
-          id: parenMatch[1],
-          kind: normalizeBgKind(kindPart),
-          status: (statusPart || "running").toLowerCase(),
-          label: (parenMatch[3] || parenMatch[1]).trim(),
-          ...(exitMatch ? { exitCode: Number(exitMatch[1]) } : {}),
-        });
-        continue;
-      }
-    }
-    return null;
-  }
-  if (!sawHeader && jobs.length === 0) return null;
-  return { jobs };
-}
-
 function looksLikeJsonPayload(raw: string): boolean {
   const t = (raw || "").trim();
   if (!(t.startsWith("{") && t.endsWith("}")) && !(t.startsWith("[") && t.endsWith("]"))) return false;
@@ -225,10 +125,6 @@ export function ToolSearchBodies(props: ToolPartProps) {
   const globList = createMemo(() => {
     if (props.m.name() !== "glob" || props.u.result?.isError) return null;
     return parseGlobList(props.m.output() || "");
-  });
-  const bgListParsed = createMemo(() => {
-    if (props.m.name() !== "bg_list" || props.u.result?.isError) return null;
-    return parseBgListJobs(props.m.output() || "", props.u.result?.toolDetails);
   });
   return (
 <>
@@ -688,7 +584,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
             );
           })()}
         </Show>
-        <Show when={props.m.name() === "bg_check" || props.m.name() === "bg_tail"}>
+        <Show when={props.m.name() === "bg_check"}>
           {(() => {
             const bgEnv = () => props.m.mergedEnv();
             const bgJobId = () =>
@@ -738,7 +634,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
                     <CodeBlock
                       embedded
                       text={bgCmd()}
-                      language={bgKind() === "run_code" || bgKind() === "exec_script" ? "javascript" : bgKind() === "python" ? "python" : "bash"}
+                      language={bgKind() === "run_code" ? "javascript" : "bash"}
                       wrap={false}
                       scrollKey={`${props.m.key()}:cmd`}
                     />
@@ -772,110 +668,6 @@ export function ToolSearchBodies(props: ToolPartProps) {
             );
           })()}
         </Show>
-        <Show when={props.m.name() === "bg_list"}>
-          {(() => {
-            const bgListRaw = () => props.m.output() || props.m.prog() || "";
-            return (
-              <Show
-                when={!props.u.result?.isError}
-                fallback={
-                  <div class="px-3 py-2 text-xs text-danger bg-danger-subtle font-mono whitespace-pre-wrap [overflow-wrap:anywhere] break-words">
-                    {bgListRaw().trim() || String(props.m.mergedEnv()?.error || "Failed to list background jobs.")}
-                  </div>
-                }
-              >
-                <Show
-                  when={bgListParsed()}
-                  fallback={
-                    <Show
-                      when={bgListRaw().trim().length > 0}
-                      fallback={
-                        <div class="px-3 py-2 text-xs text-fg-muted">
-                          {!props.u.result
-                            ? props.active
-                              ? "Checking background jobs…"
-                              : "Background job check did not complete."
-                            : "No background jobs in this session."}
-                        </div>
-                      }
-                    >
-                      <CodeBlock
-                        embedded
-                        follow={() => props.m.open() && props.running}
-                        text={bgListRaw()}
-                        language={undefined}
-                        plain
-                        wrap={false}
-                        scrollKey={props.m.key()}
-                      />
-                    </Show>
-                  }
-                >
-                {(list) => (
-                  <>
-                    <div class="px-3 py-1.5 border-b border-border-subtle bg-surface-subtle font-mono text-xs text-fg-muted tabular-nums">
-                      background jobs · {list().jobs.length} {list().jobs.length === 1 ? "job" : "jobs"}
-                    </div>
-                    <Show
-                      when={list().jobs.length > 0}
-                      fallback={<div class="px-3 py-2 text-xs text-fg-muted">No background jobs in this session.</div>}
-                    >
-                      <ul class="px-1.5 py-1">
-                        <For each={list().jobs}>
-                          {(job) => {
-                            const isRunning = () => job.status === "running";
-                            const isFailed = () =>
-                              job.status === "failed" ||
-                              (typeof job.exitCode === "number" && job.exitCode !== 0 && !isRunning());
-                            const isDone = () =>
-                              job.status === "completed" || job.status === "done" || (job.status === "exited" && !isFailed());
-                            return (
-                              <li class="flex items-center justify-between gap-2 rounded-inner px-1.5 py-1 hover:bg-surface-muted/60 text-xs transition-colors">
-                                <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                                  <Iconify
-                                    icon={
-                                      job.kind === "run_code" || job.kind === "exec_script"
-                                        ? "mdi:language-javascript"
-                                        : job.kind === "python"
-                                          ? "mdi:language-python"
-                                          : "lucide:terminal"
-                                    }
-                                    size={13}
-                                    class="shrink-0 text-fg-muted"
-                                  />
-                                  <span class="truncate font-mono text-fg">{job.label}</span>
-                                </div>
-                                <div class="flex items-center gap-1.5 shrink-0">
-                                  <Show when={typeof job.exitCode === "number" && !isRunning()}>
-                                    <span class="font-mono text-2xs text-fg-muted tabular-nums">exit {job.exitCode}</span>
-                                  </Show>
-                                  <span
-                                    class={`rounded-xs border px-1.5 py-px font-mono text-2xs ${
-                                      isRunning()
-                                        ? "border-border-subtle bg-accent-subtle text-accent"
-                                        : isFailed()
-                                          ? "border-border-subtle bg-danger-subtle text-danger"
-                                          : isDone()
-                                            ? "border-border-subtle bg-success-subtle text-success"
-                                            : "border-border bg-surface-muted text-fg-secondary"
-                                    }`}
-                                  >
-                                    {job.status}
-                                  </span>
-                                </div>
-                              </li>
-                            );
-                          }}
-                        </For>
-                      </ul>
-                    </Show>
-                  </>
-                )}
-                </Show>
-              </Show>
-            );
-          })()}
-        </Show>
         <Show when={props.m.name() === "bg_await"}>
           {(() => {
             const env = () => props.m.mergedEnv();
@@ -883,7 +675,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
             const linkedJob = () =>
               jobId() ? props.ctx.backgroundJobs?.().find((j) => j.id === jobId()) : undefined;
             const summaryLabel = () =>
-              conciseBgSummary(env()?.summary ?? props.m.args().summary ?? props.m.args().reason) ||
+              conciseBgSummary(env()?.summary ?? props.m.args().summary) ||
               bgJobSummary(linkedJob()) ||
               "Background task preview";
             const jobStatus = () => String(env()?.job_status || env()?.status || "").trim().toLowerCase();
@@ -1038,9 +830,6 @@ export function ToolSearchBodies(props: ToolPartProps) {
               </Show>
             );
           })()}
-        </Show>
-        <Show when={(props.m.name() === "run_code" || props.m.name() === "exec_script" || props.m.name() === "python") && props.m.spill().spilled && !props.m.bgRunning()}>
-          <ArrivalSpillBanner spill={props.m.spill()} />
         </Show>
         <Show when={props.m.name() === "bash"}>
           {(() => {

@@ -9,17 +9,10 @@ import (
 	"strings"
 )
 
-// CanonicalToolName normalizes legacy tool names to their canonical name so
+// CanonicalToolName normalizes a tool name to lowercase/trimmed form so
 // alias normalization, policy evaluation, and validation agree everywhere.
 func CanonicalToolName(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "patch":
-		return "edit"
-	case "exec_script", "python":
-		return "run_code"
-	default:
-		return strings.ToLower(strings.TrimSpace(name))
-	}
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
 // toolTopLevelAliases defines safe per-tool cross-harness parameter aliases
@@ -84,6 +77,10 @@ var toolTopLevelAliases = map[string]map[string]string{
 		"filepath":  "path",
 		"directory": "path",
 		"dir":       "path",
+	},
+	"checkpoint": {
+		"progress": "status",
+		"notes":    "working_notes",
 	},
 }
 
@@ -432,9 +429,9 @@ func ValidateRequiredToolArgs(toolName string, args json.RawMessage, schemaRaw j
 		if hasNonNullJSONKey(m, req) {
 			continue
 		}
-		// Preserve legacy fallback keys explicitly accepted by bg_await.
+		// Preserve cross-harness description fallback key accepted by bg_await.
 		if canonTool == "bg_await" && req == "summary" &&
-			(hasNonNullJSONKey(m, "reason") || hasNonNullJSONKey(m, "description")) {
+			hasNonNullJSONKey(m, "description") {
 			continue
 		}
 		missing = append(missing, req)

@@ -138,16 +138,9 @@ func (r Registry) Specs() []provider.Tool {
 	return out
 }
 
-// Get looks up a tool by name, resolving legacy aliases seamlessly
-// ("patch" -> "edit", "exec_script" -> "run_code").
+// Get looks up a tool by exact name.
 func (r Registry) Get(name string) (Tool, error) {
 	t, ok := r[name]
-	if !ok && name == "patch" {
-		t, ok = r["edit"]
-	}
-	if !ok && name == "exec_script" {
-		t, ok = r["run_code"]
-	}
 	if !ok {
 		return nil, fmt.Errorf("unknown tool %q%s", name, r.suggest(name))
 	}
@@ -175,6 +168,13 @@ func (r Registry) suggest(name string) string {
 var toolAliasHints = map[string]string{
 	"python":                        "run_code",
 	"exec_script":                   "run_code",
+	"patch":                         "edit",
+	"summary":                       "checkpoint",
+	"update_progress":               "checkpoint",
+	"todowrite":                     "todo",
+	"todoread":                      "todo",
+	"bg_list":                       "bg_check",
+	"bg_tail":                       "bg_check",
 	"grep":                          "search",
 	"find":                          "glob",
 	"cat":                           "read",

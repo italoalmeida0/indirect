@@ -7,7 +7,7 @@ import (
 
 // EmbeddedUnishVersion is the version of the embedded cross-platform unish shell
 // linked directly into the daemon binary (zero external download or host shell dependency).
-const EmbeddedUnishVersion = "v1.2.0"
+const EmbeddedUnishVersion = "v1.3.0"
 
 // EnsureShell resolves the current executable and pins embedded unish ("<exe> --sh-c")
 // as the process-wide shell. No network downloads or host shell probing occur.

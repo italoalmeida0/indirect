@@ -197,7 +197,7 @@ type goalTurnMetrics struct {
 
 func isGoalMutatingTool(name string) bool {
 	switch name {
-	case "write", "edit", "patch", "bash", "run_code", "exec_script",
+	case "write", "edit", "bash", "run_code",
 		"invoke_subagent", "send_message", "swarm", "post_message",
 		"widget_set", "widget_edit":
 		return true
@@ -288,7 +288,7 @@ func computeGoalTurnMetrics(rec *SessionRecord, lastJudgeMsgIdx int, swarmSummar
 				continue
 			}
 			// Ignore pure turn-finishing / passive goal query calls in activity hash.
-			if tc.Name == completionToolName || tc.Name == "summary" || tc.Name == messageUserToolName {
+			if tc.Name == completionToolName || tc.Name == "checkpoint" || tc.Name == messageUserToolName {
 				continue
 			}
 			isErr := errByCall[tc.ID]
@@ -297,7 +297,7 @@ func computeGoalTurnMetrics(rec *SessionRecord, lastJudgeMsgIdx int, swarmSummar
 			out.ToolCallsCount++
 			fmt.Fprintf(h, "%s|%s|%x|%v\n", tc.Name, target, argSum[:8], isErr)
 
-			if tc.Name == "write" || tc.Name == "edit" || tc.Name == "patch" {
+			if tc.Name == "write" || tc.Name == "edit" {
 				if !isErr {
 					out.MutatingToolCount++
 					out.HadMutatingProgress = true
@@ -572,7 +572,7 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 	judgeAgent.MaxTokens = maxOutputTokens(model)
 	judgeAgent.SessionID = sessionID
 	judgeAgent.CompletionTool = "" // Uses submit_goal_verdict (EndTurn: true) with default auto tool_choice.
-	judgeAgent.DisableSummaryTool = true
+	judgeAgent.DisableCheckpointTool = true
 	if in.RedactText != nil || in.RedactToolResult != nil {
 		judgeAgent.SetRedactors(in.RedactText, in.RedactToolResult)
 	}

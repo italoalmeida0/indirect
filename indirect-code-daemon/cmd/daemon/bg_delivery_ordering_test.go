@@ -26,7 +26,7 @@ func TestMidToolBatchBgNoticeDoesNotSplitToolResultsOrDriftEvictedImages(t *test
 		Title:     "mid batch ordering",
 		Model:     "claude-sonnet-4-6",
 		Status:    "idle",
-		Options:   SessionOptions{Mode: "build", Access: "full", Effort: "none"},
+		Options:   SessionOptions{Mode: "agentic", Access: "full", Effort: "none"},
 		CreatedAt: time.Now().UnixMilli(),
 		UpdatedAt: time.Now().UnixMilli(),
 	}
@@ -306,7 +306,7 @@ func TestMidToolBatchBgNoticeCrashDurableBeforeRefresh(t *testing.T) {
 		Title:     "crash durability",
 		Model:     "m",
 		Status:    "idle",
-		Options:   SessionOptions{Mode: "build", Access: "full", Effort: "none"},
+		Options:   SessionOptions{Mode: "agentic", Access: "full", Effort: "none"},
 		CreatedAt: time.Now().UnixMilli(),
 		UpdatedAt: time.Now().UnixMilli(),
 	}
@@ -401,7 +401,7 @@ func TestDeferredBgNoticeWakesIdleOnCleanTurnEnd(t *testing.T) {
 		Title:     "wake on end",
 		Model:     "m",
 		Status:    "idle",
-		Options:   SessionOptions{Mode: "build", Access: "full", Effort: "none"},
+		Options:   SessionOptions{Mode: "agentic", Access: "full", Effort: "none"},
 		CreatedAt: time.Now().UnixMilli(),
 		UpdatedAt: time.Now().UnixMilli(),
 	}

@@ -39,10 +39,6 @@ type ExecScriptArgs struct {
 	Env map[string]string `json:"env,omitempty"`
 	// Workdir overrides the run directory.
 	Workdir string `json:"work_dir,omitempty"`
-	// Legacy fields from migrated v4 Python tool calls (accepted so unmarshal does not fail with unknown field).
-	LegacyLang string   `json:"legacy_lang,omitempty"`
-	Script     string   `json:"script,omitempty"`
-	Args       []string `json:"args,omitempty"`
 }
 
 // ExecScriptTool executes JavaScript code in the daemon's Node.js runtime with
@@ -111,9 +107,6 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	var a ExecScriptArgs
 	if err := unmarshalToolArgs(t.Name(), t.Schema(), raw, &a); err != nil {
 		return core.ToolResult{}, err
-	}
-	if leg := strings.ToLower(strings.TrimSpace(a.LegacyLang)); leg == "python" || leg == "python3" {
-		return core.ToolResult{}, fmt.Errorf("run_code: legacy Python tool call cannot be re-executed; rewrite the snippet as JavaScript in `code`")
 	}
 	code := strings.TrimSpace(a.Code)
 	if code == "" {
@@ -193,10 +186,10 @@ func (t *ExecScriptTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	// Detach the process lifetime from the turn: once the execution
 	// outlives AutoBackgroundAfter it becomes a background job and the
 	// turn ending must not kill it — only an explicit stop does.
-	noDedupe := a.Stdin != "" || strings.TrimSpace(a.Workdir) != "" || len(a.Env) > 0 || len(a.Args) > 0
+	noDedupe := a.Stdin != "" || strings.TrimSpace(a.Workdir) != "" || len(a.Env) > 0
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 	start := time.Now()
-	argv := append([]string{exePath}, a.Args...)
+	argv := []string{exePath}
 	bgTimer := newPauseableTimer(AutoBackgroundAfter)
 	defer bgTimer.Stop()
 	scriptEnv := execScriptEnv(a.Env)

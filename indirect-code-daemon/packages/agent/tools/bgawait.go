@@ -32,8 +32,6 @@ type BgAwaitArgs struct {
 	// Summary is a ≤100-char note shown in the row body (what is being
 	// waited on). Required, non-empty after trim; longer text is cut.
 	Summary string `json:"summary"`
-	// Reason is the legacy alias for Summary (accepted for backward compatibility).
-	Reason string `json:"reason,omitempty"`
 	// Description is accepted as a fallback alias for Summary when callers pass
 	// `description` instead of `summary`.
 	Description string `json:"description,omitempty"`
@@ -97,9 +95,6 @@ func (t *BgAwaitTool) Execute(ctx context.Context, raw json.RawMessage, progress
 		return core.ToolResult{}, fmt.Errorf("waiting_for is required: pass the background task id (the job_id from the detached command's placeholder) this await waits on")
 	}
 	summary := normalizeTaskSummary(a.Summary)
-	if summary == "" {
-		summary = normalizeTaskSummary(a.Reason)
-	}
 	if summary == "" {
 		summary = normalizeTaskSummary(a.Description)
 	}

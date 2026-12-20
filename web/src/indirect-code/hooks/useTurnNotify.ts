@@ -155,6 +155,8 @@ export interface NotifySession {
   options?: { mode?: string };
   skills?: Record<string, { priority?: number; active?: boolean }>;
   goal?: { id?: string; phase?: string };
+  subagentCount?: { running?: number; needsYou?: number };
+  swarmSummary?: { active?: boolean; working?: number; needsYou?: number };
 }
 
 /** Optional skill lookup so turn-end silencing reads daemon `silentNotify` metadata. */
@@ -504,7 +506,7 @@ export function createTurnNotify(opts: {
       const key = `${hostId}:${sessionId}`;
       const rawGoal = m.goal as Record<string, unknown> | null | undefined;
       if (!rawGoal || typeof rawGoal !== "object") {
-        lastGoalPhase.delete(key);
+        lastGoalPhase.set(key, "");
         return false;
       }
       const phase = typeof rawGoal.phase === "string" ? rawGoal.phase.trim().toLowerCase() : "";
@@ -605,11 +607,29 @@ export function createTurnNotify(opts: {
         running.delete(key);
         clearFatal(key);
         if (disposition === "done") {
-          // Suppress intermediate "Turn finished" notifications while a Goal Mode
-          // session is active/clarifying (between autonomous Judge rounds or just
-          // before settling) or right after a Goal terminal notification fired.
+          // Suppress intermediate "Turn finished" notifications while child
+          // subagents or swarm workers are still actively executing (unless
+          // attention/replyAsk is explicitly needed) or while Goal Mode is
+          // active/clarifying (between autonomous Judge rounds or right after
+          // a Goal terminal notification fired).
+          if (m.activeChildren === true || m.goalActive === true) {
+            return false;
+          }
+          const sess = findSession(hostId, m.sessionId);
+          // Treat an explicit boolean `activeChildren` from the daemon as authoritative.
+          // Only fall back to mirrored rollups for legacy daemons that omit the field so
+          // stale mirror counts never silence an authoritative `activeChildren: false`.
+          if (typeof m.activeChildren !== "boolean") {
+            const swarmWorking = sess?.swarmSummary?.active && (sess.swarmSummary.working ?? 0) > 0;
+            const subRunning = (sess?.subagentCount?.running ?? 0) > 0;
+            const childNeedsYou =
+              (sess?.swarmSummary?.needsYou ?? 0) > 0 || (sess?.subagentCount?.needsYou ?? 0) > 0;
+            if ((swarmWorking || subRunning) && !childNeedsYou) {
+              return false;
+            }
+          }
           const liveGoalPhase =
-            lastGoalPhase.get(key) ?? findSession(hostId, m.sessionId)?.goal?.phase?.trim().toLowerCase();
+            lastGoalPhase.get(key) ?? sess?.goal?.phase?.trim().toLowerCase();
           if (liveGoalPhase === "active" || liveGoalPhase === "clarifying") {
             return false;
           }

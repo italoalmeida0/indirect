@@ -55,8 +55,11 @@ func TestLoadTrustedAndUntrustedSeparation(t *testing.T) {
 		},
 	})
 
-	if len(res.Docs) != 6 {
-		t.Fatalf("expected 6 docs, got %d: %+v", len(res.Docs), res.Docs)
+	if len(res.Docs) != 5 {
+		t.Fatalf("expected 5 docs (AGENTS.md wins over CLAUDE.md, never both), got %d: %+v", len(res.Docs), res.Docs)
+	}
+	if strings.Contains(res.UntrustedPrompt, "Claude Context") {
+		t.Fatalf("must NOT load CLAUDE.md when AGENTS.md exists:\n%s", res.UntrustedPrompt)
 	}
 	// Trusted prompt contains ONLY global + global plugin rules
 	if !strings.Contains(res.TrustedPrompt, "<user_rules>") ||
@@ -74,6 +77,24 @@ func TestLoadTrustedAndUntrustedSeparation(t *testing.T) {
 		!strings.Contains(res.UntrustedPrompt, "Use bun test.") ||
 		!strings.Contains(res.UntrustedPrompt, "Workspace plugin note.") {
 		t.Fatalf("unexpected UntrustedPrompt:\n%s", res.UntrustedPrompt)
+	}
+}
+
+func TestLoadWorkspaceRootFallsBackToClaudeOnlyWhenAgentsMissing(t *testing.T) {
+	t.Parallel()
+	wsClaude := t.TempDir()
+	mustWriteFile(t, filepath.Join(wsClaude, "CLAUDE.md"), "# Claude Fallback\nOnly claude present.")
+	res := Load(LoadOptions{WorkspaceDir: wsClaude, IncludeWorkspace: true})
+	if len(res.Docs) != 1 || res.Docs[0].Source != "CLAUDE.md" || !strings.Contains(res.UntrustedPrompt, "Only claude present.") {
+		t.Fatalf("expected CLAUDE.md fallback when AGENTS.md is absent, got docs=%+v prompt=%q", res.Docs, res.UntrustedPrompt)
+	}
+
+	wsEmptyAgents := t.TempDir()
+	mustWriteFile(t, filepath.Join(wsEmptyAgents, "AGENTS.md"), "   \n\t ")
+	mustWriteFile(t, filepath.Join(wsEmptyAgents, "CLAUDE.md"), "# Claude After Empty Agents\nFallback works.")
+	resEmpty := Load(LoadOptions{WorkspaceDir: wsEmptyAgents, IncludeWorkspace: true})
+	if len(resEmpty.Docs) != 1 || resEmpty.Docs[0].Source != "CLAUDE.md" || !strings.Contains(resEmpty.UntrustedPrompt, "Fallback works.") {
+		t.Fatalf("expected CLAUDE.md fallback when AGENTS.md is empty, got docs=%+v prompt=%q", resEmpty.Docs, resEmpty.UntrustedPrompt)
 	}
 }
 

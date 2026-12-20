@@ -291,16 +291,14 @@ export function ToolEditBodies(props: ToolPartProps) {
     );
 
   const postEditSnippet = createMemo(() => {
-    const n = props.m.name();
-    if ((n !== "edit" && n !== "patch") || !props.u.result || props.u.result.isError) return null;
+    if (props.m.name() !== "edit" || !props.u.result || props.u.result.isError) return null;
     const d: any = props.u.result.toolDetails;
     if (d?.display || d?.diff) return null;
     return parsePostEditSnippet(props.m.output() || "");
   });
 
   const sections = createMemo<FileEditSection[]>(() => {
-    const n = props.m.name();
-    if (n !== "edit" && n !== "patch") return [];
+    if (props.m.name() !== "edit") return [];
     if (postEditSnippet()) return [];
     const d: any = props.u.result?.toolDetails;
     const res = stripEditSyntaxWarning(String(d?.display ?? d?.diff ?? props.m.output() ?? ""));
@@ -327,7 +325,7 @@ export function ToolEditBodies(props: ToolPartProps) {
         "Failed to apply edit.";
       return [
         {
-          file: defaultPath() || (n === "patch" ? "patch" : "edit"),
+          file: defaultPath() || "edit",
           status: "error",
           error: errMsg,
           diff: "",
@@ -378,7 +376,7 @@ export function ToolEditBodies(props: ToolPartProps) {
 
   return (
     <>
-      <Show when={props.m.name() === "edit" || props.m.name() === "patch"}>
+      <Show when={props.m.name() === "edit"}>
         <Show when={isDryRun()}>
           <div class="px-3 py-1.5 bg-surface-subtle border-b border-border-subtle">
             <span class="inline-flex items-center gap-1.5 rounded-inner border border-border-subtle bg-warning-subtle px-2 py-0.5 text-2xs text-warning">
@@ -641,29 +639,9 @@ export function ToolEditBodies(props: ToolPartProps) {
         </Show>
       </Show>
 
-      <Show when={props.m.name() === "run_code" || props.m.name() === "exec_script" || props.m.name() === "python"}>
+      <Show when={props.m.name() === "run_code"}>
         {(() => {
-          const isLegacyPy = () => {
-            const a = props.m.args();
-            const leg = typeof a.legacy_lang === "string" ? a.legacy_lang.trim().toLowerCase() : "";
-            return (
-              props.m.name() === "python" ||
-              leg === "python" ||
-              leg === "python3" ||
-              (!String(a.code || "").trim() && Boolean(String(a.script || "").trim()))
-            );
-          };
-          const scriptSource = () => {
-            const code = String(props.m.args().code || "");
-            if (code.trim()) return code;
-            return [
-              String(props.m.args().script || ""),
-              ...(Array.isArray(props.m.args().args) ? props.m.args().args.map(String) : []),
-            ]
-              .filter(Boolean)
-              .join(" ")
-              .trim();
-          };
+          const scriptSource = () => String(props.m.args().code || "");
           const execError = () =>
             String(props.m.mergedEnv()?.error || (props.u.result?.toolDetails as any)?.env?.error || "");
           const execOut = () =>
@@ -709,13 +687,13 @@ export function ToolEditBodies(props: ToolPartProps) {
                   </div>
                 )}
               </Show>
-              <Show when={scriptSource().length > 0}>
+              <Show when={scriptSource().trim().length > 0}>
                 <div class="border-b border-border-subtle bg-surface">
                   <CodeBlock
                     embedded
                     follow={() => props.m.open() && props.running}
                     text={scriptSource()}
-                    language={isLegacyPy() ? "python" : "javascript"}
+                    language="javascript"
                     wrap={false}
                     maxH="max-h-40"
                     scrollKey={`${props.m.key()}:code`}
@@ -730,9 +708,7 @@ export function ToolEditBodies(props: ToolPartProps) {
                       ? detachedFallback()
                       : !props.u.result
                         ? props.active
-                          ? isLegacyPy()
-                            ? "Running Python…"
-                            : "Running JavaScript…"
+                          ? "Running JavaScript…"
                           : "Script execution did not complete."
                         : props.u.result.isError
                           ? "Script failed with no output."

@@ -58,7 +58,7 @@ const (
 	walTypeModel      = "model"       // model switch
 	walTypeOptions    = "options"     // options replace
 	walTypeTurnState  = "turn_state"  // turn activity status flip
-	walTypeMeta       = "meta"        // updatedAt / lastDate / lastMode / turn_ms stamps
+	walTypeMeta       = "meta"        // updatedAt / lastDate / lastMode / lastModel / turn_ms stamps
 	walTypeAttach     = "attachments" // attachment list replace (upload)
 	walTypeBgTask     = "bg_task"     // bg task register/upsert (id, kind, label, status)
 	walTypeBgChunk    = "bg_chunk"    // bg task output chunk append (content tail)
@@ -139,6 +139,7 @@ type walEvent struct {
 	SubagentKilled        *bool   `json:"subagentKilled,omitempty"`
 	LastDate              string  `json:"lastDate,omitempty"`
 	LastMode              string  `json:"lastMode,omitempty"`
+	LastModel             string  `json:"lastModel,omitempty"`
 	AttentionSeq          *int64  `json:"attentionSeq,omitempty"`
 	SeenSeq               *int64  `json:"seenSeq,omitempty"`
 	AttentionKind         *string `json:"attentionKind,omitempty"`
@@ -673,6 +674,9 @@ func applyWALEvent(rec *SessionRecord, ev *walEvent, seen *msgDedup) error {
 		if ev.LastMode != "" {
 			rec.LastMode = ev.LastMode
 		}
+		if ev.LastModel != "" {
+			rec.LastModel = ev.LastModel
+		}
 		if ev.AttentionSeq != nil {
 			rec.AttentionSeq = *ev.AttentionSeq
 		}
@@ -985,7 +989,7 @@ func recordMeta(rec *SessionRecord) metaLine {
 		Usage: rec.Usage, Context: rec.Context, Model: rec.Model,
 		Status: rec.Status, Pinned: rec.Pinned, Jailed: rec.Jailed,
 		CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt,
-		Attachments: rec.Attachments, LastDate: rec.LastDate, LastMode: rec.LastMode,
+		Attachments: rec.Attachments, LastDate: rec.LastDate, LastMode: rec.LastMode, LastModel: rec.LastModel,
 		Compaction: rec.Compaction, TurnSeq: rec.TurnSeq, Queue: rec.Queue, ApprovalDeadlineUnix: rec.ApprovalDeadlineUnix,
 		// BgTasks must survive EVERY meta rewrite (commitWAL, rewriteMetaOnly,
 		// persistEdited, truncateTail): a chunk is the only copy of that

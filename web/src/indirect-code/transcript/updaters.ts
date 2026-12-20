@@ -130,6 +130,11 @@ export function normalizeSessionMessages(rawMsgs: any[], previous: ChatMessage[]
     if (typeof m.meta?.skill_notice === "string" && m.meta.skill_notice) {
       return;
     }
+    // Model-switch handoff notes are model-facing runtime context: they
+    // never render, and must not become a carrier or consume optimistic echoes.
+    if (m.meta?.model_switch === true || m.meta?.model_switch === "true") {
+      return;
+    }
     // Goal Mode synthetic deliveries:
     // - `compaction_reanchor` and `reminder` are model-facing only: hide silently
     //   without breaking the active assistant carrier.

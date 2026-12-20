@@ -214,22 +214,22 @@ func TestOnNaturalStopNudgeThenDone(t *testing.T) {
 	}
 }
 
-func TestDisableSummaryToolAndToolLoopExempt(t *testing.T) {
+func TestDisableCheckpointToolAndToolLoopExempt(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"manage_subagents", "await_subagents", "read_board", "swarm_wait", "swarm"} {
+	for _, name := range []string{"checkpoint", "manage_subagents", "await_subagents", "read_board", "swarm_wait", "swarm"} {
 		if !toolLoopExempt(name) {
 			t.Errorf("expected %q to be toolLoopExempt", name)
 		}
 	}
 
-	sumTool := &endTurnStubTool{name: "summary"}
-	a := NewAgent(nil, "test-model", "sys", NewRegistry(sumTool))
-	if !a.hasSummaryTool() {
-		t.Fatal("expected hasSummaryTool() == true before DisableSummaryTool")
+	cpTool := &endTurnStubTool{name: "checkpoint"}
+	a := NewAgent(nil, "test-model", "sys", NewRegistry(cpTool))
+	if !a.hasCheckpointTool() {
+		t.Fatal("expected hasCheckpointTool() == true before DisableCheckpointTool")
 	}
-	a.DisableSummaryTool = true
-	if a.hasSummaryTool() {
-		t.Fatal("expected hasSummaryTool() == false when DisableSummaryTool == true")
+	a.DisableCheckpointTool = true
+	if a.hasCheckpointTool() {
+		t.Fatal("expected hasCheckpointTool() == false when DisableCheckpointTool == true")
 	}
 }
 

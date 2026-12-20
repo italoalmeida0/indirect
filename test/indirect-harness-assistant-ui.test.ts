@@ -1005,7 +1005,7 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
       `data:text/javascript;base64,${Buffer.from(jsText, "utf8").toString("base64")}`
     );
     ssr = mod as HarnessSsrBundle;
-  });
+  }, 20_000);
 
   test("PluginsView renders data-harness-assistant-trigger='addons' beside primary CTA across all tabs", () => {
     const cases: Array<{

@@ -95,7 +95,7 @@ func TestRunnerMidExecApprovalIPC_BashAndExecScript(t *testing.T) {
 	spec2 := Spec{
 		JobID:         "ipc_qjs_2",
 		SessionID:     "sess_ipc",
-		Kind:          "exec_script",
+		Kind:          "run_code",
 		Label:         "qjs outside",
 		Path:          exe,
 		Code:          jsCode,

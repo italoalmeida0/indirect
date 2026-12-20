@@ -1148,8 +1148,11 @@ type NestedAgentsDoc struct {
 type NestedAgentsTracker struct {
 	WorkspaceRoot string
 	MaxBytes      int
-	mu            sync.Mutex
-	seen          map[string]bool
+	// AllowRead optionally gates nested instruction file reads before opening
+	// resolvedPath (e.g. to honor workspace sandbox / permission rules).
+	AllowRead func(resolvedPath, rootDir string) bool
+	mu        sync.Mutex
+	seen      map[string]bool
 }
 
 // NewNestedAgentsTracker returns a session-scoped nested AGENTS.md tracker.
@@ -1230,18 +1233,36 @@ func (tr *NestedAgentsTracker) Discover(targetPath string) []NestedAgentsDoc {
 			continue
 		}
 		cur = filepath.Join(cur, part)
+		dirKey := "dir:" + fileTrackerKey(cur)
+		tr.mu.Lock()
+		dirAlready := tr.seen[dirKey]
+		tr.mu.Unlock()
+		if dirAlready {
+			continue
+		}
 		entries, rerr := os.ReadDir(cur)
 		if rerr != nil {
 			continue
 		}
+		names := map[string]string{}
 		for _, e := range entries {
 			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			if !strings.EqualFold(e.Name(), "agents.md") {
+			lower := strings.ToLower(e.Name())
+			if lower == "agents.md" || lower == "claude.md" {
+				if _, exists := names[lower]; !exists {
+					names[lower] = e.Name()
+				}
+			}
+		}
+		// Prefer AGENTS.md over CLAUDE.md in each subdirectory; never load both.
+		for _, target := range []string{"agents.md", "claude.md"} {
+			fname, ok := names[target]
+			if !ok {
 				continue
 			}
-			cand := filepath.Join(cur, e.Name())
+			cand := filepath.Join(cur, fname)
 			lfi, lerr := os.Lstat(cand)
 			if lerr != nil || lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
 				continue
@@ -1254,17 +1275,7 @@ func (tr *NestedAgentsTracker) Discover(targetPath string) []NestedAgentsDoc {
 			if !isUnder(canonRoot, resolved) {
 				continue
 			}
-			key := fileTrackerKey(resolved)
-			tr.mu.Lock()
-			if tr.seen == nil {
-				tr.seen = make(map[string]bool)
-			}
-			already := tr.seen[key]
-			if !already {
-				tr.seen[key] = true
-			}
-			tr.mu.Unlock()
-			if already {
+			if tr.AllowRead != nil && !tr.AllowRead(resolved, canonRoot) {
 				continue
 			}
 			f, oerr := os.Open(resolved)
@@ -1275,6 +1286,24 @@ func (tr *NestedAgentsTracker) Discover(targetPath string) []NestedAgentsDoc {
 			_ = f.Close()
 			if readErr != nil || len(bytes.TrimSpace(raw)) == 0 {
 				continue
+			}
+			key := fileTrackerKey(resolved)
+			tr.mu.Lock()
+			if tr.seen == nil {
+				tr.seen = make(map[string]bool)
+			}
+			already := tr.seen[dirKey] || tr.seen[key]
+			if !already {
+				tr.seen[dirKey] = true
+				tr.seen[key] = true
+			} else if tr.seen[key] {
+				tr.seen[dirKey] = true
+			}
+			tr.mu.Unlock()
+			if already {
+				// This directory's winning instruction file was already delivered earlier;
+				// do not fall through to CLAUDE.md on subsequent reads.
+				break
 			}
 			content, truncated := capNestedAgentsContent(raw, maxBytes)
 			relDoc, _ := filepath.Rel(canonRoot, resolved)

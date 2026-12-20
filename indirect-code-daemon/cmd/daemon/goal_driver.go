@@ -131,6 +131,26 @@ func (a *sessionActor) resolveGoalProvider(ctx context.Context, cfg *DaemonConfi
 	return client, info, resolvedID
 }
 
+func (a *sessionActor) markGoalTerminalAttentionLocked(phase string) {
+	if a == nil || a.rec == nil || isChildSession(a.rec) || a.state == statePersist {
+		return
+	}
+	var kind string
+	switch phase {
+	case core.GoalPhaseComplete:
+		kind = "completed"
+	case core.GoalPhaseBlocked, core.GoalPhaseTimeLimited:
+		kind = "error"
+	default:
+		return
+	}
+	a.rec.AttentionSeq++
+	a.rec.AttentionKind = kind
+	if a.wal != nil {
+		_ = a.saveOrAppend(walEvent{Type: walTypeMeta})
+	}
+}
+
 func (a *sessionActor) persistGoalLocked(clear bool) error {
 	if a.rec == nil {
 		return nil
@@ -1099,6 +1119,7 @@ func (a *sessionActor) onGoalDeadlineExpired() {
 		g.WrapUpRequested = true
 		g.Phase = core.GoalPhaseTimeLimited
 		g.BumpRevision(a.goalNow().UnixMilli())
+		a.markGoalTerminalAttentionLocked(g.Phase)
 		_ = a.persistGoalLocked(false)
 		return
 	}
@@ -1178,6 +1199,7 @@ func (a *sessionActor) launchGoalWrapUpTurn() {
 		g.Phase = core.GoalPhaseTimeLimited
 		g.WrapUpRequested = true
 		g.BumpRevision(a.goalNow().UnixMilli())
+		a.markGoalTerminalAttentionLocked(g.Phase)
 		_ = a.persistGoalLocked(false)
 	}
 }
@@ -1203,6 +1225,7 @@ func (a *sessionActor) onGoalTurnFinished(ok bool, cancelReason, turnErr string)
 			g.Phase = core.GoalPhaseTimeLimited
 			g.WrapUpRequested = true
 			g.BumpRevision(a.goalNow().UnixMilli())
+			a.markGoalTerminalAttentionLocked(g.Phase)
 			_ = a.persistGoalLocked(false)
 		}
 		return
@@ -1441,6 +1464,7 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 		g.Phase = core.GoalPhaseComplete
 		g.StallRounds = 0
 		a.clearGoalTimers()
+		a.markGoalTerminalAttentionLocked(g.Phase)
 		_ = a.persistGoalLocked(false)
 		return
 
@@ -1452,6 +1476,7 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 	case "blocked":
 		g.Phase = core.GoalPhaseBlocked
 		a.clearGoalTimers()
+		a.markGoalTerminalAttentionLocked(g.Phase)
 		_ = a.persistGoalLocked(false)
 		a.emit(map[string]any{
 			"type":      "system_notice",
@@ -1488,6 +1513,7 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 			g.Phase = core.GoalPhaseBlocked
 			a.clearGoalTimers()
 			g.BumpRevision(nowMs)
+			a.markGoalTerminalAttentionLocked(g.Phase)
 			_ = a.persistGoalLocked(false)
 			var reason string
 			if g.StallRounds >= core.DefaultGoalStallThreshold {

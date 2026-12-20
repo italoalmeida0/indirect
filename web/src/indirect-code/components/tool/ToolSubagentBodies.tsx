@@ -212,7 +212,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                             <span class="font-mono text-2xs text-fg-muted shrink-0">
                               {step.tool}
                             </span>
-                            <Show when={step.summary}>
+                            <Show when={step.summary && step.summary !== step.tool}>
                               <span class="text-xs text-fg-secondary truncate min-w-0">
                                 {step.summary}
                               </span>

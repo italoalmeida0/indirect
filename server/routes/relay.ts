@@ -45,6 +45,8 @@ export interface DaemonFileRangeHead {
   partial: boolean;
   modTimeMs: number;
   error: string;
+  isDir?: boolean;
+  resolvedPath?: string;
 }
 
 interface PendingDaemonFileStream {
@@ -73,12 +75,17 @@ const MAX_CONCURRENT_FILE_STREAMS_PER_USER = 12;
 const MAX_FILE_STREAM_BUFFER_BYTES = 8 * 1024 * 1024;
 const pendingFileStreams = new Map<string, PendingDaemonFileStream>();
 
-function makeFileStreamErrorHead(status: number, path: string, error: string): DaemonFileRangeHead {
+function makeFileStreamErrorHead(
+  status: number,
+  path: string,
+  error: string,
+  extra?: { isDir?: boolean; relPath?: string; resolvedPath?: string },
+): DaemonFileRangeHead {
   return {
     status,
     name: "",
     path,
-    relPath: "",
+    relPath: extra?.relPath ?? "",
     kind: "",
     mediaType: "application/octet-stream",
     totalBytes: 0,
@@ -88,6 +95,8 @@ function makeFileStreamErrorHead(status: number, path: string, error: string): D
     partial: false,
     modTimeMs: 0,
     error,
+    ...(extra?.isDir ? { isDir: true } : {}),
+    ...(extra?.resolvedPath ? { resolvedPath: extra.resolvedPath } : {}),
   };
 }
 
@@ -110,7 +119,12 @@ function sendCancelFileRead(daemonWs: ServerWebSocket<WsData>, requestId: string
   } catch {}
 }
 
-function failPendingFileStream(entry: PendingDaemonFileStream, status: number, message: string): void {
+function failPendingFileStream(
+  entry: PendingDaemonFileStream,
+  status: number,
+  message: string,
+  extra?: { isDir?: boolean; relPath?: string; resolvedPath?: string },
+): void {
   if (entry.closed) return;
   entry.closed = true;
   entry.pendingChunks = [];
@@ -118,7 +132,7 @@ function failPendingFileStream(entry: PendingDaemonFileStream, status: number, m
   cleanupPendingFileStream(entry);
   if (!entry.headSettled) {
     entry.headSettled = true;
-    entry.resolveHead(makeFileStreamErrorHead(status, "", message));
+    entry.resolveHead(makeFileStreamErrorHead(status, extra?.resolvedPath ?? "", message, extra));
   }
   if (entry.controller) {
     try {
@@ -174,23 +188,46 @@ function handleDaemonFileStreamFrame(
   if (!entry || entry.hostId !== hostId || entry.daemonWs !== ws || entry.closed) return;
 
   if (parsed.type === "error") {
+    const isDir = parsed.isDir === true;
     const rawMsg =
       typeof parsed.message === "string"
         ? parsed.message
         : typeof parsed.error === "string"
           ? parsed.error
-          : "Host file stream error";
-    const status = /unknown command|unsupported|not implemented/i.test(rawMsg) ? 501 : 502;
-    failPendingFileStream(entry, status, rawMsg);
+          : isDir
+            ? "path is a directory"
+            : "Host file stream error";
+    const path = typeof parsed.path === "string" ? parsed.path : "";
+    const relPath = typeof parsed.relPath === "string" ? parsed.relPath : "";
+    const resolvedPath =
+      typeof parsed.resolvedPath === "string" && parsed.resolvedPath
+        ? parsed.resolvedPath
+        : path || relPath;
+    const status = isDir
+      ? 400
+      : /unknown command|unsupported|not implemented/i.test(rawMsg)
+        ? 501
+        : 502;
+    failPendingFileStream(entry, status, rawMsg, {
+      ...(isDir ? { isDir: true } : {}),
+      ...(relPath ? { relPath } : {}),
+      ...(resolvedPath ? { resolvedPath } : {}),
+    });
     return;
   }
 
   if (parsed.type === "session_file_range_head") {
+    const path = typeof parsed.path === "string" ? parsed.path : "";
+    const relPath = typeof parsed.relPath === "string" ? parsed.relPath : "";
+    const resolvedPath =
+      typeof parsed.resolvedPath === "string" && parsed.resolvedPath
+        ? parsed.resolvedPath
+        : path || relPath;
     const head: DaemonFileRangeHead = {
       status: typeof parsed.status === "number" && Number.isFinite(parsed.status) ? parsed.status : 200,
       name: typeof parsed.name === "string" ? parsed.name : "",
-      path: typeof parsed.path === "string" ? parsed.path : "",
-      relPath: typeof parsed.relPath === "string" ? parsed.relPath : "",
+      path,
+      relPath,
       kind: typeof parsed.kind === "string" ? parsed.kind : "",
       mediaType: typeof parsed.mediaType === "string" && parsed.mediaType ? parsed.mediaType : "application/octet-stream",
       totalBytes: typeof parsed.totalBytes === "number" && Number.isFinite(parsed.totalBytes) ? parsed.totalBytes : 0,
@@ -200,12 +237,14 @@ function handleDaemonFileStreamFrame(
       partial: parsed.partial === true,
       modTimeMs: typeof parsed.modTimeMs === "number" && Number.isFinite(parsed.modTimeMs) ? parsed.modTimeMs : 0,
       error: typeof parsed.error === "string" ? parsed.error : "",
+      ...(parsed.isDir === true ? { isDir: true } : {}),
+      ...(resolvedPath ? { resolvedPath } : {}),
     };
     if (!entry.headSettled) {
       entry.headSettled = true;
       entry.resolveHead(head);
     }
-    if (entry.headOnly || head.error || head.status >= 400) {
+    if (entry.headOnly || head.isDir || head.error || head.status >= 400) {
       entry.closed = true;
       entry.pendingChunks = [];
       entry.queuedBytes = 0;
@@ -482,7 +521,7 @@ export async function openDaemonFileRangeStream(opts: {
   }
 
   const head = await headPromise;
-  if (head.error || head.status >= 400 || opts.headOnly) {
+  if (head.isDir || head.error || head.status >= 400 || opts.headOnly) {
     return { head, stream: null };
   }
   return { head, stream };
@@ -1067,6 +1106,22 @@ export const remoteRelayWsHandlers = {
 const lastSessionTitle = new Map<string, string>();
 /** Last `turn_end` disposition per turn (error/cancelled vary the push text). */
 const lastDisposition = new Map<string, TurnPush["disposition"]>();
+/** Last observed Goal phase per `hostId:sessionId` to detect terminal transitions. */
+const lastGoalPhase = new Map<string, string>();
+/** Already-notified Goal terminal transitions, keyed `hostId:sessionId:goalId:rev:phase`. */
+const notifiedGoalTransitions = new Set<string>();
+/** Timestamp of recent Goal terminal notification per `hostId:sessionId` to suppress trailing "Turn finished" duplicates. */
+const recentGoalTerminalAt = new Map<string, number>();
+const GOAL_TERMINAL_DEDUP_MS = 5_000;
+
+let pushDispatcher: (userId: string, push: TurnPush) => Promise<void> = sendTurnPush;
+
+/** @test-hook Override Web Push dispatcher in relay unit tests (pass null to restore). */
+export function setRelayPushDispatcherForTest(
+  fn: ((userId: string, push: TurnPush) => Promise<void>) | null,
+): void {
+  pushDispatcher = fn ?? sendTurnPush;
+}
 
 function turnKey(hostId: string, sessionId: string): string {
   return `${hostId}:${sessionId}`;
@@ -1109,48 +1164,13 @@ export function isChildRelayFrame(parsed: unknown): boolean {
   return false;
 }
 
-/**
- * Turn-end fan-out for closed tabs. Fires only when the user has zero
- * connected browser tabs (open tabs notify locally via Camada A) and the
- * daemon reports the real turn end: `session_status: idle` from finishTurn().
- * `turn_end` agent events are per-model-step, never a turn boundary.
- * Fire-and-forget: never blocks the relay hot path.
- */
-function maybePushTurnEnd(userId: string, hostId: string, parsed: unknown): void {
-  if (isChildRelayFrame(parsed)) return;
-  const sessionId = relayFrameSessionId(parsed);
-  if (!sessionId) return;
-  const key = turnKey(hostId, sessionId);
-  if (!isRelayRecord(parsed)) return;
-  if (parsed.type === "session_data" && isRelayRecord(parsed.session)) {
-    const title = parsed.session.title;
-    if (typeof title === "string" && title) {
-      lastSessionTitle.set(key, title);
-      if (lastSessionTitle.size > 2000) {
-        const first = lastSessionTitle.keys().next();
-        if (!first.done) lastSessionTitle.delete(first.value);
-      }
-    }
-    return;
-  }
-  if (parsed.type === "agent_event") {
-    const ev = parsed.event;
-    if (isRelayRecord(ev) && ev.type === "turn_end") {
-      lastDisposition.delete(key);
-      lastDisposition.set(
-        key,
-        ev.cancelled === true ? "cancelled" : typeof ev.error === "string" && ev.error ? "error" : "done",
-      );
-      if (lastDisposition.size > 2000) {
-        const first = lastDisposition.keys().next();
-        if (!first.done) lastDisposition.delete(first.value);
-      }
-    }
-    return;
-  }
-  if (parsed.type !== "session_status" || parsed.status !== "idle") return;
-  const disposition = lastDisposition.get(key) ?? "done";
-  lastDisposition.delete(key);
+function dispatchTurnPush(
+  userId: string,
+  hostId: string,
+  sessionId: string,
+  key: string,
+  disposition: TurnPush["disposition"],
+): void {
   const clients = clientsByUserId.get(userId);
   if (clients && clients.size > 0) return;
   const host = db
@@ -1163,7 +1183,126 @@ function maybePushTurnEnd(userId: string, hostId: string, parsed: unknown): void
     disposition,
     url: "/#/code",
   };
-  void sendTurnPush(userId, push).catch((e) => console.warn("[PUSH] fan-out failed:", e));
+  void pushDispatcher(userId, push).catch((e) => console.warn("[PUSH] fan-out failed:", e));
+}
+
+/**
+ * Turn-end and Goal terminal fan-out for closed tabs. Fires only when the user
+ * has zero connected browser tabs (open tabs notify locally via Camada A) and
+ * the daemon reports either a real turn end (`session_status: idle` from
+ * finishTurn()) or a Goal Mode terminal phase transition (`goal_updated` into
+ * `complete` / `blocked` / `time_limited`).
+ * `turn_end` agent events are per-model-step, never a turn boundary.
+ * Fire-and-forget: never blocks the relay hot path.
+ */
+function maybePushTurnEnd(userId: string, hostId: string, parsed: unknown): void {
+  if (isChildRelayFrame(parsed)) return;
+  const sessionId = relayFrameSessionId(parsed);
+  if (!sessionId) return;
+  const key = turnKey(hostId, sessionId);
+  if (!isRelayRecord(parsed)) return;
+  if (parsed.type === "session_data" && isRelayRecord(parsed.session)) {
+    const title = parsed.session.title;
+    if (typeof title === "string" && title) {
+      lastSessionTitle.delete(key);
+      lastSessionTitle.set(key, title);
+      if (lastSessionTitle.size > 2000) {
+        const first = lastSessionTitle.keys().next();
+        if (!first.done) lastSessionTitle.delete(first.value);
+      }
+    }
+    return;
+  }
+  if (parsed.type === "goal_updated") {
+    const rawGoal = parsed.goal;
+    if (!isRelayRecord(rawGoal)) {
+      lastGoalPhase.delete(key);
+      return;
+    }
+    const phase = typeof rawGoal.phase === "string" ? rawGoal.phase.trim().toLowerCase() : "";
+    if (!phase) return;
+    const prevPhase = lastGoalPhase.get(key);
+    lastGoalPhase.delete(key);
+    lastGoalPhase.set(key, phase);
+    if (lastGoalPhase.size > 2000) {
+      const first = lastGoalPhase.keys().next();
+      if (!first.done) lastGoalPhase.delete(first.value);
+    }
+    if (phase !== "complete" && phase !== "blocked" && phase !== "time_limited") {
+      return;
+    }
+    if (prevPhase === phase) return;
+    const goalId = typeof rawGoal.id === "string" ? rawGoal.id : "goal";
+    const rev = typeof rawGoal.revision === "number" ? rawGoal.revision : 0;
+    const dedupeKey = `${hostId}:${sessionId}:${goalId}:${rev}:${phase}`;
+    if (notifiedGoalTransitions.has(dedupeKey)) return;
+    notifiedGoalTransitions.add(dedupeKey);
+    if (notifiedGoalTransitions.size > 1000) {
+      const first = notifiedGoalTransitions.values().next();
+      if (!first.done) notifiedGoalTransitions.delete(first.value);
+    }
+    const disposition: TurnPush["disposition"] =
+      phase === "complete"
+        ? "goal_complete"
+        : phase === "blocked"
+          ? "goal_blocked"
+          : "goal_time_limited";
+    // Consume the turn disposition and mark recent terminal transition so a
+    // trailing `session_status: idle` does not emit a duplicate turn push.
+    lastDisposition.delete(key);
+    recentGoalTerminalAt.delete(key);
+    recentGoalTerminalAt.set(key, Date.now());
+    if (recentGoalTerminalAt.size > 2000) {
+      const first = recentGoalTerminalAt.keys().next();
+      if (!first.done) recentGoalTerminalAt.delete(first.value);
+    }
+    dispatchTurnPush(userId, hostId, sessionId, key, disposition);
+    return;
+  }
+  if (parsed.type === "agent_event") {
+    const ev = parsed.event;
+    if (isRelayRecord(ev)) {
+      if (ev.type === "turn_start") {
+        recentGoalTerminalAt.delete(key);
+        return;
+      }
+      if (ev.type === "turn_end") {
+        lastDisposition.delete(key);
+        lastDisposition.set(
+          key,
+          ev.cancelled === true ? "cancelled" : typeof ev.error === "string" && ev.error ? "error" : "done",
+        );
+        if (lastDisposition.size > 2000) {
+          const first = lastDisposition.keys().next();
+          if (!first.done) lastDisposition.delete(first.value);
+        }
+      }
+    }
+    return;
+  }
+  if (parsed.type === "session_status" && parsed.status === "running") {
+    recentGoalTerminalAt.delete(key);
+    return;
+  }
+  if (parsed.type !== "session_status" || parsed.status !== "idle") return;
+  const disposition = lastDisposition.get(key) ?? "done";
+  lastDisposition.delete(key);
+  // Suppress intermediate "Turn finished" push while child subagents or swarm
+  // workers are still actively executing (or Goal Mode is still in progress,
+  // or right after a Goal terminal notification already fired).
+  if (disposition === "done") {
+    if (parsed.activeChildren === true || parsed.goalActive === true) {
+      return;
+    }
+    const lastTermAt = recentGoalTerminalAt.get(key);
+    if (lastTermAt !== undefined) {
+      recentGoalTerminalAt.delete(key);
+      if (Date.now() - lastTermAt <= GOAL_TERMINAL_DEDUP_MS) {
+        return;
+      }
+    }
+  }
+  dispatchTurnPush(userId, hostId, sessionId, key, disposition);
 }
 
 function broadcastToUser(userId: string, data: string | object): void {

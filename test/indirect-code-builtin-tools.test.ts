@@ -151,9 +151,10 @@ describe("Go daemon builtin tool catalog parity", () => {
       expect(isDaemonBuiltinTool(goToolName)).toBe(true);
     }
 
-    // Also ensure runtime/legacy aliases are recognized as builtins
-    for (const alias of ["patch", "python", "bg_list", "bg_tail", "todowrite", "todoread"]) {
-      expect(isDaemonBuiltinTool(alias)).toBe(true);
+    // Legacy tool aliases are purged and no longer recognized as builtins
+    expect(isDaemonBuiltinTool("checkpoint")).toBe(true);
+    for (const legacy of ["patch", "exec_script", "python", "bg_list", "bg_tail", "todowrite", "todoread", "summary"]) {
+      expect(isDaemonBuiltinTool(legacy)).toBe(false);
     }
     expect(isDaemonBuiltinTool("mcp__github__search")).toBe(false);
     expect(isDaemonBuiltinTool("custom_unknown_tool")).toBe(false);
@@ -248,20 +249,18 @@ describe("specialTitle and groupTitle across all daemon builtins", () => {
     );
     expect(groupTitle("explore", [])).toBe("Explored workspace");
     expect(groupTitle("command", [mkUnit("bash")])).toBe("Ran 1 command");
-    expect(groupTitle("command", [mkUnit("bash"), mkUnit("exec_script")])).toBe("Ran 2 commands");
+    expect(groupTitle("command", [mkUnit("bash"), mkUnit("run_code")])).toBe("Ran 2 commands");
   });
 
   test("summarizes task plans, skills, background jobs, widgets, MCP, and custom tools", () => {
     expect(specialTitle([mkUnit("todo")])).toBe("Updated task plan");
-    expect(specialTitle([mkUnit("todowrite"), mkUnit("todowrite")])).toBe("Updated task plan");
-    expect(specialTitle([mkUnit("todoread")])).toBe("Checked task plan");
-    expect(specialTitle([mkUnit("todowrite"), mkUnit("todoread")])).toBe("Updated task plan · Checked task plan");
+    expect(specialTitle([mkUnit("todo"), mkUnit("todo")])).toBe("Updated task plan");
 
     expect(specialTitle([mkUnit("use_skill")])).toBe("Loaded 1 skill");
     expect(specialTitle([mkUnit("use_skill"), mkUnit("use_skill")])).toBe("Loaded 2 skills");
 
     expect(specialTitle([mkUnit("bg_check")])).toBe("Checked 1 job");
-    expect(specialTitle([mkUnit("bg_list"), mkUnit("bg_tail")])).toBe("Checked 2 jobs");
+    expect(specialTitle([mkUnit("bg_check"), mkUnit("bg_check")])).toBe("Checked 2 jobs");
     expect(specialTitle([mkUnit("bg_cancel")])).toBe("Stopped 1 job");
     expect(specialTitle([mkUnit("bg_cancel"), mkUnit("bg_cancel")])).toBe("Stopped 2 jobs");
 
@@ -272,8 +271,8 @@ describe("specialTitle and groupTitle across all daemon builtins", () => {
     expect(specialTitle([mkUnit("widget_read")])).toBe("Inspected 1 widget");
     expect(specialTitle([mkUnit("widget_read"), mkUnit("widget_list")])).toBe("Inspected 2 widgets");
 
-    expect(specialTitle([mkUnit("summary")])).toBe("Recorded 1 summary");
-    expect(specialTitle([mkUnit("summary"), mkUnit("summary")])).toBe("Recorded 2 summaries");
+    expect(specialTitle([mkUnit("checkpoint")])).toBe("Recorded 1 checkpoint");
+    expect(specialTitle([mkUnit("checkpoint"), mkUnit("checkpoint")])).toBe("Recorded 2 checkpoints");
     expect(specialTitle([mkUnit("finish_entire_request")])).toBe("Completed response");
     expect(specialTitle([mkUnit("session_history")])).toBe("Checked history");
     expect(specialTitle([mkUnit("session_history"), mkUnit("session_history")])).toBe("Checked history (2)");
@@ -292,8 +291,8 @@ describe("specialTitle and groupTitle across all daemon builtins", () => {
     expect(toolCatOf("inspect")).toBe("explore");
     expect(toolCatOf("session_history")).toBe("explore");
     expect(toolCatOf("explore")).toBe("other");
-    expect(toolCatOf("exec_script")).toBe("command");
-    expect(toolCatOf("patch")).toBe("edit");
+    expect(toolCatOf("run_code")).toBe("command");
+    expect(toolCatOf("edit")).toBe("edit");
     expect(toolCatOf("widget_set")).toBe("other");
     expect(toolCatOf("use_skill")).toBe("other");
 
@@ -305,12 +304,12 @@ describe("specialTitle and groupTitle across all daemon builtins", () => {
       mkUnit("use_skill"),
       mkUnit("widget_set"),
       mkUnit("bash"),
-      mkUnit("exec_script"),
+      mkUnit("run_code"),
     ]);
     expect(segs.map((s) => s.kind)).toEqual(["group", "unit", "unit", "unit", "group"]);
     expect(isHeaderOnlySleep("bg_await", false)).toBe(true);
     expect(isHeaderOnlySleep("bg_await", true)).toBe(true);
-    expect(isHeaderOnlySleep("bg_tail", true)).toBe(false);
+    expect(isHeaderOnlySleep("bg_check", true)).toBe(false);
   });
 });
 
@@ -342,14 +341,14 @@ describe("toolSummary across every daemon builtin tool", () => {
     });
   });
 
-  test("formats todo, todowrite, and todoread with active task and completion progress", () => {
+  test("formats todo with active task and completion progress", () => {
     const items = [
       { id: "1", text: "Audit Go tools", status: "completed" },
       { id: "2", text: "Update specialTitle", status: "completed" },
       { id: "3", text: "Render widget bodies", status: "in_progress" },
       { id: "4", text: "Run typecheck", status: "pending" },
     ];
-    expect(toolSummary(mkUnit("todowrite", { items }, { text: JSON.stringify(items), details: { items, done: 2, total: 4 } }))).toEqual({
+    expect(toolSummary(mkUnit("todo", { items }, { text: JSON.stringify(items), details: { items, done: 2, total: 4 } }))).toEqual({
       icon: "lucide:list-todo",
       verb: "Updated plan",
       target: "Render widget bodies",
@@ -361,59 +360,22 @@ describe("toolSummary across every daemon builtin tool", () => {
       target: "All tasks completed",
       stat: "4/4 done",
     });
-    expect(toolSummary(mkUnit("todoread", {}, { text: JSON.stringify(items) }))).toEqual({
-      icon: "lucide:list-checks",
-      verb: "Checked plan",
-      target: "Render widget bodies",
-      stat: "2/4 done",
-    });
 
-    // Supports { todos: [{ content, status }] } alias shape too
-    const legacyTodos = extractTodoItems({ todos: [{ content: "Verify UI", status: "in_progress" }] });
-    expect(legacyTodos).toEqual([{ id: "1", text: "Verify UI", status: "in_progress" }]);
+    const parsedItems = extractTodoItems({ items: [{ content: "Verify UI", status: "in_progress" }] });
+    expect(parsedItems).toEqual([{ id: "1", text: "Verify UI", status: "in_progress" }]);
   });
 
-  test("formats bg_list, bg_tail, bg_check, bg_await, and bg_cancel cleanly", () => {
+  test("formats bg_check, bg_await, and bg_cancel cleanly", () => {
     expect(
       toolSummary(
-        mkUnit("bg_list", {}, { text: "background jobs (2 jobs)\n[running] bg_1 — npm run dev\n[done] bg_2 — bun test" }),
-      ),
-    ).toEqual({
-      icon: "lucide:layers",
-      verb: "Checked",
-      target: "Background jobs",
-      stat: "2 jobs",
-    });
-    expect(toolSummary(mkUnit("bg_list", {}, { text: "(none)" }))).toEqual({
-      icon: "lucide:layers",
-      verb: "Checked",
-      target: "Background jobs",
-      stat: "0 jobs",
-    });
-    expect(
-      toolSummary(
-        mkUnit(
-          "bg_tail",
-          { job_id: "1a2b3c4d5e6f7a8b_9f8e7d6c5b4a3210" },
-          { text: "1:ready\n2:listening", details: { env: { kind: "bash", status: "running", page: "1-2/2" } } },
-        ),
-      ),
-    ).toEqual({
-      icon: "lucide:terminal",
-      verb: "Tailed",
-      target: "1a2b3c4d…4a3210#L1-2",
-      stat: "running",
-    });
-    expect(
-      toolSummary(
-        mkUnit("bg_check", { job_id: "bg_js" }, { text: "1:42", details: { env: { kind: "exec_script", page: "1-1/1" } } }),
+        mkUnit("bg_check", { job_id: "bg_js" }, { text: "1:42", details: { env: { kind: "run_code", page: "1-1/1" } } }),
       ),
     ).toEqual({
       icon: "mdi:language-javascript",
       verb: "Read",
       target: "Background task#L1-1",
     });
-    expect(toolSummary(mkUnit("bg_await", { max_wait_seconds: 30, reason: "waiting for server" }, { durationMs: 12000 }))).toEqual({
+    expect(toolSummary(mkUnit("bg_await", { max_wait_seconds: 30, summary: "waiting for server" }, { durationMs: 12000 }))).toEqual({
       icon: "lucide:timer",
       verb: "Waited",
       target: "12s",
@@ -424,7 +386,7 @@ describe("toolSummary across every daemon builtin tool", () => {
       target: "Terminal background task",
     });
 
-    // Task summaries propagate to bg_check, bg_tail, and bg_cancel (live details & WAL envelopes)
+    // Task summaries propagate to bg_check and bg_cancel (live details & WAL envelopes)
     expect(
       toolSummary(
         mkUnit(
@@ -459,16 +421,15 @@ describe("toolSummary across every daemon builtin tool", () => {
     expect(
       toolSummary(
         mkUnit(
-          "bg_tail",
-          { job_id: "1a2b3c4d5e6f7a8b_9f8e7d6c5b4a3210" },
-          { text: "1:ready", details: { env: { kind: "exec_script", status: "running", summary: "Dataset transform", page: "10-25/25" } } },
+          "bg_check",
+          { job_id: "bg_js" },
+          { text: "1:ready", details: { env: { kind: "run_code", status: "running", summary: "Dataset transform", page: "10-25/25" } } },
         ),
       ),
     ).toEqual({
       icon: "mdi:language-javascript",
-      verb: "Tailed",
+      verb: "Read",
       target: "Dataset transform#L10-25",
-      stat: "running",
     });
     expect(
       toolSummary(
@@ -488,7 +449,7 @@ describe("toolSummary across every daemon builtin tool", () => {
         mkUnit(
           "bg_cancel",
           { job_id: "bg_js" },
-          { text: "", details: { cancelled: false, kind: "exec_script", summary: "Dataset transform" } },
+          { text: "", details: { cancelled: false, kind: "run_code", summary: "Dataset transform" } },
         ),
       ),
     ).toEqual({
@@ -693,20 +654,31 @@ describe("toolSummary across every daemon builtin tool", () => {
     });
   });
 
-  test("formats summary and finish_entire_request without exposing private for_me notes", () => {
-    const sum = toolSummary(
+  test("formats checkpoint and finish_entire_request without exposing private working_notes", () => {
+    const cp = toolSummary(
       mkUnit(
-        "summary",
-        { for_user: "Finished auditing daemon builtins", for_me: "SECRET_INTERNAL_MEMORY_DO_NOT_SHOW" },
+        "checkpoint",
+        { status: "Finished auditing daemon builtins", working_notes: "SECRET_WORKING_NOTES_DO_NOT_SHOW" },
         { text: "ok" },
       ),
     );
-    expect(sum).toEqual({
+    expect(cp).toEqual({
       icon: "lucide:milestone",
-      verb: "Summary",
+      verb: "Checkpoint",
       target: "Finished auditing daemon builtins",
     });
-    expect(JSON.stringify(sum)).not.toContain("SECRET_INTERNAL_MEMORY_DO_NOT_SHOW");
+    expect(JSON.stringify(cp)).not.toContain("SECRET_WORKING_NOTES_DO_NOT_SHOW");
+
+    // Empty status falls back cleanly without exposing working_notes
+    const cpEmpty = toolSummary(
+      mkUnit("checkpoint", { status: "", working_notes: "SECRET_WORKING_NOTES_DO_NOT_SHOW" }, { text: "ok" }),
+    );
+    expect(cpEmpty).toEqual({
+      icon: "lucide:milestone",
+      verb: "Checkpoint",
+      target: "Progress checkpoint",
+    });
+    expect(JSON.stringify(cpEmpty)).not.toContain("SECRET_WORKING_NOTES_DO_NOT_SHOW");
 
     expect(
       toolSummary(mkUnit("finish_entire_request", { final_message_to_user: "All checks green." }, { text: "ok" })),
@@ -1081,7 +1053,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     renderToolHeaderSsr = mod.renderToolHeaderSsr;
     renderBackgroundCardSsr = mod.renderBackgroundCardSsr;
     stripLinePrefixNoticeFn = mod.stripLinePrefixNotice;
-  });
+  }, 20_000);
 
   function stripHtmlVisibleText(html: string): string {
     // Strip footer block first so `<ToolFooter>` cannot mask an empty tool body!
@@ -1099,15 +1071,12 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
       case "bash":
         return { command: "true" };
       case "run_code":
-      case "exec_script":
-      case "python":
         return { code: "const x = 1;" };
       case "read":
         return { path: "empty.txt" };
       case "write":
         return { path: "empty.txt", content: "" };
       case "edit":
-      case "patch":
         return { path: "src/app.ts", edits: [] };
       case "glob":
         return { pattern: "**/*.nonexistent" };
@@ -1120,13 +1089,12 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
       case "fetch_url":
         return { url: "https://docs.example.com/empty" };
       case "bg_check":
-      case "bg_tail":
       case "bg_cancel":
         return { job_id: "1a2b3c4d5e6f7a8b_0000111122223333" };
       case "question":
         return { questions: [] };
-      case "summary":
-        return { for_user: "", for_me: "private" };
+      case "checkpoint":
+        return { status: "", working_notes: "PRIVATE_CHECKPOINT_NOTES" };
       case "message_user":
         return { message: "" };
       case "finish_entire_request":
@@ -1156,7 +1124,6 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
       case "read":
         return { path: "src/secret.ts" };
       case "edit":
-      case "patch":
         return { path: "src/app.ts", edits: [{ old_text: "a = 1", new_text: "UNAPPLIED_EDIT_PAYLOAD" }] };
       case "question":
         return {
@@ -1169,13 +1136,11 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
           ],
         };
       case "todo":
-      case "todowrite":
-      case "todoread":
         return {
           items: [{ id: "1", text: "Verify checklist item", status: "completed" }],
         };
-      case "summary":
-        return { for_user: "UNPUBLISHED_SUMMARY_TEXT", for_me: "private" };
+      case "checkpoint":
+        return { status: "UNPUBLISHED_CHECKPOINT_TEXT", working_notes: "PRIVATE_CHECKPOINT_NOTES" };
       case "message_user":
         return { message: "UNPUBLISHED_USER_MESSAGE_TEXT" };
       case "finish_entire_request":
@@ -1297,6 +1262,8 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
       expect(htmlErrEnvelope).not.toContain("UNWRITTEN_WIDGET_PAYLOAD");
       expect(htmlErrEnvelope).not.toContain("UNAPPLIED_EDIT_PAYLOAD");
       expect(htmlErrEnvelope).not.toContain("UNAPPLIED_WIDGET_EDIT");
+      expect(htmlErrEnvelope).not.toContain("UNPUBLISHED_CHECKPOINT_TEXT");
+      expect(htmlErrEnvelope).not.toContain("PRIVATE_CHECKPOINT_NOTES");
       expect(htmlErrEnvelope).not.toContain("UNPUBLISHED_SUMMARY_TEXT");
       expect(htmlErrEnvelope).not.toContain("UNPUBLISHED_FINAL_TEXT");
       expect(htmlErrEnvelope).not.toContain("Waiting for your answers");
@@ -1408,6 +1375,20 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     );
     expect(exploreWalHtml).toContain('data-ssr-markdown="no-nested-scroll"');
     expect(exploreWalHtml).toContain("w-full min-w-0 max-w-full");
+
+    // `checkpoint` renders user status only (never working_notes) with wrapped layout
+    const checkpointHtml = renderToolBodySsr(
+      mkUnit(
+        "checkpoint",
+        { status: "Migrated checkpoint rendering", working_notes: "SECRET_INTERNAL_NOTES" },
+        { text: "Progress checkpoint recorded." },
+      ),
+      { running: false, active: false },
+    );
+    expect(checkpointHtml).toContain('data-tool-context="checkpoint"');
+    expect(checkpointHtml).toContain("Migrated checkpoint rendering");
+    expect(checkpointHtml).not.toContain("SECRET_INTERNAL_NOTES");
+    expect(checkpointHtml).toContain("w-full min-w-0 max-w-full");
   });
 
   test("ToolUnitHeader omits giant command tooltips, preserves path tooltips, resolves bg summaries, and BackgroundCard drops command tooltips", () => {
@@ -1448,9 +1429,9 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     expect(legacyBashHeader).toContain("ls");
     expect(legacyBashHeader).not.toContain("data-rc-tip");
 
-    // 3. exec_script with summary: header shows decapitalized summary without command/code tooltip, body keeps full JS code
+    // 3. run_code with summary: header shows decapitalized summary without command/code tooltip, body keeps full JS code
     const scriptUnit = mkUnit(
-      "exec_script",
+      "run_code",
       { code: "// inspect\nconst total = 40 + 2;\nconsole.log(total);", summary: "Total calculation script" },
       { text: "42" },
     );
@@ -1469,7 +1450,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     expect(readHeader).toContain('data-rc-tip="/workspace/repo/src/README.md"');
     expect(readHeader).toContain("README.md#L1-1");
 
-    // 5. bg_await, bg_list, and explore decapitalize sentence-cased phrases after the verb
+    // 5. bg_await and explore decapitalize sentence-cased phrases after the verb
     const awaitHeader = renderToolHeaderSsr(
       mkUnit(
         "bg_await",
@@ -1481,13 +1462,6 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     expect(awaitHeader).toContain("Waited");
     expect(awaitHeader).toContain("8s · unit test completion");
 
-    const bgListHeader = renderToolHeaderSsr(
-      mkUnit("bg_list", {}, { text: "(none)" }),
-      { running: false, active: false },
-    );
-    expect(bgListHeader).toContain("Checked");
-    expect(bgListHeader).toContain("background jobs");
-
     const exploreHeader = renderToolHeaderSsr(
       mkUnit("explore", { task: "Inspect auth middleware" }, { text: "Found middleware." }),
       { running: false, active: false },
@@ -1495,7 +1469,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     expect(exploreHeader).toContain("Explored");
     expect(exploreHeader).toContain("inspect auth middleware");
 
-    // 6. bg_check / bg_tail / bg_cancel resolve task summary from backgroundJobs while running or on legacy WAL
+    // 6. bg_check / bg_cancel resolve task summary from backgroundJobs while running or on WAL
     const bgJobs = [
       {
         id: "bg_dev",
@@ -1506,7 +1480,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
       },
       {
         id: "bg_js",
-        kind: "exec_script",
+        kind: "run_code",
         label: "Dataset transform",
         command: "console.log('transform')",
         status: "running",
@@ -1537,20 +1511,20 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     expect(cancelErrHdr).toContain("dataset transform");
     expect(cancelErrHdr).toContain('data-glyph="mdi:language-javascript"');
 
-    const checkLegacyWalHdr = renderToolHeaderSsr(
+    const checkWalHdr = renderToolHeaderSsr(
       mkUnit("bg_check", { job_id: "bg_dev" }, { text: "10:ready", details: { env: { kind: "bash", page: "10-20/20" } } }),
       { running: false, active: false, backgroundJobs: bgJobs },
     );
-    expect(checkLegacyWalHdr).toContain("Read");
-    expect(checkLegacyWalHdr).toContain("dev server startup#L10-20");
+    expect(checkWalHdr).toContain("Read");
+    expect(checkWalHdr).toContain("dev server startup#L10-20");
 
-    const tailWithSummaryHdr = renderToolHeaderSsr(
-      mkUnit("bg_tail", { job_id: "bg_js" }, { text: "1:ok", details: { env: { kind: "exec_script", page: "1-5/5" } } }),
+    const checkRunCodeSummaryHdr = renderToolHeaderSsr(
+      mkUnit("bg_check", { job_id: "bg_js" }, { text: "1:ok", details: { env: { kind: "run_code", page: "1-5/5" } } }),
       { running: false, active: false, backgroundJobs: bgJobs },
     );
-    expect(tailWithSummaryHdr).toContain("Tailed");
-    expect(tailWithSummaryHdr).toContain("dataset transform#L1-5");
-    expect(tailWithSummaryHdr).not.toContain("font-mono text-xs");
+    expect(checkRunCodeSummaryHdr).toContain("Read");
+    expect(checkRunCodeSummaryHdr).toContain("dataset transform#L1-5");
+    expect(checkRunCodeSummaryHdr).not.toContain("font-mono text-xs");
 
     const checkGiantLegacyHdr = renderToolHeaderSsr(
       mkUnit("bg_check", { job_id: "bg_giant_legacy" }, { text: "1:x", details: { env: { kind: "bash", page: "1-1/1" } } }),

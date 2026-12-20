@@ -30,8 +30,14 @@ export interface TurnPush {
   title: string;
   /** Host display name. */
   host: string;
-  /** "done" | "error" | "cancelled" — varies the notification text. */
-  disposition: "done" | "error" | "cancelled";
+  /** Turn or Goal Mode disposition — varies the notification text. */
+  disposition:
+    | "done"
+    | "error"
+    | "cancelled"
+    | "goal_complete"
+    | "goal_blocked"
+    | "goal_time_limited";
   /** Deep link the Service Worker opens on click. */
   url: string;
 }
@@ -192,14 +198,26 @@ export function buildTurnPayload(push: TurnPush): string {
       ? `Turn failed — ${push.title}`
       : push.disposition === "cancelled"
         ? `Turn cancelled — ${push.title}`
-        : `Turn finished — ${push.title}`;
+        : push.disposition === "goal_complete"
+          ? `Goal completed — ${push.title}`
+          : push.disposition === "goal_blocked"
+            ? `Goal blocked — ${push.title}`
+            : push.disposition === "goal_time_limited"
+              ? `Goal time limit reached — ${push.title}`
+              : `Turn finished — ${push.title}`;
+  const tagPrefix =
+    push.disposition === "goal_complete" ||
+    push.disposition === "goal_blocked" ||
+    push.disposition === "goal_time_limited"
+      ? "goal"
+      : "turn";
   return JSON.stringify({
     title,
     body: `${push.host} · tap to open`,
     url: push.url || `${PUBLIC_URL}/#/code`,
     // Unique per event so the OS stacks instead of replacing (same
     // behavior as the in-tab Notification tag).
-    tag: `turn-${push.host}-${push.title}-${Math.floor(Math.random() * 0xffffff)
+    tag: `${tagPrefix}-${push.host}-${push.title}-${Math.floor(Math.random() * 0xffffff)
       .toString(16)
       .padStart(6, "0")}`,
   });

@@ -31,7 +31,7 @@ void qjs_free_run(QjsRun *run);
 void qjs_free_str(char *s);
 
 /* QjsRuntime owns one full script runtime (Node.js/Web/Shell surface) used by
-   exec_script and --js. The restricted skill sandbox above (QjsRun) remains
+   run_code and --js. The restricted skill sandbox above (QjsRun) remains
    completely separate. */
 typedef struct QjsRuntime QjsRuntime;
 

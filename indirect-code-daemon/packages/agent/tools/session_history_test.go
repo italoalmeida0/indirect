@@ -335,6 +335,59 @@ func TestSessionHistoryKeepFromLiveTailAndRetiredT1Indexing(t *testing.T) {
 	if envAttr(resT2, "hits") != "0" {
 		t.Fatalf("expected retired T2 block not to be indexed, got:\n%s", envBody(t, resT2))
 	}
+
+	// 5. Synthetic model_switch, ephemeral, and skill_notice messages MUST be excluded from search.
+	synthMsgs := []provider.Message{
+		{
+			Role:    provider.RoleUser,
+			Meta:    map[string]string{"model_switch": "true", "from_model": "a", "to_model": "b"},
+			Content: []provider.Content{provider.TextBlock{Text: "<system-reminder><model_switch>modelSwitchSentinelAlphaX1</model_switch></system-reminder>"}},
+		},
+		{
+			Role:    provider.RoleUser,
+			Meta:    map[string]string{"ephemeral": "true"},
+			Content: []provider.Content{provider.TextBlock{Text: "ephemeralSentinelBetaX2"}},
+		},
+		{
+			Role:    provider.RoleUser,
+			Meta:    map[string]string{"skill_notice": "deactivated"},
+			Content: []provider.Content{provider.TextBlock{Text: "skillNoticeSentinelGammaX3"}},
+		},
+		{
+			Role:    provider.RoleUser,
+			Content: []provider.Content{provider.TextBlock{Text: "genuineUserPromptDeltaX4"}},
+		},
+	}
+	synthTool := &SessionHistoryTool{
+		Source: func() SessionHistorySnapshot {
+			return SessionHistorySnapshot{
+				Messages: synthMsgs,
+				KeepFrom: len(synthMsgs),
+			}
+		},
+	}
+	for _, decoy := range []string{"modelSwitchSentinelAlphaX1", "ephemeralSentinelBetaX2", "skillNoticeSentinelGammaX3"} {
+		resDecoy, err := synthTool.Execute(context.Background(), mustJSON(t, map[string]any{
+			"action": "search",
+			"query":  decoy,
+		}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if envAttr(resDecoy, "hits") != "0" {
+			t.Fatalf("synthetic message decoy %q must not match session_history search, got:\n%s", decoy, envBody(t, resDecoy))
+		}
+	}
+	resReal, err := synthTool.Execute(context.Background(), mustJSON(t, map[string]any{
+		"action": "search",
+		"query":  "genuineUserPromptDeltaX4",
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envAttr(resReal, "hits") != "1" || envAttr(resReal, "indexed") != "1" {
+		t.Fatalf("expected only 1 genuine indexed doc & 1 hit, got attrs=%+v body=%s", resReal.Attrs, envBody(t, resReal))
+	}
 }
 
 func TestSessionHistoryRecallVerbatimPaginationAndUTF8Safety(t *testing.T) {

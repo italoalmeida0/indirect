@@ -429,7 +429,7 @@ int qjs_eval_module(QjsRun *run, const char *name, const char *src, size_t srcle
 }
 
 /* =========================================================================
- * Full Script Runtime (QjsRuntime) for exec_script and --js
+ * Full Script Runtime (QjsRuntime) for run_code and --js
  * ========================================================================= */
 
 extern int guQjsRtInterrupt(uintptr_t handle);

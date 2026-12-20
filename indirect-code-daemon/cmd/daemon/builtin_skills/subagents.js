@@ -36,6 +36,7 @@ You can delegate bounded work to background child subagent sessions using:
 ### Best practices
 - Give every subagent a clear \`role\` and self-contained \`prompt\` stating exact scope, files/paths, and expected deliverable.
 - Do not poll in a loop: call \`await_subagents\` when you need results before proceeding, or finish other independent work and let \`<subagent_result>\` deliver automatically.
+- Whenever you wake up from a subagent result/message, dispatch follow-up work, or end a turn while other subagents are still running, deliver a concise 1-paragraph progress update via \`finish_entire_request\` explaining to the user what completed and what is still running.
 - If you need to inspect a child's exact tool calls, intermediate findings, or full conversation history, call \`manage_subagents({ action: "transcript", sessionIds: [...] })\`.
 - Clean up isolated \`"share"\`/\`"branch"\` workspaces with \`manage_subagents({ action: "kill", sessionIds: [...] })\` once you have integrated their changes.
 `,

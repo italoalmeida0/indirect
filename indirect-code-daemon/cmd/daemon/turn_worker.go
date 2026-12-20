@@ -43,6 +43,7 @@ type workerSnapshot struct {
 	promptMeta    map[string]string
 	lastDate      string
 	lastMode      string
+	lastModel     string
 	turnIndex     int
 	hotBaseTurn   int
 	hotBaseMsgIdx int
@@ -168,7 +169,7 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		prompt:      prompt,
 		promptMeta:  cloneJSON(meta),
 		compact:         meta["operation"] == "compact",
-		lastDate:        act.rec.LastDate, lastMode: act.rec.LastMode,
+		lastDate:        act.rec.LastDate, lastMode: act.rec.LastMode, lastModel: act.rec.LastModel,
 		sessionKind:     act.rec.SessionKind,
 		parentSessionID: act.rec.ParentSessionID,
 		rootSessionID:   act.rec.RootSessionID,
@@ -229,12 +230,6 @@ func (a *sessionActor) cfgRef() *configCell { return a.supCfg }
 
 func determineFinishMode(snap workerSnapshot) string {
 	finishMode := normalizedOptions(snap.options).Mode
-	if raw := strings.ToLower(strings.TrimSpace(snap.options.Mode)); raw == "plan" || raw == "learning" {
-		return raw
-	}
-	if snap.lastMode == "plan" || snap.lastMode == "learning" {
-		return snap.lastMode
-	}
 	type modeSkill struct {
 		name     string
 		priority int
@@ -302,7 +297,7 @@ func runTurnWorker(ctx context.Context, env workerEnv, snap workerSnapshot) {
 		finished(false, "no config", "error")
 		return
 	}
-	w = &turnBridge{env: env, snap: snap, cfg: *cfg, ctx: ctx, lastFoldSig: foldSigOf(snap.compaction)}
+	w = &turnBridge{env: env, snap: snap, cfg: *cfg, ctx: ctx, lastFoldSig: foldSigOf(snap.compaction), lastPersistedModel: snap.lastModel}
 	defer w.clearPinnedSecrets()
 	if err := w.run(); err != nil {
 		if ctx.Err() != nil || w.vaultCancelled.Load() {
@@ -330,8 +325,9 @@ type turnBridge struct {
 	cfg  DaemonConfig
 	ctx  context.Context
 
-	sessionCWD string
-	modelToUse string
+	sessionCWD         string
+	modelToUse         string
+	lastPersistedModel string
 	// todos tracks the session's checklist on the worker goroutine:
 	// seeded from the snapshot, replaced by every todo tool call.
 	// Live-state reminders and the finish gate read it.
@@ -367,6 +363,7 @@ type turnBridge struct {
 	toolNames        map[string]string
 	toolArgs         map[string]json.RawMessage
 	eagerBindingsPtr atomic.Pointer[map[string]mcpToolBinding]
+	grantsMu         sync.RWMutex
 	sessionGrants    []tools.PermissionRule
 	activeToolMu     sync.Mutex
 	activeCallID     string
@@ -454,7 +451,9 @@ func (w *turnBridge) run() error {
 
 	sb := tools.NewSandbox(w.sessionCWD)
 	w.sandbox = sb
+	w.grantsMu.Lock()
 	w.sessionGrants = append([]tools.PermissionRule(nil), w.snap.sessionGrants...)
+	w.grantsMu.Unlock()
 	brainDir := w.env.brainDir(w.env.actorID)
 	w.brainDir = brainDir
 	if brainDir != "" {
@@ -529,12 +528,8 @@ func (w *turnBridge) run() error {
 	ft := tools.NewFileTracker()
 	seedFileTrackerFromSession(ft, w.sessionCWD, w.snap)
 	w.fileTracker = ft
-	var nestedAgents *tools.NestedAgentsTracker
-	if w.sessionCWD != "" && canonicalSessionMode(w.snap.options.Mode) == "agentic" {
-		nestedAgents = tools.NewNestedAgentsTracker(w.sessionCWD)
-		nestedAgents.MarkSeenKeys(w.snap.seenNestedAgents)
-		w.nestedAgents = nestedAgents
-	}
+	nestedAgents := w.newNestedAgentsTracker()
+	w.nestedAgents = nestedAgents
 	w.pathRuleMatcher = rules.NewPathRuleMatcher(nil)
 	w.pathRuleMatcher.MarkSeenKeys(w.snap.seenPathRules)
 
@@ -617,7 +612,7 @@ func (w *turnBridge) run() error {
 	widgetReadTool := &tools.WidgetReadTool{Store: widgetStore}
 	widgetEditTool := &tools.WidgetEditTool{Store: widgetStore}
 	finishTool := &tools.FinishEntireRequestTool{Mode: determineFinishMode(w.snap), OnFinish: func() error { return nil }, IncompleteCheck: w.finishBlockWarning}
-	summaryTool := &tools.SummaryTool{}
+	checkpointTool := &tools.CheckpointTool{}
 	messageUserTool := &tools.MessageUserTool{
 		Recipient: messageUserRecipient(w.snap.sessionKind),
 		OnSend:    w.onMessageUser,
@@ -667,7 +662,7 @@ func (w *turnBridge) run() error {
 	readBoardTool := &tools.ReadBoardTool{Host: w.env.swarms, SessionID: w.env.actorID}
 	swarmWaitTool := &tools.SwarmWaitTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
 	swarmPlanTool := &tools.SwarmPlanTool{Host: w.env.swarms, SessionID: w.env.actorID}
-	allTools := append(append(append(append(baseTools, questionTool), todoTool, finishTool, summaryTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, inspectImagesTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)
+	allTools := append(append(append(append(baseTools, questionTool), todoTool, finishTool, checkpointTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, inspectImagesTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)
 	if !isChildSessionKind(w.snap.sessionKind) {
 		allTools = append(allTools, &tools.GoalTool{Host: w})
 	}
@@ -707,10 +702,11 @@ func (w *turnBridge) run() error {
 	w.agent.PersistentTurns = true
 	if isChildSessionKind(w.snap.sessionKind) {
 		w.agent.CompletionTool = ""
-		w.agent.DisableSummaryTool = true
+		w.agent.DisableCheckpointTool = isSwarmMonitorProfile(w.snap.agentRole, w.snap.agentProfile, w.snap.skills)
 		w.agent.MaxRateLimitRetries = 3
 	} else {
 		w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+		w.agent.DisableCheckpointTool = false
 	}
 	if w.env.swarms != nil {
 		swarmID := w.snap.swarmID
@@ -791,7 +787,12 @@ func (w *turnBridge) run() error {
 		defer w.skillMu.Unlock()
 		return InjectSkillsEpoch(&w.skillEpoch, msgs, w.skillEff)
 	}
-	w.agent.SummaryNudgeExtra = w.stateSectionsText
+	if w.lastPersistedModel == "" {
+		w.lastPersistedModel = w.snap.lastModel
+	}
+	w.agent.LastModel = w.snap.lastModel
+	w.agent.CheckpointNudgeExtra = w.stateSectionsText
+	w.agent.ModelSwitchExtra = w.modelSwitchExtraText
 	w.agent.OnMessageAppended = w.onMessageAppended
 	w.agent.OnCompactionState = w.onCompactionState
 	w.agent.OnUsage = w.onUsage
@@ -1152,7 +1153,9 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 		if rr.swarmID != "" {
 			w.snap.swarmID = rr.swarmID
 		}
+		w.grantsMu.Lock()
 		w.sessionGrants = append([]tools.PermissionRule(nil), rr.sessionGrants...)
+		w.grantsMu.Unlock()
 		w.snap.skills = rr.skills // complete skill snapshot from the actor
 		if err := w.resolveSkillPolicy(); err != nil {
 			return err
@@ -1165,9 +1168,9 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 				if m.Role != provider.RoleUser {
 					continue
 				}
-				// Skill-deactivation and synthetic Goal Mode reminders are
-				// model-facing runtime context: never render fake chat bubbles.
-				if m.Meta[skillNoticeMetaKey] != "" || m.Meta["goal_delivery"] != "" {
+				// Skill-deactivation, synthetic Goal Mode reminders, and model-switch
+				// handoffs are model-facing runtime context: never render fake chat bubbles.
+				if m.Meta[skillNoticeMetaKey] != "" || m.Meta["goal_delivery"] != "" || m.Meta["model_switch"] != "" {
 					continue
 				}
 				w.handleEvent(core.EvUserMessage{Message: m})
@@ -1250,9 +1253,10 @@ func (w *turnBridge) refreshFromActor(requestCtx context.Context, allowSteer boo
 	w.syncSecretRedactors()
 	if isChildSessionKind(w.snap.sessionKind) {
 		w.agent.CompletionTool = ""
-		w.agent.DisableSummaryTool = true
+		w.agent.DisableCheckpointTool = isSwarmMonitorProfile(w.snap.agentRole, w.snap.agentProfile, w.snap.skills)
 	} else {
 		w.agent.CompletionTool = modeCompletionTool(w.skillEff.Mode)
+		w.agent.DisableCheckpointTool = false
 	}
 	return nil
 }
@@ -1356,7 +1360,10 @@ func (w *turnBridge) buildSystemPrompt(cfg DaemonConfig, opts SessionOptions, br
 }
 
 func (w *turnBridge) buildSystemPromptPartsWithRules(cfg DaemonConfig, opts SessionOptions, brainDir, swarmScratchDir string) (SystemPromptParts, SystemDynamicSnapshot, rules.Result) {
-	parts, snap, ruleRes := BuildSystemPromptPartsWithRules(cfg, w.sessionCWD, opts, brainDir, swarmScratchDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, w.sessionGrants...)
+	w.grantsMu.RLock()
+	grants := append([]tools.PermissionRule(nil), w.sessionGrants...)
+	w.grantsMu.RUnlock()
+	parts, snap, ruleRes := BuildSystemPromptPartsWithRules(cfg, w.sessionCWD, opts, brainDir, swarmScratchDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, grants...)
 	if w.snap.sessionKind != SessionKindSwarmWorker {
 		return parts, snap, ruleRes
 	}
@@ -1396,21 +1403,46 @@ func (w *turnBridge) buildSystemPromptPartsWithRules(cfg DaemonConfig, opts Sess
 
 func (w *turnBridge) effectivePermissionRules() []tools.PermissionRule {
 	var global []tools.PermissionRule
+	hasLiveCfg := false
 	if w.env.cfg != nil {
 		if liveCfg := w.env.cfg.load(); liveCfg != nil {
 			global = liveCfg.Settings.PermissionRules
+			hasLiveCfg = true
 		}
 	}
-	if len(global) == 0 && len(w.cfg.Settings.PermissionRules) > 0 {
+	if !hasLiveCfg && len(w.cfg.Settings.PermissionRules) > 0 {
 		global = w.cfg.Settings.PermissionRules
 	}
-	if len(w.sessionGrants) == 0 && len(global) == 0 {
+	w.grantsMu.RLock()
+	grants := w.sessionGrants
+	if len(grants) == 0 && len(global) == 0 {
+		w.grantsMu.RUnlock()
 		return nil
 	}
-	out := make([]tools.PermissionRule, 0, len(w.sessionGrants)+len(global))
-	out = append(out, w.sessionGrants...)
+	out := make([]tools.PermissionRule, 0, len(grants)+len(global))
+	out = append(out, grants...)
+	w.grantsMu.RUnlock()
 	out = append(out, global...)
 	return out
+}
+
+func (w *turnBridge) allowNestedAgentsRead(resolvedPath, rootDir string) bool {
+	permRules := w.effectivePermissionRules()
+	if len(permRules) == 0 {
+		return true
+	}
+	eff, _ := tools.MatchRules(permRules, "fs_read", resolvedPath, rootDir)
+	return eff != "deny"
+}
+
+func (w *turnBridge) newNestedAgentsTracker() *tools.NestedAgentsTracker {
+	if w.sessionCWD == "" || canonicalSessionMode(w.snap.options.Mode) != "agentic" {
+		return nil
+	}
+	nestedAgents := tools.NewNestedAgentsTracker(w.sessionCWD)
+	nestedAgents.AllowRead = w.allowNestedAgentsRead
+	nestedAgents.MarkSeenKeys(w.snap.seenNestedAgents)
+	return nestedAgents
 }
 
 func (w *turnBridge) syncSandboxInteractivePolicy() {
@@ -1761,7 +1793,7 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 	// File mutations invalidate the exact-duplicate bg guard for jobs
 	// started before them; counted pre-approval (a rejected edit
 	// only loses a dedupe opportunity, never blocks real work).
-	if call.Name == "edit" || call.Name == "write" || call.Name == "patch" {
+	if call.Name == "edit" || call.Name == "write" {
 		w.mutationSeq++
 	}
 	if reason := w.duplicateBgRefusal(call); reason != "" {
@@ -2070,8 +2102,7 @@ func isPlanModeSnapshot(snap workerSnapshot) bool {
 		})
 		return activeModes[0].name == "plan"
 	}
-	return strings.EqualFold(strings.TrimSpace(snap.options.Mode), "plan") ||
-		strings.EqualFold(strings.TrimSpace(snap.lastMode), "plan")
+	return false
 }
 
 func (w *turnBridge) isExecScriptReadOnly() bool {
@@ -2111,7 +2142,7 @@ func seedFileTrackerFromSession(ft *tools.FileTracker, cwd string, snap workerSn
 			if !ok || tc.Server || (tc.ID != "" && errCalls[tc.ID]) {
 				continue
 			}
-			if tc.Name != "read" && tc.Name != "write" && tc.Name != "edit" && tc.Name != "patch" {
+			if tc.Name != "read" && tc.Name != "write" && tc.Name != "edit" {
 				continue
 			}
 			var a struct {
@@ -2228,8 +2259,7 @@ func (w *turnBridge) checkExploreSubTool(tool string, args json.RawMessage) (boo
 	w.skillMu.Lock()
 	eff := w.skillEff
 	w.skillMu.Unlock()
-	policyTool := skillPolicyTool(tool)
-	if eff.ToolDecision(policyTool) == skills.PolicyDeny {
+	if eff.ToolDecision(tool) == skills.PolicyDeny {
 		return false, fmt.Sprintf("tool %q is denied by the active skill policy", tool)
 	}
 	if reason := skillsArgRestriction(eff, tool, canonArgs); reason != "" {
@@ -2396,10 +2426,45 @@ func (w *turnBridge) listRunningBgTasks() []BgTask {
 }
 
 // stateSectionsText renders the live session state (running
-// background tasks above the active todo list) for summary notices.
+// background tasks above the active todo list) for checkpoint notices.
 // Empty when neither section has content.
 func (w *turnBridge) stateSectionsText() string {
 	return strings.Join(turnStateSections(w.listRunningBgTasks(), w.todos, time.Now()), "\n")
+}
+
+// modelSwitchExtraText renders live runtime state for <model_switch> handoff
+// notices: running background tasks + open todos, active Goal Mode objective
+// and remaining time (root sessions only), and active Swarm worker rollup.
+func (w *turnBridge) modelSwitchExtraText() string {
+	var parts []string
+	if state := strings.TrimSpace(w.stateSectionsText()); state != "" {
+		parts = append(parts, state)
+	}
+	if !isChildSessionKind(w.snap.sessionKind) && w.snap.goalActive && w.env.inbox != nil && w.ctx != nil {
+		if gResp, err := w.HandleGoalTool(w.ctx, tools.GoalToolRequest{Op: "get"}); err == nil && gResp.Details != nil {
+			if obj, _ := gResp.Details["objective"].(string); strings.TrimSpace(obj) != "" {
+				line := "Active Goal Mode: " + strings.TrimSpace(obj)
+				if rem, _ := gResp.Details["remaining"].(string); strings.TrimSpace(rem) != "" {
+					line += " (time remaining: " + strings.TrimSpace(rem) + ")"
+				}
+				parts = append(parts, line)
+			}
+		}
+	}
+	if w.env.swarms != nil {
+		if r := w.env.swarms.RollupForCoordinator(w.env.actorID); r != nil && r.Active {
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "Active Swarm: %d/%d worker(s) working", r.Working, r.Total)
+			if r.NeedsYou > 0 {
+				fmt.Fprintf(&sb, ", %d waiting for approval", r.NeedsYou)
+			}
+			if r.Stalled {
+				sb.WriteString(" (stalled)")
+			}
+			parts = append(parts, sb.String())
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // finishBlockWarning implements the finish tool's incomplete check:
@@ -2410,6 +2475,17 @@ func (w *turnBridge) finishBlockWarning() string {
 	// Never block the mandatory Goal deadline wrap-up report on open todos.
 	if w.snap.goalWrapUp {
 		return ""
+	}
+	// Never block parking or progress updates while Swarm workers or subagents are actively running.
+	if w.env.swarms != nil {
+		if r := w.env.swarms.RollupForCoordinator(w.env.actorID); r != nil && r.Active && r.Working > 0 {
+			return ""
+		}
+	}
+	if w.env.subagents != nil {
+		if r := w.env.subagents.RollupForParent(w.env.actorID); r != nil && r.Running > 0 {
+			return ""
+		}
 	}
 	if open, _ := openTodos(w.todos); len(open) == 0 {
 		return ""
@@ -2687,6 +2763,12 @@ func (w *turnBridge) onMessageAppended(m provider.Message) {
 		m.TurnIndex = w.snap.turnIndex
 	}
 	w.sendInbox(walAppendMsg{ev: walMsgEvent(m), liveReset: m.Role == provider.RoleAssistant})
+	if m.Role == provider.RoleAssistant {
+		if model := strings.TrimSpace(m.Meta["model"]); model != "" && model != w.lastPersistedModel {
+			w.lastPersistedModel = model
+			w.sendInbox(walAppendMsg{ev: walEvent{Type: walTypeMeta, LastModel: model, noTouchUpdatedAt: true}})
+		}
+	}
 }
 
 func (w *turnBridge) onCacheMissAnomaly(ev core.CacheMissAnomaly) {
@@ -2958,7 +3040,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 		if isChildSessionKind(w.snap.sessionKind) && w.env.subagents != nil {
 			w.env.subagents.OnChildToolResult(w.env.actorID, w.toolNames[e.ID], e.Result.IsError)
 		}
-		if toolName := w.toolNames[e.ID]; (toolName == "bash" || toolName == "run_code" || toolName == "exec_script") && !e.Result.IsError {
+		if toolName := w.toolNames[e.ID]; (toolName == "bash" || toolName == "run_code") && !e.Result.IsError {
 			det, _ := e.Details.(map[string]any)
 			if det == nil || det["background_job_id"] == nil {
 				w.mutationSeq++
@@ -3016,7 +3098,7 @@ func (w *turnBridge) handleEvent(ev core.AgentEvent) {
 				wait = max(wait, time.Duration(min(max(args.MaxWaitSeconds, 1), 3600)*float64(time.Second))+2*tuneWatchEvery)
 			}
 		}
-		if e.Name == "bash" || e.Name == "run_code" || e.Name == "exec_script" {
+		if e.Name == "bash" || e.Name == "run_code" {
 			// Commands inside the foreground window are expected silence:
 			// they detach at AutoBackgroundAfter, so the wait must cover
 			// the detach deadline, not just the tool poll interval.

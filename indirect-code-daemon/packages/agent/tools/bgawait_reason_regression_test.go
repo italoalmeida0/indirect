@@ -14,9 +14,9 @@ func TestBgAwaitReasonCutIsRuneSafe(t *testing.T) {
 	t.Parallel()
 
 	// 60 x 3-byte runes = 180 bytes: the 100-byte cut lands mid-rune.
-	reason := strings.Repeat("世界", 60)
+	summaryArg := strings.Repeat("世界", 60)
 	tool := &BgAwaitTool{Host: pinHost{status: "done", label: "cmd"}, SessionID: "s"}
-	res, _ := awaitResult(t, tool, `{"max_wait_seconds":1,"waiting_for":"bg_1","reason":"`+reason+`"}`)
+	res, _ := awaitResult(t, tool, `{"max_wait_seconds":1,"waiting_for":"bg_1","summary":"`+summaryArg+`"}`)
 	var summary string
 	for _, a := range res.Attrs {
 		if a.Key == "summary" {

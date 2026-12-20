@@ -22,7 +22,7 @@ func TestWorkerApprovalViaActor(t *testing.T) {
 
 	dir := t.TempDir()
 	store := newDiskStore(dir)
-	rec := &SessionRecord{ID: "w2", CWD: "/tmp", Title: "t", Model: "m", Status: "idle", Options: SessionOptions{Mode: "build", Access: "ask"}, Skills: installGrantingTestSkills(t), CreatedAt: 1, UpdatedAt: 1}
+	rec := &SessionRecord{ID: "w2", CWD: "/tmp", Title: "t", Model: "m", Status: "idle", Options: SessionOptions{Mode: "agentic", Access: "ask"}, Skills: installGrantingTestSkills(t), CreatedAt: 1, UpdatedAt: 1}
 	act := newSessionActor("w2", rec, store, nil, nil, nil)
 	act.supCfg = new(configCell)
 	act.supCfg.store(&DaemonConfig{GatewayURL: "http://127.0.0.1:1", HostID: "h"})
@@ -50,7 +50,7 @@ func TestWorkerApprovalViaActor(t *testing.T) {
 		hostID:   func() string { return "h" },
 		brainDir: func(string) string { return "" },
 	}
-	snap := workerSnapshot{gen: 1, turnIndex: 1, model: "m", options: SessionOptions{Mode: "build", Access: "ask", Effort: "none"}}
+	snap := workerSnapshot{gen: 1, turnIndex: 1, model: "m", options: SessionOptions{Mode: "agentic", Access: "ask", Effort: "none"}}
 	w := &turnBridge{env: env, snap: snap, cfg: *env.cfg.load(), ctx: context.Background()}
 
 	// approveTool blocks until the actor routes the human answer.
@@ -140,7 +140,7 @@ func TestWorkerQuestionTimeoutResumesRecommended(t *testing.T) {
 	}
 	env := workerEnv{cfg: act.supCfg, store: store, emit: func(any) {}, inbox: act.inbox, actorID: "w3",
 		hostID: func() string { return "h" }, brainDir: func(string) string { return "" }}
-	snap := workerSnapshot{gen: 1, turnIndex: 1, model: "m", options: SessionOptions{Mode: "build", Access: "ask", Effort: "none"}}
+	snap := workerSnapshot{gen: 1, turnIndex: 1, model: "m", options: SessionOptions{Mode: "agentic", Access: "ask", Effort: "none"}}
 	w := &turnBridge{env: env, snap: snap, cfg: *env.cfg.load(), ctx: context.Background()}
 
 	type qout struct {

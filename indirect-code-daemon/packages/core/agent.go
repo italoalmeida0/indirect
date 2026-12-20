@@ -30,9 +30,9 @@ const ContinueNudgeText = "<system-warn>Automated system notice (not from the us
 // completionNudgeTemplate is the discarded-text nudge. The turn-ending tool
 // name is spliced in by the loop (a.CompletionTool), so the nudge always
 // names the tool the model can actually call.
-const completionNudgeTemplate = "<system-warn>Automated system notice (not from the user): Your conversational text was discarded; the user cannot read it and it is not saved in your context. If the ENTIRE request is finished (every requested change implemented and validated) or the user only asked a question, call %s with final_message_to_user — that parameter is the only text the user reads. Never call it after an intermediate step. If you need user input, call question. Otherwise, keep working silently through tools, using the summary tool for progress updates.</system-warn>"
+const completionNudgeTemplate = "<system-warn>Automated system notice (not from the user): Your conversational text was discarded; the user cannot read it and it is not saved in your context. If the ENTIRE request is finished (every requested change implemented and validated) or the user only asked a question, call %s with final_message_to_user — that parameter delivers your final response. Never call it after an intermediate step. If you need user input, call question. Otherwise, keep working silently through tools, using the checkpoint tool for progress updates.</system-warn>"
 
-const DiscardedTextNudge = "<system-warn>Automated system notice (not from the user): You are sending too much conversational text alongside tool calls. That text is discarded; the user cannot read it and it is not saved in your context. Use reasoning for private thoughts, summary for progress updates, question for user input, and the current mode's completion tool with final_message_to_user for your final response. Continue silently through tools.</system-warn>"
+const DiscardedTextNudge = "<system-warn>Automated system notice (not from the user): You are sending too much conversational text alongside tool calls. That text is discarded; the user cannot read it and it is not saved in your context. Use reasoning for private thoughts, checkpoint for progress updates, question for user input, and the current mode's completion tool with final_message_to_user for your final response. Continue silently through tools.</system-warn>"
 
 // DefaultLongThinkingNudgeAfter is the per-step thinking duration threshold
 // above which the agent loop injects LongThinkingNudgeText before the next
@@ -84,43 +84,43 @@ const StopLengthTruncatedToolMsg = "Tool call truncated at max_tokens (stop_reas
 // consecutiveToolErrorStopAt consecutive all-failed tool steps.
 var ErrConsecutiveToolErrors = errors.New("stopped after 6 consecutive failed tool steps")
 
-// SummaryWarnNudge is the progress notice of a turn. It grants exactly one
-// summary call: every mode with the summary tool starts the turn with the tool
-// unavailable, and each notice re-arms it for a single use.
-var SummaryWarnNudge = "<system-warn>Automated system notice (not from the user): Multiple tools have been executed without a progress update. Call the summary tool now with 'for_user' (100-500 chars user-facing update) and 'for_me' (your private tracking of next steps/verified items). Do not send conversational text messages.</system-warn>"
+// CheckpointWarnNudge is the first overdue progress notice of a turn. It grants
+// a checkpoint slot and encourages calling checkpoint in the SAME tool batch
+// alongside the next work tools (zero extra turn cost).
+var CheckpointWarnNudge = "<system-warn>Automated system notice (not from the user): Multiple work steps have completed without a progress checkpoint. Call the checkpoint tool now (you can include it in the SAME tool batch alongside your next work tools at zero extra turn cost) with 'status' (20-500 chars user-facing progress delta: what just changed/verified + immediate next step) and 'working_notes' (compact private bullets of verified file paths, symbols, commands/errors, decisions, and next step). Do not send conversational text messages.</system-warn>"
 
-// SummaryGateNudge is the second progress notice while the previous one was
-// never answered. It also puts every tool except summary on hold until the
-// summary call happens.
-var SummaryGateNudge = "<system-warn>Automated system notice (not from the user): Multiple progress updates are overdue: this is the SECOND notice of this turn and no summary was recorded after the first one. Until you call the summary tool, EVERY other tool is blocked and will fail. The summary tool is your only usable tool right now: reply with exactly ONE tool call, summary, with 'for_user' (100-500 chars user-facing update) and 'for_me' (your private tracking of next steps/verified items). Do not attempt another tool, do not send conversational text messages.</system-warn>"
+// CheckpointGateNudge is the second overdue progress notice while the previous
+// one was never answered. It puts every other tool on hold until a valid
+// checkpoint is recorded; checkpoint may still be batched with next work tools
+// because Phase-A hoisting executes checkpoint first and lifts the hold.
+var CheckpointGateNudge = "<system-warn>Automated system notice (not from the user): A progress checkpoint is overdue: this is the SECOND notice of this turn and no checkpoint was recorded after the first one. Other tools are on hold until a valid checkpoint is recorded. Include the checkpoint tool FIRST in your next response with 'status' (20-500 chars user-facing progress delta) and 'working_notes' (compact private bullets of verified file paths, symbols, commands/errors, decisions, and next step) — you may still include your next work tools in the SAME batch because checkpoint runs first and unlocks them. Do not send conversational text messages.</system-warn>"
 
-// Summary tool name and the text every gate refusal carries. The block prefix
-// is a stable contract: the frontend treats it as a synthetic system message
-// (never a user bubble), so it must stay in sync with
-// web/src/indirect-code/live.ts.
+// Checkpoint tool names, voluntary threshold, and gate refusal strings. The
+// block prefix is a stable contract shared with the frontend's synthetic system
+// message filter.
 const (
-	summaryToolName     = "summary"
-	messageUserToolName = "message_user"
+	checkpointToolName          = "checkpoint"
+	messageUserToolName         = "message_user"
+	voluntaryCheckpointMinSteps = 2
 
-	// SummaryGateBlockPrefix opens the tool error returned while the summary
-	// gate holds every other tool.
-	SummaryGateBlockPrefix = "Blocked: a progress summary is required first. Other tools are on hold until the progress summary is recorded."
+	// CheckpointGateBlockPrefix opens the tool error returned while the
+	// checkpoint gate holds every other tool.
+	CheckpointGateBlockPrefix = "Blocked: a progress checkpoint is required first. Other tools are on hold until checkpoint is recorded."
 
-	// SummaryGateClosedText is the tool error returned when summary is called
-	// before a progress notice arms it, or after that single use is spent.
-	SummaryGateClosedText = "The summary tool cannot be used yet: it becomes available only when the runtime requests a progress update. Continue your work silently through tools and record the progress summary when the request arrives."
+	// CheckpointCooldownText is the soft cooldown error returned when
+	// checkpoint is called back-to-back or before completing enough work steps
+	// without an active runtime notice.
+	CheckpointCooldownText = "A checkpoint was already recorded recently (or no work steps have completed yet). Continue working through tools and call checkpoint after making meaningful progress, at your next phase transition, or when requested."
 )
 
-// summaryGate is the per-turn availability state of the summary tool. A notice
-// arms exactly one use (credit); a second notice while that credit is still
-// unspent escalates to hold, which blocks every tool except summary. A
-// successful summary returns the gate to its turn-start state.
-type summaryGate struct {
-	// credit is the single summary use the latest notice granted. The summary
-	// tool runs only while credit is set.
-	credit bool
-	// hold blocks every tool except summary.
-	hold bool
+// checkpointGate is the per-turn availability state of the checkpoint tool.
+// Voluntary checkpoints are allowed once workSteps >= voluntaryCheckpointMinSteps;
+// a runtime notice also arms credit, and a second unanswered notice escalates to
+// hold, blocking every tool except checkpoint until a valid checkpoint succeeds.
+type checkpointGate struct {
+	credit    bool
+	hold      bool
+	workSteps int
 }
 
 // CompletionNudgeText returns the discarded-text nudge naming toolName as the
@@ -268,12 +268,23 @@ type Agent struct {
 	// Kept as-is: it mutates runtime config, not message context.
 	BeforeRequest func(context.Context) error
 
-	// SummaryNudgeExtra, when set, supplies host state text folded
-	// into every SECOND progress-summary notice of a turn (the 2nd,
+	// CheckpointNudgeExtra, when set, supplies host state text folded
+	// into every SECOND progress-checkpoint notice of a turn (the 2nd,
 	// 4th, ... notice; odd notices stay plain). It runs on the agent
 	// goroutine at notice time, so it can read live host state; an
 	// empty return adds nothing.
-	SummaryNudgeExtra func() string
+	CheckpointNudgeExtra func() string
+
+	// ModelSwitchExtra, when set, supplies optional live host state text
+	// (such as active goals, checklist, or subagents) folded into the
+	// automatic <model_switch> continuity handoff when a session changes
+	// models mid-conversation. Runs outside a.mu.
+	ModelSwitchExtra func() string
+
+	// LastModel records the most recent model name that produced an assistant
+	// turn for this session. Hosts seed it from persisted session metadata on
+	// resume so hot-window restarts still detect cross-model switches.
+	LastModel string
 
 	// CompletionTool selects the tool-only response protocol. When nonempty,
 	// free assistant text is discarded at ingress, before events or persistence.
@@ -281,9 +292,9 @@ type Agent struct {
 	// Hosts refresh this alongside the tool registry before each request.
 	CompletionTool string
 
-	// DisableSummaryTool disables the per-turn summary gate and periodic
-	// summary progress nudges (used on child/worker agents).
-	DisableSummaryTool bool
+	// DisableCheckpointTool disables the per-turn checkpoint gate and periodic
+	// checkpoint progress nudges (used on child/worker agents).
+	DisableCheckpointTool bool
 
 	// LongThinkingNudgeAfter configures the per-step thinking duration threshold
 	// at or above which the loop appends LongThinkingNudgeText before the next
@@ -465,11 +476,10 @@ type Agent struct {
 	specDone     chan struct{}
 	specPrepared *preparedFoldBlock
 
-	// summaryGate is the per-turn summary availability state. It is reset by
-	// every runLoop (so a resumed turn restarts clean) and owned by the same
-	// mutex as the transcript, because tool execution reads it from the tool
-	// goroutine.
-	summaryGate summaryGate
+	// checkpointGate is the per-turn checkpoint availability state. It is reset
+	// by every runLoop (so a resumed turn restarts clean) and owned by the same
+	// mutex as the transcript.
+	checkpointGate checkpointGate
 }
 
 // NewAgent returns an Agent with sensible defaults.
@@ -769,7 +779,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 	// retry forever on the backoff schedule — only AI conclusion or
 	// user cancel (context cancellation) ends a turn.
 	nudges := 0
-	summaryNotices := 0
+	checkpointNotices := 0
 	completionNudges := 0
 	stopLengthNudges := 0
 	stopLengthToolRecoveries := 0
@@ -784,12 +794,13 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 	completedInTurn := false
 	lastBatchHadMessageUser := false
 	preparationAttempt := 0
-	lastSummaryAt := time.Now()
-	toolsSinceSummary := 0
+	lastCheckpointAt := a.now()
+	stepsSinceCheckpoint := 0
 	discardedSinceNudge := 0
-	// Every turn restarts with the summary tool unavailable: a notice arms it
-	// for one use, a second unanswered notice blocks every other tool.
-	a.resetSummaryGate()
+	// Every turn restarts the checkpoint gate clean: voluntary checkpoints open
+	// after voluntaryCheckpointMinSteps work steps, a notice arms credit, and a
+	// second unanswered notice escalates to hold.
+	a.resetCheckpointGate()
 	for step := 1; ; step++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1210,45 +1221,58 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				a.appendNudge(DiscardedTextNudge, sink)
 			}
 
-			hadSummary := false
+			hadCheckpoint := false
 			hadMessageUser := false
+			hadNonCheckpointWork := false
+			a.mu.Lock()
+			regSnap := a.Tools
+			a.mu.Unlock()
 			for _, content := range toolMsg.Content {
 				if res, ok := content.(provider.ToolResultBlock); ok {
-					isSummaryRes := false
+					isCheckpointRes := false
 					for _, c := range assistantMsg.Content {
-						if tc, ok := c.(provider.ToolCallBlock); ok && tc.ID == res.CallID && !res.IsError {
-							if tc.Name == summaryToolName {
-								hadSummary = true
-								isSummaryRes = true
-								break
-							}
-							if tc.Name == messageUserToolName {
+						if tc, ok := c.(provider.ToolCallBlock); ok && tc.ID == res.CallID {
+							cleanName, _ := stripToolNameJunk(tc.Name, regSnap)
+							canonName := CanonicalToolName(cleanName)
+							if canonName == checkpointToolName {
+								isCheckpointRes = true
+								if !res.IsError {
+									hadCheckpoint = true
+								}
+							} else if canonName == messageUserToolName && !res.IsError {
 								hadMessageUser = true
-								break
 							}
+							break
 						}
 					}
-					if !isSummaryRes {
-						toolsSinceSummary++
+					if !isCheckpointRes {
+						hadNonCheckpointWork = true
 					}
 				}
 			}
 			lastBatchHadMessageUser = hadMessageUser
-			if hadSummary {
-				toolsSinceSummary = 0
-				lastSummaryAt = time.Now()
-				a.clearSummaryGate()
+			if hadNonCheckpointWork {
+				stepsSinceCheckpoint++
+				a.noteCheckpointWorkStep()
+			}
+			if hadCheckpoint {
+				stepsSinceCheckpoint = 0
+				lastCheckpointAt = a.now()
+				a.clearCheckpointGate()
+			} else if hadMessageUser && !a.checkpointHoldActive() {
+				stepsSinceCheckpoint = 0
+				lastCheckpointAt = a.now()
 			}
 
+			hasCheckpoint := a.hasCheckpointTool()
 			a.mu.Lock()
-			_, hasSummaryTool := a.Tools[summaryToolName]
-			disableSummary := a.DisableSummaryTool
+			cpExtra := a.CheckpointNudgeExtra
 			a.mu.Unlock()
-			if !disableSummary && hasSummaryTool && ((time.Since(lastSummaryAt) >= 60*time.Second && toolsSinceSummary >= 15) || toolsSinceSummary >= 30) {
-				toolsSinceSummary = 0
-				lastSummaryAt = time.Now()
-				summaryNotices++
-				a.appendNudge(summaryNoticeText(a.grantSummaryUse(), summaryNotices, a.SummaryNudgeExtra), sink)
+			if hasCheckpoint && ((a.now().Sub(lastCheckpointAt) >= 60*time.Second && stepsSinceCheckpoint >= 6) || stepsSinceCheckpoint >= 12) {
+				stepsSinceCheckpoint = 0
+				lastCheckpointAt = a.now()
+				checkpointNotices++
+				a.appendNudge(checkpointNoticeText(a.grantCheckpointUse(), checkpointNotices, cpExtra), sink)
 			}
 
 			continue
@@ -1746,6 +1770,7 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 		if err := a.prepareStart(ctx); err != nil {
 			return provider.StopError, provider.Message{}, 0, 0, false, err
 		}
+		a.maybeInjectModelSwitchHandoff(sink)
 		a.mu.Lock()
 		// A reset can also arrive after runLoop's preparation, for example
 		// while BeforeTurn waits. Validate and snapshot under the same lock
@@ -1969,9 +1994,20 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, sink func(AgentEvent)
 				finalMsg.Meta = meta
 			}
 		}
+		if req.Model != "" {
+			meta := map[string]string{}
+			for key, value := range finalMsg.Meta {
+				meta[key] = value
+			}
+			meta["model"] = req.Model
+			finalMsg.Meta = meta
+		}
 		a.stampTurn(&finalMsg)
 		a.mu.Lock()
 		a.messages = append(a.messages, finalMsg)
+		if req.Model != "" && (finalErr == nil || ctx.Err() != nil) {
+			a.LastModel = req.Model
+		}
 		a.rev++
 		a.mu.Unlock()
 		a.fireMessageAppended(finalMsg)
@@ -2057,17 +2093,24 @@ type toolBatchStats struct {
 }
 
 type waveItem struct {
-	tc    provider.ToolCallBlock
-	class string
-	paths []string
+	origIdx int
+	tc      provider.ToolCallBlock
+	class   string
+	paths   []string
+}
+
+type preExecutedTool struct {
+	resolvedName string
+	res          ToolResult
 }
 
 type preparedToolCall struct {
-	tc          provider.ToolCallBlock
-	tool        Tool
-	args        json.RawMessage
-	summaryCall bool
-	repairNote  string
+	tc                  provider.ToolCallBlock
+	tool                Tool
+	args                json.RawMessage
+	checkpointCall      bool
+	checkpointPrevState checkpointGate
+	repairNote          string
 }
 
 func extractClientToolCalls(msg provider.Message) []provider.ToolCallBlock {
@@ -2135,7 +2178,7 @@ func (a *Agent) classifyToolCall(tc provider.ToolCallBlock) (string, []string) {
 	a.mu.Unlock()
 
 	cleanName, _ := stripToolNameJunk(tc.Name, reg)
-	if cleanName == summaryToolName || a.isCompletionCall(cleanName) {
+	if a.isCompletionCall(cleanName) {
 		return ToolConcurrencyExclusive, nil
 	}
 	tool, err := reg.Get(cleanName)
@@ -2175,7 +2218,7 @@ func (a *Agent) classifyToolCall(tc provider.ToolCallBlock) (string, []string) {
 	return cls, paths
 }
 
-func (a *Agent) partitionToolWaves(calls []provider.ToolCallBlock) [][]waveItem {
+func (a *Agent) partitionToolWaves(calls []provider.ToolCallBlock, preExec map[int]preExecutedTool) [][]waveItem {
 	var waves [][]waveItem
 	var cur []waveItem
 	curHasWrite := false
@@ -2190,9 +2233,13 @@ func (a *Agent) partitionToolWaves(calls []provider.ToolCallBlock) [][]waveItem 
 		}
 	}
 
-	for _, tc := range calls {
+	for origIdx, tc := range calls {
+		if _, done := preExec[origIdx]; done {
+			cur = append(cur, waveItem{origIdx: origIdx, tc: tc})
+			continue
+		}
 		cls, paths := a.classifyToolCall(tc)
-		item := waveItem{tc: tc, class: cls, paths: paths}
+		item := waveItem{origIdx: origIdx, tc: tc, class: cls, paths: paths}
 		if cls == ToolConcurrencyExclusive {
 			flush()
 			waves = append(waves, []waveItem{item})
@@ -2286,11 +2333,23 @@ func (a *Agent) executeToolsBatchWithStats(ctx context.Context, msg provider.Mes
 		return a.PersistentTurns && !res.IsError && a.isCompletionCall(nameForStats)
 	}
 
-	waves := a.partitionToolWaves(calls)
-	for _, wave := range waves {
-		// Single-call fast path: zero goroutine/channel overhead.
-		if len(wave) == 1 {
-			tc := wave[0].tc
+	// Phase-A checkpoint hoisting: when checkpoint gating is active, execute
+	// any checkpoint calls in the batch synchronously FIRST so a valid
+	// checkpoint lifts an active hold before sibling work tools preflight,
+	// while preserving exact original call-index settlement order.
+	var preExec map[int]preExecutedTool
+	if a.hasCheckpointTool() {
+		a.mu.Lock()
+		regSnap := a.Tools
+		a.mu.Unlock()
+		for idx, tc := range calls {
+			cleanName, _ := stripToolNameJunk(tc.Name, regSnap)
+			if CanonicalToolName(cleanName) != checkpointToolName {
+				continue
+			}
+			if preExec == nil {
+				preExec = make(map[int]preExecutedTool)
+			}
 			var res ToolResult
 			resolvedName := tc.Name
 			if err := ctx.Err(); err != nil {
@@ -2304,14 +2363,55 @@ func (a *Agent) executeToolsBatchWithStats(ctx context.Context, msg provider.Mes
 					res = a.executePreparedTool(ctx, prep, sink)
 				}
 			}
+			preExec[idx] = preExecutedTool{
+				resolvedName: resolvedName,
+				res:          res,
+			}
+		}
+	}
+
+	settleRemainingPreExec := func(afterOrigIdx int) {
+		if len(preExec) == 0 {
+			return
+		}
+		for idx := afterOrigIdx + 1; idx < len(calls); idx++ {
+			if pre, ok := preExec[idx]; ok {
+				_ = settle(calls[idx], pre.resolvedName, pre.res)
+			}
+		}
+	}
+
+	waves := a.partitionToolWaves(calls, preExec)
+	for _, wave := range waves {
+		// Single-call fast path: zero goroutine/channel overhead.
+		if len(wave) == 1 {
+			item := wave[0]
+			tc := item.tc
+			var res ToolResult
+			resolvedName := tc.Name
+			if pre, done := preExec[item.origIdx]; done {
+				resolvedName = pre.resolvedName
+				res = pre.res
+			} else if err := ctx.Err(); err != nil {
+				res = abortedToolResult(err)
+			} else {
+				prep, earlyRes, ok := a.preflightTool(ctx, tc)
+				if !ok {
+					res = earlyRes
+				} else {
+					resolvedName = prep.tc.Name
+					res = a.executePreparedTool(ctx, prep, sink)
+				}
+			}
 			if settle(tc, resolvedName, res) {
+				settleRemainingPreExec(item.origIdx)
 				break
 			}
 			continue
 		}
 
 		// Multi-call parallel wave:
-		// Phase A: Sequential preflight (repair, summary gate, loop guard,
+		// Phase A: Sequential preflight (repair, checkpoint gate, loop guard,
 		// BeforeToolExecute / approval prompts) in exact call index order 0..k-1.
 		preps := make([]preparedToolCall, len(wave))
 		ready := make([]bool, len(wave))
@@ -2319,6 +2419,11 @@ func (a *Agent) executeToolsBatchWithStats(ctx context.Context, msg provider.Mes
 		resolvedNames := make([]string, len(wave))
 
 		for i, item := range wave {
+			if pre, done := preExec[item.origIdx]; done {
+				resolvedNames[i] = pre.resolvedName
+				waveResults[i] = pre.res
+				continue
+			}
 			resolvedNames[i] = item.tc.Name
 			if err := ctx.Err(); err != nil {
 				waveResults[i] = abortedToolResult(err)
@@ -2426,6 +2531,7 @@ func (a *Agent) executeToolsBatchWithStats(ctx context.Context, msg provider.Mes
 		stopBatch := false
 		for i, item := range wave {
 			if settle(item.tc, resolvedNames[i], waveResults[i]) {
+				settleRemainingPreExec(item.origIdx)
 				stopBatch = true
 				break
 			}
@@ -2468,35 +2574,41 @@ func abortedToolResult(err error) ToolResult {
 	return res
 }
 
-// resetSummaryGate restarts the turn's summary availability: the tool is
-// unavailable until a notice arms it again. runLoop calls this at entry, so a
-// resumed turn always restarts the state machine clean.
-func (a *Agent) resetSummaryGate() {
+// resetCheckpointGate restarts the turn's checkpoint availability state.
+// runLoop calls this at entry so a resumed turn always restarts clean.
+func (a *Agent) resetCheckpointGate() {
 	a.mu.Lock()
-	a.summaryGate = summaryGate{}
+	a.checkpointGate = checkpointGate{}
 	a.mu.Unlock()
 }
 
-// grantSummaryUse arms exactly one summary use and returns the notice to send.
-// The first unanswered notice grants the use; a further notice while that
-// credit is still unspent escalates to hold, where every tool except summary
-// is blocked until the summary lands.
-func (a *Agent) grantSummaryUse() string {
+// noteCheckpointWorkStep increments the completed work-step counter used for
+// voluntary checkpoint eligibility.
+func (a *Agent) noteCheckpointWorkStep() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.summaryGate.credit {
-		a.summaryGate.hold = true
-		return SummaryGateNudge
-	}
-	a.summaryGate.credit = true
-	return SummaryWarnNudge
+	a.checkpointGate.workSteps++
+	a.mu.Unlock()
 }
 
-// summaryNoticeText folds host extra state into every SECOND summary
-// notice of a turn (count 2, 4, ...), inside the system-warn
-// envelope. Odd notices, a missing hook and an empty extra all keep
-// the plain notice. The hook runs only when its text will be used.
-func summaryNoticeText(notice string, count int, extra func() string) string {
+// grantCheckpointUse arms a checkpoint slot and returns the notice to send.
+// The first overdue notice arms credit; a further notice while credit or hold
+// is still active escalates to hold, blocking other tools until a valid
+// checkpoint succeeds.
+func (a *Agent) grantCheckpointUse() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.checkpointGate.credit || a.checkpointGate.hold {
+		a.checkpointGate.hold = true
+		return CheckpointGateNudge
+	}
+	a.checkpointGate.credit = true
+	return CheckpointWarnNudge
+}
+
+// checkpointNoticeText folds host extra state into every SECOND checkpoint
+// notice of a turn (count 2, 4, ...), inside the system-warn envelope. Odd
+// notices, a missing hook, and an empty extra all keep the plain notice.
+func checkpointNoticeText(notice string, count int, extra func() string) string {
 	if count%2 != 0 || extra == nil {
 		return notice
 	}
@@ -2510,61 +2622,64 @@ func summaryNoticeText(notice string, count int, extra func() string) string {
 	return notice + "\n" + text
 }
 
-// takeSummaryCredit spends the single summary use the latest notice granted.
-// It reports whether the call may run; a failed call gives the credit back so
-// a validation error does not waste the notice.
-func (a *Agent) takeSummaryCredit() bool {
+// takeCheckpointSlot claims a checkpoint execution slot and returns the prior
+// gate snapshot so a validation failure can restore exact state without wasting
+// a notice or penalizing voluntary retry.
+func (a *Agent) takeCheckpointSlot() (bool, checkpointGate) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.summaryGate.credit && !a.summaryGate.hold {
-		return false
+	prev := a.checkpointGate
+	if !prev.credit && !prev.hold && prev.workSteps < voluntaryCheckpointMinSteps {
+		return false, checkpointGate{}
 	}
-	a.summaryGate.credit = false
-	return true
+	a.checkpointGate.credit = false
+	a.checkpointGate.workSteps = 0
+	return true, prev
 }
 
-// restoreSummaryCredit returns a spent use after a failed summary call.
-func (a *Agent) restoreSummaryCredit() {
+// restoreCheckpointSlot restores the exact pre-call gate snapshot after a
+// failed checkpoint validation or execution error.
+func (a *Agent) restoreCheckpointSlot(prev checkpointGate) {
 	a.mu.Lock()
-	a.summaryGate.credit = true
+	a.checkpointGate = prev
 	a.mu.Unlock()
 }
 
-// clearSummaryGate returns the gate to its turn-start state after a recorded
-// summary: summary is unavailable again and any hold is lifted.
-func (a *Agent) clearSummaryGate() {
+// clearCheckpointGate resets the gate after a recorded checkpoint: credit,
+// hold, and workSteps are all cleared.
+func (a *Agent) clearCheckpointGate() {
 	a.mu.Lock()
-	a.summaryGate = summaryGate{}
+	a.checkpointGate = checkpointGate{}
 	a.mu.Unlock()
 }
 
-// summaryAllowed reports whether the summary tool may run right now: either
-// the latest notice granted its single use, or the hold is active and summary
-// is the only way out.
-func (a *Agent) summaryAllowed() bool {
+// checkpointAllowed reports whether checkpoint may run right now: either a
+// notice armed credit, hold is active, or enough work steps completed for a
+// voluntary checkpoint.
+func (a *Agent) checkpointAllowed() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.summaryGate.credit || a.summaryGate.hold
+	return a.checkpointGate.credit || a.checkpointGate.hold || a.checkpointGate.workSteps >= voluntaryCheckpointMinSteps
 }
 
-// summaryHoldActive reports whether the gate currently holds every tool
-// except summary itself.
-func (a *Agent) summaryHoldActive() bool {
+// checkpointHoldActive reports whether the gate currently holds every tool
+// except checkpoint itself.
+func (a *Agent) checkpointHoldActive() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.summaryGate.hold
+	return a.checkpointGate.hold
 }
 
-// hasSummaryTool reports whether the registry carries the summary tool and
-// summary gating is enabled. The whole gate is a no-op without it (talk mode,
+// hasCheckpointTool reports whether the registry carries checkpoint and
+// checkpoint gating is enabled. The gate is a no-op without it (talk mode,
 // stripped toolsets, child/worker agents).
-func (a *Agent) hasSummaryTool() bool {
+func (a *Agent) hasCheckpointTool() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.DisableSummaryTool {
+	if a.DisableCheckpointTool {
 		return false
 	}
-	_, ok := a.Tools[summaryToolName]
+	_, ok := a.Tools[checkpointToolName]
 	return ok
 }
 
@@ -2582,7 +2697,7 @@ const (
 // repeated invocations are normal operational behavior.
 func toolLoopExempt(name string) bool {
 	switch name {
-	case "todo", "summary",
+	case "todo", "checkpoint",
 		"bg_check", "bg_await",
 		"manage_subagents", "await_subagents",
 		"read_board", "swarm_wait", "swarm":
@@ -2735,24 +2850,25 @@ func (a *Agent) preflightTool(ctx context.Context, tc provider.ToolCallBlock) (p
 	tc.Arguments = repaired.Args
 	repairNote := repaired.Note()
 
-	summaryCall := tc.Name == summaryToolName
+	checkpointCall := tc.Name == checkpointToolName
+	gateActive := a.hasCheckpointTool()
 
-	// Summary gate: the tool is unusable until a progress notice arms it, and
-	// after a second unanswered notice every other tool is on hold. Checked
-	// before side effects and loop detection so refused calls never feed the
-	// loop detector.
-	if a.hasSummaryTool() {
-		if summaryCall {
-			if !a.summaryAllowed() {
+	// Checkpoint gate: voluntary calls open after completing work steps, notices
+	// arm credit, and a second unanswered notice places other tools on hold.
+	// Checked before side effects and loop detection so refused calls never feed
+	// the loop detector.
+	if gateActive {
+		if checkpointCall {
+			if !a.checkpointAllowed() {
 				return preparedToolCall{}, ToolResult{
-					Content: []provider.Content{provider.TextBlock{Text: SummaryGateClosedText}},
+					Content: []provider.Content{provider.TextBlock{Text: CheckpointCooldownText}},
 					IsError: true,
 				}, false
 			}
-		} else if a.summaryHoldActive() {
+		} else if a.checkpointHoldActive() {
 			return preparedToolCall{}, ToolResult{
 				Content: []provider.Content{provider.TextBlock{
-					Text: SummaryGateBlockPrefix + " Call the summary tool now (for_user, for_me); every other tool is blocked until the progress summary is recorded.",
+					Text: CheckpointGateBlockPrefix + " Call the checkpoint tool now (status, working_notes); other tools are blocked until checkpoint is recorded.",
 				}},
 				IsError: true,
 			}, false
@@ -2817,21 +2933,27 @@ func (a *Agent) preflightTool(ctx context.Context, tc provider.ToolCallBlock) (p
 		args = json.RawMessage("{}")
 	}
 
-	// Spend the notice's single summary use only now: a call refused by the
-	// intercept hook never reaches the tool, so it must not consume it.
-	if summaryCall && !a.takeSummaryCredit() {
-		return preparedToolCall{}, ToolResult{
-			Content: []provider.Content{provider.TextBlock{Text: SummaryGateClosedText}},
-			IsError: true,
-		}, false
+	// Claim the checkpoint slot only now: a call refused by the intercept hook
+	// never reaches the tool, so it must not consume credit or workSteps.
+	var prevGate checkpointGate
+	if checkpointCall && gateActive {
+		var ok bool
+		ok, prevGate = a.takeCheckpointSlot()
+		if !ok {
+			return preparedToolCall{}, ToolResult{
+				Content: []provider.Content{provider.TextBlock{Text: CheckpointCooldownText}},
+				IsError: true,
+			}, false
+		}
 	}
 
 	return preparedToolCall{
-		tc:          tc,
-		tool:        tool,
-		args:        args,
-		summaryCall: summaryCall,
-		repairNote:  repairNote,
+		tc:                  tc,
+		tool:                tool,
+		args:                args,
+		checkpointCall:      checkpointCall && gateActive,
+		checkpointPrevState: prevGate,
+		repairNote:          repairNote,
 	}, ToolResult{}, true
 }
 
@@ -3032,15 +3154,15 @@ func (a *Agent) executePreparedTool(ctx context.Context, prep preparedToolCall, 
 		}
 		a.mu.Unlock()
 	}
-	// A failed summary call (bad args, panic) must not waste the notice's
-	// single use: hand the credit back so the model can retry. A recorded
-	// summary lifts any hold right away, so later calls in the same batch
-	// run normally.
-	if prep.summaryCall {
+	// A failed checkpoint call (bad args, panic) must not waste the notice or
+	// voluntary eligibility: restore the exact pre-call gate snapshot so retry
+	// works cleanly. A recorded checkpoint clears the gate and lifts any hold
+	// immediately so sibling calls in the same batch proceed normally.
+	if prep.checkpointCall {
 		if res.IsError {
-			a.restoreSummaryCredit()
+			a.restoreCheckpointSlot(prep.checkpointPrevState)
 		} else {
-			a.clearSummaryGate()
+			a.clearCheckpointGate()
 		}
 	}
 	if prep.repairNote != "" {

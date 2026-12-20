@@ -195,11 +195,11 @@ func TestMigrateLegacySlotWithoutVersionFileRunsChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(text)
-	// v4 vocabulary renames + v3 tool_result envelope must all be applied.
+	// v4+v6 vocabulary renames + v3 tool_result envelope must all be applied.
 	for _, want := range []string{
 		`"name":"bg_await"`,
 		`"max_wait_seconds":5`,
-		`"reason":"done"`,
+		`"summary":"done"`,
 		// Go escapes < > in JSON; match the escaped form.
 		`\u003ctool_result type=\"ok\"\u003eoutput\u003c/tool_result\u003e`,
 	} {
@@ -207,7 +207,7 @@ func TestMigrateLegacySlotWithoutVersionFileRunsChain(t *testing.T) {
 			t.Fatalf("missing %q after migration (conversions skipped?):\n%s", want, got)
 		}
 	}
-	for _, gone := range []string{`"name":"sleep"`, `"seconds":5`, `"summary":"done"`} {
+	for _, gone := range []string{`"name":"sleep"`, `"seconds":5`, `"reason":"done"`} {
 		if strings.Contains(got, gone) {
 			t.Fatalf("legacy %q still present after migration:\n%s", gone, got)
 		}

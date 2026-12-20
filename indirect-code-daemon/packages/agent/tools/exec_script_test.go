@@ -456,16 +456,7 @@ func TestExecScriptRound8RouteLiteralsAndLegacyArgs(t *testing.T) {
 		t.Fatalf("unexpected large script output: %q", got)
 	}
 
-	// 3. Legacy migrated Python call returns clear error message.
-	_, err = tool.Execute(context.Background(), mustJSON(t, map[string]any{
-		"legacy_lang": "python",
-		"script":      "train.py",
-	}), nil)
-	if err == nil || !strings.Contains(err.Error(), "legacy Python") {
-		t.Fatalf("expected clear legacy Python error, got: %v", err)
-	}
-
-	// 4. Read-only bash CheckCommand allows quoted '=>' and 'git stash list' / 'git apply --check'.
+	// 3. Read-only bash CheckCommand allows quoted '=>' and 'git stash list' / 'git apply --check'.
 	if err := sb.CheckCommand(`grep -rn '=>' .`); err != nil {
 		t.Fatalf("expected quoted '=>' to be allowed in read-only mode, got: %v", err)
 	}
@@ -499,7 +490,7 @@ func TestExecScriptRound12PermissionsAndDirectEnv(t *testing.T) {
 
 	var p PermissionSet
 	p.Bash.Mode = "allowlist"
-	p.Bash.Allow = []string{"exec_script"}
+	p.Bash.Allow = []string{"run_code"}
 	p.FS.Read = []string{srcDir}
 	p.FS.Write = []string{outDir}
 	p.Net.Allow = []string{"allowed.example.com"}

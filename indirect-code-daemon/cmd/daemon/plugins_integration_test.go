@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"indirect/indirect-code-daemon/internal/migrations"
 	"indirect/indirect-code-daemon/packages/mcp"
 	"indirect/indirect-code-daemon/packages/plugins"
 	"indirect/indirect-code-daemon/packages/skills"
@@ -45,7 +47,7 @@ func TestCopyToSlotPreservesSkillsSecretsAndOAuth(t *testing.T) {
 
 	writePluginTestFile(t, filepath.Join(slotA, "config.json"), `{"host_id":"h1"}`)
 	writePluginTestFile(t, filepath.Join(slotA, "projects.json"), `[]`)
-	writePluginTestFile(t, filepath.Join(slotA, "storage_version.json"), `{"version":5}`)
+	writePluginTestFile(t, filepath.Join(slotA, "storage_version.json"), fmt.Sprintf(`{"version":%d}`, migrations.CurrentVersion))
 	writePluginTestFile(t, filepath.Join(slotA, "skills", "custom.js"), `export default { name: "custom", description: "d", body: "b" };`)
 	writePluginTestFile(t, filepath.Join(slotA, "mcp_secrets.json"), `{"scopes":{"plugin:demo":{"API_KEY":"secret-12345678"}}}`)
 	writePluginTestFile(t, filepath.Join(slotA, "mcp_oauth_tokens.json"), `{"version":1,"servers":{"srv":{"serverId":"srv","accessToken":"tok-abcdef1234"}}}`)

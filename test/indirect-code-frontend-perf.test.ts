@@ -578,8 +578,8 @@ describe("Layer 3 — Frontend Zero-Jank, Bi-Directional History Window & Heap L
           { type: "tool_result", toolId: `todo_${turn}`, toolName: "todo", toolResult: "ok" },
           { type: "tool_call", toolId: `bash_${turn}`, toolName: "bash", toolArgs: '{"command":"ls"}' },
           { type: "tool_result", toolId: `bash_${turn}`, toolName: "bash", toolResult: "file.ts" },
-          { type: "tool_call", toolId: `sum_${turn}`, toolName: "summary", toolArgs: JSON.stringify({ for_user: `Progress ${turn}` }) },
-          { type: "tool_result", toolId: `sum_${turn}`, toolName: "summary", toolResult: "ok" },
+          { type: "tool_call", toolId: `cp_${turn}`, toolName: "checkpoint", toolArgs: JSON.stringify({ status: `Progress ${turn}` }) },
+          { type: "tool_result", toolId: `cp_${turn}`, toolName: "checkpoint", toolResult: "ok" },
           {
             type: "tool_call",
             toolId: `fin_${turn}`,

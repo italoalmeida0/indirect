@@ -327,7 +327,7 @@ type SwarmWaitTool struct {
 func (*SwarmWaitTool) Name() string { return "swarm_wait" }
 
 func (*SwarmWaitTool) Description() string {
-	return "Park and sleep at zero token cost until an eligible new message arrives on the swarm board. Ends your turn immediately (call post_message before or alongside swarm_wait in the same turn). Pass the highest seq you have actually read as since — never the raw head."
+	return "For swarm workers and monitor only: park and sleep at zero token cost until an eligible new message arrives on the swarm board. Ends your turn immediately (call post_message before or alongside swarm_wait in the same turn). Pass the highest seq you have actually read as since — never the raw head. The coordinator must park via finish_entire_request with a concise user progress update instead of calling swarm_wait."
 }
 
 func (*SwarmWaitTool) Schema() json.RawMessage {

@@ -213,7 +213,7 @@ func recordFromMeta(meta metaLine) *SessionRecord {
 		Turn: meta.Turn, Todos: meta.Todos, TodosOpen: meta.TodosOpen,
 		Options: meta.Options, ID: meta.ID, CWD: meta.CWD,
 		Title: meta.Title, TitleSource: meta.TitleSource,
-		LastDate: meta.LastDate, LastMode: meta.LastMode,
+		LastDate: meta.LastDate, LastMode: meta.LastMode, LastModel: meta.LastModel,
 		Usage: meta.Usage, Context: meta.Context, Model: meta.Model,
 		Status: meta.Status, Pinned: meta.Pinned, Jailed: meta.Jailed,
 		CreatedAt: meta.CreatedAt, UpdatedAt: meta.UpdatedAt,
@@ -285,17 +285,6 @@ func computeHotWindowStartEntry(entries []sessionstore.TurnEntry, comp *core.Com
 // loadSession loads a full session record (hydrating CAS images for callers/tests
 // that inspect full frozen transcripts).
 func (s *diskStore) loadSession(id string) (*SessionRecord, error) {
-	return s.loadSessionInternal(id, false)
-}
-
-// loadSessionReadOnly loads a full session record without mutating disk (skips
-// saveSessionSync write-back on legacy widget migration so read-only CLI
-// inspections and doctor --dry-run never modify session files).
-func (s *diskStore) loadSessionReadOnly(id string) (*SessionRecord, error) {
-	return s.loadSessionInternal(id, true)
-}
-
-func (s *diskStore) loadSessionInternal(id string, readOnly bool) (*SessionRecord, error) {
 	if !validSessionID(id) {
 		return nil, fmt.Errorf("invalid session id")
 	}
@@ -338,11 +327,6 @@ func (s *diskStore) loadSessionInternal(id string, readOnly bool) (*SessionRecor
 			}
 		}
 		ensureTranscriptIDs(rec)
-		if migrateLegacyWidgets(rec) && !readOnly {
-			if err := s.saveSessionSync(rec); err != nil {
-				return nil, fmt.Errorf("widget migration: %w", err)
-			}
-		}
 		return rec, nil
 	}
 
@@ -361,12 +345,12 @@ func (s *diskStore) loadSessionInternal(id string, readOnly bool) (*SessionRecor
 	}
 	rec.TotalTurns = len(lines)
 	rec.TotalMsgs = len(rec.Messages)
-	if migrateLegacyWidgets(rec) && !readOnly {
-		if err := s.saveSessionSync(rec); err != nil {
-			return nil, fmt.Errorf("widget migration: %w", err)
-		}
-	}
 	return rec, nil
+}
+
+// loadSessionReadOnly loads a full session record without mutating disk.
+func (s *diskStore) loadSessionReadOnly(id string) (*SessionRecord, error) {
+	return s.loadSession(id)
 }
 
 // loadSessionHotFused loads ONLY the bounded Hot Resident Window (with CAS blob
@@ -440,11 +424,6 @@ func (s *diskStore) loadSessionHotFused(id string, migrateColdLegacy bool) (*Ses
 			}
 		}
 		ensureTranscriptIDs(rec)
-		if rec.HotBaseMsgIdx == 0 && migrateLegacyWidgets(rec) {
-			if err := s.saveSessionSync(rec); err != nil {
-				return nil, nil, fmt.Errorf("widget migration: %w", err)
-			}
-		}
 	} else {
 		lines, meta, err := s.readSessionFile(id)
 		if err != nil {
@@ -463,11 +442,6 @@ func (s *diskStore) loadSessionHotFused(id string, migrateColdLegacy bool) (*Ses
 		}
 		rec.TotalTurns = len(lines)
 		rec.TotalMsgs = len(rec.Messages)
-		if migrateLegacyWidgets(rec) {
-			if err := s.saveSessionSync(rec); err != nil {
-				return nil, nil, fmt.Errorf("widget migration: %w", err)
-			}
-		}
 	}
 
 	if !hasWAL {
@@ -495,17 +469,7 @@ func (s *diskStore) loadSessionHotFused(id string, migrateColdLegacy bool) (*Ses
 // loadSessionFused loads the frozen session and, when a WAL exists, replays
 // it on top without mutating legacy .jsonl fixtures on disk.
 func (s *diskStore) loadSessionFused(id string) (*SessionRecord, *walHeader, error) {
-	return s.loadSessionFusedInternal(id, false)
-}
-
-// loadSessionFusedReadOnly is loadSessionFused without any disk write-back on
-// legacy widget migration.
-func (s *diskStore) loadSessionFusedReadOnly(id string) (*SessionRecord, *walHeader, error) {
-	return s.loadSessionFusedInternal(id, true)
-}
-
-func (s *diskStore) loadSessionFusedInternal(id string, readOnly bool) (*SessionRecord, *walHeader, error) {
-	rec, err := s.loadSessionInternal(id, readOnly)
+	rec, err := s.loadSession(id)
 	if err != nil {
 		return nil, nil, err
 	}

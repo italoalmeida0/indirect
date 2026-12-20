@@ -993,7 +993,7 @@ func (a *sessionActor) pingChange() {
 
 func isUserCancelReason(reason string) bool {
 	switch reason {
-	case "user", "interrupt_and_send", "discard_and_resend", "fork_and_resend":
+	case "user", "interrupt_and_send", "discard_and_resend", "fork_and_resend", "swarm_stopped":
 		return true
 	default:
 		return false
@@ -1648,6 +1648,8 @@ func (a *sessionActor) finishTurn(ok bool) {
 	if !willPromote && demoteStagedQueueItems(a.rec.Queue) {
 		sortQueueByDelivery(a.rec.Queue)
 	}
+	activeChildren, hasReplyAsk := a.hasActiveChildrenForTurnEnd()
+	goalInProgress := !isChildSession(a.rec) && a.hasGoalInProgress()
 	if a.state != statePersist {
 		if willPromote {
 			if a.cancelReason == "interrupt_and_send" {
@@ -1655,8 +1657,10 @@ func (a *sessionActor) finishTurn(ok bool) {
 				a.rec.AttentionKind = ""
 			}
 		} else if ok {
-			a.rec.AttentionSeq++
-			a.rec.AttentionKind = "completed"
+			if (!activeChildren || hasReplyAsk) && !goalInProgress {
+				a.rec.AttentionSeq++
+				a.rec.AttentionKind = "completed"
+			}
 		} else if isUserCancelReason(a.cancelReason) {
 			a.rec.SeenSeq = a.rec.AttentionSeq
 			a.rec.AttentionKind = ""
@@ -1705,7 +1709,14 @@ func (a *sessionActor) finishTurn(ok bool) {
 		})
 	}
 	a.emit(map[string]any{"type": "session_data", "hostId": hostID, "session": snapshot})
-	a.emit(map[string]any{"type": "session_status", "hostId": hostID, "sessionId": a.id, "status": "idle"})
+	idleStatus := map[string]any{"type": "session_status", "hostId": hostID, "sessionId": a.id, "status": "idle"}
+	if !isChildSession(a.rec) {
+		idleStatus["activeChildren"] = activeChildren && !hasReplyAsk
+	}
+	if goalInProgress {
+		idleStatus["goalActive"] = true
+	}
+	a.emit(idleStatus)
 	a.emit(map[string]any{"type": "turn_finished", "hostId": hostID, "sessionId": a.id, "ok": ok})
 	// discard&resend-family stash: the user OP is applied FIRST (the single
 	// running→idle transition) — it is the user's latest intent and decides
@@ -1770,6 +1781,51 @@ func (a *sessionActor) finishTurn(ok bool) {
 	a.onGoalTurnFinished(ok, cancelReason, turnErr)
 }
 
+func (a *sessionActor) cascadeUserStopToChildren() {
+	if a == nil || a.rec == nil {
+		return
+	}
+	sid := a.id
+	if !isChildSession(a.rec) && a.swarms != nil {
+		if a.swarms.getActor(sid) != nil {
+			swarms := a.swarms
+			go swarms.StopAllWorkersPreserveWorkspaces(context.Background(), sid, "user")
+		}
+	} else if a.rec.SessionKind == SessionKindSwarmWorker && a.swarms != nil && a.rec.SwarmID != "" {
+		swarms := a.swarms
+		swarmID := a.rec.SwarmID
+		go swarms.StopWorkerHelpersPreserveWorkspaces(context.Background(), swarmID, sid, "user")
+	}
+	if a.subagents != nil {
+		subagents := a.subagents
+		go func() {
+			subagents.DropParentOutbox(sid)
+			subagents.CancelAllSubagents(context.Background(), sid, true)
+			subagents.DropParentOutbox(sid)
+		}()
+	}
+}
+
+func (a *sessionActor) hasActiveChildrenForTurnEnd() (activeChildren bool, hasReplyAsk bool) {
+	if a == nil || a.rec == nil || isChildSession(a.rec) {
+		return false, false
+	}
+	if a.subagents != nil {
+		if r := a.subagents.RollupForParent(a.id); r != nil && r.Running > 0 {
+			activeChildren = true
+		}
+	}
+	if a.swarms != nil {
+		if r := a.swarms.RollupForCoordinator(a.id); r != nil && r.Active && r.Working > 0 {
+			activeChildren = true
+		}
+	}
+	if activeChildren && extractReplyAsk(extractCoordinatorFinalReply(a.rec)) != "" {
+		hasReplyAsk = true
+	}
+	return activeChildren, hasReplyAsk
+}
+
 func (a *sessionActor) doCancel(reason string) {
 	trace("actor.cancel", map[string]any{"sid": a.id, "reason": reason, "state": a.state, "gen": a.gen})
 	a.waitOp, a.waitUntil = "", 0 // cancellation ends any declared wait
@@ -1806,7 +1862,7 @@ func (a *sessionActor) doCancel(reason string) {
 			a.emit(map[string]any{"type": "session_queue", "hostId": a.hostID(), "sessionId": a.id, "queue": queuePayload(a.rec.Queue)})
 		}
 	}
-	if reason == "user" && a.state != statePersist && demoteStagedQueueItems(a.rec.Queue) {
+	if (reason == "user" || reason == "swarm_stopped") && a.state != statePersist && demoteStagedQueueItems(a.rec.Queue) {
 		sortQueueByDelivery(a.rec.Queue)
 		_ = a.saveOrAppend(walEvent{Type: walTypeQueue, Queue: a.rec.Queue})
 		a.pingChange()
@@ -1814,6 +1870,7 @@ func (a *sessionActor) doCancel(reason string) {
 	}
 	if reason == "user" {
 		a.pauseGoalByHuman("user_cancel")
+		a.cascadeUserStopToChildren()
 	}
 	if a.state == stateAwaitQ && a.pending != nil && a.pending.goalClarify != nil {
 		qid := a.pending.id
@@ -2326,12 +2383,14 @@ func (a *sessionActor) applyDiscardAndResend(m discardAndResendMsg) {
 	applyTurnOptionsAndAccess(a.rec, &a.jailed, m.YOLO, m.Options)
 	a.markUserSeen()
 	globalCut := a.rec.HotBaseMsgIdx + idx
+	prevTotal := a.rec.globalMsgCount()
 	// Cut the boundary turn and everything below it.
 	a.rec.Messages = append([]provider.Message(nil), a.rec.Messages[:idx]...)
 	a.rec.FileBalloons = filterBalloonsBelow(a.rec.FileBalloons, m.TurnID)
 	// Truncate compaction blocks straddling or above the cut boundary while
 	// preserving earlier completed FoldBlocks strictly below the cut.
 	a.rec.Compaction = truncateSessionCompaction(a.rec.Compaction, globalCut)
+	a.recomputeLastModelAfterTailCutLocked(prevTotal)
 	// Attachments are only kept when a surviving row or the new row (ids)
 	// still references them; discarded turns must not leak files.
 	a.pruneOrphanAttachments(ids)
@@ -2434,6 +2493,7 @@ func (a *sessionActor) onTruncateAndRun(m truncateAndRunMsg) {
 	applyTurnOptionsAndAccess(a.rec, &a.jailed, m.YOLO, m.Options)
 	a.markUserSeen()
 	localKeep := keep - a.rec.HotBaseMsgIdx
+	prevTotal := a.rec.globalMsgCount()
 	// Cut at Keep + the same three repairs onEditApply applies.
 	a.rec.Messages = append([]provider.Message(nil), a.rec.Messages[:localKeep]...)
 	a.rec.FileBalloons = dropBalloonsAbove(a.rec.FileBalloons, keep)
@@ -2441,6 +2501,7 @@ func (a *sessionActor) onTruncateAndRun(m truncateAndRunMsg) {
 	// Truncate compaction blocks straddling or above the cut prefix while
 	// preserving earlier completed FoldBlocks strictly below the cut.
 	a.rec.Compaction = truncateSessionCompaction(a.rec.Compaction, a.rec.globalMsgCount())
+	a.recomputeLastModelAfterTailCutLocked(prevTotal)
 	// ids are the new row's attachments (the edited message's or fresh
 	// uploads); without them pruning would delete the files the row inlines.
 	a.pruneOrphanAttachments(ids)
@@ -2969,6 +3030,7 @@ func (a *sessionActor) onEditRegenerate(m editRegenerateMsg) {
 	}
 	a.gen++
 	localKeep := keep - a.rec.HotBaseMsgIdx
+	prevTotal := a.rec.globalMsgCount()
 	a.rec.Messages = append([]provider.Message(nil), a.rec.Messages[:localKeep]...)
 	// The same three repairs onEditApply applies after its cut (audit bug
 	// 44): balloons describing cut messages must go, orphaned tool_use pairs
@@ -2978,6 +3040,7 @@ func (a *sessionActor) onEditRegenerate(m editRegenerateMsg) {
 	a.rec.Messages = provider.RepairOrphanedToolResults(a.rec.Messages)
 	a.rec.TotalMsgs = a.rec.globalMsgCount()
 	a.rec.Compaction = truncateSessionCompaction(a.rec.Compaction, a.rec.globalMsgCount())
+	a.recomputeLastModelAfterTailCutLocked(prevTotal)
 	a.pruneOrphanAttachments(nil)
 	a.markUserSeen()
 	a.rec.Status = "idle"
@@ -3067,6 +3130,13 @@ func (a *sessionActor) onFork(m forkReqMsg) {
 			maxTurn = msg.TurnIndex
 		}
 	}
+	if len(rec.Messages) == 0 {
+		rec.LastModel = ""
+	} else if observed := core.LastObservedAssistantModel(rec.Messages, ""); observed != "" {
+		rec.LastModel = observed
+	} else if end < len(a.rec.Messages) {
+		rec.LastModel = ""
+	}
 	rec.TurnSeq = maxTurn
 	rec.TotalTurns = maxTurn
 	rec.TotalMsgs = len(rec.Messages)
@@ -3134,7 +3204,7 @@ func (a *sessionActor) newForkSkeleton(newID, title string, now int64) *SessionR
 		SessionKind: a.rec.SessionKind,
 		Options: normalizedOptionsWithJail(a.rec.Options, jailed), Status: "idle", Jailed: jailed,
 		CreatedAt: now, UpdatedAt: now,
-		LastDate: a.rec.LastDate, LastMode: a.rec.LastMode,
+		LastDate: a.rec.LastDate, LastMode: a.rec.LastMode, LastModel: a.rec.LastModel,
 		AttentionSeq: 0, SeenSeq: 0, AttentionKind: "",
 	}
 	if a.rec.Skills != nil {
@@ -3163,6 +3233,50 @@ func (a *sessionActor) newForkSkeleton(newID, title string, now int64) *SessionR
 		}
 	}
 	return rec
+}
+
+func observeAssistantModel(msgs []provider.Message) (string, bool) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == provider.RoleAssistant && len(msgs[i].Content) > 0 {
+			return core.LastObservedAssistantModel(msgs[i:i+1], ""), true
+		}
+	}
+	return "", false
+}
+
+// recomputeLastModelAfterTailCutLocked refreshes a.rec.LastModel after
+// a.rec.Messages has been sliced to a shorter prefix (edit / truncate / resend)
+// so a later turn never compares against a discarded future model.
+func (a *sessionActor) recomputeLastModelAfterTailCutLocked(prevTotal int) {
+	curTotal := a.rec.globalMsgCount()
+	if curTotal == 0 {
+		a.rec.LastModel = ""
+		return
+	}
+	observed, sawAssistant := observeAssistantModel(a.rec.Messages)
+	if !sawAssistant && a.rec.HotBaseMsgIdx > 0 && a.store != nil && a.store.v2.HasV2Session(a.id) {
+		if entries, err := a.store.v2.ReadTurnIndex(a.id); err == nil {
+			for i := len(entries) - 1; i >= 0; i-- {
+				if entries[i].FirstMsgIdx >= a.rec.HotBaseMsgIdx {
+					continue
+				}
+				msgs, _, rerr := a.store.v2.ReadTurnRange(a.id, entries[i].TurnSeq, entries[i].TurnSeq)
+				if rerr != nil {
+					continue
+				}
+				if model, saw := observeAssistantModel(msgs); saw {
+					observed = model
+					sawAssistant = true
+					break
+				}
+			}
+		}
+	}
+	if observed != "" {
+		a.rec.LastModel = observed
+	} else if curTotal < prevTotal || !sawAssistant {
+		a.rec.LastModel = ""
+	}
 }
 
 func (a *sessionActor) onForkFromV2(m forkReqMsg) {
@@ -3264,18 +3378,49 @@ func (a *sessionActor) onForkFromV2(m forkReqMsg) {
 		m.Reply <- forkResult{Error: "Could not copy the conversation: " + err.Error()}
 		return
 	}
+	var liveTail []provider.Message
 	if endGlobal > diskMsgs {
 		liveStart := max(0, diskMsgs-a.rec.HotBaseMsgIdx)
 		liveEnd := min(len(a.rec.Messages), endGlobal-a.rec.HotBaseMsgIdx)
 		if liveEnd > liveStart {
+			liveTail = a.rec.Messages[liveStart:liveEnd]
 			tws := buildTurnWritesFromRecord(&SessionRecord{
-				Messages:     a.rec.Messages[liveStart:liveEnd],
+				Messages:     liveTail,
 				FileBalloons: a.rec.FileBalloons,
 			}, 0)
 			if _, err := a.store.v2.AppendTurns(rec.ID, tws); err != nil {
 				m.Reply <- forkResult{Error: "Could not copy live turns: " + err.Error()}
 				return
 			}
+		}
+	}
+	if endGlobal == 0 {
+		rec.LastModel = ""
+	} else {
+		observed, sawAssistant := observeAssistantModel(liveTail)
+		if !sawAssistant && diskUpTo > 0 {
+			if forkEntries, rerr := a.store.v2.ReadTurnIndex(rec.ID); rerr == nil {
+				for i := len(forkEntries) - 1; i >= 0; i-- {
+					if len(liveTail) > 0 && forkEntries[i].FirstMsgIdx >= diskUpTo {
+						continue
+					}
+					msgs, _, terr := a.store.v2.ReadTurnRange(rec.ID, forkEntries[i].TurnSeq, forkEntries[i].TurnSeq)
+					if terr != nil {
+						continue
+					}
+					if model, saw := observeAssistantModel(msgs); saw {
+						observed = model
+						sawAssistant = true
+						break
+					}
+				}
+			}
+		}
+		parentTotal := max(a.rec.TotalMsgs, a.rec.globalMsgCount())
+		if observed != "" {
+			rec.LastModel = observed
+		} else if endGlobal < parentTotal {
+			rec.LastModel = ""
 		}
 	}
 	if err := a.store.writeMetaV2(rec.ID, recordMeta(rec)); err != nil {
@@ -3408,6 +3553,7 @@ func cloneConversationHistoryForFork(st *diskStore, sourceRec *SessionRecord, ta
 	targetRec.Compaction = core.TruncateCompaction(sourceRec.Compaction, totalMsgs)
 	targetRec.LastDate = sourceRec.LastDate
 	targetRec.LastMode = sourceRec.LastMode
+	targetRec.LastModel = sourceRec.LastModel
 	targetRec.Todos = nil
 	targetRec.BgTasks = nil
 	targetRec.Queue = nil
@@ -3658,13 +3804,16 @@ func (a *sessionActor) applyControlWAL(ev walEvent) {
 			v := *ev.TodosOpen
 			a.rec.TodosOpen = &v
 		}
-		// Commit marker / deadline persistence + LastDate/LastMode (date/mode
+		// Commit marker / deadline persistence + LastDate/LastMode/LastModel (date/mode/model
 		// directives fire once per change).
 		if ev.LastDate != "" {
 			a.rec.LastDate = ev.LastDate
 		}
 		if ev.LastMode != "" {
 			a.rec.LastMode = ev.LastMode
+		}
+		if ev.LastModel != "" {
+			a.rec.LastModel = ev.LastModel
 		}
 		if ev.AttentionSeq != nil {
 			a.rec.AttentionSeq = *ev.AttentionSeq
@@ -3772,7 +3921,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 				return
 			}
 		}
-		if m.tool == "summary" || m.tool == completionToolName || m.tool == messageUserToolName {
+		if m.tool == "checkpoint" || m.tool == completionToolName || m.tool == messageUserToolName {
 			m.reply <- approvalOutcome{approved: true, decision: "once"}
 			return
 		}
@@ -4427,7 +4576,7 @@ func hasOpenToolBatch(msgs []provider.Message) bool {
 		case provider.RoleUser:
 			// Skip already-interleaved synthetic notices (e.g. legacy transcripts)
 			// so an open tool batch behind them is still recognized.
-			if m.Meta != nil && (m.Meta["background_delivery"] != "" || m.Meta["subagent_delivery"] != "" || m.Meta["swarm_delivery"] != "" || m.Meta["goal_delivery"] != "" || m.Meta[skillNoticeMetaKey] != "") {
+			if m.Meta != nil && (m.Meta["background_delivery"] != "" || m.Meta["subagent_delivery"] != "" || m.Meta["swarm_delivery"] != "" || m.Meta["goal_delivery"] != "" || m.Meta["model_switch"] != "" || m.Meta[skillNoticeMetaKey] != "") {
 				continue
 			}
 			return false
@@ -4953,6 +5102,10 @@ func (a *sessionActor) onSwarmWake(m swarmWakeMsg) {
 	}
 	if a.swarmWakeDelivered(m.WakeID) {
 		ack(swarmWakeAck{Accepted: true, AlreadyDelivered: true})
+		return
+	}
+	if a.swarms != nil && m.LeaseEpoch > 0 && !a.swarms.IsLeaseCurrent(m.SwarmID, a.id, m.LeaseEpoch) {
+		ack(swarmWakeAck{})
 		return
 	}
 	if a.state != stateIdle {

@@ -188,10 +188,13 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if !sw.Base || sw.Order != 35 || sw.Mode != "agentic" || sw.Usable != "deny" || sw.DisplayName != "Swarm" || sw.Icon != "lucide:network" || !containsStr(sw.Provides, "swarm") {
 		t.Fatalf("swarm builtin drifted: %+v", sw)
 	}
-	for _, toolName := range []string{"swarm", "post_message", "read_board", "swarm_wait", "swarm_plan"} {
+	for _, toolName := range []string{"swarm", "post_message", "read_board", "swarm_plan"} {
 		if sw.Permissions[toolName].Policy != skills.PolicyYolo {
 			t.Fatalf("swarm must grant %s yolo, got %+v", toolName, sw.Permissions[toolName])
 		}
+	}
+	if sw.Permissions["swarm_wait"].Policy != skills.PolicyDeny {
+		t.Fatalf("swarm must deny swarm_wait for coordinator, got %+v", sw.Permissions["swarm_wait"])
 	}
 	if sw.Permissions["invoke_subagent"].Policy != skills.PolicyDeny {
 		t.Fatalf("swarm must deny invoke_subagent so coordinator never mixes Phase 1 & Phase 2 tools: %+v", sw.Permissions["invoke_subagent"])
@@ -431,9 +434,6 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 	// agentic_base grants run_code: ask (inherited by build, learning, swarm,
 	// swarm_worker), while plan grants run_code: yolo (enforced read-only PTC)
 	// and subagent_explore hard-denies run_code.
-	if _, hasLegacy := list["agentic_base"].Permissions["exec_script"]; hasLegacy {
-		t.Fatalf("agentic_base should declare canonical run_code, not legacy exec_script: %+v", list["agentic_base"].Permissions)
-	}
 	for _, name := range []string{"agentic_base", "build", "learning", "swarm", "swarm_worker"} {
 		if got := list[name].Permissions["run_code"].Policy; got != skills.PolicyAsk {
 			t.Fatalf("%s must inherit run_code: ask, got %q", name, got)
@@ -460,9 +460,6 @@ func TestBuiltinExecutionDisciplineAndStagedSwarmContracts(t *testing.T) {
 		if !strings.Contains(agenticBody, needle) {
 			t.Fatalf("agentic_base.js missing execution discipline guidance %q", needle)
 		}
-	}
-	if strings.Contains(agenticBody, "exec_script") {
-		t.Fatal("agentic_base.js must reference canonical run_code, not legacy exec_script")
 	}
 
 	// Build reinforces direct entry, run_code PTC, and scoped verification.

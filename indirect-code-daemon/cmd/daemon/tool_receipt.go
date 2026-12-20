@@ -79,12 +79,12 @@ type recordedTool struct {
 }
 
 // isReadOnlyCall reports whether a recordedTool invocation is a pure read-only
-// in-process PTC script (`run_code` / legacy `exec_script` with `readonly: true`
-// or pure read-only PTC routing). Such calls never spawn runners or mutate
-// disk/processes, so they must not be blocked by unknown-execution lockouts.
+// in-process PTC script (`run_code` with `readonly: true` or pure read-only PTC
+// routing). Such calls never spawn runners or mutate disk/processes, so they
+// must not be blocked by unknown-execution lockouts.
 func (t *recordedTool) isReadOnlyCall(args json.RawMessage) bool {
 	name := t.Name()
-	if name != "run_code" && name != "exec_script" {
+	if name != "run_code" {
 		return false
 	}
 	if es, ok := t.Tool.(*tools.ExecScriptTool); ok && es != nil {
@@ -196,7 +196,7 @@ func (t *recordedTool) Execute(ctx context.Context, args json.RawMessage, progre
 		return core.ToolResult{}, err
 	} // retain uncertain claim
 	result, runErr := t.Tool.Execute(core.WithExecutionID(ctx, id), args, progress)
-	if t.Name() == "bash" || t.Name() == "run_code" || t.Name() == "exec_script" {
+	if t.Name() == "bash" || t.Name() == "run_code" {
 		// A wrapper exit (including persistence failure) is not proof that
 		// the user's command failed before producing an external effect.
 		launchPath := runnerLaunchPath(t.root, id)

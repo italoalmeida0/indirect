@@ -85,47 +85,33 @@ func TestRunCodeNameAndPlanReadOnlyPTCEnforcement(t *testing.T) {
 	}
 }
 
-func TestLegacyExecScriptAliasInPermissionRulesAndPolicy(t *testing.T) {
+func TestCanonicalRunCodePermissionRulesAndPolicy(t *testing.T) {
 	t.Parallel()
 	ws := t.TempDir()
 	codeArgs, _ := json.Marshal(map[string]any{"code": "import fs from 'node:fs'; console.log(fs.existsSync('.'));"})
 
-	// 1. Legacy saved allow rule naming "exec_script" allows "run_code" under "ask".
-	allowLegacy := []PermissionRule{{ID: "r1", Kind: "tool", Pattern: "exec_script", Effect: "allow"}}
-	if ev := EvaluateToolCall("run_code", codeArgs, "ask", ws, "", false, allowLegacy); ev.Verdict != VerdictAllow {
-		t.Fatalf("legacy allow rule for exec_script must match run_code, got %+v", ev)
+	// 1. Canonical saved allow rule naming "run_code" allows "run_code" under "ask".
+	allowCanonical := []PermissionRule{{ID: "r1", Kind: "tool", Pattern: "run_code", Effect: "allow"}}
+	if ev := EvaluateToolCall("run_code", codeArgs, "ask", ws, "", false, allowCanonical); ev.Verdict != VerdictAllow {
+		t.Fatalf("canonical allow rule for run_code must match run_code, got %+v", ev)
 	}
 
-	// 2. Legacy saved deny rule naming "exec_script" denies "run_code" even under "auto".
-	denyLegacy := []PermissionRule{{ID: "r2", Kind: "tool", Pattern: "exec_script", Effect: "deny"}}
-	if ev := EvaluateToolCall("run_code", codeArgs, "auto", ws, "", false, denyLegacy); ev.Verdict != VerdictDeny {
-		t.Fatalf("legacy deny rule for exec_script must block run_code, got %+v", ev)
+	// 2. Canonical saved deny rule naming "run_code" denies "run_code" even under "auto".
+	denyCanonical := []PermissionRule{{ID: "r2", Kind: "tool", Pattern: "run_code", Effect: "deny"}}
+	if ev := EvaluateToolCall("run_code", codeArgs, "auto", ws, "", false, denyCanonical); ev.Verdict != VerdictDeny {
+		t.Fatalf("canonical deny rule for run_code must block run_code, got %+v", ev)
 	}
 
-	// 3. Canonical saved deny rule naming "run_code" also blocks legacy "exec_script" calls.
-	denyCanonical := []PermissionRule{{ID: "r3", Kind: "tool", Pattern: "run_code", Effect: "deny"}}
-	if ev := EvaluateToolCall("exec_script", codeArgs, "auto", ws, "", false, denyCanonical); ev.Verdict != VerdictDeny {
-		t.Fatalf("canonical deny rule for run_code must block legacy exec_script, got %+v", ev)
-	}
-
-	// 4. Ask verdict on legacy "exec_script" proposes canonical "run_code" rule pattern.
-	evAsk := EvaluateToolCall("exec_script", codeArgs, "ask", ws, "", false, nil)
+	// 3. Ask verdict on "run_code" proposes canonical "run_code" rule pattern.
+	evAsk := EvaluateToolCall("run_code", codeArgs, "ask", ws, "", false, nil)
 	if evAsk.Verdict != VerdictAsk {
-		t.Fatalf("expected VerdictAsk for legacy exec_script under ask, got %+v", evAsk)
+		t.Fatalf("expected VerdictAsk for run_code under ask, got %+v", evAsk)
 	}
 	if evAsk.Meta.ProposedRule == nil || evAsk.Meta.ProposedRule.Pattern != "run_code" {
 		t.Fatalf("expected ProposedRule.Pattern == run_code, got %+v", evAsk.Meta.ProposedRule)
 	}
 
-	// 5. Legacy Bash.Allow permission allowlist accepts both "run_code" and "exec_script".
-	var pAllowLegacy PermissionSet
-	pAllowLegacy.Bash.Mode = "allowlist"
-	pAllowLegacy.Bash.Allow = []string{"exec_script"}
-	sbLegacy := NewSandbox(ws)
-	sbLegacy.SetPermissions(&pAllowLegacy)
-	if err := sbLegacy.CheckExecScriptPermission(); err != nil {
-		t.Fatalf("CheckExecScriptPermission should accept legacy exec_script allowlist entry: %v", err)
-	}
+	// 4. Bash.Allow permission allowlist accepts canonical "run_code" only.
 	var pAllowCanonical PermissionSet
 	pAllowCanonical.Bash.Mode = "allowlist"
 	pAllowCanonical.Bash.Allow = []string{"run_code"}
@@ -140,6 +126,6 @@ func TestLegacyExecScriptAliasInPermissionRulesAndPolicy(t *testing.T) {
 	sbReject := NewSandbox(ws)
 	sbReject.SetPermissions(&pReject)
 	if err := sbReject.CheckExecScriptPermission(); err == nil {
-		t.Fatal("CheckExecScriptPermission should reject when neither run_code nor exec_script is in allowlist")
+		t.Fatal("CheckExecScriptPermission should reject when run_code is not in allowlist")
 	}
 }

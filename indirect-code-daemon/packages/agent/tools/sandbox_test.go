@@ -290,7 +290,7 @@ func TestSandboxReadOnlyBlocksGitFlagsAndNestedShell(t *testing.T) {
 		"go build ./...",
 		"make all",
 		"npm install",
-		"exec_script ; rm -rf src",
+		"run_code ; rm -rf src",
 	}
 	for _, cmd := range blocked {
 		if err := sb.CheckCommand(cmd); err == nil {
@@ -303,7 +303,7 @@ func TestSandboxReadOnlyBlocksGitFlagsAndNestedShell(t *testing.T) {
 		"sh -c 'cat $HOME/.ssh/id_rsa'",
 		"bash -c \"cat ~/.ssh/id_rsa\"",
 		"echo $(cat $HOME/.ssh/id_rsa)",
-		"exec_script ; cd /etc",
+		"run_code ; cd /etc",
 	} {
 		if err := sb.CheckCommand(lockedCmd); err == nil {
 			t.Fatalf("expected %q to be blocked in locked mode", lockedCmd)
@@ -312,12 +312,12 @@ func TestSandboxReadOnlyBlocksGitFlagsAndNestedShell(t *testing.T) {
 
 	perms := &PermissionSet{}
 	perms.Bash.Mode = "allowlist"
-	perms.Bash.Allow = []string{"exec_script", "node"}
+	perms.Bash.Allow = []string{"run_code", "node"}
 	sb.Permissions = perms
 	if err := sb.CheckExecScriptPermission(); err != nil {
 		t.Fatalf("expected CheckExecScriptPermission to pass, got: %v", err)
 	}
-	if err := sb.CheckBashPermission("exec_script ; rm -rf src"); err == nil {
-		t.Fatal("expected CheckBashPermission to reject 'exec_script ; rm -rf src'")
+	if err := sb.CheckBashPermission("run_code ; rm -rf src"); err == nil {
+		t.Fatal("expected CheckBashPermission to reject 'run_code ; rm -rf src'")
 	}
 }

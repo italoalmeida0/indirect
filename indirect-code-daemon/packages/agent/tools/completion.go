@@ -33,7 +33,7 @@ type finishArgs struct {
 	FinalMessageToUser string `json:"final_message_to_user"`
 }
 
-const finishArgsJSON = `{"type":"object","properties":{"final_message_to_user":{"type":"string","description":"The final message delivered to the user (Markdown). This is the ONLY text the user ever reads: tool calls, commentary and progress updates are invisible to them. Write the complete answer here — what changed and where, how it was validated, anything the user must know or do next."}},"required":["final_message_to_user"]}`
+const finishArgsJSON = `{"type":"object","properties":{"final_message_to_user":{"type":"string","description":"The complete final answer delivered to the user when the turn finishes (Markdown). Free conversational text outside tools is discarded and private working_notes are never shown (only checkpoint status updates and message_user appear mid-turn). Write the full answer here — what changed and where, how it was validated, and anything the user must know or do next."}},"required":["final_message_to_user"]}`
 
 func (*FinishEntireRequestTool) Name() string { return "finish_entire_request" }
 
@@ -42,13 +42,13 @@ func (*FinishEntireRequestTool) Name() string { return "finish_entire_request" }
 func (t *FinishEntireRequestTool) Description() string {
 	switch t.Mode {
 	case "plan":
-		return "Finish the turn and hand your implementation plan to the user for review. Call this tool when the relevant files and interfaces are verified and the plan is concrete and decision-complete — never between plan steps or while a blocking clarification is still pending. Put the entire plan in final_message_to_user: the single text the user reads. Everything you wrote outside this tool is discarded and invisible."
+		return "Finish the turn and hand your implementation plan to the user for review. Call this tool when the relevant files and interfaces are verified and the plan is concrete and decision-complete — never between plan steps or while a blocking clarification is still pending. Put the complete final plan in final_message_to_user: free conversational text outside tools is discarded and private working_notes are never shown (only checkpoint status updates and message_user appear mid-turn)."
 	case "learning":
-		return "Finish the turn and deliver your report to the learner. Call this tool once, when the current checks are verified and your guidance is ready — never between steps. Put the complete report in final_message_to_user: what you read, tested and verified, your observations, hints and the next guiding question — never the solution itself. This is the ONLY text the learner reads; everything written outside this tool is discarded and invisible."
+		return "Finish the turn and deliver your report to the learner. Call this tool once, when the current checks are verified and your guidance is ready — never between steps. Put the complete final report in final_message_to_user: what you read, tested and verified, your observations, hints and the next guiding question — never the solution itself. Free conversational text outside tools is discarded and private working_notes are never shown (only checkpoint status updates and message_user appear mid-turn)."
 	case "swarm":
-		return "Finish the current coordinator turn and deliver your message to the user. In Swarm mode, use this tool to send a concise kickoff (including [Open Swarm Board](swarm:board)), ask a blocking decision, or deliver the final verified result. Before delivering the final result of a completed swarm: verify all active workers finished cleanly, integrate isolated workspaces before killing workers, and post a final [done] summary (with no @mention) on the board so the monitor goes dormant. Answering the user already parks you — do not also call swarm_wait in the same turn."
+		return "Finish the current coordinator turn and deliver your message to the user. In Swarm mode, use this tool to send a concise kickoff (including [Open Swarm Board](swarm:board)), post a concise 1-paragraph mid-swarm progress update (which parks you at zero tokens while workers execute), ask a blocking decision, or deliver the final verified result. Before delivering the final result of a completed swarm: verify all active workers finished cleanly, integrate isolated workspaces before killing workers, and post a final [done] summary (with no @mention) on the board so the monitor goes dormant. Answering the user already parks you at zero tokens — never call swarm_wait as the coordinator."
 	default:
-		return "Finish the turn and deliver your final answer to the user. Call this tool once when the request is complete — all requested changes implemented and validated — or immediately when the user only asked a question. Never call it after an intermediate step, while a checklist item is still open, or while dependent background tasks are still running; once verification is green, call it promptly rather than re-checking in circles. Put everything the user must know in final_message_to_user: this is the ONLY text they read, so tool calls, progress updates and any text written outside this tool are all invisible to them."
+		return "Finish the turn and deliver your answer to the user. Call this tool once when the request is complete — all requested changes implemented and validated — immediately when the user only asked a question, or with a concise 1-paragraph progress update when handing back control while background subagents are still running. Never call it after an intermediate step with no running subagents, while a checklist item is still open (unless subagents are actively working on it), or while dependent background shell tasks are still running; once verification is green, call it promptly rather than re-checking in circles. Put everything the user must know in final_message_to_user as the complete final answer delivered when the turn finishes: free conversational text outside tools is discarded and private working_notes are never shown (only checkpoint status updates and message_user appear mid-turn)."
 	}
 }
 
@@ -63,7 +63,7 @@ func (t *FinishEntireRequestTool) Execute(ctx context.Context, raw json.RawMessa
 	if message == "" {
 		return core.ToolResult{
 			IsError: true,
-			Content: []provider.Content{provider.TextBlock{Text: "final_message_to_user is required: write the complete final message for the user (Markdown). It is the only text they read."}},
+			Content: []provider.Content{provider.TextBlock{Text: "final_message_to_user is required: write the complete final answer for the user (Markdown). Free conversational text outside tools is discarded."}},
 		}, nil
 	}
 	if t.IncompleteCheck != nil {
@@ -79,7 +79,7 @@ func (t *FinishEntireRequestTool) Execute(ctx context.Context, raw json.RawMessa
 			return core.ToolResult{}, err
 		}
 	}
-	const done = "Request finished; final_message_to_user is the only text the user reads."
+	const done = "Request finished; final_message_to_user delivered to the user."
 	return core.ToolResult{
 		Content: []provider.Content{provider.TextBlock{Text: done}},
 		Attrs:   []core.Attr{{Key: "info", Value: done}},

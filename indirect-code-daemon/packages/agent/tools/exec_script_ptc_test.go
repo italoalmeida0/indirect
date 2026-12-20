@@ -375,6 +375,7 @@ func TestToolConcurrencyClassAndTargetPaths(t *testing.T) {
 		{"exec_script_ptc_flag", &ExecScriptTool{CWD: dir}, `{"code":"return 1","readonly":true}`},
 		{"exec_script_ptc_auto", &ExecScriptTool{CWD: dir}, `{"code":"return tools.glob('*.go')"}`},
 		{"exec_script_ro_mode", &ExecScriptTool{CWD: dir, ReadOnlyMode: true}, `{"code":"console.log(1)"}`},
+		{"checkpoint", &CheckpointTool{}, `{"status":"Completed refactor step","working_notes":"- next: run tests"}`},
 	}
 	for _, tc := range readTools {
 		if got := tc.tool.ToolConcurrencyClass(json.RawMessage(tc.args)); got != "read" {
@@ -423,7 +424,6 @@ func TestToolConcurrencyClassAndTargetPaths(t *testing.T) {
 		{"bg_cancel", &BgCancelTool{}, `{"job_id":"bg_1"}`},
 		{"todo", &TodoTool{}, `{"items":[]}`},
 		{"question", &QuestionTool{}, `{"questions":[]}`},
-		{"summary", &SummaryTool{}, `{"for_user":"x","for_me":"y"}`},
 	}
 	for _, tc := range exclusiveTools {
 		if got := tc.tool.ToolConcurrencyClass(json.RawMessage(tc.args)); got != "exclusive" {

@@ -32,16 +32,15 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const files = count("read");
   const searches = count("glob", "search");
   const inspections = count("inspect");
-  const commands = count("bash", "run_code", "exec_script", "python");
+  const commands = count("bash", "run_code");
   const waits = count("bg_await");
-  const edits = count("edit", "write", "patch");
+  const edits = count("edit", "write");
   const questions = count("question");
   const webPages = count("fetch_url");
   const webSearches = count("search_web");
-  const bgChecks = count("bg_check", "bg_list", "bg_tail");
+  const bgChecks = count("bg_check");
   const bgCancels = count("bg_cancel");
-  const todoWrites = count("todo", "todowrite");
-  const todoReads = count("todoread");
+  const todoWrites = count("todo");
   let goalChecks = 0;
   let goalUpdates = 0;
   for (const u of units) {
@@ -57,7 +56,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const widgetUpdates = count("widget_set", "widget_edit");
   const widgetLints = count("widget_lint");
   const widgetInspects = count("widget_read", "widget_list");
-  const summaries = count("summary");
+  const checkpoints = count("checkpoint");
   const userMessages = count("message_user");
   const finishes = count("finish_entire_request");
   const historyLookups = count("session_history");
@@ -87,14 +86,13 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
     bgChecks +
     bgCancels +
     todoWrites +
-    todoReads +
     goalChecks +
     goalUpdates +
     skills +
     widgetUpdates +
     widgetLints +
     widgetInspects +
-    summaries +
+    checkpoints +
     userMessages +
     finishes +
     historyLookups +
@@ -136,14 +134,13 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   if (bgChecks > 0) push(`Checked ${plural(bgChecks, "job")}`, bgChecks);
   if (bgCancels > 0) push(`Stopped ${plural(bgCancels, "job")}`, bgCancels);
   if (todoWrites > 0) push("Updated task plan", todoWrites);
-  if (todoReads > 0) push("Checked task plan", todoReads);
   if (goalUpdates > 0) push("Updated goal", goalUpdates);
   if (goalChecks > 0) push("Checked goal", goalChecks);
   if (skills > 0) push(`Loaded ${plural(skills, "skill")}`, skills);
   if (widgetUpdates > 0) push(`Updated ${plural(widgetUpdates, "widget")}`, widgetUpdates);
   if (widgetLints > 0) push(`Linted ${plural(widgetLints, "widget")}`, widgetLints);
   if (widgetInspects > 0) push(`Inspected ${plural(widgetInspects, "widget")}`, widgetInspects);
-  if (summaries > 0) push(`Recorded ${plural(summaries, "summary", "summaries")}`, summaries);
+  if (checkpoints > 0) push(`Recorded ${plural(checkpoints, "checkpoint")}`, checkpoints);
   if (userMessages > 0) push(`Sent ${plural(userMessages, "message")}`, userMessages);
   if (finishes > 0) push("Completed response", finishes);
   if (historyLookups > 0) push(`Checked history${historyLookups > 1 ? ` (${historyLookups})` : ""}`, historyLookups);

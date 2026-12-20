@@ -829,4 +829,179 @@ describe("Smart active-viewing suppression in createTurnNotify", () => {
       }
     });
   });
+
+  test("suppresses intermediate Turn finished notifications while activeChildren/swarm workers/subagents are running, and notifies on error or final completion", async () => {
+    await withNotificationAndAudioMocks({ notificationPermission: "granted" }, (spies) => {
+      const env = createFakeBrowserEnv({ visibilityState: "hidden", focused: false, now: 1_000 });
+      const presence = createActivePresence({ doc: env.doc, win: env.win, now: env.now });
+      let swarmWorking = 3;
+      let subRunning = 0;
+
+      const notify = createTurnNotify({
+        hosts: () => [makeHost("h1", "Mac")],
+        sessions: () => [
+          {
+            id: "s1",
+            hostId: "h1",
+            title: "3D Racing Game",
+            swarmSummary: { active: swarmWorking > 0, working: swarmWorking, needsYou: 0 },
+            subagentCount: { running: subRunning, needsYou: 0 },
+          },
+        ],
+        toast: () => {},
+        onOpenSession: () => {},
+        activeHostId: () => "h1",
+        activeSessionId: () => "other",
+        activePresence: presence,
+      });
+
+      try {
+        // 1. Daemon stamps activeChildren: true on session_status: idle -> suppressed!
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "running" } as any);
+        notify.noteMessage({
+          type: "session_status",
+          hostId: "h1",
+          sessionId: "s1",
+          status: "idle",
+          activeChildren: true,
+        } as any);
+        expect(spies.notifications).toHaveLength(0);
+        expect(spies.getAudioChimes()).toBe(0);
+
+        // 2. Even without activeChildren flag, live swarmSummary.working > 0 suppresses "done"!
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "running" } as any);
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "idle" } as any);
+        expect(spies.notifications).toHaveLength(0);
+
+        // 3. Same for normal agentic subagents running (subagentCount.running > 0).
+        swarmWorking = 0;
+        subRunning = 2;
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "running" } as any);
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "idle" } as any);
+        expect(spies.notifications).toHaveLength(0);
+
+        // 4. Errors still notify immediately even while children are running!
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "running" } as any);
+        notify.noteMessage({
+          type: "agent_event",
+          hostId: "h1",
+          sessionId: "s1",
+          event: { type: "turn_end", error: "provider boom" },
+        } as any);
+        notify.noteMessage({
+          type: "session_status",
+          hostId: "h1",
+          sessionId: "s1",
+          status: "idle",
+          activeChildren: true,
+        } as any);
+        expect(spies.notifications).toHaveLength(1);
+        expect(spies.notifications[0]!.title).toBe("Turn failed — 3D Racing Game");
+
+        // 5. Once all children finish, the final parent turn fires Turn finished!
+        subRunning = 0;
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "running" } as any);
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "idle" } as any);
+        expect(spies.notifications).toHaveLength(2);
+        expect(spies.notifications[1]!.title).toBe("Turn finished — 3D Racing Game");
+      } finally {
+        notify.dispose();
+        presence.dispose();
+      }
+    });
+  });
+
+  test("authoritative activeChildren: false on session_status: idle notifies even while mirror holds stale swarmSummary/subagentCount", async () => {
+    await withNotificationAndAudioMocks({ notificationPermission: "granted" }, (spies) => {
+      const env = createFakeBrowserEnv({ visibilityState: "hidden", focused: false, now: 1_000 });
+      const presence = createActivePresence({ doc: env.doc, win: env.win, now: env.now });
+
+      const notify = createTurnNotify({
+        hosts: () => [makeHost("h1", "Mac")],
+        sessions: () => [
+          {
+            id: "s1",
+            hostId: "h1",
+            title: "Stale Mirror Swarm",
+            swarmSummary: { active: true, working: 2, needsYou: 0 },
+            subagentCount: { running: 1, needsYou: 0 },
+          },
+        ],
+        toast: () => {},
+        onOpenSession: () => {},
+        activeHostId: () => "h1",
+        activeSessionId: () => "other",
+        activePresence: presence,
+      });
+
+      try {
+        // Explicit activeChildren: false from the daemon is authoritative and MUST notify
+        // even though the mirrored SignalDB row has not yet pulled the updated rollup.
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "running" } as any);
+        notify.noteMessage({
+          type: "session_status",
+          hostId: "h1",
+          sessionId: "s1",
+          status: "idle",
+          activeChildren: false,
+        } as any);
+
+        expect(spies.notifications).toHaveLength(1);
+        expect(spies.notifications[0]!.title).toBe("Turn finished — Stale Mirror Swarm");
+        expect(spies.getAudioChimes()).toBe(1);
+
+        // Explicit activeChildren: true still suppresses even when mirror were cleared.
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "running" } as any);
+        notify.noteMessage({
+          type: "session_status",
+          hostId: "h1",
+          sessionId: "s1",
+          status: "idle",
+          activeChildren: true,
+        } as any);
+        expect(spies.notifications).toHaveLength(1);
+        expect(spies.getAudioChimes()).toBe(1);
+      } finally {
+        notify.dispose();
+        presence.dispose();
+      }
+    });
+  });
+
+  test("goal_updated with goal: null sets lastGoalPhase to empty string so stale mirrored active goal does not suppress idle notification", async () => {
+    await withNotificationAndAudioMocks({ notificationPermission: "granted" }, (spies) => {
+      const env = createFakeBrowserEnv({ visibilityState: "hidden", focused: false, now: 1_000 });
+      const presence = createActivePresence({ doc: env.doc, win: env.win, now: env.now });
+
+      const notify = createTurnNotify({
+        hosts: () => [makeHost("h1", "Mac")],
+        sessions: () => [
+          {
+            id: "s1",
+            hostId: "h1",
+            title: "Goal Cleared Session",
+            // Mirror still shows active during the 300ms SignalDB debounce window.
+            goal: { id: "g1", revision: 1, phase: "active" },
+          },
+        ],
+        toast: () => {},
+        onOpenSession: () => {},
+        activeHostId: () => "h1",
+        activeSessionId: () => "other",
+        activePresence: presence,
+      });
+
+      try {
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "running" } as any);
+        notify.noteMessage({ type: "goal_updated", hostId: "h1", sessionId: "s1", goal: null } as any);
+        notify.noteMessage({ type: "session_status", hostId: "h1", sessionId: "s1", status: "idle" } as any);
+
+        expect(spies.notifications).toHaveLength(1);
+        expect(spies.notifications[0]!.title).toBe("Turn finished — Goal Cleared Session");
+      } finally {
+        notify.dispose();
+        presence.dispose();
+      }
+    });
+  });
 });

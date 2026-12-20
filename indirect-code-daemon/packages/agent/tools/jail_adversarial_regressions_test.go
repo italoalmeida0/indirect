@@ -813,3 +813,129 @@ func TestJailRegression_CurlWgetSSRFParityAcrossAutoAskAndFull(t *testing.T) {
 		t.Fatalf("expected VerdictAsk for public URL in auto mode without net rule, got %s", evPub.Verdict)
 	}
 }
+
+func TestJailRegression_SpeculativeAccessNeverPromptsOnProtectedDaemonOrWorkspacePaths(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	daemonRoot := filepath.Join(base, ".indirect-code")
+	slotDir := filepath.Join(daemonRoot, "slots", "slot-a")
+	for _, d := range []string{
+		ws,
+		filepath.Join(ws, ".git", "hooks"),
+		slotDir,
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envFile := filepath.Join(ws, ".env")
+	hookFile := filepath.Join(ws, ".git", "hooks", "pre-commit")
+	daemonFile := filepath.Join(slotDir, "state.json")
+	for p, body := range map[string]string{
+		envFile:    "SECRET=1\n",
+		hookFile:   "#!/bin/sh\n",
+		daemonFile: `{"secret":true}`,
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var asks atomic.Int32
+	rt, err := NewPolicyRuntime(RuntimeJailSpec{
+		AccessMode:           "auto",
+		Workspace:            ws,
+		TmpDir:               t.TempDir(),
+		ProtectedDaemonRoots: []string{daemonRoot},
+	}, os.Environ(), func(ctx context.Context, req MidExecApprovalReq) (MidExecApprovalResp, error) {
+		asks.Add(1)
+		return MidExecApprovalResp{Decision: "deny"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Speculative read of sensitive daemon path MUST fail closed with 0 prompts!
+	err = rt.hook.CheckAccess(context.Background(), unish.AccessRequest{
+		Op:          unish.OpRead,
+		Command:     "cat",
+		Path:        daemonFile,
+		RawPath:     daemonFile,
+		WorkDir:     ws,
+		Speculative: true,
+	})
+	var denial *unish.AccessDenialError
+	if err == nil || !strings.Contains(err.Error(), "speculative access to protected daemon path denied") {
+		t.Fatalf("expected speculative daemon denial error, got %v", err)
+	}
+	if asks.Load() != 0 {
+		t.Fatalf("speculative daemon path read MUST NOT prompt user, got asks=%d", asks.Load())
+	}
+
+	// 2. Speculative read of protected workspace path (.env) MUST fail closed with 0 prompts!
+	err = rt.hook.CheckAccess(context.Background(), unish.AccessRequest{
+		Op:          unish.OpRead,
+		Command:     "cat",
+		Path:        envFile,
+		RawPath:     envFile,
+		WorkDir:     ws,
+		Speculative: true,
+	})
+	if err == nil {
+		t.Fatal("expected speculative protected workspace read to be denied")
+	}
+	if asks.Load() != 0 {
+		t.Fatalf("speculative protected workspace read MUST NOT prompt user, got asks=%d", asks.Load())
+	}
+
+	// 3. Speculative write to protected workspace path (.git/hooks/pre-commit) MUST fail closed with 0 prompts!
+	err = rt.hook.CheckAccess(context.Background(), unish.AccessRequest{
+		Op:          unish.OpWrite,
+		Command:     "sh",
+		Path:        hookFile,
+		RawPath:     hookFile,
+		WorkDir:     ws,
+		Speculative: true,
+	})
+	if err == nil {
+		t.Fatal("expected speculative protected workspace write to be denied")
+	}
+	if asks.Load() != 0 {
+		t.Fatalf("speculative protected workspace write MUST NOT prompt user, got asks=%d", asks.Load())
+	}
+	_ = denial
+
+	// 4. Non-speculative checks MUST still prompt user as before.
+	_ = rt.hook.CheckAccess(context.Background(), unish.AccessRequest{
+		Op:      unish.OpRead,
+		Command: "cat",
+		Path:    daemonFile,
+		RawPath: daemonFile,
+		WorkDir: ws,
+	})
+	if asks.Load() != 1 {
+		t.Fatalf("expected non-speculative daemon read to prompt user once, got asks=%d", asks.Load())
+	}
+	_ = rt.hook.CheckAccess(context.Background(), unish.AccessRequest{
+		Op:      unish.OpRead,
+		Command: "cat",
+		Path:    envFile,
+		RawPath: envFile,
+		WorkDir: ws,
+	})
+	if asks.Load() != 2 {
+		t.Fatalf("expected non-speculative protected workspace read to prompt user, got asks=%d", asks.Load())
+	}
+	_ = rt.hook.CheckAccess(context.Background(), unish.AccessRequest{
+		Op:      unish.OpWrite,
+		Command: "sh",
+		Path:    hookFile,
+		RawPath: hookFile,
+		WorkDir: ws,
+	})
+	if asks.Load() != 3 {
+		t.Fatalf("expected non-speculative protected workspace write to prompt user, got asks=%d", asks.Load())
+	}
+}

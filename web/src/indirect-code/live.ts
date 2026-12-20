@@ -21,21 +21,21 @@ function partialString(raw: string, field: string): string | undefined {
 export function displayToolArgs(raw?: string): Record<string, any> {
   if (!raw) return {};
   try { const parsed = JSON.parse(raw); return parsed && typeof parsed === "object" ? parsed : {}; } catch { /* incomplete argument stream */ }
-  const values: Record<string, any> = { _raw: raw };
-  for (const field of ["path", "command", "code", "script", "content", "pattern", "old_text", "new_text"]) {
+  const values: Record<string, any> = {};
+  for (const field of ["path", "command", "code", "content", "pattern", "old_text", "new_text", "status"]) {
     const text = partialString(raw, field);
     if (text !== undefined) values[field] = text;
   }
   if (values.old_text !== undefined || values.new_text !== undefined) values.edits = [{old_text:values.old_text || "", new_text:values.new_text || ""}];
   return values;
 }
-export const SIGNAL_TOOL_NAMES = new Set(["todo", "finish_entire_request", "summary", "message_user"]);
+export const SIGNAL_TOOL_NAMES = new Set(["todo", "finish_entire_request", "checkpoint", "message_user"]);
 export const COMPLETION_TOOL_NAMES = new Set(["finish_entire_request"]);
 
-/** Prefix of the daemon's summary-gate tool refusals (core.SummaryGateBlockPrefix).
+/** Prefix of the daemon's checkpoint-gate tool refusals (core.CheckpointGateBlockPrefix).
  * Kept in sync with indirect-code-daemon/packages/core/agent.go. */
-export const SUMMARY_GATE_BLOCK_PREFIX =
-  "Blocked: a progress summary is required first. Other tools are on hold until the progress summary is recorded.";
+export const CHECKPOINT_GATE_BLOCK_PREFIX =
+  "Blocked: a progress checkpoint is required first. Other tools are on hold until checkpoint is recorded.";
 
 /** Prefix of the daemon's ephemeral skill-deactivation notice
  * (skillNoticeMessage in indirect-code-daemon/cmd/daemon/skill_prefix.go). */
@@ -50,7 +50,7 @@ export function isSyntheticNudge(text: string): boolean {
     (trimmed.startsWith("<system_prompt>") && trimmed.endsWith("</system_prompt>")) ||
     (trimmed.startsWith("<system-warn>") && trimmed.endsWith("</system-warn>")) ||
     trimmed.startsWith(SKILL_DEACTIVATION_NOTICE_PREFIX) ||
-    trimmed.startsWith(SUMMARY_GATE_BLOCK_PREFIX)
+    trimmed.startsWith(CHECKPOINT_GATE_BLOCK_PREFIX)
   );
 }
 
@@ -92,18 +92,18 @@ export function stripLeadingSystemPrompt(text: string): string {
   return cur;
 }
 
-/** True when a tool_result payload is a daemon summary-gate refusal meant solely for the model. */
-export function isSummaryGateToolResult(text?: string | null): boolean {
+/** True when a tool_result payload is a daemon checkpoint-gate refusal meant solely for the model. */
+export function isCheckpointGateToolResult(text?: string | null): boolean {
   if (!text) return false;
   const stripped = text.replace(/^<tool_result\b[^>]*>/i, "").replace(/<\/tool_result>\s*$/i, "").trim();
-  return stripped.startsWith(SUMMARY_GATE_BLOCK_PREFIX);
+  return stripped.startsWith(CHECKPOINT_GATE_BLOCK_PREFIX);
 }
 
 export function withoutContinueNudges(messages: ChatMessage[]): ChatMessage[] {
   const blockedCallIds = new Set<string>();
   for (const m of messages) {
     for (const b of m.blocks) {
-      if (b.type === "tool_result" && b.toolId && isSummaryGateToolResult(b.toolResult)) {
+      if (b.type === "tool_result" && b.toolId && isCheckpointGateToolResult(b.toolResult)) {
         blockedCallIds.add(b.toolId);
       }
     }
@@ -259,7 +259,7 @@ export function withoutTodoActivity(messages: ChatMessage[]): ChatMessage[] {
         }
         continue;
       }
-      if (b.type === "tool_call" && b.toolName === "summary") {
+      if (b.type === "tool_call" && b.toolName === "checkpoint") {
         mutated = true;
         const callId = b.toolId || "";
         const resBlock = callId ? signalResults.get(callId) : undefined;
@@ -267,13 +267,13 @@ export function withoutTodoActivity(messages: ChatMessage[]): ChatMessage[] {
         depResults.push(resBlock);
         if (!resBlock || resBlock.isError) continue;
         hadSummary = true;
-        let forUser = "";
+        let userStatus = "";
         try {
           const parsed = JSON.parse(b.toolArgs || "{}");
-          forUser = typeof parsed?.for_user === "string" ? parsed.for_user : "";
+          userStatus = typeof parsed?.status === "string" ? parsed.status : "";
         } catch {}
-        if (forUser.trim()) {
-          const trimmed = forUser.trim();
+        if (userStatus.trim()) {
+          const trimmed = userStatus.trim();
           if (
             !newBlocks.some((existing) => existing.type === "text" && existing.text?.trim() === trimmed) &&
             !message.blocks.some((existing) => existing.type === "text" && existing.text?.trim() === trimmed)

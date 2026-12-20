@@ -16,22 +16,19 @@ import type { ToolPartProps } from "./toolUnitModel";
 
 const EDIT_TOOL_BODIES: ReadonlySet<string> = new Set([
   "edit",
-  "patch",
   "read",
   "write",
 ]);
 
 const SCRIPT_TOOL_BODIES: ReadonlySet<string> = new Set([
   "run_code",
-  "exec_script",
-  "python",
 ]);
 
 const CONTEXT_TOOL_BODIES: ReadonlySet<string> = new Set([
   "explore",
   "inspect_images",
   "session_history",
-  "summary",
+  "checkpoint",
   "message_user",
   "finish_entire_request",
   "goal",
@@ -44,8 +41,6 @@ const WIDGET_TOOL_BODIES: ReadonlySet<string> = new Set([
   "widget_lint",
   "widget_list",
   "todo",
-  "todowrite",
-  "todoread",
   "use_skill",
 ]);
 
@@ -54,13 +49,11 @@ const WRAPPED_TOOL_BODIES: ReadonlySet<string> = new Set([
   "explore",
   "inspect_images",
   "session_history",
-  "summary",
+  "checkpoint",
   "message_user",
   "finish_entire_request",
   "question",
   "todo",
-  "todowrite",
-  "todoread",
   "goal",
   "use_skill",
   "bg_cancel",

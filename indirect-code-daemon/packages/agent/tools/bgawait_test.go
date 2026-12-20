@@ -57,14 +57,17 @@ func TestBgAwaitReturnsImmediatelyWhenPinnedDone(t *testing.T) {
 	}
 }
 
-// Legacy reason alias remains accepted for backward compatibility.
-func TestBgAwaitAcceptsLegacyReasonAlias(t *testing.T) {
+// Cross-harness description fallback remains accepted; retired legacy reason key is rejected.
+func TestBgAwaitAcceptsDescriptionFallbackAndRejectsLegacyReason(t *testing.T) {
 	t.Parallel()
 
 	tool := &BgAwaitTool{Host: pinHost{status: "done", label: "bun test"}, SessionID: "s"}
-	res, _ := awaitResult(t, tool, `{"max_wait_seconds":60,"waiting_for":"bg_1","reason":"legacy wait reason"}`)
-	if got := envAttr(res, "summary"); got != "legacy wait reason" {
-		t.Fatalf("summary attr from legacy reason = %q", got)
+	res, _ := awaitResult(t, tool, `{"max_wait_seconds":60,"waiting_for":"bg_1","description":"Waiting for test suite"}`)
+	if got := envAttr(res, "summary"); got != "Waiting for test suite" {
+		t.Fatalf("summary attr from description fallback = %q", got)
+	}
+	if _, err := tool.Execute(context.Background(), []byte(`{"max_wait_seconds":60,"waiting_for":"bg_1","reason":"legacy wait reason"}`), nil); err == nil {
+		t.Fatal("legacy reason key must be rejected")
 	}
 }
 
@@ -91,7 +94,6 @@ func TestBgAwaitRequiresWaitingForAndReason(t *testing.T) {
 		`{"max_wait_seconds":5,"summary":"Waiting for build"}`,
 		`{"max_wait_seconds":5,"waiting_for":"bg_1"}`,
 		`{"max_wait_seconds":5,"waiting_for":"bg_1","summary":"   "}`,
-		`{"max_wait_seconds":5,"waiting_for":"bg_1","reason":"   "}`,
 		`{"waiting_for":"bg_1","summary":"Waiting for build"}`,
 	} {
 		if _, err := tool.Execute(context.Background(), []byte(args), nil); err == nil {
@@ -153,7 +155,7 @@ func TestBgAwaitSubscribesBeforeStatusCheck(t *testing.T) {
 
 	host := &orderedHost{wake: make(chan struct{})}
 	tool := &BgAwaitTool{Host: host, SessionID: "s"}
-	res, elapsed := awaitResult(t, tool, `{"max_wait_seconds":5,"waiting_for":"bg_1","reason":"waiting for build"}`)
+	res, elapsed := awaitResult(t, tool, `{"max_wait_seconds":5,"waiting_for":"bg_1","summary":"waiting for build"}`)
 	if elapsed > 2*time.Second {
 		t.Fatalf("bg_await dead-waited after the job finished: %s", elapsed)
 	}

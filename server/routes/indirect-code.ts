@@ -177,7 +177,7 @@ function sanitizeStreamHeaderValue(raw: string, maxLen = 128): string {
   let out = "";
   for (let i = 0; i < input.length; i++) {
     const code = input.charCodeAt(i);
-    if (code >= 32 && code !== 127) {
+    if (code >= 32 && code < 127) {
       out += input[i];
     }
   }
@@ -1142,6 +1142,7 @@ export async function handleIndirectCodeRestRoute(
       status: number,
       message: string,
       extraHeaders?: Record<string, string>,
+      extraBody?: Record<string, unknown>,
     ): Response => {
       const h = streamBaseHeaders();
       if (extraHeaders) {
@@ -1153,14 +1154,16 @@ export async function handleIndirectCodeRestRoute(
         h.set("Retry-After", "2");
       }
       if (headOnly) {
-        h.set("X-Stream-Error", encodeURIComponent((message || "Could not stream file").slice(0, 240)));
+        if (!h.has("X-Stream-Error")) {
+          h.set("X-Stream-Error", encodeURIComponent((message || "Could not stream file").slice(0, 240)));
+        }
         return new Response(null, { status, headers: h });
       }
       if (status === 416) {
         return new Response(null, { status: 416, headers: h });
       }
       h.set("Content-Type", "application/json; charset=utf-8");
-      return new Response(JSON.stringify({ success: false, error: message }), { status, headers: h });
+      return new Response(JSON.stringify({ success: false, error: message, ...extraBody }), { status, headers: h });
     };
 
     const hostId = decodeHostIdParam(fileStreamMatch[1]!);
@@ -1203,6 +1206,22 @@ export async function handleIndirectCodeRestRoute(
       signal: req.signal,
     });
 
+    if (head.isDir) {
+      const status = head.status >= 400 && head.status < 600 ? head.status : 400;
+      const dirErr = sanitizeStreamHeaderValue(head.error || "path is a directory", 240) || "path is a directory";
+      const extraHeaders: Record<string, string> = {
+        "X-Stream-Is-Dir": "1",
+        "X-Stream-Error": dirErr,
+      };
+      if (head.resolvedPath) extraHeaders["X-File-Path"] = encodeURIComponent(head.resolvedPath);
+      if (head.relPath) extraHeaders["X-File-Rel-Path"] = encodeURIComponent(head.relPath);
+      if (head.name) extraHeaders["X-File-Name"] = encodeURIComponent(head.name);
+      return streamErr(status, dirErr, extraHeaders, {
+        isDir: true,
+        ...(head.relPath ? { relPath: head.relPath } : {}),
+        ...(head.resolvedPath ? { resolvedPath: head.resolvedPath } : {}),
+      });
+    }
     if (head.status === 416) {
       return streamErr(416, head.error || "Range not satisfiable", {
         "Accept-Ranges": "bytes",

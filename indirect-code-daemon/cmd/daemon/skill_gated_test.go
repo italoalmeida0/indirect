@@ -416,7 +416,7 @@ func TestMidTurnDynamicUnlockInSameTurn(t *testing.T) {
 			&tools.WidgetReadTool{Store: wStore},
 			&tools.WidgetEditTool{Store: wStore},
 			&tools.FinishEntireRequestTool{OnFinish: func() error { return nil }},
-			&tools.SummaryTool{},
+			&tools.CheckpointTool{},
 			&tools.UseSkillTool{Host: w},
 		)
 		w.agent = core.NewAgent(client, "test-model", "sys", w.effectiveRegistry())

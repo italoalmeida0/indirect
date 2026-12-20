@@ -803,11 +803,11 @@ func serializeConversationWithBudgetAndDigests(msgs []provider.Message, digests 
 	var sb strings.Builder
 	sb.WriteString("<conversation>\n")
 	for msgIdx, m := range msgs {
-		if m.Meta != nil && m.Meta["compaction"] == "true" {
+		if m.Meta != nil && (m.Meta["compaction"] == "true" || m.Meta["model_switch"] == "true") {
 			continue
 		}
 		if m.Meta != nil && m.Meta["summary_checkpoint"] == "true" {
-			note := strings.TrimSpace(m.Meta["for_me"])
+			note := strings.TrimSpace(m.Meta["working_notes"])
 			if note == "" {
 				note = strings.TrimSpace(extractText(m))
 			}
@@ -855,7 +855,7 @@ func serializeConversationWithBudgetAndDigests(msgs []provider.Message, digests 
 					sb.WriteString(b.Name)
 					sb.WriteString(" ")
 					argBudget := argsMaxBytes
-					if b.Name == summaryToolName || b.Name == messageUserToolName {
+					if b.Name == checkpointToolName || b.Name == messageUserToolName {
 						argBudget = blockMaxBytes
 					}
 					sb.WriteString(truncateHeadTail(string(b.Arguments), argBudget))
@@ -1172,7 +1172,7 @@ func ExtractFileOps(msgs []provider.Message) FileOps {
 				continue
 			}
 			switch tc.Name {
-			case "write", "edit", "patch":
+			case "write", "edit":
 				if !seenMod[path] {
 					seenMod[path] = true
 					ops.Modified = append(ops.Modified, path)
@@ -1234,7 +1234,7 @@ func ExtractFileSpans(msgs []provider.Message) []string {
 				} else if limit > 0 {
 					addSpan(fmt.Sprintf("%s:1-%d", path, limit))
 				}
-			case "edit", "patch", "write":
+			case "edit", "write":
 				addSpan(fmt.Sprintf("%s (%s)", path, tc.Name))
 			}
 		}
@@ -1256,9 +1256,8 @@ func jsonInt(obj map[string]any, keys ...string) int {
 
 var reExitCodeExtract = regexp.MustCompile(`(?i)(?:exit(?:\s+code|\s+status)?\s*:?\s*([1-9]\d*)|\[exit\s+([1-9]\d*)\])`)
 
-// ExtractFailedCommands collects failed bash/run_code (and legacy exec_script)
-// invocations with exit codes and first diagnostic error lines for a
-// FoldBlock's Tombstone header.
+// ExtractFailedCommands collects failed bash/run_code invocations with exit
+// codes and first diagnostic error lines for a FoldBlock's Tombstone header.
 func ExtractFailedCommands(msgs []provider.Message) []FailedCommandSummary {
 	type callMeta struct {
 		name string
@@ -1271,7 +1270,7 @@ func ExtractFailedCommands(msgs []provider.Message) []FailedCommandSummary {
 		}
 		for _, c := range m.Content {
 			tc, ok := c.(provider.ToolCallBlock)
-			if !ok || (tc.Name != "bash" && tc.Name != "run_code" && tc.Name != "exec_script") {
+			if !ok || (tc.Name != "bash" && tc.Name != "run_code") {
 				continue
 			}
 			var obj map[string]any
@@ -1392,8 +1391,8 @@ func extractFirstErrorLine(raw string) string {
 }
 
 // ExtractSummaryCheckpoints harvests model-authored progress checkpoints from
-// both Meta["summary_checkpoint"]=="true" messages and non-errored summary
-// tool calls (the private for_me field).
+// both Meta["summary_checkpoint"]=="true" messages and non-errored checkpoint
+// tool calls (the private working_notes field).
 func ExtractSummaryCheckpoints(msgs []provider.Message) []string {
 	errCalls := map[string]bool{}
 	for _, m := range msgs {
@@ -1420,8 +1419,8 @@ func ExtractSummaryCheckpoints(msgs []provider.Message) []string {
 
 	for _, m := range msgs {
 		if m.Meta != nil && m.Meta["summary_checkpoint"] == "true" {
-			if fm := strings.TrimSpace(m.Meta["for_me"]); fm != "" {
-				add(fm)
+			if wn := strings.TrimSpace(m.Meta["working_notes"]); wn != "" {
+				add(wn)
 			} else {
 				add(extractText(m))
 			}
@@ -1429,14 +1428,16 @@ func ExtractSummaryCheckpoints(msgs []provider.Message) []string {
 		if m.Role == provider.RoleAssistant {
 			for _, c := range m.Content {
 				tc, ok := c.(provider.ToolCallBlock)
-				if !ok || tc.Name != summaryToolName || errCalls[tc.ID] {
+				if !ok || tc.Name != checkpointToolName || errCalls[tc.ID] {
 					continue
 				}
 				var obj struct {
-					ForMe string `json:"for_me"`
+					WorkingNotes string `json:"working_notes"`
 				}
-				if err := json.Unmarshal(tc.Arguments, &obj); err == nil && obj.ForMe != "" {
-					add(obj.ForMe)
+				if err := json.Unmarshal(tc.Arguments, &obj); err == nil {
+					if strings.TrimSpace(obj.WorkingNotes) != "" {
+						add(obj.WorkingNotes)
+					}
 				}
 			}
 		}
@@ -1500,7 +1501,7 @@ func MechanicalBlockSummaryWithDigests(msgs []provider.Message, startIdx, endIdx
 	}
 
 	for msgIdx, m := range msgs {
-		if m.Meta != nil && m.Meta["compaction"] == "true" {
+		if m.Meta != nil && (m.Meta["compaction"] == "true" || m.Meta["model_switch"] == "true") {
 			continue
 		}
 		switch m.Role {

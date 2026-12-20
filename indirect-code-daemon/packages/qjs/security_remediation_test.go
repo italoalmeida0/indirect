@@ -125,7 +125,7 @@ func TestSecurity_WorkerIPCAuthTokenAndNetAllow(t *testing.T) {
 
 	var outBuf, errBuf bytes.Buffer
 	code, runErr := RunScript(context.Background(), ScriptOptions{
-		Filename: "<exec_script>",
+		Filename: "<run_code>",
 		Code: `
 			const hasSend = typeof process.send === "function";
 			const hasPort = "__INDIRECT_WT_CTL_PORT" in process.env;

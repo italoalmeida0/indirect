@@ -152,7 +152,7 @@ func TestBgStreamIncludesPreDetachOutputExecScript(t *testing.T) {
 	joined := strings.Join(streamed, "")
 	mu.Unlock()
 	if !strings.Contains(joined, "JS-EARLY") || !strings.Contains(joined, "JS-LATE") {
-		t.Fatalf("exec_script bg stream lost output: %q", joined)
+		t.Fatalf("run_code bg stream lost output: %q", joined)
 	}
 }
 

@@ -68,6 +68,7 @@ export function createReview(opts: {
   }) => Promise<boolean>;
   isHostOnline: () => boolean;
   lightbox?: ImageLightboxController;
+  onOpenDirectory?: (req: SessionFileOpenRequest) => void;
 }) {
   // Stored attachments per session (from session_data + uploads).
   const [sessionFiles, setSessionFiles] = createSignal<
@@ -211,6 +212,17 @@ export function createReview(opts: {
       setPreviewCopied(false);
       setPreviewFileState(file);
     },
+    onDirectory: opts.onOpenDirectory
+      ? (req) => {
+          clearTimeout(previewTimer);
+          pendingPreview = undefined;
+          cancelActiveStreamProbe();
+          revokeTransientPreviewUrl();
+          setPreviewCopied(false);
+          setPreviewFileState(null);
+          opts.onOpenDirectory?.(req);
+        }
+      : undefined,
   });
 
   let streamProbeController: AbortController | null = null;
@@ -342,16 +354,57 @@ export function createReview(opts: {
         return;
       }
 
-      if (!headRes.ok) {
-        const rawErr = headRes.headers.get("X-Stream-Error");
-        let errMsg = `Could not stream file (HTTP ${headRes.status})`;
-        if (rawErr) {
+      const rawErr = headRes.headers.get("X-Stream-Error");
+      let decodedErr = "";
+      if (rawErr) {
+        try {
+          decodedErr = decodeURIComponent(rawErr);
+        } catch {
+          decodedErr = rawErr;
+        }
+      }
+      if (
+        opts.onOpenDirectory &&
+        (headRes.headers.get("X-Stream-Is-Dir") === "1" ||
+          (headRes.headers.get("X-File-Kind") || "").trim() === "directory" ||
+          decodedErr.toLowerCase().includes("is a directory") ||
+          (rawErr || "").toLowerCase().includes("is a directory"))
+      ) {
+        const rawPathHdr = headRes.headers.get("X-File-Path");
+        let headerPath = "";
+        if (rawPathHdr) {
           try {
-            errMsg = decodeURIComponent(rawErr);
+            headerPath = decodeURIComponent(rawPathHdr).trim();
           } catch {
-            errMsg = rawErr;
+            headerPath = rawPathHdr.trim();
           }
         }
+        const rawRelHdr = headRes.headers.get("X-File-Rel-Path");
+        let headerRel = "";
+        if (rawRelHdr) {
+          try {
+            headerRel = decodeURIComponent(rawRelHdr).trim();
+          } catch {
+            headerRel = rawRelHdr.trim();
+          }
+        }
+        const targetPath =
+          headerPath ||
+          (headerRel && headerRel !== "pdf_cache" && !headerRel.startsWith("pdf_cache/")
+            ? headerRel
+            : req.path);
+        cancelActiveStreamProbe();
+        setPreviewFile(null);
+        opts.onOpenDirectory({
+          ...req,
+          path: targetPath,
+          ...(headerRel ? { relPath: headerRel } : {}),
+        });
+        return;
+      }
+
+      if (!headRes.ok) {
+        const errMsg = decodedErr || `Could not stream file (HTTP ${headRes.status})`;
         // Brain text files without a known text extension request inline get_session_file loading.
         if (headRes.status === 403 && errMsg.toLowerCase().includes("use get_session_file")) {
           cancelActiveStreamProbe();
@@ -472,6 +525,16 @@ export function createReview(opts: {
       ...(sid ? { sessionId: sid } : {}),
       ...(pid ? { projectId: pid } : {}),
     };
+    if (
+      opts.onOpenDirectory &&
+      (fullReq.path.endsWith("/") ||
+        fullReq.path.endsWith("\\") ||
+        /^\$(?:BRAIN_DIR|SWARM_SCRATCH|\{(?:BRAIN_DIR|SWARM_SCRATCH)\})$/.test(fullReq.path.trim()))
+    ) {
+      setPreviewFile(null);
+      opts.onOpenDirectory(fullReq);
+      return;
+    }
     const fileName = fullReq.name || basenameOfPath(fullReq.path);
     const inferredKind = fullReq.kindHint ?? inferPreviewKind(undefined, fileName);
     const canStream = Boolean(opts.getHostId() && typeof fetch === "function");

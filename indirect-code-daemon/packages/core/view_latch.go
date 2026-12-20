@@ -140,7 +140,7 @@ func collapseOldWriteEditArgsMessage(m provider.Message) (provider.Message, bool
 			newContent[idx] = c
 			continue
 		}
-		if (tc.Name == "write" || tc.Name == "edit" || tc.Name == "patch") && len(tc.Arguments) > Stage1WriteArgCollapseBytes {
+		if (tc.Name == "write" || tc.Name == "edit") && len(tc.Arguments) > Stage1WriteArgCollapseBytes {
 			sum := sha256.Sum256(tc.Arguments)
 			tomb := collapsedWriteArgTombstone{
 				Bytes:     len(tc.Arguments),
@@ -318,7 +318,7 @@ func FindSupersededReadsAt(
 					if cp, sk, ok := parseReadCallSpan(tc.Arguments); ok {
 						readCalls[tc.ID] = stage1ReadMeta{callID: tc.ID, path: cp, spanKey: sk}
 					}
-				case "edit", "write", "patch":
+				case "edit", "write":
 					if cp := parseWriteCallPath(tc.Arguments); cp != "" {
 						writeCalls[tc.ID] = cp
 					}

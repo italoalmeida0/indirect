@@ -211,6 +211,49 @@ func TestProjectContextSectionSymlinkRulesAndFraming(t *testing.T) {
 	}
 }
 
+func TestProjectContextSectionPrefersAgentsOverClaudeNeverBoth(t *testing.T) {
+	t.Parallel()
+
+	// 1. When both AGENTS.md and CLAUDE.md exist, load ONLY AGENTS.md (never both).
+	wsBoth := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsBoth, "AGENTS.md"), []byte("AGENTS_ONLY_RULE_42"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsBoth, "CLAUDE.md"), []byte("CLAUDE_FALLBACK_RULE_99"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotBoth := projectContextSection(wsBoth)
+	if !strings.Contains(gotBoth, "AGENTS_ONLY_RULE_42") || !strings.Contains(gotBoth, `source="AGENTS.md"`) {
+		t.Fatalf("expected AGENTS.md to load when both exist, got:\n%s", gotBoth)
+	}
+	if strings.Contains(gotBoth, "CLAUDE_FALLBACK_RULE_99") || strings.Contains(gotBoth, `source="CLAUDE.md"`) {
+		t.Fatalf("must NOT load CLAUDE.md when AGENTS.md is present, got:\n%s", gotBoth)
+	}
+
+	// 2. When only CLAUDE.md exists, fall back to CLAUDE.md.
+	wsClaude := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsClaude, "CLAUDE.md"), []byte("CLAUDE_FALLBACK_RULE_99"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotClaude := projectContextSection(wsClaude)
+	if !strings.Contains(gotClaude, "CLAUDE_FALLBACK_RULE_99") || !strings.Contains(gotClaude, `source="CLAUDE.md"`) {
+		t.Fatalf("expected CLAUDE.md fallback when AGENTS.md is absent, got:\n%s", gotClaude)
+	}
+
+	// 3. When AGENTS.md is empty/whitespace, fall back to CLAUDE.md.
+	wsEmpty := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsEmpty, "AGENTS.md"), []byte("   \n\t "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsEmpty, "CLAUDE.md"), []byte("CLAUDE_NONEMPTY_FALLBACK"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotEmpty := projectContextSection(wsEmpty)
+	if !strings.Contains(gotEmpty, "CLAUDE_NONEMPTY_FALLBACK") || strings.Contains(gotEmpty, `source="AGENTS.md"`) {
+		t.Fatalf("expected non-empty CLAUDE.md fallback when AGENTS.md is empty, got:\n%s", gotEmpty)
+	}
+}
+
 // Plan 1.5: wss:// preserves TLS (no downgrade), WS uses Authorization header instead of query token,
 // and performPairing enforces HTTPS/loopback, exact-origin reuse, and redirect blocking.
 func TestTransportWSSHeaderAuthAndPairingHardening(t *testing.T) {
@@ -790,5 +833,115 @@ func TestBuildTurnPromptRejectsUnnormalizableImageWithoutRawFallback(t *testing.
 	}
 	if !strings.Contains(fullText, "omitted") || !strings.Contains(fullText, "corrupt.png") {
 		t.Fatalf("expected clear omission warning in prompt text, got %q", fullText)
+	}
+}
+
+func TestNestedAgentsTrackerEnforcesLiveFsReadDenyRules(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	subAgentsDir := filepath.Join(ws, "sub")
+	subClaudeDir := filepath.Join(ws, "other")
+	if err := os.MkdirAll(subAgentsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subClaudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subAgentsDir, "AGENTS.md"), []byte("SECRET_SUB_AGENTS_CANARY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subAgentsDir, "CLAUDE.md"), []byte("SECRET_SUB_CLAUDE_FALLBACK_CANARY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subTarget := filepath.Join(subAgentsDir, "app.go")
+	if err := os.WriteFile(subTarget, []byte("package sub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subClaudeDir, "CLAUDE.md"), []byte("SECRET_OTHER_CLAUDE_CANARY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherTarget := filepath.Join(subClaudeDir, "mod.go")
+	if err := os.WriteFile(otherTarget, []byte("package other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cell := &configCell{}
+	cell.store(&DaemonConfig{
+		Settings: HarnessSettings{
+			PermissionRules: []tools.PermissionRule{
+				{Effect: "deny", Kind: "fs_read", Pattern: "sub/AGENTS.md"},
+				{Effect: "deny", Kind: "fs_read", Pattern: "sub/CLAUDE.md"},
+			},
+		},
+	})
+	w := &turnBridge{
+		sessionCWD: ws,
+		env:        workerEnv{cfg: cell},
+		snap: workerSnapshot{
+			options: SessionOptions{Mode: "agentic", Access: "auto"},
+		},
+		sessionGrants: []tools.PermissionRule{
+			{Effect: "deny", Kind: "fs_read", Pattern: "other/CLAUDE.md"},
+		},
+	}
+
+	tracker := w.newNestedAgentsTracker()
+	if tracker == nil {
+		t.Fatal("expected non-nil NestedAgentsTracker for agentic session")
+	}
+	if tracker.AllowRead == nil {
+		t.Fatal("expected NestedAgentsTracker.AllowRead to be wired")
+	}
+
+	// Global fs_read deny rule blocks both sub/AGENTS.md and sub/CLAUDE.md.
+	if docs := tracker.Discover(subTarget); len(docs) != 0 {
+		t.Fatalf("expected global fs_read deny rules to block sub/AGENTS.md and sub/CLAUDE.md, got %+v", docs)
+	}
+
+	// SessionGrant fs_read deny rule blocks other/CLAUDE.md.
+	if docs := tracker.Discover(otherTarget); len(docs) != 0 {
+		t.Fatalf("expected sessionGrant fs_read deny rule to block other/CLAUDE.md, got %+v", docs)
+	}
+
+	// Live config update removing sub/AGENTS.md deny rule immediately permits discovery.
+	cell.store(&DaemonConfig{
+		Settings: HarnessSettings{
+			PermissionRules: []tools.PermissionRule{
+				{Effect: "deny", Kind: "fs_read", Pattern: "sub/CLAUDE.md"},
+			},
+		},
+	})
+	docs := tracker.Discover(subTarget)
+	if len(docs) != 1 || !strings.Contains(docs[0].Content, "SECRET_SUB_AGENTS_CANARY") {
+		t.Fatalf("expected live config removal of deny rule to allow sub/AGENTS.md, got %+v", docs)
+	}
+
+	// Verify ReadTool integration respects the wired AllowRead predicate end-to-end.
+	sb := tools.NewSandbox(ws)
+	sb.Lock()
+	cell.store(&DaemonConfig{
+		Settings: HarnessSettings{
+			PermissionRules: []tools.PermissionRule{
+				{Effect: "deny", Kind: "fs_read", Pattern: "**/AGENTS.md"},
+				{Effect: "deny", Kind: "fs_read", Pattern: "**/CLAUDE.md"},
+			},
+		},
+	})
+	freshTracker := w.newNestedAgentsTracker()
+	readTool := &tools.ReadTool{
+		CWD:          ws,
+		Sandbox:      sb,
+		NestedAgents: freshTracker,
+	}
+	res, err := readTool.Execute(context.Background(), json.RawMessage(`{"path":"sub/app.go"}`), nil)
+	if err != nil {
+		t.Fatalf("ReadTool.Execute(sub/app.go): %v", err)
+	}
+	for _, c := range res.Content {
+		if tb, ok := c.(provider.TextBlock); ok {
+			if strings.Contains(tb.Text, "SECRET_SUB_AGENTS_CANARY") || strings.Contains(tb.Text, "SECRET_SUB_CLAUDE_FALLBACK_CANARY") {
+				t.Fatalf("ReadTool leaked fs_read-denied nested instruction file:\n%s", tb.Text)
+			}
+		}
 	}
 }

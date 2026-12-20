@@ -262,7 +262,7 @@ func TestConvertRoundTrip(t *testing.T) {
 	}
 	env := workerEnv{cfg: act.supCfg, store: store, emit: func(any) {}, inbox: act.inbox, actorID: "cv1",
 		hostID: func() string { return "h" }, brainDir: func(string) string { return "" }}
-	snap := workerSnapshot{gen: 1, turnIndex: 1, model: "m", options: SessionOptions{Mode: "build", Access: "ask", Effort: "none"}}
+	snap := workerSnapshot{gen: 1, turnIndex: 1, model: "m", options: SessionOptions{Mode: "agentic", Access: "ask", Effort: "none"}}
 	w := &turnBridge{env: env, snap: snap, cfg: *env.cfg.load(), ctx: context.Background()}
 	text, err := w.requestConvert(context.Background(), "doc.pdf", "ZG9j")
 	if err != nil {

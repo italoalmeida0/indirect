@@ -100,9 +100,7 @@ function resolveFallbackTarget(args: Record<string, unknown>): string {
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
   run_code: "JavaScript",
-  exec_script: "JavaScript",
   search_web: "Web search",
-  web_search: "Web search",
   fetch_url: "Fetch URL",
   bg_await: "Wait",
   bg_cancel: "Stop task",
@@ -120,17 +118,14 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
 
 const SHOWN_ARG_KEYS: Record<string, Set<string>> = {
   bash: new Set(["command", "summary", "description"]),
-  run_code: new Set(["code", "script", "summary", "description", "work_dir", "env", "stdin", "legacy_lang", "readonly", "background"]),
-  exec_script: new Set(["code", "script", "summary", "description", "work_dir", "env", "stdin", "legacy_lang", "readonly", "background"]),
-  python: new Set(["code", "script", "summary", "description", "work_dir", "env", "stdin", "legacy_lang"]),
+  run_code: new Set(["code", "summary", "description", "work_dir", "env", "stdin", "readonly", "background"]),
   read: new Set(["path", "offset", "limit"]),
   write: new Set(["path", "content"]),
   edit: new Set(["path", "edits", "old_text", "new_text", "old_string", "new_string", "old", "new"]),
   glob: new Set(["pattern", "path"]),
-  bg_await: new Set(["max_wait_seconds", "waiting_for", "summary", "reason"]),
+  bg_await: new Set(["max_wait_seconds", "waiting_for", "summary"]),
   bg_cancel: new Set(["job_id"]),
-  todo: new Set(["items", "todos"]),
-  todowrite: new Set(["items", "todos"]),
+  todo: new Set(["items"]),
 };
 
 function displayToolName(tool: string): string {
@@ -271,16 +266,6 @@ export function ApprovalCard(props: ApprovalCardProps) {
           hasMcpScopeChoice() && selectedRuleScope() === "server"
             ? pa().alternateRule!
             : pa().proposedRule;
-        const legacyLang = () => {
-          const v = rawArgs().legacy_lang;
-          return typeof v === "string" ? v.trim().toLowerCase() : "";
-        };
-        const isUnsupportedLegacyPython = () =>
-          name() === "python" ||
-          ((name() === "run_code" || name() === "exec_script") &&
-            (legacyLang() === "python" ||
-              legacyLang() === "python3" ||
-              (!String(rawArgs().code || "").trim() && Boolean(String(rawArgs().script || "").trim()))));
         const editList = createMemo(() =>
           name() === "edit" ? normalizeApprovalEdits(rawArgs()) : [],
         );
@@ -300,16 +285,14 @@ export function ApprovalCard(props: ApprovalCardProps) {
             ? scalarText(rawArgs().summary) || scalarText(rawArgs().description)
             : "";
         const scriptSummary = () =>
-          name() === "run_code" || name() === "exec_script" || name() === "python"
+          name() === "run_code"
             ? scalarText(rawArgs().summary) || scalarText(rawArgs().description)
             : "";
         const awaitSummary = () =>
-          name() === "bg_await"
-            ? scalarText(rawArgs().summary) || scalarText(rawArgs().reason)
-            : "";
+          name() === "bg_await" ? scalarText(rawArgs().summary) : "";
         const envEntries = createMemo(() => {
           const args = rawArgs();
-          return (name() === "run_code" || name() === "exec_script" || name() === "python") &&
+          return name() === "run_code" &&
             args.env &&
             typeof args.env === "object" &&
             !Array.isArray(args.env)
@@ -317,15 +300,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
             : [];
         });
         const todoItems = createMemo(() =>
-          name() === "todo" || name() === "todowrite" ? extractTodoItems(rawArgs()) : [],
+          name() === "todo" ? extractTodoItems(rawArgs()) : [],
         );
         const isDedicatedTool = () =>
           isMcpCall() ||
           [
             "bash",
             "run_code",
-            "exec_script",
-            "python",
             "bg_await",
             "bg_cancel",
             "read",
@@ -333,7 +314,6 @@ export function ApprovalCard(props: ApprovalCardProps) {
             "edit",
             "glob",
             "todo",
-            "todowrite",
           ].includes(name());
         const fallbackTarget = () => (!isDedicatedTool() ? resolveFallbackTarget(rawArgs()) : "");
         const fallbackTargetIsPath = () =>
@@ -440,15 +420,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
         const hasCallout = () => Boolean(pa().capability || pa().target || pa().reason);
         const capMeta = () => capabilityBadgeMeta(pa().capability, pa().reason);
         const showAllowAlways = () =>
-          !isUnsupportedLegacyPython() && (pa().canAllowAlways ?? Boolean(pa().proposedRule));
+          pa().canAllowAlways ?? Boolean(pa().proposedRule);
         const showAllowSession = () =>
-          !isUnsupportedLegacyPython() && (pa().canAllowSession ?? Boolean(pa().proposedRule));
+          pa().canAllowSession ?? Boolean(pa().proposedRule);
         const showScopedButtons = () => showAllowAlways() || showAllowSession();
         const totalButtons = () =>
-          1 +
-          (showAllowAlways() ? 1 : 0) +
-          (showAllowSession() ? 1 : 0) +
-          (!isUnsupportedLegacyPython() ? 1 : 0);
+          2 + (showAllowAlways() ? 1 : 0) + (showAllowSession() ? 1 : 0);
 
         return (
           <section
@@ -678,17 +655,15 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   </Show>
                 </Show>
 
-                <Show when={name() === "run_code" || name() === "exec_script" || name() === "python"}>
+                <Show when={name() === "run_code"}>
                   <div class="flex items-center gap-1.5 text-2xs font-medium text-fg-secondary">
                     <Iconify
-                      icon={isUnsupportedLegacyPython() ? "mdi:language-python" : "mdi:language-javascript"}
+                      icon="mdi:language-javascript"
                       size={13}
                       class="text-fg-muted shrink-0"
                     />
-                    <span>
-                      {isUnsupportedLegacyPython() ? "Unsupported legacy Python call" : "Run JavaScript"}
-                    </span>
-                    <Show when={!isUnsupportedLegacyPython() && rawArgs().readonly === true}>
+                    <span>Run JavaScript</span>
+                    <Show when={rawArgs().readonly === true}>
                       <span class="rounded-xs border border-border-subtle bg-info-subtle px-1.5 py-px font-mono text-2xs text-info">
                         read-only
                       </span>
@@ -698,7 +673,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     <div class="text-xs text-fg-secondary">{scriptSummary()}</div>
                   </Show>
                   <pre class="rounded-lg border border-border bg-surface-subtle px-3 py-2 font-mono text-xs text-fg whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
-                    {String(rawArgs().code || rawArgs().script || "")}
+                    {String(rawArgs().code || "")}
                   </pre>
                   <Show when={Boolean(rawArgs().work_dir) || envEntries().length > 0 || Boolean(rawArgs().stdin)}>
                     <div class="flex flex-wrap items-center gap-1.5 text-2xs">
@@ -727,11 +702,6 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       </Show>
                     </div>
                   </Show>
-                  <Show when={isUnsupportedLegacyPython()}>
-                    <p class="text-2xs text-fg-muted">
-                      Legacy Python execution was removed. Deny so the agent rewrites the snippet as JavaScript.
-                    </p>
-                  </Show>
                 </Show>
 
                 <Show when={name() === "bg_await"}>
@@ -758,13 +728,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       class="rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 flex items-center gap-2 min-w-0"
                     >
                       <Iconify
-                        icon={
-                          awaitJob()?.kind === "run_code" || awaitJob()?.kind === "exec_script"
-                            ? "mdi:language-javascript"
-                            : awaitJob()?.kind === "python"
-                              ? "mdi:language-python"
-                              : "lucide:terminal"
-                        }
+                        icon={awaitJob()?.kind === "run_code" ? "mdi:language-javascript" : "lucide:terminal"}
                         size={13}
                         class="text-fg-muted shrink-0"
                       />
@@ -776,7 +740,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       <Show when={awaitJobCmd()}>
                         <span class="font-mono text-2xs text-fg-muted truncate min-w-0 flex-1">
                           <span class="select-none opacity-75">
-                            {awaitJob()?.kind === "run_code" || awaitJob()?.kind === "exec_script" || awaitJob()?.kind === "python" ? "> " : "$ "}
+                            {awaitJob()?.kind === "run_code" ? "> " : "$ "}
                           </span>
                           {awaitJobCmd().replace(/\s+/g, " ")}
                         </span>
@@ -799,7 +763,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       class="rounded-lg border border-border bg-surface-subtle px-2.5 py-1.5 font-mono text-2xs text-fg-secondary truncate"
                     >
                       <span class="text-fg-muted select-none">
-                        {cancelJob()?.kind === "run_code" || cancelJob()?.kind === "exec_script" || cancelJob()?.kind === "python" ? "> " : "$ "}
+                        {cancelJob()?.kind === "run_code" ? "> " : "$ "}
                       </span>
                       {cancelJobCmd().replace(/\s+/g, " ")}
                     </div>
@@ -966,7 +930,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                   </div>
                 </Show>
 
-                <Show when={name() === "todo" || name() === "todowrite"}>
+                <Show when={name() === "todo"}>
                   <div class="flex items-center gap-2 min-w-0">
                     <Iconify icon="lucide:list-checks" size={14} class="text-accent shrink-0" />
                     <span class="font-medium text-fg">Update task plan</span>
@@ -1059,12 +1023,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
                           icon={
                             rawArgs().url ||
                             name() === "fetch_url" ||
-                            name() === "web_search" ||
                             name() === "search_web"
                               ? "lucide:globe"
-                              : name() === "patch"
-                                ? "lucide:file-diff"
-                                : "lucide:wrench"
+                              : "lucide:wrench"
                           }
                           size={14}
                           class="text-fg-secondary shrink-0"
@@ -1213,23 +1174,21 @@ export function ApprovalCard(props: ApprovalCardProps) {
                     Allow for session
                   </button>
                 </Show>
-                <Show when={!isUnsupportedLegacyPython()}>
-                  <button
-                    type="button"
-                    ref={press}
-                    data-action="approval-once"
-                    onClick={() => props.respondApproval("once")}
-                    class={`inline-flex items-center justify-center rounded-lg bg-fg text-background hover:opacity-90 px-3.5 py-1 min-h-7 text-xs font-medium transition-opacity cursor-pointer ${
-                      showScopedButtons() && totalButtons() === 3
-                        ? "col-span-2 sm:col-span-1"
-                        : !showScopedButtons()
-                          ? "ml-auto"
-                          : ""
-                    }`}
-                  >
-                    Allow once
-                  </button>
-                </Show>
+                <button
+                  type="button"
+                  ref={press}
+                  data-action="approval-once"
+                  onClick={() => props.respondApproval("once")}
+                  class={`inline-flex items-center justify-center rounded-lg bg-fg text-background hover:opacity-90 px-3.5 py-1 min-h-7 text-xs font-medium transition-opacity cursor-pointer ${
+                    showScopedButtons() && totalButtons() === 3
+                      ? "col-span-2 sm:col-span-1"
+                      : !showScopedButtons()
+                        ? "ml-auto"
+                        : ""
+                  }`}
+                >
+                  Allow once
+                </button>
               </div>
             </div>
           </section>

@@ -70,24 +70,74 @@ export function ProjectFilesModal() {
     m.closeProjectFiles();
   };
 
+  const isVirtualSessionRoot = (name: string) =>
+    name === "$BRAIN_DIR" || name === "$SWARM_SCRATCH";
+
   const canGoParent = createMemo(
     () =>
       !m.projectFilesLoading() &&
       Boolean(m.projectFilesParent()) &&
-      Boolean(m.projectFilesRelPath().trim()),
+      (m.projectFilesRootName() === "pdf_cache" || Boolean(m.projectFilesRelPath().trim())),
   );
 
   const breadcrumbs = createMemo(() => {
     const rootLabel = m.projectFilesRootName() || "Project";
+    const rootPath = m.projectFilesRoot() || "";
     const rel = m.projectFilesRelPath().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const virtualRoot = isVirtualSessionRoot(rootLabel);
+    const isPdfCache = rootLabel === "pdf_cache";
+
     const items: Array<{ label: string; relPath: string; tip: string }> = [
       {
         label: rootLabel,
-        relPath: "",
-        tip: m.projectFilesRoot() || rootLabel,
+        relPath: virtualRoot ? rootLabel : isPdfCache ? rootPath : "",
+        tip: rootPath || rootLabel,
       },
     ];
-    if (rel) {
+    if (virtualRoot && (rel === rootLabel || rel.startsWith(`${rootLabel}/`))) {
+      const subRel = rel === rootLabel ? "" : rel.slice(rootLabel.length + 1);
+      if (subRel) {
+        const parts = subRel.split("/").filter(Boolean);
+        let acc = rootLabel;
+        for (const part of parts) {
+          acc = `${acc}/${part}`;
+          items.push({
+            label: part,
+            relPath: acc,
+            tip: acc,
+          });
+        }
+      }
+    } else if (isPdfCache && rootPath) {
+      let subRel = rel;
+      if (subRel === "pdf_cache") {
+        subRel = "";
+      } else if (subRel.startsWith("pdf_cache/")) {
+        subRel = subRel.slice("pdf_cache/".length);
+      } else if (!subRel) {
+        const normRoot = rootPath.replace(/\\/g, "/").replace(/\/+$/, "");
+        const normCur = m.projectFilesPath().replace(/\\/g, "/").replace(/\/+$/, "");
+        if (normRoot && normCur.startsWith(`${normRoot}/`)) {
+          subRel = normCur.slice(normRoot.length + 1);
+        }
+      }
+      if (subRel) {
+        const sep = rootPath.includes("\\") ? "\\" : "/";
+        const baseRoot = rootPath.replace(/[\\/]+$/, "");
+        const parts = subRel.split("/").filter(Boolean);
+        let accPath = baseRoot;
+        let accTip = rootLabel;
+        for (const part of parts) {
+          accPath = `${accPath}${sep}${part}`;
+          accTip = `${accTip}/${part}`;
+          items.push({
+            label: part,
+            relPath: accPath,
+            tip: accTip,
+          });
+        }
+      }
+    } else if (rel) {
       const parts = rel.split("/").filter(Boolean);
       let acc = "";
       for (const part of parts) {

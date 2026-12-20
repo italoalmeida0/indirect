@@ -180,7 +180,7 @@ func findDanglingToolCalls(rec *SessionRecord, liveRunners []*runner.State) []da
 			}
 			seen[tc.ID] = true
 			outcome := "unknown"
-			if (tc.Name == "bash" || tc.Name == "run_code" || tc.Name == "exec_script") && (hasLiveRunner || hasRunningBg) {
+			if (tc.Name == "bash" || tc.Name == "run_code") && (hasLiveRunner || hasRunningBg) {
 				outcome = "started"
 			}
 			out = append(out, danglingToolInfo{
@@ -797,6 +797,32 @@ func frameTranscriptText(raw string, maxChars int) string {
 	return "<<<TRANSCRIPT_DATA\n" + s + "\nEND_TRANSCRIPT_DATA>>>"
 }
 
+func isHiddenCLITranscriptMessage(m provider.Message) bool {
+	if m.Meta == nil {
+		return false
+	}
+	return m.Meta["model_switch"] == "true" || m.Meta["hidden"] == "true"
+}
+
+func sliceSafeMessagesForCLI(msgs []provider.Message, limit, maxBlockChars int) (safeMsgs []cliSafeMessage, totalMsgs, shownFromIdx int) {
+	visible := make([]provider.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if isHiddenCLITranscriptMessage(m) {
+			continue
+		}
+		visible = append(visible, m)
+	}
+	totalMsgs = len(visible)
+	if limit > 0 && len(visible) > limit {
+		shownFromIdx = len(visible) - limit
+	}
+	safeMsgs = make([]cliSafeMessage, 0, len(visible)-shownFromIdx)
+	for _, m := range visible[shownFromIdx:] {
+		safeMsgs = append(safeMsgs, sanitizeMessageForCLI(m, maxBlockChars))
+	}
+	return safeMsgs, totalMsgs, shownFromIdx
+}
+
 // sanitizeMessageForCLI strips all cryptographic thinking signatures, encrypted
 // reasoning blobs, and raw inline image bytes, and wraps untrusted text in
 // quoted-data framing.
@@ -1162,14 +1188,7 @@ func (c *cliContext) runSessionsShow(args []string) int {
 	if err != nil {
 		return c.fail(1, "session_not_found", fmt.Sprintf("failed to load session %q: %v", id, err), "Run 'indirect-code sessions list' to see available session IDs.")
 	}
-	start := 0
-	if limit > 0 && len(rec.Messages) > limit {
-		start = len(rec.Messages) - limit
-	}
-	safeMsgs := make([]cliSafeMessage, 0, len(rec.Messages)-start)
-	for _, m := range rec.Messages[start:] {
-		safeMsgs = append(safeMsgs, sanitizeMessageForCLI(m, 2000))
-	}
+	safeMsgs, totalMsgs, start := sliceSafeMessagesForCLI(rec.Messages, limit, 2000)
 
 	if c.jsonMode {
 		return c.writeJSON(map[string]any{
@@ -1182,7 +1201,7 @@ func (c *cliContext) runSessionsShow(args []string) int {
 			"model":        rec.Model,
 			"sessionMode":  rec.Options.Mode,
 			"sessionKind":  rec.SessionKind,
-			"totalMsgs":    len(rec.Messages),
+			"totalMsgs":    totalMsgs,
 			"shownFromIdx": start,
 			"messages":     safeMsgs,
 		})
@@ -1191,7 +1210,7 @@ func (c *cliContext) runSessionsShow(args []string) int {
 	c.printf("Title:   %s\n", rec.Title)
 	c.printf("CWD:     %s\n", rec.CWD)
 	c.printf("Status:  %s  Mode: %s  Model: %s\n", rec.Status, rec.Options.Mode, rec.Model)
-	c.printf("Messages (%d total, showing %d):\n", len(rec.Messages), len(safeMsgs))
+	c.printf("Messages (%d total, showing %d):\n", totalMsgs, len(safeMsgs))
 	for _, m := range safeMsgs {
 		c.printf("\n[%s]\n", m.Role)
 		for _, b := range m.Blocks {
@@ -1446,10 +1465,7 @@ func (c *cliContext) runSessionsExport(args []string) int {
 		return c.fail(1, "session_not_found", fmt.Sprintf("failed to load session %q: %v", id, err), "")
 	}
 
-	safeMsgs := make([]cliSafeMessage, 0, len(rec.Messages))
-	for _, m := range rec.Messages {
-		safeMsgs = append(safeMsgs, sanitizeMessageForCLI(m, 0))
-	}
+	safeMsgs, _, _ := sliceSafeMessagesForCLI(rec.Messages, 0, 0)
 
 	var rendered []byte
 	if format == "json" {

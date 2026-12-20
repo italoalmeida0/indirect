@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"indirect/indirect-code-daemon/internal/migrations"
 )
 
 // wsHarness wires a full in-memory stack: supervisor + bg + projects +
@@ -133,6 +135,27 @@ func TestPullConfigReturnsSkills(t *testing.T) {
 	t.Logf("skills in pull response: %+v", skills)
 	if len(skills) == 0 {
 		t.Fatalf("skills is empty in pull response!")
+	}
+}
+
+func TestPullConfigReturnsStorageVersion(t *testing.T) {
+	t.Parallel()
+	h := newWSHarness(t)
+	h.send(map[string]any{"type": "pull", "collection": "config", "id": float64(2)})
+	got := h.lastType("pull-response")
+	if got == nil {
+		t.Fatalf("no pull response")
+	}
+	items, _ := got["items"].([]map[string]any)
+	if len(items) == 0 {
+		t.Fatalf("no items in pull response: %+v", got)
+	}
+	sv, ok := items[0]["storageVersion"].(int)
+	if !ok {
+		t.Fatalf("storageVersion missing or wrong type in config pull response: %T (%+v)", items[0]["storageVersion"], items[0]["storageVersion"])
+	}
+	if sv != migrations.CurrentVersion {
+		t.Fatalf("storageVersion = %d, want %d", sv, migrations.CurrentVersion)
 	}
 }
 

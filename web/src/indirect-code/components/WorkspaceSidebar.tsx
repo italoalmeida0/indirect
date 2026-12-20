@@ -5,6 +5,12 @@ import { SegmentedControl } from "../../ds/components/segmented";
 import { press } from "../../ds/motion/press";
 import { copyWithToast, Kbd } from "../../ui";
 import { PluginsCtx, SubagentsCtx, SwarmCtx, useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
+import {
+  countLiveSwarmWorkersTotal,
+  countWorkingSwarmWorkers,
+  hasSessionActiveChildren,
+  resolveActiveSubagents,
+} from "../utils/activeChildren";
 import { SessionRow, type SessionRowCtx } from "./SessionSidebar";
 import { FloatMenu } from "./FloatMenu";
 import { HostCard } from "./HostCard";
@@ -185,15 +191,18 @@ export function WorkspaceSidebar() {
     sessionStatus: () => (s.isChildView?.() ? (s.parentSession?.()?.status ?? "idle") : t.sessionStatus()),
     turnActivity: () => (s.isChildView?.() ? null : t.turnActivity()),
     cancelTurnForSession: t.cancelTurnForSession,
+    isCancellingChildren: (id) => Boolean(t.isCancellingChildren?.(id)),
+    clearCancellingChildren: (id) => t.clearCancellingChildren?.(id),
     isSessionUnread: (sess) => Boolean(s.isSessionUnread?.(sess)),
     sessionAttentionLabel: (sess) => s.sessionAttentionLabel?.(sess) ?? "Unread update",
     liveSubagentCount: subagents
       ? (sess) => {
           const list = subagents.subagentsOf(sess.id);
-          if (list.length === 0 && subagents.needsYouCount(sess.id) === 0) return undefined;
+          const needsYou = subagents.needsYouCount(sess.id);
+          if (list.length === 0 && needsYou === 0) return undefined;
           return {
-            running: subagents.runningCount(sess.id),
-            needsYou: subagents.needsYouCount(sess.id),
+            running: resolveActiveSubagents(sess.id, sess, subagents),
+            needsYou,
           };
         }
       : undefined,
@@ -201,13 +210,8 @@ export function WorkspaceSidebar() {
       ? (sess) => {
           const sw = swarm.swarmOf(sess.id);
           if (!sw) return undefined;
-          const working = sw.members.filter(
-            (m) =>
-              m.role !== "monitor" &&
-              !m.killed &&
-              (m.runState === "working" || (m.activeBgCount ?? 0) > 0),
-          ).length;
-          const total = sw.members.filter((m) => m.role !== "monitor").length;
+          const working = countWorkingSwarmWorkers(sw);
+          const total = countLiveSwarmWorkersTotal(sw);
           const stalled = sw.phase === "open" && Boolean(sw.stallBanner && !sw.stallBanner.resolved);
           const replyAskCount = sw.replyAsk ? 1 : 0;
           const quotaCount = sw.members.filter((m) => !m.killed && m.lastErrorKind === "quota").length;
@@ -218,7 +222,7 @@ export function WorkspaceSidebar() {
                 .filter((p) => p.source === "swarm" || (p.sessionId ? memberIds.has(p.sessionId) : false)).length
             : 0;
           return {
-            active: sw.phase === "open",
+            active: sw.phase === "open" && total > 0,
             working,
             total,
             needsYou: replyAskCount + quotaCount + approvalCount,
@@ -599,7 +603,8 @@ export function WorkspaceSidebar() {
                   list().some(
                     (sess) =>
                       sess.status === "running" ||
-                      (!s.isChildView?.() && sess.id === s.activeSessionId() && t.sessionStatus() === "running"),
+                      (!s.isChildView?.() && sess.id === s.activeSessionId() && t.sessionStatus() === "running") ||
+                      hasSessionActiveChildren(sess.id, sess, swarm?.swarmOf(sess.id), subagents),
                   );
                 return (
                   <div data-project-id={p.id}>

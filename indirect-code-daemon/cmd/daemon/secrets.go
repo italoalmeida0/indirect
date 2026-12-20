@@ -1720,7 +1720,7 @@ func formatSecretPlaceholder(name string) string {
 func isSecretSubstitutionExemptTool(toolName string) bool {
 	switch toolName {
 	case "finish_entire_request",
-		"summary",
+		"checkpoint",
 		"message_user",
 		"question",
 		"todo",

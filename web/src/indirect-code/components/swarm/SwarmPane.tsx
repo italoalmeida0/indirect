@@ -420,7 +420,7 @@ export function SwarmPane() {
         <span class="inline-flex items-center gap-1.5">
           <span>Members</span>
           <span class="font-mono text-2xs text-fg-muted tabular-nums">
-            {swarm.totalMemberCount()}
+            {swarm.memberTabCount()}
           </span>
         </span>
       ),
@@ -455,7 +455,7 @@ export function SwarmPane() {
                 </Badge>
                 <span
                   data-swarm-pane-counts
-                  data-rc-tip={`${swarm.workingCount()} working of ${swarm.totalMemberCount()} members`}
+                  data-rc-tip={`${swarm.workingCount()} working of ${swarm.totalMemberCount()} ${swarm.totalMemberCount() === 1 ? "worker" : "workers"}`}
                   class="font-mono text-2xs text-fg-muted tabular-nums shrink-0"
                 >
                   {swarm.workingCount()}/{swarm.totalMemberCount()}

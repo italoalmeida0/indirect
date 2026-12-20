@@ -24,12 +24,12 @@ func TestParseOutNameRoundTripsJobWithDunders(t *testing.T) {
 	}
 }
 
-func TestSpecValidateRejectsEmptyExecScriptCode(t *testing.T) {
+func TestSpecValidateRejectsEmptyRunCode(t *testing.T) {
 	t.Parallel()
 	s := Spec{
 		JobID:     "j1",
 		SessionID: "s1",
-		Kind:      "exec_script",
+		Kind:      "run_code",
 		Path:      "/bin/daemon",
 		Code:      "   ",
 		OutPath:   "/tmp/out.log",
@@ -37,6 +37,6 @@ func TestSpecValidateRejectsEmptyExecScriptCode(t *testing.T) {
 		Root:      "/tmp",
 	}
 	if err := s.Validate(); err == nil {
-		t.Fatal("expected Validate() to reject exec_script spec with empty code even when Path is set")
+		t.Fatal("expected Validate() to reject run_code spec with empty code even when Path is set")
 	}
 }

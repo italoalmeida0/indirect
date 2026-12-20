@@ -31,22 +31,13 @@ func estimateContext(agent *core.Agent, model provider.Model) *SessionContext {
 // not have. Messages stay generic — they never describe other modes.
 func modeToolRestriction(mode, tool string) string {
 	mode = canonicalSessionMode(mode)
-	// "patch" is an alias of "edit", and "exec_script"/"python" are aliases of
-	// "run_code", so they follow their target tool's ceiling instead of being
-	// treated as foreign tools.
-	switch tool {
-	case "patch":
-		tool = "edit"
-	case "exec_script", "python":
-		tool = "run_code"
-	}
 	if modeAllows(mode, tool) {
 		return ""
 	}
 	if tool == "finish_entire_request" {
 		return tool + " is not the completion signal of the current mode."
 	}
-	if tool == "write" || tool == "edit" || tool == "patch" {
+	if tool == "write" || tool == "edit" {
 		return "Edit and create tools are disabled in the current mode."
 	}
 	return tool + " is not available in the current mode."
@@ -243,7 +234,7 @@ func firstUserText(rec *SessionRecord) string {
 		if msg.Role != provider.RoleUser {
 			continue
 		}
-		if msg.Meta != nil && (msg.Meta["swarm_delivery"] == "true" || msg.Meta["background_delivery"] == "true" || msg.Meta["goal_delivery"] != "") {
+		if msg.Meta != nil && (msg.Meta["swarm_delivery"] == "true" || msg.Meta["background_delivery"] != "" || msg.Meta["goal_delivery"] != "" || msg.Meta["model_switch"] != "") {
 			continue
 		}
 		if cleaned := cleanTitleInput(messageUserText(msg)); cleaned != "" {
@@ -1027,7 +1018,7 @@ func buildTurnSystemDirectives(snap *workerSnapshot, now time.Time) string {
 	todayDisplay := now.Format("Monday, 2006-01-02")
 	mode := snap.options.Mode
 	if mode == "" {
-		mode = "build"
+		mode = "agentic"
 	}
 	var sysParts []string
 	if snap.lastDate != today {

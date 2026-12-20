@@ -56,15 +56,6 @@ func RepairToolCall(name string, rawArgs json.RawMessage, reg Registry) (ToolCal
 		res.Name = cleanName
 		res.Repairs = append(res.Repairs, fmt.Sprintf("stripped stray tag from tool name %q -> %q", name, cleanName))
 	}
-	// Legacy tool-name compatibility alias: seamlessly map calls to
-	// "exec_script" onto "run_code" when "run_code" is registered.
-	if res.Name == "exec_script" && reg != nil {
-		if _, hasDirect := reg["exec_script"]; !hasDirect {
-			if _, hasRunCode := reg["run_code"]; hasRunCode {
-				res.Name = "run_code"
-			}
-		}
-	}
 
 	trimmed := bytes.TrimSpace(rawArgs)
 	if len(trimmed) == 0 {

@@ -456,7 +456,8 @@ export type DaemonEvent = EventBase &
         relPath?: string;
         name?: string;
         ext?: string;
-        kind?: SessionFileKind;
+        kind?: SessionFileKind | "directory";
+        isDir?: boolean;
         mediaType?: string;
         size?: number;
         totalBytes?: number;
@@ -514,7 +515,17 @@ export type DaemonEvent = EventBase &
     | { type: "goal_data"; requestId?: string; sessionId?: string; op?: string; goal?: WireRecord | null; message?: string }
     | { type: "session_truncated"; sessionId?: string; keepIndex?: number }
     | { type: "session_content"; sessionId?: string; requestId?: string; page?: boolean; direction?: "older" | "newer" | "around"; history?: HistoryWire; fileBalloons?: WireRecord[]; messages?: unknown[]; compaction?: unknown }
-    | { type: "session_status"; sessionId?: string; status?: string; turn?: WireRecord; parentSessionId?: string; rootSessionId?: string; sessionKind?: SessionKind | (string & {}) }
+    | {
+        type: "session_status";
+        sessionId?: string;
+        status?: string;
+        activeChildren?: boolean;
+        goalActive?: boolean;
+        turn?: WireRecord;
+        parentSessionId?: string;
+        rootSessionId?: string;
+        sessionKind?: SessionKind | (string & {});
+      }
     | { type: "subagent_registered"; sessionId?: string; subagent?: WireRecord }
     | { type: "subagent_update"; sessionId?: string; subagent?: WireRecord }
     | { type: "subagent_finished"; sessionId?: string; subagent?: WireRecord }
@@ -695,6 +706,36 @@ export type DaemonEvent = EventBase &
       }
     | { type: "error"; id?: number; requestId?: string; sessionId?: string; code?: string; message?: string; error?: string; replyTo?: string }
   );
+
+/** Config pull item payload emitted by the daemon for `collection: "config"`. */
+export interface DaemonConfigPullItem {
+  id?: string;
+  revision?: string;
+  /** Daemon storage schema version (monotonic positive integer). */
+  storageVersion?: number;
+  storage_version?: number;
+  name?: string;
+  lastSelection?: { model: string; effort: string; mode?: string; access?: string; skills?: SkillChoiceWire[] };
+  last_selection?: { model: string; effort: string; mode?: string; access?: string; skills?: SkillChoiceWire[] };
+  settings?: Record<string, any>;
+  mcpServers?: Record<string, any>;
+  mcp_servers?: Record<string, any>;
+  skills?: Record<string, any>;
+  skillErrors?: string[];
+  skillFileErrors?: unknown[];
+  skill_file_errors?: unknown[];
+  skillTemplates?: unknown[];
+  skill_templates?: unknown[];
+  secretsConfigured?: boolean;
+  secrets_configured?: boolean;
+  secretsLocked?: boolean;
+  secrets_locked?: boolean;
+  secretsCount?: number;
+  secrets_count?: number;
+  secretsRev?: number;
+  secrets_rev?: number;
+  [key: string]: unknown;
+}
 
 /** Sync pull response, correlated by its numeric id. */
 export interface PullWireMessage {

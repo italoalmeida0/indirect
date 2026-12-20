@@ -49,14 +49,14 @@ func TestReviewApprovalWireRoundTrip(t *testing.T) {
 
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
-	a.rec.Options = SessionOptions{Mode: "build", Access: "ask"}
+	a.rec.Options = SessionOptions{Mode: "agentic", Access: "ask"}
 	events := make(chan map[string]any, 10)
 	a.wsSend = func(ev any) { events <- ev.(map[string]any) }
 	go a.run()
 	defer func() { a.control <- shutdownMsg{}; <-a.done }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w := &turnBridge{ctx: ctx, env: workerEnv{inbox: a.inbox, actorID: a.id}, snap: workerSnapshot{gen: 1, options: SessionOptions{Mode: "build", Access: "ask"}}}
+	w := &turnBridge{ctx: ctx, env: workerEnv{inbox: a.inbox, actorID: a.id}, snap: workerSnapshot{gen: 1, options: SessionOptions{Mode: "agentic", Access: "ask"}}}
 	result := make(chan bool, 1)
 	go func() {
 		ok, _, _ := w.approveTool(provider.ToolCallBlock{ID: "tool-wire-id", Name: "bash", Arguments: json.RawMessage(`{}`)})
@@ -263,7 +263,7 @@ func TestReviewBackgroundNoticeReachesWorkerRequest(t *testing.T) {
 
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.TurnSeq = stateRunning, 1, 1
-	a.rec.Options = SessionOptions{Access: "full", Mode: "build", Effort: "none"}
+	a.rec.Options = SessionOptions{Access: "full", Mode: "agentic", Effort: "none"}
 	snap, env := snapshotTurn(a, 1, "work", nil)
 	w := &turnBridge{snap: snap, env: env, ctx: context.Background(), modelInfo: provider.Model{ID: "m"}, reg: core.NewRegistry()}
 	w.agent = core.NewAgent(nil, "m", "", core.NewRegistry())
@@ -396,7 +396,7 @@ func TestReviewLiveAccessChangeEnforcedBeforeTool(t *testing.T) {
 
 	a := reviewActor(t)
 	a.state, a.gen = stateRunning, 1
-	a.rec.Options = SessionOptions{Mode: "build", Access: "full", Effort: "none"}
+	a.rec.Options = SessionOptions{Mode: "agentic", Access: "full", Effort: "none"}
 	snap, env := snapshotTurn(a, 1, "work", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -404,7 +404,7 @@ func TestReviewLiveAccessChangeEnforcedBeforeTool(t *testing.T) {
 	w.agent = core.NewAgent(nil, "m", "", core.NewRegistry())
 	go a.run()
 	defer func() { a.control <- shutdownMsg{}; <-a.done }()
-	a.inbox <- Envelope{Payload: configureMsg{Options: SessionOptions{Mode: "build", Access: "ask", Effort: "none"}}}
+	a.inbox <- Envelope{Payload: configureMsg{Options: SessionOptions{Mode: "agentic", Access: "ask", Effort: "none"}}}
 	if err := w.beforeRequest(context.Background()); err != nil {
 		t.Fatal(err)
 	}

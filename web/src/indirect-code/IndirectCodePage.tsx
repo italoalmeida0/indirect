@@ -24,6 +24,11 @@ import { NeuralMatrixLoader, UnreadDot } from "./components/LiveIndicators";
 import { SwarmPane } from "./components/swarm/SwarmPane";
 import { SwarmAntAvatar, type SwarmAntState } from "./components/swarm/SwarmAntAvatar";
 import { elapsedLabel, normalizeEffort } from "./utils/format";
+import {
+  countLiveSwarmWorkersTotal,
+  resolveActiveSubagents,
+  resolveActiveSwarmWorkers,
+} from "./utils/activeChildren";
 import { subagentStatusMeta, workspaceBadgeMeta } from "./utils/subagentTools";
 import { swarmMemberStatusMeta } from "./utils/swarmTools";
 import { projectForDirectory } from "./paths";
@@ -182,8 +187,14 @@ function WorkspaceHeader() {
     !isHistory() && !isPlugins() && !session.draftMode() && subagents
       ? subagents.activeSubagents()
       : [];
-  const subRunningCount = () =>
-    activeSubs().filter((s) => s.status === "running" || s.status === "waiting").length;
+  const subRunningCount = () => {
+    if (isHistory() || isPlugins() || session.draftMode()) return 0;
+    return resolveActiveSubagents(
+      rootId(),
+      session.parentSession?.() ?? session.activeSession(),
+      subagents,
+    );
+  };
   const subNeedsYou = () => (subagents ? subagents.needsYouCount() : 0);
 
   const activeSwarm = () =>
@@ -196,10 +207,19 @@ function WorkspaceHeader() {
       : undefined;
   const hasSwarm = () =>
     Boolean(activeSwarm() || (sessionSwarmSummary() && (sessionSwarmSummary()!.active || sessionSwarmSummary()!.total > 0)));
-  const swarmWorking = () =>
-    activeSwarm() ? (swarm?.workingCount() ?? 0) : (sessionSwarmSummary()?.working ?? 0);
-  const swarmTotal = () =>
-    activeSwarm() ? (swarm?.totalMemberCount() ?? 0) : (sessionSwarmSummary()?.total ?? 0);
+  const swarmWorking = () => {
+    if (isHistory() || isPlugins() || session.draftMode()) return 0;
+    return resolveActiveSwarmWorkers(
+      session.parentSession?.() ?? session.activeSession(),
+      activeSwarm(),
+    );
+  };
+  const swarmTotal = () => {
+    const sw = activeSwarm();
+    return sw ? (swarm?.totalMemberCount() ?? countLiveSwarmWorkersTotal(sw)) : (sessionSwarmSummary()?.total ?? 0);
+  };
+  const headerRunning = () =>
+    running() || (!isChild() && (swarmWorking() > 0 || subRunningCount() > 0));
   const swarmStalled = () =>
     Boolean(activeSwarm() ? swarm?.isStalled() : sessionSwarmSummary()?.stalled);
   const swarmNeedsYou = () => {
@@ -359,7 +379,7 @@ function WorkspaceHeader() {
                 <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() && !isPlugins() ? "text-fg-muted" : "font-medium text-fg"}`}>
                   {title()}
                 </span>
-                <Show when={running()}>
+                <Show when={headerRunning()}>
                   <span class="hidden min-[480px]:inline-flex shrink-0 items-center gap-1.5 pl-1 text-2xs text-fg-muted select-none">
                     <span class="text-fg-muted/60" aria-hidden="true">·</span>
                     <span>Running</span>
@@ -1428,6 +1448,12 @@ export default function IndirectCodePage() {
     showConfirm: modals.showConfirm,
     isHostOnline,
     lightbox: imageLightbox,
+    onOpenDirectory: (req) =>
+      projectFiles.openProjectFiles({
+        projectId: req.projectId,
+        sessionId: req.sessionId,
+        initialPath: req.path,
+      }),
   });
 
   const turnChanges = createTurnChanges({

@@ -78,7 +78,7 @@ func runEmbeddedShCLI(rest []string) int {
 		}
 		switch arg {
 		case "--version":
-			_, _ = fmt.Fprintln(os.Stdout, "unish v1.2.0")
+			_, _ = fmt.Fprintln(os.Stdout, "unish v1.3.0")
 			return 0
 		case "-c":
 			if i+1 >= len(rest) {
@@ -238,6 +238,9 @@ func runEmbeddedScriptWithStdin(script string, posArgs []string, stdin io.Reader
 	if jailCfg.Hook != nil {
 		opts = append(opts, unish.WithHook(jailCfg.Hook))
 	}
+	if len(posArgs) > 0 {
+		opts = append(opts, unish.WithArgs(posArgs...))
+	}
 
 	sess, err := unish.NewSession(opts...)
 	if err != nil {
@@ -245,17 +248,6 @@ func runEmbeddedScriptWithStdin(script string, posArgs []string, stdin io.Reader
 		return 1
 	}
 	defer func() { _ = sess.Close() }()
-
-	if len(posArgs) > 0 {
-		quoted := make([]string, len(posArgs))
-		for i, a := range posArgs {
-			quoted[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-		}
-		_, _ = sess.ExecWith(ctx, "set -- "+strings.Join(quoted, " "), unish.ExecOptions{
-			Stdout: io.Discard,
-			Stderr: io.Discard,
-		})
-	}
 
 	res, execErr := sess.ExecWith(ctx, script, unish.ExecOptions{
 		Stdin:  stdin,

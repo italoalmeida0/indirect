@@ -76,6 +76,7 @@ type metaLine struct {
 	Attachments []AttachmentRef       `json:"attachments,omitempty"`
 	LastDate    string                `json:"lastDate,omitempty"`
 	LastMode    string                `json:"lastMode,omitempty"`
+	LastModel   string                `json:"lastModel,omitempty"`
 	Compaction  *core.CompactionState `json:"compaction,omitempty"`
 	TurnSeq     int                   `json:"turnSeq,omitempty"`
 	Queue       []QueuedMessage       `json:"queue,omitempty"`
@@ -198,7 +199,7 @@ func splitRecord(rec *SessionRecord) ([]turnLine, metaLine) {
 		Usage: rec.Usage, Context: rec.Context, Model: rec.Model,
 		Status: rec.Status, Pinned: rec.Pinned, Jailed: rec.Jailed,
 		CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt,
-		Attachments: rec.Attachments, LastDate: rec.LastDate, LastMode: rec.LastMode,
+		Attachments: rec.Attachments, LastDate: rec.LastDate, LastMode: rec.LastMode, LastModel: rec.LastModel,
 		Compaction: rec.Compaction, TurnSeq: rec.TurnSeq, Queue: rec.Queue,
 		ApprovalDeadlineUnix: rec.ApprovalDeadlineUnix,
 		BgTasks:              rec.BgTasks,
@@ -520,7 +521,7 @@ func assembleRecord(lines []turnLine, meta metaLine) *SessionRecord {
 		Turn: meta.Turn, Todos: meta.Todos, TodosOpen: meta.TodosOpen,
 		Options: meta.Options, ID: meta.ID, CWD: meta.CWD,
 		Title: meta.Title, TitleSource: meta.TitleSource,
-		LastDate: meta.LastDate, LastMode: meta.LastMode,
+		LastDate: meta.LastDate, LastMode: meta.LastMode, LastModel: meta.LastModel,
 		Usage: meta.Usage, Context: meta.Context, Model: meta.Model,
 		Status: meta.Status, Pinned: meta.Pinned, Jailed: meta.Jailed,
 		CreatedAt: meta.CreatedAt, UpdatedAt: meta.UpdatedAt,

@@ -163,7 +163,7 @@ func TestSanitizeUserText(t *testing.T) {
 	if got := SanitizeUserText("  " + ContinueNudgeText + "  "); got != wantContinue {
 		t.Fatalf("padded continue nudge = %q; want tags stripped", got)
 	}
-	wantCompletion := "Automated system notice (not from the user): Your conversational text was discarded; the user cannot read it and it is not saved in your context. If the ENTIRE request is finished (every requested change implemented and validated) or the user only asked a question, call finish_entire_request with final_message_to_user — that parameter is the only text the user reads. Never call it after an intermediate step. If you need user input, call question. Otherwise, keep working silently through tools, using the summary tool for progress updates."
+	wantCompletion := "Automated system notice (not from the user): Your conversational text was discarded; the user cannot read it and it is not saved in your context. If the ENTIRE request is finished (every requested change implemented and validated) or the user only asked a question, call finish_entire_request with final_message_to_user — that parameter delivers your final response. Never call it after an intermediate step. If you need user input, call question. Otherwise, keep working silently through tools, using the checkpoint tool for progress updates."
 	if got := SanitizeUserText(CompletionNudgeText("finish_entire_request")); got != wantCompletion {
 		t.Fatalf("completion nudge = %q; want tags stripped", got)
 	}

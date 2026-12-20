@@ -177,13 +177,13 @@ func init() {
 // ExecSpec is everything needed to run one command (owner: terminal AND
 // run_code go through the same runner — it never knows what it runs).
 type ExecSpec struct {
-	Kind          string   // "bash" | "run_code" (legacy: "exec_script")
+	Kind          string   // "bash" | "run_code"
 	Command       string   // original command text (labels, sandbox already checked)
 	Argv          []string // binary + args (exec semantics)
 	CWD           string
 	Env           []string
 	Stdin         string   // inline stdin
-	Code          string   // inline JS code (when Kind is "run_code" or legacy "exec_script")
+	Code          string   // inline JS code (when Kind == "run_code")
 	ShellPath     string   // shell path for $ inside run_code
 	ShellFlag     string   // shell flag for $ inside run_code
 	JailRoots     []string // sandbox root confinement for run_code
@@ -262,10 +262,6 @@ func wrapApproverWithWait(approver MidExecApprover, onWait func(bool)) MidExecAp
 	}
 }
 
-func isCodeExecKind(kind string) bool {
-	return kind == "run_code" || kind == "exec_script"
-}
-
 func startDirectInProcess(ctx context.Context, spec ExecSpec) (*Proc, bool, error) {
 	// Interactive mid-execution approvers are Go callbacks that cannot cross a
 	// raw exec.Command boundary (unlike the daemon's runner IPC path), so keep
@@ -274,7 +270,7 @@ func startDirectInProcess(ctx context.Context, spec ExecSpec) (*Proc, bool, erro
 	// ("<exe> --sh-c" or "<exe> --js-exec-direct") with its own PID while still
 	// enforcing EnvRuntimeJailSpec in the child.
 	isJailedUnish := spec.Kind == "bash" && spec.Jail != nil && spec.Approver != nil && len(spec.Argv) >= 2 && spec.Argv[1] == "--sh-c"
-	isJailedJS := isCodeExecKind(spec.Kind) && spec.Jail != nil && spec.Approver != nil
+	isJailedJS := spec.Kind == "run_code" && spec.Jail != nil && spec.Approver != nil
 	if !isJailedUnish && !isJailedJS {
 		return nil, false, nil
 	}
@@ -294,7 +290,7 @@ func startDirectInProcess(ctx context.Context, spec ExecSpec) (*Proc, bool, erro
 	execCtx, execCancel := context.WithCancel(ctx)
 	env := spec.Env
 	if len(env) == 0 {
-		if isCodeExecKind(spec.Kind) {
+		if spec.Kind == "run_code" {
 			env = execScriptEnv(nil)
 		} else {
 			env = os.Environ()
@@ -424,7 +420,7 @@ func startDirectInProcess(ctx context.Context, spec ExecSpec) (*Proc, bool, erro
 // unish / jailed qjs session) whose output lands in a temp file under LogDir;
 // the pump only observes the file (killing the daemon can never SIGPIPE the child).
 func startDirect(ctx context.Context, spec ExecSpec) (*Proc, error) {
-	if isCodeExecKind(spec.Kind) && strings.TrimSpace(spec.Code) == "" {
+	if spec.Kind == "run_code" && strings.TrimSpace(spec.Code) == "" {
 		return nil, errEmptyArgv
 	}
 	if proc, handled, err := startDirectInProcess(ctx, spec); handled {
@@ -440,7 +436,7 @@ func startDirect(ctx context.Context, spec ExecSpec) (*Proc, error) {
 			_ = os.RemoveAll(ownedTmpDir)
 		}
 	}
-	if isCodeExecKind(spec.Kind) && spec.Code != "" {
+	if spec.Kind == "run_code" && spec.Code != "" {
 		exe, _ := os.Executable()
 		var extraArgs []string
 		if len(spec.Argv) > 1 {
@@ -505,7 +501,7 @@ func startDirect(ctx context.Context, spec ExecSpec) (*Proc, error) {
 	cmd.Dir = spec.CWD
 	env := spec.Env
 	if len(env) == 0 {
-		if isCodeExecKind(spec.Kind) {
+		if spec.Kind == "run_code" {
 			env = execScriptEnv(nil)
 		} else {
 			env = os.Environ()

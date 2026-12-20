@@ -211,7 +211,8 @@ type SessionRecord struct {
 	Skills        map[string]skills.SessionSkill `json:"skills,omitempty"`
 	SessionGrants []tools.PermissionRule         `json:"sessionGrants,omitempty"`
 	LastDate      string                         `json:"lastDate,omitempty"`
-	LastMode string                         `json:"lastMode,omitempty"`
+	LastMode      string                         `json:"lastMode,omitempty"`
+	LastModel     string                         `json:"lastModel,omitempty"`
 	// Compaction is the incremental chain head (previous summary +
 	// file ops + cut anchor + count). Persisted on every compaction so the
 	// next summarization — even after a daemon restart — builds an update
@@ -286,7 +287,7 @@ func (r *SessionRecord) globalMsgCount() int {
 // report stable ranges ("lines X–Y of N, Z dropped above").
 type BgTask struct {
 	ID           string `json:"id"`
-	Kind         string `json:"kind"` // "bash" | "run_code" (legacy: "exec_script") | "mcp"
+	Kind         string `json:"kind"` // "bash" | "run_code" | "mcp"
 	Label        string `json:"label"`
 	Command      string `json:"command,omitempty"`
 	Status       string `json:"status"` // "running" | "done" | "error" | "cancelled"

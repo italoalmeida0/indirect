@@ -673,7 +673,8 @@ func TestGetSessionFileClassificationPathsAndSecurity(t *testing.T) {
 		{"mcp_secrets", sessionID, "mcp_secrets.json"},
 		{"remote_file_url", sessionID, "file://evil.example/share/a.txt"},
 		{"unc_path", sessionID, `\\server\share\a.txt`},
-		{"directory_not_regular", sessionID, "src"},
+		{"protected_dir_git_hooks", sessionID, ".git/hooks"},
+		{"protected_dir_indirect", sessionID, ".indirect"},
 		{"over_100mib_binary", sessionID, "huge.bin"},
 		{"purged_session", purgedID, "src/app.ts"},
 	}
@@ -1722,5 +1723,461 @@ func TestGetSessionFileRangeSuffixClampBrainGuardFullCapMKVAndMidTruncation(t *t
 doneTrunc:
 	if !strings.Contains(terminalErr, "truncated") {
 		t.Fatalf("mid-stream truncation terminal error = %q, want 'file truncated during read'", terminalErr)
+	}
+}
+
+func TestFolderCitationsGetSessionFileRangeAndBrowseSessionSubtrees(t *testing.T) {
+	t.Parallel()
+	baseTmp := t.TempDir()
+	rootDir := filepath.Join(baseTmp, ".indirect-code")
+	slotDir := filepath.Join(rootDir, "slots", "slot-a")
+	ws := filepath.Join(baseTmp, "workspace")
+	sessionID := "sess-folder-cite"
+	brainDir := filepath.Join(rootDir, "brain", sessionID)
+	scratchDir := filepath.Join(rootDir, "swarms", sessionID, "scratch")
+	pdfCacheDir := filepath.Join(rootDir, "pdf_cache")
+	outsideDir := filepath.Join(baseTmp, "outside")
+
+	for _, d := range []string{
+		slotDir,
+		filepath.Join(ws, "src", "components"),
+		filepath.Join(ws, ".git", "hooks"),
+		filepath.Join(ws, ".indirect"),
+		filepath.Join(brainDir, "reports"),
+		filepath.Join(scratchDir, "artifacts"),
+		filepath.Join(pdfCacheDir, "doc123"),
+		outsideDir,
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile := func(p string, content string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(ws, "src", "components", "Button.tsx"), "export const Button = () => null;\n")
+	writeFile(filepath.Join(brainDir, "notes.md"), "# Brain notes\n")
+	writeFile(filepath.Join(brainDir, "reports", "summary.md"), "# Report\n")
+	writeFile(filepath.Join(brainDir, ".env"), "SECRET=nope\n")
+	writeFile(filepath.Join(brainDir, "mcp_secrets.json"), "{}\n")
+	writeFile(filepath.Join(scratchDir, "artifacts", "plan.md"), "# Swarm plan\n")
+	writeFile(filepath.Join(pdfCacheDir, "doc123", "index.md"), "# PDF index\n")
+	writeFile(filepath.Join(slotDir, "config.json"), `{"apiKey":"topsecret"}`)
+	writeFile(filepath.Join(outsideDir, "secret.txt"), "outside")
+
+	symlinksSupported := false
+	if err := os.Symlink(slotDir, filepath.Join(brainDir, "escape_slot")); err == nil {
+		symlinksSupported = true
+	}
+
+	store := newDiskStore(slotDir)
+	if err := store.saveSessionSync(&SessionRecord{
+		ID:      sessionID,
+		CWD:     ws,
+		Title:   "Folder Citation Test",
+		Status:  "idle",
+		Options: SessionOptions{Mode: "agentic", Access: "auto"},
+		Skills:  map[string]skills.SessionSkill{"swarm": {Priority: 1, Active: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgCell := &configCell{}
+	cfgCell.store(&DaemonConfig{HostID: "test-host"})
+	wsAct := newWSActor()
+	srv := newWSServer(slotDir, cfgCell, nil, nil, nil, nil, wsAct)
+	defer srv.waitForLanes()
+
+	callWS := func(req map[string]any) map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.dispatch(raw)
+		select {
+		case ev := <-wsAct.outbound:
+			return ev.(map[string]any)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for response to %v", req["type"])
+			return nil
+		}
+	}
+
+	canonWS, _ := plugins.EvalPath(ws)
+	canonBrain, _ := plugins.EvalPath(brainDir)
+	canonScratch, _ := plugins.EvalPath(scratchDir)
+	canonPDF, _ := plugins.EvalPath(pdfCacheDir)
+
+	// 1. get_session_file on directories returns kind:"directory", isDir:true, error:""!
+	dirCases := []struct {
+		name        string
+		rawPath     string
+		wantPath    string
+		wantRelPath string
+		wantName    string
+	}{
+		{"ws_subdir", "src/components", filepath.Join(canonWS, "src", "components"), "src/components", "components"},
+		{"ws_root", ".", canonWS, "", filepath.Base(canonWS)},
+		{"brain_root", "$BRAIN_DIR", canonBrain, "$BRAIN_DIR", filepath.Base(canonBrain)},
+		{"brain_sub", "$BRAIN_DIR/reports", filepath.Join(canonBrain, "reports"), "$BRAIN_DIR/reports", "reports"},
+		{"scratch_root", "$SWARM_SCRATCH", canonScratch, "$SWARM_SCRATCH", filepath.Base(canonScratch)},
+		{"scratch_sub", "$SWARM_SCRATCH/artifacts", filepath.Join(canonScratch, "artifacts"), "$SWARM_SCRATCH/artifacts", "artifacts"},
+	}
+	for _, tc := range dirCases {
+		t.Run("get_session_file_dir_"+tc.name, func(t *testing.T) {
+			ev := callWS(map[string]any{
+				"type":      "get_session_file",
+				"requestId": "dir-" + tc.name,
+				"sessionId": sessionID,
+				"path":      tc.rawPath,
+			})
+			if ev["type"] != "session_file_data" || ev["error"] != "" {
+				t.Fatalf("expected directory success for %q, got %+v", tc.rawPath, ev)
+			}
+			if ev["kind"] != "directory" || ev["isDir"] != true {
+				t.Fatalf("expected kind=directory isDir=true for %q, got %+v", tc.rawPath, ev)
+			}
+			if ev["path"] != tc.wantPath || ev["relPath"] != tc.wantRelPath || ev["name"] != tc.wantName {
+				t.Fatalf("unexpected dir metadata for %q: got path=%v relPath=%v name=%v; want path=%q relPath=%q name=%q",
+					tc.rawPath, ev["path"], ev["relPath"], ev["name"], tc.wantPath, tc.wantRelPath, tc.wantName)
+			}
+		})
+	}
+
+	// 2. get_session_file_range on directories returns status:400, isDir:true, error:"path is a directory", path, relPath!
+	rangeDir := callWS(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-dir-src",
+		"sessionId": sessionID,
+		"path":      "src/components",
+		"headOnly":  true,
+	})
+	if rangeDir["type"] != "session_file_range_head" || rangeDir["status"] != 400 || rangeDir["isDir"] != true ||
+		rangeDir["error"] != "path is a directory" || rangeDir["path"] != filepath.Join(canonWS, "src", "components") ||
+		rangeDir["relPath"] != "src/components" {
+		t.Fatalf("unexpected get_session_file_range dir response: %+v", rangeDir)
+	}
+
+	rangeBrainDir := callWS(map[string]any{
+		"type":      "get_session_file_range",
+		"requestId": "rng-dir-brain",
+		"sessionId": sessionID,
+		"path":      "$BRAIN_DIR/reports",
+	})
+	if rangeBrainDir["status"] != 400 || rangeBrainDir["isDir"] != true ||
+		rangeBrainDir["error"] != "path is a directory" || rangeBrainDir["relPath"] != "$BRAIN_DIR/reports" {
+		t.Fatalf("unexpected get_session_file_range brain dir response: %+v", rangeBrainDir)
+	}
+
+	// 3. browse_project_files on $BRAIN_DIR and $BRAIN_DIR/reports (confined strictly to brainDir!).
+	evBrain := callWS(map[string]any{
+		"type":       "browse_project_files",
+		"requestId":  "browse-brain-root",
+		"sessionId":  sessionID,
+		"path":       "$BRAIN_DIR",
+		"showHidden": true,
+	})
+	if evBrain["type"] != "project_files" || evBrain["error"] != "" {
+		t.Fatalf("browse $BRAIN_DIR failed: %+v", evBrain)
+	}
+	if evBrain["root"] != canonBrain || evBrain["path"] != canonBrain || evBrain["rootName"] != "$BRAIN_DIR" || evBrain["relPath"] != "$BRAIN_DIR" || evBrain["parent"] != "" {
+		t.Fatalf("unexpected $BRAIN_DIR browse metadata: %+v", evBrain)
+	}
+	brainEntries := map[string]projectFileEntry{}
+	for _, e := range evBrain["entries"].([]projectFileEntry) {
+		brainEntries[e.Name] = e
+	}
+	if notes, ok := brainEntries["notes.md"]; !ok || notes.Protected || notes.RelPath != "$BRAIN_DIR/notes.md" {
+		t.Fatalf("expected unprotected notes.md with $BRAIN_DIR/notes.md relPath, got %+v", notes)
+	}
+	if rep, ok := brainEntries["reports"]; !ok || !rep.IsDir || rep.Protected || rep.RelPath != "$BRAIN_DIR/reports" {
+		t.Fatalf("expected unprotected reports dir, got %+v", rep)
+	}
+	if envEntry, ok := brainEntries[".env"]; !ok || !envEntry.Protected {
+		t.Fatalf(".env inside $BRAIN_DIR must remain Protected=true: %+v", envEntry)
+	}
+	if secEntry, ok := brainEntries["mcp_secrets.json"]; !ok || !secEntry.Protected {
+		t.Fatalf("mcp_secrets.json inside $BRAIN_DIR must remain Protected=true: %+v", secEntry)
+	}
+	if symlinksSupported {
+		if _, leaked := brainEntries["escape_slot"]; leaked {
+			t.Fatal("symlink escaping $BRAIN_DIR into slot dir must be omitted from listing")
+		}
+	}
+
+	// Subdirectory inside $BRAIN_DIR -> parent stays within $BRAIN_DIR and relPath is prefixed.
+	evBrainSub := callWS(map[string]any{
+		"type":      "browse_project_files",
+		"requestId": "browse-brain-sub",
+		"sessionId": sessionID,
+		"path":      "$BRAIN_DIR/reports",
+	})
+	if evBrainSub["error"] != "" || evBrainSub["root"] != canonBrain || evBrainSub["relPath"] != "$BRAIN_DIR/reports" || evBrainSub["parent"] != canonBrain {
+		t.Fatalf("unexpected $BRAIN_DIR/reports listing: %+v", evBrainSub)
+	}
+
+	// Clicking a file from the $BRAIN_DIR/reports listing opens cleanly via get_session_file!
+	subEntries := evBrainSub["entries"].([]projectFileEntry)
+	if len(subEntries) != 1 || subEntries[0].RelPath != "$BRAIN_DIR/reports/summary.md" {
+		t.Fatalf("unexpected $BRAIN_DIR/reports entries: %+v", subEntries)
+	}
+	evSummary := callWS(map[string]any{
+		"type":      "get_session_file",
+		"requestId": "open-brain-summary",
+		"sessionId": sessionID,
+		"path":      subEntries[0].RelPath,
+	})
+	if evSummary["error"] != "" || evSummary["text"] != "# Report\n" {
+		t.Fatalf("expected to open listed brain file via relPath, got %+v", evSummary)
+	}
+
+	// 4. browse_project_files on $SWARM_SCRATCH/artifacts and pdf_cache/doc123.
+	evScratch := callWS(map[string]any{
+		"type":      "browse_project_files",
+		"requestId": "browse-scratch-sub",
+		"sessionId": sessionID,
+		"path":      "$SWARM_SCRATCH/artifacts",
+	})
+	if evScratch["error"] != "" || evScratch["root"] != canonScratch || evScratch["rootName"] != "$SWARM_SCRATCH" || evScratch["relPath"] != "$SWARM_SCRATCH/artifacts" {
+		t.Fatalf("unexpected $SWARM_SCRATCH/artifacts listing: %+v", evScratch)
+	}
+	evPDF := callWS(map[string]any{
+		"type":      "browse_project_files",
+		"requestId": "browse-pdf-cache",
+		"sessionId": sessionID,
+		"path":      filepath.Join(pdfCacheDir, "doc123"),
+	})
+	if evPDF["error"] != "" || evPDF["root"] != canonPDF || evPDF["rootName"] != "pdf_cache" {
+		t.Fatalf("unexpected pdf_cache listing: %+v", evPDF)
+	}
+
+	// 5. Escape attempts from $BRAIN_DIR / $SWARM_SCRATCH / slot dir MUST be rejected!
+	for _, bad := range []string{
+		"$BRAIN_DIR/..",
+		"$BRAIN_DIR/../../slots/slot-a",
+		"$SWARM_SCRATCH/..",
+		slotDir,
+		outsideDir,
+	} {
+		evBad := callWS(map[string]any{
+			"type":      "browse_project_files",
+			"requestId": "browse-bad-" + filepath.Base(bad),
+			"sessionId": sessionID,
+			"path":      bad,
+		})
+		if errStr, _ := evBad["error"].(string); errStr == "" {
+			t.Fatalf("expected browse rejection for escape path %q, got success: %+v", bad, evBad)
+		}
+	}
+}
+
+func TestBrowseProjectFilesWorkspaceFileURLAndPDFCacheConfinement(t *testing.T) {
+	t.Parallel()
+	baseTmp := t.TempDir()
+	rootDir := filepath.Join(baseTmp, ".indirect-code")
+	slotDir := filepath.Join(rootDir, "slots", "slot-a")
+	ws := filepath.Join(baseTmp, "workspace")
+	sessionID := "sess-browse-url-pdf"
+	pdfCacheDir := filepath.Join(rootDir, "pdf_cache")
+	outsideDir := filepath.Join(baseTmp, "outside")
+
+	for _, d := range []string{
+		slotDir,
+		filepath.Join(ws, "src", "components"),
+		filepath.Join(pdfCacheDir, "doc123", "images"),
+		outsideDir,
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, "src", "components", "Card.tsx"), []byte("export const Card = () => null;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdfCacheDir, "doc123", "index.md"), []byte("# PDF Index\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdfCacheDir, "doc123", "images", "p001.png"), []byte("png-stub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newDiskStore(slotDir)
+	if err := store.saveSessionSync(&SessionRecord{
+		ID:      sessionID,
+		CWD:     ws,
+		Title:   "Browse FileURL and PDFCache Test",
+		Status:  "idle",
+		Options: SessionOptions{Mode: "agentic", Access: "auto"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgCell := &configCell{}
+	cfgCell.store(&DaemonConfig{HostID: "test-host"})
+	wsAct := newWSActor()
+	srv := newWSServer(slotDir, cfgCell, nil, nil, nil, nil, wsAct)
+	defer srv.waitForLanes()
+
+	callWS := func(req map[string]any) map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.dispatch(raw)
+		select {
+		case ev := <-wsAct.outbound:
+			return ev.(map[string]any)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for response to %v", req["type"])
+			return nil
+		}
+	}
+
+	toFileURL := func(p string) string {
+		slash := filepath.ToSlash(p)
+		if strings.HasPrefix(slash, "/") {
+			return "file://" + strings.ReplaceAll(url.PathEscape(slash), "%2F", "/")
+		}
+		return "file:///" + strings.ReplaceAll(strings.ReplaceAll(url.PathEscape(slash), "%2F", "/"), "%3A", ":")
+	}
+
+	canonWS, _ := plugins.EvalPath(ws)
+	canonPDF, _ := plugins.EvalPath(pdfCacheDir)
+	canonDocDir := filepath.Join(canonPDF, "doc123")
+	canonImagesDir := filepath.Join(canonDocDir, "images")
+
+	// (a) Browsing a workspace folder via file:// URL (with and without #fragment and ?query).
+	compDir := filepath.Join(ws, "src", "components")
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"file_url", toFileURL(compDir)},
+		{"file_url_fragment", toFileURL(compDir) + "#L10-L20"},
+		{"file_url_query_fragment", toFileURL(compDir) + "?view=tree#section"},
+		{"rel_fragment", "src/components#L5"},
+	} {
+		t.Run("workspace_"+tc.name, func(t *testing.T) {
+			ev := callWS(map[string]any{
+				"type":      "browse_project_files",
+				"requestId": "browse-ws-" + tc.name,
+				"sessionId": sessionID,
+				"path":      tc.raw,
+			})
+			if ev["type"] != "project_files" || ev["error"] != "" {
+				t.Fatalf("browse workspace %q failed: %+v", tc.raw, ev)
+			}
+			if ev["root"] != canonWS || ev["path"] != filepath.Join(canonWS, "src", "components") || ev["relPath"] != "src/components" {
+				t.Fatalf("unexpected workspace browse metadata for %q: %+v", tc.raw, ev)
+			}
+			entries := ev["entries"].([]projectFileEntry)
+			if len(entries) != 1 || entries[0].Name != "Card.tsx" || entries[0].RelPath != "src/components/Card.tsx" {
+				t.Fatalf("unexpected workspace entries for %q: %+v", tc.raw, entries)
+			}
+		})
+	}
+
+	// Workspace root as file:// URL lists workspace root cleanly.
+	evWSRoot := callWS(map[string]any{
+		"type":      "browse_project_files",
+		"requestId": "browse-ws-root-url",
+		"sessionId": sessionID,
+		"path":      toFileURL(ws) + "#top",
+	})
+	if evWSRoot["error"] != "" || evWSRoot["path"] != canonWS || evWSRoot["relPath"] != "" || evWSRoot["parent"] != "" {
+		t.Fatalf("unexpected workspace root file:// browse: %+v", evWSRoot)
+	}
+
+	// Escape via file:// URL outside workspace MUST be rejected.
+	evBadURL := callWS(map[string]any{
+		"type":      "browse_project_files",
+		"requestId": "browse-outside-url",
+		"sessionId": sessionID,
+		"path":      toFileURL(outsideDir),
+	})
+	if errStr, _ := evBadURL["error"].(string); errStr == "" {
+		t.Fatalf("expected outside file:// URL browse rejection, got %+v", evBadURL)
+	}
+
+	// (b) Browsing pdf_cache root: Parent == "", child entries have RelPath == "" and canonical Path.
+	evPDFRoot := callWS(map[string]any{
+		"type":      "browse_project_files",
+		"requestId": "browse-pdf-root",
+		"sessionId": sessionID,
+		"path":      pdfCacheDir,
+	})
+	if evPDFRoot["error"] != "" || evPDFRoot["root"] != canonPDF || evPDFRoot["path"] != canonPDF || evPDFRoot["rootName"] != "pdf_cache" {
+		t.Fatalf("unexpected pdf_cache root metadata: %+v", evPDFRoot)
+	}
+	if evPDFRoot["parent"] != "" {
+		t.Fatalf("pdf_cache root Parent = %q, want empty string (confined to pdf_cache)", evPDFRoot["parent"])
+	}
+	rootEntries := evPDFRoot["entries"].([]projectFileEntry)
+	if len(rootEntries) != 1 || rootEntries[0].Name != "doc123" || !rootEntries[0].IsDir {
+		t.Fatalf("unexpected pdf_cache root entries: %+v", rootEntries)
+	}
+	if rootEntries[0].RelPath != "" {
+		t.Fatalf("pdf_cache root child entry RelPath = %q, want empty so frontend uses canonical Path", rootEntries[0].RelPath)
+	}
+	if rootEntries[0].Path != canonDocDir {
+		t.Fatalf("pdf_cache root child entry Path = %q, want %q", rootEntries[0].Path, canonDocDir)
+	}
+
+	// Browsing child subdir inside pdf_cache using entry.Path (as openEntry sends):
+	// Parent == canonPDF, every child entry has RelPath == "" and canonical Path.
+	evPDFDoc := callWS(map[string]any{
+		"type":      "browse_project_files",
+		"requestId": "browse-pdf-doc",
+		"sessionId": sessionID,
+		"path":      rootEntries[0].Path,
+	})
+	if evPDFDoc["error"] != "" || evPDFDoc["root"] != canonPDF || evPDFDoc["path"] != canonDocDir || evPDFDoc["parent"] != canonPDF {
+		t.Fatalf("unexpected pdf_cache/doc123 listing: %+v", evPDFDoc)
+	}
+	docEntries := evPDFDoc["entries"].([]projectFileEntry)
+	if len(docEntries) != 2 {
+		t.Fatalf("expected 2 entries in pdf_cache/doc123, got %+v", docEntries)
+	}
+	byName := map[string]projectFileEntry{}
+	for _, e := range docEntries {
+		if e.RelPath != "" {
+			t.Fatalf("pdf_cache/doc123 entry %q has non-empty RelPath %q, want empty", e.Name, e.RelPath)
+		}
+		byName[e.Name] = e
+	}
+	if byName["images"].Path != canonImagesDir || byName["index.md"].Path != filepath.Join(canonDocDir, "index.md") {
+		t.Fatalf("unexpected canonical paths in pdf_cache/doc123: %+v", byName)
+	}
+
+	// Browsing nested grandchild subdir pdf_cache/doc123/images keeps Parent == canonDocDir (inside pdf_cache).
+	evPDFImages := callWS(map[string]any{
+		"type":      "browse_project_files",
+		"requestId": "browse-pdf-images",
+		"sessionId": sessionID,
+		"path":      byName["images"].Path,
+	})
+	if evPDFImages["error"] != "" || evPDFImages["root"] != canonPDF || evPDFImages["path"] != canonImagesDir || evPDFImages["parent"] != canonDocDir {
+		t.Fatalf("unexpected pdf_cache/doc123/images listing: %+v", evPDFImages)
+	}
+	imgEntries := evPDFImages["entries"].([]projectFileEntry)
+	if len(imgEntries) != 1 || imgEntries[0].RelPath != "" || imgEntries[0].Path != filepath.Join(canonImagesDir, "p001.png") {
+		t.Fatalf("unexpected pdf_cache/doc123/images entries: %+v", imgEntries)
+	}
+
+	// Opening a listed pdf_cache file via its canonical Path (since RelPath == "") succeeds!
+	evOpenIdx := callWS(map[string]any{
+		"type":      "get_session_file",
+		"requestId": "open-pdf-index",
+		"sessionId": sessionID,
+		"path":      byName["index.md"].Path,
+	})
+	if evOpenIdx["error"] != "" || evOpenIdx["text"] != "# PDF Index\n" {
+		t.Fatalf("expected get_session_file via canonical pdf_cache entry.Path to succeed, got %+v", evOpenIdx)
 	}
 }

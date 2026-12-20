@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 )
@@ -139,8 +140,8 @@ func TestAnthropicCountToolResultContentShapes(t *testing.T) {
 	if !ok || src["type"] != "base64" || src["media_type"] != "image/png" {
 		t.Errorf("image source: got %#v", m["source"])
 	}
-	if src["data"] != "AQID" { // base64 of {1,2,3}
-		t.Errorf("image data: got %#v", src["data"])
+	if raw, ok := src["data"].([]byte); !ok || !bytes.Equal(raw, []byte{1, 2, 3}) {
+		t.Errorf("image data: got %#v want []byte{1, 2, 3}", src["data"])
 	}
 	// Unknown block types are skipped, never crash the counter.
 	got = anthropicCountToolResultContent([]Content{ToolCallBlock{ID: "x"}})

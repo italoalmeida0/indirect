@@ -1548,3 +1548,93 @@ func TestCLIConfigValidateJSONExitCode(t *testing.T) {
 		t.Fatalf("expected corrupt config validate --json to exit 1, got code=%d out=%s", code, out)
 	}
 }
+
+func TestCLISessionsShowAndExportSkipModelSwitchAndHiddenMessages(t *testing.T) {
+	root := t.TempDir()
+	seedTestConfig(t, root)
+	st := newDiskStore(root)
+	now := time.Now().UnixMilli()
+
+	sid := "sess_ms_cli_01"
+	rec := &SessionRecord{
+		ID:        sid,
+		Title:     "Model Switch CLI Filter",
+		CWD:       root,
+		Status:    "idle",
+		Model:     "model-b",
+		Options:   SessionOptions{Mode: "agentic", Access: "auto"},
+		CreatedAt: now,
+		UpdatedAt: now,
+		TurnSeq:   2,
+		Messages: []provider.Message{
+			{ID: "u1", Role: provider.RoleUser, TurnIndex: 1, Content: []provider.Content{provider.TextBlock{Text: "Visible user prompt 1"}}},
+			{ID: "a1", Role: provider.RoleAssistant, TurnIndex: 1, Meta: map[string]string{"model": "model-a"}, Content: []provider.Content{provider.TextBlock{Text: "Visible assistant reply 1"}}},
+			{ID: "ms1", Role: provider.RoleUser, TurnIndex: 2, Meta: map[string]string{"model_switch": "true", "from_model": "model-a", "to_model": "model-b"}, Content: []provider.Content{provider.TextBlock{Text: "<system-reminder><model_switch>SYNTHETIC_HANDOFF_MUST_HIDE</model_switch></system-reminder>"}}},
+			{ID: "hid1", Role: provider.RoleUser, TurnIndex: 2, Meta: map[string]string{"hidden": "true"}, Content: []provider.Content{provider.TextBlock{Text: "SYNTHETIC_HIDDEN_MUST_HIDE"}}},
+			{ID: "a2", Role: provider.RoleAssistant, TurnIndex: 2, Meta: map[string]string{"model": "model-b"}, Content: []provider.Content{provider.TextBlock{Text: "Visible assistant reply 2"}}},
+		},
+	}
+	if err := st.checkpointRecordV2(rec); err != nil {
+		t.Fatalf("checkpointRecordV2: %v", err)
+	}
+
+	// 1. Offline `sessions show` (text + json) omits model_switch and hidden messages.
+	_, code, showTxt, _ := runTestCLI(t, "--data-dir", root, "sessions", "show", sid)
+	if code != 0 {
+		t.Fatalf("sessions show text failed: code=%d out=%q", code, showTxt)
+	}
+	for _, want := range []string{"Visible user prompt 1", "Visible assistant reply 1", "Visible assistant reply 2"} {
+		if !strings.Contains(showTxt, want) {
+			t.Fatalf("sessions show text missing %q:\n%s", want, showTxt)
+		}
+	}
+	for _, forbidden := range []string{"SYNTHETIC_HANDOFF_MUST_HIDE", "SYNTHETIC_HIDDEN_MUST_HIDE"} {
+		if strings.Contains(showTxt, forbidden) {
+			t.Fatalf("sessions show text leaked synthetic message %q:\n%s", forbidden, showTxt)
+		}
+	}
+
+	_, code, showJSON, _ := runTestCLI(t, "--data-dir", root, "sessions", "show", sid, "--json")
+	if code != 0 {
+		t.Fatalf("sessions show json failed: code=%d out=%q", code, showJSON)
+	}
+	var parsedShow struct {
+		TotalMsgs int              `json:"totalMsgs"`
+		Messages  []cliSafeMessage `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(showJSON), &parsedShow); err != nil {
+		t.Fatalf("unmarshal sessions show json: %v\n%s", err, showJSON)
+	}
+	if parsedShow.TotalMsgs != 3 || len(parsedShow.Messages) != 3 {
+		t.Fatalf("expected 3 visible messages in sessions show json, got total=%d len=%d (%+v)", parsedShow.TotalMsgs, len(parsedShow.Messages), parsedShow.Messages)
+	}
+
+	// 2. `sessions export` (json + markdown) omits model_switch and hidden messages.
+	for _, format := range []string{"json", "markdown"} {
+		_, code, expOut, _ := runTestCLI(t, "--data-dir", root, "sessions", "export", sid, "--format", format)
+		if code != 0 {
+			t.Fatalf("sessions export --format %s failed: code=%d out=%q", format, code, expOut)
+		}
+		for _, want := range []string{"Visible user prompt 1", "Visible assistant reply 2"} {
+			if !strings.Contains(expOut, want) {
+				t.Fatalf("sessions export (%s) missing %q:\n%s", format, want, expOut)
+			}
+		}
+		for _, forbidden := range []string{"SYNTHETIC_HANDOFF_MUST_HIDE", "SYNTHETIC_HIDDEN_MUST_HIDE"} {
+			if strings.Contains(expOut, forbidden) {
+				t.Fatalf("sessions export (%s) leaked synthetic message %q:\n%s", format, forbidden, expOut)
+			}
+		}
+	}
+
+	// 3. Verify background_delivery normalization in firstUserText (non-empty jobID skipped).
+	bgRec := &SessionRecord{
+		Messages: []provider.Message{
+			{Role: provider.RoleUser, Meta: map[string]string{"background_delivery": "job_bg_99"}, Content: []provider.Content{provider.TextBlock{Text: "bg notice"}}},
+			{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "Actual first user prompt"}}},
+		},
+	}
+	if got := firstUserText(bgRec); got != "Actual first user prompt" {
+		t.Fatalf("firstUserText skipped background_delivery jobID failed: got %q", got)
+	}
+}

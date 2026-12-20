@@ -27,6 +27,7 @@ type swarmMemberIndexRef struct {
 	AddedBy    string
 	Title      string
 	Killed     bool
+	LeaseEpoch int64
 }
 
 type swarmSupIndex struct {
@@ -440,7 +441,7 @@ func (s *swarmSupervisor) SwarmGoalStatus(coordSID string) swarmGoalStatusResult
 // StopAllWorkersPreserveWorkspaces stops every non-killed Swarm worker's active
 // turn and background jobs cleanly WITHOUT marking them killed or deleting any
 // share/branch worktrees so completed work and commits are preserved on deadline
-// expiration.
+// expiration or user Stop.
 func (s *swarmSupervisor) StopAllWorkersPreserveWorkspaces(ctx context.Context, swarmID, reason string) int {
 	if s == nil || swarmID == "" {
 		return 0
@@ -463,39 +464,187 @@ func (s *swarmSupervisor) StopAllWorkersPreserveWorkspaces(ctx context.Context, 
 	if reason == "" {
 		reason = "goal_deadline_expired"
 	}
-	for _, convID := range convIDs {
-		if convID == "" {
-			continue
+	s.stopConvIDsPreserveWorkspaces(ctx, convIDs, reason)
+	return len(convIDs)
+}
+
+// StopWorkerHelpersPreserveWorkspaces stops every non-killed transitive helper
+// spawned by workerConvID (via the AddedBy chain), clears pending wakes for the
+// stopped worker and its helpers, cancels helper turns and background jobs, and
+// drops pending background notices without deleting any workspaces.
+func (s *swarmSupervisor) StopWorkerHelpersPreserveWorkspaces(ctx context.Context, swarmID, workerConvID, reason string) int {
+	if s == nil || workerConvID == "" {
+		return 0
+	}
+	act := s.resolveActorForConv(swarmID, workerConvID)
+	if act == nil {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reply := make(chan []string, 1)
+	if err := sendSwarmActor(act, swarmStopWorkerHelpersMsg{
+		WorkerConvID: workerConvID,
+		Reason:       reason,
+		Reply:        reply,
+	}); err != nil {
+		return 0
+	}
+	helperConvIDs, err := awaitSwarmReply(ctx, act, reply)
+	if err != nil {
+		return 0
+	}
+	// Also drop any pending background completion notices for the stopped worker itself.
+	if s.bg != nil {
+		select {
+		case s.bg.inbox <- Envelope{Payload: bgDropNoticesMsg{SessionID: workerConvID}}:
+		case <-s.bg.done:
+		case <-time.After(2 * time.Second):
 		}
-		if s.sessions != nil {
-			if s.IsSessionTurnRunning(convID) {
-				if r := s.sessions.route(convID, false); r.Error == "" {
+	}
+	if len(helperConvIDs) == 0 {
+		return 0
+	}
+	if reason == "" {
+		reason = "user"
+	}
+	s.stopConvIDsPreserveWorkspaces(ctx, helperConvIDs, reason)
+	return len(helperConvIDs)
+}
+
+func (s *swarmSupervisor) stopConvIDsPreserveWorkspaces(ctx context.Context, convIDs []string, reason string) {
+	if s == nil || len(convIDs) == 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Map "user" -> "swarm_stopped" on fanned-out worker cancels so workers treat
+	// the cancellation as a user cancel (no spurious error/cancelled unread bump)
+	// without re-entering cascadeUserStopToChildren recursively.
+	childCancelReason := reason
+	if childCancelReason == "user" {
+		childCancelReason = "swarm_stopped"
+	}
+
+	// Phase 1: fan out cancelTurnMsg to ALL resident workers in parallel BEFORE
+	// waiting on waitIdleOrStopped (do not gate on IsSessionTurnRunning when
+	// resident so workers paused in stateAwaitAppr / stateAwaitQ cancel immediately).
+	type residentTarget struct {
+		convID  string
+		control chan any
+		done    <-chan struct{}
+	}
+	var targets []residentTarget
+	if s.sessions != nil {
+		s.sessions.mu.Lock()
+		for _, convID := range convIDs {
+			if convID == "" {
+				continue
+			}
+			if ent := s.sessions.resident[convID]; ent != nil && ent.handle != nil {
+				select {
+				case <-ent.handle.done:
+				default:
+					targets = append(targets, residentTarget{
+						convID:  convID,
+						control: ent.handle.control,
+						done:    ent.handle.done,
+					})
+				}
+			}
+		}
+		s.sessions.mu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	// Fire all cancelTurnMsg sends immediately, then await idle concurrently.
+	for _, tgt := range targets {
+		wg.Add(1)
+		go func(t residentTarget) {
+			defer wg.Done()
+			select {
+			case t.control <- cancelTurnMsg{Reason: childCancelReason}:
+			case <-t.done:
+				return
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+			s.sessions.waitIdleOrStopped(ctx, t.convID, 3*time.Second)
+		}(tgt)
+	}
+
+	// Phase 2: drop pending bg notices and cancel active bg jobs for every
+	// stopped worker so a finishing bg job can never wake a stopped worker.
+	if s.bg != nil {
+		for _, convID := range convIDs {
+			if convID == "" {
+				continue
+			}
+			wg.Add(1)
+			go func(cid string) {
+				defer wg.Done()
+				select {
+				case s.bg.inbox <- Envelope{Payload: bgDropNoticesMsg{SessionID: cid}}:
+				case <-s.bg.done:
+					return
+				case <-time.After(2 * time.Second):
+				}
+				jobs := s.queryActiveBgJobs(cid)
+				for _, j := range jobs {
+					creply := make(chan any, 1)
 					select {
-					case r.Control <- cancelTurnMsg{Reason: reason}:
+					case s.bg.inbox <- Envelope{Payload: bgCancelMsg{JobID: j.ID, Reply: creply}}:
+						select {
+						case <-creply:
+						case <-s.bg.done:
+							return
+						case <-time.After(3 * time.Second):
+						}
+					case <-s.bg.done:
+						return
 					case <-time.After(2 * time.Second):
 					}
 				}
-				s.sessions.waitIdleOrStopped(ctx, convID, 3*time.Second)
-			}
-		}
-		if s.bg != nil {
-			jobs := s.queryActiveBgJobs(convID)
-			for _, j := range jobs {
-				creply := make(chan any, 1)
-				select {
-				case s.bg.inbox <- Envelope{Payload: bgCancelMsg{JobID: j.ID, Reply: creply}}:
+				if len(jobs) > 0 {
 					select {
-					case <-creply:
+					case s.bg.inbox <- Envelope{Payload: bgDropNoticesMsg{SessionID: cid}}:
 					case <-s.bg.done:
-					case <-time.After(3 * time.Second):
+					case <-time.After(2 * time.Second):
 					}
-				case <-s.bg.done:
-				case <-time.After(2 * time.Second):
 				}
-			}
+			}(convID)
 		}
 	}
-	return len(convIDs)
+	wg.Wait()
+}
+
+// IsLeaseCurrent reports whether epoch has not been superseded by a newer
+// LeaseEpoch (or member kill) for convID in swarmID. Lock-free via snap.
+func (s *swarmSupervisor) IsLeaseCurrent(swarmID, convID string, epoch int64) bool {
+	if s == nil || convID == "" || epoch <= 0 {
+		return true
+	}
+	idx := s.snap.Load()
+	if idx == nil {
+		return true
+	}
+	ref, ok := idx.byMemberConv[convID]
+	if !ok {
+		return false
+	}
+	if swarmID != "" && ref.SwarmID != swarmID {
+		return false
+	}
+	if ref.Killed {
+		return false
+	}
+	if ref.LeaseEpoch > 0 && epoch < ref.LeaseEpoch {
+		return false
+	}
+	return true
 }
 
 func (s *swarmSupervisor) MemberIdentity(convID string) (swarmMemberIndexRef, bool) {
@@ -1529,7 +1678,12 @@ func (s *swarmSupervisor) handleModelSwitchAction(ctx context.Context, callerSes
 			releaseLease()
 			return tools.SwarmToolOutput{}, fmt.Errorf("route target session %s: %s", res.TargetName, r.Error)
 		}
-		resumeText := fmt.Sprintf("<system-reminder>\nYou switched to the model %s. If your assignment is unfinished, carry on with it where you left off; otherwise call swarm_wait.\n</system-reminder>", res.Model)
+		var resumeText string
+		if res.TargetRole == swarmRoleCoordinator {
+			resumeText = fmt.Sprintf("<system-reminder>\nYou switched to the model %s. If your coordination work is unfinished, carry on where you left off; otherwise conclude via finish_entire_request with a concise 1-paragraph progress update for the user explaining the current status and what workers are doing next (answering via finish_entire_request already parks you at zero tokens — never call swarm_wait as coordinator).\n</system-reminder>", res.Model)
+		} else {
+			resumeText = fmt.Sprintf("<system-reminder>\nYou switched to the model %s. If your assignment is unfinished, carry on with it where you left off; otherwise call swarm_wait.\n</system-reminder>", res.Model)
+		}
 		ack := make(chan string, 1)
 		select {
 		case r.Inbox <- Envelope{
@@ -2017,6 +2171,9 @@ func (s *swarmSupervisor) startWorkerTurn(swarmID, convID, memberName string, le
 		}
 		return
 	}
+	if !s.IsLeaseCurrent(swarmID, convID, leaseEpoch) {
+		return
+	}
 	r := s.sessions.route(convID, false)
 	if r.Error != "" {
 		s.OnMemberTurnFinished(swarmID, convID, leaseEpoch, false, "", r.Error, "error", "")
@@ -2091,6 +2248,9 @@ func (s *swarmSupervisor) deliverSwarmWakeWithPrev(swarmID, convID string, wake 
 		if qWarn := s.models.lowQuotaWarning(context.Background(), s.cfg.load(), model); qWarn != "" {
 			text = appendSystemReminderNote(text, qWarn)
 		}
+	}
+	if !s.IsLeaseCurrent(swarmID, convID, leaseEpoch) {
+		return
 	}
 	r := s.sessions.route(convID, false)
 	if r.Error != "" {

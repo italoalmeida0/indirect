@@ -54,14 +54,14 @@ func TestRegistryGetUnknownToolWithoutNearMatchStillLists(t *testing.T) {
 	}
 }
 
-func TestRegistryGetPatchAlias(t *testing.T) {
+func TestRegistryGetPatchSuggestsEdit(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(registryProbeTool{name: "edit"})
-	tool, err := reg.Get("patch")
-	if err != nil {
-		t.Fatalf("patch alias should resolve: %v", err)
+	_, err := reg.Get("patch")
+	if err == nil {
+		t.Fatal("legacy patch name should not resolve directly")
 	}
-	if tool.Name() != "edit" {
-		t.Fatalf("patch should resolve to edit, got %q", tool.Name())
+	if !strings.Contains(err.Error(), `did you mean "edit"?`) {
+		t.Fatalf("expected hint for edit, got: %v", err)
 	}
 }

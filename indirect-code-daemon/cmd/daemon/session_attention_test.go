@@ -258,7 +258,7 @@ func TestAttentionMidTurnApprovalQuestionAndTimeouts(t *testing.T) {
 
 	release := make(chan struct{})
 	rec := newTestRecord("midturn")
-	rec.Options.Mode = "build"
+	rec.Options.Mode = "agentic"
 	act := newSessionActor(rec.ID, rec, store, func(ev any) {
 		if m, ok := ev.(map[string]any); ok {
 			wsMu.Lock()

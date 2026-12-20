@@ -125,7 +125,7 @@ func TestCanonicalJSONToolLoopKeyAndExemptionsAndEvidenceVelocity(t *testing.T) 
 	if k1 != k2 {
 		t.Fatalf("canonical keys differ: %q vs %q", k1, k2)
 	}
-	for _, exempt := range []string{"todo", "summary", "read_board", "swarm_wait"} {
+	for _, exempt := range []string{"todo", "checkpoint", "read_board", "swarm_wait"} {
 		if !toolLoopExempt(exempt) {
 			t.Fatalf("expected %q to be toolLoopExempt", exempt)
 		}

@@ -257,6 +257,7 @@ type swarmModelSwitchOutcome struct {
 	Err              string
 	TargetName       string
 	TargetConvID     string
+	TargetRole       string
 	SelfSwitch       bool
 	Model            string
 	ModelDisplayName string
@@ -366,6 +367,12 @@ type swarmPurgePrepareMsg struct {
 type swarmStopWorkersMsg struct {
 	Reason string
 	Reply  chan []string
+}
+
+type swarmStopWorkerHelpersMsg struct {
+	WorkerConvID string
+	Reason       string
+	Reply        chan []string
 }
 
 type swarmGoalStatusMsg struct {
@@ -595,6 +602,8 @@ func (a *swarmActor) handle(env Envelope) {
 		m.Reply <- a.screenshotInfoLocked()
 	case swarmStopWorkersMsg:
 		m.Reply <- a.onStopWorkersPreserveWorkspaces(m.Reason)
+	case swarmStopWorkerHelpersMsg:
+		m.Reply <- a.onStopWorkerHelpersPreserveWorkspaces(m.WorkerConvID, m.Reason)
 	case swarmGoalStatusMsg:
 		m.Reply <- a.onGoalStatus()
 	case swarmConsumeRestartMsg:
@@ -661,6 +670,12 @@ func (a *swarmActor) sortedMembersLocked() []SwarmMember {
 }
 
 func (a *swarmActor) computeRollupLocked() *SwarmRollup {
+	pendingForMember := make(map[string]bool, len(a.state.PendingWakes))
+	for _, w := range a.state.PendingWakes {
+		if w.Member != "" {
+			pendingForMember[w.Member] = true
+		}
+	}
 	working := 0
 	total := 0
 	needsYou := 0
@@ -679,7 +694,7 @@ func (a *swarmActor) computeRollupLocked() *SwarmRollup {
 		}
 		if !m.Killed {
 			total++
-			if m.RunState == swarmRunWorking || m.ActiveBgCount > 0 {
+			if m.RunState == swarmRunWorking || m.ActiveBgCount > 0 || pendingForMember[m.Name] {
 				working++
 			}
 			if m.HasPendingApproval || m.LastErrorKind == "quota" {
@@ -713,6 +728,7 @@ func (a *swarmActor) publishRollup() {
 				AddedBy:    m.AddedBy,
 				Title:      a.state.Title,
 				Killed:     m.Killed,
+				LeaseEpoch: m.LeaseEpoch,
 			}
 		}
 	}
@@ -1102,6 +1118,16 @@ func (a *swarmActor) flushPendingWakesLocked() {
 	head := a.headSeqLocked()
 	dispatched := false
 	stateChanged := false
+	type pendingWakeDispatch struct {
+		swarmID     string
+		convID      string
+		wake        swarmWakeOutboxEntry
+		leaseEpoch  int64
+		prevLease   int64
+		memberModel string
+		text        string
+	}
+	var dispatches []pendingWakeDispatch
 	for i := range a.state.PendingWakes {
 		w := &a.state.PendingWakes[i]
 		m := a.state.Members[w.Member]
@@ -1203,16 +1229,22 @@ func (a *swarmActor) flushPendingWakesLocked() {
 		dispatched = true
 
 		text := a.formatWakePromptLocked(m, *w, head)
-		cpWake := *w
-		convID := m.ConversationID
-		leaseEpoch := m.LeaseEpoch
-		memberModel := m.Model
-		swarmID := a.swarmID
-		go a.sup.deliverSwarmWakeWithPrev(swarmID, convID, cpWake, leaseEpoch, prevLease, memberModel, text)
+		dispatches = append(dispatches, pendingWakeDispatch{
+			swarmID:     a.swarmID,
+			convID:      m.ConversationID,
+			wake:        *w,
+			leaseEpoch:  m.LeaseEpoch,
+			prevLease:   prevLease,
+			memberModel: m.Model,
+			text:        text,
+		})
 	}
 	if dispatched || stateChanged {
 		a.persistStateLocked()
 		a.emitRosterUpdateLocked()
+	}
+	for _, d := range dispatches {
+		go a.sup.deliverSwarmWakeWithPrev(d.swarmID, d.convID, d.wake, d.leaseEpoch, d.prevLease, d.memberModel, d.text)
 	}
 }
 
@@ -1222,7 +1254,11 @@ func (a *swarmActor) formatWakePromptLocked(m *swarmMemberState, w swarmWakeOutb
 	case "board":
 		parts = append(parts, fmt.Sprintf("[swarm] new board message #%d", w.TriggerSeq))
 		if head > m.LastReadSeq {
-			parts = append(parts, fmt.Sprintf("[board] the latest message is #%d (you have read up to #%d). Read anything you have missed, and wait for messages when you have nothing left to do.", head, m.LastReadSeq))
+			if m.Role == swarmRoleCoordinator {
+				parts = append(parts, fmt.Sprintf("[board] the latest message is #%d (you have read up to #%d). Read anything you have missed, take any needed coordination action, and conclude via finish_entire_request with a concise 1-paragraph progress update for the user explaining what finished, what you dispatched/changed, and what is running next (answering via finish_entire_request automatically parks you at zero tokens while workers execute — never call swarm_wait as coordinator).", head, m.LastReadSeq))
+			} else {
+				parts = append(parts, fmt.Sprintf("[board] the latest message is #%d (you have read up to #%d). Read anything you have missed, and wait for messages when you have nothing left to do.", head, m.LastReadSeq))
+			}
 		}
 	case "member_error":
 		parts = append(parts, w.Text)
@@ -1234,6 +1270,9 @@ func (a *swarmActor) formatWakePromptLocked(m *swarmMemberState, w swarmWakeOutb
 		if w.Text != "" {
 			parts = append(parts, w.Text)
 		}
+	}
+	if m.Role == swarmRoleCoordinator && w.Kind != "board" {
+		parts = append(parts, "After handling this update, conclude via finish_entire_request with a concise 1-paragraph progress update for the user explaining what happened and what workers are doing next (answering via finish_entire_request already parks you at zero tokens while workers execute — never call swarm_wait as coordinator).")
 	}
 	return "<system-reminder>\n" + strings.Join(parts, "\n\n") + "\n</system-reminder>"
 }
@@ -1780,6 +1819,11 @@ func (a *swarmActor) onWait(m swarmWaitMsg) swarmWaitOutcome {
 	if caller == nil {
 		return swarmWaitOutcome{Err: "caller is not a member of this swarm"}
 	}
+	if caller.Role == swarmRoleCoordinator {
+		return swarmWaitOutcome{
+			Err: "the coordinator must not park silently via swarm_wait — call finish_entire_request with a concise 1-paragraph progress update in final_message_to_user explaining what changed and what workers are doing next (answering via finish_entire_request already parks you at zero tokens while workers execute)",
+		}
+	}
 	if caller.Killed {
 		return swarmWaitOutcome{Err: fmt.Sprintf("member %q has been killed", caller.Name)}
 	}
@@ -1873,10 +1917,18 @@ func (a *swarmActor) onTryPark(m swarmTryParkMsg) swarmTryParkOutcome {
 			a.emitRosterUpdateLocked()
 
 			head := a.headSeqLocked()
-			nudge := fmt.Sprintf(
-				"<system-warn>Stop hook blocked termination: [board] new messages arrived; read_board before waiting again\n[board] the latest message is #%d (you have read up to #%d). Read anything you have missed, and wait for messages when you have nothing left to do.</system-warn>",
-				head, member.LastReadSeq,
-			)
+			var nudge string
+			if member.Role == swarmRoleCoordinator {
+				nudge = fmt.Sprintf(
+					"<system-warn>Stop hook blocked termination: [board] new messages arrived; read_board before concluding\n[board] the latest message is #%d (you have read up to #%d). Read anything you have missed, take any needed coordination action, and conclude via finish_entire_request with a concise 1-paragraph progress update for the user explaining what changed and what workers are doing next (answering via finish_entire_request already parks you at zero tokens — never call swarm_wait as coordinator).</system-warn>",
+					head, member.LastReadSeq,
+				)
+			} else {
+				nudge = fmt.Sprintf(
+					"<system-warn>Stop hook blocked termination: [board] new messages arrived; read_board before waiting again\n[board] the latest message is #%d (you have read up to #%d). Read anything you have missed, and wait for messages when you have nothing left to do.</system-warn>",
+					head, member.LastReadSeq,
+				)
+			}
 			return swarmTryParkOutcome{
 				Blocked:    true,
 				Nudge:      nudge,
@@ -2203,6 +2255,7 @@ func (a *swarmActor) onModelSwitchReq(m swarmModelSwitchReqMsg) swarmModelSwitch
 	return swarmModelSwitchOutcome{
 		TargetName:       target.Name,
 		TargetConvID:     target.ConversationID,
+		TargetRole:       target.Role,
 		SelfSwitch:       selfSwitch,
 		Model:            modelID,
 		ModelDisplayName: target.ModelDisplayName,
@@ -2241,6 +2294,9 @@ func (a *swarmActor) onSteerReq(m swarmSteerReqMsg) swarmSteerOutcome {
 func (a *swarmActor) onMemberTurnStart(m swarmMemberTurnStartMsg) {
 	mem := a.memberByConvIDLocked(m.ConvID)
 	if mem == nil || mem.Killed {
+		return
+	}
+	if m.LeaseEpoch > 0 && mem.LeaseEpoch > 0 && m.LeaseEpoch < mem.LeaseEpoch {
 		return
 	}
 	if m.LeaseEpoch > mem.LeaseEpoch {
@@ -2324,6 +2380,7 @@ func (a *swarmActor) onMemberTurnFinish(m swarmMemberTurnFinishMsg) {
 	mem.TurnWaitRequested = false
 	mem.HasPendingApproval = false
 
+	shouldFlush := true
 	if m.Err != "" {
 		mem.RunState = swarmRunWaiting
 		if mem.WakeMode == swarmWakeWorking {
@@ -2362,6 +2419,25 @@ func (a *swarmActor) onMemberTurnFinish(m swarmMemberTurnFinishMsg) {
 		if mem.WakeMode == swarmWakeWorking {
 			mem.WakeMode = swarmWakeMentions
 		}
+		// Drop queued wakes for the cancelled member (and all wakes on a user-stopped
+		// coordinator) so a stopped turn cannot resurrect before swarmStopWorkersMsg lands.
+		if len(a.state.PendingWakes) > 0 {
+			if mem.Role == swarmRoleCoordinator && m.CancelReason == "user" {
+				a.state.PendingWakes = nil
+			} else {
+				kept := a.state.PendingWakes[:0]
+				for _, w := range a.state.PendingWakes {
+					if w.Member == mem.Name {
+						continue
+					}
+					kept = append(kept, w)
+				}
+				a.state.PendingWakes = kept
+			}
+		}
+		if m.CancelReason == "user" || m.CancelReason == "swarm_stopped" {
+			shouldFlush = false
+		}
 	} else {
 		mem.LastError = ""
 		mem.LastErrorKind = ""
@@ -2387,8 +2463,11 @@ func (a *swarmActor) onMemberTurnFinish(m swarmMemberTurnFinishMsg) {
 	a.refreshActiveBgLocked()
 	a.persistStateLocked()
 	a.emitRosterUpdateLocked()
-	// Flush any wakes that arrived while this member was working (or right after TryPark!).
-	a.flushPendingWakesLocked()
+	// Flush any wakes that arrived while this member was working (or right after TryPark!),
+	// except when this turn was explicitly stopped by the user or swarm cascade stop.
+	if shouldFlush {
+		a.flushPendingWakesLocked()
+	}
 }
 
 func (a *swarmActor) onMemberApproval(m swarmMemberApprovalMsg) {
@@ -2474,6 +2553,7 @@ func (a *swarmActor) onMidTurnAck(m swarmMidTurnAckMsg) {
 	}
 	if changed {
 		a.persistStateLocked()
+		a.publishRollup()
 	}
 }
 
@@ -2516,6 +2596,8 @@ func (a *swarmActor) onWakeAck(m swarmWakeAckMsg) {
 		if !m.SkipFlush {
 			a.flushPendingWakesLocked()
 		}
+	} else if changed {
+		a.publishRollup()
 	}
 }
 
@@ -2837,42 +2919,149 @@ func (a *swarmActor) onStopWorkersPreserveWorkspaces(reason string) []string {
 	var convIDs []string
 	changed := false
 	for _, m := range a.state.Members {
-		if m == nil || m.Killed || m.Role == swarmRoleCoordinator {
+		if m == nil || m.Killed {
+			continue
+		}
+		if m.Role == swarmRoleCoordinator {
+			if reason == "user" {
+				if m.RunState == swarmRunWorking {
+					m.RunState = swarmRunStopped
+				}
+				m.LeaseEpoch++
+				m.LeaseUntil = 0
+				m.TurnOwnPostSeq = 0
+				m.TurnWaitRequested = false
+				m.HasPendingApproval = false
+				if m.WakeMode == swarmWakeWorking {
+					m.WakeMode = swarmWakeMentions
+				}
+				delete(a.busyDeferred, m.Name)
+				delete(a.parkingLease, m.Name)
+				delete(a.wakeBackoff, m.Name)
+				changed = true
+			}
 			continue
 		}
 		if m.ConversationID != "" {
 			convIDs = append(convIDs, m.ConversationID)
-		}
-		if m.RunState != swarmRunStopped || m.LeaseUntil != 0 || m.TurnWaitRequested {
-			changed = true
 		}
 		m.RunState = swarmRunStopped
 		m.LeaseEpoch++
 		m.LeaseUntil = 0
 		m.TurnOwnPostSeq = 0
 		m.TurnWaitRequested = false
+		m.HasPendingApproval = false
 		if m.WakeMode == swarmWakeWorking {
 			m.WakeMode = swarmWakeMentions
 		}
 		delete(a.busyDeferred, m.Name)
 		delete(a.parkingLease, m.Name)
+		delete(a.wakeBackoff, m.Name)
+		changed = true
 	}
 	if len(a.state.PendingWakes) > 0 {
-		kept := a.state.PendingWakes[:0]
-		for _, w := range a.state.PendingWakes {
-			if w.Member == swarmRoleCoordinator {
-				kept = append(kept, w)
-			} else {
-				changed = true
+		if reason == "user" {
+			a.state.PendingWakes = nil
+			changed = true
+		} else {
+			kept := a.state.PendingWakes[:0]
+			for _, w := range a.state.PendingWakes {
+				if w.Member == swarmRoleCoordinator {
+					kept = append(kept, w)
+				} else {
+					changed = true
+				}
 			}
+			a.state.PendingWakes = kept
 		}
-		a.state.PendingWakes = kept
 	}
 	if changed {
 		a.persistStateLocked()
 		a.emitRosterUpdateLocked()
 	}
 	return convIDs
+}
+
+func (a *swarmActor) onStopWorkerHelpersPreserveWorkspaces(workerConvID, reason string) []string {
+	root := a.memberByConvIDLocked(workerConvID)
+	if root == nil || root.Role == swarmRoleCoordinator {
+		return nil
+	}
+	visited := map[string]bool{root.Name: true}
+	queue := []string{root.Name}
+	var helpers []*swarmMemberState
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, m := range a.state.Members {
+			if m == nil || m.Role == swarmRoleCoordinator || visited[m.Name] {
+				continue
+			}
+			if m.AddedBy == cur {
+				visited[m.Name] = true
+				queue = append(queue, m.Name)
+				if !m.Killed {
+					helpers = append(helpers, m)
+				}
+			}
+		}
+	}
+
+	changed := false
+	if !root.Killed {
+		root.RunState = swarmRunStopped
+		root.LeaseEpoch++
+		root.LeaseUntil = 0
+		root.TurnOwnPostSeq = 0
+		root.TurnWaitRequested = false
+		root.HasPendingApproval = false
+		if root.WakeMode == swarmWakeWorking {
+			root.WakeMode = swarmWakeMentions
+		}
+		delete(a.busyDeferred, root.Name)
+		delete(a.parkingLease, root.Name)
+		delete(a.wakeBackoff, root.Name)
+		changed = true
+	}
+
+	var helperConvIDs []string
+	for _, h := range helpers {
+		if h.ConversationID != "" {
+			helperConvIDs = append(helperConvIDs, h.ConversationID)
+		}
+		h.RunState = swarmRunStopped
+		h.LeaseEpoch++
+		h.LeaseUntil = 0
+		h.TurnOwnPostSeq = 0
+		h.TurnWaitRequested = false
+		h.HasPendingApproval = false
+		if h.WakeMode == swarmWakeWorking {
+			h.WakeMode = swarmWakeMentions
+		}
+		delete(a.busyDeferred, h.Name)
+		delete(a.parkingLease, h.Name)
+		delete(a.wakeBackoff, h.Name)
+		changed = true
+	}
+
+	if len(a.state.PendingWakes) > 0 {
+		kept := a.state.PendingWakes[:0]
+		for _, w := range a.state.PendingWakes {
+			if visited[w.Member] {
+				changed = true
+				continue
+			}
+			kept = append(kept, w)
+		}
+		a.state.PendingWakes = kept
+	}
+
+	if changed {
+		a.persistStateLocked()
+		a.emitRosterUpdateLocked()
+	}
+	_ = reason
+	return helperConvIDs
 }
 
 func (a *swarmActor) onGoalStatus() swarmGoalStatusResult {

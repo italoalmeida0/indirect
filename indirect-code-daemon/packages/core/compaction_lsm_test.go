@@ -333,31 +333,48 @@ func TestPrefixWarmForkedSummarizerWireIdentityAndCheckpoints(t *testing.T) {
 		return out
 	}
 
-	// Seed conversation including both a summary tool call (for_me) and a summary_checkpoint meta note.
-	sumCall := provider.Message{
+	// Seed conversation including two canonical checkpoint tool calls (working_notes),
+	// and a summary_checkpoint meta note (working_notes).
+	cpCall := provider.Message{
 		Role: provider.RoleAssistant,
 		Content: []provider.Content{
 			provider.ToolCallBlock{
-				ID:        "sum-1",
-				Name:      "summary",
-				Arguments: mustRaw(`{"for_user":"Halfway there","for_me":"ANCHOR_FOR_ME_1: finished provider tokens"}`),
+				ID:        "cp-1",
+				Name:      "checkpoint",
+				Arguments: mustRaw(`{"status":"Finished checkpoint wiring","working_notes":"ANCHOR_WORKING_NOTES_1: hoisted Phase-A checkpoint"}`),
 			},
 		},
 	}
-	sumRes := provider.Message{
+	cpRes := provider.Message{
 		Role:    provider.RoleTool,
-		Content: []provider.Content{provider.ToolResultBlock{CallID: "sum-1", Content: []provider.Content{provider.TextBlock{Text: "ok"}}}},
+		Content: []provider.Content{provider.ToolResultBlock{CallID: "cp-1", Content: []provider.Content{provider.TextBlock{Text: "ok"}}}},
+	}
+	cpCall2 := provider.Message{
+		Role: provider.RoleAssistant,
+		Content: []provider.Content{
+			provider.ToolCallBlock{
+				ID:        "cp-2",
+				Name:      "checkpoint",
+				Arguments: mustRaw(`{"status":"Halfway there","working_notes":"ANCHOR_WORKING_NOTES_2: finished provider tokens"}`),
+			},
+		},
+	}
+	cpRes2 := provider.Message{
+		Role:    provider.RoleTool,
+		Content: []provider.Content{provider.ToolResultBlock{CallID: "cp-2", Content: []provider.Content{provider.TextBlock{Text: "ok"}}}},
 	}
 	metaCheckpoint := provider.Message{
 		Role:    provider.RoleUser,
-		Meta:    map[string]string{"summary_checkpoint": "true", "for_me": "ANCHOR_FOR_ME_2: verify 4th cache_control slot"},
+		Meta:    map[string]string{"summary_checkpoint": "true", "working_notes": "ANCHOR_META_NOTE_3: verify 4th cache_control slot"},
 		Content: []provider.Content{provider.TextBlock{Text: "checkpoint"}},
 	}
 
 	a.SetMessages([]provider.Message{
 		textMsg(provider.RoleUser, "Implement compaction"),
-		sumCall,
-		sumRes,
+		cpCall,
+		cpRes,
+		cpCall2,
+		cpRes2,
 		metaCheckpoint,
 		textMsg(provider.RoleAssistant, "Ready for next step"),
 	})
@@ -403,8 +420,9 @@ func TestPrefixWarmForkedSummarizerWireIdentityAndCheckpoints(t *testing.T) {
 	trailing := extractText(forkReq.Messages[len(forkReq.Messages)-1])
 	for _, want := range []string{
 		"DO NOT CALL ANY TOOLS",
-		"ANCHOR_FOR_ME_1: finished provider tokens",
-		"ANCHOR_FOR_ME_2: verify 4th cache_control slot",
+		"ANCHOR_WORKING_NOTES_1: hoisted Phase-A checkpoint",
+		"ANCHOR_WORKING_NOTES_2: finished provider tokens",
+		"ANCHOR_META_NOTE_3: verify 4th cache_control slot",
 	} {
 		if !strings.Contains(trailing, want) {
 			t.Fatalf("fork directive missing %q:\n%s", want, trailing)

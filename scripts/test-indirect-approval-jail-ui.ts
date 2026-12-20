@@ -778,10 +778,10 @@ try {
       "Allow for session MUST NOT switch accessMode to full",
     );
 
-    // Scenario B: Mid-execution `exec_script` network boundary prompt -> `Always allow`
+    // Scenario B: Mid-execution `run_code` network boundary prompt -> `Always allow`
     const netApproval = {
       callId: "call-net-1",
-      tool: "exec_script",
+      tool: "run_code",
       args: JSON.stringify({
         code: "const res = await fetch('https://api.github.com/repos/indirect/tags');",
       }),

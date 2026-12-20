@@ -26,76 +26,13 @@
  * clear error instead of silently billing on a worse estimator.
  */
 
-// Local structural minimal type (NOT imported from the package — the
-// package's index.js is a bundled build; a static type import would still
-// resolve its TS sources under tsc. Keep the surface structural here).
-interface TokenOptions {
-  tight?: boolean;
-  ignoreImages?: boolean;
-}
-
-type KvProtocol = "anthropic" | "chat" | "responses";
-
-interface KvResult {
-  total: number;
-  cached: number;
-  fresh: number;
-  written: number;
-  hit: boolean;
-  hit_ratio: number;
-  prefix_blocks: number;
-  total_blocks: number;
-  breakdown: {
-    system: number;
-    messages: number;
-    tools: number;
-    images: number;
-    by_message?: number[];
-    by_tool?: number[];
-    text_tokens: number;
-    total: number;
-    image_count: number;
-  };
-}
-
-interface KvStats {
-  namespaces: number;
-  nodes: number;
-  branches: number;
-  tokens: number;
-  bytes: number;
-  max_bytes: number;
-  /** Free cache memory before LRU eviction kicks in. */
-  available_bytes: number;
-  /** Configured sliding TTL in seconds. */
-  ttl_seconds: number;
-}
-
-interface BTDby4Instance {
-  countText(text: string): number;
-  estimateThinkingTokens(encryptedPayload: string): number;
-  countImageSize(width: number, height: number): number;
-  countImageBase64(base64Str: string): number;
-  countImageBytes(bytes: Uint8Array | ArrayBuffer): number;
-  countChatTotal(request: string, options?: TokenOptions): number;
-  countAnthropicTotal(request: string, options?: TokenOptions): number;
-  countResponsesTotal(request: string, options?: TokenOptions): number;
-  kvCache(request: string, protocol: KvProtocol, namespace: string, options?: TokenOptions): KvResult;
-  kvStats(): KvStats;
-  kvInit(options?: { ttlSeconds?: number; maxMB?: number; separateProtocol?: boolean }): unknown;
-  kvClear(namespace?: string): void;
-}
+import initBTDby4, { type BTDby4Instance, type KvProtocol, type KvStats } from "btdby4-wasm";
 
 let native: BTDby4Instance | null = null;
 let initPromise: Promise<BTDby4Instance> | null = null;
 
 async function loadEngine(): Promise<BTDby4Instance> {
-  // Dynamic import: keeps tsc on the structural type above (never opens
-  // the package's bundled sources) and works from any importer.
-  const mod = (await import("btdby4-wasm")) as unknown as {
-    default: (opts?: { wasmSource?: Uint8Array | ArrayBuffer | string }) => Promise<BTDby4Instance>;
-  };
-  return mod.default();
+  return initBTDby4();
 }
 
 /** Synchronously get the engine; throws with a clear message if not ready. */

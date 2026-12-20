@@ -28,7 +28,7 @@ func TestToolSchemasAreValidJSON(t *testing.T) {
 		&FetchURLTool{},
 		&ExecScriptTool{},
 		&FinishEntireRequestTool{},
-		&SummaryTool{},
+		&CheckpointTool{},
 		&MessageUserTool{},
 		&TodoTool{},
 		&QuestionTool{},

@@ -1,8 +1,9 @@
-import { Index, Show, useContext } from "solid-js";
+import { createEffect, Index, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { press } from "../../../ds/motion/press";
 import { createShimmerStyle } from "../../../ds/motion/shimmer";
 import { SubagentsCtx, SwarmCtx, useHost, useSession, useTranscriptCtx, useUI } from "../../ctx";
+import { resolveActiveSubagents, resolveActiveSwarmWorkers } from "../../utils/activeChildren";
 import { composerIsCollapsed } from "../../utils/composerState";
 import { useVoice } from "../../voice/VoiceContext";
 import { IndirectBrand } from "../IndirectBrand";
@@ -77,6 +78,8 @@ export function StatusBanners() {
   const t = useTranscriptCtx();
   const h = useHost();
   const ui = useUI();
+  const swarm = useContext(SwarmCtx);
+  const sub = useContext(SubagentsCtx);
   const voice = useVoice();
   const isKilledChild = useIsKilledChild();
   /** Same effective predicate as the composer box: the persisted preference
@@ -94,21 +97,52 @@ export function StatusBanners() {
   const completedTodos = () => t.todos().filter((item) => item.status === "completed").length;
   const todoPercent = () => (t.todos().length ? Math.round((completedTodos() / t.todos().length) * 100) : 0);
   const compacting = () => Boolean(t.compactingText?.());
-  const hasTurnRow = () => Boolean(t.turnActivity() || compacting());
-  const isBusy = () => t.sessionStatus() === "running" || compacting();
+  const activeSwarmWorkers = () => {
+    if (s.isChildView?.() || !s.activeSessionId()) return 0;
+    return resolveActiveSwarmWorkers(s.activeSession?.(), swarm?.activeSwarm());
+  };
+  const activeSubagentCount = () => {
+    if (s.isChildView?.() || !s.activeSessionId()) return 0;
+    return resolveActiveSubagents(s.activeSessionId(), s.activeSession?.(), sub);
+  };
+  const childrenRunning = () =>
+    t.sessionStatus() !== "running" && !compacting() && (activeSwarmWorkers() > 0 || activeSubagentCount() > 0);
+  const stoppingChildren = () =>
+    childrenRunning() && Boolean(t.isCancellingChildren?.(s.activeSessionId()));
+
+  createEffect(() => {
+    const sid = s.activeSessionId();
+    if (sid && !childrenRunning()) {
+      t.clearCancellingChildren?.(sid);
+    }
+  });
+
+  const childrenDetail = () => {
+    const sw = activeSwarmWorkers();
+    const sc = activeSubagentCount();
+    const parts: string[] = [];
+    if (sw > 0) parts.push(`${sw} ${sw === 1 ? "swarm worker" : "swarm workers"} active`);
+    if (sc > 0) parts.push(`${sc} ${sc === 1 ? "subagent" : "subagents"} running`);
+    return parts.join(" · ");
+  };
+  const hasTurnRow = () => Boolean(t.turnActivity() || compacting() || childrenRunning());
+  const isBusy = () => t.sessionStatus() === "running" || compacting() || childrenRunning();
   const turnShimmerStyle = createShimmerStyle(isBusy);
-  const rawTurnLabel = () => t.turnLabel?.() || t.compactingText?.() || "";
+  const rawTurnLabel = () => (childrenRunning() ? "" : (t.turnLabel?.() || t.compactingText?.() || ""));
   const turnPrimary = () => {
+    if (stoppingChildren()) return "Stopping workers…";
+    if (childrenRunning()) return "Working";
     const raw = rawTurnLabel();
     const sep = raw.indexOf(" · ");
     return sep >= 0 ? raw.slice(0, sep) : raw;
   };
   const turnElapsed = () => {
+    if (childrenRunning()) return "";
     const raw = rawTurnLabel();
     const sep = raw.indexOf(" · ");
     return sep >= 0 ? raw.slice(sep + 3) : "";
   };
-  const cleanTurnHint = () => stripInlineMarkdown(t.turnHint() || "");
+  const cleanTurnHint = () => (childrenRunning() ? "" : stripInlineMarkdown(t.turnHint() || ""));
   return (
 <>
 <Show when={s.draftMode()}>
@@ -148,9 +182,17 @@ export function StatusBanners() {
       >
         <NeuralMatrixLoader size={12} class="text-accent" />
       </Show>
-      <span class={`min-w-0 truncate font-medium ${isBusy() ? "ui-shimmer" : "text-fg-secondary"}`} style={turnShimmerStyle()}>{turnPrimary()}</span>
+      <span
+        class={`${childrenRunning() ? "shrink-0" : "min-w-0 truncate"} font-medium ${isBusy() ? "ui-shimmer" : "text-fg-secondary"}`}
+        style={turnShimmerStyle()}
+      >
+        {turnPrimary()}
+      </span>
       <Show when={turnElapsed()}>
         <span class="shrink-0 text-fg-muted tabular-nums -ml-0.5">· {turnElapsed()}</span>
+      </Show>
+      <Show when={childrenRunning() && childrenDetail()}>
+        <span class="min-w-0 flex-1 truncate whitespace-nowrap overflow-hidden text-xs text-fg-muted">· {childrenDetail()}</span>
       </Show>
       <Show when={!compacting() && cleanTurnHint()}>
         <span class="min-w-0 flex-1 truncate whitespace-nowrap overflow-hidden text-xs text-fg-muted">· {cleanTurnHint()}</span>
@@ -169,14 +211,37 @@ export function StatusBanners() {
     >
       <NeuralMatrixLoader size={12} class="text-accent" />
     </Show>
-    <span class={`min-w-0 truncate font-medium ${isBusy() ? "ui-shimmer" : "text-fg-secondary"}`} style={turnShimmerStyle()}>{turnPrimary()}</span>
+    <span
+      class={`${childrenRunning() ? "shrink-0" : "min-w-0 truncate"} font-medium ${isBusy() ? "ui-shimmer" : "text-fg-secondary"}`}
+      style={turnShimmerStyle()}
+    >
+      {turnPrimary()}
+    </span>
     <Show when={turnElapsed()}>
       <span class="shrink-0 text-fg-muted tabular-nums -ml-0.5">· {turnElapsed()}</span>
+    </Show>
+    <Show when={childrenRunning() && childrenDetail()}>
+      <span class="min-w-0 flex-1 truncate whitespace-nowrap overflow-hidden text-xs text-fg-muted">· {childrenDetail()}</span>
     </Show>
     <Show when={!compacting() && cleanTurnHint()}>
       <span class="min-w-0 flex-1 truncate whitespace-nowrap overflow-hidden text-xs text-fg-muted">· {cleanTurnHint()}</span>
     </Show>
-    <ComposerCollapseToggle withHint={compacting() || !cleanTurnHint()} />
+    <Show when={childrenRunning()}>
+      <button
+        type="button"
+        ref={press}
+        data-stop-active-children
+        disabled={stoppingChildren()}
+        onClick={(e) => t.cancelTurnForSession(s.activeSessionId(), e)}
+        aria-label={stoppingChildren() ? "Stopping…" : "Stop all running workers"}
+        data-rc-tip={stoppingChildren() ? "Stopping…" : "Stop all running workers"}
+        class="ml-auto inline-flex items-center gap-1 rounded-md border border-border bg-surface-subtle enabled:hover:bg-danger-subtle enabled:hover:text-danger enabled:hover:border-[color-mix(in_oklab,var(--danger)_30%,var(--border))] disabled:opacity-50 disabled:cursor-default px-2 py-0.5 text-2xs font-medium text-fg-secondary transition-colors cursor-pointer shrink-0"
+      >
+        <Iconify icon="lucide:square" size={9} />
+        <span>{stoppingChildren() ? "Stopping…" : "Stop all"}</span>
+      </button>
+    </Show>
+    <ComposerCollapseToggle withHint={!childrenRunning() && (compacting() || !cleanTurnHint())} />
   </div>
 </Show>
 <Show when={s.activeSessionId() && t.todos().length && !collapsed()}>
@@ -198,7 +263,8 @@ export function StatusBanners() {
     </button>
     <Show when={t.todosOpen()}><ol class="px-3 pb-2 pt-1.5 border-t border-border-subtle space-y-1.5 max-h-44 overflow-y-auto overscroll-contain">
       <Index each={t.todos()}>{(item) => {
-        const todoBusy = () => item().status === "in_progress" && t.sessionStatus() === "running";
+        const todoBusy = () =>
+          item().status === "in_progress" && (t.sessionStatus() === "running" || childrenRunning());
         const todoShimmerStyle = createShimmerStyle(todoBusy);
         return (
           <li class="flex items-start gap-2" data-todo-status={item().status}>

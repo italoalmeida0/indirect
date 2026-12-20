@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { compactTokens, contextDisplay, groupModelsByProvider } from "../web/src/indirect-code/context";
 import { createTranscriptScroll } from "../web/src/indirect-code/scroll";
 import {
+  CHECKPOINT_GATE_BLOCK_PREFIX,
   displayToolArgs,
   withoutTodoActivity,
   withoutContinueNudges,
+  isCheckpointGateToolResult,
   isSyntheticNudge,
   sanitizeUserText,
   stripLeadingSystemPrompt,
@@ -36,7 +38,9 @@ describe("Indirect Code file presentation", () => {
   });
   test("decodes partial tool content without leaking incomplete JSON escapes", () => {
     expect(displayToolArgs('{"path":"src/example.py","content":"print(\\"hello\\")\\nnext\\u00').content).toBe('print("hello")\nnext');
-    expect(displayToolArgs('{"path":"src/example.py","content":"hello\\').content).toBe("hello");
+    const partialHello = displayToolArgs('{"path":"src/example.py","content":"hello\\');
+    expect(partialHello.content).toBe("hello");
+    expect("_raw" in partialHello).toBe(false);
     expect(displayToolArgs('{"path":"example.py","edits":[{"old_text":"old","new_text":"new').edits).toEqual([{old_text:"old",new_text:"new"}]);
     expect(displayToolArgs('null')).toEqual({});
   });
@@ -568,26 +572,19 @@ describe("Indirect Code toolSummary", () => {
       call: { type: "tool_call", toolId: "9", toolName: "question" }
     })).toEqual({ icon: "lucide:message-circle", verb: "Asking", target: "Questions" });
   });
-  test("summarizes exec_script code calls", () => {
+  test("summarizes run_code code calls", () => {
     // Code mode shows the first meaningful line (skips blanks/comments).
     expect(toolSummary({
-      call: { type: "tool_call", toolId: "p1", toolName: "exec_script", toolArgs: JSON.stringify({ code: "// calc\n\nconsole.log(45)" }) }
+      call: { type: "tool_call", toolId: "p1", toolName: "run_code", toolArgs: JSON.stringify({ code: "// calc\n\nconsole.log(45)" }) }
     })).toEqual({ icon: "mdi:language-javascript", verb: "Ran", target: "console.log(45)" });
     // Empty code falls back to a clean placeholder (never blank).
     expect(toolSummary({
-      call: { type: "tool_call", toolId: "p3", toolName: "exec_script", toolArgs: "{}" }
+      call: { type: "tool_call", toolId: "p3", toolName: "run_code", toolArgs: "{}" }
     })).toEqual({ icon: "mdi:language-javascript", verb: "Ran", target: "snippet" });
-    // Legacy python calls (code-mode with legacy_lang and script-mode with script/args) keep python icon and target.
-    expect(toolSummary({
-      call: { type: "tool_call", toolId: "p4", toolName: "exec_script", toolArgs: JSON.stringify({ code: "# comment\nprint(42)", legacy_lang: "python" }) }
-    })).toEqual({ icon: "mdi:language-python", verb: "Ran", target: "print(42)" });
-    expect(toolSummary({
-      call: { type: "tool_call", toolId: "p5", toolName: "exec_script", toolArgs: JSON.stringify({ script: "scripts/train.py", args: ["--epochs", "5"] }) }
-    })).toEqual({ icon: "mdi:language-python", verb: "Ran", target: "train.py --epochs 5" });
     // Exit footers parse for duration, same as bash.
     expect(terminalPresentation("ok\n[exit 0]  Took 0.1s")).toEqual({ output: "ok", durationMs: 100 });
   });
-  test("summarizes search/inspect/patch/git calls", () => {
+  test("summarizes search/inspect/edit calls", () => {
     expect(toolSummary({
       call: { type: "tool_call", toolId: "s1", toolName: "search", toolArgs: JSON.stringify({ pattern: "from \"../", path: "web/src" }) }
     })).toEqual({ icon: "lucide:search", verb: "Searching", target: "from \"../ in src" });
@@ -602,14 +599,6 @@ describe("Indirect Code toolSummary", () => {
     })).toEqual({ icon: "lucide:folder-tree", verb: "Inspecting", target: "workspace" });
     // Verb/target come from the details.dry_run flag (a planned/approved edit),
     // never from an argument the model could send.
-    expect(toolSummary({
-      call: { type: "tool_call", toolId: "p1", toolName: "patch", toolArgs: JSON.stringify({ edits: [{ file: "a.ts", old: "x", new: "y" }, { file: "b.ts", old: "1", new: "2" }] }) },
-      result: { type: "tool_result", toolId: "p1", toolDetails: { dry_run: true } },
-    })).toEqual({ icon: "lucide:file-diff", verb: "Preview patch", target: "a.ts, b.ts" });
-    expect(toolSummary({
-      call: { type: "tool_call", toolId: "p2", toolName: "patch", toolArgs: JSON.stringify({ edits: [{ file: "a.ts", old: "x", new: "y" }] }) },
-      result: { type: "tool_result", toolId: "p2", toolDetails: { dry_run: false } },
-    })).toEqual({ icon: "lucide:file-diff", verb: "Patched", target: "a.ts" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "e1", toolName: "edit", toolArgs: JSON.stringify({ edits: [{ file: "a.ts", old: "x", new: "y" }] }) },
       result: { type: "tool_result", toolId: "e1", toolDetails: { dry_run: true } },
@@ -638,7 +627,7 @@ describe("Indirect Code tool segments", () => {
     call: { type: "tool_call", toolId: id, toolName: name, toolArgs: "{}" },
   });
   test("chunks long runs into five without moving earlier calls when appending", () => {
-    const units = Array.from({length:50}, (_,i) => unit(i % 2 ? "exec_script" : "bash", String(i)));
+    const units = Array.from({length:50}, (_,i) => unit(i % 2 ? "run_code" : "bash", String(i)));
     expect(partitionToolSegs(units).map((s) => s.kind === "group" ? s.units.length : 1)).toEqual(Array(10).fill(5));
     expect(partitionToolSegs(units.slice(0, 6)).map((s) => s.kind === "group" ? s.units.length : 1)).toEqual([5, 1]);
     expect(partitionToolSegs([...units, unit("bash", "50")]).slice(0, 10)).toEqual(partitionToolSegs(units));
@@ -1211,6 +1200,7 @@ describe("completion signals and turn nudges", () => {
       { id: "u4", role: "user", blocks: [{ type: "text", text: "<system-reminder>The turn ends with exactly one call to finish_entire_request...</system-reminder>" }] },
       { id: "u5", role: "user", blocks: [{ type: "text", text: "  <system-reminder>custom anything</system-reminder>  " }] },
       { id: "u6", role: "user", blocks: [{ type: "text", text: "<system-reminder>## Context Summary (compacted)\n\nDid things.</system-reminder>" }] },
+      { id: "u7", role: "user", blocks: [{ type: "text", text: '<system-reminder>\n<model_switch from="a" to="b">Carry over task state.</model_switch>\n</system-reminder>' }] },
       { id: "a1", role: "assistant", blocks: [{ type: "text", text: "Done" }] },
     ];
     const filtered = withoutContinueNudges(msgs);
@@ -1228,13 +1218,36 @@ describe("completion signals and turn nudges", () => {
     expect(isSyntheticNudge("hello <system-reminder>mid</system-reminder>")).toBe(false);
   });
 
-  test("isSyntheticNudge treats summary-gate refusals as synthetic", () => {
-    const block =
-      "Blocked: a progress summary is required first. Other tools are on hold until the progress summary is recorded." +
-      " Call the summary tool now (for_user, for_me); every other tool is blocked until the progress summary is recorded.";
-    expect(isSyntheticNudge(block)).toBe(true);
-    expect(isSyntheticNudge("  " + block + "  ")).toBe(true);
+  test("isSyntheticNudge and isCheckpointGateToolResult match checkpoint-gate refusals", () => {
+    const checkpointBlock =
+      `${CHECKPOINT_GATE_BLOCK_PREFIX} Call checkpoint now (status, working_notes); every other tool is blocked until checkpoint is recorded.`;
+
+    expect(isSyntheticNudge(checkpointBlock)).toBe(true);
+    expect(isSyntheticNudge("  " + checkpointBlock + "  ")).toBe(true);
     expect(isSyntheticNudge("Blocked: something else entirely")).toBe(false);
+
+    expect(isCheckpointGateToolResult(checkpointBlock)).toBe(true);
+    expect(isCheckpointGateToolResult(`<tool_result type="error">${checkpointBlock}</tool_result>`)).toBe(true);
+    expect(isCheckpointGateToolResult("Blocked: something else entirely")).toBe(false);
+    expect(isCheckpointGateToolResult("")).toBe(false);
+
+    const msgs: ChatMessage[] = [
+      { id: "u1", role: "user", blocks: [{ type: "text", text: "Continue" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        blocks: [
+          { type: "tool_call", toolId: "call_blocked_new", toolName: "bash", toolArgs: '{"command":"ls"}' },
+          { type: "tool_result", toolId: "call_blocked_new", toolResult: `<tool_result type="error">${checkpointBlock}</tool_result>`, isError: true },
+          { type: "tool_call", toolId: "call_ok", toolName: "read", toolArgs: '{"path":"b.go"}' },
+          { type: "tool_result", toolId: "call_ok", toolResult: "package main" },
+        ],
+      },
+      { id: "u_ms", role: "user", blocks: [{ type: "text", text: '<system-reminder>\n<model_switch from="a" to="b">Handoff notes</model_switch>\n</system-reminder>' }] },
+    ];
+    const filtered = withoutContinueNudges(msgs);
+    expect(filtered.map((m) => m.id)).toEqual(["u1", "a1"]);
+    expect(filtered[1].blocks.map((b) => b.toolId)).toEqual(["call_ok", "call_ok"]);
   });
 
   test("isSyntheticNudge treats skill-deactivation notices as synthetic", () => {
@@ -1311,7 +1324,7 @@ describe("completion signals and turn nudges", () => {
     expect(result[0].hasCompletion).toBe(true);
   });
 
-  test("withoutTodoActivity extracts for_user from summary tool and hides for_me", () => {
+  test("withoutTodoActivity extracts status from checkpoint tool and hides working_notes", () => {
     const msgs: ChatMessage[] = [
       {
         id: "a1",
@@ -1319,11 +1332,11 @@ describe("completion signals and turn nudges", () => {
         blocks: [
           {
             type: "tool_call",
-            toolId: "call_sum",
-            toolName: "summary",
+            toolId: "call_cp",
+            toolName: "checkpoint",
             toolArgs: JSON.stringify({
-              for_user: "Currently refactoring database connection pool and validating queries.",
-              for_me: "Private notes: already verified db.go, next is testing postgres connection.",
+              status: "Refactored connection pool and verifying integration tests.",
+              working_notes: "PRIVATE_WORKING_NOTES: inspected db.go lines 10-80, next test postgres.",
             }),
           },
         ],
@@ -1332,16 +1345,17 @@ describe("completion signals and turn nudges", () => {
         id: "t1",
         role: "tool",
         blocks: [
-          { type: "tool_result", toolId: "call_sum", toolResult: "Progress summary recorded." },
+          { type: "tool_result", toolId: "call_cp", toolResult: "Progress checkpoint recorded." },
         ],
       },
     ];
     const result = withoutTodoActivity(msgs);
     expect(result.length).toBe(1);
+    expect(result[0].hasSummary).toBe(true);
     expect(result[0].blocks).toEqual([
-      { type: "text", text: "Currently refactoring database connection pool and validating queries." },
+      { type: "text", text: "Refactored connection pool and verifying integration tests." },
     ]);
-    expect((result[0].blocks[0] as any).text).not.toContain("Private notes");
+    expect((result[0].blocks[0] as any).text).not.toContain("PRIVATE_WORKING_NOTES");
   });
 
   test("buildRenderBlocks displays text sent with completion tool even when hideToolMessages is true", () => {
@@ -1384,8 +1398,12 @@ describe("completion signals and turn nudges", () => {
     }
   });
 
-  test.each(["todo", "summary", "finish_entire_request"])("hides %s throughout streaming, failures and snapshots", (name) => {
-    const args = JSON.stringify({ for_user: "Progress for the user", for_me: "Private tracking", final_message_to_user: "Completed work" });
+  test.each(["todo", "checkpoint", "finish_entire_request"])("hides %s throughout streaming, failures and snapshots", (name) => {
+    const args = JSON.stringify({
+      status: "Progress for the user",
+      working_notes: "Private working notes",
+      final_message_to_user: "Completed work",
+    });
     const call: ChatMessage = { id: "a", role: "assistant", srcIdx: 4, streaming: true, blocks: [
       { type: "tool_call", toolId: "signal", toolName: name, toolArgs: "" },
     ] };
@@ -1425,9 +1443,9 @@ describe("completion signals and turn nudges", () => {
     expect(mixed.blocks).toHaveLength(4);
   });
 
-  test("withoutTodoActivity ignores invalid summary and completion text", () => {
+  test("withoutTodoActivity ignores invalid checkpoint and completion text", () => {
     const pending: ChatMessage = { id: "p", role: "assistant", blocks: [
-      { type: "tool_call", toolId: "pending", toolName: "summary", toolArgs: JSON.stringify({ for_user: { bad: true } }) },
+      { type: "tool_call", toolId: "pending", toolName: "checkpoint", toolArgs: JSON.stringify({ status: { bad: true } }) },
     ] };
     const failedCall: ChatMessage = { id: "f", role: "assistant", blocks: [
       { type: "tool_call", toolId: "failed", toolName: "finish_entire_request", toolArgs: JSON.stringify({ final_message_to_user: 42 }) },
@@ -1461,20 +1479,20 @@ describe("completion signals and turn nudges", () => {
     // No short text at all -> empty.
     expect(latestShortTurnMessage([mk("a1", "z".repeat(120), 50)])).toBe("");
     // Unstamped (live streaming): tail after the last user turn-start.
-    // In a tool turn with summary tool, extracts for_user:
-    const summaryMsg: ChatMessage = {
-      id: "sum", role: "assistant", turnIndex: 50,
+    // In a tool turn with checkpoint tool, extracts status and hides working_notes:
+    const checkpointMsg: ChatMessage = {
+      id: "cp", role: "assistant", turnIndex: 50,
       blocks: [{
-        type: "tool_call", toolId: "s1", toolName: "summary",
-        toolArgs: JSON.stringify({ for_user: "Refactoring database connection pool and testing postgres.", for_me: "internal" }),
+        type: "tool_call", toolId: "cp1", toolName: "checkpoint",
+        toolArgs: JSON.stringify({ status: "Validating checkpoint projection and handoff.", working_notes: "PRIVATE_NOTES" }),
       }],
     };
-    expect(latestShortTurnMessage([mk("a1", "chatter", 50), summaryMsg])).toBe("");
-    const summaryResult: ChatMessage = { id: "sum-result", role: "tool", turnIndex: 50,
-      blocks: [{ type: "tool_result", toolId: "s1", toolResult: "Progress summary recorded." }],
+    expect(latestShortTurnMessage([mk("a1", "chatter", 50), checkpointMsg])).toBe("");
+    const checkpointResult: ChatMessage = { id: "cp-result", role: "tool", turnIndex: 50,
+      blocks: [{ type: "tool_result", toolId: "cp1", toolResult: "Progress checkpoint recorded." }],
     };
-    expect(latestShortTurnMessage([mk("a1", "chatter", 50), summaryMsg, summaryResult])).toBe("Refactoring database connection pool and testing postgres.");
-    // In a tool turn without summary, suppresses conversational chatter:
+    expect(latestShortTurnMessage([mk("a1", "chatter", 50), checkpointMsg, checkpointResult])).toBe("Validating checkpoint projection and handoff.");
+    // In a tool turn without checkpoint, suppresses conversational chatter:
     const bashMsg: ChatMessage = {
       id: "b1", role: "assistant", turnIndex: 50,
       blocks: [{ type: "tool_call", toolId: "cmd1", toolName: "bash" }],
@@ -1860,7 +1878,7 @@ describe("Turn audit regressions", () => {
   });
 });
 
-describe("Background tasks (bash/exec_script detach)", () => {
+describe("Background tasks (bash/run_code detach)", () => {
   test("detach placeholder rows keep their text (no fold: results live in the bg card)", () => {
     const wire: any[] = [{
       role: "assistant",
@@ -1915,6 +1933,21 @@ describe("Background tasks (bash/exec_script detach)", () => {
     expect(out[0].role).toBe("assistant");
   });
 
+  test("normalizeSessionMessages drops model_switch handoff messages", () => {
+    const raw = [{
+      role: "user",
+      content: [{ type: "text", text: '<system-reminder>\n<model_switch from="a" to="b">Handoff</model_switch>\n</system-reminder>' }],
+      meta: { model_switch: "true" },
+    }];
+    expect(normalizeSessionMessages(raw)).toEqual([]);
+    const withTool = [...raw, {
+      role: "tool", content: [{ type: "tool_result", call_id: "c1", content: [{ text: "real" }] }],
+    }];
+    const out = normalizeSessionMessages(withTool);
+    expect(out).toHaveLength(1);
+    expect(out[0].role).toBe("assistant");
+  });
+
   test("toolSummary reads detached runs as Background, plus bg_await/bg_cancel", () => {
     const bashBg = toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bash", toolArgs: JSON.stringify({ command: "sleep 30" }) },
@@ -1927,25 +1960,25 @@ describe("Background tasks (bash/exec_script detach)", () => {
     } as any);
     expect(bashSync.verb).toBe("Ran");
     expect(toolSummary({
-      call: { type: "tool_call", toolId: "t", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 120, waiting_for: "bg_1", reason: "waiting" }) },
+      call: { type: "tool_call", toolId: "t", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 120, waiting_for: "bg_1", summary: "waiting" }) },
     } as any).verb).toBe("Awaiting");
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bg_cancel", toolArgs: JSON.stringify({ job_id: "bg_9" }) },
       result: { type: "tool_result", toolId: "t", toolResult: "cancelled" },
     } as any).verb).toBe("Canceled");
     const jsSync = toolSummary({
-      call: { type: "tool_call", toolId: "t", toolName: "exec_script", toolArgs: JSON.stringify({ code: "// comment\nconsole.log(42);" }) },
+      call: { type: "tool_call", toolId: "t", toolName: "run_code", toolArgs: JSON.stringify({ code: "// comment\nconsole.log(42);" }) },
       result: { type: "tool_result", toolId: "t", toolResult: "42" },
     } as any);
     expect(jsSync.icon).toBe("mdi:language-javascript");
     expect(jsSync.verb).toBe("Ran");
     expect(jsSync.target).toBe("console.log(42);");
     const jsBg = toolSummary({
-      call: { type: "tool_call", toolId: "t", toolName: "exec_script", toolArgs: JSON.stringify({ code: "await new Promise(r => setTimeout(r, 20000));" }) },
+      call: { type: "tool_call", toolId: "t", toolName: "run_code", toolArgs: JSON.stringify({ code: "await new Promise(r => setTimeout(r, 20000));" }) },
       result: { type: "tool_result", toolId: "t", toolResult: "moved to background", toolDetails: { background_job_id: "bg_js" } },
     } as any);
     expect(jsBg.verb).toBe("Background");
-    // Explicit summary overrides raw command/code in transcript header for both bash & exec_script
+    // Explicit summary overrides raw command/code in transcript header for both bash & run_code
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bash", toolArgs: JSON.stringify({ command: "git status -sb", summary: "Git status check" }) },
       result: { type: "tool_result", toolId: "t", toolResult: "M a.ts" },
@@ -1955,36 +1988,32 @@ describe("Background tasks (bash/exec_script detach)", () => {
       result: { type: "tool_result", toolId: "t", toolResult: "moved", toolDetails: { background_job_id: "bg_dev" } },
     } as any)).toEqual({ icon: "lucide:terminal", verb: "Background", target: "Dev server startup" });
     expect(toolSummary({
-      call: { type: "tool_call", toolId: "t", toolName: "exec_script", toolArgs: JSON.stringify({ code: "console.log(42);", summary: "JSON data parsing" }) },
+      call: { type: "tool_call", toolId: "t", toolName: "run_code", toolArgs: JSON.stringify({ code: "console.log(42);", summary: "JSON data parsing" }) },
       result: { type: "tool_result", toolId: "t", toolResult: "42" },
     } as any)).toEqual({ icon: "mdi:language-javascript", verb: "Ran", target: "JSON data parsing" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bg_cancel", toolArgs: JSON.stringify({ job_id: "bg_js" }) },
-      result: { type: "tool_result", toolId: "t", toolResult: "Background Task (exec_script) — cancelled", toolDetails: { env: { kind: "exec_script" } } },
+      result: { type: "tool_result", toolId: "t", toolResult: "Background Task (run_code) — cancelled", toolDetails: { env: { kind: "run_code" } } },
     } as any)).toMatchObject({ icon: "mdi:language-javascript", verb: "Canceled", target: "Script background task" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bg_check", toolArgs: JSON.stringify({ job_id: "bg_js" }) },
-      result: { type: "tool_result", toolId: "t", toolResult: "1:hello", toolDetails: { env: { kind: "exec_script", page: "1-1/1" } } },
+      result: { type: "tool_result", toolId: "t", toolResult: "1:hello", toolDetails: { env: { kind: "run_code", page: "1-1/1" } } },
     } as any)).toMatchObject({ icon: "mdi:language-javascript", verb: "Read", target: "Background task#L1-1" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bg_check", toolArgs: JSON.stringify({ job_id: "bg_js" }) },
-      result: { type: "tool_result", toolId: "t", toolResult: "1:hello", toolDetails: { env: { kind: "exec_script", summary: "Dataset transform", page: "1-5/5" } } },
+      result: { type: "tool_result", toolId: "t", toolResult: "1:hello", toolDetails: { env: { kind: "run_code", summary: "Dataset transform", page: "1-5/5" } } },
     } as any)).toMatchObject({ icon: "mdi:language-javascript", verb: "Read", target: "Dataset transform#L1-5" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "t", toolName: "bg_cancel", toolArgs: JSON.stringify({ job_id: "bg_js" }) },
-      result: { type: "tool_result", toolId: "t", toolResult: "", toolDetails: { env: { kind: "exec_script", summary: "Dataset transform", cancelled: "true" } } },
+      result: { type: "tool_result", toolId: "t", toolResult: "", toolDetails: { env: { kind: "run_code", summary: "Dataset transform", cancelled: "true" } } },
     } as any)).toMatchObject({ icon: "mdi:language-javascript", verb: "Canceled", target: "Dataset transform" });
-    expect(toolSummary({
-      call: { type: "tool_call", toolId: "t", toolName: "bg_tail", toolArgs: JSON.stringify({ job_id: "bg_js" }) },
-      result: { type: "tool_result", toolId: "t", toolResult: "1:ok", toolDetails: { env: { kind: "bash", summary: "Dev server startup", page: "1-10/10", status: "running" } } },
-    } as any)).toMatchObject({ icon: "lucide:terminal", verb: "Tailed", target: "Dev server startup#L1-10", stat: "running" });
     expect(specialTitle([
       { call: { type: "tool_call", toolId: "1", toolName: "bash" } },
-      { call: { type: "tool_call", toolId: "2", toolName: "exec_script" } },
+      { call: { type: "tool_call", toolId: "2", toolName: "run_code" } },
     ] as any)).toBe("Ran 2 commands");
     expect(partitionToolSegs([
       { call: { type: "tool_call", toolId: "1", toolName: "bash" } },
-      { call: { type: "tool_call", toolId: "2", toolName: "exec_script" } },
+      { call: { type: "tool_call", toolId: "2", toolName: "run_code" } },
     ] as any)).toHaveLength(1);
   });
 
@@ -1995,7 +2024,7 @@ describe("Background tasks (bash/exec_script detach)", () => {
     expect(isHeaderOnlySleep("bg_await", true)).toBe(true);
     expect(isHeaderOnlySleep("bash", false)).toBe(false);
     expect(isHeaderOnlySleep("bash", true)).toBe(false);
-    expect(isHeaderOnlySleep("exec_script", false)).toBe(false);
+    expect(isHeaderOnlySleep("run_code", false)).toBe(false);
   });
 
   test("aggregate keeps detached bash and finished bg_await units with their results", () => {
@@ -2003,7 +2032,7 @@ describe("Background tasks (bash/exec_script detach)", () => {
       { id: "one", role: "assistant", srcIdx: 1, blocks: [
         { type: "tool_call", toolId: "b", toolName: "bash", toolArgs: JSON.stringify({ command: "sleep 30 && echo done" }) },
         { type: "tool_result", toolId: "b", toolResult: "moved to background", toolDetails: { background_job_id: "bg_1" } },
-        { type: "tool_call", toolId: "s", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 30, waiting_for: "bg_1", reason: "waiting for build" }) },
+        { type: "tool_call", toolId: "s", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 30, waiting_for: "bg_1", summary: "waiting for build" }) },
         { type: "tool_result", toolId: "s", toolResult: "Woken early after 12s: a background task finished — its completion notice is now in context." },
       ]},
     ];
@@ -2070,12 +2099,12 @@ describe("Background hook (session-owned tasks)", () => {
       expect(bg.running()).toEqual([]);
       expect(bg.sessionContent("bg_1")).toBe("history-live-1");
       // Register/finish events touch the list without a full refresh (preserving command preview alongside summary label).
-      bg.noteSessionTaskEvent({ type: "bg_task_registered", sessionId: "s1", jobId: "bg_9", kind: "exec_script", label: "Data parsing run", command: "console.log('parse')" });
+      bg.noteSessionTaskEvent({ type: "bg_task_registered", sessionId: "s1", jobId: "bg_9", kind: "run_code", label: "Data parsing run", command: "console.log('parse')" });
       expect(bg.sessionJobs().find((t) => t.id === "bg_9")).toMatchObject({ label: "Data parsing run", command: "console.log('parse')" });
       bg.noteSessionTaskEvent({ type: "bg_task_finished", sessionId: "s1", jobId: "bg_9", status: "done" });
       expect(bg.sessionJobs().find((t) => t.id === "bg_9")?.status).toBe("done");
       bg.noteSessionTasks([
-        { id: "bg_9", kind: "exec_script", label: "Data parsing run", command: "console.log('parse')", status: "done", startedAt: 2 },
+        { id: "bg_9", kind: "run_code", label: "Data parsing run", command: "console.log('parse')", status: "done", startedAt: 2 },
       ]);
       expect(bg.sessionJobs().find((t) => t.id === "bg_9")?.command).toBe("console.log('parse')");
       // Foreign sessions never leak in.
@@ -2124,7 +2153,7 @@ describe("Tool row model", () => {
       bgClock: () => 0,
     };
     const sleepUnit: any = {
-      call: { type: "tool_call", toolId: "s1", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 30, waiting_for: "bg_1", reason: "waiting for build" }) },
+      call: { type: "tool_call", toolId: "s1", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 30, waiting_for: "bg_1", summary: "waiting for build" }) },
     };
     const bashUnit: any = {
       call: { type: "tool_call", toolId: "b1", toolName: "bash", toolArgs: JSON.stringify({ command: "echo hi" }) },
@@ -2146,20 +2175,20 @@ describe("Tool row model", () => {
       expect(bash.expandable()).toBe(true); // normal rows keep the chevron
       // A finished await is header-only too: no chevron, no body, ever.
       const sleptUnit: any = {
-        call: { type: "tool_call", toolId: "s2", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 30, waiting_for: "bg_1", reason: "waiting for build" }) },
+        call: { type: "tool_call", toolId: "s2", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 30, waiting_for: "bg_1", summary: "waiting for build" }) },
         result: { type: "tool_result", toolId: "s2", toolResult: "Woken early after 12s: a background task finished." },
       };
       const slept = useToolUnitModel(ctx, "m1", sleptUnit, 2, () => false, () => false);
       expect(slept.name()).toBe("bg_await");
       expect(slept.expandable()).toBe(false);
       expect(slept.openBody()).toBe(false);
-      // The reason arg stays visible in the header now that no body renders it.
+      // The summary arg stays visible in the header now that no body renders it.
       expect(slept.sleepLabel()).toBe("30s · waiting for build");
       // Clicking the row toggles the disclosure state but reveals nothing.
       slept.toggle();
       expect(slept.open()).toBe(true);
       expect(slept.openBody()).toBe(false);
-      // New `summary` arg works on bg_await, bash, and exec_script while bashHeaderCmd always preserves raw command/code.
+      // `summary` arg works on bg_await, bash, and run_code while bashHeaderCmd always preserves raw command/code.
       const awaitSummaryUnit: any = {
         call: { type: "tool_call", toolId: "s3", toolName: "bg_await", toolArgs: JSON.stringify({ max_wait_seconds: 60, waiting_for: "bg_1", summary: "Unit test completion" }) },
         result: { type: "tool_result", toolId: "s3", toolResult: "done", toolDurationMs: 12000 },
@@ -2175,7 +2204,7 @@ describe("Tool row model", () => {
       expect(bashSummary.sum().target).toBe("Git status check");
       expect(bashSummary.bashHeaderCmd()).toBe("git status -sb");
       const scriptSummaryUnit: any = {
-        call: { type: "tool_call", toolId: "e2", toolName: "exec_script", toolArgs: JSON.stringify({ code: "// parse\nconsole.log(123);", summary: "JSON data parsing" }) },
+        call: { type: "tool_call", toolId: "e2", toolName: "run_code", toolArgs: JSON.stringify({ code: "// parse\nconsole.log(123);", summary: "JSON data parsing" }) },
         result: { type: "tool_result", toolId: "e2", toolResult: "123" },
       };
       const scriptSummary = useToolUnitModel(ctx, "m1", scriptSummaryUnit, 5, () => false, () => false);
@@ -2204,4 +2233,440 @@ test("streaming reuses unchanged historical turn derivations and invalidates edi
   expect(build(edited)).toEqual(buildRenderBlocks(edited));
   build([]);
   expect(build([old, live])[0]).not.toBe(first[0]);
+});
+
+describe("Shared active-children helper, live session ordering, child cancellation, and folder explorer navigation", () => {
+  test("activeChildren helpers treat loaded live swarm/subagents as authoritative over stale mirror counts", async () => {
+    const {
+      countLiveSwarmWorkersTotal,
+      countWorkingSwarmWorkers,
+      hasSessionActiveChildren,
+      resolveActiveSubagents,
+      resolveActiveSwarmWorkers,
+    } = await import("../web/src/indirect-code/utils/activeChildren");
+
+    const openSwarm = {
+      phase: "open" as const,
+      members: [
+        { role: "coordinator" as const, killed: false, runState: "working" as const },
+        { role: "monitor" as const, killed: false, runState: "working" as const },
+        { role: "worker" as const, killed: false, runState: "working" as const },
+        { role: "worker" as const, killed: false, runState: "waiting" as const, activeBgCount: 1 },
+        { role: "worker" as const, killed: false, runState: "waiting" as const },
+        { role: "worker" as const, killed: true, runState: "killed" as const },
+      ],
+    };
+
+    expect(countWorkingSwarmWorkers(openSwarm)).toBe(2);
+    expect(countLiveSwarmWorkersTotal(openSwarm)).toBe(3);
+
+    // Closed swarm always resolves to 0 working even if mirror still reports active=true, working=2.
+    const staleMirror = {
+      swarmSummary: { active: true, working: 2 },
+      subagentCount: { running: 3 },
+    };
+    const closedSwarm = { phase: "closed" as const, members: openSwarm.members };
+    expect(countWorkingSwarmWorkers(closedSwarm)).toBe(0);
+    expect(resolveActiveSwarmWorkers(staleMirror, closedSwarm)).toBe(0);
+
+    // Open swarm with 0 working workers overrides stale mirror working=2.
+    const idleOpenSwarm = {
+      phase: "open" as const,
+      members: [
+        { role: "coordinator" as const, killed: false, runState: "working" as const },
+        { role: "worker" as const, killed: false, runState: "waiting" as const },
+      ],
+    };
+    expect(resolveActiveSwarmWorkers(staleMirror, idleOpenSwarm)).toBe(0);
+
+    // Unloaded live swarm (null) falls back to mirror.
+    expect(resolveActiveSwarmWorkers(staleMirror, null)).toBe(2);
+
+    // Loaded subagents with 0 running override stale mirror subagentCount.running=3.
+    const loadedIdleSubs = {
+      subagentsOf: (sid: string) => (sid === "s1" ? [{ id: "c1", status: "done" }] : []),
+      runningCount: () => 0,
+    };
+    expect(resolveActiveSubagents("s1", staleMirror, loadedIdleSubs)).toBe(0);
+    expect(hasSessionActiveChildren("s1", staleMirror, idleOpenSwarm, loadedIdleSubs)).toBe(false);
+
+    // Unloaded subagents (subagentsOf empty) fall back to mirror.
+    expect(resolveActiveSubagents("s2", staleMirror, loadedIdleSubs)).toBe(3);
+    expect(hasSessionActiveChildren("s2", staleMirror, idleOpenSwarm, loadedIdleSubs)).toBe(true);
+  });
+
+  test("isLiveSession and compareSessions keep sessions with active swarm/subagent children in the live group", async () => {
+    const { isLiveSession } = await import("../web/src/indirect-code/paths");
+
+    expect(isLiveSession({ status: "idle" })).toBe(false);
+    expect(isLiveSession({ status: "running" })).toBe(true);
+    expect(isLiveSession({ status: "idle", subagentCount: { running: 1 } })).toBe(true);
+    expect(isLiveSession({ status: "idle", swarmSummary: { active: true, working: 1 } })).toBe(true);
+    expect(isLiveSession({ status: "idle", swarmSummary: { active: true, working: 0 } })).toBe(false);
+    expect(isLiveSession({ status: "idle", swarmSummary: { active: false, working: 2 } })).toBe(false);
+
+    const rows = [
+      { id: "finished", status: "idle", createdAt: 2, updatedAt: 900, lastTurnEndedAt: 900 },
+      {
+        id: "idle-with-swarm",
+        status: "idle",
+        createdAt: 1,
+        updatedAt: 500,
+        lastTurnStartedAt: 300,
+        lastTurnEndedAt: 400,
+        swarmSummary: { active: true, working: 2 },
+      },
+      {
+        id: "idle-with-sub",
+        status: "idle",
+        createdAt: 1,
+        updatedAt: 500,
+        lastTurnStartedAt: 350,
+        lastTurnEndedAt: 450,
+        subagentCount: { running: 1 },
+      },
+    ];
+    expect([...rows].sort(compareSessions).map((r) => r.id)).toEqual([
+      "idle-with-sub",
+      "idle-with-swarm",
+      "finished",
+    ]);
+    expect(sessionTimeLabel(rows[1]!)).toBe(300);
+  });
+
+  test("cancelTurnForSession tracks child cancellation separately without corrupting ended turnActivity", async () => {
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevRafDesc = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+    const prevCafDesc = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame");
+    (globalThis as Record<string, unknown>).document = {
+      hidden: false,
+      visibilityState: "visible",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as Record<string, unknown>).requestAnimationFrame = () => 1;
+    (globalThis as Record<string, unknown>).cancelAnimationFrame = () => {};
+
+    try {
+      const { createRoot } = await import("solid-js");
+      const { createTranscript } = await import("../web/src/indirect-code/hooks/useTranscript");
+      const sent: any[] = [];
+
+      createRoot((dispose) => {
+        const t = createTranscript({
+          send: (cmd) => sent.push(cmd),
+          isOpen: () => true,
+          getSessionId: () => "s1",
+          getHostId: () => "h1",
+          toast: () => {},
+          showChoice: async () => null,
+          onTurnIdle: () => {},
+          onUsageContext: () => {},
+        });
+
+        // Simulate a completed parent turn on active session s1 (now idle, e.g. swarm workers running).
+        t.beginTurn();
+        t.handleStatusEvent({ type: "session_status", sessionId: "s1", status: "idle" });
+        expect(t.sessionStatus()).toBe("idle");
+        expect(t.turnActivity()?.status).toBe("completed");
+        const completedEndedAt = t.turnActivity()?.endedAt;
+
+        // Stopping active children must NOT mutate ended turnActivity to "cancelling".
+        t.cancelTurnForSession("s1");
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toEqual({ type: "cancel", sessionId: "s1" });
+        expect(t.turnActivity()?.status).toBe("completed");
+        expect(t.turnActivity()?.endedAt).toBe(completedEndedAt);
+        expect(t.isCancellingChildren("s1")).toBe(true);
+
+        // Double-click spam while stopping children is ignored.
+        t.cancelTurnForSession("s1");
+        expect(sent).toHaveLength(1);
+
+        // Clearing child-cancelling allows subsequent cancels cleanly.
+        t.clearCancellingChildren("s1");
+        expect(t.isCancellingChildren("s1")).toBe(false);
+
+        // Non-active session cancel also tracks independently and clears on host switch (resetCaches).
+        t.cancelTurnForSession("s2");
+        expect(sent).toHaveLength(2);
+        expect(t.isCancellingChildren("s2")).toBe(true);
+        t.resetCaches();
+        expect(t.isCancellingChildren("s2")).toBe(false);
+
+        // When the active session's own turn IS running, cancel transitions turnActivity to "cancelling".
+        t.beginTurn();
+        expect(t.sessionStatus()).toBe("running");
+        t.cancelTurnForSession("s1");
+        expect(t.turnActivity()?.status).toBe("cancelling");
+        expect(t.isCancellingChildren("s1")).toBe(false);
+
+        dispose();
+      });
+    } finally {
+      if (prevDocDesc) Object.defineProperty(globalThis, "document", prevDocDesc);
+      else delete (globalThis as Record<string, unknown>).document;
+      if (prevRafDesc) Object.defineProperty(globalThis, "requestAnimationFrame", prevRafDesc);
+      else delete (globalThis as Record<string, unknown>).requestAnimationFrame;
+      if (prevCafDesc) Object.defineProperty(globalThis, "cancelAnimationFrame", prevCafDesc);
+      else delete (globalThis as Record<string, unknown>).cancelAnimationFrame;
+    }
+  });
+
+  test("useSwarm aligns workingCount and totalMemberCount with worker-only rollup while memberTabCount keeps non-monitor roster count", async () => {
+    const path = await import("node:path");
+    const root = path.join(import.meta.dir, "..");
+    const solidClientPath = path.join(root, "node_modules", "solid-js", "dist", "solid.js");
+    const entryPath = path.join(root, "web", "src", "indirect-code", "__client_swarm_counts_entry__.ts");
+    const built = await Bun.build({
+      entrypoints: [entryPath],
+      target: "bun",
+      format: "esm",
+      plugins: [
+        {
+          name: "solid-client-swarm-counts",
+          setup(build) {
+            build.onResolve({ filter: /__client_swarm_counts_entry__\.ts$/ }, () => ({ path: entryPath }));
+            build.onLoad({ filter: /__client_swarm_counts_entry__\.ts$/ }, () => ({
+              contents: `
+                export { createRoot } from "solid-js";
+                export { createSwarm } from "./hooks/useSwarm";
+              `,
+              loader: "ts",
+            }));
+            build.onResolve({ filter: /^solid-js$/ }, () => ({ path: solidClientPath }));
+          },
+        },
+      ],
+    });
+    expect(built.success).toBe(true);
+    const js = await built.outputs[0]!.text();
+    const clientMod = await import(
+      `data:text/javascript;base64,${Buffer.from(js, "utf8").toString("base64")}`
+    );
+
+    clientMod.createRoot((dispose: () => void) => {
+      const swarm = clientMod.createSwarm({
+        send: () => {},
+        isOpen: () => true,
+        getSessionId: () => "sess-coord",
+        toast: () => {},
+      });
+      swarm.handleMessage({
+        type: "swarm_state",
+        sessionId: "sess-coord",
+        swarm: {
+          swarmId: "sw-1",
+          coordinatorSessionId: "sess-coord",
+          title: "Counts test",
+          phase: "open",
+          members: [
+            { name: "coordinator", conversationId: "sess-coord", role: "coordinator", runState: "working", killed: false },
+            { name: "monitor", conversationId: "conv-mon", role: "monitor", runState: "working", killed: false },
+            { name: "w1", conversationId: "conv-w1", role: "worker", runState: "working", killed: false },
+            { name: "w2", conversationId: "conv-w2", role: "worker", runState: "waiting", activeBgCount: 1, killed: false },
+            { name: "w3", conversationId: "conv-w3", role: "worker", runState: "waiting", killed: false },
+            { name: "w4", conversationId: "conv-w4", role: "worker", runState: "killed", killed: true },
+          ],
+          messages: [],
+        },
+      });
+
+      expect(swarm.workingCount()).toBe(2);
+      expect(swarm.totalMemberCount()).toBe(3);
+      expect(swarm.memberTabCount()).toBe(5);
+      dispose();
+    });
+  });
+
+  test("folder citations open in-app file explorer on trailing slash, session_file_data isDir/directory, and streamed HEAD is-dir", async () => {
+    const { createRoot } = await import("solid-js");
+    const { createProjectFiles } = await import("../web/src/indirect-code/hooks/useProjectFiles");
+    const { createReview } = await import("../web/src/indirect-code/hooks/useReview");
+
+    // 1. useProjectFiles passes initialPath through to browse_project_files.
+    createRoot((dispose) => {
+      const sent: any[] = [];
+      const pf = createProjectFiles({
+        send: (cmd) => sent.push(cmd),
+        isOpen: () => true,
+        isHostOnline: () => true,
+        getHostId: () => "h1",
+        getProjectId: () => "p1",
+        getSessionId: () => "s1",
+        getProjectName: () => "app",
+        getProjectPath: () => "/repo",
+        openFile: () => {},
+      });
+      pf.openProjectFiles({ initialPath: "web/src/indirect-code" });
+      expect(sent[0]).toMatchObject({
+        type: "browse_project_files",
+        path: "web/src/indirect-code",
+      });
+      dispose();
+    });
+
+    // 2. Trailing slash immediately calls onOpenDirectory without opening PreviewModal.
+    createRoot((dispose) => {
+      const sent: any[] = [];
+      const openedDirs: any[] = [];
+      const review = createReview({
+        send: (cmd) => sent.push(cmd),
+        isOpen: () => true,
+        getSessionId: () => "s1",
+        getHostId: () => "h1",
+        getProjectId: () => "p1",
+        isSessionRunning: () => false,
+        toast: () => {},
+        showConfirm: async () => true,
+        isHostOnline: () => true,
+        onOpenDirectory: (req) => openedDirs.push(req),
+      });
+
+      review.openLocalFile({ path: "web/src/" });
+      expect(openedDirs).toHaveLength(1);
+      expect(openedDirs[0]).toMatchObject({ path: "web/src/", sessionId: "s1", projectId: "p1" });
+      expect(review.previewFile()).toBeNull();
+      expect(sent).toHaveLength(0);
+
+      // 2b. Trailing slash cancels any in-flight preview load so late data cannot pop over ProjectFilesModal.
+      review.openLocalFile({ path: "slow.ts", kindHint: "text" });
+      const slowReq = sent.find((c) => c.type === "get_session_file" && c.path === "slow.ts");
+      expect(slowReq).toBeDefined();
+      expect(review.previewFile()?.loading).toBe(true);
+
+      review.openLocalFile({ path: "docs/" });
+      expect(review.previewFile()).toBeNull();
+      expect(sent.some((c) => c.type === "cancel_file_read" && c.requestId === slowReq.requestId)).toBe(true);
+      expect(openedDirs).toHaveLength(2);
+      expect(openedDirs[1]).toMatchObject({ path: "docs/" });
+      // Late session_file_data for the cancelled preview MUST be ignored.
+      expect(
+        review.noteSessionFileData({
+          type: "session_file_data",
+          requestId: slowReq.requestId,
+          kind: "code",
+          text: "export const x = 1;",
+        }),
+      ).toBe(false);
+      expect(review.previewFile()).toBeNull();
+
+      // 3. session_file_data with isDir: true or kind: "directory" closes PreviewModal and opens directory.
+      review.openLocalFile({ path: "src/components", kindHint: "text" });
+      const req = sent.find((c) => c.type === "get_session_file" && c.path === "src/components");
+      expect(req).toBeDefined();
+      expect(review.previewFile()?.loading).toBe(true);
+
+      review.noteSessionFileData({
+        type: "session_file_data",
+        requestId: req.requestId,
+        kind: "directory",
+        isDir: true,
+        path: "/repo/src/components",
+        relPath: "src/components",
+      });
+      expect(review.previewFile()).toBeNull();
+      expect(openedDirs).toHaveLength(3);
+      expect(openedDirs[2]).toMatchObject({ path: "/repo/src/components" });
+
+      dispose();
+    });
+
+    // 4. openStreamedFile HEAD returning X-Stream-Is-Dir: 1 or "is a directory" error closes preview & calls onOpenDirectory.
+    const origFetch = globalThis.fetch;
+    let mode: "header" | "header_rel" | "error" = "header";
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/file-stream-ticket")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            url: "/api/indirect-code/hosts/h1/file-stream?t=dirprobe",
+            downloadUrl: "/api/indirect-code/hosts/h1/file-stream?t=dirprobe&download=1",
+            expiresAt: Date.now() + 60_000,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/file-stream") && init?.method === "HEAD") {
+        if (mode === "header") {
+          return new Response(null, { status: 400, headers: { "X-Stream-Is-Dir": "1" } });
+        }
+        if (mode === "header_rel") {
+          return new Response(null, {
+            status: 400,
+            headers: {
+              "X-Stream-Is-Dir": "1",
+              "X-File-Rel-Path": encodeURIComponent("$BRAIN_DIR/my notes"),
+            },
+          });
+        }
+        return new Response(null, {
+          status: 400,
+          headers: { "X-Stream-Error": encodeURIComponent("path is a directory") },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        createRoot(async (dispose) => {
+          try {
+            const openedDirs: any[] = [];
+            const review = createReview({
+              send: () => {},
+              isOpen: () => true,
+              getSessionId: () => "s1",
+              getHostId: () => "h1",
+              getProjectId: () => "p1",
+              isSessionRunning: () => false,
+              toast: () => {},
+              showConfirm: async () => true,
+              isHostOnline: () => true,
+              onOpenDirectory: (req) => openedDirs.push(req),
+            });
+
+            mode = "header";
+            review.openLocalFile({ path: "packages/agent" });
+            for (let i = 0; i < 40 && openedDirs.length < 1; i++) {
+              await new Promise((r) => setTimeout(r, 10));
+            }
+            expect(openedDirs).toHaveLength(1);
+            expect(openedDirs[0]).toMatchObject({ path: "packages/agent" });
+            expect(review.previewFile()).toBeNull();
+
+            mode = "header_rel";
+            review.openLocalFile({ path: "/abs/brain/my notes" });
+            for (let i = 0; i < 40 && openedDirs.length < 2; i++) {
+              await new Promise((r) => setTimeout(r, 10));
+            }
+            expect(openedDirs).toHaveLength(2);
+            expect(openedDirs[1]).toMatchObject({
+              path: "$BRAIN_DIR/my notes",
+              relPath: "$BRAIN_DIR/my notes",
+            });
+            expect(review.previewFile()).toBeNull();
+
+            mode = "error";
+            review.openLocalFile({ path: "packages/core" });
+            for (let i = 0; i < 40 && openedDirs.length < 3; i++) {
+              await new Promise((r) => setTimeout(r, 10));
+            }
+            expect(openedDirs).toHaveLength(3);
+            expect(openedDirs[2]).toMatchObject({ path: "packages/core" });
+            expect(review.previewFile()).toBeNull();
+
+            dispose();
+            resolve();
+          } catch (err) {
+            dispose();
+            reject(err);
+          }
+        });
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

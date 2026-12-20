@@ -50,7 +50,7 @@ func TestConfigUpdateChecksRevisionAndPublishesAfterSave(t *testing.T) {
 func TestDraftConfigureRemembersSelectionOnHostLane(t *testing.T) {
 	t.Parallel()
 	h := newWSHarness(t)
-	h.send(map[string]any{"type": "configure_session", "sessionId": "", "model": "picked", "options": map[string]any{"effort": "high", "mode": "plan"}})
+	h.send(map[string]any{"type": "configure_session", "sessionId": "", "model": "picked", "options": map[string]any{"effort": "high", "mode": "agentic"}})
 	h.server.waitForLanes()
 	cfg, err := loadDaemonConfig(h.dir)
 	if err != nil {

@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, Show, useContext, type JSX } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { Icon, Kbd, Segmented } from "../../ui";
-import { SessionCtx, UICtx } from "../ctx";
+import { SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../ctx";
+import { hasSessionActiveChildren } from "../utils/activeChildren";
 import { timeAgo } from "../utils/format";
 import { sessionTimeLabel } from "../paths";
 import type { SessionSummary } from "../types";
@@ -86,8 +87,20 @@ export interface HistoryViewProps {
 export function HistoryView(props: HistoryViewProps) {
   const ui = useContext(UICtx);
   const sessionCtx = useContext(SessionCtx);
+  const swarmCtx = useContext(SwarmCtx);
+  const subagentsCtx = useContext(SubagentsCtx);
   const [activeTab, setActiveTab] = createSignal<HistoryTab>("all");
   const shortcutLabel = isApplePlatform() ? "⌘K" : "Ctrl+K";
+
+  const isSessionRunning = (s: SessionSummary | undefined) =>
+    Boolean(
+      s &&
+        (s.status === "running" ||
+          (Boolean(props.activeSessionId?.()) &&
+            props.activeSessionId?.() === s.id &&
+            props.sessionStatus?.() === "running") ||
+          hasSessionActiveChildren(s.id, s, swarmCtx?.swarmOf(s.id), subagentsCtx)),
+    );
 
   const isTalk = (s: SessionSummary) => {
     if (sessionCtx?.isTalkSession) return sessionCtx.isTalkSession(s);
@@ -295,16 +308,7 @@ export function HistoryView(props: HistoryViewProps) {
                         const s = hitSession();
                         return s ? Boolean(props.isSessionUnread?.(s)) : false;
                       };
-                      const running = () => {
-                        const s = hitSession();
-                        return Boolean(
-                          s &&
-                            (s.status === "running" ||
-                              (Boolean(props.activeSessionId?.()) &&
-                                props.activeSessionId?.() === s.id &&
-                                props.sessionStatus?.() === "running")),
-                        );
-                      };
+                      const running = () => isSessionRunning(hitSession());
                       return (
                         <button
                           type="button"
@@ -385,11 +389,7 @@ export function HistoryView(props: HistoryViewProps) {
                   <For each={filteredSessions()}>
                     {(s) => {
                       const unread = () => Boolean(props.isSessionUnread?.(s));
-                      const running = () =>
-                        s.status === "running" ||
-                        (Boolean(props.activeSessionId?.()) &&
-                          props.activeSessionId?.() === s.id &&
-                          props.sessionStatus?.() === "running");
+                      const running = () => isSessionRunning(s);
                       const folderMatched = () => isCwdMatch(s);
                       return (
                         <button

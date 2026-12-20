@@ -261,7 +261,11 @@ function decorateLocalFileMarkdownLink(el: Element, filePath: string) {
   );
   if (!next.includes("rc-md-file-link")) next.push("rc-md-file-link");
   el.setAttribute("class", next.join(" "));
-  const spec = fileIcon(filePath);
+  const isDir =
+    filePath.endsWith("/") ||
+    filePath.endsWith("\\") ||
+    /^\$(?:BRAIN_DIR|SWARM_SCRATCH|\{(?:BRAIN_DIR|SWARM_SCRATCH)\})$/.test(filePath);
+  const spec = isDir ? { icon: "lucide:folder", class: "text-fg-muted" } : fileIcon(filePath);
   const svg = iconSvg(spec.icon, 12) || iconSvg("lucide:file-text", 12);
   let iconWrap = el.querySelector(":scope > [data-local-file-icon]") as HTMLElement | null;
   if (!iconWrap && svg) {

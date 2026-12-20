@@ -1168,6 +1168,9 @@ func (rt *PolicyRuntime) checkHardBlockedNet(host string, port int, resolvedIP s
 // jailApprover bridges unish.Jail DecisionAsk callbacks (filesystem & network)
 // to PolicyRuntime's rule engine and interactive MidExecApprover.
 func (rt *PolicyRuntime) jailApprover(ctx context.Context, req unish.AccessRequest) (unish.Decision, error) {
+	if req.Speculative {
+		return unish.DecisionDeny, nil
+	}
 	rules := rt.effectiveRules()
 	switch req.Op {
 	case unish.OpRead, unish.OpList, unish.OpStat, unish.OpChdir:
@@ -1417,6 +1420,13 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 			if rt.hasSensitiveReadCallGrant(lexAbs, tCanon) {
 				return nil
 			}
+			if req.Speculative {
+				return &unish.AccessDenialError{
+					Op:     req.Op,
+					Target: rawTarget,
+					Reason: "speculative access to protected daemon path denied",
+				}
+			}
 			target := nonEmptyStr(tCanon, lexAbs)
 			allowed, err := rt.promptUser(ctx, MidExecApprovalReq{
 				Capability:      "fs_read",
@@ -1468,11 +1478,12 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 			}
 			if prot && req.Op != unish.OpStat {
 				dec, err := rt.jailApprover(ctx, unish.AccessRequest{
-					Op:      req.Op,
-					Command: req.Command,
-					Path:    nonEmptyStr(tCanon, lexAbs),
-					RawPath: rawTarget,
-					WorkDir: req.WorkDir,
+					Op:          req.Op,
+					Command:     req.Command,
+					Path:        nonEmptyStr(tCanon, lexAbs),
+					RawPath:     rawTarget,
+					WorkDir:     req.WorkDir,
+					Speculative: req.Speculative,
 				})
 				if err != nil {
 					return err
@@ -1616,12 +1627,13 @@ func (h *PolicyCapabilityHook) CheckAccess(ctx context.Context, req unish.Access
 		}
 		if rt.spec.AccessMode != "full" && prot {
 			dec, err := rt.jailApprover(ctx, unish.AccessRequest{
-				Op:         req.Op,
-				Command:    req.Command,
-				Path:       nonEmptyStr(tCanon, lexAbs),
-				RawPath:    rawTarget,
-				TargetPath: req.TargetPath,
-				WorkDir:    req.WorkDir,
+				Op:          req.Op,
+				Command:     req.Command,
+				Path:        nonEmptyStr(tCanon, lexAbs),
+				RawPath:     rawTarget,
+				TargetPath:  req.TargetPath,
+				WorkDir:     req.WorkDir,
+				Speculative: req.Speculative,
 			})
 			if err != nil {
 				return err
@@ -2237,7 +2249,7 @@ func (rt *PolicyRuntime) checkExecAccess(ctx context.Context, req unish.AccessRe
 	ev, explicitAllow := EvaluateExecArgvWithRoots(argv, nil, workDir, rt.spec.Workspace, rt.spec.BrainDir, evalMode, rt.spec.ProjectReadOnly, rules, rt.spec.ExtraReadOnlyRoots, evalScratchRoots)
 	if evalMode == "ask" && ev.Verdict == VerdictAllow && !explicitAllow {
 		toolAllowed := false
-		if req.Command != "run_code" && req.Command != "exec_script" {
+		if req.Command != "run_code" {
 			if eff, _ := MatchRules(rules, "tool", "bash", rt.spec.Workspace); eff == "allow" {
 				toolAllowed = true
 			}

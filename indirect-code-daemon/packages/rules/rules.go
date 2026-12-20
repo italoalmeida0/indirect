@@ -168,7 +168,7 @@ func Load(opts LoadOptions) Result {
 	// 3. Untrusted repository context (agentic mode only)
 	if opts.IncludeWorkspace && strings.TrimSpace(opts.WorkspaceDir) != "" {
 		if canonWS, err := canonicalDir(opts.WorkspaceDir); err == nil {
-			// 3a. Root AGENTS.md and CLAUDE.md (case-insensitive, rejecting symlinks)
+			// 3a. Root AGENTS.md (falling back to CLAUDE.md only if no readable AGENTS.md exists; never both)
 			loadWorkspaceRootDocs(canonWS, maxBytes, opts.AllowRead, seenCanon, &docs, &pathRules)
 
 			// 3b. .indirect/rules/AGENTS.md + path-scoped .indirect/rules/*.md
@@ -405,6 +405,8 @@ func loadWorkspaceRootDocs(canonWS string, maxBytes int, allowRead func(string, 
 			} else {
 				*docs = append(*docs, doc)
 			}
+			// Prefer AGENTS.md over CLAUDE.md: never load both in the same workspace root.
+			return
 		}
 	}
 }

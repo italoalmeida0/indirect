@@ -194,7 +194,7 @@ func TestV2SnapshotRestoresPendingApproval(t *testing.T) {
 
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.Status = stateRunning, 1, "running"
-	a.rec.Options = SessionOptions{Access: "ask", Mode: "build"}
+	a.rec.Options = SessionOptions{Access: "ask", Mode: "agentic"}
 	events, snapshot := v2SnapshotWorld(t, a)
 
 	reply := make(chan approvalOutcome, 1)
@@ -249,7 +249,7 @@ func TestV2SnapshotRestoresPendingQuestion(t *testing.T) {
 
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.Status = stateRunning, 1, "running"
-	a.rec.Options = SessionOptions{Access: "ask", Mode: "build"}
+	a.rec.Options = SessionOptions{Access: "ask", Mode: "agentic"}
 	events, snapshot := v2SnapshotWorld(t, a)
 
 	reply := make(chan questionOutcome, 1)
@@ -312,7 +312,7 @@ func TestV2BackpressureResyncRestoresDecision(t *testing.T) {
 	t.Cleanup(func() { assertNoLeakedGoroutines(t, leakBase) })
 	a := reviewActor(t)
 	a.state, a.gen, a.rec.Status = stateRunning, 1, "running"
-	a.rec.Options = SessionOptions{Access: "ask", Mode: "build"}
+	a.rec.Options = SessionOptions{Access: "ask", Mode: "agentic"}
 	ws := newWSActor()
 	block := make(chan struct{})
 	var releaseOnce sync.Once

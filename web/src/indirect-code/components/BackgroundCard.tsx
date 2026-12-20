@@ -24,13 +24,11 @@ function hasDistinctCommand(job: SessionBgTask): boolean {
 }
 
 function commandPrompt(kind: string): string {
-  return kind === "run_code" || kind === "exec_script" || kind === "python" ? "> " : "$ ";
+  return kind === "run_code" ? "> " : "$ ";
 }
 
 function commandLanguage(kind: string): string {
-  if (kind === "run_code" || kind === "exec_script") return "javascript";
-  if (kind === "python") return "python";
-  return "bash";
+  return kind === "run_code" ? "javascript" : "bash";
 }
 
 function taskState(status: string) {
@@ -61,7 +59,7 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
 /**
  * Background tasks card (below the transcript, above the queue).
  *
- * Session-global tasks (daemon BgTasks): one row per bash/exec_script task of
+ * Session-global tasks (daemon BgTasks): one row per bash/run_code task of
  * the open session. The daemon status determines the running/archive split
  * on every client; archiving never changes or deletes a task. Both views
  * start with the three newest tasks and retain access to their logs.
@@ -77,7 +75,7 @@ export function BackgroundCard(props: { contextKey?: string }) {
   const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const tasks = createMemo(() => bg.sessionJobs()
-    .filter((j) => j.kind === "bash" || j.kind === "run_code" || j.kind === "exec_script" || j.kind === "python")
+    .filter((j) => j.kind === "bash" || j.kind === "run_code")
     .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id)));
   const running = createMemo(() => tasks().filter((j) => j.status === "running"));
   const archived = createMemo(() => tasks().filter((j) => j.status !== "running"));

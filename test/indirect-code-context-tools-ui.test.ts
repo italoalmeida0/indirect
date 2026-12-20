@@ -590,7 +590,7 @@ describe("useToolUnitModel & normalizeSessionMessages integration", () => {
 describe("Context tool SolidJS component invariants & bundle compilation", () => {
   const repoRoot = path.join(import.meta.dir, "..");
 
-  test("enforces single scroll container, never renders summary args.for_me, and exposes expected data hooks", () => {
+  test("enforces single scroll container, never renders checkpoint/summary private notes, and exposes expected data hooks", () => {
     const contextBodiesSrc = readFileSync(
       path.join(repoRoot, "web/src/indirect-code/components/tool/ToolContextBodies.tsx"),
       "utf8",
@@ -612,8 +612,9 @@ describe("Context tool SolidJS component invariants & bundle compilation", () =>
     expect(contextBodiesSrc).not.toMatch(/\boverflow-(?:y-)?auto\b/);
     expect(contextBodiesSrc).not.toMatch(/\bmax-h-\d+\b/);
 
-    // Privacy invariant: summary internal memory notes (args.for_me) must never be rendered
+    // Privacy invariant: checkpoint/summary internal memory notes (working_notes / for_me) must never be rendered
     expect(contextBodiesSrc).not.toContain("for_me");
+    expect(contextBodiesSrc).not.toContain("working_notes");
 
     // Expected UI hooks
     expect(contextBodiesSrc).toContain('data-tool-context="explore"');

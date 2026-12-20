@@ -391,7 +391,7 @@ func (s *Sandbox) CheckExecScriptPermission() error {
 	case "allowlist":
 		for _, name := range s.Permissions.Bash.Allow {
 			base := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(name))), ".exe")
-			if base == "run_code" || base == "exec_script" {
+			if base == "run_code" {
 				return nil
 			}
 		}

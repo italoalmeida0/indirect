@@ -186,17 +186,18 @@ function safeDecodePath(raw: string): string {
 }
 
 /**
- * Recognizes clickable local file links in Markdown (`[label](href)`):
+ * Recognizes clickable local file and directory links in Markdown (`[label](href)`):
  * - `file:///...` / `file://...` URLs (decodes `%20` safely, strips leading `/` before Windows drive `C:/`)
- * - Explicit relative paths (`./foo/bar.ts`, `../foo.md`, `src/app.tsx`, `docs/plan.md`)
- * - Windows drive paths (`C:/...`, `C:\...`), POSIX absolute paths (`/home/...`),
- *   `$BRAIN_DIR/...`, `$SWARM_SCRATCH/...`, `~/...`
+ * - Explicit relative paths (`./foo/bar.ts`, `../foo.md`, `src/app.tsx`, `docs/plan.md`, `src/`, `./src/`, `src/components/`)
+ * - Windows drive paths (`C:/...`, `C:\...`), POSIX absolute paths (`/home/...`, `/abs/dir/`),
+ *   `$BRAIN_DIR`, `$BRAIN_DIR/...`, `$SWARM_SCRATCH`, `$SWARM_SCRATCH/...`, `~/...`
  * - Bare filenames with a known extension or standard filename (`README.md`, `package.json`, `Makefile`, `Dockerfile`, `go.mod`, `Cargo.toml`)
  * - Optional `#L10`, `#L10-L25`, `#L10-25` line fragments
  *
  * Strictly rejects `http:`, `https:`, `mailto:`, `tel:`, `javascript:`, `vbscript:`,
- * `data:`, `blob:`, `swarm:`, pure `#anchor` links, empty strings, trailing directory
- * slashes, protocol-relative URLs, and bare web domains (`example.com`).
+ * `data:`, `blob:`, `swarm:`, pure `#anchor` links, empty strings, bare root/dot paths
+ * (`/`, `\`, `.`, `..`, `./`, `../`), protocol-relative/UNC URLs (`//server/share`),
+ * and scheme-less web domains (`example.com`, `example.com/`, `docs.github.com/en/`).
  */
 export function parseLocalMarkdownFileHref(raw: string): LocalFileLinkRef | null {
   if (typeof raw !== "string") return null;
@@ -251,9 +252,19 @@ export function parseLocalMarkdownFileHref(raw: string): LocalFileLinkRef | null
 
   if (!candidate || hasControlChar(candidate)) return null;
   if (candidate.startsWith("//") || candidate.startsWith("\\\\")) return null;
-  // Reject directory paths ending with a slash or bare "." / ".."
-  if (candidate.endsWith("/") || candidate.endsWith("\\")) return null;
-  if (candidate === "." || candidate === "..") return null;
+  // Reject bare root slashes and bare "." / ".." navigation tokens
+  if (
+    candidate === "/" ||
+    candidate === "\\" ||
+    candidate === "." ||
+    candidate === ".." ||
+    candidate === "./" ||
+    candidate === ".\\" ||
+    candidate === "../" ||
+    candidate === "..\\"
+  ) {
+    return null;
+  }
 
   if (!fromExplicitLocalScheme) {
     const hasPrefix =
@@ -264,15 +275,15 @@ export function parseLocalMarkdownFileHref(raw: string): LocalFileLinkRef | null
       candidate.startsWith("/") ||
       candidate.startsWith("~/") ||
       candidate.startsWith("~\\") ||
-      /^\$(?:BRAIN_DIR|SWARM_SCRATCH)[\\/]/.test(candidate);
+      /^\$(?:BRAIN_DIR|SWARM_SCRATCH|\{(?:BRAIN_DIR|SWARM_SCRATCH)\})(?:$|[\\/])/.test(candidate);
 
     if (!hasPrefix) {
       const hasSlash = candidate.includes("/") || candidate.includes("\\");
       if (hasSlash) {
-        // Reject scheme-less web domains like example.com/page
+        // Reject scheme-less web domains like example.com/, example.com/page, or docs.github.com/en/
         const firstSeg = candidate.split(/[\\/]/)[0] || "";
         if (
-          /^[a-zA-Z0-9-]+\.(?:com|org|net|edu|gov|biz|info|xyz|io|ai|co|tv|gg|uk|de|fr|jp|br)$/i.test(
+          /^(?:[a-zA-Z0-9-]+\.)+(?:com|org|net|edu|gov|biz|info|xyz|io|ai|co|tv|gg|uk|de|fr|jp|br)$/i.test(
             firstSeg,
           )
         ) {

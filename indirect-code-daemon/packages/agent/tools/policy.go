@@ -289,23 +289,12 @@ func MatchRules(rules []PermissionRule, kind, target, workspace string) (string,
 	return "", PermissionRule{}
 }
 
-func canonicalPolicyToolName(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "patch":
-		return "edit"
-	case "python", "exec_script":
-		return "run_code"
-	default:
-		return strings.ToLower(strings.TrimSpace(name))
-	}
-}
-
 func isPolicyReadOnlyPTC(rawArgs json.RawMessage) bool {
 	var a ExecScriptArgs
 	if err := unmarshalToolArgsNoRequired("run_code", rawArgs, &a); err != nil {
 		return false
 	}
-	if strings.TrimSpace(a.Code) == "" || a.Background || a.Stdin != "" || len(a.Env) > 0 || len(a.Args) > 0 {
+	if strings.TrimSpace(a.Code) == "" || a.Background || a.Stdin != "" || len(a.Env) > 0 {
 		return false
 	}
 	if codeUsesOSOrNodeGlobals(a.Code) {
@@ -322,7 +311,7 @@ func matchSingleRule(r PermissionRule, target, workspace string) bool {
 	}
 	switch strings.ToLower(r.Kind) {
 	case "tool":
-		return pat == "*" || strings.EqualFold(pat, target) || canonicalPolicyToolName(pat) == canonicalPolicyToolName(target)
+		return pat == "*" || strings.EqualFold(pat, target)
 	case "mcp":
 		return matchMCPPattern(pat, target)
 	case "exec":
@@ -1822,7 +1811,7 @@ func EvaluateToolCallWithOptions(
 ) PolicyEvaluation {
 	extraReadOnlyRoots := opts.ExtraReadOnlyRoots
 	extraScratchRoots := opts.ExtraScratchRoots
-	canonicalTool := canonicalPolicyToolName(toolName)
+	canonicalTool := strings.ToLower(strings.TrimSpace(toolName))
 
 	// Check explicit tool-level rule first if any (Deny > Ask > Allow).
 	toolRuleEff, toolRuleMatch := MatchRules(rules, "tool", canonicalTool, workspace)
@@ -2661,7 +2650,7 @@ func evaluateFetchURLCheck(rawURL, accessMode, workspace string, rules []Permiss
 
 func humanToolName(canonical string) string {
 	switch canonical {
-	case "run_code", "exec_script":
+	case "run_code":
 		return "JavaScript"
 	case "search_web":
 		return "Web search"

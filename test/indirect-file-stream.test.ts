@@ -180,6 +180,22 @@ describe("Indirect Code file Range streaming & modal presence stability", () => 
           return;
         }
         const pathArg = String(msg.path || "");
+        if (pathArg === "src/components") {
+          daemon.ws.send(
+            JSON.stringify({
+              type: "session_file_range_head",
+              requestId: reqId,
+              status: 400,
+              isDir: true,
+              path: "/workspace/src/components",
+              relPath: "src/components",
+              name: "components",
+              totalBytes: 0,
+              error: "path is a directory\r\n",
+            }),
+          );
+          return;
+        }
         const isHtml = pathArg.endsWith(".html");
         const isWeirdVideo = pathArg.endsWith(".weirdvid");
         const isAccent = pathArg.includes("Vídeo");
@@ -429,6 +445,37 @@ describe("Indirect Code file Range streaming & modal presence stability", () => 
         headers: { Range: "bytes=0-63" },
       });
       expect(afterRefreshRange.status).toBe(206);
+
+      // 10b. Directory paths propagate isDir: true -> HTTP 400 + X-Stream-Is-Dir: 1 + sanitized X-Stream-Error on HEAD and GET.
+      const dirTicket = await request(
+        gateway.base,
+        `/api/indirect-code/hosts/${host.hostId}/file-stream-ticket`,
+        { token: rotatedAccessToken, body: { path: "src/components", projectId: "p1" } },
+      );
+      expect(dirTicket.response.status).toBe(200);
+      const dirHead = await fetch(`${gateway.base}${dirTicket.data.url}`, { method: "HEAD" });
+      expect(dirHead.status).toBe(400);
+      expect(dirHead.headers.get("x-stream-is-dir")).toBe("1");
+      expect(dirHead.headers.get("x-stream-error")).toBe("path is a directory");
+      expect(decodeURIComponent(dirHead.headers.get("x-file-path") || "")).toBe("/workspace/src/components");
+      expect(decodeURIComponent(dirHead.headers.get("x-file-rel-path") || "")).toBe("src/components");
+      expect(dirHead.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(await dirHead.text()).toBe("");
+
+      const dirGet = await fetch(`${gateway.base}${dirTicket.data.url}`);
+      expect(dirGet.status).toBe(400);
+      expect(dirGet.headers.get("x-stream-is-dir")).toBe("1");
+      expect(dirGet.headers.get("x-stream-error")).toBe("path is a directory");
+      expect(decodeURIComponent(dirGet.headers.get("x-file-path") || "")).toBe("/workspace/src/components");
+      expect(decodeURIComponent(dirGet.headers.get("x-file-rel-path") || "")).toBe("src/components");
+      const dirBody = (await dirGet.json()) as Record<string, unknown>;
+      expect(dirBody).toMatchObject({
+        success: false,
+        error: "path is a directory",
+        isDir: true,
+        relPath: "src/components",
+        resolvedPath: "/workspace/src/components",
+      });
 
       // 11. User logout with the rotated token immediately invalidates the ticket (401 + X-Stream-Error).
       const carol = await createUser(gateway.base, admin.accessToken, "stream-carol@enterprise.test");

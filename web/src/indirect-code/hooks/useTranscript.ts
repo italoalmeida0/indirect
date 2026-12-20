@@ -1367,21 +1367,80 @@ export function createTranscript(opts: {
     lastAppliedTranscriptSig = null;
     setMessages((prev) => reduceToolResult(prev, callId, result, isError, startedAt, durationMs, details, messageId));
   }
+  const [cancellingChildrenIds, setCancellingChildrenIds] = createSignal<Set<string>>(new Set());
+  const cancellingChildrenTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const CANCEL_CHILDREN_SAFETY_MS = 12_000;
+
+  function isCancellingChildren(sessionId: string): boolean {
+    return Boolean(sessionId && cancellingChildrenIds().has(sessionId));
+  }
+
+  function clearCancellingChildren(sessionId: string) {
+    if (!sessionId) return;
+    const timer = cancellingChildrenTimers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      cancellingChildrenTimers.delete(sessionId);
+    }
+    setCancellingChildrenIds((prev) => {
+      if (!prev.has(sessionId)) return prev;
+      const next = new Set(prev);
+      next.delete(sessionId);
+      return next;
+    });
+  }
+
+  function clearAllCancellingChildren() {
+    for (const timer of cancellingChildrenTimers.values()) clearTimeout(timer);
+    cancellingChildrenTimers.clear();
+    setCancellingChildrenIds((prev) => (prev.size === 0 ? prev : new Set<string>()));
+  }
+
+  function markCancellingChildren(sessionId: string) {
+    const existing = cancellingChildrenTimers.get(sessionId);
+    if (existing !== undefined) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      cancellingChildrenTimers.delete(sessionId);
+      setCancellingChildrenIds((prev) => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
+    }, CANCEL_CHILDREN_SAFETY_MS);
+    cancellingChildrenTimers.set(sessionId, timer);
+    setCancellingChildrenIds((prev) => {
+      if (prev.has(sessionId)) return prev;
+      const next = new Set(prev);
+      next.add(sessionId);
+      return next;
+    });
+  }
+
+  onCleanup(() => clearAllCancellingChildren());
+
   function cancelTurnForSession(sessionId: string, e?: MouseEvent | KeyboardEvent) {
     e?.stopPropagation();
     if (!sessionId || !opts.isOpen()) return;
-    // Stop-spam guard: the sidebar button already disables itself while
-    // "cancelling", but the composer Stop button and keyboard paths
-    // don't — and the daemon treats a second cancel as a no-op anyway.
-    // Skip the duplicate send so an anxious double-click can't stack
-    // redundant cancels behind a slow relay.
-    if (sessionId === opts.getSessionId() && turnActivity()?.status === "cancelling") return;
-    opts.send({ type: "cancel", sessionId });
-    if (sessionId === opts.getSessionId()) {
-      setTurnActivity((turn) => turn ? { ...turn, status: "cancelling" } : null);
+    const isActiveRunning = sessionId === opts.getSessionId() && sessionStatus() === "running";
+    if (isActiveRunning) {
+      // Stop-spam guard: the sidebar button already disables itself while
+      // "cancelling", but the composer Stop button and keyboard paths
+      // don't — and the daemon treats a second cancel as a no-op anyway.
+      // Skip the duplicate send so an anxious double-click can't stack
+      // redundant cancels behind a slow relay.
+      if (turnActivity()?.status === "cancelling") return;
+      opts.send({ type: "cancel", sessionId });
+      setTurnActivity((turn) => (turn ? { ...turn, status: "cancelling" } : null));
       if (thinkingStart() !== null) stampThinkingDuration(stopThinkingTimer());
       transcriptScroll.detach();
+      return;
     }
+    // Session's own turn is idle (e.g. active swarm workers/subagents) or non-active:
+    // track child-stop separately so an already-ended turnActivity is never corrupted.
+    if (isCancellingChildren(sessionId)) return;
+    markCancellingChildren(sessionId);
+    opts.send({ type: "cancel", sessionId });
   }
   function cancelCurrentTurn() {
     cancelTurnForSession(opts.getSessionId());
@@ -1990,6 +2049,7 @@ export function createTranscript(opts: {
       lastAppliedTranscriptSig = null;
     }
     if (ev.type === "turn_start") {
+      clearCancellingChildren(sessionId);
       setSessionStatus("running");
       setTurnActivity((turn) => !turn || turn.endedAt ? { startedAt: Date.now(), status: "running" } : turn);
     } else if (ev.type === "user_message") {
@@ -2241,11 +2301,13 @@ export function createTranscript(opts: {
   }
   /** Clears per-session caches when switching hosts (different daemon). */
   function resetCaches() {
+    clearAllCancellingChildren();
     setSessionUsage({});
     setSessionContexts({});
   }
   /** Cleans up leftovers of sessions removed from the mirror (usage + contexts). */
   function purgeSession(sessionId: string) {
+    clearCancellingChildren(sessionId);
     setSessionUsage((prev) => {
       if (!(sessionId in prev)) return prev;
       const next = { ...prev };
@@ -2267,6 +2329,7 @@ export function createTranscript(opts: {
   }
   /** Marks turn start in composer (status + activity + tail). */
   function beginTurn() {
+    clearCancellingChildren(opts.getSessionId());
     lastAppliedTranscriptSig = null;
     const wasDetached = untrack(historyHasNewer);
     setSessionStatus("running");
@@ -2318,7 +2381,7 @@ export function createTranscript(opts: {
     noteApprovalResolved,
     appendReasoningDelta,
     appendToolArgsDelta, appendToolResult,
-    cancelTurnForSession, cancelCurrentTurn, respondApproval,
+    cancelTurnForSession, cancelCurrentTurn, isCancellingChildren, clearCancellingChildren, respondApproval,
     forking, forkRequestId: () => forkRequestId,
     clearForkRequest: () => { forkRequestId = ""; forkHostId = ""; forkSessionId = ""; forkEditPending = false; forkEditSource = null; forkEditFingerprint = ""; }, setForking,
     forkMessage, forkAckMatches, noteForkSessionResult, noteForkAndResendResult,

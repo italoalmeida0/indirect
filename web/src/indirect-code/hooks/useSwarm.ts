@@ -19,6 +19,10 @@ import type {
   SwarmWakeMode,
   SwarmWorkspaceMode,
 } from "../types";
+import {
+  countLiveSwarmWorkersTotal,
+  countWorkingSwarmWorkers,
+} from "../utils/activeChildren";
 import { sharedBlobUrlCache } from "../utils/blobUrlCache";
 
 const VALID_PHASES: ReadonlySet<SwarmPhase> = new Set(["open", "closed"]);
@@ -507,18 +511,11 @@ export function createSwarm(opts: {
     return Math.max(0, sw.headSeq - seen);
   });
 
-  const workingCount = createMemo(() => {
-    const sw = activeSwarm();
-    if (!sw) return 0;
-    return sw.members.filter(
-      (m) =>
-        m.role !== "monitor" &&
-        !m.killed &&
-        (m.runState === "working" || (m.activeBgCount ?? 0) > 0),
-    ).length;
-  });
+  const workingCount = createMemo(() => countWorkingSwarmWorkers(activeSwarm()));
 
-  const totalMemberCount = createMemo(() => {
+  const totalMemberCount = createMemo(() => countLiveSwarmWorkersTotal(activeSwarm()));
+
+  const memberTabCount = createMemo(() => {
     const sw = activeSwarm();
     if (!sw) return 0;
     return sw.members.filter((m) => m.role !== "monitor").length;
@@ -1318,6 +1315,7 @@ export function createSwarm(opts: {
     markBoardSeen,
     workingCount,
     totalMemberCount,
+    memberTabCount,
     isStalled,
     highlightedSeq,
     setHighlightedSeq,

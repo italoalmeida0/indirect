@@ -84,7 +84,8 @@ func IsHiddenMessage(m provider.Message) bool {
 			m.Meta["hidden"] == "true" ||
 			m.Meta["compaction"] == "true" ||
 			m.Meta["ephemeral"] == "true" ||
-			m.Meta["image_mirror"] == "true" {
+			m.Meta["image_mirror"] == "true" ||
+			m.Meta["model_switch"] == "true" {
 			return true
 		}
 	}
@@ -328,7 +329,7 @@ func extractIndexedGroup(
 								toolBlocks = append(toolBlocks, fenceMeta)
 							}
 						}
-					case "summary":
+					case "checkpoint":
 						if sumMsg := extractSummaryMessage(b.Arguments); sumMsg != "" {
 							asstParts = append(asstParts, sumMsg)
 							if !hasFinalReply {
@@ -461,32 +462,12 @@ func extractSummaryMessage(raw json.RawMessage) string {
 		return ""
 	}
 	var args struct {
-		ForUser string `json:"for_user"`
-		Summary string `json:"summary"`
-		Message string `json:"message"`
-		Text    string `json:"text"`
+		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return ""
 	}
-	var parts []string
-	addUnique := func(s string) {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return
-		}
-		for _, p := range parts {
-			if p == s {
-				return
-			}
-		}
-		parts = append(parts, s)
-	}
-	addUnique(args.ForUser)
-	addUnique(args.Summary)
-	addUnique(args.Message)
-	addUnique(args.Text)
-	return strings.Join(parts, "\n")
+	return strings.TrimSpace(args.Status)
 }
 
 func extractMessageUserText(raw json.RawMessage) string {
@@ -558,7 +539,7 @@ func extractToolCallBlock(tc provider.ToolCallBlock) string {
 }
 
 func extractToolResultBlock(tr provider.ToolResultBlock, toolName string) string {
-	if toolName == "finish_entire_request" || toolName == "summary" || toolName == "message_user" {
+	if toolName == "finish_entire_request" || toolName == "checkpoint" || toolName == "message_user" {
 		return ""
 	}
 	var parts []string
@@ -586,9 +567,9 @@ func unwrapToolResultText(s string) string {
 	if trimmed == "" {
 		return ""
 	}
-	// Skip completion/summary/message_user receipt boilerplate.
+	// Skip completion/checkpoint/message_user receipt boilerplate.
 	if strings.HasPrefix(trimmed, "Request finished; final_message_to_user") ||
-		strings.HasPrefix(trimmed, "Progress summary recorded.") ||
+		strings.HasPrefix(trimmed, "Checkpoint saved.") ||
 		strings.HasPrefix(trimmed, "Message delivered to ") {
 		return ""
 	}
@@ -614,7 +595,7 @@ func unwrapToolResultText(s string) string {
 			}
 			body = strings.TrimSpace(body)
 			if strings.HasPrefix(body, "Request finished; final_message_to_user") ||
-				strings.HasPrefix(body, "Progress summary recorded.") ||
+				strings.HasPrefix(body, "Checkpoint saved.") ||
 				strings.HasPrefix(body, "Message delivered to ") {
 				return ""
 			}

@@ -27,13 +27,6 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    // server/tokens.ts dynamically imports the btdby4-wasm VALUE side: a
-    // static import would pull the package's bundled sources into tsc.
-    // The structural type in tokens.ts stays local on purpose.
-    files: ["server/tokens.ts"],
-    rules: { "@typescript-eslint/no-require-imports": "off" },
-  },
-  {
     // The QuickJS sandbox prelude: NOT a Node/CommonJS module. It runs inside
     // a bare JS runtime where `require` is a host function installed by
     // packages/qjs/shim.c (the only module loader the sandbox has), so the

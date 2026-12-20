@@ -5,7 +5,8 @@ import { Icon as Iconify } from "../../components/icon";
 import { timeAgo } from "../utils/format";
 import { formatGoalCompactRemaining, goalPhaseLabel } from "../utils/goalEvents";
 import { projectForDirectory, sessionTimeLabel } from "../paths";
-import { GoalCtx, HostCtx, SessionCtx } from "../ctx";
+import { GoalCtx, HostCtx, SessionCtx, SubagentsCtx, SwarmCtx } from "../ctx";
+import { hasSessionActiveChildren, resolveActiveSubagents } from "../utils/activeChildren";
 import type { SessionSummary } from "../types";
 import { attentionKindToTone, RadialSpokeSpinner, UnreadDot } from "./LiveIndicators";
 import { SwarmAntAvatar, type SwarmAntState } from "./swarm/SwarmAntAvatar";
@@ -47,6 +48,8 @@ function fallbackDirName(cwd?: string): string {
 export function SessionStopButton(props: {
   sessionId: string;
   isCancelling: boolean;
+  stopLabel?: string;
+  cancellingLabel?: string;
   onCancel: (e: MouseEvent | KeyboardEvent) => void;
 }) {
   const [hovered, setHovered] = createSignal(false);
@@ -69,8 +72,8 @@ export function SessionStopButton(props: {
             ? "text-danger bg-danger-subtle border-danger/35 cursor-pointer"
             : "text-fg-muted cursor-pointer"
       }`}
-      data-rc-tip={props.isCancelling ? "Stopping…" : "Stop"}
-      aria-label={props.isCancelling ? "Stopping turn" : "Stop turn"}
+      data-rc-tip={props.isCancelling ? "Stopping…" : (props.stopLabel ?? "Stop")}
+      aria-label={props.isCancelling ? (props.cancellingLabel ?? "Stopping turn") : (props.stopLabel ?? "Stop turn")}
     >
       <Show
         when={!props.isCancelling && hovered()}
@@ -114,6 +117,8 @@ export interface SessionRowCtx {
   sessionStatus: () => string;
   turnActivity: () => { status: string } | null;
   cancelTurnForSession: (id: string, e: MouseEvent | KeyboardEvent) => void;
+  isCancellingChildren?: (id: string) => boolean;
+  clearCancellingChildren?: (id: string) => void;
   isSessionUnread?: (session: SessionSummary) => boolean;
   sessionAttentionLabel?: (session: SessionSummary) => string;
   sessionAttentionKind?: (session: SessionSummary) => string | undefined;
@@ -171,6 +176,8 @@ export function SessionRow(
   const sessionCtx = useContext(SessionCtx);
   const hostCtx = useContext(HostCtx);
   const goalCtx = useContext(GoalCtx);
+  const swarmCtx = useContext(SwarmCtx);
+  const subagentsCtx = useContext(SubagentsCtx);
 
   const isOverlay = () => (ctx.isOverlay ? ctx.isOverlay() : ctx.isMobile());
   const isActive = () => s.id === ctx.activeSessionId();
@@ -179,8 +186,6 @@ export function SessionRow(
   const isRenaming = () => ctx.renamingId() === s.id;
   const isUnread = () => Boolean(ctx.isSessionUnread?.(readSession()));
   const isTalk = () => (s.options?.mode || "").toLowerCase() === "talk";
-  const isRunning = () =>
-    s.status === "running" || (s.id === ctx.activeSessionId() && ctx.sessionStatus() === "running");
 
   const rowState = () =>
     isActive() && !ctx.selectionMode()
@@ -192,7 +197,8 @@ export function SessionRow(
           : "idle";
 
   const liveSubagent = () => ctx.liveSubagentCount?.(readSession());
-  const subagentRunningCount = () => liveSubagent()?.running ?? s.subagentCount?.running ?? 0;
+  const subagentRunningCount = () =>
+    liveSubagent()?.running ?? resolveActiveSubagents(s.id, readSession(), subagentsCtx);
   const subagentNeedsYou = () => (liveSubagent()?.needsYou ?? s.subagentCount?.needsYou ?? 0) > 0;
   const goalSummary = () =>
     ctx.liveGoalSummary?.(readSession()) ?? (goalCtx ? goalCtx.goalSummaryFor(s.id, s.goal) : s.goal);
@@ -220,6 +226,25 @@ export function SessionRow(
   };
 
   const swarmSummary = () => ctx.liveSwarmSummary?.(readSession()) ?? s.swarmSummary;
+  const hasActiveChildren = () =>
+    ctx.liveSwarmSummary || ctx.liveSubagentCount
+      ? subagentRunningCount() > 0 ||
+        Boolean(swarmSummary()?.active && (swarmSummary()?.working ?? 0) > 0)
+      : hasSessionActiveChildren(s.id, readSession(), swarmCtx?.swarmOf(s.id), subagentsCtx);
+  const isRunning = () =>
+    s.status === "running" ||
+    (s.id === ctx.activeSessionId() && ctx.sessionStatus() === "running") ||
+    hasActiveChildren();
+  const isCancelling = () =>
+    (s.id === ctx.activeSessionId() && ctx.turnActivity()?.status === "cancelling") ||
+    Boolean(ctx.isCancellingChildren?.(s.id));
+
+  createEffect(() => {
+    const sid = s.id;
+    if (!isRunning() && ctx.isCancellingChildren?.(sid)) {
+      ctx.clearCancellingChildren?.(sid);
+    }
+  });
   const hasSwarmRollup = () =>
     Boolean(swarmSummary() && (swarmSummary()!.active || swarmSummary()!.total > 0));
   const swarmNeedsAttention = () =>
@@ -572,7 +597,9 @@ export function SessionRow(
                   >
                     <SessionStopButton
                       sessionId={s.id}
-                      isCancelling={s.id === ctx.activeSessionId() && ctx.turnActivity()?.status === "cancelling"}
+                      isCancelling={isCancelling()}
+                      stopLabel={hasActiveChildren() ? "Stop all running workers" : undefined}
+                      cancellingLabel={hasActiveChildren() ? "Stopping workers" : undefined}
                       onCancel={(e) => ctx.cancelTurnForSession(s.id, e)}
                     />
                   </Show>

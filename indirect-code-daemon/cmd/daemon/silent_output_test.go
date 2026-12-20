@@ -20,7 +20,7 @@ func TestSanitizeMessagesForFrontendSilencesAssistantText(t *testing.T) {
 			provider.ToolCallBlock{ID: "c1", Name: "bash", Arguments: []byte(`{"command":"ls"}`)},
 		}},
 	}
-	for _, mode := range []string{"build", "plan", "learning"} {
+	for _, mode := range []string{"agentic"} {
 		out := sanitizeMessagesForFrontend(mode, msgs)
 		if len(out) != len(msgs) {
 			t.Fatalf("%s: message count changed: %d != %d", mode, len(out), len(msgs))
@@ -52,7 +52,7 @@ func TestSanitizeMessagesForFrontendKeepsIndices(t *testing.T) {
 		{ID: "a1", Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "x"}}},
 		{ID: "a2", Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "y"}}},
 	}
-	out := sanitizeMessagesForFrontend("build", msgs)
+	out := sanitizeMessagesForFrontend("agentic", msgs)
 	if len(out) != 2 || out[0].ID != "a1" || out[1].ID != "a2" {
 		t.Fatalf("order/count changed: %+v", out)
 	}
@@ -81,7 +81,7 @@ func TestStripAssistantTextPreservesStructure(t *testing.T) {
 // finish_entire_request is the ONE turn closer in every workspace mode.
 func TestModeToolRestrictionLearningCompletes(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"build", "plan", "learning"} {
+	for _, mode := range []string{"agentic"} {
 		if reason := modeToolRestriction(mode, "finish_entire_request"); reason != "" {
 			t.Fatalf("mode %q must allow finish_entire_request, got %q", mode, reason)
 		}
@@ -93,7 +93,7 @@ func TestModeToolRestrictionLearningCompletes(t *testing.T) {
 	for _, reason := range []string{
 		modeToolRestriction("talk", "finish_entire_request"),
 		modeToolRestriction("talk", "read"),
-		modeToolRestriction("learning", "write"),
+		modeToolRestriction("talk", "write"),
 	} {
 		for _, leak := range []string{"build", "plan mode", "learning", "talk"} {
 			if strings.Contains(strings.ToLower(reason), leak) {
@@ -136,13 +136,15 @@ func extractTestText(m provider.Message) string {
 
 func TestModeCompletionTool(t *testing.T) {
 	t.Parallel()
-	// The completion tool exists only in agentic sessions. Legacy mode
-	// names canonicalize to agentic; empty/invalid modes fall back to
-	// talk (the daemon's mode contract), which has no completion tool.
+	// The completion tool exists only in agentic sessions; talk and any
+	// unknown/empty mode values fall back to talk, which has no completion tool.
 	for mode, want := range map[string]string{
 		"agentic": "finish_entire_request",
-		"build":   "finish_entire_request", "learning": "finish_entire_request",
-		"plan": "finish_entire_request", "talk": "", "": "", "bogus": "",
+		"talk":    "",
+		"":        "",
+		"bogus":   "",
+		"build":   "",
+		"plan":    "",
 	} {
 		if got := modeCompletionTool(mode); got != want {
 			t.Fatalf("%q completion tool = %q; want %q", mode, got, want)

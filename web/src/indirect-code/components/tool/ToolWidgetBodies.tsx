@@ -372,7 +372,7 @@ function WidgetLintFindings(props: { lint: ParsedWidgetLint; scrollKey: string }
 
 /**
  * Bespoke expanded tool bodies for Generative UI widgets (`widget_*`),
- * session task checklists (`todo`, `todowrite`, `todoread`), and skill
+ * session task checklists (`todo`), and skill
  * activations (`use_skill`). All inner blocks stay `overflow-visible` /
  * `embedded` so `ToolBody` remains the single scroll surface.
  */
@@ -464,8 +464,7 @@ export function ToolWidgetBodies(props: ToolPartProps) {
   });
 
   const todoItems = createMemo(() => {
-    const n = toolName();
-    if ((n !== "todo" && n !== "todowrite" && n !== "todoread") || props.u.result?.isError) return [];
+    if (toolName() !== "todo" || props.u.result?.isError) return [];
     return extractTodoItems(props.m.args(), props.m.output(), details());
   });
 
@@ -842,8 +841,8 @@ export function ToolWidgetBodies(props: ToolPartProps) {
         </Show>
       </Show>
 
-      {/* todo / todowrite / todoread */}
-      <Show when={toolName() === "todo" || toolName() === "todowrite" || toolName() === "todoread"}>
+      {/* todo */}
+      <Show when={toolName() === "todo"}>
         {(() => {
           const total = () => todoItems().length;
           const done = () => todoItems().filter((it) => it.status === "completed").length;

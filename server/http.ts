@@ -74,7 +74,7 @@ export function baseHeaders(req?: Request, isHtml = false): Headers {
     h.set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-api-key, Range");
     h.set(
       "Access-Control-Expose-Headers",
-      "Retry-After, X-Request-Id, X-Gateway-Usage, X-Gateway-Queue, X-Financial-Policy, Content-Range, Accept-Ranges, X-File-Total-Bytes, X-File-Kind, X-File-Media-Type, X-File-Name, X-File-Rel-Path, X-File-Mod-Time, X-Stream-Error",
+      "Retry-After, X-Request-Id, X-Gateway-Usage, X-Gateway-Queue, X-Financial-Policy, Content-Range, Accept-Ranges, X-File-Total-Bytes, X-File-Kind, X-File-Media-Type, X-File-Name, X-File-Path, X-File-Rel-Path, X-File-Mod-Time, X-Stream-Error, X-Stream-Is-Dir",
     );
     h.set("Access-Control-Max-Age", "600");
   }

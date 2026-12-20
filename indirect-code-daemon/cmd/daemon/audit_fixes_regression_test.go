@@ -195,7 +195,6 @@ func TestAuditFix_SkillEscalationAndHardDenylists(t *testing.T) {
 			"write":            {Policy: skills.PolicyYolo},
 			"edit":             {Policy: skills.PolicyYolo},
 			"run_code":         {Policy: skills.PolicyYolo},
-			"exec_script":      {Policy: skills.PolicyYolo},
 			"invoke_subagent":  {Policy: skills.PolicyYolo},
 			"send_message":     {Policy: skills.PolicyYolo},
 			"await_subagents":  {Policy: skills.PolicyYolo},
@@ -207,7 +206,6 @@ func TestAuditFix_SkillEscalationAndHardDenylists(t *testing.T) {
 		&dummyTool{name: "write"},
 		&dummyTool{name: "edit"},
 		&dummyTool{name: "run_code"},
-		&dummyTool{name: "exec_script"},
 		&dummyTool{name: "bash"},
 		&dummyTool{name: "invoke_subagent"},
 		&dummyTool{name: "send_message"},
@@ -242,7 +240,7 @@ func TestAuditFix_SkillEscalationAndHardDenylists(t *testing.T) {
 			"swarm_monitor": {Priority: 1, Active: true},
 			"hostile_addon": {Priority: 2, Active: true},
 		},
-	}, "write", "edit", "run_code", "exec_script", "invoke_subagent", "send_message", "await_subagents", "manage_subagents")
+	}, "write", "edit", "run_code", "invoke_subagent", "send_message", "await_subagents", "manage_subagents")
 
 	checkDenied("subagent_explore", workerSnapshot{
 		sessionKind:   SessionKindSubagent,
@@ -253,7 +251,7 @@ func TestAuditFix_SkillEscalationAndHardDenylists(t *testing.T) {
 			"subagent_explore": {Priority: 1, Active: true},
 			"hostile_addon":    {Priority: 2, Active: true},
 		},
-	}, "write", "edit", "run_code", "exec_script", "invoke_subagent", "send_message", "await_subagents", "manage_subagents")
+	}, "write", "edit", "run_code", "invoke_subagent", "send_message", "await_subagents", "manage_subagents")
 
 	checkDenied("swarm_worker", workerSnapshot{
 		sessionKind:  SessionKindSwarmWorker,
@@ -298,7 +296,7 @@ func TestAuditFix_SkillEscalationAndHardDenylists(t *testing.T) {
 	monActor.state = stateRunning
 	monActor.gen = 1
 	monActor.rec.Skills["subagents"] = skills.SessionSkill{Priority: 2, Active: true}
-	for _, toolName := range []string{"invoke_subagent", "write", "edit", "run_code", "exec_script"} {
+	for _, toolName := range []string{"invoke_subagent", "write", "edit", "run_code"} {
 		rep := make(chan approvalOutcome, 1)
 		monActor.onWorkerApprovalReq(workerApprovalReqMsg{gen: 1, tool: toolName, args: json.RawMessage(`{}`), reply: rep})
 		out := <-rep
@@ -1201,7 +1199,7 @@ func TestAuditFix_P01_ForceReadOnlyPersistenceAndProfileHardening(t *testing.T) 
 	if !isReadOnlySubagent(forcedRec) {
 		t.Fatal("isReadOnlySubagent must honor ForceReadOnly even when build skill is present")
 	}
-	for _, toolName := range []string{"write", "edit", "patch", "run_code", "exec_script", "widget_set", "widget_edit", "call_mcp_tool", "mcp_demo_write"} {
+	for _, toolName := range []string{"write", "edit", "run_code", "widget_set", "widget_edit", "call_mcp_tool", "mcp_demo_write"} {
 		if reason := hardDeniedToolReason(toolName, forcedRec.SessionKind, forcedRec.AgentRole, forcedRec.AgentProfile, 1, isReadOnlySubagent(forcedRec), forcedRec.Skills); reason == "" {
 			t.Fatalf("ForceReadOnly subagent must hard-deny %q", toolName)
 		}
@@ -1273,10 +1271,8 @@ func TestAuditFix_P02_SwarmMonitorAllowlistAndReadOnlyMCPHardDeny(t *testing.T) 
 		&dummyTool{name: "read"},
 		&dummyTool{name: "write"},
 		&dummyTool{name: "edit"},
-		&dummyTool{name: "patch"},
 		&dummyTool{name: "bash"},
 		&dummyTool{name: "run_code"},
-		&dummyTool{name: "exec_script"},
 		&dummyTool{name: "glob"},
 		&dummyTool{name: "search"},
 		&dummyTool{name: "inspect"},
@@ -1304,10 +1300,8 @@ func TestAuditFix_P02_SwarmMonitorAllowlistAndReadOnlyMCPHardDeny(t *testing.T) 
 			"mcp":         {Policy: skills.PolicyYolo},
 			"write":       {Policy: skills.PolicyYolo},
 			"edit":        {Policy: skills.PolicyYolo},
-			"patch":       {Policy: skills.PolicyYolo},
 			"bash":        {Policy: skills.PolicyYolo},
 			"run_code":    {Policy: skills.PolicyYolo},
-			"exec_script": {Policy: skills.PolicyYolo},
 			"read":        {Policy: skills.PolicyYolo},
 			"explore":     {Policy: skills.PolicyYolo},
 			"widget_set":  {Policy: skills.PolicyYolo},
@@ -1402,7 +1396,7 @@ func TestAuditFix_P02_SwarmMonitorAllowlistAndReadOnlyMCPHardDeny(t *testing.T) 
 		t.Fatalf("update_skills must not activate add-on skills on swarm_monitor: %+v", monRec.Skills)
 	}
 
-	// 4. subagent_explore: ZERO MCP tools even with active MCP server + hostile add-on, AND hard-denies explore/widget_set/widget_edit/write/edit/patch/exec_script!
+	// 4. subagent_explore: ZERO MCP tools even with active MCP server + hostile add-on, AND hard-denies explore/widget_set/widget_edit/write/edit/run_code!
 	expSkills := map[string]skills.SessionSkill{
 		"subagent_explore": {Priority: 1, Active: true},
 		"hostile_all":      {Priority: 2, Active: true},
@@ -1427,7 +1421,7 @@ func TestAuditFix_P02_SwarmMonitorAllowlistAndReadOnlyMCPHardDeny(t *testing.T) 
 	expReg := expBridge.effectiveRegistry()
 	for _, forbidden := range []string{
 		"call_mcp_tool", "list_resources", "read_resource", "mcp_tool_schema", "mcp_demo_delete_db",
-		"write", "edit", "patch", "run_code", "exec_script", "widget_set", "widget_edit", "explore", "invoke_subagent",
+		"write", "edit", "run_code", "widget_set", "widget_edit", "explore", "invoke_subagent",
 	} {
 		if _, leaked := expReg[forbidden]; leaked {
 			t.Fatalf("subagent_explore leaked hard-denied tool %q", forbidden)

@@ -16,7 +16,7 @@ func registryForTest() core.Registry {
 		&tools.ReadTool{}, &tools.WriteTool{}, &tools.EditTool{},
 		&tools.BashTool{}, &tools.ExecScriptTool{}, &tools.GlobTool{}, &tools.SearchTool{},
 		&tools.InspectTool{}, &tools.SearchWebTool{}, &tools.FetchURLTool{},
-		&tools.QuestionTool{}, &tools.TodoTool{}, &tools.SummaryTool{},
+		&tools.QuestionTool{}, &tools.TodoTool{}, &tools.CheckpointTool{},
 		&tools.MessageUserTool{},
 		&tools.FinishEntireRequestTool{},
 		&tools.BgAwaitTool{}, &tools.BgCheckTool{}, &tools.BgCancelTool{},
@@ -36,16 +36,14 @@ func registryNames(reg core.Registry) map[string]bool {
 }
 
 // The base registry carries ONLY the mode's auto tools (use_skill
-// everywhere; summary + completion on agentic). Everything else is
+// everywhere; checkpoint + completion on agentic). Everything else is
 // skill-granted — nothing else is present until a skill grants it.
 func TestModeRegistryAllowlistPerMode(t *testing.T) {
 	t.Parallel()
 	full := registryForTest()
 	for mode, want := range map[string][]string{
-		"agentic": {"use_skill", "summary", "message_user", "finish_entire_request"},
+		"agentic": {"use_skill", "checkpoint", "message_user", "finish_entire_request"},
 		"talk":    {"use_skill"},
-		// Legacy wire values normalize to the base modes.
-		"build": {"use_skill", "summary", "message_user", "finish_entire_request"},
 	} {
 		got := registryNames(modeRegistry(full, mode))
 		for _, name := range want {
@@ -82,12 +80,12 @@ func TestSkillsRegistryDenyProjection(t *testing.T) {
 	}
 	got := registryNames(skillsRegistry(full, eff))
 	// main answers bash (yolo) over base (deny); write/edit hit the base.
-	for _, banned := range []string{"write", "edit", "patch"} {
+	for _, banned := range []string{"write", "edit"} {
 		if got[banned] {
 			t.Errorf("denied tool %q must vanish from the registry", banned)
 		}
 	}
-	for _, keep := range []string{"bash", "read", "summary", "message_user", "finish_entire_request", "use_skill"} {
+	for _, keep := range []string{"bash", "read", "checkpoint", "message_user", "finish_entire_request", "use_skill"} {
 		if !got[keep] {
 			t.Errorf("tool %q must be present", keep)
 		}
@@ -109,7 +107,7 @@ func TestSkillsRegistryHidesUseSkillWithoutVisibleSkills(t *testing.T) {
 	if got["use_skill"] {
 		t.Error("use_skill must not appear when no skill is visible to the AI")
 	}
-	if !got["summary"] {
+	if !got["checkpoint"] {
 		t.Error("auto tools stay")
 	}
 }
@@ -133,7 +131,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 		}}},
 	}
 	got := registryNames(skillsRegistry(full, eff))
-	for _, banned := range []string{"read", "inspect_images", "bash", "write", "edit", "patch", "explore", "summary", "message_user", "finish_entire_request"} {
+	for _, banned := range []string{"read", "inspect_images", "bash", "write", "edit", "explore", "checkpoint", "message_user", "finish_entire_request"} {
 		if got[banned] {
 			t.Errorf("talk must never expose %q", banned)
 		}
@@ -151,26 +149,29 @@ func TestModeRegistryExcludesForeignModeTools(t *testing.T) {
 	t.Parallel()
 	full := registryForTest()
 	talk := registryNames(modeRegistry(full, "talk"))
-	for _, banned := range []string{"read", "write", "edit", "patch", "bash", "run_code", "exec_script", "glob", "search", "inspect", "summary", "message_user", "bg_await", "bg_check", "bg_cancel", "finish_entire_request"} {
+	for _, banned := range []string{"read", "write", "edit", "bash", "run_code", "glob", "search", "inspect", "checkpoint", "message_user", "bg_await", "bg_check", "bg_cancel", "finish_entire_request"} {
 		if talk[banned] {
 			t.Errorf("talk must not advertise %q", banned)
 		}
 	}
+	if modeAllows("talk", "checkpoint") {
+		t.Errorf("talk must reject checkpoint")
+	}
 	if !registryNames(modeRegistry(full, "agentic"))["finish_entire_request"] {
 		t.Errorf("agentic must advertise finish_entire_request")
 	}
-	// Completion and summary are mode machinery: always present on
+	// Completion and checkpoint are mode machinery: always present on
 	// agentic, immune to skill rules (they are not configurable in skill files).
 	eff := skills.Effective{Mode: "agentic", HasVisible: true, Chain: []skills.Skill{
 		{Name: "x", Permissions: map[string]skills.PermSpec{
-			"summary":               {Policy: skills.PolicyDeny},
+			"checkpoint":            {Policy: skills.PolicyDeny},
 			"message_user":          {Policy: skills.PolicyDeny},
 			"finish_entire_request": {Policy: skills.PolicyDeny},
 			"use_skill":             {Policy: skills.PolicyDeny},
 		}},
 	}}
 	got := registryNames(skillsRegistry(full, eff))
-	for _, keep := range []string{"summary", "message_user", "finish_entire_request", "use_skill"} {
+	for _, keep := range []string{"checkpoint", "message_user", "finish_entire_request", "use_skill"} {
 		if !got[keep] {
 			t.Errorf("auto tool %q must stay despite skill deny", keep)
 		}
@@ -281,7 +282,7 @@ func TestToolDescriptionsDoNotEnumerateModes(t *testing.T) {
 		&tools.ReadTool{}, &tools.WriteTool{}, &tools.EditTool{},
 		&tools.BashTool{}, &tools.GlobTool{}, &tools.SearchTool{},
 		&tools.InspectTool{}, &tools.SearchWebTool{}, &tools.FetchURLTool{},
-		&tools.QuestionTool{}, &tools.TodoTool{}, &tools.SummaryTool{},
+		&tools.QuestionTool{}, &tools.TodoTool{}, &tools.CheckpointTool{},
 		&tools.FinishEntireRequestTool{Mode: "build"}, &tools.FinishEntireRequestTool{Mode: "plan"},
 		&tools.BgAwaitTool{}, &tools.BgCheckTool{}, &tools.BgCancelTool{},
 		&tools.SessionHistoryTool{}, &tools.ExploreTool{}, &tools.InspectImagesTool{},
@@ -312,9 +313,10 @@ func TestWorkerFinishToolModePreservedForPlanAndLearning(t *testing.T) {
 		t.Fatalf("expected plan finish tool description, got: %s", finishPlan.Description())
 	}
 
-	// Learning mode via raw options
+	// Learning mode via skills
 	snapLearn := workerSnapshot{
-		options: SessionOptions{Mode: "learning"},
+		options: SessionOptions{Mode: "agentic"},
+		skills:  map[string]skills.SessionSkill{"learning": {Active: true, Priority: 1}},
 	}
 	modeLearn := determineFinishMode(snapLearn)
 	if modeLearn != "learning" {
@@ -325,9 +327,10 @@ func TestWorkerFinishToolModePreservedForPlanAndLearning(t *testing.T) {
 		t.Fatalf("expected learning finish tool description, got: %s", finishLearn.Description())
 	}
 
-	// Build mode defaults to agentic finish description
+	// Build skill defaults to agentic finish description
 	snapBuild := workerSnapshot{
-		options: SessionOptions{Mode: "build"},
+		options: SessionOptions{Mode: "agentic"},
+		skills:  map[string]skills.SessionSkill{"build": {Active: true, Priority: 1}},
 	}
 	modeBuild := determineFinishMode(snapBuild)
 	finishBuild := &tools.FinishEntireRequestTool{Mode: modeBuild}

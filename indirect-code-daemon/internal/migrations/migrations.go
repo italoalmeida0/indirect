@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"indirect/indirect-code-daemon/internal/durable"
 )
 
 // Storage migration chain for one SLOT dir (sessions + storage_version.json
@@ -24,7 +26,7 @@ import (
 // last since day one.
 
 // CurrentVersion is the storage schema version the daemon understands.
-const CurrentVersion = 5
+const CurrentVersion = 6
 
 // Migration is one version step: version N-1 -> N.
 type Migration struct {
@@ -79,60 +81,51 @@ func StoredVersion(slotDir string) (int, error) {
 	return doc.Version, nil
 }
 
-// hasSessionArtifacts reports whether the slot holds real session data
-// (any sessions/*.jsonl file). Used to tell a fresh slot (nothing to
-// convert → baseline stamp) from a legacy pre-versioning slot (data to
-// convert → run the chain from the assumed v1).
+// hasSessionArtifacts reports whether the slot holds real persisted data
+// (config.json, flat sessions/*.jsonl or *.wal.jsonl files, or v2 segmented
+// sessions/<id>/ directories). Used to tell a fresh slot (nothing to convert →
+// baseline stamp) from a legacy pre-versioning slot (data to convert → run the
+// chain from the assumed v1).
 func hasSessionArtifacts(slotDir string) bool {
-	entries, err := os.ReadDir(filepath.Join(slotDir, "sessions"))
+	if st, err := os.Stat(filepath.Join(slotDir, "config.json")); err == nil && st.Mode().IsRegular() {
+		return true
+	}
+	sessionsDir := filepath.Join(slotDir, "sessions")
+	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
 		return false
 	}
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+		if !e.IsDir() {
+			if strings.HasSuffix(e.Name(), ".jsonl") {
+				return true
+			}
+			continue
+		}
+		sub := filepath.Join(sessionsDir, e.Name())
+		if st, err := os.Stat(filepath.Join(sub, "meta.json")); err == nil && st.Mode().IsRegular() {
 			return true
+		}
+		if st, err := os.Stat(filepath.Join(sub, "manifest.json")); err == nil && st.Mode().IsRegular() {
+			return true
+		}
+		if subEntries, err := os.ReadDir(sub); err == nil {
+			for _, se := range subEntries {
+				if !se.IsDir() && strings.HasSuffix(se.Name(), ".wal.jsonl") {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
 
-func hasExecScriptVocabStamp(slotDir string) bool {
-	raw, err := os.ReadFile(versionFile(slotDir))
-	if err != nil {
-		return false
-	}
-	var doc struct {
-		ExecScriptVocab bool `json:"exec_script_vocab"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return false
-	}
-	return doc.ExecScriptVocab
-}
-
 func writeVersion(slotDir string, v int) error {
-	data, err := json.MarshalIndent(map[string]any{"version": v, "exec_script_vocab": true}, "", "  ")
+	data, err := json.MarshalIndent(map[string]any{"version": v}, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(slotDir, ".storage-version-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, versionFile(slotDir))
+	return durable.Write(versionFile(slotDir), data)
 }
 
 // MigrateDir runs the chain with dir as the slot root (used for slot
@@ -189,12 +182,6 @@ func Migrate(slotDir string) ([]int, error) {
 			return applied, fmt.Errorf("migration %d: persist version: %w", m.Version, err)
 		}
 		applied = append(applied, m.Version)
-	}
-	if stored >= 4 && !hasExecScriptVocabStamp(slotDir) && hasSessionArtifacts(slotDir) {
-		if err := applyV4(slotDir); err != nil {
-			return applied, fmt.Errorf("migration 4 (tool-vocabulary-v4) refresh: %w", err)
-		}
-		_ = writeVersion(slotDir, stored)
 	}
 	return applied, nil
 }

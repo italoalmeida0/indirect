@@ -170,7 +170,7 @@ func startRunnerWithContextRedacted(ctx context.Context, root, sessionID, brainD
 		rawScript = spec.Argv[2]
 	}
 	rawForFingerprint := spec.Command
-	isCodeKind := spec.Kind == "run_code" || spec.Kind == "exec_script"
+	isCodeKind := spec.Kind == "run_code"
 	if isCodeKind && spec.Code != "" {
 		rawForFingerprint = strings.TrimSpace(spec.Code)
 	} else if spec.Kind == "bash" && rawScript != "" {

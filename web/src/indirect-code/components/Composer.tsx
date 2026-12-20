@@ -2,6 +2,7 @@ import { createSignal, onCleanup, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
 import { press } from "../../ds/motion/press";
 import { GoalCtx, SubagentsCtx, SwarmCtx, useComposerCtx, useQueue, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { hasSessionActiveChildren } from "../utils/activeChildren";
 import { composerIsCollapsed } from "../utils/composerState";
 import { useVoice } from "../voice/VoiceContext";
 import { VoiceAmbientGlow, VoiceAuroraCanvas } from "../voice/VoiceAurora";
@@ -74,8 +75,19 @@ export function Composer() {
     );
   const collapseLabel = () =>
     t.todos().length > 0 ? "Hide composer and tasks" : "Hide composer";
+  const compacting = () => Boolean(t.compactingText?.());
+  const childrenRunning = () => {
+    if (s.isChildView?.() || !s.activeSessionId()) return false;
+    if (t.sessionStatus() === "running" || compacting()) return false;
+    return hasSessionActiveChildren(
+      s.activeSessionId(),
+      s.activeSession?.(),
+      swarm?.activeSwarm(),
+      sub,
+    );
+  };
   const hasTurnRow = () =>
-    Boolean(t.turnActivity() || t.compactingText?.());
+    Boolean(t.turnActivity() || compacting() || childrenRunning());
   const hasQueueShelf = () =>
     Boolean(
       s.activeSessionId() &&
@@ -141,8 +153,26 @@ export function Composer() {
         <p class="mt-1 font-mono text-2xs text-fg-secondary break-all">{s.workspacePath()}</p>
         <div class="mt-2.5 flex items-center gap-2">
           <button type="button" ref={press} onClick={s.checkWorkspace} class="inline-flex items-center justify-center rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-surface-muted transition-colors cursor-pointer">Check again</button>
-          <Show when={t.sessionStatus() === "running"}>
-            <button type="button" ref={press} onClick={t.cancelCurrentTurn} class="inline-flex items-center justify-center rounded-lg border border-[color-mix(in_oklab,var(--danger)_30%,var(--border))] bg-danger-subtle px-2.5 py-1 text-xs font-medium text-danger hover:opacity-90 transition-opacity cursor-pointer">Stop turn</button>
+          <Show when={t.sessionStatus() === "running" || childrenRunning()}>
+            <button
+              type="button"
+              ref={press}
+              disabled={
+                t.sessionStatus() === "running"
+                  ? t.turnActivity()?.status === "cancelling"
+                  : Boolean(t.isCancellingChildren?.(s.activeSessionId()))
+              }
+              onClick={t.cancelCurrentTurn}
+              class="inline-flex items-center justify-center rounded-lg border border-[color-mix(in_oklab,var(--danger)_30%,var(--border))] bg-danger-subtle px-2.5 py-1 text-xs font-medium text-danger hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-default"
+            >
+              {t.sessionStatus() === "running"
+                ? t.turnActivity()?.status === "cancelling"
+                  ? "Stopping…"
+                  : "Stop turn"
+                : t.isCancellingChildren?.(s.activeSessionId())
+                  ? "Stopping…"
+                  : "Stop all"}
+            </button>
           </Show>
         </div>
       </div>

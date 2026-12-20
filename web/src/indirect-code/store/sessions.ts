@@ -12,11 +12,16 @@
  * through an explicit daemon command, and the resulting change ping makes
  * sync pull the fresh snapshot (stale local items simply disappear).
  */
-import { Collection } from "@signaldb/core";
+import { Collection, createPersistenceAdapter, type PersistenceAdapter } from "@signaldb/core";
 import solidReactivityAdapter from "@signaldb/solid";
-import createIndexedDBAdapter from "@signaldb/indexeddb";
 import { SyncManager } from "@signaldb/sync";
-import type { DaemonCommand, DaemonMessage, PullCommand, PullWireMessage } from "../daemon-protocol";
+import type {
+  DaemonCommand,
+  DaemonConfigPullItem,
+  DaemonMessage,
+  PullCommand,
+  PullWireMessage,
+} from "../daemon-protocol";
 import type {
   GoalPhase,
   GoalSummary,
@@ -271,6 +276,8 @@ export interface RcMcpServer {
 /** Daemon configuration mirror (single doc per host). */
 export interface RcConfig {
   revision?: string;
+  /** Daemon storage schema version (monotonic positive integer). */
+  storageVersion?: number;
   /** Last explicit create/configure choice: the default for new drafts.
    * `skills` is the active selection that choice carried (the daemon drops
    * unknown and base-only names). */
@@ -624,6 +631,119 @@ function normalizeSessionSkills(raw: any): Record<string, { priority: number; ac
   return Object.keys(out).length ? out : undefined;
 }
 
+interface HostIdbTracker {
+  dbs: Set<IDBDatabase>;
+  disposed: boolean;
+}
+
+/**
+ * Closing IndexedDB persistence adapter matching `@signaldb/indexeddb`'s exact
+ * `signaldb-${name}` DB name, `"items"` object store, and `load`/`save`/`register`
+ * contract — without leaking open `IDBDatabase` handles across operations so
+ * `indexedDB.deleteDatabase()` is never blocked by stale handles.
+ */
+export function createClosingIndexedDBAdapter<
+  T extends { id: I } & Record<string, any>,
+  I extends IDBValidKey = string,
+>(
+  name: string,
+  tracker: HostIdbTracker,
+  prefix = "signaldb-",
+): PersistenceAdapter<T, I> {
+  const dbName = `${prefix}${name}`;
+  const storeName = "items";
+  const closeDb = (db: IDBDatabase) => {
+    tracker.dbs.delete(db);
+    try {
+      db.close();
+    } catch {}
+  };
+  const openDb = (): Promise<IDBDatabase | null> => {
+    if (tracker.disposed || typeof indexedDB === "undefined") return Promise.resolve(null);
+    return new Promise<IDBDatabase | null>((resolve, reject) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(storeName)) {
+          db.createObjectStore(storeName, { keyPath: "id" });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (tracker.disposed) {
+          closeDb(db);
+          resolve(null);
+          return;
+        }
+        tracker.dbs.add(db);
+        db.onversionchange = () => closeDb(db);
+        resolve(db);
+      };
+      req.onerror = () => reject(new Error(req.error?.message || "Database error"));
+    });
+  };
+  return createPersistenceAdapter<T, I>({
+    async load() {
+      const db = await openDb();
+      if (!db) return { items: [] };
+      return new Promise((resolve, reject) => {
+        try {
+          const tx = db.transaction(storeName, "readonly");
+          const req = tx.objectStore(storeName).getAll();
+          let items: T[] = [];
+          req.onsuccess = () => {
+            items = (req.result as T[]) || [];
+          };
+          tx.oncomplete = () => {
+            closeDb(db);
+            resolve({ items });
+          };
+          const fail = (err?: DOMException | null) => {
+            closeDb(db);
+            reject(new Error(err?.message || "Error fetching items"));
+          };
+          req.onerror = () => fail(req.error);
+          tx.onerror = () => fail(tx.error);
+          tx.onabort = () => fail(tx.error);
+        } catch (err) {
+          closeDb(db);
+          reject(err instanceof Error ? err : new Error("Error fetching items"));
+        }
+      });
+    },
+    async save(_items, { added, modified, removed }) {
+      if (tracker.disposed || (added.length === 0 && modified.length === 0 && removed.length === 0)) {
+        return;
+      }
+      const db = await openDb();
+      if (!db) return;
+      return new Promise<void>((resolve, reject) => {
+        try {
+          const tx = db.transaction(storeName, "readwrite");
+          const store = tx.objectStore(storeName);
+          for (const item of added) store.put(item);
+          for (const item of modified) store.put(item);
+          for (const item of removed) store.delete(item.id);
+          tx.oncomplete = () => {
+            closeDb(db);
+            resolve();
+          };
+          const fail = (err?: DOMException | null) => {
+            closeDb(db);
+            reject(new Error(err?.message || "Transaction error"));
+          };
+          tx.onerror = () => fail(tx.error);
+          tx.onabort = () => fail(tx.error);
+        } catch (err) {
+          closeDb(db);
+          reject(err instanceof Error ? err : new Error("Transaction error"));
+        }
+      });
+    },
+    async register() {},
+  });
+}
+
 /**
  * Creates the data layer. `send` transmits over the page's daemon socket and
  * must stamp the hostId itself; `isOpen` reports socket readiness.
@@ -631,6 +751,7 @@ function normalizeSessionSkills(raw: any): Record<string, { priority: number; ac
 export function createDataLayer(opts: {
   send: (payload: DaemonCommand) => void;
   isOpen: () => boolean;
+  onConfigPull?: (hostId: string, config: RcConfig) => boolean | void | Promise<boolean | void>;
 }): RcDataLayer {
   const pending = new Map<number, PendingReq>();
   // Replies are broadcast to every browser. Per-page namespaces prevent one
@@ -641,6 +762,7 @@ export function createDataLayer(opts: {
     api: RcHostStore;
     mgr: SyncManager<{ name: string }>;
     cols: Array<{ dispose(): Promise<void> }>;
+    idbTracker: HostIdbTracker;
   }>();
 
   function request(hostId: string, pull: PullCommand): Promise<any> {
@@ -917,7 +1039,14 @@ export function createDataLayer(opts: {
     return out;
   }
 
-  function normalizeConfig(c: any, hostId: string): RcConfig {
+  function normalizeConfig(c: DaemonConfigPullItem, hostId: string): RcConfig {
+    const rawStorageVersion = c.storageVersion ?? c.storage_version;
+    const storageVersion =
+      typeof rawStorageVersion === "number" &&
+      Number.isSafeInteger(rawStorageVersion) &&
+      rawStorageVersion > 0
+        ? rawStorageVersion
+        : undefined;
     const rawSecretsConfigured = c.secretsConfigured ?? c.secrets_configured;
     const secretsConfigured =
       typeof rawSecretsConfigured === "boolean" ? rawSecretsConfigured : undefined;
@@ -931,9 +1060,17 @@ export function createDataLayer(opts: {
       rawSecretsCount >= 0
         ? Math.floor(rawSecretsCount)
         : undefined;
+    const rawSecretsRev = c.secretsRev ?? c.secrets_rev;
+    const secretsRev =
+      typeof rawSecretsRev === "number" &&
+      Number.isFinite(rawSecretsRev) &&
+      rawSecretsRev >= 0
+        ? Math.floor(rawSecretsRev)
+        : undefined;
     return {
       id: c.id || "daemon",
       revision: c.revision,
+      ...(storageVersion !== undefined ? { storageVersion } : {}),
       hostId,
       lastSelection: c.lastSelection ?? c.last_selection,
       settings: c.settings && typeof c.settings === "object" ? c.settings : {},
@@ -945,19 +1082,21 @@ export function createDataLayer(opts: {
       ...(secretsConfigured !== undefined ? { secretsConfigured } : {}),
       ...(secretsLocked !== undefined ? { secretsLocked } : {}),
       ...(secretsCount !== undefined ? { secretsCount } : {}),
+      ...(secretsRev !== undefined ? { secretsRev } : {}),
       name: c.name,
     };
   }
 
   function buildStore(hostId: string): RcHostStore {
+    const idbTracker: HostIdbTracker = { dbs: new Set<IDBDatabase>(), disposed: false };
     const mk = <T extends { id: string }>(name: string) => {
       const col = new Collection<T>({
         reactivity: solidReactivityAdapter,
-        persistence: createIndexedDBAdapter(`rc:${hostId}:${name}`),
+        persistence: createClosingIndexedDBAdapter<T>(`rc:${hostId}:${name}`, idbTracker),
       });
-      col.on("persistence.error", (error: Error) =>
-        console.warn(`[rc-sync] persistence ${name}:`, error),
-      );
+      col.on("persistence.error", (error: Error) => {
+        if (!idbTracker.disposed) console.warn(`[rc-sync] persistence ${name}:`, error);
+      });
       return col;
     };
     const projects = mk<RcProject>("projects");
@@ -970,8 +1109,10 @@ export function createDataLayer(opts: {
       id: `rc-${hostId}`,
       reactivity: solidReactivityAdapter,
       persistenceAdapter: (syncId) =>
-        createIndexedDBAdapter(`rc:${hostId}:sync:${syncId}`),
-      onError: (o, e) => console.warn(`[rc-sync] ${o?.name}:`, e),
+        createClosingIndexedDBAdapter(`rc:${hostId}:sync:${syncId}`, idbTracker),
+      onError: (o, e) => {
+        if (!idbTracker.disposed) console.warn(`[rc-sync] ${o?.name}:`, e);
+      },
       pull: async ({ name }) => {
         let resp: any;
         try {
@@ -1005,7 +1146,14 @@ export function createDataLayer(opts: {
         if (name === "mcps") {
           return { items: raw.map((m: any) => normalizeMcpServer(m, hostId)) };
         }
-        return { items: raw.map((c: any) => normalizeConfig(c, hostId)) };
+        const items = raw.map((c: DaemonConfigPullItem) => normalizeConfig(c, hostId));
+        if (items[0]) {
+          const cleanedUp = await opts.onConfigPull?.(hostId, items[0]);
+          if (cleanedUp === true) {
+            return { items: [] };
+          }
+        }
+        return { items };
       },
       // No client-side pushes: mutations are daemon commands; the daemon's
       // change ping pulls the corrected snapshot back down.
@@ -1018,7 +1166,7 @@ export function createDataLayer(opts: {
           changeListeners.set(key, set);
         }
         const fire = () => {
-          void onChange();
+          void Promise.resolve(onChange()).catch(() => {});
         };
         set.add(fire);
         return () => {
@@ -1043,14 +1191,25 @@ export function createDataLayer(opts: {
         return mgr.syncAll();
       },
     };
-    stores.set(hostId, { api, mgr, cols: [projects, sessions, config, plugins, mcps] });
+    stores.set(hostId, { api, mgr, cols: [projects, sessions, config, plugins, mcps], idbTracker });
     return api;
+  }
+
+  function closeTrackedDbs(tracker: HostIdbTracker) {
+    for (const db of [...tracker.dbs]) {
+      try {
+        db.close();
+      } catch {}
+    }
+    tracker.dbs.clear();
   }
 
   async function disposeHost(hostId: string) {
     const entry = stores.get(hostId);
     if (!entry) return;
     stores.delete(hostId);
+    entry.idbTracker.disposed = true;
+    closeTrackedDbs(entry.idbTracker);
     for (const key of [...changeListeners.keys()]) {
       if (key === hostId || key.startsWith(`${hostId}:`)) changeListeners.delete(key);
     }
@@ -1063,6 +1222,7 @@ export function createDataLayer(opts: {
     }
     await entry.mgr.dispose();
     await Promise.all(entry.cols.map((c) => c.dispose()));
+    closeTrackedDbs(entry.idbTracker);
   }
 
   return {

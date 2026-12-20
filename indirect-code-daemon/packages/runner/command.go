@@ -62,7 +62,7 @@ func CommandMain() int {
 	approver, closeApprover := newCommandIPCApprover(h.payload.ControlAddr, h.payload.ControlToken, spec.JobID)
 	defer closeApprover()
 
-	if isCodeRunnerKind(spec.Kind) {
+	if spec.Kind == "run_code" {
 		if strings.TrimSpace(spec.Code) == "" {
 			_, _ = os.Stderr.WriteString("runner: empty run_code code\n")
 			return 75

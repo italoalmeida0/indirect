@@ -46,10 +46,10 @@ export interface TranscriptRenderCtx {
   activeSessionId?: () => string;
   pendingApproval: () => import("../types").PendingApproval | null;
   projects: () => import("../types").Project[];
-  /** Live background job registry — lets bash/exec_script rows keep spinning
+  /** Live background job registry — lets bash/run_code rows keep spinning
    * and streaming after their detach, independent of the turn. */
   backgroundJobs: () => import("../hooks/useBackground").BgTask[];
-  /** Per-job streamed output (bg_output chunks + bg_tail seed). */
+  /** Per-job streamed output (bg_output chunks + bg_check seed). */
   bgOutput: () => Record<string, string>;
   /** 1s ticker while any job runs, for elapsed labels. */
   bgClock: () => number;

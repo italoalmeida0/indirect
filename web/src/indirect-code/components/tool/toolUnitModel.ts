@@ -309,14 +309,12 @@ const changedOnDisk = createMemo<boolean>(() => {
 });
 /** Instant `<5ms` post-edit syntax warning extracted from raw output/attrs (even when `Details.display` is set). */
 const syntaxWarning = createMemo<EditSyntaxWarning | undefined>(() => {
-  const n = name();
-  if ((n !== "edit" && n !== "patch") || !u.result || u.result.isError) return undefined;
+  if (name() !== "edit" || !u.result || u.result.isError) return undefined;
   return extractEditSyntaxWarning(rawOutput(), u.result.toolDetails, mergedEnv());
 });
-/** QuickJS in-process PTC / read-only sandbox metadata for `run_code` / `exec_script`. */
+/** QuickJS in-process PTC / read-only sandbox metadata for `run_code`. */
 const ptcInfo = createMemo<RunCodePtcInfo | undefined>(() => {
-  const n = name();
-  if (n !== "run_code" && n !== "exec_script") return undefined;
+  if (name() !== "run_code") return undefined;
   const a: any = args();
   const d: any = u.result?.toolDetails;
   const env = mergedEnv();
@@ -402,16 +400,16 @@ const openBody = () => open() && expandable();
 /** Human-readable task summary supplied on bash / run_code calls. */
 const taskSummary = () => {
   const n = name();
-  if (n !== "bash" && n !== "run_code" && n !== "exec_script" && n !== "python") return "";
+  if (n !== "bash" && n !== "run_code") return "";
   const a: any = args();
   return String(a.summary || a.description || "").replace(/\s+/g, " ").trim();
 };
-// Full shell command (for bash body & legacy header) or first code line
-// (for run_code/exec_script/python legacy header & tooltip). Never returns taskSummary
+// Full shell command (for bash body & header) or first code line
+// (for run_code header & tooltip). Never returns taskSummary
 // so expanded bash bodies always preserve the original command verbatim.
 const bashHeaderCmd = () => {
   const a: any = args();
-  if (name() === "run_code" || name() === "exec_script" || name() === "python") {
+  if (name() === "run_code") {
     const code = String(a.code || "");
     if (code.trim()) {
       for (const ln of code.split("\n")) {
@@ -421,10 +419,6 @@ const bashHeaderCmd = () => {
         }
       }
       return code.replace(/\s+/g, " ").trim();
-    }
-    const script = String(a.script || "").trim();
-    if (script) {
-      return [script, ...(Array.isArray(a.args) ? a.args.map(String) : [])].filter(Boolean).join(" ");
     }
     return "";
   }
@@ -460,12 +454,12 @@ const bgRunning = () => {
   const job = bgJob();
   return Boolean(job && job.status === "running");
 };
-/** Live streamed output for the running job (bg_output + bg_tail). */
+/** Live streamed output for the running job (bg_output + bg_check). */
 const bgStream = () => {
   const id = bgJobId();
   return id ? ctx.bgOutput()[id] || "" : "";
 };
-/** Displayable output for a detached background bash/exec_script call: prefers
+/** Displayable output for a detached background bash/run_code call: prefers
  * live stream or saved job log and never renders the LLM detach prompt. */
 const bgDisplayOutput = () => {
   const streamed = bgStream();
@@ -500,8 +494,6 @@ const elapsed = () => {
   if (
     n !== "bash" &&
     n !== "run_code" &&
-    n !== "exec_script" &&
-    n !== "python" &&
     n !== "explore" &&
     n !== "inspect_images" &&
     n !== "await_subagents" &&
@@ -545,8 +537,6 @@ const hasHeaderDuration = createMemo(() => {
   if (
     n !== "bash" &&
     n !== "run_code" &&
-    n !== "exec_script" &&
-    n !== "python" &&
     n !== "explore" &&
     n !== "inspect_images" &&
     n !== "invoke_subagent" &&
@@ -578,8 +568,8 @@ const footer = createMemo((): FooterFact[] => {
   const showsSpillBanner =
     spill().spilled &&
     !bgRunning() &&
-    (n === "bash" || n === "run_code" || n === "exec_script" || n === "python" || n === "fetch_url" || n === "bg_await" || isMcpToolName(n));
-  const showsSyntaxBanner = (n === "edit" || n === "patch") && syntaxWarning() !== undefined;
+    (n === "bash" || n === "run_code" || n === "fetch_url" || n === "bg_await" || isMcpToolName(n));
+  const showsSyntaxBanner = n === "edit" && syntaxWarning() !== undefined;
   return facts.filter((fact) => {
     const lbl = fact.label.trim();
     if (!lbl) return false;
@@ -590,12 +580,12 @@ const footer = createMemo((): FooterFact[] => {
     if (showsSpillBanner && /^saved full output\b/i.test(lbl)) return false;
     if (showsSyntaxBanner && /^syntax warning$/i.test(lbl)) return false;
     if (n === "bg_cancel" && (/^Background task\b.*\bcancel(?:led|ed)\b/i.test(lbl) || /^(?:canceled|cancelled|finished|failed)$/i.test(lbl))) return false;
-    if (n === "bg_check" || n === "bg_tail") {
+    if (n === "bg_check") {
       if (lbl === "No output yet." && !output().trim()) return false;
       if (mergedEnv()?.status && lbl === mergedEnv()!.status && !mergedEnv()?.command) return false;
     }
     if (
-      (n === "bash" || n === "run_code" || n === "exec_script" || n === "python") &&
+      (n === "bash" || n === "run_code") &&
       /^no output$/i.test(lbl) &&
       !output().trim()
     ) return false;
@@ -670,12 +660,12 @@ const sleepRemaining = () => {
   return `${formatDurationSecs(Math.min(total, Math.max(0, Math.ceil(total - Math.max(0, (ctx.turnClock() - start) / 1000)))))} left`;
 };
 /** Header label for a bg_await row (the row is header-only): the time/counter
- * followed by the human-readable summary (or legacy reason) when present, e.g.
+ * followed by the human-readable summary when present, e.g.
  * "1m 30s left · Unit test completion" or "30s · Unit test completion". */
 const sleepLabel = () => {
   const when = sleepRemaining() || sum().target;
   const a: any = args();
-  const summary = String(a?.summary || a?.reason || "").replace(/\s+/g, " ").trim();
+  const summary = String(a?.summary || "").replace(/\s+/g, " ").trim();
   if (!summary || summary === when) return when;
   return when ? `${when} · ${summary}` : summary;
 };

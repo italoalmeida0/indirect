@@ -1280,7 +1280,7 @@ func newResumeSnapshot(rec *SessionRecord, header *walHeader) *workerSnapshot {
 		prompt:        header.Prompt,
 		promptMeta:    cloneJSON(header.PromptMeta),
 		compact:       header.PromptMeta["operation"] == "compact",
-		lastDate:      rec.LastDate, lastMode: rec.LastMode,
+		lastDate:      rec.LastDate, lastMode: rec.LastMode, lastModel: rec.LastModel,
 		attachIDs:       append([]string(nil), header.AttachmentIDs...),
 		incoming:        append([]filetrack.TrackedFile(nil), header.Incoming...),
 		resume:          opened,

@@ -33,7 +33,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
 
   const isBgRefTool = () => {
     const n = props.m.name();
-    return n === "bg_check" || n === "bg_tail" || n === "bg_cancel";
+    return n === "bg_check" || n === "bg_cancel";
   };
 
   const bgLinkedJob = () => {
@@ -52,11 +52,8 @@ export function ToolUnitHeader(props: ToolPartProps) {
     return conciseBgSummary(env?.summary ?? details?.summary);
   };
 
-  const bgResolvedSummary = () => bgExplicitSummary() || bgJobSummary(bgLinkedJob());
-
   const isMonoIdentifier = () => {
     const n = props.m.name();
-    if (n === "bg_tail") return !bgResolvedSummary();
     return (
       n === "use_skill" ||
       n === "widget_set" ||
@@ -73,15 +70,13 @@ export function ToolUnitHeader(props: ToolPartProps) {
 
   const isCommandTool = () => {
     const n = props.m.name();
-    return n === "bash" || n === "run_code" || n === "exec_script" || n === "python";
+    return n === "bash" || n === "run_code";
   };
 
   const rowIcon = () => {
     const baseIcon = props.m.sum().icon;
     if (isBgRefTool() && baseIcon === "lucide:terminal") {
-      const kind = bgLinkedJob()?.kind;
-      if (kind === "run_code" || kind === "exec_script") return "mdi:language-javascript";
-      if (kind === "python") return "mdi:language-python";
+      if (bgLinkedJob()?.kind === "run_code") return "mdi:language-javascript";
     }
     return baseIcon;
   };
@@ -122,7 +117,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
       }
       return decapitalizeToolTarget(resolved);
     }
-    if ((isCommandTool() && Boolean(props.m.taskSummary())) || n === "bg_list" || n === "explore") {
+    if ((isCommandTool() && Boolean(props.m.taskSummary())) || n === "explore") {
       return decapitalizeToolTarget(base);
     }
     return base;
@@ -177,7 +172,7 @@ export function ToolUnitHeader(props: ToolPartProps) {
           <Show when={isCommandTool() && !props.m.taskSummary()} fallback={
             <span class={`truncate text-fg-secondary group-hover/tool:text-fg min-w-0 transition-colors ${isMonoIdentifier() ? "font-mono text-xs" : ""}`}>{rowTarget()}</span>
           }>
-            <span class="truncate text-fg-secondary group-hover/tool:text-fg min-w-0 text-xs transition-colors"><ShellCmd prompt={props.m.name() === "run_code" || props.m.name() === "exec_script" || props.m.name() === "python" ? "> " : "$ "} text={collapseCwd(props.m.bashHeaderCmd(), props.ctx.activeSession()?.cwd || "")} /></span>
+            <span class="truncate text-fg-secondary group-hover/tool:text-fg min-w-0 text-xs transition-colors"><ShellCmd prompt={props.m.name() === "run_code" ? "> " : "$ "} text={collapseCwd(props.m.bashHeaderCmd(), props.ctx.activeSession()?.cwd || "")} /></span>
           </Show>
         </span>
       </span>

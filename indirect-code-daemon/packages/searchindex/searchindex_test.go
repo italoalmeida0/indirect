@@ -28,12 +28,14 @@ func TestAgenticExtractionAndExclusions(t *testing.T) {
 	finishArgs, _ := json.Marshal(map[string]string{
 		"final_message_to_user": "Implemented seekable Zstd cold frame index with zero-copy pread.",
 	})
-	summaryArgs, _ := json.Marshal(map[string]string{
-		"for_user": "Auditing deadlock hazard in actor supervisor mailbox drainage.",
-		"for_me":   "private scratchpad token_alpha_secret",
+	checkpointArgs, _ := json.Marshal(map[string]string{
+		"status":        "Auditing deadlock hazard in actor supervisor mailbox drainage.",
+		"working_notes": "private scratchpad token_alpha_secret",
 	})
-	legacySummaryArgs, _ := json.Marshal(map[string]string{
-		"summary": "Migrated legacy jsonl transcripts using streaming linereader.",
+	checkpointNonCanonicalArgs, _ := json.Marshal(map[string]string{
+		"summary": "noncanonical_summary_decoy_omega",
+		"message": "noncanonical_message_decoy_omega",
+		"text":    "noncanonical_text_decoy_omega",
 	})
 	bashArgs, _ := json.Marshal(map[string]string{
 		"command": "go test -race ./packages/proctable/...",
@@ -98,8 +100,8 @@ func TestAgenticExtractionAndExclusions(t *testing.T) {
 			Role:      provider.RoleAssistant,
 			TurnIndex: 2,
 			Content: []provider.Content{
-				provider.ToolCallBlock{ID: "call-sum-1", Name: "summary", Arguments: summaryArgs},
-				provider.ToolCallBlock{ID: "call-sum-2", Name: "summary", Arguments: legacySummaryArgs},
+				provider.ToolCallBlock{ID: "call-sum-1", Name: "checkpoint", Arguments: checkpointArgs},
+				provider.ToolCallBlock{ID: "call-sum-2", Name: "checkpoint", Arguments: checkpointNonCanonicalArgs},
 				provider.ToolCallBlock{ID: "call-bash-1", Name: "bash", Arguments: bashArgs},
 			},
 		},
@@ -110,6 +112,10 @@ func TestAgenticExtractionAndExclusions(t *testing.T) {
 				provider.ToolResultBlock{
 					CallID:  "call-bash-1",
 					Content: []provider.Content{provider.TextBlock{Text: `<tool_result type="ok" exit="0">` + giantDump.String() + `</tool_result>`}},
+				},
+				provider.ToolResultBlock{
+					CallID:  "call-sum-1",
+					Content: []provider.Content{provider.TextBlock{Text: `<tool_result type="ok">Checkpoint saved. checkpoint_receipt_decoy</tool_result>`}},
 				},
 			},
 		},
@@ -165,15 +171,17 @@ func TestAgenticExtractionAndExclusions(t *testing.T) {
 		t.Fatalf("expected snippet to contain finish_entire_request text, got %q", hits[0].Snippet)
 	}
 
-	// Verify summary tool (both for_user and summary keys) is indexed in FieldAssistant!
-	for _, qStr := range []string{"deadlock hazard mailbox", "streaming linereader"} {
-		h, err := idx.Search(ctx, Query{Text: qStr})
-		if err != nil || len(h) != 1 {
-			t.Fatalf("expected 1 hit for summary query %q, got %v (err=%v)", qStr, h, err)
-		}
-		if h[0].Field != "assistant" {
-			t.Fatalf("expected field=assistant for %q, got %q", qStr, h[0].Field)
-		}
+	// Verify canonical checkpoint.status is indexed in FieldAssistant!
+	h, err := idx.Search(ctx, Query{Text: "deadlock hazard mailbox"})
+	if err != nil || len(h) != 1 {
+		t.Fatalf("expected 1 hit for checkpoint status query, got %v (err=%v)", h, err)
+	}
+	if h[0].Field != "assistant" {
+		t.Fatalf("expected field=assistant for checkpoint status, got %q", h[0].Field)
+	}
+	// Verify unwrapToolResultText skips canonical "Checkpoint saved." receipt boilerplate.
+	if got := unwrapToolResultText(`<tool_result type="ok">Checkpoint saved.</tool_result>`); got != "" {
+		t.Fatalf("expected Checkpoint saved. receipt to be stripped, got %q", got)
 	}
 
 	// Verify out-of-line attachment text + filename indexed in FieldUser at msgIdx=0!
@@ -205,6 +213,10 @@ func TestAgenticExtractionAndExclusions(t *testing.T) {
 		"skill_notice_decoy_secret",
 		"hidden_meta_decoy_secret",
 		"token_alpha_secret",
+		"noncanonical_summary_decoy_omega",
+		"noncanonical_message_decoy_omega",
+		"noncanonical_text_decoy_omega",
+		"checkpoint_receipt_decoy",
 		"overflow_beyond_512_cap_decoy",
 	} {
 		fh, err := idx.Search(ctx, Query{Text: forbidden, DisablePrefix: true})
@@ -1053,4 +1065,65 @@ func BenchmarkSearch100k(b *testing.B) {
 	b.StopTimer()
 	b.ReportMetric(float64(st.EstimatedRAM)/(1024*1024), "ram_MiB")
 	b.ReportMetric(float64(st.SegmentCount), "segments")
+}
+
+func TestCheckpointAndModelSwitchSearchIndexing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	idx, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer idx.Close()
+
+	cpArgs, _ := json.Marshal(map[string]string{
+		"status":        "Verified phase-A checkpoint hoisting and parallel wave order.",
+		"working_notes": "private_working_notes_secret_zeta",
+	})
+	msgs := []provider.Message{
+		{
+			Role:      provider.RoleUser,
+			TurnIndex: 1,
+			Content:   []provider.Content{provider.TextBlock{Text: "Refactor checkpoint"}},
+		},
+		{
+			Role:      provider.RoleUser,
+			TurnIndex: 1,
+			Meta:      map[string]string{"model_switch": "true", "from_model": "model-a", "to_model": "model-b"},
+			Content:   []provider.Content{provider.TextBlock{Text: "<system-reminder>\n<model_switch from=\"model-a\" to=\"model-b\">\nmodel_switch_secret_decoy\n</model_switch>\n</system-reminder>"}},
+		},
+		{
+			Role:      provider.RoleAssistant,
+			TurnIndex: 1,
+			Content: []provider.Content{
+				provider.ToolCallBlock{ID: "cp-1", Name: "checkpoint", Arguments: cpArgs},
+			},
+		},
+		{
+			Role:      provider.RoleTool,
+			TurnIndex: 1,
+			Content: []provider.Content{
+				provider.ToolResultBlock{
+					CallID:  "cp-1",
+					Content: []provider.Content{provider.TextBlock{Text: `<tool_result type="ok" info="Checkpoint saved.">Checkpoint saved. Continue your work.</tool_result>`}},
+				},
+			},
+		},
+	}
+
+	turns := ExtractSessionTurns("sess-cp", msgs, nil)
+	if err := idx.IndexSessionTurns("sess-cp", SessionMeta{Title: "Checkpoint", UpdatedAt: 1700000200}, turns); err != nil {
+		t.Fatalf("IndexSessionTurns: %v", err)
+	}
+
+	hits, err := idx.Search(context.Background(), Query{Text: "checkpoint hoisting"})
+	if err != nil || len(hits) != 1 || hits[0].Field != "assistant" {
+		t.Fatalf("expected checkpoint.status indexed in assistant field, got hits=%v err=%v", hits, err)
+	}
+	for _, hidden := range []string{"private_working_notes_secret_zeta", "model_switch_secret_decoy"} {
+		fh, err := idx.Search(context.Background(), Query{Text: hidden, DisablePrefix: true})
+		if err != nil || len(fh) != 0 {
+			t.Fatalf("expected %q to be excluded from search index, got %v (err=%v)", hidden, fh, err)
+		}
+	}
 }

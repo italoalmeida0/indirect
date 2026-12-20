@@ -52,7 +52,7 @@ func TestBgCheckTruncationAndTerminal(t *testing.T) {
 	t.Parallel()
 
 	tool := &BgCheckTool{Host: fakeBgCheckHost{res: BgCheckResult{
-		Found: true, Kind: "exec_script", Label: "console.log('train')", Status: "done", ExitCode: 0,
+		Found: true, Kind: "run_code", Label: "console.log('train')", Status: "done", ExitCode: 0,
 		Text: "last", From: 1000, To: 1000, Total: 1000, Dropped: 999, Truncated: true,
 	}}, SessionID: "s"}
 	res := bgCheck(t, tool, `{"job_id":"bg_2","offset":1000,"limit":10}`)
@@ -167,7 +167,7 @@ func TestBgCancelEmitsSummaryAttrAndDetail(t *testing.T) {
 		Host: fakeBgCancelHost{out: BgCancelOutcome{
 			OK:     false,
 			Status: "done",
-			Kind:   "exec_script",
+			Kind:   "run_code",
 			Label:  "Dataset transform",
 			Notice: "Background task Dataset transform already finished.",
 		}},

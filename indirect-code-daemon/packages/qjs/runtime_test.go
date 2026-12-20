@@ -1004,7 +1004,7 @@ func TestRunScript_Round3AdversarialFixes(t *testing.T) {
 		console.log("ROUND3_ALL_OK");
 	`, func(o *ScriptOptions) {
 		o.CWD = dir
-		o.Filename = "<exec_script>"
+		o.Filename = "<run_code>"
 	})
 	if err != nil || code != 0 {
 		t.Fatalf("Round 3 test failed (code=%d, stderr=%s): %v", code, errOut, err)

@@ -25,6 +25,7 @@ export interface SessionFileLoaderOptions {
   isOpen: () => boolean;
   isHostOnline: () => boolean;
   onUpdate: (file: PreviewFile) => void;
+  onDirectory?: (req: SessionFileOpenRequest) => void;
   timeoutMs?: number;
 }
 
@@ -289,6 +290,27 @@ export function createSessionFileLoader(opts: SessionFileLoaderOptions) {
   function noteFileData(msg: SessionFileDataEvent): boolean {
     const cur = active;
     if (!cur || !msg.requestId || msg.requestId !== cur.requestId) return false;
+
+    const isDirResponse =
+      msg.kind === "directory" ||
+      msg.isDir === true ||
+      (Boolean(opts.onDirectory) &&
+        typeof msg.error === "string" &&
+        msg.error.toLowerCase().includes("is a directory"));
+    if (isDirResponse) {
+      clearTimeout(cur.timer);
+      active = null;
+      if (opts.onDirectory) {
+        opts.onDirectory({
+          ...cur.req,
+          path: msg.path || msg.relPath || cur.req.path,
+          ...(msg.relPath ? { relPath: msg.relPath } : {}),
+        });
+      } else {
+        emitError(cur.req, cur.requestId, msg.error || "Path is a directory.");
+      }
+      return true;
+    }
 
     if (msg.error) {
       clearTimeout(cur.timer);

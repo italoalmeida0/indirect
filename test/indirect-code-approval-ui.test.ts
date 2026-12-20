@@ -207,11 +207,11 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     expect(multiHtml).toContain("whitespace-pre-wrap break-words");
   });
 
-  test("exec_script renders JS metadata pills while legacy python hides Allow buttons and avoids em dashes", () => {
+  test("run_code renders JS metadata pills and avoids em dashes", () => {
     const jsHtml = renderApprovalCardSsr({
       approval: {
         callId: "call-js",
-        tool: "exec_script",
+        tool: "run_code",
         args: JSON.stringify({
           code: "console.log(process.version);",
           work_dir: "/workspace/app",
@@ -234,35 +234,6 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     expect(jsHtml).toContain('data-action="approval-always"');
     expect(jsHtml).toContain('data-action="approval-session"');
     expect(jsHtml).toContain('data-action="approval-once"');
-
-    const pyHtml = renderApprovalCardSsr({
-      approval: {
-        callId: "call-py",
-        tool: "python",
-        args: JSON.stringify({ script: "import sys\nprint(sys.version)" }),
-      },
-    });
-    assertWhisperQuietApprovalHtml(pyHtml);
-    expect(pyHtml).toContain("Unsupported legacy Python call");
-    expect(pyHtml).toContain('data-glyph="mdi:language-python"');
-    expect(pyHtml).toContain(
-      "Legacy Python execution was removed. Deny so the agent rewrites the snippet as JavaScript.",
-    );
-    expect(pyHtml).toContain('data-action="approval-deny"');
-    expect(pyHtml).not.toContain('data-action="approval-always"');
-    expect(pyHtml).not.toContain('data-action="approval-session"');
-    expect(pyHtml).not.toContain('data-action="approval-once"');
-
-    const legacyExecPyHtml = renderApprovalCardSsr({
-      approval: {
-        callId: "call-exec-py",
-        tool: "exec_script",
-        args: JSON.stringify({ legacy_lang: "python3", code: "print(42)" }),
-      },
-    });
-    assertWhisperQuietApprovalHtml(legacyExecPyHtml);
-    expect(legacyExecPyHtml).toContain("Unsupported legacy Python call");
-    expect(legacyExecPyHtml).not.toContain('data-action="approval-once"');
   });
 
   test("renders dynamic capability callouts, proposed rule scope chips, High risk vs Auto badges, and non-persistable button gating", () => {
@@ -311,7 +282,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
       accessMode: "auto",
       approval: {
         callId: "call-net-1",
-        tool: "exec_script",
+        tool: "run_code",
         args: JSON.stringify({ code: "await fetch('https://api.github.com/repos');" }),
         capability: "net",
         target: "api.github.com:443",
@@ -412,7 +383,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     const emptyArgsHtml = renderApprovalCardSsr({
       approval: {
         callId: "call-empty",
-        tool: "bg_list",
+        tool: "widget_list",
         args: "{}",
       },
     });
@@ -546,17 +517,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     expect(awaitHtml).toContain("Daemon test binary build");
     expect(awaitHtml).not.toContain("<details");
 
-    // Legacy bg_await reason arg continues to render cleanly
-    const legacyAwaitHtml = renderApprovalCardSsr({
-      approval: {
-        callId: "call-await-legacy",
-        tool: "bg_await",
-        args: JSON.stringify({ max_wait_seconds: 45, reason: "Waiting for daemon test binary" }),
-      },
-    });
-    expect(legacyAwaitHtml).toContain("Waiting for daemon test binary");
-
-    // bash and exec_script render summary without dumping it to Arguments disclosure, preserving full command/code
+    // bash and run_code render summary without dumping it to Arguments disclosure, preserving full command/code
     const bashSummaryHtml = renderApprovalCardSsr({
       approval: {
         callId: "call-bash-sum",
@@ -571,7 +532,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     const scriptSummaryHtml = renderApprovalCardSsr({
       approval: {
         callId: "call-js-sum",
-        tool: "exec_script",
+        tool: "run_code",
         args: JSON.stringify({ code: "console.log('verify');", summary: "Output verification check" }),
       },
     });
@@ -638,7 +599,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     const jsTipHtml = renderApprovalCardSsr({
       approval: {
         callId: "call-js-tips",
-        tool: "exec_script",
+        tool: "run_code",
         args: JSON.stringify({
           code: "console.log('hi');",
           summary: "Stdin processing check",
@@ -695,7 +656,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
       jobs: [
         {
           id: "bg_js",
-          kind: "exec_script",
+          kind: "run_code",
           label: "Dataset transform",
           command: "console.log(transform(rows))",
           status: "running",
