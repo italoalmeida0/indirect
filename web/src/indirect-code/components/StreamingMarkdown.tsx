@@ -28,9 +28,9 @@ export function StreamingMarkdown(props: {
   streaming?: boolean;
   active?: boolean;
   class?: string;
-  /** Thinking-only minimal parser (headings, lists, code; leaves emphasis/tables/links literal). */
+  /** Thinking-only minimal parser (headings, lists, code; leaves emphasis/tables/links/LaTeX literal). */
   basic?: boolean;
-  /** Compact lightweight Markdown for tool/board/goal prose: renders bold/italic/lists/code/tables/links while skipping Generative UI widget overhead. */
+  /** Compact lightweight Markdown for tool/board/goal prose: renders bold/italic/lists/code/tables/links with LaTeX/math and Generative UI widgets disabled. */
   compact?: boolean;
   /** Disable inner code-fence / table scroll containers when mounted inside a scrolling ToolBody. */
   noNestedScroll?: boolean;

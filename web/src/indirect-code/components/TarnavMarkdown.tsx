@@ -128,6 +128,7 @@ function tagFor(token: number): { tag: string; sd?: string; cls?: string } | nul
 interface TarnavRendererOptions {
   highlight?: boolean;
   fileIcons?: boolean;
+  math?: boolean;
   noNestedScroll?: boolean;
   getSessionId?: () => string;
   getSend?: () => ((cmd: DaemonCommand) => void) | undefined;
@@ -577,7 +578,7 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
  */
 let katexCssRequested = false;
 function ensureKatexCss(): void {
-  if (katexCssRequested || typeof document === "undefined") return;
+  if (katexCssRequested || typeof document === "undefined" || !document.head) return;
   katexCssRequested = true;
   const link = document.createElement("link");
   link.rel = "stylesheet";
@@ -1036,7 +1037,7 @@ function postPassSync(host: HTMLElement, opts: TarnavRendererOptions, data: Node
     if (!host.contains(el)) continue;
     if (el.tagName === "P") decorateCallout(el);
     else if (el.tagName === "IMG") hydrateMarkdownImage(el as HTMLImageElement, host, opts, data.cleanup);
-    else if (el.tagName === "EQUATION-INLINE" || el.tagName === "EQUATION-BLOCK") katexOne(el as HTMLElement);
+    else if ((el.tagName === "EQUATION-INLINE" || el.tagName === "EQUATION-BLOCK") && opts.math !== false) katexOne(el as HTMLElement);
     else if (el.matches("code[data-hl]") && opts.highlight !== false) {
       const code = el as HTMLElement;
       const text = sourceCode(code);
@@ -1069,8 +1070,11 @@ export interface TarnavMarkdownProps {
   class?: string;
   /** The transcript already owns the rc-markdown typography container. */
   embedded?: boolean;
-  /** "basic" keeps only headings, lists and code; links, LaTeX and emphasis stay literal. */
+  /** "basic" keeps only headings, lists and code; links, LaTeX and emphasis stay literal.
+   *  "compact" (tool/board/goal/drawer prose) parses lightweight Markdown with LaTeX/math disabled. */
   mode?: "full" | "mini" | "toolsearch" | "compact" | "basic";
+  /** Override LaTeX/KaTeX equation parsing (defaults to enabled only in "full" mode). */
+  math?: boolean;
   streaming?: boolean;
   active?: boolean;
   /** Disable inner code-fence / table scrollbars when rendered inside ToolBody's single scroll container. */
@@ -1105,15 +1109,23 @@ export function mountTarnavMarkdownHost(
   let frame = 0;
   let highlightTimer: ReturnType<typeof setTimeout> | undefined;
   let mounted = Boolean(initialHost);
-  const renderOpts = (): TarnavRendererOptions => ({
-    highlight: true,
-    fileIcons: true,
-    noNestedScroll: getProps().noNestedScroll,
-    getSessionId: imageHooks?.getSessionId,
-    getSend: imageHooks?.getSend,
-    openLightbox: imageHooks?.openLightbox,
-    onOpenLocalFile: getProps().onOpenLocalFile ?? imageHooks?.onOpenLocalFile,
-  });
+  let lastBasic: boolean | undefined;
+  let lastMath: boolean | undefined;
+  const isMathEnabled = (props: TarnavMarkdownProps) =>
+    typeof props.math === "boolean" ? props.math : !props.mode || props.mode === "full";
+  const renderOpts = (): TarnavRendererOptions => {
+    const props = getProps();
+    return {
+      highlight: true,
+      fileIcons: true,
+      math: isMathEnabled(props),
+      noNestedScroll: props.noNestedScroll,
+      getSessionId: imageHooks?.getSessionId,
+      getSend: imageHooks?.getSend,
+      openLightbox: imageHooks?.openLightbox,
+      onOpenLocalFile: props.onOpenLocalFile ?? imageHooks?.onOpenLocalFile,
+    };
+  };
   let clickBoundHost: HTMLDivElement | undefined;
   const onHostClick = (e: MouseEvent) => {
     const target = e.target as HTMLElement | null;
@@ -1143,7 +1155,12 @@ export function mountTarnavMarkdownHost(
   function disposeView() { for (const dispose of view?.data.cleanup ?? []) dispose(); }
   function reset() {
     disposeView(); host.replaceChildren();
-    view = makeRenderer(host, renderOpts()); p = parser(view, { basic: getProps().mode === "basic" }); view.data.parser = p; fed = ""; previousCR = false; sourceLine = ""; ended = false;
+    const props = getProps();
+    lastBasic = props.mode === "basic";
+    lastMath = isMathEnabled(props);
+    view = makeRenderer(host, renderOpts());
+    p = parser(view, { basic: lastBasic, math: lastMath });
+    view.data.parser = p; fed = ""; previousCR = false; sourceLine = ""; ended = false;
   }
   function hydrateLocalImages() {
     if (!mounted || !host || !view) return;
@@ -1158,7 +1175,9 @@ export function mountTarnavMarkdownHost(
     if (!mounted || !host || !visible()) return;
     const props = getProps();
     const full = props.children || "";
-    if (!p || !full.startsWith(fed) || (ended && full !== fed)) reset();
+    const curBasic = props.mode === "basic";
+    const curMath = isMathEnabled(props);
+    if (!p || curBasic !== lastBasic || curMath !== lastMath || !full.startsWith(fed) || (ended && full !== fed)) reset();
     const end = syncFull ? full.length : Math.min(full.length, fed.length + 8192);
     if (end > fed.length) {
       const appended = full.slice(fed.length, end);
@@ -1213,7 +1232,7 @@ export function mountTarnavMarkdownHost(
   }
   createEffect(on(() => {
     const props = getProps();
-    return [props.children, props.streaming, props.active, disclosureActive()];
+    return [props.children, props.streaming, props.active, props.mode, props.math, disclosureActive()];
   }, () => {
     if (!mounted) return;
     const props = getProps();

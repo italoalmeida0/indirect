@@ -22,7 +22,7 @@ test("inline code requires a complete matching backtick run, including in tables
 });
 
 
-function parseMath(source: string, size: number) {
+function parseMath(source: string, size: number, opts?: { basic?: boolean; math?: boolean }) {
   const equations: { type: number; text: string }[] = [];
   const stack: { type: number; text: string }[] = [];
   let prose = "";
@@ -38,7 +38,7 @@ function parseMath(source: string, size: number) {
       else prose += text;
     },
     set_attr: () => {},
-  });
+  }, opts);
   for (let i = 0; i < source.length; i += size) parser_write(p, source.slice(i, i + size));
   parser_end(p);
   return { equations, prose };
@@ -77,5 +77,47 @@ test("copied math preserves literal underscores and repeated equals signs", () =
     const { equations, prose } = parseMath(copiedMathMarkdown, size);
     expect(equations.map((eq) => eq.text.trim())).toEqual(copiedMathFormulas);
     expect(prose).toContain("Text after math.");
+  }
+});
+
+test("math: false disables $, $$, \\(...\\), and \\[...\\] while preserving bold, lists, links, and shell vars like $SWARM_SCRATCH", () => {
+  const source = [
+    'OWN ONLY: "$SWARM_SCRATCH/game-blueprint.md" (write "$SWARM_SCRATCH/tech-recon.md").',
+    "Also keep **bold**, $$x^2 + y^2$$, \\(a + b\\), \\[c + d\\], and [doc](README.md) working.",
+  ].join("\n\n");
+
+  for (const size of [1, 3, 17, source.length]) {
+    const tokens: number[] = [];
+    let prose = "";
+    const p = parser({
+      data: null,
+      add_token: (_, type) => { tokens.push(type); },
+      end_token: () => {},
+      add_text: (_, text) => { prose += text; },
+      set_attr: () => {},
+    }, { math: false });
+    for (let i = 0; i < source.length; i += size) parser_write(p, source.slice(i, i + size));
+    parser_end(p);
+
+    expect(tokens).not.toContain(Token.Equation_Inline);
+    expect(tokens).not.toContain(Token.Equation_Block);
+    expect(tokens).toContain(Token.Strong_Ast);
+    expect(tokens).toContain(Token.Link);
+    expect(prose).toContain('"$SWARM_SCRATCH/game-blueprint.md"');
+    expect(prose).toContain('"$SWARM_SCRATCH/tech-recon.md"');
+    expect(prose).toContain("$$x^2 + y^2$$");
+    expect(prose).toContain("(a + b)");
+    expect(prose).toContain("[c + d]");
+  }
+});
+
+test("basic: true also leaves math disabled by default", () => {
+  const source = 'Check "$SWARM_SCRATCH/a.md" and "$BRAIN_DIR/b.md" plus $$x$$ and \\(y\\).';
+  for (const size of [1, 5, source.length]) {
+    const { equations, prose } = parseMath(source, size, { basic: true });
+    expect(equations).toEqual([]);
+    expect(prose).toContain('"$SWARM_SCRATCH/a.md"');
+    expect(prose).toContain('"$BRAIN_DIR/b.md"');
+    expect(prose).toContain("$$x$$");
   }
 });

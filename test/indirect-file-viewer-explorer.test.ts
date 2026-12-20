@@ -259,6 +259,7 @@ function makeMinimalDomDocument() {
 
   const doc = {
     hidden: false,
+    head: new MiniElement("head"),
     createElement: (tag: string) => new MiniElement(tag),
     createElementNS: (_ns: string, tag: string) => new MiniElement(tag),
     createTextNode: (text: string) => new MiniText(text),
@@ -1401,6 +1402,47 @@ describe("TarnavMarkdown clickable local file links DOM behavior", () => {
         const imgs = host.querySelectorAll("img");
         expect(imgs.some((img: any) => img.getAttribute("data-local-image-path") === "out/chart.png")).toBe(true);
 
+        dispose();
+      });
+
+      // Verify compact & basic modes disable LaTeX/KaTeX so $SWARM_SCRATCH / $BRAIN_DIR never mangle into math/red errors
+      const compactHost = doc.createElement("div") as any;
+      createRoot((dispose) => {
+        const ctrl = ssrMod.mountTarnavMarkdownHost(
+          compactHost,
+          () => ({
+            mode: "compact",
+            children:
+              'OWN ONLY: **"$SWARM_SCRATCH/game-blueprint.md"** (write "$SWARM_SCRATCH/tech-recon.md") and $$x^2$$ plus \\(a+b\\).',
+            streaming: false,
+            active: true,
+          }),
+          () => true,
+        );
+        ctrl.update(true);
+        expect(compactHost.querySelectorAll("equation-inline")).toHaveLength(0);
+        expect(compactHost.querySelectorAll("equation-block")).toHaveLength(0);
+        expect(compactHost.textContent).toContain('"$SWARM_SCRATCH/game-blueprint.md"');
+        expect(compactHost.textContent).toContain('"$SWARM_SCRATCH/tech-recon.md"');
+        expect(compactHost.textContent).toContain("$$x^2$$");
+        expect(doc.head.children).toHaveLength(0);
+        dispose();
+      });
+
+      const fullHost = doc.createElement("div") as any;
+      createRoot((dispose) => {
+        const ctrl = ssrMod.mountTarnavMarkdownHost(
+          fullHost,
+          () => ({
+            mode: "full",
+            children: "Formula: $x^2 + 1$.",
+            streaming: false,
+            active: true,
+          }),
+          () => true,
+        );
+        ctrl.update(true);
+        expect(fullHost.querySelectorAll("equation-inline").length).toBe(1);
         dispose();
       });
     } finally {
